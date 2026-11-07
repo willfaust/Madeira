@@ -34760,6 +34760,86 @@
           }
         }
       }
+    },
+    "Madeira keeps this report for 30 days, with personal details taken out, to find fixes.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira bewahrt diesen Bericht 30 Tage lang auf, ohne persönliche Daten, um Lösungen zu finden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira guarda este informe durante 30 días, sin datos personales, para encontrar soluciones."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira는 해결 방법을 찾기 위해 개인 정보를 뺀 이 보고서를 30일 동안 보관합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Madeira guarda este relatório por 30 dias, sem dados pessoais, para encontrar soluções."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira хранит этот отчёт 30 дней, без личных данных, чтобы находить решения."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira 会将此报告（已去除个人信息）保存 30 天，用于寻找修复方法。"
+          }
+        }
+      }
+    },
+    "Don't keep my report": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Meinen Bericht nicht aufbewahren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No guardar mi informe"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내 보고서 보관 안 함"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não guardar meu relatório"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не хранить мой отчёт"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不保存我的报告"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -20,7 +20,7 @@
 //  them; the last line wins, so they take over from earlier ones with the same
 //  key. Nothing in madeira.cfg changes. Undo takes exactly those lines out again.
 //
-//  POST /help     {install_id, game, app_version, reason, report, keep_report}
+//  POST /help     {install_id, game, app_version, reason, report, keep_report, keep_policy}
 //                 -> {ok, request_id, kind, answer, steps, config: {lines, text} | null, confidence}
 //                 or {ok: false, error, message}: message is plain words, shown as is.
 //  POST /feedback {request_id, helped}
@@ -45,6 +45,9 @@ enum GetHelpCore {
         var reason: String   // "crash" (after a game stopped by itself) or "player" (the game page)
         var report: String
         var keep_report: Bool
+        /// 2: the screen says reports are kept 30 days unless the player opts out (keep_report
+        /// false); the server keeps older apps' reports only when ticked, for 7 days.
+        var keep_policy: Int = 2
     }
 
     struct ConfigLine: Codable, Hashable {

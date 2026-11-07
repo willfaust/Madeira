@@ -47,7 +47,7 @@ def check(cond, what):
 check('https://madeira-get-help.camhocnote4.workers.dev' in core, 'the live server address')
 check('urlRequest("help"' in view and 'urlRequest("feedback"' in view, '/help and /feedback')
 check('"x-madeira-key"' in core, 'the x-madeira-key header')
-for field in ['install_id', 'game', 'app_version', 'reason', 'report', 'keep_report']:
+for field in ['install_id', 'game', 'app_version', 'reason', 'report', 'keep_report', 'keep_policy']:
     check(re.search(rf'var {field}: ', core) is not None, f'request field {field}')
 check('maxReport = 60_000' in core, 'reports are clipped under the server\'s 64 KB')
 
@@ -104,6 +104,13 @@ for t in sorted(ours):
         missing.append(key)
 check(not missing, f'every new text has six languages (missing: {missing})')
 
+# (keep-reports-30) Reports are kept 30 days unless the player opts out; the screen says so.
+check('Text("Madeira keeps this report for 30 days, with personal details taken out, to find fixes.")' in view
+      and 'Toggle("Don\'t keep my report", isOn: $dontKeep)' in view, 'the first screen says reports are kept and offers "Don\'t keep my report"')
+check('keep_report: !dontKeep)' in view and 'var keep_policy: Int = 2' in core, 'the report is kept unless the player opted out, and the server is told the screen says so')
+check('"get-help-consented-2"' in view, 'players who agreed to the old screen see the new one once')
+check('7 days' not in view, 'no screen still promises "only 7 days, only if ticked"')
+
 # (fix-check) "Did the fix work?" after the next play since Apply, sent to the results log.
 check('GetHelp.watchFix(requestID: id, windowsPath: windowsPath' in view and 'if case .added = result' in view,
       'only a real Apply (lines added) waits for the next play, with the answer\'s id')
@@ -140,7 +147,8 @@ expect(clipped.hasPrefix("START") && clipped.hasSuffix("THE END") && clipped.con
 // The body the Worker reads.
 let req = GetHelpCore.Request(install_id: UUID().uuidString, game: "Pizza Tower", app_version: "v0.2.0", reason: "crash", report: big, keep_report: false)
 let body = try! JSONSerialization.jsonObject(with: GetHelpCore.body(req)) as! [String: Any]
-expect(Set(body.keys) == ["install_id", "game", "app_version", "reason", "report", "keep_report"], "request fields")
+expect(Set(body.keys) == ["install_id", "game", "app_version", "reason", "report", "keep_report", "keep_policy"], "request fields")
+expect((body["keep_policy"] as? Int) == 2, "keep_policy 2: the screen says reports are kept 30 days")
 expect((body["report"] as! String).utf16.count <= 60_000, "body report clipped")
 expect((body["keep_report"] as? Bool) == false, "keep_report is a JSON bool")
 let r = GetHelpCore.urlRequest("help", key: "k", body: Data())

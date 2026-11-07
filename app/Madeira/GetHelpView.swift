@@ -60,15 +60,17 @@ enum GetHelp {
         defaults.set(id, forKey: "get-help-install-id")
         return id
     }
-    /// The player has seen what Get Help sends once.
+    /// The player has seen what Get Help sends, and that reports are kept (keep-reports-30:
+    /// a new key, so players who agreed to the old "only if ticked" screen see it once more).
     static var consented: Bool {
-        get { defaults.bool(forKey: "get-help-consented") }
-        set { defaults.set(newValue, forKey: "get-help-consented") }
+        get { defaults.bool(forKey: "get-help-consented-2") }
+        set { defaults.set(newValue, forKey: "get-help-consented-2") }
     }
-    /// "Let the Madeira team keep this report for 7 days": off unless the player turns it on.
-    static var keepReports: Bool {
-        get { defaults.bool(forKey: "get-help-keep-reports") }
-        set { defaults.set(newValue, forKey: "get-help-keep-reports") }
+    /// (keep-reports-30) "Don't keep my report": off, so the scrubbed report is kept 30 days
+    /// to find fixes (the server's keep_policy 2), unless the player turns it on.
+    static var dontKeep: Bool {
+        get { defaults.bool(forKey: "get-help-dont-keep") }
+        set { defaults.set(newValue, forKey: "get-help-dont-keep") }
     }
 
     // MARK: The report
@@ -567,7 +569,7 @@ struct GetHelpSheet: View {
     enum Page: Equatable { case step(String), apply([GetHelpCore.ConfigLine]), last }
     @State private var phase: Phase = GetHelp.consented ? .sending : .consent
     @State private var report: String?
-    @State private var keep = GetHelp.keepReports
+    @State private var dontKeep = GetHelp.dontKeep
     @State private var task: URLSessionDataTask?
     @State private var sentAt = Date()
     @State private var applied: GetHelp.Applied?
@@ -679,7 +681,9 @@ struct GetHelpSheet: View {
             .modifier(GetHelpButtonStyle(prominent: true))
             .disabled(report == nil)
             Button("See What's Sent") { seeReport = true }.disabled(report == nil)
-            Toggle("Let the Madeira team keep this report for 7 days to make answers better", isOn: $keep)
+            Text("Madeira keeps this report for 30 days, with personal details taken out, to find fixes.")
+                .font(.footnote).foregroundStyle(.secondary)
+            Toggle("Don't keep my report", isOn: $dontKeep)
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }
@@ -888,12 +892,12 @@ struct GetHelpSheet: View {
     private func send() {
         guard let report else { phase = .sending; return }
         GetHelp.consented = true
-        GetHelp.keepReports = keep
+        GetHelp.dontKeep = dontKeep
         phase = .sending
         sentAt = Date()
         applied = nil; helped = nil; page = 0
         let request = GetHelpCore.Request(install_id: GetHelp.installID, game: target.title, app_version: BuildStamp.text,
-                                          reason: target.reason, report: report, keep_report: keep)
+                                          reason: target.reason, report: report, keep_report: !dontKeep)
         task?.cancel()
         task = GetHelp.send(request) { outcome, _ in
             switch outcome {
