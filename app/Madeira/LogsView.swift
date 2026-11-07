@@ -12,9 +12,10 @@
 //  (Documents/logs, LogStore.startSessionLog). Tapping one shows its end;
 //  Share sends a copy with personal details taken out.
 //
-//  Share Logs (here and on Game details) makes one .zip for a bug report: the
-//  summary, the last game log, this run's log and madeira.cfg, scrubbed and
-//  deflated (a 20 MB log is about 2 MB zipped, under Discord's 10 MB limit).
+//  Share Logs (here and on Game details) makes one plain "<game> log.txt" for a
+//  bug report (get-help-auto): Get Help's short scrubbed report, about 30 KB.
+//  The Madeira Discord's bot deletes .zip files, and Discord previews a .txt.
+//  LogFiles.bundle (the old .zip) is kept but no button uses it.
 //  Nothing is sent anywhere by Madeira itself.
 //
 
@@ -205,8 +206,13 @@ private struct SharedLogs: Identifiable {
     let urls: [URL]
 }
 
-/// "Share Logs": the bug-report .zip, made in the background.
+/// "Share Logs": (get-help-auto) one plain "<game> log.txt", the same short scrubbed report Get
+/// Help sends (DiscordLog, GetHelpView.swift), made in the background. Not a .zip any more: the
+/// Madeira Discord's bot deletes zips, and Discord shows a .txt. LogFiles.bundle stays for
+/// anyone who wants the whole logs (the rows below share each one).
 struct ShareLogsButton: View {
+    /// Game details › Advanced: that game's config goes in the report and names the file.
+    var entry: LibraryEntry? = nil
     @State private var shared: SharedLogs?
     @State private var busy = false
     @State private var failed: String?
@@ -214,19 +220,19 @@ struct ShareLogsButton: View {
         Button {
             guard !busy else { return }
             busy = true
+            let entry = entry
+            let game = entry.map(ClaudeHelp.gameText)
+            let device = ClaudeHelp.deviceLine()
             DispatchQueue.global(qos: .userInitiated).async {
-                let result = Result { try LogFiles.bundle() }
+                let url = DiscordLog.file(title: entry?.title, report: GetHelp.report(game: game, device: device))
                 DispatchQueue.main.async {
                     busy = false
-                    switch result {
-                    case .success(let url): shared = SharedLogs(urls: [url])
-                    case .failure(let error): failed = error.localizedDescription
-                    }
+                    if let url { shared = SharedLogs(urls: [url]) } else { failed = L("Madeira couldn't write the file. Try again.") }
                 }
             }
         } label: {
             HStack {
-                Label("Share Logs", systemImage: "doc.zipper")
+                Label("Share Logs", systemImage: "doc.text")
                 if busy { Spacer(); ProgressView() }
             }
         }
@@ -247,7 +253,7 @@ struct LogsSection: View {
         Section {
             ShareLogsButton()
         } footer: {
-            Text("Share Logs makes one .zip with the session summary, the last game log, this run's log and madeira.cfg, with personal details taken out. Post it with your bug report.")
+            Text("Share Logs makes one small text file with the important lines of the last game's log and your settings, with personal details taken out. Post it in the Madeira Discord. To send a whole log, tap it below and share it.")
         }
         .onAppear { reload() }
         Section {

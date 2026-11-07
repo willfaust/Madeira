@@ -11,6 +11,11 @@
 //    a non-zero exit code or no window), or after Madeira itself closed while a game
 //    ran ([last-run]): "<game> stopped. Get Help?" once, which opens the same sheet.
 //  - Game details › Advanced: Undo Get Help, while lines Get Help added are there.
+//  - (get-help-auto) By itself, a second after a launch error: "Madeira Dock stopped" on the
+//    starting screen (which also gets a Get Help button), a Windows error when a game
+//    stops, or a start that failed. Closing it over the starting screen goes back to the
+//    library. The answer is a walkthrough: one short step per screen, an Apply screen,
+//    and a last screen with Play Again and Share Log for Discord (a plain .txt).
 //
 //  The sheet answers at once: the report is made while the first screen shows,
 //  a spinner with words says what is going on, and every failure has plain words,
@@ -18,7 +23,7 @@
 //  the player read it; after that it sends straight away.
 //
 //  env.MADEIRA_GET_HELP = 0 hides all of it; env.MADEIRA_GET_HELP_OFFER = 0 only
-//  the offer after a game stopped. The server's key comes from the build (Info.plist
+//  the offer after a game stopped and the sheet opening by itself after a launch error. The server's key comes from the build (Info.plist
 //  MadeiraGetHelpKey, written by the build like MadeiraBuild); without it the sheet
 //  says Get Help isn't set up and offers Get Help from Claude.
 //
@@ -66,12 +71,16 @@ enum GetHelp {
     /// The same player's report as Get Help from Claude (HelpReport.swift), scrubbed.
     /// Reads the log, so it runs off the main thread; `game` and `device` are read on
     /// the main thread first (ClaudeHelp.gameText, ClaudeHelp.deviceLine).
-    static func report(game: String?, device: String) -> String {
+    /// `shown` (get-help-auto): what Madeira showed the player (a launch error's words), first.
+    static func report(game: String?, device: String, shown: String? = nil) -> String {
         let fm = FileManager.default
         guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return "" }
         let log = ClaudeHelp.chosenLog(in: docs).map(HelpReport.read)
         let cfg = try? String(contentsOf: docs.appendingPathComponent(MadeiraConfig.fileName), encoding: .utf8)
-        let text = HelpReport.text(build: BuildStamp.text, device: device, log: log, game: game, cfg: cfg)
+        var text = HelpReport.text(build: BuildStamp.text, device: device, log: log, game: game, cfg: cfg)
+        if let shown, !shown.isEmpty {
+            text = "## What Madeira showed the player\n" + PrivacyScrub.text(shown) + "\n\n" + text
+        }
         return GetHelpCore.clip(text)
     }
 
@@ -173,30 +182,82 @@ struct GetHelpTarget: Identifiable, Equatable {
     let id = UUID()
     var title: String
     var windowsPath: String
-    /// "crash" after a game stopped by itself, "player" from the game's page.
+    /// "crash" after a game stopped by itself or a start failed, "player" from the game's page.
     var reason: String
+    /// (get-help-auto) What Madeira showed the player (the starting screen's or the alert's
+    /// words): the sheet's red line, and the first part of the report.
+    var error: String? = nil
+    /// (get-help-auto) Opened over the starting screen: closing it goes back to the library.
+    var onStartScreen = false
 }
 
-/// The offer after a game stopped by itself, and the sheet it opens from the library.
+/// The offer after a game stopped by itself, the sheet that opens by itself after a launch
+/// error, and Play Again.
 @MainActor final class GetHelpCenter: ObservableObject {
     static let shared = GetHelpCenter()
     @Published var offer: GetHelpTarget?
+    /// The sheet over the library (LibraryView, GetHelpOffer).
     @Published var open: GetHelpTarget?
+    /// (get-help-auto) The sheet over the starting screen (LibraryHUD, GetHelpStartScreen).
+    @Published var startOpen: GetHelpTarget?
+    /// (get-help-auto) Play Again in the sheet: the library starts this game once it shows.
+    @Published var playAgain: UUID?
+    /// (get-help-auto) The last game Get Help opened for by itself, so the "<game> Stopped"
+    /// offer that follows the same failure ([game-end]) does not ask again.
+    private var lastShown: (title: String, at: Date)?
+    private func shownJustNow(_ title: String) -> Bool {
+        guard let lastShown else { return false }
+        return lastShown.title == title && Date().timeIntervalSince(lastShown.at) < 300
+    }
 
     /// From LogTrail: a game ended by itself (`why` says how), or Madeira closed while it ran.
     nonisolated static func stopped(title: String, windowsPath: String?, why: String) {
         guard GetHelp.enabled, GetHelp.offers else { return }
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
+                if shared.shownJustNow(title) {
+                    LogStore.shared.log("[get-help] offer: \(title) (\(why)): Get Help already opened for this")
+                    return
+                }
                 LogStore.shared.log("[get-help] offer: \(title) (\(why))")
                 shared.offer = GetHelpTarget(title: title, windowsPath: windowsPath ?? "", reason: "crash")
             }
         }
     }
+
+    /// (get-help-auto) A launch error: the Dock stopped on the starting screen, a Windows
+    /// error, or a start that failed. Get Help opens by itself a second later, with the
+    /// error's words; false when it is off (env.MADEIRA_GET_HELP or _OFFER = 0), and the
+    /// caller shows its own alert.
+    @discardableResult
+    nonisolated static func launchError(title: String, windowsPath: String, error: String, onStartScreen: Bool) -> Bool {
+        guard GetHelp.enabled, GetHelp.offers else { return false }
+        // At once: the "<game> Stopped" offer for the same failure ([game-end]) stays away.
+        DispatchQueue.main.async { MainActor.assumeIsolated { shared.lastShown = (title, Date()); shared.offer = nil } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            MainActor.assumeIsolated {
+                guard shared.open == nil, shared.startOpen == nil else { return }
+                if onStartScreen, !LibraryModel.shared.startingScreen { return }   // the player closed it already
+                shared.offer = nil
+                LogStore.shared.log("[get-help] auto-open: \(title) (\(LogTrail.clip(error, 120)))\(onStartScreen ? " on the starting screen" : "")")
+                let target = GetHelpTarget(title: title, windowsPath: windowsPath, reason: "crash", error: error, onStartScreen: onStartScreen)
+                if onStartScreen { shared.startOpen = target } else { shared.open = target }
+            }
+        }
+        return true
+    }
+
+    /// (get-help-auto) The starting screen's Get Help button.
+    func openOnStartScreen(_ entry: LibraryEntry, error: String?) {
+        lastShown = (entry.title, Date())
+        startOpen = GetHelpTarget(title: entry.title, windowsPath: entry.windowsPath, reason: "crash", error: error, onStartScreen: true)
+    }
 }
 
-/// The library's offer: an alert once the library shows, then the sheet.
+/// The library's offer: an alert once the library shows, then the sheet; and Play Again.
 struct GetHelpOffer: ViewModifier {
+    /// LibraryView.play: Play Again in the sheet starts the game through the usual Play.
+    var play: (LibraryEntry) -> Void = { _ in }
     @ObservedObject private var center = GetHelpCenter.shared
     @ObservedObject private var model = LibraryModel.shared
     func body(content: Content) -> some View {
@@ -219,11 +280,55 @@ struct GetHelpOffer: ViewModifier {
                         Text("It closed unexpectedly. Get Help looks at what happened and tells you what to try. It takes a few seconds.")
                     }
             }
-            .sheet(item: $center.open) { target in
+            .sheet(item: $center.open, onDismiss: startPlayAgain) { target in
                 GetHelpSheet(target: target)
                     .modifier(ClaimGamepadEvents())
                     .logScreen("get help: \(target.title)")
             }
+            // (get-help-auto) Play Again from the starting screen's sheet or the game page's: the
+            // library shows again (the session ended), then the game starts.
+            .onAppear(perform: startPlayAgain)
+            .onChange(of: center.playAgain) { _, _ in if center.open == nil { startPlayAgain() } }
+    }
+
+    private func startPlayAgain() {
+        guard let id = center.playAgain else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            MainActor.assumeIsolated {
+                guard center.playAgain == id, model.current == nil, center.open == nil else { return }
+                center.playAgain = nil
+                guard let entry = model.entries.first(where: { $0.id == id }) else { return }
+                LogStore.shared.log("[get-help] play again: \(entry.title)")
+                play(entry)
+            }
+        }
+    }
+}
+
+/// (get-help-auto) The starting screen's sheet (LibraryHUD): it opens by itself a second after
+/// "Madeira Dock stopped", or from the screen's Get Help button. Closing it closes the
+/// starting screen too, back to the library, so the player never hunts for Stop.
+struct GetHelpStartScreen: ViewModifier {
+    @ObservedObject private var center = GetHelpCenter.shared
+    @ObservedObject private var model = LibraryModel.shared
+    @ObservedObject private var dockStart = DockStartScreen.shared
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $center.startOpen, onDismiss: closed) { target in
+                GetHelpSheet(target: target)
+                    .modifier(ClaimGamepadEvents())
+                    .logScreen("get help: \(target.title)")
+            }
+            .onChange(of: dockStart.failure) { _, failure in
+                guard let failure, let entry = model.startingEntry else { return }
+                GetHelpCenter.launchError(title: entry.title, windowsPath: entry.windowsPath, error: failure, onStartScreen: true)
+            }
+    }
+
+    private func closed() {
+        guard model.current != nil, model.startingScreen else { return }
+        LogStore.shared.log("[get-help] closed on the starting screen: back to the library")
+        model.stopStartToLibrary()
     }
 }
 
@@ -276,13 +381,88 @@ struct GetHelpUndoSection: View {
     }
 }
 
-/// The sheet: what is sent (the first time), then the answer.
+/// (get-help-auto) "Share Log for Discord": the same short, scrubbed report Get Help sends, as one
+/// plain "<game> log.txt" (about 30 KB; Discord shows a .txt and its bot deletes a .zip).
+/// Also Settings › Logs and Game details › Advanced (ShareLogsButton, LogsView.swift).
+enum DiscordLog {
+    /// Writes the report to a temporary "<game> log.txt". Off the main thread.
+    static func file(title: String?, report: String) -> URL? {
+        let safe = (title ?? "Madeira").map { "/\\:?*\"<>|".contains($0) ? "-" : $0 }
+        let name = String(String(safe).prefix(60)).trimmingCharacters(in: .whitespaces) + " log.txt"
+        let url = LogFiles.shareFolder.appendingPathComponent(name)
+        do { try report.write(to: url, atomically: true, encoding: .utf8) } catch {
+            LogStore.shared.log("[logs] could not write \(name): \(error)", level: .error)
+            return nil
+        }
+        LogStore.shared.log("[logs] share \(name) (\(report.utf8.count) bytes, scrubbed report)")
+        return url
+    }
+}
+
+/// (get-help-auto) The button that makes and shares DiscordLog's file. `report` is the one the sheet
+/// already made; without it the button makes its own.
+struct DiscordLogButton: View {
+    let entry: LibraryEntry?
+    var report: String? = nil
+    var shown: String? = nil
+    var big = false
+    var title = "Share Log for Discord"
+    @State private var file: DiscordLogFile?
+    @State private var busy = false
+    var body: some View {
+        Button(action: make) {
+            HStack(spacing: 8) {
+                if busy { ProgressView() } else { Image(systemName: "doc.text") }
+                Text(L(title)).fontWeight(big ? .bold : .semibold)
+            }
+            .frame(maxWidth: big ? .infinity : nil, minHeight: big ? 52 : nil)
+        }
+        .modifier(GetHelpButtonStyle(prominent: big))
+        .disabled(busy)
+        .sheet(item: $file) { ActivitySheet(items: [$0.url]) }
+    }
+    private func make() {
+        guard !busy else { return }
+        busy = true
+        let entry = entry, made = report, shown = shown
+        let game = entry.map(ClaudeHelp.gameText)
+        let device = ClaudeHelp.deviceLine()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let text = made ?? GetHelp.report(game: game, device: device, shown: shown)
+            let url = DiscordLog.file(title: entry?.title, report: text)
+            DispatchQueue.main.async {
+                busy = false
+                if let url { file = DiscordLogFile(url: url) }
+            }
+        }
+    }
+}
+
+private struct DiscordLogFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+/// Big filled buttons for the sheet's main action, grey ones for the rest.
+struct GetHelpButtonStyle: ViewModifier {
+    var prominent: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if prominent { content.buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 14)) }
+        else { content.buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 14)) }
+    }
+}
+
+/// The sheet: what is sent (the first time), then the answer as a walkthrough: one short
+/// step per screen in big type, an Apply screen for setting lines, and a last screen with
+/// Play Again and Share Log for Discord. Players barely read, so each screen says one thing.
 struct GetHelpSheet: View {
     let target: GetHelpTarget
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var model = LibraryModel.shared
 
     enum Phase: Equatable { case consent, sending, answer(GetHelpCore.Answer), failed(String) }
+    /// One screen of the walkthrough.
+    enum Page: Equatable { case step(String), apply([GetHelpCore.ConfigLine]), last }
     @State private var phase: Phase = GetHelp.consented ? .sending : .consent
     @State private var report: String?
     @State private var keep = GetHelp.keepReports
@@ -291,6 +471,8 @@ struct GetHelpSheet: View {
     @State private var applied: GetHelp.Applied?
     @State private var helped: Bool?
     @State private var copied = false
+    @State private var page = 0
+    @State private var seeReport = false
 
     private var entry: LibraryEntry? {
         model.entries.first { $0.windowsPath.lowercased() == target.windowsPath.lowercased() && !target.windowsPath.isEmpty }
@@ -300,183 +482,274 @@ struct GetHelpSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form { content }
+            screen
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(.systemGroupedBackground))
                 .navigationTitle("Get Help").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .confirmationAction) { Button("Done") { close() } }
+                    ToolbarItem(placement: .cancellationAction) { Button(phase == .consent ? L("Cancel") : L("Close")) { close() } }
                 }
+                .navigationDestination(isPresented: $seeReport) { reportPage }
         }
         .onAppear(perform: prepare)
         .onDisappear { task?.cancel() }
-        // The sheet claims the controller (ClaimGamepadEvents): B closes, A does the main button.
+        // The sheet claims the controller (ClaimGamepadEvents): B closes (or goes back a step), A does the big button.
         .onReceive(LibraryController.shared.commands) { command in
-            if command == "back" { close() }
+            if command == "back" { if case .answer = phase, page > 0 { page -= 1 } else { close() } }
             if command == "accept" { primary() }
         }
     }
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private var screen: some View {
         switch phase {
         case .consent: consent
         case .sending: sending
-        case .answer(let answer): answerView(answer)
+        case .answer(let answer): walkthrough(answer)
         case .failed(let message): failed(message)
         }
+    }
+
+    /// The parts every screen has: the text at the top, the buttons at the bottom.
+    private func layout<Top: View, Bottom: View>(@ViewBuilder top: () -> Top, @ViewBuilder bottom: () -> Bottom) -> some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) { top() }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24).padding(.top, 24)
+            }
+            VStack(spacing: 10) { bottom() }
+                .padding(.horizontal, 24).padding(.bottom, 20).padding(.top, 8)
+        }
+    }
+
+    /// The red line: what went wrong, when Madeira showed an error.
+    @ViewBuilder private var errorLine: some View {
+        if let error = target.error {
+            Text(String(format: L("%@ didn't start"), target.title) + (error.isEmpty ? "" : ": " + shortError(error)))
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.red)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+    /// The error's first sentence, without "Export the diagnostic log" (Get Help does that now).
+    private func shortError(_ error: String) -> String {
+        let first = error.components(separatedBy: ". ").first ?? error
+        return first.hasSuffix(".") ? first : first + "."
+    }
+
+    private func bigButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).fontWeight(.bold).lineLimit(1).minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, minHeight: 52)
+        }
+        .modifier(GetHelpButtonStyle(prominent: true))
+    }
+    private func greyButton(_ title: String, _ symbol: String? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let symbol { Image(systemName: symbol) }
+                Text(title).fontWeight(.semibold)
+            }
+            .frame(maxWidth: .infinity, minHeight: 46)
+        }
+        .modifier(GetHelpButtonStyle(prominent: false))
     }
 
     // MARK: Phases
 
     @ViewBuilder private var consent: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 10) {
-                Label("Get help with \(target.title)", systemImage: "lifepreserver").font(.headline)
-                Text("Madeira sends a short report about this game to Madeira's helper, which uses Claude by Anthropic to find a fix. You get an answer here in a few seconds.")
-                Text("The report has your device model, your settings and the important lines of the game's log. Your name, accounts and other personal details are taken out first.")
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 4)
-        }
-        Section {
-            Toggle("Let the Madeira team keep this report for 7 days to make answers better", isOn: $keep)
-        }
-        Section {
+        layout {
+            errorLine
+            Text("Let's find out why").font(.largeTitle.bold())
+            Text("Madeira sends a short report about this game and gets you an answer in a few seconds.")
+                .font(.title3).foregroundStyle(.secondary)
+            Text("Your name, accounts and other personal details are taken out first. Madeira's helper uses Claude by Anthropic.")
+                .font(.body).foregroundStyle(.secondary)
+        } bottom: {
             Button(action: send) {
-                HStack {
-                    Spacer()
-                    if report == nil { ProgressView().padding(.trailing, 6); Text("Getting the report ready…") }
-                    else { Text("Send Report").fontWeight(.semibold) }
-                    Spacer()
+                HStack(spacing: 8) {
+                    if report == nil { ProgressView(); Text("Getting the report ready…") }
+                    else { Text("Send Report").fontWeight(.bold) }
                 }
+                .frame(maxWidth: .infinity, minHeight: 52)
             }
+            .modifier(GetHelpButtonStyle(prominent: true))
             .disabled(report == nil)
-            NavigationLink("See What's Sent") { reportPage }.disabled(report == nil)
+            Button("See What's Sent") { seeReport = true }.disabled(report == nil)
+            Toggle("Let the Madeira team keep this report for 7 days to make answers better", isOn: $keep)
+                .font(.footnote).foregroundStyle(.secondary)
         }
     }
 
     @ViewBuilder private var sending: some View {
-        Section {
+        layout {
             TimelineView(.periodic(from: sentAt, by: 1)) { context in
-                HStack(spacing: 14) {
-                    ProgressView()
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(report == nil ? "Reading the game's log…" : "Looking at what happened…").font(.headline)
-                        Text(context.date.timeIntervalSince(sentAt) > 12 ? "Still working. Almost there." : "This usually takes about 5 seconds.")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
+                VStack(spacing: 18) {
+                    ProgressView().controlSize(.large).padding(.top, 80)
+                    Text(report == nil ? "Reading the game's log…" : "Looking at what happened…").font(.title2.bold())
+                    Text(context.date.timeIntervalSince(sentAt) > 12 ? "Still working. Almost there." : "This usually takes about 5 seconds.")
+                        .font(.title3).foregroundStyle(.secondary)
                 }
-                .padding(.vertical, 6)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
             }
-        }
-        Section { Button("Cancel", role: .cancel) { close() } }
-    }
-
-    @ViewBuilder private func answerView(_ answer: GetHelpCore.Answer) -> some View {
-        Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(answer.answer ?? "")
-                if answer.confidence == "low" {
-                    Text("This is our best guess.").font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-            .padding(.vertical, 4)
-        } header: { Text("What happened") }
-
-        if let steps = answer.steps, !steps.isEmpty {
-            Section {
-                ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
-                        Text(step)
-                    }
-                }
-            } header: { Text("Try this") }
-        }
-
-        if let config = answer.config, !config.lines.isEmpty {
-            Section {
-                ForEach(config.lines, id: \.self) { line in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(line.plain.isEmpty ? line.key : line.plain)
-                        Text(line.line).font(.caption.monospaced()).foregroundStyle(.secondary)
-                    }
-                }
-                applyRow(config.lines)
-            } header: { Text("Settings for this game") } footer: {
-                Text(windowsPath.isEmpty
-                     ? "Copy these into the game's config on its Game details page (Advanced › This game's config)."
-                     : "Apply adds these lines to this game's own config only. Your other games don't change.")
-            }
-        }
-
-        if let id = answer.request_id {
-            Section {
-                if let helped {
-                    Label(helped ? "Thanks! Glad it helped." : "Thanks for telling us. Get Help from Claude below can look deeper.",
-                          systemImage: helped ? "hand.thumbsup.fill" : "hand.thumbsdown.fill")
-                        .foregroundStyle(.secondary)
-                } else {
-                    HStack {
-                        Text("Did this help?")
-                        Spacer()
-                        Button { rate(id, true) } label: { Image(systemName: "hand.thumbsup") }.buttonStyle(.bordered)
-                        Button { rate(id, false) } label: { Image(systemName: "hand.thumbsdown") }.buttonStyle(.bordered)
-                    }
-                }
-            }
-        }
-        stillStuck
-    }
-
-    @ViewBuilder private func applyRow(_ lines: [GetHelpCore.ConfigLine]) -> some View {
-        if windowsPath.isEmpty {
-            Button(copied ? "Copied" : "Copy Settings", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                UIPasteboard.general.string = lines.map(\.line).joined(separator: "\n")
-                copied = true
-            }
-        } else {
-            switch applied {
-            case .added?, .already?:
-                Label(applied == .already ? "This game already has these settings." : "Added. They're used the next time you play.",
-                      systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                if case .added? = applied {
-                    Button("Undo", systemImage: "arrow.uturn.backward") {
-                        GetHelp.undo(windowsPath: windowsPath, title: target.title)
-                        applied = nil
-                    }
-                }
-            case .failed?:
-                Label("Madeira couldn't save the settings. Try again.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                applyButton(lines)
-            case nil:
-                applyButton(lines)
-            }
+        } bottom: {
+            greyButton(L("Cancel")) { close() }
         }
     }
 
-    private func applyButton(_ lines: [GetHelpCore.ConfigLine]) -> some View {
-        Button { apply(lines) } label: {
-            HStack { Spacer(); Text("Apply to \(target.title)").fontWeight(.semibold).lineLimit(1); Spacer() }
+    /// The answer's screens: the server's steps, an Apply screen when it sent setting lines
+    /// (and the game's config is known), and the last screen.
+    private func pages(_ answer: GetHelpCore.Answer) -> [Page] {
+        var out = (answer.steps ?? []).prefix(3).map { Page.step($0) }
+        if let lines = answer.config?.lines, !lines.isEmpty { out.append(.apply(lines)) }
+        out.append(.last)
+        return out
+    }
+
+    @ViewBuilder private func walkthrough(_ answer: GetHelpCore.Answer) -> some View {
+        let all = pages(answer)
+        let index = min(page, all.count - 1)
+        layout {
+            if index == 0 {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("What happened").font(.subheadline.weight(.semibold))
+                    Text(answer.answer ?? "").font(.body)
+                    if answer.confidence == "low" {
+                        Text("This is our best guess.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .foregroundStyle(.primary)
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                .padding(.bottom, 12)
+            }
+            Text(String(format: L("Step %d of %d"), index + 1, all.count).uppercased())
+                .font(.subheadline.weight(.bold)).foregroundStyle(Color.accentColor)
+            pageText(all[index])
+            dots(all.count, index)
+        } bottom: {
+            pageButtons(all[index], answer: answer, last: index == all.count - 1)
+            if index > 0 { greyButton(L("Back")) { page = index - 1 } }
+        }
+        .animation(.easeOut(duration: 0.2), value: page)
+    }
+
+    @ViewBuilder private func pageText(_ page: Page) -> some View {
+        switch page {
+        case .step(let text):
+            Text(text).font(.title.bold()).fixedSize(horizontal: false, vertical: true)
+        case .apply(let lines):
+            Text(windowsPath.isEmpty ? L("Copy the fix into this game's config.") : L("Apply the fix to this game.")).font(.title.bold())
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(lines, id: \.self) { line in
+                    if !line.plain.isEmpty { Text(line.plain).font(.body) }
+                    Text(line.line).font(.callout.monospaced()).foregroundStyle(.green)
+                }
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
+            Text(windowsPath.isEmpty
+                 ? L("Game details > Advanced > This game's config.")
+                 : String(format: L("Only %@ changes. You can undo it any time."), target.title))
+                .font(.subheadline).foregroundStyle(.secondary)
+            appliedLine
+        case .last:
+            Text(entry == nil ? L("Close Get Help and play the game again.") : L("Close Get Help and tap Play again."))
+                .font(.title.bold())
+            appliedLine
+            rating
+        }
+    }
+
+    /// "Applied to <game> · Undo", once Apply ran.
+    @ViewBuilder private var appliedLine: some View {
+        switch applied {
+        case .added?:
+            HStack(spacing: 6) {
+                Label(String(format: L("Applied to %@"), target.title), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                Text(verbatim: "·").foregroundStyle(.secondary)
+                Button("Undo") {
+                    GetHelp.undo(windowsPath: windowsPath, title: target.title)
+                    applied = nil
+                }
+            }
+            .font(.subheadline)
+        case .already?:
+            Label("This game already has these settings.", systemImage: "checkmark.circle.fill").font(.subheadline).foregroundStyle(.green)
+        case .failed?:
+            Label("Madeira couldn't save the settings. Try again.", systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(.orange)
+        case nil:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder private var rating: some View {
+        if case .answer(let answer) = phase, let id = answer.request_id {
+            if let helped {
+                Label(helped ? L("Thanks! Glad it helped.") : L("Thanks for telling us."),
+                      systemImage: helped ? "hand.thumbsup.fill" : "hand.thumbsdown.fill")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                HStack {
+                    Text("Did this help?").font(.subheadline).foregroundStyle(.secondary)
+                    Button { rate(id, true) } label: { Image(systemName: "hand.thumbsup") }.buttonStyle(.bordered)
+                    Button { rate(id, false) } label: { Image(systemName: "hand.thumbsdown") }.buttonStyle(.bordered)
+                }
+                .padding(.top, 8)
+            }
+        }
+    }
+
+    private func dots(_ count: Int, _ index: Int) -> some View {
+        HStack(spacing: 8) {
+            ForEach(0..<count, id: \.self) { i in
+                Circle().fill(i == index ? Color.primary : Color.secondary.opacity(0.35)).frame(width: 9, height: 9)
+            }
+        }
+        .frame(maxWidth: .infinity).padding(.top, 18)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private func pageButtons(_ page: Page, answer: GetHelpCore.Answer, last: Bool) -> some View {
+        switch page {
+        case .step:
+            bigButton(L("Next")) { next() }
+        case .apply(let lines):
+            if windowsPath.isEmpty {
+                bigButton(copied ? L("Copied") : L("Copy Settings")) {
+                    UIPasteboard.general.string = lines.map(\.line).joined(separator: "\n")
+                    copied = true
+                }
+                greyButton(L("Next")) { next() }
+            } else if applied == nil || applied == .failed {
+                bigButton(String(format: L("Apply to %@"), target.title)) { if apply(lines) != .failed { next() } }
+                greyButton(L("Skip")) { next() }
+            } else {
+                bigButton(L("Next")) { next() }
+            }
+        case .last:
+            if entry != nil { bigButton(L("Play Again")) { playAgain() } } else { bigButton(L("Done")) { close() } }
+            DiscordLogButton(entry: entry, report: report, title: "Still stuck? Share Log for Discord")
+            Text("Makes one small text file. Post it in the Madeira Discord.")
+                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
     }
 
     @ViewBuilder private func failed(_ message: String) -> some View {
-        Section {
-            Label { Text(message) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-                .padding(.vertical, 4)
-        }
-        if GetHelp.key != nil {
-            Section { Button("Try Again", systemImage: "arrow.clockwise", action: send) }
-        }
-        stillStuck
-    }
-
-    @ViewBuilder private var stillStuck: some View {
-        Section {
-            ClaudeHelpButton(entry: entry)
-            if report != nil { NavigationLink("See What Was Sent") { reportPage } }
-        } header: { Text("Still stuck?") } footer: {
-            Text("Get Help from Claude makes one small file you can give to Claude or post in the Madeira Discord.")
+        layout {
+            errorLine
+            Text("Get Help can't answer right now").font(.largeTitle.bold())
+            Text(message).font(.title3).foregroundStyle(.secondary)
+            Text("Do this instead".uppercased()).font(.subheadline.weight(.bold)).foregroundStyle(Color.accentColor).padding(.top, 24)
+            Text("Tap Share Log for Discord and post the file in the Madeira Discord.").font(.title2.bold())
+        } bottom: {
+            DiscordLogButton(entry: entry, report: report, shown: target.error, big: true)
+            if GetHelp.key != nil { greyButton(L("Try Again"), "arrow.clockwise", action: send) }
+            // Get Help from Claude: the messages above name it as the other way.
+            ClaudeHelpButton(entry: entry).font(.subheadline)
         }
     }
 
@@ -499,9 +772,10 @@ struct GetHelpSheet: View {
         sentAt = Date()
         let game = entry.map(ClaudeHelp.gameText)
         let device = ClaudeHelp.deviceLine()
+        let shown = target.error
         let sendWhenReady = phase == .sending
         DispatchQueue.global(qos: .userInitiated).async {
-            let text = GetHelp.report(game: game, device: device)
+            let text = GetHelp.report(game: game, device: device, shown: shown)
             DispatchQueue.main.async {
                 report = text
                 if sendWhenReady { send() }
@@ -515,7 +789,7 @@ struct GetHelpSheet: View {
         GetHelp.keepReports = keep
         phase = .sending
         sentAt = Date()
-        applied = nil; helped = nil
+        applied = nil; helped = nil; page = 0
         let request = GetHelpCore.Request(install_id: GetHelp.installID, game: target.title, app_version: BuildStamp.text,
                                           reason: target.reason, report: report, keep_report: keep)
         task?.cancel()
@@ -523,7 +797,7 @@ struct GetHelpSheet: View {
             switch outcome {
             case .answer(let answer):
                 if answer.kind == "not_madeira" {
-                    var shown = answer; shown.answer = L(GetHelpCore.notMadeiraAnswer); shown.config = nil
+                    var shown = answer; shown.answer = L(GetHelpCore.notMadeiraAnswer); shown.config = nil; shown.steps = []
                     phase = .answer(shown)
                 } else {
                     phase = .answer(answer)
@@ -534,8 +808,16 @@ struct GetHelpSheet: View {
         }
     }
 
-    private func apply(_ lines: [GetHelpCore.ConfigLine]) {
-        applied = GetHelp.apply(lines, windowsPath: windowsPath, title: target.title)
+    private func next() {
+        guard case .answer(let answer) = phase else { return }
+        page = min(page + 1, pages(answer).count - 1)
+    }
+
+    @discardableResult
+    private func apply(_ lines: [GetHelpCore.ConfigLine]) -> GetHelp.Applied {
+        let result = GetHelp.apply(lines, windowsPath: windowsPath, title: target.title)
+        applied = result
+        return result
     }
 
     private func rate(_ id: String, _ value: Bool) {
@@ -543,13 +825,26 @@ struct GetHelpSheet: View {
         GetHelp.feedback(requestID: id, helped: value)
     }
 
-    /// What A does: Send, Apply, or close.
+    /// Play Again: the sheet closes (over the starting screen, the session closes too), and
+    /// the library starts the game again through the usual Play (GetHelpOffer).
+    private func playAgain() {
+        guard let entry else { close(); return }
+        GetHelpCenter.shared.playAgain = entry.id
+        close()
+    }
+
+    /// What A does: the screen's big button.
     private func primary() {
         switch phase {
         case .consent: if report != nil { send() }
         case .answer(let answer):
-            if let lines = answer.config?.lines, !lines.isEmpty, !windowsPath.isEmpty, applied == nil || applied == .failed { apply(lines) }
-            else { close() }
+            let all = pages(answer)
+            switch all[min(page, all.count - 1)] {
+            case .step: next()
+            case .apply(let lines):
+                if windowsPath.isEmpty || (applied != nil && applied != .failed) || apply(lines) != .failed { next() }
+            case .last: playAgain()
+            }
         case .failed: if GetHelp.key != nil { send() } else { close() }
         case .sending: break
         }

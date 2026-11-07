@@ -62,7 +62,18 @@ check('detailRow("help", last: true) { GetHelpRow { getHelp = true } }' in lib, 
 check('.getHelpSheet($getHelp, entry: entry) { reloadBCD() }' in lib, 'the page reads the config again after the sheet')
 check('GetHelpUndoSection(windowsPath: entry.windowsPath' in lib, 'Undo Get Help on the Advanced page')
 check('guard path.isEmpty, !getHelp, !leaving' in lib and 'guard !getHelp, !leaving, !findCover' in lib, 'the page leaves the controller to the sheet while it is open')
-check('.modifier(GetHelpOffer())' in lib, 'the library shows the offer')
+check('.modifier(GetHelpOffer(play: play))' in lib, 'the library shows the offer (and starts Play Again)')
+# 3b. (get-help-auto) Get Help opens by itself after a launch error, and walks through the answer.
+check('.modifier(GetHelpStartScreen())' in lib, 'the starting screen hosts its own Get Help sheet')
+check('.onChange(of: dockStart.failure)' in view and 'onStartScreen: true)' in view, '"Madeira Dock stopped" opens Get Help by itself')
+check('launchGetHelp(entry)' in lib and lib.count('launchGetHelp(entry)') == 2, 'both starting screens have the Get Help button')
+check('if !getHelpInstead(words, entry: entry) { error = words }' in lib, 'a failed start opens Get Help instead of the alert')
+check('if !getHelpInstead(report, entry: activeEntry) { error = report }' in lib, 'a Windows error opens Get Help instead of the alert')
+check('guard GetHelp.enabled, GetHelp.offers else { return false }' in view, 'env.MADEIRA_GET_HELP_OFFER = 0 keeps the old alerts')
+check('if shared.shownJustNow(title)' in view, 'the "<game> Stopped" offer does not ask again after Get Help opened')
+check('model.stopStartToLibrary()' in view, 'closing Get Help over the starting screen goes back to the library')
+check('case step(String), apply([GetHelpCore.ConfigLine]), last' in view, 'the answer is a walkthrough')
+check('" log.txt"' in view and 'DiscordLog.file(title: entry?.title' in (root / 'app/Madeira/LogsView.swift').read_text(), 'Share Log for Discord and Share Logs make a .txt, not a .zip')
 check('ClaudeHelpButton(entry: entry)' not in lib and 'ClaudeHelpButton(entry: entry)' in view, 'Get Help from Claude moved into the Get Help sheet')
 
 # 4. The offer.

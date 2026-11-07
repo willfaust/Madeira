@@ -1917,9 +1917,20 @@ final class LibraryModel: ObservableObject {
     func launchFailed(_ reason: String? = nil, offerJIT: Bool = false) {
         guard current != nil && !sawProcess else { return }
         LogTrail.ending("the start failed" + (reason.map { ": " + LogTrail.clip($0, 100) } ?? ""))
+        let entry = activeEntry
         finish()
         if offerJIT, let reason { jitNotice = reason }
-        else { error = reason ?? L("The session could not start. Check the diagnostic log and JIT status.") }
+        else {
+            let words = reason ?? L("The session could not start. Check the diagnostic log and JIT status.")
+            if !getHelpInstead(words, entry: entry) { error = words }
+        }
+    }
+    /// (get-help-auto) A launch error opens Get Help by itself (GetHelpView.swift) instead of the
+    /// library's OK alert, with the error's words in the report. False when Get Help or its
+    /// offer is off, or the game is not known: the alert shows as before.
+    private func getHelpInstead(_ words: String, entry: LibraryEntry?) -> Bool {
+        guard let entry else { return false }
+        return GetHelpCenter.launchError(title: entry.title, windowsPath: entry.windowsPath, error: words, onStartScreen: false)
     }
     /// Both flags change in one transaction without animation: the animated
     /// removal of a scrolling view with live content could leave the starting
@@ -2048,7 +2059,7 @@ final class LibraryModel: ObservableObject {
     private func finish() {
         if sawProcess, let next = steamRunRequest() { restartNotice = next }
         else if let title = poolAutoTitle { error = JITPoolAuto.message(title) }
-        else if sawProcess, let report = exitReport() { error = report }
+        else if sawProcess, let report = exitReport() { if !getHelpInstead(report, entry: activeEntry) { error = report } }
         poolAutoTitle = nil
         timer?.invalidate(); timer = nil
         saveCurrentProfile()
@@ -3629,7 +3640,7 @@ struct LibraryView: View {
         // Signing that runs out: the refresh, and the offer when it could not run (SigningRefresh.swift).
         .modifier(SigningRefreshOffer())
         // (get-help) After a game stopped by itself: "<game> Stopped. Get Help?" (GetHelpView.swift).
-        .modifier(GetHelpOffer())
+        .modifier(GetHelpOffer(play: play))
         // A setup opened from Files, a chat or a madeira://setup link (GameSetupShare.swift).
         .modifier(GameSetupInboxPresenter())
         .fullScreenCover(isPresented: $onboarding.presented) { OnboardingView() }
@@ -5061,8 +5072,8 @@ struct LibraryDetail: View {
             }
             // (get-help) Get Help from Claude is in the Get Help sheet's "Still stuck?" now (GetHelpView.swift),
             // so the game page has one help button (Cameron, Nov 7). Settings › Diagnostics keeps its own.
-            // LogsView.swift: the summary, last game log, this run's log and madeira.cfg in one scrubbed .zip.
-            ShareLogsButton()
+            // LogsView.swift (get-help-auto): one scrubbed "<game> log.txt", Get Help's short report.
+            ShareLogsButton(entry: entry)
             Button("Reset to Recommended", systemImage: "arrow.counterclockwise") { confirmReset = true }
                 .confirmationDialog(GameRecommendations.question(recommended, desktop: entry.desktop == true),
                                     isPresented: $confirmReset, titleVisibility: .visible) {
@@ -6322,6 +6333,9 @@ struct LibraryHUD: View {
             .preferredColorScheme(.dark)
         }.ignoresSafeArea()
         .onAppear { model.saveCurrentProfile() }
+        // (get-help-auto) Get Help over the starting screen: by itself a second after "Madeira Dock
+        // stopped", or from its Get Help button; closing it goes back to the library.
+        .modifier(GetHelpStartScreen())
         .onChange(of: model.menu) { _, open in
             LibraryController.shared.configure(enabled: model.enabled, ownsInput: open)
             if !open { bindsPage = false; assistPage = false }
@@ -6402,6 +6416,7 @@ struct LibraryHUD: View {
                 // start runs and once the Dock stopped, and goes back to the library; while a Dock start
                 // holds the desktop back, Show desktop reveals it.
                 HStack(spacing: 14) {
+                    launchGetHelp(entry)
                     if model.current != nil {
                         launchGlyph(L("Close session"), "stop.circle") { model.stopStartToLibrary() }
                     }
@@ -6453,6 +6468,7 @@ struct LibraryHUD: View {
                     .modifier(LaunchEntrance(visible: launchVisible, step: 1, rise: CGSize(width: 22, height: 0), still: curtained))
                 launchWideStatus.modifier(LaunchEntrance(visible: launchVisible, step: 2, rise: CGSize(width: 22, height: 0), still: curtained))
                 HStack(spacing: 12) {
+                    launchGetHelp(entry)
                     if model.current != nil {
                         launchGlyph(L("Close session"), "stop.circle") { model.stopStartToLibrary() }
                     }
@@ -6514,6 +6530,21 @@ struct LibraryHUD: View {
                         .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.4))
                 }
             }
+        }
+    }
+    /// (get-help-auto) Once the Dock stopped: a big blue Get Help button first in the control
+    /// row, with words (the other buttons are glyphs), for the sheet that also opens by itself.
+    @ViewBuilder private func launchGetHelp(_ entry: LibraryEntry) -> some View {
+        if dockStart.failure != nil && GetHelp.enabled {
+            Button {
+                GetHelpCenter.shared.openOnStartScreen(entry, error: dockStart.failure)
+            } label: {
+                Label("Get Help", systemImage: "lifepreserver")
+                    .font(.system(size: 17, weight: .bold))
+                    .padding(.horizontal, 20).frame(height: 46)
+                    .background(Capsule().fill(Color.accentColor))
+            }
+            .buttonStyle(.plain).foregroundStyle(.white)
         }
     }
     /// A round glyph button for the starting screen's control row.
