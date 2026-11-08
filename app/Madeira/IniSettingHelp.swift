@@ -654,6 +654,57 @@ enum IniSettingHelp {
     vr-enabled | VR | 0 off.
     single-instance | One copy only | Stops a second copy of the game from starting.
     scripting-runtime-version | Script runtime | Which .NET version the game's scripts use. Leave it as it is.
+    # Unity: registry options (Settings files › Unity game options); the _h number is left out
+    Screenmanager Resolution Width | Width | The game's width in pixels, used at its next start.
+    Screenmanager Resolution Height | Height | The game's height in pixels, used at its next start.
+    Screenmanager Fullscreen mode | Window mode | 0 is exclusive full screen, 1 a full screen window, 2 a maximized window, 3 a window.
+    Screenmanager Is Fullscreen mode | Full screen | 1 is full screen, 0 a window. Older Unity games use this one.
+    Screenmanager Resolution Use Native | Use the screen's own size | 1 uses the screen's size and leaves out the width and height here.
+    Screenmanager Resolution Window Width | Window width | The width in pixels when the game is in a window.
+    Screenmanager Resolution Window Height | Window height | The height in pixels when the game is in a window.
+    Screenmanager Window Position X | Window left edge | Where the window starts from the left, in pixels.
+    Screenmanager Window Position Y | Window top edge | Where the window starts from the top, in pixels.
+    UnityGraphicsQuality | Quality level | Which of the game's quality levels it uses. 0 is the lowest; how many there are depends on the game. Lower is faster.
+    UnitySelectMonitor | Monitor | Which monitor the game uses. Leave it as it is.
+    unity.player_sessionid | Session number | Unity's own record of the last play session. Leave it as it is.
+    unity.player_session_count | Times played | How many times the game started. Unity's own count; changing it does nothing useful.
+    unity.cloud_userid | Unity user id | Unity's own id for this copy of the game. Leave it as it is.
+    # GTA V: Documents/Rockstar Games/GTA V/settings.xml
+    [graphics]Tessellation | Tessellation | Extra detail on surfaces like trees and rocks. 0 is off; higher looks better and is slower.
+    [graphics]LodScale | Detail distance | How far away detailed models are kept. Lower is faster.
+    [graphics]PedLodBias | People detail distance | How far away people keep their detail. Lower is faster.
+    [graphics]VehicleLodBias | Car detail distance | How far away cars keep their detail. Lower is faster.
+    [graphics]ShadowQuality | Shadow quality | The lowest is 0 in GTA V and kSettingLevel_Low in RDR2. Higher is sharper and slower.
+    [graphics]ReflectionQuality | Reflection quality | 0 is the lowest. Higher looks better and is slower.
+    [graphics]ReflectionMSAA | Reflection anti-aliasing | 0 is off. Higher smooths edges in reflections and is slower.
+    [graphics]SSAO | Ambient occlusion | Soft shadows where things meet. 0 is off; higher is slower.
+    [graphics]AnisotropicFiltering | Texture sharpness at an angle | Higher looks sharper on roads and floors; lower is a little faster.
+    [graphics]MSAA | Anti-aliasing (MSAA) | 0 is off. Higher smooths edges and costs a lot of speed.
+    [graphics]FXAA | FXAA | 1 is on, 0 off. Cheap edge smoothing.
+    [graphics]TXAA | TXAA | 1 is on, 0 off. Needs MSAA on.
+    [graphics]TextureQuality | Texture quality | In GTA V 0 is normal, 1 high, 2 very high; in RDR2 it is a level like kSettingLevel_Medium. Lower uses less graphics memory.
+    [graphics]ShaderQuality | Shader quality | 0 is the lowest. Higher looks better and is slower.
+    [graphics]ParticleQuality | Particle quality | Smoke, fire and sparks. The lowest is 0 in GTA V and kSettingLevel_Low in RDR2; higher is slower.
+    [graphics]WaterQuality | Water quality | The lowest is 0 in GTA V and kSettingLevel_Low in RDR2. Higher is slower.
+    [graphics]GrassQuality | Grass quality | 0 is the lowest. Grass is one of the slowest settings; keep it low.
+    [graphics]PostFX | Post effects | Bloom and similar effects. 0 is the lowest; higher is slower.
+    [graphics]DoF | Depth of field | 1 blurs things out of focus, 0 off.
+    [graphics]MotionBlurStrength | Motion blur | 0.0 is off, 1.0 the most.
+    [graphics]CityDensity | Population density | 0.0 to 1.0. Lower has fewer people and cars, and is faster.
+    [graphics]PedVarietyMultiplier | People variety | 0.0 to 1.0. Lower uses fewer kinds of people and less memory.
+    [graphics]VehicleVarietyMultiplier | Car variety | 0.0 to 1.0. Lower uses fewer kinds of cars and less memory.
+    [graphics]DX_Version | DirectX version | Which DirectX the game uses. Leave it as it is unless the game will not start.
+    [video]ScreenWidth | Width | The game's width in pixels.
+    [video]ScreenHeight | Height | The game's height in pixels.
+    [video]RefreshRate | Refresh rate | The screen's refresh rate the game asks for, like 60.
+    [video]Windowed | Window mode | 0 is full screen. In GTA V, 1 is a window and 2 a borderless window.
+    [video]VSync | Vertical sync | 0 is off. On stops tearing and can add a little delay.
+    [video]PauseOnFocusLoss | Pause when away | 1 pauses the game when it is not in front.
+    [video]AspectRatio | Aspect ratio | 0 is automatic.
+    # Red Dead Redemption 2: Documents/Rockstar Games/Red Dead Redemption 2/Settings/system.xml
+    [advancedGraphics]API | Graphics API | kSettingAPI_Vulkan or kSettingAPI_DX12. If the game will not start, try the other one.
+    [graphics]lightingQuality | Lighting quality | A level, like kSettingLevel_Medium. Lower is faster.
+    [graphics]volumetricsQuality | Fog and light rays quality | A level, like kSettingLevel_Medium. One of the slowest settings; keep it low.
     # RPG Maker XP, VX and VX Ace: Game.ini [Game]
     [Game]Library | Engine library | The RPG Maker file the game runs on (like RGSS104E.dll). Leave it as it is.
     [Game]Scripts | Scripts file | Where the game's scripts are. Leave it as it is.

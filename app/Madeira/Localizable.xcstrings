@@ -921,42 +921,42 @@
         }
       }
     },
-    "A game's own settings files, like Fallout.ini, Engine.ini or autoexec.cfg. Changes are saved into the file; close the game first. Swipe left to take a file off this list (the file stays).": {
+    "A game's own settings files, like Fallout.ini, Engine.ini, autoexec.cfg or settings.xml. Changes are saved into the file; close the game first. Swipe left to take a file off this list (the file stays).": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Die eigenen Einstellungsdateien eines Spiels, etwa Fallout.ini, Engine.ini oder autoexec.cfg. Änderungen werden in die Datei gespeichert; schließe das Spiel vorher. Wische nach links, um eine Datei von der Liste zu nehmen (die Datei bleibt)."
+            "value": "Die eigenen Einstellungsdateien eines Spiels, etwa Fallout.ini, Engine.ini, autoexec.cfg oder settings.xml. Änderungen werden in die Datei gespeichert; schließe das Spiel vorher. Wische nach links, um eine Datei von der Liste zu nehmen (die Datei bleibt)."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Los archivos de ajustes propios de un juego, como Fallout.ini, Engine.ini o autoexec.cfg. Los cambios se guardan en el archivo; cierra el juego antes. Desliza a la izquierda para quitar un archivo de esta lista (el archivo se queda)."
+            "value": "Los archivos de ajustes propios de un juego, como Fallout.ini, Engine.ini, autoexec.cfg o settings.xml. Los cambios se guardan en el archivo; cierra el juego antes. Desliza a la izquierda para quitar un archivo de esta lista (el archivo se queda)."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fallout.ini, Engine.ini나 autoexec.cfg 같은 게임 자체 설정 파일입니다. 변경 사항은 파일에 저장되므로 먼저 게임을 닫으세요. 왼쪽으로 쓸어 넘기면 이 목록에서 파일을 뺍니다(파일은 그대로 남습니다)."
+            "value": "Fallout.ini, Engine.ini, autoexec.cfg나 settings.xml 같은 게임 자체 설정 파일입니다. 변경 사항은 파일에 저장되므로 먼저 게임을 닫으세요. 왼쪽으로 쓸어 넘기면 이 목록에서 파일을 뺍니다(파일은 그대로 남습니다)."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Os arquivos de configuração do próprio jogo, como Fallout.ini, Engine.ini ou autoexec.cfg. As alterações são salvas no arquivo; feche o jogo antes. Deslize para a esquerda para tirar um arquivo da lista (o arquivo fica)."
+            "value": "Os arquivos de configuração do próprio jogo, como Fallout.ini, Engine.ini, autoexec.cfg ou settings.xml. As alterações são salvas no arquivo; feche o jogo antes. Deslize para a esquerda para tirar um arquivo da lista (o arquivo fica)."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Собственные файлы настроек игры, например Fallout.ini, Engine.ini или autoexec.cfg. Изменения сохраняются в файл; сначала закройте игру. Смахните влево, чтобы убрать файл из списка (файл останется)."
+            "value": "Собственные файлы настроек игры, например Fallout.ini, Engine.ini, autoexec.cfg или settings.xml. Изменения сохраняются в файл; сначала закройте игру. Смахните влево, чтобы убрать файл из списка (файл останется)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "游戏自带的设置文件，例如 Fallout.ini, Engine.ini 或 autoexec.cfg。改动会直接写入文件；请先关闭游戏。向左轻扫可把文件移出列表（文件本身保留）。"
+            "value": "游戏自带的设置文件，例如 Fallout.ini, Engine.ini, autoexec.cfg 或 settings.xml。改动会直接写入文件；请先关闭游戏。向左轻扫可把文件移出列表（文件本身保留）。"
           }
         }
       }
@@ -32437,6 +32437,286 @@
           "stringUnit": {
             "state": "translated",
             "value": "游戏的文件夹中还没有设置文件（.ini 或 .cfg）。游戏通常会在第一次运行时创建这些文件。"
+          }
+        }
+      }
+    },
+    "Unity game options": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unity-Spieloptionen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opciones del juego Unity"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unity 게임 옵션"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opções do jogo Unity"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Параметры игры Unity"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unity 游戏选项"
+          }
+        }
+      }
+    },
+    "Resolution, window mode, quality and the game's own options, which Unity games keep in the registry instead of a file.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auflösung, Fenstermodus, Qualität und die eigenen Optionen des Spiels, die Unity-Spiele in der Registry statt in einer Datei speichern."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resolución, modo de ventana, calidad y las opciones propias del juego, que los juegos Unity guardan en el registro en vez de en un archivo."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "해상도, 창 모드, 품질과 게임 자체 옵션입니다. Unity 게임은 이를 파일 대신 레지스트리에 저장합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resolução, modo de janela, qualidade e as opções do próprio jogo, que os jogos Unity guardam no registro em vez de um arquivo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разрешение, режим окна, качество и собственные параметры игры, которые игры на Unity хранят в реестре, а не в файле."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分辨率、窗口模式、画质以及游戏自己的选项。Unity 游戏把它们存在注册表里，而不是文件里。"
+          }
+        }
+      }
+    },
+    "A value like kSettingLevel_High is a level: kSettingLevel_Low, kSettingLevel_Medium, kSettingLevel_High or kSettingLevel_Ultra. Type it exactly, or the game may reset the file.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein Wert wie kSettingLevel_High ist eine Stufe: kSettingLevel_Low, kSettingLevel_Medium, kSettingLevel_High oder kSettingLevel_Ultra. Gib ihn genau so ein, sonst setzt das Spiel die Datei vielleicht zurück."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un valor como kSettingLevel_High es un nivel: kSettingLevel_Low, kSettingLevel_Medium, kSettingLevel_High o kSettingLevel_Ultra. Escríbelo exactamente así o el juego puede restablecer el archivo."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "kSettingLevel_High 같은 값은 단계입니다: kSettingLevel_Low, kSettingLevel_Medium, kSettingLevel_High, kSettingLevel_Ultra. 정확히 입력하세요. 그렇지 않으면 게임이 파일을 초기화할 수 있습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Um valor como kSettingLevel_High é um nível: kSettingLevel_Low, kSettingLevel_Medium, kSettingLevel_High ou kSettingLevel_Ultra. Digite exatamente assim, ou o jogo pode redefinir o arquivo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Значение вроде kSettingLevel_High — это уровень: kSettingLevel_Low, kSettingLevel_Medium, kSettingLevel_High или kSettingLevel_Ultra. Вводите его точно, иначе игра может сбросить файл."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "像 kSettingLevel_High 这样的值是一个等级：kSettingLevel_Low、kSettingLevel_Medium、kSettingLevel_High 或 kSettingLevel_Ultra。请准确输入，否则游戏可能会重置该文件。"
+          }
+        }
+      }
+    },
+    "Saved. The game uses it the next time it starts.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gespeichert. Das Spiel nutzt es beim nächsten Start."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardado. El juego lo usará la próxima vez que se inicie."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장했습니다. 게임을 다음에 시작할 때 적용됩니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salvo. O jogo usa na próxima vez que iniciar."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранено. Игра применит это при следующем запуске."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存。游戏下次启动时生效。"
+          }
+        }
+      }
+    },
+    "This game has not saved any options yet. Start it once, change a setting in its menu, quit, and come back.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieses Spiel hat noch keine Optionen gespeichert. Starte es einmal, ändere eine Einstellung im Menü, beende es und komm zurück."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este juego aún no ha guardado opciones. Inícialo una vez, cambia un ajuste en su menú, sal y vuelve."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 게임은 아직 옵션을 저장하지 않았습니다. 한 번 실행해 메뉴에서 설정을 바꾸고, 종료한 뒤 다시 오세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este jogo ainda não salvou opções. Inicie uma vez, mude um ajuste no menu dele, saia e volte."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта игра ещё не сохраняла параметры. Запустите её, измените настройку в меню, выйдите и вернитесь."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个游戏还没有保存任何选项。先启动一次，在菜单里改一项设置，退出后再回来。"
+          }
+        }
+      }
+    },
+    "Unity keeps these in the registry instead of a file. Close the game before saving.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unity speichert diese in der Registry statt in einer Datei. Schließe das Spiel vor dem Speichern."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unity guarda esto en el registro en vez de en un archivo. Cierra el juego antes de guardar."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unity는 이 값을 파일 대신 레지스트리에 저장합니다. 저장하기 전에 게임을 닫으세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Unity guarda isto no registro em vez de um arquivo. Feche o jogo antes de salvar."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unity хранит это в реестре, а не в файле. Закройте игру перед сохранением."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unity 把这些存在注册表里，而不是文件里。保存前请关闭游戏。"
+          }
+        }
+      }
+    },
+    "Game": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spiel"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Juego"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "게임"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jogo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Игра"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "游戏"
           }
         }
       }

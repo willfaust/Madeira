@@ -190,6 +190,7 @@
 		A1000914 /* LibraryPrefs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000914 /* LibraryPrefs.swift */; };
 		A1000990 /* GameIniFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000990 /* GameIniFiles.swift */; };
 		A1E1A001 /* IniSettingHelp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2E1A001 /* IniSettingHelp.swift */; };
+		A1E1A003 /* UnityPlayerPrefs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2E1A003 /* UnityPlayerPrefs.swift */; };
 		B1E1A002 /* game-config-folders.txt in Resources */ = {isa = PBXBuildFile; fileRef = B2E1A002 /* game-config-folders.txt */; };
 		A1009C01 /* GameSetupShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2009C01 /* GameSetupShare.swift */; };
 		A1009C04 /* SteamAchievements.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2009C04 /* SteamAchievements.swift */; };
@@ -493,6 +494,7 @@
 		A2000914 /* LibraryPrefs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryPrefs.swift; sourceTree = "<group>"; };
 		A2000990 /* GameIniFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameIniFiles.swift; sourceTree = "<group>"; };
 		A2E1A001 /* IniSettingHelp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IniSettingHelp.swift; sourceTree = "<group>"; };
+		A2E1A003 /* UnityPlayerPrefs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnityPlayerPrefs.swift; sourceTree = "<group>"; };
 		B2E1A002 /* game-config-folders.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "game-config-folders.txt"; sourceTree = "<group>"; };
 		A2009C01 /* GameSetupShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameSetupShare.swift; sourceTree = "<group>"; };
 		A2009C04 /* SteamAchievements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SteamAchievements.swift; sourceTree = "<group>"; };
@@ -743,6 +745,7 @@
 				A2000914 /* LibraryPrefs.swift */,
 				A2000990 /* GameIniFiles.swift */,
 				A2E1A001 /* IniSettingHelp.swift */,
+				A2E1A003 /* UnityPlayerPrefs.swift */,
 				B2E1A002 /* game-config-folders.txt */,
 				A2009C01 /* GameSetupShare.swift */,
 				A2009C04 /* SteamAchievements.swift */,
@@ -1219,6 +1222,7 @@
 				A1009C01 /* GameSetupShare.swift in Sources */,
 				A1009C04 /* SteamAchievements.swift in Sources */,
 				A100CA04 /* LogsView.swift in Sources */,
+				A1E1A003 /* UnityPlayerPrefs.swift in Sources */,
 				A100CA01 /* ClaudeHelp.swift in Sources */,
 				A100CA02 /* PrivacyScrub.swift in Sources */,
 				A1000208 /* GameProfiles.swift in Sources */,

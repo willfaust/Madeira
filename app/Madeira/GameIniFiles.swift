@@ -20,7 +20,10 @@ import UniformTypeIdentifiers
 /// An .ini or .cfg file's text, its settings found by line. Setting a value
 /// rewrites that value only; every other byte stays as it was. A .cfg file
 /// (`cfgLines`) can also have Source and id Tech lines: `name value`,
-/// `name "value"`, `seta name "value"`, with // comments.
+/// `name "value"`, `seta name "value"`, with // comments. An XML settings file
+/// (`xml`: GTA V's settings.xml, RDR2's system.xml) has one setting per line,
+/// `<Name value="1" />` or `<name>kSettingLevel_High</name>`, its sections the
+/// elements around them.
 struct IniDocument: Equatable {
     struct Setting: Equatable, Identifiable {
         let line: Int
@@ -36,9 +39,11 @@ struct IniDocument: Equatable {
     let newline: String
     let endsWithNewline: Bool
     let cfgLines: Bool
+    let xml: Bool
 
-    init(text: String, cfgLines: Bool = false) {
+    init(text: String, cfgLines: Bool = false, xml: Bool = false) {
         self.cfgLines = cfgLines
+        self.xml = xml
         // Swift reads "\r\n" as one Character, so the ends are checked by scalar.
         newline = text.range(of: "\r\n") != nil ? "\r\n" : "\n"
         let scalars = text.unicodeScalars
@@ -50,6 +55,7 @@ struct IniDocument: Equatable {
         }
         lines = body.isEmpty && endsWithNewline ? [] : body.components(separatedBy: newline)
         settings = []
+        if xml { readXML(); return }
         var section = ""
         for (i, raw) in lines.enumerated() {
             let line = raw.trimmingCharacters(in: .whitespaces)
@@ -62,6 +68,63 @@ struct IniDocument: Equatable {
             guard let parts = Self.split(raw, cfgLines: cfgLines) else { continue }
             settings.append(Setting(line: i, section: section, key: parts.key, value: parts.value))
         }
+    }
+
+    /// One element per line: a setting is `<Name value="X" />` or `<Name>X</Name>`;
+    /// an element opened alone on its line is a section until it closes. The root
+    /// element is not part of a section's name ("graphics", "video › hdr").
+    private mutating func readXML() {
+        var open: [String] = []
+        var comment = false
+        for (i, raw) in lines.enumerated() {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if comment { if line.contains("-->") { comment = false }; continue }
+            if line.hasPrefix("<!--") { comment = !line.contains("-->"); continue }
+            guard line.hasPrefix("<"), !line.hasPrefix("<?"), !line.hasPrefix("<!") else { continue }
+            if let parts = Self.splitXML(raw) {
+                settings.append(Setting(line: i, section: open.dropFirst().joined(separator: " › "), key: parts.key, value: parts.value))
+            } else if line.hasPrefix("</") {
+                if !open.isEmpty { open.removeLast() }
+            } else if !line.hasSuffix("/>"), !line.contains("</"), let name = Self.xmlName(line) {
+                open.append(name)
+            }
+        }
+    }
+
+    /// "<graphics>" or "<Settings version=\"2\">" -> the element's name.
+    private static func xmlName(_ line: String) -> String? {
+        guard line.hasPrefix("<") else { return nil }
+        let name = line.dropFirst().prefix { !" \t/>".contains($0) }
+        return name.isEmpty ? nil : String(name)
+    }
+
+    /// `<ScreenWidth value="1920" />` or `<textureQuality>kSettingLevel_High</textureQuality>`.
+    static func splitXML(_ raw: String) -> Parts? {
+        guard let lt = raw.firstIndex(of: "<"), raw[lt...].dropFirst().first.map({ $0 != "/" && $0 != "?" && $0 != "!" }) == true,
+              let name = xmlName(String(raw[lt...])) else { return nil }
+        let rest = raw[lt...]
+        if let close = rest.range(of: "/>"), let attr = rest.range(of: " value=\""), attr.upperBound <= close.lowerBound,
+           let end = rest[attr.upperBound...].firstIndex(of: "\""), end < close.lowerBound {
+            let range = attr.upperBound..<end
+            return Parts(key: name, value: xmlUnescape(String(raw[range])), range: range, quoted: true, spaced: false, command: "")
+        }
+        guard let gt = rest.firstIndex(of: ">"), raw[raw.index(before: gt)] != "/",
+              let closing = rest.range(of: "</" + name + ">"), gt < closing.lowerBound else { return nil }
+        let range = raw.index(after: gt)..<closing.lowerBound
+        guard !raw[range].contains("<") else { return nil }
+        return Parts(key: name, value: xmlUnescape(String(raw[range])), range: range, quoted: false, spaced: false, command: "")
+    }
+
+    static func xmlUnescape(_ s: String) -> String {
+        guard s.contains("&") else { return s }
+        return s.replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&amp;", with: "&")
+    }
+
+    static func xmlEscape(_ s: String) -> String {
+        s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
     }
 
     /// Where a line's value is. `range` leaves out quotes around the whole value.
@@ -163,11 +226,12 @@ struct IniDocument: Equatable {
     /// emptied value drops the spaces after it). A `name value` line gets quotes
     /// when the new value has a space.
     mutating func set(line: Int, to value: String) {
-        guard let i = settings.firstIndex(where: { $0.line == line }), let parts = Self.split(lines[line], cfgLines: cfgLines) else { return }
+        guard let i = settings.firstIndex(where: { $0.line == line }),
+              let parts = xml ? Self.splitXML(lines[line]) : Self.split(lines[line], cfgLines: cfgLines) else { return }
         var raw = lines[line]
-        let written = parts.spaced && !parts.quoted && value.contains(" ") ? "\"" + value + "\"" : value
+        let written = xml ? Self.xmlEscape(value) : parts.spaced && !parts.quoted && value.contains(" ") ? "\"" + value + "\"" : value
         raw.replaceSubrange(parts.range, with: written)
-        if value.isEmpty && !parts.quoted {
+        if value.isEmpty && !parts.quoted && !xml {
             while let last = raw.last, last == " " || last == "\t" { raw.removeLast() }
         }
         lines[line] = raw
@@ -183,9 +247,11 @@ struct IniDocument: Equatable {
     /// header when it has none; a section the file lacks is made at the end. ""
     /// is the top of the file, before any [section]. Written the way the file's
     /// first setting is ("a=1" or "a = 1"). A key the section already has gets
-    /// the new value instead. Returns the setting's line.
+    /// the new value instead. Returns the setting's line; -1 for an XML file,
+    /// where settings are not added.
     @discardableResult
     mutating func add(section: String, key: String, value: String) -> Int {
+        guard !xml else { return -1 }
         let section = section.trimmingCharacters(in: CharacterSet(charactersIn: "[] \t"))
         let wasEmpty = lines.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty }
         if wasEmpty { lines = [] }
@@ -305,14 +371,21 @@ enum GameIniFiles {
     }
 
     /// A file the editor opens: .ini, .cfg (Source, id Tech, CryEngine, Godot's
-    /// override.cfg) and Unity's boot.config.
-    static func isSettingsFile(_ name: String) -> Bool {
+    /// override.cfg), Unity's boot.config, and an .xml named like a settings file
+    /// (GTA V's settings.xml, RDR2's system.xml). `anyXML`: every .xml, for a file
+    /// the list of where games keep their settings points to.
+    static func isSettingsFile(_ name: String, anyXML: Bool = false) -> Bool {
         let lower = (name as NSString).lastPathComponent.lowercased()
+        if lower.hasSuffix(".xml") {
+            return anyXML || lower == "system.xml" || ["setting", "config", "option", "prefs"].contains { lower.contains($0) }
+        }
         return lower.hasSuffix(".ini") || lower.hasSuffix(".cfg") || lower == "boot.config"
     }
 
     /// .cfg files may have `name value` lines.
     static func isCfg(_ name: String) -> Bool { name.lowercased().hasSuffix(".cfg") }
+
+    static func isXML(_ name: String) -> Bool { name.lowercased().hasSuffix(".xml") }
 
     /// The settings files a game is likely to use, under drive_c: its own folder (five
     /// levels down) and every user's Documents/My Games. At most `limit`.
@@ -334,8 +407,10 @@ enum GameIniFiles {
         }
         let users = drive.appendingPathComponent("users", isDirectory: true)
         for user in ((try? FileManager.default.contentsOfDirectory(atPath: users.path)) ?? []).sorted() {
-            let games = users.appendingPathComponent(user).appendingPathComponent("Documents/My Games", isDirectory: true)
-            if FileManager.default.fileExists(atPath: games.path) { scan(games, depth: 3) }
+            for place in ["Documents/My Games", "Documents/Rockstar Games"] {
+                let games = users.appendingPathComponent(user).appendingPathComponent(place, isDirectory: true)
+                if FileManager.default.fileExists(atPath: games.path) { scan(games, depth: 3) }
+            }
         }
         if !gameFolder.isEmpty { scan(drive.appendingPathComponent(gameFolder, isDirectory: true), depth: 5) }
         return found
@@ -494,14 +569,14 @@ enum GameConfigFolders {
                 let full = drive.appendingPathComponent(path).path
                 guard fm.fileExists(atPath: full, isDirectory: &isDirectory) else { continue }
                 if !isDirectory.boolValue {
-                    if GameIniFiles.isSettingsFile(path) { add(path) }
+                    if GameIniFiles.isSettingsFile(path, anyXML: true) { add(path) }
                     continue
                 }
                 guard let walker = fm.enumerator(atPath: full) else { continue }
                 var inis: [String] = []
                 while let inside = walker.nextObject() as? String {
                     if inside.split(separator: "/").count > 3 { walker.skipDescendants(); continue }
-                    if GameIniFiles.isSettingsFile(inside) { inis.append(inside) }
+                    if GameIniFiles.isSettingsFile(inside, anyXML: inside.split(separator: "/").count == 1) { inis.append(inside) }
                 }
                 for inside in inis.sorted(by: { $0.lowercased() < $1.lowercased() }) { add(path + "/" + inside) }
             }
@@ -569,8 +644,20 @@ struct GameIniFilesSection: View {
     let windowsPath: String
     let gameFolder: String
     @State private var files: [String] = []
+    @State private var unity = false
 
     var body: some View {
+        if unity {
+            Section {
+                NavigationLink {
+                    UnityOptionsPage(gameFolder: gameFolder)
+                } label: {
+                    Label("Unity game options", systemImage: "slider.horizontal.3")
+                }
+            } footer: {
+                Text("Resolution, window mode, quality and the game's own options, which Unity games keep in the registry instead of a file.")
+            }
+        }
         Section {
             ForEach(files, id: \.self) { file in
                 NavigationLink {
@@ -605,9 +692,12 @@ struct GameIniFilesSection: View {
                 Label("Import settings file", systemImage: "square.and.arrow.down")
             }
         } footer: {
-            Text("A game's own settings files, like Fallout.ini, Engine.ini or autoexec.cfg. Changes are saved into the file; close the game first. Swipe left to take a file off this list (the file stays).")
+            Text("A game's own settings files, like Fallout.ini, Engine.ini, autoexec.cfg or settings.xml. Changes are saved into the file; close the game first. Swipe left to take a file off this list (the file stays).")
         }
-        .onAppear { files = GameIniFiles.files(windowsPath) }
+        .onAppear {
+            files = GameIniFiles.files(windowsPath)
+            unity = !gameFolder.isEmpty && UnityPlayerPrefs.isUnity(gameFolder: LibraryModel.drive.appendingPathComponent(gameFolder, isDirectory: true))
+        }
     }
 }
 
@@ -839,15 +929,18 @@ struct IniFileEditor: View {
             if let error { Section { Text(error).foregroundStyle(.red) } }
             if let document {
                 if document.settings.isEmpty { Section { Text("This file has no settings (key = value lines).").foregroundStyle(.secondary) } }
+                if document.xml, document.settings.contains(where: { $0.value.hasPrefix("kSettingLevel_") }) {
+                    Section { Text("A value like kSettingLevel_High is a level: kSettingLevel_Low, kSettingLevel_Medium, kSettingLevel_High or kSettingLevel_Ultra. Type it exactly, or the game may reset the file.").font(.caption).foregroundStyle(.secondary) }
+                }
                 ForEach(document.sections, id: \.name) { group in
                     let rows = query.isEmpty ? group.settings : group.settings.filter { matches($0, group.name) }
                     if !rows.isEmpty {
-                        Section(group.name.isEmpty ? "Settings" : "[\(group.name)]") {
+                        Section(group.name.isEmpty ? "Settings" : document.xml ? group.name : "[\(group.name)]") {
                             ForEach(rows) { setting in row(setting) }
                         }
                     }
                 }
-                Section {
+                if !document.xml { Section {
                     NavigationLink {
                         IniSettingAdd(sections: document.sections.map { $0.name }, fileName: title) { section, key, value in
                             self.document?.add(section: section, key: key, value: value)
@@ -856,7 +949,7 @@ struct IniFileEditor: View {
                     } label: {
                         Label("Add setting", systemImage: "plus")
                     }
-                }
+                } }
             } else if error == nil {
                 ProgressView()
             }
@@ -872,7 +965,7 @@ struct IniFileEditor: View {
             Button("OK") {}
         } message: { setting in
             let help = IniSettingHelp.info(key: setting.key, section: setting.section, value: setting.value)
-            let place = setting.key + (setting.section.isEmpty ? "" : " in [\(setting.section)]")
+            let place = setting.key + (setting.section.isEmpty ? "" : GameIniFiles.isXML(file) ? " in \(setting.section)" : " in [\(setting.section)]")
             Text(help.text + "\n\n" + place)
         }
     }
@@ -933,7 +1026,7 @@ struct IniFileEditor: View {
             return
         }
         original = data; encoding = decoded
-        document = IniDocument(text: decoded.text, cfgLines: GameIniFiles.isCfg(file))
+        document = IniDocument(text: decoded.text, cfgLines: GameIniFiles.isCfg(file), xml: GameIniFiles.isXML(file))
         changed = false
         if let saved = GameIniFiles.savedFingerprint(file), saved != GameIniFiles.fingerprint(data) {
             note = "The game changed this file after it was last saved here. Check your changes are still set."
