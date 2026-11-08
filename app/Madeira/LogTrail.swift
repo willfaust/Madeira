@@ -373,6 +373,10 @@ enum LogTrail {
         if let error = fields["last-error"] { words += "; last error: \(error)" }
         LogStore.shared.log(words, level: .error)
         LogRuns.previousRun(String(words.dropFirst("[last-run] ".count)))
+        // (get-help) Not after the background: iOS ending it there, or a swipe, is no game problem.
+        if fields["background"] == nil, let game = fields["game"] {
+            GetHelpCenter.stopped(title: game, windowsPath: fields["path"], why: "Madeira closed while it ran")
+        }
     }
 
     /// Play in the library (ContentView.launchLibraryEntry): the clock starts.
@@ -502,6 +506,12 @@ enum LogTrail {
         if let error { line += " | last error: \(error)" }
         LogStore.shared.log(line, level: why == "it closed by itself" && code.hasPrefix("exit code 0") ? .info : .error)
         LogRuns.ended(why + ", " + code + (dock.map { ", Madeira Dock result \($0)" } ?? "") + (crash.map { ", Wine: \($0)" } ?? ""), seconds: total)
+        // (get-help) The game stopped by itself: a Windows error, an exit code other than 0, or no
+        // window at all. Not when the player quit or stopped it (reason).
+        if reason == nil, code.hasPrefix("Windows error") || (code.hasPrefix("exit code ") && !code.hasPrefix("exit code 0"))
+            || why == "it stopped before its window showed" {
+            GetHelpCenter.stopped(title: title, windowsPath: windowsPath, why: "\(why); \(code)")
+        }
     }
 
     // MARK: Reading the log
