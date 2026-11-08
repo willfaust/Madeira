@@ -308,7 +308,7 @@ struct UnityOptionsPage: View {
         .navigationTitle("Unity game options").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.disabled(edits.isEmpty) } }
         .interactiveDismissDisabled(!edits.isEmpty || focused != nil)   // see IniFileEditor
-        .onAppear { if original == nil { load() } }
+        .task { if original == nil { await load() } }
         .alert(info.map { IniSettingHelp.info(key: $0.title).title ?? $0.title } ?? "",
                isPresented: Binding(get: { info != nil }, set: { if !$0 { info = nil } }), presenting: info) { _ in
             Button("OK") {}
@@ -354,20 +354,30 @@ struct UnityOptionsPage: View {
         }
     }
 
-    private func load() {
-        guard let data = try? Data(contentsOf: registry) else {
+    /// (ini-editor-async) The registry and the game folder are read in the background.
+    private func load() async {
+        let registry = registry
+        let folder = LibraryModel.drive.appendingPathComponent(gameFolder, isDirectory: true)
+        let started = Date()
+        let result = await Task.detached(priority: .userInitiated) { () -> (Data, [String], String?)? in
+            guard let data = try? Data(contentsOf: registry) else { return nil }
+            let text = String(decoding: data, as: UTF8.self)
+            let keys: [String]
+            if let app = UnityPlayerPrefs.appInfo(gameFolder: folder) {
+                keys = [UnityPlayerPrefs.keyName(company: app.company, product: app.product)]
+            } else {
+                keys = UnityPlayerPrefs.unityKeys(in: text)
+            }
+            return (data, keys, keys.first(where: { UnityPlayerPrefs.values(in: text, key: $0) != nil }) ?? keys.first)
+        }.value
+        guard let (data, found, chosen) = result else {
             error = "The Wine registry (user.reg) could not be read. Start any game once, then come back."
             return
         }
+        LogStore.shared.log("[ini] Unity options: registry \(data.count) bytes, \(found.count) key(s) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
         original = data
-        let text = String(decoding: data, as: UTF8.self)
-        let folder = LibraryModel.drive.appendingPathComponent(gameFolder, isDirectory: true)
-        if let app = UnityPlayerPrefs.appInfo(gameFolder: folder) {
-            keys = [UnityPlayerPrefs.keyName(company: app.company, product: app.product)]
-        } else {
-            keys = UnityPlayerPrefs.unityKeys(in: text)
-        }
-        key = keys.first(where: { UnityPlayerPrefs.values(in: text, key: $0) != nil }) ?? keys.first
+        keys = found
+        key = chosen
         read()
     }
 

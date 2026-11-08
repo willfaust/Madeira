@@ -694,9 +694,14 @@ struct GameIniFilesSection: View {
         } footer: {
             Text("A game's own settings files, like Fallout.ini, Engine.ini, autoexec.cfg or settings.xml. Changes are saved into the file; close the game first. Swipe left to take a file off this list (the file stays).")
         }
-        .onAppear {
-            files = GameIniFiles.files(windowsPath)
-            unity = !gameFolder.isEmpty && UnityPlayerPrefs.isUnity(gameFolder: LibraryModel.drive.appendingPathComponent(gameFolder, isDirectory: true))
+        .onAppear { files = GameIniFiles.files(windowsPath) }
+        // (ini-editor-async) A folder check on the drive: not on the main thread.
+        .task {
+            guard !gameFolder.isEmpty else { return }
+            let folder = LibraryModel.drive.appendingPathComponent(gameFolder, isDirectory: true)
+            let started = Date()
+            unity = await Task.detached(priority: .userInitiated) { UnityPlayerPrefs.isUnity(gameFolder: folder) }.value
+            LogStore.shared.log("[ini] Unity check \(Int(Date().timeIntervalSince(started) * 1000)) ms: \(unity)")
         }
     }
 }
@@ -746,9 +751,11 @@ struct IniFilePicker: View {
         .task {
             guard found == nil else { return }
             let folder = gameFolder, drive = LibraryModel.drive
+            let started = Date()
             let lists = await Task.detached(priority: .userInitiated) {
                 (GameConfigFolders.files(drive: drive, gameFolder: folder), GameIniFiles.candidates(drive: drive, gameFolder: folder))
             }.value
+            LogStore.shared.log("[ini] Add settings file: \(lists.0.count) known, \(lists.1.count) found in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
             let own = Set(lists.0.map { $0.lowercased() })
             mine = lists.0
             found = lists.1.filter { !own.contains($0.lowercased()) }
@@ -966,7 +973,7 @@ struct IniFileEditor: View {
         // The game page is a sheet: a drag down while typing or scrolling closed it,
         // edits and all (Cameron, Wave 16: "you can slide out of it really easy").
         .interactiveDismissDisabled(changed || focused != nil)
-        .onAppear { if document == nil { load() } }
+        .task { if document == nil { await load() } }
         .alert(info.map { IniSettingHelp.info(key: $0.key, section: $0.section).title ?? $0.key } ?? "",
                isPresented: Binding(get: { info != nil }, set: { if !$0 { info = nil } }), presenting: info) { _ in
             Button("OK") {}
@@ -1033,13 +1040,25 @@ struct IniFileEditor: View {
         changed = true
     }
 
-    private func load() {
-        guard let data = try? Data(contentsOf: url), let decoded = IniFileText(data: data) else {
+    /// (ini-editor-async, Cameron Nov 8: tapping a file froze the screen) Reads and parses in the
+    /// background; the page shows a spinner meanwhile and the log says how long each step took.
+    private func load() async {
+        let url = url, file = file
+        let started = Date()
+        let result = await Task.detached(priority: .userInitiated) { () -> (Data, IniFileText, IniDocument, Double, Double)? in
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            let read = Date().timeIntervalSince(started)
+            guard let decoded = IniFileText(data: data) else { return nil }
+            let doc = IniDocument(text: decoded.text, cfgLines: GameIniFiles.isCfg(file), xml: GameIniFiles.isXML(file))
+            return (data, decoded, doc, read, Date().timeIntervalSince(started))
+        }.value
+        guard let (data, decoded, doc, read, total) = result else {
             error = "This file could not be read. It may have been moved or deleted."
             return
         }
+        LogStore.shared.log("[ini] opened \((file as NSString).lastPathComponent): \(data.count) bytes, read \(Int(read * 1000)) ms, parsed \(doc.settings.count) settings, total \(Int(total * 1000)) ms")
         original = data; encoding = decoded
-        document = IniDocument(text: decoded.text, cfgLines: GameIniFiles.isCfg(file), xml: GameIniFiles.isXML(file))
+        document = doc
         changed = false
         if let saved = GameIniFiles.savedFingerprint(file), saved != GameIniFiles.fingerprint(data) {
             note = "The game changed this file after it was last saved here. Check your changes are still set."
