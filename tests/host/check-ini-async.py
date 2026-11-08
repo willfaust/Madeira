@@ -14,4 +14,5 @@ check('.task { if document == nil { await load() } }' in ini and 'private func l
 check('[ini] opened' in ini and '[ini] Add settings file:' in ini and '[ini] Unity check' in ini, 'the log says how long each step took')
 check('UnityPlayerPrefs.isUnity(gameFolder: folder) }.value' in ini and 'UnityPlayerPrefs.isUnity(gameFolder: LibraryModel.drive' not in ini, 'the Unity folder check is off the main thread')
 check('.task { if original == nil { await load() } }' in unity and '[ini] Unity options' in unity, 'Unity game options read the registry in the background')
+check('static let maxRows = 300' in ini and 'private func visible(' in ini and 'more settings are not shown' in ini, 'a file with thousands of entries draws at most 300 rows; search reaches the rest')
 sys.exit(1 if fails else 0)

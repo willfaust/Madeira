@@ -943,12 +943,18 @@ struct IniFileEditor: View {
                 if document.xml, document.settings.contains(where: { $0.value.hasPrefix("kSettingLevel_") }) {
                     Section { Text("A value like kSettingLevel_High is a level: kSettingLevel_Low, kSettingLevel_Medium, kSettingLevel_High or kSettingLevel_Ultra. Type it exactly, or the game may reset the file.").font(.caption).foregroundStyle(.secondary) }
                 }
-                ForEach(document.sections, id: \.name) { group in
-                    let rows = query.isEmpty ? group.settings : group.settings.filter { matches($0, group.name) }
-                    if !rows.isEmpty {
-                        Section(group.name.isEmpty ? "Settings" : document.xml ? group.name : "[\(group.name)]") {
-                            ForEach(rows) { setting in row(setting) }
-                        }
+                // (ini-editor-async) A file with thousands of entries (Mono's browscap.ini) made the page
+                // freeze: draw at most maxRows at a time; searching reaches the rest.
+                let shown = visible(document)
+                ForEach(shown.groups, id: \.name) { group in
+                    Section(group.name.isEmpty ? "Settings" : document.xml ? group.name : "[\(group.name)]") {
+                        ForEach(group.rows) { setting in row(setting) }
+                    }
+                }
+                if shown.hidden > 0 {
+                    Section {
+                        Label("\(shown.hidden) more settings are not shown. Use the search box to find one.", systemImage: "magnifyingglass")
+                            .foregroundStyle(.secondary)
                     }
                 }
                 if !document.xml { Section {
@@ -985,6 +991,22 @@ struct IniFileEditor: View {
     }
 
     /// The search finds a setting by its key, its plain name or its section.
+    /// The sections and rows to draw: all that match the search, but at most maxRows rows in all.
+    static let maxRows = 300
+    private func visible(_ document: IniDocument) -> (groups: [(name: String, rows: [IniDocument.Setting])], hidden: Int) {
+        var left = Self.maxRows, hidden = 0
+        var out: [(name: String, rows: [IniDocument.Setting])] = []
+        for group in document.sections {
+            let rows = query.isEmpty ? group.settings : group.settings.filter { matches($0, group.name) }
+            if rows.isEmpty { continue }
+            let take = min(left, rows.count)
+            hidden += rows.count - take
+            left -= take
+            if take > 0 { out.append((group.name, Array(rows.prefix(take)))) }
+        }
+        return (out, hidden)
+    }
+
     private func matches(_ setting: IniDocument.Setting, _ section: String) -> Bool {
         setting.key.localizedCaseInsensitiveContains(query) || section.localizedCaseInsensitiveContains(query) ||
             (IniSettingHelp.known[IniSettingHelp.plainKey(setting.key).lowercased()]?.title.localizedCaseInsensitiveContains(query) ?? false)
