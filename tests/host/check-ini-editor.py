@@ -35,6 +35,8 @@ def check(condition, label):
 
 
 source = (app / 'GameIniFiles.swift').read_text(encoding='utf-8')
+helpers = (app / 'IniSettingHelp.swift').read_text(encoding='utf-8')
+folders = (app / 'game-config-folders.txt').read_text(encoding='utf-8')
 library = (app / 'Library.swift').read_text(encoding='utf-8')
 project = (app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
 
@@ -44,8 +46,32 @@ check('case .iniFiles: return "Settings files"' in library and
 check('[.library, .iniFiles, .advanced]' in library, 'for every game but the Desktop')
 check('Label("Add .ini file", systemImage: "plus")' in source and '.sheet(' not in source,
       'the page offers "Add .ini file", pushed rather than a sheet that closed by itself')
-check(sum('GameIniFiles.swift' in line for line in project.splitlines()) == 4,
-      'GameIniFiles.swift is in the Xcode project (file, build file, group, sources)')
+for name in ['GameIniFiles.swift', 'IniSettingHelp.swift', 'game-config-folders.txt']:
+    check(sum(name in line for line in project.splitlines()) == 4,
+          f'{name} is in the Xcode project (file, build file, group, sources or resources)')
+check('B1E1A002 /* game-config-folders.txt in Resources */,' in project, 'the folder list is copied into the app')
+check(folders.startswith('# Where games keep their settings files') and 'ludusavi-manifest' in folders and 'pcgamingwiki' in folders.lower(),
+      'the folder list says where it comes from')
+rows = [line.split('\t') for line in folders.splitlines() if not line.startswith('#')]
+check(len(rows) > 5000 and all(len(r) > 1 and all(p.startswith('<') for p in r[1:]) for r in rows),
+      f'the folder list has {len(rows)} games, each with paths')
+check(any(r[0].split('|')[0] == 'subnautica2' and '<winLocalAppData>/Subnautica2/Saved/Config/Windows' in r[1:] for r in rows),
+      'Subnautica 2 (the game Cameron hit this with) is in it')
+check('Import .ini file' in source and '.fileImporter(' in source and 'GameConfigFolders.importFile(' in source,
+      'Import .ini file copies a file from Files into a settings folder')
+check('Label("Add setting", systemImage: "plus")' in source and 'self.document?.add(section: section, key: key, value: value)' in source,
+      'an open file has Add setting')
+check('No description for this setting yet.' not in source and 'IniSettingHelp.info(key: setting.key, section: setting.section, value: setting.value)' in source,
+      'the info button always says something about the setting')
+check('IniSettingHelp.breakable(setting.key)' in source and '.fixedSize(horizontal: false, vertical: true)' in source and
+      '.frame(minWidth: 56, maxWidth: 150)' in source, 'setting names wrap instead of ending in "…"')
+table = helpers[helpers.index('static let table = """'):]
+entries = [l.strip() for l in table.splitlines()[1:] if ' | ' in l and not l.strip().startswith('#')]
+check(len(entries) >= 200 and all(len(e.split(' | ')) == 3 for e in entries), f'{len(entries)} settings described, each key | title | text')
+keys = [e.split(' | ')[0].lower() for e in entries]
+check(len(keys) == len(set(keys)), 'no setting is described twice')
+check('\\' not in table, 'no backslash in the list (it is a Swift string)')
+check('SwiftUI' not in helpers and 'LibraryModel' not in helpers, 'the help is Foundation only')
 save = source[source.index('    private func save() {'):]
 check(save.index('now != original') < save.index('try out.write(to: url, options: .atomic)'),
       'a file that changed while open is not overwritten')
@@ -54,7 +80,7 @@ check('GameIniFiles.setSavedFingerprint(' in save and 'GameIniFiles.savedFingerp
 foundation = source[:source.index('// MARK: Views')]
 check('LibraryModel' not in foundation and 'LogStore' not in foundation, 'the model part is Foundation only')
 
-check('Image(systemName: "info.circle")' in source and 'IniSettingHelp.describe(key: setting.key)' in source,
+check('Image(systemName: "info.circle")' in source and 'info = setting' in source,
       'each setting has a blue info button with its description')
 
 main_swift = r'''
@@ -91,9 +117,50 @@ GameIniFiles.add("x/a.ini", for: "c:\\game", defaults: defaults)
 GameIniFiles.add("x/B.ini", for: "C:\\Game", defaults: defaults)
 GameIniFiles.remove("x/A.ini", for: "C:\\Game", defaults: defaults)
 print("list=" + GameIniFiles.files("C:\\GAME", defaults: defaults).joined(separator: ","))
-print("help=" + [IniSettingHelp.describe(key: "uGridsToLoad") != nil, IniSettingHelp.describe(key: "iSize W")?.hasPrefix("The game's width") == true,
-                  IniSettingHelp.describe(key: "bSomethingNew") == "A switch: 1 is on, 0 is off.", IniSettingHelp.describe(key: "whatever") == nil]
-                  .map { "\($0)" }.joined(separator: ","))
+let helpChecks: [Bool] = [IniSettingHelp.describe(key: "uGridsToLoad") != nil, IniSettingHelp.describe(key: "iSize W")?.hasPrefix("The game's width") == true,
+                  IniSettingHelp.describe(key: "bSomethingNew") == nil, IniSettingHelp.info(key: "bSomethingNew").text.contains("switch"),
+                  IniSettingHelp.describe(key: "whatever") == nil,
+                  IniSettingHelp.info(key: "r.Streaming.PoolSize").title == "Texture memory (MB)",
+                  IniSettingHelp.info(key: "R.STREAMING.POOLSIZE").title == "Texture memory (MB)",
+                  IniSettingHelp.info(key: "+r.Streaming.PoolSize").title == "Texture memory (MB)",
+                  IniSettingHelp.info(key: "r.Lumen.Something").text.hasPrefix("Part of Unreal 5's Lumen"),
+                  IniSettingHelp.info(key: "r.Shadow.Virtual.Something").text.contains("virtual shadow"),
+                  IniSettingHelp.info(key: "bMyVSyncOn").guessed, IniSettingHelp.info(key: "bMyVSyncOn").title == "V-sync",
+                  IniSettingHelp.info(key: "Bandwidth").title != "Width (pixels)",
+                  IniSettingHelp.info(key: "Title", section: "Game").title == "Game title",
+                  IniSettingHelp.info(key: "Title", section: "Other").title == nil,
+                  IniSettingHelp.readableName("r.Streaming.MaxTempMemoryAllowed") == "Streaming › Max Temp Memory Allowed",
+                  IniSettingHelp.readableName("bUseThreadedAI") == "Use Threaded AI",
+                  IniSettingHelp.breakable("r.A_B") == "r.\u{200B}A_\u{200B}B",
+                  IniSettingHelp.suggestions("r.streaming.po").first?.name == "r.Streaming.PoolSize",
+                  IniSettingHelp.suggestions("Title").contains(where: { $0.name == "Title" })]
+print("help=" + helpChecks.map { "\($0)" }.joined(separator: ","))
+var g = IniDocument(text: "[A]\r\nx = 1\r\n\r\n[B]\r\ny = 2\r\n")
+g.add(section: "a", key: "z", value: "3")
+g.add(section: "C", key: "w", value: "4")
+g.add(section: "B", key: "Y", value: "9")
+print("add=" + show(g.text) + "|" + g.sections.map { "\($0.name):\($0.settings.count)" }.joined(separator: ","))
+var h = IniDocument(text: "")
+h.add(section: "[SystemSettings]", key: "r.X", value: "1")
+var top = IniDocument(text: "; c\na=1\n\n[S]\nb=2")
+top.add(section: "", key: "n", value: "5")
+top.add(section: "S", key: "c", value: "3")
+print("addnew=" + show(h.text) + "|" + show(top.text))
+let table = GameConfigFolders.table("# note\nsubnautica2|subnautica 2\t<winLocalAppData>/Subnautica2/Saved/Config/Windows\nnewgame\t<winLocalAppData>/NewGame/Saved/Config/Windows\t<winDocuments>/My Games/NewGame/*.ini\n")
+print("table=\(table.count),\(table["subnautica 2"]?.first ?? "nil")")
+print("expand=" + GameConfigFolders.expand("<base>/cfg/<storeUserId>/a.ini", gameFolder: "/G/Sub/", name: "Sub") + "|" +
+      GameConfigFolders.expand("<winDocuments>/My Games/<game>", gameFolder: "G/Sub", name: "Sub"))
+print("fits=\([GameConfigFolders.fits("*.ini", "Engine.INI"), GameConfigFolders.fits("Win*", "WindowsNoEditor"), GameConfigFolders.fits("a?c", "abc"), GameConfigFolders.fits("*.ini", "x.ini.bak")])")
+let drive2 = URL(fileURLWithPath: CommandLine.arguments[2])
+print("own=" + GameConfigFolders.files(drive: drive2, gameFolder: "Steam/common/Subnautica2", table: table).joined(separator: ",") + "|" +
+      GameConfigFolders.files(drive: drive2, gameFolder: "Games/Grounded", table: table).joined(separator: ",") + "|" +
+      GameConfigFolders.files(drive: drive2, gameFolder: "Games/Grounded/Maine/Binaries/Win64", table: table).joined(separator: ","))
+print("folders=" + GameConfigFolders.folders(drive: drive2, gameFolder: "Steam/common/Subnautica2", table: table).joined(separator: ",") + "|" +
+      GameConfigFolders.folders(drive: drive2, gameFolder: "Games/NewGame", table: table).joined(separator: ","))
+let imported = try! GameConfigFolders.importFile(drive2.appendingPathComponent("Downloads/Engine.ini"),
+                                                 into: "users/steamuser/AppData/Local/Subnautica2/Saved/Config/Windows", drive: drive2)
+let fresh = try! GameConfigFolders.importFile(drive2.appendingPathComponent("Downloads/Engine.ini"), into: "made/here", drive: drive2)
+print("import=\(imported.file),\(imported.backup ?? "nil"),\(fresh.file),\(fresh.backup ?? "nil")")
 let drive = URL(fileURLWithPath: CommandLine.arguments[1])
 print("found=" + GameIniFiles.candidates(drive: drive, gameFolder: "Games/NV").sorted().joined(separator: ","))
 '''
@@ -106,11 +173,12 @@ if not compiler:
 else:
     with tempfile.TemporaryDirectory(prefix='madeira-ini-') as directory:
         temporary = Path(directory)
-        model = foundation.replace('import SwiftUI\n', '')
+        model = foundation.replace('import SwiftUI\n', '').replace('import UniformTypeIdentifiers\n', '')
         (temporary / 'GameIniFiles.swift').write_text(model)
+        (temporary / 'IniSettingHelp.swift').write_text(helpers)
         (temporary / 'main.swift').write_text(main_swift)
         binary = temporary / 'ini'
-        subprocess.run([compiler, '-swift-version', '5', str(temporary / 'GameIniFiles.swift'), str(temporary / 'main.swift'),
+        subprocess.run([compiler, '-swift-version', '5', str(temporary / 'GameIniFiles.swift'), str(temporary / 'IniSettingHelp.swift'), str(temporary / 'main.swift'),
                         '-o', str(binary)], check=True)
         drive = temporary / 'drive_c'
         (drive / 'users/steamuser/Documents/My Games/FalloutNV').mkdir(parents=True)
@@ -120,7 +188,24 @@ else:
         (drive / 'Games/NV/Data/readme.txt').write_text('x')
         (drive / 'Games/Other').mkdir(parents=True)
         (drive / 'Games/Other/other.ini').write_text('a=1\n')
-        out = dict(line.split('=', 1) for line in subprocess.run([str(binary), str(drive)], capture_output=True, text=True,
+        drive2 = temporary / 'drive2'
+        sub = drive2 / 'users/steamuser/AppData/Local/Subnautica2/Saved/Config/Windows'
+        sub.mkdir(parents=True)
+        (sub / 'engine.ini').write_text('[SystemSettings]\n')
+        (sub / 'Old').mkdir()
+        (sub / 'Old/GameUserSettings.ini').write_text('a=1\n')
+        (sub / 'notes.txt').write_text('x')
+        (drive2 / 'users/Public').mkdir(parents=True)
+        (drive2 / 'Steam/common/Subnautica2').mkdir(parents=True)
+        (drive2 / 'Games/Grounded/Maine/Binaries/Win64').mkdir(parents=True)
+        (drive2 / 'Games/Grounded/Engine/Binaries').mkdir(parents=True)
+        maine = drive2 / 'users/steamuser/AppData/Local/Maine/Saved/Config/WindowsNoEditor'
+        maine.mkdir(parents=True)
+        (maine / 'GameUserSettings.ini').write_text('a=1\n')
+        (drive2 / 'Games/NewGame').mkdir(parents=True)
+        (drive2 / 'Downloads').mkdir()
+        (drive2 / 'Downloads/Engine.ini').write_text('[SystemSettings]\nr.Streaming.PoolSize=600\n')
+        out = dict(line.split('=', 1) for line in subprocess.run([str(binary), str(drive), str(drive2)], capture_output=True, text=True,
                                                                  check=True).stdout.splitlines())
         check(out['sections'] == 'Display:3,General:2', 'sections and settings in file order')
         check(out['same'] == 'true', 'an unchanged file comes back byte for byte')
@@ -135,7 +220,25 @@ else:
         check(out['label'] == 'My Games\\FalloutNV\\Fallout.ini|Fallout New Vegas\\Fallout_default.ini', 'short names')
         check(out['folder'] == 'Games/NV|Games/NV', "the game's folder: the program's, or a Steam install folder")
         check(out['list'] == 'x/B.ini', 'each game keeps its own list, once per file')
-        check(out['help'] == 'true,true,true,true', 'the info button: known settings, then the kind from the name')
+        check(out['help'] == ','.join(['true'] * 20), 'the info button: listed settings, groups, words in the name, section-only names, readable names, suggestions')
+        check(out['add'] == '[A]<CR><LF>x = 1<CR><LF>z = 3<CR><LF><CR><LF>[B]<CR><LF>y = 9<CR><LF><CR><LF>[C]<CR><LF>w = 4<CR><LF>|A:2,B:1,C:1',
+              'Add setting: at the end of its section, a new section at the end, an existing key gets the value; CRLF and " = " kept')
+        check(out['addnew'] == '[SystemSettings]<LF>r.X=1<LF>|; c<LF>a=1<LF>n=5<LF><LF>[S]<LF>b=2<LF>c=3',
+              'Add setting: an empty file gets its section; "" goes above the first section')
+        check(out['table'] == '3,<winLocalAppData>/Subnautica2/Saved/Config/Windows', 'the folder list is read by every name of a game')
+        check(out['expand'] == 'G/Sub/cfg/*/a.ini|users/*/Documents/My Games/Sub', 'list paths become paths under drive_c')
+        check(out['fits'] == '[true, true, true, false]', 'names match * and ? in any case')
+        check(out['own'] == 'users/steamuser/AppData/Local/Subnautica2/Saved/Config/Windows/engine.ini,'
+              'users/steamuser/AppData/Local/Subnautica2/Saved/Config/Windows/Old/GameUserSettings.ini|'
+              'users/steamuser/AppData/Local/Maine/Saved/Config/WindowsNoEditor/GameUserSettings.ini|'
+              'users/steamuser/AppData/Local/Maine/Saved/Config/WindowsNoEditor/GameUserSettings.ini',
+              "the game's settings files: from the list (AppData), and an Unreal game's by its project folder")
+        check(out['folders'] == 'users/steamuser/AppData/Local/Subnautica2/Saved/Config/Windows,Steam/common/Subnautica2|'
+              'users/steamuser/AppData/Local/NewGame/Saved/Config/Windows,users/steamuser/Documents/My Games/NewGame,Games/NewGame',
+              'import folders: the ones that exist, else each Wine user\'s (not Public), then the game\'s folder')
+        check(out['import'] == 'users/steamuser/AppData/Local/Subnautica2/Saved/Config/Windows/engine.ini,'
+              'users/steamuser/AppData/Local/Subnautica2/Saved/Config/Windows/engine.ini.before-import,made/here/Engine.ini,nil',
+              'import keeps the file it replaces and the spelling the game uses')
         check(out['found'] == 'Games/NV/Fallout_default.ini,users/steamuser/Documents/My Games/FalloutNV/Fallout.ini',
               "candidates: the game's folder and My Games, not other games")
 

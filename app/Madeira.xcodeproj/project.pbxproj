@@ -189,6 +189,8 @@
 		A1007C01 /* GPUCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2007C01 /* GPUCards.swift */; };
 		A1000914 /* LibraryPrefs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000914 /* LibraryPrefs.swift */; };
 		A1000990 /* GameIniFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000990 /* GameIniFiles.swift */; };
+		A1E1A001 /* IniSettingHelp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2E1A001 /* IniSettingHelp.swift */; };
+		B1E1A002 /* game-config-folders.txt in Resources */ = {isa = PBXBuildFile; fileRef = B2E1A002 /* game-config-folders.txt */; };
 		A1009C01 /* GameSetupShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2009C01 /* GameSetupShare.swift */; };
 		A1009C04 /* SteamAchievements.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2009C04 /* SteamAchievements.swift */; };
 		A100CA04 /* LogsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200CA04 /* LogsView.swift */; };
@@ -490,6 +492,8 @@
 		A2007C01 /* GPUCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GPUCards.swift; sourceTree = "<group>"; };
 		A2000914 /* LibraryPrefs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryPrefs.swift; sourceTree = "<group>"; };
 		A2000990 /* GameIniFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameIniFiles.swift; sourceTree = "<group>"; };
+		A2E1A001 /* IniSettingHelp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IniSettingHelp.swift; sourceTree = "<group>"; };
+		B2E1A002 /* game-config-folders.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "game-config-folders.txt"; sourceTree = "<group>"; };
 		A2009C01 /* GameSetupShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameSetupShare.swift; sourceTree = "<group>"; };
 		A2009C04 /* SteamAchievements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SteamAchievements.swift; sourceTree = "<group>"; };
 		A200CA04 /* LogsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogsView.swift; sourceTree = "<group>"; };
@@ -738,6 +742,8 @@
 				A2007C01 /* GPUCards.swift */,
 				A2000914 /* LibraryPrefs.swift */,
 				A2000990 /* GameIniFiles.swift */,
+				A2E1A001 /* IniSettingHelp.swift */,
+				B2E1A002 /* game-config-folders.txt */,
 				A2009C01 /* GameSetupShare.swift */,
 				A2009C04 /* SteamAchievements.swift */,
 				A200CA04 /* LogsView.swift */,
@@ -1029,6 +1035,7 @@
 				A1000040 /* prefix-template.tar.gz in Resources */,
 				A1000094 /* cacert.pem in Resources */,
 				A1009C03 /* Localizable.xcstrings in Resources */,
+				B1E1A002 /* game-config-folders.txt in Resources */,
 				A1000910 /* Assets.xcassets in Resources */,
 				B1000004 /* madeira-jit.js in Resources */,
 				B100CA02 /* Give-to-Claude-with-log-and-cfg.txt in Resources */,
@@ -1208,6 +1215,7 @@
 				A1007C01 /* GPUCards.swift in Sources */,
 				A1000914 /* LibraryPrefs.swift in Sources */,
 				A1000990 /* GameIniFiles.swift in Sources */,
+				A1E1A001 /* IniSettingHelp.swift in Sources */,
 				A1009C01 /* GameSetupShare.swift in Sources */,
 				A1009C04 /* SteamAchievements.swift in Sources */,
 				A100CA04 /* LogsView.swift in Sources */,

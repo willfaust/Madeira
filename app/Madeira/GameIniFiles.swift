@@ -15,6 +15,7 @@
 
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// An .ini file's text, its settings found by line. Setting a value rewrites
 /// that line only; every other byte stays as it was.
@@ -98,6 +99,50 @@ struct IniDocument: Equatable {
         settings.first { $0.section.caseInsensitiveCompare(section) == .orderedSame && $0.key.caseInsensitiveCompare(key) == .orderedSame }?.value
     }
 
+    /// Adds `key` with `value` at the end of `section`'s settings, or under its
+    /// header when it has none; a section the file lacks is made at the end. ""
+    /// is the top of the file, before any [section]. Written the way the file's
+    /// first setting is ("a=1" or "a = 1"). A key the section already has gets
+    /// the new value instead. Returns the setting's line.
+    @discardableResult
+    mutating func add(section: String, key: String, value: String) -> Int {
+        let section = section.trimmingCharacters(in: CharacterSet(charactersIn: "[] \t"))
+        let wasEmpty = lines.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty }
+        if wasEmpty { lines = [] }
+        let key = key.trimmingCharacters(in: .whitespaces)
+        if let same = settings.first(where: { $0.section.caseInsensitiveCompare(section) == .orderedSame &&
+                                              $0.key.caseInsensitiveCompare(key) == .orderedSame }) {
+            set(line: same.line, to: value)
+            return same.line
+        }
+        let spaced = settings.first.map { lines[$0.line].contains(" = ") } ?? false
+        let entry = key + (spaced ? " = " : "=") + value
+        var at: Int
+        if let last = settings.last(where: { $0.section.caseInsensitiveCompare(section) == .orderedSame }) {
+            at = last.line + 1
+        } else if section.isEmpty {
+            at = lines.firstIndex { $0.trimmingCharacters(in: .whitespaces).hasPrefix("[") } ?? lines.count
+            while at > 0, lines[at - 1].trimmingCharacters(in: .whitespaces).isEmpty { at -= 1 }
+        } else if let header = lines.firstIndex(where: { Self.header($0)?.caseInsensitiveCompare(section) == .orderedSame }) {
+            at = header + 1
+        } else {
+            if let end = lines.last, !end.trimmingCharacters(in: .whitespaces).isEmpty { lines.append("") }
+            lines.append("[\(section)]")
+            at = lines.count
+        }
+        lines.insert(entry, at: at)
+        let made = IniDocument(text: lines.joined(separator: newline) + (endsWithNewline || wasEmpty ? newline : ""))
+        self = made
+        return at
+    }
+
+    /// "[Display]" -> "Display"; nil for any other line.
+    static func header(_ raw: String) -> String? {
+        let line = raw.trimmingCharacters(in: .whitespaces)
+        guard line.hasPrefix("["), let close = line.firstIndex(of: "]") else { return nil }
+        return String(line[line.index(after: line.startIndex)..<close]).trimmingCharacters(in: .whitespaces)
+    }
+
     var text: String { lines.joined(separator: newline) + (endsWithNewline ? newline : "") }
 }
 
@@ -153,8 +198,10 @@ enum GameIniFiles {
     /// A short name for a file: from "My Games" on, or from the game's folder on.
     static func label(_ file: String, gameFolder: String?) -> String {
         let parts = file.split(separator: "/").map(String.init)
-        if let i = parts.firstIndex(where: { $0.caseInsensitiveCompare("My Games") == .orderedSame }) {
-            return parts[i...].joined(separator: "\\")
+        for anchor in ["My Games", "AppData", "Documents"] {
+            if let i = parts.firstIndex(where: { $0.caseInsensitiveCompare(anchor) == .orderedSame }) {
+                return parts[i...].joined(separator: "\\")
+            }
         }
         if let folder = gameFolder?.trimmingCharacters(in: CharacterSet(charactersIn: "/")), !folder.isEmpty,
            file.lowercased().hasPrefix(folder.lowercased() + "/") {
@@ -222,80 +269,206 @@ enum GameIniFiles {
     }
 }
 
-/// What a setting in a Bethesda game's .ini file does, for the ⓘ next to it. Known
-/// settings have a sentence; any other gets what its name's first letter says about
-/// its value (bName a switch, iName a whole number, and so on), or nothing.
-enum IniSettingHelp {
-    static func describe(key: String) -> String? {
-        let name = key.trimmingCharacters(in: .whitespaces)
-        if let known = known[name.lowercased()] { return known }
-        return kind(name)
-    }
-
-    /// The Bethesda naming habit: one lower- or upper-case letter for the type, then the name.
-    static func kind(_ key: String) -> String? {
-        let chars = Array(key)
-        guard chars.count > 1, chars[1].isUppercase else { return nil }
-        switch chars[0] {
-        case "b": return "A switch: 1 is on, 0 is off."
-        case "i": return "A whole number."
-        case "u": return "A whole number, 0 or more."
-        case "f": return "A number that can have a decimal point."
-        case "s", "S": return "Text."
-        default: return nil
+/// Where games keep their settings files, from the Ludusavi list
+/// (game-config-folders.txt, made by build/tools/gen-game-config-folders.py; its
+/// paths come from PCGamingWiki), found by the game's folder name. An Unreal game
+/// the list lacks is found by its project folder (<Project>/Binaries next to the
+/// exe, settings in AppData/Local/<Project>/Saved/Config).
+enum GameConfigFolders {
+    /// Lower-case game folder name or title -> the list's paths, placeholders and all.
+    static func table(_ text: String) -> [String: [String]] {
+        var all: [String: [String]] = [:]
+        for line in text.split(separator: "\n") where !line.hasPrefix("#") {
+            let fields = line.split(separator: "\t").map(String.init)
+            guard fields.count > 1 else { continue }
+            for name in fields[0].split(separator: "|") { all[String(name), default: []] += fields.dropFirst() }
         }
+        return all
     }
 
-    /// Keys in lower case. Shared by Fallout 3, New Vegas, Oblivion and Skyrim unless a sentence says otherwise.
-    static let known: [String: String] = [
-        // [Display]
-        "isize w": "The game's width in pixels. Madeira's display size is set per game in Display; keep them the same.",
-        "isize h": "The game's height in pixels. Madeira's display size is set per game in Display; keep them the same.",
-        "bfull screen": "Full screen (1) or a window (0).",
-        "imultisample": "Anti-aliasing: smooths jagged edges. 0 is off and fastest; 2, 4 or 8 look smoother but cost a lot of speed.",
-        "imaxanisotropy": "Texture sharpness at an angle (anisotropic filtering), from 0 to 16. Higher looks sharper and costs a little speed.",
-        "ipresentinterval": "V-sync: 1 waits for the screen and stops tearing, 0 does not.",
-        "itexmipmapskip": "Texture quality: 0 is full, 1 is half size, 2 is a quarter. Higher saves memory and speed.",
-        "ishadowmapresolution": "The size of shadow textures. Lower (512 or 1024) is faster and blurrier.",
-        "iactorshadowcountext": "How many characters cast shadows outdoors. Lower is faster.",
-        "iactorshadowcountint": "How many characters cast shadows indoors. Lower is faster.",
-        "bshadowsongrass": "Grass gets shadows. Off is faster.",
-        "bdodepthoffield": "Blurs the background (depth of field). Off is faster and sharper.",
-        "busewaterreflections": "Water reflects the world. Off is faster.",
-        "flodfadeoutmultobjects": "How far away objects stay visible. Lower is faster.",
-        "flodfadeoutmultitems": "How far away small items stay visible. Lower is faster.",
-        "flodfadeoutmultactors": "How far away characters stay visible. Lower is faster.",
-        "fdefaultfov": "Field of view in degrees: how wide the camera sees.",
-        "sd3ddevice": "The graphics card the game last saw. Madeira keeps it in step with the Older NVIDIA card setting; changing it by hand makes the game reopen its launcher.",
-        // [Grass]
-        "fgrassstartfadedistance": "How far away grass is drawn. Lower is faster.",
-        "imingrasssize": "Grass spacing: higher means less grass and more speed.",
-        // [General]
-        "ugridstoload": "How many cells (blocks of world) around you load in full detail. 5 is normal; higher is much slower and can crash.",
-        "ugriddistanttreerange": "How many cells away distant trees are drawn.",
-        "ugriddistantcount": "How many cells away the distant landscape and buildings are drawn.",
-        "uinterior cell buffer": "How many indoor areas stay in memory after you leave them.",
-        "uexterior cell buffer": "How many outdoor cells stay in memory after you leave them.",
-        "ipreloadsizelimit": "Memory, in bytes, set aside for loading things ahead of time.",
-        "bpreemptivelyunloadcells": "Frees areas from memory as soon as you leave them. Can lower memory use.",
-        "inumhwthreads": "How many processor threads the game plans for.",
-        "busethreadedai": "Runs characters' AI on its own thread.",
-        "isavegamebackupcount": "How many backup copies of a save are kept when you save over it.",
-        "ballowscriptedautosave": "Lets quests save the game automatically.",
-        "bdisplaymissingcontentdialogue": "Warns when a save needs a mod or add-on that is missing.",
-        "ssavegamesafecellid": "Where the game puts you if a save cannot load your spot. Leave it as it is.",
-        "slanguage": "The language the game's text is in.",
-        "sintrosequence": "The videos played at start. Empty skips them.",
-        "bloadfacegenheadegtfiles": "New Vegas: loads the files that colour characters' faces. On fixes faces that do not match their necks; it uses more memory.",
-        // [Controls]
-        "busejoystick": "Controller support: 1 on, 0 off.",
-        "binvertyvalues": "Inverts looking up and down.",
-    ]
+    /// The list in the app, read the first time it is needed.
+    static let bundled: [String: [String]] = {
+        guard let url = Bundle.main.url(forResource: "game-config-folders", withExtension: "txt"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
+        return table(text)
+    }()
+
+    /// Folder names that say nothing about which game it is.
+    private static let plainFolders: Set<String> = ["win64", "win32", "x64", "x86", "bin", "bin64", "bin32", "binaries",
+                                                     "system", "game", "games", "program", "data", "release", "retail"]
+
+    /// The list's paths for the game in `gameFolder` (the install folder, or the exe's
+    /// folder), and the folder name they matched. Up to three folders up are tried.
+    static func patterns(gameFolder: String, table: [String: [String]]) -> (name: String, paths: [String])? {
+        let parts = gameFolder.split(separator: "/").map(String.init)
+        for name in parts.reversed().prefix(3) where !plainFolders.contains(name.lowercased()) {
+            if let paths = table[name.lowercased()] { return (name, paths) }
+        }
+        return nil
+    }
+
+    /// A list path as a path under drive_c, with * where any name fits
+    /// (users/*/AppData/Local/Subnautica2/Saved/Config/Windows).
+    static func expand(_ path: String, gameFolder: String, name: String) -> String {
+        let folder = gameFolder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let root = folder.split(separator: "/").dropLast().joined(separator: "/")
+        let places: [(String, String)] = [
+            ("<base>", folder), ("<root>", root), ("<game>", name),
+            ("<winLocalAppDataLow>", "users/*/AppData/LocalLow"), ("<winLocalAppData>", "users/*/AppData/Local"),
+            ("<winAppData>", "users/*/AppData/Roaming"), ("<winDocuments>", "users/*/Documents"),
+            ("<winPublic>", "users/Public"), ("<winProgramData>", "ProgramData"), ("<winDir>", "windows"),
+            ("<home>", "users/*"), ("<storeUserId>", "*"), ("<storeGameId>", "*"), ("<osUserName>", "*"),
+        ]
+        var out = path
+        for (mark, place) in places { out = out.replacingOccurrences(of: mark, with: place) }
+        return out.split(separator: "/").filter { !$0.isEmpty }.joined(separator: "/")
+    }
+
+    /// The paths to look in for the game: the list's, then its Unreal project's.
+    static func places(drive: URL, gameFolder: String, table: [String: [String]]) -> [String] {
+        var out: [String] = []
+        let folder = gameFolder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let hit = patterns(gameFolder: folder, table: table) {
+            out += hit.paths.map { expand($0, gameFolder: folder, name: hit.name) }
+        }
+        for project in unrealProjects(drive: drive, gameFolder: folder) {
+            out.append("users/*/AppData/Local/\(project)/Saved/Config")
+        }
+        var seen = Set<String>()
+        return out.filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    /// Unreal project names: a folder in the game's folder with Binaries in it, or
+    /// the folder above Binaries when the game's folder is the exe's.
+    static func unrealProjects(drive: URL, gameFolder: String) -> [String] {
+        let fm = FileManager.default
+        let parts = gameFolder.split(separator: "/").map(String.init)
+        var names: [String] = []
+        if let i = parts.lastIndex(where: { $0.caseInsensitiveCompare("Binaries") == .orderedSame }), i > 0 { names.append(parts[i - 1]) }
+        let base = drive.appendingPathComponent(gameFolder, isDirectory: true)
+        for child in ((try? fm.contentsOfDirectory(atPath: base.path)) ?? []).sorted() where child.lowercased() != "engine" {
+            let inside = (try? fm.contentsOfDirectory(atPath: base.appendingPathComponent(child).path)) ?? []
+            if inside.contains(where: { $0.caseInsensitiveCompare("Binaries") == .orderedSame }) { names.append(child) }
+        }
+        return names.filter { $0.lowercased() != "engine" }
+    }
+
+    /// Paths under `drive` that fit `pattern` (* and ? within a name, any case).
+    static func matches(_ pattern: String, drive: URL, limit: Int = 200) -> [String] {
+        var current = [""]
+        for part in pattern.split(separator: "/").map(String.init) {
+            var next: [String] = []
+            for path in current {
+                let dir = path.isEmpty ? drive : drive.appendingPathComponent(path, isDirectory: true)
+                for name in ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).sorted() where fits(part, name) {
+                    next.append(path.isEmpty ? name : path + "/" + name)
+                    if next.count >= limit { break }
+                }
+            }
+            current = next
+            if current.isEmpty { break }
+        }
+        return current
+    }
+
+    static func fits(_ pattern: String, _ name: String) -> Bool {
+        let p = Array(pattern.lowercased()), n = Array(name.lowercased())
+        var pi = 0, ni = 0, star = -1, mark = 0
+        while ni < n.count {
+            if pi < p.count, p[pi] == "?" || p[pi] == n[ni] { pi += 1; ni += 1 }
+            else if pi < p.count, p[pi] == "*" { star = pi; mark = ni; pi += 1 }
+            else if star >= 0 { pi = star + 1; mark += 1; ni = mark }
+            else { return false }
+        }
+        while pi < p.count, p[pi] == "*" { pi += 1 }
+        return pi == p.count
+    }
+
+    /// The game's settings files (.ini) the list or its Unreal project points to.
+    static func files(drive: URL, gameFolder: String, table: [String: [String]] = bundled, limit: Int = 200) -> [String] {
+        var found: [String] = []
+        var seen = Set<String>()
+        func add(_ path: String) {
+            if found.count < limit, seen.insert(path.lowercased()).inserted { found.append(path) }
+        }
+        let fm = FileManager.default
+        for place in places(drive: drive, gameFolder: gameFolder, table: table) {
+            for path in matches(place, drive: drive) {
+                var isDirectory: ObjCBool = false
+                let full = drive.appendingPathComponent(path).path
+                guard fm.fileExists(atPath: full, isDirectory: &isDirectory) else { continue }
+                if !isDirectory.boolValue {
+                    if (path as NSString).pathExtension.lowercased() == "ini" { add(path) }
+                    continue
+                }
+                guard let walker = fm.enumerator(atPath: full) else { continue }
+                var inis: [String] = []
+                while let inside = walker.nextObject() as? String {
+                    if inside.split(separator: "/").count > 3 { walker.skipDescendants(); continue }
+                    if (inside as NSString).pathExtension.lowercased() == "ini" { inis.append(inside) }
+                }
+                for inside in inis.sorted(by: { $0.lowercased() < $1.lowercased() }) { add(path + "/" + inside) }
+            }
+        }
+        return found
+    }
+
+    /// Folders an imported file can go in: the list's (the ones that exist, else
+    /// each Wine user's, made when a file is put there), then the game's folder.
+    static func folders(drive: URL, gameFolder: String, table: [String: [String]] = bundled) -> [String] {
+        var out: [String] = []
+        let fm = FileManager.default
+        let users = ((try? fm.contentsOfDirectory(atPath: drive.appendingPathComponent("users").path)) ?? [])
+            .filter { $0.caseInsensitiveCompare("Public") != .orderedSame && !$0.hasPrefix(".") }.sorted()
+        for place in places(drive: drive, gameFolder: gameFolder, table: table) {
+            var parts = place.split(separator: "/").map(String.init)
+            // A file, or names with a * in the last part: its folder.
+            if let last = parts.last, last.contains("*") || !(last as NSString).pathExtension.isEmpty { parts.removeLast() }
+            let folder = parts.joined(separator: "/")
+            guard !folder.isEmpty else { continue }
+            let existing = matches(folder, drive: drive).filter {
+                var isDirectory: ObjCBool = false
+                return fm.fileExists(atPath: drive.appendingPathComponent($0).path, isDirectory: &isDirectory) && isDirectory.boolValue
+            }
+            if !existing.isEmpty { out += existing; continue }
+            // Not made yet (the game has not run): only where the one * is the user.
+            if folder.hasPrefix("users/*/"), !folder.dropFirst(8).contains("*") {
+                let rest = String(folder.dropFirst(8))
+                out += users.map { "users/\($0)/" + rest }
+            }
+        }
+        let game = gameFolder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if !game.isEmpty { out.append(game) }
+        var seen = Set<String>()
+        return out.filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    /// Copies `source` into `folder` (under drive_c, made if missing). A file with
+    /// the same name there (any case) is renamed NAME.before-import first, and the
+    /// copy takes its spelling. Returns the copy's path and the backup's, under drive_c.
+    static func importFile(_ source: URL, into folder: String, drive: URL) throws -> (file: String, backup: String?) {
+        let fm = FileManager.default
+        let data = try Data(contentsOf: source)
+        let dir = drive.appendingPathComponent(folder, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        var name = source.lastPathComponent
+        var backup: String?
+        if let existing = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            var kept = existing + ".before-import", n = 2
+            while fm.fileExists(atPath: dir.appendingPathComponent(kept).path) { kept = existing + ".before-import-\(n)"; n += 1 }
+            try fm.moveItem(at: dir.appendingPathComponent(existing), to: dir.appendingPathComponent(kept))
+            backup = folder + "/" + kept
+            name = existing
+        }
+        try data.write(to: dir.appendingPathComponent(name), options: .atomic)
+        return (folder + "/" + name, backup)
+    }
 }
 
 // MARK: Views
 
-/// Game details › Settings files: the game's added .ini files, and "Add .ini file".
+/// Game details › Settings files: the game's added .ini files, "Add .ini file"
+/// and "Import .ini file".
 struct GameIniFilesSection: View {
     let windowsPath: String
     let gameFolder: String
@@ -327,6 +500,14 @@ struct GameIniFilesSection: View {
             } label: {
                 Label("Add .ini file", systemImage: "plus")
             }
+            NavigationLink {
+                IniFileImport(gameFolder: gameFolder) { file in
+                    GameIniFiles.add(file, for: windowsPath)
+                    files = GameIniFiles.files(windowsPath)
+                }
+            } label: {
+                Label("Import .ini file", systemImage: "square.and.arrow.down")
+            }
         } footer: {
             Text("A game's own settings files, like Fallout.ini or FalloutPrefs.ini. Changes are saved into the file; close the game first. Swipe left to take a file off this list (the file stays).")
         }
@@ -334,37 +515,41 @@ struct GameIniFilesSection: View {
     }
 }
 
-/// The .ini files under the game's folder and Documents/My Games, to add one.
+/// The game's own settings files (from the list of where games keep them), then
+/// the other .ini files under its folder and Documents/My Games, to add one.
 struct IniFilePicker: View {
     let gameFolder: String
     let added: Set<String>
     let pick: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var mine: [String] = []
     @State private var found: [String]?
     @State private var query = ""
 
     var body: some View {
         List {
             if let found {
+                let shownMine = query.isEmpty ? mine : mine.filter { $0.localizedCaseInsensitiveContains(query) }
                 let shown = query.isEmpty ? found : found.filter { $0.localizedCaseInsensitiveContains(query) }
-                if shown.isEmpty {
-                    Text(found.isEmpty ? "No .ini files in the game's folder or Documents › My Games yet. A game often writes its files the first time it runs." : "No file matches.")
+                if shown.isEmpty && shownMine.isEmpty {
+                    Text(found.isEmpty && mine.isEmpty ? "No .ini files in the game's folder or Documents › My Games yet. A game often writes its files the first time it runs." : "No file matches.")
                         .foregroundStyle(.secondary)
                 }
-                ForEach(shown, id: \.self) { file in
-                    Button {
-                        pick(file); dismiss()
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text((file as NSString).lastPathComponent).foregroundStyle(.primary)
-                                Text(GameIniFiles.label(file, gameFolder: gameFolder)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                            }
-                            Spacer()
-                            if added.contains(file.lowercased()) { Image(systemName: "checkmark").foregroundStyle(.secondary) }
-                        }
+                if !shownMine.isEmpty {
+                    Section {
+                        ForEach(shownMine, id: \.self) { file in row(file) }
+                    } header: {
+                        Text("This game's settings files")
+                    } footer: {
+                        Text("Settings folders for many games come from PCGamingWiki, through the Ludusavi list.")
                     }
-                    .disabled(added.contains(file.lowercased()))
+                }
+                if !shown.isEmpty {
+                    Section {
+                        ForEach(shown, id: \.self) { file in row(file) }
+                    } header: {
+                        if !shownMine.isEmpty { Text("Other .ini files") }
+                    }
                 }
             } else {
                 HStack { ProgressView(); Text("Looking for .ini files").foregroundStyle(.secondary) }
@@ -375,14 +560,169 @@ struct IniFilePicker: View {
         .task {
             guard found == nil else { return }
             let folder = gameFolder, drive = LibraryModel.drive
-            let list = await Task.detached(priority: .userInitiated) { GameIniFiles.candidates(drive: drive, gameFolder: folder) }.value
-            found = list
+            let lists = await Task.detached(priority: .userInitiated) {
+                (GameConfigFolders.files(drive: drive, gameFolder: folder), GameIniFiles.candidates(drive: drive, gameFolder: folder))
+            }.value
+            let own = Set(lists.0.map { $0.lowercased() })
+            mine = lists.0
+            found = lists.1.filter { !own.contains($0.lowercased()) }
+        }
+    }
+
+    private func row(_ file: String) -> some View {
+        Button {
+            pick(file); dismiss()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text((file as NSString).lastPathComponent).foregroundStyle(.primary)
+                    Text(GameIniFiles.label(file, gameFolder: gameFolder)).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                }
+                Spacer()
+                if added.contains(file.lowercased()) { Image(systemName: "checkmark").foregroundStyle(.secondary) }
+            }
+        }
+        .disabled(added.contains(file.lowercased()))
+    }
+}
+
+/// Import .ini file: a file from the Files app, copied into one of the game's
+/// settings folders (or its own folder). A file of the same name there is kept
+/// as NAME.before-import. Pushed, so the file chooser hangs on this page.
+struct IniFileImport: View {
+    let gameFolder: String
+    let imported: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var choosing = false
+    @State private var source: URL?
+    @State private var folders: [String]?
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            Section {
+                Button { choosing = true } label: {
+                    if let source { Label(source.lastPathComponent, systemImage: "doc") } else { Label("Choose a file", systemImage: "doc") }
+                }
+            } footer: {
+                Text("Pick a file from Files, then where it goes. A file with the same name there is kept as a backup (.before-import).")
+            }
+            if let error { Section { Text(error).foregroundStyle(.red) } }
+            if source != nil {
+                Section("Put it in") {
+                    if let folders {
+                        ForEach(folders, id: \.self) { folder in
+                            Button { put(folder) } label: {
+                                Text(GameIniFiles.label(folder, gameFolder: gameFolder)).font(.callout).foregroundStyle(.primary)
+                            }
+                        }
+                    } else {
+                        ProgressView()
+                    }
+                }
+            }
+        }
+        .navigationTitle("Import .ini file").navigationBarTitleDisplayMode(.inline)
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.item]) { result in
+            if case .success(let url) = result { source = url; error = nil }
+        }
+        .task {
+            let folder = gameFolder, drive = LibraryModel.drive
+            folders = await Task.detached(priority: .userInitiated) { GameConfigFolders.folders(drive: drive, gameFolder: folder) }.value
+        }
+    }
+
+    private func put(_ folder: String) {
+        guard let source else { return }
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        do {
+            let done = try GameConfigFolders.importFile(source, into: folder, drive: LibraryModel.drive)
+            LogStore.shared.log("[ini-editor] imported \(done.file)" + (done.backup.map { ", kept the old one as \($0)" } ?? ""))
+            imported(done.file)
+            dismiss()
+        } catch {
+            self.error = "Not imported: \(error.localizedDescription)"
         }
     }
 }
 
-/// One .ini file, section by section: each setting's value can be changed;
-/// Save writes only the changed lines.
+/// Add setting: a name (known ones are offered as you type, with what they do),
+/// a value and the [section] it goes in.
+struct IniSettingAdd: View {
+    let sections: [String]
+    let add: (_ section: String, _ key: String, _ value: String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var key = ""
+    @State private var value = ""
+    @State private var section: String
+
+    init(sections: [String], fileName: String, add: @escaping (_ section: String, _ key: String, _ value: String) -> Void) {
+        self.sections = sections
+        self.add = add
+        // An Unreal Engine.ini's tweaks go in [SystemSettings].
+        let unreal = fileName.caseInsensitiveCompare("Engine.ini") == .orderedSame
+        _section = State(initialValue: unreal ? "SystemSettings" : (sections.first(where: { !$0.isEmpty }) ?? ""))
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Name", text: $key).font(.callout.monospaced())
+                    .autocorrectionDisabled().textInputAutocapitalization(.never)
+                TextField("Value", text: $value).font(.callout.monospaced())
+                    .autocorrectionDisabled().textInputAutocapitalization(.never)
+                HStack {
+                    TextField("Section", text: $section).font(.callout.monospaced())
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    if !sections.filter({ !$0.isEmpty }).isEmpty {
+                        Menu {
+                            ForEach(sections.filter { !$0.isEmpty }, id: \.self) { name in
+                                Button(name) { section = name }
+                            }
+                        } label: { Image(systemName: "chevron.up.chevron.down") }
+                    }
+                }
+            } footer: {
+                Text("Leave Section empty to add it at the top of the file, before any [section]. A section the file does not have yet is made at the end.")
+            }
+            let found = IniSettingHelp.suggestions(key)
+            if !found.isEmpty && !found.contains(where: { $0.name.caseInsensitiveCompare(key) == .orderedSame }) {
+                Section("Known settings") {
+                    ForEach(found, id: \.key) { entry in
+                        Button {
+                            key = entry.name
+                            if entry.key.hasPrefix("["), let close = entry.key.firstIndex(of: "]") {
+                                section = String(entry.key[entry.key.index(after: entry.key.startIndex)..<close])
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.title).foregroundStyle(.primary)
+                                Text(IniSettingHelp.breakable(entry.name)).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                Text(entry.text).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            } else if !key.isEmpty {
+                Section { Text(IniSettingHelp.info(key: key, section: section).text).font(.callout).foregroundStyle(.secondary) }
+            }
+        }
+        .navigationTitle("Add setting").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Add") {
+                    add(section, key, value)
+                    dismiss()
+                }
+                .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty || key.contains("=") || key.contains("["))
+            }
+        }
+    }
+}
+
+/// One .ini file, section by section: each setting's value can be changed and
+/// settings added; Save writes only the changed and added lines.
 struct IniFileEditor: View {
     let file: String
     let title: String
@@ -404,11 +744,21 @@ struct IniFileEditor: View {
             if let document {
                 if document.settings.isEmpty { Section { Text("This file has no settings (key = value lines).").foregroundStyle(.secondary) } }
                 ForEach(document.sections, id: \.name) { group in
-                    let rows = query.isEmpty ? group.settings : group.settings.filter { $0.key.localizedCaseInsensitiveContains(query) || group.name.localizedCaseInsensitiveContains(query) }
+                    let rows = query.isEmpty ? group.settings : group.settings.filter { matches($0, group.name) }
                     if !rows.isEmpty {
                         Section(group.name.isEmpty ? "Settings" : "[\(group.name)]") {
                             ForEach(rows) { setting in row(setting) }
                         }
+                    }
+                }
+                Section {
+                    NavigationLink {
+                        IniSettingAdd(sections: document.sections.map { $0.name }, fileName: title) { section, key, value in
+                            self.document?.add(section: section, key: key, value: value)
+                            changed = true
+                        }
+                    } label: {
+                        Label("Add setting", systemImage: "plus")
                     }
                 }
             } else if error == nil {
@@ -421,12 +771,20 @@ struct IniFileEditor: View {
             ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.disabled(!changed) }
         }
         .onAppear { if document == nil { load() } }
-        .alert(info?.key ?? "", isPresented: Binding(get: { info != nil }, set: { if !$0 { info = nil } }), presenting: info) { _ in
+        .alert(info.map { IniSettingHelp.info(key: $0.key, section: $0.section).title ?? $0.key } ?? "",
+               isPresented: Binding(get: { info != nil }, set: { if !$0 { info = nil } }), presenting: info) { _ in
             Button("OK") {}
         } message: { setting in
-            let section = setting.section.isEmpty ? "" : "In [\(setting.section)]. "
-            Text(section + (IniSettingHelp.describe(key: setting.key) ?? "No description for this setting yet."))
+            let help = IniSettingHelp.info(key: setting.key, section: setting.section, value: setting.value)
+            let place = setting.key + (setting.section.isEmpty ? "" : " in [\(setting.section)]")
+            Text(help.text + "\n\n" + place)
         }
+    }
+
+    /// The search finds a setting by its key, its plain name or its section.
+    private func matches(_ setting: IniDocument.Setting, _ section: String) -> Bool {
+        setting.key.localizedCaseInsensitiveContains(query) || section.localizedCaseInsensitiveContains(query) ||
+            (IniSettingHelp.known[IniSettingHelp.plainKey(setting.key).lowercased()]?.title.localizedCaseInsensitiveContains(query) ?? false)
     }
 
     @ViewBuilder private func row(_ setting: IniDocument.Setting) -> some View {
@@ -439,16 +797,28 @@ struct IniFileEditor: View {
                 TextField("", text: Binding(get: { setting.value }, set: { update(setting.line, $0) }))
                     .multilineTextAlignment(.trailing).font(.callout.monospaced())
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .frame(minWidth: 56, maxWidth: 150)
             } label: {
                 label(setting)
             }
         }
     }
 
-    /// The key, and a blue ⓘ that shows its full name and what it does.
+    /// The setting's plain name when the list knows it, and its full key (which
+    /// wraps instead of ending in "…"), with a blue ⓘ that says what it does.
     private func label(_ setting: IniDocument.Setting) -> some View {
-        HStack(spacing: 6) {
-            Text(setting.key).font(.callout.monospaced())
+        let title = IniSettingHelp.known["[\(setting.section.lowercased())]" + IniSettingHelp.plainKey(setting.key).lowercased()]?.title
+            ?? IniSettingHelp.known[IniSettingHelp.plainKey(setting.key).lowercased()]?.title
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                if let title {
+                    Text(title).font(.callout)
+                    Text(IniSettingHelp.breakable(setting.key)).font(.caption.monospaced()).foregroundStyle(.secondary)
+                } else {
+                    Text(IniSettingHelp.breakable(setting.key)).font(.callout.monospaced())
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
             Button { info = setting } label: { Image(systemName: "info.circle") }
                 .buttonStyle(.borderless).foregroundStyle(.blue)
                 .accessibilityLabel("About \(setting.key)")
