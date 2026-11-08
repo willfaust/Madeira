@@ -98,6 +98,8 @@ check('.focused($focused, equals: setting.line)' in source and '.onTapGesture { 
       '.simultaneousGesture(TapGesture().onEnded { focused = setting.line })' in source and
       '.focused($focused, equals: value.id)' in unity,
       'a tap anywhere on a setting row puts the cursor in its value (Wave 16: rows were hard to tap)')
+check('.interactiveDismissDisabled(changed || focused != nil)' in source and '.interactiveDismissDisabled(!edits.isEmpty || focused != nil)' in unity,
+      'the game page does not slide away while a value is being typed or not saved')
 check('Image(systemName: "info.circle")' in source and 'info = setting' in source,
       'each setting has a blue info button with its description')
 

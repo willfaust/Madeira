@@ -963,6 +963,9 @@ struct IniFileEditor: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.disabled(!changed) }
         }
+        // The game page is a sheet: a drag down while typing or scrolling closed it,
+        // edits and all (Cameron, Wave 16: "you can slide out of it really easy").
+        .interactiveDismissDisabled(changed || focused != nil)
         .onAppear { if document == nil { load() } }
         .alert(info.map { IniSettingHelp.info(key: $0.key, section: $0.section).title ?? $0.key } ?? "",
                isPresented: Binding(get: { info != nil }, set: { if !$0 { info = nil } }), presenting: info) { _ in

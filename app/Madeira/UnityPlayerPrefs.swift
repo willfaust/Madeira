@@ -307,6 +307,7 @@ struct UnityOptionsPage: View {
         }
         .navigationTitle("Unity game options").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.disabled(edits.isEmpty) } }
+        .interactiveDismissDisabled(!edits.isEmpty || focused != nil)   // see IniFileEditor
         .onAppear { if original == nil { load() } }
         .alert(info.map { IniSettingHelp.info(key: $0.title).title ?? $0.title } ?? "",
                isPresented: Binding(get: { info != nil }, set: { if !$0 { info = nil } }), presenting: info) { _ in
