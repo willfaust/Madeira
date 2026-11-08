@@ -505,6 +505,11 @@ enum LogTrail {
         line += " | \(String(format: "%.0f", total)) s in all: \(steps)"
         if let error { line += " | last error: \(error)" }
         LogStore.shared.log(line, level: why == "it closed by itself" && code.hasPrefix("exit code 0") ? .info : .error)
+        // (fix-check) A run since Get Help's Apply: ask whether the fix worked (GetHelpView.swift).
+        let stoppedByItself = reason == nil && (code.hasPrefix("Windows error") || (code.hasPrefix("exit code ") && !code.hasPrefix("exit code 0"))
+            || why == "it stopped before its window showed")
+        GetHelpCenter.gameFinished(windowsPath: windowsPath, started: Date().addingTimeInterval(-total), seconds: total,
+                                   ended: stoppedByItself ? "crash" : (reason != nil ? "quit" : "normal"))
         LogRuns.ended(why + ", " + code + (dock.map { ", Madeira Dock result \($0)" } ?? "") + (crash.map { ", Wine: \($0)" } ?? ""), seconds: total)
         // (get-help) The game stopped by itself: a Windows error, an exit code other than 0, or no
         // window at all. Not when the player quit or stopped it (reason).

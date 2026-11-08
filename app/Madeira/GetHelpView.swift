@@ -11,6 +11,11 @@
 //    a non-zero exit code or no window), or after Madeira itself closed while a game
 //    ran ([last-run]): "<game> stopped. Get Help?" once, which opens the same sheet.
 //  - Game details › Advanced: Undo Get Help, while lines Get Help added are there.
+//  - (fix-check) After Apply, the next time the player ends that game themselves: "Did the
+//    fix work for <game>?" Yes / No / Not Sure, once. No opens Get Help for the next step.
+//    The answer, with how long the game ran and how it ended, goes to the server's results
+//    log (POST /result: the answer's id, nothing else). A crash sends that without asking,
+//    since the "<game> Stopped" offer follows anyway.
 //  - (get-help-auto) By itself, a second after a launch error: "Madeira Dock stopped" on the
 //    starting screen (which also gets a Get Help button), a Windows error when a game
 //    stops, or a start that failed. Closing it over the starting screen goes back to the
@@ -121,6 +126,49 @@ enum GetHelp {
         LogStore.shared.log("[get-help] feedback: \(helped ? "helped" : "did not help")")
     }
 
+    // MARK: Did the fix work? (fix-check, the server's results log)
+
+    /// An Apply waiting for the next play of that game.
+    struct FixCheck: Codable, Equatable, Identifiable {
+        var requestID: String
+        var title: String
+        var windowsPath: String
+        var appliedAt: Date
+        var id: String { requestID }
+    }
+
+    private static let fixChecksKey = "get-help-fix-checks"
+    /// Windows path -> the last Apply for that game, waiting for its next play.
+    static var fixChecks: [String: FixCheck] {
+        get { defaults.data(forKey: fixChecksKey).flatMap { try? JSONDecoder().decode([String: FixCheck].self, from: $0) } ?? [:] }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: fixChecksKey) }
+    }
+
+    /// After Apply: ask about it after the next play.
+    static func watchFix(requestID: String, windowsPath: String, title: String) {
+        var all = fixChecks
+        all[windowsPath] = FixCheck(requestID: requestID, title: title, windowsPath: windowsPath, appliedAt: Date())
+        fixChecks = all
+        LogStore.shared.log("[get-help] fix-check: will ask about \(title) after its next play")
+    }
+
+    static func stopWatching(_ windowsPath: String) {
+        var all = fixChecks
+        guard all.removeValue(forKey: windowsPath) != nil else { return }
+        fixChecks = all
+    }
+
+    /// POST /result: worked is the player's Yes / No (nil: Not Sure, or not asked after a crash).
+    static func sendResult(_ check: FixCheck, worked: Bool?, seconds: Double, ended: String) {
+        stopWatching(check.windowsPath)
+        guard let key else { return }
+        let body: [String: Any] = ["request_id": check.requestID, "worked": worked.map { $0 as Any } ?? NSNull(),
+                                   "ran_seconds": Int(max(0, seconds)), "ended": ended]
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
+        URLSession.shared.dataTask(with: GetHelpCore.urlRequest("result", key: key, body: data)) { _, _, _ in }.resume()
+        LogStore.shared.log("[get-help] fix-check: \(check.title): \(worked.map { $0 ? "worked" : "did not work" } ?? "not answered"), ran \(Int(seconds)) s, ended \(ended)")
+    }
+
     // MARK: Apply and Undo
 
     /// Beside the game's own config: <hash>.get-help.json, what Undo takes out.
@@ -172,6 +220,7 @@ enum GetHelp {
         let after = GetHelpCore.undo(record.added, from: file.text)
         file.text = after
         save(nil, windowsPath)
+        stopWatching(windowsPath)
         LogStore.shared.log("[get-help] undo: took \(record.added.filter { !$0.hasPrefix("#") }.count) line(s) out of \(title)'s config")
         return true
     }
@@ -247,6 +296,32 @@ struct GetHelpTarget: Identifiable, Equatable {
         return true
     }
 
+    /// (fix-check) "Did the fix work for <game>?", after the player ended a game played
+    /// since Apply.
+    @Published var fixAsk: FixAsk?
+    struct FixAsk: Identifiable, Equatable {
+        var check: GetHelp.FixCheck
+        var seconds: Double
+        var ended: String
+        var id: String { check.requestID }
+    }
+
+    /// (fix-check) From LogTrail's [game-end]: a game run that started after an Apply ended.
+    /// ended: "crash" (stopped by itself), "quit" (the player ended it) or "normal".
+    nonisolated static func gameFinished(windowsPath: String?, started: Date, seconds: Double, ended: String) {
+        guard GetHelp.enabled, let windowsPath else { return }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard let check = GetHelp.fixChecks[windowsPath], started > check.appliedAt else { return }
+                if ended == "crash" {
+                    GetHelp.sendResult(check, worked: nil, seconds: seconds, ended: ended)   // the "<game> Stopped" offer follows
+                } else {
+                    shared.fixAsk = FixAsk(check: check, seconds: seconds, ended: ended)
+                }
+            }
+        }
+    }
+
     /// (get-help-auto) The starting screen's Get Help button.
     func openOnStartScreen(_ entry: LibraryEntry, error: String?) {
         lastShown = (entry.title, Date())
@@ -280,6 +355,19 @@ struct GetHelpOffer: ViewModifier {
                         Text("It closed unexpectedly. Get Help looks at what happened and tells you what to try. It takes a few seconds.")
                     }
             }
+            // (fix-check) "Did the fix work?" after the next play since Apply.
+            .background {
+                Color.clear
+                    .alert(String(format: L("Did the fix work for %@?"), center.fixAsk?.check.title ?? ""),
+                           isPresented: Binding(get: { center.fixAsk != nil && center.offer == nil && model.error == nil && model.current == nil && center.open == nil },
+                                                set: { if !$0 { center.fixAsk = nil } })) {
+                        Button("Yes") { answerFix(true) }
+                        Button("No") { answerFix(false) }
+                        Button("Not Sure", role: .cancel) { answerFix(nil) }
+                    } message: {
+                        Text("Get Help changed this game's settings last time. Your answer helps us give the next player the right fix.")
+                    }
+            }
             .sheet(item: $center.open, onDismiss: startPlayAgain) { target in
                 GetHelpSheet(target: target)
                     .modifier(ClaimGamepadEvents())
@@ -289,6 +377,20 @@ struct GetHelpOffer: ViewModifier {
             // library shows again (the session ended), then the game starts.
             .onAppear(perform: startPlayAgain)
             .onChange(of: center.playAgain) { _, _ in if center.open == nil { startPlayAgain() } }
+    }
+
+    /// (fix-check) Yes / No / Not Sure. No opens Get Help again for the next step.
+    private func answerFix(_ worked: Bool?) {
+        guard let ask = center.fixAsk else { return }
+        center.fixAsk = nil
+        GetHelp.sendResult(ask.check, worked: worked, seconds: ask.seconds, ended: ask.ended)
+        if worked == false {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                MainActor.assumeIsolated {
+                    center.open = GetHelpTarget(title: ask.check.title, windowsPath: ask.check.windowsPath, reason: "player")
+                }
+            }
+        }
     }
 
     private func startPlayAgain() {
@@ -817,6 +919,10 @@ struct GetHelpSheet: View {
     private func apply(_ lines: [GetHelpCore.ConfigLine]) -> GetHelp.Applied {
         let result = GetHelp.apply(lines, windowsPath: windowsPath, title: target.title)
         applied = result
+        // (fix-check) Ask after the next play whether it worked.
+        if case .added = result, case .answer(let answer) = phase, let id = answer.request_id {
+            GetHelp.watchFix(requestID: id, windowsPath: windowsPath, title: target.title)
+        }
         return result
     }
 

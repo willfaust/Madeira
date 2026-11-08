@@ -104,6 +104,20 @@ for t in sorted(ours):
         missing.append(key)
 check(not missing, f'every new text has six languages (missing: {missing})')
 
+# (fix-check) "Did the fix work?" after the next play since Apply, sent to the results log.
+check('GetHelp.watchFix(requestID: id, windowsPath: windowsPath' in view and 'if case .added = result' in view,
+      'only a real Apply (lines added) waits for the next play, with the answer\'s id')
+check('stopWatching(windowsPath)' in view[view.index('static func undo('):], 'Undo stops the question')
+check('urlRequest("result", key: key' in view and '"request_id": check.requestID' in view and '"worked"' in view
+      and '"ran_seconds"' in view and '"ended"' in view, 'POST /result sends only the id, the answer, how long and how it ended')
+check('GetHelpCenter.gameFinished(windowsPath: windowsPath' in trail, "LogTrail's [game-end] tells Get Help a game run ended")
+check('started > check.appliedAt' in view, 'only a run that started after Apply counts')
+check('if ended == "crash"' in view and 'worked: nil' in view, 'after a crash it does not ask (the Stopped offer follows) but still sends the result')
+check('center.fixAsk != nil && center.offer == nil && model.error == nil && model.current == nil && center.open == nil' in view,
+      'the question waits for the library, behind any other alert or sheet')
+check('if worked == false' in view and 'reason: "player")' in view[view.index('private func answerFix('):], 'No opens Get Help again for the next step')
+check('Button("Not Sure", role: .cancel)' in view, 'Not Sure is the cancel button (no answer is sent as unknown)')
+
 # Compile and run.
 swiftc = shutil.which('swiftc')
 if not swiftc:
