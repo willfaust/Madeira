@@ -8,8 +8,9 @@
 //
 //  Three steps, best first:
 //  1. a list of settings by name (Unreal Engine 4 and 5, Unreal Engine 3,
-//     Bethesda's Gamebryo and Creation games, RPG Maker), with a plain title;
-//  2. a group a name starts with (r.Lumen., r.Shadow., sg., foliage., ...);
+//     Bethesda's Gamebryo and Creation games, RPG Maker, CryEngine, Source,
+//     id Tech 3 and 4, Godot, Unity's boot.config), with a plain title;
+//  2. a group a name starts with (r.Lumen., r.Shadow., sg., mat_, sys_spec_, ...);
 //  3. words in the name that most games use the same way (VSync, Fullscreen,
 //     ShadowQuality, ...), said as a guess.
 //  A setting none of these know says so, and shows its name split into words.
@@ -84,7 +85,7 @@ enum IniSettingHelp {
         // Bethesda's type letter (bName, iName, fName...).
         let chars = Array(name)
         if chars.count > 2, "bifusS".contains(chars[0]), chars[1].isUppercase { name.removeFirst() }
-        var parts = name.split(separator: ".").map(String.init)
+        var parts = name.split(whereSeparator: { $0 == "." || $0 == "/" }).map(String.init)
         if parts.count > 1, let first = parts.first, first.count <= 2 { parts.removeFirst() }
         return parts.map { words($0).joined(separator: " ") }.joined(separator: " › ")
     }
@@ -212,6 +213,40 @@ enum IniSettingHelp {
         ("t.", "An Unreal setting for timing and frame rate."),
         ("net.", "An Unreal setting for online play."),
         ("tick.", "An Unreal setting for how often things update."),
+        ("sys_spec_", "One of CryEngine's quality groups: 1 low, 2 medium, 3 high, 4 very high. Lower is faster."),
+        ("sys_", "A CryEngine or engine system setting."),
+        ("r_", "A graphics setting (Source, CryEngine or id Tech)."),
+        ("e_", "A CryEngine setting for how the world is drawn."),
+        ("mat_", "A Source graphics setting."),
+        ("cl_", "A setting for your side of the game: view, screen and online play."),
+        ("cg_", "An id Tech setting for the view and on-screen display."),
+        ("com_", "An id Tech engine setting."),
+        ("snd_", "A sound setting."),
+        ("s_", "A sound setting."),
+        ("m_", "A mouse setting."),
+        ("in_", "An input setting (mouse, keyboard or controller)."),
+        ("joy_", "A controller setting."),
+        ("net_", "An online play setting."),
+        ("sv_", "A server setting; it matters when you host a game."),
+        ("mp_", "A multiplayer rule; it matters when you host a game."),
+        ("g_", "A game rule."),
+        ("hud_", "A setting for the on-screen display."),
+        ("ui_", "An interface setting."),
+        ("vid_", "A screen setting."),
+        ("gl_", "An OpenGL graphics setting."),
+        ("gmod_", "A Garry's Mod setting."),
+        ("window/", "A Godot window setting."),
+        ("renderer/", "A Godot graphics setting."),
+        ("rendering_device/", "A Godot graphics setting."),
+        ("anti_aliasing/", "A Godot anti-aliasing setting."),
+        ("scaling_3d/", "A Godot render scale setting."),
+        ("textures/", "A Godot texture setting."),
+        ("lights_and_shadows/", "A Godot lighting and shadow setting."),
+        ("environment/", "A Godot setting for sky, fog and lighting effects."),
+        ("run/", "A Godot setting for how the game runs."),
+        ("gfx-", "A Unity graphics setting read at start."),
+        ("gc-", "A Unity setting for freeing memory the game no longer uses."),
+        ("job-", "A Unity setting for its worker threads."),
         ("texturegroup_", "Texture group: the smallest and largest size (MinLODSize, MaxLODSize) and LODBias for one kind of texture. A lower MaxLODSize or a higher LODBias saves memory and looks blurrier."),
     ]
 
@@ -530,6 +565,95 @@ enum IniSettingHelp {
     bUseJoystick | Controller | Controller support: 1 on, 0 off.
     bInvertYValues | Invert looking | Inverts looking up and down.
     fMouseHeadingSensitivity | Mouse sensitivity | How fast the mouse turns the camera.
+    # CryEngine: system.cfg / user.cfg (Crysis, Kingdom Come: Deliverance, Prey, Hunt)
+    sys_spec | Overall quality | 1 low, 2 medium, 3 high, 4 very high. Lower is faster.
+    r_Width | Width (pixels) | The game's width in pixels. Madeira's display size is set per game in Display; keep them the same.
+    r_Height | Height (pixels) | The game's height in pixels. Madeira's display size is set per game in Display; keep them the same.
+    r_Fullscreen | Full screen | 1 full screen, 0 a window.
+    r_VSync | V-sync | 1 waits for the screen and stops tearing; 0 does not.
+    sys_MaxFPS | Frame rate cap | The highest frame rate. 30 saves battery and heat.
+    r_MotionBlur | Motion blur | 0 turns it off; faster and sharper.
+    r_DepthOfField | Depth of field | Background blur. 0 turns it off.
+    r_SSAO | Ambient occlusion | Soft shadows in corners. 0 turns it off and is faster.
+    r_AntialiasingMode | Anti-aliasing | 0 is off and fastest; other numbers pick the game's smoothing modes.
+    r_TexturesStreaming | Texture streaming | 1 loads textures as they are needed, which saves memory.
+    r_TexturesStreamPoolSize | Texture memory (MB) | How much memory, in MB, streamed textures may use. Lower saves memory.
+    r_MultiThreaded | Render thread | 1 draws on its own thread (normal). 0 can help a game that crashes.
+    r_Gamma | Brightness | How bright the picture is. 1 is normal.
+    e_ViewDistRatio | View distance | How far away objects are drawn. Lower is faster.
+    e_LodRatio | Detail distance | How far away objects keep their detail. Lower is faster.
+    e_ShadowsMaxTexRes | Shadow detail | The largest shadow texture, in pixels. Lower is faster and blurrier.
+    cl_fov | Field of view | How wide the camera sees, in degrees.
+    # Source (Valve): autoexec.cfg / config.cfg (Half-Life 2, Portal, Garry's Mod, Left 4 Dead, TF2)
+    fps_max | Frame rate cap | The highest frame rate. 0 is no cap; 30 or 60 saves battery and heat.
+    mat_vsync | V-sync | 1 waits for the screen and stops tearing; 0 does not.
+    mat_queue_mode | Multicore drawing | -1 lets the game choose, 0 one core, 2 several cores (usually faster).
+    mat_picmip | Texture quality drop | 0 or -1 is full detail; 1 or 2 is blurrier and saves memory.
+    mat_antialias | Anti-aliasing (MSAA) | 0 or 1 is off; 2, 4 or 8 smooth edges and cost speed.
+    mat_forceaniso | Texture sharpness at an angle | Anisotropic filtering, 0 to 16. Higher looks sharper.
+    mat_hdr_level | HDR lighting | 0 off, 1 simple, 2 full. Lower is faster.
+    mat_motion_blur_enabled | Motion blur | 0 turns it off.
+    mat_disable_bloom | Bloom off | 1 turns off the glow around bright lights.
+    mat_dxlevel | DirectX level | The DirectX level the game draws with, like 90 or 95. Lower levels drop effects; changing it can reset other graphics settings.
+    mat_monitorgamma | Brightness | How bright the picture is. 2.2 is normal.
+    cl_showfps | Show frame rate | 1 shows the frame rate on screen.
+    net_graph | Connection graph | 1 shows the frame rate and connection details on screen.
+    sensitivity | Mouse sensitivity | How fast the mouse turns the camera.
+    m_rawinput | Raw mouse input | 1 reads the mouse directly, without Windows' mouse speed.
+    viewmodel_fov | Weapon field of view | How wide the view of your own weapon and hands is.
+    fov_desired | Field of view | How wide the camera sees, in degrees.
+    cl_forcepreload | Preload | 1 loads everything when a map starts: longer loading, fewer hitches.
+    cl_threaded_bone_setup | Threaded animation | 1 spreads animation work over more cores.
+    r_threaded_particles | Threaded effects | 1 spreads effects work over more cores.
+    r_threaded_renderables | Threaded drawing | 1 spreads drawing work over more cores.
+    gmod_mcore_test | Multicore (Garry's Mod) | 1 turns on Garry's Mod's multicore mode. Often faster; some addons break with it.
+    r_decals | Decals | How many marks (bullet holes, blood) stay on the world. Lower is faster.
+    cl_cmdrate | Updates sent | How many updates a second you send to the server.
+    cl_updaterate | Updates received | How many updates a second you ask the server for.
+    rate | Online speed | The most data a second the game uses online.
+    volume | Volume | The main volume, from 0 to 1.
+    developer | Developer messages | 1 shows developer messages on screen. 0 is normal.
+    # id Tech 3 and 4: q3config.cfg / DoomConfig.cfg (seta lines; Quake 3, Doom 3, Wolfenstein, Call of Duty 1 and 2, Jedi Academy)
+    r_mode | Screen size | A number from the game's list of sizes. -1 uses r_customwidth and r_customheight.
+    r_customwidth | Width (pixels) | Used when r_mode is -1. Madeira's display size is set per game in Display; keep them the same.
+    r_customheight | Height (pixels) | Used when r_mode is -1. Madeira's display size is set per game in Display; keep them the same.
+    com_maxfps | Frame rate cap | The highest frame rate. In Quake 3 games movement changes with it; 125 is a common choice.
+    r_picmip | Texture quality drop | 0 is full detail; higher is blurrier and faster.
+    r_swapInterval | V-sync | 1 waits for the screen and stops tearing; 0 does not.
+    cg_fov | Field of view | How wide the camera sees, in degrees.
+    cg_drawFPS | Show frame rate | 1 shows the frame rate on screen.
+    s_volume | Volume | Sound effects volume, from 0 to 1.
+    r_texturemode | Texture filtering | GL_LINEAR_MIPMAP_LINEAR is smooth; GL_NEAREST looks blocky.
+    r_ext_texture_filter_anisotropic | Anisotropic filtering | 1 makes textures sharper at an angle.
+    r_ext_max_anisotropy | Anisotropic level | 2 to 16. Higher looks sharper.
+    r_ext_compressed_textures | Compressed textures | 1 uses less memory for textures.
+    r_multiSamples | Anti-aliasing (MSAA) | 0 is off; 2, 4 or 8 smooth edges and cost speed.
+    r_vertexLight | Simple lighting | 1 uses cheaper lighting; faster, flatter.
+    r_displayRefresh | Refresh rate | How many times a second the screen updates. 0 lets the game pick.
+    com_hunkMegs | Game memory (MB) | Memory the game sets aside at start. Too little can stop big maps from loading.
+    # Godot: override.cfg next to the game's exe ([section] then name=value)
+    [display]window/size/viewport_width | Width (pixels) | The size the game is laid out for.
+    [display]window/size/viewport_height | Height (pixels) | The size the game is laid out for.
+    [display]window/size/mode | Window mode | 0 window, 2 maximized, 3 full screen, 4 exclusive full screen.
+    [display]window/vsync/vsync_mode | V-sync | 0 off, 1 on, 2 adaptive, 3 mailbox.
+    [rendering]renderer/rendering_method | Renderer | "forward_plus" (full), "mobile" (lighter) or "gl_compatibility" (OpenGL, lightest). gl_compatibility let Slay the Spire 2 draw in Madeira when the others did not.
+    [rendering]rendering_device/driver.windows | Graphics API | "vulkan" or "d3d12", for the forward_plus and mobile renderers.
+    [application]run/max_fps | Frame rate cap | The highest frame rate. 0 is no cap.
+    [rendering]scaling_3d/scale | Render scale | 1.0 is full size; 0.5 to 0.8 is faster and blurrier.
+    [rendering]scaling_3d/mode | Upscaler | 0 bilinear, 1 FSR 1, 2 FSR 2.
+    [rendering]anti_aliasing/quality/msaa_3d | Anti-aliasing (MSAA) | 0 off; 1, 2, 3 are 2x, 4x, 8x and cost speed.
+    # Unity: boot.config in <Game>_Data
+    gfx-enable-gfx-jobs | Graphics jobs | 1 spreads drawing work over more cores. Can be faster; some games crash with it.
+    gfx-enable-native-gfx-jobs | Native graphics jobs | 1 spreads more drawing work over more cores. Same trade as graphics jobs.
+    gfx-disable-mt-rendering | Single-thread drawing | 1 draws on the main thread only. Slower, but can stop some crashes.
+    job-worker-count | Worker threads | How many worker threads Unity uses.
+    gc-max-time-slice | Memory cleanup step (ms) | How long each memory cleanup step may take, in milliseconds.
+    wait-for-native-debugger | Wait for a debugger | Leave it 0. 1 makes the game wait at start for a developer tool.
+    player-connection-debug | Developer connection | Leave it 0.
+    hdr-display-enabled | HDR | 0 off. Off is the safe choice.
+    vr-enabled | VR | 0 off.
+    single-instance | One copy only | Stops a second copy of the game from starting.
+    scripting-runtime-version | Script runtime | Which .NET version the game's scripts use. Leave it as it is.
     # RPG Maker XP, VX and VX Ace: Game.ini [Game]
     [Game]Library | Engine library | The RPG Maker file the game runs on (like RGSS104E.dll). Leave it as it is.
     [Game]Scripts | Scripts file | Where the game's scripts are. Leave it as it is.

@@ -2,8 +2,8 @@
 // Copyright 2026 ft7t8drgwf-wq
 // Madeira Converter Exception: see LICENSE-EXCEPTION.md
 //
-//  Game details › Settings files: a game's own .ini files (Documents/My Games,
-//  the game's folder), added per game and edited in the app, section by section,
+//  Game details › Settings files: a game's own .ini and .cfg files (and Unity's
+//  boot.config) from its folder, AppData and Documents, added per game and edited in the app, section by section,
 //  without the Files app. A file keeps its line endings, encoding, comments and
 //  order: only the values that change are rewritten. A game that rewrote its
 //  file since it was saved here (New Vegas rewrites sD3DDevice after a crash) is
@@ -17,8 +17,10 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// An .ini file's text, its settings found by line. Setting a value rewrites
-/// that line only; every other byte stays as it was.
+/// An .ini or .cfg file's text, its settings found by line. Setting a value
+/// rewrites that value only; every other byte stays as it was. A .cfg file
+/// (`cfgLines`) can also have Source and id Tech lines: `name value`,
+/// `name "value"`, `seta name "value"`, with // comments.
 struct IniDocument: Equatable {
     struct Setting: Equatable, Identifiable {
         let line: Int
@@ -33,8 +35,10 @@ struct IniDocument: Equatable {
     /// "\r\n" or "\n", as the file had it.
     let newline: String
     let endsWithNewline: Bool
+    let cfgLines: Bool
 
-    init(text: String) {
+    init(text: String, cfgLines: Bool = false) {
+        self.cfgLines = cfgLines
         // Swift reads "\r\n" as one Character, so the ends are checked by scalar.
         newline = text.range(of: "\r\n") != nil ? "\r\n" : "\n"
         let scalars = text.unicodeScalars
@@ -50,25 +54,98 @@ struct IniDocument: Equatable {
         for (i, raw) in lines.enumerated() {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix(";") || line.hasPrefix("#") { continue }
+            if cfgLines, line.hasPrefix("//") || line.hasPrefix("--") { continue }
             if line.hasPrefix("["), let close = line.firstIndex(of: "]") {
                 section = String(line[line.index(after: line.startIndex)..<close]).trimmingCharacters(in: .whitespaces)
                 continue
             }
-            guard let parts = Self.split(raw) else { continue }
+            guard let parts = Self.split(raw, cfgLines: cfgLines) else { continue }
             settings.append(Setting(line: i, section: section, key: parts.key, value: parts.value))
         }
     }
 
-    /// "  iSize W = 1280 " -> key "iSize W", value "1280", and where the value starts.
-    private static func split(_ raw: String) -> (key: String, value: String, valueStart: String.Index)? {
-        guard let eq = raw.firstIndex(of: "=") else { return nil }
-        let key = raw[..<eq].trimmingCharacters(in: .whitespaces)
-        guard !key.isEmpty else { return nil }
-        var start = raw.index(after: eq)
-        while start < raw.endIndex, raw[start] == " " || raw[start] == "\t" { start = raw.index(after: start) }
-        var value = String(raw[start...])
-        while let last = value.last, last == " " || last == "\t" { value.removeLast() }
-        return (key, value, start)
+    /// Where a line's value is. `range` leaves out quotes around the whole value.
+    struct Parts {
+        let key: String
+        let value: String
+        let range: Range<String.Index>
+        let quoted: Bool
+        /// A `name value` line (no =), and the command before the name ("seta ").
+        let spaced: Bool
+        let command: String
+    }
+
+    /// .cfg commands that are not settings (several words, or actions).
+    static let cfgCommands: Set<String> = ["bind", "unbind", "unbindall", "bindtoggle", "alias", "exec", "echo", "say", "say_team",
+                                           "connect", "toggle", "incrementvar", "host_writeconfig", "wait", "clear", "vstr"]
+
+    /// "  iSize W = 1280 " -> key "iSize W", value "1280". With `cfgLines` also
+    /// `fps_max 300`, `sensitivity "2.5" // comment` and `seta r_mode "4"`.
+    static func split(_ raw: String, cfgLines: Bool = false) -> Parts? {
+        let blank: (Character) -> Bool = { $0 == " " || $0 == "\t" }
+        if let eq = raw.firstIndex(of: "="), raw.firstIndex(of: "\"").map({ eq < $0 }) ?? true {
+            let key = raw[..<eq].trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty else { return nil }
+            var start = raw.index(after: eq)
+            while start < raw.endIndex, blank(raw[start]) { start = raw.index(after: start) }
+            var end = cfgLines ? commentStart(raw, from: start) : raw.endIndex
+            while end > start, blank(raw[raw.index(before: end)]) { end = raw.index(before: end) }
+            return parts(raw, key: key, start: start, end: end, spaced: false, command: "")
+        }
+        guard cfgLines else { return nil }
+        var i = raw.startIndex
+        guard var key = token(raw, &i) else { return nil }
+        var command = ""
+        if ["seta", "set", "sets", "setu", "setr"].contains(key.lowercased()) {
+            command = key + " "
+            guard let name = token(raw, &i) else { return nil }
+            key = name
+        }
+        guard !key.isEmpty, !cfgCommands.contains(key.lowercased()), !key.hasPrefix("+"), !key.hasPrefix("-") else { return nil }
+        var start = i
+        while start < raw.endIndex, blank(raw[start]) { start = raw.index(after: start) }
+        var end = commentStart(raw, from: start)
+        while end > start, blank(raw[raw.index(before: end)]) { end = raw.index(before: end) }
+        guard start < end else { return nil }
+        return parts(raw, key: key, start: start, end: end, spaced: true, command: command)
+    }
+
+    private static func parts(_ raw: String, key: String, start: String.Index, end: String.Index, spaced: Bool, command: String) -> Parts {
+        let text = raw[start..<end]
+        if text.count >= 2, text.first == "\"", text.last == "\"" {
+            let range = raw.index(after: start)..<raw.index(before: end)
+            return Parts(key: key, value: String(raw[range]), range: range, quoted: true, spaced: spaced, command: command)
+        }
+        return Parts(key: key, value: String(text), range: start..<end, quoted: false, spaced: spaced, command: command)
+    }
+
+    /// One word, or a "quoted" one, from `i`; `i` moves past it.
+    private static func token(_ raw: String, _ i: inout String.Index) -> String? {
+        while i < raw.endIndex, raw[i] == " " || raw[i] == "\t" { i = raw.index(after: i) }
+        guard i < raw.endIndex else { return nil }
+        if raw[i] == "\"" {
+            let start = raw.index(after: i)
+            guard let close = raw[start...].firstIndex(of: "\"") else { return nil }
+            i = raw.index(after: close)
+            return String(raw[start..<close])
+        }
+        let start = i
+        while i < raw.endIndex, raw[i] != " ", raw[i] != "\t" { i = raw.index(after: i) }
+        return String(raw[start..<i])
+    }
+
+    /// Where a // comment starts after `from` (outside quotes), or the line's end.
+    private static func commentStart(_ raw: String, from: String.Index) -> String.Index {
+        var inQuotes = false
+        var i = from
+        while i < raw.endIndex {
+            let c = raw[i]
+            if c == "\"" { inQuotes.toggle() }
+            let next = raw.index(after: i)
+            if !inQuotes, c == "/", next < raw.endIndex, raw[next] == "/" { return i }
+            i = next
+        }
+        return raw.endIndex
     }
 
     /// The sections in file order, each with its settings.
@@ -82,15 +159,18 @@ struct IniDocument: Equatable {
         return order.map { ($0, grouped[$0] ?? []) }
     }
 
-    /// Sets the setting on `line` to `value`; the text before the value is kept.
+    /// Sets the setting on `line` to `value`; the rest of the line is kept (an
+    /// emptied value drops the spaces after it). A `name value` line gets quotes
+    /// when the new value has a space.
     mutating func set(line: Int, to value: String) {
-        guard let i = settings.firstIndex(where: { $0.line == line }), let parts = Self.split(lines[line]) else { return }
-        let raw = lines[line]
-        var tail = ""
-        if let last = raw.last, last == " " || last == "\t" {
-            tail = String(raw.reversed().prefix { $0 == " " || $0 == "\t" }.reversed())
+        guard let i = settings.firstIndex(where: { $0.line == line }), let parts = Self.split(lines[line], cfgLines: cfgLines) else { return }
+        var raw = lines[line]
+        let written = parts.spaced && !parts.quoted && value.contains(" ") ? "\"" + value + "\"" : value
+        raw.replaceSubrange(parts.range, with: written)
+        if value.isEmpty && !parts.quoted {
+            while let last = raw.last, last == " " || last == "\t" { raw.removeLast() }
         }
-        lines[line] = String(raw[..<parts.valueStart]) + value + (value.isEmpty ? "" : tail)
+        lines[line] = raw
         settings[i].value = value
     }
 
@@ -115,8 +195,14 @@ struct IniDocument: Equatable {
             set(line: same.line, to: value)
             return same.line
         }
-        let spaced = settings.first.map { lines[$0.line].contains(" = ") } ?? false
-        let entry = key + (spaced ? " = " : "=") + value
+        var entry = key + "=" + value
+        if let first = settings.first, let style = Self.split(lines[first.line], cfgLines: cfgLines) {
+            if style.spaced {
+                entry = style.command + key + " " + (style.quoted || value.contains(" ") ? "\"" + value + "\"" : value)
+            } else if lines[first.line].contains(" = ") {
+                entry = key + " = " + value
+            }
+        }
         var at: Int
         if let last = settings.last(where: { $0.section.caseInsensitiveCompare(section) == .orderedSame }) {
             at = last.line + 1
@@ -131,7 +217,7 @@ struct IniDocument: Equatable {
             at = lines.count
         }
         lines.insert(entry, at: at)
-        let made = IniDocument(text: lines.joined(separator: newline) + (endsWithNewline || wasEmpty ? newline : ""))
+        let made = IniDocument(text: lines.joined(separator: newline) + (endsWithNewline || wasEmpty ? newline : ""), cfgLines: cfgLines)
         self = made
         return at
     }
@@ -218,7 +304,17 @@ enum GameIniFiles {
         return relativePath.split(separator: "/").dropLast().joined(separator: "/")
     }
 
-    /// The .ini files a game is likely to use, under drive_c: its own folder (five
+    /// A file the editor opens: .ini, .cfg (Source, id Tech, CryEngine, Godot's
+    /// override.cfg) and Unity's boot.config.
+    static func isSettingsFile(_ name: String) -> Bool {
+        let lower = (name as NSString).lastPathComponent.lowercased()
+        return lower.hasSuffix(".ini") || lower.hasSuffix(".cfg") || lower == "boot.config"
+    }
+
+    /// .cfg files may have `name value` lines.
+    static func isCfg(_ name: String) -> Bool { name.lowercased().hasSuffix(".cfg") }
+
+    /// The settings files a game is likely to use, under drive_c: its own folder (five
     /// levels down) and every user's Documents/My Games. At most `limit`.
     static func candidates(drive: URL, gameFolder: String, limit: Int = 400) -> [String] {
         var found: [String] = []
@@ -229,7 +325,7 @@ enum GameIniFiles {
             for case let url as URL in walker {
                 if found.count >= limit { return }
                 if walker.level > depth { walker.skipDescendants(); continue }
-                guard url.pathExtension.lowercased() == "ini" else { continue }
+                guard isSettingsFile(url.lastPathComponent) else { continue }
                 let path = url.resolvingSymlinksInPath().path
                 guard path.hasPrefix(drive.path + "/") else { continue }
                 let relative = String(path.dropFirst(drive.path.count + 1))
@@ -384,7 +480,7 @@ enum GameConfigFolders {
         return pi == p.count
     }
 
-    /// The game's settings files (.ini) the list or its Unreal project points to.
+    /// The game's settings files (.ini, .cfg, boot.config) the list or its Unreal project points to.
     static func files(drive: URL, gameFolder: String, table: [String: [String]] = bundled, limit: Int = 200) -> [String] {
         var found: [String] = []
         var seen = Set<String>()
@@ -398,14 +494,14 @@ enum GameConfigFolders {
                 let full = drive.appendingPathComponent(path).path
                 guard fm.fileExists(atPath: full, isDirectory: &isDirectory) else { continue }
                 if !isDirectory.boolValue {
-                    if (path as NSString).pathExtension.lowercased() == "ini" { add(path) }
+                    if GameIniFiles.isSettingsFile(path) { add(path) }
                     continue
                 }
                 guard let walker = fm.enumerator(atPath: full) else { continue }
                 var inis: [String] = []
                 while let inside = walker.nextObject() as? String {
                     if inside.split(separator: "/").count > 3 { walker.skipDescendants(); continue }
-                    if (inside as NSString).pathExtension.lowercased() == "ini" { inis.append(inside) }
+                    if GameIniFiles.isSettingsFile(inside) { inis.append(inside) }
                 }
                 for inside in inis.sorted(by: { $0.lowercased() < $1.lowercased() }) { add(path + "/" + inside) }
             }
@@ -467,8 +563,8 @@ enum GameConfigFolders {
 
 // MARK: Views
 
-/// Game details › Settings files: the game's added .ini files, "Add .ini file"
-/// and "Import .ini file".
+/// Game details › Settings files: the game's added settings files, "Add settings
+/// file" and "Import settings file".
 struct GameIniFilesSection: View {
     let windowsPath: String
     let gameFolder: String
@@ -498,7 +594,7 @@ struct GameIniFilesSection: View {
                     files = GameIniFiles.files(windowsPath)
                 }
             } label: {
-                Label("Add .ini file", systemImage: "plus")
+                Label("Add settings file", systemImage: "plus")
             }
             NavigationLink {
                 IniFileImport(gameFolder: gameFolder) { file in
@@ -506,17 +602,17 @@ struct GameIniFilesSection: View {
                     files = GameIniFiles.files(windowsPath)
                 }
             } label: {
-                Label("Import .ini file", systemImage: "square.and.arrow.down")
+                Label("Import settings file", systemImage: "square.and.arrow.down")
             }
         } footer: {
-            Text("A game's own settings files, like Fallout.ini or FalloutPrefs.ini. Changes are saved into the file; close the game first. Swipe left to take a file off this list (the file stays).")
+            Text("A game's own settings files, like Fallout.ini, Engine.ini or autoexec.cfg. Changes are saved into the file; close the game first. Swipe left to take a file off this list (the file stays).")
         }
         .onAppear { files = GameIniFiles.files(windowsPath) }
     }
 }
 
 /// The game's own settings files (from the list of where games keep them), then
-/// the other .ini files under its folder and Documents/My Games, to add one.
+/// the other settings files under its folder and Documents/My Games, to add one.
 struct IniFilePicker: View {
     let gameFolder: String
     let added: Set<String>
@@ -532,7 +628,7 @@ struct IniFilePicker: View {
                 let shownMine = query.isEmpty ? mine : mine.filter { $0.localizedCaseInsensitiveContains(query) }
                 let shown = query.isEmpty ? found : found.filter { $0.localizedCaseInsensitiveContains(query) }
                 if shown.isEmpty && shownMine.isEmpty {
-                    Text(found.isEmpty && mine.isEmpty ? "No .ini files in the game's folder or Documents › My Games yet. A game often writes its files the first time it runs." : "No file matches.")
+                    Text(found.isEmpty && mine.isEmpty ? "No settings files (.ini or .cfg) in the game's folders yet. A game often writes its files the first time it runs." : "No file matches.")
                         .foregroundStyle(.secondary)
                 }
                 if !shownMine.isEmpty {
@@ -548,15 +644,15 @@ struct IniFilePicker: View {
                     Section {
                         ForEach(shown, id: \.self) { file in row(file) }
                     } header: {
-                        if !shownMine.isEmpty { Text("Other .ini files") }
+                        if !shownMine.isEmpty { Text("Other settings files") }
                     }
                 }
             } else {
-                HStack { ProgressView(); Text("Looking for .ini files").foregroundStyle(.secondary) }
+                HStack { ProgressView(); Text("Looking for settings files").foregroundStyle(.secondary) }
             }
         }
         .searchable(text: $query, prompt: "File name")
-        .navigationTitle("Add .ini file").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Add settings file").navigationBarTitleDisplayMode(.inline)
         .task {
             guard found == nil else { return }
             let folder = gameFolder, drive = LibraryModel.drive
@@ -586,7 +682,7 @@ struct IniFilePicker: View {
     }
 }
 
-/// Import .ini file: a file from the Files app, copied into one of the game's
+/// Import settings file: a file from the Files app, copied into one of the game's
 /// settings folders (or its own folder). A file of the same name there is kept
 /// as NAME.before-import. Pushed, so the file chooser hangs on this page.
 struct IniFileImport: View {
@@ -622,7 +718,7 @@ struct IniFileImport: View {
                 }
             }
         }
-        .navigationTitle("Import .ini file").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Import settings file").navigationBarTitleDisplayMode(.inline)
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.item]) { result in
             if case .success(let url) = result { source = url; error = nil }
         }
@@ -721,7 +817,7 @@ struct IniSettingAdd: View {
     }
 }
 
-/// One .ini file, section by section: each setting's value can be changed and
+/// One settings file, section by section: each setting's value can be changed and
 /// settings added; Save writes only the changed and added lines.
 struct IniFileEditor: View {
     let file: String
@@ -837,7 +933,7 @@ struct IniFileEditor: View {
             return
         }
         original = data; encoding = decoded
-        document = IniDocument(text: decoded.text)
+        document = IniDocument(text: decoded.text, cfgLines: GameIniFiles.isCfg(file))
         changed = false
         if let saved = GameIniFiles.savedFingerprint(file), saved != GameIniFiles.fingerprint(data) {
             note = "The game changed this file after it was last saved here. Check your changes are still set."

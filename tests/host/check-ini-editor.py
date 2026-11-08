@@ -44,8 +44,8 @@ check('case .iniFiles: return "Settings files"' in library and
       'case .iniFiles: GameIniFilesSection(windowsPath: entry.windowsPath, gameFolder: iniGameFolder)' in library,
       'Game details has a Settings files page')
 check('[.library, .iniFiles, .advanced]' in library, 'for every game but the Desktop')
-check('Label("Add .ini file", systemImage: "plus")' in source and '.sheet(' not in source,
-      'the page offers "Add .ini file", pushed rather than a sheet that closed by itself')
+check('Label("Add settings file", systemImage: "plus")' in source and '.sheet(' not in source,
+      'the page offers "Add settings file", pushed rather than a sheet that closed by itself')
 for name in ['GameIniFiles.swift', 'IniSettingHelp.swift', 'game-config-folders.txt']:
     check(sum(name in line for line in project.splitlines()) == 4,
           f'{name} is in the Xcode project (file, build file, group, sources or resources)')
@@ -57,8 +57,9 @@ check(len(rows) > 5000 and all(len(r) > 1 and all(p.startswith('<') for p in r[1
       f'the folder list has {len(rows)} games, each with paths')
 check(any(r[0].split('|')[0] == 'subnautica2' and '<winLocalAppData>/Subnautica2/Saved/Config/Windows' in r[1:] for r in rows),
       'Subnautica 2 (the game Cameron hit this with) is in it')
-check('Import .ini file' in source and '.fileImporter(' in source and 'GameConfigFolders.importFile(' in source,
-      'Import .ini file copies a file from Files into a settings folder')
+check('Import settings file' in source and '.fileImporter(' in source and 'GameConfigFolders.importFile(' in source,
+      'Import settings file copies a file from Files into a settings folder')
+check('IniDocument(text: decoded.text, cfgLines: GameIniFiles.isCfg(file))' in source, '.cfg files open with name value lines')
 check('Label("Add setting", systemImage: "plus")' in source and 'self.document?.add(section: section, key: key, value: value)' in source,
       'an open file has Add setting')
 check('No description for this setting yet.' not in source and 'IniSettingHelp.info(key: setting.key, section: setting.section, value: setting.value)' in source,
@@ -67,7 +68,7 @@ check('IniSettingHelp.breakable(setting.key)' in source and '.fixedSize(horizont
       '.frame(minWidth: 56, maxWidth: 150)' in source, 'setting names wrap instead of ending in "…"')
 table = helpers[helpers.index('static let table = """'):]
 entries = [l.strip() for l in table.splitlines()[1:] if ' | ' in l and not l.strip().startswith('#')]
-check(len(entries) >= 200 and all(len(e.split(' | ')) == 3 for e in entries), f'{len(entries)} settings described, each key | title | text')
+check(len(entries) >= 280 and all(len(e.split(' | ')) == 3 for e in entries), f'{len(entries)} settings described, each key | title | text')
 keys = [e.split(' | ')[0].lower() for e in entries]
 check(len(keys) == len(set(keys)), 'no setting is described twice')
 check('\\' not in table, 'no backslash in the list (it is a Swift string)')
@@ -133,7 +134,12 @@ let helpChecks: [Bool] = [IniSettingHelp.describe(key: "uGridsToLoad") != nil, I
                   IniSettingHelp.readableName("bUseThreadedAI") == "Use Threaded AI",
                   IniSettingHelp.breakable("r.A_B") == "r.\u{200B}A_\u{200B}B",
                   IniSettingHelp.suggestions("r.streaming.po").first?.name == "r.Streaming.PoolSize",
-                  IniSettingHelp.suggestions("Title").contains(where: { $0.name == "Title" })]
+                  IniSettingHelp.suggestions("Title").contains(where: { $0.name == "Title" }),
+                  IniSettingHelp.info(key: "mat_queue_mode").title == "Multicore drawing",
+                  IniSettingHelp.info(key: "sys_spec_Shadows").text.hasPrefix("One of CryEngine's quality groups"),
+                  IniSettingHelp.info(key: "window/size/mode", section: "display").title == "Window mode",
+                  IniSettingHelp.info(key: "gfx-enable-gfx-jobs").title == "Graphics jobs",
+                  IniSettingHelp.readableName("window/size/viewport_width") == "window › size › viewport width"]
 print("help=" + helpChecks.map { "\($0)" }.joined(separator: ","))
 var g = IniDocument(text: "[A]\r\nx = 1\r\n\r\n[B]\r\ny = 2\r\n")
 g.add(section: "a", key: "z", value: "3")
@@ -146,6 +152,20 @@ var top = IniDocument(text: "; c\na=1\n\n[S]\nb=2")
 top.add(section: "", key: "n", value: "5")
 top.add(section: "S", key: "c", value: "3")
 print("addnew=" + show(h.text) + "|" + show(top.text))
+let cfgText = "// autoexec\r\nfps_max 300\r\nsensitivity \"2.5\" // mouse\r\nbind \"w\" \"+forward\"\r\n+jump\r\nseta r_mode \"4\"\r\nr_Width = 1280 // CryEngine\r\nexec other.cfg\r\n-- cry comment\r\nname \"a=b\"\r\n"
+var c = IniDocument(text: cfgText, cfgLines: true)
+print("cfg=" + c.settings.map { "\($0.key):\($0.value)" }.joined(separator: ",") + "|\(c.text == cfgText)")
+c.set(line: 1, to: "60")
+c.set(line: 2, to: "3")
+c.set(line: 5, to: "-1")
+c.set(line: 6, to: "1600")
+c.set(line: 9, to: "two words")
+c.add(section: "", key: "mat_vsync", value: "0")
+print("cfgset=" + show(c.text))
+var q = IniDocument(text: "sD3DDevice=\"Apple M4 GPU\"\nnoequals line\n")
+q.set(line: 0, to: "Other GPU")
+print("quoted=\(q.settings.count)," + show(q.text))
+print("files=\([GameIniFiles.isSettingsFile("a/Engine.ini"), GameIniFiles.isSettingsFile("cfg/autoexec.CFG"), GameIniFiles.isSettingsFile("X_Data/boot.config"), GameIniFiles.isSettingsFile("readme.txt"), GameIniFiles.isCfg("override.cfg"), GameIniFiles.isCfg("Engine.ini")])")
 let table = GameConfigFolders.table("# note\nsubnautica2|subnautica 2\t<winLocalAppData>/Subnautica2/Saved/Config/Windows\nnewgame\t<winLocalAppData>/NewGame/Saved/Config/Windows\t<winDocuments>/My Games/NewGame/*.ini\n")
 print("table=\(table.count),\(table["subnautica 2"]?.first ?? "nil")")
 print("expand=" + GameConfigFolders.expand("<base>/cfg/<storeUserId>/a.ini", gameFolder: "/G/Sub/", name: "Sub") + "|" +
@@ -220,11 +240,18 @@ else:
         check(out['label'] == 'My Games\\FalloutNV\\Fallout.ini|Fallout New Vegas\\Fallout_default.ini', 'short names')
         check(out['folder'] == 'Games/NV|Games/NV', "the game's folder: the program's, or a Steam install folder")
         check(out['list'] == 'x/B.ini', 'each game keeps its own list, once per file')
-        check(out['help'] == ','.join(['true'] * 20), 'the info button: listed settings, groups, words in the name, section-only names, readable names, suggestions')
+        check(out['help'] == ','.join(['true'] * 25), 'the info button: listed settings, groups, words in the name, section-only names, readable names, suggestions')
         check(out['add'] == '[A]<CR><LF>x = 1<CR><LF>z = 3<CR><LF><CR><LF>[B]<CR><LF>y = 9<CR><LF><CR><LF>[C]<CR><LF>w = 4<CR><LF>|A:2,B:1,C:1',
               'Add setting: at the end of its section, a new section at the end, an existing key gets the value; CRLF and " = " kept')
         check(out['addnew'] == '[SystemSettings]<LF>r.X=1<LF>|; c<LF>a=1<LF>n=5<LF><LF>[S]<LF>b=2<LF>c=3',
               'Add setting: an empty file gets its section; "" goes above the first section')
+        check(out['cfg'] == 'fps_max:300,sensitivity:2.5,r_mode:4,r_Width:1280,name:a=b|true',
+              '.cfg: name value, quoted values, // and -- comments, seta, name = value; bind, exec and +actions are not settings')
+        check(out['cfgset'] == '// autoexec<CR><LF>fps_max 60<CR><LF>sensitivity "3" // mouse<CR><LF>bind "w" "+forward"<CR><LF>+jump<CR><LF>'
+              'seta r_mode "-1"<CR><LF>r_Width = 1600 // CryEngine<CR><LF>exec other.cfg<CR><LF>-- cry comment<CR><LF>name "two words"<CR><LF>'
+              'mat_vsync 0<CR><LF>', '.cfg: values change in place, quotes and comments stay, Add setting writes name value')
+        check(out['quoted'] == '1,sD3DDevice="Other GPU"<LF>noequals line<LF>', '.ini: quotes around a value stay; lines without = are not settings')
+        check(out['files'] == '[true, true, true, false, true, false]', 'the editor opens .ini, .cfg and boot.config')
         check(out['table'] == '3,<winLocalAppData>/Subnautica2/Saved/Config/Windows', 'the folder list is read by every name of a game')
         check(out['expand'] == 'G/Sub/cfg/*/a.ini|users/*/Documents/My Games/Sub', 'list paths become paths under drive_c')
         check(out['fits'] == '[true, true, true, false]', 'names match * and ? in any case')

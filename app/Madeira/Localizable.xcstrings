@@ -921,42 +921,42 @@
         }
       }
     },
-    "A game's own settings files, like Fallout.ini or FalloutPrefs.ini. Changes are saved into the file; close the game first. Swipe left to take a file off this list (the file stays).": {
+    "A game's own settings files, like Fallout.ini, Engine.ini or autoexec.cfg. Changes are saved into the file; close the game first. Swipe left to take a file off this list (the file stays).": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Die eigenen Einstellungsdateien eines Spiels, etwa Fallout.ini oder FalloutPrefs.ini. Änderungen werden in die Datei gespeichert; schließe das Spiel vorher. Wische nach links, um eine Datei von der Liste zu nehmen (die Datei bleibt)."
+            "value": "Die eigenen Einstellungsdateien eines Spiels, etwa Fallout.ini, Engine.ini oder autoexec.cfg. Änderungen werden in die Datei gespeichert; schließe das Spiel vorher. Wische nach links, um eine Datei von der Liste zu nehmen (die Datei bleibt)."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Los archivos de ajustes propios de un juego, como Fallout.ini o FalloutPrefs.ini. Los cambios se guardan en el archivo; cierra el juego antes. Desliza a la izquierda para quitar un archivo de esta lista (el archivo se queda)."
+            "value": "Los archivos de ajustes propios de un juego, como Fallout.ini, Engine.ini o autoexec.cfg. Los cambios se guardan en el archivo; cierra el juego antes. Desliza a la izquierda para quitar un archivo de esta lista (el archivo se queda)."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fallout.ini나 FalloutPrefs.ini 같은 게임 자체 설정 파일입니다. 변경 사항은 파일에 저장되므로 먼저 게임을 닫으세요. 왼쪽으로 쓸어 넘기면 이 목록에서 파일을 뺍니다(파일은 그대로 남습니다)."
+            "value": "Fallout.ini, Engine.ini나 autoexec.cfg 같은 게임 자체 설정 파일입니다. 변경 사항은 파일에 저장되므로 먼저 게임을 닫으세요. 왼쪽으로 쓸어 넘기면 이 목록에서 파일을 뺍니다(파일은 그대로 남습니다)."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Os arquivos de configuração do próprio jogo, como Fallout.ini ou FalloutPrefs.ini. As alterações são salvas no arquivo; feche o jogo antes. Deslize para a esquerda para tirar um arquivo da lista (o arquivo fica)."
+            "value": "Os arquivos de configuração do próprio jogo, como Fallout.ini, Engine.ini ou autoexec.cfg. As alterações são salvas no arquivo; feche o jogo antes. Deslize para a esquerda para tirar um arquivo da lista (o arquivo fica)."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Собственные файлы настроек игры, например Fallout.ini или FalloutPrefs.ini. Изменения сохраняются в файл; сначала закройте игру. Смахните влево, чтобы убрать файл из списка (файл останется)."
+            "value": "Собственные файлы настроек игры, например Fallout.ini, Engine.ini или autoexec.cfg. Изменения сохраняются в файл; сначала закройте игру. Смахните влево, чтобы убрать файл из списка (файл останется)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "游戏自带的设置文件，例如 Fallout.ini 或 FalloutPrefs.ini。改动会直接写入文件；请先关闭游戏。向左轻扫可把文件移出列表（文件本身保留）。"
+            "value": "游戏自带的设置文件，例如 Fallout.ini, Engine.ini 或 autoexec.cfg。改动会直接写入文件；请先关闭游戏。向左轻扫可把文件移出列表（文件本身保留）。"
           }
         }
       }
@@ -1441,42 +1441,42 @@
         }
       }
     },
-    "Add .ini file": {
+    "Add settings file": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": ".ini-Datei hinzufügen"
+            "value": "Einstellungsdatei hinzufügen"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Añadir archivo .ini"
+            "value": "Añadir archivo de ajustes"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": ".ini 파일 추가"
+            "value": "설정 파일 추가"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Adicionar arquivo .ini"
+            "value": "Adicionar arquivo de configuração"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Добавить файл .ini"
+            "value": "Добавить файл настроек"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "添加 .ini 文件"
+            "value": "添加设置文件"
           }
         }
       }
@@ -13721,42 +13721,42 @@
         }
       }
     },
-    "Looking for .ini files": {
+    "Looking for settings files": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Suche nach .ini-Dateien"
+            "value": "Suche nach Einstellungsdateien"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Buscando archivos .ini"
+            "value": "Buscando archivos de ajustes"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": ".ini 파일 찾는 중"
+            "value": "설정 파일을 찾는 중"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Procurando arquivos .ini"
+            "value": "Procurando arquivos de configuração"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Поиск файлов .ini"
+            "value": "Поиск файлов настроек"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在查找 .ini 文件"
+            "value": "正在查找设置文件"
           }
         }
       }
@@ -32001,42 +32001,42 @@
         }
       }
     },
-    "Import .ini file": {
+    "Import settings file": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": ".ini-Datei importieren"
+            "value": "Einstellungsdatei importieren"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Importar archivo .ini"
+            "value": "Importar archivo de ajustes"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": ".ini 파일 가져오기"
+            "value": "설정 파일 가져오기"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Importar arquivo .ini"
+            "value": "Importar arquivo de configuração"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Импортировать файл .ini"
+            "value": "Импортировать файл настроек"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "导入 .ini 文件"
+            "value": "导入设置文件"
           }
         }
       }
@@ -32121,42 +32121,42 @@
         }
       }
     },
-    "Other .ini files": {
+    "Other settings files": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Andere .ini-Dateien"
+            "value": "Andere Einstellungsdateien"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Otros archivos .ini"
+            "value": "Otros archivos de ajustes"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "다른 .ini 파일"
+            "value": "다른 설정 파일"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Outros arquivos .ini"
+            "value": "Outros arquivos de configuração"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Другие файлы .ini"
+            "value": "Другие файлы настроек"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "其他 .ini 文件"
+            "value": "其他设置文件"
           }
         }
       }
@@ -32397,6 +32397,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "值"
+          }
+        }
+      }
+    },
+    "No settings files (.ini or .cfg) in the game's folders yet. A game often writes its files the first time it runs.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Noch keine Einstellungsdateien (.ini oder .cfg) in den Ordnern des Spiels. Ein Spiel legt seine Dateien oft beim ersten Start an."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todavía no hay archivos de ajustes (.ini o .cfg) en las carpetas del juego. Un juego suele crear sus archivos la primera vez que se ejecuta."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 게임 폴더에 설정 파일(.ini 또는 .cfg)이 없습니다. 게임은 처음 실행할 때 파일을 만드는 경우가 많습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ainda não há arquivos de configuração (.ini ou .cfg) nas pastas do jogo. Um jogo costuma criar seus arquivos na primeira vez que roda."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В папках игры пока нет файлов настроек (.ini или .cfg). Игра часто создаёт их при первом запуске."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "游戏的文件夹中还没有设置文件（.ini 或 .cfg）。游戏通常会在第一次运行时创建这些文件。"
           }
         }
       }
