@@ -94,6 +94,10 @@ check('GameIniFiles.setSavedFingerprint(' in save and 'GameIniFiles.savedFingerp
 foundation = source[:source.index('// MARK: Views')]
 check('LibraryModel' not in foundation and 'LogStore' not in foundation, 'the model part is Foundation only')
 
+check('.focused($focused, equals: setting.line)' in source and '.onTapGesture { focused = setting.line }' in source and
+      '.simultaneousGesture(TapGesture().onEnded { focused = setting.line })' in source and
+      '.focused($focused, equals: value.id)' in unity,
+      'a tap anywhere on a setting row puts the cursor in its value (Wave 16: rows were hard to tap)')
 check('Image(systemName: "info.circle")' in source and 'info = setting' in source,
       'each setting has a blue info button with its description')
 

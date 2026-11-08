@@ -920,6 +920,10 @@ struct IniFileEditor: View {
     @State private var note: String?
     @State private var error: String?
     @State private var info: IniDocument.Setting?
+    /// The setting whose value is being typed. A tap anywhere on a row puts the
+    /// cursor in its value: the field alone is one line of text high, so most taps
+    /// on a row missed it (Cameron, iPad, Wave 16).
+    @FocusState private var focused: Int?
 
     private var url: URL { LibraryModel.drive.appendingPathComponent(file) }
 
@@ -986,9 +990,15 @@ struct IniFileEditor: View {
                 TextField("", text: Binding(get: { setting.value }, set: { update(setting.line, $0) }))
                     .multilineTextAlignment(.trailing).font(.callout.monospaced())
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .focused($focused, equals: setting.line)
                     .frame(minWidth: 56, maxWidth: 150)
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(TapGesture().onEnded { focused = setting.line })
             } label: {
                 label(setting)
+                    .contentShape(Rectangle())
+                    .onTapGesture { focused = setting.line }
             }
         }
     }
