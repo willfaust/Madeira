@@ -1,0 +1,38 @@
+diff --git a/dlls/winhttp/request.c b/dlls/winhttp/request.c
+index 3a191cb1..3c47bba0 100644
+--- a/dlls/winhttp/request.c
++++ b/dlls/winhttp/request.c
+@@ -2656,6 +2656,33 @@ static DWORD read_reply( struct request *request )
+ 
+     } while (!wcscmp( status_code, L"100" )); /* ignore "100 Continue" responses */
+ 
++    /* Madeira: one always-on line per completed HTTP response so that network
++     * dependent features (Xbox Live sign-in, presence, Horizon Life) can be
++     * verified from an ordinary WINEDEBUG=-all run. Query strings are dropped so
++     * OAuth/XSTS tokens can never land in the log. */
++    {
++        static LONG http_resp_total;
++        char host_a[128] = "", path_a[160] = "", verb_a[16] = "";
++        const WCHAR *host_w = (request->connect && request->connect->hostname)
++                              ? request->connect->hostname : L"?";
++        LONG n;
++
++        if (!WideCharToMultiByte( CP_ACP, 0, host_w, -1, host_a, sizeof(host_a), NULL, NULL ))
++            host_a[0] = 0;
++        if (request->verb)
++            WideCharToMultiByte( CP_ACP, 0, request->verb, -1, verb_a, sizeof(verb_a), NULL, NULL );
++        if (request->path)
++            WideCharToMultiByte( CP_ACP, 0, request->path, -1, path_a, sizeof(path_a), NULL, NULL );
++        host_a[sizeof(host_a) - 1] = 0;
++        path_a[sizeof(path_a) - 1] = 0;
++        verb_a[sizeof(verb_a) - 1] = 0;
++        if (path_a[0]) { char *query = strchr( path_a, '?' ); if (query) *query = 0; }
++
++        n = InterlockedIncrement( &http_resp_total );
++        fprintf( stderr, "[http] #%ld %s https://%s%s -> %s\n", n, verb_a, host_a, path_a,
++                 debugstr_w( status_code ) );
++    }
++
+     if ((ret = process_header( request, L"Status", status_code,
+                                WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE, FALSE ))) return ret;
+ 
