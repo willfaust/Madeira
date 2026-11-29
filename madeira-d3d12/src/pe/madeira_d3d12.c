@@ -2075,6 +2075,7 @@ struct mad_queue {
     struct mad_ringchunk *ring_parked;   /* madeira-bcd ring-share: chunks the open batch reads */
     unsigned nring_parked, ring_parked_cap;
     unsigned open_lists;
+    UINT64 open_cmds;              /* commands encoded into the open buffer, for the slow-buffer report */
     UINT64 batches;
     /* ml1021: SUBMISSION LOCK.
      *
@@ -10528,6 +10529,7 @@ static void mad_ecl_run(ID3D12CommandQueue *This, UINT count, ID3D12CommandList 
             mad_queue_revive(q->device);   /* ml1067 */
             q->open_cb = mad_batch_cb(q->device->mtl_queue);   /* madeira-bcd: encoder execution status */
             if (!q->open_cb) { d3d12_log("[madeira-d3d12] no command buffer\n"); q->rejected++; continue; }
+            q->open_cmds = 0;   /* this buffer's own command count */
             /* commandBuffer returns an AUTORELEASED object locally and an interned
              * one remotely; holding it across calls means taking our own reference. */
             NSObject_retain(q->open_cb);
@@ -10542,6 +10544,7 @@ static void mad_ecl_run(ID3D12CommandQueue *This, UINT count, ID3D12CommandList 
         if (l) mad_exec_list(q, l, q->open_cb);   /* times itself */
         if (rs) rs_t = mad_tick();
         q->open_lists++;
+        if (l) q->open_cmds += l->ncmds;
         q->executed++;
         if (q->open_lists >= 48) {
             mad_rp_close(q);      /* madeira-bcd rp-carry: nothing is carried into a full batch (mad_rp_next) */
@@ -10670,6 +10673,55 @@ static void mad_cb_log_error(struct mad_device *d, obj_handle_t cb) {
 static volatile int g_fence_early = -1;   /* fence-early (see mad_fence_early_on): -1 = not read yet */
 static volatile LONG g_fe_early, g_fe_inline;   /* fence-early: jobs that advanced early, or the old way */
 static void mad_vis_retire(struct mad_device *d, obj_handle_t cb);
+/* A command buffer that holds the GPU for a long time is its own bug, and the
+ * per-window GPU figures hide it: a window averaged over seconds cannot show
+ * that ONE submission took four of them. Measured in Forza Horizon 6 on iOS, the
+ * worst frame was reported as "gpu done this frame 4181.8ms" with the layer's
+ * own CPU cost at 0.0-0.3ms and only four presents in that whole window.
+ *
+ * Naming that buffer needs what it carried, which is known only where it is
+ * committed, and is wanted only where it retires. A fixed table bridges the two.
+ *
+ * One spin guards both sides rather than a sequence lock. The failure mode here
+ * is not a crash but a plausible report attached to the WRONG buffer, which
+ * would send the investigation to the wrong submission; a host harness with 64
+ * hot handles (tests/host/check-cbmeta-table.py) showed that per-slot sequence
+ * locks get that wrong in three ways -- a shared static return, a consumption
+ * store outside the protocol, and two writers 64 apart colliding so that the
+ * counter is EVEN mid-store. takes only happen for buffers over the threshold,
+ * so contention is nil and the lock costs nothing that matters.
+ */
+struct mad_cbmeta { obj_handle_t cb; unsigned lists; UINT64 cmds; };
+#define MAD_CBMETA_N 64
+static struct mad_cbmeta g_cbmeta[MAD_CBMETA_N];
+static volatile LONG g_cbmeta_i, g_cbmeta_lock;
+static void mad_cbmeta_lock_acq(void) { while (InterlockedCompareExchange(&g_cbmeta_lock, 1, 0)) YieldProcessor(); }
+static void mad_cbmeta_lock_rel(void) { InterlockedExchange(&g_cbmeta_lock, 0); }
+static void mad_cbmeta_put(obj_handle_t cb, unsigned lists, UINT64 cmds) {
+    LONG i;
+    mad_cbmeta_lock_acq();
+    i = InterlockedIncrement(&g_cbmeta_i);
+    g_cbmeta[(unsigned)i & (MAD_CBMETA_N - 1)] = (struct mad_cbmeta){ cb, lists, cmds };
+    mad_cbmeta_lock_rel();
+}
+/* Returns 1 and fills *out with the composition of cb, consuming the entry so a
+ * reused handle cannot report the previous buffer's contents. 0 means unknown,
+ * which the caller reports as such rather than guessing. */
+static int mad_cbmeta_take(obj_handle_t cb, struct mad_cbmeta *out) {
+    unsigned k;
+    if (!cb || !out) return 0;
+    mad_cbmeta_lock_acq();
+    for (k = 0; k < MAD_CBMETA_N; k++) {
+        struct mad_cbmeta *m = &g_cbmeta[k];
+        if (m->cb != cb) continue;
+        *out = *m;
+        m->cb = 0;                          /* consumed: a repeated retire reports unknown */
+        mad_cbmeta_lock_rel();
+        return 1;
+    }
+    mad_cbmeta_lock_rel();
+    return 0;
+}
 /* ml1108: where does the frame go? GPU busy (union of command-buffer GPU
  * intervals), CPU time blocked in retire, presents -- logged every 5 s from
  * Present. Off with madeira.cfg perf-log = 0. */
@@ -10690,6 +10742,19 @@ static void mad_perf_cb(obj_handle_t cb, double wait_s) {
     g_perf_wait_s += wait_s; g_perf_cbs++;
     if (a.ret && t.end > t.start) {
         double s0 = t.start, e0 = t.end;
+        /* 100 ms: longer than any frame this runtime can serve, so a buffer over
+         * it is not slow encoding but a stall the frame figures cannot show. */
+        if (e0 - s0 >= 0.100) {
+            struct mad_cbmeta meta;
+            if (mad_cbmeta_take( cb, &meta ))
+                d3d12_log("[perf] slow command buffer: gpu %.1fms (the GPU held it the whole time), "
+                          "%.1fms waited by the CPU, %u lists, %llu commands\n",
+                          (e0 - s0) * 1000.0, wait_s * 1000.0, meta.lists, (unsigned long long)meta.cmds);
+            else
+                d3d12_log("[perf] slow command buffer: gpu %.1fms (the GPU held it the whole time), "
+                          "%.1fms waited by the CPU, composition unknown\n",
+                          (e0 - s0) * 1000.0, wait_s * 1000.0);
+        }
         g_perf_gpu_sum += e0 - s0;
         if (!g_perf_first_start) g_perf_first_start = s0;
         if (s0 < g_perf_last_end) s0 = g_perf_last_end;
@@ -10885,7 +10950,8 @@ static void mad_queue_flush(struct mad_queue *q) {
         if (q->nring_parked) mad_ring_unpark(q, serial);   /* madeira-bcd ring-share */
     }
     q->pending[q->npending++] = q->open_cb;      /* the reference taken at open moves here */
-    q->open_cb = 0; q->open_lists = 0;
+    mad_cbmeta_put(q->open_cb, q->open_lists, (UINT64)q->open_cmds);   /* name a slow buffer later */
+    q->open_cb = 0; q->open_lists = 0; q->open_cmds = 0;
     __atomic_store_n(&q->batches, q->batches + 1, __ATOMIC_RELEASE);   /* madeira-bcd: after batch_serial, for readers without submit_lock (ARM64 reorders stores) */
     if (q->batches <= 3 || (q->batches % 500) == 0)
         d3d12_log("[madeira-d3d12] batch #%llu committed (%llu lists so far)\n",
