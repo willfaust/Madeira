@@ -1948,6 +1948,8 @@ struct mad_list {
      * chunks. A draw's root arguments must survive until the GPU reads them,
      * so a single buffer rewritten per draw would race the previous draw. */
     volatile LONG inflight;   /* ml1120: submission-worker jobs still holding this list; Reset waits for 0 */
+    UINT64 sub_tick;          /* ml1437: when the worker was handed this list, so a Reset wait can
+                               * say how LATE the replay is rather than only how long it blocked */
     obj_handle_t *rings; void **ring_cpu; UINT64 *ring_gpu; unsigned nrings; unsigned ring_used;
     struct mad_queue *ring_q; UINT64 ring_batch;   /* ml1061: the batch that last read these chunks */
     /* ml1008: ring_gpu is each chunk's GPU address. The DXBC backend's constant
@@ -6877,6 +6879,24 @@ static const char *const g_rs_names[RS_N] = {
     "of which argument tables" };   /* RS_TABLES is inside draw/indirect/dispatch */
 static volatile LONG64 g_rs_t[RS_N];
 static volatile LONG g_rs_n[RS_N];
+/* ml1436: per-command spread, not just the mean. A mean of 2.1 us per draw is
+ * either 1567 draws at 2.1 us (architectural: the Metal call itself) or 1560 at
+ * 0.4 us plus 7 at 400 us (a few pathological draws: a pipeline realise, an
+ * arena flush, a fence). Those need opposite fixes, and the sum cannot tell them
+ * apart. Tracks the slowest single command per bucket and how many exceeded a
+ * threshold, so one run answers it without another instrumentation change. */
+#define MAD_RS_SLOW_US 50
+/* ml1437: how stale a submission is when the game resets its list. A wait of
+ * 1.6 ms means the replay is late; the AGE says why it matters. If the list is
+ * only a few hundred us old the game resets immediately after submitting and the
+ * worker never had a chance -- the fix is to drain inline. If it is a whole frame
+ * old the worker is genuinely behind the game's submit rate -- the fix is
+ * throughput or depth. Two numbers, opposite fixes. */
+static volatile LONG64 g_reset_age_ticks;
+static volatile LONG64 g_reset_age_max;
+static volatile LONG g_reset_age_n;
+static volatile LONG64 g_rs_max[RS_N];
+static volatile LONG64 g_rs_over[RS_N];   /* LONG64: InterlockedExchangeAdd64 needs the 64-bit spelling */
 static int g_replay_split = -1;
 static int mad_rs_on(void) {
     if (g_replay_split < 0) {
@@ -6909,16 +6929,58 @@ static inline void mad_rs_step(int b, UINT64 *t0) {
 static void mad_rs_report(double presents) {
     char buf[640];
     double tf = (double)mad_tick_freq(), np = presents > 0 ? presents : 1.0;
-    int pos, b;
+    LONG64 tot[RS_N], mx[RS_N];
+    LONG cnt[RS_N];
+    LONG64 over[RS_N];
+    int pos, b, k;
     if (g_replay_split <= 0) return;
+    /* Take the counters once, so both the cost line and the spike line work from
+     * the same sample (the counters are exchanged to zero here). */
+    for (b = 0; b < RS_N; b++) {
+        tot[b] = InterlockedExchange64(&g_rs_t[b], 0);
+        cnt[b] = InterlockedExchange(&g_rs_n[b], 0);
+        mx[b] = InterlockedExchange64(&g_rs_max[b], 0);
+        over[b] = InterlockedExchange64(&g_rs_over[b], 0);
+    }
     pos = snprintf(buf, sizeof buf, "[perf] replay split per frame:");
     for (b = 0; b < RS_N && pos > 0 && pos < (int)sizeof buf; b++) {
-        LONG64 t = InterlockedExchange64(&g_rs_t[b], 0);
-        LONG n = InterlockedExchange(&g_rs_n[b], 0);
-        if (!n) continue;
-        pos += snprintf(buf + pos, sizeof buf - pos, " %s %.2f ms (%.0f)", g_rs_names[b], 1000.0 * (double)t / tf / np, n / np);
+        if (!cnt[b]) continue;
+        pos += snprintf(buf + pos, sizeof buf - pos, " %s %.2f ms (%.0f)", g_rs_names[b],
+                        1000.0 * (double)tot[b] / tf / np, cnt[b] / np);
     }
     d3d12_log("%s\n", buf);
+    /* ml1436: the spread, on its own line so the line above keeps its shape for
+     * existing readers. A mean of 2.1 us per draw is either every draw at 2.1 us
+     * (architectural: the cost is the Metal call) or a few draws at hundreds of
+     * us (a pipeline realise, an arena flush, a fence) -- opposite fixes, and the
+     * sum cannot tell them apart. Per bucket: the slowest single command, and how
+     * many of its commands exceeded MAD_RS_SLOW_US. Only buckets that actually
+     * crossed the threshold are printed, so a clean run costs one short line. */
+    {
+        double nall = 0.0, oall = 0.0;
+        int any = 0;
+        pos = snprintf(buf, sizeof buf, "[perf] replay spikes per frame (over %d us):", MAD_RS_SLOW_US);
+        for (b = 0; b < RS_N; b++) { nall += cnt[b]; oall += over[b]; }
+        for (k = 0; k < 4; k++) {   /* the four buckets with the worst single command */
+            int best = -1;
+            for (b = 0; b < RS_N; b++) {
+                if (b == RS_TABLES || !cnt[b] || !over[b] || !mx[b]) continue;   /* RS_TABLES nests inside others */
+                if (best < 0 || mx[b] > mx[best]) best = b;
+            }
+            if (best < 0) break;
+            pos += snprintf(buf + pos, sizeof buf - pos, " %s max %.0f us %ld of %ld (%.1f%%)",
+                            g_rs_names[best], 1000.0 * (double)mx[best] / tf,
+                            (long)over[best], (long)cnt[best],
+                            cnt[best] ? 100.0 * (double)over[best] / (double)cnt[best] : 0.0);
+            mx[best] = 0;   /* printed once; the next pass picks the runner-up */
+            any = 1;
+        }
+        if (any) {
+            pos += snprintf(buf + pos, sizeof buf - pos, " | all commands over: %ld of %ld (%.2f%%)",
+                            (long)oall, (long)nall, nall ? 100.0 * oall / nall : 0.0);
+        }
+        if (any) d3d12_log("%s\n", buf);
+    }
 }
 
 /* ---- madeira-bcd skin-check (diagnostic, opt-in) ------------------------------
@@ -10264,6 +10326,12 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
     UINT64 rs_t = rs ? mad_tick() : 0;
     LONG64 rs_sum[RS_N] = {0};
     LONG rs_cnt[RS_N] = {0};
+    LONG64 rs_max[RS_N] = {0};   /* ml1436: slowest single command per bucket */
+    LONG64 rs_over[RS_N] = {0};  /* ml1436: commands over MAD_RS_SLOW_US */
+    /* One frequency query per list, not one per command (mad_tick_freq is a
+     * syscall on the guest side and this runs for every command), and only when
+     * the split is on, so the off path still costs nothing. */
+    const LONG64 rs_slow = rs ? (LONG64)(MAD_RS_SLOW_US * mad_tick_freq() / 1000000ull) : 0;
     memset(&e, 0, sizeof e);
     e.fence_needed = 1;   /* ml1111: the first encoder of a list waits for whatever ran before it */
     e.f6_sync_needed = 1; e.f6_list_start = 1;   /* ml1134: and, in mode 6, for the device fence too */
@@ -10403,7 +10471,10 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
         if (rs) {   /* madeira-bcd: replay split, summed per list */
             UINT64 t1 = mad_tick();
             int b = mad_rs_bucket(c->kind);
-            rs_sum[b] += (LONG64)(t1 - rs_t); rs_cnt[b]++;
+            LONG64 dt = (LONG64)(t1 - rs_t);
+            rs_sum[b] += dt; rs_cnt[b]++;
+            if (dt > rs_max[b]) rs_max[b] = dt;   /* ml1436: the slowest single command */
+            if (dt > rs_slow) rs_over[b]++;
             rs_t = t1;
         }
     }
@@ -10415,7 +10486,16 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
         int b;
         rs_sum[RS_LISTEND] += (LONG64)(mad_tick() - rs_t); rs_cnt[RS_LISTEND]++;
         for (b = 0; b < RS_N; b++)
-            if (rs_cnt[b]) { InterlockedExchangeAdd64(&g_rs_t[b], rs_sum[b]); InterlockedExchangeAdd(&g_rs_n[b], rs_cnt[b]); }
+            if (rs_cnt[b]) {
+                LONG64 prev;
+                InterlockedExchangeAdd64(&g_rs_t[b], rs_sum[b]);
+                InterlockedExchangeAdd(&g_rs_n[b], rs_cnt[b]);
+                InterlockedExchangeAdd64(&g_rs_over[b], rs_over[b]);
+                /* publish the max with a CAS loop, so concurrent lists cannot lose it */
+                prev = g_rs_max[b];
+                while (rs_max[b] > prev && InterlockedCompareExchange64(&g_rs_max[b], rs_max[b], prev) != prev)
+                    prev = g_rs_max[b];
+            }
     }
     /* ml1042: a PERIODIC summary. Every per-list line is rate-limited to the first
      * dozen, which is the menu -- so the first run to reach real 3D (black, ~2 FPS)
@@ -10617,6 +10697,7 @@ static void STDMETHODCALLTYPE queue_ExecuteCommandLists(ID3D12CommandQueue *This
                 }
                 list_AddRef((ID3D12GraphicsCommandList *)l);
                 InterlockedIncrement(&l->inflight);
+                l->sub_tick = mad_tick();   /* ml1437: handed to the worker now */
                 j->lists[n++] = l;
             }
             j->count = n;
@@ -10748,6 +10829,25 @@ static void mad_perf_present(void) {
                           g_perf_presents ? 1000.0 * g_perf_resetwait_ticks / (double)fq.QuadPart / g_perf_presents : 0.0,
                           g_perf_presents ? (double)g_perf_resetwaits / g_perf_presents : 0.0,
                           g_perf_presents ? 1000.0 * g_perf_waitjob_ticks / (double)fq.QuadPart / g_perf_presents : 0.0);
+            /* ml1437: a separate line, so the ml1120 line keeps its shape for readers.
+             * Read before the counters are cleared below. age = how old the submission
+             * was when the game asked for the list back, so the wait can be read as a
+             * share of it: a high share on a tiny age means the worker never had a
+             * chance (drain inline); a high share on a frame-sized age means it is
+             * behind the submit rate (add throughput or depth). */
+            if (g_replay_split > 0) {
+                LONG an = InterlockedExchange(&g_reset_age_n, 0);
+                LONG64 at = InterlockedExchange64(&g_reset_age_ticks, 0);
+                LONG64 am = InterlockedExchange64(&g_reset_age_max, 0);
+                LONG64 blocked = g_perf_resetwait_ticks;
+                if (an)
+                    d3d12_log("[perf] ml1437 reset latency per frame: %.1f waits, submission age %.2f ms max %.2f ms, blocked %.2f ms %.0f%% of age\n",
+                              g_perf_presents ? (double)an / g_perf_presents : 0.0,
+                              g_perf_presents ? 1000.0 * (double)at / (double)fq.QuadPart / (double)an : 0.0,
+                              1000.0 * (double)am / (double)fq.QuadPart,
+                              g_perf_presents ? 1000.0 * (double)blocked / (double)fq.QuadPart / g_perf_presents : 0.0,
+                              at ? 100.0 * (double)blocked / (double)at : 0.0);
+            }
             g_perf_worker_ticks = g_perf_drain_ticks = g_perf_resetwait_ticks = g_perf_waitjob_ticks = 0; g_perf_jobs = g_perf_resetwaits = 0;
             d3d12_log("[perf] ml1116 encoders per frame: fence waits %.1f, fence updates %.1f, barriers %.1f (fence-chain %d)\n",
                       g_perf_presents ? (double)(cw - lw) / g_perf_presents : 0.0, g_perf_presents ? (double)(cu - lu) / g_perf_presents : 0.0,
@@ -11467,6 +11567,18 @@ static void mad_present_throttle(struct mad_queue *q) {
 }
 static void mad_list_wait_idle(struct mad_list *l) {
     LARGE_INTEGER t0, t1; unsigned spins = 0;
+    /* ml1437: how long ago this list was handed to the worker when the game asked
+     * for it back. See the counters above for why the age, not the wait, decides
+     * the fix: drain-inline and add-throughput solve opposite halves of this. */
+    if (g_replay_split > 0 && l->sub_tick) {
+        UINT64 now = mad_tick(), age = now - l->sub_tick;
+        LONG64 prev;
+        InterlockedExchangeAdd64(&g_reset_age_ticks, (LONG64)age);
+        InterlockedIncrement(&g_reset_age_n);
+        prev = g_reset_age_max;
+        while ((LONG64)age > prev && InterlockedCompareExchange64(&g_reset_age_max, (LONG64)age, prev) != prev)
+            prev = g_reset_age_max;
+    }
     QueryPerformanceCounter(&t0);
     while (l->inflight) {
         if (++spins < 256) YieldProcessor();
