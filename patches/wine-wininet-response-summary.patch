@@ -1,0 +1,42 @@
+diff --git a/dlls/wininet/http.c b/dlls/wininet/http.c
+index eb486d8e..164753be 100644
+--- a/dlls/wininet/http.c
++++ b/dlls/wininet/http.c
+@@ -6097,6 +6097,37 @@ static DWORD HTTP_GetResponseHeaders(http_request_t *request, INT *len)
+         }
+     } while (codeHundred);
+ 
++    /* Madeira: one always-on line per completed HTTP response so that network
++     * dependent features (Xbox Live sign-in, presence, Horizon Life) can be
++     * verified from an ordinary WINEDEBUG=-all run. wininet has its OWN HTTP
++     * implementation and does not go through winhttp, so the equivalent patch
++     * there (ml1438) never fires for a title that uses WinINet -- Forza Horizon 6
++     * loads wininet.dll and resolves gameservices.fh6.forzamotorsport.net while
++     * producing zero winhttp responses. Query strings are dropped so OAuth/XSTS
++     * tokens can never land in the log. */
++    {
++        static LONG http_resp_total;
++        char host_a[128] = "", path_a[160] = "", verb_a[16] = "";
++        const WCHAR *host_w = (request->session && request->session->hostName)
++                              ? request->session->hostName : L"?";
++        LONG n;
++
++        if (!WideCharToMultiByte( CP_ACP, 0, host_w, -1, host_a, sizeof(host_a), NULL, NULL ))
++            host_a[0] = 0;
++        if (request->verb)
++            WideCharToMultiByte( CP_ACP, 0, request->verb, -1, verb_a, sizeof(verb_a), NULL, NULL );
++        if (request->path)
++            WideCharToMultiByte( CP_ACP, 0, request->path, -1, path_a, sizeof(path_a), NULL, NULL );
++        host_a[sizeof(host_a) - 1] = 0;
++        path_a[sizeof(path_a) - 1] = 0;
++        verb_a[sizeof(verb_a) - 1] = 0;
++        if (path_a[0]) { char *query = strchr( path_a, '?' ); if (query) *query = 0; }
++
++        n = InterlockedIncrement( &http_resp_total );
++        fprintf( stderr, "[http-inet] #%ld %s https://%s%s -> %ld\n", n, verb_a, host_a, path_a,
++                 (long)request->status_code );
++    }
++
+     /* Add status code */
+     HTTP_ProcessHeader(request, L"Status", status_code,
+                        HTTP_ADDREQ_FLAG_REPLACE | HTTP_ADDREQ_FLAG_ADD);
