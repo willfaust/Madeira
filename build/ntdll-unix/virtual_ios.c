@@ -3666,6 +3666,72 @@ static size_t ios_pool_low_image_range( size_t alloc_size )
 /* Failure-only, bounded bookkeeping snapshot. A grace-expired size fit is
  * not a promise of executable/owner-safe reuse; the normal allocator still
  * performs all of those checks. Never touch mappings or FEX/guest payloads. */
+/* ml1435: name the pool's biggest image consumers.
+ *
+ * When the pool exhausts, [pool-capacity] says how much is free and
+ * [jit-pool] EXHAUSTED says which load just failed -- but nothing says what
+ * consumed the pool, which is the question that actually decides the fix.
+ * The per-image copy line is ERR(...)-level, so WINEDEBUG=-all (the shipping
+ * setting) filters it and a post-mortem log cannot answer it.
+ *
+ * Cumulative bytes per module is the right measure here: image pool copies are
+ * not returned while the process lives, so "who copied the most" is "who owns
+ * the pool". Diagnosis only -- nothing below affects allocation. */
+#define IOS_POOL_IMG_TOP 8
+static struct { char name[64]; size_t bytes; } ios_pool_img_top[IOS_POOL_IMG_TOP];
+static unsigned ios_pool_img_top_n;
+static pthread_mutex_t ios_pool_img_top_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void ios_pool_img_reset( unsigned slot, const char *name )
+{
+    snprintf( ios_pool_img_top[slot].name, sizeof ios_pool_img_top[slot].name, "%s", name );
+    ios_pool_img_top[slot].bytes = 0;
+}
+
+static void ios_pool_img_note( const char *name, size_t bytes )
+{
+    unsigned i, slot = IOS_POOL_IMG_TOP;
+
+    if (!name || !*name || !bytes) return;
+    pthread_mutex_lock( &ios_pool_img_top_lock );
+    for (i = 0; i < ios_pool_img_top_n; i++)
+        if (!strcmp( ios_pool_img_top[i].name, name )) { slot = i; break; }
+    if (slot == IOS_POOL_IMG_TOP)
+    {
+        if (ios_pool_img_top_n < IOS_POOL_IMG_TOP) slot = ios_pool_img_top_n++;
+        else
+        {
+            /* keep the eight largest; drop the smallest to make room */
+            unsigned smallest = 0;
+            for (i = 1; i < IOS_POOL_IMG_TOP; i++)
+                if (ios_pool_img_top[i].bytes < ios_pool_img_top[smallest].bytes) smallest = i;
+            if (bytes <= ios_pool_img_top[smallest].bytes)
+            {
+                pthread_mutex_unlock( &ios_pool_img_top_lock );
+                return;
+            }
+            slot = smallest;
+        }
+        ios_pool_img_reset( slot, name );
+    }
+    ios_pool_img_top[slot].bytes += bytes;
+    pthread_mutex_unlock( &ios_pool_img_top_lock );
+}
+
+static void ios_pool_img_dump( void )
+{
+    unsigned i;
+
+    pthread_mutex_lock( &ios_pool_img_top_lock );
+    dprintf( 2, "[pool-img-top] %u module(s) accounted; cumulative pool bytes copied:\n",
+             ios_pool_img_top_n );
+    for (i = 0; i < ios_pool_img_top_n; i++)
+        dprintf( 2, "[pool-img-top]   %7.1f MiB  %s\n",
+                 (double)ios_pool_img_top[i].bytes / (double)(1024 * 1024),
+                 ios_pool_img_top[i].name );
+    pthread_mutex_unlock( &ios_pool_img_top_lock );
+}
+
 static void ios_pool_failure_census( size_t want )
 {
     static size_t requests[8];
@@ -19860,6 +19926,7 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
                         image_base, (unsigned long)image_size, (unsigned long)alloc_size,
                         (unsigned long)jit_pool_offset, (unsigned long)jit_pool_size,
                         (unsigned long)ios_jit_tail_reserved, ios_pool_free_count);
+                ios_pool_img_dump();   /* ml1435: which images own the pool */
                 ios_jit_copy_refused = 1;   /* map_image_into_view fails the load */
                 mprotect( base, size, PROT_READ );
                 errno = ENOMEM;
@@ -19883,6 +19950,7 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
 
             /* Record mapping for the entire image */
             ios_jit_add_mapping(image_base, (char *)jit_rx_base + offset, image_size);
+            ios_pool_img_note( ios_pe_module_name( image_base, image_size ), alloc_size );   /* ml1435 */
 
             int image_in_low = ios_jit_low_contains( (uintptr_t)jit_rx_base + offset );
             size_t image_used = image_in_low ? ios_jit_low_reserved : offset + alloc_size;
