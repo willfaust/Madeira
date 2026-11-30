@@ -111,3 +111,10 @@ int madeira_d3d12_canary_run_log(const char *fixture_dir, const char *dylib_path
  * what was applied, for the [hwinput] log. */
 void madeira_phone_pointer_setup(void);
 const char *madeira_phone_pointer_status(void);
+
+/* WCP/WCPZstd.h: streaming Zstandard for .wcp component packages. GNU tar's
+ * --zstd output usually has no content size in the frame header, so the
+ * size-in-advance decoder in SwiftSteam/zstd_edu.h cannot read it. The decoder
+ * is zstddeclib.c compiled with every symbol renamed to WCP_ZSTD_*, so it can
+ * coexist with the zstd already in SwiftSteam. */
+#include "WCP/WCPZstd.h"

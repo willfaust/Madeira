@@ -4,6 +4,9 @@ import SwiftUI
 @main
 struct MadeiraApp: App {
     init() {
+        // A package pushed into Documents/Import is installed on the next launch, so a
+        // component release takes no UI interaction at all (WCPComponents.swift).
+        Task { @MainActor in WCPComponentsModel.shared.installInboxAtLaunch() }
         // Opt-in iPhone pointer experiments (PhonePointer.m): before any scene exists.
         madeira_phone_pointer_setup()
         // madeira-bcd: the Metal Performance HUD's performance insights (the
@@ -43,9 +46,30 @@ struct MadeiraApp: App {
                     ClaudeHelp.install()                          // the fixes guide beside madeira-log.txt (ClaudeHelp.swift)
                 }
                 // madeira://jit-network/... (the Madeira JIT shortcut returning, JITNetwork.swift),
-                // else a shared game setup (a .madeirasetup file or madeira://setup?d=..., GameSetupShare.swift),
-                // else madeira://play?exe=... (Home Screen shortcuts, SavesAndShortcuts.swift).
+                // else a .wcp component package, else a shared game setup (a .madeirasetup file or
+                // madeira://setup?d=..., GameSetupShare.swift), else madeira://play?exe=...
+                // (Home Screen shortcuts, SavesAndShortcuts.swift).
                 .onOpenURL { url in
+                    if url.isFileURL && url.pathExtension.lowercased() == "wcp" {
+                        Task { @MainActor in WCPComponentsModel.shared.install(from: url) }
+                        return
+                    }
+                    // madeira://wcp?url=https://… downloads and installs a package, and
+                    // madeira://wcp scans Madeira's Import folder. Both exist so a
+                    // component can be installed without the Files sheet, which
+                    // iOS 26/27 sometimes stops delivering taps to.
+                    if url.scheme?.lowercased() == "madeira", url.host?.lowercased() == "wcp" {
+                        let link = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                            .queryItems?.first { $0.name.lowercased() == "url" }?.value
+                        Task { @MainActor in
+                            if let link, !link.isEmpty {
+                                WCPComponentsModel.shared.install(remote: link)
+                            } else {
+                                WCPComponentsModel.shared.importWaitingPackages()
+                            }
+                        }
+                        return
+                    }
                     if JITNetworkShortcut.shared.handle(url) || GameSetupInbox.shared.handle(url) { return }
                     ShortcutRouter.shared.handle(url)
                 }
