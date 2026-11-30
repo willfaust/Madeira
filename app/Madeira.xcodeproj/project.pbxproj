@@ -10,6 +10,9 @@
 		A1000E07 /* EpicCloudSaves.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E07 /* EpicCloudSaves.swift */; };
 		A1000E06 /* EpicCloud.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E06 /* EpicCloud.swift */; };
 		A1000520 /* MadeiraDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000520 /* MadeiraDock.swift */; };
+		A1000C01 /* WCPComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000C01 /* WCPComponents.swift */; };
+		A1000C02 /* WCP/WCPZstd.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000C02 /* WCPZstd.c */; };
+		A1000C03 /* WCP/zstddeclib.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000C04 /* zstddeclib.c */; settings = {COMPILER_FLAGS = "-DZSTD_decompress=WCP_ZSTD_decompress -DZSTD_createDStream=WCP_ZSTD_createDStream -DZSTD_freeDStream=WCP_ZSTD_freeDStream -DZSTD_initDStream=WCP_ZSTD_initDStream -DZSTD_decompressStream=WCP_ZSTD_decompressStream -DZSTD_getErrorName=WCP_ZSTD_getErrorName"; }; };
 		A1000521 /* MadeiraDockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000521 /* MadeiraDockView.swift */; };
 		A1000650 /* DockStartScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000650 /* DockStartScreen.swift */; };
 		A1000978 /* LogSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000978 /* LogSummary.swift */; };
@@ -288,6 +291,10 @@
 		A2000E07 /* EpicCloudSaves.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftEpic/EpicCloudSaves.swift"; sourceTree = "<group>"; };
 		A2000E06 /* EpicCloud.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EpicCloud.swift"; sourceTree = "<group>"; };
 		A2000520 /* MadeiraDock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MadeiraDock.swift"; sourceTree = "<group>"; };
+		A2000C01 /* WCPComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WCPComponents.swift"; sourceTree = "<group>"; };
+		A2000C02 /* WCPZstd.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "WCP/WCPZstd.c"; sourceTree = "<group>"; };
+		A2000C03 /* WCPZstd.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "WCP/WCPZstd.h"; sourceTree = "<group>"; };
+		A2000C04 /* zstddeclib.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "WCP/zstddeclib.c"; sourceTree = "<group>"; };
 		A2000521 /* MadeiraDockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MadeiraDockView.swift"; sourceTree = "<group>"; };
 		A2000650 /* DockStartScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DockStartScreen.swift"; sourceTree = "<group>"; };
 		A2000978 /* LogSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LogSummary.swift"; sourceTree = "<group>"; };
@@ -614,6 +621,10 @@
 				36023A5C635793C3C00F4FA5 /* MemoryHostProtocol.h */,
 				2027C80DC6F4BF37B7522656 /* DonorPool.m */,
 				A2000520 /* MadeiraDock.swift */,
+				A2000C01 /* WCPComponents.swift */,
+				A2000C02 /* WCPZstd.c */,
+				A2000C03 /* WCPZstd.h */,
+				A2000C04 /* zstddeclib.c */,
 				A2000521 /* MadeiraDockView.swift */,
 				A2000650 /* DockStartScreen.swift */,
 				A2000978 /* LogSummary.swift */,
@@ -1086,6 +1097,9 @@
 				5A864326ABA078F978B4C2F1 /* MemoryHostTest.m in Sources */,
 				5271C4AE571BDF56B9E51EAA /* DonorPool.m in Sources */,
 				A1000520 /* MadeiraDock.swift in Sources */,
+				A1000C01 /* WCPComponents.swift in Sources */,
+				A1000C02 /* WCP/WCPZstd.c in Sources */,
+				A1000C03 /* WCP/zstddeclib.c in Sources */,
 				A1000521 /* MadeiraDockView.swift in Sources */,
 				A1000650 /* DockStartScreen.swift in Sources */,
 				A1000978 /* LogSummary.swift in Sources */,
