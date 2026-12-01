@@ -3112,7 +3112,15 @@ static void ios_xprobe_main( void )
             gettimeofday( &tv, NULL ); localtime_r( &tv.tv_sec, &tmv );
             snprintf( wall, sizeof(wall), "%02d:%02d:%02d.%03d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec, (int)(tv.tv_usec / 1000) );
             n = snprintf( line, sizeof(line),
-                          "[xp] %s +%.2f dt=%.0f cpu=%.0f (thr %.0f) P=%.0f E=%.0f run=%.0f pgw=%.1f GHz P=%.2f E=%.2f Minst=%.0f IPC=%.2f mJ=%.0f pin=%llu rdKB=%llu fpMB=%llu",
+                          /* The P/E pair appears twice and they are different quantities:
+                           * the first is P/E-core MILLISECONDS for the process, the second is the
+                           * P/E-core CLOCK in GHz. Spelled out because a reader (and an analysis
+                           * script) took the first pair for clocks and concluded the P cluster was
+                           * running slower than the E cluster. `pgw` is ri page-wait time in ms,
+                           * not a "package GHz" -- it was printed with a GHz suffix and unit.
+                           * Note both are PROCESS-wide: they include Wine, FEX, the Metal driver
+                           * and every helper thread, not only the title's own threads. */
+                          "[xp] %s +%.2f dt=%.0f cpu=%.0f (thr %.0f) Pms=%.0f Ems=%.0f run=%.0f pgw=%.1f ms Pclk=%.2f Eclk=%.2f Minst=%.0f IPC=%.2f mJ=%.0f pin=%llu rdKB=%llu fpMB=%llu",
                           wall, XP_MS( now - t_start ) / 1000.0, dt_ms, cpu, sum_thr_ms, pms, ems,
                           XP_MS( ru.ri_runnable_time - pru.ri_runnable_time ), page_wait_ms,
                           pms > 0 ? pcy / (pms * 1e6) : 0, ems > 0 ? (cy - pcy) / (ems * 1e6) : 0, ins / 1e6, cy > 0 ? ins / cy : 0,
