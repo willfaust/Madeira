@@ -21,6 +21,7 @@ def cut(start, end):
 fmt = cut("struct WAVEFORMATEX_stub {", "struct create_stream_params {")
 stream = cut("struct ios_stream {", "/* ml739: one stream object per client")
 downmix = cut("#define IOS_SPK_FRONT_LEFT", "/* ------------------- Tier-2: RemoteIO real output")
+clock_guard = (root / "build/ntdll-unix/audio_clock_guard.h").read_text()
 mix = cut("static void ios_mix_stream(", "/* Core Audio real-time thread. See ios_mix_stream")
 
 harness = r"""
@@ -32,7 +33,7 @@ harness = r"""
 #include <math.h>
 typedef unsigned char BYTE; typedef uint16_t WORD; typedef uint32_t UINT32, DWORD, UInt32;
 typedef void *HANDLE;
-""" + fmt + stream + downmix + mix + r"""
+""" + clock_guard + fmt + stream + downmix + mix + r"""
 static int fails;
 #define NEAR(a, b) (fabsf((a) - (b)) < 1e-4f)
 static void expect(const char *what, float got, float want)
