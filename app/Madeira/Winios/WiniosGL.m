@@ -214,11 +214,16 @@ static BOOL slots_create(MadeiraGLPresenter *p, EAGLContext *ctx, int w, int h) 
         glBindTexture(GL_TEXTURE_2D, s->tex);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+#if TARGET_OS_SIMULATOR
+        (void)ctx;
+        goto fail;
+#else
         if (![ctx texImageIOSurface:s->surface target:GL_TEXTURE_2D internalFormat:GL_RGBA
                               width:w height:h format:GL_BGRA_EXT type:GL_UNSIGNED_BYTE plane:0]) {
             GLLOG("texImageIOSurface %dx%d failed", w, h);
             goto fail;
         }
+#endif
         glGenFramebuffers(1, &s->fbo);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s->fbo);
         glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->tex, 0);
@@ -347,8 +352,13 @@ static BOOL present_slot(MadeiraGLPresenter *p, GLSlot *s, void *hwnd) {
     // the way DXMT applies it: the drawable is held for the frame time, and the
     // layer's drawable pool then holds the game to the cap.
     double minimum = gl_cap_frame_time();
+#if !TARGET_OS_SIMULATOR
     if (minimum > 0) [cb presentDrawable:drawable afterMinimumDuration:minimum];
-    else [cb presentDrawable:drawable];
+    else
+#else
+    (void)minimum;
+#endif
+    [cb presentDrawable:drawable];
     [cb commit];
     s->last = cb;
     atomic_fetch_add_explicit(&gl_present_count, 1, memory_order_relaxed);

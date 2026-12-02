@@ -18400,11 +18400,15 @@ static int ios_no_plain_exec( void )
     static int cached = -1;
     if (cached < 0)
     {
-        /* 1: never ask mprotect for PROT_EXEC; every executable request takes the JIT-pool path, as on a TXM device. For iOS 18 and iOS 26 devices without TXM, where it would succeed in place. Default off: as before. */
+        /* 1: never ask mprotect for PROT_EXEC; every executable request takes the JIT-pool path, as on a TXM device. For iOS 18 and iOS 26 devices without TXM, where it would succeed in place. Default off: as before (on Simulator, default 1 unless MADEIRA_NO_PLAIN_EXEC=0). */
         const char *v = getenv( "MADEIRA_NO_PLAIN_EXEC" );
+#if TARGET_OS_SIMULATOR
+        cached = (v && *v && !strcmp( v, "0" )) ? 0 : 1;
+#else
         cached = v && *v && strcmp( v, "0" ) ? 1 : 0;
+#endif
         if (cached && !ios_in_mach_exc)       /* ml374: see ios_in_mach_exc */
-            dprintf( 2, "[no-plain-exec] MADEIRA_NO_PLAIN_EXEC=%s: executable code comes from the JIT pool only\n", v );
+            dprintf( 2, "[no-plain-exec] MADEIRA_NO_PLAIN_EXEC=%s: executable code comes from the JIT pool only\n", v ? v : "sim-default" );
     }
     return cached;
 }
