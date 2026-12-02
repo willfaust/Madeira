@@ -52,12 +52,16 @@ struct EntitlementStatus {
  * ENTITLEMENT is macOS-only and never granted on iOS, so the old badge
  * built on it was permanently ✗ no matter what StikDebug did. */
 func isDebuggerAttached() -> Bool {
+    #if targetEnvironment(simulator)
+    return true
+    #else
     var info = kinfo_proc()
     var size = MemoryLayout<kinfo_proc>.stride
     var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
     let ret = sysctl(&mib, UInt32(mib.count), &info, &size, nil, 0)
     guard ret == 0 else { return false }
     return (info.kp_proc.p_flag & P_TRACED) != 0
+    #endif
 }
 
 /// How this copy is signed, from the process's code-signing flags: whether a
@@ -67,8 +71,20 @@ struct SigningStatus {
     let flags: UInt32
     /// CS_GET_TASK_ALLOW. Unknown flags count as debuggable, so a failed query
     /// never blocks a copy that works.
-    var debuggable: Bool { !known || flags & 0x4 != 0 }
-    var debugged: Bool { known && flags & 0x1000_0000 != 0 }
+    var debuggable: Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return !known || flags & 0x4 != 0
+        #endif
+    }
+    var debugged: Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return known && flags & 0x1000_0000 != 0
+        #endif
+    }
 
     static var current: SigningStatus {
         var flags: UInt32 = 0

@@ -452,6 +452,18 @@ uint64_t jit_available_memory(void) {
 
 __attribute__((noinline, optnone))
 void *jit26_prepare_region(void *addr, size_t len) {
+#if TARGET_OS_SIMULATOR
+    vm_address_t va = (vm_address_t)addr;
+    if (va == 0) {
+        if (vm_allocate(mach_task_self(), &va, len, VM_FLAGS_ANYWHERE) != KERN_SUCCESS)
+            return NULL;
+    }
+    if (vm_protect(mach_task_self(), va, len, FALSE, VM_PROT_READ | VM_PROT_EXECUTE) != KERN_SUCCESS) {
+        if (addr == NULL) vm_deallocate(mach_task_self(), va, len);
+        return NULL;
+    }
+    return (void *)va;
+#else
     register void *x0 __asm__("x0") = addr;
     register size_t x1 __asm__("x1") = len;
     __asm__ volatile(
@@ -462,18 +474,26 @@ void *jit26_prepare_region(void *addr, size_t len) {
         : "x16", "memory"
     );
     return x0;
+#endif
 }
 
 __attribute__((noinline, optnone))
 void jit26_detach(void) {
+#if TARGET_OS_SIMULATOR
+    return;
+#else
     __asm__ volatile(
         "mov x16, #0\n"
         "brk #0xf00d\n"
         ::: "x16", "memory"
     );
+#endif
 }
 
 bool jit_check_debugged(void) {
+#if TARGET_OS_SIMULATOR
+    return true;
+#else
     uint32_t flags = 0;
     int result = csops(getpid(), CS_OPS_STATUS, &flags, sizeof(flags));
     if (result != 0) {
@@ -483,6 +503,7 @@ bool jit_check_debugged(void) {
     bool debugged = (flags & CS_DEBUGGED) != 0;
     jit_log("CS_DEBUGGED flag: %s (flags=0x%x)", debugged ? "SET" : "NOT SET", flags);
     return debugged;
+#endif
 }
 
 bool jit_test_mapping(void) {
