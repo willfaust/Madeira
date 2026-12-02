@@ -1,0 +1,49 @@
+diff --git a/server/thread.c b/server/thread.c
+index 02c447b4..2f98e8b5 100644
+--- a/server/thread.c
++++ b/server/thread.c
+@@ -459,6 +459,7 @@ static inline void init_thread_structure( struct thread *thread )
+     thread->ios_start_pending  = 0;   /* same 0x55 poisoning as above */
+     thread->ios_ctx_frame      = 0;
+     thread->ios_ctx_seq        = 0;
++    thread->ios_send_port      = 0;   /* ml2310: MACH_PORT_NULL, see thread.h */
+ #endif
+     thread->dbg_hidden      = 0;
+     thread->bypass_proc_suspend = 0;
+@@ -705,6 +706,13 @@ static void destroy_thread( struct object *obj )
+     struct thread *thread = (struct thread *)obj;
+     assert( obj->ops == &thread_ops );
+ 
++#ifdef WINE_IOS
++    {   /* ml2310: drop the cached Mach send right before the object goes away.
++         * mach.c owns the field and the deallocate; this is only the lifetime. */
++        extern void release_thread_send_port( struct thread * );
++        release_thread_send_port( thread );
++    }
++#endif
+     list_remove( &thread->entry );
+     cleanup_thread( thread );
+     release_object( thread->process );
+diff --git a/server/thread.h b/server/thread.h
+index ed1fe550..37f89034 100644
+--- a/server/thread.h
++++ b/server/thread.h
+@@ -128,6 +128,18 @@ struct thread
+      * applies a SetThreadContext only while both are unchanged. */
+     unsigned long long     ios_ctx_frame;
+     unsigned int           ios_ctx_seq;
++    /* ml2310: the client thread's Mach control port, cached so send_thread_signal()
++     * need not re-derive it. mach.c's send_thread_signal() is the wineserver's
++     * APC/wake path, and it used to do four Mach operations per wake, two of them
++     * IPC (mach_port_extract_right to get the thread's send right, then
++     * mach_port_deallocate to drop it). A [cpu-split] ml2300 census attributed
++     * 19.1 % of all running native samples to the __pthread_kill half alone and
++     * cannot see the extract that precedes it.
++     *
++     * 0 is MACH_PORT_NULL, i.e. "not yet looked up". Appended at the END for the
++     * ml730c reason above: libwineserver.a carries 27 prebuilt objects that read
++     * this struct at frozen offsets. */
++    unsigned int           ios_send_port;
+ #endif
+ };
+ 

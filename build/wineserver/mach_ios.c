@@ -374,6 +374,15 @@ done:
 
 extern int __pthread_kill( mach_port_t, int );
 
+/* ml2310: release a thread's cached Mach send right. Called from destroy_thread()
+ * and from the ESRCH path below, so the right is never leaked. */
+void release_thread_send_port( struct thread *thread )
+{
+    if (!thread->ios_send_port) return;
+    mach_port_deallocate( mach_task_self(), (mach_port_t)thread->ios_send_port );
+    thread->ios_send_port = 0;
+}
+
 int send_thread_signal( struct thread *thread, int sig )
 {
     int ret = -1;
@@ -381,19 +390,35 @@ int send_thread_signal( struct thread *thread, int sig )
 
     if (thread->unix_pid != -1 && process_port)
     {
-        mach_msg_type_name_t type;
-        mach_port_t port;
+        mach_port_t port = (mach_port_t)thread->ios_send_port;
 
-        if (!mach_port_extract_right( process_port, thread->unix_tid,
-                                      MACH_MSG_TYPE_COPY_SEND, &port, &type ))
+        if (!port)
         {
-            ret = __pthread_kill( port, sig );
-            mach_port_deallocate( mach_task_self(), port );
+            /* ml2310: derive the thread's send right ONCE. This is the wineserver's
+             * wake path -- it runs on every APC delivery (thread.c's queue_apc) --
+             * and the [cpu-split] ml2300 census put 19.1 % of all running native
+             * samples on the __pthread_kill below WITHOUT counting this extract,
+             * which is the Mach IPC call that precedes every one of them. Two Mach
+             * operations (extract + deallocate) per wake become one, once.
+             *
+             * The right is owned by this thread object and released in
+             * destroy_thread(), so it cannot go stale onto a recycled tid: it names
+             * that thread's control port, and if the thread dies the port goes dead
+             * and __pthread_kill returns ESRCH, which is already handled below. */
+            mach_msg_type_name_t type;
+
+            if (!mach_port_extract_right( process_port, thread->unix_tid,
+                                          MACH_MSG_TYPE_COPY_SEND, &port, &type ))
+                thread->ios_send_port = (unsigned int)port;
+            else errno = ESRCH;
         }
-        else errno = ESRCH;
+
+        if (thread->ios_send_port)
+            ret = __pthread_kill( (mach_port_t)thread->ios_send_port, sig );
 
         if (ret == -1 && errno == ESRCH) /* thread got killed */
         {
+            release_thread_send_port( thread );
             thread->unix_pid = -1;
             thread->unix_tid = -1;
         }
