@@ -8935,6 +8935,10 @@ NTSTATUS signal_set_full_context( CONTEXT *context )
             }
             frame->sp = (ULONG_PTR)user_context;
             frame->pc = (ULONG_PTR)IOS_PFUNC(KiUserEmulationDispatcher);
+            /* KiUserEmulationDispatcher reads CONTEXT from SP and does not
+             * consume x16/x17; fixup lets __wine_syscall_dispatcher_return
+             * take the userspace ret-x16 fastpath instead of raise(SIGUSR2). */
+            syscall_frame_fixup_for_fastpath( frame );
         }
     }
     return status;
