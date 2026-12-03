@@ -9352,6 +9352,58 @@ static void exec_copy_aspect(struct mad_exec *e, const struct mad_cmd *c) {
     MTLBlitCommandEncoder_encodeCommands(e->benc, (const struct wmtcmd_base *)&k2);
 }
 
+/* D3D12 allows CopyTextureRegion between uncompressed (e.g. R32G32_UINT / R32G32B32A32_UINT)
+ * and block-compressed (BC1/BC3/BC5/BC6H/BC7) textures of matching bytes-per-block.
+ * Metal forbids direct copyFromTexture:toTexture: across uncompressed/BC classes, so
+ * bridge through dev->ds_scratch (T2B -> B2T) on the GPU. */
+static void exec_copy_bc_bridge(struct mad_exec *e, const struct mad_cmd *c, UINT sb, UINT sblk, UINT dblk) {
+    const struct mad_resource *s = c->u.tt.src, *d = c->u.tt.dst;
+    struct mad_device *dev = e->q->device;
+    UINT dd = c->u.tt.d ? c->u.tt.d : 1;
+    UINT bw = (c->u.tt.w + sblk - 1) / sblk, bh = (c->u.tt.h + sblk - 1) / sblk;
+    UINT dw = bw * dblk, dh = bh * dblk, mw = 0, mh = 0, md = 0;
+    UINT64 row = ((UINT64)bw * sb + 255) & ~(UINT64)255, img = row * bh, need = img * dd;
+    struct wmtcmd_blit_copy_from_texture_to_buffer k1;
+    struct wmtcmd_blit_copy_from_buffer_to_texture k2;
+    static LONG said;
+    if (!bw || !bh || !need) { MAD_SKIP(e); return; }
+    mad_mip_dims(d, c->u.tt.dlevel, &mw, &mh, &md);
+    if (mw && c->u.tt.dx + dw > mw) dw = mw > c->u.tt.dx ? mw - c->u.tt.dx : 0;
+    if (mh && c->u.tt.dy + dh > mh) dh = mh > c->u.tt.dy ? mh - c->u.tt.dy : 0;
+    if (!dw || !dh) { MAD_SKIP(e); return; }
+    EnterCriticalSection(&dev->heap_lock);
+    if (dev->ds_scratch_size < need) {
+        struct WMTBufferInfo bi; UINT64 sz = need < (4u << 20) ? (4u << 20) : (need + 0xffff) & ~(UINT64)0xffff;
+        if (dev->ds_scratch) NSObject_release(dev->ds_scratch);
+        memset(&bi, 0, sizeof bi); bi.length = sz; bi.options = WMTResourceStorageModePrivate;
+        dev->ds_scratch = MTLDevice_newBuffer(dev->mtl_device, &bi);
+        dev->ds_scratch_size = dev->ds_scratch ? sz : 0;
+    }
+    LeaveCriticalSection(&dev->heap_lock);
+    if (!dev->ds_scratch) { MAD_SKIP(e); return; }
+    if (InterlockedIncrement(&said) <= 8)
+        d3d12_log("[madeira-d3d12] t2t-bc-bridge: r#%u(fmt=%u %ux%u blk=%u) -> r#%u(fmt=%u %ux%u at %u,%u sl=%u lvl=%u blk=%u) via scratch (%llu B)\n",
+                  s->serial, (unsigned)s->desc.Format, c->u.tt.w, c->u.tt.h, sblk,
+                  d->serial, (unsigned)d->desc.Format, dw, dh, c->u.tt.dx, c->u.tt.dy, c->u.tt.dslice, c->u.tt.dlevel, dblk,
+                  (unsigned long long)need);
+    memset(&k1, 0, sizeof k1);
+    k1.type = WMTBlitCommandCopyFromTextureToBuffer;
+    k1.src = s->texture; k1.slice = c->u.tt.sslice; k1.level = c->u.tt.slevel;
+    k1.origin.x = c->u.tt.sx; k1.origin.y = c->u.tt.sy; k1.origin.z = c->u.tt.sz;
+    k1.size.width = c->u.tt.w; k1.size.height = c->u.tt.h; k1.size.depth = dd;
+    k1.dst = dev->ds_scratch; k1.offset = 0; k1.bytes_per_row = (UINT32)row; k1.bytes_per_image = (UINT32)img;
+    MTLBlitCommandEncoder_encodeCommands(e->benc, (const struct wmtcmd_base *)&k1);
+    exec_end(e);
+    if (!exec_begin_blit(e)) { MAD_SKIP(e); return; }
+    memset(&k2, 0, sizeof k2);
+    k2.type = WMTBlitCommandCopyFromBufferToTexture;
+    k2.src = dev->ds_scratch; k2.src_offset = 0; k2.bytes_per_row = (UINT32)row; k2.bytes_per_image = (UINT32)img;
+    k2.size.width = dw; k2.size.height = dh; k2.size.depth = dd;
+    k2.dst = d->texture; k2.slice = c->u.tt.dslice; k2.level = c->u.tt.dlevel;
+    k2.origin.x = c->u.tt.dx; k2.origin.y = c->u.tt.dy; k2.origin.z = c->u.tt.dz;
+    MTLBlitCommandEncoder_encodeCommands(e->benc, (const struct wmtcmd_base *)&k2);
+}
+
 #define MAD_FILLPAT_BYTES (256u << 10)   /* ml1151: one exact UAV-clear pattern buffer */
 /* ml1310: BC uploads on a GPU that cannot sample BC.
  *
@@ -9562,10 +9614,17 @@ static void exec_copy(struct mad_exec *e, const struct mad_cmd *c) {
     }
     case MC_COPY_T2T: {
         struct wmtcmd_blit_copy_from_texture_to_texture k;
+        UINT sb = 0, sblk = 1, db = 0, dblk = 1;
         if (!c->u.tt.dst->texture || !c->u.tt.src->texture) { MAD_SKIP(e); return; }
         if ((c->u.tt.src->is_depth || c->u.tt.dst->is_depth) &&
             (c->u.tt.src->tex_pf != c->u.tt.dst->tex_pf || c->u.tt.splane || c->u.tt.dplane)) {
             exec_copy_aspect(e, c);   /* a depth or stencil plane to or from a colour texture */
+            return;
+        }
+        mad_format_info(c->u.tt.src->desc.Format, &sb, &sblk);
+        mad_format_info(c->u.tt.dst->desc.Format, &db, &dblk);
+        if (sblk != dblk && sb && sb == db) {
+            exec_copy_bc_bridge(e, c, sb, sblk, dblk);
             return;
         }
         memset(&k, 0, sizeof k);
