@@ -38,6 +38,10 @@ jobs:
           python3 tests/host/check-runtime-components.py
       - name: Check touch control layouts and editor
         run: python3 tests/host/check-control-presets.py
+      - name: Check shell function definitions precede their calls
+        run: |
+          python3 tests/host/check-sh-functions-defined-first.py --self-test
+          python3 tests/host/check-sh-functions-defined-first.py
       - name: Check Steam connection recovery
         if: hashFiles('tests/host/check-steam-cm-transport.py') != ''
         run: python3 tests/host/check-steam-cm-transport.py
