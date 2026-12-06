@@ -12580,9 +12580,31 @@ static int mad_typed_uav_atomic(void) {
  * documents. Before the first view a probe (mad_texbuf_probe in
  * mad_kernels.metal) reads texture buffers made at +4 and +20 (R32), +2 (R16)
  * and +1 (R8) over the bytes 0, 1, 2, ...; element sizes whose reads come back
- * right start exactly, the others at a 16-byte boundary as with 16. */
+ * right start exactly, the others at a 16-byte boundary as with 16.
+ *
+ * typed-view-exact (madeira.cfg, default 1): the exact start of
+ * typed-view-align = 4 for every typed-view-align value. The converted shaders
+ * do not apply the element offset at all, whatever the boundary: Horizon Zero
+ * Dawn's bone palettes (fixed by 16), Persona 3 Reload's flashing UVs, and
+ * Ghost of Tsushima, where at 16 (its recommended setting) 1579 R8Sint and 61
+ * RGBA16Snorm views over GPU-written DEFAULT memory carry offsets and the
+ * scene flickers; 4 removes the flicker, 256 breaks geometry. typed-view-shadow
+ * copies only UPLOAD views a shader does not write, so it cannot cover those.
+ * So the probe runs before the first view whatever the boundary, and an element
+ * size it passed starts exactly at the view's first element (element offset
+ * 0); the other sizes use the typed-view-align boundary as before. A view
+ * Metal refuses at its exact start is retried at 16, then 64, whatever
+ * typed-view-align says. With typed-uav-atomic (opt-in), Metal refusing
+ * ShaderAtomic at an exact start drops atomic as before rather than moving to
+ * a boundary, which would bring back an offset the shaders ignore. The probe
+ * reads R32, R16 and R8; its R32 result stands for every element size of 4
+ * bytes and more (RGBA16Snorm in Ghost of Tsushima read right at 4). A view
+ * still made with an element offset is logged (8 lines) and counted.
+ * typed-view-exact = 0 is the behaviour before it, for every typed-view-align
+ * value. */
 static int g_tv_align = -1;
-static int g_tv_exact = -1;   /* typed-view-align = 4, the probe's result: -1 not run; bit 0: 4-byte and wider elements, bit 1: 2-byte, bit 2: 1-byte */
+static int g_tv_exact_on = -1;   /* typed-view-exact (see mad_tv_exact_on) */
+static int g_tv_exact = -1;   /* typed-view-align = 4 or typed-view-exact, the probe's result: -1 not run; bit 0: 4-byte and wider elements, bit 1: 2-byte, bit 2: 1-byte */
 static SRWLOCK g_tv_probe_lock = SRWLOCK_INIT;
 static UINT16 g_tv_floor[1024];   /* Metal's minimum per pixel format; 0 = not asked yet */
 static volatile LONG g_tv_said, g_tv_fallback, g_tv_eoff_views, g_tv_exact_views;
@@ -12629,13 +12651,27 @@ static int mad_tv_mode(void) {
             d3d12_log("[typed-view] madeira-bcd typed-view-align = 4: typed-buffer views start exactly at their first element where "
                       "a probe shows Metal reads such textures right, else at a 16-byte boundary\n");
         else if (a != 64)
-            d3d12_log("[typed-view] madeira-bcd typed-view-align = %d: typed-buffer views start at a %d-byte boundary, never below "
-                      "Metal's minimum for the format, instead of 64\n", a, a);
+            d3d12_log("[typed-view] madeira-bcd typed-view-align = %d: typed-buffer views that do not start exactly (typed-view-exact = 1) "
+                      "start at a %d-byte boundary, never below Metal's minimum for the format, instead of 64\n", a, a);
         g_tv_align = a;
     }
     return g_tv_align;
 }
-/* typed-view-align = 4: four texture buffers off a 16-byte boundary, read on
+/* typed-view-exact (see the comment above g_tv_align): 1 = exact starts where the probe passed, whatever typed-view-align says. */
+static int mad_tv_exact_on(void) {
+    if (g_tv_exact_on < 0) {
+        int a = mad_tv_mode();
+        int on = mad_cfg_int_pe("typed-view-exact", 1) ? 1 : 0;   /* fix: typed-buffer views start exactly at their first element where a GPU probe shows Metal reads such textures right, for every typed-view-align value, so no view relies on the converter applying an element offset; 0 = as before */
+        if (on)
+            d3d12_log("[typed-view] typed-view-exact = 1: typed-buffer views start exactly at their first element where the probe passed "
+                      "(typed-view-align %d for the rest); typed-view-exact = 0 restores the old behaviour\n", a == 4 ? 16 : a);
+        else
+            d3d12_log("[typed-view] typed-view-exact = 0: typed-buffer views start as typed-view-align %d says, as before\n", a);
+        g_tv_exact_on = on;
+    }
+    return g_tv_exact_on;
+}
+/* typed-view-align = 4 or typed-view-exact: four texture buffers off a 16-byte boundary, read on
  * the GPU once; returns the g_tv_exact bits. A texture Metal refuses is made
  * at offset 0 instead so the kernel still runs, and its element size fails. */
 static int mad_tv_probe(struct mad_device *d) {
@@ -12647,9 +12683,9 @@ static int mad_tv_probe(struct mad_device *d) {
     obj_handle_t fn = 0, pso = 0, err = 0, src = 0, dst = 0, tex[4] = { 0 }, cb = 0, enc = 0, pool;
     const UINT32 *o; int mask = 0, made = 0, ran = 0, i, n = 0;
     char what[96];
-    d3d12_log("[typed-view] typed-view-align = 4: probing texture buffers that start off a 16-byte boundary\n");
+    d3d12_log("[typed-view] typed-view-align = 4 or typed-view-exact: probing texture buffers that start off a 16-byte boundary\n");
     if (!mad_kernels_ready(d) || !d->k_lib || !(fn = MTLLibrary_newFunction(d->k_lib, "mad_texbuf_probe"))) {
-        d3d12_log("[typed-view] probe: no helper kernel in this build; views start at a 16-byte boundary\n");
+        d3d12_log("[typed-view] probe: no helper kernel in this build; views start at the typed-view-align boundary (16 for 4)\n");
         return 0;
     }
     pool = NSAutoreleasePool_alloc_init();
@@ -12702,11 +12738,11 @@ static int mad_tv_probe(struct mad_device *d) {
         if (mask & 1) n += snprintf(what + n, sizeof what - (size_t)n, "4-byte and wider elements");
         if (mask & 2) n += snprintf(what + n, sizeof what - (size_t)n, "%s2-byte", n ? ", " : "");
         if (mask & 4) snprintf(what + n, sizeof what - (size_t)n, "%s1-byte", n ? ", " : "");
-        if (!mask) snprintf(what, sizeof what, "none (a 16-byte boundary, as with typed-view-align = 16)");
+        if (!mask) snprintf(what, sizeof what, "none (the typed-view-align boundary; 16 for 4)");
         d3d12_log("[typed-view] probe %s: R32 at +4 read %08x %08x (right: 07060504 0b0a0908), at +20 %08x (17161514); R16 at +2 %04x "
                   "(0302); R8 at +1 %02x (01); Metal made %d of the 4 textures off the boundary -> exact starts for %s\n",
                   ran ? "ran" : "did NOT run", o[0], o[1], o[2], o[3], o[4], __builtin_popcount((unsigned)made & 15u), what);
-    } else d3d12_log("[typed-view] probe: could not make its pipeline or buffers; views start at a 16-byte boundary\n");
+    } else d3d12_log("[typed-view] probe: could not make its pipeline or buffers; views start at the typed-view-align boundary (16 for 4)\n");
     for (i = 0; i < 4; i++) if (tex[i]) NSObject_release(tex[i]);
     if (cb) NSObject_release(cb);
     if (dst) NSObject_release(dst);
@@ -12722,12 +12758,14 @@ static void mad_tv_probe_once(struct mad_device *d) {
     ReleaseSRWLockExclusive(&g_tv_probe_lock);
 }
 static UINT mad_tv_align(struct mad_device *d, enum WMTPixelFormat pf, UINT bytes) {
-    UINT want, fl;
+    UINT want, fl; int ex;
     want = (UINT)mad_tv_mode();
-    if (want == 4) {   /* exact: the element size itself where the probe passed */
-        if (g_tv_exact > 0 && ((bytes >= 4 && (g_tv_exact & 1)) || (bytes == 2 && (g_tv_exact & 2)) || (bytes == 1 && (g_tv_exact & 4))))
+    ex = mad_tv_exact_on();
+    if (want == 4 || ex) {   /* exact: the element size itself where the probe passed (typed-view-exact: only power-of-two sizes, not typed-view-rgb32's 12) */
+        if (g_tv_exact > 0 && (!ex || !(bytes & (bytes - 1))) &&
+            ((bytes >= 4 && (g_tv_exact & 1)) || (bytes == 2 && (g_tv_exact & 2)) || (bytes == 1 && (g_tv_exact & 4))))
             return bytes >= 16 ? 16 : bytes;
-        want = 16;
+        if (want == 4) want = 16;
     }
     if (want == 64 && g_view_census <= 0) return 64;   /* the default: as before, Metal is not asked */
     if ((UINT)pf >= sizeof g_tv_floor / sizeof g_tv_floor[0]) return 64;
@@ -12815,8 +12853,8 @@ static void mad_vc_report(void) {
         for (pf = 0; pf < sizeof g_tv_eoff_pf / sizeof g_tv_eoff_pf[0] && n < (int)sizeof by - 32; pf++)
             if (g_tv_eoff_pf[pf]) n += snprintf(by + n, sizeof by - (size_t)n, " %u:%ld", pf, (long)g_tv_eoff_pf[pf]);
         d3d12_log("[view-census] typed views made with an element offset (texture started before the view): %ld%s%s; started exactly "
-                  "below a 16-byte boundary: %ld (typed-view-align %d)\n", (long)g_tv_eoff_views, n ? ", by pixel format:" : "", by,
-                  (long)g_tv_exact_views, mad_tv_mode());
+                  "below a 16-byte boundary: %ld (typed-view-align %d, typed-view-exact %d)\n", (long)g_tv_eoff_views,
+                  n ? ", by pixel format:" : "", by, (long)g_tv_exact_views, mad_tv_mode(), mad_tv_exact_on());
     }
     if (g_tvs_on > 0)   /* madeira-bcd typed-view-shadow */
         d3d12_log("[view-census] typed-view-shadow: %ld views read an aligned copy (%u refreshed, %lld KB), %ld copies made at "
@@ -13188,7 +13226,7 @@ static int mad_typed_buffer_view(struct mad_device *d, struct mad_resource *r, D
         if (!bytes || block != 1) { if (why) *why = 4; return 0; }
     }
     byte_off = first * bytes;
-    if (mad_tv_mode() == 4) mad_tv_probe_once(d);   /* madeira-bcd typed-view-align = 4: before the first view, outside the lock */
+    if (mad_tv_exact_on() || mad_tv_mode() == 4) mad_tv_probe_once(d);   /* madeira-bcd typed-view-align = 4 / typed-view-exact: before the first view, outside the lock */
     EnterCriticalSection(&d->view_lock);   /* ml1049: creation races creation on another thread */
     k = mad_tvh_find(r, (UINT)fmt, byte_off, num, (UINT)uav);   /* tv-hash */
     if (k == r->ntview) {
@@ -13271,6 +13309,14 @@ static int mad_typed_buffer_view(struct mad_device *d, struct mad_resource *r, D
         if (elem_off) {   /* madeira-bcd: what typed-view-align leaves to the converter (view-census reports it) */
             InterlockedIncrement(&g_tv_eoff_views);
             if ((UINT)pf < sizeof g_tv_eoff_pf / sizeof g_tv_eoff_pf[0]) InterlockedIncrement(&g_tv_eoff_pf[pf]);
+            if (g_tv_exact_on > 0) {   /* typed-view-exact: a residual offset, which the converted shaders do not apply */
+                static volatile LONG said_eoff;
+                if (InterlockedIncrement(&said_eoff) <= 8)
+                    d3d12_log("[typed-view] view fmt %u first %llu num %llu of r#%u keeps an element offset of %llu (pixel format %u, "
+                              "%u-byte elements, %s, %s): converted shaders ignore it\n", (unsigned)fmt, (unsigned long long)first,
+                              (unsigned long long)num, r->serial, (unsigned long long)elem_off, (unsigned)pf, bytes,
+                              r->heap == D3D12_HEAP_TYPE_UPLOAD ? "UPLOAD" : "GPU-written", uav ? "UAV" : "SRV");
+            }
         }
         if (al < 16 && (aligned & 15)) InterlockedIncrement(&g_tv_exact_views);   /* an exact start off a 16-byte boundary */
         mad_vmap_put_locked(d, ti.gpu_resource_id, (UINT32)num, (UINT32)elem_off);
