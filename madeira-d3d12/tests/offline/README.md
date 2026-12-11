@@ -23,6 +23,7 @@ ObjC exception personality.
 | `attachless/` | no | does a render pass with NO attachments whose area exceeds the bound resource page-fault? | no — a 100 MB overrun into a 16 KB buffer completes; out-of-bounds fragment writes do not fault |
 | `tex3d/` | yes | does a UAV write into a 3D texture land, through MSC with `ForceTextureArray` + descriptor table? | yes, all 8 depth slices exact |
 | `atomic64/` | yes | (T1) does a converted SM6.6 64-bit `InterlockedMax` on `RWTexture2D<uint64_t>` work on an RG32Uint texture? (T3) does `src/unix/madeira_ags.cpp` turn AMD AGS `AtomicMaxU64` (magic UAV, `cs_6_0`) into the same thing? | T1 yes, 16/16 contested cells exact; T3 yes after the rewrite (refused before it). The converter rejects any shader that READS a 64-bit texture atomic's result |
+| `mesh/` | yes | do D3D12 mesh shaders run the way the runtime drives them: converter-built mesh and object functions, reflected numthreads and payload, a Metal mesh pipeline, the argument buffer at 2 on the object and mesh stages, `drawMeshThreadgroups` and its indirect form (D3D12 `DISPATCH_MESH` records), root constants visible to the MESH stage only? | yes: mesh shader alone and amplification + mesh, direct and indirect, all four draw the expected halves (M4 Max, converter 4.0 beta 2) |
 
 Build and run:
 

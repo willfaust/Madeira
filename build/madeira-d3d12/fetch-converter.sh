@@ -12,9 +12,9 @@
 set -eu
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$DIR/../.." && pwd)"
-MSC_PKG="$REPO_ROOT/research/GPTK/Metal Shader Converter 4.0 beta 2.pkg"
-MSC_PKG_SHA256="1acc33c87ea663933df89721a998d066106685473020bcbe007cee7a16155734"
-MSC_IOS_DYLIB_SHA256="073f903be98e973ff38f4d79f2c48d61ef938754a77b1caedda79c9f05a068c2"
+MSC_PKG="$REPO_ROOT/research/GPTK/Metal_Shader_Converter_4.0_beta_3.pkg"
+MSC_PKG_SHA256="449833211e4ef0d46bfaa94848e801acff49e226d3c348bba0673f13716be622"
+MSC_IOS_DYLIB_SHA256="3040a91ea3559dbcf966f3dfbb21614275e217b4f63fcf8c67de23b17d3f5518"
 [[ -f "$MSC_PKG" ]] || { echo "fetch-converter: missing $MSC_PKG (supply Apple's installer package)" >&2; exit 1; }
 have="$(shasum -a 256 "$MSC_PKG" | cut -d' ' -f1)"
 [[ "$have" == "$MSC_PKG_SHA256" ]] || { echo "fetch-converter: package hash mismatch ($have)" >&2; exit 1; }

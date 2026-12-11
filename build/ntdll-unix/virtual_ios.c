@@ -1083,7 +1083,7 @@ static void *ios_pool_warmer_thread( void *arg )
             if (last_full.tv_sec && since < 1.9)
             {
                 extern unsigned long long ios_last_footprint_mb;
-                task_vm_info_data_t fvmi;
+                task_vm_info_data_t fvmi = { 0 };
                 mach_msg_type_number_t fcnt = TASK_VM_INFO_COUNT;
                 if (task_info( mach_task_self(), TASK_VM_INFO, (task_info_t)&fvmi, &fcnt ) == KERN_SUCCESS)
                 {
@@ -1093,11 +1093,16 @@ static void *ios_pool_warmer_thread( void *arg )
                     if (mb > fast_peak + 16)      /* only say something when it actually climbs */
                     {
                         fast_peak = mb;
-                        dprintf( 2, "[footprint] rev=ml1060 fast phys=%llu MB compressed=%llu MB\n", mb,
-                                 (unsigned long long)fvmi.compressed >> 20 );
+                        /* 2026-11-25: and how much of it is the GPU's (Metal's owned memory, the
+                         * kernel's own ledger) -- the kills come in sub-second bursts */
+                        dprintf( 2, "[footprint] rev=ml1060 fast phys=%llu MB compressed=%llu MB graphics=%llu MB internal=%llu MB\n",
+                                 (unsigned long long)fvmi.phys_footprint / 1000000,   /* decimal MB, as iOS says it */
+                                 (unsigned long long)fvmi.compressed / 1000000,
+                                 (unsigned long long)fvmi.ledger_tag_graphics_footprint / 1000000,
+                                 (unsigned long long)fvmi.internal / 1000000 );
                     }
                 }
-                usleep( 250000 );
+                usleep( ios_last_footprint_mb > 6000 ? 100000 : 250000 );   /* 2026-11-25: 100 ms near the limit */
                 continue;
             }
             last_full = now_ts;
@@ -1265,7 +1270,7 @@ static void *ios_pool_warmer_thread( void *arg )
                 ios_pump_sample();
             }
             {
-                task_vm_info_data_t vmi;
+                task_vm_info_data_t vmi = { 0 };
                 mach_msg_type_number_t vmi_cnt = TASK_VM_INFO_COUNT;
                 if (task_info( mach_task_self(), TASK_VM_INFO,
                                (task_info_t)&vmi, &vmi_cnt ) == KERN_SUCCESS)
@@ -1300,13 +1305,31 @@ static void *ios_pool_warmer_thread( void *arg )
                             if (kr[i] == KERN_SUCCESS) vm_deallocate( mach_task_self(), a[i], 0x19000 );
                         }
                     }
-                    dprintf(2, "[footprint] rev=ml358 phys=%llu MB (peak %llu) internal=%llu MB "
-                            "compressed=%llu MB external=%llu MB reusable=%llu MB (cycle=%u)\n",
-                            fp_mb, peak_mb,
-                            (unsigned long long)vmi.internal >> 20,
-                            (unsigned long long)vmi.compressed >> 20,
-                            (unsigned long long)vmi.external >> 20,
-                            (unsigned long long)vmi.reusable >> 20, cycle);
+                    {
+                        /* 2026-11-25: how far from the app's own limit (os_proc_available_memory),
+                         * and the whole phone's free and wired pages: a kill with no report at
+                         * ~7 GB of 8.6 is either the app's limit or the system running out of
+                         * pages it can take back (GPU memory in use is wired) */
+                        extern size_t os_proc_available_memory( void );
+                        vm_statistics64_data_t hs;
+                        mach_msg_type_number_t hc = HOST_VM_INFO64_COUNT;
+                        /* 2026-11-25: printed in decimal MB (1,000,000 bytes), as iOS and the Metal HUD say it;
+                         * fp_mb / peak_mb stay MiB for everything that compares against them */
+                        unsigned long long left = (unsigned long long)os_proc_available_memory() / 1000000, sys_free = 0, sys_wired = 0;
+                        if (host_statistics64( mach_host_self(), HOST_VM_INFO64, (host_info64_t)&hs, &hc ) == KERN_SUCCESS)
+                        {
+                            sys_free = ((unsigned long long)hs.free_count * vm_kernel_page_size) / 1000000;
+                            sys_wired = ((unsigned long long)hs.wire_count * vm_kernel_page_size) / 1000000;
+                        }
+                        dprintf(2, "[footprint] rev=ml358 phys=%llu MB (peak %llu) graphics=%llu MB internal=%llu MB "
+                                "compressed=%llu MB external=%llu MB reusable=%llu MB | left=%llu MB, phone free=%llu MB wired=%llu MB (cycle=%u)\n",
+                                (unsigned long long)vmi.phys_footprint / 1000000, (peak_mb << 20) / 1000000,
+                                (unsigned long long)vmi.ledger_tag_graphics_footprint / 1000000,
+                                (unsigned long long)vmi.internal / 1000000,
+                                (unsigned long long)vmi.compressed / 1000000,
+                                (unsigned long long)vmi.external / 1000000,
+                                (unsigned long long)vmi.reusable / 1000000, left, sys_free, sys_wired, cycle);
+                    }
                 }
             }
             /* ml566: WHEN does the host malloc zone become corrupt?
@@ -1402,6 +1425,21 @@ static void *ios_pool_warmer_thread( void *arg )
                  * 128 MB arenas, so those bands were never attributed. */
                 struct { unsigned long long base, size, dirty; unsigned tag, prot; } btop[B_MAX][4];
                 memset(btop, 0, sizeof btop);
+                /* 2026-11-25: WHERE the compressed pages are. Jetsam counts compressed
+                 * memory at full size (e.g. 865 MB of a per-process-limit kill, 841 MB
+                 * of it tag 0); the swap tier takes it off the count only for memory it
+                 * backs. The six regions holding the most, and the total per band. */
+                struct { unsigned long long base, size, swap, dirty; unsigned tag; int band; } swtop[6];
+                unsigned long long band_swap[B_MAX];
+                memset(swtop, 0, sizeof swtop);
+                memset(band_swap, 0, sizeof band_swap);
+                /* 2026-11-25: only ANONYMOUS memory counts against the limit (file-backed pages,
+                 * the swap tier's, do not): dirty pages of regions with no external pager per
+                 * band, and the eight anonymous regions of the guest band holding the most */
+                unsigned long long band_anon[B_MAX];
+                struct { unsigned long long base, size, dirty; unsigned tag; } antop[8];
+                memset(band_anon, 0, sizeof band_anon);
+                memset(antop, 0, sizeof antop);
                 uintptr_t prx = (uintptr_t)ios_jit_rx_base_global;
                 uintptr_t prw = (uintptr_t)ios_jit_rw_base_global;
                 size_t pps = ios_jit_pool_size_global;
@@ -1460,6 +1498,33 @@ static void *ios_pool_warmer_thread( void *arg )
                         else b = B_OTHER;
                         band_dirty[b] += d;
                         band_res[b] += (unsigned long long)info.pages_resident << 14;
+                        if (!info.external_pager)
+                        {
+                            band_anon[b] += d;
+                            if (b == B_GUEST && d)
+                            {
+                                int w = 0, q;
+                                for (q = 1; q < 8; q++) if (antop[q].dirty < antop[w].dirty) w = q;
+                                if (d > antop[w].dirty)
+                                {
+                                    antop[w].base = raddr; antop[w].size = rsize; antop[w].dirty = d; antop[w].tag = info.user_tag;
+                                }
+                            }
+                        }
+                        {
+                            unsigned long long sw = (unsigned long long)info.pages_swapped_out << 14;
+                            band_swap[b] += sw;
+                            if (sw)
+                            {
+                                int w = 0, q;
+                                for (q = 1; q < 6; q++) if (swtop[q].swap < swtop[w].swap) w = q;
+                                if (sw > swtop[w].swap)
+                                {
+                                    swtop[w].base = raddr; swtop[w].size = rsize; swtop[w].swap = sw;
+                                    swtop[w].dirty = d; swtop[w].tag = info.user_tag; swtop[w].band = b;
+                                }
+                            }
+                        }
                         if (b == B_HOST_LOW || b == B_PA)
                         {
                             int w = 0, q;
@@ -1555,6 +1620,21 @@ static void *ios_pool_warmer_thread( void *arg )
                 for (ti = 0; ti < B_MAX; ti++)
                     dprintf(2, " %s=%llu/%llu", band_name[ti],
                             band_dirty[ti] >> 20, band_res[ti] >> 20);
+                dprintf(2, "\n");
+                dprintf(2, "[phys-map] ANONYMOUS (counted) dirty by band (MB):");
+                for (ti = 0; ti < B_MAX; ti++)
+                    dprintf(2, " %s=%llu", band_name[ti], band_anon[ti] >> 20);
+                dprintf(2, " | guest's biggest:");
+                for (ti = 0; ti < 8; ti++) if (antop[ti].dirty >= (4ull << 20))
+                    dprintf(2, " 0x%llx+0x%llx=%lluMB(tag%u)", antop[ti].base, antop[ti].size, antop[ti].dirty >> 20, antop[ti].tag);
+                dprintf(2, "\n");
+                dprintf(2, "[phys-map] compressed by band (MB):");
+                for (ti = 0; ti < B_MAX; ti++)
+                    dprintf(2, " %s=%llu", band_name[ti], band_swap[ti] >> 20);
+                dprintf(2, " | most:");
+                for (ti = 0; ti < 6; ti++) if (swtop[ti].swap >= (1ull << 20))
+                    dprintf(2, " 0x%llx+0x%llx=%lluMB(dirty %llu, tag%u, %s)", swtop[ti].base, swtop[ti].size,
+                            swtop[ti].swap >> 20, swtop[ti].dirty >> 20, swtop[ti].tag, band_name[swtop[ti].band]);
                 dprintf(2, "\n");
                 for (ti = 0; ti < B_MAX; ti++)
                 {
@@ -13467,6 +13547,11 @@ static inline UINT64 maskbits( size_t idx )
  */
 static BOOL set_vprot( struct file_view *view, void *base, size_t size, BYTE vprot );  /* fwd-decl */
 static void ios_swap_release_range( void *base, size_t size, int copy_back );   /* ml1077 fwd-decls */
+static int ios_swap_reback( char *lo, size_t len, int prot );   /* 2026-12-02 */
+static void ios_swap_wr_del( const char *base );
+static unsigned ios_swap_wr_n;
+static unsigned ios_uma_n;                                   /* UMA zero copy (ios_uma_alias) fwd-decls */
+static void ios_uma_del( const void *base, size_t size );
 static void ios_swap_init( void );
 static int ios_swap_eligible( const void *base, size_t size, unsigned int vprot, struct file_view *view );
 static void ios_swap_back( void *base, size_t size, unsigned int vprot );
@@ -15131,6 +15216,8 @@ static void delete_view( struct file_view *view ) /* [in] View */
         ios_jit_retire_image( view->base, view->size );
     if (view->protect & SEC_IMAGE) ios_jit_note_image_unmapped( view->base, view->size );
     ios_swap_release_range( view->base, view->size, 0 );   /* ml1077 */
+    if (ios_swap_wr_n) ios_swap_wr_del( view->base );   /* 2026-12-02 */
+    if (ios_uma_n) ios_uma_del( view->base, view->size );   /* UMA zero copy: the mapping goes */
     if (!(view->protect & VPROT_SYSTEM) && ios_alias_release_enabled())
         ios_alias_release_view( view->base, view->size );   /* MADEIRA_ALIAS_RELEASE */
     if (!(view->protect & VPROT_SYSTEM)) unmap_area( view->base, view->size );
@@ -22000,14 +22087,15 @@ static void ios_wow_window_census( const void *start, const void *end )
         dprintf( 2, "[wow-census]   %p+0x%zx protect=%08x\n", top[i].base, top[i].size, top[i].protect );
 }
 
-static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
-                          unsigned int alloc_type, unsigned int vprot,
-                          ULONG_PTR limit_low, ULONG_PTR limit_high, size_t align_mask )
+static NTSTATUS map_view_ex( struct file_view **view_ret, void *base, size_t size,
+                             unsigned int alloc_type, unsigned int vprot,
+                             ULONG_PTR limit_low, ULONG_PTR limit_high, size_t align_mask,
+                             BOOL defer_mprotect )
 {
     ios_af.stage = 0;   /* ml814: this request's attribution starts clean */
     int top_down = alloc_type & MEM_TOP_DOWN;
     void *ptr;
-    int unix_prot = get_unix_prot( vprot );
+    int unix_prot = defer_mprotect ? PROT_NONE : get_unix_prot( vprot );
     NTSTATUS status;
 
     if (!align_mask) align_mask = granularity_mask;
@@ -22024,7 +22112,22 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
         TRACE( "found view %p, size %p, protect %#x.\n", view->base, (void *)view->size, view->protect );
 
         view->protect = vprot | VPROT_PLACEHOLDER;
-        set_vprot( view, base, size, vprot );
+        if (defer_mprotect)
+        {
+            /* Keep the anonymous zero placeholder PROT_NONE until
+             * map_file_into_view_ex() atomically maps the section file via
+             * mmap(MAP_FIXED); otherwise concurrent threads accessing a
+             * lifted view during view coalescing silently read zeros (and
+             * lose writes) instead of faulting on the PROT_NONE gap. */
+            BYTE p = vprot;
+            if (enable_write_exceptions && is_vprot_exec_write( p )) p |= VPROT_WRITEWATCH;
+            else if (use_kernel_writewatch && view->protect & VPROT_WRITEWATCH) p &= ~VPROT_WRITEWATCH;
+            set_page_vprot( base, size, p );
+        }
+        else
+        {
+            set_vprot( view, base, size, vprot );
+        }
         if (vprot & VPROT_WRITEWATCH)
         {
             kernel_writewatch_register_range( view, base, size );
@@ -22036,10 +22139,13 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
 
     if (limit_high && limit_low >= limit_high) return STATUS_INVALID_PARAMETER;
 
-    if (use_kernel_writewatch && vprot & VPROT_WRITEWATCH)
-        unix_prot = get_unix_prot( vprot & ~VPROT_WRITEWATCH );
+    if (!defer_mprotect)
+    {
+        if (use_kernel_writewatch && vprot & VPROT_WRITEWATCH)
+            unix_prot = get_unix_prot( vprot & ~VPROT_WRITEWATCH );
 
-    unix_prot &= ~PROT_EXEC;
+        unix_prot &= ~PROT_EXEC;
+    }
 
     if (base)
     {
@@ -22406,6 +22512,13 @@ done:
     status = create_view( view_ret, ptr, size, vprot );
     if (status != STATUS_SUCCESS) unmap_area( ptr, size );
     return status;
+}
+
+static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
+                          unsigned int alloc_type, unsigned int vprot,
+                          ULONG_PTR limit_low, ULONG_PTR limit_high, size_t align_mask )
+{
+    return map_view_ex( view_ret, base, size, alloc_type, vprot, limit_low, limit_high, align_mask, FALSE );
 }
 
 
@@ -22914,10 +23027,13 @@ static uint64_t ios_swap_cap, ios_swap_bump;
 /* resv: the extent maps a whole reservation (wide at reserve time, broad), so a
  * decommit inside it punches the file in place (ml1257). key: the size asked for
  * (reservation or commit), the churn filter's unit; born: ns when it was backed
- * (ml1258). img: an image section's (madeira-bcd swap-images, ios_swap_image_map). */
-static struct { char *va; size_t len; uint64_t off; int resv; size_t key; uint64_t born; int img; } ios_swap_ext[16384];
+ * (ml1258). img: an image section's (madeira-bcd swap-images, ios_swap_image_map).
+ * alias: 2026-12-05: a further address of file pages another extent maps too
+ * (ios_swap_alias_file): those file bytes go back only when no extent maps them. */
+static struct { char *va; size_t len; uint64_t off; int resv; size_t key; uint64_t born; int img; int alias; } ios_swap_ext[65536];
 static unsigned ios_swap_n;
-static struct { uint64_t off, len; } ios_swap_free[8192];
+static unsigned long long ios_swap_alias_made, ios_swap_alias_bytes, ios_swap_alias_kept;   /* 2026-12-05 */
+static struct { uint64_t off, len; } ios_swap_free[16384];
 static unsigned ios_swap_nfree;
 /* ml1297: ranges whose punch failed. They are never returned to the free list: a
  * later backing must read zero, and such a range may still hold its old
@@ -23103,19 +23219,69 @@ static void ios_swap_init( void )
     else
         dprintf( 2, "[swap] coverage=classic: %zu MB commits in the guest band, no census\n", ios_swap_min >> 20 );
 }
+/* 2026-12-03 (heavy console-compat workload): FEX's heap -- backed by this file --
+ * was corrupted in 4 of the 10 runs since ios_swap_reback and in none of the 17 before: a
+ * decoder's pointer, rpmalloc page and span headers, and 40 bytes in the middle of a live thread
+ * state (zeroed fields, the bytes after them intact). Partial writes into live memory are what a
+ * file page mapped at two addresses gives: each owner's stores land in the other's data. So a
+ * range handed out must not be file space an extent still maps. Every taker is checked; a free
+ * range that is still mapped is named with its owner and dropped from the free list for good
+ * (leaked: never shared). Donor-pool extents are not the file and are skipped. */
+static unsigned long long ios_swap_take_overlaps, ios_swap_take_overlap_bytes;
+static uint64_t ios_swap_now_ns( void );
+static int ios_swap_file_live( uint64_t off, uint64_t len, unsigned *who )
+{
+    unsigned i;
+    for (i = 0; i < ios_swap_n; i++)
+    {
+        uint64_t o = ios_swap_ext[i].off;
+        if (o & (1ull << 63)) continue;   /* IOS_DONOR_FLAG: a donor pool piece */
+        if (o < off + len && off < o + ios_swap_ext[i].len) { if (who) *who = i; return 1; }
+    }
+    return 0;
+}
+static void ios_swap_take_overlap_note( const char *what, uint64_t off, uint64_t len, size_t asked, unsigned who )
+{
+    ios_swap_take_overlaps++;
+    ios_swap_take_overlap_bytes += len;
+    if (ios_swap_take_overlaps <= 24 || !(ios_swap_take_overlaps & (ios_swap_take_overlaps - 1)))
+        dprintf( 2, "[swap] TAKE OVERLAP (%s): file %llu+0x%llx (asked 0x%zx) is still mapped by extent #%u "
+                    "va=%p+0x%zx off=%llu resv=%d img=%d key=0x%zx age=%llu ms -- never handed out "
+                    "(%llu overlaps, %llu MB dropped)\n",
+                 what, (unsigned long long)off, (unsigned long long)len, asked, who, ios_swap_ext[who].va,
+                 ios_swap_ext[who].len, (unsigned long long)ios_swap_ext[who].off, ios_swap_ext[who].resv,
+                 ios_swap_ext[who].img, ios_swap_ext[who].key,
+                 ios_swap_ext[who].born ? (unsigned long long)((ios_swap_now_ns() - ios_swap_ext[who].born) / 1000000) : 0ull,
+                 ios_swap_take_overlaps, ios_swap_take_overlap_bytes >> 20 );
+}
 static uint64_t ios_swap_take( size_t len )
 {
-    unsigned i, best = ~0u;
-    for (i = 0; i < ios_swap_nfree; i++)
-        if (ios_swap_free[i].len >= len && (best == ~0u || ios_swap_free[i].len < ios_swap_free[best].len)) best = i;
-    if (best != ~0u)
+    unsigned i, best, who;
+    for (;;)
     {
-        uint64_t off = ios_swap_free[best].off;
-        if (ios_swap_free[best].len > len) { ios_swap_free[best].off += len; ios_swap_free[best].len -= len; }
-        else ios_swap_free[best] = ios_swap_free[--ios_swap_nfree];
-        return off;
+        best = ~0u;
+        for (i = 0; i < ios_swap_nfree; i++)
+            if (ios_swap_free[i].len >= len && (best == ~0u || ios_swap_free[i].len < ios_swap_free[best].len)) best = i;
+        if (best == ~0u) break;
+        {
+            uint64_t off = ios_swap_free[best].off;
+            if (ios_swap_file_live( off, len, &who ))
+            {
+                ios_swap_take_overlap_note( "free list", off, ios_swap_free[best].len, len, who );
+                ios_swap_free[best] = ios_swap_free[--ios_swap_nfree];
+                continue;
+            }
+            if (ios_swap_free[best].len > len) { ios_swap_free[best].off += len; ios_swap_free[best].len -= len; }
+            else ios_swap_free[best] = ios_swap_free[--ios_swap_nfree];
+            return off;
+        }
     }
     if (ios_swap_bump + len > ios_swap_logical) return (uint64_t)-1;
+    if (ios_swap_file_live( ios_swap_bump, len, &who ))
+    {
+        ios_swap_take_overlap_note( "past the bump", ios_swap_bump, len, len, who );
+        return (uint64_t)-1;
+    }
     ios_swap_bump += len;
     return ios_swap_bump - len;
 }
@@ -23127,7 +23293,7 @@ static void ios_swap_free_add( uint64_t off, uint64_t len )
     int merged = 1;
     if (!ios_swap_v2)
     {
-        if (ios_swap_nfree < 8192) { ios_swap_free[ios_swap_nfree].off = off; ios_swap_free[ios_swap_nfree].len = len; ios_swap_nfree++; }
+        if (ios_swap_nfree < 16384) { ios_swap_free[ios_swap_nfree].off = off; ios_swap_free[ios_swap_nfree].len = len; ios_swap_nfree++; }
         return;
     }
     while (merged)
@@ -23145,7 +23311,7 @@ static void ios_swap_free_add( uint64_t off, uint64_t len )
         }
     }
     if (off + len == ios_swap_bump) { ios_swap_bump = off; ios_swap_bump_back++; return; }
-    if (ios_swap_nfree < 8192) { ios_swap_free[ios_swap_nfree].off = off; ios_swap_free[ios_swap_nfree].len = len; ios_swap_nfree++; }
+    if (ios_swap_nfree < 16384) { ios_swap_free[ios_swap_nfree].off = off; ios_swap_free[ios_swap_nfree].len = len; ios_swap_nfree++; }
     else ios_swap_free_drop++;   /* leaked offset space: later backings may be refused, never wrong */
 }
 static int ios_swap_punch_defer( uint64_t off, size_t len );   /* ml1291, below */
@@ -23475,7 +23641,7 @@ static uint64_t ios_swap_now_ns( void )
  * start falls back to the synchronous punch. MADEIRA_SWAP_PUNCH_DEFER=0 keeps
  * every punch synchronous. Punches of 100 ms or more are logged, the in-place
  * decommit punch (ios_swap_punch_resv, still synchronous) included. */
-#define IOS_SWAP_PQ 1024
+#define IOS_SWAP_PQ 8192
 static struct { uint64_t off, len; } ios_swap_pq[IOS_SWAP_PQ];
 static unsigned ios_swap_pq_head, ios_swap_pq_n;
 static pthread_mutex_t ios_swap_pq_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -23523,7 +23689,47 @@ static void *ios_swap_punch_thread( void *arg )
         ios_swap_pq_n--;
         pthread_mutex_unlock( &ios_swap_pq_lock );
 
+        /* Wait until the releasing caller has finished unmapping/replacing the
+         * VA and left virtual_mutex before F_PUNCHHOLE runs; otherwise another
+         * thread writing the still-mapped VA after F_PUNCHHOLE re-dirties the
+         * file range right before ios_swap_free_add hands it to a new view. */
+        pthread_mutex_lock( &virtual_mutex );
+        pthread_mutex_unlock( &virtual_mutex );
+
         rc = ios_swap_punch_timed( off, len, "deferred" );
+        if (!rc)
+        {
+            /* Verify the entire punched range reads back zero before returning it
+             * to the free list (off-lock, single punch thread). APFS sparse holes
+             * read back zero without touching disk; if any kernel/GPU wiring kept
+             * a page alive, leak the file offset rather than handing dirty bytes
+             * to a future allocator (e.g. mimalloc). */
+            static uint64_t zbuf[8192];   /* 64 KB */
+            uint64_t pos = 0;
+            while (pos < len)
+            {
+                size_t want = (len - pos) < sizeof(zbuf) ? (size_t)(len - pos) : sizeof(zbuf);
+                ssize_t got = pread( ios_swap_fd, zbuf, want, (off_t)(off + pos) );
+                if (got <= 0) break;
+                size_t nq = (size_t)got / sizeof(uint64_t);
+                for (size_t k = 0; k < nq; k++)
+                {
+                    if (zbuf[k])
+                    {
+                        static int ds;
+                        if (ds++ < 32)
+                            dprintf( 2, "[swap-DIRTY-PUNCH] off=%llu len=%llu still non-zero after F_PUNCHHOLE at +0x%llx: val=0x%llx (leaked)\n",
+                                     (unsigned long long)off, (unsigned long long)len,
+                                     (unsigned long long)(pos + k * sizeof(uint64_t)),
+                                     (unsigned long long)zbuf[k] );
+                        rc = -1;
+                        break;
+                    }
+                }
+                if (rc) break;
+                pos += (uint64_t)got;
+            }
+        }
 
         pthread_mutex_lock( &virtual_mutex );   /* the free list and the bump live under it */
         if (rc) ios_swap_punch_leaks++;   /* ml1297: not reused */
@@ -23637,10 +23843,81 @@ static void ios_swap_churn_note( size_t size, uint64_t lived_ns )
                  (unsigned long long)(lived_ns / 1000000), ios_swap_nchurny );
     }
 }
+/* 2026-11-25 UMA zero copy (ios_uma_alias, below): ranges whose pages are a GPU heap's,
+ * sorted and merged. The swap tier never backs them (its file would replace the GPU's
+ * pages); decommit and view release drop them, since both replace the mapping.
+ * virtual_mutex held by every caller. */
+static struct ios_uma_rng { char *base; size_t size; } *ios_uma_r;
+static unsigned ios_uma_n, ios_uma_cap;
+static unsigned ios_uma_first_after( const char *a )   /* first range ending after a */
+{
+    unsigned lo = 0, hi = ios_uma_n;
+    while (lo < hi) { unsigned m = (lo + hi) / 2; if (ios_uma_r[m].base + ios_uma_r[m].size <= a) lo = m + 1; else hi = m; }
+    return lo;
+}
+static int ios_uma_overlaps( const void *base, size_t size )
+{
+    unsigned i = ios_uma_first_after( base );
+    return i < ios_uma_n && ios_uma_r[i].base < (const char *)base + size;
+}
+static void ios_uma_del( const void *base, size_t size )
+{
+    const char *b = base, *e = b + size;
+    unsigned i = ios_uma_first_after( b );
+    while (i < ios_uma_n && ios_uma_r[i].base < e)
+    {
+        char *rb = ios_uma_r[i].base, *re = rb + ios_uma_r[i].size;
+        if (rb < b && re > e)   /* split */
+        {
+            struct ios_uma_rng *nr = ios_uma_n < ios_uma_cap ? ios_uma_r
+                : realloc( ios_uma_r, (ios_uma_cap = ios_uma_cap ? ios_uma_cap * 2 : 64) * sizeof *ios_uma_r );
+            if (!nr) return;
+            ios_uma_r = nr;
+            memmove( ios_uma_r + i + 2, ios_uma_r + i + 1, (ios_uma_n - i - 1) * sizeof *ios_uma_r );
+            ios_uma_r[i].size = b - rb;
+            ios_uma_r[i + 1].base = (char *)e; ios_uma_r[i + 1].size = re - e;
+            ios_uma_n++;
+            return;
+        }
+        if (rb < b) { ios_uma_r[i].size = b - rb; i++; continue; }
+        if (re > e) { ios_uma_r[i].base = (char *)e; ios_uma_r[i].size = re - e; return; }
+        memmove( ios_uma_r + i, ios_uma_r + i + 1, (ios_uma_n - i - 1) * sizeof *ios_uma_r );
+        ios_uma_n--;
+    }
+}
+static int ios_uma_add( char *base, size_t size )
+{
+    char *e = base + size;
+    unsigned i, j;
+    ios_uma_del( base, size );
+    i = ios_uma_first_after( base );   /* insert at i; merge with neighbours that touch */
+    if (i > 0 && ios_uma_r[i - 1].base + ios_uma_r[i - 1].size == base) { i--; ios_uma_r[i].size += size; }
+    else
+    {
+        if (ios_uma_n == ios_uma_cap)
+        {
+            struct ios_uma_rng *nr = realloc( ios_uma_r, (ios_uma_cap = ios_uma_cap ? ios_uma_cap * 2 : 64) * sizeof *ios_uma_r );
+            if (!nr) return 0;
+            ios_uma_r = nr;
+        }
+        memmove( ios_uma_r + i + 1, ios_uma_r + i, (ios_uma_n - i) * sizeof *ios_uma_r );
+        ios_uma_r[i].base = base; ios_uma_r[i].size = size; ios_uma_n++;
+    }
+    j = i + 1;
+    if (j < ios_uma_n && ios_uma_r[j].base == e)
+    {
+        ios_uma_r[i].size += ios_uma_r[j].size;
+        memmove( ios_uma_r + j, ios_uma_r + j + 1, (ios_uma_n - j - 1) * sizeof *ios_uma_r );
+        ios_uma_n--;
+    }
+    return 1;
+}
+
 static int ios_swap_eligible( const void *base, size_t size, unsigned int vprot, struct file_view *view )
 {
     uintptr_t b = (uintptr_t)base;
     if (ios_swap_fd < 0) return 0;
+    if (ios_uma_n && ios_uma_overlaps( base, size )) return 0;   /* a GPU heap's pages (ios_uma_alias) */
     if (!(vprot & VPROT_WRITE) || (vprot & (VPROT_EXEC | VPROT_WRITECOPY | VPROT_GUARD | VPROT_WRITEWATCH))) return 0;
     if (!view || !is_view_valloc( view ) || (view->protect & (SEC_FILE | SEC_IMAGE | SEC_RESERVE | VPROT_SYSTEM))) return 0;
     if (b < 0x7000000000ULL || b >= 0x7c00000000ULL) return 0;   /* the guest band only */
@@ -23657,6 +23934,28 @@ static int ios_swap_is_fexjit( uintptr_t b, size_t size )
     if (ps && rw && b < rw + ps && e > rw) return 1;
     if (ios_jit_low_overlaps( b, size )) return 1;   /* madeira-bcd pool-low: region C */
     return 0;
+}
+/* 2026-11-25: MADEIRA_SWAP_FEX_HEAP=1 -- read-write ranges wholly inside FEX's arena (its rpmalloc
+ * spans, emulator stacks: VirtualAlloc2 views pinned to the band) may be backed by the swap file
+ * like the program's memory. File-backed pages do not count against the app's limit even while
+ * resident; an Xbox title at its menu died with FEX's band holding ~0.5 GB, 0.27 GB of it
+ * compressed (counted). The JIT pool and anything executable stay out (vprot EXEC never qualifies). */
+static int ios_swap_fex_heap_ok( uintptr_t b, size_t size )
+{
+    static int on = -1;
+    uintptr_t e = b + size, rx = (uintptr_t)ios_jit_rx_base_global, rw = (uintptr_t)ios_jit_rw_base_global;
+    size_t ps = ios_jit_pool_size_global;
+    if (on < 0)
+    {
+        const char *v = getenv( "MADEIRA_SWAP_FEX_HEAP" );
+        on = v && v[0] == '1';
+        if (on) dprintf( 2, "[swap] FEX's heap may be backed by the swap file (MADEIRA_SWAP_FEX_HEAP=1)\n" );
+    }
+    if (!on || !ios_fex_arena_base_unix || b < ios_fex_arena_base_unix || e > ios_fex_arena_end_unix) return 0;
+    if (ps && rx && b < rx + ps && e > rx) return 0;
+    if (ps && rw && b < rw + ps && e > rw) return 0;
+    if (ios_jit_low_overlaps( b, size )) return 0;
+    return 1;
 }
 static int ios_swap_wow_in_session( void );
 /* ml2021: a 64-bit program's range while a 32-bit program is in the session. The
@@ -23803,6 +24102,11 @@ static int ios_swap_churn_to_donor( const void *base, size_t size )
     x64 = ios_swap_x64_policy();
     return x64 == 1 || (x64 == 0 && (ios_swap_x64_title || !ios_swap_wow_in_session()));
 }
+/* Where FEX's band starts: 0x7c00000000, or higher when arena-top-mb gives FEX only the top of
+ * it (set when the arena is placed, ios_reserve_fex_arena). The swap tier keeps out of FEX's band
+ * only: below it is the program's memory, however high. */
+static uintptr_t ios_fex_band_floor = 0x7c00000000ULL;
+
 static int ios_swap_why( const void *base, size_t size, unsigned int vprot, struct file_view *view )
 {
     uintptr_t b = (uintptr_t)base;
@@ -23810,9 +24114,9 @@ static int ios_swap_why( const void *base, size_t size, unsigned int vprot, stru
     if (!view || !is_view_valloc( view ) ||
         (view->protect & (SEC_FILE | SEC_IMAGE | SEC_RESERVE | VPROT_SYSTEM | VPROT_PLACEHOLDER |
                           VPROT_FREE_PLACEHOLDER | VPROT_ARM64EC | VPROT_WRITEWATCH))) return IOS_SW_VIEW;
-    if (ios_swap_is_fexjit( b, size )) return IOS_SW_FEXJIT;
-    if (ios_swap_broad) { if (b + size > 0x7c00000000ULL) return IOS_SW_BAND; }   /* ml1257: FEX's band and above */
-    else if (!ios_swap_wide && (b < 0x7000000000ULL || b >= 0x7c00000000ULL)) return IOS_SW_BAND;
+    if (ios_swap_is_fexjit( b, size ) && !ios_swap_fex_heap_ok( b, size )) return IOS_SW_FEXJIT;
+    if (ios_swap_broad) { if (b + size > ios_fex_band_floor && !ios_swap_fex_heap_ok( b, size )) return IOS_SW_BAND; }   /* ml1257: FEX's band and above */
+    else if (!ios_swap_wide && (b < 0x7000000000ULL || b >= ios_fex_band_floor)) return IOS_SW_BAND;
     if (size < ios_swap_min) return IOS_SW_SMALL;
     if (ios_swap_churny( size ) && !ios_swap_churn_exempt( b, size )) { ios_swap_churn_skips++; return IOS_SW_CHURN; }   /* ml1258 */
     return IOS_SW_BACKED;
@@ -23887,6 +24191,7 @@ static void ios_swap_record( char *hs, size_t len, uint64_t off, size_t key )
 {
     ios_swap_ext[ios_swap_n].va = hs; ios_swap_ext[ios_swap_n].len = len; ios_swap_ext[ios_swap_n].off = off;
     ios_swap_ext[ios_swap_n].resv = 0; ios_swap_ext[ios_swap_n].key = key; ios_swap_ext[ios_swap_n].img = 0;
+    ios_swap_ext[ios_swap_n].alias = 0;
     ios_swap_ext[ios_swap_n].born = ios_swap_broad ? ios_swap_now_ns() : 0; ios_swap_n++;
     ios_swap_churn_backed( key );   /* ml1226 */
     ios_swap_bytes += len; if (ios_swap_bytes > ios_swap_peak) ios_swap_peak = ios_swap_bytes;
@@ -23896,7 +24201,7 @@ static void ios_swap_record( char *hs, size_t len, uint64_t off, size_t key )
 static size_t ios_swap_donor_pieces( char *hs, size_t len, int unix_prot, size_t key )
 {
     size_t done = 0;
-    while (done < len && ios_swap_n < 16384)
+    while (done < len && ios_swap_n < 65536)
     {
         size_t got = 0;
         uint64_t off = ios_donor_take_upto( len - done, &got );
@@ -23922,7 +24227,7 @@ static int ios_swap_map( void *base, size_t size, int unix_prot )
     char *he = (char *)(((uintptr_t)base + size) & ~(uintptr_t)host_page_mask);
     size_t len, done; uint64_t off; void *p; int wow, donor_first, x64, file_only;
     if (he <= hs) return IOS_SW_SMALL;
-    if (ios_swap_n >= 16384) { if (ios_swap_v2) ios_swap_refused++; return IOS_SW_REFUSED; }
+    if (ios_swap_n >= 65536) { if (ios_swap_v2) ios_swap_refused++; return IOS_SW_REFUSED; }
     len = he - hs;
     ios_swap_map_first = ios_swap_n;
     if (ios_swap_map_mode == 2)   /* a churny size, donor RAM or nothing (no file, so no disk cap) */
@@ -24018,6 +24323,45 @@ static void ios_swap_back( void *base, size_t size, unsigned int vprot )
  * a source page that is not readable (uncommitted inside a reservation extent,
  * or a guard page) is made readable for the copy. Without a copy buffer or a
  * fresh anonymous mapping the range stays file-backed instead of losing its data. */
+/* 2026-12-05 (ios_swap_alias_file): whether an extent other than #self maps any of
+ * file range [off, off+len). Only asked once an alias exists: before that, no two extents
+ * share file bytes (ios_swap_take refuses such ranges). */
+static int ios_swap_file_shared( uint64_t off, uint64_t len, unsigned self )
+{
+    unsigned i;
+    if (!ios_swap_alias_made) return 0;
+    for (i = 0; i < ios_swap_n; i++)
+    {
+        uint64_t o = ios_swap_ext[i].off;
+        if (i == self || (o & IOS_DONOR_FLAG)) continue;
+        if (o < off + len && off < o + ios_swap_ext[i].len) return 1;
+    }
+    return 0;
+}
+/* Gives back what of [off, off+len) no extent other than #self maps; the rest stays with the
+ * extents that still map it (and goes back with the last of them). */
+static void ios_swap_give_unshared( uint64_t off, uint64_t len, unsigned self )
+{
+    uint64_t cur = off, end = off + len;
+    while (cur < end)
+    {
+        uint64_t lo = end, hi = end;
+        unsigned i;
+        for (i = 0; i < ios_swap_n; i++)
+        {
+            uint64_t o = ios_swap_ext[i].off, e, s;
+            if (i == self || (o & IOS_DONOR_FLAG)) continue;
+            e = o + ios_swap_ext[i].len;
+            if (o >= end || e <= cur) continue;
+            s = o > cur ? o : cur;
+            if (s < lo) { lo = s; hi = e < end ? e : end; }
+        }
+        if (lo > cur) ios_swap_give( cur, lo - cur );
+        if (lo >= end) break;
+        ios_swap_alias_kept += hi - lo;
+        cur = hi;
+    }
+}
 static void ios_swap_release_range( void *base, size_t size, int copy_back )
 {
     char *lo = (char *)base, *hi = (char *)base + size;
@@ -24069,8 +24413,20 @@ static void ios_swap_release_range( void *base, size_t size, int copy_back )
             /* ml1293: the range's contents are dead (decommit/release), but its dirty pages would
              * still be written to the file by the pageout daemon -- I/O that slowed every other
              * fault on the file and the punch behind it. Discard them first: no writeback. */
-            if (!copy_back) msync( oa, olen, MS_KILLPAGES );
-            ios_swap_give( ooff, olen );
+            if (ios_swap_file_shared( ooff, olen, i ))
+                ios_swap_give_unshared( ooff, olen, i );   /* 2026-12-05: another address still shows these bytes: no kill, no punch */
+            else
+            {
+                if (!copy_back)
+                {
+                    /* Block concurrent writes to [oa, oa+olen) immediately so
+                     * no thread can re-dirty these file bytes between
+                     * MS_KILLPAGES and the caller's unmap/MAP_FIXED replace. */
+                    mprotect( oa, olen, PROT_NONE );
+                    msync( oa, olen, MS_KILLPAGES );
+                }
+                ios_swap_give( ooff, olen );
+            }
             ios_swap_bytes -= olen;
             if (ios_swap_ext[i].img) ios_swap_img_bytes -= olen;   /* madeira-bcd swap-images */
             ios_swap_releases++;
@@ -24088,7 +24444,7 @@ static void ios_swap_release_range( void *base, size_t size, int copy_back )
             }
             if (oa == a) { ios_swap_ext[i].va = ob; ios_swap_ext[i].off += olen; ios_swap_ext[i].len -= olen; i++; continue; }
             if (ob == b) { ios_swap_ext[i].len = oa - a; i++; continue; }
-            if (ios_swap_n < 16384)
+            if (ios_swap_n < 65536)
             {
                 ios_swap_ext[ios_swap_n] = ios_swap_ext[i];   /* resv, key, born carry over */
                 ios_swap_ext[ios_swap_n].va = ob; ios_swap_ext[ios_swap_n].off = ios_swap_ext[i].off + (ob - a);
@@ -24116,6 +24472,8 @@ static int ios_swap_punch_resv( char *lo, size_t len )
         char *a = ios_swap_ext[i].va;
         if (!ios_swap_ext[i].resv || lo < a || lo + len > a + ios_swap_ext[i].len) continue;
         if (ios_swap_ext[i].off & IOS_DONOR_FLAG) return 0;   /* ml2021: a pool piece has no file hole; the release path gives it back */
+        if (ios_swap_file_shared( ios_swap_ext[i].off + (lo - a), len, i )) return 0;   /* 2026-12-05: bytes another address shows: released, not punched */
+        mprotect( lo, len, PROT_NONE );   /* block concurrent writes between MS_KILLPAGES and F_PUNCHHOLE */
         msync( lo, len, MS_KILLPAGES );   /* ml1293: drop the dead dirty pages before the punch */
         if (ios_swap_punch_timed( ios_swap_ext[i].off + (lo - a), len, "decommit" ))   /* ml1291: timed */
         {
@@ -24138,6 +24496,212 @@ static int ios_swap_overlaps( const void *base, size_t size )
     return 0;
 }
 int ios_swap_overlaps_probe( const void *base, size_t size ) { return ios_swap_overlaps( base, size ); }
+/* The swap tier's file is this session's page file (ntdll system.c, get_performance_info):
+ * GlobalMemoryStatusEx's page file and the commit limit include it, as Windows counts a page
+ * file. Without it a program that sizes itself from free commit (XCL keeps an Xbox title's GPU
+ * heaps out of GPU-visible memory under 17 GB of commit free) sees RAM alone. Unchanged when
+ * there is no swap file (swap-mb unset, donor-only). */
+/* 2026-11-25 UMA ZERO COPY. Makes [dst, dst+len) of a Windows view show the pages at src
+ * (a GPU heap's CPU view): the title's own memory becomes the memory the GPU reads and
+ * writes, with no copies in either direction (madeira-d3d12's IMadeiraUnifiedMemory, through
+ * winemetal; checked on the iPhone 18 Pro by winemetal's [uma-probe]).
+ *   copy = 1: what dst holds now is copied into src first. dst is made read-only for the
+ *   copy, so a thread writing it meanwhile faults and waits for virtual_mutex in the fault
+ *   handler; its write lands in the GPU's page after the remap.
+ * Afterwards the pages are committed and read-write (a write-watched view reports them
+ * written once), the swap tier lets them go and never backs them again (ios_uma_r), and a
+ * decommit or release through Wine drops the alias with the mapping. 16 KB granularity.
+ * 0 = done; < 0 = refused, dst unchanged. */
+/* 2026-12-05: [dst, dst+len) shows the swap-file bytes src shows -- a console page a title
+ * maps at a second plain address (PAGE_ALIAS_PLAIN=2), both addresses one memory, as
+ * on the console (if moved instead, the title kept using the first address and asserted). dst maps the same file range MAP_SHARED and gets an extent of its own marked
+ * alias, so ios_swap_take never hands those bytes out while either maps them, and a release or
+ * decommit of one address gives back (or punches) only what no other extent maps
+ * (ios_swap_file_shared). What dst held is dead (the caller dropped it). src must lie in one
+ * file extent (not a donor piece). Write watch as the view has it, clean. virtual_mutex held.
+ * 0 = done; < 0 = refused (dst as it was, or anonymous zeros after a failed map). */
+static int ios_swap_alias_file( char *dst, const char *src, size_t len, struct file_view *view )
+{
+    unsigned i, j = ~0u;
+    uint64_t off;
+    size_t key;
+    int resv;
+    if (ios_swap_fd < 0 || ios_swap_n >= 65000) return -6;
+    if (dst < src + len && src < dst + len) return -7;
+    for (i = 0; i < ios_swap_n; i++)
+        if (ios_swap_ext[i].va <= src && src + len <= ios_swap_ext[i].va + ios_swap_ext[i].len) { j = i; break; }
+    if (j == ~0u) return -5;   /* src spans extents, or only part of it is the file's */
+    if (ios_swap_ext[j].off & IOS_DONOR_FLAG) return -8;
+    off = ios_swap_ext[j].off + (uint64_t)(src - ios_swap_ext[j].va);
+    resv = ios_swap_ext[j].resv; key = ios_swap_ext[j].key;
+    ios_swap_alias_made++;   /* from here on releases and punches ask ios_swap_file_shared */
+    ios_swap_release_range( dst, len, 0 );   /* dst's own file bytes go (j may move: read above) */
+    if (mmap( dst, len, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED, ios_swap_fd, (off_t)off ) == MAP_FAILED)
+    {
+        static int said;
+        if (said++ < 8) dprintf( 2, "[swap] file alias %p+0x%zx -> %p: mmap failed errno=%d (anonymous zeros)\n", dst, len, src, errno );
+        anon_mmap_fixed( dst, len, PROT_READ | PROT_WRITE, 0 );
+        mprotect_range( dst, len, 0, 0 );
+        return -9;
+    }
+    ios_swap_record( dst, len, off, key );
+    ios_swap_ext[ios_swap_n - 1].resv = resv;
+    ios_swap_ext[ios_swap_n - 1].alias = 1;
+    ios_swap_alias_bytes += len;
+    set_page_vprot_bits( dst, len, VPROT_COMMITTED | VPROT_READ | VPROT_WRITE | (view->protect & VPROT_WRITEWATCH),
+                         VPROT_GUARD | VPROT_EXEC | VPROT_WRITECOPY );
+    mprotect_range( dst, len, 0, 0 );
+    if (ios_swap_alias_made <= 8 || !(ios_swap_alias_made & (ios_swap_alias_made - 1)))
+        dprintf( 2, "[swap] file alias #%llu: %p+0x%zx shows file %llu (as %p does; resv=%d): %llu MB aliased, %llu MB of released ranges kept for another address\n",
+                 ios_swap_alias_made, dst, len, (unsigned long long)off, src, resv, ios_swap_alias_bytes >> 20, ios_swap_alias_kept >> 20 );
+    return 0;
+}
+
+__attribute__((used, visibility("default")))
+int ios_uma_alias( void *dst, void *src, size_t len, int copy )
+{
+    sigset_t sigset;
+    struct file_view *view;
+    vm_address_t at = (vm_address_t)(uintptr_t)dst;
+    vm_prot_t cur = 0, max = 0;
+    kern_return_t kr;
+    int ret = 0;
+    static int said;
+    if (!dst || !src || !len || (((uintptr_t)dst | (uintptr_t)src | len) & host_page_mask)) return -1;
+    server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+    view = find_view( dst, len );
+    if (!view || !is_view_valloc( view ) || (view->protect & VPROT_SYSTEM)) { ret = -2; goto done; }
+    if (ios_swap_n && ios_swap_overlaps( src, len ))
+    {
+        /* 2026-12-03: a vm_remap would share src's FILE pages with no extent at dst recording
+         * them -- a later release of src would give that file space away while dst still maps
+         * it. 2026-12-05: an alias of the same file range instead (ios_swap_alias_file), whose
+         * extent the swap tier honours. (copy = 1 is a GPU heap's: never the file's.) */
+        static int said_src;
+        ret = copy ? -5 : ios_swap_alias_file( dst, src, len, view );
+        if (ret && said_src++ < 16) dprintf( 2, "[uma-alias] REFUSED (%d): %p+0x%zx for %p is in the swap file%s\n",
+                                             ret, src, len, dst, copy ? " (a copy was asked)" : "" );
+        server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+        return ret;
+    }
+    if (copy)
+    {
+        mprotect( dst, len, PROT_READ );
+        memcpy( src, dst, len );
+    }
+    ios_swap_release_range( dst, len, 0 );
+    kr = vm_remap( mach_task_self(), &at, len, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
+                   (vm_address_t)(uintptr_t)src, FALSE, &cur, &max, VM_INHERIT_NONE );
+    if (kr != KERN_SUCCESS)
+    {
+        mprotect_range( dst, len, 0, 0 );
+        if (said++ < 16) dprintf( 2, "[uma-alias] remap of %p+0x%zx onto %p refused: kr=%d\n", src, len, dst, kr );
+        ret = -3;
+        goto done;
+    }
+    set_page_vprot_bits( dst, len, VPROT_COMMITTED | VPROT_READ | VPROT_WRITE,
+                         VPROT_WRITEWATCH | VPROT_GUARD | VPROT_EXEC | VPROT_WRITECOPY );
+    mprotect_range( dst, len, 0, 0 );
+    if (!ios_uma_add( dst, len )) ret = -4;
+done:
+    server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+    {
+        static unsigned long long n_ok, bytes;
+        if (!ret) { n_ok++; bytes += len; }
+        if (ret || n_ok <= 4 || !(n_ok & (n_ok - 1)))
+            dprintf( 2, "[uma-alias] %p+0x%zx -> GPU heap page %p%s: %s (%llu aliases, %llu MB, %u ranges)\n", dst, len, src,
+                     copy ? " (contents copied)" : "", ret ? "REFUSED" : "aliased", n_ok, bytes >> 20, ios_uma_n );
+    }
+    return ret;
+}
+
+/* 2026-12-02: ios_uma_unalias, but [dst, dst+len) keeps what it shows. Its bytes go
+ * from the GPU heap's pages into the swap file, mapped at dst as a reservation extent (off the
+ * jetsam footprint; a later decommit punches it in place), committed and read-write, and clean
+ * for write watch again so the next write is reported. For memory only the CPU uses: a texture's
+ * source bytes, which the GPU reads from its own copy (XCL, a retail game: 1.2 GB of them at
+ * 3.2 GB streamed). dst is read-only for the copy, so a thread writing it meanwhile faults and
+ * waits for virtual_mutex; its write lands in the file's page after. The whole range must show
+ * GPU heap pages now. The GPU heap's pages are untouched. 0 = done; < 0 = refused, dst as it was. */
+__attribute__((used, visibility("default")))
+int ios_uma_unalias_keep( void *dst, size_t len )
+{
+    sigset_t sigset;
+    struct file_view *view;
+    uint64_t off = (uint64_t)-1;
+    unsigned i;
+    int ret = 0;
+    static unsigned long long n_ok, bytes, refused;
+    if (!dst || !len || (((uintptr_t)dst | len) & host_page_mask)) return -1;
+    server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+    view = find_view( dst, len );
+    if (!view || !is_view_valloc( view ) || (view->protect & VPROT_SYSTEM)) { ret = -2; goto done; }
+    i = ios_uma_first_after( dst );
+    if (i >= ios_uma_n || ios_uma_r[i].base > (char *)dst || ios_uma_r[i].base + ios_uma_r[i].size < (char *)dst + len) { ret = -3; goto done; }
+    if (ios_swap_fd < 0 || ios_swap_n >= 65536 || ios_swap_overlaps( dst, len )) { ret = -4; goto done; }
+    off = ios_swap_take( len );
+    if (off == (uint64_t)-1) { ret = -5; goto done; }
+    mprotect( dst, len, PROT_READ );
+    if (pwrite( ios_swap_fd, dst, len, (off_t)off ) != (ssize_t)len) { ret = -6; goto undo; }
+    if (mmap( dst, len, PROT_READ, MAP_FIXED | MAP_SHARED, ios_swap_fd, (off_t)off ) == MAP_FAILED) { ret = -7; goto undo; }
+    ios_swap_record( dst, len, off, len );
+    ios_swap_ext[ios_swap_n - 1].resv = 1;
+    ios_uma_del( dst, len );
+    set_page_vprot_bits( dst, len, VPROT_COMMITTED | VPROT_READ | VPROT_WRITE | (view->protect & VPROT_WRITEWATCH),
+                         VPROT_GUARD | VPROT_EXEC | VPROT_WRITECOPY );
+    mprotect_range( dst, len, 0, 0 );
+    goto done;
+undo:
+    /* the GPU heap's pages are still mapped at dst (a failed MAP_FIXED leaves the mapping) */
+    mprotect_range( dst, len, 0, 0 );
+    ios_swap_give( off, len );
+done:
+    if (!ret) { n_ok++; bytes += len; } else refused++;
+    server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+    if ((ret && refused <= 16) || (!ret && (n_ok <= 4 || !(n_ok & (n_ok - 1)))))
+        dprintf( 2, "[uma-alias] %p+0x%zx back to CPU memory, its bytes kept: %s (ret %d; %llu done, %llu MB; %llu refused)\n",
+                 dst, len, ret ? "REFUSED" : "in the swap file", ret, n_ok, bytes >> 20, refused );
+    return ret;
+}
+
+/* Gives [dst, dst+len) back to the view as decommitted reserved memory (no access); the
+ * GPU heap's pages are untouched. 0 = done. */
+__attribute__((used, visibility("default")))
+int ios_uma_unalias( void *dst, size_t len )
+{
+    sigset_t sigset;
+    struct file_view *view;
+    int ret = 0;
+    if (!dst || !len || (((uintptr_t)dst | len) & host_page_mask)) return -1;
+    server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+    view = find_view( dst, len );
+    if (!view || !is_view_valloc( view ) || (view->protect & VPROT_SYSTEM)) ret = -2;
+    else
+    {
+        ios_uma_del( dst, len );
+        /* 2026-12-02: in a whole reservation, file pages again (committed later, they are not
+         * counted against the limit); else no-access anonymous memory as before */
+        if (!ios_swap_reback( dst, len, PROT_NONE ) && anon_mmap_fixed( dst, len, PROT_NONE, 0 ) == MAP_FAILED) ret = -3;
+        set_page_vprot_bits( dst, len, 0, VPROT_COMMITTED );
+        mprotect_range( dst, len, 0, 0 );
+    }
+    server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+    return ret;
+}
+
+void ios_page_file( unsigned long long *total, unsigned long long *avail )
+{
+    unsigned long long used;
+    static int said;
+    if (ios_swap_fd < 0 || !ios_swap_cap) return;
+    used = ios_swap_disk_used();
+    *total = ios_swap_cap;
+    *avail = ios_swap_cap > used ? ios_swap_cap - used : 0;
+    if (!said++)
+        dprintf( 2, "[swap] the swap file is the page file programs see: %llu MB (%llu MB free)\n",
+                 *total >> 20, *avail >> 20 );
+}
+
 void ios_swap_stats_line( void )
 {
     unsigned long long disk;
@@ -24179,6 +24743,46 @@ static char *ios_swap_put_u( char *p, char *end, unsigned long long v )
     while (n && p < end) *p++ = t[--n];
     return p;
 }
+/* 2026-12-03: every 20 s (from the tier's own paths, under virtual_mutex), two live extents
+ * that map the same file space are named -- the state ios_swap_take's check guards against,
+ * whatever made it. Sorted copy of the file extents; adjacent pairs overlap or nothing does. */
+static struct { uint64_t off, len; unsigned i; } ios_swap_scan[16384];
+static int ios_swap_scan_cmp( const void *a, const void *b )
+{
+    uint64_t x = ((const typeof(ios_swap_scan[0]) *)a)->off, y = ((const typeof(ios_swap_scan[0]) *)b)->off;
+    return x < y ? -1 : x > y;
+}
+static void ios_swap_overlap_scan( unsigned long long now_s )
+{
+    static unsigned long long next_s, said, scans;
+    unsigned i, n = 0, found = 0;
+    if (now_s < next_s) return;
+    next_s = now_s + 20;
+    for (i = 0; i < ios_swap_n && n < 16384; i++)
+    {
+        if (ios_swap_ext[i].off & (1ull << 63)) continue;   /* donor pool */
+        ios_swap_scan[n].off = ios_swap_ext[i].off; ios_swap_scan[n].len = ios_swap_ext[i].len; ios_swap_scan[n].i = i; n++;
+    }
+    qsort( ios_swap_scan, n, sizeof(ios_swap_scan[0]), ios_swap_scan_cmp );
+    for (i = 1; i < n; i++)
+    {
+        unsigned a = ios_swap_scan[i - 1].i, b = ios_swap_scan[i].i;
+        if (ios_swap_scan[i - 1].off + ios_swap_scan[i - 1].len <= ios_swap_scan[i].off) continue;
+        if (ios_swap_ext[a].alias || ios_swap_ext[b].alias) continue;   /* 2026-12-05: meant to (ios_swap_alias_file) */
+        found++;
+        if (said++ < 48)
+            dprintf( 2, "[swap] SHARED FILE SPACE: extent #%u va=%p+0x%zx off=%llu resv=%d img=%d and extent #%u "
+                        "va=%p+0x%zx off=%llu resv=%d img=%d map the same file bytes\n",
+                     a, ios_swap_ext[a].va, ios_swap_ext[a].len, (unsigned long long)ios_swap_ext[a].off, ios_swap_ext[a].resv,
+                     ios_swap_ext[a].img, b, ios_swap_ext[b].va, ios_swap_ext[b].len, (unsigned long long)ios_swap_ext[b].off,
+                     ios_swap_ext[b].resv, ios_swap_ext[b].img );
+    }
+    if (found || !(scans++ % 15))
+        dprintf( 2, "[swap] overlap scan: %u file extents, %u sharing pairs; take refused %llu ranges (%llu MB) so far; "
+                    "file aliases %llu made (%llu MB), %llu MB of released ranges kept for another address\n",
+                 n, found, ios_swap_take_overlaps, ios_swap_take_overlap_bytes >> 20,
+                 ios_swap_alias_made, ios_swap_alias_bytes >> 20, ios_swap_alias_kept >> 20 );
+}
 /* blocks/wide/broad: print the census when 30 s have passed since the last check
  * and anything changed (or 5 min passed); force prints now. */
 static void ios_swap_tick( int force )
@@ -24191,6 +24795,7 @@ static void ios_swap_tick( int force )
     if (ios_swap_fd < 0 || !ios_swap_v2) return;
     clock_gettime( CLOCK_MONOTONIC, &ts );
     now_s = (unsigned long long)ts.tv_sec;
+    if (!force) ios_swap_overlap_scan( now_s );   /* 2026-12-03: the unforced calls hold virtual_mutex */
     for (i = 0; i < IOS_SW_REASONS; i++) sum += ios_swap_why_bytes[i];
     if (!next_s) { next_s = now_s + 30; last_print_s = now_s; }
     if (!force && now_s < next_s) return;
@@ -24285,20 +24890,117 @@ static void ios_swap_reserve( void *base, size_t size, unsigned int vprot, struc
  * Returns 1 when it handled the view (backed, or refused by the file), 0 to let
  * the caller apply the commit/reserve rules. The caller has already excluded
  * ARM64EC code reservations and force_exec_prot. */
+/* madeira.cfg swap-write-watch = 1: a write-watched reservation that is only reserved when it
+ * is made (MEM_RESERVE | MEM_WRITE_WATCH, nothing committed) is backed whole like any other.
+ * Write watch here is page protection only (no kernel write watch on Darwin): a watched page is
+ * PROT_READ and its first write faults to RW, which works the same on file pages. XCL's sparse
+ * VRAM windows (12 GB: the CPU copy of an Xbox title's GPU memory, written once and then held
+ * by the GPU's tiles) and a title's write-watched GPU-visible reservations are such ranges.
+ * = 2: one committed when made too. XCL's coherent window is one (its GPU heaps, 3.4 GB for an
+ * Xbox title): the GPU reads it through an alias (winemetal vm_remap of the same pages), and
+ * Metal keeps a buffer's every page resident while it is in use. As anonymous memory all of it
+ * counted against the app's limit from the first submit; as file pages it does not (they show
+ * as external). The alias shares the file pages, so it stays coherent with the range: the tier
+ * copies a range back to anonymous memory only for a GUARD, EXEC or WRITECOPY protection, and a
+ * decommit in a whole reservation punches a hole in place. */
+static int ios_swap_ww_ok( unsigned int vprot )
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        on = (int)madeira_cfg_int( "swap-write-watch", 0 );   /* 1: reserve-only write-watched reservations; 2: committed ones too */
+        if (on) dprintf( 2, "[swap] write-watched reservations are backed whole when made %s "
+                            "(madeira.cfg swap-write-watch = %d)\n", on >= 2 ? "(committed or not)" : "reserve-only", on );
+    }
+    return on >= 2 || (on == 1 && !(vprot & VPROT_COMMITTED));
+}
+
+/* 2026-12-02: the whole reservations the tier backed (ios_swap_whole_resv), so a
+ * range of one that lost its file backing -- shown as a GPU heap's pages (ios_uma_alias trims its
+ * extent) and then unaliased, or decommitted across extents -- gets file pages again instead of
+ * anonymous memory (ios_swap_reback). Before, every such range came back anonymous: counted
+ * against the app's limit once written. XCL's sparse windows churn exactly so (pages moved
+ * between addresses, tiles mapped and unmapped): the title's CPU-only data there was counted. */
+static struct { char *base; size_t size; } ios_swap_wr[512];
+static unsigned long long ios_swap_rebacks, ios_swap_reback_bytes, ios_swap_reback_refused;
+static void ios_swap_wr_add( char *base, size_t size )
+{
+    if (ios_swap_wr_n < 512) { ios_swap_wr[ios_swap_wr_n].base = base; ios_swap_wr[ios_swap_wr_n].size = size; ios_swap_wr_n++; }
+}
+static void ios_swap_wr_del( const char *base )
+{
+    unsigned i;
+    for (i = 0; i < ios_swap_wr_n; i++)
+        if (ios_swap_wr[i].base == base) { ios_swap_wr[i] = ios_swap_wr[--ios_swap_wr_n]; return; }
+}
+static void ios_swap_wr_trim( const char *lo, size_t len )
+{
+    const char *hi = lo + len;
+    unsigned i = 0;
+    while (i < ios_swap_wr_n)
+    {
+        char *a = ios_swap_wr[i].base, *b = a + ios_swap_wr[i].size;
+        const char *oa = a > lo ? a : lo, *ob = b < hi ? b : hi;
+        if (oa >= ob) { i++; continue; }
+        if (oa == a && ob == b) { ios_swap_wr[i] = ios_swap_wr[--ios_swap_wr_n]; continue; }
+        if (oa == a) { ios_swap_wr[i].base = (char *)ob; ios_swap_wr[i].size = b - ob; i++; continue; }
+        if (ob == b) { ios_swap_wr[i].size = oa - a; i++; continue; }
+        if (ios_swap_wr_n < 512) { ios_swap_wr[ios_swap_wr_n].base = (char *)ob; ios_swap_wr[ios_swap_wr_n].size = b - ob; ios_swap_wr_n++; }
+        ios_swap_wr[i].size = oa - a; i++;
+    }
+}
+static int ios_swap_wr_has( const char *lo, size_t len )
+{
+    unsigned i;
+    for (i = 0; i < ios_swap_wr_n; i++)
+        if (lo >= ios_swap_wr[i].base && lo + len <= ios_swap_wr[i].base + ios_swap_wr[i].size) return 1;
+    return 0;
+}
+/* [lo, lo+len) (host-page aligned) of a whole reservation: file pages again, reading zero, with
+ * unix protection prot. 1 = done (a reservation extent: a later decommit punches it in place);
+ * 0 = not such a range, or no room (the caller maps anonymous memory as before). virtual_mutex held. */
+static int ios_swap_reback( char *lo, size_t len, int prot )
+{
+    uint64_t off;
+    if (ios_swap_fd < 0 || !ios_swap_wr_n || !len || !ios_swap_wr_has( lo, len )) return 0;
+    if (ios_uma_n && ios_uma_overlaps( lo, len )) return 0;   /* still a GPU heap's pages: the caller drops them first */
+    if (ios_swap_n >= 16000) { ios_swap_reback_refused++; return 0; }
+    ios_swap_release_range( lo, len, 0 );
+    if (ios_swap_broad && !ios_swap_donor_only && ios_swap_disk_used() >= ios_swap_cap) { ios_swap_reback_refused++; return 0; }
+    off = ios_swap_take( len );
+    if (off == (uint64_t)-1) { ios_swap_reback_refused++; return 0; }
+    if (mmap( lo, len, prot, MAP_FIXED | MAP_SHARED, ios_swap_fd, (off_t)off ) == MAP_FAILED)
+    {
+        ios_swap_give( off, len );
+        ios_swap_reback_refused++;
+        return 0;
+    }
+    ios_swap_record( lo, len, off, len );
+    ios_swap_ext[ios_swap_n - 1].resv = 1;
+    ios_swap_rebacks++;
+    ios_swap_reback_bytes += len;
+    if (ios_swap_rebacks <= 8 || !(ios_swap_rebacks & (ios_swap_rebacks - 1)))
+        dprintf( 2, "[swap] reback %p+0x%zx: file pages again in a whole reservation (%llu rebacks, %llu MB; %llu refused; %u extents)\n",
+                 lo, len, ios_swap_rebacks, ios_swap_reback_bytes >> 20, ios_swap_reback_refused, ios_swap_n );
+    return 1;
+}
+
 static int ios_swap_whole_resv( struct file_view *view, unsigned int vprot )
 {
     uintptr_t b;
     int why;
+    unsigned int ww;
     if (ios_swap_fd < 0 || !ios_swap_broad) return 0;
     b = (uintptr_t)view->base;
-    if (vprot & (VPROT_EXEC | VPROT_WRITECOPY | VPROT_GUARD | VPROT_WRITEWATCH | VPROT_PLACEHOLDER))
+    ww = ((vprot | view->protect) & VPROT_WRITEWATCH) && ios_swap_ww_ok( vprot ) ? VPROT_WRITEWATCH : 0;
+    if (vprot & (VPROT_EXEC | VPROT_WRITECOPY | VPROT_GUARD | (VPROT_WRITEWATCH & ~ww) | VPROT_PLACEHOLDER))
     { ios_swap_skip_bytes[IOS_SWK_PROT] += view->size; return 0; }
-    if (!is_view_valloc( view ) || (view->protect & (SEC_FILE | SEC_IMAGE | SEC_RESERVE | VPROT_SYSTEM | VPROT_WRITEWATCH |
+    if (!is_view_valloc( view ) || (view->protect & (SEC_FILE | SEC_IMAGE | SEC_RESERVE | VPROT_SYSTEM | (VPROT_WRITEWATCH & ~ww) |
                                                      VPROT_PLACEHOLDER | VPROT_FREE_PLACEHOLDER | VPROT_ARM64EC)))
     { ios_swap_skip_bytes[IOS_SWK_VIEW] += view->size; return 0; }
     if (view->size < ios_swap_min) { ios_swap_skip_bytes[IOS_SWK_SMALL] += view->size; return 0; }
     if (view->size > ios_swap_resv_max) { ios_swap_skip_bytes[IOS_SWK_BIG] += view->size; return 0; }
-    if (ios_swap_is_fexjit( b, view->size ) || b + view->size > 0x7c00000000ULL)
+    if ((ios_swap_is_fexjit( b, view->size ) || b + view->size > ios_fex_band_floor) && !ios_swap_fex_heap_ok( b, view->size ))
     { ios_swap_skip_bytes[IOS_SWK_FEXJIT] += view->size; return 0; }
     if (ios_swap_n && ios_swap_overlaps( view->base, view->size )) { ios_swap_skip_bytes[IOS_SWK_OVERLAP] += view->size; return 0; }
     if (ios_swap_churny( view->size ) && !ios_swap_churn_exempt( b, view->size ))   /* ml1258; ml2021: not beside/inside a 32-bit program */
@@ -24314,6 +25016,7 @@ static int ios_swap_whole_resv( struct file_view *view, unsigned int vprot )
         for (i = ios_swap_map_first; i < ios_swap_n; i++) ios_swap_ext[i].resv = 1;   /* ml2021: every piece */
         ios_swap_resv_n++;
         ios_swap_resv_bytes += view->size;
+        ios_swap_wr_add( view->base, view->size );
     }
     if (vprot & VPROT_COMMITTED) ios_swap_note( why, view->size );
     else ios_swap_tick( 0 );
@@ -24358,7 +25061,7 @@ static int ios_swap_image_map( char *va, size_t len, uint64_t off )
     }
     ios_swap_ext[ios_swap_n].va = va; ios_swap_ext[ios_swap_n].len = len; ios_swap_ext[ios_swap_n].off = off;
     ios_swap_ext[ios_swap_n].resv = 0; ios_swap_ext[ios_swap_n].key = 0; ios_swap_ext[ios_swap_n].born = 0;
-    ios_swap_ext[ios_swap_n].img = 1; ios_swap_n++;
+    ios_swap_ext[ios_swap_n].img = 1; ios_swap_ext[ios_swap_n].alias = 0; ios_swap_n++;
     ios_swap_bytes += len; if (ios_swap_bytes > ios_swap_peak) ios_swap_peak = ios_swap_bytes;
     ios_swap_backs++;
     ios_swap_img_bytes += len; if (ios_swap_img_bytes > ios_swap_img_peak) ios_swap_img_peak = ios_swap_img_bytes;
@@ -24651,23 +25354,97 @@ static void ios_swap_image_flush( int ok )
  * decommitted, or never committed at all. virtual_mutex held. Returns the bytes zeroed. */
 static size_t ios_decommit_zero_committed( char *start, char *end )
 {
-    static unsigned long skipped, logs;
+    static unsigned long skipped, logs, unprot_ok, unprot_fail;
     size_t zeroed = 0;
     char *p, *next;
 
     for (p = start; p < end; p = next)
     {
-        next = (char *)ROUND_ADDR( p, page_mask ) + page_size;
-        if (next > end) next = end;
-        if (get_page_vprot( p ) & VPROT_COMMITTED)
+        char *hp = ROUND_ADDR( p, host_page_mask );
+        char *hp_end = hp + host_page_size;
+        int hprot, made_rw = 0, can_write = 1;
+        char *q, *qn;
+        int any = 0;
+
+        if (hp_end > end) hp_end = end;
+        for (q = p; q < hp_end; q = qn)
         {
-            memset( p, 0, next - p );
-            zeroed += next - p;
+            qn = (char *)ROUND_ADDR( q, page_mask ) + page_size;
+            if (qn > hp_end) qn = hp_end;
+            if (get_page_vprot( q ) & VPROT_COMMITTED) { any = 1; break; }
         }
-        else skipped++;
+        if (!any)
+        {
+            for (q = p; q < hp_end; q = qn)
+            {
+                qn = (char *)ROUND_ADDR( q, page_mask ) + page_size;
+                if (qn > hp_end) qn = hp_end;
+                skipped++;
+            }
+            next = hp_end;
+            continue;
+        }
+
+        hprot = get_unix_prot( get_host_page_vprot( hp ) );
+        if (hprot & PROT_EXEC)
+        {
+            /* On iOS W^X an exec host page is not directly writable, and stripping
+             * PROT_EXEC under virtual_mutex could fault another thread into wine-x18-exc. */
+            can_write = 0;
+            if (unprot_fail++ < 32)
+                dprintf( 2, "[decommit-prot] %p-%p SKIP exec host page %p (hprot=%#x)\n",
+                         p, hp_end, hp, hprot );
+        }
+        else if (mprotect( hp, host_page_size, PROT_READ | PROT_WRITE ) == 0)
+        {
+            /* Ensure host page is mapped & writable before memset under virtual_mutex:
+             * committed guest pages may be PAGE_NOACCESS / PAGE_READONLY / PAGE_GUARD /
+             * VPROT_WRITEWATCH / ios_watch_after_protect, and faulting under virtual_mutex
+             * deadlocks wine-x18-exc. */
+            made_rw = 1;
+            if (!(hprot & PROT_WRITE) && unprot_ok++ < 32)
+                dprintf( 2, "[decommit-prot] %p-%p temp RW on host page %p (was hprot=%#x)\n",
+                         p, hp_end, hp, hprot );
+        }
+        else
+        {
+            can_write = 0;
+            if (unprot_fail++ < 32)
+                dprintf( 2, "[decommit-prot] %p-%p mprotect(RW) FAILED errno=%d on host page %p (hprot=%#x); skipped\n",
+                         p, hp_end, errno, hp, hprot );
+        }
+
+        for (next = p; next < hp_end; )
+        {
+            char *gnext = (char *)ROUND_ADDR( next, page_mask ) + page_size;
+            if (gnext > hp_end) gnext = hp_end;
+            if (get_page_vprot( next ) & VPROT_COMMITTED)
+            {
+                if (can_write)
+                {
+                    memset( next, 0, gnext - next );
+                    zeroed += gnext - next;
+                }
+                else skipped++;
+            }
+            else skipped++;
+            next = gnext;
+        }
+
+        if (made_rw)
+        {
+            if (hprot != (PROT_READ | PROT_WRITE))
+                mprotect_exec( hp, host_page_size, hprot );
+#ifdef WINE_IOS
+            {
+                extern void ios_watch_after_protect( const void *base, size_t size, const char *why );
+                ios_watch_after_protect( hp, host_page_size, "decommit-zero" );
+            }
+#endif
+        }
     }
     if (zeroed != (size_t)(end - start) && (logs++ < 32 || !(logs % 1024)))
-        dprintf( 2, "[decommit-skip] %p-%p zeroed=0x%lx: uncommitted guest pages left alone (%lu so far)\n",
+        dprintf( 2, "[decommit-skip] %p-%p zeroed=0x%lx: uncommitted/unwritable guest pages left alone (%lu so far)\n",
                  start, end, (unsigned long)zeroed, skipped );
     return zeroed;
 }
@@ -24767,10 +25544,10 @@ static const char *ios_decommit_alias_split( char *base, size_t size,
                     ios_swap_release_range( hs, he - hs, 0 );   /* ml1077 */
                     anon_mmap_fixed( hs, he - hs, PROT_READ | PROT_WRITE, 0 );
                 }
-                if (p < hs) memset( p, 0, hs - p );
-                if (he < part_end) memset( he, 0, part_end - he );
+                if (p < hs) ios_decommit_zero_committed( p, hs );
+                if (he < part_end) ios_decommit_zero_committed( he, part_end );
             }
-            else memset( p, 0, part_end - p );
+            else ios_decommit_zero_committed( p, part_end );
             n_plain++;
         }
         p = part_end;
@@ -24802,6 +25579,7 @@ static NTSTATUS decommit_pages( struct file_view *view, char *base, size_t size 
         host_end = host_start + view->size;
     }
     else host_end = ROUND_ADDR( base + size, host_page_mask );
+    if (ios_uma_n) ios_uma_del( base, size );   /* UMA zero copy: the anonymous map below replaces a GPU heap's pages */
 
     /* ml610 [dc-census] BEFORE sample. Large ranges only (the 16MB callret
      * stacks and the LookupCache clears — the small-decommit flood would drown
@@ -24881,6 +25659,8 @@ static NTSTATUS decommit_pages( struct file_view *view, char *base, size_t size 
         {
             if (ios_swap_punch_resv( host_start, host_end - host_start ))   /* ml1257 */
                 dc_branch = "swap-hole";   /* no read-back: no file-page touches under the lock (ml1081) */
+            else if (ios_swap_reback( host_start, host_end - host_start, PROT_READ | PROT_WRITE ))   /* 2026-12-02 */
+                dc_branch = "swap-reback";
             else
             {
                 ios_swap_release_range( host_start, host_end - host_start, 0 );   /* ml1077 */
@@ -24907,7 +25687,8 @@ static NTSTATUS decommit_pages( struct file_view *view, char *base, size_t size 
             size_t zeroed = ios_decommit_zero_committed( base, (char *)base + size );
             if (zeroed == size) dc_branch = "subpage-memset";
             else dc_branch = zeroed ? "subpage-memset-partial" : "subpage-uncommitted";
-            if (get_page_vprot( base ) & VPROT_COMMITTED)
+            if (zeroed == size && (get_page_vprot( base ) & VPROT_COMMITTED) &&
+                (get_unix_prot( get_host_page_vprot( base ) ) & PROT_READ))
             {
                 dc_verify = base;
                 dc_vsize  = size;
@@ -25109,6 +25890,9 @@ static NTSTATUS free_pages_preserve_placeholder( struct file_view *view, char *b
     }
 
     view->protect = VPROT_PLACEHOLDER | VPROT_FREE_PLACEHOLDER;
+    ios_swap_release_range( view->base, view->size, 0 );   /* drop ghost swap extents before anon_mmap_fixed */
+    if (ios_swap_wr_n) ios_swap_wr_trim( view->base, view->size );
+    if (ios_uma_n) ios_uma_del( view->base, view->size );
     set_page_vprot( view->base, view->size, 0 );
     anon_mmap_fixed( view->base, ROUND_SIZE( 0, view->size, host_page_mask ), PROT_NONE, 0 );
     return STATUS_SUCCESS;
@@ -25158,7 +25942,16 @@ static NTSTATUS free_pages( struct file_view *view, char *base, size_t size )
     {
         set_page_vprot( base, size, 0 );
         if (view->protect & VPROT_ARM64EC) clear_arm64ec_range( base, size );
-        if (host_base < host_end) unmap_area( host_base, host_end - host_base );
+        if (host_base < host_end)
+        {
+            /* Release swap extents and whole-resv tracking before unmap_area so a partial
+             * free never leaves a ghost extent that later makes decommit_pages skip zeroing
+             * a fresh allocation at the same address. */
+            ios_swap_release_range( host_base, host_end - host_base, 0 );
+            if (ios_swap_wr_n) ios_swap_wr_trim( host_base, host_end - host_base );
+            if (ios_uma_n) ios_uma_del( host_base, host_end - host_base );
+            unmap_area( host_base, host_end - host_base );
+        }
     }
     return status;
 }
@@ -26024,6 +26817,21 @@ static BOOL ios_subfloor_window_held( ULONG_PTR low, ULONG_PTR real )
 #define IOS_OVERSIZE_MIN   0x1000000000ULL   /* 64 GB */
 #define IOS_OVERSIZE_ALIGN 0x4000000UL       /* 64 MB */
 
+/* oversize-reserve-min-mb: the smallest unhinted reserve served in part when it does not fit
+ * (default 64 GB). An Xbox title under XCL reserves 16 GB twice, the second after the map has no
+ * 16 GB hole left. */
+static SIZE_T ios_oversize_min( void )
+{
+    static SIZE_T min;
+    if (!min)
+    {
+        long long mb = madeira_cfg_int( "oversize-reserve-min-mb", (long long)(IOS_OVERSIZE_MIN >> 20) );
+        if (mb < 4096) mb = 4096;
+        min = (SIZE_T)mb << 20;
+    }
+    return min;
+}
+
 static long long ios_oversize_real_mb( void )
 {
     static long long mb = -1;
@@ -26031,6 +26839,21 @@ static long long ios_oversize_real_mb( void )
         mb = madeira_cfg_bool( "oversize-reserve", 0 )   /* ml1298: serve a reserve too big for the map in part (Game details > Large memory reservations) */
              ? madeira_cfg_int( "oversize-reserve-mb", 16384 )   /* ml1298: its real part (MB) */
              : 0;
+    return mb;
+}
+
+/* oversize-reserve-eager-mb: when > 0, eagerly cap unhinted pure-MEM_RESERVE
+ * requests >= oversize-reserve-min-mb to at most this many MB of real VA BEFORE
+ * trying a full-size map placement. Prevents unused 16 GB pools from swallowing
+ * the entire process VA map and starving Metal newBuffer / mmap allocations. */
+static long long ios_oversize_eager_mb( void )
+{
+    static long long mb = -1;
+    if (mb < 0)
+    {
+        mb = madeira_cfg_int( "oversize-reserve-eager-mb", 0 );
+        if (mb < 0) mb = 0;
+    }
     return mb;
 }
 
@@ -27311,7 +28134,7 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
         if (lazy) ios_lazy_ph_cover( lazy, (char *)base + size );
     }
 #endif
-    res = map_view( &view, base, size, alloc_type, vprot, limit_low, limit_high, 0 );
+    res = map_view_ex( &view, base, size, alloc_type, vprot, limit_low, limit_high, 0, TRUE );
     if (res) goto done;
 
     TRACE( "handle=%p size=%lx offset=%s\n", handle, size, wine_dbgstr_longlong(offset.QuadPart) );
@@ -27556,7 +28379,13 @@ void virtual_init(void)
 
     /* ml433 (#72): hold back the only 8GB-aligned stretch in the guest band
      * before top-down placement can put furniture in it — see IOS_CAGE_BASE. */
-    if (anon_mmap_fixed( (void *)(uintptr_t)IOS_CAGE_BASE, IOS_CAGE_REAL_SIZE, PROT_NONE, 0 ) != MAP_FAILED)
+    /* cage-holdback = 0 (a game's own config): no holdback, so the 8 GB stay ordinary address
+     * space. For a session with no Chromium (V8 cage) and no 32-bit program (guest-window carve):
+     * an Xbox title under XCL needs that room for its own reservations and the GPU's aliases. */
+    if (!madeira_cfg_int( "cage-holdback", 1 ))
+        dprintf( 2, "[cage] no holdback (cage-holdback = 0): 0x%llx+0x%llx stays ordinary address space\n",
+                 (unsigned long long)IOS_CAGE_BASE, (unsigned long long)IOS_CAGE_REAL_SIZE );
+    else if (anon_mmap_fixed( (void *)(uintptr_t)IOS_CAGE_BASE, IOS_CAGE_REAL_SIZE, PROT_NONE, 0 ) != MAP_FAILED)
     {
         ios_cage_holdback_live = 1;
         dprintf( 2, "[cage] holdback reserved 0x%llx+0x%llx rev=ml433\n",
@@ -32551,9 +33380,11 @@ static pthread_mutex_t ios_oversize_lock = PTHREAD_MUTEX_INITIALIZER;
 static NTSTATUS ios_oversize_reserve( void **ret, SIZE_T *size_ptr, ULONG type, ULONG protect )
 {
     long long cap_mb = ios_oversize_real_mb();
+    long long eager_mb = ios_oversize_eager_mb();
     SIZE_T want = *size_ptr, real, floor;
 
-    if (*ret || want < IOS_OVERSIZE_MIN || (type & ~MEM_TOP_DOWN) != MEM_RESERVE) return STATUS_NO_MEMORY;
+    if (*ret || want < ios_oversize_min() || (type & ~(MEM_TOP_DOWN | MEM_WRITE_WATCH | MEM_RESERVE_PLACEHOLDER)) != MEM_RESERVE) return STATUS_NO_MEMORY;
+    if (eager_mb > 0 && (cap_mb <= 0 || eager_mb < cap_mb)) cap_mb = eager_mb;
     if (cap_mb <= 0)
     {
         static int said;
@@ -32590,6 +33421,28 @@ static NTSTATUS ios_oversize_reserve( void **ret, SIZE_T *size_ptr, ULONG type, 
              (unsigned long long)(want >> 20), (unsigned long long)(floor >> 20),
              ios_fft_arena_size ? " (the ml1299 arena)" : "" );
     return STATUS_NO_MEMORY;
+}
+
+/* ml1298: clamp write-watch queries on an oversized reservation to its real part. */
+static SIZE_T ios_oversize_clamp_ww( const void *base, SIZE_T size )
+{
+    uintptr_t a = (uintptr_t)base;
+    unsigned i;
+
+    if (!ios_oversize_n) return size;
+    pthread_mutex_lock( &ios_oversize_lock );
+    for (i = 0; i < IOS_OVERSIZE_SLOTS; i++)
+    {
+        uintptr_t b = ios_oversize[i].base;
+        if (b && a >= b && a < b + ios_oversize[i].real &&
+            a + size > b + ios_oversize[i].real && a + size <= b + ios_oversize[i].size)
+        {
+            size = (b + ios_oversize[i].real) - a;
+            break;
+        }
+    }
+    pthread_mutex_unlock( &ios_oversize_lock );
+    return size;
 }
 
 /* ml1298: a failed commit past the real part of an oversized reserve. */
@@ -33007,7 +33860,12 @@ NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR z
              * the default search already targets — so skip the pointless
              * pre-attempt and let the hinted-retry slot walk below do the
              * work. Probe the map when we come up short. */
-            st = allocate_virtual_memory( ret, size_ptr, type, protect, 0, limit, 0, 0 );
+            if (ios_oversize_eager_mb() > 0 && *size_ptr >= ios_oversize_min()
+                && *size_ptr > ((SIZE_T)ios_oversize_eager_mb() << 20)
+                && !ios_oversize_reserve( ret, size_ptr, type, protect ))
+                st = STATUS_SUCCESS;
+            else
+                st = allocate_virtual_memory( ret, size_ptr, type, protect, 0, limit, 0, 0 );
             if (st)
             {
                 static int probed;
@@ -33941,6 +34799,7 @@ void ios_reserve_fex_arena(void)
     unsigned i;
     unsigned long long arena_task_max = 0;
     unsigned long long arena_size_cap = 0;   /* ml995 */
+    unsigned long long arena_top_size = 0;   /* arena-top-mb */
 
     if (done) return;
     done = 1;
@@ -34082,9 +34941,24 @@ void ios_reserve_fex_arena(void)
         }
     }
 
+    /* arena-top-mb: FEX's arena is the TOP N MB of the hardware high band, and the rest of
+     * [0x7c00000000, 0x8000000000) is ordinary address space for Windows programs. FEX used
+     * ~1 GB of its 16 GB through a PS5 emulator's first frame, and a program that reserves one
+     * large range needs that room: an Xbox title under XCL asks for 24 GB at once, and the
+     * largest free run without it was the 19.5 GB just below the band. */
+    {
+        long long mb = madeira_cfg_int( "arena-top-mb", 0 );   /* N > 0: FEX's arena is the top N MB of [0x7c00000000, 0x8000000000) instead of all 16 GB; the rest is left to Windows programs */
+        if (mb > 0 && mb < 16384)
+        {
+            arena_top_size = ((unsigned long long)mb << 20) & ~0xffffull;
+            dprintf( 2, "[fex-arena] arena-top-mb: %llu MB at the top of the hardware high band\n",
+                     arena_top_size >> 20 );
+        }
+    }
+
     for (i = 0; i < ARRAY_SIZE(plan); i++)
     {
-        if (arena_size_cap && (unsigned long long)plan[i].size > arena_size_cap)
+        if (arena_size_cap && (unsigned long long)plan[i].size > arena_size_cap && !(i == 0 && arena_top_size))
         {
             dprintf( 2, "[fex-arena] ml995 SKIP %s (%llu MB) -- over the %llu MB cap\n",
                      plan[i].what, (unsigned long long)plan[i].size >> 20,
@@ -34113,6 +34987,18 @@ void ios_reserve_fex_arena(void)
          * up and holds the 4 GB below it (ios_sc_pa_hold_arena); without it this
          * is never taken. */
         if (i == 0 && ios_sc_pa_hold_arena( &addr, &size )) goto sc_arena_placed;
+        if (i == 0 && arena_top_size)
+        {
+            addr = 0x8000000000ull - arena_top_size;
+            size = arena_top_size;
+            kr = mach_vm_map( mach_task_self(), &addr, (mach_vm_size_t)size, 0xffff, VM_FLAGS_FIXED,
+                              MEMORY_OBJECT_NULL, 0, 0, PROT_NONE, VM_PROT_ALL, VM_INHERIT_COPY );
+            if (kr == KERN_SUCCESS) goto sc_arena_placed;
+            dprintf( 2, "[fex-arena] arena-top-mb: %llu MB at 0x%llx FAILED kr=%d -- the whole band instead\n",
+                     (unsigned long long)size >> 20, (unsigned long long)addr, (int)kr );
+            addr = (mach_vm_address_t)plan[i].lo;
+            size = plan[i].size;
+        }
 
         /* ml802: 64KiB alignment mask. Wine's allocation granularity is 64KiB and
          * FEX asks with Alignment=0x10000; a base that is merely page-aligned
@@ -34232,6 +35118,7 @@ void ios_reserve_fex_arena(void)
             char b[64];
             snprintf( b, sizeof(b), "%llx", (unsigned long long)(ULONG_PTR)base );
             setenv( "WINE_IOS_FEX_ARENA_BASE", b, 1 );
+            if ((uintptr_t)base > ios_fex_band_floor) ios_fex_band_floor = (uintptr_t)base;   /* arena-top-mb */
             snprintf( b, sizeof(b), "%llx", (unsigned long long)size );
             setenv( "WINE_IOS_FEX_ARENA_SIZE", b, 1 );
             snprintf( b, sizeof(b), "%llx", (unsigned long long)((ULONG_PTR)base + size) );
@@ -35093,8 +35980,19 @@ retry_code_carve_reuse:
             /* a reservation at the program's own address over its held releases (ios_fd_reuse) */
             if (!caged && *ret) ios_fd_reuse( *ret, *size_ptr, type );
             if (!caged)
-                st = allocate_virtual_memory( ret, size_ptr, type, protect,
-                                              limit_low, limit_high, align, attributes );
+            {
+                if (ios_oversize_eager_mb() > 0 && !*ret
+                    && limit_low <= 0x100000000ULL
+                    && (!limit_high || limit_high >= 0x7000000000ULL)
+                    && align <= IOS_OVERSIZE_ALIGN && !attributes
+                    && *size_ptr >= ios_oversize_min()
+                    && *size_ptr > ((SIZE_T)ios_oversize_eager_mb() << 20)
+                    && !ios_oversize_reserve( ret, size_ptr, type, protect ))
+                    st = STATUS_SUCCESS;
+                else
+                    st = allocate_virtual_memory( ret, size_ptr, type, protect,
+                                                  limit_low, limit_high, align, attributes );
+            }
             if (sc2 && !st) ios_sc_grant_note( *ret, *size_ptr );
         }
         /* ml1298: the same oversized reserve through VirtualAlloc2, when nothing constrains it */
@@ -38463,6 +39361,10 @@ NTSTATUS WINAPI NtGetWriteWatch( HANDLE process, ULONG flags, PVOID base, SIZE_T
 
     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
 
+#ifdef WINE_IOS
+    size = ios_oversize_clamp_ww( base, size );
+#endif
+
     if (is_write_watch_range( base, size ))
     {
         ULONG_PTR pos = 0;
@@ -38515,6 +39417,10 @@ NTSTATUS WINAPI NtResetWriteWatch( HANDLE process, PVOID base, SIZE_T size )
     if (!size) return STATUS_INVALID_PARAMETER;
 
     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+
+#ifdef WINE_IOS
+    size = ios_oversize_clamp_ww( base, size );
+#endif
 
     if (is_write_watch_range( base, size ))
         reset_write_watches( base, size );

@@ -151,9 +151,9 @@ require('connect_tls_psk_tunnel_native' in install and 'MisagentClient::connect_
 require(all(f'"{feature}"' in cargo for feature in ['remote_pairing', 'tunnel_tcp_stack', 'rsd', 'misagent', 'ring']),
         'idevice is built with the tunnel, RSD and misagent')
 call = block(signing, 'nonisolated private static func install(')
-require('LoopbackProbe.address, devicePort' in call and 'static let devicePort: UInt16 = 49152' in signing
+require('LoopbackProbe.address, devicePort' in call and 'let devicePort = await RemotePairingPort.resolve()' in call
         and 'DispatchQueue.global(' in call and 'madeira_rppairing_string_free(message)' in call,
-        'Madeira installs it at LocalDevVPN\'s address, off the main thread')
+        'Madeira installs it at LocalDevVPN\'s address and the Remote Pairing port this device advertises, off the main thread')
 
 # ------------------------------------------------------------------ when it runs
 refresh = block(signing, 'func refresh(automatic: Bool = false)')

@@ -90,6 +90,13 @@ if command -v xcrun > /dev/null 2>&1 &&
         echo "  the iOS 18 copy did not build -- iOS 18 runs without the helper kernels, as before"
         head -20 "$OUT/mad_kernels_ios18.err" 2> /dev/null || true
     fi
+elif [ -f "$OUT/mad_kernels_metallib.h" ]; then
+    EXTRA+=(-DMAD_HAVE_KERNELS -I"$OUT")
+    echo "  reusing prebuilt $OUT/mad_kernels_metallib.h (xcrun metal unavailable)"
+    if [ -f "$OUT/mad_kernels_ios18_metallib.h" ]; then
+        EXTRA+=(-DMAD_HAVE_KERNELS_IOS18)
+        echo "  reusing prebuilt $OUT/mad_kernels_ios18_metallib.h"
+    fi
 else
     echo "  helper kernels did not build -- what needs them is skipped"
     head -20 "$OUT/mad_kernels.err" 2> /dev/null || true

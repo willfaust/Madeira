@@ -501,8 +501,8 @@ struct DeveloperPortal {
     /// offers it from `offerDays`.
     static let automaticDays = 5
     static let offerDays = 2
-    /// The device's remote-pairing port through LocalDevVPN, as StikJIT reaches it.
-    nonisolated static let devicePort: UInt16 = 49152
+    /// The device's remote-pairing port through LocalDevVPN is looked up for each install
+    /// (RemotePairingPort, JITNetwork.swift): iOS 27.0.1 moved it off the fixed 49152.
 
     nonisolated static let signInRefusedMessage = "Apple no longer accepts Madeira's sign-in. "
         + "Sign in with your Apple ID under Settings › Signing, or install Madeira again with SideInstaller."
@@ -730,6 +730,7 @@ struct DeveloperPortal {
 
     /// Installs the profile through the pairing file's tunnel. Blocking, so off the main thread.
     nonisolated private static func install(_ profile: Data, pairing: Data) async throws {
+        let devicePort = await RemotePairingPort.resolve()
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 var message: UnsafeMutablePointer<CChar>?

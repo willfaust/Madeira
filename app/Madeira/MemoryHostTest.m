@@ -11,7 +11,23 @@
 // about 2:1: clean to 14.5 GB (the compressor held 15.1 GB in 8.5 GB), killed
 // at ~15 GB.
 //
-// This run (6) measures reading such memory back once iOS has compressed it:
+// Run 7 (2026-11-27, MeloNX's "RAM limit bypass" puts GPU buffers in donor memory): can the GPU
+// use such memory without it counting against Madeira? 4 x 512 MB owned regions are created
+// untouched and mapped, the extension exits (billed to nobody from then on), and each region
+// becomes a Metal no-copy buffer that the GPU fills, then all of them sit in a residency set
+// and are filled again. After every step: Madeira's footprint, Metal's graphics ledger and the
+// system's free memory. A control wraps 512 MB of Madeira's own memory the same way first (it
+// must show up). Run 6 (git history) measured reading such memory back once compressed:
+//
+// Run 8 (2026-12-05, heavy D3D12 workloads exceed the 8.59 GB limit ~6 s into gameplay with ~6 GB of it Metal):
+// -[MTLResource setOwnerWithIdentity:] (iOS 17.4) "assigns ownership of the resource's underlying
+// memory to another task for the purposes of VM accounting". Does it work for the placement heaps
+// madeira-d3d12's sparse tiles live in (not declared there: asked with respondsToSelector:), for
+// buffers and textures, and IOSurfaceSetOwnershipIdentity with kIOSurfaceMemoryLedgerFlagNoFootprint
+// on Madeira's own token? And once the extension that owns it exits: billed to nobody, as owned VM
+// memory is (runs 2-3), with the GPU and CPU still seeing the data?
+//
+// Run 6 measured reading such memory back once iOS has compressed it:
 // the extension creates 22 x 512 MB (11 GB) of owned regions and exits; Madeira
 // writes 4 GB (the cold set) and then 7 GB more, which in run 5 was past the
 // point where the compressor took over. Then it reads the cold set back:
@@ -22,6 +38,9 @@
 // region is verified at the end.
 
 #import "MemoryHostTest.h"
+#import <Metal/Metal.h>
+#import <IOSurface/IOSurfaceRef.h>
+#import <objc/message.h>
 #import "MemoryHostProtocol.h"
 #import <mach/mach.h>
 #import <os/proc.h>
@@ -88,7 +107,7 @@ static NSString *mh_system(void) {
 }
 
 /// Lifetime count of pages the kernel has decompressed.
-static uint64_t mh_decompressions(void) {
+__attribute__((unused)) static uint64_t mh_decompressions(void) {
     vm_statistics64_data_t vm;
     mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
     if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &count) != KERN_SUCCESS) return 0;
@@ -111,7 +130,7 @@ static MHStatus mh_status(NSXPCConnection *connection) {
 
 typedef struct { BOOL answered; int kr; mach_port_t entry; uint64_t footprint, available; } MHRegion;
 
-static MHRegion mh_create(NSXPCConnection *connection, uint64_t bytes, int kind, BOOL touch) {
+__attribute__((unused)) static MHRegion mh_create(NSXPCConnection *connection, uint64_t bytes, int kind, BOOL touch) {
     __block MHRegion region = {NO, 0, MACH_PORT_NULL, 0, 0};
     dispatch_semaphore_t reply = dispatch_semaphore_create(0);
     id<MHMemoryServer> proxy = [connection remoteObjectProxyWithErrorHandler:^(NSError *error) { dispatch_semaphore_signal(reply); }];
@@ -124,18 +143,31 @@ static MHRegion mh_create(NSXPCConnection *connection, uint64_t bytes, int kind,
     return region;
 }
 
+/// Run 8: the extension's task identity token (a send right), or TASK_ID_TOKEN_NULL.
+static task_id_token_t mh_token(NSXPCConnection *connection) {
+    __block task_id_token_t token = TASK_ID_TOKEN_NULL;
+    dispatch_semaphore_t reply = dispatch_semaphore_create(0);
+    id<MHMemoryServer> proxy = [connection remoteObjectProxyWithErrorHandler:^(NSError *error) { dispatch_semaphore_signal(reply); }];
+    [proxy identityTokenWithReply:^(xpc_object_t handle, int kr) {
+        if (kr == KERN_SUCCESS && handle) token = xpc_dictionary_copy_mach_send(handle, "token");
+        dispatch_semaphore_signal(reply);
+    }];
+    dispatch_semaphore_wait(reply, dispatch_time(DISPATCH_TIME_NOW, MHTimeout));
+    return token;
+}
+
 /// Every 64-bit word gets a value unique to its region and position. Run 5
 /// keeps only the low 32 bits: half of every page's 32-bit words are zero,
 /// which iOS's memory compressor stores in a couple of bits each, so the data
 /// compresses to about half (run 4 used the full 64 bits: random, ~10%).
 static inline uint64_t mh_word(uint64_t tag, uint64_t index) { return (tag ^ (index * 0x9E3779B97F4A7C15ull)) & 0xFFFFFFFFull; }
 
-static void mh_fill(uint64_t *words, uint64_t bytes, uint64_t tag) {
+__attribute__((unused)) static void mh_fill(uint64_t *words, uint64_t bytes, uint64_t tag) {
     for (uint64_t i = 0, n = bytes / 8; i < n; i++) words[i] = mh_word(tag, i);
 }
 
 /// The number of words that do not hold their pattern.
-static uint64_t mh_verify(const uint64_t *words, uint64_t bytes, uint64_t tag) {
+__attribute__((unused)) static uint64_t mh_verify(const uint64_t *words, uint64_t bytes, uint64_t tag) {
     uint64_t bad = 0;
     for (uint64_t i = 0, n = bytes / 8; i < n; i++) bad += words[i] != mh_word(tag, i);
     return bad;
@@ -168,7 +200,7 @@ void MadeiraMemoryHostTest(void (^log)(NSString *line), void (^done)(void)) {
         size_t ramSize = sizeof ram;
         sysctlbyname("hw.memsize", &ram, &ramSize, NULL, 0);
         const uint64_t baseline = mh_footprint();
-        say([NSString stringWithFormat:@"Run 6 (read-back from the compressor). Device RAM %llu MB. Madeira pid %d: footprint %llu MB, available %zu MB; %@",
+        say([NSString stringWithFormat:@"Run 8 (Metal memory accounting handed to the extension). Device RAM %llu MB. Madeira pid %d: footprint %llu MB, available %zu MB; %@",
              ram / MB, getpid(), baseline / MB, os_proc_available_memory() / MB, mh_system()]);
 
         NSString *identifier = [NSBundle.mainBundle.bundleIdentifier stringByAppendingString:@".MemoryHost"];
@@ -221,103 +253,162 @@ void MadeiraMemoryHostTest(void (^log)(NSString *line), void (^done)(void)) {
         say([NSString stringWithFormat:@"Extension pid %d: footprint %llu MB, available %llu MB", first.pid,
              first.footprint / MB, first.available / MB]);
 
-        // 11 GB of owned regions, created and mapped but not touched.
-        enum { Regions = 22, Cold = 8 };
-        const uint64_t chunk = 512 * MB;
-        const uint64_t page = vm_kernel_page_size;
-        mach_vm_address_t address[Regions] = {0};
-        mach_port_t entry[Regions] = {0};
-        int mapped = 0;
-        for (int i = 0; i < Regions; i++) {
-            MHRegion region = mh_create(connection, chunk, MHRegionLedgerTagged, NO);
-            if (!region.answered || region.kr != KERN_SUCCESS) {
-                say([NSString stringWithFormat:@"Region %d: create failed (answered %d, kr %d)", i, region.answered, region.kr]);
-                break;
+        // Run 8: hand the ACCOUNTING of Metal memory to the extension (setOwnerWithIdentity:),
+        // then let the extension exit. Each test is 256 MB the GPU or CPU has really written.
+        task_id_token_t extToken = mh_token(connection);
+        task_id_token_t ownToken = TASK_ID_TOKEN_NULL;
+        kern_return_t ownKr = task_create_identity_token(mach_task_self(), &ownToken);
+        say([NSString stringWithFormat:@"Tokens: extension %#x, Madeira's own %#x (kr %d)", extToken, ownToken, ownKr]);
+
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        id<MTLCommandQueue> queue = [dev newCommandQueue];
+        __block BOOL extAlive = YES;
+        uint64_t (^graphics)(void) = ^uint64_t {
+            task_vm_info_data_t info;
+            mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+            if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
+            return info.ledger_tag_graphics_footprint;
+        };
+        const uint64_t graphics0 = graphics();
+        void (^report)(NSString *) = ^(NSString *what) {
+            NSString *ext = @"extension gone";
+            if (extAlive) {
+                MHStatus s = mh_status(connection);
+                ext = s.ok ? [NSString stringWithFormat:@"extension footprint %llu MB", s.footprint / MB] : @"extension did not answer";
             }
-            entry[i] = region.entry;
-            kern_return_t kr = mach_vm_map(mach_task_self(), &address[i], chunk, 0, VM_FLAGS_ANYWHERE, region.entry, 0, FALSE,
-                                           VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
-            if (kr != KERN_SUCCESS) {
-                address[i] = 0;
-                say([NSString stringWithFormat:@"Region %d: map kr %d", i, kr]);
-                break;
-            }
-            mapped++;
+            say([NSString stringWithFormat:@"%@: Madeira footprint %+lld MB, graphics %+lld MB, Metal allocated %llu MB, available %zu MB; %@; %@", what,
+                 mh_mb(mh_footprint(), baseline), mh_mb(graphics(), graphics0), (uint64_t)dev.currentAllocatedSize / MB,
+                 os_proc_available_memory() / MB, ext, mh_system()]);
+        };
+        SEL ownerSel = NSSelectorFromString(@"setOwnerWithIdentity:");
+        NSString *(^xfer)(id, task_id_token_t) = ^NSString *(id obj, task_id_token_t token) {
+            if (!obj) return @"no object";
+            if (![obj respondsToSelector:ownerSel]) return [NSString stringWithFormat:@"%@ does NOT respond", NSStringFromClass([obj class])];
+            kern_return_t kr = ((kern_return_t (*)(id, SEL, task_id_token_t))objc_msgSend)(obj, ownerSel, token);
+            return [NSString stringWithFormat:@"%@ kr %d", NSStringFromClass([obj class]), kr];
+        };
+        BOOL (^fill)(id<MTLBuffer>, uint8_t) = ^BOOL(id<MTLBuffer> b, uint8_t value) {
+            id<MTLCommandBuffer> cb = [queue commandBuffer];
+            id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+            [blit fillBuffer:b range:NSMakeRange(0, b.length) value:value];
+            [blit endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            return cb.status == MTLCommandBufferStatusCompleted;
+        };
+        // one byte in every 64 KB
+        uint64_t (^wrong)(const void *, uint64_t, uint8_t) = ^uint64_t(const void *p, uint64_t len, uint8_t value) {
+            uint64_t bad = 0;
+            for (uint64_t o = 0; o < len; o += 64 * 1024) bad += ((const volatile uint8_t *)p)[o] != value;
+            return bad;
+        };
+        const uint64_t T = 256 * MB;
+        report(@"Before Metal");
+
+        // T1: a Private placement heap like madeira-d3d12's sparse tile heaps (winemetal op 32)
+        id<MTLHeap> h1 = nil, h2 = nil;
+        id<MTLBuffer> b1 = nil, b2 = nil, b3 = nil, b5 = nil;
+        NSMutableArray<id<MTLTexture>> *textures = [NSMutableArray array];
+        MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
+        hd.type = MTLHeapTypePlacement;
+        hd.size = T;
+        hd.storageMode = MTLStorageModePrivate;
+        hd.hazardTrackingMode = MTLHazardTrackingModeTracked;
+        if (@available(iOS 26.0, *)) hd.maxCompatiblePlacementSparsePageSize = MTLSparsePageSize64;
+        h1 = [dev newHeapWithDescriptor:hd];
+        b1 = [h1 newBufferWithLength:T options:MTLResourceStorageModePrivate offset:0];
+        report([NSString stringWithFormat:@"T1 Private sparse-capable placement heap 256 MB made (%@), GPU fill %@", h1 ? @"ok" : @"REFUSED",
+                b1 && fill(b1, 0x11) ? @"completed" : @"FAILED"]);
+        report([NSString stringWithFormat:@"T1 heap -> extension: %@", xfer(h1, extToken)]);
+        report([NSString stringWithFormat:@"T1 its placed buffer -> extension: %@", xfer(b1, extToken)]);
+        report([NSString stringWithFormat:@"T1 GPU fill after the transfer %@", b1 && fill(b1, 0x12) ? @"completed" : @"FAILED"]);
+
+        // T2: a Shared placement heap (the UMA zero-copy heaps), written by the CPU
+        hd.storageMode = MTLStorageModeShared;
+        h2 = [dev newHeapWithDescriptor:hd];
+        b2 = [h2 newBufferWithLength:T options:MTLResourceStorageModeShared offset:0];
+        if (b2) memset(b2.contents, 0x21, T);
+        report([NSString stringWithFormat:@"T2 Shared placement heap 256 MB made and CPU-written (%@)", b2 ? @"ok" : @"REFUSED"]);
+        report([NSString stringWithFormat:@"T2 heap -> extension: %@", xfer(h2, extToken)]);
+        report([NSString stringWithFormat:@"T2 its buffer -> extension: %@", xfer(b2, extToken)]);
+
+        // T3: a plain Shared buffer
+        b3 = [dev newBufferWithLength:T options:MTLResourceStorageModeShared];
+        if (b3) memset(b3.contents, 0x31, T);
+        report([NSString stringWithFormat:@"T3 Shared buffer 256 MB made and CPU-written (%@)", b3 ? @"ok" : @"REFUSED"]);
+        report([NSString stringWithFormat:@"T3 buffer -> extension: %@", xfer(b3, extToken)]);
+
+        // T4: 4 x 64 MB Private render-target textures, cleared by the GPU
+        for (int i = 0; i < 4; i++) {
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:4096 height:4096 mipmapped:NO];
+            td.storageMode = MTLStorageModePrivate;
+            td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+            if (!t) continue;
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.colorAttachments[0].texture = t;
+            rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            rp.colorAttachments[0].clearColor = MTLClearColorMake(0.25, 0.5, 0.75, 1);
+            id<MTLCommandBuffer> cb = [queue commandBuffer];
+            [[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            [textures addObject:t];
         }
+        report([NSString stringWithFormat:@"T4 %lu x 64 MB Private textures made and cleared", (unsigned long)textures.count]);
+        NSMutableString *t4 = [NSMutableString string];
+        for (id<MTLTexture> t in textures) [t4 appendFormat:@"%@; ", xfer(t, extToken)];
+        report([NSString stringWithFormat:@"T4 textures -> extension: %@", t4]);
+
+        // T5: an IOSurface made footprint-free with Madeira's OWN token (kIOSurfaceMemoryLedgerFlagNoFootprint)
+        NSDictionary *props = @{ (id)kIOSurfaceWidth: @8192, (id)kIOSurfaceHeight: @8192, (id)kIOSurfaceBytesPerElement: @4,
+                                 (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA') };
+        IOSurfaceRef s5 = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+        IOSurfaceRef s6 = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+        if (s5) { IOSurfaceLock(s5, 0, NULL); memset(IOSurfaceGetBaseAddress(s5), 0x51, IOSurfaceGetAllocSize(s5)); IOSurfaceUnlock(s5, 0, NULL); }
+        report([NSString stringWithFormat:@"T5 IOSurface %llu MB made and CPU-written (%@)", s5 ? (uint64_t)IOSurfaceGetAllocSize(s5) / MB : 0ull, s5 ? @"ok" : @"REFUSED"]);
+        if (s5) report([NSString stringWithFormat:@"T5 IOSurfaceSetOwnershipIdentity(own token, graphics, NoFootprint) kr %d",
+                        IOSurfaceSetOwnershipIdentity(s5, ownToken, kIOSurfaceMemoryLedgerTagGraphics, kIOSurfaceMemoryLedgerFlagNoFootprint)]);
+        if (s5) {   // the GPU's no-copy view of it: does wrapping bring it back?
+            b5 = [dev newBufferWithBytesNoCopy:IOSurfaceGetBaseAddress(s5) length:(IOSurfaceGetAllocSize(s5) & ~(uint64_t)16383)
+                                       options:MTLResourceStorageModeShared deallocator:nil];
+            BOOL ok = b5 && fill(b5, 0x52);
+            report([NSString stringWithFormat:@"T5 no-copy MTLBuffer over it, GPU fill %@ (%llu wrong samples)", ok ? @"completed" : @"FAILED",
+                    b5 ? wrong(b5.contents, b5.length, 0x52) : 0ull]);
+        }
+        // T6: an IOSurface handed to the extension
+        if (s6) { IOSurfaceLock(s6, 0, NULL); memset(IOSurfaceGetBaseAddress(s6), 0x61, IOSurfaceGetAllocSize(s6)); IOSurfaceUnlock(s6, 0, NULL); }
+        report([NSString stringWithFormat:@"T6 IOSurface made and CPU-written (%@)", s6 ? @"ok" : @"REFUSED"]);
+        if (s6) report([NSString stringWithFormat:@"T6 IOSurfaceSetOwnershipIdentity(extension, graphics, 0) kr %d",
+                        IOSurfaceSetOwnershipIdentity(s6, extToken, kIOSurfaceMemoryLedgerTagGraphics, 0)]);
+
+        // the owner exits: where does the memory go, and does it still work?
         id<MHMemoryServer> proxy = [connection remoteObjectProxyWithErrorHandler:^(NSError *e) {}];
         [proxy exitWithReply:^{}];
         BOOL gone = dispatch_semaphore_wait(exited, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) == 0;
-        say([NSString stringWithFormat:@"Mapped %d x 512 MB; extension %@. %@", mapped, gone ? @"exited" : @"did NOT report exiting", mh_system()]);
+        extAlive = NO;
+        sleep(1);
+        report([NSString stringWithFormat:@"Extension %@", gone ? @"exited" : @"did NOT report exiting"]);
+        report([NSString stringWithFormat:@"After the exit: T1 GPU fill %@, T2 CPU check %llu wrong, GPU fill %@ then %llu wrong, T3 %llu wrong, T6 %llu wrong",
+                b1 && fill(b1, 0x13) ? @"completed" : @"FAILED", b2 ? wrong(b2.contents, T, 0x21) : 0ull,
+                b2 && fill(b2, 0x22) ? @"completed" : @"FAILED", b2 ? wrong(b2.contents, T, 0x22) : 0ull,
+                b3 ? wrong(b3.contents, T, 0x31) : 0ull, s6 ? wrong(IOSurfaceGetBaseAddress(s6), IOSurfaceGetAllocSize(s6), 0x61) : 0ull]);
+        id<MTLBuffer> late = [dev newBufferWithLength:T options:MTLResourceStorageModeShared];
+        if (late) memset(late.contents, 0x71, T);
+        report([NSString stringWithFormat:@"T7 a new 256 MB buffer -> the exited extension's token: %@", xfer(late, extToken)]);
+        sleep(3);
+        report(@"After 3 s");
 
-        if (mapped == Regions) {
-            CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
-            for (int i = 0; i < Cold; i++) mh_fill((uint64_t *)address[i], chunk, 0xD000 + i);
-            say([NSString stringWithFormat:@"Cold set: wrote %d x 512 MB in %.2f s. %@", Cold, CFAbsoluteTimeGetCurrent() - t0, mh_system()]);
-            t0 = CFAbsoluteTimeGetCurrent();
-            for (int i = Cold; i < Regions; i++) mh_fill((uint64_t *)address[i], chunk, 0xD000 + i);
-            say([NSString stringWithFormat:@"Filler: wrote %d x 512 MB in %.2f s. Madeira %+lld MB. %@", Regions - Cold,
-                 CFAbsoluteTimeGetCurrent() - t0, mh_mb(mh_footprint(), baseline), mh_system()]);
-            [NSThread sleepForTimeInterval:3];
-            say([NSString stringWithFormat:@"After 3 s: %@", mh_system()]);
-
-            // Uncompressed baseline: the region written last.
-            uint64_t d0 = mh_decompressions();
-            t0 = CFAbsoluteTimeGetCurrent();
-            uint64_t bad = mh_verify((const uint64_t *)address[Regions - 1], chunk, 0xD000 + Regions - 1);
-            double seconds = CFAbsoluteTimeGetCurrent() - t0;
-            say([NSString stringWithFormat:@"Baseline (last region written): 512 MB read in %.3f s = %.2f GB/s, %llu MB decompressed, %llu bad words",
-                 seconds, 0.5 / seconds, (mh_decompressions() - d0) * page / MB, bad]);
-
-            // Sequential read-back of cold regions 0-3.
-            for (int i = 0; i < 4; i++) {
-                d0 = mh_decompressions();
-                t0 = CFAbsoluteTimeGetCurrent();
-                bad = mh_verify((const uint64_t *)address[i], chunk, 0xD000 + i);
-                seconds = CFAbsoluteTimeGetCurrent() - t0;
-                uint64_t decompressedMB = (mh_decompressions() - d0) * page / MB;
-                say([NSString stringWithFormat:@"Cold region %d, sequential: 512 MB in %.3f s = %.2f GB/s; %llu MB decompressed (%.2f GB/s of it); %llu bad words",
-                     i, seconds, 0.5 / seconds, decompressedMB, decompressedMB / 1024.0 / seconds, bad]);
-            }
-
-            // Random single pages in cold regions 4-7: the cost of one fault.
-            mach_timebase_info_data_t timebase;
-            mach_timebase_info(&timebase);
-            for (int i = 4; i < Cold; i++) {
-                const uint64_t pages = chunk / page, samples = 1024;
-                volatile uint64_t sink = 0;
-                uint64_t wrong = 0;
-                d0 = mh_decompressions();
-                uint64_t start = mach_absolute_time();
-                for (uint64_t k = 0; k < samples; k++) {
-                    uint64_t p = arc4random_uniform((uint32_t)pages);
-                    uint64_t index = p * page / 8;
-                    uint64_t value = ((const volatile uint64_t *)address[i])[index];
-                    sink += value;
-                    wrong += value != mh_word(0xD000 + i, index);
-                }
-                double us = (double)(mach_absolute_time() - start) * timebase.numer / timebase.denom / 1000.0;
-                uint64_t faults = mh_decompressions() - d0;
-                say([NSString stringWithFormat:@"Cold region %d, %llu random pages: %.0f us total, %.1f us per page; %llu pages decompressed (%.1f us each if all the time went there); %llu wrong",
-                     i, samples, us, us / samples, faults, faults ? us / faults : 0.0, wrong]);
-            }
-
-            // Everything, once more.
-            uint64_t badAll = 0;
-            d0 = mh_decompressions();
-            t0 = CFAbsoluteTimeGetCurrent();
-            for (int i = 0; i < Regions; i++) badAll += mh_verify((const uint64_t *)address[i], chunk, 0xD000 + i);
-            seconds = CFAbsoluteTimeGetCurrent() - t0;
-            say([NSString stringWithFormat:@"All 11 GB verified in %.1f s (%.2f GB/s): %llu bad words, %llu MB decompressed. Madeira %+lld MB. %@",
-                 seconds, 11.0 / seconds, badAll, (mh_decompressions() - d0) * page / MB, mh_mb(mh_footprint(), baseline), mh_system()]);
-        }
-
-        for (int i = 0; i < Regions; i++) {
-            if (address[i]) mach_vm_deallocate(mach_task_self(), address[i], chunk);
-            if (entry[i]) mach_port_deallocate(mach_task_self(), entry[i]);
-        }
+        late = nil; b1 = nil; b2 = nil; b3 = nil; b5 = nil; h1 = nil; h2 = nil;
+        [textures removeAllObjects];
+        if (s5) CFRelease(s5);
+        if (s6) CFRelease(s6);
+        report(@"Everything released");
+        if (extToken) mach_port_deallocate(mach_task_self(), extToken);
+        if (ownToken) mach_port_deallocate(mach_task_self(), ownToken);
         [extension cancelExtensionRequestWithIdentifier:request];
         [connection invalidate];
-        say([NSString stringWithFormat:@"Done; mappings released. Madeira %+lld MB; %@", mh_mb(mh_footprint(), baseline), mh_system()]);
         finish();
     });
 }

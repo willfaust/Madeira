@@ -32,34 +32,40 @@ enum StikJIT {
         case unreachable(reason: String)
         case preparationFailed(reason: String)
     }
+    struct Configuration {
+        let rsdPort: UInt16
+        init(rsdPort: UInt16) { self.rsdPort = rsdPort }
+        static var `default`: Configuration { Configuration(rsdPort: 49152) }
+    }
     static var isTXMPresent: Bool? { nil }
+    static var ports: [UInt16] = []
     static var results: [JITReadiness] = []
     static var enableErrors: [String?] = []
     static var mounted = false
     static var queryError = false
     static var prepares = 0, enables = 0, queries = 0
     static func reset() {
-        results = []; enableErrors = []; mounted = false; queryError = false
+        results = []; enableErrors = []; mounted = false; queryError = false; ports = []
         prepares = 0; enables = 0; queries = 0
     }
     static func error(_ message: String) -> NSError {
         NSError(domain: "fixture", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
-    static func prepareDevice(pairingFile: URL, paths: DDIPaths,
+    static func prepareDevice(pairingFile: URL, paths: DDIPaths, configuration: Configuration,
                               progress: (PreparationStage) -> Void) -> JITReadiness {
-        prepares += 1
+        prepares += 1; ports.append(configuration.rsdPort)
         return results.removeFirst()
     }
-    static func isDDIMounted(pairingFile: URL) throws -> Bool {
-        queries += 1
+    static func isDDIMounted(pairingFile: URL, configuration: Configuration) throws -> Bool {
+        queries += 1; ports.append(configuration.rsdPort)
         if queryError { throw error("query failed") }
         return mounted
     }
     static func enableJIT(targetPID: Int32, pairingFile: URL, ddiPaths: DDIPaths,
-                          script: Script, forceScript: Bool,
+                          configuration: Configuration, script: Script, forceScript: Bool,
                           preparationProgress: (PreparationStage) -> Void,
                           progress: (String) -> Void) throws {
-        enables += 1
+        enables += 1; ports.append(configuration.rsdPort)
         precondition(forceScript && targetPID == 42)
         if case .customBase64(let data) = script { precondition(data == "fixture") }
         if let message = enableErrors.removeFirst() { throw error(message) }
@@ -113,6 +119,16 @@ StikJIT.reset(); StikJIT.results = [.unreachable(reason: "VPN unreachable")]
 let unreachable = MadeiraJITWork.handle(prepare)
 expect(!unreachable.success && unreachable.message == "VPN unreachable" && StikJIT.queries == 0,
        "unreachable device is not treated as installed")
+StikJIT.reset(); StikJIT.results = [ready]
+_ = MadeiraJITWork.handle(prepare)
+expect(StikJIT.ports == [49152], "a request without a port keeps StikJIT's default")
+StikJIT.reset(); StikJIT.results = [.preparationFailed(reason: duplicate), ready]; StikJIT.mounted = true
+_ = MadeiraJITWork.handle(MadeiraJITRequest.prepare(pairingData: Data([1]), rsdPort: 52682))
+expect(StikJIT.ports == [52682, 52682, 52682], "preparation and its mount check use the looked-up port")
+StikJIT.reset(); StikJIT.enableErrors = [duplicate, nil]; StikJIT.mounted = true
+_ = MadeiraJITWork.handle(MadeiraJITRequest.enable(targetPID: 42, pairingData: Data([1]),
+                                                   scriptBase64: "fixture", rsdPort: 52682))
+expect(StikJIT.ports == [52682, 52682, 52682], "Enable JIT and its mount check use the looked-up port")
 let directory = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("StikJIT")
 expect((try! FileManager.default.contentsOfDirectory(atPath: directory.path)).isEmpty,
        "temporary pairing files are removed after every request")

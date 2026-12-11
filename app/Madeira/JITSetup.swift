@@ -379,16 +379,18 @@ final class JITCoordinator: ObservableObject {
         error = nil
         connectionProblem = nil
         status = L("Checking LocalDevVPN and the Developer Disk Image…")
-        MadeiraBuiltInJIT.send(.prepare(pairingData: pairing)) { [weak self] result in
-            guard let self else { return }
-            busy = false
-            switch result {
-            case .success(let response):
-                txmPresent = response.txmPresent
-                status = response.success ? response.message : nil
-                error = response.success ? nil : helperFailure(response.message)
-            case .failure(let failure):
-                error = failure.localizedDescription
+        RemotePairingPort.resolve { port in
+            MadeiraBuiltInJIT.send(.prepare(pairingData: pairing, rsdPort: port)) { [weak self] result in
+                guard let self else { return }
+                busy = false
+                switch result {
+                case .success(let response):
+                    txmPresent = response.txmPresent
+                    status = response.success ? response.message : nil
+                    error = response.success ? nil : helperFailure(response.message)
+                case .failure(let failure):
+                    error = failure.localizedDescription
+                }
             }
         }
     }
@@ -417,11 +419,18 @@ final class JITCoordinator: ObservableObject {
         busy = true
         error = nil
         status = L("Starting Madeira's JIT helper…")
+        RemotePairingPort.resolve { [weak self] port in
+            self?.sendEnable(pairing: pairing, script: script, rsdPort: port, completion: completion)
+        }
+    }
+
+    private func sendEnable(pairing: Data, script: Data, rsdPort: UInt16,
+                            completion: @escaping (Result<Void, Error>) -> Void) {
         var readinessTimer: Timer?
         var readinessFinished = false
         MadeiraBuiltInJIT.send(
             .enable(targetPID: getpid(), pairingData: pairing,
-                    scriptBase64: script.base64EncodedString()),
+                    scriptBase64: script.base64EncodedString(), rsdPort: rsdPort),
             started: { [weak self] in
                 self?.status = L("Waiting for Madeira's JIT helper to attach…")
                 readinessTimer = StikJITHelper.waitForDebugger { [weak self] result in

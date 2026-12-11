@@ -247,6 +247,9 @@ final class GestureZoneView: UIView {
             DispatchQueue.main.asyncAfter(deadline: .now() + hold) { winios_pointer(0, 0, 0x0010, 0) }
         case .keyboardToggle:
             MetalBackedView.toggleKeyboard()
+        case .captureFrame:
+            madeira_capture_request(1)
+            LogStore.shared.log("[capture] frame capture requested from gesture zone")
         case .none, .joystickWASD, .joystickArrows:
             break
         }

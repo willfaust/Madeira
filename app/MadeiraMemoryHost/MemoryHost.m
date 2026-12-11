@@ -69,6 +69,19 @@ static uint64_t mh_footprint(void) {
     reply(handle, kr, mh_footprint(), os_proc_available_memory());
 }
 
+- (void)identityTokenWithReply:(void (^)(xpc_object_t, int))reply {
+    /* Run 8: Madeira hands the accounting of Metal memory / IOSurfaces to this task with it */
+    task_id_token_t token = TASK_ID_TOKEN_NULL;
+    kern_return_t kr = task_create_identity_token(mach_task_self(), &token);
+    xpc_object_t handle = xpc_dictionary_create(NULL, NULL, 0);
+    if (kr == KERN_SUCCESS) {
+        xpc_dictionary_set_mach_send(handle, "token", token);
+        [_entries addObject:@(token)];
+    }
+    NSLog(@"[memhost] identity token kr=%d footprint=%llu MB", kr, mh_footprint() >> 20);
+    reply(handle, kr);
+}
+
 - (void)exitWithReply:(void (^)(void))reply {
     NSLog(@"[memhost] exiting on request, footprint %llu MB", mh_footprint() >> 20);
     reply();

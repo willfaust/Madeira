@@ -20,16 +20,19 @@ struct MadeiraJITRequest: Codable, Sendable {
     let targetPID: Int32?
     let pairingData: Data?
     let scriptBase64: String?
+    /// This device's Remote Pairing port (RemotePairingPort, JITNetwork.swift); nil means
+    /// StikJIT's default, 49152.
+    var rsdPort: UInt16? = nil
 
-    static func prepare(pairingData: Data) -> MadeiraJITRequest {
+    static func prepare(pairingData: Data, rsdPort: UInt16? = nil) -> MadeiraJITRequest {
         MadeiraJITRequest(operation: .prepare, targetPID: nil,
-                          pairingData: pairingData, scriptBase64: nil)
+                          pairingData: pairingData, scriptBase64: nil, rsdPort: rsdPort)
     }
 
     static func enable(targetPID: Int32, pairingData: Data,
-                       scriptBase64: String) -> MadeiraJITRequest {
+                       scriptBase64: String, rsdPort: UInt16? = nil) -> MadeiraJITRequest {
         MadeiraJITRequest(operation: .enable, targetPID: targetPID,
-                          pairingData: pairingData, scriptBase64: scriptBase64)
+                          pairingData: pairingData, scriptBase64: scriptBase64, rsdPort: rsdPort)
     }
 
     static var resetDDI: MadeiraJITRequest {

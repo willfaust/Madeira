@@ -34,9 +34,9 @@ _msc_resolve() {
     local ios_lib="$REPO_ROOT/app/Madeira/d3d12/libmetalirconverter.dylib"
     # Pinned in MADEIRA_NATIVE_D3D12_EXECUTION_DESIGN.md section 2. A different
     # converter is a different compiler and invalidates every cached shader.
-    local pkg="$REPO_ROOT/research/GPTK/Metal Shader Converter 4.0 beta 2.pkg"
-    local pkg_sha="1acc33c87ea663933df89721a998d066106685473020bcbe007cee7a16155734"
-    local ios_lib_sha="073f903be98e973ff38f4d79f2c48d61ef938754a77b1caedda79c9f05a068c2"
+    local pkg="$REPO_ROOT/research/GPTK/Metal_Shader_Converter_4.0_beta_3.pkg"
+    local pkg_sha="449833211e4ef0d46bfaa94848e801acff49e226d3c348bba0673f13716be622"
+    local ios_lib_sha="3040a91ea3559dbcf966f3dfbb21614275e217b4f63fcf8c67de23b17d3f5518"
     local have cand d
 
     [[ -f "$vend/SHA256SUMS" ]] || { _msc_fail "missing $vend/SHA256SUMS"; return 1; }

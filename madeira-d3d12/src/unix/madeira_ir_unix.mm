@@ -37,6 +37,7 @@
 
 #define IR_PRIVATE_IMPLEMENTATION 0   /* the canary owns the one definition */
 #include <metal_irconverter/metal_irconverter.h>
+#include <mach/mach.h>   /* madeira-bcd (thebcd69/bcd-games build 646): vm_read_overwrite for ir_log_error_text */
 
 /* Resolved by name, so a converter that is present but incomplete is reported
  * as a missing symbol instead of crashing on a null call. */
@@ -84,7 +85,13 @@
     X(IRShaderReflectionCopyHullInfo) \
     X(IRShaderReflectionReleaseHullInfo) \
     X(IRShaderReflectionCopyDomainInfo) \
-    X(IRShaderReflectionReleaseDomainInfo)
+    X(IRShaderReflectionReleaseDomainInfo) \
+    X(IRShaderReflectionCopyMeshInfo) \
+    X(IRShaderReflectionReleaseMeshInfo) \
+    X(IRShaderReflectionCopyAmplificationInfo) \
+    X(IRShaderReflectionReleaseAmplificationInfo) \
+    X(IRCompilerSetDualSourceBlendingConfiguration) \
+    X(IRErrorGetPayload)
 
 struct IRFns {
     void *handle;
@@ -96,9 +103,50 @@ struct IRFns {
     IR_FUNC_LIST(IR_DECL)
     IR_OPT_FUNC_LIST(IR_DECL)
 #undef IR_DECL
+    /* Private D3DMetal MSC toggles (exported in iOS libmetalirconverter.dylib; optional via dlsym). */
+    void (*Force4WideVaryings)(IRCompiler *, bool);
+    void (*EnableGOSPayloadReadWAP)(IRCompiler *, bool);
+    void (*EnableShaderDetection)(IRCompiler *, bool);
+    void (*SupportGloballyCoherent)(IRCompiler *, bool);
+    void (*SupportUnAlignedTypedBuffers)(IRCompiler *, bool);
+    void (*SupportRGB32TypedBuffers)(IRCompiler *, bool);
+    void (*FlushFragmentColorNanToZero)(IRCompiler *, bool);
+    void (*SetUnorm8RTMask)(IRCompiler *, uint8_t);
+    void (*PatchFloatToUnorm)(IRCompiler *, bool);
+    void (*SetIntRTMask)(IRCompiler *, uint8_t);
 };
 static IRFns g_ir;
 static pthread_once_t g_ir_once = PTHREAD_ONCE_INIT;
+
+/* madeira-bcd (thebcd69/bcd-games, commit c3e6e1bb / build 646, The Last of Us Part I):
+ * log the converter's diagnostic sentence when a DXIL shader fails to convert. */
+static void ir_log_error_text(const IRError *err, uint32_t code, size_t dxil_len) {
+    static int said;
+    const void *payload;
+    char text[401];
+    vm_size_t got = 0;
+    size_t n = 0;
+    if (!err || !g_ir.IRErrorGetPayload || said >= 32) return;
+    said++;
+    payload = g_ir.IRErrorGetPayload(err);
+    if (!payload) { fprintf(stderr, "[madeira-ir] converter error %u (%zu bytes of DXIL): no message\n", code, dxil_len); return; }
+    memset(text, 0, sizeof text);
+    if (vm_read_overwrite(mach_task_self(), (vm_address_t)(uintptr_t)payload, sizeof text - 1,
+                          (vm_address_t)(uintptr_t)text, &got) != KERN_SUCCESS) {
+        if (vm_read_overwrite(mach_task_self(), (vm_address_t)(uintptr_t)payload, 64,
+                              (vm_address_t)(uintptr_t)text, &got) != KERN_SUCCESS) {
+            fprintf(stderr, "[madeira-ir] converter error %u (%zu bytes of DXIL): message unreadable\n", code, dxil_len);
+            return;
+        }
+    }
+    while (n < got && n < sizeof text - 1 && text[n] && ((unsigned char)text[n] >= 0x20 || text[n] == '\n' || text[n] == '\t')) {
+        if (text[n] == '\n' || text[n] == '\t') text[n] = ' ';
+        n++;
+    }
+    text[n] = 0;
+    if (n >= 4) fprintf(stderr, "[madeira-ir] converter error %u (%zu bytes of DXIL): %s\n", code, dxil_len, text);
+    else fprintf(stderr, "[madeira-ir] converter error %u (%zu bytes of DXIL): the message is not text\n", code, dxil_len);
+}
 
 /* The dylib ships inside the app bundle, so the service finds it itself rather
  * than having the guest pass a path across. A path chosen by the guest would be
@@ -149,6 +197,21 @@ bind:
 #define IR_BIND_OPT(n) g_ir.n = (decltype(&::n))dlsym(g_ir.handle, #n);
     IR_OPT_FUNC_LIST(IR_BIND_OPT)
 #undef IR_BIND_OPT
+    g_ir.Force4WideVaryings          = (void (*)(IRCompiler *, bool))dlsym(g_ir.handle, "_Z28IRCompilerForce4WideVaryingsP10IRCompilerb");
+    g_ir.EnableGOSPayloadReadWAP     = (void (*)(IRCompiler *, bool))dlsym(g_ir.handle, "_Z32IRCompilerEnableGOSPayloadReadWAP10IRCompilerb");
+    g_ir.EnableShaderDetection       = (void (*)(IRCompiler *, bool))dlsym(g_ir.handle, "_Z31IRCompilerEnableShaderDetectionP10IRCompilerb");
+    g_ir.SupportGloballyCoherent     = (void (*)(IRCompiler *, bool))dlsym(g_ir.handle, "_Z33IRCompilerSupportGloballyCoherentP10IRCompilerb");
+    g_ir.SupportUnAlignedTypedBuffers= (void (*)(IRCompiler *, bool))dlsym(g_ir.handle, "_Z38IRCompilerSupportUnAlignedTypedBuffersP10IRCompilerb");
+    g_ir.SupportRGB32TypedBuffers    = (void (*)(IRCompiler *, bool))dlsym(g_ir.handle, "_Z34IRCompilerSupportRGB32TypedBuffersP10IRCompilerb");
+    g_ir.FlushFragmentColorNanToZero = (void (*)(IRCompiler *, bool))dlsym(g_ir.handle, "_Z37IRCompilerFlushFragmentColorNanToZeroP10IRCompilerb");
+    g_ir.SetUnorm8RTMask             = (void (*)(IRCompiler *, uint8_t))dlsym(g_ir.handle, "_Z25IRCompilerSetUnorm8RTMaskP10IRCompilerh");
+    g_ir.PatchFloatToUnorm           = (void (*)(IRCompiler *, bool))dlsym(g_ir.handle, "_Z27IRCompilerPatchFloatToUnormP10IRCompilerb");
+    g_ir.SetIntRTMask                = (void (*)(IRCompiler *, uint8_t))dlsym(g_ir.handle, "IRCompilerSetIntRTMask");
+    fprintf(stderr, "[madeira-ir] D3DMetal MSC extensions: 4wide=%d gos=%d det=%d globcoh=%d unalign=%d rgb32=%d fcnan=%d unorm8=%d patch=%d intrt=%d\n",
+            g_ir.Force4WideVaryings != NULL, g_ir.EnableGOSPayloadReadWAP != NULL, g_ir.EnableShaderDetection != NULL,
+            g_ir.SupportGloballyCoherent != NULL, g_ir.SupportUnAlignedTypedBuffers != NULL, g_ir.SupportRGB32TypedBuffers != NULL,
+            g_ir.FlushFragmentColorNanToZero != NULL, g_ir.SetUnorm8RTMask != NULL, g_ir.PatchFloatToUnorm != NULL,
+            g_ir.SetIntRTMask != NULL);
 
     /* ml1990: a different converter is a different compiler, and every DXIL
      * cache entry it did not produce must miss. The header version says which
@@ -199,6 +262,8 @@ static IRShaderVisibility map_visibility(uint32_t v) {
     case MADEIRA_IR_VIS_DOMAIN:   return IRShaderVisibilityDomain;
     case MADEIRA_IR_VIS_GEOMETRY: return IRShaderVisibilityGeometry;
     case MADEIRA_IR_VIS_PIXEL:    return IRShaderVisibilityPixel;
+    case MADEIRA_IR_VIS_AMPLIFICATION: return IRShaderVisibilityAmplification;
+    case MADEIRA_IR_VIS_MESH:     return IRShaderVisibilityMesh;
     default:                      return IRShaderVisibilityAll;
     }
 }
@@ -275,7 +340,33 @@ static enum mad_container mad_classify_container(const unsigned char *b, size_t 
             snprintf(note, note_cap, "chunk %u size %u overruns the container", i, csz);
             return MAD_CONTAINER_BAD;
         }
-        if (!memcmp(b + off, "DXIL", 4)) have_dxil = 1;
+        if (!memcmp(b + off, "DXIL", 4)) {
+            /* The chunk is a DxilProgramHeader (ProgramVersion, SizeInUint32) and a bitcode
+             * header ('DXIL', DxilVersion, BitcodeOffset counted from that 'DXIL', BitcodeSize):
+             * the LLVM bitcode must be where it says. A console container's DXIL chunk holds the
+             * console's own data instead (XDAT/XBCH/FSSM: native GPU code), and Apple's converter
+             * does not check: it used the module it could not parse (llvm::DataLayout::clear on
+             * a null module, a retail Xbox title's shaders under XCL, five threads at once). A PC
+             * runtime refuses such a shader at pipeline creation, which XCL answers with its own
+             * translated shaders. */
+            const unsigned char *d = b + off + 8;
+            uint32_t bc_off = 0, bc_sz = 0;
+            size_t at;
+            if (csz < 24 || memcmp(d + 8, "DXIL", 4)) {
+                snprintf(note, note_cap, "DXIL chunk %u has no bitcode header (a console shader?)", i);
+                return MAD_CONTAINER_BAD;
+            }
+            memcpy(&bc_off, d + 16, 4);
+            memcpy(&bc_sz, d + 20, 4);
+            at = 8 + (size_t)bc_off;
+            if (bc_sz < 4 || at > csz || bc_sz > csz - at ||
+                !((d[at] == 'B' && d[at + 1] == 'C' && d[at + 2] == 0xC0 && d[at + 3] == 0xDE) ||
+                  (d[at] == 0xDE && d[at + 1] == 0xC0 && d[at + 2] == 0x17 && d[at + 3] == 0x0B))) {
+                snprintf(note, note_cap, "DXIL chunk %u holds no LLVM bitcode (a console shader?)", i);
+                return MAD_CONTAINER_BAD;
+            }
+            have_dxil = 1;
+        }
         else if (!memcmp(b + off, "SHEX", 4) || !memcmp(b + off, "SHDR", 4)) {
             have_sm5 = 1;
             if (csz >= 8) {
@@ -317,6 +408,10 @@ static void mad_air_entry_name(const unsigned char *b, size_t len, char *out, si
 /* ml1149: madeira_ags.cpp (LLVM 15, plain C++ like the IA resolver). */
 extern "C" int madeira_ags_rewrite(const void *bc, size_t len, void **out, size_t *out_len,
                                    char *note, size_t note_cap);
+/* larp26: madeira_air_fix.cpp (LLVM 15 pass repairing MSC 4.0 beta 3 mesh SSA use-before-def). */
+extern "C" int madeira_air_repair_ssa(const uint8_t *in_buf, size_t in_len,
+                                      uint8_t **out_buf, size_t *out_len,
+                                      char *note, size_t note_cap);
 
 extern "C" int madeira_sm5_resolve_ia(const void *bc, size_t bclen,
                                       const struct madeira_ir_input_layout *L,
@@ -1659,6 +1754,13 @@ static uint32_t mad_ir_compat_flags(void) {
     }
     return (uint32_t)cached;
 }
+static uint32_t mad_ir_compat_flags_for(uint32_t override) {
+    if (override == 1 || override == 3)
+        return (uint32_t)IRCompatibilityFlagForceTextureArray | (uint32_t)IRCompatibilityFlagSamplerLODBias;
+    if (override == 2 || override == 4)
+        return (uint32_t)IRCompatibilityFlagForceTextureArray;
+    return mad_ir_compat_flags();
+}
 
 extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
     pthread_once(&g_ir_once, ir_load_once);
@@ -1756,7 +1858,7 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
         env.converter_ident = g_ir.ident;
         env.build_stamp = MAD_SC_BUILD;
         env.ags_rewrite = (uint32_t)mad_ags_enabled();
-        env.compat_flags = mad_ir_compat_flags();
+        env.compat_flags = mad_ir_compat_flags_for(a->compat_override);
         mad_dxc_key(a, &env, &dxc_key, &dxc_check);
         if (dxc_slot) hit = mad_dxc_slot_take(dxc_key, dxc_check, &hit_len);
         if (!hit && dxc_disk) {
@@ -1850,7 +1952,20 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
     desc.desc_1_1.pParameters = irp;
     desc.desc_1_1.NumStaticSamplers = a->num_samplers;
     desc.desc_1_1.pStaticSamplers = irs;
-    desc.desc_1_1.Flags = IRRootSignatureFlagNone;
+    {
+        const uint64_t kSupportedRootFlags =
+            IRRootSignatureFlagAllowInputAssemblerInputLayout |
+            IRRootSignatureFlagDenyVertexShaderRootAccess |
+            IRRootSignatureFlagDenyHullShaderRootAccess |
+            IRRootSignatureFlagDenyDomainShaderRootAccess |
+            IRRootSignatureFlagDenyGeometryShaderRootAccess |
+            IRRootSignatureFlagDenyPixelShaderRootAccess |
+            IRRootSignatureFlagDenyAmplificationShaderRootAccess |
+            IRRootSignatureFlagDenyMeshShaderRootAccess |
+            IRRootSignatureFlagCBVSRVUAVHeapDirectlyIndexed |
+            IRRootSignatureFlagSamplerHeapDirectlyIndexed;
+        desc.desc_1_1.Flags = (IRRootSignatureFlags)(a->root_flags & kSupportedRootFlags);
+    }
 
     rsig = g_ir.IRRootSignatureCreateFromDescriptor(&desc, &err);
     if (!rsig) {
@@ -1902,7 +2017,27 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
      * is an array in the converted shader, and the runtime allocates and
      * views every such texture as an array to match. The other flags:
      * mad_ir_compat_flags. */
-    g_ir.IRCompilerSetCompatibilityFlags(compiler, (IRCompatibilityFlags)mad_ir_compat_flags());
+    g_ir.IRCompilerSetCompatibilityFlags(compiler, (IRCompatibilityFlags)mad_ir_compat_flags_for(a->compat_override));
+    /* D3DMetal MSC extensions: globallycoherent UAVs, unaligned/RGB32 typed buffers,
+     * shader detection workarounds, GOS payload read WA, fragment NaN flush, UNORM8 RT mask,
+     * and Force4WideVaryings on mesh RegAlloc fallback modes (compat_override 3 & 4). */
+    if (g_ir.SupportGloballyCoherent)      g_ir.SupportGloballyCoherent(compiler, true);
+    if (g_ir.SupportUnAlignedTypedBuffers) g_ir.SupportUnAlignedTypedBuffers(compiler, true);
+    if (g_ir.SupportRGB32TypedBuffers)     g_ir.SupportRGB32TypedBuffers(compiler, true);
+    if (g_ir.EnableShaderDetection)        g_ir.EnableShaderDetection(compiler, true);
+    if (g_ir.EnableGOSPayloadReadWAP)      g_ir.EnableGOSPayloadReadWAP(compiler, true);
+    if (g_ir.FlushFragmentColorNanToZero)  g_ir.FlushFragmentColorNanToZero(compiler, true);
+    if (a->ps_valid && a->ps_unorm_output_mask && g_ir.SetUnorm8RTMask)
+        g_ir.SetUnorm8RTMask(compiler, (uint8_t)(a->ps_unorm_output_mask & 0xffu));
+    if ((a->compat_override == 3 || a->compat_override == 4) && g_ir.Force4WideVaryings)
+        g_ir.Force4WideVaryings(compiler, true);
+    /* 2026-12-03 (xcl, a retail game: 45 mesh pipelines refused by Metal, "Fragment shader does not
+     * write to render target color(0), index(1) that is required for blending"): ml1023 told the
+     * DXBC backend about dual-source blending; the converter was never told. A pixel shader of a
+     * pipeline whose blend state names SRC1 is converted with its second output at color(0)
+     * index(1). The flag is in the DXIL cache key (madeira_dxil_cache.h). */
+    if (a->ps_valid && (a->ps_flags & MADEIRA_IR_PS_DUAL_SOURCE_BLEND) && g_ir.IRCompilerSetDualSourceBlendingConfiguration)
+        g_ir.IRCompilerSetDualSourceBlendingConfiguration(compiler, IRDualSourceBlendingConfigurationForceEnabled);
     a->ret_len2 = 0; a->ret_vs_output_size = 0; a->ret_gs_max_prims = 0; a->ret_gs_payload = 0; a->ret_gs_passthrough = 0;
     /* the tessellation reflection too: a conversion that does not fill it must not hand back the caller's bytes */
     a->ret_hs_patches_per_tg = a->ret_hs_threads_per_patch = a->ret_hs_input_cps = a->ret_hs_output_cps = 0;
@@ -1922,8 +2057,21 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
 
     output = g_ir.IRCompilerAllocCompileAndLink(compiler, (entry && entry[0]) ? entry : NULL,
                                                 input, &err);
+    /* 2026-12-03: a pixel shader without a second output cannot be converted for dual-source
+     * blending; converted without it, the pipeline is built with source 1 taken as zero
+     * (madeira_d3d12.c, mad_blend_drop_src1). The setting resets after each compilation. */
+    if (!output && err && a->ps_valid && (a->ps_flags & MADEIRA_IR_PS_DUAL_SOURCE_BLEND) &&
+        g_ir.IRCompilerSetDualSourceBlendingConfiguration &&
+        g_ir.IRErrorGetCode(err) == IRErrorCodeShaderIncompatibleWithDualSourceBlending) {
+        static int said_dsb;
+        if (said_dsb++ < 8) dprintf(2, "[madeira-ir] pixel shader has no second output for dual-source blending: converted without it\n");
+        g_ir.IRErrorDestroy(err); err = NULL;
+        g_ir.IRCompilerSetDualSourceBlendingConfiguration(compiler, IRDualSourceBlendingConfigurationForceDisabled);
+        output = g_ir.IRCompilerAllocCompileAndLink(compiler, (entry && entry[0]) ? entry : NULL, input, &err);
+    }
     if (!output) {
         a->ret_error_code = err ? g_ir.IRErrorGetCode(err) : 0;
+        if (err) ir_log_error_text(err, a->ret_error_code, (size_t)a->dxil_len);
         status = MADEIRA_IR_COMPILE_FAILED;
         /* ml863: keep the bytecode the converter refused, so the failure can
          * be reproduced on a Mac with the same converter and the real
@@ -1974,6 +2122,27 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
     if (!lib_bytes) { status = MADEIRA_IR_NO_MEMORY; goto done; }
     need = g_ir.IRMetalLibGetBytecode(lib, lib_bytes);
     if (!need) { status = MADEIRA_IR_NO_METALLIB; goto done; }
+    /* larp26: MSC 4.0 beta 3 emits invalid use-before-def SSA in mesh shaders when
+     * components 1..3 of an @air.set_vertex_data_mesh output are computed after
+     * component 0 in the same basic block, crashing AGXCompilerCore RegAllocBase at 0x0. */
+    if (stage == IRShaderStageMesh) {
+        uint8_t *fixed = NULL; size_t fixed_len = 0; char fnote[192];
+        int frc = madeira_air_repair_ssa(lib_bytes, need, &fixed, &fixed_len, fnote, sizeof fnote);
+        if (frc == 1 && fixed && fixed_len) {
+            static uint32_t n_repaired = 0;
+            uint32_t nr = __atomic_add_fetch(&n_repaired, 1, __ATOMIC_RELAXED);
+            free(lib_bytes);
+            lib_bytes = fixed;
+            need = fixed_len;
+            a->ret_len = need;
+            if (nr <= 16 || (nr % 25) == 0)
+                dprintf(2, "[madeira-ir] mesh AIR SSA repaired (#%u): %s\n", nr, fnote);
+        } else if (frc < 0) {
+            static uint32_t n_err = 0;
+            if (__atomic_add_fetch(&n_err, 1, __ATOMIC_RELAXED) <= 8)
+                dprintf(2, "[madeira-ir] mesh AIR SSA repair skipped: %s\n", fnote);
+        }
+    }
 
     /* The converter RENAMES entry points, so the name to give Metal comes from
      * reflection rather than from what D3D called it.
@@ -2060,6 +2229,37 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
                     }
                 } else snprintf(dxc_note, sizeof dxc_note, "stage-in function synthesis failed (%u elements)", il.desc_1_0.numElements);
                 if (lib2) g_ir.IRMetalLibBinaryDestroy(lib2);
+            }
+        }
+        /* D3D12 mesh shaders: a DXIL mesh shader becomes a Metal mesh function and
+         * an amplification shader a Metal object function. The pipeline and every
+         * DispatchMesh need their thread-group sizes, and an amplification stage's
+         * payload size is the object-to-mesh payload the pipeline reserves. They
+         * travel in the fields the compute and geometry stages already use (and
+         * the shader caches already keep): tg = numthreads, gs_payload = payload
+         * bytes, gs_max = the mesh shader's maximum primitive count. */
+        if (stage == IRShaderStageMesh && g_ir.IRShaderReflectionCopyMeshInfo && g_ir.IRShaderReflectionReleaseMeshInfo) {
+            IRVersionedMSInfo msi;
+            memset(&msi, 0, sizeof msi);
+            if (g_ir.IRShaderReflectionCopyMeshInfo(refl, IRReflectionVersion_1_0, &msi)) {
+                tg[0] = msi.info_1_0.num_threads[0];
+                tg[1] = msi.info_1_0.num_threads[1];
+                tg[2] = msi.info_1_0.num_threads[2];
+                gs_max = msi.info_1_0.max_primitive_output_count;
+                gs_payload = msi.info_1_0.max_payload_size_in_bytes;
+                g_ir.IRShaderReflectionReleaseMeshInfo(&msi);
+            }
+        }
+        if (stage == IRShaderStageAmplification && g_ir.IRShaderReflectionCopyAmplificationInfo &&
+            g_ir.IRShaderReflectionReleaseAmplificationInfo) {
+            IRVersionedASInfo asi;
+            memset(&asi, 0, sizeof asi);
+            if (g_ir.IRShaderReflectionCopyAmplificationInfo(refl, IRReflectionVersion_1_0, &asi)) {
+                tg[0] = asi.info_1_0.num_threads[0];
+                tg[1] = asi.info_1_0.num_threads[1];
+                tg[2] = asi.info_1_0.num_threads[2];
+                gs_payload = asi.info_1_0.max_payload_size_in_bytes;
+                g_ir.IRShaderReflectionReleaseAmplificationInfo(&asi);
             }
         }
         if (stage == IRShaderStageGeometry && g_ir.IRShaderReflectionCopyGeometryInfo) {   /* ml927 */

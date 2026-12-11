@@ -18,7 +18,8 @@
  * environment: the converter dylib's identity, this build's stamp, the header
  * version and whether the AGS rewrite runs.
  *
- * Deliberately NOT keyed: vs_bytecode (ml1031) and the ps_* fields (ml1023).
+ * Deliberately NOT keyed: vs_bytecode (ml1031) and the ps_* fields (ml1023) -- except, since
+ * 2026-12-03, the dual-source blending bit, which the DXIL branch now reads.
  * Only the DXBC backend reads them; the DXIL branch never does. Keying on them
  * would multiply entries for one pixel shader by every vertex shader and blend
  * state it is paired with, which is exactly the duplicate work this removes. If
@@ -111,6 +112,7 @@ static inline void mad_dxc_key(const struct madeira_ir_convert_args *a,
     /* Root signature: only the fields the conversion reads, never `reserved`,
      * and a table by the CONTENT of the ranges it references (not by where
      * they sit in the caller's array). */
+    mad_dxc_hu64(&s, a->root_flags);
     mad_dxc_hu64(&s, ps ? a->num_params : 0);
     for (uint64_t i = 0; ps && i < a->num_params; i++) {
         const struct madeira_ir_root_param *p = &ps[i];
@@ -159,6 +161,9 @@ static inline void mad_dxc_key(const struct madeira_ir_convert_args *a,
     mad_dxc_hu32(&s, a->gpu_family);
     mad_dxc_hstr(&s, (const char *)(uintptr_t)a->os_version, 32);
 
+    /* 2026-12-03: the DXIL branch now reads ONE ps_* bit -- dual-source blending converts the pixel
+     * stage differently. Hashed only when set, so every other key is what it was. */
+    if (a->ps_valid && (a->ps_flags & MADEIRA_IR_PS_DUAL_SOURCE_BLEND)) mad_dxc_hu32(&s, 0x44534231u);   /* 'DSB1' */
     mad_dxc_hu32(&s, a->gs_emulation ? 1u : 0u);
     if (a->gs_emulation) {   /* ml927: only read under emulation */
         const struct madeira_ir_input_layout *L = (const struct madeira_ir_input_layout *)(uintptr_t)a->layout;

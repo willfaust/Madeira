@@ -3980,6 +3980,7 @@ enum ControlAction: Codable, Equatable, Hashable {
     case joystickArrows      // renders as a stick, posts the arrow keys
     case keyboardToggle      // raises the iOS keyboard, as in portrait
     case pad(String)         // ml1930: touch gamepad action, preserving saved layout names.
+    case captureFrame        // D3D12 next-frame render-pass capture (CAP)
 
     /// The four keys a stick drives, up/right/down/left. nil for non-sticks.
     var stickKeys: [Int32]? {
@@ -4001,6 +4002,7 @@ enum ControlAction: Codable, Equatable, Hashable {
         }
     }
     var isPad: Bool { if case .pad = self { return true }; return false }
+    var isDev: Bool { if case .captureFrame = self { return true }; return false }
     var padName: String? { if case .pad(let name) = self { return name }; return nil }
     var isPadStick: Bool { padName == "LS" || padName == "RS" }
 
@@ -4061,6 +4063,7 @@ enum ControlAction: Codable, Equatable, Hashable {
         case .joystickWASD:    return "WASD"
         case .joystickArrows:  return "↕"
         case .pad(let n):      return n
+        case .captureFrame:    return "CAP"
         case .key(let vk):     return ControlAction.keyLabel(vk)
         }
     }
@@ -4596,6 +4599,7 @@ struct TouchControlButton: View {
     @State private var dragBase: CGPoint?
     @State private var stickDir: Int = -1
     @State private var padVector = CGSize.zero
+    @State private var captureFlash = false
 
     private var solid: Bool { TouchControlStyle.isSolid(style) }
     private var diameter: CGFloat { TouchControlsModel.diameter(control) }
@@ -4682,6 +4686,12 @@ struct TouchControlButton: View {
                     .glassFace(GlassShape(circle: true, solid: solid))
             } else if control.action.isPad {
                 padFace
+            } else if control.action == .captureFrame {
+                Text(control.action.label)
+                    .font(.system(size: diameter * 0.28, weight: .semibold))
+                    .foregroundStyle(captureFlash ? .black : .cyan)
+                    .frame(width: size.width, height: size.height)
+                    .glassFace(GlassShape(circle: true, tint: captureFlash ? .cyan : Color.cyan.opacity(0.28), solid: solid))
             } else {
                 // The label is the glass's content (see glassFace), so it is drawn
                 // on top of the glass rather than blurred underneath it.
@@ -4830,6 +4840,13 @@ struct TouchControlButton: View {
             winios_pointer(0, 0, down ? 0x0008 : 0x0010, 0)   // RIGHTDOWN / RIGHTUP
         case .keyboardToggle:
             if down { MetalBackedView.toggleKeyboard() }
+        case .captureFrame:
+            if down {
+                madeira_capture_request(1)
+                LogStore.shared.log("[capture] frame capture requested from overlay CAP button")
+                captureFlash = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { captureFlash = false }
+            }
         case .none, .joystickWASD, .joystickArrows:
             break                                              // sticks drive themselves
         case .pad:
@@ -4843,7 +4860,7 @@ struct MappingPanel: View {
     let control: TouchControl
     let screen: CGSize
     @ObservedObject private var m = TouchControlsModel.shared
-    @State private var tab = 0                    // 0 keyboard, 1 controller
+    @State private var tab = 0                    // 0 keyboard, 1 controller, 2 dev
     @State private var resizeDiameter: CGFloat?
 
 
@@ -4852,6 +4869,7 @@ struct MappingPanel: View {
             HStack(spacing: 0) {
                 tabButton(0, "keyboard")
                 tabButton(1, "gamecontroller")
+                tabButton(2, "wrench.and.screwdriver")
                 Button {
                     if let i = m.index(of: control.id) { m.controls[i].locked = control.locked == true ? nil : true }
                 } label: {
@@ -4893,8 +4911,16 @@ struct MappingPanel: View {
                 .padding(.horizontal, 10)
             Rectangle().fill(.white.opacity(0.15)).frame(height: 1)
             ScrollView {
-                (tab == 0 ? AnyView(keyboardTab) : AnyView(controllerTab))
-                    .padding(10)
+                Group {
+                    if tab == 0 {
+                        keyboardTab
+                    } else if tab == 1 {
+                        controllerTab
+                    } else {
+                        devTab
+                    }
+                }
+                .padding(10)
             }
         }
         .frame(width: layout.size.width, height: layout.size.height)
@@ -4982,7 +5008,7 @@ struct MappingPanel: View {
 
     private var keyboardTab: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if GamepadInput.keyboardMouseAvailable, !control.action.isPad, control.action != .none, control.action != .keyboardToggle {
+            if GamepadInput.keyboardMouseAvailable, !control.action.isPad, !control.action.isDev, control.action != .none, control.action != .keyboardToggle {
                 bindingSection
             }
             section("Pointer, sticks & special", [
@@ -5031,6 +5057,16 @@ struct MappingPanel: View {
             // XInput names, the chips and the buttons read Start/Select.
             section("System", [("Start", .pad("Menu")), ("Select", .pad("View")),
                                ("Guide", .pad("Guide"))])
+        }
+    }
+
+    private var devTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Developer tools for Direct3D 12 sessions. CAP captures every render pass of the next frame as contact sheets in Documents/capture/.")
+                .font(.system(size: 11))
+                .foregroundStyle(.cyan.opacity(0.95))
+                .fixedSize(horizontal: false, vertical: true)
+            section("Diagnostics", [("CAP", .captureFrame)])
         }
     }
 

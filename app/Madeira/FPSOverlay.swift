@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import QuartzCore
+import os
 
 /// Frame-rate intent for the ProMotion panel. CAMetalLayer presents alone
 /// don't express one: iOS parks the display at 60Hz and only promotes on
@@ -278,16 +279,17 @@ struct FPSOverlay: View {
     /// Ring buffer of (timestamp, count) pairs, 100ms cadence, 5s window.
     @State private var samples: [(t: CFAbsoluteTime, c: UInt64)] = []
     private let bufferCapacity = 50  // 5s @ 100ms
-    /// ml606: live phys_footprint in MB, refreshed on the 250ms display tick.
+    /// ml606: live phys_footprint in MB (decimal, 1 MB = 1,000,000 bytes, as iOS and the Metal HUD
+    /// report it), refreshed on the 250ms display tick.
     @State private var memMB: Int = 0
+    /// MB the app may still take before jetsam (os_proc_available_memory), same tick.
+    @State private var leftMB: Int = 0
     @State private var thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
 
-    /// iOS jetsams this app at EXACTLY 4096MB of phys_footprint (memory:
-    /// "Jetsam = EXACTLY 4096MB"). task_info(TASK_VM_INFO) reports the very
-    /// same counter the kernel judges us on, so this is the real number and
-    /// not an approximation from resident size.
-    private static let jetsamLimitMB = 4096
-
+    /// task_info(TASK_VM_INFO).phys_footprint is the very counter the kernel judges us on, so
+    /// this is the real number and not an approximation from resident size. The limit it is
+    /// judged against differs by device (an iPhone 13 Pro: 4096 MiB; an iPhone 18 Pro: 8192 MiB,
+    /// 8.6 GB), so the headroom is the kernel's own answer (os_proc_available_memory), not a constant.
     private func readFootprintMB() -> Int {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
@@ -297,13 +299,17 @@ struct FPSOverlay: View {
             }
         }
         guard kr == KERN_SUCCESS else { return 0 }
-        return Int(info.phys_footprint / (1024 * 1024))
+        return Int(info.phys_footprint / 1_000_000)
+    }
+
+    private func readLeftMB() -> Int {
+        Int(os_proc_available_memory() / 1_000_000)
     }
 
     /// Headroom-based, because the absolute number means nothing without the
     /// ceiling: green >768MB free, yellow >384MB, orange >128MB, red below.
     private var memColor: Color {
-        let free = Self.jetsamLimitMB - memMB
+        let free = leftMB
         if memMB == 0 { return .secondary }
         if free > 768 { return .green }
         if free > 384 { return .yellow }
@@ -533,11 +539,13 @@ struct FPSOverlay: View {
 
         // 250ms display refresh — computes adaptive-window FPS
         memMB = readFootprintMB()
+        leftMB = readLeftMB()
         displayTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
             fps = computeAdaptiveFPS()
             // ml606: piggybacks on the existing tick, so it costs one extra
             // task_info per 250ms and no additional SwiftUI invalidation.
             memMB = readFootprintMB()
+            leftMB = readLeftMB()
             thermalState = ProcessInfo.processInfo.thermalState
         }
     }

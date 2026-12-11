@@ -262,9 +262,10 @@ struct mad_capbuf { obj_handle_t buf; void *cpu; UINT64 bytes; UINT w, h, bpr, p
  * already gone (prot 0) and died in the thumbnailer. */
 struct mad_device;
 static obj_handle_t mad_capbuf_alloc(struct mad_device *d, UINT64 len, void **cpu);
-static SRWLOCK g_cap_lock = SRWLOCK_INIT; static int g_cap_uav = 1, g_cap_raw; static unsigned g_cap_skipped, g_sheet_thumbs;
+static SRWLOCK g_cap_lock = SRWLOCK_INIT; static int g_cap_uav = 1, g_cap_raw, g_cap_dedup; static unsigned g_cap_skipped, g_sheet_thumbs;
+static struct { const void *rt0, *depth; unsigned n; } g_cap_seen[64]; static unsigned g_cap_nseen;
 static struct mad_capbuf *g_capbufs; static unsigned g_ncapbufs, g_capbufs_cap; static UINT64 g_cap_bytes;
-#define MAD_CAPTURE_BUDGET (384ull << 20)
+#define MAD_CAPTURE_BUDGET (96ull << 20)
 static int g_barrier_render = -1;   /* ml1098: madeira.cfg barrier-render = 1 closes render passes at barriers too */
 static int g_occlusion_visible = -1;   /* ml1103: madeira.cfg occlusion-visible = 1 answers every occlusion query "fully visible" (diagnostic, Astra) */
 /* ml1106: TARGETED DRAW CAPTURE. madeira.cfg capture-ps = <pixel shader entry>:
@@ -273,6 +274,12 @@ static int g_occlusion_visible = -1;   /* ml1103: madeira.cfg occlusion-visible 
  * texture the pixel stage samples) and their resolved argument tables logged
  * range by range. Answers "bad source or bad composite" for one draw. */
 static char g_capture_ps[512]; static int g_capture_ps_loaded, g_capture_ps_shots, g_dump_tables;   /* ml1152: a comma list */
+static int g_mp_dir_d, g_mp_ind_d, g_mp_dir_c, g_mp_ind_c, g_mp_ped_d, g_mp_ped_c, g_mp_ped_c_win, g_mp_args_dumped, g_mp_shot;   /* CAP-only mesh-probe counters */
+static UINT64 g_mp_win_psos[8]; static int g_mp_win_pso_cnt[8], g_mp_win_npso;
+static UINT64 g_mp_cell_psos[8]; static int g_mp_cell_pso_cnt[8], g_mp_cell_npso;
+struct mad_mp_cs { UINT64 u1_va, cs_hash; UINT cs_len, tg[3], gx; int is_ind; };
+static struct mad_mp_cs g_mp_cs[64];
+static unsigned g_mp_cs_n;
 /* ml1141: TARGETED DISPATCH CAPTURE, the compute twin of the above. madeira.cfg
  * capture-cs = <compute entry name> (capture-cs-indirect = 1 keeps only indirect
  * dispatches, capture-cs-max = N, default 12): during a CAP frame the first N
@@ -395,7 +402,9 @@ struct mad_device {
     /* ml880: one residency set on the queue holds every buffer and texture
      * ever created; committed before the next submission whenever it grew.
      * The 256-per-draw useResource lists stay as a belt for older systems. */
-    obj_handle_t resset; LONG resset_dirty;
+    SRWLOCK resset_lock;
+    obj_handle_t resset; LONG resset_dirty; LONG resset_removed; LONG resset_force; DWORD resset_rm_tick;
+    volatile LONG64 resset_gen;
     /* Unset root descriptors used to hand the shader address 0 (+ offset),
      * which was a GPU page fault that killed the whole queue. They now point
      * at 64 KB of zeros instead. */
@@ -442,7 +451,8 @@ struct mad_device {
     obj_handle_t enc_fence;
     LONG f5_nonrender;   /* ml1118: a compute/blit encoder ended since the last vertex-stage render wait */
     CRITICAL_SECTION fence_lock;
-    struct mad_fence_job { UINT64 serial; ID3D12Fence *fence; UINT64 value; obj_handle_t cbs[16]; unsigned ncbs; } *fence_jobs;
+#define MAD_QUEUE_PENDING_MAX 64
+    struct mad_fence_job { UINT64 serial; ID3D12Fence *fence; UINT64 value; obj_handle_t cbs[MAD_QUEUE_PENDING_MAX]; unsigned ncbs; } *fence_jobs;
     unsigned nfence_jobs, fence_jobs_cap;
     HANDLE fence_wake, fence_thread;
     volatile LONG fence_quit;   /* ml1064: device teardown stops the worker */
@@ -463,7 +473,7 @@ struct mad_device {
     struct mad_texheap { obj_handle_t heap; UINT64 size; struct mad_hblk { UINT64 off, size; } *fl; unsigned nfl, fl_cap; } *theaps;
     unsigned ntheaps, theaps_cap;
     struct mad_hret { unsigned heap; UINT64 off, size, serial; } *hret; unsigned nhret, hret_cap;
-    struct mad_mhret { obj_handle_t heap; UINT64 serial; void *mem; } *mhret; unsigned nmhret, mhret_cap;   /* ml1148: Metal heaps waiting for the GPU */
+    struct mad_mhret { obj_handle_t heap; obj_handle_t buf; UINT64 serial; LONG64 resset_gen; void *mem; } *mhret; unsigned nmhret, mhret_cap;   /* ml1148: Metal heaps & ml1154 buffers waiting for the GPU */
     struct { UINT32 value[4]; obj_handle_t buf; } fillpat[32]; unsigned nfillpat; SRWLOCK fillpat_lock;   /* ml1151: exact UAV clear patterns (a 16-byte period) */
     obj_handle_t k_lib, k_tind_pso, k_ring; UINT64 k_ring_pos; int k_state; SRWLOCK k_lock;   /* madeira-bcd: helper kernels (mad_kernels.metal) */
     obj_handle_t k_probe_pso; unsigned char *k_ring_cpu;   /* madeira-bcd: indirect-argument probes */
@@ -472,12 +482,35 @@ struct mad_device {
     obj_handle_t clr_vs, clr_fs[4], clr_dss[4]; int clr_state; SRWLOCK clr_lock;
     struct { UINT64 key; obj_handle_t pso; } clr_pso[32]; unsigned nclr_pso;
     LONG64 hp_live_bytes, hp_total_bytes; LONG hp_textures, hp_fallbacks;
+    /* DXR Tier 1.1 inline RayQuery (MTLAccelerationStructure) */
+    CRITICAL_SECTION rt_lock;
+    struct mad_as_entry {
+        UINT64 gpu_va;           /* 0 = empty, 1 = tombstone */
+        UINT64 d3d_size;         /* D3D12 byte footprint in the app's RT buffer for overlap eviction */
+        obj_handle_t mtl_as;     /* id<MTLAccelerationStructure> */
+        UINT64 mtl_size;
+        UINT64 gpu_res_id;       /* [mtl_as gpuResourceID]._impl */
+        obj_handle_t conv_buf;   /* TLAS converted indirect instance descs + contrib array */
+        UINT64 conv_cap;
+        UINT64 conv_gpu;
+        UINT64 contrib_va;
+        UINT32 is_tlas, updatable, num_descs, post_slot;
+    } *rt_as;
+    unsigned rt_as_cap, rt_as_live, rt_as_used;
+    struct mad_rt_retire { obj_handle_t obj; UINT64 serial; } *rt_retired;
+    unsigned nrt_retired, rt_retired_cap;
+    obj_handle_t rt_post_buf; UINT64 *rt_post_cpu; unsigned rt_post_next;
+    int rt_supported;
 };
+static volatile LONG g_rt_prebuilds, g_rt_prebuilds_tlas, g_rt_prebuild_tlas_max, g_rt_builds_blas, g_rt_builds_tlas, g_rt_updates, g_rt_copies, g_rt_compacts, g_rt_srvs, g_rt_as_live, g_rt_fails, g_rt_evicts, g_rt_shrinks;
+static volatile LONG64 g_rt_tlas_insts;
+static volatile LONG64 g_rt_as_bytes;
 static LONG g_tview_live, g_tview_made, g_xview_live;   /* ml1126 */
 static LONG g_resolve_locked, g_resolve_miss;   /* ml1132: address lookups that took live_lock */
 static LONG g_res_added, g_res_removed, g_tess_psos, g_tess_draws, g_tess_built, g_tess_drawn, g_tess_nonidx;
 static LONG g_dtess_drawn, g_dtess_bad_cps, g_dtess_ind_drawn;   /* DXIL tessellation through the converter's emulation (madeira-bcd: indirect draws) */
 static LONG g_gs_built, g_gs_drawn;   /* ml1147 */
+static LONG g_mesh_drawn, g_mesh_skipped;   /* D3D12 mesh shaders: dispatches encoded, and skipped (no Metal pipeline, or a mismatched pipeline) */
 static LONG g_vis_begun, g_vis_resolved, g_vis_nonzero, g_vis_restarts;   /* ml1088 */
 static LONG g_srv_clamped; static float g_srv_clamp_max;   /* ml1089 */
 static LONG g_zero_inst;   /* ml1094 */
@@ -515,6 +548,10 @@ static volatile LONG64 g_reserved_live_bytes; static volatile LONG g_reserved_li
  * (heapTextureSizeAndAlign, so page rounding shows), the argument ring chunks
  * (64 KB each, pooled and never freed), and the frees still waiting for the GPU. */
 static volatile LONG64 g_sa_tex_bytes, g_sa_tex_logical, g_mheap_bytes; static volatile LONG g_sa_tex_n, g_ring_chunks;
+/* 2026-11-25 mem-step: the 64 MB heaps sparse pages map onto (XCL's tile pools, UMA zero copy) were in no
+ * counter -- "the rest" of metal-gap -- and their frees were taken off g_mheap_bytes, which never had them */
+static volatile LONG64 g_sparse_heap_bytes;
+static void mad_mem_step(const char *what);
 static int mad_upload_swap_on(void);
 static volatile LONG64 g_lib_bytes; static volatile LONG g_lib_count;   /* ml1060: metallib bytes handed to newLibrary */
 static int g_lzlib = -1;   /* madeira-bcd pso-lazy-libs, see mad_lzlib_on */
@@ -523,9 +560,11 @@ static void mad_acct(struct mad_resource *r, unsigned cat, UINT64 bytes, int sig
 static void mad_acct_report(void);
 static void mad_resident(struct mad_device *d, obj_handle_t h) {
     if (!d || !h || !d->resset) return;
+    AcquireSRWLockExclusive(&d->resset_lock);
     MTLResidencySet_addAllocation(d->resset, h);
+    d->resset_dirty = 1;
+    ReleaseSRWLockExclusive(&d->resset_lock);
     InterlockedIncrement(&g_res_added);
-    InterlockedExchange(&d->resset_dirty, 1);
 }
 /* ml1050: the set retains its members and nothing ever left it, so every
  * resource and view the application destroyed stayed allocated: GPU memory
@@ -534,9 +573,52 @@ static void mad_resident(struct mad_device *d, obj_handle_t h) {
  * the next command buffer. */
 static void mad_unresident(struct mad_device *d, obj_handle_t h) {
     if (!d || !h || !d->resset) return;
+    AcquireSRWLockExclusive(&d->resset_lock);
     MTLResidencySet_removeAllocation(d->resset, h);
+    d->resset_removed++;
+    ReleaseSRWLockExclusive(&d->resset_lock);
     InterlockedIncrement(&g_res_removed);
-    InterlockedExchange(&d->resset_dirty, 1);
+}
+/* ml1154: removing a file-backed no-copy buffer must commit the residency set
+ * promptly and return the pre-commit generation so mad_mheap_reclaim never
+ * VirtualFrees the swap-backed pages while Metal/IOAccelerator still wires them. */
+static LONG64 mad_unresident_swap(struct mad_device *d, obj_handle_t h) {
+    LONG64 gen;
+    if (!d || !h || !d->resset) return -1;
+    AcquireSRWLockExclusive(&d->resset_lock);
+    MTLResidencySet_removeAllocation(d->resset, h);
+    d->resset_removed++;
+    d->resset_force = 1;
+    gen = d->resset_gen;
+    ReleaseSRWLockExclusive(&d->resset_lock);
+    InterlockedIncrement(&g_res_removed);
+    return gen;
+}
+static DWORD mad_tick_ms(void);
+static void mad_resset_commit(struct mad_device *d) {
+    LONG added, removed, forced; DWORD now;
+    if (!d || !d->resset) return;
+    AcquireSRWLockExclusive(&d->resset_lock);
+    added = d->resset_dirty;
+    forced = d->resset_force;
+    removed = d->resset_removed;
+    if (!added && !forced) {
+        if (removed <= 0) { ReleaseSRWLockExclusive(&d->resset_lock); return; }
+        now = mad_tick_ms();
+        if (removed < 64 && d->resset_rm_tick && (DWORD)(now - d->resset_rm_tick) < 500u) {
+            ReleaseSRWLockExclusive(&d->resset_lock);
+            return;
+        }
+    } else {
+        now = mad_tick_ms();
+    }
+    d->resset_dirty = 0;
+    d->resset_force = 0;
+    d->resset_removed = 0;
+    d->resset_rm_tick = now ? now : 1;
+    MTLResidencySet_commit(d->resset);
+    InterlockedIncrement64(&d->resset_gen);
+    ReleaseSRWLockExclusive(&d->resset_lock);
 }
 
 /* Growable arrays. The fixed tables of the cube era (16 samplers, 16 views,
@@ -712,6 +794,10 @@ static UINT64 mad_tick_freq(void) {
     }
     return g_es_freq;
 }
+/* madeira-bcd (thebcd69/bcd-games, commit c3e6e1bb / build 657, The Last of Us Part I):
+ * milliseconds from cntvct_el0 without trapping 0x7ffe0320 (GetTickCount). */
+static DWORD mad_tick_ms(void) { return (DWORD)(mad_tick() * 1000 / mad_tick_freq()); }
+static ULONGLONG mad_tick_ms64(void) { return (mad_tick() * 1000) / mad_tick_freq(); }
 /* madeira-bcd ENCODE-BATCH (madeira.cfg encode-batch, default 1; = 0 turns it
  * off). Every draw handed its command chain to Metal in an encodeCommands call
  * of its own, and every encoder its fence wait and its fence update in two
@@ -1068,12 +1154,48 @@ static LONG g_perf_ecl, g_perf_signals, g_perf_waits, g_perf_polls, g_perf_qwait
 #define MAD_SKIP(e_) (mad_skip_at(__LINE__), (e_)->skipped++)
 static void mad_pso_time_report(const char *why);
 static void mad_tvs_report(void);   /* typed-view-shadow */
+static struct { UINT64 id; UINT len; int banned; LONG n; } g_skip_cs[64];
+static SRWLOCK g_skip_cs_lock = SRWLOCK_INIT;
+static void mad_skip_cs_note(UINT64 id, UINT len, int banned) {
+    unsigned i;
+    AcquireSRWLockExclusive(&g_skip_cs_lock);
+    for (i = 0; i < 64; i++) {
+        if (g_skip_cs[i].n && g_skip_cs[i].id == id && g_skip_cs[i].banned == banned) {
+            g_skip_cs[i].n++;
+            ReleaseSRWLockExclusive(&g_skip_cs_lock);
+            return;
+        }
+        if (!g_skip_cs[i].n) {
+            g_skip_cs[i].id = id; g_skip_cs[i].len = len; g_skip_cs[i].banned = banned; g_skip_cs[i].n = 1;
+            ReleaseSRWLockExclusive(&g_skip_cs_lock);
+            return;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_skip_cs_lock);
+}
 static void mad_skip_report(void) {
     char buf[1400]; int n = 0; unsigned i;
     mad_pso_time_report("periodic");   /* madeira-bcd */
     for (i = 0; i < 48 && g_skip_line[i].line; i++)
         n += snprintf(buf + n, sizeof buf - n, " L%ld=%ld", g_skip_line[i].line, g_skip_line[i].n);
     d3d12_log("[madeira-d3d12] ml1049 skips by site (cumulative):%s\n", n ? buf : " none");
+    {   /* top skipped compute pipelines (hg_banned vs pso-async) */
+        struct { UINT64 id; UINT len; int banned; LONG n; } snap[64];
+        unsigned cnt = 0, j;
+        AcquireSRWLockShared(&g_skip_cs_lock);
+        for (i = 0; i < 64 && g_skip_cs[i].n; i++) { snap[cnt].id = g_skip_cs[i].id; snap[cnt].len = g_skip_cs[i].len; snap[cnt].banned = g_skip_cs[i].banned; snap[cnt].n = g_skip_cs[i].n; cnt++; }
+        ReleaseSRWLockShared(&g_skip_cs_lock);
+        for (i = 0; i < cnt; i++) for (j = i + 1; j < cnt; j++)
+            if (snap[j].n > snap[i].n) { typeof(snap[0]) t = snap[i]; snap[i] = snap[j]; snap[j] = t; }
+        if (cnt) {
+            int m = 0;
+            for (i = 0; i < cnt && i < 12 && m < (int)sizeof buf - 64; i++)
+                m += snprintf(buf + m, sizeof buf - m, " %016llx(%s,%uKB)=%ld",
+                              (unsigned long long)snap[i].id, snap[i].banned ? "ban" : "q",
+                              (snap[i].len + 512) >> 10, (long)snap[i].n);
+            d3d12_log("[madeira-d3d12] ml1049 top skipped CS (%u distinct):%s\n", cnt, buf);
+        }
+    }
     for (i = 0; i < 32 && g_skip_why[i].why; i++)
         d3d12_log("[madeira-d3d12] ml1049 bind failure x%ld: %s\n", g_skip_why[i].n, g_skip_why[i].why);
     d3d12_log("[madeira-d3d12] ml1049 command buffers: %ld retired, %ld ENDED IN ERROR; null CBVs bound to zeros %ld; "
@@ -1088,6 +1210,8 @@ static void mad_skip_report(void) {
               "%ld draws dropped, %ld drawn (%ld non-indexed); ml1147 DXBC geometry: %ld mesh pipelines, %ld draws; DXIL tessellation: %ld drawn (%ld indirect)\n",
               g_res_added, g_res_removed, g_res_added - g_res_removed, g_tess_psos, g_tess_built,
               g_tess_draws, g_tess_drawn, g_tess_nonidx, g_gs_built, g_gs_drawn, g_dtess_drawn, g_dtess_ind_drawn);   /* ml1083, ml1147, madeira-bcd */
+    if (g_mesh_drawn || g_mesh_skipped)
+        d3d12_log("[madeira-d3d12] mesh shaders: %ld dispatches drawn, %ld skipped\n", g_mesh_drawn, g_mesh_skipped);
     d3d12_log("[madeira-d3d12] ml1126 views: %ld typed-buffer views live (%ld made; kept OUT of the residency set, their buffer is in it), %ld texture views live\n",
               g_tview_live, g_tview_made, g_xview_live);
     mad_tvs_report();   /* typed-view-shadow */
@@ -1100,6 +1224,22 @@ static void mad_queue_revive(struct mad_device *d);
 struct mad_list; struct mad_queue;
 static void mad_list_rings_rewind(struct mad_list *l);
 static struct mad_device *g_hp_dev;   /* ml1072: the device whose heaps the report describes */
+/* 2026-11-25 mem-step: jetsam kills can come in bursts (e.g. 6.4 -> 8.2 GB in under 0.5 s, faster
+ * than any 250 ms footprint sample), so the Metal side logs itself: every 128 MB its allocations grow,
+ * one line with what they are and what was made last. A drop of 256 MB lowers the mark again. */
+static void mad_mem_step(const char *what) {
+    static volatile LONG64 mark = -1;
+    LONG64 sa = g_sa_tex_bytes, theaps = g_hp_dev ? (LONG64)g_hp_dev->hp_total_bytes : 0, mheaps = g_mheap_bytes;
+    LONG64 sparse = g_sparse_heap_bytes, bufs = g_cat_bytes[MAD_CAT_BUF_PRIVATE] + g_cat_bytes[MAD_CAT_BUF_SHARED];
+    LONG64 tot = sa + theaps + mheaps + sparse + bufs, m = mark;
+    if (m < 0 || tot < m - (256ll << 20)) { InterlockedCompareExchange64(&mark, tot, m); return; }
+    if (tot < m + (128ll << 20) || InterlockedCompareExchange64(&mark, tot, m) != m) return;
+    d3d12_log("[madeira-d3d12] mem-step: Metal allocations %lld MB (+%lld) = standalone textures %lld + texture heaps %lld + "
+              "application heaps %lld + tile heaps %lld + buffers %lld; Metal says %lld MB; last: %s\n",
+              (long long)(tot / 1000000), (long long)((tot - m) / 1000000), (long long)(sa / 1000000), (long long)(theaps / 1000000),
+              (long long)(mheaps / 1000000), (long long)(sparse / 1000000), (long long)(bufs / 1000000),
+              g_hp_dev ? (long long)(MTLDevice_currentAllocatedSize(g_hp_dev->mtl_device) / 1000000) : -1ll, what);   /* decimal MB */
+}
 static void mad_acct_report(void) {
     char line[700]; int n = 0; unsigned c; LONG64 tot = 0;
     for (c = 0; c < MAD_CAT_N; c++) {
@@ -1125,6 +1265,13 @@ static void mad_acct_report(void) {
         d3d12_log("[madeira-d3d12] pso-lazy-libs: %ld pipelines let their libraries go at creation (%ld kept them), %ld read "
                   "them back at first use (%ld failed)\n", (long)g_lzlib_dropped, (long)g_lzlib_kept, (long)g_lzlib_restored,
                   (long)g_lzlib_failed);
+    if (g_rt_prebuilds || g_rt_builds_blas || g_rt_builds_tlas)
+        d3d12_log("[madeira-rt] prebuilds=%ld (tlas=%ld max_descs=%ld) blas=%ld tlas=%ld (insts=%lld) updates=%ld copies=%ld compacts=%ld srvs=%ld fails=%ld evicts=%ld shrinks=%ld live=%ld (%lld MB)\n",
+                  (long)g_rt_prebuilds, (long)g_rt_prebuilds_tlas, (long)g_rt_prebuild_tlas_max,
+                  (long)g_rt_builds_blas, (long)g_rt_builds_tlas, (long long)g_rt_tlas_insts,
+                  (long)g_rt_updates, (long)g_rt_copies, (long)g_rt_compacts, (long)g_rt_srvs,
+                  (long)g_rt_fails, (long)g_rt_evicts, (long)g_rt_shrinks,
+                  (long)g_rt_as_live, (long long)(g_rt_as_bytes >> 20));
 }
 static void mad_smpdesc_put(UINT64 id, UINT filter, UINT au, UINT av, UINT aw, UINT aniso, UINT cmp, UINT border,
                             float minlod, float maxlod, float bias) {   /* madeira-bcd: see g_smpdesc */
@@ -1174,6 +1321,7 @@ struct mad_resource {
     const IID *iid;
     const char *name;
     struct mad_memheap *placed_heap;   /* ml1145: set when the storage IS the heap's, at the placement offset */
+    int placed_shared;                 /* uma-alias: placed inside a Shared Metal heap */
     UINT64 placed_off, placed_size;    /* madeira-bcd: where in that heap, and how much Metal took */
     unsigned serial;                   /* madeira-bcd: creation number, names a resource in capture / alias logs */
     void *own_mem;                     /* ml1154: our VirtualAlloc'd storage behind a CPU-visible buffer */
@@ -1219,6 +1367,10 @@ struct mad_resource {
     struct mad_xview { UINT type, lvl0, nlvl, sl0, nsl, pf, swz; obj_handle_t tex; UINT64 id; } *xview;
     unsigned nxview, xview_cap;
     UINT64 reserved_bytes;   /* d3d12-tiled-resources: created by CreateReservedResource (fully backed), its tiles x 64 KB */
+    struct mad_memheap *ext_heap;   /* placed in an OpenExistingHeapFromAddress heap: its storage is that memory (a reference) */
+    int sparse;                     /* d3d12-sparse-buffers: a reserved buffer, a Metal 4 placement-sparse buffer of 64 KB pages */
+    int sparse_tex;                 /* d3d12-sparse-textures: a reserved TEXTURE, a Metal 4 placement-sparse texture of 64 KB tiles */
+    unsigned sp_tw, sp_th, sp_td, sp_tail_mip; UINT64 sp_tail_bytes;   /* its tile shape, first mip in the packed tail, tail bytes a slice */
     UINT64 metal_bytes;      /* madeira-bcd metal-gap: a standalone texture, as Metal sizes it (0 = not counted) */
 };
 /* srv_res / uav_res membership, O(1) through the resource's slot (the linear
@@ -1252,6 +1404,38 @@ static void mad_view_list_del(struct mad_device *d, int uav, struct mad_resource
 DEFINE_GUID(IID_IMTLDXGIDevice, 0x6bfa1657, 0x9cb1, 0x471a, 0xa4, 0xfb, 0x7c, 0xac, 0xf8, 0xa8, 0x12, 0x07);
 /* ml1300: not in the toolchain's d3d12.h (it ends at List7); value from Microsoft's DirectX-Headers d3d12.idl */
 DEFINE_GUID(IID_ID3D12GraphicsCommandList8, 0xee936ef9, 0x599d, 0x4d28, 0x93, 0x8e, 0x23, 0xc4, 0xad, 0x05, 0xce, 0x51);
+/* ID3D12Device11 and ID3D12CommandQueue1: not in the toolchain's d3d12.h either (its
+ * device ends at Device10); IIDs and layouts from Microsoft's DirectX-Headers d3d12.idl.
+ * An Xbox title under XCL asks for Device11 (the console BVH builder takes one) while
+ * setting up its queues. Each is the same object with a longer slot table. */
+DEFINE_GUID(IID_ID3D12Device11, 0x5405c344, 0xd457, 0x444e, 0xb4, 0xdd, 0x23, 0x66, 0xe4, 0x5a, 0xee, 0x39);
+DEFINE_GUID(IID_ID3D12CommandQueue1, 0x3a3c3165, 0x0ee7, 0x4b8e, 0xa0, 0xaf, 0x63, 0x56, 0xb4, 0xc3, 0xbb, 0xb9);
+DEFINE_GUID(IID_ID3D12Device12, 0x5af5c532, 0x4c91, 0x4cd0, 0xb5, 0x41, 0x15, 0xa4, 0x05, 0x39, 0x5f, 0xc5);
+DEFINE_GUID(IID_ID3D12Device13, 0x14eecffc, 0x4df8, 0x40f7, 0xa1, 0x18, 0x5c, 0x81, 0x6f, 0x45, 0x69, 0x5e);
+struct mad_sampler_desc2 {   /* D3D12_SAMPLER_DESC2 */
+    D3D12_FILTER Filter;
+    D3D12_TEXTURE_ADDRESS_MODE AddressU, AddressV, AddressW;
+    FLOAT MipLODBias;
+    UINT MaxAnisotropy;
+    D3D12_COMPARISON_FUNC ComparisonFunc;
+    union { FLOAT FloatBorderColor[4]; UINT UintBorderColor[4]; };
+    FLOAT MinLOD, MaxLOD;
+    UINT Flags;   /* D3D12_SAMPLER_FLAG_UINT_BORDER_COLOR 0x1, _NON_NORMALIZED_COORDINATES 0x2 */
+};
+static struct {   /* Device11..13: the Device10 table, then one slot each */
+    ID3D12Device10Vtbl v;
+    void (STDMETHODCALLTYPE *CreateSampler2)(ID3D12Device10 *, const struct mad_sampler_desc2 *, D3D12_CPU_DESCRIPTOR_HANDLE);
+    D3D12_RESOURCE_ALLOCATION_INFO *(STDMETHODCALLTYPE *GetResourceAllocationInfo3)(ID3D12Device10 *, D3D12_RESOURCE_ALLOCATION_INFO *,
+        UINT, UINT, const D3D12_RESOURCE_DESC1 *, const UINT32 *, const DXGI_FORMAT *const *, D3D12_RESOURCE_ALLOCATION_INFO1 *);
+    HRESULT (STDMETHODCALLTYPE *OpenExistingHeapFromAddress1)(ID3D12Device10 *, const void *, SIZE_T, REFIID, void **);
+} g_device11_vtbl;
+static struct {
+    ID3D12CommandQueueVtbl v;
+    HRESULT (STDMETHODCALLTYPE *SetProcessPriority)(ID3D12CommandQueue *, UINT);
+    HRESULT (STDMETHODCALLTYPE *GetProcessPriority)(ID3D12CommandQueue *, UINT *);
+    HRESULT (STDMETHODCALLTYPE *SetGlobalPriority)(ID3D12CommandQueue *, UINT);
+    HRESULT (STDMETHODCALLTYPE *GetGlobalPriority)(ID3D12CommandQueue *, UINT *);
+} g_queue1_vtbl;
 
 #define MAD_ROOT_PARAM_MAX 32
 #define MAD_ROOT_RANGE_MAX 32        /* ml1009: the OLD fixed cap; now only a log reference */
@@ -1274,6 +1458,7 @@ struct mad_rootsig {
      * names), so a bigger fixed guess would only move the wall. */
     struct madeira_ir_root_range *ranges;
     UINT nparams, nranges;
+    UINT32 flags;               /* D3D12_ROOT_SIGNATURE_FLAGS (RTS0+20): SM 6.6 DIRECTLY_INDEXED, IA, Deny* */
     struct madeira_ir_static_sampler samplers[32];
     UINT nsamplers;
     /* ml923: the converter reserves one implicit descriptor-table slot at the
@@ -1317,8 +1502,15 @@ struct mad_pso {
     UINT64 vs_hash;                /* madeira-bcd skin-check: FNV-1a of the VS bytecode (0 unless skin-check is on) */
     char *il_tag; int il_int;      /* madeira-bcd skin-check-trace: the input layout in short; il_int: an integer element (blend indices) */
     LONG first_used; LONG64 born_present; DWORD born_tick;   /* madeira-bcd: pso-first-use */
+    UINT64 hg_id; LONG hg_seen; int hg_banned;   /* 2026-12-05 gpu-hang-guard: id from the stages' DXIL digests, first bind seen, banned by an earlier hang */
     SRWLOCK rlock;                                  /* serialises this pipeline's lazy build (zero = SRWLOCK_INIT) */
     volatile LONG async_q;                          /* pso-async: handed to the background builders */
+    volatile LONG pa_hits;                          /* pso-async: skip count while waiting (hottest-first compile priority) */
+    volatile LONG pa_direct;                        /* pso-async: seen in a direct Dispatch() (fullscreen lighting/geometry priority) */
+    volatile LONG pa_active;                        /* pso-async: seen in an ExecuteIndirect(Dispatch) with non-zero workgroups */
+    volatile LONG pa_groups;                        /* pso-async: max observed indirect workgroup count (gx*gy*gz) */
+    volatile DWORD pa_probe_tick;                   /* pso-async: last tick indirect args were blitted for active detection */
+    volatile LONG arch_missed;                      /* pso-async: inline PipelineArchive probe missed (compile in background) */
     /* madeira-bcd pso-lazy-libs: lz = the stage libraries were dropped once the
      * pipeline was created and come back from the shader cache under these keys
      * at its first draw (mad_lzlib_restore); lz_has_ps never changes after creation */
@@ -1361,6 +1553,17 @@ struct mad_pso {
     struct madeira_ir_air_range *ps_air;
     struct mad_tess *tess;                          /* ml1083: hull/domain as an object/mesh pipeline, NULL if not built */
     struct mad_tess *tess_strip;                    /* ml1147b: a DXBC geometry pipeline's STRIP-topology variant */
+    /* D3D12 mesh shaders: a pipeline made of a mesh shader, an optional
+     * amplification shader and a pixel shader runs as a Metal mesh pipeline
+     * (rps; 0 = a placeholder whose dispatches are skipped). The converter turns
+     * the mesh shader into the mesh function and the amplification shader into
+     * the object function; their numthreads are the thread-group sizes every
+     * DispatchMesh passes to Metal. */
+    int mesh, has_as;
+    UINT8 mesh_fb_mode;                             /* 0 = direct, 1..4 = AGX-crash fallback, 5 = AIR varying packer */
+    obj_handle_t ms_lib, ms_fn, as_lib, as_fn;
+    UINT ms_tg[3], as_tg[3], as_payload;
+    char ms_name[64], as_name[64];
 };
 
 /* ml1083: TESSELLATION.
@@ -1475,6 +1678,7 @@ static void mad_mheap_reclaim(struct mad_device *d, int all);   /* ml1148 */
 struct mad_rootsig;
 static UINT mad_root_layout(const struct mad_rootsig *rs, UINT offsets[32]);
 static int mad_tiled_on(void);   /* d3d12-tiled-resources (opt-in), see TILED RESOURCES */
+static int mad_sparse_tex_on(struct mad_device *d);   /* d3d12-sparse-textures (opt-in), see mad_sparse_ok */
 
 static HRESULT mad_creation_failure(struct mad_device *d, const char *what) {
     if (d && !d->device_lost && MTLDevice_recommendedMaxWorkingSetSize(d->mtl_device) == 0) {
@@ -1598,7 +1802,9 @@ static ULONG mad_release(struct mad_obj *o) {
  * A completed value plus a list of waiters. The design requires immediate
  * completion, multiple waiters and late registration all to work: registering
  * for a value already reached must signal at once rather than wait forever. */
-#define MAD_FENCE_WAITERS 16
+/* 2026-12-05: 16 -> 256. Heavy multi-queue titles can exceed 16 SetEventOnCompletion waits on one fence
+ * while its queues stalled at the world entry; the 17th got E_OUTOFMEMORY and the title crashed on it. */
+#define MAD_FENCE_WAITERS 256
 struct mad_fence {
     ID3D12FenceVtbl *vtbl;
     LONG refs;
@@ -1809,7 +2015,17 @@ static HRESULT STDMETHODCALLTYPE fence_SetEventOnCompletion(ID3D12Fence *This, U
         f->waiters[f->nwaiters].event = event;
         f->nwaiters++;
     } else {
+        static LONG said;
         hr = E_OUTOFMEMORY;
+        if (InterlockedIncrement(&said) <= 8)
+            d3d12_log("[madeira-d3d12] SetEventOnCompletion(%llu): %u waits already registered on fence %p (at %llu): refused\n",
+                      (unsigned long long)value, f->nwaiters, (void *)f, (unsigned long long)f->value);
+    }
+    if (hr == S_OK && f->nwaiters >= 32 && !(f->nwaiters & (f->nwaiters - 1))) {
+        static LONG said_many;
+        if (InterlockedIncrement(&said_many) <= 16)
+            d3d12_log("[madeira-d3d12] fence %p: %u SetEventOnCompletion waits registered (at %llu, newest for %llu): its signals are not coming\n",
+                      (void *)f, f->nwaiters, (unsigned long long)f->value, (unsigned long long)value);
     }
     LeaveCriticalSection(&f->lock);
     return hr;
@@ -1884,6 +2100,20 @@ enum mad_ck {
     MC_CBV_LATCH,   /* madeira-bcd static-cbv: a table's constant-buffer descriptors as they were when a draw was recorded */
     MC_DISCARD,     /* madeira-bcd rp-discard: a DiscardResource (u.discard); the replay only notes it */
     MC_WBI,         /* write-buffer-immediate: one WriteBufferImmediate value (u.wbi), written by a 4-byte blit copy */
+    MC_DISPATCH_MESH,            /* DispatchMesh on a mesh pipeline: u.dispatch holds the thread-group counts */
+    MC_DISPATCH_MESH_INDIRECT,   /* ExecuteIndirect with DISPATCH_MESH arguments: u.ind, one record per command */
+    MC_RT_BUILD,                 /* DXR 1.1 BuildRaytracingAccelerationStructure */
+    MC_RT_COPY,                  /* DXR 1.1 CopyRaytracingAccelerationStructure */
+    MC_RT_POSTBUILD,             /* DXR 1.1 EmitRaytracingAccelerationStructurePostbuildInfo */
+};
+struct mad_rt_geom_rec {
+    UINT64 vb_va, vb_stride, ib_va, xform_va;
+    UINT32 vfmt, vcnt, ifmt, icnt, flags;
+};
+struct mad_rt_build_rec {
+    UINT64 dst_va, src_va, scratch_va, inst_va, post_va;
+    UINT32 is_tlas, build_flags, num_descs, has_post;
+    struct mad_rt_geom_rec geoms[];
 };
 struct mad_cmd {
     enum mad_ck kind;
@@ -1912,13 +2142,16 @@ struct mad_cmd {
         struct { struct mad_resource *dst, *src; UINT dlevel, dslice, slevel, sslice; UINT w, h, d; UINT dx, dy, dz, sx, sy, sz; UINT dplane, splane; } tt;
         struct { UINT x, y, z; } dispatch;
         struct { struct mad_resource *args; UINT64 off; UINT count; UINT stride; struct mad_resource *cnt; UINT64 cnt_off; } ind;
-        struct { struct mad_resource *res; UINT64 off, len; UINT8 byte; obj_handle_t pattern; } fill;   /* ml1151: pattern = exact 32-bit source */
-        struct { struct mad_resource *res; UINT level, sl0, nsl, bpp; obj_handle_t pattern; } filltex;   /* MC_FILL_TEX: mip, slices, texel size */
+        struct { struct mad_resource *res; UINT64 off, len; UINT8 byte, oneoff; obj_handle_t pattern; UINT32 per[4]; } fill;   /* ml1151: pattern = exact 32-bit source; madeira-bcd: oneoff = cache full, per = 16-byte period */
+        struct { struct mad_resource *res; UINT level, sl0, nsl, bpp; obj_handle_t pattern; UINT32 per[4]; UINT8 oneoff; } filltex;   /* MC_FILL_TEX: mip, slices, texel size; oneoff as above */
         struct { float rgba[4]; } blend;
         struct { struct mad_queryheap *heap; UINT type, index, count; struct mad_resource *dst; UINT64 off; } query;   /* ml1088 */
         struct { UINT bp, index, data, n; UINT64 va; } latch;   /* madeira-bcd static-cbv: bind point (0 graphics, 1 compute), parameter, descriptors in cdata */
         struct { struct mad_resource *res; UINT whole; } discard;   /* madeira-bcd rp-discard: whole = every subresource, no rectangles */
         struct { struct mad_resource *res; UINT64 off; UINT32 value; UINT32 mode; } wbi;   /* write-buffer-immediate */
+        struct mad_rt_build_rec *rt_build;
+        struct { UINT64 dst_va, src_va; UINT32 mode; } rt_copy;
+        struct { UINT64 src_va, post_va; } rt_post;
     } u;
 };
 
@@ -1959,6 +2192,7 @@ struct mad_list {
      * the last latch per parameter (its table and cdata offset + 1) */
     struct mad_rootsig *rec_rs[2]; UINT64 rec_tab[2][MAD_ROOT_PARAM_MAX]; struct mad_heap *rec_heap;
     UINT64 lat_va[2][MAD_ROOT_PARAM_MAX]; unsigned lat_data[2][MAD_ROOT_PARAM_MAX];
+    struct mad_rt_build_rec **rt_recs; unsigned nrt_recs, rt_recs_cap;
 };
 
 static struct mad_cmd *mad_list_push(struct mad_list *l, enum mad_ck kind) {
@@ -2004,6 +2238,8 @@ static ULONG STDMETHODCALLTYPE list_Release(ID3D12GraphicsCommandList *This) {
         if (l->alloc) ID3D12CommandAllocator_Release((ID3D12CommandAllocator *)l->alloc);
         for (unsigned k = 0; k < l->nrings; k++) NSObject_release(l->rings[k]);
         if (l->nrings) InterlockedExchangeAdd(&g_ring_chunks, -(LONG)l->nrings);   /* madeira-bcd metal-gap: live chunks */
+        for (unsigned k = 0; k < l->nrt_recs; k++) free(l->rt_recs[k]);
+        free(l->rt_recs);
         free(l->rings); free(l->ring_cpu); free(l->ring_gpu); free(l->cmds); free(l->used); free(l->cdata);
         free(l);
     }
@@ -2037,6 +2273,8 @@ static HRESULT STDMETHODCALLTYPE list_Reset(ID3D12GraphicsCommandList *This,
     l->ncmds = 0;
     l->nused = 0;
     l->ncdata = 0;
+    for (unsigned k = 0; k < l->nrt_recs; k++) free(l->rt_recs[k]);
+    l->nrt_recs = 0;
     l->rec_rs[0] = l->rec_rs[1] = NULL; l->rec_heap = NULL;   /* madeira-bcd static-cbv */
     memset(l->rec_tab, 0, sizeof l->rec_tab); memset(l->lat_va, 0, sizeof l->lat_va); memset(l->lat_data, 0, sizeof l->lat_data);
     mad_list_rings_rewind(l);   /* ml1061: only reuses chunks the GPU has finished with */
@@ -2049,7 +2287,7 @@ static D3D12_COMMAND_LIST_TYPE STDMETHODCALLTYPE list_GetType(ID3D12GraphicsComm
 
 /* ---- command queue ------------------------------------------------------- */
 struct mad_queue {
-    ID3D12CommandQueueVtbl *vtbl;
+    ID3D12CommandQueueVtbl *vtbl;   /* g_queue1_vtbl.v: ID3D12CommandQueue1's slots follow */
     LONG refs;
     const IID *iid;
     const char *name;
@@ -2061,7 +2299,7 @@ struct mad_queue {
     /* Command buffers submitted but not yet known complete. A fence signal must
      * wait for these, otherwise it reports GPU work finished that has only been
      * submitted -- which is the difference between a fence and a counter. */
-    obj_handle_t pending[16];
+    obj_handle_t pending[MAD_QUEUE_PENDING_MAX];
     unsigned npending;
     UINT64 untracked;   /* submissions the fence could not be made to cover */
     /* ml884: one Metal command buffer per BATCH of submissions, not per
@@ -2121,6 +2359,8 @@ struct mad_queue {
      * 'D' nextDrawable, 'C' blit and commit) and the generic-timer tick it started at.
      * Plain stores, read only by a drain or throttle that has waited 2 s. */
     volatile LONG diag_job, diag_step; volatile UINT64 diag_since;
+    UINT64 hg_new[128]; char hg_kind[128]; unsigned hg_nnew, hg_more;   /* 2026-12-05 gpu-hang-guard: pipelines first bound in the open batch */
+    unsigned hg_draws, hg_mesh, hg_disp, hg_ind, hg_skipped;            /* 2026-12-05 gpu-hang-guard: workload summary for the open batch */
     /* madeira-bcd rp-carry: set by mad_ecl_run around each list it replays (under
      * submit_lock): where an open render pass may be handed over, and the list
      * that follows in the same ExecuteCommandLists call and command buffer */
@@ -2129,15 +2369,50 @@ struct mad_queue {
     /* madeira-bcd gpu-traffic census: the targets of a pass left open at the end
      * of the last list of a call, compared with the first pass of the next list */
     struct { struct mad_resource *rt[8], *depth; struct mad_rtvp rtp[8], dp; UINT nrt; LONG64 bytes; UINT64 batch; int valid; } rp_last;
+    /* 2026-12-07: two-pass mesh guard -- root[1] (u1) GPU addresses whose Pass-1
+     * compute dispatch was skipped (pso-async / hang-guard), so Pass-2 DispatchMesh
+     * does not read stale leftover floats from a reused res buffer and explode triangles. */
+    UINT64 skip_u1[128]; unsigned nskip_u1;
 };
+
+static volatile LONG g_skip_stale_mesh;
+static void mad_skip_u1_mark(struct mad_queue *q, UINT64 va) {
+    unsigned i;
+    if (!q || !va) return;
+    for (i = 0; i < 128; i++) if (q->skip_u1[i] == va) return;
+    q->skip_u1[q->nskip_u1++ & 127] = va;
+}
+static void mad_skip_u1_clear(struct mad_queue *q, UINT64 va) {
+    unsigned i;
+    if (!q || !va) return;
+    for (i = 0; i < 128; i++) if (q->skip_u1[i] == va) q->skip_u1[i] = 0;
+}
+static int mad_skip_u1_has(const struct mad_queue *q, UINT64 va) {
+    unsigned i;
+    if (!q || !va) return 0;
+    for (i = 0; i < 128; i++) if (q->skip_u1[i] == va) return 1;
+    return 0;
+}
 
 static HRESULT mad_queue_dxgi_tearoff(struct mad_queue *q, void **out);
 static HRESULT STDMETHODCALLTYPE queue_QI(ID3D12CommandQueue *This, REFIID riid, void **out) {
-    HRESULT hr = mad_qi((struct mad_obj *)This, riid, out, 1);
+    HRESULT hr;
+    if (out && riid && IsEqualGUID(riid, &IID_ID3D12CommandQueue1)) {   /* the priority methods (g_queue1_vtbl) */
+        InterlockedIncrement(&((struct mad_obj *)This)->refs);
+        *out = This;
+        return S_OK;
+    }
+    hr = mad_qi((struct mad_obj *)This, riid, out, 1);
     if (hr == E_NOINTERFACE && IsEqualGUID(riid, &IID_IMTLDXGIDevice))
         return mad_queue_dxgi_tearoff((struct mad_queue *)This, out);
     return hr;
 }
+/* ID3D12CommandQueue1: Metal has no queue priorities to set; the value is kept and answered. */
+static LONG g_queue_prio_process, g_queue_prio_global;
+static HRESULT STDMETHODCALLTYPE queue1_SetProcessPriority(ID3D12CommandQueue *This, UINT p) { (void)This; InterlockedExchange(&g_queue_prio_process, (LONG)p); return S_OK; }
+static HRESULT STDMETHODCALLTYPE queue1_GetProcessPriority(ID3D12CommandQueue *This, UINT *p) { (void)This; if (!p) return E_POINTER; *p = (UINT)g_queue_prio_process; return S_OK; }
+static HRESULT STDMETHODCALLTYPE queue1_SetGlobalPriority(ID3D12CommandQueue *This, UINT p) { (void)This; InterlockedExchange(&g_queue_prio_global, (LONG)p); return S_OK; }
+static HRESULT STDMETHODCALLTYPE queue1_GetGlobalPriority(ID3D12CommandQueue *This, UINT *p) { (void)This; if (!p) return E_POINTER; *p = (UINT)g_queue_prio_global; return S_OK; }
 static ULONG STDMETHODCALLTYPE queue_AddRef(ID3D12CommandQueue *This) { return mad_addref((struct mad_obj *)This); }
 static void mad_queue_flush(struct mad_queue *q);
 static void mad_queue_drain(struct mad_queue *q);
@@ -2234,6 +2509,8 @@ struct mad_exec {
     /* madeira-bcd: ind-count -- indirect commands of the open encoder whose
      * argument records are copied when it ends (mad_ic_encode) */
     struct { struct mad_resource *args; UINT64 off; UINT32 count, stride; UINT16 kind; const struct mad_pso *pso; } ic[64]; unsigned nic;
+    /* pso-async active indirect probe: GPU-private indirect dispatch args copied at exec_end */
+    struct { struct mad_pso *pso; struct mad_resource *args; UINT64 off; } pa_ind[64]; unsigned npa_ind;
     struct mad_skinx *sk;   /* madeira-bcd skin-check: this replay's state, check frames only (mad_skin_begin) */
     /* madeira-bcd static-cbv: the latest latch per bind point (0 graphics, 1
      * compute) and parameter (cdata offset + 1), and the table copy made for it
@@ -2250,6 +2527,7 @@ static void mad_capture_pass(struct mad_exec *e, struct mad_resource **rt, unsig
                              struct mad_resource *depth, const struct mad_rtvp *dp, unsigned seq, unsigned draws);
 static void mad_mip_dims(const struct mad_resource *r, UINT level, UINT *w, UINT *h, UINT *d);
 static void mad_ic_encode(struct mad_exec *e);   /* madeira-bcd: ind-count */
+static void mad_pa_probe_encode(struct mad_exec *e);   /* pso-async: active indirect probe */
 
 /* ml1088: OCCLUSION QUERIES.
  *
@@ -2363,7 +2641,7 @@ static void f6_encode(obj_handle_t enc, int kind, const obj_handle_t *f, unsigne
     unsigned i, n = 0;
     memset(ops, 0, sizeof ops);
     for (i = 0; i < nwait && n < 47; i++, n++) {
-        if (kind == F6_RENDER) { ops[n].r.type = WMTRenderCommandWaitForFence; ops[n].r.fence = f[i]; ops[n].r.stages = (enum WMTRenderStages)(WMTRenderStageVertex | WMTRenderStageObject); }
+        if (kind == F6_RENDER) { ops[n].r.type = WMTRenderCommandWaitForFence; ops[n].r.fence = f[i]; ops[n].r.stages = (enum WMTRenderStages)(WMTRenderStageVertex | WMTRenderStageObject | WMTRenderStageMesh); }
         else if (kind == F6_BLIT) { ops[n].b.type = WMTBlitCommandWaitForFence; ops[n].b.fence = f[i]; }
         else { ops[n].c.type = WMTComputeCommandWaitForFence; ops[n].c.fence = f[i]; }
     }
@@ -2524,7 +2802,7 @@ static void exec_fence_render(struct mad_exec *e, obj_handle_t enc, int update) 
     memset(&f, 0, sizeof f);
     f.type = update ? WMTRenderCommandUpdateFence : WMTRenderCommandWaitForFence;
     f.fence = fence;
-    f.stages = update ? WMTRenderStageFragment : (enum WMTRenderStages)(WMTRenderStageVertex | WMTRenderStageObject);
+    f.stages = update ? WMTRenderStageFragment : (enum WMTRenderStages)(WMTRenderStageVertex | WMTRenderStageObject | WMTRenderStageMesh);
     /* ml1118: fence-chain = 5 keeps the full chain (every encoder waits for the
      * one before it, so transitivity holds) but lets a render pass's vertex and
      * tiling work overlap the previous render pass's fragment work, which is
@@ -2534,7 +2812,7 @@ static void exec_fence_render(struct mad_exec *e, obj_handle_t enc, int update) 
      * not cover: a vertex shader reading a texture the previous render pass
      * just drew. */
     if (!update && e->mode == 5) {
-        if (InterlockedExchange(&e->q->device->f5_nonrender, 0)) f.stages = (enum WMTRenderStages)(WMTRenderStageVertex | WMTRenderStageObject);
+        if (InterlockedExchange(&e->q->device->f5_nonrender, 0)) f.stages = (enum WMTRenderStages)(WMTRenderStageVertex | WMTRenderStageObject | WMTRenderStageMesh);
         else f.stages = WMTRenderStageFragment;
     }
     MTLRenderCommandEncoder_encodeCommands(enc, (const struct wmtcmd_base *)&f);
@@ -2609,6 +2887,7 @@ static void f7_store_census(struct mad_exec *e, const struct mad_resource *r, UI
             if (c->u.rts.depth == r) rebound = 1;
             break;
         case MC_DRAW: case MC_DRAW_INDEXED: case MC_DRAW_INDIRECT: case MC_DRAW_INDEXED_INDIRECT: case MC_DISPATCH: case MC_DISPATCH_INDIRECT:
+        case MC_DISPATCH_MESH: case MC_DISPATCH_MESH_INDIRECT:
             if (rebound) { cls = &g_ac_st_rebound; goto done; }
             break;
         case MC_BARRIER:
@@ -2662,6 +2941,7 @@ static void exec_end(struct mad_exec *e) {
     if (e->cenc) { MTLCommandEncoder_endEncoding(e->cenc); e->cenc = 0; }
     if (cdraws && g_capture_on) mad_capture_pass(e, crt, cn, crtp, cdepth, &cdp, cseq, cdraws);   /* ml1098: after the pass, before anything else */
     if (e->nic) mad_ic_encode(e);   /* madeira-bcd: ind-count, the argument records this encoder consumed */
+    if (e->npa_ind) mad_pa_probe_encode(e);   /* pso-async: read indirect dispatch args for uncompiled pipelines */
 }
 
 static obj_handle_t mad_capbuf_alloc(struct mad_device *d, UINT64 len, void **cpu) {
@@ -2750,7 +3030,21 @@ static void mad_capture_one(struct mad_exec *e, obj_handle_t benc, struct mad_re
 }
 static void mad_capture_pass(struct mad_exec *e, struct mad_resource **rt, unsigned nrt, const struct mad_rtvp *rtp,
                              struct mad_resource *depth, const struct mad_rtvp *dp, unsigned seq, unsigned draws) {
-    obj_handle_t benc = MTLCommandBuffer_blitCommandEncoder(e->cb); unsigned i; char what[64];
+    obj_handle_t benc; unsigned i; char what[64];
+    if (g_cap_dedup && !(nrt == 1 && !depth)) {
+        const void *k0 = nrt ? (const void *)rt[0] : NULL, *kd = (const void *)depth;
+        unsigned seen = 0, j;
+        AcquireSRWLockExclusive(&g_cap_lock);
+        for (j = 0; j < g_cap_nseen; j++)
+            if (g_cap_seen[j].rt0 == k0 && g_cap_seen[j].depth == kd) { seen = ++g_cap_seen[j].n; break; }
+        if (!seen && g_cap_nseen < 64) {
+            g_cap_seen[g_cap_nseen].rt0 = k0; g_cap_seen[g_cap_nseen].depth = kd; g_cap_seen[g_cap_nseen].n = 1;
+            g_cap_nseen++; seen = 1;
+        }
+        ReleaseSRWLockExclusive(&g_cap_lock);
+        if (seen && seen != 1 && seen != 8 && seen != 32 && seen != 128 && seen != 256 && seen != 512) return;
+    }
+    benc = MTLCommandBuffer_blitCommandEncoder(e->cb);
     if (!benc) return;
     g_enc_seq++;
     exec_fence_blit(e, benc, 0);
@@ -2758,7 +3052,7 @@ static void mad_capture_pass(struct mad_exec *e, struct mad_resource **rt, unsig
     for (i = 0; i < nrt && i < 8; i++) mad_capture_one(e, benc, rt[i], &rtp[i], seq, i, "rt", 0, what);
     if (depth) {
         mad_capture_one(e, benc, depth, dp, seq, 8, "depth", 0, what);
-        if (depth->has_stencil) mad_capture_one(e, benc, depth, dp, seq, 9, "stencil", 2, what);
+        if (depth->has_stencil && !g_cap_dedup) mad_capture_one(e, benc, depth, dp, seq, 9, "stencil", 2, what);
     }
     exec_fence_blit(e, benc, 1);
     MTLCommandEncoder_endEncoding(benc);
@@ -3013,8 +3307,57 @@ static void mad_capture_drain(struct mad_device *d, UINT64 frame, int final) {
     for (i = 0; i < n0 && i < g_ncapbufs; i++) {
         struct mad_capbuf *c = &g_capbufs[i];
         int thumb = !strcmp(c->kind, "rt") || !strcmp(c->kind, "depth") || !strcmp(c->kind, "stencil") || !strcmp(c->kind, "uav");
+        int mprobe = !strcmp(c->kind, "mres") || !strcmp(c->kind, "margs") || !strcmp(c->kind, "mall") || !strcmp(c->kind, "mtab") || !strcmp(c->kind, "mvtx");
         if (thumb) mad_sheet_add(c, frame);
-        if (!thumb || g_cap_raw) {
+        if (mprobe && c->cpu) {
+            const UINT32 *dw = (const UINT32 *)c->cpu;
+            UINT ndw = (UINT)(c->bytes / 4);
+            if (!strcmp(c->kind, "mall")) {
+                UINT nslots = ndw / 8, s, n_nz = 0;
+                char buf[960]; size_t blen = 0;
+                buf[0] = 0;
+                for (s = 0; s < nslots; s++) {
+                    UINT32 gx = dw[s * 8];
+                    if (gx) {
+                        n_nz++;
+                        if (blen + 20 >= sizeof buf) {
+                            d3d12_log("[mesh-probe-data] mall(%s) nz:%s\n", c->idx ? "gbuf" : "depth", buf);
+                            blen = 0; buf[0] = 0;
+                        }
+                        blen += (size_t)snprintf(buf + blen, sizeof buf - blen, " %u:%u", s * 32u, gx);
+                    }
+                }
+                d3d12_log("[mesh-probe-data] mall(%s) total_nz=%u/%u:%s\n", c->idx ? "gbuf" : "depth", n_nz, nslots, buf[0] ? buf : " (none)");
+            } else if (!strcmp(c->kind, "margs") && ndw >= 3) {
+                d3d12_log("[mesh-probe-data] shot #%u margs: gx=%u gy=%u gz=%u (0x%08x 0x%08x 0x%08x)\n",
+                          c->enc, dw[0], dw[1], dw[2], dw[0], dw[1], dw[2]);
+            } else if (!strcmp(c->kind, "mtab") && ndw >= 4) {
+                char buf[256]; size_t blen = 0; UINT k;
+                buf[0] = 0;
+                for (k = 0; k < ndw && k < 12 && blen + 16 < sizeof buf; k++)
+                    blen += (size_t)snprintf(buf + blen, sizeof buf - blen, " [%u]=%08x", k, dw[k]);
+                d3d12_log("[mesh-probe-data] shot #%u mtab#%u(%u B):%s\n", c->enc, c->idx, (unsigned)c->bytes, buf);
+            } else if (!strcmp(c->kind, "mvtx") && ndw >= 8) {
+                const float *fl = (const float *)c->cpu;
+                UINT nz = 0, k;
+                for (k = 0; k < ndw; k++) if (dw[k]) nz++;
+                d3d12_log("[mesh-probe-data] shot #%u mvtx#%u(%u B, nz=%u/%u): dw=[%08x %08x %08x %08x %08x %08x %08x %08x] fl=(%.4g,%.4g,%.4g,%.4g | %.4g,%.4g,%.4g,%.4g)\n",
+                          c->enc, c->idx, (unsigned)c->bytes, nz, ndw,
+                          dw[0], dw[1], dw[2], dw[3], dw[4], dw[5], dw[6], dw[7],
+                          (double)fl[0], (double)fl[1], (double)fl[2], (double)fl[3],
+                          (double)fl[4], (double)fl[5], (double)fl[6], (double)fl[7]);
+            } else if (!strcmp(c->kind, "mres") && ndw >= 36) {
+                UINT nz = 0, k;
+                const float *fl = (const float *)c->cpu;
+                for (k = 0; k < ndw; k++) if (dw[k]) nz++;
+                d3d12_log("[mesh-probe-data] shot #%u mres(%u B, nz=%u/%u): dw0..3=[%08x %08x %08x %08x] | mat@96=(%.4g,%.4g,%.4g,%.4g | %.4g,%.4g,%.4g,%.4g | %.4g,%.4g,%.4g,%.4g)\n",
+                          c->enc, (unsigned)c->bytes, nz, ndw, dw[0], dw[1], dw[2], dw[3],
+                          (double)fl[24], (double)fl[25], (double)fl[26], (double)fl[27],
+                          (double)fl[28], (double)fl[29], (double)fl[30], (double)fl[31],
+                          (double)fl[32], (double)fl[33], (double)fl[34], (double)fl[35]);
+            }
+        }
+        if ((!thumb && !mprobe) || g_cap_raw) {
             struct madeira_ctl_args a;
             memset(&a, 0, sizeof a);
             a.op = 1; a.ptr = (UINT64)(ULONG_PTR)c->cpu; a.len = c->bytes;
@@ -3038,7 +3381,7 @@ static void mad_capture_drain(struct mad_device *d, UINT64 frame, int final) {
         }
         d3d12_log("[capture] frame %llu complete: %u thumbnails on %u sheet(s) (%u dropped past %u, %u over the memory budget), %u raw files, in Documents/capture/\n",
                   (unsigned long long)frame, g_sheet_thumbs, g_sheet_files, g_sheet_dropped, MAD_SH_MAX_THUMBS, g_cap_skipped, ok);
-        g_sheet_thumbs = g_sheet_files = g_sheet_dropped = g_sheet_no = 0; g_sheet_index_len = 0; g_cap_skipped = 0;
+        g_sheet_thumbs = g_sheet_files = g_sheet_dropped = g_sheet_no = 0; g_sheet_index_len = 0; g_cap_skipped = 0; g_cap_nseen = 0;
         free(g_sheet); g_sheet = NULL; g_sheet_cells = 0;
     } else if (ok) d3d12_log("[capture] %u raw files written mid-frame\n", ok);
     ReleaseSRWLockExclusive(&g_cap_lock);
@@ -3086,6 +3429,147 @@ static void mad_capture_rs_tables(struct mad_exec *e, obj_handle_t benc, unsigne
 static int mad_air_resolve(struct mad_exec *e, const struct mad_rootsig *rs, const UINT64 *root,
                            const UINT32 (*consts)[64], const struct madeira_ir_air_range *rg,
                            unsigned vis_mask, struct mad_descriptor *desc, UINT64 *direct_va, const char **why);
+/* CAP-only diagnostic: copy out indirect args and root draw-data buffer
+ * right before a DispatchMesh so we can compare working static meshes vs
+ * ped depth-prepass / ped G-buffer meshes (including rescue mode & root args). */
+static void mad_capture_mesh_probe(struct mad_exec *e, const struct mad_cmd *c) {
+    int is_ind = (c->kind == MC_DISPATCH_MESH_INDIRECT);
+    int is_col = (e->nrt > 0);
+    int is_ped_d = (!is_col && is_ind && e->stencil_ref == 65 && c->u.ind.off >= 8400);
+    int is_ped_any_c = (is_col && is_ind && e->nrt == 6 && e->stencil_ref == 65 && e->pso->dbg_wmask[5] != 0);
+    int is_ped_c_win = (is_ped_any_c && e->has_sc && e->sc.left > 0 && c->u.ind.off >= 2400);
+    int is_ped_c = (is_ped_any_c && !is_ped_c_win && c->u.ind.off >= 2200);
+    int args_bit = is_col ? 2 : 1;
+    int need_mall = (is_ind && c->u.ind.args && (!is_col || e->nrt == 6) && !(g_mp_args_dumped & args_bit));
+    int *cnt = is_ped_d ? &g_mp_ped_d : (is_ped_c_win ? &g_mp_ped_c_win : (is_ped_c ? &g_mp_ped_c : (is_col ? (is_ind ? &g_mp_ind_c : &g_mp_dir_c) : (is_ind ? &g_mp_ind_d : &g_mp_dir_d))));
+    int lim_shots = is_ped_c_win ? 10 : (is_ped_c ? 4 : (is_ped_d ? 4 : (is_ind ? 2 : 0)));
+    int take_shot = (*cnt < lim_shots);
+    unsigned shot = 0; obj_handle_t benc; UINT64 roff = 0; struct mad_resource *rr = NULL;
+    UINT64 r2_va = 0, r4_va = 0;
+    int r4_rp = -1;
+    char rbuf[512]; int rlen = 0;
+    unsigned ri, ci;
+    if (take_shot && (is_ped_c_win || is_ped_c)) {
+        UINT64 *psos = is_ped_c_win ? g_mp_win_psos : g_mp_cell_psos;
+        int *pcnts = is_ped_c_win ? g_mp_win_pso_cnt : g_mp_cell_pso_cnt;
+        int *npso = is_ped_c_win ? &g_mp_win_npso : &g_mp_cell_npso;
+        int k, found = -1;
+        for (k = 0; k < *npso; k++) if (psos[k] == e->pso->hg_id) { found = k; break; }
+        if (found >= 0 && pcnts[found] >= 2) take_shot = 0;
+        if (take_shot) {
+            if (found >= 0) pcnts[found]++;
+            else if (*npso < 8) { psos[*npso] = e->pso->hg_id; pcnts[*npso] = 1; (*npso)++; }
+        }
+    }
+    if (!need_mall && !take_shot) return;
+    if (take_shot) {
+        (*cnt)++;
+        shot = (unsigned)++g_mp_shot;
+        rbuf[0] = 0;
+        if (e->rs) {
+            int seen_c = 0;
+            for (ri = 0; ri < e->rs->nparams && ri < MAD_ROOT_PARAM_MAX && rlen < (int)sizeof(rbuf) - 48; ri++) {
+                UINT tp = e->rs->params[ri].type;
+                if (tp == MADEIRA_IR_PARAM_CONSTANTS) {
+                    UINT nc = e->rs->params[ri].num_constants;
+                    seen_c++;
+                    rlen += snprintf(rbuf + rlen, sizeof(rbuf) - rlen, " r%u=C(%u)[", ri, nc);
+                    for (ci = 0; ci < nc && ci < 14 && rlen < (int)sizeof(rbuf) - 16; ci++)
+                        rlen += snprintf(rbuf + rlen, sizeof(rbuf) - rlen, "%s%08x", ci ? " " : "", e->consts[ri][ci]);
+                    rlen += snprintf(rbuf + rlen, sizeof(rbuf) - rlen, "]");
+                } else {
+                    rlen += snprintf(rbuf + rlen, sizeof(rbuf) - rlen, " r%u=t%u:0x%llx", ri, tp, (unsigned long long)e->root[ri]);
+                    if (seen_c == 1 && tp == MADEIRA_IR_PARAM_SRV && e->root[ri]) {
+                        if (!r2_va) r2_va = e->root[ri];
+                        r4_va = e->root[ri];
+                        r4_rp = (int)ri;
+                    }
+                }
+            }
+        }
+        d3d12_log("[mesh-probe] shot #%u (%s, %s, nrt=%u, ref=%u, wm5=%x, fb=%u, pso=%016llx, off=%llu, sc=%ld,%ld-%ld,%ld, nparams=%u |%s)\n",
+                  shot, is_ind ? "ind" : "dir",
+                  is_ped_d ? "ped-depth" : (is_ped_c_win ? "ped-gbuf-win" : (is_ped_c ? "ped-gbuf-cell" : (is_col ? "gbuf" : "depth"))),
+                  e->nrt, (unsigned)e->stencil_ref, (unsigned)e->pso->dbg_wmask[5], (unsigned)e->pso->mesh_fb_mode,
+                  (unsigned long long)e->pso->hg_id, is_ind ? (unsigned long long)c->u.ind.off : 0ull,
+                  e->has_sc ? (long)e->sc.left : -1L, e->has_sc ? (long)e->sc.top : -1L,
+                  e->has_sc ? (long)e->sc.right : -1L, e->has_sc ? (long)e->sc.bottom : -1L,
+                  e->rs ? e->rs->nparams : 0u, rbuf);
+    }
+    exec_end(e);
+    benc = MTLCommandBuffer_blitCommandEncoder(e->cb); if (!benc) return;
+    g_enc_seq++;
+    exec_fence_blit(e, benc, 0);
+    if (need_mall) {
+        g_mp_args_dumped |= args_bit;
+        mad_capture_buffer(e, benc, c->u.ind.args, 0, 16384, "mall", is_col ? 1u : 0u, is_col ? 1u : 0u);
+        if (e->srv && e->srv->cpu && e->srv->count > 1703935u) {
+            const struct mad_descriptor *hv = &e->srv->cpu[1703935u];
+            UINT64 hvoff = 0; struct mad_resource *hvr = hv->gpu_va ? mad_resolve_address(e->q->device, hv->gpu_va, &hvoff) : NULL;
+            d3d12_log("[mesh-probe] heap_view[1703935]: va=0x%llx tex=0x%llx meta=0x%llx -> res=%s size=%llu off=%llu cpu=%d\n",
+                      (unsigned long long)hv->gpu_va, (unsigned long long)hv->texture_view_id, (unsigned long long)hv->metadata,
+                      hvr ? (hvr->name ? hvr->name : "buf") : "NONE", hvr ? (unsigned long long)hvr->size : 0ull,
+                      (unsigned long long)hvoff, (hvr && hvr->cpu) ? 1 : 0);
+        }
+    }
+    if (take_shot) {
+        if (r4_va && r4_va != r2_va) rr = mad_resolve_address(e->q->device, r4_va, &roff);
+        if (rr) mad_capture_buffer(e, benc, rr, roff, 256, "mres", shot, shot);
+        else if (r4_va) d3d12_log("[mesh-probe] shot #%u: r%d=0x%llx (same_as_r2=%d) no mres\n", shot, r4_rp, (unsigned long long)r4_va, r4_va == r2_va);
+        if (is_ind && c->u.ind.args)
+            mad_capture_buffer(e, benc, c->u.ind.args, c->u.ind.off, 16, "margs", shot, shot);
+        if (e->rs && e->rs->nparams > 1 && e->rs->params[0].type == MADEIRA_IR_PARAM_CONSTANTS &&
+            e->rs->params[1].type == MADEIRA_IR_PARAM_TABLE && e->srv && e->srv->cpu) {
+            UINT64 r1_va = e->root[1], st_va = 0, st_off = 0, sh_off = 0;
+            struct mad_resource *st_r = NULL, *sh_r = NULL;
+            UINT32 u8 = e->consts[0][8], u9 = e->consts[0][9];
+            UINT32 toffs[4];
+            unsigned ti;
+            if (r1_va >= e->srv->gpu_address && r1_va < e->srv->gpu_address + (UINT64)e->srv->count * sizeof(struct mad_descriptor)) {
+                UINT s1 = (UINT)((r1_va - e->srv->gpu_address) / sizeof(struct mad_descriptor));
+                st_va = e->srv->cpu[s1].gpu_va;
+                if (st_va) st_r = mad_resolve_address(e->q->device, st_va, &st_off);
+                d3d12_log("[mesh-probe] shot #%u r1(slot %u) -> SLOT_TABLES va=0x%llx res=%s(+%llu/%llu cpu=%d)\n",
+                          shot, s1, (unsigned long long)st_va, st_r ? (st_r->name ? st_r->name : "buf") : "NONE",
+                          (unsigned long long)st_off, st_r ? (unsigned long long)st_r->size : 0ull, (st_r && st_r->cpu) ? 1 : 0);
+            }
+            if (r2_va) sh_r = mad_resolve_address(e->q->device, r2_va, &sh_off);
+            toffs[0] = ((u8 + 1056u) >> 3) & 0x1ffffffcu;
+            toffs[1] = ((u8 + 2688u) >> 3) & 0x1ffffffcu;
+            toffs[2] = ((u9 + 32u) >> 3) & 0x1ffffffcu;
+            toffs[3] = ((u9 + 96u) >> 3) & 0x1ffffffcu;
+            if (st_r) {
+                for (ti = 0; ti < 4; ti++) {
+                    if (st_off + toffs[ti] + 16 <= st_r->size) {
+                        mad_capture_buffer(e, benc, st_r, st_off + toffs[ti], 16, "mtab", ti + 1, shot);
+                        if (st_r->cpu) {
+                            UINT32 w = *(const UINT32 *)((const unsigned char *)st_r->cpu + st_off + toffs[ti]);
+                            UINT32 sh = 0;
+                            UINT64 tva = 0, toff2 = 0;
+                            struct mad_resource *tr = NULL;
+                            if (w & 0x80000000u) {
+                                if (e->srv->count > 1703935u && e->srv->cpu[1703935u].gpu_va)
+                                    tva = e->srv->cpu[1703935u].gpu_va + ((UINT64)(w & 0x0fffffffu) << 4);
+                            } else if (w < e->srv->count) {
+                                if (sh_r && sh_r->cpu && sh_off + (UINT64)w * 4u + 4u <= sh_r->size)
+                                    sh = *(const UINT32 *)((const unsigned char *)sh_r->cpu + sh_off + (UINT64)w * 4u);
+                                tva = e->srv->cpu[w].gpu_va ? (e->srv->cpu[w].gpu_va + sh) : 0ull;
+                            }
+                            if (tva) tr = mad_resolve_address(e->q->device, tva, &toff2);
+                            d3d12_log("[mesh-probe] shot #%u tab#%u(off=0x%x): w=0x%08x sh=0x%x -> tva=0x%llx res=%s(+%llu/%llu)\n",
+                                      shot, ti + 1, toffs[ti], w, sh, (unsigned long long)tva,
+                                      tr ? (tr->name ? tr->name : "buf") : "NONE",
+                                      (unsigned long long)toff2, tr ? (unsigned long long)tr->size : 0ull);
+                            if (tr && tr->buffer) mad_capture_buffer(e, benc, tr, toff2, 128, "mvtx", ti + 1, shot);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    exec_fence_blit(e, benc, 1);
+    MTLCommandEncoder_endEncoding(benc);
+}
 /* ml1106: everything the matched draw will read, copied out BEFORE it runs
  * (after its producers: the blit is in the fence chain). */
 static void mad_capture_draw_inputs(struct mad_exec *e, const struct mad_cmd *c) {
@@ -3864,6 +4348,7 @@ static int exec_rp_dead(const struct mad_exec *e, const struct mad_resource *r, 
                 for (k = 0; k < c->u.rts.n && k < 8; k++) if (c->u.rts.rt[k] == r) bound = 1;
                 break;
             case MC_DRAW: case MC_DRAW_INDEXED: case MC_DRAW_INDIRECT: case MC_DRAW_INDEXED_INDIRECT:
+            case MC_DISPATCH_MESH: case MC_DISPATCH_MESH_INDIRECT:
                 if (bound) return 0;   /* a pass loads it */
                 break;
             case MC_DISCARD:
@@ -3981,6 +4466,7 @@ static int mad_rp_prefix(const struct mad_list *n, struct mad_resource *const *r
         const struct mad_cmd *c = &n->cmds[j];
         switch (c->kind) {
         case MC_DRAW: case MC_DRAW_INDEXED: case MC_DRAW_INDIRECT: case MC_DRAW_INDEXED_INDIRECT:
+        case MC_DISPATCH_MESH: case MC_DISPATCH_MESH_INDIRECT:
             if (!rts || rts->u.rts.n != nrt || rts->u.rts.depth != depth) return 0;
             for (i = 0; i < nrt; i++) if (rts->u.rts.rt[i] != rt[i] || !mad_rtvp_eq(&rts->u.rts.v[i], &rtp[i])) return 0;
             if (depth && !mad_rtvp_eq(&rts->u.rts.dv, dp)) return 0;
@@ -4001,7 +4487,8 @@ static int exec_rp_tail_plain(const struct mad_exec *e) {
     unsigned j = e->l->ncmds;
     while (j--) {
         const struct mad_cmd *c = &e->l->cmds[j];
-        if (c->kind == MC_DRAW || c->kind == MC_DRAW_INDEXED || c->kind == MC_DRAW_INDIRECT || c->kind == MC_DRAW_INDEXED_INDIRECT) return 1;
+        if (c->kind == MC_DRAW || c->kind == MC_DRAW_INDEXED || c->kind == MC_DRAW_INDIRECT || c->kind == MC_DRAW_INDEXED_INDIRECT ||
+            c->kind == MC_DISPATCH_MESH || c->kind == MC_DISPATCH_MESH_INDIRECT) return 1;
         if (!mad_rp_plain(c, e->enc_rt, e->enc_nrt, e->enc_depth)) return 0;
     }
     return 1;
@@ -4260,6 +4747,9 @@ static void mad_label(obj_handle_t enc, const char *fmt, ...) {
 static int g_fault_info = -1, g_fault_skip = -1;
 static struct { obj_handle_t fn; char name[64]; } g_fault_bad[32];
 static volatile LONG g_fault_nbad;
+static struct { obj_handle_t fn; LONG hits; } g_fault_tmo[32];
+static volatile LONG g_fault_ntmo;
+static volatile LONG g_fault_diag_ttl;
 static LONG g_fault_skipped;
 static int mad_fault_info_on(void) {
     if (g_fault_info < 0) g_fault_info = mad_cfg_int_pe("gpu-fault-info", 1) ? 1 : 0;
@@ -4274,14 +4764,26 @@ static int mad_fault_bad_fn(obj_handle_t fn, const char *name) {
 }
 /* A pipeline to skip: one a faulted encoder named alone. */
 static int mad_fault_skip_pso(const struct mad_pso *p) {
+    if (p && p->hg_banned) {   /* 2026-12-05 gpu-hang-guard: a pipeline an earlier run's GPU hang named */
+        static LONG said_hg;
+        if (InterlockedIncrement(&said_hg) <= 8)
+            d3d12_log("[madeira-d3d12] gpu-hang-guard: skipping work of pipeline %016llx (%s|%s), first bound in a batch that hung the GPU before\n",
+                      (unsigned long long)p->hg_id, p->vs_name, p->is_compute ? "-" : p->ps_name);
+        return 1;
+    }
     if (!g_fault_nbad || !p) return 0;
-    if (!mad_fault_bad_fn(p->is_compute ? p->vs_fn : p->ps_fn, p->is_compute ? p->vs_name : p->ps_name) &&
-        !(!p->is_compute && mad_fault_bad_fn(p->vs_fn, p->vs_name))) return 0;
+    if (!mad_fault_bad_fn(p->is_compute ? (p->vs_fn ? p->vs_fn : (obj_handle_t)p->hg_id)
+                                        : (p->ps_fn ? p->ps_fn : (obj_handle_t)p->hg_id),
+                          p->is_compute ? p->vs_name : p->ps_name) &&
+        !(p->hg_id && mad_fault_bad_fn((obj_handle_t)p->hg_id, p->is_compute ? p->vs_name : p->ps_name)) &&
+        !(!p->is_compute && mad_fault_bad_fn(p->vs_fn ? p->vs_fn : (obj_handle_t)p->hg_id, p->vs_name))) return 0;
     if (InterlockedIncrement(&g_fault_skipped) <= 8)
-        d3d12_log("[madeira-d3d12] GPU fault: skipping work of pipeline %s|%s, which hung the GPU before\n",
-                  p->vs_name, p->is_compute ? "-" : p->ps_name);
+        d3d12_log("[madeira-d3d12] GPU fault: skipping work of pipeline %016llx (%s|%s), which hung the GPU before\n",
+                  (unsigned long long)p->hg_id, p->vs_name, p->is_compute ? "-" : p->ps_name);
     return 1;
 }
+static int g_hg_on;   /* 2026-12-05 gpu-hang-guard (defined with mad_queue_flush) */
+static void mad_hg_note(struct mad_queue *q, const struct mad_pso *p);
 static void mad_fault_mark(obj_handle_t fn, const char *name) {
     LONG i;
     if (!fn || mad_fault_bad_fn(fn, name)) return;
@@ -4290,6 +4792,33 @@ static void mad_fault_mark(obj_handle_t fn, const char *name) {
     g_fault_bad[i].fn = fn;
     lstrcpynA(g_fault_bad[i].name, name, sizeof g_fault_bad[i].name);
     d3d12_log("[madeira-d3d12] GPU fault: %s (function 0x%llx) will be skipped from now on\n", name, (unsigned long long)fn);
+}
+static void mad_fault_mark_timeout(obj_handle_t fn, const char *name) {
+    LONG i, n, h = 0;
+    if (!fn || mad_fault_bad_fn(fn, name)) return;
+    n = g_fault_ntmo;
+    for (i = 0; i < n && i < 32; i++) {
+        if (g_fault_tmo[i].fn == fn) {
+            h = InterlockedIncrement(&g_fault_tmo[i].hits);
+            break;
+        }
+    }
+    if (!h) {
+        i = InterlockedIncrement(&g_fault_ntmo) - 1;
+        if (i < 32) {
+            g_fault_tmo[i].fn = fn;
+            h = InterlockedIncrement(&g_fault_tmo[i].hits);
+        } else {
+            InterlockedExchange(&g_fault_ntmo, 32);
+            h = 1;
+        }
+    }
+    if (h >= 2) {
+        mad_fault_mark(fn, name);
+    } else {
+        d3d12_log("[madeira-d3d12] GPU timeout (code 2) strike #1 on %s (0x%llx) — not skipping yet (will skip on repeat timeout)\n",
+                  name, (unsigned long long)fn);
+    }
 }
 static obj_handle_t mad_batch_cb(obj_handle_t queue) {
     if (mad_fault_info_on()) {
@@ -4302,7 +4831,7 @@ static obj_handle_t mad_batch_cb(obj_handle_t queue) {
 }
 /* Parse "fn=<hex>:<name>" markers a faulted encoder's label carries when it
  * ran exactly one pipeline. */
-static void mad_fault_parse(const char *entry, const char *end) {
+static void mad_fault_parse(const char *entry, const char *end, int is_timeout) {
     const char *f = entry;
     while ((f = strstr(f, " fn=")) && f < end) {
         char name[64]; unsigned k = 0; UINT64 fn;
@@ -4313,7 +4842,8 @@ static void mad_fault_parse(const char *entry, const char *end) {
         q++;
         while (*q && *q != ' ' && *q != ';' && k < sizeof name - 1 && q < end) name[k++] = *q++;
         name[k] = 0;
-        mad_fault_mark((obj_handle_t)fn, name);
+        if (is_timeout) mad_fault_mark_timeout((obj_handle_t)fn, name);
+        else mad_fault_mark((obj_handle_t)fn, name);
         f = q;
     }
 }
@@ -4532,10 +5062,6 @@ static void mad_fault_report(obj_handle_t cb) {
             d3d12_log("[madeira-d3d12] GPU fault while fence-chain 0 (no fences) is in effect: expected, nothing marked or skipped\n");
         return;
     }
-    if (!InterlockedExchange(&g_fault_diag, 1)) {
-        g_enc_labels = 1;
-        d3d12_log("[madeira-d3d12] GPU fault: labelling every encoder and running one pipeline per compute encoder from now on\n");
-    }
     if (g_fault_skip < 0) g_fault_skip = mad_cfg_int_pe("gpu-fault-skip", 1) ? 1 : 0;
     out = malloc(4096);
     if (!out) return;
@@ -4543,16 +5069,37 @@ static void mad_fault_report(obj_handle_t cb) {
     memset(&a, 0, sizeof a); a.op = 9; a.ptr = (UINT64)(ULONG_PTR)&t;
     out[0] = 0;
     MadeiraCtl(&a);
-    if (a.ret == 1 && out[0]) {
-        if (InterlockedIncrement(&said) <= 40) d3d12_log("[madeira-d3d12] GPU fault encoders: %s\n", out);
-        if (g_fault_skip)
-            for (f = out; (f = strstr(f, "[FAULTED] ")); ) {
-                char *end = strstr(f, "; ");
-                if (!end) end = f + strlen(f);
-                mad_fault_parse(f, end);
-                if (!strncmp(f + 10, "C#", 2)) mad_fault_dump_dispatch((unsigned)strtoul(f + 12, NULL, 10));
-                f = end;
+    {
+        /* MTLCommandBufferErrorTimeout (code 2) is a 5 s GPU timeout, not a memory fault:
+         * enabling g_fault_diag splits every compute pipeline into its own Metal encoder,
+         * which can turn a 3,500-dispatch batch into another 5 s timeout. Keep encoder
+         * labels for diagnostics without shattering compute encoder coalescing on timeouts.
+         * On a real non-timeout fault (code 1), only keep g_fault_diag active for a 60-CB
+         * attribution window so a single one-off fault never permanently shatters coalescing. */
+        int is_timeout = (a.ret == 1 && out[0] && strstr(out, "code 2 (") != NULL);
+        if (is_timeout) {
+            if (!g_enc_labels) {
+                g_enc_labels = 1;
+                d3d12_log("[madeira-d3d12] GPU timeout (code 2): enabling encoder labels without splitting compute encoders\n");
             }
+        } else {
+            InterlockedExchange(&g_fault_diag_ttl, 60);
+            if (!InterlockedExchange(&g_fault_diag, 1)) {
+                g_enc_labels = 1;
+                d3d12_log("[madeira-d3d12] GPU fault: labelling every encoder and isolating compute encoders for 60 command buffers\n");
+            }
+        }
+        if (a.ret == 1 && out[0]) {
+            if (InterlockedIncrement(&said) <= 40) d3d12_log("[madeira-d3d12] GPU fault encoders: %s\n", out);
+            if (g_fault_skip)
+                for (f = out; (f = strstr(f, "[FAULTED] ")); ) {
+                    char *end = strstr(f, "; ");
+                    if (!end) end = f + strlen(f);
+                    mad_fault_parse(f, end, is_timeout);
+                    if (!strncmp(f + 10, "C#", 2)) mad_fault_dump_dispatch((unsigned)strtoul(f + 12, NULL, 10));
+                    f = end;
+                }
+        }
     }
     free(out);
 }
@@ -4570,7 +5117,8 @@ static void mad_fault_label_render(struct mad_exec *e) {
         struct mad_pso *p = e->diag_pso[i];
         if (e->diag_npso == 1 && !e->diag_more)   /* the pixel shader: a shared vertex shader would skip too much */
             n += snprintf(s + n, sizeof s - n, " %s|%s fn=%llx:%s", p->vs_name, p->ps_name,
-                          (unsigned long long)(p->ps_fn ? p->ps_fn : p->vs_fn), p->ps_fn ? p->ps_name : p->vs_name);
+                          (unsigned long long)(p->ps_fn ? p->ps_fn : (p->hg_id ? (obj_handle_t)p->hg_id : p->vs_fn)),
+                          (p->ps_fn || p->hg_id) ? p->ps_name : p->vs_name);
         else
             n += snprintf(s + n, sizeof s - n, " %s|%s", p->vs_name, p->ps_name);
     }
@@ -6206,30 +6754,160 @@ static enum WMTPrimitiveType mad_prim(D3D12_PRIMITIVE_TOPOLOGY t) {
  * dispatch. Unused ones never cost GPU memory. A pipeline Metal then rejects is
  * logged and its draws are skipped. madeira.cfg pso-lazy = 0 restores eager
  * creation. */
+/* 2026-12-03 (xcl, a retail game: 45 mesh pipelines refused, "Fragment shader does not write to
+ * render target color(0), index(1) that is required for blending"). A blend state that names the
+ * pixel shader's second output while the shader writes none is legal in D3D12 (the value is
+ * undefined) and a refused pipeline in Metal, which leaves every draw of it out. When a pipeline is
+ * refused and its blend names SRC1, it is built again with source 1 taken as zero: SRC1_* -> ZERO,
+ * INV_SRC1_* -> ONE. Returns the number of factors changed (0: nothing to retry). */
+static unsigned mad_blend_drop_src1(struct WMTColorAttachmentBlendInfo *c, unsigned n) {
+    unsigned i, changed = 0;
+    for (i = 0; i < n; i++) {
+        enum WMTBlendFactor *f[4] = { &c[i].src_rgb_blend_factor, &c[i].dst_rgb_blend_factor,
+                                      &c[i].src_alpha_blend_factor, &c[i].dst_alpha_blend_factor };
+        unsigned k;
+        for (k = 0; k < 4; k++) {
+            if (*f[k] == WMTBlendFactorSource1Color || *f[k] == WMTBlendFactorSource1Alpha) { *f[k] = WMTBlendFactorZero; changed++; }
+            else if (*f[k] == WMTBlendFactorOneMinusSource1Color || *f[k] == WMTBlendFactorOneMinusSource1Alpha) { *f[k] = WMTBlendFactorOne; changed++; }
+        }
+    }
+    return changed;
+}
+static volatile LONG g_src1_dropped;
+static void mad_src1_note(const char *what, const char *name, int ok) {
+    LONG n = InterlockedIncrement(&g_src1_dropped);
+    if (n <= 8 || !(n & (n - 1)))
+        d3d12_log("[madeira-d3d12] %s pipeline '%s' refused with a blend that reads the pixel shader's second output: "
+                  "built again with that output taken as zero: %s (%ld so far)\n", what, name ? name : "?", ok ? "created" : "STILL refused", (long)n);
+}
+
 static volatile LONG g_pso_lazy_built, g_pso_lazy_failed;
+static int mad_lzlib_on(void);
 static int mad_lzlib_restore(struct mad_pso *p);   /* madeira-bcd pso-lazy-libs */
+static void mad_lzlib_release_handles(struct mad_pso *p) {
+    if (p->vs_fn) { NSObject_release(p->vs_fn); p->vs_fn = 0; }
+    if (p->vs_lib) { NSObject_release(p->vs_lib); p->vs_lib = 0; }
+    if (p->ps_fn) { NSObject_release(p->ps_fn); p->ps_fn = 0; }
+    if (p->ps_lib) { NSObject_release(p->ps_lib); p->ps_lib = 0; }
+    p->rp.vertex_function = p->rp.fragment_function = 0;
+}
+static int mad_nserror_is_xpc(obj_handle_t err) {
+    char text[600] = "";
+    obj_handle_t desc;
+    if (!err) return 0;
+    desc = NSObject_description(err);
+    if (!desc) return 0;
+    NSString_getCString(desc, text, sizeof text, WMTUTF8StringEncoding);
+    return (strstr(text, "XPC_ERROR") != NULL || strstr(text, "CompilerService") != NULL ||
+            (strstr(text, "AGXMetal") != NULL && strstr(text, "Code=2") != NULL));
+}
+static int mad_nserror_is_mesh_size(obj_handle_t err) {
+    char text[600] = "";
+    obj_handle_t desc;
+    if (!err) return 0;
+    desc = NSObject_description(err);
+    if (!desc) return 0;
+    NSString_getCString(desc, text, sizeof text, WMTUTF8StringEncoding);
+    return strstr(text, "exceeds the maximum mesh size") != NULL;
+}
+/* Throttle concurrent Metal pipeline compilations across all threads (pso-async
+ * workers + application CreateGraphicsPipelineState threads) so MTLCompilerService
+ * does not collide under heavy multi-threaded shader load. Foreground threads
+ * (CreatePipelineState / mesh / geometry) increment g_mtl_fg_waiters so background
+ * pso-async workers yield before acquiring the semaphore instead of starving play. */
+static HANDLE g_mtl_compile_sem;
+static volatile LONG g_mtl_fg_waiters;
+static __thread int g_pa_tls_slot = -1;
+static void mad_pa_slot_pause(void);
+static void mad_pa_slot_resume(void);
+static HANDLE mad_mtl_compile_sem_get(void) {
+    HANDLE s = __atomic_load_n(&g_mtl_compile_sem, __ATOMIC_ACQUIRE);
+    if (!s) {
+        HANDLE n = CreateSemaphoreW(NULL, 1, 1, NULL);
+        if (n) {
+            HANDLE prev = NULL;
+            if (__atomic_compare_exchange_n(&g_mtl_compile_sem, &prev, n, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+                s = n;
+            else { CloseHandle(n); s = prev; }
+        }
+    }
+    return s;
+}
+static void mad_mtl_compile_enter_fg(void) {
+    HANDLE s = mad_mtl_compile_sem_get();
+    InterlockedIncrement(&g_mtl_fg_waiters);
+    if (s) WaitForSingleObject(s, INFINITE);
+    InterlockedDecrement(&g_mtl_fg_waiters);
+}
+static void mad_mtl_compile_enter_bg(void) {
+    HANDLE s = mad_mtl_compile_sem_get();
+    mad_pa_slot_pause();
+    while (__atomic_load_n(&g_mtl_fg_waiters, __ATOMIC_ACQUIRE) > 0) Sleep(10);
+    if (s) WaitForSingleObject(s, INFINITE);
+    mad_pa_slot_resume();
+}
+static void mad_mtl_compile_leave(void) {
+    HANDLE s = __atomic_load_n(&g_mtl_compile_sem, __ATOMIC_ACQUIRE);
+    if (s) ReleaseSemaphore(s, 1, NULL);
+    mad_pa_slot_pause();
+}
 static obj_handle_t mad_pso_realize(struct mad_pso *p) {
     if (p->rps || !p->lazy) return p->rps;
     AcquireSRWLockExclusive(&p->rlock);   /* per pipeline: builds of different pipelines run in parallel */
     if (!p->rps && p->lazy) {
+        obj_handle_t pool = NSAutoreleasePool_alloc_init();
         obj_handle_t err = 0, built = 0;
+        int xpc_err = 0;
         LONG64 t0 = mad_qpc();   /* madeira-bcd */
-        if (!p->lz || mad_lzlib_restore(p))   /* madeira-bcd pso-lazy-libs: the libraries come back first */
+        if (!p->lz || mad_lzlib_restore(p)) {   /* madeira-bcd pso-lazy-libs: the libraries come back first */
+            mad_mtl_compile_enter_bg();
             built = p->has_vd ? MTLDevice_newRenderPipelineStateVD(p->device_handle, &p->rp, &p->vd, &err)
                               : MTLDevice_newRenderPipelineState(p->device_handle, &p->rp, &err);
-        if (built) { MemoryBarrier(); p->rps = built; }   /* pso-async: draws on other threads read rps without the lock */
+            mad_mtl_compile_leave();
+        }
+        if (!built && err && mad_nserror_is_xpc(err)) {
+            mad_log_nserror(p->vs_name, err);
+            Sleep(500);
+            err = 0;
+            mad_mtl_compile_enter_bg();
+            built = p->has_vd ? MTLDevice_newRenderPipelineStateVD(p->device_handle, &p->rp, &p->vd, &err)
+                              : MTLDevice_newRenderPipelineState(p->device_handle, &p->rp, &err);
+            mad_mtl_compile_leave();
+            if (!built && err && mad_nserror_is_xpc(err)) xpc_err = 1;
+        }
         if (err) mad_log_nserror(p->vs_name, err);
+        if (!built && !xpc_err && mad_blend_drop_src1(p->rp.colors, 8)) {   /* 2026-12-03: SRC1 without a second output */
+            err = 0;
+            mad_mtl_compile_enter_bg();
+            built = p->has_vd ? MTLDevice_newRenderPipelineStateVD(p->device_handle, &p->rp, &p->vd, &err)
+                              : MTLDevice_newRenderPipelineState(p->device_handle, &p->rp, &err);
+            mad_mtl_compile_leave();
+            if (err) mad_log_nserror(p->vs_name, err);
+            mad_src1_note("render", p->vs_name, built != 0);
+        }
+        if (built) {
+            MemoryBarrier(); p->rps = built;
+            if (mad_lzlib_on() && (!p->has_vd || p->lz_vs_key[0] || p->lz_vs_key[1])) {
+                mad_lzlib_release_handles(p);
+                if (p->has_vd) p->lz = 1;
+            }
+        }   /* pso-async: draws on other threads read rps without the lock */
         InterlockedExchangeAdd64(&g_pt_realize, mad_qpc() - t0); InterlockedIncrement(&g_pn_realize);
         if (p->rps) {
             LONG n = InterlockedIncrement(&g_pso_lazy_built);
             if (n == 1 || (n % 500) == 0)
                 d3d12_log("[madeira-d3d12] lazy pipelines built at first draw: %ld (failed %ld)\n", n, g_pso_lazy_failed);
+        } else if (xpc_err) {
+            /* Transient MTLCompilerService XPC OOM: leave lazy=1 so it can retry later instead of permanently dropping. */
+            __atomic_store_n(&p->async_q, 0, __ATOMIC_RELEASE);
+            d3d12_log("[madeira-d3d12] lazy render pipeline XPC-interrupted (%s/%s); will retry\n", p->vs_name, p->ps_name);
         } else {
             LONG n = InterlockedIncrement(&g_pso_lazy_failed);
             p->lazy = 0;   /* draws with it are skipped from now on */
             if (n <= 8) d3d12_log("[madeira-d3d12] lazy pipeline failed at first draw (vs '%s', ps '%s'); its draws are skipped\n",
                                   p->vs_name, p->ps_name);
         }
+        if (pool) NSObject_release(pool);
     }
     ReleaseSRWLockExclusive(&p->rlock);
     return p->rps;
@@ -6239,18 +6917,42 @@ static obj_handle_t mad_cpso_realize(struct mad_pso *p) {
     if (p->cps || !p->lazy_cs) return p->cps;
     AcquireSRWLockExclusive(&p->rlock);
     if (!p->cps && p->lazy_cs) {
-        struct WMTComputePipelineInfo ci; obj_handle_t err = 0;
+        obj_handle_t pool = NSAutoreleasePool_alloc_init();
+        struct WMTComputePipelineInfo ci; obj_handle_t err = 0, built = 0;
+        int xpc_err = 0;
         memset(&ci, 0, sizeof ci);
         if (!p->lz || mad_lzlib_restore(p)) {   /* madeira-bcd pso-lazy-libs */
             ci.compute_function = p->vs_fn;
-            p->cps = MTLDevice_newComputePipelineState(p->device_handle, &ci, &err);
+            mad_mtl_compile_enter_bg();
+            built = MTLDevice_newComputePipelineState(p->device_handle, &ci, &err);
+            mad_mtl_compile_leave();
+            if (!built && err && mad_nserror_is_xpc(err)) {
+                mad_log_nserror("compute pipeline (xpc retry)", err);
+                Sleep(500);
+                err = 0;
+                mad_mtl_compile_enter_bg();
+                built = MTLDevice_newComputePipelineState(p->device_handle, &ci, &err);
+                mad_mtl_compile_leave();
+                if (!built && err && mad_nserror_is_xpc(err)) xpc_err = 1;
+            }
         }
         if (err) mad_log_nserror("compute pipeline", err);
+        if (built) {
+            MemoryBarrier(); p->cps = built;
+            if (mad_lzlib_on()) mad_lzlib_release_handles(p);
+        }   /* pso-async: lockless readers on ARM64 */
         if (!p->cps) {
-            LONG n = InterlockedIncrement(&g_pso_lazy_failed);
-            p->lazy_cs = 0;   /* dispatches with it are skipped from now on */
-            if (n <= 8) d3d12_log("[madeira-d3d12] lazy compute pipeline failed at first dispatch (%s); its dispatches are skipped\n", p->vs_name);
+            if (xpc_err) {
+                __atomic_store_n(&p->async_q, 0, __ATOMIC_RELEASE);
+                d3d12_log("[madeira-d3d12] lazy compute pipeline XPC-interrupted (%s, %u KB); will retry\n",
+                          p->vs_name, (p->cs_len + 512) >> 10);
+            } else {
+                LONG n = InterlockedIncrement(&g_pso_lazy_failed);
+                p->lazy_cs = 0;   /* dispatches with it are skipped from now on */
+                if (n <= 8) d3d12_log("[madeira-d3d12] lazy compute pipeline failed at first dispatch (%s); its dispatches are skipped\n", p->vs_name);
+            }
         } else InterlockedIncrement(&g_pso_lazy_built);
+        if (pool) NSObject_release(pool);
     }
     ReleaseSRWLockExclusive(&p->rlock);
     return p->cps;
@@ -6265,44 +6967,875 @@ static obj_handle_t mad_cpso_realize(struct mad_pso *p) {
  * two minutes, while pso-warm had 4,989 pipelines still to compile). With
  * pso-async = 1 the first draw hands the pipeline to two background threads and
  * its draws are skipped until it is built: an object or effect shows up a few
- * frames late instead of the frame waiting for the compiler. Only plain render
- * pipelines go this way; a compute dispatch can produce data later passes depend
- * on, so a compute pipeline is still built where it is first used. A queue that
- * is full builds at the first draw as before. 0 = at the first draw (as before). */
+ * frames late instead of the frame waiting for the compiler. With pso-async = 2
+ * compute pipelines also compile off the submission thread (2 normal threads +
+ * 1 dedicated huge-shader thread for >=256 KB DXIL so giant compiles serialize
+ * without stalling MTLCompilerService or normal/archive-hit shaders), with a
+ * short first-use grace wait so PipelineArchive hits never skip. 0 = inline. */
 #define MAD_PA_MAX 2048
+#define MAD_PA_MED_BYTES (256u << 10)
+#define MAD_PA_HUGE_BYTES (512u << 10)
+#define MAD_PA_FAST_CAP 8
+#define MAD_PA_HUGE_BASE 8
+#define MAD_PA_HUGE_CAP 6
+#define MAD_PA_SLOTS_MAX (MAD_PA_HUGE_BASE + MAD_PA_HUGE_CAP)
+#ifdef MAD_SC_CONVERTER_ID
+#define MAD_PA_HANG_FILE "C:\\madeira-pso-hang-" MAD_SC_CONVERTER_ID ".txt"
+#else
+#define MAD_PA_HANG_FILE "C:\\madeira-pso-hang-dev.txt"
+#endif
+#define MAD_PA_HANG_MAX 512
 static int g_pso_async = -1;
 static struct mad_pso *g_pa_q[MAD_PA_MAX];
 static LONG g_pa_head, g_pa_tail;
 static SRWLOCK g_pa_lock = SRWLOCK_INIT;
 static HANDLE g_pa_sem;
-static volatile LONG g_pa_queued, g_pa_built, g_pa_failed, g_pa_inline, g_pa_skips;
+static struct mad_pso *g_pa_hq[MAD_PA_MAX];
+static LONG g_pa_hhead, g_pa_htail;
+static HANDLE g_pa_hsem;
+static volatile LONG g_pa_heavy_owner = -1;
+static volatile LONG g_pa_huge_want_lock;
+static volatile LONG g_pa_huge_grant;
+static volatile LONG g_pa_fast_streak;
+static volatile DWORD g_pa_first_tick;
+static volatile DWORD g_pa_burst_tick;
+static volatile LONG g_pa_queued, g_pa_hqueued, g_pa_built, g_pa_failed, g_pa_inline, g_pa_skips, g_pa_arch_hits;
+struct mad_pa_slot {
+    volatile LONG active;
+    volatile LONG stuck;
+    volatile DWORD t0;
+    UINT64 id;
+    UINT kb;
+    int is_compute;
+    int is_med;
+    int is_direct;
+    int is_active;
+};
+static struct mad_pa_slot g_pa_slots[MAD_PA_SLOTS_MAX];
+static void mad_pa_slot_pause(void) {
+    int s = g_pa_tls_slot;
+    if (s >= 0 && s < MAD_PA_SLOTS_MAX)
+        __atomic_store_n(&g_pa_slots[s].t0, 0, __ATOMIC_RELEASE);
+}
+static void mad_pa_slot_resume(void) {
+    int s = g_pa_tls_slot;
+    if (s >= 0 && s < MAD_PA_SLOTS_MAX) {
+        DWORD now = mad_tick_ms();
+        __atomic_store_n(&g_pa_slots[s].t0, now ? now : 1, __ATOMIC_RELEASE);
+    }
+}
+#define MAD_PA_PROBE_SLOTS 512u
+static obj_handle_t g_pa_pbuf;
+static unsigned char *g_pa_pcpu;
+static struct mad_device *g_pa_pdev;
+static struct { struct mad_pso *pso; UINT64 ticket; DWORD tick; int pending; } g_pa_pslots[MAD_PA_PROBE_SLOTS];
+static unsigned g_pa_pnext;
+static volatile LONG g_pa_active_n;
+static SRWLOCK g_pa_plock = SRWLOCK_INIT;
+static volatile LONG g_pa_fast_n, g_pa_huge_n, g_pa_stuck_n, g_pa_started_n;
+static UINT64 g_pa_hang_ids[MAD_PA_HANG_MAX];
+static unsigned g_pa_hang_n;
+static volatile LONG g_pa_hang_loaded;
+static volatile DWORD g_pa_wd_tick, g_pa_hb_tick;
+
+static void mad_pa_hang_load(void) {
+    HANDLE f; DWORD size, got = 0; char *buf, *t;
+    LONG st = InterlockedCompareExchange(&g_pa_hang_loaded, 1, 0);
+    if (st == 2) return;
+    if (st == 1) { while (__atomic_load_n(&g_pa_hang_loaded, __ATOMIC_ACQUIRE) < 2) Sleep(1); return; }
+    f = CreateFileA(MAD_PA_HANG_FILE, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        size = GetFileSize(f, NULL);
+        buf = size != INVALID_FILE_SIZE ? malloc((size_t)size + 1) : NULL;
+        if (buf && ReadFile(f, buf, size, &got, NULL)) {
+            buf[got] = 0;
+            AcquireSRWLockExclusive(&g_pa_lock);
+            for (t = buf; (t = strstr(t, "id=")) && g_pa_hang_n < MAD_PA_HANG_MAX; ) {
+                char *q; UINT64 id = strtoull(t + 3, &q, 16); unsigned dup = 0, j;
+                t = q;
+                if (!id) continue;
+                for (j = 0; j < g_pa_hang_n; j++) if (g_pa_hang_ids[j] == id) { dup = 1; break; }
+                if (!dup) g_pa_hang_ids[g_pa_hang_n++] = id;
+            }
+            ReleaseSRWLockExclusive(&g_pa_lock);
+        }
+        free(buf);
+        CloseHandle(f);
+        if (g_pa_hang_n)
+            d3d12_log("[madeira-d3d12] pso-async-hang: loaded %u blacklisted compiler-hang id(s) from %s\n",
+                      g_pa_hang_n, MAD_PA_HANG_FILE);
+    }
+    __atomic_store_n(&g_pa_hang_loaded, 2, __ATOMIC_RELEASE);
+}
+static int mad_pa_hang_has(UINT64 id) {
+    unsigned i; int found = 0;
+    if (!id) return 0;
+    if (__atomic_load_n(&g_pa_hang_loaded, __ATOMIC_ACQUIRE) < 2) mad_pa_hang_load();
+    AcquireSRWLockShared(&g_pa_lock);
+    for (i = 0; i < g_pa_hang_n; i++) if (g_pa_hang_ids[i] == id) { found = 1; break; }
+    ReleaseSRWLockShared(&g_pa_lock);
+    return found;
+}
+static void mad_pa_hang_add(UINT64 id, const char *kind, UINT kb) {
+    unsigned i; int dup = 0;
+    if (!id) return;
+    AcquireSRWLockExclusive(&g_pa_lock);
+    for (i = 0; i < g_pa_hang_n; i++) if (g_pa_hang_ids[i] == id) { dup = 1; break; }
+    if (!dup && g_pa_hang_n < MAD_PA_HANG_MAX) g_pa_hang_ids[g_pa_hang_n++] = id;
+    ReleaseSRWLockExclusive(&g_pa_lock);
+    if (!dup) {
+        HANDLE f = CreateFileA(MAD_PA_HANG_FILE, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, 0, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            char line[128]; DWORD wr = 0;
+            int len = snprintf(line, sizeof line, "id=%016llx (%s, %u KB)\r\n", (unsigned long long)id, kind, kb);
+            if (len > 0) WriteFile(f, line, (DWORD)len, &wr, NULL);
+            CloseHandle(f);
+        }
+    }
+}
+/* 2026-12-09 (larp20): SCID-keyed persistent outcome cache for AGX-crashing mesh PSOs.
+ * Records which mesh pipelines deterministically crash AGXCompilerService (-1 = skip in 0 ms)
+ * or are rescued by fallback mode k (1..3 = skip the crashing default compile and jump straight
+ * to mode k, hitting pso-archive in <1 ms). Keyed by MAD_SC_CONVERTER_ID so upgrading MSC
+ * automatically gives every pipeline a fresh compile. */
+#ifdef MAD_SC_CONVERTER_ID
+#define MAD_MESH_CACHE_FILE "C:\\madeira-mesh-pso-v4-" MAD_SC_CONVERTER_ID ".txt"
+#else
+#define MAD_MESH_CACHE_FILE "C:\\madeira-mesh-pso-v4-dev.txt"
+#endif
+#define MAD_MESH_CACHE_MAX 1024
+struct mad_mesh_cache_ent { UINT64 key; int outcome; };
+static struct mad_mesh_cache_ent g_mesh_cache[MAD_MESH_CACHE_MAX];
+static unsigned g_mesh_cache_n;
+static volatile LONG g_mesh_cache_loaded;
+static SRWLOCK g_mesh_cache_lock = SRWLOCK_INIT;
+static volatile LONG g_mesh_cache_skip_hits, g_mesh_cache_fb_hits;
+static int g_mesh_fb_modes = -1;
+static int mad_mesh_fb_modes_max(void) {
+    if (g_mesh_fb_modes < 0) {
+        long long v = mad_cfg_int_pe("mesh-fb-modes", 4);
+        if (v < 0) v = 0;
+        if (v > 4) v = 4;
+        g_mesh_fb_modes = (int)v;
+        d3d12_log("[madeira-d3d12] mesh-fb-modes = %d (fallback modes tried on AGX RegAlloc XPC crash / mesh-size)\n", g_mesh_fb_modes);
+    }
+    return g_mesh_fb_modes;
+}
+static void mad_mesh_dump_bytes(const char *path, const void *buf, size_t len) {
+    HANDLE f; DWORD wr = 0;
+    if (!buf || !len) return;
+    f = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+    if (f != INVALID_HANDLE_VALUE) { WriteFile(f, buf, (DWORD)len, &wr, NULL); CloseHandle(f); }
+}
+static UINT64 mad_mesh_fnv_bytes(UINT64 h, const void *p, size_t n) {
+    const unsigned char *b = (const unsigned char *)p;
+    size_t i;
+    h ^= (UINT64)n; h *= 0x100000001b3ull;
+    if (!b || !n) return h;
+    for (i = 0; i < n; i++) { h ^= b[i]; h *= 0x100000001b3ull; }
+    return h;
+}
+static UINT64 mad_mesh_cache_key(const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc,
+                                 const D3D12_SHADER_BYTECODE *ms,
+                                 const D3D12_SHADER_BYTECODE *as,
+                                 int raster_enabled) {
+    UINT64 h = 0xcbf29ce484222325ull;
+    UINT meta[12];
+    unsigned i, nrt = desc->NumRenderTargets < 8 ? desc->NumRenderTargets : 8;
+    h = mad_mesh_fnv_bytes(h, ms ? ms->pShaderBytecode : NULL, ms ? ms->BytecodeLength : 0);
+    h = mad_mesh_fnv_bytes(h, as ? as->pShaderBytecode : NULL, as ? as->BytecodeLength : 0);
+    h = mad_mesh_fnv_bytes(h, desc->PS.pShaderBytecode, desc->PS.BytecodeLength);
+    memset(meta, 0, sizeof meta);
+    meta[0] = nrt;
+    for (i = 0; i < nrt; i++) meta[1 + i] = (UINT)desc->RTVFormats[i];
+    meta[9] = (UINT)desc->DSVFormat;
+    meta[10] = desc->SampleDesc.Count;
+    meta[11] = raster_enabled ? 1u : 0u;
+    h = mad_mesh_fnv_bytes(h, meta, sizeof meta);
+    return h ? h : 1ull;
+}
+static void mad_mesh_cache_load(void) {
+    HANDLE f; DWORD size, got = 0; char *buf, *t;
+    LONG st = InterlockedCompareExchange(&g_mesh_cache_loaded, 1, 0);
+    if (st == 2) return;
+    if (st == 1) { while (__atomic_load_n(&g_mesh_cache_loaded, __ATOMIC_ACQUIRE) < 2) Sleep(1); return; }
+    f = CreateFileA(MAD_MESH_CACHE_FILE, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        size = GetFileSize(f, NULL);
+        buf = size != INVALID_FILE_SIZE ? malloc((size_t)size + 1) : NULL;
+        if (buf && ReadFile(f, buf, size, &got, NULL)) {
+            buf[got] = 0;
+            AcquireSRWLockExclusive(&g_mesh_cache_lock);
+            for (t = buf; (t = strstr(t, "key=")) && g_mesh_cache_n < MAD_MESH_CACHE_MAX; ) {
+                char *q = NULL;
+                UINT64 key = strtoull(t + 4, &q, 16);
+                int out = 0;
+                unsigned j, found = 0;
+                t = q;
+                if (!key) continue;
+                while (*t == ' ') t++;
+                if (strncmp(t, "fail", 4) == 0) out = -1;
+                else if (strncmp(t, "mode=", 5) == 0) {
+                    int m = (int)strtol(t + 5, &q, 10);
+                    if (m >= 1 && m <= 5) out = m;
+                    t = q;
+                }
+                if (!out) continue;
+                for (j = 0; j < g_mesh_cache_n; j++) {
+                    if (g_mesh_cache[j].key == key) { g_mesh_cache[j].outcome = out; found = 1; break; }
+                }
+                if (!found) { g_mesh_cache[g_mesh_cache_n].key = key; g_mesh_cache[g_mesh_cache_n].outcome = out; g_mesh_cache_n++; }
+            }
+            ReleaseSRWLockExclusive(&g_mesh_cache_lock);
+        }
+        free(buf);
+        CloseHandle(f);
+        if (g_mesh_cache_n) {
+            unsigned nfail = 0, nfb = 0, j;
+            for (j = 0; j < g_mesh_cache_n; j++) { if (g_mesh_cache[j].outcome < 0) nfail++; else nfb++; }
+            d3d12_log("[madeira-d3d12] mesh-pso-cache: loaded %u entries (%u fail-skip, %u rescued-mode) from %s\n",
+                      g_mesh_cache_n, nfail, nfb, MAD_MESH_CACHE_FILE);
+        }
+    }
+    __atomic_store_n(&g_mesh_cache_loaded, 2, __ATOMIC_RELEASE);
+}
+static int mad_mesh_cache_get(UINT64 key) {
+    unsigned i; int out = 0;
+    if (!key) return 0;
+    if (__atomic_load_n(&g_mesh_cache_loaded, __ATOMIC_ACQUIRE) < 2) mad_mesh_cache_load();
+    AcquireSRWLockShared(&g_mesh_cache_lock);
+    for (i = 0; i < g_mesh_cache_n; i++) if (g_mesh_cache[i].key == key) { out = g_mesh_cache[i].outcome; break; }
+    ReleaseSRWLockShared(&g_mesh_cache_lock);
+    return out;
+}
+static void mad_mesh_cache_put(UINT64 key, int outcome) {
+    unsigned i; int changed = 0;
+    if (!key || !outcome) return;
+    if (__atomic_load_n(&g_mesh_cache_loaded, __ATOMIC_ACQUIRE) < 2) mad_mesh_cache_load();
+    AcquireSRWLockExclusive(&g_mesh_cache_lock);
+    for (i = 0; i < g_mesh_cache_n; i++) {
+        if (g_mesh_cache[i].key == key) {
+            if (g_mesh_cache[i].outcome != outcome) { g_mesh_cache[i].outcome = outcome; changed = 1; }
+            break;
+        }
+    }
+    if (i == g_mesh_cache_n && g_mesh_cache_n < MAD_MESH_CACHE_MAX) {
+        g_mesh_cache[g_mesh_cache_n].key = key;
+        g_mesh_cache[g_mesh_cache_n].outcome = outcome;
+        g_mesh_cache_n++;
+        changed = 1;
+    }
+    ReleaseSRWLockExclusive(&g_mesh_cache_lock);
+    if (changed) {
+        HANDLE f = CreateFileA(MAD_MESH_CACHE_FILE, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, 0, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            char line[96]; DWORD wr = 0;
+            int len = outcome < 0
+                ? snprintf(line, sizeof line, "key=%016llx fail\r\n", (unsigned long long)key)
+                : snprintf(line, sizeof line, "key=%016llx mode=%d\r\n", (unsigned long long)key, outcome);
+            if (len > 0) WriteFile(f, line, (DWORD)len, &wr, NULL);
+            CloseHandle(f);
+        }
+    }
+}
+static obj_handle_t mad_pso_try_archive(struct mad_pso *p) {
+    if (!p || p->rps || !p->lazy || p->tess || p->arch_missed) return p ? p->rps : 0;
+    AcquireSRWLockExclusive(&p->rlock);
+    if (!p->rps && p->lazy && !p->arch_missed) {
+        obj_handle_t pool = NSAutoreleasePool_alloc_init();
+        obj_handle_t err = 0, built = 0;
+        int was_lz = p->lz;
+        if (!was_lz || mad_lzlib_restore(p)) {
+            struct WMTRenderPipelineInfo rp = p->rp;
+            rp.fail_on_binary_archive_miss = 1;
+            built = p->has_vd ? MTLDevice_newRenderPipelineStateVD(p->device_handle, &rp, &p->vd, &err)
+                              : MTLDevice_newRenderPipelineState(p->device_handle, &rp, &err);
+        }
+        if (built) {
+            MemoryBarrier(); p->rps = built;
+            if (mad_lzlib_on() && (!p->has_vd || p->lz_vs_key[0] || p->lz_vs_key[1])) {
+                mad_lzlib_release_handles(p);
+                if (p->has_vd) p->lz = 1;
+            }
+            InterlockedIncrement(&g_pso_lazy_built);
+            InterlockedIncrement(&g_pa_arch_hits);
+        } else {
+            p->arch_missed = 1;
+            if (was_lz) { mad_lzlib_release_handles(p); p->lz = 1; }   /* don't hold 500+ queued metallibs in RAM while waiting in pso-async */
+        }
+        if (pool) NSObject_release(pool);
+    }
+    ReleaseSRWLockExclusive(&p->rlock);
+    return p->rps;
+}
+static obj_handle_t mad_cpso_try_archive(struct mad_pso *p) {
+    if (!p || p->cps || !p->lazy_cs || p->arch_missed) return p ? p->cps : 0;
+    AcquireSRWLockExclusive(&p->rlock);
+    if (!p->cps && p->lazy_cs && !p->arch_missed) {
+        obj_handle_t pool = NSAutoreleasePool_alloc_init();
+        struct WMTComputePipelineInfo ci; obj_handle_t err = 0, built = 0;
+        int was_lz = p->lz;
+        memset(&ci, 0, sizeof ci);
+        if (!was_lz || mad_lzlib_restore(p)) {
+            ci.compute_function = p->vs_fn;
+            ci.fail_on_binary_archive_miss = 1;
+            built = MTLDevice_newComputePipelineState(p->device_handle, &ci, &err);
+        }
+        if (built) {
+            MemoryBarrier(); p->cps = built;
+            if (mad_lzlib_on()) mad_lzlib_release_handles(p);
+            InterlockedIncrement(&g_pso_lazy_built);
+            InterlockedIncrement(&g_pa_arch_hits);
+        } else {
+            p->arch_missed = 1;
+            if (was_lz) { mad_lzlib_release_handles(p); p->lz = 1; }   /* don't hold queued compute metallibs in RAM */
+        }
+        if (pool) NSObject_release(pool);
+    }
+    ReleaseSRWLockExclusive(&p->rlock);
+    return p->cps;
+}
 static ULONG STDMETHODCALLTYPE pso_Release(ID3D12PipelineState *T);
+static int mad_pa_start(void);
 static int mad_pso_async_on(void) {
     if (g_pso_async < 0) {
-        int on = mad_pso_lazy_on() && mad_cfg_int_pe("pso-async", 0) > 0;   /* madeira.cfg pso-async: 1 = a new render pipeline is built on a background thread and its draws are skipped until it is ready (no frame waits for the compiler); 0 = built at its first draw */
-        if (on) d3d12_log("[madeira-d3d12] pso-async = 1: new render pipelines are built on 2 background threads; their draws are skipped until they are ready\n");
+        long long m = mad_cfg_int_pe("pso-async", 0);
+        int on = (mad_pso_lazy_on() && m > 0) ? (m >= 2 ? 2 : 1) : 0;
+        if (on == 1) d3d12_log("[madeira-d3d12] pso-async = 1: new render pipelines are built on 2 background threads; their draws are skipped until they are ready\n");
+        else if (on >= 2) d3d12_log("[madeira-d3d12] pso-async = 2: new render + compute pipelines compile in the background (2 parallel threads for graphics -> DIRECT <512 KB CS -> indirect <512 KB CS smallest-bucket first; 1 parallel heavy thread for DIRECT >=512 KB -> smallest >=512 KB with 60 s watchdog); archived pipelines load inline\n");
         g_pso_async = on;
+        if (on) mad_pa_start();   /* spawn worker threads early during boot while VA space is plentiful */
     }
     return g_pso_async;
 }
-static DWORD WINAPI mad_pa_worker(void *arg) {
-    (void)arg;
+static LONG mad_pa_max_hits(struct mad_pso **q, LONG head, LONG tail) {
+    ULONG cnt = (ULONG)(tail - head), k;
+    LONG mx = 0;
+    for (k = 0; k < cnt; k++) {
+        LONG h = q[((ULONG)head + k) % MAD_PA_MAX]->pa_hits;
+        if (h > mx) mx = h;
+    }
+    return mx;
+}
+static void mad_pa_heavy_acquire(unsigned slot, int urgent) {
+    int is_huge = (slot >= MAD_PA_HUGE_BASE);
+    if (is_huge && urgent) InterlockedIncrement(&g_pa_huge_want_lock);
     for (;;) {
-        struct mad_pso *p = NULL; obj_handle_t pool; LONG n = 0;
-        WaitForSingleObject(g_pa_sem, INFINITE);
-        AcquireSRWLockExclusive(&g_pa_lock);
-        if (g_pa_head != g_pa_tail) { p = g_pa_q[(ULONG)g_pa_head % MAD_PA_MAX]; g_pa_head++; }
-        ReleaseSRWLockExclusive(&g_pa_lock);
-        if (!p) continue;
+        if (!is_huge) {
+            /* Never steal a turn explicitly granted to a waiting live huge shader,
+             * and yield non-urgent compiles whenever a live huge shader wants the lock. */
+            if (__atomic_load_n(&g_pa_huge_grant, __ATOMIC_ACQUIRE) > 0) {
+                Sleep(20);
+                continue;
+            }
+            if (!urgent && __atomic_load_n(&g_pa_huge_want_lock, __ATOMIC_ACQUIRE) > 0) {
+                Sleep(50);
+                continue;
+            }
+        }
+        LONG cur = __atomic_load_n(&g_pa_heavy_owner, __ATOMIC_ACQUIRE);
+        if (cur < 0 || (cur < MAD_PA_SLOTS_MAX && __atomic_load_n(&g_pa_slots[cur].stuck, __ATOMIC_ACQUIRE))) {
+            if (InterlockedCompareExchange(&g_pa_heavy_owner, (LONG)slot, cur) == cur) {
+                if (is_huge) {
+                    if (urgent) InterlockedDecrement(&g_pa_huge_want_lock);
+                    __atomic_store_n(&g_pa_huge_grant, 0, __ATOMIC_RELEASE);
+                    __atomic_store_n(&g_pa_fast_streak, 0, __ATOMIC_RELEASE);
+                } else {
+                    InterlockedIncrement(&g_pa_fast_streak);
+                }
+                return;
+            }
+        }
+        Sleep(is_huge ? 10 : 50);
+    }
+}
+static void mad_pa_heavy_release(unsigned slot) {
+    if (slot < MAD_PA_HUGE_BASE &&
+        __atomic_load_n(&g_pa_huge_want_lock, __ATOMIC_ACQUIRE) > 0 &&
+        __atomic_load_n(&g_pa_fast_streak, __ATOMIC_ACQUIRE) >= 4) {
+        __atomic_store_n(&g_pa_huge_grant, 1, __ATOMIC_RELEASE);
+    }
+    InterlockedCompareExchange(&g_pa_heavy_owner, -1, (LONG)slot);
+}
+static void mad_pa_mark_active(struct mad_pso *p, UINT32 gx, UINT32 gy, UINT32 gz, const char *via) {
+    UINT64 g64 = (UINT64)gx * (UINT64)gy * (UINT64)gz;
+    LONG g = g64 > 0x7fffffffULL ? 0x7fffffff : (LONG)g64;
+    LONG prev_g = __atomic_load_n(&p->pa_groups, __ATOMIC_RELAXED);
+    while (g > prev_g && !__atomic_compare_exchange_n(&p->pa_groups, &prev_g, g, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+    if (InterlockedCompareExchange(&p->pa_active, 1, 0) == 0) {
+        LONG tot = InterlockedIncrement(&g_pa_active_n);
+        d3d12_log("[madeira-d3d12] pso-async-active: cs id=%016llx (%u KB) ACTIVE indirect %ux%ux%u (%s%s; %ld active)\n",
+                  (unsigned long long)p->hg_id, (p->cs_len + 512) >> 10, gx, gy, gz, via,
+                  mad_pa_hang_has(p->hg_id) ? ", HANG-BLACKLISTED!" : "", (long)tot);
+    }
+}
+static void mad_pa_probe_harvest(void) {
+    struct { struct mad_pso *pso; UINT32 gx, gy, gz; } done[64];
+    unsigned ndone = 0, k;
+    DWORD now;
+    if (!g_pa_pcpu) return;
+    now = mad_tick_ms();
+    AcquireSRWLockExclusive(&g_pa_plock);
+    for (k = 0; k < MAD_PA_PROBE_SLOTS && ndone < 64; k++) {
+        const volatile UINT32 *w;
+        if (!g_pa_pslots[k].pending) continue;
+        if (g_pa_pslots[k].ticket && g_pa_pdev) {
+            if (!mad_ticket_done(g_pa_pdev, g_pa_pslots[k].ticket)) continue;
+        } else if ((DWORD)(now - g_pa_pslots[k].tick) < 300u) {
+            continue;
+        }
+        w = (const volatile UINT32 *)(g_pa_pcpu + (size_t)k * 16u);
+        done[ndone].pso = g_pa_pslots[k].pso;
+        done[ndone].gx = w[0]; done[ndone].gy = w[1]; done[ndone].gz = w[2];
+        ndone++;
+        g_pa_pslots[k].pso = NULL;
+        g_pa_pslots[k].pending = 0;
+    }
+    ReleaseSRWLockExclusive(&g_pa_plock);
+    for (k = 0; k < ndone; k++) {
+        struct mad_pso *sp = done[k].pso;
+        if (sp && done[k].gx > 0 && done[k].gy > 0 && done[k].gz > 0 &&
+            done[k].gx < 65536u && done[k].gy < 65536u && done[k].gz < 65536u)
+            mad_pa_mark_active(sp, done[k].gx, done[k].gy, done[k].gz, "gpu-blit");
+        if (sp) pso_Release((ID3D12PipelineState *)sp);
+    }
+}
+static void mad_pa_probe_indirect(struct mad_exec *e, struct mad_pso *p, const struct mad_cmd *c) {
+    struct mad_resource *r;
+    UINT64 off;
+    DWORD now;
+    if (!p || !c || c->kind != MC_DISPATCH_INDIRECT) return;
+    if (__atomic_load_n(&p->pa_direct, __ATOMIC_ACQUIRE) || __atomic_load_n(&p->pa_active, __ATOMIC_ACQUIRE)) return;
+    r = c->u.ind.args;
+    off = c->u.ind.off;
+    if (!r || (off & 3) || off + 12 > r->size) return;
+    if (r->cpu) {
+        const volatile UINT32 *w = (const volatile UINT32 *)((const unsigned char *)r->cpu + off);
+        UINT32 gx = w[0], gy = w[1], gz = w[2];
+        if (gx > 0 && gy > 0 && gz > 0 && gx < 65536u && gy < 65536u && gz < 65536u)
+            mad_pa_mark_active(p, gx, gy, gz, "cpu-peek");
+        return;
+    }
+    if (!r->buffer || !e || e->npa_ind >= 64) return;
+    now = mad_tick_ms();
+    if (p->pa_probe_tick && (DWORD)(now - p->pa_probe_tick) < 2000u) return;
+    p->pa_probe_tick = now ? now : 1;
+    e->pa_ind[e->npa_ind].pso = p;
+    e->pa_ind[e->npa_ind].args = r;
+    e->pa_ind[e->npa_ind].off = off;
+    e->npa_ind++;
+}
+static void mad_pa_probe_encode(struct mad_exec *e) {
+    struct mad_device *d = e->q->device;
+    struct wmtcmd_blit_copy_from_buffer_to_buffer cp[64];
+    obj_handle_t benc;
+    unsigned i, n = 0, npa = e->npa_ind;
+    UINT64 t = e->q->open_ticket;
+    DWORD now = mad_tick_ms();
+    struct mad_pso *old_rel[64];
+    unsigned nold = 0;
+    e->npa_ind = 0;
+    if (!e->cb || !npa) return;
+    mad_pa_probe_harvest();
+    AcquireSRWLockExclusive(&g_pa_plock);
+    if (!g_pa_pbuf) {
+        void *cpu = NULL;
+        g_pa_pbuf = mad_capbuf_alloc(d, (UINT64)MAD_PA_PROBE_SLOTS * 16u, &cpu);
+        if (g_pa_pbuf) { g_pa_pcpu = (unsigned char *)cpu; g_pa_pdev = d; }
+    }
+    if (!g_pa_pbuf) { ReleaseSRWLockExclusive(&g_pa_plock); return; }
+    memset(cp, 0, sizeof cp);
+    for (i = 0; i < npa; i++) {
+        struct mad_pso *p = e->pa_ind[i].pso;
+        struct mad_resource *r = e->pa_ind[i].args;
+        UINT64 off = e->pa_ind[i].off;
+        unsigned slot;
+        if (!p || !r || !r->buffer || (off & 3) || off + 12 > r->size) continue;
+        if (__atomic_load_n(&p->pa_active, __ATOMIC_ACQUIRE)) continue;
+        slot = g_pa_pnext++ % MAD_PA_PROBE_SLOTS;
+        if (g_pa_pslots[slot].pso && nold < 64) old_rel[nold++] = g_pa_pslots[slot].pso;
+        InterlockedIncrement(&p->refs);
+        g_pa_pslots[slot].pso = p;
+        g_pa_pslots[slot].ticket = t;
+        g_pa_pslots[slot].tick = now ? now : 1;
+        g_pa_pslots[slot].pending = 1;
+        cp[n].type = WMTBlitCommandCopyFromBufferToBuffer;
+        cp[n].src = r->buffer; cp[n].src_offset = off;
+        cp[n].dst = g_pa_pbuf; cp[n].dst_offset = (UINT64)slot * 16u;
+        cp[n].copy_length = 12u;
+        if (n) cp[n - 1].next.ptr = &cp[n];
+        n++;
+    }
+    ReleaseSRWLockExclusive(&g_pa_plock);
+    for (i = 0; i < nold; i++) pso_Release((ID3D12PipelineState *)old_rel[i]);
+    if (!n) return;
+    benc = MTLCommandBuffer_blitCommandEncoder(e->cb);
+    if (!benc) return;
+    g_enc_seq++;
+    exec_fence_blit(e, benc, 0);
+    MTLBlitCommandEncoder_encodeCommands(benc, (const struct wmtcmd_base *)&cp[0]);
+    exec_fence_blit(e, benc, 1);
+    MTLCommandEncoder_endEncoding(benc);
+}
+static int mad_pa_huge_direct_busy(void) {
+    LONG nhuge = g_pa_huge_n, i;
+    if (nhuge > MAD_PA_HUGE_CAP) nhuge = MAD_PA_HUGE_CAP;
+    for (i = 0; i < nhuge; i++) {
+        struct mad_pa_slot *s = &g_pa_slots[MAD_PA_HUGE_BASE + i];
+        if (__atomic_load_n(&s->active, __ATOMIC_ACQUIRE) && !__atomic_load_n(&s->stuck, __ATOMIC_ACQUIRE) && s->is_direct)
+            return 1;
+    }
+    return 0;
+}
+static int mad_pa_huge_active_busy(void) {
+    LONG nhuge = g_pa_huge_n, i;
+    if (nhuge > MAD_PA_HUGE_CAP) nhuge = MAD_PA_HUGE_CAP;
+    for (i = 0; i < nhuge; i++) {
+        struct mad_pa_slot *s = &g_pa_slots[MAD_PA_HUGE_BASE + i];
+        if (__atomic_load_n(&s->active, __ATOMIC_ACQUIRE) && !__atomic_load_n(&s->stuck, __ATOMIC_ACQUIRE) && s->is_active)
+            return 1;
+    }
+    return 0;
+}
+static int mad_pa_huge_has_live_locked(void) {
+    ULONG cnt = (ULONG)(g_pa_htail - g_pa_hhead), k;
+    for (k = 0; k < cnt; k++) {
+        struct mad_pso *cand = g_pa_hq[((ULONG)g_pa_hhead + k) % MAD_PA_MAX];
+        if (__atomic_load_n(&cand->pa_direct, __ATOMIC_ACQUIRE) != 0 ||
+            __atomic_load_n(&cand->pa_active, __ATOMIC_ACQUIRE) != 0)
+            return 1;
+    }
+    return 0;
+}
+static struct mad_pso *mad_pa_pop_hottest(struct mad_pso **q, LONG *head, LONG *tail, int allow_med, int min_tier) {
+    ULONG cnt = (ULONG)(*tail - *head), k, best_idx = 0;
+    struct mad_pso *best = NULL;
+    if (!cnt) return NULL;
+    for (k = 0; k < cnt; k++) {
+        ULONG idx = ((ULONG)(*head) + k) % MAD_PA_MAX;
+        struct mad_pso *cand = q[idx];
+        int c_dir = (cand->is_compute && __atomic_load_n(&cand->pa_direct, __ATOMIC_ACQUIRE) != 0);
+        int c_act = (cand->is_compute && !c_dir && __atomic_load_n(&cand->pa_active, __ATOMIC_ACQUIRE) != 0);
+        int c_tier = !cand->is_compute ? 3 : c_dir ? 2 : c_act ? 1 : 0;
+        int c_fast = (c_tier >= 1 || cand->cs_len < MAD_PA_MED_BYTES);
+        if (c_tier < min_tier) continue;
+        if (!allow_med && !c_fast) continue;
+        if (!best) {
+            best = cand;
+            best_idx = idx;
+            continue;
+        }
+        {
+            LONG ch = cand->pa_hits, bh = best->pa_hits;
+            LONG cg = __atomic_load_n(&cand->pa_groups, __ATOMIC_RELAXED);
+            LONG bg = __atomic_load_n(&best->pa_groups, __ATOMIC_RELAXED);
+            int b_dir = (best->is_compute && __atomic_load_n(&best->pa_direct, __ATOMIC_ACQUIRE) != 0);
+            int b_act = (best->is_compute && !b_dir && __atomic_load_n(&best->pa_active, __ATOMIC_ACQUIRE) != 0);
+            int b_tier = !best->is_compute ? 3 : b_dir ? 2 : b_act ? 1 : 0;
+            int b_fast = (b_tier >= 1 || best->cs_len < MAD_PA_MED_BYTES);
+            int better = 0;
+            /* Priority order:
+             * 3) Graphics/mesh pipelines (hottest first)
+             * 2) DIRECT compute dispatches (<512 KB, smallest first)
+             * 1) ACTIVE indirect compute (<512 KB, proven gx>0 on screen! smallest 64 KB bucket, most groups first)
+             * 0) Unprobed/idle indirect compute (<256 KB smallest 16 KB bucket, then 256-511 KB) */
+            if (c_tier != b_tier) better = (c_tier > b_tier);
+            else if (c_tier == 3) better = (ch > bh);
+            else if (c_tier == 2) {
+                if (cand->cs_len != best->cs_len) better = (cand->cs_len < best->cs_len);
+                else better = (ch > bh);
+            } else if (c_tier == 1) {
+                if (cg != bg) better = (cg > bg);
+                else if (cand->cs_len != best->cs_len) better = (cand->cs_len < best->cs_len);
+                else better = (ch > bh);
+            } else if (c_fast != b_fast) better = c_fast;
+            else if (c_fast) {
+                UINT cb = cand->cs_len >> 14, bb = best->cs_len >> 14;
+                if (cb != bb) better = (cb < bb);
+                else if (ch != bh) better = (ch > bh);
+                else better = (cand->cs_len < best->cs_len);
+            } else {
+                UINT cb = cand->cs_len >> 16, bb = best->cs_len >> 16;
+                if (cb != bb) better = (cb < bb);
+                else if (ch != bh) better = (ch > bh);
+                else better = (cand->cs_len < best->cs_len);
+            }
+            if (better) {
+                best = cand;
+                best_idx = idx;
+            }
+        }
+    }
+    if (!best) return NULL;
+    {
+        ULONG h_idx = (ULONG)(*head) % MAD_PA_MAX;
+        q[best_idx] = q[h_idx];
+        q[h_idx] = NULL;
+    }
+    (*head)++;
+    return best;
+}
+/* Huge (>=512 KB) queue selection:
+ * 3) High-coverage ACTIVE indirect dispatches (pa_groups >= 64, e.g. 1613x1x1 main
+ *    deferred world lighting!) — highest workgroup count first, smallest size on tie
+ * 2) DIRECT dispatches (e.g. volumetric fog/GI 8x4x32)
+ * 1) Low-coverage ACTIVE indirect dispatches (1..63 groups) — highest groups first
+ * 0) Idle/unprobed indirect dispatches (smallest 64 KB bucket, hottest within bucket) */
+static struct mad_pso *mad_pa_pop_huge(struct mad_pso **q, LONG *head, LONG *tail) {
+    ULONG cnt = (ULONG)(*tail - *head), k, best_idx;
+    struct mad_pso *best;
+    if (!cnt) return NULL;
+    best_idx = (ULONG)(*head) % MAD_PA_MAX;
+    best = q[best_idx];
+    for (k = 1; k < cnt; k++) {
+        ULONG idx = ((ULONG)(*head) + k) % MAD_PA_MAX;
+        struct mad_pso *cand = q[idx];
+        int c_dir = (__atomic_load_n(&cand->pa_direct, __ATOMIC_ACQUIRE) != 0);
+        int b_dir = (__atomic_load_n(&best->pa_direct, __ATOMIC_ACQUIRE) != 0);
+        int c_act = (!c_dir && __atomic_load_n(&cand->pa_active, __ATOMIC_ACQUIRE) != 0);
+        int b_act = (!b_dir && __atomic_load_n(&best->pa_active, __ATOMIC_ACQUIRE) != 0);
+        LONG ch = cand->pa_hits, bh = best->pa_hits;
+        LONG cg = __atomic_load_n(&cand->pa_groups, __ATOMIC_RELAXED);
+        LONG bg = __atomic_load_n(&best->pa_groups, __ATOMIC_RELAXED);
+        int c_tier = (c_act && cg >= 64) ? 3 : c_dir ? 2 : c_act ? 1 : 0;
+        int b_tier = (b_act && bg >= 64) ? 3 : b_dir ? 2 : b_act ? 1 : 0;
+        UINT cb = cand->cs_len >> 16, bb = best->cs_len >> 16;
+        int better = 0;
+        if (c_tier != b_tier) better = (c_tier > b_tier);
+        else if (c_tier == 3 || c_tier == 1) {
+            if (cg != bg) better = (cg > bg);
+            else if (cand->cs_len != best->cs_len) better = (cand->cs_len < best->cs_len);
+            else better = (ch > bh);
+        } else if (cb != bb) better = (cb < bb);
+        else if (ch != bh) better = (ch > bh);
+        else better = (cand->cs_len < best->cs_len);
+        if (better) {
+            best = cand;
+            best_idx = idx;
+        }
+    }
+    {
+        ULONG h_idx = (ULONG)(*head) % MAD_PA_MAX;
+        q[best_idx] = q[h_idx];
+        q[h_idx] = NULL;
+    }
+    (*head)++;
+    return best;
+}
+static int mad_pa_any_fast_pending_locked(void) {
+    ULONG cnt = (ULONG)(g_pa_tail - g_pa_head), k;
+    for (k = 0; k < cnt; k++) {
+        struct mad_pso *cand = g_pa_q[((ULONG)g_pa_head + k) % MAD_PA_MAX];
+        int is_live = (!cand->is_compute ||
+                       __atomic_load_n(&cand->pa_direct, __ATOMIC_ACQUIRE) != 0 ||
+                       __atomic_load_n(&cand->pa_active, __ATOMIC_ACQUIRE) != 0);
+        if (is_live) return 1;
+    }
+    return 0;
+}
+static DWORD WINAPI mad_pa_worker(void *arg);
+static void mad_pa_watchdog(void) {
+    DWORD now = mad_tick_ms(), prev;
+    LONG nfast, nhuge, i;
+    if (!g_pa_sem) return;
+    prev = g_pa_wd_tick;
+    if (prev && (DWORD)(now - prev) < 2000u) return;
+    if (InterlockedCompareExchange((volatile LONG *)&g_pa_wd_tick, (LONG)(now ? now : 1), (LONG)prev) != (LONG)prev) return;
+    mad_pa_probe_harvest();
+    nfast = g_pa_fast_n;
+    if (nfast > MAD_PA_FAST_CAP) nfast = MAD_PA_FAST_CAP;
+    nhuge = g_pa_huge_n;
+    if (nhuge > MAD_PA_HUGE_CAP) nhuge = MAD_PA_HUGE_CAP;
+    for (i = 0; i < MAD_PA_SLOTS_MAX; i++) {
+        int is_huge = (i >= MAD_PA_HUGE_BASE);
+        if (!is_huge && i >= nfast) continue;
+        if (is_huge && (i - MAD_PA_HUGE_BASE) >= nhuge) continue;
+        if (__atomic_load_n(&g_pa_slots[i].active, __ATOMIC_ACQUIRE) && !g_pa_slots[i].stuck) {
+            DWORD t0 = __atomic_load_n(&g_pa_slots[i].t0, __ATOMIC_ACQUIRE);
+            DWORD dt = t0 ? (DWORD)(now - t0) : 0;
+            DWORD thresh = is_huge ? ((g_pa_slots[i].is_direct || g_pa_slots[i].is_active) ? 180000u : 90000u)
+                                   : (g_pa_slots[i].is_med ? 90000u : 45000u);
+            if (dt >= thresh && InterlockedCompareExchange(&g_pa_slots[i].stuck, 1, 0) == 0) {
+                UINT64 sid = g_pa_slots[i].id;
+                UINT skb = g_pa_slots[i].kb;
+                const char *skind = g_pa_slots[i].is_compute ? "cs" : "gfx";
+                LONG ns = -1;
+                InterlockedIncrement(&g_pa_stuck_n);
+                mad_pa_hang_add(sid, skind, skb);
+                if (!is_huge && g_pa_fast_n < MAD_PA_FAST_CAP) {
+                    ns = InterlockedIncrement(&g_pa_fast_n) - 1;
+                    if (ns < MAD_PA_FAST_CAP) {
+                        HANDLE h = CreateThread(NULL, 256 << 10, mad_pa_worker, (void *)(uintptr_t)ns, 0, NULL);
+                        if (h) CloseHandle(h); else ns = -1;
+                    } else ns = -1;
+                } else if (is_huge && g_pa_huge_n < MAD_PA_HUGE_CAP) {
+                    LONG idx = InterlockedIncrement(&g_pa_huge_n) - 1;
+                    if (idx < MAD_PA_HUGE_CAP) {
+                        ns = MAD_PA_HUGE_BASE + idx;
+                        HANDLE h = CreateThread(NULL, 256 << 10, mad_pa_worker, (void *)(uintptr_t)ns, 0, NULL);
+                        if (h) CloseHandle(h); else ns = -1;
+                    }
+                }
+                d3d12_log("[madeira-d3d12] pso-async-HANG: %s%ld stuck %.1f s on %s id=%016llx (%u KB) — blacklisted in %s; replacement=%s%ld\n",
+                          is_huge ? "wh" : "w", (long)i, (double)dt / 1000.0, skind, (unsigned long long)sid, skb, MAD_PA_HANG_FILE,
+                          ns >= 0 ? (is_huge ? "wh" : "w") : "cap(", (long)ns);
+            }
+        }
+    }
+    if (g_pa_queued > g_pa_built + g_pa_failed && (!g_pa_hb_tick || (DWORD)(now - g_pa_hb_tick) >= 5000u)) {
+        char buf[384]; int off = 0;
+        g_pa_hb_tick = now ? now : 1;
+        for (i = 0; i < MAD_PA_SLOTS_MAX && off < (int)sizeof(buf) - 64; i++) {
+            int is_huge = (i >= MAD_PA_HUGE_BASE);
+            if (!is_huge && i >= nfast) continue;
+            if (is_huge && (i - MAD_PA_HUGE_BASE) >= nhuge) continue;
+            if (__atomic_load_n(&g_pa_slots[i].active, __ATOMIC_ACQUIRE)) {
+                DWORD t0 = __atomic_load_n(&g_pa_slots[i].t0, __ATOMIC_ACQUIRE);
+                DWORD dt = t0 ? (DWORD)(now - t0) : 0;
+                off += snprintf(buf + off, sizeof(buf) - (size_t)off, " %s%ld=%016llx(%s,%uKB%s,%.1fs%s%s)",
+                                is_huge ? "wh" : "w", (long)i, (unsigned long long)g_pa_slots[i].id,
+                                g_pa_slots[i].is_compute ? "cs" : "gfx", g_pa_slots[i].kb,
+                                g_pa_slots[i].is_direct ? ",DIR" : g_pa_slots[i].is_active ? ",ACT" : "",
+                                (double)dt / 1000.0,
+                                t0 ? "" : ",WAIT",
+                                g_pa_slots[i].stuck ? ",STUCK" : "");
+            }
+        }
+        d3d12_log("[madeira-d3d12] pso-async-hb: built=%ld/%ld (waiting=%ld, huge=%ld, stuck=%ld, skips=%ld)%s\n",
+                  (long)g_pa_built, (long)g_pa_queued, (long)(g_pa_queued - g_pa_built - g_pa_failed),
+                  (long)g_pa_hqueued, (long)g_pa_stuck_n, (long)g_pa_skips, off ? buf : " (idle)");
+    }
+}
+static DWORD WINAPI mad_pa_worker(void *arg) {
+    unsigned slot = (unsigned)(uintptr_t)arg;
+    int huge = (slot >= MAD_PA_HUGE_BASE);
+    HANDLE sem = huge ? g_pa_hsem : g_pa_sem;
+    for (;;) {
+        struct mad_pso *p = NULL; obj_handle_t pool, ok; LONG n = 0, sn = 0; DWORD t0 = 0, dt = 0;
+        int held_heavy = 0;
+        WaitForSingleObject(sem, INFINITE);
+        if (huge) {
+            /* Wait until initial burst settles and graphics / <128 KB fast shaders
+             * drain, then compile >=512 KB shaders 1-at-a-time in parallel with w0/w1
+             * (serialized against 256-511 KB via mad_pa_heavy_acquire) so world
+             * material/lighting shaders actually compile instead of starving behind
+             * 128-511 KB queues. */
+            int has_dir = 0;
+            for (;;) {
+                DWORD bt = g_pa_burst_tick ? g_pa_burst_tick : g_pa_first_tick;
+                int has_fast;
+                /* Always wait 2 s after the burst starts so the GPU-blit active-indirect
+                 * probe harvests the first frame's 1613x1x1 lighting shaders before wh
+                 * commits to its first huge compile! */
+                if (bt != 0 && (DWORD)(mad_tick_ms() - bt) < 2000u) { Sleep(200); continue; }
+                mad_pa_probe_harvest();
+                AcquireSRWLockExclusive(&g_pa_lock);
+                has_dir = mad_pa_huge_has_live_locked();
+                /* Only let idle (grp=0, !DIRECT, !ACTIVE) >=512 KB shaders run once
+                 * the entire <512 KB queue (g_pa_q) has drained; live DIRECT/ACTIVE
+                 * huge shaders still run immediately via has_dir. */
+                has_fast = has_dir ? 0 : (g_pa_head != g_pa_tail);
+                ReleaseSRWLockExclusive(&g_pa_lock);
+                if (has_dir || !has_fast) break;
+                Sleep(200);
+            }
+            mad_pa_heavy_acquire(slot, has_dir);
+            held_heavy = 1;
+            AcquireSRWLockExclusive(&g_pa_lock);
+            p = mad_pa_pop_huge(g_pa_hq, &g_pa_hhead, &g_pa_htail);
+            ReleaseSRWLockExclusive(&g_pa_lock);
+            if (!p) { mad_pa_heavy_release(slot); continue; }
+        } else {
+            /* Fast (<256 KB CS / graphics) pipelines drain first, 2-in-parallel.
+             * While wh compiles OR has queued a DIRECT or ACTIVE >=512 KB shader,
+             * pause idle (gx==0) indirect compiles on w0/w1 while STILL letting
+             * graphics, DIRECT, and ACTIVE <512 KB shaders compile immediately! */
+            int is_live = 0;
+            for (;;) {
+                DWORD bt = g_pa_burst_tick ? g_pa_burst_tick : g_pa_first_tick;
+                int allow_med = (bt == 0 || (DWORD)(mad_tick_ms() - bt) >= 2000u);
+                int min_tier;
+                int empty;
+                AcquireSRWLockExclusive(&g_pa_lock);
+                min_tier = (mad_pa_huge_direct_busy() || mad_pa_huge_active_busy() || mad_pa_huge_has_live_locked()) ? 1 : 0;
+                p = mad_pa_pop_hottest(g_pa_q, &g_pa_head, &g_pa_tail, allow_med, min_tier);
+                empty = (g_pa_head == g_pa_tail);
+                ReleaseSRWLockExclusive(&g_pa_lock);
+                if (p || empty) break;
+                Sleep(200);
+            }
+            if (!p) continue;
+            is_live = (!p->is_compute ||
+                       __atomic_load_n(&p->pa_direct, __ATOMIC_ACQUIRE) != 0 ||
+                       __atomic_load_n(&p->pa_active, __ATOMIC_ACQUIRE) != 0);
+            /* Serialize ALL off-thread Metal compiles (1 at a time across w0/w1/wh):
+             * iOS MTLCompilerService serializes internally anyway (5 KB shaders took 10.5 s
+             * alongside a 565 KB compile in larp24e), so concurrent compiles add 0 throughput
+             * while multiplying peak compiler Jetsam RAM by +200-250 MB. */
+            mad_pa_heavy_acquire(slot, is_live);
+            held_heavy = 1;
+        }
+        if (mad_pa_hang_has(p->hg_id)) {
+            if (held_heavy) mad_pa_heavy_release(slot);
+            pso_Release((ID3D12PipelineState *)p);
+            continue;
+        }
+        t0 = mad_tick_ms();
+        g_pa_slots[slot].id = p->hg_id;
+        g_pa_slots[slot].kb = (p->cs_len + 512) >> 10;
+        g_pa_slots[slot].is_compute = p->is_compute;
+        g_pa_slots[slot].is_med = (p->is_compute && p->cs_len >= MAD_PA_MED_BYTES);
+        g_pa_slots[slot].is_direct = (p->is_compute && __atomic_load_n(&p->pa_direct, __ATOMIC_ACQUIRE) != 0);
+        g_pa_slots[slot].is_active = (p->is_compute && !g_pa_slots[slot].is_direct && __atomic_load_n(&p->pa_active, __ATOMIC_ACQUIRE) != 0);
+        g_pa_slots[slot].stuck = 0;
+        __atomic_store_n(&g_pa_slots[slot].t0, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_pa_slots[slot].active, 1, __ATOMIC_RELEASE);
+        sn = InterlockedIncrement(&g_pa_started_n);
+        if (huge || (p->is_compute && p->cs_len >= MAD_PA_MED_BYTES)) {
+            d3d12_log("[madeira-d3d12] %s: start %s%u %016llx (%u KB%s, hits=%ld, grp=%ld)\n",
+                      huge ? "pso-async-huge" : "pso-async-med", huge ? "wh" : "w", slot,
+                      (unsigned long long)p->hg_id, (p->cs_len + 512) >> 10,
+                      g_pa_slots[slot].is_direct ? " DIRECT" : g_pa_slots[slot].is_active ? " ACTIVE" : "",
+                      (long)p->pa_hits, (long)__atomic_load_n(&p->pa_groups, __ATOMIC_RELAXED));
+        } else if (sn <= 32 || g_pa_stuck_n > 0 || g_pa_slots[slot].is_active) {
+            d3d12_log("[madeira-d3d12] pso-async-start: w%u %s id=%016llx (%u KB%s, hits=%ld, vs='%s' ps='%s')\n",
+                      slot, p->is_compute ? "cs" : "gfx", (unsigned long long)p->hg_id,
+                      (p->cs_len + 512) >> 10,
+                      g_pa_slots[slot].is_direct ? " DIRECT" : g_pa_slots[slot].is_active ? " ACTIVE" : "",
+                      (long)p->pa_hits, p->vs_name, p->ps_name);
+        }
         pool = NSAutoreleasePool_alloc_init();
-        if (mad_pso_realize(p)) n = InterlockedIncrement(&g_pa_built);
-        else InterlockedIncrement(&g_pa_failed);
-        if (n == 1 || (n && !(n % 250)))
-            d3d12_log("[madeira-d3d12] pso-async: %ld pipelines built off the render thread (%ld failed, %ld waiting, %ld built at the draw with the queue full); "
-                      "%ld draws skipped while their pipeline was being built\n", (long)g_pa_built, (long)g_pa_failed,
-                      (long)(g_pa_queued - g_pa_built - g_pa_failed), (long)g_pa_inline, (long)g_pa_skips);
+        g_pa_tls_slot = (int)slot;
+        ok = p->is_compute ? mad_cpso_realize(p) : mad_pso_realize(p);
+        g_pa_tls_slot = -1;
+        dt = mad_tick_ms() - t0;
+        __atomic_store_n(&g_pa_slots[slot].t0, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_pa_slots[slot].active, 0, __ATOMIC_RELEASE);
+        if (huge || (p->is_compute && p->cs_len >= MAD_PA_MED_BYTES))
+            d3d12_log("[madeira-d3d12] %s: %s %s%u %016llx (%u KB) in %.1f s\n",
+                      huge ? "pso-async-huge" : "pso-async-med",
+                      ok ? "done" : "FAILED", huge ? "wh" : "w", slot, (unsigned long long)p->hg_id, (p->cs_len + 512) >> 10,
+                      (double)dt / 1000.0);
+        else if (dt >= 2000u)
+            d3d12_log("[madeira-d3d12] pso-async-slow: w%u %s %s %016llx (%u KB, hits=%ld) in %.1f s\n",
+                      slot, p->is_compute ? "cs" : "gfx", ok ? "done" : "FAILED",
+                      (unsigned long long)p->hg_id, (p->cs_len + 512) >> 10, (long)p->pa_hits,
+                      (double)dt / 1000.0);
         if (pool) NSObject_release(pool);
+        if (held_heavy) mad_pa_heavy_release(slot);
+        if (ok) n = InterlockedIncrement(&g_pa_built);
+        else InterlockedIncrement(&g_pa_failed);
+        if (n == 1 || n == 5 || (n && !(n % 10)))
+            d3d12_log("[madeira-d3d12] pso-async: %ld compiled off-thread (%ld failed, %ld waiting, %ld huge queued, %ld inline); "
+                      "%ld inline archive hits, %ld draws/dispatches skipped\n", (long)g_pa_built, (long)g_pa_failed,
+                      (long)(g_pa_queued - g_pa_built - g_pa_failed), (long)g_pa_hqueued, (long)g_pa_inline,
+                      (long)g_pa_arch_hits, (long)g_pa_skips);
         pso_Release((ID3D12PipelineState *)p);   /* the queue's reference */
+        if (g_pa_slots[slot].stuck) {
+            d3d12_log("[madeira-d3d12] pso-async-late: %s%u finally finished after %.1f s — retiring replaced worker\n",
+                      huge ? "wh" : "w", slot, (double)dt / 1000.0);
+            return 0;
+        }
     }
     return 0;
 }
@@ -6311,10 +7844,18 @@ static int mad_pa_start(void) {
     LONG s = InterlockedCompareExchange(&state, 1, 0);
     if (s == 0) {
         unsigned t, n = 0;
+        mad_pa_hang_load();
         g_pa_sem = CreateSemaphoreA(NULL, 0, MAD_PA_MAX, NULL);
+        g_pa_hsem = CreateSemaphoreA(NULL, 0, MAD_PA_MAX, NULL);
         for (t = 0; g_pa_sem && t < 2; t++) {
-            HANDLE h = CreateThread(NULL, 256 << 10, mad_pa_worker, NULL, 0, NULL);
+            LONG slot = InterlockedIncrement(&g_pa_fast_n) - 1;
+            HANDLE h = CreateThread(NULL, 256 << 10, mad_pa_worker, (void *)(uintptr_t)slot, 0, NULL);
             if (h) { CloseHandle(h); n++; }
+        }
+        if (g_pa_hsem) {
+            LONG hidx = InterlockedIncrement(&g_pa_huge_n) - 1;
+            HANDLE hh = CreateThread(NULL, 256 << 10, mad_pa_worker, (void *)(uintptr_t)(MAD_PA_HUGE_BASE + hidx), 0, NULL);
+            if (hh) { CloseHandle(hh); } else { CloseHandle(g_pa_hsem); g_pa_hsem = NULL; }
         }
         if (!n) d3d12_log("[madeira-d3d12] pso-async: no background thread could be created; pipelines are built at their first draw\n");
         InterlockedExchange(&state, n ? 2 : 3);
@@ -6325,20 +7866,33 @@ static int mad_pa_start(void) {
 }
 /* 1: the pipeline is queued (now or earlier) or built; 0: the caller builds it itself. */
 static int mad_pso_async_queue(struct mad_pso *p) {
-    if (p->rps || !p->lazy) return 1;
-    if (InterlockedCompareExchange(&p->async_q, 1, 0)) return 1;   /* queued earlier */
+    int huge;
+    ULONG qlen;
+    if (!p || p->hg_banned) return 1;
+    if (p->is_compute ? (p->cps || !p->lazy_cs) : (p->rps || !p->lazy)) return 1;
+    mad_pa_watchdog();
+    if (mad_pa_hang_has(p->hg_id)) return 1;
+    InterlockedIncrement(&p->pa_hits);
+    if (InterlockedCompareExchange(&p->async_q, 1, 0)) return 1;   /* queued earlier (1 or 2) */
     if (!mad_pa_start()) { InterlockedExchange(&p->async_q, 0); return 0; }
+    if (!g_pa_first_tick) { DWORD now = mad_tick_ms(); g_pa_first_tick = now ? now : 1; }
+    huge = p->is_compute && p->cs_len >= MAD_PA_HUGE_BYTES && g_pa_hsem != NULL;
     AcquireSRWLockExclusive(&g_pa_lock);
-    if (g_pa_tail - g_pa_head >= MAD_PA_MAX) {
+    if (huge ? ((ULONG)(g_pa_htail - g_pa_hhead) >= MAD_PA_MAX) : ((ULONG)(g_pa_tail - g_pa_head) >= MAD_PA_MAX)) {
         ReleaseSRWLockExclusive(&g_pa_lock);
         InterlockedExchange(&p->async_q, 0);
         InterlockedIncrement(&g_pa_inline);
         return 0;
     }
     InterlockedIncrement(&p->refs);   /* the worker releases it once the pipeline is built */
-    g_pa_q[(ULONG)g_pa_tail % MAD_PA_MAX] = p; g_pa_tail++;
+    if (huge) { g_pa_hq[(ULONG)g_pa_htail % MAD_PA_MAX] = p; g_pa_htail++; }
+    else if (!p->is_compute) { g_pa_head--; g_pa_q[(ULONG)g_pa_head % MAD_PA_MAX] = p; }   /* graphics/mesh pipelines compile ahead of compute */
+    else { g_pa_q[(ULONG)g_pa_tail % MAD_PA_MAX] = p; g_pa_tail++; }
+    qlen = (ULONG)(g_pa_tail - g_pa_head) + (ULONG)(g_pa_htail - g_pa_hhead);
+    if (!g_pa_burst_tick && qlen >= 16) { DWORD now = mad_tick_ms(); g_pa_burst_tick = now ? now : 1; }
     ReleaseSRWLockExclusive(&g_pa_lock);
-    ReleaseSemaphore(g_pa_sem, 1, NULL);
+    ReleaseSemaphore(huge ? g_pa_hsem : g_pa_sem, 1, NULL);
+    if (huge) InterlockedIncrement(&g_pa_hqueued);
     if (InterlockedIncrement(&g_pa_queued) == 1)
         d3d12_log("[madeira-d3d12] pso-async: first pipeline handed to the background builders\n");
     return 1;
@@ -6398,9 +7952,12 @@ static void mad_prebuild_lists(UINT count, ID3D12CommandList *const *lists) {
         if (!l || !l->closed || (l->alloc && l->recorded_generation != l->alloc->generation)) continue;   /* the replay rejects these */
         for (k = 0; k < l->ncmds && n < 256; k++) {
             struct mad_pso *p = l->cmds[k].kind == MC_PSO ? l->cmds[k].u.pso : NULL;
-            if (!p) continue;
+            if (!p || p->hg_banned) continue;
             if (p->is_compute ? (p->cps || !p->lazy_cs) : (p->rps || !p->lazy)) continue;
-            if (!p->is_compute && mad_pso_async_on() && mad_pso_async_queue(p)) continue;   /* pso-async: built in the background */
+            if (p->is_compute ? mad_pso_async_on() >= 2 : mad_pso_async_on() >= 1) {
+                if (p->is_compute ? mad_cpso_try_archive(p) : mad_pso_try_archive(p)) continue;   /* instant PipelineArchive hit */
+                if (mad_pso_async_queue(p)) continue;   /* true archive miss: compile in the background */
+            }
             for (j = 0; j < (UINT)n && v[j] != p; j++) ;
             if (j == (UINT)n) v[n++] = p;
         }
@@ -6428,15 +7985,17 @@ static void mad_prebuild_lists(UINT count, ID3D12CommandList *const *lists) {
 
 /* ml878: pipeline variant for the strides a draw actually binds. */
 static obj_handle_t mad_pso_for_strides(struct mad_pso *p, const UINT strides[16]) {
-    unsigned k, i; obj_handle_t err = 0, rps;
+    unsigned k, i; obj_handle_t err = 0, rps = 0, pool;
     struct WMTVertexDescriptorInfo vd;
     static unsigned said;
+    int restored_lz = 0;
     for (i = 0; i < 16; i++) if ((p->vb_mask & (1u << i)) && strides[i] != p->vb_stride[i]) break;
     if (i == 16) return p->rps;                      /* the base pipeline already matches */
     EnterCriticalSection(&p->var_lock);
     for (k = 0; k < p->nvar; k++) if (!memcmp(p->var[k].strides, strides, sizeof p->var[k].strides)) {
         rps = p->var[k].rps; LeaveCriticalSection(&p->var_lock); return rps;
     }
+    pool = NSAutoreleasePool_alloc_init();
     vd = p->vd;
     for (i = 0; i < 16; i++) if (p->vb_mask & (1u << i)) {
         if (strides[i] == 0) {
@@ -6447,6 +8006,11 @@ static obj_handle_t mad_pso_for_strides(struct mad_pso *p, const UINT strides[16
             vd.layouts[6 + i].stride = p->vb_stride[i];
         } else vd.layouts[6 + i].stride = strides[i];
     }
+    if (p->lz) {
+        AcquireSRWLockExclusive(&p->rlock);
+        if (!p->lz || mad_lzlib_restore(p)) restored_lz = 1;
+        else { ReleaseSRWLockExclusive(&p->rlock); if (pool) NSObject_release(pool); LeaveCriticalSection(&p->var_lock); return p->rps; }
+    }
     rps = MTLDevice_newRenderPipelineStateVD(p->device_handle, &p->rp, &vd, &err);
     if (err) mad_log_nserror("render pipeline (vertex-descriptor variant)", err);
     if (!rps) {
@@ -6456,6 +8020,11 @@ static obj_handle_t mad_pso_for_strides(struct mad_pso *p, const UINT strides[16
         for (i = 0; i < 16; i++) if ((p->vb_mask & (1u << i)) && strides[i] == 0) { vd.layouts[6 + i].stride = 0; retry = 1; }
         if (retry) { err = 0; rps = MTLDevice_newRenderPipelineStateVD(p->device_handle, &p->rp, &vd, &err); if (err) mad_log_nserror("render pipeline (retry)", err); }
     }
+    if (restored_lz) {
+        if (mad_lzlib_on()) { mad_lzlib_release_handles(p); p->lz = 1; }
+        ReleaseSRWLockExclusive(&p->rlock);
+    }
+    if (pool) NSObject_release(pool);
     if (!rps) {
         if (said++ < 8) d3d12_log("[madeira-d3d12] stride variant failed (slot0 stride %u vs assumed %u, slot1 stride %u); using the base pipeline\n",
                                   strides[0], p->vb_stride[0], strides[1]);
@@ -6769,10 +8338,21 @@ static int mad_air_resolve(struct mad_exec *e, const struct mad_rootsig *rs, con
         if (pp->type == want_param) {
             if (pp->shader_register != rg->lower_bound || pp->register_space != rg->space) continue;
             if (!root[i]) { *why = "root descriptor never set"; return 0; }
-            /* A root SRV/UAV carries an address and no length, and the backend
-             * needs a byte length for buffer bindings. Refuse rather than
-             * invent a bound. */
-            if (rg->type != MADEIRA_IR_AIR_CBV) { *why = "root SRV/UAV has no length for this binding"; return 0; }
+            if (rg->type != MADEIRA_IR_AIR_CBV) {
+                /* Root SRV/UAV (ByteAddressBuffer / StructuredBuffer): resolve
+                 * the resource from its GPU VA so the DXBC/airconv backend gets
+                 * the exact remaining byte length (e.g. larp's cs_5_1 RT helper
+                 * passes: DECODE, POSITIONS, INSTANCES, TRIANGLES, COPY). */
+                UINT64 roff = 0, rlen = 0;
+                struct mad_resource *rr = mad_resolve_address(e->q->device, root[i], &roff);
+                if (!rr || roff >= rr->size) { *why = "root SRV/UAV has no length for this binding"; return 0; }
+                rlen = rr->size - roff;
+                if (rlen > 0xffffffffull) rlen = 0xffffffffull;
+                desc->gpu_va = root[i];
+                desc->texture_view_id = 0;
+                desc->metadata = rlen;
+                return 1;
+            }
             *direct_va = root[i];
             return 1;
         }
@@ -6888,9 +8468,9 @@ static int mad_rs_on(void) {
 }
 static int mad_rs_bucket(enum mad_ck k) {
     switch (k) {
-    case MC_DRAW: case MC_DRAW_INDEXED: return RS_DRAW;
-    case MC_DRAW_INDIRECT: case MC_DRAW_INDEXED_INDIRECT: case MC_DISPATCH_INDIRECT: return RS_INDIRECT;
-    case MC_DISPATCH: return RS_DISPATCH;
+    case MC_DRAW: case MC_DRAW_INDEXED: case MC_DISPATCH_MESH: return RS_DRAW;
+    case MC_DRAW_INDIRECT: case MC_DRAW_INDEXED_INDIRECT: case MC_DISPATCH_INDIRECT: case MC_DISPATCH_MESH_INDIRECT: return RS_INDIRECT;
+    case MC_DISPATCH: case MC_RT_BUILD: case MC_RT_COPY: case MC_RT_POSTBUILD: return RS_DISPATCH;
     case MC_COPY_BB: case MC_COPY_B2T: case MC_COPY_T2B: case MC_COPY_T2T: case MC_RESOLVE: return RS_COPY;
     case MC_CLEAR_RT: case MC_CLEAR_DS: case MC_FILL_BB: case MC_FILL_TEX: return RS_CLEAR;
     case MC_BARRIER: return RS_BARRIER;
@@ -8407,7 +9987,7 @@ static void mad_skip_ps_load(void) {
         g_skip_ps_n = n;
         g_skip_ps_cycle = n ? (int)mad_cfg_int_pe("skip-ps-cycle", 0) : 0;   /* diagnostic: rotate skip-ps one name at a time, N seconds each (0 = skip all at once) */
         if (g_skip_ps_cycle < 0) g_skip_ps_cycle = 0;
-        g_skip_ps_t0 = GetTickCount64();
+        g_skip_ps_t0 = mad_tick_ms64();
         if (n)
             d3d12_log("[skip-ps] madeira-bcd DIAGNOSTIC: %d shader name(s) (first '%s'), %s; their draws are dropped "
                       "(madeira.cfg skip-ps / skip-ps-cycle; remove both for normal rendering)\n", n, g_skip_ps_tok[0],
@@ -8423,10 +10003,10 @@ static int mad_skip_ps_match(const struct mad_pso *p) {
     MemoryBarrier();   /* the names were written before the state, under the lock */
     hi = g_skip_ps_n;
     if (g_skip_ps_cycle > 0) {
-        LONG phase = (LONG)(((GetTickCount64() - g_skip_ps_t0) / (1000ull * (ULONGLONG)g_skip_ps_cycle)) % (ULONGLONG)(g_skip_ps_n + 1));
+        LONG phase = (LONG)(((mad_tick_ms64() - g_skip_ps_t0) / (1000ull * (ULONGLONG)g_skip_ps_cycle)) % (ULONGLONG)(g_skip_ps_n + 1));
         if (InterlockedExchange(&g_skip_ps_phase, phase) != phase)
             d3d12_log("[skip-ps] phase %ld/%d from present #%lld (t+%.1f s): %s%s%s\n", (long)phase, g_skip_ps_n, (long long)g_presents_now,
-                      (double)(GetTickCount64() - g_skip_ps_t0) / 1000.0, phase ? "skipping '" : "nothing skipped",
+                      (double)(mad_tick_ms64() - g_skip_ps_t0) / 1000.0, phase ? "skipping '" : "nothing skipped",
                       phase ? g_skip_ps_tok[phase - 1] : "", phase ? "'" : "");
         if (!phase) return 0;
         lo = (int)phase - 1; hi = (int)phase;
@@ -8553,6 +10133,7 @@ static void exec_draw(struct mad_exec *e, const struct mad_cmd *c) {
     struct wmtcmd_render_dxmt_geometry_draw c_gd; struct wmtcmd_render_dxmt_geometry_draw_indexed c_gdi; UINT64 gs_daboff = 0;   /* ml1147 */
     struct wmtcmd_render_setvisibilitymode c_vis;         /* ml1088 */
     struct mad_gs_drawinfo gdi; int gsemu;
+    int meshp = 0;   /* a DispatchMesh (direct or indirect) on a mesh pipeline */
     struct mad_tess *tv = NULL; unsigned tfmt = 0;   /* ml1083: the tessellation pipeline and index-format variant in use */
     struct wmtcmd_base *tail;
     obj_handle_t argbuf = 0; UINT64 argoff = 0;
@@ -8564,22 +10145,42 @@ static void exec_draw(struct mad_exec *e, const struct mad_cmd *c) {
      * (Astra). An engine that zeroes the count of a culled draw would have drawn
      * one instance of it. Not a skip: there is nothing to draw. */
     if ((c->kind == MC_DRAW && !c->u.draw.icount) || (c->kind == MC_DRAW_INDEXED && !c->u.drawi.inst)) { InterlockedIncrement(&g_zero_inst); return; }
+    if (e->pso && e->pso->hg_banned) { mad_fault_skip_pso(e->pso); e->q->hg_skipped++; MAD_SKIP(e); return; }   /* 2026-12-05 gpu-hang-guard: skip even when g_fault_diag=0, and before lazy compile */
     if (e->pso && !e->pso->rps && e->pso->lazy) {
-        if (!e->pso->tess && mad_pso_async_on() && mad_pso_async_queue(e->pso)) {
-            if (!e->pso->rps) { InterlockedIncrement(&g_pa_skips); MAD_SKIP(e); return; }   /* pso-async: still being built */
+        if (!e->pso->tess && mad_pso_async_on()) {
+            if (!e->pso->arch_missed) mad_pso_try_archive(e->pso);
+            if (!e->pso->rps && mad_pso_async_queue(e->pso)) {
+                if (!e->pso->rps) { InterlockedIncrement(&g_pa_skips); MAD_SKIP(e); return; }   /* pso-async: true miss, still compiling */
+            } else if (!e->pso->rps) mad_pso_realize(e->pso);
         } else mad_pso_realize(e->pso);
     }
     if (!e->pso || (!e->pso->rps && !e->pso->tess)) {   /* ml1086: a tessellation pipeline may have no plain pipeline */
         if (!said_nopso++) d3d12_log("[madeira-d3d12] draw without a pipeline state; skipped\n");
+        if (e->pso && e->pso->mesh) InterlockedIncrement(&g_mesh_skipped);   /* a mesh pipeline Metal refused */
         MAD_SKIP(e);
         return;
     }
+    meshp = c->kind == MC_DISPATCH_MESH || c->kind == MC_DISPATCH_MESH_INDIRECT;
+    if (meshp != (e->pso->mesh != 0)) {   /* DispatchMesh needs a mesh pipeline, and a mesh pipeline takes nothing else */
+        static unsigned said_mix;
+        if (said_mix++ < 8)
+            d3d12_log("[madeira-d3d12] %s with %s pipeline ('%s'); skipped\n", meshp ? "DispatchMesh" : "a draw",
+                      e->pso->mesh ? "a mesh" : "a non-mesh", e->pso->vs_name);
+        InterlockedIncrement(&g_mesh_skipped);
+        MAD_SKIP(e);
+        return;
+    }
+    if (g_fault_nbad && mad_fault_skip_pso(e->pso)) { MAD_SKIP(e); return; }
     if (g_fault_diag) {   /* madeira-bcd: GPU fault attribution */
-        if (mad_fault_skip_pso(e->pso)) { MAD_SKIP(e); return; }
         mad_fault_note(e, e->pso);
     }
+    if (g_hg_on > 0) {
+        e->q->hg_draws++;
+        if (meshp) e->q->hg_mesh++;
+        if (c->kind == MC_DRAW_INDIRECT || c->kind == MC_DRAW_INDEXED_INDIRECT || c->kind == MC_DISPATCH_MESH_INDIRECT) e->q->hg_ind++;
+    }
     gsemu = e->pso->gs_emu;
-    if (gsemu && (c->kind == MC_DRAW_INDIRECT || c->kind == MC_DRAW_INDEXED_INDIRECT) && !(gsemu == 2 && e->tind_buf)) {
+    if (gsemu && (c->kind == MC_DRAW_INDIRECT || c->kind == MC_DRAW_INDEXED_INDIRECT) && !e->tind_buf) {
         static unsigned said; static const void *seen[8];
         if (said < 8) {   /* madeira-bcd: name the pipelines (2700 such skips in a Ghost of Tsushima minute) */
             unsigned q;
@@ -8593,8 +10194,8 @@ static void exec_draw(struct mad_exec *e, const struct mad_cmd *c) {
         }
         MAD_SKIP(e); return;
     }
-    if (g_census_on) { exec_capture_draw(e, c); exec_desc_check(e, e->rs, e->root, e->pso->vs_name); }   /* ml910/ml913 */
-    if (g_skin_check > 0) mad_skin_draw(e, c);   /* madeira-bcd skin-check: before the pass, its captures are blits */
+    if (g_census_on && !meshp) { exec_capture_draw(e, c); exec_desc_check(e, e->rs, e->root, e->pso->vs_name); }   /* ml910/ml913 */
+    if (g_skin_check > 0 && !meshp) mad_skin_draw(e, c);   /* madeira-bcd skin-check: before the pass, its captures are blits */
     /* ml1311: madeira.cfg attachless-split = 1 gives every draw of an
      * attachment-less pass its own encoder. On Apple GPUs the fragment work of
      * consecutive draws in one pass overlaps unless the shader uses raster
@@ -8611,16 +10212,24 @@ static void exec_draw(struct mad_exec *e, const struct mad_cmd *c) {
         InterlockedIncrement(&g_attachless_split_n);
         exec_end(e);
     }
+    if (meshp && e->root[1] && mad_skip_u1_has(e->q, e->root[1])) {
+        LONG n = InterlockedIncrement(&g_skip_stale_mesh);
+        if (n <= 8 || !(n & (n - 1)))
+            d3d12_log("[madeira-d3d12] two-pass: skipped DispatchMesh on stale u1=0x%llx (Pass-1 was skipped; %ld so far)\n",
+                      (unsigned long long)e->root[1], (long)n);
+        MAD_SKIP(e); return;
+    }
+    if (g_capture_on && meshp) mad_capture_mesh_probe(e, c);
     if (!exec_begin_render(e)) { MAD_SKIP(e); return; }
     if (g_skip_ps_state && mad_skip_ps_match(e->pso)) { MAD_SKIP(e); return; }   /* madeira-bcd: diagnostic, off unless skip-ps is set */
     g_dump_tables = 0;
-    if (g_capture_on && g_capture_ps[0] && mad_name_in_list(g_capture_ps, e->pso->ps_name) && g_capture_ps_shots < 8) {   /* ml1106; ml1152: any listed ps, 8 shots; madeira-bcd: exact names (a substring match let ps_SetColor eat the shots meant for ps_SetColor_MultiLight) */
+    if (g_capture_on && !meshp && g_capture_ps[0] && mad_name_in_list(g_capture_ps, e->pso->ps_name) && g_capture_ps_shots < 8) {   /* ml1106; ml1152: any listed ps, 8 shots; madeira-bcd: exact names (a substring match let ps_SetColor eat the shots meant for ps_SetColor_MultiLight) */
         g_capture_ps_shots++;
         mad_capture_draw_inputs(e, c);
         if (!exec_begin_render(e)) { MAD_SKIP(e); return; }
         g_dump_tables = 1;
     }
-    if ((e->pso->has_tess || e->topo >= D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST) &&
+    if (!meshp && (e->pso->has_tess || e->topo >= D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST) &&
         !mad_dtess_draw_ok(e->pso, e->topo, c->kind == MC_DRAW || c->kind == MC_DRAW_INDEXED || e->tind_buf)) {   /* madeira-bcd: DXIL tessellation draws below */
         if (gsemu == 2 && (InterlockedIncrement(&g_dtess_bad_cps) % 64) == 1)
             d3d12_log("[madeira-d3d12] DXIL tessellation draw with topology %u (hull takes %u control points, kind %d) dropped\n",
@@ -8664,7 +10273,7 @@ static void exec_draw(struct mad_exec *e, const struct mad_cmd *c) {
     }
 tess_go:
     dd = mad_dd_begin(e->renc);            /* madeira-bcd draw-dedup */
-    if (dd && (tv || gsemu)) dd = NULL;    /* emulated stages send everything; what the encoder holds stays unknown */
+    if (dd && (tv || gsemu || meshp)) dd = NULL;    /* emulated and mesh stages send everything; what the encoder holds stays unknown */
     if (!exec_arg_slot(e, &argbuf, &argoff)) { MAD_SKIP(e); return; }
     arg_slot_used = e->l->ring_used - 1;   /* ml1084: the slot exec_arg_slot took, see the draw-params block */
     if (g_sd_state > 0 && g_upload_guard) mad_ug_note_draw(e, c);   /* madeira-bcd: sync diagnostics */
@@ -8712,7 +10321,7 @@ tess_go:
     /* ml927: on a geometry-emulation pipeline the vertex stage is the OBJECT
      * stage and the geometry shader the MESH stage; both take the same
      * bindings the vertex stage would. */
-#define MAD_SETBUF_VS(buf_, off_, idx_) do { if (gsemu) { MAD_SETBUF(WMTRenderCommandSetObjectBuffer, buf_, off_, idx_); MAD_SETBUF(WMTRenderCommandSetMeshBuffer, buf_, off_, idx_); } \
+#define MAD_SETBUF_VS(buf_, off_, idx_) do { if (gsemu || meshp) { MAD_SETBUF(WMTRenderCommandSetObjectBuffer, buf_, off_, idx_); MAD_SETBUF(WMTRenderCommandSetMeshBuffer, buf_, off_, idx_); } \
                                              else MAD_SETBUF(WMTRenderCommandSetVertexBuffer, buf_, off_, idx_); } while (0)
     if (tv) {   /* ml1083: object stage = vertex (27/28) + hull (29/30); mesh stage = domain (29/30) */
         obj_handle_t vcb = 0, varg = 0, hcb = 0, harg = 0, dcb = 0, darg = 0, pcb = 0, parg = 0, vbt = 0, dab = 0;
@@ -8721,7 +10330,7 @@ tess_go:
         if (!mad_air_build_tess_tables(e, &tv->obj[tfmt].vs, MADEIRA_IR_VIS_VERTEX, &vcb, &vcboff, &varg, &vargoff)) { MAD_SKIP(e); return; }
         if (!tv->is_gs && !mad_air_build_tess_tables(e, &tv->obj[tfmt].hs, MADEIRA_IR_VIS_HULL, &hcb, &hcboff, &harg, &hargoff)) { MAD_SKIP(e); return; }
         if (!mad_air_build_tess_tables(e, &tv->ds, tv->is_gs ? MADEIRA_IR_VIS_GEOMETRY : MADEIRA_IR_VIS_DOMAIN, &dcb, &dcboff, &darg, &dargoff)) { MAD_SKIP(e); return; }   /* ml1147 */
-        if (e->pso->ps_fn &&
+        if ((e->pso->ps_fn || e->pso->lz_has_ps) &&
             !mad_air_build_tables(e, e->rs, e->root, (const UINT32 (*)[64])e->consts,
                                   e->pso, 1, &pcb, &pcboff, &parg, &pargoff)) { MAD_SKIP(e); return; }
         if (!mad_air_build_vb_table_mask(e, e->pso, tv->obj[tfmt].slot_mask, &vbt, &vbtoff)) { MAD_SKIP(e); return; }
@@ -8787,7 +10396,7 @@ tess_go:
      * frame had slot 10 bound in 194 of 212 G-buffer draws, the visible one in
      * 0 of 213; the horse frame 106 of 133 (Astra, ph-rdr58 capture review).
      * Keep the two compilers' binding ABIs apart. */
-    if (!gsemu && !tv && e->pso->backend == MADEIRA_IR_BACKEND_MSC) {
+    if (!gsemu && !tv && !meshp && e->pso->backend == MADEIRA_IR_BACKEND_MSC) {
         for (i = 0; i < 16; i++)
             if (e->vb[i].res && e->vb[i].res->buffer)
                 MAD_SETBUF(WMTRenderCommandSetVertexBuffer, e->vb[i].res->buffer, e->vb[i].off, (uint8_t)(6 + i));
@@ -8801,7 +10410,7 @@ tess_go:
      * shaders were computing their instance ids from an unbound buffer. For
      * indirect draws the argument buffer itself is bound, as Apple's helper
      * does, so the GPU reads the culling output the draw consumes. */
-    if (!tv) {   /* ml1083: a tessellation draw bound its arguments above */
+    if (!tv && !meshp) {   /* ml1083: a tessellation draw bound its arguments above; a mesh dispatch takes none */
         struct mad_list *l = e->l;
         /* ml1084: this used to take "the last slot taken" (ring_used - 1), which
          * is the argument slot only on the DXIL path. On the DXBC path the table
@@ -8832,7 +10441,7 @@ tess_go:
             /* ml927: the emulation helpers take the ELEMENT start index and fold
              * the index-buffer byte offset into the buffer address. */
             UINT pt = mad_gs_prim(e->topo), count = c->kind == MC_DRAW_INDEXED ? c->u.drawi.icount : c->u.draw.vcount;
-            UINT inst = dp[1]; UINT64 ibaddr = 0;
+            UINT inst = dp[1] ? dp[1] : 1; UINT64 ibaddr = 0;
             struct WMTSize grid, otg, mtg;
             struct { UINT64 addr; UINT32 length, stride; } vbt[31];
             if (c->kind == MC_DRAW_INDEXED) { dp[2] = c->u.drawi.start; if (e->ib) ibaddr = e->ib->gpu_address + e->ib_off; }
@@ -8869,7 +10478,7 @@ tess_go:
 #undef MAD_SETBUF_VS
 #undef MAD_SETBUF
     /* ml1130: no 8 KB clear per draw; each entry is zeroed as it is used */
-    const UINT32 use_stages = (UINT32)((gsemu || tv) ? (WMTRenderStageObject | WMTRenderStageMesh | WMTRenderStageFragment) : (WMTRenderStageVertex | WMTRenderStageFragment));
+    const UINT32 use_stages = (UINT32)((gsemu || tv || meshp) ? (WMTRenderStageObject | WMTRenderStageMesh | WMTRenderStageFragment) : (WMTRenderStageVertex | WMTRenderStageFragment));
     mad_use_begin(e, e->renc);
 #define MAD_USE_U(h, u) do { if ((h) && nur < 256 && !mad_use_seen(e, e->renc, (h), (UINT32)(u), use_stages)) { \
         memset(&ur[nur], 0, sizeof ur[nur]); ur[nur].type = WMTRenderCommandUseResource; ur[nur].resource = (h); \
@@ -8921,8 +10530,8 @@ tess_go:
     if ((g_list_seq <= 3 || (!g_quiet_log && g_list_seq >= 12000 && g_list_seq < 12400) || g_census_on) && g_dump_draws < 40000) {   /* ml893: ~3 frames mid-run */
         char line[1200]; int n; unsigned k;
         g_dump_draws++;
-        n = snprintf(line, sizeof(line), "[draw-dump] list#%u enc#%u vs='%s' ps='%s' topo=%u%s rt=%u", g_list_seq, e->renc_seq,
-                     e->pso->vs_name, e->pso->ps_name, (unsigned)e->topo, tv ? " TESS" : (e->pso->tess ? " tess-pso" : ""), e->enc_nrt);   /* ml1104: topology + tessellation */
+        n = snprintf(line, sizeof(line), "[draw-dump] list#%u enc#%u pso=%016llx vs='%s' ps='%s' topo=%u%s rt=%u", g_list_seq, e->renc_seq,
+                     (unsigned long long)e->pso->hg_id, e->pso->vs_name, e->pso->ps_name, (unsigned)e->topo, tv ? " TESS" : (e->pso->tess ? " tess-pso" : ""), e->enc_nrt);   /* ml1104: topology + tessellation */
         for (k = 0; k < e->enc_nrt && k < 8; k++) n += snprintf(line + n, sizeof(line) - n, "%s%ux%u/f%u", k ? "," : "[",
                      e->enc_rt[k] ? e->enc_rt[k]->width : 0, e->enc_rt[k] ? e->enc_rt[k]->height : 0,
                      e->enc_rt[k] ? (unsigned)e->enc_rt[k]->desc.Format : 0);
@@ -8946,8 +10555,13 @@ tess_go:
             n += snprintf(line + n, sizeof(line) - n, " %u:off%llu/sz%llu/st%u%s", k, (unsigned long long)e->vb[k].off,
                           (unsigned long long)e->vb[k].res->size, e->vb[k].stride, e->vb[k].res->buffer ? "" : "(NOBUF)");
         n += snprintf(line + n, sizeof(line) - n, " ]");
-        if (c->kind == MC_DRAW_INDIRECT || c->kind == MC_DRAW_INDEXED_INDIRECT)
-            n += snprintf(line + n, sizeof(line) - n, " INDIRECT args-off=%llu", (unsigned long long)c->u.ind.off);
+        if (c->kind == MC_DISPATCH_MESH)
+            n += snprintf(line + n, sizeof(line) - n, " MESH fb=%u groups=%ux%ux%u", (unsigned)e->pso->mesh_fb_mode, c->u.dispatch.x, c->u.dispatch.y, c->u.dispatch.z);
+        else if (c->kind == MC_DRAW_INDIRECT || c->kind == MC_DRAW_INDEXED_INDIRECT || c->kind == MC_DISPATCH_MESH_INDIRECT)
+            n += snprintf(line + n, sizeof(line) - n, " %sINDIRECT%s%s args-off=%llu", meshp ? "MESH " : "",
+                          meshp && e->pso->mesh_fb_mode ? " fb=" : "",
+                          meshp && e->pso->mesh_fb_mode ? (e->pso->mesh_fb_mode == 5 ? "5" : "fb") : "",
+                          (unsigned long long)c->u.ind.off);
         else if (c->kind == MC_DRAW_INDEXED)
             n += snprintf(line + n, sizeof(line) - n, " ib=%s off%llu/sz%llu/%s idx=%u start=%u base=%d inst=%u",
                           e->ib ? "y" : "NONE", (unsigned long long)e->ib_off, e->ib ? (unsigned long long)e->ib->size : 0ull,
@@ -9016,6 +10630,35 @@ tess_go:
         MAD_APPEND(&c_mesh);
         InterlockedIncrement(&g_tess_drawn);
         if (c->kind == MC_DRAW) InterlockedIncrement(&g_tess_nonidx);
+    } else if (meshp) {   /* D3D12 mesh shaders: the thread-group sizes are the stages' own numthreads */
+        struct WMTSize otg, mtg;
+        static unsigned said_md;
+        otg.width = e->pso->has_as && e->pso->as_tg[0] ? e->pso->as_tg[0] : 1;
+        otg.height = e->pso->has_as && e->pso->as_tg[1] ? e->pso->as_tg[1] : 1;
+        otg.depth = e->pso->has_as && e->pso->as_tg[2] ? e->pso->as_tg[2] : 1;
+        mtg.width = e->pso->ms_tg[0] ? e->pso->ms_tg[0] : 1;
+        mtg.height = e->pso->ms_tg[1] ? e->pso->ms_tg[1] : 1;
+        mtg.depth = e->pso->ms_tg[2] ? e->pso->ms_tg[2] : 1;
+        if (c->kind == MC_DISPATCH_MESH) {
+            memset(&c_mesh, 0, sizeof c_mesh); c_mesh.type = WMTRenderCommandDrawMeshThreadgroups;
+            c_mesh.threadgroup_per_grid.width = c->u.dispatch.x; c_mesh.threadgroup_per_grid.height = c->u.dispatch.y;
+            c_mesh.threadgroup_per_grid.depth = c->u.dispatch.z;
+            c_mesh.object_threadgroup_size = otg; c_mesh.mesh_threadgroup_size = mtg;
+            MAD_APPEND(&c_mesh);
+        } else {   /* D3D12_DISPATCH_MESH_ARGUMENTS is MTLDispatchThreadgroupsIndirectArguments: three 32-bit counts */
+            if (!c->u.ind.args || !c->u.ind.args->buffer || (c->u.ind.off & 3)) { MAD_SKIP(e); tail->next.ptr = NULL; return; }
+            memset(&c_meshi, 0, sizeof c_meshi); c_meshi.type = WMTRenderCommandDrawMeshThreadgroupsIndirect;
+            c_meshi.indirect_args_buffer = c->u.ind.args->buffer; c_meshi.indirect_args_offset = c->u.ind.off;
+            c_meshi.object_threadgroup_size = otg; c_meshi.mesh_threadgroup_size = mtg;
+            MAD_APPEND(&c_meshi);
+        }
+        if (said_md++ < 8)
+            d3d12_log("[madeira-d3d12] mesh dispatch: %s, ms '%s' (%llux%llux%llu threads), as '%s' (%llux%llux%llu), ps '%s'\n",
+                      c->kind == MC_DISPATCH_MESH ? "direct" : "indirect", e->pso->ms_name,
+                      (unsigned long long)mtg.width, (unsigned long long)mtg.height, (unsigned long long)mtg.depth,
+                      e->pso->has_as ? e->pso->as_name : "-", (unsigned long long)otg.width, (unsigned long long)otg.height,
+                      (unsigned long long)otg.depth, e->pso->ps_name);
+        InterlockedIncrement(&g_mesh_drawn);
     } else if (gsemu && e->tind_buf && (c->kind == MC_DRAW_INDIRECT || c->kind == MC_DRAW_INDEXED_INDIRECT)) {
         /* madeira-bcd: indirect DXIL tessellation -- the grid comes from the
          * dispatch arguments exec_tess_indirect_prep computed on the GPU */
@@ -9023,7 +10666,7 @@ tess_go:
         memset(&c_meshi, 0, sizeof c_meshi); c_meshi.type = WMTRenderCommandDrawMeshThreadgroupsIndirect;
         c_meshi.indirect_args_buffer = e->tind_buf; c_meshi.indirect_args_offset = e->tind_off;
         c_meshi.object_threadgroup_size = c_mesh.object_threadgroup_size; c_meshi.mesh_threadgroup_size = c_mesh.mesh_threadgroup_size;
-        c_meshi.reserved[0] = (uint16_t)MAD_DTESS_OBJECT_TG_MEM; c_meshi.reserved[1] = 0x7e55;
+        if (gsemu == 2) { c_meshi.reserved[0] = (uint16_t)MAD_DTESS_OBJECT_TG_MEM; c_meshi.reserved[1] = 0x7e55; }
         MAD_APPEND(&c_meshi);
         InterlockedIncrement(&g_dtess_ind_drawn);
     } else if (gsemu) {   /* ml927 */
@@ -9444,6 +11087,578 @@ static int mad_bc_upload_decoded(struct mad_exec *e, const struct mad_cmd *c) {
                   kind > 10 ? kind - 10 : kind, cw, ch, cd, t->width, t->height, (unsigned)c->u.bt.level, (long)n_ok);
     return 1;
 }
+/* madeira-bcd (thebcd69/bcd-games, commit c3e6e1bb / build 648, The Last of Us Part I):
+ * one-off clear pattern buffer when the 32-slot cache is full. */
+static obj_handle_t exec_oneoff_pattern(struct mad_exec *e, const UINT32 per[4], UINT64 bytes) {
+    struct WMTBufferInfo bi; obj_handle_t b; UINT32 *w; UINT64 k, n;
+    static volatile LONG said, failed;
+    n = bytes < MAD_FILLPAT_BYTES ? (bytes + 15) & ~(UINT64)15 : MAD_FILLPAT_BYTES;
+    if (!n) n = 16;
+    memset(&bi, 0, sizeof bi); bi.length = n; bi.options = WMTResourceStorageModeShared;
+    b = MTLDevice_newBuffer(e->q->device->mtl_device, &bi);
+    if (!b || !bi.memory.ptr) {
+        if (b) NSObject_release(b);
+        if (InterlockedIncrement(&failed) <= 4) d3d12_log("[madeira-d3d12] one-off clear pattern of %llu bytes: Metal gave no buffer\n", (unsigned long long)n);
+        return 0;
+    }
+    w = (UINT32 *)bi.memory.ptr;
+    for (k = 0; k < n / 4; k++) w[k] = per[k & 3];
+    if (InterlockedIncrement(&said) <= 8)
+        d3d12_log("[madeira-d3d12] clear value %#x %#x %#x %#x: the pattern cache is full, copied from a one-off %llu-byte pattern\n",
+                  per[0], per[1], per[2], per[3], (unsigned long long)n);
+    return b;
+}
+/* ---- DXR Tier 1.1 inline RayQuery / MTLAccelerationStructure runtime ---- */
+static struct mad_resource *mad_resolve_address(struct mad_device *d, UINT64 addr, UINT64 *off);
+
+static int mad_rt_supported(struct mad_device *d) {
+    struct madeira_rt_prebuild p;
+    struct madeira_ctl_args a;
+    if (!d || !d->mtl_device) return 0;
+    if (d->rt_supported >= 0) return d->rt_supported;
+    memset(&p, 0, sizeof p);
+    p.device = d->mtl_device;
+    p.is_tlas = 2u;   /* probe supportsRaytracing only */
+    memset(&a, 0, sizeof a);
+    a.op = 41; a.ptr = (UINT64)(uintptr_t)&p;
+    MadeiraCtl(&a);
+    d->rt_supported = (a.ret && p.supported) ? 1 : 0;
+    return d->rt_supported;
+}
+
+static UINT64 mad_rt_hash(UINT64 x) {
+    x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27; x *= 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+static void mad_rt_reclaim_locked(struct mad_device *d) {
+    UINT64 done;
+    unsigned i = 0;
+    if (!d->nrt_retired) return;
+    done = mad_gpu_completed(d);
+    while (i < d->nrt_retired) {
+        if (d->rt_retired[i].serial <= done) {
+            obj_handle_t obj = d->rt_retired[i].obj;
+            d->rt_retired[i] = d->rt_retired[--d->nrt_retired];
+            if (obj) { mad_unresident(d, obj); NSObject_release(obj); }
+        } else i++;
+    }
+}
+
+static void mad_rt_retire_locked(struct mad_device *d, obj_handle_t obj, UINT64 serial) {
+    if (!obj) return;
+    if (mad_grow((void **)&d->rt_retired, &d->rt_retired_cap, d->nrt_retired + 1, sizeof *d->rt_retired)) {
+        d->rt_retired[d->nrt_retired].obj = obj;
+        d->rt_retired[d->nrt_retired].serial = serial;
+        d->nrt_retired++;
+    } else {
+        mad_unresident(d, obj);
+        NSObject_release(obj);
+    }
+}
+
+static int mad_rt_rehash_locked(struct mad_device *d, unsigned ncap) {
+    struct mad_as_entry *nt = calloc(ncap, sizeof *nt);
+    unsigned mask = ncap - 1, i;
+    if (!nt) return 0;
+    for (i = 0; i < d->rt_as_cap; i++) {
+        UINT64 va = d->rt_as[i].gpu_va;
+        if (va <= 1) continue;
+        unsigned s = (unsigned)mad_rt_hash(va) & mask;
+        while (nt[s].gpu_va > 1) s = (s + 1) & mask;
+        nt[s] = d->rt_as[i];
+    }
+    free(d->rt_as);
+    d->rt_as = nt;
+    d->rt_as_cap = ncap;
+    d->rt_as_used = d->rt_as_live;
+    return 1;
+}
+
+static struct mad_as_entry *mad_rt_find_locked(struct mad_device *d, UINT64 va) {
+    unsigned mask, s;
+    if (!va || va <= 1 || !d->rt_as_cap) return NULL;
+    mask = d->rt_as_cap - 1;
+    s = (unsigned)mad_rt_hash(va) & mask;
+    for (;;) {
+        UINT64 k = d->rt_as[s].gpu_va;
+        if (k == va) return &d->rt_as[s];
+        if (k == 0) return NULL;
+        s = (s + 1) & mask;
+    }
+}
+
+static struct mad_as_entry *mad_rt_upsert_locked(struct mad_device *d, UINT64 va) {
+    unsigned mask, s, first_tomb = ~0u;
+    if (!va || va <= 1) return NULL;
+    if (!d->rt_as_cap || (d->rt_as_used + 1) * 10 >= d->rt_as_cap * 6) {
+        unsigned ncap = d->rt_as_cap ? d->rt_as_cap : 256;
+        if (d->rt_as_live * 2 >= ncap) ncap *= 2;
+        if (!mad_rt_rehash_locked(d, ncap)) return NULL;
+    }
+    mask = d->rt_as_cap - 1;
+    s = (unsigned)mad_rt_hash(va) & mask;
+    for (;;) {
+        UINT64 k = d->rt_as[s].gpu_va;
+        if (k == va) return &d->rt_as[s];
+        if (k == 1 && first_tomb == ~0u) first_tomb = s;
+        if (k == 0) {
+            unsigned dst = first_tomb != ~0u ? first_tomb : s;
+            memset(&d->rt_as[dst], 0, sizeof d->rt_as[dst]);
+            d->rt_as[dst].gpu_va = va;
+            d->rt_as_live++;
+            if (first_tomb == ~0u) d->rt_as_used++;
+            return &d->rt_as[dst];
+        }
+        s = (s + 1) & mask;
+    }
+}
+
+static void mad_rt_evict_overlaps_locked(struct mad_device *d, UINT64 base, UINT64 size, UINT64 ser) {
+    UINT64 end = base + size;
+    unsigned i;
+    if (!d || !base || !size || end < base || !d->rt_as_live) return;
+    for (i = 0; i < d->rt_as_cap; i++) {
+        UINT64 va = d->rt_as[i].gpu_va;
+        UINT64 sz = d->rt_as[i].d3d_size;
+        if (va <= 1 || va == base || !sz) continue;
+        if (base < va + sz && va < end) {
+            if (d->rt_as[i].mtl_as) {
+                InterlockedDecrement(&g_rt_as_live);
+                InterlockedExchangeAdd64(&g_rt_as_bytes, -(LONG64)d->rt_as[i].mtl_size);
+                InterlockedIncrement(&g_rt_evicts);
+                mad_rt_retire_locked(d, d->rt_as[i].mtl_as, ser);
+            }
+            if (d->rt_as[i].conv_buf) mad_rt_retire_locked(d, d->rt_as[i].conv_buf, ser);
+            memset(&d->rt_as[i], 0, sizeof d->rt_as[i]);
+            d->rt_as[i].gpu_va = 1;   /* tombstone */
+            d->rt_as_live--;
+        }
+    }
+}
+
+static void mad_rt_purge_range(struct mad_device *d, UINT64 base, UINT64 size) {
+    UINT64 end = base + size, ser;
+    unsigned i;
+    if (!d || !base || !size) return;
+    EnterCriticalSection(&d->rt_lock);
+    if (!d->rt_as_live) { LeaveCriticalSection(&d->rt_lock); return; }
+    ser = (UINT64)__atomic_load_n(&d->gpu_serial, __ATOMIC_ACQUIRE);
+    for (i = 0; i < d->rt_as_cap; i++) {
+        UINT64 va = d->rt_as[i].gpu_va;
+        if (va > 1 && va >= base && va < end) {
+            if (d->rt_as[i].mtl_as) {
+                InterlockedDecrement(&g_rt_as_live);
+                InterlockedExchangeAdd64(&g_rt_as_bytes, -(LONG64)d->rt_as[i].mtl_size);
+                mad_rt_retire_locked(d, d->rt_as[i].mtl_as, ser);
+            }
+            if (d->rt_as[i].conv_buf) mad_rt_retire_locked(d, d->rt_as[i].conv_buf, ser);
+            memset(&d->rt_as[i], 0, sizeof d->rt_as[i]);
+            d->rt_as[i].gpu_va = 1;   /* tombstone */
+            d->rt_as_live--;
+        }
+    }
+    mad_rt_reclaim_locked(d);
+    LeaveCriticalSection(&d->rt_lock);
+}
+
+static UINT32 mad_rt_alloc_post_slot_locked(struct mad_device *d) {
+    if (!d->rt_post_buf) {
+        struct WMTBufferInfo bi;
+        memset(&bi, 0, sizeof bi);
+        bi.length = 8192u * sizeof(UINT64);
+        bi.options = WMTResourceStorageModeShared;
+        d->rt_post_buf = MTLDevice_newBuffer(d->mtl_device, &bi);
+        if (!d->rt_post_buf || !bi.memory.ptr) {
+            if (d->rt_post_buf) { NSObject_release(d->rt_post_buf); d->rt_post_buf = 0; }
+            return 0;
+        }
+        d->rt_post_cpu = (UINT64 *)bi.memory.ptr;
+        memset(d->rt_post_cpu, 0, 8192u * sizeof(UINT64));
+        mad_resident(d, d->rt_post_buf);
+    }
+    {
+        UINT32 idx = d->rt_post_next++ & 8191u;
+        d->rt_post_cpu[idx] = 0;
+        return idx + 1u;
+    }
+}
+
+static void mad_rt_log_periodic(void) {
+    LONG tot = g_rt_builds_blas + g_rt_builds_tlas + g_rt_copies;
+    if (tot == 1 || tot == 10 || tot == 100 || (tot > 0 && (tot % 1000) == 0))
+        d3d12_log("[madeira-rt] prebuilds=%ld blas=%ld tlas=%ld updates=%ld copies=%ld compacts=%ld srvs=%ld live=%ld (%lld MB)\n",
+                  (long)g_rt_prebuilds, (long)g_rt_builds_blas, (long)g_rt_builds_tlas, (long)g_rt_updates,
+                  (long)g_rt_copies, (long)g_rt_compacts, (long)g_rt_srvs, (long)g_rt_as_live,
+                  (long long)(g_rt_as_bytes >> 20));
+}
+
+static void exec_rt_sync_after(struct mad_exec *e) {
+    e->f6_sync_needed = 1;
+    e->f6_list_start = 1;
+    e->fence_needed = 1;
+    InterlockedExchange(&e->q->device->f5_nonrender, 1);
+}
+
+static void exec_rt_build(struct mad_exec *e, const struct mad_cmd *c) {
+    const struct mad_rt_build_rec *rec = c->u.rt_build;
+    struct mad_device *d = e->q->device;
+    struct mad_resource *dst_r, *scr_r = NULL, *inst_r = NULL, *post_r = NULL;
+    UINT64 dst_off = 0, scr_off = 0, inst_off = 0, post_off = 0;
+    struct madeira_rt_tri_geom stack_geoms[64], *geoms = NULL;
+    struct madeira_rt_prebuild pre;
+    struct madeira_rt_build rb;
+    struct madeira_ctl_args a;
+    obj_handle_t dfence, dst_as = 0, src_as = 0, conv_buf = 0, post_shadow = 0;
+    UINT64 dst_as_id = 0, conv_gpu = 0, post_shadow_off = 0, ser;
+    UINT32 is_update = 0, post_slot = 0;
+    if (!rec || !rec->dst_va) return;
+
+    exec_end(e);
+    f6_join(e->q);
+    dfence = e->mode ? mad_enc_fence_obj(d) : 0;
+
+    dst_r = mad_resolve_address(d, rec->dst_va, &dst_off);
+    if (rec->scratch_va) scr_r = mad_resolve_address(d, rec->scratch_va, &scr_off);
+    if (rec->is_tlas && rec->num_descs && rec->inst_va) inst_r = mad_resolve_address(d, rec->inst_va, &inst_off);
+    if (rec->has_post && rec->post_va) post_r = mad_resolve_address(d, rec->post_va, &post_off);
+    UINT32 eff_num_descs = rec->num_descs;
+    if (rec->is_tlas && eff_num_descs > 0 && !inst_r) {
+        static LONG said_noinst;
+        if (InterlockedIncrement(&said_noinst) <= 16)
+            d3d12_log("[madeira-rt] TLAS inst_va=0x%llx unresolved (num_descs=%u) -> clamping to 0\n",
+                      (unsigned long long)rec->inst_va, (unsigned)eff_num_descs);
+        InterlockedIncrement(&g_rt_fails);
+        eff_num_descs = 0;
+    }
+
+    if (!rec->is_tlas && rec->num_descs) {
+        geoms = rec->num_descs <= 64 ? stack_geoms : calloc(rec->num_descs, sizeof *geoms);
+        if (!geoms) return;
+        for (UINT32 i = 0; i < rec->num_descs; i++) {
+            const struct mad_rt_geom_rec *g = &rec->geoms[i];
+            struct madeira_rt_tri_geom *o = &geoms[i];
+            UINT64 vo = 0, io = 0, xo = 0;
+            struct mad_resource *vr = g->vb_va ? mad_resolve_address(d, g->vb_va, &vo) : NULL;
+            struct mad_resource *ir = g->ib_va ? mad_resolve_address(d, g->ib_va, &io) : NULL;
+            struct mad_resource *xr = g->xform_va ? mad_resolve_address(d, g->xform_va, &xo) : NULL;
+            memset(o, 0, sizeof *o);
+            o->vertex_buf = vr ? vr->buffer : 0;
+            o->vertex_off = vo;
+            o->vertex_stride = g->vb_stride;
+            o->vertex_format = g->vfmt;
+            o->vertex_count = g->vcnt;
+            o->index_buf = ir ? ir->buffer : 0;
+            o->index_off = io;
+            o->index_format = g->ifmt;
+            o->index_count = g->icnt;
+            o->transform_buf = xr ? xr->buffer : 0;
+            o->transform_off = xo;
+            o->flags = g->flags;
+        }
+    }
+
+    memset(&pre, 0, sizeof pre);
+    pre.device = d->mtl_device;
+    pre.is_tlas = rec->is_tlas;
+    pre.build_flags = rec->build_flags;
+    pre.num_descs = eff_num_descs;
+    pre.geoms_ptr = (UINT64)(uintptr_t)geoms;
+    memset(&a, 0, sizeof a);
+    a.op = 41; a.ptr = (UINT64)(uintptr_t)&pre;
+    MadeiraCtl(&a);
+    if (!a.ret || !pre.result_bytes) {
+        InterlockedIncrement(&g_rt_fails);
+        if (geoms && geoms != stack_geoms) free(geoms);
+        return;
+    }
+
+    ser = (UINT64)__atomic_load_n(&d->gpu_serial, __ATOMIC_ACQUIRE) + 1;
+    EnterCriticalSection(&d->rt_lock);
+    mad_rt_reclaim_locked(d);
+    {
+        mad_rt_evict_overlaps_locked(d, rec->dst_va, pre.result_bytes, ser);
+        struct mad_as_entry *ent = mad_rt_upsert_locked(d, rec->dst_va);
+        if (ent) {
+            if ((rec->build_flags & 0x20u) && rec->src_va) {
+                struct mad_as_entry *se = mad_rt_find_locked(d, rec->src_va);
+                if (se && se->mtl_as && se->updatable && se->is_tlas == rec->is_tlas && se->num_descs == rec->num_descs) {
+                    is_update = 1;
+                    src_as = se->mtl_as;
+                }
+            }
+            int want_shrink = (ent->mtl_as && ent->mtl_size >= 65536ULL && ent->mtl_size > pre.result_bytes * 2ULL);
+            if (ent->mtl_as && ent->mtl_size >= pre.result_bytes && !want_shrink && ent->is_tlas == rec->is_tlas) {
+                dst_as = ent->mtl_as;
+                dst_as_id = ent->gpu_res_id;
+                ent->d3d_size = pre.result_bytes;
+            } else {
+                struct madeira_rt_new_as na;
+                memset(&na, 0, sizeof na);
+                na.device = d->mtl_device; na.size = pre.result_bytes;
+                memset(&a, 0, sizeof a); a.op = 42; a.ptr = (UINT64)(uintptr_t)&na;
+                MadeiraCtl(&a);
+                if (a.ret && na.as_out) {
+                    if (ent->mtl_as) {
+                        if (want_shrink) InterlockedIncrement(&g_rt_shrinks);
+                        InterlockedDecrement(&g_rt_as_live);
+                        InterlockedExchangeAdd64(&g_rt_as_bytes, -(LONG64)ent->mtl_size);
+                        mad_rt_retire_locked(d, ent->mtl_as, ser);
+                    }
+                    ent->mtl_as = na.as_out;
+                    ent->mtl_size = na.alloc_size ? na.alloc_size : pre.result_bytes;
+                    ent->d3d_size = pre.result_bytes;
+                    ent->gpu_res_id = na.gpu_res_id;
+                    ent->is_tlas = rec->is_tlas;
+                    mad_resident(d, ent->mtl_as);
+                    InterlockedIncrement(&g_rt_as_live);
+                    InterlockedExchangeAdd64(&g_rt_as_bytes, (LONG64)ent->mtl_size);
+                    dst_as = ent->mtl_as;
+                    dst_as_id = ent->gpu_res_id;
+                }
+            }
+            if (dst_as && rec->is_tlas && eff_num_descs > 0) {
+                UINT64 contrib_off = ((UINT64)eff_num_descs * 72ULL + 15ULL) & ~15ULL;
+                UINT64 need_conv = (contrib_off + (UINT64)eff_num_descs * 4ULL + 255ULL) & ~255ULL;
+                if (ent->conv_buf && ent->conv_cap >= need_conv) {
+                    conv_buf = ent->conv_buf;
+                    conv_gpu = ent->conv_gpu;
+                } else {
+                    struct WMTBufferInfo bi;
+                    UINT64 alloc_sz = ent->conv_cap ? ent->conv_cap * 2 : 65536ULL;
+                    if (alloc_sz < need_conv) alloc_sz = need_conv;
+                    memset(&bi, 0, sizeof bi);
+                    bi.length = alloc_sz;
+                    bi.options = WMTResourceStorageModePrivate;
+                    obj_handle_t nb = MTLDevice_newBuffer(d->mtl_device, &bi);
+                    if (nb) {
+                        if (ent->conv_buf) mad_rt_retire_locked(d, ent->conv_buf, ser);
+                        ent->conv_buf = nb;
+                        ent->conv_cap = alloc_sz;
+                        ent->conv_gpu = bi.gpu_address;
+                        mad_resident(d, nb);
+                        conv_buf = nb;
+                        conv_gpu = bi.gpu_address;
+                    }
+                }
+                ent->contrib_va = conv_gpu ? (conv_gpu + contrib_off) : 0;
+            }
+            if (dst_as) {
+                ent->updatable = (rec->build_flags & 1u) != 0;
+                ent->num_descs = eff_num_descs;
+                if (rec->has_post) {
+                    post_slot = mad_rt_alloc_post_slot_locked(d);
+                    ent->post_slot = post_slot;
+                    if (post_slot) { post_shadow = d->rt_post_buf; post_shadow_off = (UINT64)(post_slot - 1u) * 8ULL; }
+                }
+            }
+        }
+    }
+    LeaveCriticalSection(&d->rt_lock);
+    if (d->resset_dirty) mad_resset_commit(d);
+
+    if (dst_as) {
+        memset(&rb, 0, sizeof rb);
+        rb.device = d->mtl_device;
+        rb.cb = e->cb;
+        rb.fence = dfence;
+        rb.dst_as = dst_as;
+        rb.dst_as_res_id = dst_as_id;
+        rb.src_as = src_as;
+        rb.dst_buf = dst_r ? dst_r->buffer : 0;
+        rb.dst_buf_off = dst_off;
+        rb.scratch_buf = scr_r ? scr_r->buffer : 0;
+        rb.scratch_off = scr_off;
+        rb.scratch_avail = (scr_r && scr_r->size > scr_off) ? (scr_r->size - scr_off) : 0;
+        rb.inst_buf = inst_r ? inst_r->buffer : 0;
+        rb.inst_off = inst_off;
+        rb.conv_buf = conv_buf;
+        rb.conv_off = 0;
+        rb.conv_gpu_addr = conv_gpu;
+        rb.geoms_ptr = (UINT64)(uintptr_t)geoms;
+        rb.is_tlas = rec->is_tlas;
+        rb.build_flags = rec->build_flags;
+        rb.num_descs = eff_num_descs;
+        rb.is_update = is_update;
+        rb.post_buf = post_r ? post_r->buffer : 0;
+        rb.post_off = post_off;
+        rb.post_shadow = post_shadow;
+        rb.post_shadow_off = post_shadow_off;
+        memset(&a, 0, sizeof a);
+        a.op = 43; a.ptr = (UINT64)(uintptr_t)&rb;
+        MadeiraCtl(&a);
+        if (a.ret) {
+            if (is_update) InterlockedIncrement(&g_rt_updates);
+            else if (rec->is_tlas) {
+                InterlockedIncrement(&g_rt_builds_tlas);
+                InterlockedExchangeAdd64(&g_rt_tlas_insts, (LONG64)eff_num_descs);
+                if (eff_num_descs > 0) {
+                    static LONG said_tlas;
+                    if (InterlockedIncrement(&said_tlas) <= 16)
+                        d3d12_log("[madeira-rt] TLAS #%ld built: insts=%u dst=0x%llx (buf=%d) inst=0x%llx (buf=%d) id=0x%llx\n",
+                                  (long)said_tlas, (unsigned)eff_num_descs, (unsigned long long)rec->dst_va,
+                                  dst_r ? 1 : 0, (unsigned long long)rec->inst_va, inst_r ? 1 : 0, (unsigned long long)dst_as_id);
+                }
+            } else InterlockedIncrement(&g_rt_builds_blas);
+            mad_rt_log_periodic();
+        } else {
+            static LONG said_fail;
+            if (InterlockedIncrement(&said_fail) <= 16)
+                d3d12_log("[madeira-rt] op43 FAILED: is_tlas=%u descs=%u dst=0x%llx dst_r=%d inst_r=%d\n",
+                          (unsigned)rec->is_tlas, (unsigned)eff_num_descs, (unsigned long long)rec->dst_va,
+                          dst_r ? 1 : 0, inst_r ? 1 : 0);
+            InterlockedIncrement(&g_rt_fails);
+        }
+        exec_rt_sync_after(e);
+    } else {
+        InterlockedIncrement(&g_rt_fails);
+    }
+
+    if (geoms && geoms != stack_geoms) free(geoms);
+}
+
+static void exec_rt_copy(struct mad_exec *e, const struct mad_cmd *c) {
+    struct mad_device *d = e->q->device;
+    struct mad_resource *dst_r;
+    UINT64 dst_off = 0, ser, dst_as_id = 0, contrib_va = 0, need_size = 0;
+    obj_handle_t dfence, src_as = 0, dst_as = 0;
+    UINT32 is_tlas = 0, updatable = 0, num_descs = 0, mtl_mode = 0;
+    struct madeira_rt_copy rc;
+    struct madeira_ctl_args a;
+    if (!c->u.rt_copy.dst_va || !c->u.rt_copy.src_va) return;
+
+    exec_end(e);
+    f6_join(e->q);
+    dfence = e->mode ? mad_enc_fence_obj(d) : 0;
+    dst_r = mad_resolve_address(d, c->u.rt_copy.dst_va, &dst_off);
+    ser = (UINT64)__atomic_load_n(&d->gpu_serial, __ATOMIC_ACQUIRE) + 1;
+
+    EnterCriticalSection(&d->rt_lock);
+    mad_rt_reclaim_locked(d);
+    {
+        struct mad_as_entry *se = mad_rt_find_locked(d, c->u.rt_copy.src_va);
+        if (se && se->mtl_as) {
+            src_as = se->mtl_as;
+            is_tlas = se->is_tlas;
+            updatable = se->updatable;
+            num_descs = se->num_descs;
+            contrib_va = se->contrib_va;
+            need_size = se->d3d_size ? se->d3d_size : se->mtl_size;
+            if (c->u.rt_copy.mode == 1u && se->post_slot && d->rt_post_cpu) {
+                UINT64 csz = d->rt_post_cpu[se->post_slot - 1u];
+                if (csz >= 256ULL && csz <= se->mtl_size) {
+                    need_size = (csz + 255ULL) & ~255ULL;
+                    mtl_mode = 1u;
+                }
+            }
+            mad_rt_evict_overlaps_locked(d, c->u.rt_copy.dst_va, need_size, ser);
+            struct mad_as_entry *de = mad_rt_upsert_locked(d, c->u.rt_copy.dst_va);
+            if (de) {
+                int want_shrink = (de->mtl_as && de->mtl_size >= 65536ULL && de->mtl_size > need_size * 2ULL);
+                if (de->mtl_as && de->mtl_size >= need_size && !want_shrink && de->is_tlas == is_tlas && de->mtl_as != src_as) {
+                    dst_as = de->mtl_as;
+                    dst_as_id = de->gpu_res_id;
+                    de->d3d_size = need_size;
+                } else {
+                    struct madeira_rt_new_as na;
+                    memset(&na, 0, sizeof na);
+                    na.device = d->mtl_device; na.size = need_size;
+                    memset(&a, 0, sizeof a); a.op = 42; a.ptr = (UINT64)(uintptr_t)&na;
+                    MadeiraCtl(&a);
+                    if (a.ret && na.as_out) {
+                        if (de->mtl_as) {
+                            if (want_shrink) InterlockedIncrement(&g_rt_shrinks);
+                            InterlockedDecrement(&g_rt_as_live);
+                            InterlockedExchangeAdd64(&g_rt_as_bytes, -(LONG64)de->mtl_size);
+                            mad_rt_retire_locked(d, de->mtl_as, ser);
+                        }
+                        de->mtl_as = na.as_out;
+                        de->mtl_size = na.alloc_size ? na.alloc_size : need_size;
+                        de->d3d_size = need_size;
+                        de->gpu_res_id = na.gpu_res_id;
+                        de->is_tlas = is_tlas;
+                        mad_resident(d, de->mtl_as);
+                        InterlockedIncrement(&g_rt_as_live);
+                        InterlockedExchangeAdd64(&g_rt_as_bytes, (LONG64)de->mtl_size);
+                        dst_as = de->mtl_as;
+                        dst_as_id = de->gpu_res_id;
+                    }
+                }
+                if (dst_as) {
+                    de->updatable = updatable;
+                    de->num_descs = num_descs;
+                    de->contrib_va = contrib_va;
+                }
+            }
+        }
+    }
+    LeaveCriticalSection(&d->rt_lock);
+    if (d->resset_dirty) mad_resset_commit(d);
+
+    if (src_as && dst_as) {
+        memset(&rc, 0, sizeof rc);
+        rc.device = d->mtl_device;
+        rc.cb = e->cb;
+        rc.fence = dfence;
+        rc.dst_as = dst_as;
+        rc.dst_as_res_id = dst_as_id;
+        rc.src_as = src_as;
+        rc.dst_buf = dst_r ? dst_r->buffer : 0;
+        rc.dst_buf_off = dst_off;
+        rc.is_tlas = is_tlas;
+        rc.mode = mtl_mode;
+        rc.contrib_va = contrib_va;
+        memset(&a, 0, sizeof a);
+        a.op = 44; a.ptr = (UINT64)(uintptr_t)&rc;
+        MadeiraCtl(&a);
+        if (a.ret) {
+            InterlockedIncrement(&g_rt_copies);
+            if (mtl_mode == 1u) InterlockedIncrement(&g_rt_compacts);
+            mad_rt_log_periodic();
+        }
+        exec_rt_sync_after(e);
+    }
+}
+
+static void exec_rt_postbuild(struct mad_exec *e, const struct mad_cmd *c) {
+    struct mad_device *d = e->q->device;
+    struct mad_resource *post_r;
+    UINT64 post_off = 0, post_shadow_off = 0;
+    obj_handle_t dfence, src_as = 0, post_shadow = 0;
+    struct madeira_rt_postbuild rp;
+    struct madeira_ctl_args a;
+    if (!c->u.rt_post.src_va || !c->u.rt_post.post_va) return;
+
+    exec_end(e);
+    f6_join(e->q);
+    dfence = e->mode ? mad_enc_fence_obj(d) : 0;
+    post_r = mad_resolve_address(d, c->u.rt_post.post_va, &post_off);
+    if (!post_r || !post_r->buffer) return;
+
+    EnterCriticalSection(&d->rt_lock);
+    {
+        struct mad_as_entry *se = mad_rt_find_locked(d, c->u.rt_post.src_va);
+        if (se && se->mtl_as) {
+            UINT32 slot = mad_rt_alloc_post_slot_locked(d);
+            src_as = se->mtl_as;
+            se->post_slot = slot;
+            if (slot) { post_shadow = d->rt_post_buf; post_shadow_off = (UINT64)(slot - 1u) * 8ULL; }
+        }
+    }
+    LeaveCriticalSection(&d->rt_lock);
+
+    if (src_as) {
+        memset(&rp, 0, sizeof rp);
+        rp.cb = e->cb; rp.fence = dfence; rp.src_as = src_as;
+        rp.post_buf = post_r->buffer; rp.post_off = post_off;
+        rp.post_shadow = post_shadow; rp.post_shadow_off = post_shadow_off;
+        memset(&a, 0, sizeof a); a.op = 45; a.ptr = (UINT64)(uintptr_t)&rp;
+        MadeiraCtl(&a);
+        exec_rt_sync_after(e);
+    }
+}
+
 static void exec_copy(struct mad_exec *e, const struct mad_cmd *c) {
     if (!exec_begin_blit(e)) { MAD_SKIP(e); return; }
     switch (c->kind) {   /* ml1116: the destination is written */
@@ -9455,17 +11670,20 @@ static void exec_copy(struct mad_exec *e, const struct mad_cmd *c) {
     switch (c->kind) {
     case MC_FILL_BB: {
         struct wmtcmd_blit_fillbuffer k;
+        obj_handle_t pat = c->u.fill.pattern, own = 0;
         if (!c->u.fill.res->buffer) { MAD_SKIP(e); return; }
-        if (c->u.fill.pattern) {   /* ml1151: a value whose bytes differ, copied from its pattern buffer */
+        if (!pat && c->u.fill.oneoff) pat = own = exec_oneoff_pattern(e, c->u.fill.per, c->u.fill.len);   /* madeira-bcd */
+        if (pat) {   /* ml1151: a value whose bytes differ, copied from its pattern buffer */
             struct wmtcmd_blit_copy_from_buffer_to_buffer cp; UINT64 o;
             for (o = 0; o < c->u.fill.len; o += MAD_FILLPAT_BYTES) {
                 memset(&cp, 0, sizeof cp);
                 cp.type = WMTBlitCommandCopyFromBufferToBuffer;
-                cp.src = c->u.fill.pattern; cp.src_offset = 0;
+                cp.src = pat; cp.src_offset = 0;
                 cp.dst = c->u.fill.res->buffer; cp.dst_offset = c->u.fill.off + o;
                 cp.copy_length = c->u.fill.len - o < MAD_FILLPAT_BYTES ? c->u.fill.len - o : MAD_FILLPAT_BYTES;
                 MTLBlitCommandEncoder_encodeCommands(e->benc, (const struct wmtcmd_base *)&cp);
             }
+            if (own) NSObject_release(own);
             return;
         }
         memset(&k, 0, sizeof k);
@@ -9492,10 +11710,12 @@ static void exec_copy(struct mad_exec *e, const struct mad_cmd *c) {
         const struct mad_resource *r = c->u.filltex.res;
         struct wmtcmd_blit_copy_from_buffer_to_texture k;
         UINT w, h, d, row, band, s, z, y, nsl, is3d;
-        if (!r || !r->texture || !c->u.filltex.pattern) { MAD_SKIP(e); return; }
+        obj_handle_t pat = c->u.filltex.pattern, own = 0;
+        if (!r || !r->texture || (!pat && !c->u.filltex.oneoff)) { MAD_SKIP(e); return; }
         mad_mip_dims(r, c->u.filltex.level, &w, &h, &d);
         row = w * c->u.filltex.bpp;
         if (!row || row > MAD_FILLPAT_BYTES || c->u.filltex.level >= r->tex_mips) { MAD_SKIP(e); return; }
+        if (!pat && !(pat = own = exec_oneoff_pattern(e, c->u.filltex.per, MAD_FILLPAT_BYTES))) { MAD_SKIP(e); return; }   /* madeira-bcd */
         band = MAD_FILLPAT_BYTES / row;
         is3d = r->tex_type == WMTTextureType3D;
         nsl = is3d ? 1 : r->tex_layers > c->u.filltex.sl0 ? r->tex_layers - c->u.filltex.sl0 : 0;
@@ -9506,13 +11726,14 @@ static void exec_copy(struct mad_exec *e, const struct mad_cmd *c) {
                     UINT n = h - y < band ? h - y : band;
                     memset(&k, 0, sizeof k);
                     k.type = WMTBlitCommandCopyFromBufferToTexture;
-                    k.src = c->u.filltex.pattern; k.src_offset = 0;
+                    k.src = pat; k.src_offset = 0;
                     k.bytes_per_row = row; k.bytes_per_image = row * n;
                     k.size.width = w; k.size.height = n; k.size.depth = 1;
                     k.dst = r->texture; k.slice = is3d ? 0 : c->u.filltex.sl0 + s; k.level = c->u.filltex.level;
                     k.origin.x = 0; k.origin.y = y; k.origin.z = is3d ? z : 0;
                     MTLBlitCommandEncoder_encodeCommands(e->benc, (const struct wmtcmd_base *)&k);
                 }
+        if (own) NSObject_release(own);
         return;
     }
     case MC_COPY_BB: {
@@ -9598,11 +11819,12 @@ static void exec_indirect_probe(struct mad_exec *e, const struct mad_cmd *c) {
     const struct mad_pso *p = c->kind == MC_DISPATCH_INDIRECT ? e->cpso : e->pso;
     struct wmtcmd_compute_setpso sp; struct wmtcmd_compute_setbuffer sb[2]; struct wmtcmd_compute_setbytes sby; struct wmtcmd_compute_dispatch dsp;
     UINT32 n = c->kind == MC_DISPATCH_INDIRECT ? 3 : c->kind == MC_DRAW_INDEXED_INDIRECT ? 5 : 4;
-    DWORD now = GetTickCount();
+    DWORD now;
     unsigned k, slot = ~0u;
     UINT64 off;
     if (on < 0) on = (int)mad_cfg_int_pe("ind-probe", 1);
     if (!on || !p || (c->u.ind.off & 3) || said >= 1500 || !mad_kernels_ready(d) || !d->k_probe_pso || !d->k_ring_cpu) return;
+    now = mad_tick_ms();
     AcquireSRWLockExclusive(&g_iprobe_lock);
     for (k = 0; k < sizeof g_iprobe / sizeof g_iprobe[0]; k++) {
         if (g_iprobe[k].pso == p) { slot = k; break; }
@@ -9765,11 +11987,11 @@ static void mad_pso_first(struct mad_pso *p) {
     if (p->is_compute)
         d3d12_log("[pso-first] present #%lld: compute %s/%016llx first bound (created at present #%lld, %lu ms ago)%s\n",
                   (long long)g_presents_now, p->vs_name, (unsigned long long)p->cs_hash, (long long)p->born_present,
-                  (unsigned long)(GetTickCount() - p->born_tick), n == 30000 ? " -- limit of 30000 lines reached" : "");
+                  (unsigned long)(mad_tick_ms() - p->born_tick), n == 30000 ? " -- limit of 30000 lines reached" : "");
     else
         d3d12_log("[pso-first] present #%lld: graphics vs '%s' ps '%s' first bound (created at present #%lld, %lu ms ago)%s\n",
                   (long long)g_presents_now, p->vs_name, p->ps_name, (long long)p->born_present,
-                  (unsigned long)(GetTickCount() - p->born_tick), n == 30000 ? " -- limit of 30000 lines reached" : "");
+                  (unsigned long)(mad_tick_ms() - p->born_tick), n == 30000 ? " -- limit of 30000 lines reached" : "");
 }
 /* madeira-bcd: before an indirect DXIL tessellation draw, one small compute
  * pass turns its argument records (written by the GPU) into mesh dispatch
@@ -9794,7 +12016,14 @@ static int exec_tess_indirect_prep(struct mad_exec *e, const struct mad_cmd *c, 
     exec_fence_compute(e, e->cenc, 0);
     e->wr_all = 1;
     prm.count = c->u.ind.count; prm.rec_words = (UINT32)(c->u.ind.stride / 4);
-    prm.verts_per_tg = e->pso->dt.patches_per_tg * e->pso->dt.input_cps; prm.pad = 0;
+    if (e->pso->gs_emu == 2) {
+        prm.verts_per_tg = e->pso->dt.patches_per_tg * e->pso->dt.input_cps;
+    } else {
+        struct mad_gs_drawinfo tmp_di; struct WMTSize g0, o0, m0;
+        mad_gs_draw(mad_gs_prim(e->topo), e->pso->gs_vertex_size, e->pso->gs_max_prims, 1, 1, 0, 0, &tmp_di, &g0, &o0, &m0);
+        prm.verts_per_tg = tmp_di.obj_vertex_stride;
+    }
+    prm.pad = 0;
     memset(&sp, 0, sizeof sp); memset(sb, 0, sizeof sb); memset(&sby, 0, sizeof sby); memset(&dsp, 0, sizeof dsp);
     sp.type = WMTComputeCommandSetPSO; sp.pso = d->k_tind_pso;
     sp.threadgroup_size.width = 64; sp.threadgroup_size.height = 1; sp.threadgroup_size.depth = 1;
@@ -9926,9 +12155,34 @@ static void exec_dispatch(struct mad_exec *e, const struct mad_cmd *c) {
     unsigned nsb = 0, nur = 0, i;
     struct mad_device *dev = e->q->device;
     static unsigned said_nopso;
-    if (e->cpso && !e->cpso->cps && e->cpso->lazy_cs) mad_cpso_realize(e->cpso);
+    if (e->cpso && e->cpso->hg_banned) {
+        if (g_capture_on)
+            d3d12_log("[dispatch-skip] list#%u ban id=%016llx (%u KB) %s %ux%ux%u\n", g_list_seq,
+                      (unsigned long long)e->cpso->hg_id, (e->cpso->cs_len + 512) >> 10,
+                      c->kind == MC_DISPATCH_INDIRECT ? "indirect" : "", c->u.dispatch.x, c->u.dispatch.y, c->u.dispatch.z);
+        mad_skip_u1_mark(e->q, e->croot[1]);
+        mad_fault_skip_pso(e->cpso); mad_skip_cs_note(e->cpso->hg_id, e->cpso->cs_len, 1); e->q->hg_skipped++; MAD_SKIP(e); return;
+    }   /* 2026-12-05 gpu-hang-guard: skip even when g_fault_diag=0, and before lazy compile */
+    if (e->cpso && !e->cpso->cps && e->cpso->lazy_cs) {
+        if (mad_pso_async_on() >= 2) {
+            if (c->kind == MC_DISPATCH) __atomic_store_n(&e->cpso->pa_direct, 1, __ATOMIC_RELEASE);
+            if (!e->cpso->arch_missed) mad_cpso_try_archive(e->cpso);
+            if (!e->cpso->cps && mad_pso_async_queue(e->cpso)) {
+                if (!__atomic_load_n(&e->cpso->cps, __ATOMIC_ACQUIRE)) {
+                    if (c->kind == MC_DISPATCH_INDIRECT) mad_pa_probe_indirect(e, e->cpso, c);
+                    if (g_capture_on)
+                        d3d12_log("[dispatch-skip] list#%u async-q id=%016llx (%u KB) %s %ux%ux%u\n", g_list_seq,
+                                  (unsigned long long)e->cpso->hg_id, (e->cpso->cs_len + 512) >> 10,
+                                  c->kind == MC_DISPATCH_INDIRECT ? "indirect" : "", c->u.dispatch.x, c->u.dispatch.y, c->u.dispatch.z);
+                    mad_skip_u1_mark(e->q, e->croot[1]);
+                    mad_skip_cs_note(e->cpso->hg_id, e->cpso->cs_len, 0); InterlockedIncrement(&g_pa_skips); MAD_SKIP(e); return;
+                }
+            } else if (!e->cpso->cps) mad_cpso_realize(e->cpso);
+        } else mad_cpso_realize(e->cpso);
+    }
     if (!e->cpso || !e->cpso->cps) {
         if (!said_nopso++) d3d12_log("[madeira-d3d12] Dispatch without a compute pipeline; skipped\n");
+        mad_skip_u1_mark(e->q, e->croot[1]);
         MAD_SKIP(e);
         return;
     }
@@ -9944,9 +12198,13 @@ static void exec_dispatch(struct mad_exec *e, const struct mad_cmd *c) {
         g_capture_cs_shots++;
         mad_capture_dispatch_inputs(e, c);
     }
+    if (g_fault_nbad && mad_fault_skip_pso(e->cpso)) { mad_skip_u1_mark(e->q, e->croot[1]); MAD_SKIP(e); return; }
     if (g_fault_diag) {   /* madeira-bcd: GPU fault attribution -- one pipeline per compute encoder */
-        if (mad_fault_skip_pso(e->cpso)) { MAD_SKIP(e); return; }
         if (e->cenc && e->cenc_pso != e->cpso) exec_end(e);
+    }
+    if (g_hg_on > 0) {
+        e->q->hg_disp++;
+        if (c->kind == MC_DISPATCH_INDIRECT) e->q->hg_ind++;
     }
     if (!e->cenc) {
         if (e->renc) InterlockedIncrement(&g_pass_end_dispatch);
@@ -9954,7 +12212,7 @@ static void exec_dispatch(struct mad_exec *e, const struct mad_cmd *c) {
         e->cenc = MTLCommandBuffer_computeCommandEncoder(e->cb, false); if (e->cenc) g_enc_seq++;
         e->cenc_pso = e->cpso; e->cenc_seq = g_enc_seq;
         if (g_fault_diag) mad_label(e->cenc, "C#%u %s fn=%llx:%s", g_enc_seq, e->cpso->vs_name,
-                                    (unsigned long long)e->cpso->vs_fn, e->cpso->vs_name);
+                                    (unsigned long long)(e->cpso->vs_fn ? e->cpso->vs_fn : (obj_handle_t)e->cpso->hg_id), e->cpso->vs_name);
         else if (g_enc_labels) mad_label(e->cenc, "C#%u %s", g_enc_seq, e->cpso->vs_name);   /* ml1142 */
         if (!e->cenc) { d3d12_log("[madeira-d3d12] no compute encoder\n"); MAD_SKIP(e); return; }
         exec_fence_compute(e, e->cenc, 0);   /* ml1091 */
@@ -9971,6 +12229,7 @@ static void exec_dispatch(struct mad_exec *e, const struct mad_cmd *c) {
         if (!mad_air_build_tables(e, e->crs, e->croot, (const UINT32 (*)[64])e->cconsts,
                                   e->cpso, 0, &air_cb, &air_cboff, &air_arg, &air_argoff)) {
             if (e->sk) e->sk->tab_on = e->sk->tab_cs = 0;
+            mad_skip_u1_mark(e->q, e->croot[1]);
             MAD_SKIP(e); return;
         }
         if (e->sk) e->sk->tab_on = e->sk->tab_cs = 0;
@@ -9980,7 +12239,7 @@ static void exec_dispatch(struct mad_exec *e, const struct mad_cmd *c) {
                       e->cpso->cb_bind, e->cpso->arg_bind, e->cpso->arg_qwords, e->cpso->nair);
     } else {
         if (!exec_arg_slot_for(e, e->crs, e->croot, (const UINT32 (*)[64])e->cconsts, &argbuf, &argoff,
-                               e->cpso->has_root_off ? e->cpso->root_off : NULL, e->cpso)) { MAD_SKIP(e); return; }
+                               e->cpso->has_root_off ? e->cpso->root_off : NULL, e->cpso)) { mad_skip_u1_mark(e->q, e->croot[1]); MAD_SKIP(e); return; }
         if (g_census_on) exec_desc_check(e, e->crs, e->croot, e->cpso->vs_name);   /* ml913 */
         if (e->sk) {   /* madeira-bcd skin-check: the converter reads the root signature as bound */
             e->sk->tab_cs = 1;
@@ -10048,6 +12307,13 @@ static void exec_dispatch(struct mad_exec *e, const struct mad_cmd *c) {
     if (!ml1060_cskip) { mad_eb_flush_cur(EBF_OTHER); ReleaseSRWLockShared(&dev->list_lock); }   /* ml1302: held until the batch is encoded, see exec_draw */
     mad_use_commit(e);
     e->draws++;
+    if (e->croot[1]) mad_skip_u1_clear(e->q, e->croot[1]);
+    if (g_capture_on && e->croot[1] && e->cpso) {
+        struct mad_mp_cs *m = &g_mp_cs[g_mp_cs_n++ & 63];
+        m->u1_va = e->croot[1]; m->cs_hash = e->cpso->cs_hash; m->cs_len = e->cpso->cs_len;
+        m->tg[0] = e->cpso->tg[0]; m->tg[1] = e->cpso->tg[1]; m->tg[2] = e->cpso->tg[2];
+        m->is_ind = (c->kind == MC_DISPATCH_INDIRECT); m->gx = m->is_ind ? 0u : c->u.dispatch.x;
+    }
     if (g_capture_on && g_cap_uav) mad_capture_dispatch_outputs(e, c);   /* madeira-bcd: contact sheets */
     if (e->ncap_after_buf) {   /* ml922 */
         unsigned j; for (j = 0; j < e->ncap_after_buf; j++) exec_capture_bytes(e, e->cap_after_buf[j].label, e->cap_after_buf[j].r, e->cap_after_buf[j].off, 64, 15);
@@ -10285,6 +12551,8 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
         switch (c->kind) {
         case MC_PSO: if (c->u.pso && c->u.pso->is_compute) e.cpso = c->u.pso; else e.pso = c->u.pso;
             if (g_sd_state > 0 && g_pso_first && c->u.pso && !c->u.pso->first_used) mad_pso_first(c->u.pso);   /* madeira-bcd: pso-first-use */
+            if (c->u.pso && g_hg_on > 0 && !c->u.pso->hg_banned && !c->u.pso->hg_seen && !InterlockedExchange(&((struct mad_pso *)c->u.pso)->hg_seen, 1))
+                mad_hg_note(e.q, c->u.pso);   /* 2026-12-05 gpu-hang-guard */
             break;
         case MC_CROOTSIG: e.crs = c->u.rootsig; memset(e.lat_va[1], 0, sizeof e.lat_va[1]); break;   /* madeira-bcd static-cbv: latches are per signature */
         case MC_CROOT: if (c->u.root.index < MAD_ROOT_PARAM_MAX) e.croot[c->u.root.index] = c->u.root.value; break;
@@ -10367,12 +12635,14 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
         case MC_QUERY_END: exec_query_end(&e, c); break;
         case MC_QUERY_RESOLVE: exec_query_resolve(&e, c); break;
         case MC_DRAW: case MC_DRAW_INDEXED: exec_draw(&e, c); if (g_vt_on > 0) mad_vt_draw(&e, c); break;   /* madeira-bcd vis-trace */
-        case MC_DRAW_INDIRECT: case MC_DRAW_INDEXED_INDIRECT: case MC_DISPATCH_INDIRECT: {
+        case MC_DISPATCH_MESH: exec_draw(&e, c); break;   /* mesh shaders: drawn by exec_draw's mesh branch */
+        case MC_DRAW_INDIRECT: case MC_DRAW_INDEXED_INDIRECT: case MC_DISPATCH_INDIRECT: case MC_DISPATCH_MESH_INDIRECT: {
             struct mad_cmd t = *c; UINT k; UINT64 toff = 0;
             int tess = 0;
             if (!c->u.ind.args || !c->u.ind.args->buffer) { e.skipped++; break; }
             exec_indirect_probe(&e, c);   /* madeira-bcd: diagnostics, every 3 s per pipeline */
-            if (c->kind != MC_DISPATCH_INDIRECT && e.pso && e.pso->gs_emu == 2)   /* madeira-bcd */
+            if (c->kind != MC_DISPATCH_INDIRECT && c->kind != MC_DISPATCH_MESH_INDIRECT && e.pso &&
+                (e.pso->gs_emu == 2 || (e.pso->gs_emu == 1 && !mad_gs_overlap(mad_gs_prim(e.topo)))))   /* madeira-bcd */
                 tess = exec_tess_indirect_prep(&e, c, &toff);
             for (k = 0; k < c->u.ind.count; k++) {
                 unsigned drawn = e.draws;
@@ -10380,7 +12650,7 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
                 if (tess) { e.tind_buf = e.q->device->k_ring; e.tind_off = toff + (UINT64)k * 16; }
                 if (c->kind == MC_DISPATCH_INDIRECT) exec_dispatch(&e, &t); else exec_draw(&e, &t);
                 /* madeira-bcd: indirect-fast -- record 0 was encoded, the rest share its state */
-                if (!k && mad_indirect_fast_on()) {
+                if (!k && c->kind != MC_DISPATCH_MESH_INDIRECT && mad_indirect_fast_on()) {   /* a mesh record is one encoder command each */
                     int why = tess ? IFR_TESS_IND : e.draws != drawn + 1 ? IFR_NOT_DRAWN : exec_indirect_fast_why(&e, c);
                     mad_ifr_note(why, c->u.ind.count);
                     if (why != IFR_USED) mad_ifr_detail(&e, c, why, (int)(e.draws - drawn));
@@ -10396,6 +12666,9 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
             break;
         case MC_BLEND_FACTOR: memcpy(e.blend, c->u.blend.rgba, sizeof e.blend); e.has_blend = 1; break;
         case MC_DISPATCH: exec_dispatch(&e, c); if (g_vt_on > 0) { InterlockedIncrement(&g_vt_disp); InterlockedIncrement(&g_vt_disp_q[q->type & 3]); } break;   /* madeira-bcd vis-trace */
+        case MC_RT_BUILD: exec_rt_build(&e, c); break;
+        case MC_RT_COPY: exec_rt_copy(&e, c); break;
+        case MC_RT_POSTBUILD: exec_rt_postbuild(&e, c); break;
         case MC_RESOLVE: exec_resolve(&e, c); break;
         case MC_DISCARD: break;   /* madeira-bcd rp-discard: exec_rp_note above */
         }
@@ -10459,14 +12732,14 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
                 LONG64 sa = g_sa_tex_bytes, rings = (LONG64)g_ring_chunks * MAD_ARG_RING_BYTES;
                 LONG64 theaps = g_hp_dev ? (LONG64)g_hp_dev->hp_total_bytes : 0, mheaps = g_mheap_bytes;
                 LONG64 bufs = g_cat_bytes[MAD_CAT_BUF_PRIVATE] + g_cat_bytes[MAD_CAT_BUF_SHARED];
-                d3d12_log("[madeira-d3d12] ml1150 Metal currentAllocatedSize %llu MB\n", (unsigned long long)(metal >> 20));
+                d3d12_log("[madeira-d3d12] ml1150 Metal currentAllocatedSize %llu MB\n", (unsigned long long)(metal / 1000000));   /* decimal MB */
                 /* madeira-bcd metal-gap: see g_sa_tex_bytes */
                 d3d12_log("[madeira-d3d12] metal-gap: Metal %lld MB = standalone textures %ld (%lld MB as Metal sizes them, "
                           "%lld MB estimated) + texture heaps %lld MB + application heaps %lld MB + buffers %lld MB + "
                           "argument ring chunks %ld (%lld MB) + the rest %lld MB; frees waiting for the GPU: %u\n",
-                          (long long)(metal >> 20), g_sa_tex_n, (long long)(sa >> 20), (long long)(g_sa_tex_logical >> 20),
-                          (long long)(theaps >> 20), (long long)(mheaps >> 20), (long long)(bufs >> 20), g_ring_chunks,
-                          (long long)(rings >> 20), (long long)((metal - sa - theaps - mheaps - bufs - rings) >> 20), md->nmhret);
+                          (long long)(metal / 1000000), g_sa_tex_n, (long long)(sa / 1000000), (long long)(g_sa_tex_logical / 1000000),
+                          (long long)(theaps / 1000000), (long long)(mheaps / 1000000), (long long)(bufs / 1000000), g_ring_chunks,
+                          (long long)(rings / 1000000), (long long)((metal - sa - theaps - mheaps - bufs - rings) / 1000000), md->nmhret);   /* decimal MB */
             }
         }
     }
@@ -10523,8 +12796,6 @@ static void mad_ecl_run(ID3D12CommandQueue *This, UINT count, ID3D12CommandList 
             continue;
         }
         if (!q->open_cb) {
-            if (q->device->resset && InterlockedExchange(&q->device->resset_dirty, 0))
-                MTLResidencySet_commit(q->device->resset);
             mad_queue_revive(q->device);   /* ml1067 */
             q->open_cb = mad_batch_cb(q->device->mtl_queue);   /* madeira-bcd: encoder execution status */
             if (!q->open_cb) { d3d12_log("[madeira-d3d12] no command buffer\n"); q->rejected++; continue; }
@@ -10564,7 +12835,7 @@ static void mad_ecl_run(ID3D12CommandQueue *This, UINT count, ID3D12CommandList 
     }
     /* madeira-bcd: CAP frame -- thumbnail and free what this submission captured
      * before the frame's captures can exceed the memory budget */
-    if (g_capture_on && ml1021_q && g_cap_bytes >= (48ull << 20)) mad_capture_drain(ml1021_q->device, g_capture_frame, 0);
+    if (g_capture_on && ml1021_q && g_cap_bytes >= (24ull << 20)) mad_capture_drain(ml1021_q->device, g_capture_frame, 0);
     if (ml1049_pool) NSObject_release(ml1049_pool);
 }
 enum { MAD_SUB_ECL = 1, MAD_SUB_SIGNAL, MAD_SUB_WAIT, MAD_SUB_PRESENT };
@@ -10849,13 +13120,152 @@ static void mad_log_nserror(const char *what, obj_handle_t err) {
     d3d12_log("[madeira-d3d12] ml1049 %s: %s\n", what, text[0] ? text : "(no description)");
 }
 /* ml884: commit the queue's open command buffer and track it for fencing. */
+/* 2026-12-05 GPU HANG GUARD (madeira.cfg gpu-hang-guard = 1). An Xbox title under XCL never finished
+ * its first world frame: a batch stayed "scheduled" on the GPU for 20 s+ and Metal reported no error,
+ * so gpu-fault-info, which needs one, never named a pipeline. Here every batch keeps the pipelines it
+ * bound for the first time (by an id from their stages' DXIL digests, stable across runs); when the
+ * fence worker finds a batch on the GPU for 5 s (ml1061 GPU STALL), that batch's first-bound pipelines
+ * are logged and appended to C:\madeira-hang-guard.txt, and every later run skips their work (a
+ * missing effect instead of a hung GPU). The idea of banning what was new right before a hang is
+ * bymsec/victory-rx580's hang_guard; no code of it is used. Delete the file to bring them back. */
+#define MAD_HG_FILE "C:\\madeira-hang-guard.txt"
+#define MAD_HG_RING 128
+static int g_hg_on = -1;
+static int g_hg_mode;   /* gpu-hang-guard = 2: also the batches queued behind the stuck one */
+static int mad_hg_on(void) {
+    if (g_hg_on < 0) { long long m = mad_cfg_int_pe("gpu-hang-guard", 0); g_hg_mode = (int)m; g_hg_on = m ? 1 : 0; }
+    return g_hg_on;
+}
+static struct { UINT64 serial; unsigned n, more, qtype, draws, mesh, disp, ind, skipped; UINT64 id[128]; char kind[128]; } g_hg_ring[MAD_HG_RING];
+static UINT64 *g_hg_banned; static unsigned g_hg_nbanned; static volatile LONG g_hg_loaded;
+static UINT64 mad_hg_fold(UINT64 h, const void *code, SIZE_T len) {
+    const unsigned char *b = code; SIZE_T i; int digest = 0;
+    if (!b || !len) return h;
+    if (len >= 20 && !memcmp(b, "DXBC", 4))
+        for (i = 4; i < 20; i++) if (b[i]) { digest = 1; break; }
+    if (digest) { for (i = 4; i < 20; i++) { h ^= b[i]; h *= 0x100000001b3ull; } }   /* the container's own digest */
+    else { for (i = 0; i < len; i++) { h ^= b[i]; h *= 0x100000001b3ull; } }
+    h ^= (UINT64)len; h *= 0x100000001b3ull;
+    return h;
+}
+static void mad_hg_load(void) {
+    HANDLE f; DWORD size, got = 0; char *buf, *t;
+    LONG st = InterlockedCompareExchange(&g_hg_loaded, 1, 0);
+    if (st == 2) return;
+    if (st == 1) { while (__atomic_load_n(&g_hg_loaded, __ATOMIC_ACQUIRE) < 2) Sleep(1); return; }
+    f = CreateFileA(MAD_HG_FILE, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) {
+        d3d12_log("[madeira-d3d12] gpu-hang-guard on (mode %d): no %s yet, nothing skipped\n", g_hg_mode, MAD_HG_FILE);
+        __atomic_store_n(&g_hg_loaded, 2, __ATOMIC_RELEASE);
+        return;
+    }
+    size = GetFileSize(f, NULL);
+    buf = size != INVALID_FILE_SIZE ? malloc((size_t)size + 1) : NULL;
+    if (buf && ReadFile(f, buf, size, &got, NULL)) {
+        buf[got] = 0;
+        for (t = buf; (t = strstr(t, "id=")); ) {
+            char *q; UINT64 id = strtoull(t + 3, &q, 16); unsigned dup = 0, j;
+            t = q;
+            if (!id) continue;
+            for (j = 0; j < g_hg_nbanned; j++) if (g_hg_banned[j] == id) { dup = 1; break; }
+            if (dup) continue;
+            if (!(g_hg_nbanned & 63)) { UINT64 *nb = realloc(g_hg_banned, (g_hg_nbanned + 64) * sizeof *nb); if (!nb) break; g_hg_banned = nb; }
+            g_hg_banned[g_hg_nbanned++] = id;
+        }
+    }
+    free(buf);
+    CloseHandle(f);
+    d3d12_log("[madeira-d3d12] gpu-hang-guard on (mode %d): %u unique pipeline id(s) from %s are skipped this run\n", g_hg_mode, g_hg_nbanned, MAD_HG_FILE);
+    __atomic_store_n(&g_hg_loaded, 2, __ATOMIC_RELEASE);
+}
+/* At creation: whether an earlier hang named this pipeline. */
+static void mad_hg_mark(struct mad_pso *p) {
+    unsigned i;
+    if (!mad_hg_on()) return;
+    mad_hg_load();
+    for (i = 0; i < g_hg_nbanned; i++)
+        if (g_hg_banned[i] == p->hg_id) { p->hg_banned = 1; break; }
+}
+/* A replayed list binds `p` for the first time: it belongs to the open batch of `q`. */
+static void mad_hg_note(struct mad_queue *q, const struct mad_pso *p) {
+    if (!q) return;
+    if (q->hg_nnew < 128) {
+        q->hg_new[q->hg_nnew] = p->hg_id;
+        q->hg_kind[q->hg_nnew] = p->is_compute ? 'c' : p->ms_name[0] ? 'm' : 'g';
+        q->hg_nnew++;
+    } else q->hg_more++;
+}
+/* The open batch of `q` is committed as `serial` (fence_lock held). */
+static void mad_hg_file(struct mad_queue *q, UINT64 serial) {
+    unsigned k = (unsigned)(serial % MAD_HG_RING);
+    g_hg_ring[k].serial = serial; g_hg_ring[k].n = q->hg_nnew; g_hg_ring[k].more = q->hg_more;
+    g_hg_ring[k].qtype = (unsigned)q->type;
+    g_hg_ring[k].draws = q->hg_draws; g_hg_ring[k].mesh = q->hg_mesh;
+    g_hg_ring[k].disp = q->hg_disp; g_hg_ring[k].ind = q->hg_ind; g_hg_ring[k].skipped = q->hg_skipped;
+    memcpy(g_hg_ring[k].id, q->hg_new, sizeof q->hg_new); memcpy(g_hg_ring[k].kind, q->hg_kind, sizeof q->hg_kind);
+    q->hg_nnew = 0; q->hg_more = 0;
+    q->hg_draws = 0; q->hg_mesh = 0; q->hg_disp = 0; q->hg_ind = 0; q->hg_skipped = 0;
+}
+/* The fence worker: batch `serial` has been on the GPU 5 s. */
+static void mad_hg_stall(UINT64 serial, UINT64 committed) {
+    char line[12800]; int n = 0; unsigned i, k = (unsigned)(serial % MAD_HG_RING); UINT64 s2;
+    if (!mad_hg_on()) return;
+    if (g_hg_ring[k].serial != serial) {
+        d3d12_log("[madeira-d3d12] gpu-hang-guard: batch %llu is stuck on the GPU, but its pipelines were not kept\n", (unsigned long long)serial);
+        return;
+    }
+    for (i = 0; i < g_hg_ring[k].n && n < (int)sizeof line - 40; i++)
+        n += snprintf(line + n, sizeof line - n, " %c:id=%016llx", g_hg_ring[k].kind[i], (unsigned long long)g_hg_ring[k].id[i]);
+    d3d12_log("[madeira-d3d12] gpu-hang-guard: batch %llu (qtype %u: %u draws, %u mesh, %u dispatches, %u indirect, %u skipped) has been on the GPU for 5 s; it bound %u pipeline(s) for the first time%s:%s\n",
+              (unsigned long long)serial, g_hg_ring[k].qtype, g_hg_ring[k].draws, g_hg_ring[k].mesh, g_hg_ring[k].disp, g_hg_ring[k].ind, g_hg_ring[k].skipped,
+              g_hg_ring[k].n, g_hg_ring[k].more ? " (and more not kept)" : "", g_hg_ring[k].n ? line : " none");
+    for (s2 = serial + 1; s2 <= committed && s2 <= serial + 4; s2++) {   /* the batches queued behind it */
+        unsigned k2 = (unsigned)(s2 % MAD_HG_RING);
+        if (g_hg_ring[k2].serial != s2) continue;
+        d3d12_log("[madeira-d3d12] gpu-hang-guard: (batch %llu behind it: qtype %u, %u draws, %u mesh, %u dispatches, %u indirect, %u skipped; bound %u pipeline(s) for the first time%s)\n",
+                  (unsigned long long)s2, g_hg_ring[k2].qtype, g_hg_ring[k2].draws, g_hg_ring[k2].mesh, g_hg_ring[k2].disp, g_hg_ring[k2].ind, g_hg_ring[k2].skipped,
+                  g_hg_ring[k2].n, g_hg_mode == 2 ? ": banned too (gpu-hang-guard = 2)" : "");
+        if (g_hg_mode == 2)   /* 2026-12-05: any rendering first - whatever was new around the hang goes */
+            for (i = 0; i < g_hg_ring[k2].n && n < (int)sizeof line - 40; i++)
+                n += snprintf(line + n, sizeof line - n, " %c:id=%016llx", g_hg_ring[k2].kind[i], (unsigned long long)g_hg_ring[k2].id[i]);
+    }
+    if (n && g_hg_mode != 3) {   /* mode 3 = skip-only (never append to C:\madeira-hang-guard.txt) */
+        HANDLE f = CreateFileA(MAD_HG_FILE, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            static char out[13000]; DWORD w; int m = snprintf(out, sizeof out, "hang batch=%llu%s\r\n", (unsigned long long)serial, line);
+            WriteFile(f, out, (DWORD)m, &w, NULL);
+            CloseHandle(f);
+            d3d12_log("[madeira-d3d12] gpu-hang-guard: written to %s: the next run skips their work\n", MAD_HG_FILE);
+        }
+    }
+}
+static int mad_fence_early_on(void);
+static int mad_vis_job_pending(struct mad_device *d, const obj_handle_t *cbs, unsigned ncbs);
+static int mad_retire_defer(struct mad_device *d, const obj_handle_t *cbs, unsigned ncbs);
+static int g_cb_pace = -1;
+static unsigned mad_cb_pace_limit(void) {
+    if (g_cb_pace < 0) {
+        long long v = mad_cfg_int_pe("cb-pace", 24);
+        if (v < 0) v = 0;
+        if (v > 128) v = 128;
+        g_cb_pace = (int)v;
+        d3d12_log("[madeira-d3d12] cb-pace = %d (max in-flight CBs before submission pacing; 0=off)\n", g_cb_pace);
+    }
+    return (unsigned)g_cb_pace;
+}
 static void mad_queue_flush(struct mad_queue *q) {
     if (!q) return;
+    if (g_pso_async > 0) mad_pa_watchdog();
     EnterCriticalSection(&q->submit_lock);   /* ml1021 */
     if (!q->open_cb) { LeaveCriticalSection(&q->submit_lock); return; }
-    if (q->npending == 16) {
-        for (unsigned k = 0; k < q->npending; k++) mad_cb_retire(q->device, q->pending[k]);
-        q->npending = 0;
+    if (q->npending == MAD_QUEUE_PENDING_MAX) {
+        if (mad_fence_early_on() && !g_upload_guard && !mad_vis_job_pending(q->device, q->pending, q->npending) &&
+            mad_retire_defer(q->device, q->pending, q->npending)) {
+            q->npending = 0;
+        } else {
+            for (unsigned k = 0; k < q->npending; k++) mad_cb_retire(q->device, q->pending[k]);
+            q->npending = 0;
+        }
     }
     f6_join(q);   /* ml1134: mode 6 only; the batch's last encoder waits for all of it and moves the device fence */
     if (g_sd_state > 0 && g_upload_guard >= 2 && q->open_ticket) mad_ug_gpu_copy(q);   /* madeira-bcd: what the GPU sees */
@@ -10865,12 +13275,32 @@ static void mad_queue_flush(struct mad_queue *q) {
          * "last written"; out-of-order commits would make it run backwards). */
         struct mad_device *sd = q->device;
         UINT64 serial = 0;
+        /* Device-wide in-flight CB pacing: prevent 60+ command buffers (and +800-966 MB
+         * of transient Metal working-set / buffers) from piling up behind a slow GPU batch.
+         * Default 36 lets a 20-CB frame overlap cleanly without mid-frame stalls; bounded
+         * 1000 ms wait avoids deadlocking cross-queue GPU fence dependencies. */
+        if (sd && sd->gpu_event) {
+            unsigned pace = mad_cb_pace_limit();
+            if (pace > 0) {
+                UINT64 cmt = (UINT64)sd->gpu_serial_committed;
+                UINT64 done = mad_gpu_completed(sd);
+                if (cmt > done && (cmt - done) >= pace) {
+                    static LONG paced_log;
+                    UINT64 target = cmt - (pace - 1);
+                    if (InterlockedIncrement(&paced_log) <= 16)
+                        d3d12_log("[madeira-d3d12] cb-pace: %llu CBs in flight (committed %llu, done %llu, limit %u); pacing up to 1000 ms for %llu\n",
+                                  (unsigned long long)(cmt - done), (unsigned long long)cmt, (unsigned long long)done, pace, (unsigned long long)target);
+                    MTLSharedEvent_waitUntilSignaledValue(sd->gpu_event, target, 1000);
+                    mad_mheap_reclaim(sd, 0);
+                }
+            }
+        }
         /* ml1067: a resource created (or a view made) while this batch was OPEN was
          * added to the residency set but the set was only committed when the NEXT
          * buffer opened -- so this batch ran with it non-resident. With the per-draw
          * useResource lists gone (ml1060) nothing else covered that window. Commit
          * whatever is staged right before the buffer that will use it. */
-        if (sd->resset && InterlockedExchange(&sd->resset_dirty, 0)) MTLResidencySet_commit(sd->resset);
+        mad_resset_commit(sd);
         EnterCriticalSection(&sd->fence_lock);
         if (sd->gpu_event) {
             serial = (UINT64)InterlockedIncrement64(&sd->gpu_serial);
@@ -10878,7 +13308,12 @@ static void mad_queue_flush(struct mad_queue *q) {
         }
         mad_vis_flush(q, q->open_cb);            /* ml1099: under fence_lock, so the pending list is in SERIAL order (Astra) */
         MTLCommandBuffer_commit(q->open_cb);
+        if (g_fault_diag && InterlockedDecrement(&g_fault_diag_ttl) <= 0) {
+            if (InterlockedExchange(&g_fault_diag, 0))
+                d3d12_log("[madeira-d3d12] GPU fault diag window complete — restoring compute encoder coalescing\n");
+        }
         if (serial) { q->last_serial = serial; InterlockedExchange64(&sd->gpu_serial_committed, (LONG64)serial); }
+        if (serial && g_hg_on > 0) mad_hg_file(q, serial);   /* 2026-12-05 gpu-hang-guard */
         if (q->open_ticket) { mad_ticket_commit(q->open_ticket, serial); q->open_ticket = 0; }   /* madeira-bcd: sync diagnostics */
         LeaveCriticalSection(&sd->fence_lock);
         q->batch_serial[(q->batches + 1) & 63] = serial;
@@ -10983,18 +13418,17 @@ static DWORD WINAPI mad_retire_worker(void *arg) {
     return 0;
 }
 /* fence-early: hand a job's command buffers to the retire thread. 0 = take the
- * old order (no thread, or the ring has no room for all of them). Fence worker only. */
+ * old order (no thread, or the ring has no room for all of them). Thread-safe under fence_lock. */
 static int mad_retire_defer(struct mad_device *d, const obj_handle_t *cbs, unsigned ncbs) {
     const unsigned cap = sizeof d->retire_q / sizeof d->retire_q[0];
     unsigned k;
     int ok = 0;
+    EnterCriticalSection(&d->fence_lock);
     if (!d->retire_thread) {
         if (!d->retire_wake) d->retire_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
         if (d->retire_wake) d->retire_thread = CreateThread(NULL, 0, mad_retire_worker, d, 0, NULL);
-        if (!d->retire_thread) return 0;
     }
-    EnterCriticalSection(&d->fence_lock);
-    if (d->nretire + ncbs <= cap) {
+    if (d->retire_thread && d->nretire + ncbs <= cap) {
         for (k = 0; k < ncbs; k++) d->retire_q[(d->retire_head + d->nretire++) % cap] = cbs[k];
         ok = 1;
     }
@@ -11017,7 +13451,7 @@ static DWORD WINAPI mad_fence_worker(void *arg) {
     struct mad_device *d = arg;
     mad_eco_prio_self('F');   /* eco-prio (opt-in) */
     for (;;) {
-        struct mad_fence_job job; int have = 0; unsigned k, stalled_ms = 0;
+        struct mad_fence_job job; int have = 0, gpu_failed = 0; unsigned k, stalled_ms = 0;
         EnterCriticalSection(&d->fence_lock);
         if (d->nfence_jobs) {
             job = d->fence_jobs[0];
@@ -11042,6 +13476,7 @@ static DWORD WINAPI mad_fence_worker(void *arg) {
                     if (MTLCommandBuffer_status(job.cbs[k]) == WMTCommandBufferStatusError) failed = 1;
                 if (failed) {
                     static LONG said;
+                    gpu_failed = 1;
                     if ((LONG64)job.serial > d->gpu_serial_failed) InterlockedExchange64(&d->gpu_serial_failed, (LONG64)job.serial);
                     if (g_fence_strict) MTLSharedEvent_signalValue(d->gpu_event, job.serial);   /* madeira-bcd: later batches wait on the GPU for this serial */
                     if (InterlockedIncrement(&said) <= 12)
@@ -11051,6 +13486,18 @@ static DWORD WINAPI mad_fence_worker(void *arg) {
                 }
             }
             stalled_ms += 50;
+            if (stalled_ms == 5000) mad_hg_stall(job.serial, (UINT64)d->gpu_serial_committed);   /* 2026-12-05 gpu-hang-guard */
+            if (stalled_ms == 5000) {   /* 2026-12-05 stall probe: a stuck GPU, a residency set it cannot take, or this batch? */
+                struct madeira_stall_probe sp; struct madeira_ctl_args pa;
+                memset(&sp, 0, sizeof sp); memset(&pa, 0, sizeof pa);
+                sp.device = (UINT64)(ULONG_PTR)d->mtl_device; sp.resset = (UINT64)(ULONG_PTR)d->resset; sp.timeout_ms = 2000;
+                pa.op = 40; pa.ptr = (UINT64)(ULONG_PTR)&sp; MadeiraCtl(&pa);
+                d3d12_log("[madeira-d3d12] stall probe (serial %llu stuck): a 4 KB fill on a new queue: status %lld after %lld ms; on a new "
+                          "queue with the residency set (%lld allocations, %lld MB): status %lld after %lld ms; Metal allocated %lld MB "
+                          "(status 4 = completed, 2 = committed, 3 = scheduled)\n",
+                          (unsigned long long)job.serial, (long long)sp.a_status, (long long)sp.a_ms, (long long)sp.rs_count,
+                          (long long)(sp.rs_bytes >> 20), (long long)sp.b_status, (long long)sp.b_ms, (long long)(sp.dev_alloc >> 20));
+            }
             if (stalled_ms == 5000 || (stalled_ms % 60000) == 0) {
                 char line[300]; int n = 0;
                 for (k = 0; k < job.ncbs; k++) n += snprintf(line + n, sizeof line - n, " %u", (unsigned)MTLCommandBuffer_status(job.cbs[k]));
@@ -11060,10 +13507,16 @@ static DWORD WINAPI mad_fence_worker(void *arg) {
                           (long long)d->gpu_serial_committed, n ? line : " (none)");
             }
         }
-        {   /* ml1109: from "GPU reached the serial" to "fence advanced" = our retire overhead */
+        {   /* ml1109: from "GPU reached the serial" to "fence advanced" = our retire overhead.
+             * With fence-early = 1, once gpu_event has signaled job.serial the GPU has already
+             * written all shared-memory visibility buffers for job.cbs; copy any pending occlusion
+             * query results directly here (<0.02 ms) instead of blocking on waitUntilCompleted. */
             LARGE_INTEGER t0, t1; QueryPerformanceCounter(&t0);
-            if (!mad_fence_early_on() || g_upload_guard || mad_vis_job_pending(d, job.cbs, job.ncbs) ||
-                !mad_retire_defer(d, job.cbs, job.ncbs)) {   /* the old order (fence-early off, or this job cannot take it) */
+            int can_early = mad_fence_early_on() && !g_upload_guard && !gpu_failed && (job.serial || !job.ncbs);
+            if (can_early && mad_vis_job_pending(d, job.cbs, job.ncbs)) {
+                for (k = 0; k < job.ncbs; k++) mad_vis_retire(d, job.cbs[k]);
+            }
+            if (!can_early || !mad_retire_defer(d, job.cbs, job.ncbs)) {   /* the old order (fence-early off, or this job cannot take it) */
                 for (k = 0; k < job.ncbs; k++) mad_cb_retire(d, job.cbs[k]);
                 if (g_upload_guard) mad_ug_verify(d, job.serial);   /* before the game may reuse the data */
                 ID3D12Fence_Signal(job.fence, job.value);
@@ -11180,6 +13633,9 @@ static HRESULT STDMETHODCALLTYPE queue_Signal(ID3D12CommandQueue *This, ID3D12Fe
     if (g_vt_on > 0) {   /* madeira-bcd vis-trace: the batch a Queue::Wait for this value needs committed (published by the exchange below) */
         struct mad_fence *sf = (struct mad_fence *)fence;
         sf->sig_batch = (LONG64)(__atomic_load_n(&q->batches, __ATOMIC_ACQUIRE) + (q->open_cb ? 1 : 0));
+    }
+    {   /* 2026-12-05: the newest Signal's queue, for the worker-wait log (mad_wait_committed) as well */
+        struct mad_fence *sf = (struct mad_fence *)fence;
         sf->sig_q = q; sf->sig_value = (LONG64)value;
     }
     {   /* ml1061 */
@@ -11264,7 +13720,8 @@ static void mad_fence_committed(struct mad_fence *f, UINT64 value) {
  * afterwards runs behind it (the ml1061 argument, now per worker). Waiting for
  * the commit -- not for the whole other queue to drain -- is what keeps the
  * common direct<->compute ping-pong from deadlocking two workers. */
-static void mad_wait_committed(struct mad_fence *f, UINT64 value) {
+static const char *mad_swd_job_name(LONG job);
+static void mad_wait_committed(struct mad_queue *waiter, struct mad_fence *f, UINT64 value) {
     LARGE_INTEGER t0, t1; DWORD waited = 0; static LONG said;
     if ((UINT64)f->committed >= value || f->value >= value) return;
     QueryPerformanceCounter(&t0);
@@ -11272,6 +13729,18 @@ static void mad_wait_committed(struct mad_fence *f, UINT64 value) {
     while ((UINT64)f->committed < value && f->value < value && waited < 5000) {
         SleepConditionVariableCS(&g_commit_cv, &g_commit_lock, 10);
         waited += 10;
+        if (waited == 1000) {   /* 2026-12-05: log long worker stalls during heavy multi-queue waits */
+            static LONG said_slow;
+            struct mad_queue *sq = f->sig_q;
+            if (InterlockedIncrement(&said_slow) <= 64)
+                d3d12_log("[madeira-d3d12] worker of queue %p (type %u) has waited 1 s for fence %p >= %llu: asked %lld, committed %lld, "
+                          "at %llu; newest Signal %lld on queue %p (type %d), whose worker is in %s for %.0f ms with %ld present(s) queued\n",
+                          (void *)waiter, waiter ? (unsigned)waiter->type : 0u, (void *)f, (unsigned long long)value, (long long)f->submitted,
+                          (long long)f->committed, (unsigned long long)f->value, (long long)f->sig_value, (void *)sq,
+                          sq ? (int)sq->type : -1, sq ? mad_swd_job_name(sq->diag_job) : "-",
+                          sq && sq->diag_job && sq->diag_since ? (double)(mad_tick() - sq->diag_since) * 1000.0 / (double)mad_tick_freq() : 0.0,
+                          sq ? (long)sq->sub_presents : 0L);
+        }
     }
     LeaveCriticalSection(&g_commit_lock);
     QueryPerformanceCounter(&t1);
@@ -11378,7 +13847,7 @@ static DWORD WINAPI mad_sub_worker(void *arg) {
             break;
         case MAD_SUB_WAIT:
             mad_device_flush_all(q->device);   /* as queue_Wait did: a CPU-side or other-path signal may sit in an open buffer */
-            mad_wait_committed((struct mad_fence *)j->fence, j->value);
+            mad_wait_committed(q, (struct mad_fence *)j->fence, j->value);
             ID3D12Fence_Release(j->fence);
             break;
         case MAD_SUB_PRESENT:   /* ml1121 */
@@ -11506,8 +13975,37 @@ static struct {
 #define g_list_vtbl (g_list_vtbl8.v7)
 static ID3D12FenceVtbl g_fence_vtbl;
 
+/* 2026-11-25 UMA ZERO COPY (madeira.cfg uma-alias = 1, opt-in). D3D12 has no way to show a
+ * GPU heap's memory at an address of the caller's choosing; on Apple's unified memory it is
+ * the same RAM either way, and a layer that gives a console title one memory for CPU and GPU
+ * (XCL's sparse windows) wants exactly that. With the switch on, buffer heaps that sparse
+ * pages map onto are Shared, and the device answers IMadeiraUnifiedMemory: a range of the
+ * caller's own reserved memory can show a heap's pages (ntdll's ios_uma_alias), so what the
+ * CPU writes there is what the GPU reads through the reserved resource the heap's tiles are
+ * mapped into, and back, with no copies. Checked on the iPhone 18 Pro (winemetal [uma-probe])
+ * and an M4 Max (tests/offline/uma-alias). A heap the GPU uses is resident whole, so callers
+ * want small heaps. */
+static int mad_uma_on(void) {
+    static volatile LONG on = -1;
+    if (on < 0) {
+        LONG v = mad_cfg_int_pe("uma-alias", 0) ? 1 : 0;
+        if (InterlockedCompareExchange(&on, v, -1) == -1 && v)
+            d3d12_log("[madeira-d3d12] uma-alias = 1: sparse buffer heaps are Shared; IMadeiraUnifiedMemory is offered\n");
+    }
+    return on > 0;
+}
+/* {6f1c2a7e-8d3b-4c55-9e21-4b7a0d5c3e91} */
+static const GUID IID_IMadeiraUnifiedMemory = { 0x6f1c2a7e, 0x8d3b, 0x4c55, { 0x9e, 0x21, 0x4b, 0x7a, 0x0d, 0x5c, 0x3e, 0x91 } };
+struct mad_uma_vtbl;
+struct mad_uma_iface { const struct mad_uma_vtbl *vtbl; };
+static struct mad_uma_iface g_uma_iface;   /* defined after the heaps (IMadeiraUnifiedMemory) */
+
 static HRESULT STDMETHODCALLTYPE device_QI(ID3D12Device *This, REFIID riid, void **out) {
     HRESULT hr;
+    if (out && riid && IsEqualGUID(riid, &IID_IMadeiraUnifiedMemory)) {   /* uma-alias */
+        *out = mad_uma_on() ? (void *)&g_uma_iface : NULL;
+        return *out ? S_OK : E_NOINTERFACE;
+    }
     /* ml877: ID3D12Device1..8 are the same object with a longer vtable. UE 5.4
      * refuses to run without Device1 AND Device2 ("Missing full support for
      * Direct3D 12", D3D12Adapter.cpp:946) and uses Device2::CreatePipelineState,
@@ -11517,7 +14015,10 @@ static HRESULT STDMETHODCALLTYPE device_QI(ID3D12Device *This, REFIID riid, void
     if (out && riid && (IsEqualGUID(riid, &IID_ID3D12Device1) || IsEqualGUID(riid, &IID_ID3D12Device2) ||
                         IsEqualGUID(riid, &IID_ID3D12Device3) || IsEqualGUID(riid, &IID_ID3D12Device4) ||
                         IsEqualGUID(riid, &IID_ID3D12Device5) || IsEqualGUID(riid, &IID_ID3D12Device6) ||
-                        IsEqualGUID(riid, &IID_ID3D12Device7) || IsEqualGUID(riid, &IID_ID3D12Device8))) {
+                        IsEqualGUID(riid, &IID_ID3D12Device7) || IsEqualGUID(riid, &IID_ID3D12Device8) ||
+                        IsEqualGUID(riid, &IID_ID3D12Device9) || IsEqualGUID(riid, &IID_ID3D12Device10) ||
+                        IsEqualGUID(riid, &IID_ID3D12Device11) || IsEqualGUID(riid, &IID_ID3D12Device12) ||
+                        IsEqualGUID(riid, &IID_ID3D12Device13))) {   /* Device9/10: Create*Resource2/3; Device11..13: g_device11_vtbl */
         InterlockedIncrement(&((struct mad_obj *)This)->refs);
         *out = This;
         return S_OK;
@@ -11672,6 +14173,7 @@ static int mad_caps_by_family(void) {
     return v;
 }
 
+static int mad_mesh_on(struct mad_device *d);   /* D3D12 mesh shaders, see mad_mesh_convert */
 static HRESULT STDMETHODCALLTYPE device_CheckFeatureSupport(ID3D12Device *This,
         D3D12_FEATURE feature, void *data, UINT size) {
     (void)This;
@@ -11705,6 +14207,8 @@ static HRESULT STDMETHODCALLTYPE device_CheckFeatureSupport(ID3D12Device *This,
         if (mad_tiled_on()) {   /* opt-in, see TILED RESOURCES; 12_0 requires Tier 2 */
             o->TiledResourcesTier = D3D12_TILED_RESOURCES_TIER_2;
             o->MaxGPUVirtualAddressBitsPerResource = 40;   /* what GPU_VIRTUAL_ADDRESS_SUPPORT already says */
+        } else if (mad_sparse_tex_on((struct mad_device *)This)) {   /* d3d12-sparse-textures: real tiles */
+            o->TiledResourcesTier = D3D12_TILED_RESOURCES_TIER_2;
         }
         return S_OK;
     }
@@ -11792,30 +14296,47 @@ static HRESULT STDMETHODCALLTYPE device_CheckFeatureSupport(ID3D12Device *This,
         return S_OK;
     }
     case D3D12_FEATURE_D3D12_OPTIONS5: {
-        /* d3d12-raytracing-tier = 10 / 11 (EXPERIMENT, default 0) reports DXR
-         * tier 1.0 / 1.1 although this runtime has no ray tracing:
-         * CreateStateObject, acceleration structures and DispatchRays stay the
-         * generated E_NOTIMPL stubs, each logged once as "unimplemented". It
-         * only answers whether an engine whose device check reads OPTIONS5 last
-         * (and gives up after it) wants DXR. */
+        /* DXR Tier 1.1 inline RayQuery via MTLAccelerationStructure (auto-enabled when
+         * [MTLDevice supportsRaytracing] is true; set d3d12-raytracing-tier = 0 to disable). */
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 *o = data;
-        static int tier = -1;
+        static int tier = -2;
         if (size < sizeof *o) return E_INVALIDARG;
         memset(o, 0, sizeof *o);
-        if (tier < 0) {
-            tier = (int)mad_cfg_int_pe("d3d12-raytracing-tier", 0);   /* experiment: 10 or 11 reports DXR 1.0 / 1.1 with no ray tracing behind it */
-            if (tier != 10 && tier != 11) tier = 0;
-            if (tier) d3d12_log("[d3d12-caps] raytracing-tier=%d (d3d12-raytracing-tier, EXPERIMENT): "
-                                "OPTIONS5 reports DXR %s, nothing implements it\n", tier, tier == 11 ? "1.1" : "1.0");
+        if (tier == -2) {
+            int cfg = (int)mad_cfg_int_pe("d3d12-raytracing-tier", -1);
+            if (cfg == 0) tier = 0;
+            else if (cfg == 10) tier = 10;
+            else tier = mad_rt_supported((struct mad_device *)This) ? 11 : 0;
+            d3d12_log("[d3d12-caps] DXR Tier %s (%s, d3d12-raytracing-tier=%d)\n",
+                      tier == 11 ? "1.1" : tier == 10 ? "1.0" : "0.0",
+                      tier == 11 ? "inline RayQuery via MTLAccelerationStructure ENABLED" : "disabled", cfg);
         }
         if (tier) o->RaytracingTier = tier == 11 ? D3D12_RAYTRACING_TIER_1_1 : D3D12_RAYTRACING_TIER_1_0;
         return S_OK;
     }
+    case D3D12_FEATURE_D3D12_OPTIONS3: {
+        /* Apple7+ GPUs have native [[barycentric_coord]] and Apple Metal Shader
+         * Converter translates DXIL SV_Barycentrics directly. */
+        D3D12_FEATURE_DATA_D3D12_OPTIONS3 *o = data;
+        if (size < sizeof *o) return E_INVALIDARG;
+        memset(o, 0, sizeof *o);
+        o->BarycentricsSupported = TRUE;
+        return S_OK;
+    }
+    case D3D12_FEATURE_D3D12_OPTIONS12: {
+        /* ID3D12GraphicsCommandList7::Barrier + ID3D12Device10 Create*Resource2/3
+         * are implemented; RelaxedFormatCasting stays FALSE so castable format
+         * lists are not required. */
+        D3D12_FEATURE_DATA_D3D12_OPTIONS12 *o = data;
+        if (size < sizeof *o) return E_INVALIDARG;
+        memset(o, 0, sizeof *o);
+        o->EnhancedBarriersSupported = TRUE;
+        return S_OK;
+    }
     case D3D12_FEATURE_D3D12_OPTIONS2:
-    case D3D12_FEATURE_D3D12_OPTIONS3: case D3D12_FEATURE_D3D12_OPTIONS4:
-    case D3D12_FEATURE_D3D12_OPTIONS6:
-    case D3D12_FEATURE_D3D12_OPTIONS7: case D3D12_FEATURE_D3D12_OPTIONS8:
-    case D3D12_FEATURE_D3D12_OPTIONS10: case D3D12_FEATURE_D3D12_OPTIONS12:
+    case D3D12_FEATURE_D3D12_OPTIONS4:
+    case D3D12_FEATURE_D3D12_OPTIONS6: case D3D12_FEATURE_D3D12_OPTIONS8:
+    case D3D12_FEATURE_D3D12_OPTIONS10:
     case D3D12_FEATURE_D3D12_OPTIONS13: case D3D12_FEATURE_D3D12_OPTIONS14:
     case D3D12_FEATURE_D3D12_OPTIONS15: case D3D12_FEATURE_D3D12_OPTIONS16:
     case D3D12_FEATURE_D3D12_OPTIONS17: case D3D12_FEATURE_D3D12_OPTIONS18:
@@ -11823,6 +14344,15 @@ static HRESULT STDMETHODCALLTYPE device_CheckFeatureSupport(ID3D12Device *This,
          * implemented, and zero means "not supported" for every field. */
         memset(data, 0, size);
         return S_OK;
+    case D3D12_FEATURE_D3D12_OPTIONS7: {
+        /* Mesh shaders (tier 1) where Metal has mesh pipelines; sampler
+         * feedback stays unsupported. */
+        D3D12_FEATURE_DATA_D3D12_OPTIONS7 *o = data;
+        if (size < sizeof *o) return E_INVALIDARG;
+        memset(o, 0, sizeof *o);
+        if (mad_mesh_on((struct mad_device *)This)) o->MeshShaderTier = D3D12_MESH_SHADER_TIER_1;
+        return S_OK;
+    }
     case D3D12_FEATURE_D3D12_OPTIONS9: {
         /* 64-bit atomics: Metal 3.1 on Apple family 9 and Mac2 has them on
          * buffers, and the converter emits them for DXIL 64-bit atomics. An
@@ -11872,6 +14402,9 @@ static HRESULT STDMETHODCALLTYPE device_CheckFeatureSupport(ID3D12Device *This,
             f->Support1 = D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_TEXTURECUBE | D3D12_FORMAT_SUPPORT1_SHADER_LOAD |
                           D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE_COMPARISON |
                           D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL | D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RENDERTARGET | D3D12_FORMAT_SUPPORT1_MULTISAMPLE_LOAD;
+            /* d3d12-sparse-textures: placement-sparse Depth32Float / Depth32Float_Stencil8 make, map, clear and
+             * read back like colour ones (tests/offline/sparse-tex/depth.mm, 2026-11-25) */
+            if (mad_sparse_tex_on((struct mad_device *)This)) f->Support2 |= D3D12_FORMAT_SUPPORT2_TILED;
         } else {
             UINT bytes, block;
             mad_format_info(f->Format, &bytes, &block);
@@ -11892,6 +14425,7 @@ static HRESULT STDMETHODCALLTYPE device_CheckFeatureSupport(ID3D12Device *This,
                 if (f->Format == DXGI_FORMAT_R16_UINT || f->Format == DXGI_FORMAT_R32_UINT)
                     f->Support1 |= D3D12_FORMAT_SUPPORT1_IA_INDEX_BUFFER;
             }
+            if (mad_sparse_tex_on((struct mad_device *)This)) f->Support2 |= D3D12_FORMAT_SUPPORT2_TILED;   /* d3d12-sparse-textures */
         }
         return S_OK;
     }
@@ -11915,6 +14449,8 @@ static HRESULT STDMETHODCALLTYPE device_CheckFeatureSupport(ID3D12Device *This,
             }
             if (msaa8) m->NumQualityLevels = 1;
         }
+        /* d3d12-sparse-textures: placement-sparse textures are single-sample only */
+        if ((m->Flags & D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_TILED_RESOURCE) && m->SampleCount > 1) m->NumQualityLevels = 0;
         return S_OK;
     }
     case D3D12_FEATURE_FORMAT_INFO: {
@@ -12071,7 +14607,12 @@ static HRESULT STDMETHODCALLTYPE device_CreateCommandQueue(ID3D12Device *This,
     struct mad_queue *q = calloc(1, sizeof *q);
     if (!q) return E_OUTOFMEMORY;
     q->type = desc->Type;
-    q->vtbl = &g_queue_vtbl; q->refs = 1; q->iid = &IID_ID3D12CommandQueue; q->name = "CommandQueue";
+    if (!g_queue1_vtbl.SetProcessPriority) {   /* CommandQueue1: the queue table, then its four slots */
+        g_queue1_vtbl.v = g_queue_vtbl;
+        g_queue1_vtbl.SetProcessPriority = queue1_SetProcessPriority; g_queue1_vtbl.GetProcessPriority = queue1_GetProcessPriority;
+        g_queue1_vtbl.SetGlobalPriority = queue1_SetGlobalPriority; g_queue1_vtbl.GetGlobalPriority = queue1_GetGlobalPriority;
+    }
+    q->vtbl = &g_queue1_vtbl.v; q->refs = 1; q->iid = &IID_ID3D12CommandQueue; q->name = "CommandQueue";
     InitializeCriticalSection(&q->submit_lock);   /* ml1021 */
     if (mad_async_on()) {   /* ml1120 */
         InitializeCriticalSection(&q->sub_lock);
@@ -12137,7 +14678,16 @@ static HRESULT STDMETHODCALLTYPE device_CreateFence(ID3D12Device *This, UINT64 i
         D3D12_FENCE_FLAGS flags, REFIID riid, void **out) {
     (void)This;
     if (!out) return E_INVALIDARG;
-    if (flags != D3D12_FENCE_FLAG_NONE) return E_NOTIMPL;
+    /* SHARED (1), SHARED_CROSS_ADAPTER (2), NON_MONITORED (4): sharing is between processes
+     * or adapters, and Madeira has one process and one GPU, so such a fence is an ordinary
+     * one (CreateSharedHandle on it stays unsupported). An Xbox title under XCL creates its
+     * queue fences SHARED and stops at a breakpoint when that fails. */
+    if ((UINT)flags & ~0x7u) return E_INVALIDARG;
+    if (flags != D3D12_FENCE_FLAG_NONE) {
+        static LONG said;
+        if (InterlockedIncrement(&said) <= 4)
+            d3d12_log("[madeira-d3d12] CreateFence flags %#x: one process and one GPU, an ordinary fence\n", (unsigned)flags);
+    }
     struct mad_fence *f = calloc(1, sizeof *f);
     if (!f) return E_OUTOFMEMORY;
     f->vtbl = &g_fence_vtbl; f->refs = 1; f->iid = &IID_ID3D12Fence; f->name = "Fence";
@@ -12337,7 +14887,7 @@ static void STDMETHODCALLTYPE device_GetCopyableFootprints(ID3D12Device *This,
 static D3D12_RESOURCE_ALLOCATION_INFO * STDMETHODCALLTYPE device_GetResourceAllocationInfo(
         ID3D12Device *This, D3D12_RESOURCE_ALLOCATION_INFO *ret, UINT visible_mask, UINT n,
         const D3D12_RESOURCE_DESC *descs) {
-    UINT64 total = 0, align = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT, i;
+    UINT64 total = 0, align = 0, i;
     (void)visible_mask;
     for (i = 0; i < n; i++) {
         D3D12_RESOURCE_DESC dfix;
@@ -12355,6 +14905,27 @@ static D3D12_RESOURCE_ALLOCATION_INFO * STDMETHODCALLTYPE device_GetResourceAllo
             if (d->SampleDesc.Count > 1) a = D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT;
             if (mad_texinfo_from_desc(d, &ti, &pf, &isd) && ((ti.width && ti.height) || !mad_zero_extent_guard()))   /* d3d12-zero-extent-guard: Metal aborts on a zero extent */
                 MTLDevice_heapTextureSizeAndAlign(md->mtl_device, &ti, &msz, &mal);   /* ml1145 */
+            /* 4 KB small-texture placement alignment: when the caller asks for
+             * D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT (4096) on a small non-RT/DS,
+             * non-MSAA texture and Metal's own heap alignment fits within 4 KB,
+             * report Metal's true heap size rounded to 4 KB instead of padding to 64 KB. */
+            if (d->Alignment == 4096u && d->SampleDesc.Count <= 1 &&
+                !(d->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) &&
+                msz > 0 && mal > 0 && mal <= 4096u && msz <= (128u << 10)) {
+                UINT64 sz4k = mad_align(msz, 4096u);
+                UINT64 sz64k = mad_align(msz > bytes ? msz : bytes, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
+                a = 4096u;
+                bytes = msz;
+                if (sz4k < sz64k) {
+                    static volatile LONG g_4k_n;
+                    static volatile LONG64 g_4k_saved;
+                    LONG cnt = InterlockedIncrement(&g_4k_n);
+                    LONG64 sav = InterlockedExchangeAdd64(&g_4k_saved, (LONG64)(sz64k - sz4k)) + (LONG64)(sz64k - sz4k);
+                    if (cnt == 1 || cnt == 100 || (cnt % 1000) == 0)
+                        d3d12_log("[madeira-d3d12] small-tex-4k: %ld textures granted 4 KB alignment, %lld MB saved vs 64 KB padding\n",
+                                  (long)cnt, (long long)(sav >> 20));
+                }
+            }
         }
         /* ml1145: a placed resource is really placed now, so the application must
          * plan its heap with the size and alignment Metal needs, not the linear
@@ -12364,6 +14935,7 @@ static D3D12_RESOURCE_ALLOCATION_INFO * STDMETHODCALLTYPE device_GetResourceAllo
         if (a > align) align = a;
         total = mad_align(total, a) + mad_align(bytes, a);
     }
+    if (!align) align = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
     ret->SizeInBytes = mad_align(total, align);
     ret->Alignment = align;
     if (n == 1 && descs[0].Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && descs[0].Width >= (32u << 20)) {
@@ -12412,6 +14984,7 @@ static void mad_acct(struct mad_resource *r, unsigned cat, UINT64 bytes, int sig
     else InterlockedDecrement(&g_cat_count[cat]);
     now = InterlockedExchangeAdd64(&g_cat_bytes[cat], sign > 0 ? (LONG64)bytes : -(LONG64)bytes) + (sign > 0 ? (LONG64)bytes : -(LONG64)bytes);
     if (now > g_cat_peak[cat]) g_cat_peak[cat] = now;
+    if (sign > 0 && (cat == MAD_CAT_BUF_PRIVATE || cat == MAD_CAT_BUF_SHARED)) mad_mem_step("a buffer");   /* mem-step */
 }
 #define MAD_HP_HEAP_BYTES (64ull << 20)
 #define MAD_HP_MAX_TEX    (2ull << 20)
@@ -12439,18 +15012,34 @@ static void mad_hp_free_locked(struct mad_texheap *h, UINT64 off, UINT64 size) {
  * heaps freed with placed resources still held by an in-flight command buffer
  * are the new lifetime in ml1145. */
 static void mad_mheap_reclaim(struct mad_device *d, int all) {
-    obj_handle_t done_list[64]; void *done_mem[64]; unsigned nd = 0, i = 0;
-    UINT64 done;
+    obj_handle_t done_list[64]; obj_handle_t done_buf[64]; void *done_mem[64]; unsigned nd = 0, i = 0;
+    UINT64 done; LONG64 cur_gen;
     if (!d) return;
     done = mad_gpu_completed(d);
+    cur_gen = d->resset_gen;
     EnterCriticalSection(&d->heap_lock);
     while (i < d->nmhret && nd < 64) {
-        if (all || d->mhret[i].serial + 2 <= done) { done_list[nd] = d->mhret[i].heap; done_mem[nd++] = d->mhret[i].mem; d->mhret[i] = d->mhret[--d->nmhret]; }
+        if (!all && d->mhret[i].resset_gen >= 0) {
+            /* Stage 1: wait for MTLResidencySet_commit after removeAllocation, then
+             * latch gpu_serial so every CB using the old residency set retires first. */
+            if (cur_gen <= d->mhret[i].resset_gen) { i++; continue; }
+            d->mhret[i].resset_gen = -1;
+            d->mhret[i].serial = (UINT64)d->gpu_serial;
+            i++;
+            continue;
+        }
+        if (all || d->mhret[i].serial + 2 <= done) {
+            done_list[nd] = d->mhret[i].heap;
+            done_buf[nd]  = d->mhret[i].buf;
+            done_mem[nd++] = d->mhret[i].mem;
+            d->mhret[i] = d->mhret[--d->nmhret];
+        }
         else i++;
     }
     LeaveCriticalSection(&d->heap_lock);
     for (i = 0; i < nd; i++) {
         if (done_list[i]) { mad_unresident(d, done_list[i]); NSObject_release(done_list[i]); }
+        if (done_buf[i]) NSObject_release(done_buf[i]);   /* drop last ref -> unwire IOAccelerator pages before VirtualFree */
         if (done_mem[i]) VirtualFree(done_mem[i], 0, MEM_RELEASE);   /* ml1154: a file-backed CPU-visible buffer's storage */
     }
 }
@@ -13167,6 +15756,34 @@ static unsigned mad_tvh_find(const struct mad_resource *r, UINT fmt, UINT64 off,
 }
 /* why (may be NULL): 0, or the g_vc_why index of a refusal (1-8) or of a view
  * cut short (9, still made). */
+/* madeira-bcd (thebcd69/bcd-games, commit c3e6e1bb / build 657, The Last of Us Part I):
+ * typed-view-unlocked creates plain typed-buffer Metal texture views outside d->view_lock. */
+static volatile LONG g_tv_unl_made, g_tv_unl_lost;
+static int mad_tv_unlocked(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = mad_cfg_int_pe("typed-view-unlocked", 0) ? 1 : 0;
+        if (on) d3d12_log("[madeira-d3d12] typed-view-unlocked = 1: typed buffer views are made outside the device's view lock\n");
+    }
+    return on;
+}
+static int mad_tv_plain_shape(UINT64 res_size, int shared, UINT pf, UINT bytes, UINT64 byte_off, UINT64 num, int uav, UINT al,
+                              struct WMTTextureInfo *ti, UINT64 *aligned_out, UINT64 *bpr_out, int *cut_out) {
+    UINT64 aligned = byte_off & ~(UINT64)(al - 1);
+    UINT64 width = num + (byte_off - aligned) / bytes;
+    int cut = 0;
+    if (aligned >= res_size) return 0;
+    if (aligned + width * bytes > res_size) { width = (res_size - aligned) / bytes; cut = 1; }
+    if (!width) return 0;
+    if (width > (1u << 28)) { width = (1u << 28); cut = 1; }
+    memset(ti, 0, sizeof *ti);
+    ti->pixel_format = (enum WMTPixelFormat)pf; ti->width = (uint32_t)width; ti->height = 1; ti->depth = 1; ti->array_length = 1;
+    ti->type = WMTTextureTypeTextureBuffer; ti->mipmap_level_count = 1; ti->sample_count = 1;
+    ti->usage = uav ? (WMTTextureUsageShaderRead | WMTTextureUsageShaderWrite) : WMTTextureUsageShaderRead;
+    ti->options = shared ? WMTResourceStorageModeShared : WMTResourceStorageModePrivate;
+    *aligned_out = aligned; *bpr_out = width * bytes; *cut_out = cut;
+    return 1;
+}
 static int mad_typed_buffer_view(struct mad_device *d, struct mad_resource *r, DXGI_FORMAT fmt,
                                  UINT64 first, UINT64 num, int uav, struct mad_descriptor *e, int *why) {
     enum WMTPixelFormat pf; int is_depth = 0; UINT bytes, block; unsigned k;
@@ -13194,6 +15811,30 @@ static int mad_typed_buffer_view(struct mad_device *d, struct mad_resource *r, D
     if (k == r->ntview) {
         UINT al = mad_tv_align(d, pf, bytes);   /* madeira-bcd typed-view-align: 64 unless the switch says otherwise */
         int cut;
+        if (!x3 && al == 64 && mad_tv_unlocked() && !mad_tvs_on() &&
+            !(uav && (pf == WMTPixelFormatR32Uint || pf == WMTPixelFormatR32Sint) && mad_typed_uav_atomic())) {
+            struct WMTTextureInfo pti; UINT64 pre_aligned = 0, pre_bpr = 0; int pre_cut = 0;
+            if (mad_tv_plain_shape(r->size, r->cpu || r->own_mem || r->placed_shared, (UINT)pf, bytes, byte_off, num, uav, al, &pti, &pre_aligned, &pre_bpr, &pre_cut)) {
+                obj_handle_t pre; LONG m;
+                LeaveCriticalSection(&d->view_lock);
+                pre = MTLBuffer_newTexture(r->buffer, &pti, pre_aligned, pre_bpr);
+                EnterCriticalSection(&d->view_lock);
+                if (pre && !pti.gpu_resource_id) { NSObject_release(pre); pre = 0; }
+                k = mad_tvh_find(r, (UINT)fmt, byte_off, num, (UINT)uav);
+                if (k != r->ntview) {
+                    if (pre) { NSObject_release(pre); InterlockedIncrement(&g_tv_unl_lost); }
+                    goto have;
+                }
+                if (pre) {
+                    aligned = pre_aligned; elem_off = (byte_off - aligned) / bytes; width = pti.width; bpr = pre_bpr;
+                    ti = pti; cut = pre_cut; sh_gpu = 0; sh = NULL; tex = pre;
+                    if ((m = InterlockedIncrement(&g_tv_unl_made)) == 1 || !(m % 500000))
+                        d3d12_log("[typed-view] typed-view-unlocked: %ld views made outside the view lock, %ld more given up for the same "
+                                  "view made by another thread meanwhile\n", (long)m, (long)g_tv_unl_lost);
+                    goto made;
+                }
+            }
+        }
     again:
         cut = 0;
         aligned = byte_off & ~(UINT64)(al - 1);             /* linear texture alignment on Apple GPUs is <= 64 */
@@ -13201,13 +15842,14 @@ static int mad_typed_buffer_view(struct mad_device *d, struct mad_resource *r, D
         width = num + elem_off;
         if (aligned >= r->size) { LeaveCriticalSection(&d->view_lock); if (why) *why = 5; return 0; }   /* as before: no width */
         if (aligned + width * bytes > r->size) { width = (r->size - aligned) / bytes; cut = 1; }
-        if (!width || width > (1u << 28)) { LeaveCriticalSection(&d->view_lock); if (why) *why = width ? 6 : 5; return 0; }
+        if (!width) { LeaveCriticalSection(&d->view_lock); if (why) *why = 5; return 0; }
+        if (width > (1u << 28)) { width = (1u << 28); cut = 1; }
         bpr = width * bytes;
         memset(&ti, 0, sizeof ti);
         ti.pixel_format = pf; ti.width = (uint32_t)width; ti.height = 1; ti.depth = 1; ti.array_length = 1;
         ti.type = WMTTextureTypeTextureBuffer; ti.mipmap_level_count = 1; ti.sample_count = 1;
         ti.usage = uav ? (WMTTextureUsageShaderRead | WMTTextureUsageShaderWrite) : WMTTextureUsageShaderRead;
-        ti.options = (r->cpu || r->own_mem) ? WMTResourceStorageModeShared : WMTResourceStorageModePrivate;   /* fix: default-buffer-swap: a DEFAULT buffer on our storage is Shared to Metal */
+        ti.options = (r->cpu || r->own_mem || r->placed_shared) ? WMTResourceStorageModeShared : WMTResourceStorageModePrivate;   /* fix: default-buffer-swap / uma-alias placed buffer: Shared to Metal */
         if (uav && (pf == WMTPixelFormatR32Uint || pf == WMTPixelFormatR32Sint) && mad_typed_uav_atomic())   /* madeira-bcd, opt-in */
             ti.usage = (enum WMTTextureUsage)(ti.usage | WMTTextureUsageShaderAtomic);
         sh_gpu = 0; sh = NULL; tex = 0;
@@ -13238,11 +15880,13 @@ static int mad_typed_buffer_view(struct mad_device *d, struct mad_resource *r, D
             ti.gpu_resource_id = 0;
             goto again;
         }
+    made:
         if (cut && why) *why = 9;
         if (!tex || !ti.gpu_resource_id) {
-            if (said_fail++ < 8)
-                d3d12_log("[madeira-d3d12] typed buffer view FAILED: fmt %u first %llu num %llu (buffer %llu bytes)\n",
-                          (unsigned)fmt, (unsigned long long)first, (unsigned long long)num, (unsigned long long)r->size);
+            if (said_fail++ < 16)
+                d3d12_log("[madeira-d3d12] typed buffer view FAILED: fmt %u first %llu num %llu (r#%u, %llu bytes, sparse=%d)\n",
+                          (unsigned)fmt, (unsigned long long)first, (unsigned long long)num,
+                          r->serial, (unsigned long long)r->size, r->sparse);
             LeaveCriticalSection(&d->view_lock);
             if (why) *why = 7;
             return 0;
@@ -13280,6 +15924,7 @@ static int mad_typed_buffer_view(struct mad_device *d, struct mad_resource *r, D
                       (unsigned)fmt, (unsigned long long)first, (unsigned long long)num, uav ? " (UAV)" : "",
                       (unsigned)width, (unsigned long long)elem_off);
     }
+have:
     elem_off = r->tview[k].eoff;   /* as the view was made (madeira-bcd typed-view-align may have moved its start) */
     if (r->tview[k].sh) mad_tvs_touch(r->tview[k].sh);   /* typed-view-shadow: in use, refresh it at the next calls */
     e->gpu_va = r->tview[k].sh_gpu ? r->tview[k].sh_gpu : r->gpu_address + r->tview[k].off;   /* madeira-bcd typed-view-shadow: the copy */
@@ -14712,6 +17357,8 @@ static ULONG STDMETHODCALLTYPE res_Release(ID3D12Resource *This) {
             for (k = 0; k < r->nxview; k++) mad_uavtex_forget(r, r->xview[k].id);
         }
         if (r->cpu) mad_tvs_forget(r);   /* madeira-bcd typed-view-shadow: before its memory goes */
+        if (r->buffer && r->gpu_address && r->owner && r->owner->rt_as_live)
+            mad_rt_purge_range(r->owner, r->gpu_address, r->size);
         { unsigned k; for (k = 0; k < r->ntview; k++) if (r->tview[k].tex) { NSObject_release(r->tview[k].tex); InterlockedDecrement(&g_tview_live); } }   /* ml905; ml1126: never set members */
         { unsigned k; for (k = 0; k < r->nxview; k++) if (r->xview[k].tex) { mad_unresident(r->owner, r->xview[k].tex); NSObject_release(r->xview[k].tex); InterlockedDecrement(&g_xview_live); } }   /* ml913 */
         if (r->metal_bytes) {   /* madeira-bcd metal-gap */
@@ -14721,33 +17368,48 @@ static ULONG STDMETHODCALLTYPE res_Release(ID3D12Resource *This) {
         }
         if (r->acct_bytes) mad_acct(r, r->acct_cat, r->acct_bytes, -1);   /* ml1057 */
         if (r->reserved_bytes) { InterlockedExchangeAdd64(&g_reserved_live_bytes, -(LONG64)r->reserved_bytes); InterlockedDecrement(&g_reserved_live_n); }   /* d3d12-tiled-resources census */
-        if (r->buffer && !r->placed_heap) mad_unresident(r->owner, r->buffer);
-        if (r->texture && !r->borrowed && !r->hp_used && !r->placed_heap) mad_unresident(r->owner, r->texture);
-        if (r->hp_used && r->owner) mad_hp_release(r->owner, r);   /* ml1072: block returns after the GPU is done with it */
-        { unsigned k; for (k = 0; k < r->nview_old; k++) free(r->view_old[k]); free(r->tview); free(r->tvh); free(r->xview); }
-        if (r->buffer) NSObject_release(r->buffer);
-        if (r->texture && !r->borrowed) NSObject_release(r->texture);
-        if (r->resolve_tmp) NSObject_release(r->resolve_tmp);
-        if (r->placed_heap) { mad_pl_del(r->placed_heap, r); ID3D12Heap_Release((ID3D12Heap *)r->placed_heap); }   /* ml1145 */
-        if (r->own_mem) {   /* ml1154: the GPU may still read it; free after its serial (reclaimed with the ml1148 list) */
-            struct mad_device *md = r->owner; int queued = 0;
-            InterlockedExchangeAdd64(&g_upload_swap_bytes, -(LONG64)((r->size + 0xffff) & ~(UINT64)0xffff)); InterlockedDecrement(&g_upload_swap_n);
-            if (r->heap == D3D12_HEAP_TYPE_DEFAULT) {   /* fix: default-buffer-swap */
-                InterlockedExchangeAdd64(&g_defswap_bytes, -(LONG64)((r->size + 0xffff) & ~(UINT64)0xffff)); InterlockedDecrement(&g_defswap_n);
-                mad_dsw_track(r->own_mem, 0, 0);   /* default-buffer-swap residency census: no longer sampled */
-                if (r->own_wired) {   /* default-buffer-swap-wire: the VirtualFree below unwires it */
-                    InterlockedExchangeAdd64(&g_defswap_wired, -(LONG64)((r->size + 0xffff) & ~(UINT64)0xffff)); InterlockedDecrement(&g_defswap_nwired);
-                }
+        {
+            LONG64 swap_rgen = -1;
+            obj_handle_t swap_buf = 0;
+            if (r->own_mem && r->buffer && !r->placed_heap) {
+                swap_rgen = mad_unresident_swap(r->owner, r->buffer);
+                swap_buf = r->buffer;
+                r->buffer = 0;   /* released in mad_mheap_reclaim right before VirtualFree(own_mem) */
+            } else if (r->buffer && !r->placed_heap) {
+                mad_unresident(r->owner, r->buffer);
             }
-            if (md) {
-                EnterCriticalSection(&md->heap_lock);
-                if (mad_grow((void **)&md->mhret, &md->mhret_cap, md->nmhret + 1, sizeof *md->mhret)) {
-                    md->mhret[md->nmhret].heap = 0; md->mhret[md->nmhret].mem = r->own_mem;
-                    md->mhret[md->nmhret].serial = (UINT64)md->gpu_serial; md->nmhret++; queued = 1;
+            if (r->texture && !r->borrowed && !r->hp_used && !r->placed_heap) mad_unresident(r->owner, r->texture);
+            if (r->hp_used && r->owner) mad_hp_release(r->owner, r);   /* ml1072: block returns after the GPU is done with it */
+            { unsigned k; for (k = 0; k < r->nview_old; k++) free(r->view_old[k]); free(r->tview); free(r->tvh); free(r->xview); }
+            if (r->buffer) NSObject_release(r->buffer);
+            if (r->texture && !r->borrowed) NSObject_release(r->texture);
+            if (r->resolve_tmp) NSObject_release(r->resolve_tmp);
+            if (r->placed_heap) { mad_pl_del(r->placed_heap, r); ID3D12Heap_Release((ID3D12Heap *)r->placed_heap); }   /* ml1145 */
+            if (r->ext_heap) ID3D12Heap_Release((ID3D12Heap *)r->ext_heap);   /* OpenExistingHeapFromAddress */
+            if (r->own_mem) {   /* ml1154: the GPU & residency set may still wire it; release buf then free mem after commit+GPU */
+                struct mad_device *md = r->owner; int queued = 0;
+                InterlockedExchangeAdd64(&g_upload_swap_bytes, -(LONG64)((r->size + 0xffff) & ~(UINT64)0xffff)); InterlockedDecrement(&g_upload_swap_n);
+                if (r->heap == D3D12_HEAP_TYPE_DEFAULT) {   /* fix: default-buffer-swap */
+                    InterlockedExchangeAdd64(&g_defswap_bytes, -(LONG64)((r->size + 0xffff) & ~(UINT64)0xffff)); InterlockedDecrement(&g_defswap_n);
+                    mad_dsw_track(r->own_mem, 0, 0);   /* default-buffer-swap residency census: no longer sampled */
+                    if (r->own_wired) {   /* default-buffer-swap-wire: the VirtualFree below unwires it */
+                        InterlockedExchangeAdd64(&g_defswap_wired, -(LONG64)((r->size + 0xffff) & ~(UINT64)0xffff)); InterlockedDecrement(&g_defswap_nwired);
+                    }
                 }
-                LeaveCriticalSection(&md->heap_lock);
+                if (md) {
+                    EnterCriticalSection(&md->heap_lock);
+                    if (mad_grow((void **)&md->mhret, &md->mhret_cap, md->nmhret + 1, sizeof *md->mhret)) {
+                        md->mhret[md->nmhret].heap = 0;
+                        md->mhret[md->nmhret].buf = swap_buf;
+                        md->mhret[md->nmhret].mem = r->own_mem;
+                        md->mhret[md->nmhret].serial = (UINT64)md->gpu_serial;
+                        md->mhret[md->nmhret].resset_gen = swap_rgen;
+                        md->nmhret++; queued = 1;
+                    }
+                    LeaveCriticalSection(&md->heap_lock);
+                }
+                if (!queued) { static unsigned said; if (said++ < 4) d3d12_log("[madeira-d3d12] ml1154 could not queue a buffer's storage for release; leaked %p\n", r->own_mem); }
             }
-            if (!queued) { static unsigned said; if (said++ < 4) d3d12_log("[madeira-d3d12] ml1154 could not queue a buffer's storage for release; leaked %p\n", r->own_mem); }
         }
         free(r);
     }
@@ -14916,6 +17578,12 @@ struct mad_memheap {
     struct mad_device *device;
     D3D12_HEAP_DESC desc;
     obj_handle_t mtl;   /* ml1145: the Metal placement heap, or 0 */
+    void *ext_mem;      /* OpenExistingHeapFromAddress: the application's own memory this heap is, or NULL */
+    void *ext_alias;    /* ...and one read-write alias of all of it (winemetal op 34) its placed buffers use, or NULL */
+    int sparse_pages;   /* d3d12-sparse-buffers: Metal 4 sparse buffers' 64 KB pages can be mapped onto mtl */
+    int tex_sparse;     /* d3d12-sparse-textures: a Private heap sparse TEXTURE tiles can map onto (counted with application heaps) */
+    int mtl_shared;     /* uma-alias: mtl is MTLStorageModeShared (placed sub-resources must request Shared too) */
+    UINT64 uma_cpu; obj_handle_t uma_cpu_buf;   /* uma-alias: the CPU address of a Shared sparse heap's pages, and the buffer that gives it */
     SRWLOCK pl_lock; struct mad_resource **pl; unsigned npl, pl_cap; unsigned serial;   /* madeira-bcd: what is placed in it */
 };
 static LONG g_res_serial, g_heap_serial;
@@ -15013,6 +17681,49 @@ static int mad_texinfo_from_desc(const D3D12_RESOURCE_DESC *desc, struct WMTText
     ti->options = WMTResourceStorageModePrivate;
     return 1;
 }
+/* d3d12-sparse-buffers (madeira.cfg, on by default): D3D12 tiled BUFFERS on Metal 4
+ * placement-sparse buffers (iOS 26+). CreateReservedResource of a buffer is a sparse
+ * buffer of 64 KB pages, DEFAULT buffer-only heaps are heaps such pages map onto, and
+ * UpdateTileMappings maps or unmaps them (winemetal's MadeiraCtl ops 30-33). Reserved
+ * textures stay unsupported. XCL keeps an Xbox title's memory windows in reserved
+ * buffers whose tiles it maps as the title commits pages. The d3d12-tiled-resources
+ * opt-in (fully backed reserved resources, no-op mappings) takes precedence. */
+static struct mad_memheap g_sparse_req;   /* mad_create_resource_at's "make it a sparse buffer" */
+static struct mad_memheap g_sparse_tex_req;   /* ... and "make it a placement-sparse texture" (d3d12-sparse-textures) */
+static int mad_sparse_ok(struct mad_device *d) {
+    static LONG state = -1;   /* the device's answer, asked once */
+    if (state < 0) {
+        struct madeira_ctl_args a;
+        int on = (int)mad_cfg_int_pe("d3d12-sparse-buffers", 1);
+        memset(&a, 0, sizeof a);
+        if (on) { a.op = 30; a.ptr = (UINT64)(ULONG_PTR)d->mtl_device; MadeiraCtl(&a); }
+        InterlockedExchange(&state, on && a.ret ? 1 : 0);
+        d3d12_log("[madeira-d3d12] d3d12-sparse-buffers = %d: reserved buffers %s\n", on,
+                  !on ? "off" : a.ret ? "are Metal 4 placement-sparse buffers (64 KB pages)" : "unsupported (no placement sparse on this device)");
+    }
+    return state > 0;
+}
+/* d3d12-sparse-textures (madeira.cfg, opt-in; 2026-11-25): D3D12 tiled resources tier 2 for
+ * TEXTURES on Metal 4 placement-sparse textures. OPTIONS reports TiledResourcesTier 2 and colour
+ * formats FORMAT_SUPPORT2_TILED; CreateReservedResource of a texture is a Private sparse texture
+ * of 64 KB tiles (winemetal op 37) whose tile shape, mip tail and tiling are Metal's own
+ * (GetResourceTiling); DEFAULT heaps that take textures are Private heaps such tiles map onto
+ * (op 32); UpdateTileMappings maps or unmaps tiles (op 38). Unmapped tiles read zero, writes to
+ * them go nowhere, as Tier 2 says. Two textures' tiles on one heap tile share memory, which is
+ * how XCL gives an Xbox title's render targets the console's aliasing on 64 KB pages of its
+ * addresses instead of a heap ("arena") per placement. Depth and MSAA stay untiled. */
+static int mad_sparse_tex_on(struct mad_device *d) {
+    static LONG state = -1;
+    if (state < 0) {
+        int on = (int)mad_cfg_int_pe("d3d12-sparse-textures", 0);
+        int ok = on && !mad_tiled_on() && d && mad_sparse_ok(d);
+        InterlockedExchange(&state, ok ? 1 : 0);
+        d3d12_log("[madeira-d3d12] d3d12-sparse-textures = %d: reserved textures %s\n", on,
+                  !on ? "off" : ok ? "are Metal 4 placement-sparse textures (64 KB tiles, TiledResourcesTier 2)"
+                                   : "unsupported (no placement sparse, or d3d12-tiled-resources is on)");
+    }
+    return state > 0;
+}
 static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap_type,
                                       const D3D12_RESOURCE_DESC *desc, REFIID riid, void **out,
                                       struct mad_memheap *ph, UINT64 poff);
@@ -15043,17 +17754,37 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
         enum WMTPixelFormat pf;
         int is_depth;
         if (!mad_texinfo_from_desc(desc, &ti, &pf, &is_depth)) { free(r); mad_refuse_log(desc, heap_type, "texture format has no Metal mapping"); return E_NOTIMPL; }
+        if (ph && ph->ext_mem) { free(r); mad_refuse_log(desc, heap_type, "texture in an OpenExistingHeapFromAddress heap (buffers only)"); return E_INVALIDARG; }
         /* d3d12-zero-extent-guard (mad_zero_extent_guard): a texture with a zero width or height aborts the whole
          * process in Metal's descriptor validation. Direct3D 12 refuses such a description with E_INVALIDARG; so does
          * this, with the game's own description in the log. */
         if ((!ti.width || !ti.height) && mad_zero_extent_guard()) { free(r); mad_refuse_log(desc, heap_type, "zero-size texture (Metal aborts the process on it)"); return E_INVALIDARG; }
+        if (ph == &g_sparse_tex_req) {   /* d3d12-sparse-textures: a placement-sparse texture, no memory of its own */
+            struct madeira_sparse_texture st; struct madeira_ctl_args a;
+            static LONG said;
+            memset(&st, 0, sizeof st); memset(&a, 0, sizeof a);
+            st.device = (UINT64)(ULONG_PTR)d->mtl_device; st.info = (UINT64)(ULONG_PTR)&ti;
+            a.op = 37; a.ptr = (UINT64)(ULONG_PTR)&st; MadeiraCtl(&a);
+            if (!a.ret || !st.handle) { free(r); mad_refuse_log(desc, heap_type, "Metal made no placement-sparse texture"); return E_INVALIDARG; }
+            r->texture = (obj_handle_t)st.handle; r->sparse_tex = 1;
+            r->sp_tw = st.tile_w ? st.tile_w : 1; r->sp_th = st.tile_h ? st.tile_h : 1; r->sp_td = st.tile_d ? st.tile_d : 1;
+            r->sp_tail_mip = st.first_mip_in_tail; r->sp_tail_bytes = st.tail_bytes;
+            if (InterlockedIncrement(&said) <= 32)
+                d3d12_log("[d3d12-sparse] reserved texture r#%u: %llux%ux%u format %u, %u mip(s), flags %#x -> tiles %ux%ux%u, tail from mip %u (%llu KB a slice)\n",
+                          r->serial, (unsigned long long)desc->Width, desc->Height, (unsigned)desc->DepthOrArraySize, (unsigned)desc->Format,
+                          (unsigned)desc->MipLevels, (unsigned)desc->Flags, r->sp_tw, r->sp_th, r->sp_td, r->sp_tail_mip,
+                          (unsigned long long)(r->sp_tail_bytes >> 10));
+            ph = NULL;
+        }
         if (ph && ph->mtl) {   /* ml1145: inside the application's heap, at its offset */
             UINT64 psz = 0, pal = 0;
+            enum WMTResourceOptions saved_opt = ti.options;
+            if (ph->mtl_shared) ti.options = WMTResourceStorageModeShared;
             MTLDevice_heapTextureSizeAndAlign(d->mtl_device, &ti, &psz, &pal);
             if (psz && pal && !(poff % pal) && poff + psz <= ph->desc.SizeInBytes)
                 r->texture = MTLHeap_newTextureAtOffset(ph->mtl, &ti, poff);
-            if (r->texture) { r->placed_heap = ph; r->placed_off = poff; r->placed_size = psz; mad_pl_add(ph, r); ID3D12Heap_AddRef((ID3D12Heap *)ph); InterlockedIncrement(&g_placed_in_heap); }
-            else mad_placed_fallback(ph, desc, poff, psz, pal);
+            if (r->texture) { r->placed_heap = ph; r->placed_shared = ph->mtl_shared; r->placed_off = poff; r->placed_size = psz; mad_pl_add(ph, r); ID3D12Heap_AddRef((ID3D12Heap *)ph); InterlockedIncrement(&g_placed_in_heap); }
+            else { ti.options = saved_opt; mad_placed_fallback(ph, desc, poff, psz, pal); }
         }
         if (!r->texture && !(desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
             && ti.sample_count <= 1) {   /* ml1072 */
@@ -15085,7 +17816,7 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
         r->is_depth = is_depth;
         r->has_stencil = (pf == WMTPixelFormatDepth32Float_Stencil8);
         r->samples = ti.sample_count;
-        if (!r->placed_heap) {   /* ml1057; ml1145: a placed texture costs nothing beyond its heap */
+        if (!r->placed_heap && !r->sparse_tex) {   /* ml1057; ml1145: a placed texture costs nothing beyond its heap (nor a sparse one beyond its tiles' heaps) */
             UINT fb = 0, blk = 1; UINT64 px, bytes;
             mad_format_info(desc->Format, &fb, &blk);
             if (!blk) blk = 1;
@@ -15104,6 +17835,7 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
                     InterlockedExchangeAdd64(&g_sa_tex_bytes, (LONG64)msz);
                     InterlockedExchangeAdd64(&g_sa_tex_logical, (LONG64)bytes);
                     InterlockedIncrement(&g_sa_tex_n);
+                    mad_mem_step("a standalone texture");
                 }
             }
         }
@@ -15130,13 +17862,61 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
          * memory must be page aligned in both pointer and length). */
         info.options = heap_type == D3D12_HEAP_TYPE_DEFAULT ? WMTResourceStorageModePrivate : WMTResourceStorageModeShared;
         info.memory.ptr = NULL;
+        if (ph == &g_sparse_req) {   /* d3d12-sparse-buffers: a reserved buffer, no memory until its pages are mapped */
+            struct madeira_sparse_buffer sb; struct madeira_ctl_args a;
+            memset(&sb, 0, sizeof sb); memset(&a, 0, sizeof a);
+            sb.device = (UINT64)(ULONG_PTR)d->mtl_device; sb.length = (info.length + 0xffff) & ~(UINT64)0xffff;
+            a.op = 31; a.ptr = (UINT64)(ULONG_PTR)&sb; MadeiraCtl(&a);
+            if (!a.ret || !sb.handle) {
+                d3d12_log("[madeira-d3d12] reserved buffer of %llu MB: Metal refused the sparse buffer\n", (unsigned long long)(sb.length >> 20));
+                free(r); return E_OUTOFMEMORY;
+            }
+            r->buffer = (obj_handle_t)sb.handle; r->sparse = 1;
+            info.length = sb.length; info.gpu_address = sb.gpu_address;
+            ph = NULL;
+            {
+                static LONG said;
+                if (InterlockedIncrement(&said) <= 32)
+                    d3d12_log("[madeira-d3d12] reserved buffer r#%u: %llu MB sparse, gpu 0x%llx\n", r->serial,
+                              (unsigned long long)(sb.length >> 20), (unsigned long long)sb.gpu_address);
+            }
+        }
+        if (ph && ph->ext_mem) {   /* OpenExistingHeapFromAddress: the buffer IS the application's memory at the offset */
+            UINT64 page = 16384, want = info.length, len = (want + page - 1) & ~(page - 1);
+            if ((poff & (page - 1)) || poff + len > ph->desc.SizeInBytes) {
+                d3d12_log("[madeira-d3d12] placed buffer of %llu bytes at +%llu does not fit the application's heap of %llu KB (16 KB pages)\n",
+                          (unsigned long long)want, (unsigned long long)poff, (unsigned long long)(ph->desc.SizeInBytes >> 10));
+                free(r); return E_INVALIDARG;
+            }
+            info.length = len;
+            if (ph->ext_alias) {   /* the heap's one alias: no new mapping per buffer */
+                info.memory.ptr = (unsigned char *)ph->ext_alias + poff;
+                info.options = WMTResourceStorageModeShared;
+            } else {
+                info.memory.ptr = (unsigned char *)ph->ext_mem + poff;
+                info.options = (enum WMTResourceOptions)(WMTResourceStorageModeShared | WMTResourceMadeiraAliasCallerMemory);
+            }
+            r->buffer = MTLDevice_newBuffer(d->mtl_device, &info);
+            {
+                static LONG said;
+                if (InterlockedIncrement(&said) <= 24 || !r->buffer)
+                    d3d12_log("[madeira-d3d12] placed buffer %llu KB at +%llu in the application's memory %p: %s, gpu 0x%llx\n",
+                              (unsigned long long)(want >> 10), (unsigned long long)poff, info.memory.ptr,
+                              r->buffer ? "Metal took it" : "Metal REFUSED it", (unsigned long long)info.gpu_address);
+            }
+            if (!r->buffer) { free(r); return mad_creation_failure(d, "newBuffer (application memory)"); }
+            r->ext_heap = ph; ID3D12Heap_AddRef((ID3D12Heap *)ph);
+        }
         if (ph && ph->mtl && heap_type == D3D12_HEAP_TYPE_DEFAULT) {   /* ml1145: inside the application's heap */
             UINT64 psz = 0, pal = 0;
-            MTLDevice_heapBufferSizeAndAlign(d->mtl_device, info.length, info.options, &psz, &pal);
-            if (psz && pal && !(poff % pal) && poff + psz <= ph->desc.SizeInBytes)
+            enum WMTResourceOptions bopt = ph->mtl_shared ? WMTResourceStorageModeShared : info.options;
+            MTLDevice_heapBufferSizeAndAlign(d->mtl_device, info.length, bopt, &psz, &pal);
+            if (psz && pal && !(poff % pal) && poff + psz <= ph->desc.SizeInBytes) {
+                info.options = bopt;
                 r->buffer = MTLHeap_newBufferAtOffset(ph->mtl, &info, poff);
-            if (r->buffer) { r->placed_heap = ph; r->placed_off = poff; r->placed_size = psz; mad_pl_add(ph, r); ID3D12Heap_AddRef((ID3D12Heap *)ph); InterlockedIncrement(&g_placed_in_heap); }
-            else { mad_placed_fallback(ph, desc, poff, psz, pal); info.memory.ptr = NULL; info.gpu_address = 0; }
+            }
+            if (r->buffer) { r->placed_heap = ph; r->placed_shared = ph->mtl_shared; r->placed_off = poff; r->placed_size = psz; mad_pl_add(ph, r); ID3D12Heap_AddRef((ID3D12Heap *)ph); InterlockedIncrement(&g_placed_in_heap); }
+            else { mad_placed_fallback(ph, desc, poff, psz, pal); info.options = WMTResourceStorageModePrivate; info.memory.ptr = NULL; info.gpu_address = 0; }
         }
         /* ml1154: a large CPU-visible buffer gets storage WE allocate, handed to
          * Metal as a no-copy buffer. A fresh >= 8 MB guest commit is backed by
@@ -15200,11 +17980,13 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
         if (!r->buffer) r->buffer = MTLDevice_newBuffer(d->mtl_device, &info);
         if (!r->buffer) { free(r); return mad_creation_failure(d, "newBuffer"); }
         if (!r->placed_heap) {
-            mad_acct(r, heap_type == D3D12_HEAP_TYPE_DEFAULT ? MAD_CAT_BUF_PRIVATE : MAD_CAT_BUF_SHARED, info.length, +1);   /* ml1057 */
+            if (!r->sparse)   /* a sparse buffer's pages are its heaps', counted with them */
+                mad_acct(r, heap_type == D3D12_HEAP_TYPE_DEFAULT ? MAD_CAT_BUF_PRIVATE : MAD_CAT_BUF_SHARED, info.length, +1);   /* ml1057 */
             mad_resident(d, r->buffer);
         }
         r->cpu = info.memory.ptr;      /* NULL for GPU-private, which is correct */
-        if (r->own_mem && heap_type == D3D12_HEAP_TYPE_DEFAULT) r->cpu = NULL;   /* fix: default-buffer-swap: still GPU-only to the application */
+        if (r->ext_heap) r->cpu = (unsigned char *)r->ext_heap->ext_mem + poff;   /* Map: the application's address, not the alias */
+        if ((r->own_mem || r->placed_shared) && heap_type == D3D12_HEAP_TYPE_DEFAULT) r->cpu = NULL;   /* fix: default-buffer-swap / uma-alias placed buffer: still GPU-only to the application */
         r->gpu_address = info.gpu_address;
         mad_track(d, r);
         if (info.length >= (16u << 20) && !r->placed_heap) {            /* ml885: big buffers, with where they live */
@@ -15267,12 +18049,22 @@ static ULONG STDMETHODCALLTYPE memheap_Release(ID3D12Heap *This) {
         if (h->desc.Alignment == 4194304 && (h->desc.Flags & 0x1000) && said++ < 200)
             d3d12_log("[transient] list#%u heap %p DESTROYED (%llu KB)\n", g_list_seq, (void *)h,
                       (unsigned long long)h->desc.SizeInBytes >> 10);   /* ml895 */
+        if (h->uma_cpu_buf) NSObject_release(h->uma_cpu_buf);   /* uma-alias: the CPU view (title aliases keep their pages) */
+        if (h->ext_alias) {   /* every buffer placed in it held a reference and is gone */
+            struct madeira_alias al; struct madeira_ctl_args a;
+            memset(&al, 0, sizeof al); memset(&a, 0, sizeof a);
+            al.alias = (UINT64)(ULONG_PTR)h->ext_alias; al.len = h->desc.SizeInBytes;
+            a.op = 35; a.ptr = (UINT64)(ULONG_PTR)&al; MadeiraCtl(&a);
+        }
         if (h->mtl) {   /* ml1145: every placed resource held a reference, so none is left; ml1148: but the GPU may still hold them */
             struct mad_device *hd = h->device; int queued = 0;
-            InterlockedExchangeAdd64(&g_mheap_bytes, -(LONG64)h->desc.SizeInBytes);   /* madeira-bcd metal-gap: queued frees are counted apart */
+            if (h->sparse_pages && !h->tex_sparse) InterlockedExchangeAdd64(&g_sparse_heap_bytes, -(LONG64)h->desc.SizeInBytes);
+            else InterlockedExchangeAdd64(&g_mheap_bytes, -(LONG64)h->desc.SizeInBytes);   /* madeira-bcd metal-gap: queued frees are counted apart */
             EnterCriticalSection(&hd->heap_lock);
             if (mad_grow((void **)&hd->mhret, &hd->mhret_cap, hd->nmhret + 1, sizeof *hd->mhret)) {
-                hd->mhret[hd->nmhret].heap = h->mtl; hd->mhret[hd->nmhret].serial = (UINT64)hd->gpu_serial; hd->mhret[hd->nmhret].mem = NULL; hd->nmhret++; queued = 1;
+                hd->mhret[hd->nmhret].heap = h->mtl; hd->mhret[hd->nmhret].buf = 0;
+                hd->mhret[hd->nmhret].serial = (UINT64)hd->gpu_serial; hd->mhret[hd->nmhret].resset_gen = -1;
+                hd->mhret[hd->nmhret].mem = NULL; hd->nmhret++; queued = 1;
             }
             LeaveCriticalSection(&hd->heap_lock);
             if (!queued) { mad_unresident(hd, h->mtl); NSObject_release(h->mtl); }
@@ -15302,6 +18094,108 @@ static D3D12_HEAP_DESC * STDMETHODCALLTYPE memheap_GetDesc(ID3D12Heap *This, D3D
     return ret;
 }
 
+/* IMadeiraUnifiedMemory (uma-alias, see mad_uma_on) */
+struct mad_uma_vtbl {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(struct mad_uma_iface *This, REFIID riid, void **out);
+    ULONG (STDMETHODCALLTYPE *AddRef)(struct mad_uma_iface *This);
+    ULONG (STDMETHODCALLTYPE *Release)(struct mad_uma_iface *This);
+    /* [address, address + bytes) of the caller's reserved memory shows the heap's pages at
+     * heap_offset. flags 1: what address holds now is copied into the heap first. 64 KB units. */
+    HRESULT (STDMETHODCALLTYPE *AliasHeapPages)(struct mad_uma_iface *This, ID3D12Heap *heap, UINT64 heap_offset,
+                                                void *address, UINT64 bytes, UINT flags);
+    /* [address, address + bytes) goes back to decommitted reserved memory; the heap keeps its pages. */
+    HRESULT (STDMETHODCALLTYPE *UnaliasPages)(struct mad_uma_iface *This, void *address, UINT64 bytes);
+    /* 2026-11-26: [address, address + bytes) of the caller's reserved memory shows the pages at
+     * source (committed memory of the caller's, e.g. another such alias): a console physical page
+     * mapped at a second address, both views the same memory. 64 KB units. */
+    HRESULT (STDMETHODCALLTYPE *AliasPages)(struct mad_uma_iface *This, void *address, const void *source, UINT64 bytes);
+    /* 2026-12-02: [address, address + bytes) goes back to the caller's own memory keeping what it
+     * shows (ntdll's ios_uma_unalias_keep: the swap file, committed, write-watched again); the heap
+     * keeps its pages. The whole range must show a heap's pages. 64 KB units. */
+    HRESULT (STDMETHODCALLTYPE *UnaliasPagesKeep)(struct mad_uma_iface *This, void *address, UINT64 bytes);
+};
+static HRESULT STDMETHODCALLTYPE mad_uma_QI(struct mad_uma_iface *This, REFIID riid, void **out) {
+    if (!out) return E_POINTER;
+    if (riid && (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IMadeiraUnifiedMemory))) { *out = This; return S_OK; }
+    *out = NULL; return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE mad_uma_AddRef(struct mad_uma_iface *This) { (void)This; return 2; }
+static ULONG STDMETHODCALLTYPE mad_uma_Release(struct mad_uma_iface *This) { (void)This; return 1; }
+static HRESULT mad_uma_ctl(UINT64 dst, UINT64 src, UINT64 len, UINT64 flags) {
+    struct madeira_uma_alias ua; struct madeira_ctl_args a;
+    memset(&ua, 0, sizeof ua); memset(&a, 0, sizeof a);
+    ua.dst = dst; ua.src = src; ua.len = len; ua.flags = flags;
+    a.op = 36; a.ptr = (UINT64)(ULONG_PTR)&ua; MadeiraCtl(&a);
+    return a.ret ? S_OK : E_FAIL;
+}
+static HRESULT STDMETHODCALLTYPE mad_uma_AliasHeapPages(struct mad_uma_iface *This, ID3D12Heap *heap, UINT64 heap_offset,
+                                                        void *address, UINT64 bytes, UINT flags) {
+    struct mad_memheap *h = (struct mad_memheap *)heap;
+    static LONG said;
+    HRESULT hr;
+    (void)This;
+    if (!h || !h->uma_cpu || !address || !bytes || ((heap_offset | bytes | (UINT64)(ULONG_PTR)address) & 0xffff) ||
+        heap_offset > h->desc.SizeInBytes || bytes > h->desc.SizeInBytes - heap_offset) {
+        if (InterlockedIncrement(&said) <= 8)
+            d3d12_log("[madeira-d3d12] uma-alias: AliasHeapPages refused (heap %p %s, +%llu, %llu bytes at %p)\n", (void *)h,
+                      h && h->uma_cpu ? "Shared" : "without a CPU view", (unsigned long long)heap_offset, (unsigned long long)bytes, address);
+        return E_INVALIDARG;
+    }
+    hr = mad_uma_ctl((UINT64)(ULONG_PTR)address, h->uma_cpu + heap_offset, bytes, flags & 1);
+    if (FAILED(hr) && InterlockedIncrement(&said) <= 8)
+        d3d12_log("[madeira-d3d12] uma-alias: %llu bytes at %p could not show heap%u +%llu\n", (unsigned long long)bytes, address,
+                  h->serial, (unsigned long long)heap_offset);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE mad_uma_UnaliasPages(struct mad_uma_iface *This, void *address, UINT64 bytes) {
+    (void)This;
+    if (!address || !bytes || ((bytes | (UINT64)(ULONG_PTR)address) & 0xffff)) return E_INVALIDARG;
+    return mad_uma_ctl((UINT64)(ULONG_PTR)address, 0, bytes, 2);
+}
+static HRESULT STDMETHODCALLTYPE mad_uma_AliasPages(struct mad_uma_iface *This, void *address, const void *source, UINT64 bytes) {
+    static LONG said;
+    HRESULT hr;
+    (void)This;
+    if (!address || !source || !bytes || ((bytes | (UINT64)(ULONG_PTR)address | (UINT64)(ULONG_PTR)source) & 0xffff)) return E_INVALIDARG;
+    hr = mad_uma_ctl((UINT64)(ULONG_PTR)address, (UINT64)(ULONG_PTR)source, bytes, 0);
+    if (FAILED(hr) && InterlockedIncrement(&said) <= 8)
+        d3d12_log("[madeira-d3d12] uma-alias: %llu bytes at %p could not show %p\n", (unsigned long long)bytes, address, source);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE mad_uma_UnaliasPagesKeep(struct mad_uma_iface *This, void *address, UINT64 bytes) {
+    (void)This;
+    if (!address || !bytes || ((bytes | (UINT64)(ULONG_PTR)address) & 0xffff)) return E_INVALIDARG;
+    return mad_uma_ctl((UINT64)(ULONG_PTR)address, 0, bytes, 6);
+}
+static const struct mad_uma_vtbl g_uma_vtbl = { mad_uma_QI, mad_uma_AddRef, mad_uma_Release, mad_uma_AliasHeapPages, mad_uma_UnaliasPages,
+                                                mad_uma_AliasPages, mad_uma_UnaliasPagesKeep };
+static struct mad_uma_iface g_uma_iface = { &g_uma_vtbl };
+
+/* 2026-11-25: ID3D12Resource::GetHeapProperties was a stub (E_NOTIMPL). XCL asks it before
+ * every Map of a PC resource (pc_can_map: a DEFAULT-heap or reserved resource is not mapped),
+ * so every upload and readback buffer of its own read as unmappable: title textures were never
+ * uploaded ("title texture: upload failed: Invalid parameter") and no frame dump was
+ * written. A reserved resource has no heap (E_INVALIDARG, as D3D12); a placed one reports its
+ * heap's properties, a committed one the heap type it was made with. */
+static HRESULT STDMETHODCALLTYPE res_GetHeapProperties(ID3D12Resource *This, D3D12_HEAP_PROPERTIES *props,
+                                                       D3D12_HEAP_FLAGS *flags) {
+    struct mad_resource *r = (struct mad_resource *)This;
+    struct mad_memheap *h = r->placed_heap ? r->placed_heap : r->ext_heap;
+    if (r->sparse || r->reserved_bytes) return E_INVALIDARG;
+    if (props) {
+        if (h) *props = h->desc.Properties;
+        else {
+            memset(props, 0, sizeof *props);
+            props->Type = r->heap;
+            props->CreationNodeMask = props->VisibleNodeMask = 1;
+        }
+        if (props->Type == D3D12_HEAP_TYPE_CUSTOM && props->CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_UNKNOWN)
+            props->CPUPageProperty = r->cpu ? D3D12_CPU_PAGE_PROPERTY_WRITE_BACK : D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE;
+    }
+    if (flags) *flags = h ? h->desc.Flags : D3D12_HEAP_FLAG_NONE;
+    return S_OK;
+}
+
 static HRESULT STDMETHODCALLTYPE device_CreateHeap(ID3D12Device *This, const D3D12_HEAP_DESC *desc,
                                                    REFIID riid, void **out) {
     struct mad_memheap *h;
@@ -15319,9 +18213,44 @@ static HRESULT STDMETHODCALLTYPE device_CreateHeap(ID3D12Device *This, const D3D
         static int backing = -1; static unsigned said_b;
         struct mad_device *hd = (struct mad_device *)This;
         if (backing < 0) { backing = (int)mad_cfg_int_pe("heap-backing", 1); d3d12_log("[madeira-d3d12] ml1145 heap-backing = %d (DEFAULT heaps %s)\n", backing, backing ? "are Metal placement heaps; placed resources alias" : "are descriptions only"); }
-        if (backing && desc->Properties.Type == D3D12_HEAP_TYPE_DEFAULT && desc->SizeInBytes) {
+        if (backing && desc->Properties.Type == D3D12_HEAP_TYPE_DEFAULT && desc->SizeInBytes &&
+            (desc->Flags & D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS) == D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS &&
+            !(desc->SizeInBytes & 0xffff) && !mad_tiled_on() && mad_sparse_ok(hd)) {   /* d3d12-sparse-buffers: tiles map onto it */
+            struct madeira_sparse_heap sh; struct madeira_ctl_args a;
+            memset(&sh, 0, sizeof sh); memset(&a, 0, sizeof a);
+            sh.device = (UINT64)(ULONG_PTR)hd->mtl_device; sh.size = desc->SizeInBytes;
+            sh.shared = mad_uma_on() ? 1 : 0;   /* uma-alias: the CPU sees these pages too (IMadeiraUnifiedMemory) */
+            a.op = 32; a.ptr = (UINT64)(ULONG_PTR)&sh; MadeiraCtl(&a);
+            if (a.ret && sh.handle) {
+                h->mtl = (obj_handle_t)sh.handle; h->sparse_pages = 1; h->mtl_shared = sh.shared ? 1 : 0;
+                h->uma_cpu = sh.cpu; h->uma_cpu_buf = (obj_handle_t)sh.cpu_buffer;
+                mad_resident(hd, h->mtl);
+                InterlockedExchangeAdd64(&g_sparse_heap_bytes, (LONG64)desc->SizeInBytes);
+                mad_mem_step("a 64 MB tile heap (sparse pages)");
+            }
+            if (said_b < 32 || !h->mtl) d3d12_log("[madeira-d3d12] buffer heap %llu KB: %s\n", (unsigned long long)(desc->SizeInBytes >> 10),
+                                                  h->mtl ? "sparse pages can map onto it" : "NOT sparse-compatible, a plain placement heap");
+        }
+        if (backing && !h->mtl && desc->Properties.Type == D3D12_HEAP_TYPE_DEFAULT && desc->SizeInBytes && !(desc->SizeInBytes & 0xffff) &&
+            (desc->Flags & D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS) != D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS && mad_sparse_tex_on(hd)) {
+            /* d3d12-sparse-textures: a heap that takes textures is one their 64 KB tiles can map onto too
+             * (Private; placed resources go in it as in any placement heap) */
+            struct madeira_sparse_heap sh; struct madeira_ctl_args a;
+            memset(&sh, 0, sizeof sh); memset(&a, 0, sizeof a);
+            sh.device = (UINT64)(ULONG_PTR)hd->mtl_device; sh.size = desc->SizeInBytes; sh.shared = 0;
+            a.op = 32; a.ptr = (UINT64)(ULONG_PTR)&sh; MadeiraCtl(&a);
+            if (a.ret && sh.handle) {
+                h->mtl = (obj_handle_t)sh.handle; h->sparse_pages = 1; h->tex_sparse = 1;
+                mad_resident(hd, h->mtl);
+                InterlockedExchangeAdd64(&g_mheap_bytes, (LONG64)desc->SizeInBytes);
+                mad_mem_step("a heap texture tiles can map onto");
+            }
+            if (said_b++ < 32 || !h->mtl) d3d12_log("[madeira-d3d12] texture heap %llu KB flags %#x: %s\n", (unsigned long long)(desc->SizeInBytes >> 10),
+                                                    (unsigned)desc->Flags, h->mtl ? "sparse texture tiles can map onto it" : "NOT sparse-compatible, a plain placement heap");
+        }
+        if (backing && !h->mtl && desc->Properties.Type == D3D12_HEAP_TYPE_DEFAULT && desc->SizeInBytes) {
             h->mtl = MTLDevice_newPlacementHeap(hd->mtl_device, desc->SizeInBytes, WMTResourceStorageModePrivate);
-            if (h->mtl) { mad_resident(hd, h->mtl); InterlockedExchangeAdd64(&g_mheap_bytes, (LONG64)desc->SizeInBytes); }   /* madeira-bcd metal-gap */
+            if (h->mtl) { mad_resident(hd, h->mtl); InterlockedExchangeAdd64(&g_mheap_bytes, (LONG64)desc->SizeInBytes); mad_mem_step("an application heap"); }   /* madeira-bcd metal-gap */
             if (said_b++ < 32) d3d12_log("[madeira-d3d12] ml1145 heap %llu KB flags %#x %s\n", (unsigned long long)(desc->SizeInBytes >> 10),
                                          (unsigned)desc->Flags, h->mtl ? "backed by a Metal placement heap" : "COULD NOT be backed; its resources stand alone");
         }
@@ -15376,6 +18305,86 @@ static HRESULT STDMETHODCALLTYPE device_CreatePlacedResource(ID3D12Device *This,
 }
 
 
+
+/* ID3D12Device3::OpenExistingHeapFromAddress: a heap that IS the application's
+ * memory. As on Windows, the address must start an allocation and all of it must be
+ * committed (VirtualAlloc'd, under 4 GB); the heap is that whole allocation. On
+ * Apple's unified memory the GPU reads and writes it where it is: each buffer
+ * placed in it is a no-copy Metal buffer over its bytes (winemetal aliases them, so
+ * write-watched pages stay so on the CPU). Textures are not placed in such heaps.
+ * XCL keeps an Xbox title's graphics memory in one, so its shaders reach it. */
+static HRESULT mad_open_ext_heap(ID3D12Device10 *This, const void *address, SIZE_T size, REFIID riid, void **out);
+static HRESULT STDMETHODCALLTYPE device_OpenExistingHeapFromAddress(ID3D12Device10 *This, const void *address,
+                                                                    REFIID riid, void **out) {
+    MEMORY_BASIC_INFORMATION mbi;
+    const unsigned char *at = address;
+    SIZE_T size = 0;
+    if (!out) return E_POINTER;
+    *out = NULL;
+    if (!address || !VirtualQuery(address, &mbi, sizeof mbi) || mbi.AllocationBase != address) {
+        d3d12_log("[madeira-d3d12] OpenExistingHeapFromAddress(%p): not the start of an allocation\n", address);
+        return E_INVALIDARG;
+    }
+    while (VirtualQuery(at + size, &mbi, sizeof mbi) && mbi.AllocationBase == address) {
+        if (mbi.State != MEM_COMMIT) {
+            d3d12_log("[madeira-d3d12] OpenExistingHeapFromAddress(%p): +%llu is not committed (state %#lx)\n",
+                      address, (unsigned long long)size, (unsigned long)mbi.State);
+            return E_INVALIDARG;
+        }
+        size += mbi.RegionSize;
+    }
+    if (!size || size >= (4ull << 30)) {
+        d3d12_log("[madeira-d3d12] OpenExistingHeapFromAddress(%p): %llu bytes, refused\n", address, (unsigned long long)size);
+        return E_INVALIDARG;
+    }
+    return mad_open_ext_heap(This, address, size, riid, out);
+}
+/* ID3D12Device13::OpenExistingHeapFromAddress1: the same with the size given. Madeira does not
+ * ask the range to be committed: the GPU reaches it through a read-write alias of the same
+ * pages (winemetal), so pages the application commits later are seen as it commits them. XCL's
+ * direct mode opens its 4 GiB windows of the title's memory this way, each part of one larger
+ * reservation, while the title commits pages in them. */
+static HRESULT STDMETHODCALLTYPE device_OpenExistingHeapFromAddress1(ID3D12Device10 *This, const void *address, SIZE_T size,
+                                                                     REFIID riid, void **out) {
+    if (!out) return E_POINTER;
+    *out = NULL;
+    if (!address || ((ULONG_PTR)address & 0xffff) || !size || (size & 0xffff) || size > (4ull << 30)) {
+        d3d12_log("[madeira-d3d12] OpenExistingHeapFromAddress1(%p, %llu): not 64 KB aligned or over 4 GB, refused\n",
+                  address, (unsigned long long)size);
+        return E_INVALIDARG;
+    }
+    return mad_open_ext_heap(This, address, size, riid, out);
+}
+static HRESULT mad_open_ext_heap(ID3D12Device10 *This, const void *address, SIZE_T size, REFIID riid, void **out) {
+    struct mad_memheap *h;
+    HRESULT hr;
+    h = calloc(1, sizeof *h);
+    if (!h) return E_OUTOFMEMORY;
+    h->vtbl = &g_memheap_vtbl; h->refs = 1; h->iid = &IID_ID3D12Heap; h->name = "Heap";
+    h->serial = (unsigned)InterlockedIncrement(&g_heap_serial);
+    h->device = (struct mad_device *)This;
+    h->ext_mem = (void *)address;
+    {   /* one read-write alias for every buffer placed in it (write-watched or reserved pages) */
+        struct madeira_alias al; struct madeira_ctl_args a;
+        memset(&al, 0, sizeof al); memset(&a, 0, sizeof a);
+        al.addr = (UINT64)(ULONG_PTR)address; al.len = size;
+        a.op = 34; a.ptr = (UINT64)(ULONG_PTR)&al; MadeiraCtl(&a);
+        if (a.ret && al.alias) h->ext_alias = (void *)(ULONG_PTR)al.alias;
+        else d3d12_log("[madeira-d3d12] heap at %p: no alias of its %llu MB, each placed buffer gets its own\n", address, (unsigned long long)(size >> 20));
+    }
+    h->desc.SizeInBytes = size;
+    h->desc.Properties.Type = D3D12_HEAP_TYPE_CUSTOM;
+    h->desc.Properties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
+    h->desc.Properties.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
+    h->desc.Properties.CreationNodeMask = h->desc.Properties.VisibleNodeMask = 1;
+    h->desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    h->desc.Flags = D3D12_HEAP_FLAG_SHARED | D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER;
+    d3d12_log("[madeira-d3d12] OpenExistingHeapFromAddress(%p): heap%u of %llu MB, the application's memory\n",
+              address, h->serial, (unsigned long long)(size >> 20));
+    hr = memheap_QI((ID3D12Heap *)h, riid, out);
+    memheap_Release((ID3D12Heap *)h);
+    return hr;
+}
 
 /* ---- root signature, pipeline state, descriptor heap --------------------- */
 static ID3D12RootSignatureVtbl g_rootsig_vtbl;
@@ -15483,6 +18492,10 @@ static ULONG STDMETHODCALLTYPE pso_Release(ID3D12PipelineState *T) {
         if (p->si_lib) NSObject_release(p->si_lib);   /* ml927 */
         if (p->gs_lib) NSObject_release(p->gs_lib);
         if (p->hs_lib) NSObject_release(p->hs_lib);   /* DXIL tessellation */
+        if (p->ms_fn) NSObject_release(p->ms_fn);     /* mesh shaders */
+        if (p->ms_lib) NSObject_release(p->ms_lib);
+        if (p->as_fn) NSObject_release(p->as_fn);
+        if (p->as_lib) NSObject_release(p->as_lib);
         if (p->dsso) NSObject_release(p->dsso);
         if (p->cps) NSObject_release(p->cps);
         free(p->air);   /* ml1010 */
@@ -15534,6 +18547,8 @@ static UINT32 rs_vis(D3D12_SHADER_VISIBILITY v) {
     case D3D12_SHADER_VISIBILITY_DOMAIN:   return MADEIRA_IR_VIS_DOMAIN;
     case D3D12_SHADER_VISIBILITY_GEOMETRY: return MADEIRA_IR_VIS_GEOMETRY;
     case D3D12_SHADER_VISIBILITY_PIXEL:    return MADEIRA_IR_VIS_PIXEL;
+    case D3D12_SHADER_VISIBILITY_AMPLIFICATION: return MADEIRA_IR_VIS_AMPLIFICATION;
+    case D3D12_SHADER_VISIBILITY_MESH:     return MADEIRA_IR_VIS_MESH;
     default:                               return MADEIRA_IR_VIS_ALL;
     }
 }
@@ -15591,6 +18606,8 @@ static HRESULT device_CreateRootSignature_impl(ID3D12Device *This, UINT node,
         return E_NOTIMPL;
     }
     UINT32 soff = rs_rd(p, n, 16, &bad);
+    UINT32 rflags = rs_rd(p, n, 20, &bad);
+    if (bad) { d3d12_log("[madeira-d3d12] CreateRootSignature: truncated RTS0 flags\n"); return E_INVALIDARG; }
     if (nsampler > 32) {
         d3d12_log("[madeira-d3d12] CreateRootSignature: %u static samplers exceeds the 32 this build handles\n", nsampler);
         return E_NOTIMPL;
@@ -15632,6 +18649,7 @@ static HRESULT device_CreateRootSignature_impl(ID3D12Device *This, UINT node,
     r->vtbl = &g_rootsig_vtbl; r->refs = 1; r->iid = &IID_ID3D12RootSignature; r->name = "RootSignature";
     r->ranges = total_ranges ? (struct madeira_ir_root_range *)((char *)r + sizeof *r) : NULL;
     r->nparams = nparam;
+    r->flags = rflags;
     {   /* ml1009: how big real signatures actually are, so the bound above is
          * evidence-based rather than folklore. */
         static UINT32 seen_max;
@@ -15658,7 +18676,8 @@ static HRESULT device_CreateRootSignature_impl(ID3D12Device *This, UINT node,
         memcpy(&ss->min_lod, &w[8], 4); memcpy(&ss->max_lod, &w[9], 4);
         ss->shader_register = w[10]; ss->register_space = w[11];
         ss->visibility = w[12] == 1 ? MADEIRA_IR_VIS_VERTEX : w[12] == 2 ? MADEIRA_IR_VIS_HULL : w[12] == 3 ? MADEIRA_IR_VIS_DOMAIN
-                       : w[12] == 4 ? MADEIRA_IR_VIS_GEOMETRY : w[12] == 5 ? MADEIRA_IR_VIS_PIXEL : MADEIRA_IR_VIS_ALL;
+                       : w[12] == 4 ? MADEIRA_IR_VIS_GEOMETRY : w[12] == 5 ? MADEIRA_IR_VIS_PIXEL
+                       : w[12] == 6 ? MADEIRA_IR_VIS_AMPLIFICATION : w[12] == 7 ? MADEIRA_IR_VIS_MESH : MADEIRA_IR_VIS_ALL;
     }
 
     if (nsampler) {   /* ml923: the sampler descriptors the converter's implicit table slot points at */
@@ -16376,6 +19395,15 @@ static void STDMETHODCALLTYPE device_CreateShaderResourceView(ID3D12Device *This
     struct mad_descriptor *e = (struct mad_descriptor *)h.ptr;
     if (!e) return;
     if (g_sd_state > 0) mad_dg_write(e, 1, "CreateShaderResourceView");   /* madeira-bcd: desc-guard */
+    if (desc && desc->ViewDimension == D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE) {
+        /* MSC 4.0.1 IRDescriptorTableSetAccelerationStructure: gpuVA points to the
+         * 64-byte IRRaytracingAccelerationStructureGPUHeader at the start of the TLAS buffer. */
+        e->gpu_va = desc->RaytracingAccelerationStructure.Location;
+        e->texture_view_id = 0;
+        e->metadata = 0;
+        InterlockedIncrement(&g_rt_srvs);
+        return;
+    }
     if (!r) { memset(e, 0, sizeof *e); return; }                                /* a null view */
     if (r->buffer) {
         UINT64 stride = 4, first = 0, num = r->size / 4;
@@ -16625,6 +19653,33 @@ static void STDMETHODCALLTYPE device_CreateSampler(ID3D12Device *This,
      * milestone does not have. */
     mad_note_sampler(d, smp);
 }
+/* ID3D12Device11::CreateSampler2: D3D12_SAMPLER_DESC plus flags. A UINT border colour
+ * becomes the float one (border colours are 0 or 1 per channel in practice). */
+static void STDMETHODCALLTYPE device_CreateSampler2(ID3D12Device10 *This, const struct mad_sampler_desc2 *d2,
+                                                   D3D12_CPU_DESCRIPTOR_HANDLE h) {
+    D3D12_SAMPLER_DESC d;
+    int k;
+    if (!d2) return;
+    memset(&d, 0, sizeof d);
+    d.Filter = d2->Filter; d.AddressU = d2->AddressU; d.AddressV = d2->AddressV; d.AddressW = d2->AddressW;
+    d.MipLODBias = d2->MipLODBias; d.MaxAnisotropy = d2->MaxAnisotropy; d.ComparisonFunc = d2->ComparisonFunc;
+    for (k = 0; k < 4; k++)
+        d.BorderColor[k] = (d2->Flags & 0x1) ? (FLOAT)d2->UintBorderColor[k] : d2->FloatBorderColor[k];
+    d.MinLOD = d2->MinLOD; d.MaxLOD = d2->MaxLOD;
+    if (d2->Flags & 0x2) {
+        static LONG said;
+        if (InterlockedIncrement(&said) <= 4) d3d12_log("[madeira-d3d12] CreateSampler2: non-normalized coordinates asked, sampled normalized\n");
+    }
+    device_CreateSampler((ID3D12Device *)This, &d, h);
+}
+/* ID3D12Device12::GetResourceAllocationInfo3: castable formats on top of Info2, which
+ * answers it (the castable list does not change a size here). */
+static D3D12_RESOURCE_ALLOCATION_INFO *STDMETHODCALLTYPE device_GetResourceAllocationInfo3(ID3D12Device10 *This,
+        D3D12_RESOURCE_ALLOCATION_INFO *ret, UINT mask, UINT n, const D3D12_RESOURCE_DESC1 *descs, const UINT32 *ncast,
+        const DXGI_FORMAT *const *cast, D3D12_RESOURCE_ALLOCATION_INFO1 *info1) {
+    (void)ncast; (void)cast;
+    return This->lpVtbl->GetResourceAllocationInfo2(This, ret, mask, n, descs, info1);
+}
 
 /* ---- pipeline state -------------------------------------------------------
  *
@@ -16652,14 +19707,16 @@ static void STDMETHODCALLTYPE device_CreateSampler(ID3D12Device *This,
 #define MAD_IR_FAMILY_APPLE7  1007
 #define MAD_IR_FAMILY_APPLE8  1008
 #define MAD_IR_FAMILY_APPLE9  1009
+#define MAD_IR_FAMILY_APPLE10 1010
 #define MAD_IR_FAMILY_METAL3  5001
 
 /* Read from winemetal.h's WMTGPUFamily. These are a DIFFERENT numbering from
  * the converter's above, which is exactly why both are written out here. */
-#define MAD_MTL_FAMILY_APPLE7 1007
-#define MAD_MTL_FAMILY_APPLE8 1008
-#define MAD_MTL_FAMILY_APPLE9 1009
-#define MAD_MTL_FAMILY_MAC2   2002
+#define MAD_MTL_FAMILY_APPLE7  1007
+#define MAD_MTL_FAMILY_APPLE8  1008
+#define MAD_MTL_FAMILY_APPLE9  1009
+#define MAD_MTL_FAMILY_APPLE10 1010
+#define MAD_MTL_FAMILY_MAC2    2002
 
 /* One conversion target, decided ONCE from the device that will actually run
  * the shaders, then reused. The previous build compiled for both platforms and
@@ -16667,6 +19724,7 @@ static void STDMETHODCALLTYPE device_CreateSampler(ID3D12Device *This,
  * was live and would silently pick the wrong one the moment both loaded. */
 struct mad_target {
     int resolved;
+    int apple10;
     uint32_t os;          /* madeira_ir_os */
     uint32_t family;      /* IRGPUFamily */
     char os_version[16];
@@ -16709,6 +19767,15 @@ static void mad_resolve_target(struct mad_device *d) {
          * Nanite compute shader failed on the device and UE treated the failed
          * PSO as fatal. Every device this runtime targets runs iOS 26+. */
         snprintf(g_target.os_version, sizeof g_target.os_version, "18.0");
+        g_target.apple10 = MTLDevice_supportsFamily(d->mtl_device, MAD_MTL_FAMILY_APPLE10);
+        /* madeira-bcd (thebcd69/bcd-games, commit c3e6e1bb / build 646, The Last of Us Part I):
+         * dxil-target-latest (default 0): target Apple10 / iOS 26.0 when opted in. */
+        if (mad_cfg_int_pe("dxil-target-latest", 0)) {
+            if (g_target.apple10) g_target.family = MAD_IR_FAMILY_APPLE10;
+            snprintf(g_target.os_version, sizeof g_target.os_version, "26.0");
+            d3d12_log("[madeira-d3d12] dxil-target-latest = 1: shaders are converted for family %u and iOS %s (device reports apple10=%d)\n",
+                      g_target.family, g_target.os_version, g_target.apple10);
+        }
     }
     g_target.resolved = 1;
     d3d12_log("[madeira-d3d12] conversion target: %s, family %u, min %s "
@@ -16796,6 +19863,12 @@ struct mad_convert_opts {
      * library is not entered in the shared-library table, so the pipeline can
      * drop it (mad_lzlib_drop). */
     struct mad_lzkey { UINT64 key[2]; int ok; } *lz;
+    UINT *payload_out;                 /* mesh shaders: an amplification (or mesh) stage's payload bytes */
+    UINT compat_override;              /* 0 = config default; 1 = relaxed MSC; 2 = minimal (ForceTextureArray only) */
+    UINT target_latest;                /* 1 = target Apple10 / iOS 26.0 for AGX RegAlloc crash fallback */
+    unsigned char **mtlb_out;          /* larp28: if mtlb_only=1, receives malloc'd raw MTLB bytes (no MTLLibrary built) */
+    SIZE_T *mtlb_len_out;
+    int mtlb_only;
 };
 static obj_handle_t mad_convert_stage_opts(struct mad_device *d, struct mad_rootsig *rs,
                                       const void *dxil, SIZE_T dxil_len, const char *entry,
@@ -16904,6 +19977,7 @@ static void mad_sc_key(const struct madeira_ir_convert_args *a, UINT64 key[2]) {
     mad_sc_feed_u64(&h, ((UINT64)a->gs_stage << 32) | a->gs_strip);
     mad_sc_feed_blob(&h, a->gs_bytecode, a->gs_bytecode_len);
     mad_sc_feed_u64(&h, ((UINT64)(a->out_air_ranges != 0) << 1) | (a->out_air_ranges2 != 0));
+    if (a->compat_override) mad_sc_feed_u64(&h, 0x4d434f5600000000ull | (UINT64)a->compat_override);
     key[0] = h.a; key[1] = h.b;
 }
 
@@ -17014,9 +20088,33 @@ static void mad_pso_archive_init(void) {
     per_build = (n && n < sizeof v && v[0] == '1') || !rt;
     n = per_build ? 0 : GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
     if (n && n < MAX_PATH - 112) {
-        _snwprintf(dir, MAX_PATH, L"%ls\\Madeira\\PipelineArchive", base);
-        CreateDirectoryW(dir, NULL);
-        _snwprintf(dir, MAX_PATH, L"%ls\\Madeira\\PipelineArchive\\%ls-%016llx", base, rt + 1, (unsigned long long)h.a);
+        WCHAR root[MAX_PATH], pat[MAX_PATH], keep[128];
+        WIN32_FIND_DATAW fd; HANDLE fh; int pruned = 0;
+        _snwprintf(root, MAX_PATH, L"%ls\\Madeira\\PipelineArchive", base);
+        CreateDirectoryW(root, NULL);
+#ifdef MAD_SC_CONVERTER_ID
+        _snwprintf(keep, 128, L"%hs-%ls-%016llx", MAD_SC_CONVERTER_ID, rt + 1, (unsigned long long)h.a);
+#else
+        _snwprintf(keep, 128, L"%ls-%016llx", rt + 1, (unsigned long long)h.a);
+#endif
+        _snwprintf(dir, MAX_PATH, L"%ls\\%ls", root, keep);
+        /* Prune older converter/switch archive folders so stale 500+ MB Metal binary archives don't linger in RAM/disk. */
+        _snwprintf(pat, MAX_PATH, L"%ls\\*", root);
+        fh = FindFirstFileW(pat, &fd);
+        if (fh != INVALID_HANDLE_VALUE) {
+            do {
+                if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+                if (!wcscmp(fd.cFileName, keep)) continue;
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                    WCHAR old[MAX_PATH];
+                    _snwprintf(old, MAX_PATH, L"%ls\\%ls", root, fd.cFileName);
+                    mad_sc_rmtree(old);
+                    pruned++;
+                }
+            } while (FindNextFileW(fh, &fd));
+            FindClose(fh);
+            if (pruned) d3d12_log("[madeira-d3d12] pso-archive: pruned %d stale archive folder(s)\n", pruned);
+        }
     } else {
         _snwprintf(dir, MAX_PATH, L"%ls\\pso-archive-%016llx", g_sc_dir, (unsigned long long)h.a);
     }
@@ -17665,6 +20763,8 @@ static UINT32 mad_dxil_stage_vis(const unsigned char *b, SIZE_T n, const char **
     case 3: *stage = "HS"; return MADEIRA_IR_VIS_HULL;
     case 4: *stage = "DS"; return MADEIRA_IR_VIS_DOMAIN;
     case 5: *stage = "CS"; return MADEIRA_IR_VIS_ALL;
+    case 13: *stage = "MS"; return MADEIRA_IR_VIS_MESH;
+    case 14: *stage = "AS"; return MADEIRA_IR_VIS_AMPLIFICATION;
     default: return MADEIRA_IR_VIS_ALL;
     }
 }
@@ -17961,7 +21061,7 @@ static int mad_lzlib_stage(struct mad_pso *p, const UINT64 key[2], const char *n
     InterlockedExchangeAdd64(&g_lib_bytes, (LONG64)h.ret_len); InterlockedIncrement(&g_lib_count);   /* ml1060 */
     fn = MTLLibrary_newFunction(lib, name);
     if (!fn) { NSObject_release(lib); return 0; }
-    mad_libshare_add(k0, k1, lib, fn);
+    /* Never pin restored lazy libraries permanently in mad_libshare; every pipeline releases its libraries once built. */
     *lib_out = lib; *fn_out = fn;
     return 1;
 }
@@ -18098,9 +21198,15 @@ static void mad_fill_convert_inputs(struct madeira_ir_convert_args *a, struct ma
     a->num_params = rs ? rs->nparams : 0;
     a->ranges = (uint64_t)(uintptr_t)(rs ? rs->ranges : NULL);
     a->num_ranges = rs ? rs->nranges : 0;
+    a->root_flags = rs ? (uint64_t)rs->flags : 0;
     a->target_os = g_target.os;
     a->gpu_family = g_target.family;
     a->os_version = (uint64_t)(uintptr_t)g_target.os_version;
+    if (o && o->compat_override) a->compat_override = o->compat_override;
+    if (o && o->target_latest && g_target.os == MADEIRA_IR_OS_IOS) {
+        if (g_target.apple10) a->gpu_family = MAD_IR_FAMILY_APPLE10;
+        a->os_version = (uint64_t)(uintptr_t)"26.0";
+    }
     a->samplers = (uint64_t)(uintptr_t)(rs ? rs->samplers : NULL);
     a->num_samplers = rs ? rs->nsamplers : 0;
     if (o) { a->gs_emulation = o->gs_emulation ? 1u : 0u; a->input_topology = o->topology; a->layout = (uint64_t)(uintptr_t)o->layout; }   /* ml927 */
@@ -18308,6 +21414,7 @@ again:
     if (o) {   /* ml927 */
         if (o->vs_output_size) *o->vs_output_size = a.ret_vs_output_size;
         if (o->gs_max_prims) *o->gs_max_prims = a.ret_gs_max_prims;
+        if (o->payload_out) *o->payload_out = a.ret_gs_payload;
         if (o->lib2_out) {
             *o->lib2_out = 0;
             if (a.ret_len2 && a.ret_len2 <= cap2 && buf2) {
@@ -18339,6 +21446,12 @@ again:
             t->ds_prims_per_mesh_tg = a.ret_ds_prims_per_mesh_tg; t->ds_input_cps = a.ret_ds_input_cps;
             t->ds_input_cp_size = a.ret_ds_input_cp_size; t->ds_patch_const_size = a.ret_ds_patch_const_size;
         }
+    }
+    if (o && o->mtlb_only && o->mtlb_out && o->mtlb_len_out) {
+        *o->mtlb_out = buf;
+        *o->mtlb_len_out = (SIZE_T)a.ret_len;
+        if (o->name_out && o->name_cap) snprintf(o->name_out, o->name_cap, "%s", name);
+        return (obj_handle_t)1;
     }
     obj_handle_t fn = 0, err = 0, lib = 0;
     UINT64 share_k0, share_k1;
@@ -18840,6 +21953,54 @@ fail:
     return 0;
 }
 
+/* D3D12 MESH SHADERS. Metal has mesh pipelines on Apple7-family GPUs (A14 and
+ * newer) and on Apple silicon Macs, and Apple's converter compiles a DXIL mesh
+ * shader to a Metal mesh function and an amplification shader to an object
+ * function. OPT-IN while it is new: madeira.cfg (or a game's settings)
+ * mesh-shaders = 1 reports mesh shader tier 1 and builds mesh pipelines; without
+ * the line nothing changes (MeshShaderTier 0, mesh pipelines refused). Opt-in
+ * because the answer changes what engines do: Unreal Engine 5 moves Nanite's
+ * hardware rasterisation to mesh shaders when a GPU reports them. */
+static int mad_mesh_on(struct mad_device *d) {
+    static volatile LONG on = -1;
+    if (on < 0) {
+        LONG want = mad_cfg_int_pe("mesh-shaders", 0) ? 1 : 0, can = 0;
+        if (!d || !d->mtl_device) return 0;   /* asked before a device exists: decided at the next call */
+        can = MTLDevice_supportsFamily(d->mtl_device, MAD_MTL_FAMILY_APPLE7) ||
+              MTLDevice_supportsFamily(d->mtl_device, MAD_MTL_FAMILY_MAC2);
+        if (InterlockedCompareExchange(&on, want && can, -1) == -1)
+            d3d12_log("[madeira-d3d12] mesh shaders: %s (madeira.cfg mesh-shaders = %ld; the GPU %s Metal mesh pipelines)\n",
+                      want && can ? "on" : "off", (long)want, can ? "has" : "lacks");
+    }
+    return on > 0;
+}
+/* The mesh and amplification stages of a mesh pipeline. Both are DXIL (shader
+ * model 6.5 and newer), so only the Metal Shader Converter ever sees them. */
+static void mad_mesh_convert(struct mad_device *d, struct mad_rootsig *rs, struct mad_pso *p,
+                             const D3D12_SHADER_BYTECODE *ms, const D3D12_SHADER_BYTECODE *as) {
+    struct madeira_ir_loc locs[MAD_LOC_MAX]; unsigned nl = 0;
+    struct mad_convert_opts o;
+    struct mad_lzkey lz_dummy;
+    int no_share = mad_lzlib_on();
+    p->mesh = 1;
+    p->backend = MADEIRA_IR_BACKEND_MSC;
+    if (as && as->pShaderBytecode && as->BytecodeLength) {
+        memset(&o, 0, sizeof o); memset(&lz_dummy, 0, sizeof lz_dummy);
+        o.name_out = p->as_name; o.name_cap = sizeof p->as_name; o.payload_out = &p->as_payload;
+        if (no_share) o.lz = &lz_dummy;
+        p->as_fn = mad_convert_stage_opts(d, rs, as->pShaderBytecode, as->BytecodeLength, NULL, &p->as_lib, "AS",
+                                          NULL, 0, NULL, p->as_tg, locs, &nl, &o);
+        if (p->as_fn) { p->has_as = 1; mad_apply_reflected_layout(p, rs, locs, nl, "AS"); }
+    }
+    nl = 0;
+    memset(&o, 0, sizeof o); memset(&lz_dummy, 0, sizeof lz_dummy);
+    o.name_out = p->ms_name; o.name_cap = sizeof p->ms_name;
+    if (no_share) o.lz = &lz_dummy;
+    p->ms_fn = mad_convert_stage_opts(d, rs, ms->pShaderBytecode, ms->BytecodeLength, NULL, &p->ms_lib, "MS",
+                                      NULL, 0, NULL, p->ms_tg, locs, &nl, &o);
+    if (p->ms_fn) mad_apply_reflected_layout(p, rs, locs, nl, "MS");
+    snprintf(p->vs_name, sizeof p->vs_name, "%s", p->ms_name);   /* the draw dump and fault reports name a pipeline by vs_name */
+}
 /* DXIL TESSELLATION through the Metal Shader Converter's own emulation
  * (IRRuntimeNewGeometryTessellationEmulationPipeline): the vertex shader
  * becomes the object function with tessellation on, the hull shader two
@@ -18982,19 +22143,23 @@ static void mad_dtess_convert(struct mad_device *d, struct mad_rootsig *rs, stru
 }
 
 static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
-        const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc, REFIID riid, void **out);
+        const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc, const D3D12_SHADER_BYTECODE *ms, const D3D12_SHADER_BYTECODE *as,
+        REFIID riid, void **out);
 static HRESULT STDMETHODCALLTYPE device_CreateGraphicsPipelineState(ID3D12Device *This,
         const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc, REFIID riid, void **out) {   /* madeira-bcd: timed */
+    obj_handle_t pool = NSAutoreleasePool_alloc_init();
     LONG64 t0 = mad_qpc();
-    HRESULT hr = device_CreateGraphicsPipelineState_impl(This, desc, riid, out);
+    HRESULT hr = device_CreateGraphicsPipelineState_impl(This, desc, NULL, NULL, riid, out);
     LONG n;
+    if (pool) NSObject_release(pool);
     InterlockedExchangeAdd64(&g_pt_gfx, mad_qpc() - t0);
     n = InterlockedIncrement(&g_pn_gfx);
     if ((n % 2000) == 0) mad_pso_time_report("every 2000 graphics pipelines");
     return hr;
 }
 static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
-        const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc, REFIID riid, void **out) {
+        const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc, const D3D12_SHADER_BYTECODE *ms, const D3D12_SHADER_BYTECODE *as,
+        REFIID riid, void **out) {
     struct mad_device *d = (struct mad_device *)This;
     struct mad_rootsig *rs;
     struct mad_pso *p;
@@ -19009,10 +22174,11 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
     int lz_on;
     HRESULT hr;
     if (!desc || !out) return E_INVALIDARG;
-    if (!desc->VS.pShaderBytecode) { d3d12_log("[madeira-d3d12] pipeline has no vertex shader\n"); return E_INVALIDARG; }
+    if (ms && (!ms->pShaderBytecode || !ms->BytecodeLength)) ms = NULL;
+    if (!ms && !desc->VS.pShaderBytecode) { d3d12_log("[madeira-d3d12] pipeline has no vertex shader\n"); return E_INVALIDARG; }
     memset(&lzv, 0, sizeof lzv); memset(&lzp, 0, sizeof lzp);
     lz_on = mad_lzlib_on() && mad_pso_lazy_on() && !desc->GS.pShaderBytecode && !desc->HS.pShaderBytecode &&
-            !desc->DS.pShaderBytecode;   /* a plain pipeline: built at its first draw */
+            !desc->DS.pShaderBytecode && !ms;   /* a plain pipeline: built at its first draw */
     if (desc->GS.pShaderBytecode || desc->HS.pShaderBytecode || desc->DS.pShaderBytecode) {   /* ml926: stages this runtime cannot run yet */
         static unsigned said; if (said++ < 12)
             d3d12_log("[madeira-d3d12] pipeline carries %s%s%s (%u/%u/%u bytes) which this runtime DROPS; VS %u B, PS %u B\n",
@@ -19026,7 +22192,19 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
     p = calloc(1, sizeof *p);
     if (!p) return E_OUTOFMEMORY;
     p->vtbl = &g_pso_vtbl; p->refs = 1; p->iid = &IID_ID3D12PipelineState; p->name = "PipelineState";
-    p->born_present = g_presents_now; p->born_tick = GetTickCount();   /* madeira-bcd: pso-first-use */
+    p->born_present = g_presents_now; p->born_tick = mad_tick_ms();   /* madeira-bcd: pso-first-use */
+    if (mad_hg_on()) {   /* 2026-12-05 gpu-hang-guard: the pipeline's id, from every stage it carries */
+        UINT64 h = 0xcbf29ce484222325ull;
+        h = mad_hg_fold(h, desc->VS.pShaderBytecode, desc->VS.BytecodeLength);
+        h = mad_hg_fold(h, desc->PS.pShaderBytecode, desc->PS.BytecodeLength);
+        h = mad_hg_fold(h, desc->GS.pShaderBytecode, desc->GS.BytecodeLength);
+        h = mad_hg_fold(h, desc->HS.pShaderBytecode, desc->HS.BytecodeLength);
+        h = mad_hg_fold(h, desc->DS.pShaderBytecode, desc->DS.BytecodeLength);
+        if (ms) h = mad_hg_fold(h, ms->pShaderBytecode, ms->BytecodeLength);
+        if (as) h = mad_hg_fold(h, as->pShaderBytecode, as->BytecodeLength);
+        p->hg_id = h;
+        mad_hg_mark(p);
+    }
     if (mad_skin_on()) {   /* madeira-bcd skin-check: the vertex shader's bytecode, by hash */
         p->vs_hash = mad_fnv64(desc->VS.pShaderBytecode, desc->VS.BytecodeLength);
         mad_skin_layout(p, &desc->InputLayout);   /* skin-check-trace: an integer input keeps the bytecode past the shared store */
@@ -19075,7 +22253,8 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
                 nvsin = 0; nl = 0;
             } }
         }
-        if (!p->gs_emu) {
+        if (ms) mad_mesh_convert(d, rs, p, ms, as);   /* a mesh pipeline: no vertex stage */
+        else if (!p->gs_emu) {
         /* ml1011: the ordinary vertex path now supplies the input layout too, so
          * a DXBC-backend vertex shader fetches vertices itself instead of
          * declaring stage_in attributes Metal has no descriptor for. */
@@ -19124,7 +22303,7 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
             memset(&op, 0, sizeof op); op.name_out = p->ps_name; op.name_cap = sizeof p->ps_name;   /* ml927b: per-call name */
             memset(&air_ps, 0, sizeof air_ps);
             op.air = &air_ps;   /* ml1011 */
-            if (lz_on) op.lz = &lzp;   /* madeira-bcd pso-lazy-libs */
+            if (lz_on || (ms && mad_lzlib_on())) op.lz = &lzp;   /* madeira-bcd pso-lazy-libs */
             {   /* ml1023: what the pixel stage must be compiled against. */
                 UINT k, flags = 0, unorm = 0;
                 const D3D12_RENDER_TARGET_BLEND_DESC *b0 = &desc->BlendState.RenderTarget[0];
@@ -19149,7 +22328,7 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
                  * would zero-fill inputs the real producer does write -- wrong by
                  * construction. Those pipelines keep the old behaviour. */
                 if (!desc->GS.pShaderBytecode && !desc->DS.pShaderBytecode &&
-                    !desc->HS.pShaderBytecode) {
+                    !desc->HS.pShaderBytecode && !ms) {   /* a mesh pipeline's pixel stage is fed by its mesh shader */
                     op.vs_bc = desc->VS.pShaderBytecode;
                     op.vs_bc_len = desc->VS.BytecodeLength;
                 } else {
@@ -19215,7 +22394,15 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
         mad_dxil_dump_one("gs", en, desc->GS.pShaderBytecode, desc->GS.BytecodeLength);
         mad_dxil_dump_one("ps", en, desc->PS.pShaderBytecode, desc->PS.BytecodeLength);
     }
-    if (!p->vs_fn || (desc->PS.pShaderBytecode && !p->ps_fn)) {
+    if ((ms ? (!p->ms_fn || (as && as->pShaderBytecode && as->BytecodeLength && !p->as_fn)) : !p->vs_fn) ||
+        (desc->PS.pShaderBytecode && !p->ps_fn)) {
+        if (ms) {
+            static unsigned said_ms;
+            if (said_ms++ < 16)
+                d3d12_log("[madeira-d3d12] mesh pipeline: a stage did not convert (ms '%s' %s, as %s, ps %s)\n", p->ms_name,
+                          p->ms_fn ? "ok" : "FAILED", !as || !as->pShaderBytecode ? "none" : p->as_fn ? "ok" : "FAILED",
+                          !desc->PS.pShaderBytecode ? "none" : p->ps_fn ? "ok" : "FAILED");
+        }
         /* madeira-bcd pso-placeholder (madeira.cfg or the game's own file, off by
          * default): the ml1138 placeholder rule for a vertex or pixel stage the
          * converter refused -- the pipeline exists, has no Metal pipeline, and its
@@ -19382,7 +22569,18 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
             ge.max_tessellation_factor = p->dt.max_factor; ge.tessellation = 1;
             ge.gs_max_input_primitives = p->dt.mesh_prims;
         }
-        p->rps = MTLDevice_newGeometryEmulationPipelineState(d->mtl_device, &mp, &ge, &err);
+        {
+            unsigned tries;
+            for (tries = 0; tries < 2; tries++) {
+                err = 0;
+                mad_mtl_compile_enter_fg();
+                p->rps = MTLDevice_newGeometryEmulationPipelineState(d->mtl_device, &mp, &ge, &err);
+                mad_mtl_compile_leave();
+                if (p->rps || !err || !mad_nserror_is_xpc(err)) break;
+                mad_log_nserror("geometry-emulation pipeline (xpc retry)", err);
+                Sleep(300);
+            }
+        }
         if (err) mad_log_nserror("geometry-emulation pipeline", err);
         { static unsigned said; if (said++ < 8) d3d12_log("[madeira-d3d12] geometry pipeline %s: vs '%s' gs '%s' ps '%s' (vertex %u B, %u prims/tg, %u targets)\n",
                                                         p->rps ? "created" : "FAILED", ge.vertex_function, ge.geometry_function, ge.fragment_function,
@@ -19399,16 +22597,359 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
      * pipeline the game cannot create is a material it never draws. Only a
      * patch-list draw can use such a pipeline, and those go through the mesh
      * pipelines below. */
-    if (!p->gs_emu && !p->has_tess) {
+    if (p->mesh) {   /* D3D12 mesh shaders -> a Metal mesh pipeline */
+        struct WMTMeshRenderPipelineInfo mp; obj_handle_t err = 0;
+        static unsigned said_mp; static volatile LONG n_mp, n_mp_bad, n_mp_rescued, n_mp_fb[6];
+        UINT64 mkey = 0;
+        int cached_out = 0;
+        memset(&mp, 0, sizeof mp);
+        memcpy(mp.colors, rp.colors, sizeof mp.colors);
+        mp.alpha_to_coverage_enabled = rp.alpha_to_coverage_enabled;
+        mp.rasterization_enabled = rp.rasterization_enabled;
+        mp.raster_sample_count = rp.raster_sample_count;
+        mp.depth_pixel_format = rp.depth_pixel_format; mp.stencil_pixel_format = rp.stencil_pixel_format;
+        mp.object_function = p->as_fn; mp.mesh_function = p->ms_fn; mp.fragment_function = p->ps_fn;
+        mp.payload_memory_length = p->as_fn ? (uint16_t)(p->as_payload > 16384 ? 16384 : p->as_payload) : 0;
+        if (ms && ms->pShaderBytecode && ms->BytecodeLength) {
+            mkey = mad_mesh_cache_key(desc, ms, as, mp.rasterization_enabled ? 1 : 0);
+            cached_out = mad_mesh_cache_get(mkey);
+        }
+        if (cached_out == -1) {
+            LONG sh = InterlockedIncrement(&g_mesh_cache_skip_hits);
+            if (sh <= 8 || (sh % 25) == 0)
+                d3d12_log("[madeira-d3d12] mesh-pso-cache: skipping known AGX-crash pipeline key=%016llx in 0 ms (%ld cache-fail skips)\n",
+                          (unsigned long long)mkey, (long)sh);
+        } else if (cached_out == 0) {
+            /* Fast path: check pso-archive without waiting behind an active compile. */
+            {
+                struct WMTMeshRenderPipelineInfo mp_arch = mp;
+                obj_handle_t aerr = 0;
+                mp_arch.fail_on_binary_archive_miss = 1;
+                p->rps = MTLDevice_newMeshRenderPipelineState(d->mtl_device, &mp_arch, &aerr);
+            }
+            if (!p->rps) {
+                err = 0;
+                mad_mtl_compile_enter_fg();
+                p->rps = MTLDevice_newMeshRenderPipelineState(d->mtl_device, &mp, &err);
+                mad_mtl_compile_leave();
+            }
+        }
+        /* larp28 (Mode 5): Apple Silicon enforces a 32768 B mesh output limit. MSC 4.0 beta 3
+         * splits packed DXIL float3+float rows into separate 16B-padded air.mesh_vertex_data
+         * slots and duplicates SV_ClipDistance / PS-unused varyings, pushing character G-buffer
+         * and prepass mesh shaders to 34816..38400 B. Pack MS+PS AIR varyings tightly into
+         * float4 buckets and strip unused varyings + trailing constant clip distances. */
+        if (!p->rps && cached_out != -1 &&
+            (cached_out == 5 || (err && mad_nserror_is_mesh_size(err))) &&
+            ms && ms->pShaderBytecode && ms->BytecodeLength) {
+            unsigned char *ms_mtlb = NULL, *ps_mtlb = NULL;
+            SIZE_T ms_mtlb_len = 0, ps_mtlb_len = 0;
+            char ms_ename[MADEIRA_IR_ENTRY_MAX], ps_ename[MADEIRA_IR_ENTRY_MAX];
+            struct mad_convert_opts mo, po;
+            UINT ps_flags_pk = 0, ps_unorm_pk = 0, pk;
+            const D3D12_RENDER_TARGET_BLEND_DESC *b0 = &desc->BlendState.RenderTarget[0];
+            UINT bf[4] = { b0->SrcBlend, b0->DestBlend, b0->SrcBlendAlpha, b0->DestBlendAlpha };
+            int has_ps = (desc->PS.pShaderBytecode != NULL && desc->PS.BytecodeLength != 0);
+            ms_ename[0] = 0; ps_ename[0] = 0;
+            for (pk = 0; pk < 4; pk++)
+                if (bf[pk] == D3D12_BLEND_SRC1_COLOR || bf[pk] == D3D12_BLEND_INV_SRC1_COLOR ||
+                    bf[pk] == D3D12_BLEND_SRC1_ALPHA || bf[pk] == D3D12_BLEND_INV_SRC1_ALPHA)
+                    ps_flags_pk |= MADEIRA_IR_PS_DUAL_SOURCE_BLEND;
+            if (desc->DSVFormat == DXGI_FORMAT_UNKNOWN) ps_flags_pk |= MADEIRA_IR_PS_DISABLE_DEPTH;
+            for (pk = 0; pk < desc->NumRenderTargets && pk < 8; pk++)
+                if (mad_format_is_unorm(desc->RTVFormats[pk])) ps_unorm_pk |= 1u << pk;
+            memset(&mo, 0, sizeof mo);
+            mo.mtlb_only = 1; mo.mtlb_out = &ms_mtlb; mo.mtlb_len_out = &ms_mtlb_len;
+            mo.name_out = ms_ename; mo.name_cap = sizeof ms_ename;
+            mad_convert_stage_opts(d, rs, ms->pShaderBytecode, ms->BytecodeLength, NULL, NULL, "MS(pack)",
+                                   NULL, 0, NULL, NULL, NULL, NULL, &mo);
+            if (has_ps && ms_mtlb && ms_mtlb_len) {
+                memset(&po, 0, sizeof po);
+                po.mtlb_only = 1; po.mtlb_out = &ps_mtlb; po.mtlb_len_out = &ps_mtlb_len;
+                po.name_out = ps_ename; po.name_cap = sizeof ps_ename;
+                po.ps_valid = 1; po.ps_sample_mask = desc->SampleMask ? desc->SampleMask : ~0u;
+                po.ps_flags = ps_flags_pk; po.ps_unorm_mask = ps_unorm_pk;
+                mad_convert_stage_opts(d, rs, desc->PS.pShaderBytecode, desc->PS.BytecodeLength, NULL, NULL, "PS(pack)",
+                                       NULL, 0, NULL, NULL, NULL, NULL, &po);
+            }
+            if (ms_mtlb && ms_mtlb_len && (!has_ps || (ps_mtlb && ps_mtlb_len))) {
+                SIZE_T ms_cap = ms_mtlb_len * 2 + 65536u;
+                SIZE_T ps_cap = has_ps ? (ps_mtlb_len * 2 + 65536u) : 0;
+                unsigned char *ms_pk = malloc(ms_cap);
+                unsigned char *ps_pk = has_ps ? malloc(ps_cap) : NULL;
+                if (ms_pk && (!has_ps || ps_pk)) {
+                    struct madeira_mesh_pack_args pa;
+                    struct madeira_ctl_args ctl;
+                    memset(&pa, 0, sizeof pa);
+                    pa.ms_in = (uint64_t)(uintptr_t)ms_mtlb; pa.ms_in_len = (uint64_t)ms_mtlb_len;
+                    pa.ps_in = has_ps ? (uint64_t)(uintptr_t)ps_mtlb : 0; pa.ps_in_len = (uint64_t)ps_mtlb_len;
+                    pa.ms_out = (uint64_t)(uintptr_t)ms_pk; pa.ms_out_cap = (uint64_t)ms_cap;
+                    pa.ps_out = (uint64_t)(uintptr_t)ps_pk; pa.ps_out_cap = (uint64_t)ps_cap;
+                    memset(&ctl, 0, sizeof ctl);
+                    ctl.op = 46; ctl.ptr = (uint64_t)(uintptr_t)&pa;
+                    MadeiraCtl(&ctl);
+                    if (pa.status == 2 && pa.ms_out_len && (!has_ps || pa.ps_out_len)) {
+                        free(ms_pk); free(ps_pk);
+                        ms_cap = (SIZE_T)pa.ms_out_len; ps_cap = has_ps ? (SIZE_T)pa.ps_out_len : 0;
+                        ms_pk = malloc(ms_cap); ps_pk = has_ps ? malloc(ps_cap) : NULL;
+                        if (ms_pk && (!has_ps || ps_pk)) {
+                            pa.ms_out = (uint64_t)(uintptr_t)ms_pk; pa.ms_out_cap = (uint64_t)ms_cap;
+                            pa.ps_out = (uint64_t)(uintptr_t)ps_pk; pa.ps_out_cap = (uint64_t)ps_cap;
+                            pa.status = 0; ctl.ret = 0;
+                            MadeiraCtl(&ctl);
+                        }
+                    }
+                    if (ctl.ret && pa.status == 1 && pa.ms_out_len) {
+                        obj_handle_t fms_lib = 0, fms_fn = 0, fps_lib = 0, fps_fn = 0, dd = 0, lerr = 0, ferr = 0;
+                        dd = DispatchData_alloc_init((uint64_t)(uintptr_t)ms_pk, pa.ms_out_len);
+                        if (dd) { fms_lib = MTLDevice_newLibrary(d->mtl_device, dd, &lerr); NSObject_release(dd); }
+                        if (lerr) mad_log_nserror("MS(pack) lib", lerr);
+                        if (fms_lib) fms_fn = MTLLibrary_newFunction(fms_lib, ms_ename[0] ? ms_ename : p->ms_name);
+                        if (has_ps && fms_fn && pa.ps_out_len) {
+                            lerr = 0;
+                            dd = DispatchData_alloc_init((uint64_t)(uintptr_t)ps_pk, pa.ps_out_len);
+                            if (dd) { fps_lib = MTLDevice_newLibrary(d->mtl_device, dd, &lerr); NSObject_release(dd); }
+                            if (lerr) mad_log_nserror("PS(pack) lib", lerr);
+                            if (fps_lib) fps_fn = MTLLibrary_newFunction(fps_lib, ps_ename[0] ? ps_ename : p->ps_name);
+                        }
+                        if (fms_fn && (!has_ps || fps_fn)) {
+                            struct WMTMeshRenderPipelineInfo fmp = mp;
+                            fmp.mesh_function = fms_fn;
+                            fmp.fragment_function = has_ps ? fps_fn : 0;
+                            {
+                                struct WMTMeshRenderPipelineInfo fmp_arch = fmp;
+                                obj_handle_t faerr = 0;
+                                fmp_arch.fail_on_binary_archive_miss = 1;
+                                p->rps = MTLDevice_newMeshRenderPipelineState(d->mtl_device, &fmp_arch, &faerr);
+                            }
+                            if (!p->rps) {
+                                mad_mtl_compile_enter_fg();
+                                p->rps = MTLDevice_newMeshRenderPipelineState(d->mtl_device, &fmp, &ferr);
+                                mad_mtl_compile_leave();
+                            }
+                        }
+                        if (p->rps) {
+                            LONG rn = InterlockedIncrement(&n_mp_rescued);
+                            InterlockedIncrement(&n_mp_fb[5]);
+                            p->mesh_fb_mode = 5;
+                            if (mkey && cached_out != 5) mad_mesh_cache_put(mkey, 5);
+                            if (p->ms_fn) NSObject_release(p->ms_fn);
+                            if (p->ms_lib) NSObject_release(p->ms_lib);
+                            if (p->ps_fn) NSObject_release(p->ps_fn);
+                            if (p->ps_lib) NSObject_release(p->ps_lib);
+                            p->ms_fn = fms_fn; p->ms_lib = fms_lib;
+                            p->ps_fn = fps_fn; p->ps_lib = fps_lib;
+                            err = 0;
+                            if (rn <= 32 || !(rn % 10))
+                                d3d12_log("[madeira-d3d12] mesh pipeline RESCUED from >32KB mesh size via AIR varying packer (mode 5%s: %s): "
+                                          "%u targets (%ld rescued: m1=%ld m2=%ld m3=%ld m4=%ld m5=%ld)\n",
+                                          cached_out == 5 ? " [cached]" : "", pa.note, desc->NumRenderTargets,
+                                          (long)rn, (long)n_mp_fb[1], (long)n_mp_fb[2], (long)n_mp_fb[3], (long)n_mp_fb[4], (long)n_mp_fb[5]);
+                        } else {
+                            d3d12_log("[madeira-d3d12] mesh AIR varying packer mode 5 failed (%s)\n", pa.note);
+                            if (fms_fn) NSObject_release(fms_fn);
+                            if (fms_lib) NSObject_release(fms_lib);
+                            if (fps_fn) NSObject_release(fps_fn);
+                            if (fps_lib) NSObject_release(fps_lib);
+                            if (ferr) err = ferr;
+                        }
+                    } else {
+                        d3d12_log("[madeira-d3d12] mesh AIR varying packer returned status=%d (%s)\n", pa.status, pa.note);
+                    }
+                }
+                free(ms_pk); free(ps_pk);
+            }
+            free(ms_mtlb); free(ps_mtlb);
+        }
+        /* AGXCompilerCore (iOS 27.2 / A20 Pro) deterministically SIGSEGVs at 0x0 inside
+         * llvm::RegAllocBase::allocatePhysRegs() for MeshProgramKey on some MS+PS pipelines
+         * (surfaced as AGXMetal Code=2 / XPC_ERROR_CONNECTION_INTERRUPTED). Retrying the
+         * identical AIR crashes every time; instead, re-convert with progressively leaner
+         * MSC compatibility flags and/or Apple10/iOS 26.0 target to change register pressure
+         * and AIR lowering. Persistent cache remembers mode=k rescues and fail outcomes. */
+        if (!p->rps && cached_out != -1 &&
+            ((cached_out >= 1 && cached_out <= 4) || (err && (mad_nserror_is_xpc(err) || mad_nserror_is_mesh_size(err)))) &&
+            ms && ms->pShaderBytecode && ms->BytecodeLength) {
+            static const struct { UINT compat; UINT latest; UINT tg_mult; UINT max_tg; UINT req_tg; } fb_modes[4] = {
+                { 1, 0, 0, 0, 0 },   /* Mode 1: relaxed MSC (matches existing archived rescues) */
+                { 3, 0, 0, 0, 0 },   /* Mode 2: relaxed MSC + Force4WideVaryings */
+                { 4, 0, 1, 1, 1 },   /* Mode 3: minimal MSC + Force4WideVaryings + TG hints */
+                { 4, 1, 1, 1, 1 },   /* Mode 4: minimal MSC + Force4WideVaryings + Apple10/iOS 26.0 + TG hints */
+            };
+            UINT ps_flags_fb = 0, ps_unorm_fb = 0, k, k_start = 0, k_end = (UINT)mad_mesh_fb_modes_max();
+            const D3D12_RENDER_TARGET_BLEND_DESC *b0 = &desc->BlendState.RenderTarget[0];
+            UINT bf[4] = { b0->SrcBlend, b0->DestBlend, b0->SrcBlendAlpha, b0->DestBlendAlpha };
+            if (cached_out >= 1 && cached_out <= 4) {
+                k_start = (UINT)(cached_out - 1);
+                k_end = k_start + 1;
+                InterlockedIncrement(&g_mesh_cache_fb_hits);
+            }
+            for (k = 0; k < 4; k++)
+                if (bf[k] == D3D12_BLEND_SRC1_COLOR || bf[k] == D3D12_BLEND_INV_SRC1_COLOR ||
+                    bf[k] == D3D12_BLEND_SRC1_ALPHA || bf[k] == D3D12_BLEND_INV_SRC1_ALPHA)
+                    ps_flags_fb |= MADEIRA_IR_PS_DUAL_SOURCE_BLEND;
+            if (desc->DSVFormat == DXGI_FORMAT_UNKNOWN) ps_flags_fb |= MADEIRA_IR_PS_DISABLE_DEPTH;
+            for (k = 0; k < desc->NumRenderTargets && k < 8; k++)
+                if (mad_format_is_unorm(desc->RTVFormats[k])) ps_unorm_fb |= 1u << k;
+            for (k = k_start; k < k_end && !p->rps; k++) {
+                obj_handle_t fas_lib = 0, fas_fn = 0, fms_lib = 0, fms_fn = 0, fps_lib = 0, fps_fn = 0;
+                struct mad_convert_opts fo; struct mad_lzkey lz_dummy;
+                struct WMTMeshRenderPipelineInfo fmp = mp;
+                obj_handle_t ferr = 0;
+                int ok_stages = 1;
+                if (as && as->pShaderBytecode && as->BytecodeLength) {
+                    memset(&fo, 0, sizeof fo); memset(&lz_dummy, 0, sizeof lz_dummy);
+                    fo.compat_override = fb_modes[k].compat; fo.target_latest = fb_modes[k].latest;
+                    if (mad_lzlib_on()) fo.lz = &lz_dummy;
+                    fas_fn = mad_convert_stage_opts(d, rs, as->pShaderBytecode, as->BytecodeLength, NULL, &fas_lib, "AS(fb)",
+                                                    NULL, 0, NULL, NULL, NULL, NULL, &fo);
+                    if (!fas_fn) ok_stages = 0;
+                }
+                if (ok_stages) {
+                    memset(&fo, 0, sizeof fo); memset(&lz_dummy, 0, sizeof lz_dummy);
+                    fo.compat_override = fb_modes[k].compat; fo.target_latest = fb_modes[k].latest;
+                    if (mad_lzlib_on()) fo.lz = &lz_dummy;
+                    fms_fn = mad_convert_stage_opts(d, rs, ms->pShaderBytecode, ms->BytecodeLength, NULL, &fms_lib, "MS(fb)",
+                                                    NULL, 0, NULL, NULL, NULL, NULL, &fo);
+                    if (!fms_fn) ok_stages = 0;
+                }
+                if (ok_stages && desc->PS.pShaderBytecode && desc->PS.BytecodeLength) {
+                    memset(&fo, 0, sizeof fo); memset(&lz_dummy, 0, sizeof lz_dummy);
+                    fo.compat_override = fb_modes[k].compat; fo.target_latest = fb_modes[k].latest;
+                    fo.ps_valid = 1; fo.ps_sample_mask = desc->SampleMask ? desc->SampleMask : ~0u;
+                    fo.ps_flags = ps_flags_fb; fo.ps_unorm_mask = ps_unorm_fb;
+                    if (mad_lzlib_on()) fo.lz = &lz_dummy;
+                    fps_fn = mad_convert_stage_opts(d, rs, desc->PS.pShaderBytecode, desc->PS.BytecodeLength, NULL, &fps_lib, "PS(fb)",
+                                                    NULL, 0, NULL, NULL, NULL, NULL, &fo);
+                    if (!fps_fn) ok_stages = 0;
+                }
+                if (ok_stages) {
+                    fmp.object_function = fas_fn; fmp.mesh_function = fms_fn; fmp.fragment_function = fps_fn;
+                    if (fb_modes[k].tg_mult && p->ms_tg[0] && (p->ms_tg[0] % 32) == 0)
+                        fmp.mesh_tgsize_is_multiple_of_sgwidth = 1;
+                    if (fb_modes[k].max_tg) {
+                        UINT mt = (p->ms_tg[0] ? p->ms_tg[0] : 1) * (p->ms_tg[1] ? p->ms_tg[1] : 1) * (p->ms_tg[2] ? p->ms_tg[2] : 1);
+                        UINT ot = (p->as_tg[0] ? p->as_tg[0] : 1) * (p->as_tg[1] ? p->as_tg[1] : 1) * (p->as_tg[2] ? p->as_tg[2] : 1);
+                        if (mt > 0 && mt <= 1024) fmp.max_threads_per_mesh_tg = (uint16_t)mt;
+                        if (p->has_as && ot > 0 && ot <= 1024) fmp.max_threads_per_object_tg = (uint16_t)ot;
+                    }
+                    if (fb_modes[k].req_tg && p->ms_tg[0] > 0 && p->ms_tg[0] <= 1024 && p->ms_tg[1] <= 1 && p->ms_tg[2] <= 1)
+                        fmp.required_mesh_tg_x = (uint16_t)p->ms_tg[0];
+                    /* Fast archive check before taking the compile semaphore */
+                    {
+                        struct WMTMeshRenderPipelineInfo fmp_arch = fmp;
+                        obj_handle_t faerr = 0;
+                        fmp_arch.fail_on_binary_archive_miss = 1;
+                        p->rps = MTLDevice_newMeshRenderPipelineState(d->mtl_device, &fmp_arch, &faerr);
+                    }
+                    if (!p->rps) {
+                        mad_mtl_compile_enter_fg();
+                        p->rps = MTLDevice_newMeshRenderPipelineState(d->mtl_device, &fmp, &ferr);
+                        mad_mtl_compile_leave();
+                    }
+                }
+                if (p->rps) {
+                    LONG rn = InterlockedIncrement(&n_mp_rescued);
+                    InterlockedIncrement(&n_mp_fb[k + 1]);
+                    p->mesh_fb_mode = (UINT8)(k + 1);
+                    if (mkey && cached_out != (int)(k + 1)) mad_mesh_cache_put(mkey, (int)(k + 1));
+                    if (p->as_fn) NSObject_release(p->as_fn);
+                    if (p->as_lib) NSObject_release(p->as_lib);
+                    if (p->ms_fn) NSObject_release(p->ms_fn);
+                    if (p->ms_lib) NSObject_release(p->ms_lib);
+                    if (p->ps_fn) NSObject_release(p->ps_fn);
+                    if (p->ps_lib) NSObject_release(p->ps_lib);
+                    p->as_fn = fas_fn; p->as_lib = fas_lib;
+                    p->ms_fn = fms_fn; p->ms_lib = fms_lib;
+                    p->ps_fn = fps_fn; p->ps_lib = fps_lib;
+                    err = 0;
+                    if (rn <= 24 || !(rn % 10))
+                        d3d12_log("[madeira-d3d12] mesh pipeline RESCUED from AGX RegAlloc crash via fallback mode %u%s "
+                                  "(compat=%u latest=%u tg_mult=%u max_tg=%u req_tg=%u): %u targets (%ld rescued: m1=%ld m2=%ld m3=%ld m4=%ld m5=%ld)\n",
+                                  k + 1, cached_out ? " [cached]" : "", fb_modes[k].compat, fb_modes[k].latest,
+                                  fb_modes[k].tg_mult, fb_modes[k].max_tg, fb_modes[k].req_tg, desc->NumRenderTargets,
+                                  (long)rn, (long)n_mp_fb[1], (long)n_mp_fb[2], (long)n_mp_fb[3], (long)n_mp_fb[4], (long)n_mp_fb[5]);
+                } else {
+                    if (fas_fn) NSObject_release(fas_fn);
+                    if (fas_lib) NSObject_release(fas_lib);
+                    if (fms_fn) NSObject_release(fms_fn);
+                    if (fms_lib) NSObject_release(fms_lib);
+                    if (fps_fn) NSObject_release(fps_fn);
+                    if (fps_lib) NSObject_release(fps_lib);
+                    if (ferr) err = ferr;
+                }
+            }
+            if (!p->rps && mkey && err && (mad_nserror_is_xpc(err) || mad_nserror_is_mesh_size(err))) {
+                static volatile LONG n_mesh_dumped;
+                LONG did = InterlockedIncrement(&n_mesh_dumped) - 1;
+                mad_mesh_cache_put(mkey, -1);
+                if (did < 3) {
+                    char pth[128], meta[512];
+                    int ml;
+                    snprintf(pth, sizeof pth, "C:\\madeira-mesh-fail-%02ld-ms.dxil", (long)did);
+                    mad_mesh_dump_bytes(pth, ms->pShaderBytecode, ms->BytecodeLength);
+                    if (desc->PS.pShaderBytecode && desc->PS.BytecodeLength) {
+                        snprintf(pth, sizeof pth, "C:\\madeira-mesh-fail-%02ld-ps.dxil", (long)did);
+                        mad_mesh_dump_bytes(pth, desc->PS.pShaderBytecode, desc->PS.BytecodeLength);
+                    }
+                    ml = snprintf(meta, sizeof meta,
+                        "key=%016llx nrt=%u rtv=%u,%u,%u,%u,%u,%u,%u,%u dsv=%u samples=%u tg=%ux%ux%u ms_len=%zu ps_len=%zu\r\n",
+                        (unsigned long long)mkey, desc->NumRenderTargets,
+                        (unsigned)desc->RTVFormats[0], (unsigned)desc->RTVFormats[1], (unsigned)desc->RTVFormats[2], (unsigned)desc->RTVFormats[3],
+                        (unsigned)desc->RTVFormats[4], (unsigned)desc->RTVFormats[5], (unsigned)desc->RTVFormats[6], (unsigned)desc->RTVFormats[7],
+                        (unsigned)desc->DSVFormat, desc->SampleDesc.Count, p->ms_tg[0], p->ms_tg[1], p->ms_tg[2],
+                        (size_t)ms->BytecodeLength, (size_t)desc->PS.BytecodeLength);
+                    snprintf(pth, sizeof pth, "C:\\madeira-mesh-fail-%02ld-meta.txt", (long)did);
+                    if (ml > 0) mad_mesh_dump_bytes(pth, meta, (size_t)ml);
+                }
+            }
+        }
+        if (err) mad_log_nserror(p->ms_name, err);
+        if (!p->rps && cached_out != -1 && (!err || !mad_nserror_is_xpc(err)) && mad_blend_drop_src1(mp.colors, 8)) {   /* 2026-12-03: SRC1 without a second output */
+            err = 0;
+            mad_mtl_compile_enter_fg();
+            p->rps = MTLDevice_newMeshRenderPipelineState(d->mtl_device, &mp, &err);
+            mad_mtl_compile_leave();
+            if (err) mad_log_nserror(p->ms_name, err);
+            mad_src1_note("mesh", p->ms_name, p->rps != 0);
+        }
+        InterlockedIncrement(p->rps ? &n_mp : &n_mp_bad);
+        if (said_mp++ < 12 || !p->rps)
+            d3d12_log("[madeira-d3d12] mesh pipeline %s: ms '%s' %ux%ux%u, as '%s' %ux%ux%u payload %u B, ps '%s', %u targets "
+                      "(%ld built [%ld rescued], %ld refused so far)\n", p->rps ? "created" : "REFUSED by Metal (a placeholder: its dispatches are skipped)",
+                      p->ms_name, p->ms_tg[0], p->ms_tg[1], p->ms_tg[2], p->has_as ? p->as_name : "-", p->as_tg[0], p->as_tg[1], p->as_tg[2],
+                      p->as_payload, p->ps_fn ? p->ps_name : "-", desc->NumRenderTargets, (long)n_mp, (long)n_mp_rescued, (long)n_mp_bad);
+        if (mad_lzlib_on()) {
+            p->lz_has_ps = p->ps_fn != 0;
+            if (p->as_fn) { NSObject_release(p->as_fn); p->as_fn = 0; }
+            if (p->as_lib) { NSObject_release(p->as_lib); p->as_lib = 0; }
+            if (p->ms_fn) { NSObject_release(p->ms_fn); p->ms_fn = 0; }
+            if (p->ms_lib) { NSObject_release(p->ms_lib); p->ms_lib = 0; }
+            if (p->ps_fn) { NSObject_release(p->ps_fn); p->ps_fn = 0; }
+            if (p->ps_lib) { NSObject_release(p->ps_lib); p->ps_lib = 0; }
+        }
+    }
+    if (!p->gs_emu && !p->has_tess && !p->mesh) {
         if (mad_pso_lazy_on() && !(desc->GS.pShaderBytecode && desc->GS.BytecodeLength)) {
             /* built at its first draw (mad_pso_realize); the descriptors are kept below */
             p->lazy = 1; p->rp = rp; p->device_handle = d->mtl_device;
             mad_pso_warm(p->device_handle, &p->rp, has_vd ? &vd : NULL, has_vd ? 1 : 0);   /* pso-warm */
         } else {
             obj_handle_t err = 0;
+            mad_mtl_compile_enter_fg();
             p->rps = has_vd ? MTLDevice_newRenderPipelineStateVD(d->mtl_device, &rp, &vd, &err)
                             : MTLDevice_newRenderPipelineState(d->mtl_device, &rp, &err);
+            mad_mtl_compile_leave();
             if (err) mad_log_nserror(p->vs_name, err);
+            if (!p->rps && mad_blend_drop_src1(rp.colors, 8)) {   /* 2026-12-03: SRC1 without a second output */
+                err = 0;
+                mad_mtl_compile_enter_fg();
+                p->rps = has_vd ? MTLDevice_newRenderPipelineStateVD(d->mtl_device, &rp, &vd, &err)
+                                : MTLDevice_newRenderPipelineState(d->mtl_device, &rp, &err);
+                mad_mtl_compile_leave();
+                if (err) mad_log_nserror(p->vs_name, err);
+                mad_src1_note("render", p->vs_name, p->rps != 0);
+            }
         }
     }
     /* ml1083: hull+domain -> object/mesh pipeline, DXBC backend only (the DXIL
@@ -19447,7 +22988,7 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
         if (said++ < 16)
             d3d12_log("[madeira-d3d12] tessellation pipeline could not be built; returning a placeholder whose draws are skipped "
                       "(%u targets, depth %u)\n", desc->NumRenderTargets, (unsigned)desc->DSVFormat);
-    } else if (!p->rps && !p->tess && !p->lazy) {
+    } else if (!p->rps && !p->tess && !p->lazy && !p->mesh) {
         d3d12_log("[madeira-d3d12] newRenderPipelineState failed (%u targets, depth %u, %u input elements%s)\n",
                   desc->NumRenderTargets, (unsigned)desc->DSVFormat, desc->InputLayout.NumElements,
                   p->has_tess ? ", tessellation" : "");
@@ -19540,8 +23081,10 @@ static HRESULT device_CreateComputePipelineState_impl(ID3D12Device *This,
         const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc, REFIID riid, void **out);
 static HRESULT STDMETHODCALLTYPE device_CreateComputePipelineState(ID3D12Device *This,
         const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc, REFIID riid, void **out) {   /* madeira-bcd: timed */
+    obj_handle_t pool = NSAutoreleasePool_alloc_init();
     LONG64 t0 = mad_qpc();
     HRESULT hr = device_CreateComputePipelineState_impl(This, desc, riid, out);
+    if (pool) NSObject_release(pool);
     InterlockedExchangeAdd64(&g_pt_cs, mad_qpc() - t0);
     InterlockedIncrement(&g_pn_cs);
     return hr;
@@ -19564,12 +23107,13 @@ static HRESULT device_CreateComputePipelineState_impl(ID3D12Device *This,
     p = calloc(1, sizeof *p);
     if (!p) return E_OUTOFMEMORY;
     p->vtbl = &g_pso_vtbl; p->refs = 1; p->iid = &IID_ID3D12PipelineState; p->name = "ComputePipelineState";
-    p->born_present = g_presents_now; p->born_tick = GetTickCount();   /* madeira-bcd: pso-first-use */
+    p->born_present = g_presents_now; p->born_tick = mad_tick_ms();   /* madeira-bcd: pso-first-use */
     p->is_compute = 1;
     {   /* madeira-bcd: identify the bytecode for GPU fault reports */
         const unsigned char *b = desc->CS.pShaderBytecode; UINT64 hh = 0xcbf29ce484222325ull; SIZE_T q;
         for (q = 0; q < desc->CS.BytecodeLength; q++) { hh ^= b[q]; hh *= 0x100000001b3ull; }
         p->cs_hash = hh; p->cs_len = (UINT)desc->CS.BytecodeLength;
+        p->hg_id = hh; mad_hg_mark(p);   /* 2026-12-05 gpu-hang-guard */
         if (mad_fault_info_on()) mad_fault_cs_check(b, p->cs_len, hh);
         if (mad_skin_on()) mad_bc_keep(hh, b, p->cs_len);   /* madeira-bcd skin-check */
     }
@@ -19664,7 +23208,9 @@ static HRESULT device_CreateComputePipelineState_impl(ID3D12Device *This,
     }
     memset(&ci, 0, sizeof ci);
     ci.compute_function = p->vs_fn;
+    mad_mtl_compile_enter_fg();
     p->cps = MTLDevice_newComputePipelineState(d->mtl_device, &ci, &err);
+    mad_mtl_compile_leave();
     if (err) mad_log_nserror("compute pipeline", err);
     if (!p->cps) {
         d3d12_log("[madeira-d3d12] newComputePipelineState failed\n");
@@ -19950,6 +23496,61 @@ static UINT mad_pack_clear(DXGI_FORMAT fmt, const UINT32 v[4], int is_float, uns
     }
     return nch * bits / 8;
 }
+/* madeira-bcd (thebcd69/bcd-games, commit c3e6e1bb / build 655, The Last of Us Part I):
+ * typed buffer UAV clear writes all four channel values per element in the view's format
+ * instead of Values[0] in every word. */
+static int mad_buf_clear_period(const unsigned char *px, UINT bpp, UINT32 per[4]) {
+    unsigned char b[16]; unsigned i;
+    if (bpp != 1 && bpp != 2 && bpp != 4 && bpp != 8 && bpp != 16) return 0;
+    for (i = 0; i < 16; i++) b[i] = px[i % bpp];
+    memcpy(per, b, 16);
+    return 1;
+}
+static int mad_buf_clear_uniform(const UINT32 per[4]) {
+    const unsigned char *b = (const unsigned char *)per; unsigned i;
+    for (i = 1; i < 16; i++) if (b[i] != b[0]) return 0;
+    return 1;
+}
+static int mad_buf_clear_typed(DXGI_FORMAT fmt, const UINT32 v[4], int is_float, int fmt_is_int, UINT32 per[4], UINT *bpp_out) {
+    unsigned char px[16]; UINT32 plain[4]; UINT bpp;
+    if (fmt == DXGI_FORMAT_UNKNOWN || (is_float && fmt_is_int)) return 0;
+    bpp = mad_pack_clear(fmt, v, is_float, px);
+    if (!mad_buf_clear_period(px, bpp, per)) return 0;
+    plain[0] = plain[1] = plain[2] = plain[3] = v[0];
+    if (!memcmp(per, plain, 16)) return 0;
+    if (bpp_out) *bpp_out = bpp;
+    return 1;
+}
+static DXGI_FORMAT mad_typed_uav_format(struct mad_device *d, struct mad_resource *r, const struct mad_descriptor *e) {
+    DXGI_FORMAT f = DXGI_FORMAT_UNKNOWN; unsigned k;
+    if (!d || !r || !e->texture_view_id || !(e->metadata >> 63)) return f;
+    EnterCriticalSection(&d->view_lock);
+    for (k = 0; k < r->ntview; k++)
+        if (r->tview[k].id == e->texture_view_id && r->tview[k].uav && r->gpu_address + r->tview[k].off == e->gpu_va) {
+            f = (DXGI_FORMAT)r->tview[k].fmt; break;
+        }
+    LeaveCriticalSection(&d->view_lock);
+    return f;
+}
+static int mad_record_typed_buf_clear(struct mad_list *l, struct mad_cmd *c, struct mad_resource *r, const struct mad_descriptor *e,
+                                      const UINT32 v[4], int is_float, const char *what) {
+    UINT32 per[4]; UINT bpp = 0; DXGI_FORMAT fmt;
+    static volatile LONG said;
+    if (!v) return 0;
+    fmt = mad_typed_uav_format(l->device, r, e);
+    if (!mad_buf_clear_typed(fmt, v, is_float, mad_format_is_int(fmt), per, &bpp)) return 0;
+    c->u.fill.byte = (UINT8)(per[0] & 0xff); c->u.fill.pattern = 0; c->u.fill.oneoff = 0;
+    if (!mad_buf_clear_uniform(per)) {
+        c->u.fill.pattern = mad_fill_pattern16(l->device, per);
+        if (!c->u.fill.pattern) { memcpy(c->u.fill.per, per, 16); c->u.fill.oneoff = 1; }
+    }
+    if (InterlockedIncrement(&said) <= 8)
+        d3d12_log("[madeira-d3d12] %s through a typed buffer view (format %u, %u-byte elements): values %#x %#x %#x %#x -> every element "
+                  "%08x %08x %08x %08x (16 bytes of the fill), resource '%s' %llu bytes, range +%llu len %llu\n",
+                  what, (unsigned)fmt, bpp, v[0], v[1], v[2], v[3], per[0], per[1], per[2], per[3], r->name ? r->name : "?",
+                  (unsigned long long)r->size, (unsigned long long)c->u.fill.off, (unsigned long long)c->u.fill.len);
+    return 1;
+}
 static void mad_record_uav_tex_clear(struct mad_list *l, UINT64 view_id, struct mad_resource *res, const UINT32 v[4], int is_float, const char *what) {
     static unsigned said_miss, said_fmt, said_ok;
     struct mad_uavtex u; unsigned char px[16]; UINT bpp, rbytes = 0, rblock = 0; UINT32 pat, w[4], per[4];
@@ -19982,7 +23583,19 @@ static void mad_record_uav_tex_clear(struct mad_list *l, UINT64 view_id, struct 
     }
     bpp = u.res->samples > 1 ? 0 : mad_pack_clear(u.fmt, v, is_float, px);
     if (bpp) mad_format_info(u.res->desc.Format, &rbytes, &rblock);
-    if (bpp && rblock == 1 && rbytes && rbytes != bpp) bpp = 0;   /* the view must cover whole texels */
+    if (bpp && rblock == 1 && rbytes && rbytes != bpp) {   /* the view must cover whole texels */
+        /* madeira-bcd (thebcd69/bcd-games, commit c3e6e1bb / build 648, The Last of Us Part I):
+         * a zero clear is zero bytes in every format; fill in the texture's own texel size. */
+        static const unsigned char zero[16];
+        static unsigned said_zero;
+        if (!memcmp(px, zero, sizeof zero) && (rbytes == 1 || rbytes == 2 || rbytes == 4 || rbytes == 8 || rbytes == 16)) {
+            if (said_zero++ < 8)
+                d3d12_log("[madeira-d3d12] %s to zero through a %u-byte view (format %u) of texture '%s' (format %u, %u-byte texels): "
+                          "cleared in the texture's own texel size\n", what, bpp, (unsigned)u.fmt, u.res->name ? u.res->name : "?",
+                          (unsigned)u.res->desc.Format, rbytes);
+            bpp = rbytes;
+        } else bpp = 0;
+    }
     memcpy(w, px, 16);
     if (bpp == 1) pat = px[0] * 0x01010101u;
     else if (bpp == 2) { pat = (UINT32)px[0] | ((UINT32)px[1] << 8); pat |= pat << 16; }
@@ -19994,16 +23607,17 @@ static void mad_record_uav_tex_clear(struct mad_list *l, UINT64 view_id, struct 
     else per[0] = per[1] = per[2] = per[3] = pat;
     if (!bpp) {
         if (said_fmt++ < 8)
-            d3d12_log("[madeira-d3d12] %s on texture '%s' (view format %u, %u samples, values %#x %#x %#x %#x) is not supported; skipped\n",
-                      what, u.res->name ? u.res->name : "?", (unsigned)u.fmt, u.res->samples, v[0], v[1], v[2], v[3]);
+            d3d12_log("[madeira-d3d12] %s on texture '%s' (view format %u, %u samples, values %#x %#x %#x %#x; texture format %u, %ux%u) is not supported; skipped\n",
+                      what, u.res->name ? u.res->name : "?", (unsigned)u.fmt, u.res->samples, v[0], v[1], v[2], v[3],
+                      (unsigned)u.res->desc.Format, u.res->width, u.res->height);
         return;
     }
     pattern = mad_fill_pattern16(l->device, per);
-    if (!pattern) return;
     c = mad_list_push(l, MC_FILL_TEX);
     if (!c) return;
     c->u.filltex.res = u.res; c->u.filltex.level = u.level; c->u.filltex.sl0 = u.sl0; c->u.filltex.nsl = u.nsl;
-    c->u.filltex.bpp = bpp; c->u.filltex.pattern = pattern;
+    c->u.filltex.bpp = bpp; c->u.filltex.pattern = pattern; c->u.filltex.oneoff = 0;
+    if (!pattern) { memcpy(c->u.filltex.per, per, 16); c->u.filltex.oneoff = 1; }
     if (said_ok++ < 8)
         d3d12_log("[madeira-d3d12] %s on texture '%s' %ux%u mip %u slices %u+%d, format %u -> texel %#x x%u bytes\n",
                   what, u.res->name ? u.res->name : "?", u.res->width, u.res->height, u.level, u.sl0,
@@ -20034,21 +23648,26 @@ static void mad_record_uav_clear(ID3D12GraphicsCommandList *This, D3D12_CPU_DESC
     c = mad_list_push(l, MC_FILL_BB);
     if (!c) return;
     c->u.fill.res = r; c->u.fill.off = off; c->u.fill.len = len;
+    if (mad_record_typed_buf_clear(l, c, r, e, v, is_float, what)) return;   /* madeira-bcd (build 655): typed buffer view clear */
     {
         UINT32 x = v ? v[0] : 0; UINT8 b = (UINT8)(x & 0xff);
         int exact = v && v[0] == v[1] && v[1] == v[2] && v[2] == v[3] &&
                     ((x >> 8) & 0xff) == b && ((x >> 16) & 0xff) == b && ((x >> 24) & 0xff) == b;
-        c->u.fill.byte = b; c->u.fill.pattern = 0;
+        c->u.fill.byte = b; c->u.fill.pattern = 0; c->u.fill.oneoff = 0;
         if (!(((x >> 8) & 0xff) == b && ((x >> 16) & 0xff) == b && ((x >> 24) & 0xff) == b))
         {
             static unsigned said_pat;
             c->u.fill.pattern = mad_fill_pattern(l->device, x);   /* ml1151 */
+            if (!c->u.fill.pattern) {
+                c->u.fill.per[0] = c->u.fill.per[1] = c->u.fill.per[2] = c->u.fill.per[3] = x;
+                c->u.fill.oneoff = 1;
+            }
             if (c->u.fill.pattern && said_pat++ < 16)
                 d3d12_log("[madeira-d3d12] ml1151 %s value %#x exact: resource '%s' %llu bytes, range +%llu len %llu (gpu 0x%llx)\n",
                           what, x, r->name ? r->name : "?", (unsigned long long)r->size, (unsigned long long)off,
                           (unsigned long long)len, (unsigned long long)r->gpu_address);
         }
-        if (!exact && !c->u.fill.pattern && said_approx++ < 4)
+        if (!exact && !c->u.fill.pattern && !c->u.fill.oneoff && said_approx++ < 4)
             d3d12_log("[madeira-d3d12] %s with value %#x is approximated by byte %#x (no pattern buffer)\n", what, x, b);
     }
 }
@@ -20225,6 +23844,156 @@ static void STDMETHODCALLTYPE list_Dispatch(ID3D12GraphicsCommandList *This, UIN
     c = mad_list_push((struct mad_list *)This, MC_DISPATCH);
     if (c) { c->u.dispatch.x = x; c->u.dispatch.y = y; c->u.dispatch.z = z; }
 }
+/* ID3D12GraphicsCommandList6::DispatchMesh: a draw with the bound mesh pipeline,
+ * x*y*z thread groups of its amplification shader (or of its mesh shader when it
+ * has none). Replayed by exec_draw. */
+static void STDMETHODCALLTYPE list_DispatchMesh(ID3D12GraphicsCommandList7 *This, UINT x, UINT y, UINT z) {
+    struct mad_cmd *c;
+    if (!x || !y || !z) return;   /* no thread groups: nothing is drawn */
+    if (g_scbv_on > 0) mad_scbv_latch((struct mad_list *)This, 0);   /* madeira-bcd static-cbv: a draw's tables */
+    c = mad_list_push((struct mad_list *)This, MC_DISPATCH_MESH);
+    if (c) { c->u.dispatch.x = x; c->u.dispatch.y = y; c->u.dispatch.z = z; }
+}
+/* ---- DXR Tier 1.1 Device & CommandList methods ---- */
+static void STDMETHODCALLTYPE device_GetRaytracingAccelerationStructurePrebuildInfo(
+        ID3D12Device10 *This,
+        const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS *desc,
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO *info) {
+    struct mad_device *d = (struct mad_device *)This;
+    struct madeira_rt_tri_geom stack_geoms[64], *geoms = NULL;
+    struct madeira_rt_prebuild pre;
+    struct madeira_ctl_args a;
+    if (!info) return;
+    memset(info, 0, sizeof *info);
+    if (!desc || !d || !d->mtl_device) return;
+    InterlockedIncrement(&g_rt_prebuilds);
+    memset(&pre, 0, sizeof pre);
+    pre.device = d->mtl_device;
+    pre.is_tlas = (desc->Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL) ? 1u : 0u;
+    pre.build_flags = (UINT32)desc->Flags;
+    pre.num_descs = desc->NumDescs;
+    if (!pre.is_tlas && desc->NumDescs) {
+        geoms = desc->NumDescs <= 64 ? stack_geoms : calloc(desc->NumDescs, sizeof *geoms);
+        if (!geoms) return;
+        for (UINT i = 0; i < desc->NumDescs; i++) {
+            const D3D12_RAYTRACING_GEOMETRY_DESC *gd =
+                (desc->DescsLayout == D3D12_ELEMENTS_LAYOUT_ARRAY_OF_POINTERS)
+                    ? (desc->ppGeometryDescs ? desc->ppGeometryDescs[i] : NULL)
+                    : (desc->pGeometryDescs ? &desc->pGeometryDescs[i] : NULL);
+            memset(&geoms[i], 0, sizeof geoms[i]);
+            if (gd && gd->Type == D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES) {
+                geoms[i].vertex_stride = gd->Triangles.VertexBuffer.StrideInBytes;
+                geoms[i].vertex_format = (UINT32)gd->Triangles.VertexFormat;
+                geoms[i].vertex_count = gd->Triangles.VertexCount;
+                geoms[i].index_format = (UINT32)gd->Triangles.IndexFormat;
+                geoms[i].index_count = gd->Triangles.IndexCount;
+                geoms[i].flags = (UINT32)gd->Flags;
+            }
+        }
+        pre.geoms_ptr = (UINT64)(uintptr_t)geoms;
+    }
+    memset(&a, 0, sizeof a);
+    a.op = 41; a.ptr = (UINT64)(uintptr_t)&pre;
+    MadeiraCtl(&a);
+    if (a.ret) {
+        info->ResultDataMaxSizeInBytes = pre.result_bytes;
+        info->ScratchDataSizeInBytes = pre.scratch_bytes;
+        info->UpdateScratchDataSizeInBytes = pre.update_bytes;
+    }
+    if (pre.is_tlas) {
+        static LONG said_tpre;
+        LONG cur_max;
+        InterlockedIncrement(&g_rt_prebuilds_tlas);
+        do { cur_max = g_rt_prebuild_tlas_max; } while ((LONG)pre.num_descs > cur_max &&
+            InterlockedCompareExchange(&g_rt_prebuild_tlas_max, (LONG)pre.num_descs, cur_max) != cur_max);
+        if (InterlockedIncrement(&said_tpre) <= 8)
+            d3d12_log("[madeira-rt] TLAS prebuild #%ld: descs=%u flags=0x%x -> result=%llu scratch=%llu update=%llu\n",
+                      (long)said_tpre, (unsigned)pre.num_descs, (unsigned)pre.build_flags,
+                      (unsigned long long)info->ResultDataMaxSizeInBytes,
+                      (unsigned long long)info->ScratchDataSizeInBytes,
+                      (unsigned long long)info->UpdateScratchDataSizeInBytes);
+    }
+    if (geoms && geoms != stack_geoms) free(geoms);
+}
+static void STDMETHODCALLTYPE list_BuildRaytracingAccelerationStructure(
+        ID3D12GraphicsCommandList7 *This,
+        const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC *desc,
+        UINT num_post,
+        const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC *post_descs) {
+    struct mad_list *l = (struct mad_list *)This;
+    struct mad_rt_build_rec *rec;
+    struct mad_cmd *c;
+    UINT32 is_tlas, ng;
+    if (!l || l->closed || !desc || !desc->DestAccelerationStructureData) return;
+    is_tlas = (desc->Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL) ? 1u : 0u;
+    ng = is_tlas ? 0u : desc->Inputs.NumDescs;
+    rec = calloc(1, sizeof *rec + (size_t)ng * sizeof(struct mad_rt_geom_rec));
+    if (!rec) return;
+    rec->dst_va = desc->DestAccelerationStructureData;
+    rec->src_va = desc->SourceAccelerationStructureData;
+    rec->scratch_va = desc->ScratchAccelerationStructureData;
+    rec->inst_va = is_tlas ? desc->Inputs.InstanceDescs : 0;
+    rec->is_tlas = is_tlas;
+    rec->build_flags = (UINT32)desc->Inputs.Flags;
+    rec->num_descs = desc->Inputs.NumDescs;
+    for (UINT i = 0; i < num_post && post_descs; i++) {
+        if (post_descs[i].InfoType == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE &&
+            post_descs[i].DestBuffer) {
+            rec->has_post = 1;
+            rec->post_va = post_descs[i].DestBuffer;
+            break;
+        }
+    }
+    for (UINT32 i = 0; i < ng; i++) {
+        const D3D12_RAYTRACING_GEOMETRY_DESC *gd =
+            (desc->Inputs.DescsLayout == D3D12_ELEMENTS_LAYOUT_ARRAY_OF_POINTERS)
+                ? (desc->Inputs.ppGeometryDescs ? desc->Inputs.ppGeometryDescs[i] : NULL)
+                : (desc->Inputs.pGeometryDescs ? &desc->Inputs.pGeometryDescs[i] : NULL);
+        if (gd && gd->Type == D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES) {
+            rec->geoms[i].vb_va = gd->Triangles.VertexBuffer.StartAddress;
+            rec->geoms[i].vb_stride = gd->Triangles.VertexBuffer.StrideInBytes;
+            rec->geoms[i].ib_va = gd->Triangles.IndexBuffer;
+            rec->geoms[i].xform_va = gd->Triangles.Transform3x4;
+            rec->geoms[i].vfmt = (UINT32)gd->Triangles.VertexFormat;
+            rec->geoms[i].vcnt = gd->Triangles.VertexCount;
+            rec->geoms[i].ifmt = (UINT32)gd->Triangles.IndexFormat;
+            rec->geoms[i].icnt = gd->Triangles.IndexCount;
+            rec->geoms[i].flags = (UINT32)gd->Flags;
+        }
+    }
+    if (!mad_grow((void **)&l->rt_recs, &l->rt_recs_cap, l->nrt_recs + 1, sizeof *l->rt_recs)) { free(rec); return; }
+    c = mad_list_push(l, MC_RT_BUILD);
+    if (!c) { free(rec); return; }
+    l->rt_recs[l->nrt_recs++] = rec;
+    c->u.rt_build = rec;
+}
+static void STDMETHODCALLTYPE list_CopyRaytracingAccelerationStructure(
+        ID3D12GraphicsCommandList7 *This,
+        D3D12_GPU_VIRTUAL_ADDRESS dst,
+        D3D12_GPU_VIRTUAL_ADDRESS src,
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE mode) {
+    struct mad_cmd *c = mad_list_push((struct mad_list *)This, MC_RT_COPY);
+    if (c) {
+        c->u.rt_copy.dst_va = dst;
+        c->u.rt_copy.src_va = src;
+        c->u.rt_copy.mode = (mode == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT) ? 1u : 0u;
+    }
+}
+static void STDMETHODCALLTYPE list_EmitRaytracingAccelerationStructurePostbuildInfo(
+        ID3D12GraphicsCommandList7 *This,
+        const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC *desc,
+        UINT count,
+        const D3D12_GPU_VIRTUAL_ADDRESS *srcs) {
+    if (!desc || !srcs || desc->InfoType != D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE || !desc->DestBuffer)
+        return;
+    for (UINT i = 0; i < count; i++) {
+        struct mad_cmd *c = mad_list_push((struct mad_list *)This, MC_RT_POSTBUILD);
+        if (c) {
+            c->u.rt_post.src_va = srcs[i];
+            c->u.rt_post.post_va = desc->DestBuffer + (UINT64)i * 8ULL;
+        }
+    }
+}
 static void STDMETHODCALLTYPE list_ResourceBarrier(ID3D12GraphicsCommandList *This, UINT n, const D3D12_RESOURCE_BARRIER *b) {
     /* ml1091: recorded. Metal tracks hazards only for DIRECTLY declared
      * resources; a barrier here is the one place the application tells us a
@@ -20267,6 +24036,66 @@ static void STDMETHODCALLTYPE list_ResourceBarrier(ID3D12GraphicsCommandList *Th
         else { c->u.barrier.all = 1; c->u.barrier.cls_noref = BC_ALL; }
     }
 }
+static UINT8 mad_eb_classify(D3D12_BARRIER_SYNC sb, D3D12_BARRIER_SYNC sa,
+                             D3D12_BARRIER_ACCESS ab, D3D12_BARRIER_ACCESS aa) {
+    const UINT EW = D3D12_BARRIER_ACCESS_RENDER_TARGET | D3D12_BARRIER_ACCESS_UNORDERED_ACCESS |
+                    D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE | D3D12_BARRIER_ACCESS_STREAM_OUTPUT |
+                    D3D12_BARRIER_ACCESS_COPY_DEST | D3D12_BARRIER_ACCESS_RESOLVE_DEST |
+                    D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE;
+    UINT b = (UINT)ab, a = (UINT)aa;
+    if ((sa & D3D12_BARRIER_SYNC_SPLIT) && !(sb & D3D12_BARRIER_SYNC_SPLIT)) return BC_RAR;
+    if (a == D3D12_BARRIER_ACCESS_COMMON || (a & EW) || b == D3D12_BARRIER_ACCESS_COMMON) return BC_ALL;
+    if (b == (UINT)D3D12_BARRIER_ACCESS_NO_ACCESS || !(b & EW)) return BC_RAR;
+    if (!(b & ~(UINT)(D3D12_BARRIER_ACCESS_RENDER_TARGET | D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE))) return BC_RAW_ATT;
+    if (b == (UINT)D3D12_BARRIER_ACCESS_COPY_DEST) return BC_RAW_COPY;
+    if (b == (UINT)D3D12_BARRIER_ACCESS_UNORDERED_ACCESS) return BC_RAW_UAV;
+    return BC_ALL;
+}
+static void STDMETHODCALLTYPE list_Barrier(ID3D12GraphicsCommandList7 *This, UINT32 ngroups, const D3D12_BARRIER_GROUP *groups) {
+    struct mad_list *l = (struct mad_list *)This;
+    struct mad_cmd *c = NULL;
+    UINT32 g, i;
+    if (!ngroups || !groups) return;
+    for (g = 0; g < ngroups; g++) {
+        const D3D12_BARRIER_GROUP *gr = &groups[g];
+        for (i = 0; i < gr->NumBarriers; i++) {
+            D3D12_BARRIER_SYNC sb = D3D12_BARRIER_SYNC_NONE, sa = D3D12_BARRIER_SYNC_NONE;
+            D3D12_BARRIER_ACCESS ab = D3D12_BARRIER_ACCESS_COMMON, aa = D3D12_BARRIER_ACCESS_COMMON;
+            struct mad_resource *r = NULL;
+            UINT8 cls;
+            if (gr->Type == D3D12_BARRIER_TYPE_GLOBAL && gr->pGlobalBarriers) {
+                const D3D12_GLOBAL_BARRIER *gb = &gr->pGlobalBarriers[i];
+                sb = gb->SyncBefore; sa = gb->SyncAfter; ab = gb->AccessBefore; aa = gb->AccessAfter;
+            } else if (gr->Type == D3D12_BARRIER_TYPE_TEXTURE && gr->pTextureBarriers) {
+                const D3D12_TEXTURE_BARRIER *tb = &gr->pTextureBarriers[i];
+                sb = tb->SyncBefore; sa = tb->SyncAfter; ab = tb->AccessBefore; aa = tb->AccessAfter;
+                r = (struct mad_resource *)tb->pResource;
+            } else if (gr->Type == D3D12_BARRIER_TYPE_BUFFER && gr->pBufferBarriers) {
+                const D3D12_BUFFER_BARRIER *bb = &gr->pBufferBarriers[i];
+                sb = bb->SyncBefore; sa = bb->SyncAfter; ab = bb->AccessBefore; aa = bb->AccessAfter;
+                r = (struct mad_resource *)bb->pResource;
+            } else continue;
+            if (sb == D3D12_BARRIER_SYNC_NONE || sa == D3D12_BARRIER_SYNC_NONE) continue;
+            if (!c) {
+                InterlockedIncrement(&g_barriers);
+                if (l->ncmds && l->cmds[l->ncmds - 1].kind == MC_BARRIER) c = &l->cmds[l->ncmds - 1];
+                else { c = mad_list_push(l, MC_BARRIER); if (!c) return; }
+                if (c->u.barrier.n == 0 && !c->u.barrier.all) c->u.barrier.cls_noref = BC_NONE;
+            }
+            cls = mad_eb_classify(sb, sa, ab, aa);
+            if (!r) {
+                c->u.barrier.all = 1;
+                if (c->u.barrier.cls_noref == BC_NONE || cls > c->u.barrier.cls_noref) c->u.barrier.cls_noref = cls;
+            } else if (c->u.barrier.n < 8) {
+                c->u.barrier.cls[c->u.barrier.n] = cls;
+                c->u.barrier.res[c->u.barrier.n++] = r;
+            } else {
+                c->u.barrier.all = 1;
+                c->u.barrier.cls_noref = BC_ALL;
+            }
+        }
+    }
+}
 /* ml889: ExecuteIndirect. D3D12's argument records are byte-for-byte Metal's
  * indirect argument structs (DRAW_ARGUMENTS == MTLDrawPrimitivesIndirectArguments,
  * DRAW_INDEXED_ARGUMENTS == MTLDrawIndexedPrimitivesIndirectArguments,
@@ -20290,6 +24119,7 @@ static void STDMETHODCALLTYPE list_ExecuteIndirect(ID3D12GraphicsCommandList *Th
     case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW: kind = MC_DRAW_INDIRECT; break;
     case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED: kind = MC_DRAW_INDEXED_INDIRECT; break;
     case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH: kind = MC_DISPATCH_INDIRECT; break;
+    case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH: kind = MC_DISPATCH_MESH_INDIRECT; break;   /* the arguments are Metal's own layout */
     default:
         if (said_multi++ < 4) d3d12_log("[madeira-d3d12] ExecuteIndirect: argument type %u is not implemented; skipped\n", (unsigned)cs->args[0].Type);
         return;
@@ -20698,33 +24528,89 @@ static HRESULT mad_create_reserved(struct mad_device *d, const D3D12_RESOURCE_DE
         d3d12_log("[d3d12-tiled] %s: backing for %llu MB failed -> hr %#lx\n", api, (unsigned long long)(bytes >> 20), (unsigned long)hr);
     return hr;
 }
+/* d3d12-sparse-buffers: a reserved BUFFER as a Metal 4 sparse buffer (mad_sparse_ok); 0 when
+ * it does not apply, so the caller answers as before. */
+static HRESULT mad_create_sparse_reserved(struct mad_device *d, const D3D12_RESOURCE_DESC *desc, REFIID riid, void **out, int *done) {
+    *done = 0;
+    if (desc && desc->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER && desc->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE1D &&
+        desc->SampleDesc.Count <= 1 && desc->Width && mad_sparse_tex_on(d)) {   /* d3d12-sparse-textures */
+        *done = 1;
+        if (!out) return S_FALSE;   /* the documented capability test */
+        return mad_create_resource_at(d, D3D12_HEAP_TYPE_DEFAULT, desc, riid, out, &g_sparse_tex_req, 0);
+    }
+    if (!desc || !out || desc->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || !desc->Width || !mad_sparse_ok(d)) return E_NOTIMPL;
+    *done = 1;
+    return mad_create_resource_at(d, D3D12_HEAP_TYPE_DEFAULT, desc, riid, out, &g_sparse_req, 0);
+}
 static HRESULT STDMETHODCALLTYPE device_CreateReservedResource(ID3D12Device10 *This, const D3D12_RESOURCE_DESC *desc,
         D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE *clear, REFIID riid, void **out) {
-    if (!mad_tiled_on()) return stub_ID3D12Device10_CreateReservedResource(This, desc, state, clear, riid, out);
+    int done; HRESULT hr;
+    if (!mad_tiled_on()) {
+        hr = mad_create_sparse_reserved((struct mad_device *)This, desc, riid, out, &done);
+        return done ? hr : stub_ID3D12Device10_CreateReservedResource(This, desc, state, clear, riid, out);
+    }
     return mad_create_reserved((struct mad_device *)This, desc, riid, out, "CreateReservedResource");
 }
 static HRESULT STDMETHODCALLTYPE device_CreateReservedResource1(ID3D12Device10 *This, const D3D12_RESOURCE_DESC *desc,
         D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE *clear, ID3D12ProtectedResourceSession *session, REFIID riid, void **out) {
-    if (!mad_tiled_on()) return stub_ID3D12Device10_CreateReservedResource1(This, desc, state, clear, session, riid, out);
+    if (!mad_tiled_on()) {
+        int done; HRESULT hr = session ? E_NOTIMPL : mad_create_sparse_reserved((struct mad_device *)This, desc, riid, out, &done);
+        return !session && done ? hr : stub_ID3D12Device10_CreateReservedResource1(This, desc, state, clear, session, riid, out);
+    }
     if (session) return E_NOTIMPL;   /* as CreateCommittedResource1 */
     return mad_create_reserved((struct mad_device *)This, desc, riid, out, "CreateReservedResource1");
 }
 static HRESULT STDMETHODCALLTYPE device_CreateReservedResource2(ID3D12Device10 *This, const D3D12_RESOURCE_DESC *desc,
         D3D12_BARRIER_LAYOUT layout, const D3D12_CLEAR_VALUE *clear, ID3D12ProtectedResourceSession *session,
         UINT32 ncast, DXGI_FORMAT *cast, REFIID riid, void **out) {
-    if (!mad_tiled_on()) return stub_ID3D12Device10_CreateReservedResource2(This, desc, layout, clear, session, ncast, cast, riid, out);
+    if (!mad_tiled_on()) {
+        int done = 0; HRESULT hr = (session || ncast) ? E_NOTIMPL : mad_create_sparse_reserved((struct mad_device *)This, desc, riid, out, &done);
+        return done ? hr : stub_ID3D12Device10_CreateReservedResource2(This, desc, layout, clear, session, ncast, cast, riid, out);
+    }
     if (session || ncast) return E_NOTIMPL;   /* as CreateCommittedResource3 */
     return mad_create_reserved((struct mad_device *)This, desc, riid, out, "CreateReservedResource2");
 }
 /* A resource that was not created reserved has no tiling: zeros, as nothing
  * else could be meaningful. */
+/* d3d12-sparse-textures: a sparse texture's tiling as Metal lays it out -- its tile shape, the
+ * mips before its packed tail standard, the tail (tail_bytes a slice) after them in each slice.
+ * The linear tile order UpdateTileMappings walks is this one: slice by slice, each slice's
+ * standard mips in X, Y, Z order, then its tail. */
+static int mad_tiling_of_sparse(const struct mad_resource *r, struct mad_tiling *t) {
+    unsigned m, k = 0;
+    int is3d = r->desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+    memset(t, 0, sizeof *t);
+    t->tw = r->sp_tw; t->th = r->sp_th; t->td = r->sp_td;
+    t->mips = r->desc.MipLevels ? r->desc.MipLevels : (r->tex_mips ? r->tex_mips : 1);
+    if (t->mips > 16) return 0;
+    t->slices = is3d ? 1 : (r->desc.DepthOrArraySize ? r->desc.DepthOrArraySize : 1);
+    t->nstd = r->sp_tail_mip < t->mips ? r->sp_tail_mip : t->mips;
+    t->npacked = t->mips - t->nstd;
+    t->packed_tiles = t->npacked ? (unsigned)((r->sp_tail_bytes + MAD_TILE_BYTES - 1) / MAD_TILE_BYTES) : 0;
+    if (t->npacked && !t->packed_tiles) t->packed_tiles = 1;
+    for (m = 0; m < t->nstd; m++) {
+        UINT64 w = r->desc.Width >> m; unsigned h = r->desc.Height >> m, d = is3d ? (unsigned)r->desc.DepthOrArraySize >> m : 1;
+        if (!w) w = 1;
+        if (!h) h = 1;
+        if (!d) d = 1;
+        t->mw[m] = (unsigned)((w + t->tw - 1) / t->tw); t->mh[m] = (h + t->th - 1) / t->th; t->md[m] = (d + t->td - 1) / t->td;
+        t->mstart[m] = k;
+        k += t->mw[m] * t->mh[m] * t->md[m];
+    }
+    t->per_slice = k + t->packed_tiles;
+    t->total = (unsigned long long)t->per_slice * t->slices;
+    return 1;
+}
 static void STDMETHODCALLTYPE device_GetResourceTiling(ID3D12Device10 *This, ID3D12Resource *res, UINT *total,
         D3D12_PACKED_MIP_INFO *pm, D3D12_TILE_SHAPE *shape, UINT *nsub, UINT first, D3D12_SUBRESOURCE_TILING *tilings) {
     struct mad_resource *r = (struct mad_resource *)res;
     struct mad_tiling t;
     int ok;
-    if (!mad_tiled_on()) { stub_ID3D12Device10_GetResourceTiling(This, res, total, pm, shape, nsub, first, tilings); return; }
-    ok = r && r->reserved_bytes && mad_tiling_of_desc(&r->desc, &t);
+    if (r && r->sparse_tex) ok = mad_tiling_of_sparse(r, &t);   /* d3d12-sparse-textures */
+    else {
+        if (!mad_tiled_on()) { stub_ID3D12Device10_GetResourceTiling(This, res, total, pm, shape, nsub, first, tilings); return; }
+        ok = r && r->reserved_bytes && mad_tiling_of_desc(&r->desc, &t);
+    }
     if (!ok) memset(&t, 0, sizeof t);
     if (total) *total = (UINT)t.total;
     if (shape) { shape->WidthInTexels = t.tw; shape->HeightInTexels = t.th; shape->DepthInTexels = t.td; }
@@ -20762,11 +24648,189 @@ static void STDMETHODCALLTYPE device_GetResourceTiling(ID3D12Device10 *This, ID3
     }
 }
 static volatile LONG g_tile_updates, g_tile_copies;
+/* d3d12-sparse-buffers: UpdateTileMappings of a sparse reserved buffer. D3D12 pairs the
+ * resource's tiles (the regions, in order; a buffer's tile is X) with the heap's (the
+ * ranges, in order): NONE maps them in sequence from the range's offset, NULL unmaps,
+ * SKIP leaves them, REUSE_SINGLE_TILE maps every one to the range's first. Runs of
+ * consecutive tiles become one Metal operation; Metal has done them when this returns,
+ * so the queue's later work sees them (earlier work still in flight may too: titles
+ * unmap only tiles their earlier work has finished with). */
+static void mad_sparse_update(ID3D12CommandQueue *This, struct mad_resource *r, UINT nreg,
+        const D3D12_TILED_RESOURCE_COORDINATE *starts, const D3D12_TILE_REGION_SIZE *sizes, struct mad_memheap *h,
+        UINT nrange, const D3D12_TILE_RANGE_FLAGS *rflags, const UINT *heap_offs, const UINT *counts) {
+    UINT64 rtiles = (r->size + 0xffff) >> 16;
+    struct madeira_sparse_op *ops = NULL;
+    UINT nops = 0, cap = 0, reg = 0, range = 0;
+    UINT64 rt = 0, rleft = 0, hleft = 0, hk = 0;   /* the region's next tile and tiles left; the range's */
+    int bad_heap = 0;
+    LONG n = InterlockedIncrement(&g_tile_updates);
+    (void)This;
+    if (!nreg) { nreg = 1; rt = 0; rleft = rtiles; }   /* no regions: the whole resource */
+    else { rt = starts ? starts[0].X : 0; rleft = sizes ? sizes[0].NumTiles : 1; }
+    if (!nrange) nrange = 1;
+    hleft = counts ? counts[0] : rleft;
+    for (;;) {
+        UINT64 take;
+        D3D12_TILE_RANGE_FLAGS f;
+        while (!rleft) {   /* next region */
+            if (++reg >= nreg) goto done;
+            rt = starts ? starts[reg].X : 0; rleft = sizes ? sizes[reg].NumTiles : 1;
+        }
+        while (!hleft) {   /* next range */
+            if (++range >= nrange) goto done;
+            hleft = counts ? counts[range] : rleft; hk = 0;
+        }
+        f = rflags ? rflags[range] : D3D12_TILE_RANGE_FLAG_NONE;
+        take = rleft < hleft ? rleft : hleft;
+        if (f & D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE) take = 1;
+        if (rt + take > rtiles) take = rt < rtiles ? rtiles - rt : 0;
+        if (!take) goto done;
+        if (!(f & D3D12_TILE_RANGE_FLAG_SKIP)) {
+            int map = !(f & D3D12_TILE_RANGE_FLAG_NULL);
+            UINT64 hp = (heap_offs ? heap_offs[range] : 0) + ((f & D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE) ? 0 : hk);
+            if (map && (!h || !h->mtl || !h->sparse_pages)) bad_heap = 1;
+            else if (nops && ops[nops - 1].map == (UINT32)map && ops[nops - 1].buffer_page + ops[nops - 1].pages == rt &&
+                     (!map || (ops[nops - 1].heap_page + ops[nops - 1].pages == hp && !(f & D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE))))
+                ops[nops - 1].pages += take;
+            else if (mad_grow((void **)&ops, &cap, nops + 1, sizeof *ops)) {
+                memset(&ops[nops], 0, sizeof ops[nops]);
+                ops[nops].map = (UINT32)map; ops[nops].buffer_page = rt; ops[nops].pages = take; ops[nops].heap_page = hp;
+                nops++;
+            }
+        }
+        rt += take; rleft -= take; hk += take;
+        if (f & D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE) { if (!--hleft) hk = 0; }
+        else hleft -= take;
+    }
+done:
+    if (nops) {
+        struct madeira_sparse_map m; struct madeira_ctl_args a;
+        memset(&m, 0, sizeof m); memset(&a, 0, sizeof a);
+        m.device = (UINT64)(ULONG_PTR)r->owner->mtl_device; m.buffer = (UINT64)r->buffer;
+        m.heap = h && h->mtl ? (UINT64)h->mtl : 0; m.ops = (UINT64)(ULONG_PTR)ops; m.count = nops;
+        a.op = 33; a.ptr = (UINT64)(ULONG_PTR)&m; MadeiraCtl(&a);
+        if (n <= 16 || (n % 1000) == 0 || !a.ret)
+            d3d12_log("[d3d12-sparse] UpdateTileMappings #%ld: r#%u, %u Metal operation(s) (first: %s %llu page(s) at %llu, heap page %llu)%s\n",
+                      (long)n, r->serial, nops, ops[0].map ? "map" : "unmap", (unsigned long long)ops[0].pages,
+                      (unsigned long long)ops[0].buffer_page, (unsigned long long)ops[0].heap_page, a.ret ? "" : " -- NOT DONE");
+    }
+    if (bad_heap) {
+        static LONG said;
+        if (InterlockedIncrement(&said) <= 8)
+            d3d12_log("[d3d12-sparse] UpdateTileMappings: r#%u tiles left unmapped, heap %p is not sparse-compatible (only DEFAULT buffer heaps are)\n",
+                      r->serial, (void *)h);
+    }
+    free(ops);
+}
+/* d3d12-sparse-textures: UpdateTileMappings of a sparse texture. The regions' tiles (a linear run
+ * from a coordinate, or a box) are paired with the heap ranges' tiles in order, as D3D12 does, and
+ * become Metal tile-region operations (op 38), runs along X with consecutive heap tiles merged. */
+static UINT64 mad_sparse_tex_lin(const struct mad_tiling *t, UINT sub, UINT x, UINT y, UINT z) {
+    UINT mip = sub % t->mips, slice = sub / t->mips;
+    UINT64 base = (UINT64)slice * t->per_slice;
+    if (mip < t->nstd) return base + t->mstart[mip] + ((UINT64)z * t->mh[mip] + y) * t->mw[mip] + x;
+    return base + (t->per_slice - t->packed_tiles) + x;
+}
+static void mad_sparse_tex_update(struct mad_resource *r, UINT nreg, const D3D12_TILED_RESOURCE_COORDINATE *starts,
+        const D3D12_TILE_REGION_SIZE *sizes, struct mad_memheap *h, UINT nrange, const D3D12_TILE_RANGE_FLAGS *rflags,
+        const UINT *heap_offs, const UINT *counts) {
+    struct mad_tiling t;
+    struct madeira_sparse_tex_op *ops = NULL;
+    UINT nops = 0, cap = 0, reg, range = 0, nr;
+    UINT64 hleft, hk = 0, nmap = 0, nunmap = 0;
+    int bad_heap = 0;
+    static volatile LONG g_tex_tile_updates;   /* texture mappings apart from the buffer ones, which come by the thousand */
+    LONG n = InterlockedIncrement(&g_tex_tile_updates);
+    if (!mad_tiling_of_sparse(r, &t)) return;
+    if (!nrange) nrange = 1;
+    hleft = counts ? counts[0] : ~0ull;
+    nr = nreg ? nreg : 1;
+    for (reg = 0; reg < nr; reg++) {
+        D3D12_TILED_RESOURCE_COORDINATE c; D3D12_TILE_REGION_SIZE z;
+        UINT64 i, ntiles;
+        memset(&c, 0, sizeof c); memset(&z, 0, sizeof z);
+        if (nreg && starts) c = starts[reg];
+        if (nreg && sizes) z = sizes[reg]; else z.NumTiles = nreg ? 1 : (UINT)t.total;
+        ntiles = z.UseBox ? (UINT64)z.Width * z.Height * z.Depth : z.NumTiles;
+        for (i = 0; i < ntiles; i++) {
+            UINT64 k;
+            D3D12_TILE_RANGE_FLAGS f;
+            if (z.UseBox) k = mad_sparse_tex_lin(&t, c.Subresource, c.X + (UINT)(i % z.Width), c.Y + (UINT)((i / z.Width) % z.Height),
+                                                 c.Z + (UINT)(i / ((UINT64)z.Width * z.Height)));
+            else k = mad_sparse_tex_lin(&t, c.Subresource, c.X, c.Y, c.Z) + i;
+            if (k >= t.total) goto done;
+            while (!hleft) {   /* next range */
+                if (++range >= nrange) goto done;
+                hleft = counts ? counts[range] : ~0ull; hk = 0;
+            }
+            f = rflags ? rflags[range] : D3D12_TILE_RANGE_FLAG_NONE;
+            if (!(f & D3D12_TILE_RANGE_FLAG_SKIP)) {
+                int map = !(f & D3D12_TILE_RANGE_FLAG_NULL);
+                UINT64 hp = (heap_offs ? heap_offs[range] : 0) + ((f & D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE) ? 0 : hk);
+                UINT slice = (UINT)(k / t.per_slice), j = (UINT)(k % t.per_slice), level, x, y, zz;
+                if (j < t.per_slice - t.packed_tiles) {
+                    UINT m = 0, local;
+                    while (m + 1 < t.nstd && j >= t.mstart[m + 1]) m++;
+                    local = j - t.mstart[m];
+                    level = m; x = local % t.mw[m]; y = (local / t.mw[m]) % t.mh[m]; zz = local / (t.mw[m] * t.mh[m]);
+                } else { level = r->sp_tail_mip; x = j - (t.per_slice - t.packed_tiles); y = 0; zz = 0; }
+                /* 2026-12-05: a sparse buffer heap too (sparse_pages; Shared under uma-alias): XCL puts a
+                 * GPU-owned target on the title's own tiles, which the buffers it places there map
+                 * (XCL_TARGETS_ON_WINDOW_TILES) -- Metal 4 lets a placement sparse texture and buffer
+                 * share heap tiles (checked on an M4 Max, validation on: RGBA8 / D32 targets on a Shared
+                 * placement heap clear and read back right, the CPU view sees the writes) */
+                if (map && (!h || !h->mtl || !(h->tex_sparse || h->sparse_pages))) bad_heap = 1;
+                else {
+                    struct madeira_sparse_tex_op *p = nops ? &ops[nops - 1] : NULL;
+                    if (p && p->map == (UINT32)map && p->level == level && p->slice == slice && p->y == y && p->z == zz && p->x + p->w == x &&
+                        (!map || (p->heap_tile + p->w == hp && !(f & D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE))))
+                        p->w++;
+                    else if (mad_grow((void **)&ops, &cap, nops + 1, sizeof *ops)) {
+                        p = &ops[nops++];
+                        memset(p, 0, sizeof *p);
+                        p->map = (UINT32)map; p->level = level; p->slice = slice; p->x = x; p->y = y; p->z = zz;
+                        p->w = p->h = p->d = 1; p->heap_tile = hp;
+                    }
+                    if (map) nmap++; else nunmap++;
+                }
+            }
+            hk++; hleft--;
+        }
+    }
+done:
+    if (nops) {
+        struct madeira_sparse_tex_map m; struct madeira_ctl_args a;
+        memset(&m, 0, sizeof m); memset(&a, 0, sizeof a);
+        m.device = (UINT64)(ULONG_PTR)r->owner->mtl_device; m.texture = (UINT64)r->texture;
+        m.heap = h && h->mtl && (h->tex_sparse || h->sparse_pages) ? (UINT64)h->mtl : 0; m.ops = (UINT64)(ULONG_PTR)ops; m.count = nops;
+        if (n <= 64)
+            d3d12_log("[d3d12-sparse] UpdateTileMappings #%ld: texture r#%u %llux%u, %u op(s) to Metal (first: %s level %u slice %u at %u,%u,%u x%u, heap tile %llu; heap %p tiling %ux%u tail mip %u, %u tiles)\n",
+                      (long)n, r->serial, (unsigned long long)r->desc.Width, r->desc.Height, nops, ops[0].map ? "map" : "unmap", ops[0].level, ops[0].slice,
+                      ops[0].x, ops[0].y, ops[0].z, ops[0].w, (unsigned long long)ops[0].heap_tile, (void *)h, r->sp_tw, r->sp_th, r->sp_tail_mip,
+                      (unsigned)t.total);
+        a.op = 38; a.ptr = (UINT64)(ULONG_PTR)&m; MadeiraCtl(&a);
+        if (n <= 64 || (n % 1000) == 0 || !a.ret)
+            d3d12_log("[d3d12-sparse] UpdateTileMappings #%ld: texture r#%u, %llu tile(s) mapped, %llu unmapped in %u Metal operation(s)%s\n",
+                      (long)n, r->serial, (unsigned long long)nmap, (unsigned long long)nunmap, nops, a.ret ? "" : " -- NOT DONE");
+    }
+    if (bad_heap) {
+        static LONG said;
+        if (InterlockedIncrement(&said) <= 8)
+            d3d12_log("[d3d12-sparse] UpdateTileMappings: texture r#%u tiles left unmapped, heap %p is not a texture heap tiles can map onto\n",
+                      r->serial, (void *)h);
+    }
+    free(ops);
+}
 static void STDMETHODCALLTYPE queue_UpdateTileMappings(ID3D12CommandQueue *This, ID3D12Resource *res, UINT nreg,
         const D3D12_TILED_RESOURCE_COORDINATE *starts, const D3D12_TILE_REGION_SIZE *sizes, ID3D12Heap *heap, UINT nrange,
         const D3D12_TILE_RANGE_FLAGS *rflags, const UINT *heap_offs, const UINT *counts, D3D12_TILE_MAPPING_FLAGS flags) {
     LONG n;
-    if (!mad_tiled_on()) { stub_ID3D12CommandQueue_UpdateTileMappings(This, res, nreg, starts, sizes, heap, nrange, rflags, heap_offs, counts, flags); return; }
+    if (!mad_tiled_on()) {
+        struct mad_resource *r = (struct mad_resource *)res;
+        if (r && r->sparse) { mad_sparse_update(This, r, nreg, starts, sizes, (struct mad_memheap *)heap, nrange, rflags, heap_offs, counts); return; }
+        if (r && r->sparse_tex) { mad_sparse_tex_update(r, nreg, starts, sizes, (struct mad_memheap *)heap, nrange, rflags, heap_offs, counts); return; }
+        stub_ID3D12CommandQueue_UpdateTileMappings(This, res, nreg, starts, sizes, heap, nrange, rflags, heap_offs, counts, flags); return;
+    }
     n = InterlockedIncrement(&g_tile_updates);
     if (n <= 8 || (n % 1000) == 0)
         d3d12_log("[d3d12-tiled] UpdateTileMappings #%ld: r#%u, %u region(s) (first at %u,%u,%u sub %u, %u tile(s)%s), heap %p, %u range(s) "
@@ -21003,7 +25067,9 @@ static HRESULT STDMETHODCALLTYPE device_CreatePipelineState(ID3D12Device10 *This
     D3D12_COMPUTE_PIPELINE_STATE_DESC c;
     const BYTE *p; SIZE_T off = 0;
     int have_cs = 0, have_gfx = 0;
+    D3D12_SHADER_BYTECODE msb, asb;   /* mesh shaders */
     unsigned i;
+    memset(&msb, 0, sizeof msb); memset(&asb, 0, sizeof asb);
     if (!sd || !sd->pPipelineStateSubobjectStream || !out) return E_INVALIDARG;
     memset(&g, 0, sizeof g); memset(&c, 0, sizeof c);
     /* defaults match D3DX12's CD3DX12_DEFAULT helpers */
@@ -21076,12 +25142,8 @@ static HRESULT STDMETHODCALLTYPE device_CreatePipelineState(ID3D12Device10 *This
         case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_HS: g.HS = *(const D3D12_SHADER_BYTECODE *)pl; break;
         case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS: g.GS = *(const D3D12_SHADER_BYTECODE *)pl; break;
         case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS: c.CS = *(const D3D12_SHADER_BYTECODE *)pl; if (c.CS.BytecodeLength) have_cs = 1; break;
-        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS:
-            if (((const D3D12_SHADER_BYTECODE *)pl)->BytecodeLength) {
-                d3d12_log("[madeira-d3d12] CreatePipelineState: mesh/amplification shader stages are not implemented\n");
-                return E_NOTIMPL;
-            }
-            break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS: asb = *(const D3D12_SHADER_BYTECODE *)pl; break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS: msb = *(const D3D12_SHADER_BYTECODE *)pl; break;
         case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_STREAM_OUTPUT: g.StreamOutput = *(const D3D12_STREAM_OUTPUT_DESC *)pl; break;
         case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND: g.BlendState = *(const D3D12_BLEND_DESC *)pl; break;
         case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK: g.SampleMask = *(const UINT *)pl; break;
@@ -21114,6 +25176,29 @@ static HRESULT STDMETHODCALLTYPE device_CreatePipelineState(ID3D12Device10 *This
         }
         }
         off = (off + sz + sizeof(void *) - 1) & ~(sizeof(void *) - 1);   /* next subobject: pointer-aligned */
+    }
+    if ((msb.pShaderBytecode && msb.BytecodeLength) || (asb.pShaderBytecode && asb.BytecodeLength)) {
+        LONG64 t0 = mad_qpc();
+        HRESULT hr;
+        if (!msb.pShaderBytecode || !msb.BytecodeLength || have_gfx || have_cs) {
+            d3d12_log("[madeira-d3d12] CreatePipelineState: %s; refused\n",
+                      !msb.pShaderBytecode || !msb.BytecodeLength ? "an amplification shader without a mesh shader"
+                                                                   : "a mesh shader together with a vertex or compute shader");
+            return E_INVALIDARG;
+        }
+        if (!mad_mesh_on((struct mad_device *)This)) {
+            static unsigned said_off;
+            if (said_off++ < 4) d3d12_log("[madeira-d3d12] CreatePipelineState: mesh shaders are off; mesh pipeline refused\n");
+            return E_NOTIMPL;
+        }
+        {
+            obj_handle_t pool = NSAutoreleasePool_alloc_init();
+            hr = device_CreateGraphicsPipelineState_impl((ID3D12Device *)This, &g, &msb, asb.BytecodeLength ? &asb : NULL, riid, out);
+            if (pool) NSObject_release(pool);
+        }
+        InterlockedExchangeAdd64(&g_pt_gfx, mad_qpc() - t0);
+        InterlockedIncrement(&g_pn_gfx);
+        return hr;
     }
     if (have_cs && !have_gfx) return device_CreateComputePipelineState((ID3D12Device *)This, &c, riid, out);
     if (have_gfx) return device_CreateGraphicsPipelineState((ID3D12Device *)This, &g, riid, out);
@@ -21179,6 +25264,7 @@ static void build_vtables(void) {
     g_device_vtbl.GetResourceAllocationInfo1         = device_GetResourceAllocationInfo1;
     g_device_vtbl.GetResourceAllocationInfo2         = device_GetResourceAllocationInfo2;
     g_device_vtbl.GetCopyableFootprints1             = device_GetCopyableFootprints1;
+    g_device_vtbl.GetRaytracingAccelerationStructurePrebuildInfo = device_GetRaytracingAccelerationStructurePrebuildInfo;
     g_device_vtbl.CreateCommandQueue1                = device_CreateCommandQueue1;
     g_device_vtbl.SetResidencyPriority               = device_SetResidencyPriority;
     g_device_vtbl.EnqueueMakeResident                = device_EnqueueMakeResident;
@@ -21199,6 +25285,7 @@ static void build_vtables(void) {
     g_device_vtbl.CreateQueryHeap = (void *)device_CreateQueryHeap;
     g_device_vtbl.CreateHeap = (void *)device_CreateHeap;
     g_device_vtbl.CreatePlacedResource = (void *)device_CreatePlacedResource;
+    g_device_vtbl.OpenExistingHeapFromAddress = device_OpenExistingHeapFromAddress;
     g_memheap_vtbl.QueryInterface          = memheap_QI;
     g_memheap_vtbl.AddRef                  = memheap_AddRef;
     g_memheap_vtbl.Release                 = memheap_Release;
@@ -21300,6 +25387,7 @@ static void build_vtables(void) {
     g_res_vtbl.AddRef = (void *)res_AddRef;
     g_res_vtbl.Release = (void *)res_Release;
     g_res_vtbl.Map = (void *)res_Map;
+    g_res_vtbl.GetHeapProperties = (void *)res_GetHeapProperties;
     g_res_vtbl.Unmap = (void *)res_Unmap;
     g_res_vtbl.GetGPUVirtualAddress = (void *)res_GetGPUVirtualAddress;
     g_res_vtbl.GetDesc = (void *)res_GetDesc;
@@ -21335,8 +25423,13 @@ static void build_vtables(void) {
     g_device_vtbl.CreateComputePipelineState = (void *)device_CreateComputePipelineState;
     g_list_vtbl.CopyResource            = (void *)list_CopyResource;
     g_list_vtbl.ResourceBarrier         = (void *)list_ResourceBarrier;
+    g_list_vtbl.Barrier                 = list_Barrier;       /* Enhanced Barriers (ID3D12GraphicsCommandList7) */
     g_list_vtbl.Dispatch                = (void *)list_Dispatch;
     g_list_vtbl.ExecuteIndirect         = (void *)list_ExecuteIndirect;
+    g_list_vtbl.DispatchMesh            = (void *)list_DispatchMesh;       /* mesh shaders */
+    g_list_vtbl.BuildRaytracingAccelerationStructure = list_BuildRaytracingAccelerationStructure;
+    g_list_vtbl.CopyRaytracingAccelerationStructure  = list_CopyRaytracingAccelerationStructure;
+    g_list_vtbl.EmitRaytracingAccelerationStructurePostbuildInfo = list_EmitRaytracingAccelerationStructurePostbuildInfo;
     g_list_vtbl.WriteBufferImmediate    = (void *)list_WriteBufferImmediate;   /* write-buffer-immediate (the stub when off) */
     g_list_vtbl.SetGraphicsRootShaderResourceView  = (void *)list_SetGraphicsRootShaderResourceView;
     g_list_vtbl.SetGraphicsRootUnorderedAccessView = (void *)list_SetGraphicsRootUnorderedAccessView;
@@ -21438,7 +25531,13 @@ __declspec(dllexport) HRESULT WINAPI MadeiraD3D12CreateDevice(IUnknown *adapter,
 
     struct mad_device *d = calloc(1, sizeof *d);
     if (!d) return E_OUTOFMEMORY;
-    d->vtbl = &g_device_vtbl; d->refs = 1; d->iid = &IID_ID3D12Device; d->name = "Device";
+    if (!g_device11_vtbl.CreateSampler2) {   /* Device11: the Device10 table, then its one slot */
+        g_device11_vtbl.v = g_device_vtbl;
+        g_device11_vtbl.CreateSampler2 = device_CreateSampler2;
+        g_device11_vtbl.GetResourceAllocationInfo3 = device_GetResourceAllocationInfo3;
+        g_device11_vtbl.OpenExistingHeapFromAddress1 = device_OpenExistingHeapFromAddress1;
+    }
+    d->vtbl = &g_device11_vtbl.v; d->refs = 1; d->iid = &IID_ID3D12Device; d->name = "Device";
     g_last_device = d;
     {   /* the adapter's LUID, for GetAdapterLuid */
         IDXGIAdapter *a = NULL;
@@ -21476,6 +25575,7 @@ __declspec(dllexport) HRESULT WINAPI MadeiraD3D12CreateDevice(IUnknown *adapter,
     if (devices) NSObject_release(devices);
     InitializeCriticalSection(&d->live_lock);
     InitializeSRWLock(&d->list_lock);
+    InitializeSRWLock(&d->resset_lock);
     InitializeCriticalSection(&d->view_lock);   /* ml1049 */
     InitializeCriticalSection(&d->ring_lock);   /* ml1061 */
     InitializeCriticalSection(&d->vis_lock);    /* ml1088 */
@@ -21483,6 +25583,8 @@ __declspec(dllexport) HRESULT WINAPI MadeiraD3D12CreateDevice(IUnknown *adapter,
     InitializeCriticalSection(&d->heap_lock);   /* ml1072 */
     g_hp_dev = d;
     InitializeCriticalSection(&d->fence_lock);
+    InitializeCriticalSection(&d->rt_lock);
+    d->rt_supported = -1;
     if (d->mtl_device) d->mtl_queue = MTLDevice_newCommandQueue(d->mtl_device, 64);
     if (d->mtl_device) {   /* ml1061: the GPU timeline every batch signals */
         d->gpu_event = MTLDevice_newSharedEvent(d->mtl_device);
@@ -21999,6 +26101,7 @@ static void mad_present_run(struct mad_swapchain *s, UINT idx) {
                 g_capture_ps_loaded = 1; mad_cfg_str_pe("capture-ps", g_capture_ps, sizeof g_capture_ps);
                 if (g_capture_ps[0]) d3d12_log("[capture] ml1106 targeted draw capture for ps='%s'\n", g_capture_ps); }
             g_capture_ps_shots = 0;
+            g_mp_dir_d = g_mp_ind_d = g_mp_dir_c = g_mp_ind_c = g_mp_ped_d = g_mp_ped_c = g_mp_ped_c_win = g_mp_args_dumped = g_mp_shot = 0; g_mp_win_npso = g_mp_cell_npso = 0; g_mp_cs_n = 0; memset(g_mp_cs, 0, sizeof g_mp_cs);
             {   /* ml1141: re-read every CAP, so the target can change between captures of one run */
                 mad_cfg_str_pe("capture-cs", g_capture_cs, sizeof g_capture_cs);
                 g_capture_cs_ind = mad_cfg_int_pe("capture-cs-indirect", 0) ? 1 : 0;
@@ -22009,8 +26112,10 @@ static void mad_present_run(struct mad_swapchain *s, UINT idx) {
             g_capture_cs_shots = 0;
             g_cap_uav = mad_cfg_int_pe("capture-uav", 1) ? 1 : 0;   /* madeira-bcd: contact sheets */
             g_cap_raw = mad_cfg_int_pe("capture-raw", 0) ? 1 : 0;
-            d3d12_log("[capture] contact sheets on (compute UAV outputs %s, raw files %s; madeira.cfg capture-uav / capture-raw)\n",
-                      g_cap_uav ? "included" : "off", g_cap_raw ? "too" : "off");
+            g_cap_dedup = mad_cfg_int_pe("capture-dedup", 0) ? 1 : 0;
+            g_cap_nseen = 0;
+            d3d12_log("[capture] contact sheets on (compute UAV outputs %s, raw files %s, dedup %s; madeira.cfg capture-uav / capture-raw / capture-dedup)\n",
+                      g_cap_uav ? "included" : "off", g_cap_raw ? "too" : "off", g_cap_dedup ? "on" : "off");
             d3d12_log("[capture] ===== capturing frame %llu (everything between present #%llu and #%llu; draw-dump forced on) =====\n",
                       (unsigned long long)g_capture_frame, (unsigned long long)s->presents, (unsigned long long)s->presents + 1);
         }
@@ -22054,9 +26159,9 @@ static void mad_present_run(struct mad_swapchain *s, UINT idx) {
         if (g_upload_guard) mad_ug_verify(s->queue->device, mad_gpu_completed(s->queue->device));
         if (g_ic_frames) mad_ic_collect(s->queue->device);   /* ind-count: sum what the GPU has finished */
         if (g_present_min_ms) {   /* present-min-ms: frames at least N ms apart */
-            static DWORD last; DWORD now = GetTickCount();
+            static DWORD last; DWORD now = mad_tick_ms();
             if (last && now - last < g_present_min_ms) { Sleep(g_present_min_ms - (now - last)); InterlockedIncrement(&g_sd_throttled); }
-            last = GetTickCount();
+            last = mad_tick_ms();
         }
         if ((s->presents % 300) == 299) mad_sd_report(s->presents + 1);
     }

@@ -1902,6 +1902,14 @@ static void *wine_process_thread(void *arg) {
                 }
             }
 
+            /* 2026-12-05 gpu-owner (DonorPool.m): Metal allocations of 4 MB or more are accounted to a
+             * MadeiraMemoryHost extension, rotated every gpu-owner-rotate-mb (0: one, kept alive). */
+            if (madeira_cfg_int("gpu-owner", 0) > 0) {
+                extern int MadeiraGpuOwnerStart(long rotateMB);
+                int ownerPid = MadeiraGpuOwnerStart((long)madeira_cfg_int("gpu-owner-rotate-mb", 2560));
+                LOG("gpu-owner: owner extension pid %d", ownerPid);
+            }
+
             /* ml1062: Documents/madeira-env.txt -- one KEY=VALUE per line, exported
              * before Wine starts. FEX reads its whole configuration from FEX_*
              * environment variables (EnvLoader over the process environment, which

@@ -206,6 +206,11 @@ final class PadKeyboardMouse {
             winios_pointer(0, 0, down ? 0x0008 : 0x0010, 0)   // RIGHTDOWN / RIGHTUP
         case .keyboardToggle:
             if down { DispatchQueue.main.async { MetalBackedView.toggleKeyboard() } }
+        case .captureFrame:
+            if down {
+                madeira_capture_request(1)
+                LogStore.shared.log("[capture] frame capture requested from controller bind")
+            }
         case .none, .joystickWASD, .joystickArrows, .pad:
             break                                              // sticks are handled by sector; pad actions are XInput's
         }

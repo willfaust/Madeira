@@ -40,6 +40,10 @@ typedef NS_ENUM(int, MHRegionKind) {
                reply:(void (^)(xpc_object_t handle, int kr, uint64_t footprint, uint64_t available))reply;
 /// Replies, then exits the extension process (exit(0)) shortly after.
 - (void)exitWithReply:(void (^)(void))reply;
+/// Run 8 (2026-12-05): a task identity token for the extension (task_create_identity_token),
+/// the send right under "token" in the reply's XPC dictionary, for -[MTLResource
+/// setOwnerWithIdentity:] / IOSurfaceSetOwnershipIdentity in Madeira.
+- (void)identityTokenWithReply:(void (^)(xpc_object_t handle, int kr))reply;
 @end
 
 /// Madeira's side of the connection. The extension calls this first: an
@@ -52,6 +56,8 @@ typedef NS_ENUM(int, MHRegionKind) {
 static inline NSXPCInterface *MHMemoryServerInterface(void) {
     NSXPCInterface *interface = [NSXPCInterface interfaceWithProtocol:@protocol(MHMemoryServer)];
     [interface setXPCType:XPC_TYPE_DICTIONARY forSelector:@selector(createRegion:kind:touch:reply:)
+                 argumentIndex:0 ofReply:YES];
+    [interface setXPCType:XPC_TYPE_DICTIONARY forSelector:@selector(identityTokenWithReply:)
                  argumentIndex:0 ofReply:YES];
     return interface;
 }

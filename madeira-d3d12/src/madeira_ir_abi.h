@@ -47,6 +47,8 @@ enum madeira_ir_visibility {
     MADEIRA_IR_VIS_DOMAIN   = 3,
     MADEIRA_IR_VIS_GEOMETRY = 4,
     MADEIRA_IR_VIS_PIXEL    = 5,
+    MADEIRA_IR_VIS_AMPLIFICATION = 6,   /* D3D12 mesh-shader pipelines */
+    MADEIRA_IR_VIS_MESH          = 7,
 };
 
 enum madeira_ir_os { MADEIRA_IR_OS_IOS = 0, MADEIRA_IR_OS_MACOS = 1 };
@@ -180,7 +182,7 @@ struct madeira_ir_convert_args {
     uint32_t ret_stage;         /* out: IRShaderStage the converter reported */
     uint32_t ret_status;        /* out: madeira_ir_status */
     uint32_t ret_error_code;    /* out: the converter's own code, when it gave one */
-    uint32_t reserved;
+    uint32_t compat_override;   /* in: 0 = default config flags; 1 = relaxed MSC (mesh regalloc crash fallback); 2 = minimal (ForceTextureArray only) */
     /* ml859: vertex-stage inputs from reflection, so a pipeline can map the
      * application's input layout onto the attribute indices the converted
      * vertex shader actually reads. Ignored for other stages. */

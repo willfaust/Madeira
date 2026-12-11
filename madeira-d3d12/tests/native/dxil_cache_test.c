@@ -133,7 +133,10 @@ static void test_key(void)
         r->ranges[0] = r->ranges[3]; r->ranges[2] = t1; r->ranges[3] = t2; r->params[2].first_range = 2; });
     KEEP("garbage after the semantic terminator", { memset(r->layout.el[0].semantic + 9, 0x7f, 20); });
     KEEP("DXBC-only vs_bytecode", { r->a.vs_bytecode = (uint64_t)(uintptr_t)r->vs; r->a.vs_bytecode_len = sizeof r->vs; });
-    KEEP("DXBC-only ps fields", { r->a.ps_valid = 1; r->a.ps_flags = 3; r->a.ps_sample_mask = 0xf; r->a.ps_unorm_output_mask = 1; });
+    KEEP("DXBC-only ps fields", { r->a.ps_valid = 1; r->a.ps_flags = MADEIRA_IR_PS_DISABLE_DEPTH; r->a.ps_sample_mask = 0xf; r->a.ps_unorm_output_mask = 1; });
+    /* 2026-12-03: the DXIL branch converts a dual-source pixel stage differently */
+    MUTATE("dual-source blending", { r->a.ps_valid = 1; r->a.ps_flags = MADEIRA_IR_PS_DUAL_SOURCE_BLEND; });
+    KEEP("dual-source bit without ps_valid", { r->a.ps_valid = 0; r->a.ps_flags = MADEIRA_IR_PS_DUAL_SOURCE_BLEND; });
     KEEP("output buffers and caps", { r->a.out_buf = 0x1000; r->a.out_cap = 99; r->a.out_locs = 0x2000; r->a.loc_cap = 64; r->a.out_buf2 = 1; r->a.out_cap2 = 7; r->a.out_vs_inputs = 5; r->a.vs_input_cap = 31; });
     KEEP("elements beyond the layout count", { r->layout.el[5].format = 99; });
     {
