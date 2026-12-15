@@ -45,11 +45,11 @@
 /// This decoder calls exit(1) when it encounters an error, however a production
 /// library should propagate error codes.
 /// Patched (error-safe wrapper from Jfishin's Madeira Steam client, used with
-/// the author's permission; serialized across threads by Madeira): when
+/// the author's permission; isolated per thread via _Thread_local): when
 /// zstd_safe_decompress arms the jump buffer, errors longjmp back to it
 /// instead of exiting the process.
 #include <setjmp.h>
-static jmp_buf *g_zstd_err_jmp;
+static _Thread_local jmp_buf *g_zstd_err_jmp;
 #define ERROR(s)                                                               \
     do {                                                                       \
         if (g_zstd_err_jmp) { longjmp(*g_zstd_err_jmp, 1); }                    \
@@ -2331,25 +2331,20 @@ static void FSE_free_dtable(FSE_dtable *const dtable) {
 
 /// Error-safe wrapper: returns decompressed size or (size_t)-1 instead of
 /// exiting the process on corrupt input.
-/// The jump target is one process-wide pointer, and depot chunks are
-/// decoded on several threads at once. An error in one decode must never
-/// longjmp into another thread's frame, so decodes through this wrapper are
-/// serialized. Allocations made before an error are not reclaimed; errors only
-/// occur for corrupt input, which the caller then rejects.
-#include <pthread.h>
-static pthread_mutex_t g_zstd_safe_lock = PTHREAD_MUTEX_INITIALIZER;
+/// The jump target is _Thread_local, so depot chunks decode concurrently across
+/// threads without cross-thread longjmp interference or a global lock.
+/// Allocations made before an error are not reclaimed; errors only occur for
+/// corrupt input, which the caller then rejects.
 size_t zstd_safe_decompress(void *dst, size_t dst_len,
                             const void *src, size_t src_len) {
-    pthread_mutex_lock(&g_zstd_safe_lock);
     jmp_buf jb;
+    memset(&jb, 0, sizeof(jb));
     g_zstd_err_jmp = &jb;
     if (setjmp(jb) != 0) {
         g_zstd_err_jmp = NULL;
-        pthread_mutex_unlock(&g_zstd_safe_lock);
         return (size_t)-1;
     }
     size_t r = ZSTD_decompress(dst, dst_len, src, src_len);
     g_zstd_err_jmp = NULL;
-    pthread_mutex_unlock(&g_zstd_safe_lock);
     return r;
 }
