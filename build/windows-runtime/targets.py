@@ -16,6 +16,10 @@ CUSTOM = {'faultrep.dll', 'madeira_d3d12.dll', 'xtajit64.dll', 'xtajit.dll',
           'dockhost.exe', 'dock-notices.txt', 'wineios.drv', 'tftrace-x64.dll'}
 
 
+# Each alternate filename has a matching output rule in build-modules.sh.
+ALIASES = {'d3d9-wined3d.dll': 'd3d9.dll', 'mfplay-optin.dll': 'mfplay.dll'}
+
+
 def targets(arch, names=None):
     modules = {}
     for category in ('dlls', 'programs'):
@@ -34,7 +38,7 @@ def targets(arch, names=None):
         dxmt = DXMT if arch == 'arm64ec' else {'d3d11.dll', 'dxgi.dll', 'winemetal.dll'}
         if name in dxmt | CUSTOM or (arch == 'arm64ec' and name in {'d3d12.dll', 'd3d12core.dll'}):
             continue
-        source = 'd3d9.dll' if name == 'd3d9-wined3d.dll' else name
+        source = ALIASES.get(name, name)
         if source not in modules:
             if dest.suffix.lower() in {'.exe', '.tlb'} or name.startswith('.'):
                 continue  # versioned test programs and type libraries
@@ -90,7 +94,7 @@ def main():
     arch, action = sys.argv[1:]
     selected = targets(arch)
     if action == 'list':
-        print('\n'.join(directory if name != 'd3d9-wined3d.dll' else 'd3d9-wined3d'
+        print('\n'.join(Path(name).stem if name in ALIASES else directory
                         for _, name, directory in selected))
     else:
         install(arch, selected)

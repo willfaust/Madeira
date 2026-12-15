@@ -172,11 +172,14 @@ class RuntimeTests(unittest.TestCase):
         targets.ROOT = self.root
         self.write('tools/build/runtime-components.json',
                    (ROOT / 'tools/build/runtime-components.json').read_bytes())
-        for name in ['ntdll', 'kernelbase', 'explorerframe', 'wow64', 'wow64win']:
+        for name in ['ntdll', 'kernelbase', 'explorerframe', 'mfplay', 'wow64', 'wow64win']:
             self.write(f'wine/dlls/{name}/Makefile.in', f'MODULE = {name}.dll\n'.encode())
         (self.root / 'app/Madeira/arm64ec-windows/explorerframe.dll').unlink()
         self.assertIn(('dlls/explorerframe/arm64ec-windows/explorerframe.dll',
                        'explorerframe.dll', 'explorerframe'), targets.targets('arm64ec'))
+        (self.root / 'app/Madeira/arm64ec-windows/mfplay-optin.dll').unlink()
+        self.assertIn(('dlls/mfplay/arm64ec-windows/mfplay.dll',
+                       'mfplay-optin.dll', 'mfplay'), targets.targets('arm64ec'))
         selected = targets.targets('arm64ec', {'kernelbase.dll'})
         self.assertEqual([name for _, name, _ in selected], ['kernelbase.dll'])
         (self.root / 'wine/dlls/explorerframe/Makefile.in').unlink()

@@ -67,7 +67,7 @@ for m in re.finditer(r'static let (\w+) = GameRecommendation\(\n\s*id: "([^"]+)"
 # The Steam titles merged on 2026-10-26 from community tested lists (GameRecommendations.steamTitles); Dark Souls III
 # has its own tested list (darkSoulsIII), which replaced the community one.
 MERGED = {'msfs-2024', 'counter-strike-2', 'breakneck', 'spelunky-2', 'albion-online', 'hogwarts-legacy',
-          'metal-gear-solid-v', 'stellar-blade-demo', 'star-wars-galactic-racer', 'minecraft-dungeons-2', 'denshattack', 'final-fantasy-resonance-demo',
+          'metal-gear-solid-v', 'stellar-blade-demo', 'star-wars-galactic-racer', 'minecraft-dungeons', 'minecraft-dungeons-2', 'denshattack', 'final-fantasy-resonance-demo',
           'no-rest-for-the-wicked', 'quaver', 'dying-light', 'beamng-drive', 'monster-hunter-stories-3-trial', 'pwaat',
           'american-truck-simulator', 'marvels-spider-man-miles-morales', 'diablo-ii-resurrected', 'clair-obscur-expedition-33', 'gtasa-de-steam', 'unrailed-2-back-on-track',
           'blazblue-entropy-effect', 'marvels-spider-man-remastered', 'marvels-spider-man-2', 'raidou-remastered', 'yakuza-like-a-dragon',
@@ -167,7 +167,7 @@ for ident, p in presets.items():
         p['tested'], p['fork'] = [line for line in p['lines'][2:] if not line.startswith('#')], []
         continue
     # The Fallout lists are the standard one plus a switch: the games ran with it. Persona 3 Reload's is the list as it ran.
-    if ident in ('standard', 'fallout-new-vegas', 'fallout-3', 'black-ops-1', 'black-ops-2', 'borderlands-2', 'persona-3-reload'):
+    if ident in ('standard', 'minecraft-dungeons', 'fallout-new-vegas', 'fallout-3', 'black-ops-1', 'black-ops-2', 'borderlands-2', 'persona-3-reload'):
         assert not set(FORK_DEFAULTS) & set(p['lines']), (ident, "the standard list has none of madeira-bcd's defaults")
         p['tested'], p['fork'] = p['lines'][2:], []
         continue
@@ -202,7 +202,7 @@ for ident, p in presets.items():
         assert 'socialclub' not in named and 'MADEIRA_DLL_LOCAL' not in line, (ident, line)
 for ident in ('fallout-new-vegas', 'fallout-3'):
     assert presets[ident]['tested'] == presets['standard']['tested'] and presets[ident]['switches'] == 'olderNvidia: true', presets[ident]
-print('PASS: seventy-seven lists (twenty-six plus 51 merged Steam titles), two comment lines each, every game list but Dark Souls ends with the four fork defaults and the standard, Fallout and Black Ops II ones have none, no key twice, '
+print(f'PASS: {len(presets)} lists including {len(MERGED)} Steam titles, expected defaults and unique keys, '
       'every non-env key in the settings catalog, no Social Club DLL lines, no variant DLL switches')
 
 # Red Dead Redemption 2 from Steam: the owner's list of 2026-10-09 (build 463), line for line,
@@ -286,8 +286,9 @@ assert standard['tested'] == ['env.MADEIRA_EC_HOOK_TRACE = 0'] and standard['swi
 bo2 = presets['black-ops-2']
 assert bo2['tested'] == ['env.MADEIRA_AUDIO_LEAD_MS = 150', 'env.MADEIRA_EC_HOOK_TRACE = 0'] and bo2['switches'] == '' \
     and bo2['version'] == 1, bo2
-assert not any(line.startswith('env.MADEIRA_AUDIO_LEAD_MS')
-               for p in presets.values() if p is not bo2 for line in p['lines']), 'the 150 ms audio lead is Black Ops II\'s only'
+assert {ident for ident, p in presets.items()
+        if any(line.startswith('env.MADEIRA_AUDIO_LEAD_MS') for line in p['lines'])} == {
+            'black-ops-2', 'minecraft-dungeons'}
 # Borderlands 2 (owner's test, 2026-11-02): the standard list it ran with, no switches.
 bl2 = presets['borderlands-2']
 assert bl2['tested'] == ['env.MADEIRA_EC_HOOK_TRACE = 0'] and bl2['switches'] == '' and bl2['version'] == 1, bl2
@@ -458,6 +459,11 @@ assert presets['gta4-steam']['version'] == 3 and presets['gta4-steam']['switches
 for ident in MERGED:
     p = presets[ident]
     assert p['version'] == (2 if ident == 'batman-arkham-city-goty' else 1), ident
+    if ident == 'minecraft-dungeons':
+        assert p['tested'] == ['env.MADEIRA_EC_HOOK_TRACE = 0', 'env.MADEIRA_AUDIO_LEAD_MS = 150',
+                               'env.MADEIRA_WG_64BIT = 1',
+                               'env.MADEIRA_X64_IMAGE_NOCOPY = 1', 'env.MADEIRA_OPTIN_DLLS = mfplay']
+        continue
     assert not any(line.startswith(('env.MADEIRA_WINTYPES', 'env.MADEIRA_OPTIN_DLLS', 'env.MADEIRA_D3D8 ',
                                     'env.MADEIRA_STEAM_IDENTITY', 'env.MADEIRA_MFC_DOCK', 'pool-split-retry'))
                    for line in p['lines']), (ident, p['lines'])
@@ -804,10 +810,18 @@ check(id(steam + #"\GarrysMod"#, 4000) == "garrys-mod" && id(steam + #"\GarrysMo
       "Garry's Mod by App ID and folder (either branch) and by its 64-bit program")
 check(id(steam + #"\P3R"#, 2161700) == "persona-3-reload" && id(steam + #"\P3R\P3R\Binaries\Win64\P3R.exe"#) == "persona-3-reload",
       "Persona 3 Reload by App ID, folder and program")
-check(R.steamTitles.count == 52 && R.all.count == 78, "52 merged titles, 78 lists")
+check(id(steam + #"\OtherFolder"#, 1672970) == "minecraft-dungeons"
+      && id(steam + #"\MinecraftDungeons"#) == "minecraft-dungeons"
+      && id(steam + #"\MinecraftDungeons\Dungeons.exe"#) == "minecraft-dungeons"
+      && id(steam + #"\MinecraftDungeons\Dungeons\Binaries\Win64\Dungeons-Win64-Shipping.exe"#) == "minecraft-dungeons",
+      "Minecraft Dungeons Steam installation, launcher and game")
+check(id(steam + #"\Minecraft Dungeons II"#) == "minecraft-dungeons-2"
+      && id(#"C:\Other\Dungeons.exe"#) == "none"
+      && id(steam + #"\MinecraftDungeons\redist\setup.exe"#) == "none", "Dungeons profile boundaries")
+check(R.steamTitles.count == 53 && R.all.count == 79, "53 Steam titles, 79 lists")
 check(id(#"C:\Games\Foo\foo.exe"#) == "none" && id(steam + #"\Portal 2"#, 620) == "none", "other games")
 check(id("") == "none" && id("C:\\") == "none", "no path")
-print("PASS: Steam games by App ID or steamapps\\common folder, GTA V Enhanced and RDR2 inside and outside Steam, GoT, GoW, the Horizon games, Rift Apart and the three Crysis Remastered games by their programs, GTA V Legacy outside Steam, the 51 merged Steam titles, others none")
+print("PASS: Steam games by App ID or steamapps\\common folder, GTA V Enhanced and RDR2 inside and outside Steam, GoT, GoW, the Horizon games, Rift Apart and the three Crysis Remastered games by their programs, GTA V Legacy outside Steam, the Steam title presets, others none")
 
 // The lists themselves.
 check(Set(R.all.map(\.id)).count == R.all.count, "ids are unique")

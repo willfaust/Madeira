@@ -1412,6 +1412,8 @@ extension GameRecommendations {
                    programs: ["sb-win64-shipping.exe"], steamPrograms: [], list: stellarBladeDemo),
         SteamTitle(appIDs: [4078430], folders: ["star wars galactic racer"],
                    programs: ["swgr-win64-shipping.exe"], steamPrograms: [], list: starWarsGalacticRacer),
+        SteamTitle(appIDs: [1672970], folders: ["minecraftdungeons"],
+                   programs: [], steamPrograms: ["dungeons.exe", "dungeons-win64-shipping.exe"], list: minecraftDungeons),
         SteamTitle(appIDs: [], folders: ["minecraft dungeons ii"],
                    programs: [], steamPrograms: [], list: minecraftDungeons2),
         SteamTitle(appIDs: [2524850], folders: ["denshattack"],
@@ -1718,6 +1720,21 @@ extension GameRecommendations {
         env.MADEIRA_JIT_DUMP = 0
         """,
         avx: false, nvidia: false, wineVCRT: false, display: "fit")
+
+    /// Steam 1672970. Enabling MFPlay on a custom 0.2.203 build let the game
+    /// reach gameplay after the first-run settings. Keep the media parser
+    /// and x64 mapping options from that run local to this title.
+    static let minecraftDungeons = GameRecommendation(
+        id: "minecraft-dungeons", title: "Minecraft Dungeons", version: 1,
+        config: """
+        # Madeira's recommended settings for Minecraft Dungeons.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_AUDIO_LEAD_MS = 150
+        env.MADEIRA_WG_64BIT = 1
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        env.MADEIRA_OPTIN_DLLS = mfplay
+        """)
 
     /// Minecraft Dungeons II (Steam folder "minecraft dungeons ii"). Ported on 2026-10-26 from thebcd69's (BCD) tested
     /// list for it (its version 1); not device-tested here. Left out: MADEIRA_OPTIN_DLLS (the community app-side

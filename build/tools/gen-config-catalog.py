@@ -107,6 +107,10 @@ OVERLAY = {
                         "data live; does not recycle executable ranges or change GPU capabilities. Restart the "
                         "session after changing it.",
                 "sources": ["madeira-d3d12/src/pe/madeira_d3d12.c"]},
+    "env.MADEIRA_OPTIN_DLLS": {"category": "App & front end", "title": "Optional Wine DLLs",
+                "kind": "text", "default": "",
+                "note": "Enter mfplay in a game profile to enable Wine MFPlay for that session. "
+                        "Leave empty to disable it. Other DLL names are ignored."},
     "env.MADEIRA_APP_DLL_SHADOW": {"category": "Wine core (ntdll)", "title": "Ignore these DLLs in the game's folder",
                 "kind": "text", "default": "",
                 "note": "Default empty. DLL names separated by ';' (e.g. vcruntime140.dll): a plain x64 copy of one of "

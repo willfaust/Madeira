@@ -108,6 +108,8 @@ for m in "$@"; do
         d3d9|d3d10core|d3d11|dxgi|d3d12|d3d12core|xtajit64) echo "$m: not a Wine module in the farm (DXMT / madeira-d3d12 / FEX; Wine's d3d9 is d3d9-wined3d)" >&2; exit 1 ;;
         # Wine's d3d9 (on wined3d) ships beside DXMT's d3d9.dll under its own
         # name; madeira.cfg d3d9 = wined3d links it in for a session.
+        # Only configured sessions should find this module by its normal name.
+        mfplay-optin) targets+=("dlls/mfplay/arm64ec-windows/mfplay.dll"); names+=("mfplay-optin.dll"); continue ;;
         d3d9-wined3d) targets+=("dlls/d3d9/arm64ec-windows/d3d9.dll"); names+=("d3d9-wined3d.dll"); continue ;;
         */*|.*|"") echo "$m: name a module directory under wine/dlls" >&2; exit 1 ;;
     esac
@@ -172,7 +174,10 @@ done
 
 # The DLL file targets, not dlls/<name>/all: that would also build a module's
 # unix side (winegstreamer's needs GStreamer, see build-ntdll.sh).
-make -C "$B" -j"$JOBS" "${targets[@]}"
+case " $* " in
+    *" advapi32 "*) bash "$R/build/wine-pe/dungeons/with-patch.sh" advapi32 make -C "$B" -j"$JOBS" "${targets[@]}" ;;
+    *) make -C "$B" -j"$JOBS" "${targets[@]}" ;;
+esac
 
 mkdir -p "$DEST"
 for i in "${!targets[@]}"; do

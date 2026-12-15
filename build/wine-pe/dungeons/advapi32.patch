@@ -1,0 +1,73 @@
+--- a/dlls/advapi32/cred.c
++++ b/dlls/advapi32/cred.c
+@@ -899,7 +899,20 @@
+ 
+ #define CRED_LIST_COUNT 16
+ #define CRED_DATA_SIZE  2048
+-static DWORD host_enumerate_credentials( const WCHAR *filter, CREDENTIALW **credentials, char *buf, DWORD *len, DWORD *count )
++/* The iOS Wine prefix has a registry credential store but can lack the
++ * host mount manager. Never convert a registry or access error to success. */
++#ifdef __arm64ec__
++static BOOL mcd_registry_fallback(void)
++{
++    WCHAR exe[MAX_PATH], flag[4];
++    DWORD n = GetModuleFileNameW(NULL, exe, ARRAY_SIZE(exe));
++    return n && n < ARRAY_SIZE(exe) && wcsrchr(exe, '\\') &&
++        !wcsicmp(wcsrchr(exe, '\\') + 1, L"Dungeons-Win64-Shipping.exe") &&
++        !(GetEnvironmentVariableW(L"MADEIRA_MCD_REGISTRY", flag, ARRAY_SIZE(flag)) == 1 && flag[0] == '0');
++}
++#endif
++
++static DWORD host_enumerate_credentials( const WCHAR *filter, CREDENTIALW **credentials, char *buf, DWORD *len, DWORD *count, BOOL *missing )
+ {
+     struct mountmgr_credential_list *list, *tmp;
+     DWORD i, j, ret, size, filter_size, offset = 0;
+@@ -914,7 +927,18 @@
+     }
+ 
+     mgr = CreateFileW( MOUNTMGR_DOS_DEVICE_NAME, GENERIC_READ|GENERIC_WRITE, FILE_SHARE_READ|FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, 0 );
+-    if (mgr == INVALID_HANDLE_VALUE) return GetLastError();
++    if (mgr == INVALID_HANDLE_VALUE)
++    {
++        ret = GetLastError();
++#ifdef __arm64ec__
++        if (missing && ret == ERROR_FILE_NOT_FOUND && mcd_registry_fallback())
++        {
++            *missing = TRUE;
++            return ERROR_NOT_SUPPORTED;
++        }
++#endif
++        return ret;
++    }
+ 
+     size = FIELD_OFFSET( struct mountmgr_credential_list, creds[CRED_LIST_COUNT] ) + filter_size + CRED_DATA_SIZE;
+     if (!(list = malloc( size )))
+@@ -1004,6 +1028,7 @@
+  */
+ BOOL WINAPI CredEnumerateW(LPCWSTR Filter, DWORD Flags, DWORD *Count, PCREDENTIALW **Credentials)
+ {
++    BOOL missing = FALSE;
+     HKEY hkeyMgr;
+     DWORD ret;
+     LPWSTR target_name;
+@@ -1058,7 +1083,7 @@
+                                          key_data, NULL, NULL, &len, Count);
+     if (ret == ERROR_SUCCESS)
+     {
+-        ret = host_enumerate_credentials(Filter, NULL, NULL, &len, Count);
++        ret = host_enumerate_credentials(Filter, NULL, NULL, &len, Count, &missing);
+         if (ret == ERROR_NOT_SUPPORTED) ret = ERROR_SUCCESS;
+     }
+     if (ret == ERROR_SUCCESS && *Count == 0)
+@@ -1082,9 +1107,9 @@
+             *Count = 0;
+             ret = registry_enumerate_credentials(hkeyMgr, Filter, target_name, target_name_len, key_data,
+                                                  *Credentials, &buffer, &len, Count);
+-            if (ret == ERROR_SUCCESS)
++            if (ret == ERROR_SUCCESS && !missing)
+             {
+-                ret = host_enumerate_credentials(Filter, *Credentials, buffer, &len, Count);
++                ret = host_enumerate_credentials(Filter, *Credentials, buffer, &len, Count, NULL);
+                 if (ret == ERROR_NOT_SUPPORTED) ret = ERROR_SUCCESS;
+             }
+         }
