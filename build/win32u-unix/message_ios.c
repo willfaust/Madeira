@@ -472,13 +472,21 @@ static BOOL init_window_call_params( struct win_proc_params *params, HWND hwnd, 
      * can resolve a NULL winproc (crash: blr NULL in call_window_proc).
      * Log func + resolved procW for the first few calls per process. */
     {
-        static int wp_cnt;
-        if (getenv("MADEIRA_DESKTOP") && wp_cnt++ < 30)
+        static int wp_cnt = -1;
+        int cur = __atomic_load_n( &wp_cnt, __ATOMIC_RELAXED );
+        if (cur < 30)
         {
-            struct win_proc_params tmp = { .func = params->func, .ansi = ansi };
-            get_winproc_params( &tmp, TRUE );
-            fprintf( stderr, "[winproc-dbg] hwnd=%p msg=0x%x func=%p -> procA=%p procW=%p\n",
-                     hwnd, msg, params->func, tmp.procA, tmp.procW );
+            if (cur < 0)
+                __atomic_compare_exchange_n( &wp_cnt, &cur, getenv("MADEIRA_DESKTOP") ? 0 : 30,
+                                             0, __ATOMIC_RELAXED, __ATOMIC_RELAXED );
+            if (__atomic_load_n( &wp_cnt, __ATOMIC_RELAXED ) < 30 &&
+                __atomic_fetch_add( &wp_cnt, 1, __ATOMIC_RELAXED ) < 30)
+            {
+                struct win_proc_params tmp = { .func = params->func, .ansi = ansi };
+                get_winproc_params( &tmp, TRUE );
+                fprintf( stderr, "[winproc-dbg] hwnd=%p msg=0x%x func=%p -> procA=%p procW=%p\n",
+                         hwnd, msg, params->func, tmp.procA, tmp.procW );
+            }
         }
     }
 
