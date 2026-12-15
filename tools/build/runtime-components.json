@@ -61,6 +61,7 @@
     "required": [
       "arm64ec-windows/ntdll.dll",
       "arm64ec-windows/kernelbase.dll",
+      "arm64ec-windows/mfplay-optin.dll",
       "arm64ec-windows/explorerframe.dll",
       "arm64ec-windows/xtajit64.dll",
       "arm64ec-windows/d3d11.dll",

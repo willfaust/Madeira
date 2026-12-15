@@ -1169,6 +1169,36 @@ static void madeira_setup_vulkan(NSFileManager *fm, NSString *prefix, NSString *
             dxvk_linked ? "DXVK" : "DXMT", dxvk_linked);
 }
 
+/* Only expose Wine's ARM64EC MFPlay under its canonical name when requested.
+ * Read the current config again on each launch. A reinstall moves the bundle,
+ * so remove our old aliases even if their targets no longer exist. */
+static void madeira_link_mfplay(NSFileManager *fm, NSString *prefix, NSString *bundle, BOOL use_arm64ec)
+{
+    char value[1024] = {0};
+    madeira_cfg_get("env.MADEIRA_OPTIN_DLLS", value, sizeof value);
+    NSString *list = [NSString stringWithUTF8String:value];
+    NSArray *names = [list.lowercaseString componentsSeparatedByCharactersInSet:
+                      [NSCharacterSet characterSetWithCharactersInString:@",; \t"]];
+    BOOL wanted = [names containsObject:@"mfplay"] || [names containsObject:@"mfplay.dll"];
+    NSString *relative = @"arm64ec-windows/mfplay-optin.dll";
+    NSString *src = [bundle stringByAppendingPathComponent:relative];
+    NSString *windows = [prefix stringByAppendingPathComponent:@"drive_c/windows"];
+    for (NSString *dir in @[@"sysx64", @"system32"]) {
+        NSString *dst = [[windows stringByAppendingPathComponent:dir] stringByAppendingPathComponent:@"mfplay.dll"];
+        NSString *old = [fm destinationOfSymbolicLinkAtPath:dst error:NULL];
+        BOOL enable = wanted && (use_arm64ec || [dir isEqualToString:@"sysx64"]) && [fm isReadableFileAtPath:src];
+        if (old) {
+            if (![old hasSuffix:[@"/" stringByAppendingString:relative]]) continue;
+            if (enable && [old isEqualToString:src]) continue;
+            if (![fm removeItemAtPath:dst error:NULL]) continue;
+        }
+        if (enable && ![fm fileExistsAtPath:dst]) {
+            BOOL ok = [fm createSymbolicLinkAtPath:dst withDestinationPath:src error:NULL];
+            dprintf(STDERR_FILENO, "[mfplay] %s alias %s\n", dir.UTF8String, ok ? "ready" : "failed");
+        }
+    }
+}
+
 /* ml1275: C:\windows\mono\mono-2.0 -> the bundle's Wine Mono, when the build
  * carries one (the "Bundle Wine Mono" build phase); otherwise the copy Madeira
  * downloaded from WineHQ (WineMono.swift, Library/Application Support/WineMono/
@@ -2325,6 +2355,7 @@ static void *wine_process_thread(void *arg) {
                 madeira_overlay_vcruntime32(fm, prefix);   /* VCRedist.swift's Microsoft x86 runtime */
             }
             madeira_ensure_wine_inf_dirs(fm, prefix, has_i386_set);
+            madeira_link_mfplay(fm, prefix, bundlePath, use_arm64ec);
             madeira_link_wine_mono(fm, prefix, bundlePath);
             madeira_link_wine_gecko(fm, prefix);
             if (madeira_d3d9_wined3d_wanted())
