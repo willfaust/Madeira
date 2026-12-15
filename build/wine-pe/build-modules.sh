@@ -174,7 +174,10 @@ done
 
 # The DLL file targets, not dlls/<name>/all: that would also build a module's
 # unix side (winegstreamer's needs GStreamer, see build-ntdll.sh).
-make -C "$B" -j"$JOBS" "${targets[@]}"
+case " $* " in
+    *" advapi32 "*) bash "$R/build/wine-pe/dungeons/with-patch.sh" advapi32 make -C "$B" -j"$JOBS" "${targets[@]}" ;;
+    *) make -C "$B" -j"$JOBS" "${targets[@]}" ;;
+esac
 
 mkdir -p "$DEST"
 for i in "${!targets[@]}"; do

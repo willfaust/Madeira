@@ -1730,6 +1730,7 @@ extension GameRecommendations {
         # Madeira's recommended settings for Minecraft Dungeons.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
         env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_AUDIO_LEAD_MS = 150
         env.MADEIRA_WG_64BIT = 1
         env.MADEIRA_X64_IMAGE_NOCOPY = 1
         env.MADEIRA_OPTIN_DLLS = mfplay

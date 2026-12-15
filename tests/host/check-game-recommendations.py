@@ -286,8 +286,9 @@ assert standard['tested'] == ['env.MADEIRA_EC_HOOK_TRACE = 0'] and standard['swi
 bo2 = presets['black-ops-2']
 assert bo2['tested'] == ['env.MADEIRA_AUDIO_LEAD_MS = 150', 'env.MADEIRA_EC_HOOK_TRACE = 0'] and bo2['switches'] == '' \
     and bo2['version'] == 1, bo2
-assert not any(line.startswith('env.MADEIRA_AUDIO_LEAD_MS')
-               for p in presets.values() if p is not bo2 for line in p['lines']), 'the 150 ms audio lead is Black Ops II\'s only'
+assert {ident for ident, p in presets.items()
+        if any(line.startswith('env.MADEIRA_AUDIO_LEAD_MS') for line in p['lines'])} == {
+            'black-ops-2', 'minecraft-dungeons'}
 # Borderlands 2 (owner's test, 2026-11-02): the standard list it ran with, no switches.
 bl2 = presets['borderlands-2']
 assert bl2['tested'] == ['env.MADEIRA_EC_HOOK_TRACE = 0'] and bl2['switches'] == '' and bl2['version'] == 1, bl2
@@ -459,7 +460,8 @@ for ident in MERGED:
     p = presets[ident]
     assert p['version'] == (2 if ident == 'batman-arkham-city-goty' else 1), ident
     if ident == 'minecraft-dungeons':
-        assert p['tested'] == ['env.MADEIRA_EC_HOOK_TRACE = 0', 'env.MADEIRA_WG_64BIT = 1',
+        assert p['tested'] == ['env.MADEIRA_EC_HOOK_TRACE = 0', 'env.MADEIRA_AUDIO_LEAD_MS = 150',
+                               'env.MADEIRA_WG_64BIT = 1',
                                'env.MADEIRA_X64_IMAGE_NOCOPY = 1', 'env.MADEIRA_OPTIN_DLLS = mfplay']
         continue
     assert not any(line.startswith(('env.MADEIRA_WINTYPES', 'env.MADEIRA_OPTIN_DLLS', 'env.MADEIRA_D3D8 ',
