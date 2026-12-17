@@ -251,6 +251,8 @@ class RuntimeTests(unittest.TestCase):
     def test_wine_temporary_edits_preserve_local_source_on_failure(self):
         script = self.write('build/wine-pe/build-modules.sh',
                             (ROOT / 'build/wine-pe/build-modules.sh').read_bytes())
+        self.write('build/wine-patches/apply.sh',
+                   (ROOT / 'build/wine-patches/apply.sh').read_bytes())
         source = self.write('wine/dlls/example/Makefile.in',
                             b'MODULE = example.dll\nIMPORTS = kernel32\nDELAYIMPORTS = kernel32\n# local edit\n')
         original = source.read_bytes()

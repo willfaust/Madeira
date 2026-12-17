@@ -1,0 +1,132 @@
+diff --git a/dlls/ntdll/sync.c b/dlls/ntdll/sync.c
+index b6e0c060..8ce85e4e 100644
+--- a/dlls/ntdll/sync.c
++++ b/dlls/ntdll/sync.c
+@@ -902,6 +902,7 @@ static const char * const ios_srw_mode_name[4] = { "acqX", "relX", "acqS", "relS
+  * history and [xp-api] shows WaitOnAddress/wake1/wakeAll as 0. Locking itself is
+  * unchanged. Read once by the loader, before application threads run. */
+ static BOOL ios_sync_lean;
++static BOOL ios_futex_no_fastpath;
+ 
+ void sync_init_madeira_lean(void)
+ {
+@@ -911,10 +912,22 @@ void sync_init_madeira_lean(void)
+     RtlInitUnicodeString( &name, L"MADEIRA_SYNC_LEAN" );
+     value.Buffer = buffer;
+     value.MaximumLength = sizeof(buffer);
+-    if (RtlQueryEnvironmentVariable_U( NULL, &name, &value ) ||
+-        value.Length != sizeof(WCHAR) || buffer[0] != '1') return;
+-    ios_sync_lean = TRUE;
+-    ERR( "[sync-lean] MADEIRA_SYNC_LEAN=1: SRW history ring and WaitOnAddress counters off\n" );
++    if (!RtlQueryEnvironmentVariable_U( NULL, &name, &value ) &&
++        value.Length == sizeof(WCHAR) && buffer[0] == '1')
++    {
++        ios_sync_lean = TRUE;
++        ERR( "[sync-lean] MADEIRA_SYNC_LEAN=1: SRW history ring and WaitOnAddress counters off\n" );
++    }
++
++    RtlInitUnicodeString( &name, L"MADEIRA_FUTEX_FASTPATH" );
++    value.Buffer = buffer;
++    value.MaximumLength = sizeof(buffer);
++    if (!RtlQueryEnvironmentVariable_U( NULL, &name, &value ) &&
++        value.Length == sizeof(WCHAR) && buffer[0] == '0')
++    {
++        ios_futex_no_fastpath = TRUE;
++        ERR( "[futex-fast] MADEIRA_FUTEX_FASTPATH=0: zero-waiter wake fastpath disabled\n" );
++    }
+ }
+ 
+ static void ios_srw_note( const void *lock, unsigned int mode )
+@@ -1287,7 +1300,12 @@ struct futex_queue
+ {
+     struct list queue;
+     LONG lock;
++    LONG waiters;
+ };
++#ifdef _WIN64
++/* Must match unix/sync.c struct ios_shared_futex_queue (24 bytes; waiters occupies trailing padding). */
++C_ASSERT( sizeof(struct futex_queue) == 24 );
++#endif
+ 
+ static struct futex_queue futex_queues[256];
+ 
+@@ -1396,10 +1414,17 @@ NTSTATUS WINAPI RtlWaitOnAddress( const void *addr, const void *cmp, SIZE_T size
+ 
+     spin_lock( &queue->lock );
+ 
++    /* Publish waiter count with a full barrier before reading *addr so a
++     * concurrent RtlWakeAddress* (which issues a full barrier before loading
++     * queue->waiters) cannot miss us (Dekker SB ordering on ARM64/x86). */
++    InterlockedIncrement( &queue->waiters );
++    __atomic_thread_fence( __ATOMIC_SEQ_CST );
++
+     /* Do the comparison inside of the spinlock, to reduce spurious wakeups. */
+ 
+     if (!compare_addr( addr, cmp, size ))
+     {
++        InterlockedDecrement( &queue->waiters );
+         spin_unlock( &queue->lock );
+         return STATUS_SUCCESS;
+     }
+@@ -1443,7 +1468,11 @@ NTSTATUS WINAPI RtlWaitOnAddress( const void *addr, const void *cmp, SIZE_T size
+     {
+         spin_lock( &queue->lock );
+         if (entry.addr)
++        {
++            entry.addr = NULL;
+             list_remove( &entry.entry );
++            InterlockedDecrement( &queue->waiters );
++        }
+         spin_unlock( &queue->lock );
+     }
+ 
+@@ -1469,6 +1498,16 @@ void WINAPI RtlWakeAddressAll( const void *addr )
+ 
+     if (!addr) return;
+ 
++    if (!ios_futex_no_fastpath)
++    {
++        __atomic_thread_fence( __ATOMIC_SEQ_CST );
++        if (!__atomic_load_n( &queue->waiters, __ATOMIC_RELAXED ))
++        {
++            ios_futex_note_wake( "all", addr, queue, 0 );
++            return;
++        }
++    }
++
+     spin_lock( &queue->lock );
+ 
+     if (!queue->queue.next)
+@@ -1480,6 +1519,7 @@ void WINAPI RtlWakeAddressAll( const void *addr )
+         {
+             entry->addr = NULL;
+             list_remove( &entry->entry );
++            InterlockedDecrement( &queue->waiters );
+             if (count == ARRAY_SIZE(tids))
+             {
+                 NtAlertMultipleThreadByThreadId( tids, count, NULL, NULL );
+@@ -1512,6 +1552,16 @@ void WINAPI RtlWakeAddressSingle( const void *addr )
+ 
+     if (!addr) return;
+ 
++    if (!ios_futex_no_fastpath)
++    {
++        __atomic_thread_fence( __ATOMIC_SEQ_CST );
++        if (!__atomic_load_n( &queue->waiters, __ATOMIC_RELAXED ))
++        {
++            ios_futex_note_wake( "single", addr, queue, 0 );
++            return;
++        }
++    }
++
+     spin_lock( &queue->lock );
+ 
+     if (!queue->queue.next)
+@@ -1530,6 +1580,7 @@ void WINAPI RtlWakeAddressSingle( const void *addr )
+              * calls must wake at least two waiters if they exist. */
+             entry->addr = NULL;
+             list_remove( &entry->entry );
++            InterlockedDecrement( &queue->waiters );
+             break;
+         }
+     }
