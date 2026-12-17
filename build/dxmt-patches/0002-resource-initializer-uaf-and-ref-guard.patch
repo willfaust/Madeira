@@ -1,0 +1,217 @@
+diff --git a/src/dxmt/dxmt_resource_initializer.cpp b/src/dxmt/dxmt_resource_initializer.cpp
+index ec69d48..2051f6b 100644
+--- a/src/dxmt/dxmt_resource_initializer.cpp
++++ b/src/dxmt/dxmt_resource_initializer.cpp
+@@ -69,7 +69,7 @@ uint64_t
+ ResourceInitializer::initWithZero(BufferAllocation *buffer, uint64_t offset, uint64_t length) {
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+ 
+-  do {
++  for (int attempt = 0; attempt < 4; ++attempt) {
+     RETAIN(buffer);
+     ALLOC_BLIT(wmtcmd_blit_fillbuffer, fill);
+     fill->type = WMTBlitCommandFillBuffer;
+@@ -77,8 +77,8 @@ ResourceInitializer::initWithZero(BufferAllocation *buffer, uint64_t offset, uin
+     fill->offset = offset;
+     fill->length = length;
+     fill->value = 0;
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+@@ -91,7 +91,7 @@ ResourceInitializer::initDepthStencilWithZero(
+   auto height_sub = std::max(1u, texture->height() >> level);
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+-  do {
++  for (int attempt = 0; attempt < 4; ++attempt) {
+     RETAIN(allocation);
+     ALLOC_CLEAR(info);
+ 
+@@ -114,8 +114,8 @@ ResourceInitializer::initDepthStencilWithZero(
+       info->stencil.slice = slice;
+       info->stencil.level = level;
+     }
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+@@ -128,7 +128,7 @@ ResourceInitializer::initRenderTargetWithZero(
+   auto height_sub = std::max(1u, texture->height() >> level);
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+-  do {
++  for (int attempt = 0; attempt < 4; ++attempt) {
+     RETAIN(allocation);
+     ALLOC_CLEAR(info);
+ 
+@@ -141,8 +141,8 @@ ResourceInitializer::initRenderTargetWithZero(
+     info->colors[0].store_action = WMTStoreActionStore;
+     info->colors[0].slice = slice;
+     info->colors[0].level = level;
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+@@ -206,7 +206,7 @@ ResourceInitializer::initWithZero(
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+ 
+-  do {
++  for (int attempt = 0; attempt < 4; ++attempt) {
+     ALLOC_ZERO(zero, total_bytes_needed);
+     RETAIN(allocation);
+     ALLOC_BLIT(wmtcmd_blit_copy_from_buffer_to_texture, copy);
+@@ -221,8 +221,8 @@ ResourceInitializer::initWithZero(
+     copy->slice = slice;
+     copy->level = level;
+     copy->origin = {0, 0, 0};
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+@@ -597,15 +597,15 @@ ResourceInitializer::initWithData(
+   size_t total_bytes_needed = bytes_per_image_needed * depth_sub;
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+-  /* ml1243: flush BEFORE the block, not through ALLOC_GPU's failure path --
+-   * `continue` in a do/while(0) leaves the loop, so that path drops the upload. */
++  /* ml1243: proactively flush once queued upload bytes exceed the threshold so
++   * loading screens without presents do not pin excessive upload heap blocks. */
+   if (upload_bytes_since_flush_ &&
+       upload_bytes_since_flush_ + total_bytes_needed > kResourceInitializerFlushThreshold)
+     flushInternal();
+-  do {
++  for (int attempt = 0; attempt < 4; ++attempt) {
+     RETAIN(allocation);
+-    ALLOC_BLIT(wmtcmd_blit_copy_from_buffer_to_texture, copy);
+     ALLOC_GPU(temp, total_bytes_needed);
++    ALLOC_BLIT(wmtcmd_blit_copy_from_buffer_to_texture, copy);
+ 
+     for (auto depth = 0u; depth < depth_sub; depth++) {
+       if (bytes_per_row_increment != bytes_per_row_needed) {
+@@ -633,8 +633,8 @@ ResourceInitializer::initWithData(
+     copy->slice = slice;
+     copy->level = level;
+     copy->origin = {0, 0, 0};
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+@@ -728,15 +728,8 @@ ResourceInitializer::retainAllocation(Allocation *allocation) {
+ WMT::Buffer
+ ResourceInitializer::allocateZeroBuffer(size_t size) {
+   if (zero_buffer_size_ < size) {
+-    if (zero_buffer_size_) {
+-      flushInternal(); // keep a reference of old zero buffer
+-      zero_buffer_size_ = 0;
+-      return {};
+-    }
+-
+-    wmtcmd_blit_fillbuffer *fill = nullptr;
+-    if (!allocateBlit(&fill)) {
+-      return {};
++    if (!idle() && zero_buffer_size_) {
++      flushInternal(); // commit prior commands referencing old zero_buffer_
+     }
+ 
+     /* MADEIRA (ml1490): with DXMT_ZERO_BUFFER_POW2, grow to the next power of
+@@ -768,10 +761,23 @@ ResourceInitializer::allocateZeroBuffer(size_t size) {
+     if (zero_buffer_census_)
+       mem_census_sub(MEMOWN_INIT_UPLOAD, zero_buffer_census_);
+     zero_buffer_ = device_.newBuffer(buffer_info);
++    if (!zero_buffer_) {
++      zero_buffer_census_ = 0;
++      zero_buffer_size_ = 0;
++      return {};
++    }
+     mem_census_add(MEMOWN_INIT_UPLOAD, buffer_info.length);  /* ml677 */
+     zero_buffer_census_ = buffer_info.length;
+-    zero_buffer_size_ = length;
++    zero_buffer_size_ = 0;
+ 
++    wmtcmd_blit_fillbuffer *fill = nullptr;
++    if (!allocateBlit(&fill)) {
++      flushInternal();
++      if (!allocateBlit(&fill))
++        return {};
++    }
++
++    zero_buffer_size_ = length;
+     fill->type = WMTBlitCommandFillBuffer;
+     fill->buffer = zero_buffer_;
+     /* ml1168: fill everything that zero_buffer_size_ now promises. With the
+diff --git a/src/dxmt/dxmt_resource_initializer.hpp b/src/dxmt/dxmt_resource_initializer.hpp
+index 61221b8..7571ec8 100644
+--- a/src/dxmt/dxmt_resource_initializer.hpp
++++ b/src/dxmt/dxmt_resource_initializer.hpp
+@@ -4,13 +4,14 @@
+ #include "dxmt_context.hpp"
+ #include "dxmt_ring_bump_allocator.hpp"
+ #include "dxmt_texture.hpp"
++#include <cstring>
+ 
+ namespace dxmt {
+ 
+ constexpr size_t kResourceInitializerCpuCommandHeapSize = 0x100000; // 1MB
+ constexpr size_t kResourceInitializerGpuUploadHeapSize = 0x2000000; // 32MB
+ constexpr size_t kResourceInitializerGpuUploadHeapAlignment = 256;
+-constexpr size_t kResourceInitializerChunks = 2;
++constexpr size_t kResourceInitializerChunks = 4;
+ /* ml1243: commit the pending uploads once this many upload-heap bytes have
+  * piled up since the last flush. Otherwise only CommitCurrentChunk flushes, and
+  * a title that creates its textures without presenting (Hollow Knight's load)
+@@ -94,6 +95,7 @@ private:
+   bool
+   allocateBlit(T **p) {
+     if (auto ptr = (wmtcmd_base *)allocateCpuHeap<T>()) {
++      std::memset(ptr, 0, sizeof(T));
+       blit_cmd_tail->next.set(ptr);
+       blit_cmd_tail = ptr;
+       ptr->next.set(nullptr);
+diff --git a/src/winemetal/Metal.hpp b/src/winemetal/Metal.hpp
+index 9f90cc5..4d30274 100644
+--- a/src/winemetal/Metal.hpp
++++ b/src/winemetal/Metal.hpp
+@@ -83,6 +83,8 @@ public:
+ 
+   Reference &
+   operator=(const Reference &copy) {
++    if (this->handle == copy.handle)
++      return *this;
+     if (this->handle != NULL_OBJECT_HANDLE)
+       this->release();
+     this->handle = copy.handle;
+@@ -91,6 +93,8 @@ public:
+   }
+   Reference &
+   operator=(Class non_retained) {
++    if (this->handle == non_retained.handle)
++      return *this;
+     if (this->handle != NULL_OBJECT_HANDLE)
+       this->release();
+     this->handle = non_retained.handle;
+@@ -99,6 +103,8 @@ public:
+   }
+   Reference &
+   operator=(Reference &&move) {
++    if (this == &move)
++      return *this;
+     if (this->handle != NULL_OBJECT_HANDLE)
+       this->release();
+     this->handle = move.handle;

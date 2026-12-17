@@ -1081,6 +1081,11 @@ OVERLAY = {
                         "Launcher 132 MB, Social Club 68 MB through a whole RDR2 session). Larger uploads still get a "
                         "block of their own; each named program logs one [small-rings] line. Unset or 0 (default): "
                         "32 MB, as before. Set it in the game's own file; read when the program starts."},
+    # DXMT's Direct3D 11 GetData() query poll parking (build/dxmt-patches/0003-d3d11-getdata-bounded-park.patch).
+    "env.MADEIRA_D3D11_GETDATA_PARK": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Direct3D 11: park tight GetData() query spin loops",
+                "kind": "bool", "default": "1", "sources": ["build/dxmt-patches/0003-d3d11-getdata-bounded-park.patch"],
+                "note": "1 (default): after a tight burst of S_FALSE GetData() polls on D3D11 EVENT/TIMESTAMP/OCCLUSION/OCCLUSION_PREDICATE queries, flushes only if the query's chunk is still unsubmitted and cooperatively parks on WaitCPUFenceBounded(250 us) without holding the immediate-context lock, preventing tight IOKit/IOGPU and RHIThread spins on UE5. 0: unthrottled polling, as before. Read once per session."},
     # DXMT's Direct3D 9 index buffers read it (dxmt, build/dxmt-patches/0001-d3d9-index-range-per-draw.patch).
     "env.MADEIRA_D3D9_INDEX_RANGE": {"category": "Direct3D 9/10/11 (DXMT)",
                 "title": "Direct3D 9: upload only the index bytes a draw reads",
