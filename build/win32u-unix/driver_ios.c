@@ -55,6 +55,7 @@ static WCHAR driver_load_error[80];
  * a missing impl resolves to NULL and SET_USER_FUNC falls back. */
 extern BOOL winios_pCreateWindow( HWND hwnd ) __attribute__((weak));
 extern BOOL winios_pProcessEvents( DWORD mask ) __attribute__((weak));
+extern int winios_has_pending_paced_input( void ) __attribute__((weak));
 extern void winios_pSetCursor( HWND hwnd, HCURSOR cursor ) __attribute__((weak));
 extern void winios_pDestroyCursorIcon( HCURSOR cursor ) __attribute__((weak));
 extern void winios_pDestroyWindow( HWND hwnd ) __attribute__((weak));
@@ -488,6 +489,7 @@ int winios_drv_post_restore( HWND hwnd )
 int winios_click_focus( HWND hwnd, const char *why )
 {
     static int enabled = -1;
+    static int click_activate = -1;
     static LONG logged;
     GUITHREADINFO info;
     HWND root, focus;
@@ -498,16 +500,30 @@ int winios_click_focus( HWND hwnd, const char *why )
         const char *e = getenv( "MADEIRA_CLICK_FOCUS" );  /* 0: a tap or click on an active window leaves its keyboard focus as it is */
         enabled = !(e && e[0] == '0' && !e[1]);
     }
-    if (!enabled || !hwnd) return 0;
+    if (click_activate < 0)
+    {
+        const char *e = getenv( "MADEIRA_CLICK_ACTIVATE" );
+        click_activate = !(e && e[0] == '0' && !e[1]);
+    }
+    if (!hwnd) return 0;
     if (!(root = NtUserGetAncestor( hwnd, GA_ROOT ))) return 0;
     if (get_window_thread( root, NULL ) != GetCurrentThreadId()) return 0;
     info.cbSize = sizeof(info);
     if (!NtUserGetGUIThreadInfo( GetCurrentThreadId(), &info )) return 0;
     if (info.hwndActive != root) return 0;
     if (info.flags & (GUI_INMENUMODE | GUI_INMOVESIZE)) return 0;
-    if (info.hwndFocus && NtUserGetAncestor( info.hwndFocus, GA_ROOT ) == root) return 0;
     style = get_window_long( root, GWL_STYLE );
     if (style & (WS_MINIMIZE | WS_DISABLED)) return 0;
+
+    /* If a direct click landed on a top-level window that is already its
+     * thread's active window (so process_mouse_message skipped WM_MOUSEACTIVATE)
+     * while nobody or another process holds foreground, promote it cleanly. */
+    if (click_activate && hwnd == root && why && !strcmp( why, "click" ) &&
+        NtUserGetForegroundWindow() != root)
+        set_foreground_window( root, TRUE, TRUE );
+
+    if (!enabled) return 0;
+    if (info.hwndFocus && NtUserGetAncestor( info.hwndFocus, GA_ROOT ) == root) return 0;
 
     NtUserSetFocus( root );
     focus = get_focus();
@@ -744,7 +760,8 @@ static __thread int winios_thread_shows_dialog;
 
 int winios_input_wake_thread(void)
 {
-    return winios_thread_shows_dialog;
+    return winios_thread_shows_dialog ||
+           (winios_has_pending_paced_input && winios_has_pending_paced_input());
 }
 
 static void winios_note_dialog_thread( HWND hwnd, const RECT *visible )
