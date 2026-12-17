@@ -575,6 +575,14 @@ OVERLAY = {
     "env.MADEIRA_FASTSYNC": {"category": "Synchronisation", "title": "Fastsync (in-process sync, default)", "kind": "choice",
                 "note": "Fastsync is the default engine: with neither this nor inproc-sync set, the app exports auto. Settings > Sync engine > Fastsync removes both keys. Never runs while madsync is on. auto arms the fast wake path on heavy event traffic, 1 from the start, cells only answers polls, 0 is off.",
                 "choices": [("", "Default (auto)"), ("auto", "Auto"), ("1", "On"), ("cells", "Poll answers only"), ("0", "Off")]},
+    # Wine's ntdll sync reads it (wine, build/wine-patches/0001-ntdll-futex-zero-waiter-fastpath.patch).
+    "env.MADEIRA_FUTEX_FASTPATH": {"category": "Synchronisation",
+                "title": "ntdll: zero-waiter futex wake fastpath",
+                "kind": "bool", "default": "1", "sources": ["build/wine-patches/0001-ntdll-futex-zero-waiter-fastpath.patch"],
+                "note": "On by default. Tracks active waiters per futex bucket with Dekker memory ordering so "
+                        "RtlWakeAddressSingle and RtlWakeAddressAll skip the per-bucket spinlock CAS bounce when no "
+                        "thread is waiting in that bucket. 0: always take the bucket spinlock on wake, as before. "
+                        "Read once by the loader before application threads run."},
     # Read by winemetal (the DXGI budget) and, for the opt-in D3DKMT adapter, by
     # build/win32u-unix/d3dkmt_ios.c; keep the DXMT category and note.
     "vram-mb": {"title": "Video memory budget (MB)", "category": "Direct3D 9/10/11 (DXMT)",
