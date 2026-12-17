@@ -23,6 +23,12 @@ vram-mb = 1536
 pool = 640
 totalphys = 4096
 swap-canary = 0
+# ml996/ml995: opt-in boot VA holdback for one large guest reservation and FEX arena cap
+# (both 0/off by default). Unreal Engine 5's FMallocBinned3 reserves 48 GB in one block;
+# on a 512 GB iPad map, holding jumbo-mb before FEX's arena keeps that hole intact while
+# arena-mb caps FEX to the remaining ~7.2 GB hole:
+# jumbo-mb = 49152
+# arena-mb = 4096
 
 # emulator environment (FEX reads FEX_* from the process environment)
 env.FEX_TSOENABLED = 1
