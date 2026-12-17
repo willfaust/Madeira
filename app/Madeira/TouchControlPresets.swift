@@ -347,6 +347,17 @@ struct ControlPresetStore: Equatable {
             return c
         }
     }
+
+    /// Whether turning touch controls on for a game/session should populate
+    /// the built-in Xbox controller layout: true when no buttons or gesture
+    /// zones are present and the layout is unset or built-in, false when the
+    /// user already has controls/zones or explicitly chose an empty custom layout.
+    static func shouldPopulateXboxOnEnable(controls: [TouchControl], zones: [GestureZone],
+                                           layoutID: String?) -> Bool {
+        guard controls.isEmpty && zones.isEmpty else { return false }
+        guard let layoutID else { return true }
+        return isBuiltIn(layoutID)
+    }
 }
 
 extension ControlPresetStore {
@@ -457,6 +468,20 @@ final class ControlPresetsModel: ObservableObject {
         m.needsDefaultLayout = false
         guard apply else { return }
         load(ControlPresetLayout.xboxID, screen: screen, reason: "new-user-default")
+    }
+
+    /// Populate the built-in Xbox controller layout when touch controls are
+    /// explicitly enabled on an empty overlay (no buttons, no gesture zones,
+    /// and not an explicit empty custom layout).
+    @discardableResult func populateXboxIfEmpty(screen: ControlPresetScreen = currentScreen(),
+                                                reason: String = "touch-enabled") -> Bool {
+        guard Self.enabled, Self.touchPad else { return false }
+        let m = TouchControlsModel.shared
+        guard ControlPresetStore.shouldPopulateXboxOnEnable(
+            controls: m.controls, zones: GestureZonesModel.shared.zones, layoutID: m.layoutID
+        ) else { return false }
+        load(ControlPresetLayout.xboxID, screen: screen, reason: reason)
+        return true
     }
 
     /// Replace the on-screen layout with this one.

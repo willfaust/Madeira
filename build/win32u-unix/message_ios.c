@@ -2876,7 +2876,41 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
                     /* fall through */
                 case MA_ACTIVATE:
                 case 0:
+#ifdef WINE_IOS
+                {
+                    /* iOS has no window manager to lift the inter-process
+                     * foreground lock on user clicks. Passing internal=TRUE
+                     * on real button-down clicks stops set_foreground_window()
+                     * from rejecting activation and silently setting eat_msg
+                     * (which drops child-HWND clicks like KiriKiri2 TScrollBox).
+                     * MADEIRA_CLICK_ACTIVATE=0 restores upstream internal=FALSE. */
+                    extern int dprintf( int fd, const char *fmt, ... );
+                    static int click_activate = -1;
+                    static int logged;
+                    BOOL internal;
+                    if (click_activate < 0)
+                    {
+                        const char *e = getenv( "MADEIRA_CLICK_ACTIVATE" ); /* 0: restore upstream foreground lock on mouse clicks */
+                        click_activate = !(e && e[0] == '0' && !e[1]);
+                    }
+                    internal = click_activate &&
+                        (msg->message == WM_LBUTTONDOWN ||
+                         msg->message == WM_RBUTTONDOWN ||
+                         msg->message == WM_MBUTTONDOWN);
+                    if (!set_foreground_window( hwndTop, TRUE, internal ))
+                    {
+                        eat_msg = TRUE;
+                        if (logged < 8)
+                        {
+                            logged++;
+                            dprintf( 2, "[click-eat] set_foreground_window(hwndTop=%p, internal=%d) failed for msg=0x%x hwnd=%p; dropping click (MADEIRA_CLICK_ACTIVATE=%d)\n",
+                                     hwndTop, (int)internal, msg->message, msg->hwnd, click_activate );
+                        }
+                    }
+                }
+#else
                     if (!set_foreground_window( hwndTop, TRUE, FALSE )) eat_msg = TRUE;
+#endif
                     break;
                 default:
                     WARN( "unknown WM_MOUSEACTIVATE code %d\n", ret );
@@ -3521,14 +3555,16 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
             ios_slice = (d && *d == '1');
         }
         /* game mode: the thread that shows a launcher / message box over
-         * the game slices too (driver_ios.c winios_input_wake_thread) */
-        if (!ios_slice && !winios_input_wake_thread())
+         * the game (or waits while Winios is pacing a mouse release / paste)
+         * slices too (driver_ios.c winios_input_wake_thread) */
+        for (;;)
         {
-            do ret = NtWaitForMultipleObjects( count, handles, type, !!(flags & MWMO_ALERTABLE), abs );
-            while (ret == count - 1 && !process_driver_events( QS_ALLINPUT, wake_mask, changed_mask ));
-        }
-        else for (;;)
-        {
+            if (!ios_slice && !winios_input_wake_thread())
+            {
+                do ret = NtWaitForMultipleObjects( count, handles, type, !!(flags & MWMO_ALERTABLE), abs );
+                while (ret == count - 1 && !process_driver_events( QS_ALLINPUT, wake_mask, changed_mask ));
+                break;
+            }
             LARGE_INTEGER slice_time, snow, *slice;
 
             slice = get_nt_timeout( &slice_time, 16 );

@@ -416,7 +416,7 @@ final class MetalBackedView: UIView {
     /// left-button only, so these go through winios_pointer with ABSOLUTE.
     private func tmAbsoluteClick(down: UInt32, up: UInt32, at p: CGPoint) {
         let (x, y) = mapPoint(p)
-        postSurfacePointer(x, y, down | F_ABS)
+        postSurfacePointer(x, y, F_MOVE | down | F_ABS)
         postSurfacePointer(x, y, up | F_ABS)
     }
 
@@ -550,6 +550,7 @@ final class MetalBackedView: UIView {
     // simply do nothing.
     private var relCarryX: CGFloat = 0
     private var relCarryY: CGFloat = 0
+    private var pendingTrackpadClicks: [(id: UUID, up: UInt32, work: DispatchWorkItem)] = []
 
     private let F_MOVE: UInt32 = 0x1, F_LDOWN: UInt32 = 0x2, F_LUP: UInt32 = 0x4
     private let F_RDOWN: UInt32 = 0x8, F_RUP: UInt32 = 0x10
@@ -565,6 +566,35 @@ final class MetalBackedView: UIView {
     }
     private func postPointer(_ flags: UInt32, data: Int32 = 0) {
         postSurfacePointer(Int32(Self.cursor.x), Int32(Self.cursor.y), flags, data: UInt32(bitPattern: data))
+    }
+
+    private func flushPendingTrackpadClicks() {
+        guard !pendingTrackpadClicks.isEmpty else { return }
+        let pending = pendingTrackpadClicks
+        pendingTrackpadClicks.removeAll()
+        for item in pending {
+            item.work.cancel()
+            postPointer(item.up)
+        }
+    }
+
+    private func postTrackpadClick(_ down: UInt32, _ up: UInt32) {
+        flushPendingTrackpadClicks()
+        postPointer(down)
+        let id = UUID()
+        let work = DispatchWorkItem { [weak self] in
+            if let self {
+                self.pendingTrackpadClicks.removeAll { $0.id == id }
+                self.postPointer(up)
+            } else {
+                let x = Int32(MetalBackedView.cursor.x), y = Int32(MetalBackedView.cursor.y)
+                if let event = HardwareInput.shared.surfacePointerEvent(x: x, y: y, flags: up, data: 0) {
+                    winios_pointer(event.x, event.y, event.flags, event.data)
+                }
+            }
+        }
+        pendingTrackpadClicks.append((id: id, up: up, work: work))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045, execute: work)
     }
 
     private func postSurfacePointer(_ x: Int32, _ y: Int32, _ flags: UInt32, data: UInt32 = 0) {
@@ -633,7 +663,7 @@ final class MetalBackedView: UIView {
         if HardwareInput.shared.interceptTouches(touches, event, .began) { return }
         guard let touches = tmgFilter(touches, .began) else { return }
         if touchPointerMode { touchModeBegan(touches); return }
-        guard desktopMode else {
+        guard desktopMode || InputSettings.shared.relative else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
             postSurfaceTouchDown(x, y)
@@ -668,6 +698,7 @@ final class MetalBackedView: UIView {
                   // ml643: in mouse-look the finger is the CAMERA, not a pointer.
                   // Holding still to line up a shot must not press the mouse.
                   !InputSettings.shared.relative else { return }
+            self.flushPendingTrackpadClicks()
             self.dragActive = true
             self.dragTouch = t
             self.postPointer(self.F_LDOWN)
@@ -680,7 +711,7 @@ final class MetalBackedView: UIView {
         if HardwareInput.shared.interceptTouches(touches, event, .moved) { return }
         guard let touches = tmgFilter(touches, .moved) else { return }
         if touchPointerMode { touchModeMoved(touches, event); return }
-        guard desktopMode else {
+        guard desktopMode || InputSettings.shared.relative else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
             postSurfaceTouchMove(x, y)
@@ -697,6 +728,7 @@ final class MetalBackedView: UIView {
             // 14pt of finger travel = one wheel notch. ml641 flipped the sign:
             // on a touchscreen the content follows the finger, so dragging UP
             // scrolls DOWN through the document. It was mouse-wheel sense before.
+            if scrollAccum <= -14 || scrollAccum >= 14 { flushPendingTrackpadClicks() }
             while scrollAccum <= -14 { scrollAccum += 14; postPointer(F_WHEEL, data: -120) }
             while scrollAccum >= 14 { scrollAccum -= 14; postPointer(F_WHEEL, data: 120) }
             return
@@ -735,6 +767,7 @@ final class MetalBackedView: UIView {
          * slides left, so a target to the RIGHT of the crosshair is pulled onto it
          * by dragging RIGHT. That is the same sign as a mouse. Negate both terms
          * for content-drag (finger-follows-world) feel. */
+        if !dragActive { flushPendingTrackpadClicks() }
         if InputSettings.shared.relative {
             let sens = CGFloat(InputSettings.shared.sensRel)
             relCarryX += dx * sens
@@ -762,7 +795,7 @@ final class MetalBackedView: UIView {
         if HardwareInput.shared.interceptTouches(touches, event, .ended) { return }
         guard let touches = tmgFilter(touches, .ended) else { return }
         if touchPointerMode { touchModeEnded(touches, event); return }
-        guard desktopMode else {
+        guard desktopMode || InputSettings.shared.relative else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
             postSurfaceTouchUp(x, y)
@@ -773,8 +806,7 @@ final class MetalBackedView: UIView {
             if activeTouches(event).isEmpty {
                 if !twoFingerMoved && now - twoFingerStartTime < 0.40
                     && !InputSettings.shared.relative {   // ml643: see touchesBegan
-                    postPointer(F_RDOWN)
-                    postPointer(F_RUP)
+                    postTrackpadClick(F_RDOWN, F_RUP)
                 }
                 twoFingerActive = false
             }
@@ -797,8 +829,7 @@ final class MetalBackedView: UIView {
         // weapon. Left/right click are on-screen buttons there instead.
         if !movedBeyondSlop && now - touchStartTime < 0.5 && !InputSettings.shared.relative {
             fputs("[trackpad] ended: click\n", stderr)
-            postPointer(F_LDOWN)
-            postPointer(F_LUP)
+            postTrackpadClick(F_LDOWN, F_LUP)
         }
     }
 
@@ -806,13 +837,14 @@ final class MetalBackedView: UIView {
         if HardwareInput.shared.interceptTouches(touches, event, .cancelled) { return }
         guard let touches = tmgFilter(touches, .cancelled) else { return }
         if touchPointerMode { touchModeCancelled(touches); return }
-        guard desktopMode else {
+        guard desktopMode || InputSettings.shared.relative else {
             guard let t = touches.first else { return }
             let (x, y) = mapTouch(t)
             postSurfaceTouchUp(x, y)
             return
         }
         fputs("[trackpad] CANCELLED (dragActive=\(dragActive))\n", stderr)
+        flushPendingTrackpadClicks()
         touchGeneration += 1
         if dragActive { postPointer(F_LUP); dragActive = false }
         dragTouch = nil

@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 import SwiftUI
 import UIKit
 
@@ -105,6 +106,20 @@ struct TouchGamepadState {
         return result
     }
 }
+
+enum TouchTapLatch {
+    static let minimumHold: Double = 0.045
+
+    static func latches(_ action: String) -> Bool {
+        TouchPadAction.buttons[action] != nil || action == "LT" || action == "RT"
+    }
+
+    static func remainingHold(action: String, pressedAt: Double, releasedAt: Double) -> Double {
+        guard latches(action), pressedAt.isFinite, releasedAt.isFinite else { return 0 }
+        let elapsed = max(0, releasedAt - pressedAt)
+        return max(0, minimumHold - elapsed)
+    }
+}
 // MARK: - UIKit touch lifetime
 
 /// UIKit supplies explicit cancellation and independent finger identities;
@@ -121,8 +136,9 @@ struct TouchPadSurface: UIViewRepresentable {
 }
 
 final class TouchPadView: UIView {
-    private struct Finger { var owner: UUID; var start: CGPoint }
+    private struct Finger { var owner: UUID; var start: CGPoint; var beganAt: Double }
     private var fingers: [ObjectIdentifier: Finger] = [:]
+    private var pendingReleases: [UUID: DispatchWorkItem] = [:]
     private var control = UUID()
     private var action = ""
     private var changed: ((CGSize, Bool) -> Void)?
@@ -136,7 +152,31 @@ final class TouchPadView: UIView {
             name: UIApplication.willResignActiveNotification, object: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { NotificationCenter.default.removeObserver(self) }
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        let pendingOwners = Array(pendingReleases.keys)
+        for work in pendingReleases.values { work.cancel() }
+        pendingReleases.removeAll()
+        let activeOwners = fingers.values.map(\.owner)
+        fingers.removeAll()
+        let control = self.control
+        let allOwners = activeOwners + pendingOwners
+        if !allOwners.isEmpty {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    for owner in allOwners {
+                        GamepadInput.shared.touch(owner: owner, control: control, value: nil)
+                    }
+                }
+            } else {
+                Task { @MainActor in
+                    for owner in allOwners {
+                        GamepadInput.shared.touch(owner: owner, control: control, value: nil)
+                    }
+                }
+            }
+        }
+    }
     func configure(control: UUID, action: String, changed: @escaping (CGSize, Bool) -> Void) {
         if self.control != control || self.action != action { releaseAll() }
         self.control = control; self.action = action; self.changed = changed
@@ -152,10 +192,16 @@ final class TouchPadView: UIView {
             GamepadInput.shared.touch(owner: finger.owner, control: control, value: nil)
         }
         fingers.removeAll()
+        for (owner, work) in pendingReleases {
+            work.cancel()
+            GamepadInput.shared.touch(owner: owner, control: control, value: nil)
+        }
+        pendingReleases.removeAll()
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let now = CACurrentMediaTime()
         for touch in touches {
-            fingers[ObjectIdentifier(touch)] = Finger(owner: UUID(), start: touch.location(in: self))
+            fingers[ObjectIdentifier(touch)] = Finger(owner: UUID(), start: touch.location(in: self), beganAt: now)
         }
         update(touches)
     }
@@ -172,12 +218,28 @@ final class TouchPadView: UIView {
             changed?(CGSize(width: x, height: -y), true)
         }
     }
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches) }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches) }
-    private func finish(_ touches: Set<UITouch>) {
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches, allowLatch: true) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches, allowLatch: false) }
+    private func finish(_ touches: Set<UITouch>, allowLatch: Bool) {
+        let now = CACurrentMediaTime()
         for touch in touches {
             guard let finger = fingers.removeValue(forKey: ObjectIdentifier(touch)) else { continue }
-            GamepadInput.shared.touch(owner: finger.owner, control: control, value: nil)
+            let hold = allowLatch
+                ? TouchTapLatch.remainingHold(action: action, pressedAt: finger.beganAt, releasedAt: now)
+                : 0
+            if hold > 0 {
+                let owner = finger.owner, control = self.control
+                let work = DispatchWorkItem { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.pendingReleases.removeValue(forKey: owner)
+                        GamepadInput.shared.touch(owner: owner, control: control, value: nil)
+                    }
+                }
+                pendingReleases[owner] = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + hold, execute: work)
+            } else {
+                GamepadInput.shared.touch(owner: finger.owner, control: control, value: nil)
+            }
         }
         if fingers.isEmpty { changed?(.zero, false) }
     }
