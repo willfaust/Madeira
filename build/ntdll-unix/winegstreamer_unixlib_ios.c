@@ -59,11 +59,13 @@
  * wg_parser_apple_ios.c) for the Media Foundation source; MADEIRA_WG_VIDEO=0
  * restores the MP3/WAV-only parser.
  *
- * wg_transform_create also REFUSES anything that is not a WMA family stream.
- * winegstreamer's other transforms (aac, h264, wmv, the resampler, the colour
- * converter) are real GStreamer pipelines with no libavcodec replacement here,
- * and a transform that accepts an H.264 stream and then emits nothing is worse
- * for the caller than one that never opened.
+ * wg_transform_create handles WMA family streams (on libavcodec here), plus
+ * H.264 video (on VideoToolbox) and AAC audio (on AudioToolbox) in
+ * wg_transform_apple_ios.c, which back CLSID_CMSH264DecoderMFT (msmpeg2vdec)
+ * and CLSID_CMSAACDecMFT (msauddecmft) for callers like UE5 ElectraPlayer that
+ * demux MP4 themselves and instantiate MFTs directly.  Other transforms (WMV,
+ * resampler, colour converter) have no replacement here and are still refused
+ * with STATUS_NOT_SUPPORTED.
  *
  * DECODING
  * --------
@@ -1604,6 +1606,14 @@ static void report_failures( struct wma_transform *transform )
     transform->short_tail_dropped = 0;
 }
 
+#include "wg_transform_apple_ios.c"
+
+static UINT32 transform_magic( wg_transform_t handle )
+{
+    const UINT32 *p = (const UINT32 *)(UINT_PTR)handle;
+    return p ? *p : 0;
+}
+
 /***********************************************************************
  *           wg_transform_create
  */
@@ -1620,14 +1630,16 @@ static NTSTATUS transform_create( struct wg_transform_create_params *params )
 
     params->transform = 0;
 
+    if (video_format( &params->input_type ) || video_format( &params->output_type ))
+        return h264_transform_create( params );
+
     if (!in || !out)
-    {
-        /* Video, or a malformed block: winegstreamer's other transforms live
-         * here too and this port has no replacement for them. */
         return STATUS_NOT_SUPPORTED;
-    }
 
     in_tag = format_tag( in, params->input_type.format_size );
+    if (is_aac_tag( in_tag ))
+        return aac_transform_create( params );
+
     out_tag = format_tag( out, params->output_type.format_size );
     if ((codec_id = codec_id_from_tag( in_tag )) == AV_CODEC_ID_NONE)
     {
@@ -1790,8 +1802,15 @@ fail:
 
 static NTSTATUS transform_destroy( wg_transform_t handle )
 {
-    struct wma_transform *transform = get_transform( handle );
+    struct wma_transform *transform;
+    UINT32 magic = transform_magic( handle );
 
+    if (magic == MADEIRA_WG_H264_TRANSFORM_MAGIC)
+        return h264_transform_destroy( (struct h264_transform *)(UINT_PTR)handle );
+    if (magic == MADEIRA_WG_AAC_TRANSFORM_MAGIC)
+        return aac_transform_destroy( (struct aac_transform *)(UINT_PTR)handle );
+
+    transform = get_transform( handle );
     if (!transform) return STATUS_INVALID_HANDLE;
 
     pthread_mutex_lock( &transform->lock );
@@ -1827,10 +1846,19 @@ static NTSTATUS transform_destroy( wg_transform_t handle )
 static NTSTATUS transform_push_data( wg_transform_t handle, struct wg_sample *sample,
                                      const void *data, HRESULT *result )
 {
-    struct wma_transform *transform = get_transform( handle );
+    struct wma_transform *transform;
     NTSTATUS status;
+    UINT32 magic;
 
-    if (!transform || !sample) return STATUS_INVALID_HANDLE;
+    if (!sample) return STATUS_INVALID_HANDLE;
+    magic = transform_magic( handle );
+    if (magic == MADEIRA_WG_H264_TRANSFORM_MAGIC)
+        return h264_transform_push_data( (struct h264_transform *)(UINT_PTR)handle, sample, data, result );
+    if (magic == MADEIRA_WG_AAC_TRANSFORM_MAGIC)
+        return aac_transform_push_data( (struct aac_transform *)(UINT_PTR)handle, sample, data, result );
+
+    transform = get_transform( handle );
+    if (!transform) return STATUS_INVALID_HANDLE;
     /* No fake success: bytes with nowhere to read
      * them from is a caller bug, and quietly accepting them would look like a
      * decoder that swallows audio. */
@@ -1898,10 +1926,19 @@ static NTSTATUS transform_push_data( wg_transform_t handle, struct wg_sample *sa
 static NTSTATUS transform_read_data( wg_transform_t handle, struct wg_sample *sample,
                                      void *data, HRESULT *result )
 {
-    struct wma_transform *transform = get_transform( handle );
+    struct wma_transform *transform;
     size_t avail, copy, frames;
+    UINT32 magic;
 
-    if (!transform || !sample) return STATUS_INVALID_HANDLE;
+    if (!sample) return STATUS_INVALID_HANDLE;
+    magic = transform_magic( handle );
+    if (magic == MADEIRA_WG_H264_TRANSFORM_MAGIC)
+        return h264_transform_read_data( (struct h264_transform *)(UINT_PTR)handle, sample, data, result );
+    if (magic == MADEIRA_WG_AAC_TRANSFORM_MAGIC)
+        return aac_transform_read_data( (struct aac_transform *)(UINT_PTR)handle, sample, data, result );
+
+    transform = get_transform( handle );
+    if (!transform) return STATUS_INVALID_HANDLE;
     /* Consuming PCM into a buffer that does not exist would lose it silently. */
     if (sample->max_size && !data) return STATUS_INVALID_PARAMETER;
 
@@ -1964,9 +2001,15 @@ static NTSTATUS transform_read_data( wg_transform_t handle, struct wg_sample *sa
  */
 static NTSTATUS transform_get_output_type( wg_transform_t handle, struct wg_media_type *type )
 {
-    struct wma_transform *transform = get_transform( handle );
-    UINT32 size;
+    struct wma_transform *transform;
+    UINT32 size, magic = transform_magic( handle );
 
+    if (magic == MADEIRA_WG_H264_TRANSFORM_MAGIC)
+        return h264_transform_get_output_type( (struct h264_transform *)(UINT_PTR)handle, type );
+    if (magic == MADEIRA_WG_AAC_TRANSFORM_MAGIC)
+        return aac_transform_get_output_type( (struct aac_transform *)(UINT_PTR)handle, type );
+
+    transform = get_transform( handle );
     if (!transform) return STATUS_INVALID_HANDLE;
 
     pthread_mutex_lock( &transform->lock );
@@ -1989,13 +2032,21 @@ static NTSTATUS transform_get_output_type( wg_transform_t handle, struct wg_medi
 
 static NTSTATUS transform_set_output_type( wg_transform_t handle, const struct wg_media_type *type )
 {
-    struct wma_transform *transform = get_transform( handle );
-    const WAVEFORMATEX *out = audio_format( type );
+    struct wma_transform *transform;
+    const WAVEFORMATEX *out;
     enum AVSampleFormat sample_fmt;
     AVChannelLayout layout = {0};
     BYTE *copy;
     UINT tag;
+    UINT32 magic = transform_magic( handle );
 
+    if (magic == MADEIRA_WG_H264_TRANSFORM_MAGIC)
+        return h264_transform_set_output_type( (struct h264_transform *)(UINT_PTR)handle, type );
+    if (magic == MADEIRA_WG_AAC_TRANSFORM_MAGIC)
+        return aac_transform_set_output_type( (struct aac_transform *)(UINT_PTR)handle, type );
+
+    transform = get_transform( handle );
+    out = audio_format( type );
     if (!transform) return STATUS_INVALID_HANDLE;
     if (!out) return STATUS_NOT_SUPPORTED;
 
@@ -2098,8 +2149,17 @@ static NTSTATUS wma_transform_read_data( void *args )
 static NTSTATUS wma_transform_get_status( void *args )
 {
     struct wg_transform_get_status_params *params = args;
-    struct wma_transform *transform = get_transform( params->transform );
+    struct wma_transform *transform;
+    UINT32 magic = transform_magic( params->transform );
 
+    if (magic == MADEIRA_WG_H264_TRANSFORM_MAGIC)
+        return h264_transform_get_status( (struct h264_transform *)(UINT_PTR)params->transform,
+                                          &params->accepts_input );
+    if (magic == MADEIRA_WG_AAC_TRANSFORM_MAGIC)
+        return aac_transform_get_status( (struct aac_transform *)(UINT_PTR)params->transform,
+                                         &params->accepts_input );
+
+    transform = get_transform( params->transform );
     if (!transform) return STATUS_INVALID_HANDLE;
     pthread_mutex_lock( &transform->lock );
     params->accepts_input = (transform->pcm_len == transform->pcm_pos);
@@ -2109,9 +2169,17 @@ static NTSTATUS wma_transform_get_status( void *args )
 
 static NTSTATUS wma_transform_drain( void *args )
 {
-    struct wma_transform *transform = get_transform( *(wg_transform_t *)args );
+    wg_transform_t handle = *(wg_transform_t *)args;
+    struct wma_transform *transform;
     NTSTATUS status;
+    UINT32 magic = transform_magic( handle );
 
+    if (magic == MADEIRA_WG_H264_TRANSFORM_MAGIC)
+        return h264_transform_drain( (struct h264_transform *)(UINT_PTR)handle );
+    if (magic == MADEIRA_WG_AAC_TRANSFORM_MAGIC)
+        return aac_transform_drain( (struct aac_transform *)(UINT_PTR)handle );
+
+    transform = get_transform( handle );
     if (!transform) return STATUS_INVALID_HANDLE;
     pthread_mutex_lock( &transform->lock );
     WMA_LOG( "drain: transform=%p after %u packets\n", transform, transform->packet_count );
@@ -2139,8 +2207,16 @@ static NTSTATUS wma_transform_drain( void *args )
 
 static NTSTATUS wma_transform_flush( void *args )
 {
-    struct wma_transform *transform = get_transform( *(wg_transform_t *)args );
+    wg_transform_t handle = *(wg_transform_t *)args;
+    struct wma_transform *transform;
+    UINT32 magic = transform_magic( handle );
 
+    if (magic == MADEIRA_WG_H264_TRANSFORM_MAGIC)
+        return h264_transform_flush( (struct h264_transform *)(UINT_PTR)handle );
+    if (magic == MADEIRA_WG_AAC_TRANSFORM_MAGIC)
+        return aac_transform_flush( (struct aac_transform *)(UINT_PTR)handle );
+
+    transform = get_transform( handle );
     if (!transform) return STATUS_INVALID_HANDLE;
     pthread_mutex_lock( &transform->lock );
     report_failures( transform );

@@ -358,7 +358,14 @@ with tempfile.TemporaryDirectory() as tmp:
     h.write_text(harness)
     exe = Path(tmp) / "wma_host"
     cc = os.environ.get("CC", "cc")
-    cmd = [cc, "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+    san = "-fsanitize=address,undefined"
+    if sys.platform == "darwin":
+        p_c = Path(tmp) / "asan_probe.c"; p_c.write_text("int main(void){return 0;}\n")
+        p_exe = Path(tmp) / "asan_probe"
+        pr = subprocess.run([cc, "-fsanitize=address", str(p_c), "-o", str(p_exe)], capture_output=True)
+        if pr.returncode != 0 or subprocess.run([str(p_exe)], capture_output=True).returncode != 0:
+            san = "-fsanitize=undefined"
+    cmd = [cc, "-O1", "-g", san, "-fno-sanitize-recover=undefined",
            "-fno-strict-aliasing", "-Wno-int-conversion", "-Wno-implicit-function-declaration",
            "-include", str(wine_build / "include/config.h"),
            "-I" + str(ntdll_unix), "-I" + str(wine / "dlls/winegstreamer"),

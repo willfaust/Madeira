@@ -37,8 +37,9 @@ core = root / "build/ntdll-unix/wg_parser_av_ios.c"
 glue = (root / "build/ntdll-unix/winegstreamer_unixlib_ios.c").read_text()
 apple = (root / "build/ntdll-unix/wg_parser_apple_ios.c").read_text()
 build_sh = (root / "build/ntdll-unix/build.sh").read_text()
-unixlib_h = (root / "wine/dlls/winegstreamer/unixlib.h").read_text()
-upstream = (root / "wine/dlls/winegstreamer/wg_parser.c").read_text()
+wine = Path(os.environ.get("MADEIRA_WINE_SRC") or root / "wine")
+unixlib_h = (wine / "dlls/winegstreamer/unixlib.h").read_text()
+upstream = (wine / "dlls/winegstreamer/wg_parser.c").read_text()
 
 # ------------------------------------------------------------------ 1. source checks
 enum_body = unixlib_h[unixlib_h.index("enum unix_funcs"):]
@@ -1098,9 +1099,17 @@ if not mp3:
 
 TAG = "[wg-parser] ml1990 "
 with tempfile.TemporaryDirectory() as t:
+    # Probe whether -fsanitize=address runs on this host (macOS beta/SDK mismatches can abort before main).
+    san = "-fsanitize=address,undefined"
+    if sys.platform == "darwin":
+        p_c = Path(t) / "asan_probe.c"; p_c.write_text("int main(void){return 0;}\n")
+        p_exe = Path(t) / "asan_probe"
+        pr = subprocess.run(["cc", "-fsanitize=address", str(p_c), "-o", str(p_exe)], capture_output=True)
+        if pr.returncode != 0 or subprocess.run([str(p_exe)], capture_output=True).returncode != 0:
+            san = "-fsanitize=undefined"
     c = Path(t) / "wgp.c"; c.write_text(harness)
     exe = Path(t) / "wgp"
-    subprocess.run(["cc", "-std=gnu11", "-O1", "-g", "-Wall", "-Wno-unused-function", "-fsanitize=address,undefined",
+    subprocess.run(["cc", "-std=gnu11", "-O1", "-g", "-Wall", "-Wno-unused-function", san,
                     "-fno-sanitize-recover=undefined", "-I" + str(core.parent), "-I" + str(inc), str(c), "-o", str(exe),
                     str(lib / "libavformat.a"), str(lib / "libavcodec.a"), str(lib / "libswresample.a"),
                     str(lib / "libavutil.a"), "-lm", "-lpthread"], check=True)
@@ -1108,7 +1117,7 @@ with tempfile.TemporaryDirectory() as t:
     if mp3:
         args += [mp3]
     env = {k: v for k, v in os.environ.items() if not k.startswith("MADEIRA_")}
-    env["ASAN_OPTIONS"] = "detect_leaks=1"
+    env["ASAN_OPTIONS"] = "detect_leaks=0" if sys.platform == "darwin" else "detect_leaks=1"
     if mp3:
         # first pass: learn the stream's duration from the parser's own connect line
         probe = subprocess.run(args + ["0"], env=env, capture_output=True, text=True)

@@ -1,0 +1,132 @@
+diff --git a/dlls/winegstreamer/video_decoder.c b/dlls/winegstreamer/video_decoder.c
+index 7e8b7de..88893d7 100644
+--- a/dlls/winegstreamer/video_decoder.c
++++ b/dlls/winegstreamer/video_decoder.c
+@@ -106,6 +106,7 @@ struct video_decoder
+ 
+     IMFVideoSampleAllocatorEx *allocator;
+     BOOL allocator_initialized;
++    BOOL software_output;
+     IMFTransform *copier;
+     IMFMediaBuffer *temp_buffer;
+ 
+@@ -440,6 +441,8 @@ done:
+ 
+ static HRESULT init_allocator(struct video_decoder *decoder)
+ {
++    DWORD initial_samples = decoder->software_output ? 16 : 10;
++    DWORD max_samples = decoder->software_output ? 32 : 10;
+     HRESULT hr;
+ 
+     if (decoder->allocator_initialized)
+@@ -450,8 +453,8 @@ static HRESULT init_allocator(struct video_decoder *decoder)
+     if (FAILED(hr = IMFTransform_SetOutputType(decoder->copier, 0, decoder->output_type, 0)))
+         return hr;
+ 
+-    if (FAILED(hr = IMFVideoSampleAllocatorEx_InitializeSampleAllocatorEx(decoder->allocator, 10, 10,
+-            decoder->attributes, decoder->output_type)))
++    if (FAILED(hr = IMFVideoSampleAllocatorEx_InitializeSampleAllocatorEx(decoder->allocator,
++            initial_samples, max_samples, decoder->attributes, decoder->output_type)))
+         return hr;
+     decoder->allocator_initialized = TRUE;
+     return S_OK;
+@@ -841,11 +844,16 @@ static HRESULT WINAPI transform_ProcessMessage(IMFTransform *iface, MFT_MESSAGE_
+     switch (message)
+     {
+     case MFT_MESSAGE_SET_D3D_MANAGER:
++        if (decoder->software_output && param)
++        {
++            WARN("Madeira software-video mode: refusing D3D manager.\n");
++            return E_NOTIMPL;
++        }
+         if (FAILED(hr = IMFVideoSampleAllocatorEx_SetDirectXManager(decoder->allocator, (IUnknown *)param)))
+             return hr;
+ 
+         uninit_allocator(decoder);
+-        if (param)
++        if (param || decoder->software_output)
+             decoder->output_info.dwFlags |= MFT_OUTPUT_STREAM_PROVIDES_SAMPLES;
+         else
+             decoder->output_info.dwFlags &= ~MFT_OUTPUT_STREAM_PROVIDES_SAMPLES;
+@@ -950,6 +958,7 @@ static HRESULT WINAPI transform_ProcessOutput(IMFTransform *iface, DWORD flags,
+     IMFSample *sample;
+     UINT64 frame_size, frame_rate;
+     bool preserve_timestamps;
++    BOOL allocate_output;
+     GUID subtype;
+     DWORD size;
+     HRESULT hr;
+@@ -966,6 +975,13 @@ static HRESULT WINAPI transform_ProcessOutput(IMFTransform *iface, DWORD flags,
+     if (!(sample = samples->pSample) && !(decoder->output_info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES))
+         return E_INVALIDARG;
+ 
++    /* In software_output mode we advertise MFT_OUTPUT_STREAM_PROVIDES_SAMPLES
++     * so callers passing pSample == NULL receive allocator-backed 2D buffers,
++     * while callers supplying their own pSample have it populated in-place
++     * without leaking or overwriting samples->pSample. */
++    allocate_output = (decoder->output_info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES)
++            && (!decoder->software_output || !samples->pSample);
++
+     if (FAILED(hr = IMFMediaType_GetGUID(decoder->output_type, &MF_MT_SUBTYPE, &subtype)))
+         return hr;
+     if (FAILED(hr = IMFMediaType_GetUINT64(decoder->output_type, &MF_MT_FRAME_SIZE, &frame_size)))
+@@ -973,7 +989,7 @@ static HRESULT WINAPI transform_ProcessOutput(IMFTransform *iface, DWORD flags,
+     if (FAILED(hr = MFCalculateImageSize(&subtype, frame_size >> 32, (UINT32)frame_size, &sample_size)))
+         return hr;
+ 
+-    if (decoder->output_info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES)
++    if (allocate_output)
+     {
+         if (decoder->temp_buffer)
+         {
+@@ -1030,7 +1046,7 @@ static HRESULT WINAPI transform_ProcessOutput(IMFTransform *iface, DWORD flags,
+         hr = handle_stream_type_change(decoder);
+     }
+ 
+-    if (decoder->output_info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES)
++    if (allocate_output)
+     {
+         if (hr == S_OK && FAILED(hr = output_sample(decoder, &samples->pSample, sample)))
+             ERR("Failed to output sample, hr %#lx.\n", hr);
+@@ -1635,11 +1651,21 @@ static HRESULT video_decoder_create_with_types(const GUID *const *input_types, U
+         const GUID *const *output_types, UINT output_type_count, IUnknown *outer, struct video_decoder **out)
+ {
+     struct video_decoder *decoder;
++    char d3d_video[2];
+     HRESULT hr;
+ 
+     if (!(decoder = calloc(1, sizeof(*decoder))))
+         return E_OUTOFMEMORY;
+ 
++    /* Madeira/DXMT has no D3D11 DXGI_FORMAT_NV12 texture support; default to
++     * CPU 2D-buffer samples (IMFVideoSampleAllocatorEx -> MFCreate2DMediaBuffer)
++     * while keeping VideoToolbox hardware decoding on the unix side. Set
++     * MADEIRA_MF_D3D_VIDEO=1 to restore the stock D3D11-aware path. */
++    decoder->software_output = !(GetEnvironmentVariableA("MADEIRA_MF_D3D_VIDEO",
++            d3d_video, sizeof(d3d_video)) == 1 && d3d_video[0] == '1');
++    if (decoder->software_output)
++        decoder->output_info.dwFlags |= MFT_OUTPUT_STREAM_PROVIDES_SAMPLES;
++
+     decoder->IUnknown_inner.lpVtbl = &unknown_vtbl;
+     decoder->IMFTransform_iface.lpVtbl = &transform_vtbl;
+     decoder->refcount = 1;
+@@ -1655,8 +1681,8 @@ static HRESULT video_decoder_create_with_types(const GUID *const *input_types, U
+     if (FAILED(hr = MFCreateAttributes(&decoder->attributes, 16)))
+         goto failed;
+     if (FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes, &MF_LOW_LATENCY, FALSE))
+-            || FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes, &MF_SA_D3D_AWARE, TRUE))
+-            || FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes, &MF_SA_D3D11_AWARE, TRUE))
++            || FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes, &MF_SA_D3D_AWARE, !decoder->software_output))
++            || FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes, &MF_SA_D3D11_AWARE, !decoder->software_output))
+             || FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes,
+                     &MFT_DECODER_EXPOSE_OUTPUT_TYPES_IN_NATIVE_ORDER, FALSE)))
+         goto failed;
+@@ -1735,7 +1761,7 @@ HRESULT h264_decoder_create(REFIID riid, void **out)
+     decoder->input_info.dwFlags = MFT_INPUT_STREAM_WHOLE_SAMPLES | MFT_INPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER
+             | MFT_INPUT_STREAM_FIXED_SAMPLE_SIZE;
+     decoder->input_info.cbSize = 0x1000;
+-    decoder->output_info.dwFlags = MFT_OUTPUT_STREAM_WHOLE_SAMPLES | MFT_OUTPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER
++    decoder->output_info.dwFlags |= MFT_OUTPUT_STREAM_WHOLE_SAMPLES | MFT_OUTPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER
+             | MFT_OUTPUT_STREAM_FIXED_SAMPLE_SIZE;
+     decoder->output_info.cbSize = 1920 * 1088 * 2;
+ 

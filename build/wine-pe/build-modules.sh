@@ -64,10 +64,12 @@ esac
 #   d2d1
 #       the Rockstar Games Launcher delay-loads it (drawing its DC render
 #       targets on DXMT needs the read-back change proposed for willfaust/wine)
-#   wmvcore, winegstreamer
-#       the Windows Media Format reader (WMCreateReader, WMCreateSyncReader) and
-#       its winegstreamer frontend; tools/check-wine-media-dlls.py checks both in
-#       the farm after they are built
+#   wmvcore, winegstreamer, msmpeg2vdec, msauddecmft, mfplay
+#       the Windows Media Format reader (WMCreateReader, WMCreateSyncReader),
+#       the winegstreamer frontend, and the Media Foundation H.264/AAC MFTs +
+#       MFPlay helper that UE5 ElectraPlayer loads directly (docs/MEDIA.md);
+#       tools/check-wine-media-dlls.py checks wmvcore and winegstreamer in the
+#       farm after they are built
 #   explorerframe
 #       the prefix registers TaskbarList here; packaging the COM server lets
 #       ordinary ITaskbarList callers activate it (Madeira #450)
@@ -87,7 +89,7 @@ GAME_MODULES="msvcr70 msvcr71 msvcr80 msvcr90 msvcr100 msvcrt20 msvcrt40 msvcirt
     xaudio2_0 xaudio2_1 xaudio2_2 xaudio2_3 xaudio2_4 xaudio2_5 xaudio2_6 xaudio2_8 xaudio2_9
     x3daudio1_0 x3daudio1_1 x3daudio1_2 x3daudio1_3 x3daudio1_4 x3daudio1_5 x3daudio1_6
     xapofx1_1 xapofx1_2 xapofx1_3 xapofx1_4
-    d2d1 wmvcore winegstreamer netprofm explorerframe"
+    d2d1 wmvcore winegstreamer msmpeg2vdec msauddecmft mfplay netprofm explorerframe"
 # shellcheck disable=SC2086 # the list is split on purpose
 #   tbs                     Unreal Engine shipping executables import it statically
 #   wintypes                Unity IL2CPP GameAssembly.dll imports api-ms-win-core-winrt-robuffer-l1-1-0
@@ -97,6 +99,7 @@ GAME_MODULES="msvcr70 msvcr71 msvcr80 msvcr90 msvcr100 msvcrt20 msvcrt40 msvcirt
 [ $# -gt 0 ] || set -- cryptsp d3dx11_43 msvcp110 msvcr110 xaudio2_7 tbs wintypes wmadmod $GAME_MODULES \
     $(grep -v '^#' "$R/build/wine-pe/farm-modules.txt")
 [ -x "$STRIP" ] || { echo "llvm-mingw not found at $TC (docs/BUILDING.md)" >&2; exit 1; }
+bash "$R/build/wine-patches/apply.sh"
 
 targets=()
 names=()   # the installed file name of each target
