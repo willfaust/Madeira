@@ -1766,23 +1766,23 @@ static void mav_yuv_coefs( int bt709, int full, struct mav_yuv_coefs *c )
     c->yoff = full ? 0 : 16;
 }
 
-/* Writes one decoded 4:2:0 bi-planar picture into `dst` in s->vout's format
- * and layout.  A picture smaller than the output is padded with black; a
- * larger one is cropped (the codec's cropping is the decoder's business). */
-static void mav_convert_picture( struct mav_stream *s, const struct mav_vplanes *src, uint8_t *dst,
-                                 const struct mav_layout *l )
+/* Writes one decoded 4:2:0 bi-planar picture into `dst` in the requested
+ * format and layout.  A picture smaller than the output is padded with black;
+ * a larger one is cropped (the codec's cropping is the decoder's business). */
+static void mav_convert_planes( enum mav_pixel_format fmt, uint32_t w, int32_t signed_h, int bt709,
+                                const struct mav_vplanes *src, uint8_t *dst, const struct mav_layout *l )
 {
-    uint32_t w = s->vout.width, h = s->vout.height < 0 ? -s->vout.height : s->vout.height;
+    uint32_t h = signed_h < 0 ? (uint32_t)(-signed_h) : (uint32_t)signed_h;
     uint32_t cw = src->width < w ? src->width : w, ch = src->height < h ? src->height : h;
     uint32_t ccw = (cw + 1) / 2, cch = (ch + 1) / 2, x, y;
-    int flip = s->vout.height < 0;
-    int yuv = s->vout.fmt == MAV_PIX_NV12 || s->vout.fmt == MAV_PIX_I420
-              || s->vout.fmt == MAV_PIX_YV12 || s->vout.fmt == MAV_PIX_YUY2;
+    int flip = signed_h < 0;
+    int yuv = fmt == MAV_PIX_NV12 || fmt == MAV_PIX_I420
+              || fmt == MAV_PIX_YV12 || fmt == MAV_PIX_YUY2;
 
     if (cw < w || ch < h)
     {
         /* black: Y 16 / chroma 128, or opaque RGB black */
-        if (s->vout.fmt == MAV_PIX_YUY2)
+        if (fmt == MAV_PIX_YUY2)
             for (y = 0; y < h; y++)
                 for (x = 0; x < l->stride[0] / 4; x++)
                     memcpy( dst + (size_t)y * l->stride[0] + x * 4, "\x10\x80\x10\x80", 4 );
@@ -1798,7 +1798,7 @@ static void mav_convert_picture( struct mav_stream *s, const struct mav_vplanes 
     }
 
 #define DST_ROW(plane, row, rows) (dst + l->offset[plane] + (size_t)l->stride[plane] * (flip ? (rows) - 1 - (row) : (row)))
-    switch (s->vout.fmt)
+    switch (fmt)
     {
     case MAV_PIX_NV12:
         for (y = 0; y < ch; y++) memcpy( DST_ROW( 0, y, h ), src->y + (size_t)y * src->y_stride, cw );
@@ -1807,7 +1807,7 @@ static void mav_convert_picture( struct mav_stream *s, const struct mav_vplanes 
     case MAV_PIX_I420:
     case MAV_PIX_YV12:
     {
-        int u_plane = s->vout.fmt == MAV_PIX_I420 ? 1 : 2, v_plane = 3 - u_plane;
+        int u_plane = fmt == MAV_PIX_I420 ? 1 : 2, v_plane = 3 - u_plane;
         for (y = 0; y < ch; y++) memcpy( DST_ROW( 0, y, h ), src->y + (size_t)y * src->y_stride, cw );
         for (y = 0; y < cch; y++)
         {
@@ -1840,8 +1840,8 @@ static void mav_convert_picture( struct mav_stream *s, const struct mav_vplanes 
     case MAV_PIX_RGBA:
     {
         struct mav_yuv_coefs c;
-        int ri = s->vout.fmt == MAV_PIX_RGBA ? 0 : 2, bi = 2 - ri;
-        mav_yuv_coefs( s->bt709, src->full_range, &c );
+        int ri = fmt == MAV_PIX_RGBA ? 0 : 2, bi = 2 - ri;
+        mav_yuv_coefs( bt709, src->full_range, &c );
         for (y = 0; y < ch; y++)
         {
             const uint8_t *yr = src->y + (size_t)y * src->y_stride, *uv = src->uv + (size_t)(y / 2) * src->uv_stride;
@@ -1862,6 +1862,12 @@ static void mav_convert_picture( struct mav_stream *s, const struct mav_vplanes 
         break;
     }
 #undef DST_ROW
+}
+
+static void mav_convert_picture( struct mav_stream *s, const struct mav_vplanes *src, uint8_t *dst,
+                                 const struct mav_layout *l )
+{
+    mav_convert_planes( s->vout.fmt, s->vout.width, s->vout.height, s->bt709, src, dst, l );
 }
 
 /* One picture out of the reorder queue, into s->buf.  Returns 1 if it is

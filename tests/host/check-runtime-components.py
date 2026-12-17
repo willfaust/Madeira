@@ -172,11 +172,13 @@ class RuntimeTests(unittest.TestCase):
         targets.ROOT = self.root
         self.write('tools/build/runtime-components.json',
                    (ROOT / 'tools/build/runtime-components.json').read_bytes())
-        for name in ['ntdll', 'kernelbase', 'explorerframe', 'wow64', 'wow64win']:
+        for name in ['ntdll', 'kernelbase', 'explorerframe', 'msmpeg2vdec', 'msauddecmft', 'mfplay', 'wow64', 'wow64win']:
             self.write(f'wine/dlls/{name}/Makefile.in', f'MODULE = {name}.dll\n'.encode())
         (self.root / 'app/Madeira/arm64ec-windows/explorerframe.dll').unlink()
-        self.assertIn(('dlls/explorerframe/arm64ec-windows/explorerframe.dll',
-                       'explorerframe.dll', 'explorerframe'), targets.targets('arm64ec'))
+        arm64ec_targets = targets.targets('arm64ec')
+        for name in ['explorerframe', 'msmpeg2vdec', 'msauddecmft', 'mfplay']:
+            self.assertIn((f'dlls/{name}/arm64ec-windows/{name}.dll',
+                           f'{name}.dll', name), arm64ec_targets)
         selected = targets.targets('arm64ec', {'kernelbase.dll'})
         self.assertEqual([name for _, name, _ in selected], ['kernelbase.dll'])
         (self.root / 'wine/dlls/explorerframe/Makefile.in').unlink()
@@ -251,6 +253,8 @@ class RuntimeTests(unittest.TestCase):
     def test_wine_temporary_edits_preserve_local_source_on_failure(self):
         script = self.write('build/wine-pe/build-modules.sh',
                             (ROOT / 'build/wine-pe/build-modules.sh').read_bytes())
+        self.write('build/wine-patches/apply.sh',
+                   (ROOT / 'build/wine-patches/apply.sh').read_bytes())
         source = self.write('wine/dlls/example/Makefile.in',
                             b'MODULE = example.dll\nIMPORTS = kernel32\nDELAYIMPORTS = kernel32\n# local edit\n')
         original = source.read_bytes()
