@@ -76,6 +76,50 @@ enum DeviceLoadDiagnostics {
     }
 }
 
+/// (compat-report) The report format pinned in the Madeira Discord's #game-compatibility forum
+/// (Device, iOS version, Madeira version, DRM (yes/no), Results), filled in for one game.
+/// Results stays empty for the player. The text is English on purpose: the server is English only.
+enum CompatReport {
+    /// The Copy Compat Report button on a game's Advanced page (copies the Discord report format). 0 hides it.
+    static let enabled = MadeiraConfig.flag("MADEIRA_COMPAT_REPORT")
+
+    /// The model identifier (iPad16,9, iPhone17,1), the same one the logs show.
+    static var device: String {
+        var info = utsname()
+        uname(&info)
+        return withUnsafePointer(to: &info.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
+        }
+    }
+
+    /// "Yes (Steam)" for a store with DRM, "No (GOG)" for a DRM-free one, "" when Madeira can't tell.
+    static func drm(_ entry: LibraryEntry) -> String {
+        if entry.steamAppID != nil { return "Yes (Steam)" }
+        if entry.epicAppName != nil { return "Yes (Epic Games)" }
+        if entry.eaOfferID != nil { return "Yes (EA app)" }
+        if entry.gogProductID != nil { return "No (GOG)" }
+        if entry.itchGameID != nil { return "No (itch.io)" }
+        return ""
+    }
+
+    static func text(for entry: LibraryEntry) -> String {
+        format(title: entry.title, device: device,
+               system: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)",
+               build: BuildStamp.text, drm: drm(entry))
+    }
+
+    static func format(title: String, device: String, system: String, build: String, drm: String) -> String {
+        """
+        \(title)
+        - Device: \(device)
+        - iOS version: \(system)
+        - Madeira version: \(build)
+        - DRM (yes/no): \(drm)
+        - Results:
+        """
+    }
+}
+
 /// Which build is installed, shown in light grey in the developer interface, and
 /// logged once at start ([build]). A build that
 /// writes `MadeiraBuild` into Info.plist (a round tag and build time) shows that;
@@ -96,8 +140,10 @@ enum BuildStamp {
 /// 1's physical pad) so there is no second timer. While the library owns input
 /// (no session, or the in-game menu is open) GamepadInput publishes a neutral
 /// pad to Windows. D-pad or left stick moves the focus, A opens, B goes back,
-/// Y adds a game, a shoulder switches tabs; in a session Back+Start opens the
-/// menu. MADEIRA_FRONTEND_CONTROLLER=0 turns navigation off.
+/// Y adds a game, a shoulder switches tabs (with the store sidebar: stores,
+/// MenuPad.swift); in a session Back+Start opens the menu. A held direction
+/// repeats (0.35 s, then every 0.1 s); the triggers page up and down and View
+/// is search. MADEIRA_FRONTEND_CONTROLLER=0 turns navigation off.
 final class LibraryController: ObservableObject, @unchecked Sendable {
     static let shared = LibraryController()
     @Published var connected = false
@@ -105,35 +151,65 @@ final class LibraryController: ObservableObject, @unchecked Sendable {
     private let lock = NSLock()
     private var enabled = false
     private var owns = false
-    private var last: UInt16 = 0
+    private var last: UInt32 = 0
     private var announced = false
+    /// Controllers already named in the log ("[menu-pad] connected <name>").
+    private var named = Set<String>()
+    /// The held direction and when it next repeats.
+    private var heldDirection: UInt32 = 0
+    private var repeatAt = Date.distantFuture
     private let allowed = MadeiraConfig.flag("MADEIRA_FRONTEND_CONTROLLER")
     var ownsInput: Bool { lock.lock(); defer { lock.unlock() }; return enabled && owns }
     func configure(enabled: Bool, ownsInput: Bool) {
         lock.lock(); self.enabled = enabled && allowed; owns = ownsInput; lock.unlock()
     }
     /// One sample of player 1's pad, in XInput button bits and stick units.
-    func sample(buttons raw: UInt16, lx: Int16, ly: Int16) {
+    /// `lt`/`rt`: the triggers (0-255), page up and down past half way. `name`: the
+    /// controller's name, logged once per controller.
+    func sample(buttons raw: UInt16, lx: Int16, ly: Int16, lt: UInt8 = 0, rt: UInt8 = 0, name: String? = nil, now: Date = Date()) {
         lock.lock()
         guard enabled else { lock.unlock(); return }
-        var buttons = raw
+        var buttons = UInt32(raw)
         if owns {
+            // Stick past half way (the dead zone) counts as the D-pad.
             if lx < -16000 { buttons |= 4 }; if lx > 16000 { buttons |= 8 }
             if ly > 16000 { buttons |= 1 }; if ly < -16000 { buttons |= 2 }
+            if lt > 128 { buttons |= 0x10000 }; if rt > 128 { buttons |= 0x20000 }
         }
-        let pressed = buttons & ~last; last = buttons
+        var pressed = buttons & ~last; last = buttons
+        // A held direction repeats, so a long row or list is crossed without tapping.
+        let direction = buttons & 0xF
+        if !owns || direction == 0 || direction.nonzeroBitCount > 1 {
+            heldDirection = 0; repeatAt = .distantFuture
+        } else if direction != heldDirection || pressed & 0xF != 0 {
+            heldDirection = direction; repeatAt = now.addingTimeInterval(0.35)
+        } else if now >= repeatAt {
+            pressed |= direction; repeatAt = now.addingTimeInterval(0.1)
+        }
         let own = owns, announce = !announced; announced = true
+        var newName: String?
+        if let name, !name.isEmpty, !named.contains(name) { named.insert(name); newName = name }
         lock.unlock()
         if announce { DispatchQueue.main.async { self.connected = true; fputs("[frontend-controller] navigation active\n", stderr) } }
+        if let newName { fputs("[menu-pad] connected \(newName)\n", stderr) }
         var command: String?
         // Reserve the Back+Start chord in gameplay, leaving ordinary Start intact.
         if !own, buttons & 0x30 == 0x30, pressed & 0x30 != 0 { command = "menu" }
         if own {
-            for (mask, name): (UInt16, String) in [(1, "up"), (2, "down"), (4, "left"), (8, "right"), (0x1000, "accept"), (0x2000, "back"), (0x8000, "add"), (0x10, "menu"), (0x100, "tab"), (0x200, "tab")] {
-                if pressed & mask != 0 { command = name; break }
+            let names: [(UInt32, String)] = [(1, "up"), (2, "down"), (4, "left"), (8, "right"), (0x1000, "accept"), (0x2000, "back"),
+                                             (0x8000, "add"), (0x10, "menu"), (0x20, "search"), (0x100, "previous"), (0x200, "next"),
+                                             (0x10000, "pageUp"), (0x20000, "pageDown")]
+            for (mask, name) in names where pressed & mask != 0 { command = name; break }
+            if command == nil, pressed != 0 { LogTrail.pressedUnused(pressed) }
+        }
+        if let command {
+            DispatchQueue.main.async {
+                // madeira-log-trail: the press, and where the ring was before and after it.
+                let before = MainActor.assumeIsolated { LogTrail.ring }
+                self.commands.send(command)
+                MainActor.assumeIsolated { LogTrail.pressed(command, ownsMenus: own, before: before) }
             }
         }
-        if let command { DispatchQueue.main.async { self.commands.send(command) } }
     }
 }
 
@@ -997,7 +1073,7 @@ final class LibraryModel: ObservableObject {
     }
     @Published var current: UUID?
     @Published var activeEntry: LibraryEntry?
-    @Published var menu = false
+    @Published var menu = false { didSet { if menu != oldValue { LogTrail.inGameMenu(menu) } } }
     @Published var performance = false
     @Published var liveLogs = false
     @Published var fpsMode = 1
@@ -1027,6 +1103,9 @@ final class LibraryModel: ObservableObject {
     @Published var error: String? { didSet { if error != nil { preparing = nil } } }
     @Published var sessionMessage = ""
     private var smallPoolNoted = false
+    /// The session's JIT pool ran out and was checked (JITPoolAuto); the game whose config got the lines.
+    private var poolAutoChecked = false
+    private var poolAutoTitle: String?
     /// Quit game was asked for and the program is still running after `forceCloseAfter`
     /// seconds: a frozen program never handles Alt+F4, so the menu offers to close Madeira.
     @Published var forceCloseOffered = false
@@ -1671,6 +1750,18 @@ final class LibraryModel: ObservableObject {
     var startingEntry: LibraryEntry? { launching ? activeEntry : preparing }
     /// When the starting screen went up, for its elapsed-time line.
     var startingSince: Date { launching ? launchStarted : preparingSince }
+    /// The game whose Play was held by the one-session rule. The alert's Close Madeira
+    /// keeps it (NextLibraryGame), and the next app run starts it by itself, so the
+    /// player does not have to find it and press Play again after reopening Madeira.
+    /// Set only by holdForRestart; the alert's Later clears it (Close Madeira exits).
+    var restartEntry: UUID?
+    /// Play was held because a session already ran in this app run: the Restart Madeira
+    /// alert, naming the game that starts by itself once Madeira is open again.
+    func holdForRestart(_ entry: LibraryEntry?) {
+        guard let entry else { restartNotice = Self.restartMessage; return }
+        restartNotice = String(format: L("Madeira starts one game each time it is opened. Tap Close Madeira, then open Madeira again: %@ starts by itself."), entry.title)
+        restartEntry = entry.id
+    }
     func prepare(_ entry: LibraryEntry) {
         guard MadeiraConfig.flag("MADEIRA_LAUNCH_EARLY"), current == nil else { return }   // 0: Play keeps the Game details page up until the session begins
         preparingSince = Date(); preparing = entry
@@ -1705,7 +1796,8 @@ final class LibraryModel: ObservableObject {
     /// `dock`: the game a Madeira Dock start launches (DockStartScreen).
     func begin(_ entry: LibraryEntry, remember: Bool = true, dock: DockGame? = nil) {
         wine_exit_status_reset()
-        JITPoolMeter.reset(); smallPoolNoted = false
+        LogTrail.began(entry, dock: dock != nil)
+        JITPoolMeter.reset(); smallPoolNoted = false; poolAutoChecked = false; poolAutoTitle = nil
         quitRequested = false
  quitRequestedAt = nil; forceCloseOffered = false; dockGameEnded = false; dockGameEndedAt = nil
         LibraryController.shared.configure(enabled: enabled, ownsInput: false)
@@ -1783,6 +1875,14 @@ final class LibraryModel: ObservableObject {
                 if self?.sessionMessage == words { self?.sessionMessage = "" }
             }
         }
+        // The JIT pool ran out: a library game gets the bigger-pool lines for its next start.
+        if !poolAutoChecked, JITPoolMeter.current.exhausted > 0 {
+            poolAutoChecked = true
+            if let entry = activeEntry, entry.desktop != true, entries.contains(where: { $0.id == entry.id }),
+               JITPoolAuto.apply(windowsPath: entry.windowsPath, title: entry.title) {
+                poolAutoTitle = entry.title
+            }
+        }
         if wine_process_is_running() != 0 {
             sawProcess = true
             if sessionMessage == "Starting…" { sessionMessage = "" }
@@ -1816,9 +1916,21 @@ final class LibraryModel: ObservableObject {
     /// offers Enable JIT instead of only reporting.
     func launchFailed(_ reason: String? = nil, offerJIT: Bool = false) {
         guard current != nil && !sawProcess else { return }
+        LogTrail.ending("the start failed" + (reason.map { ": " + LogTrail.clip($0, 100) } ?? ""))
+        let entry = activeEntry
         finish()
         if offerJIT, let reason { jitNotice = reason }
-        else { error = reason ?? L("The session could not start. Check the diagnostic log and JIT status.") }
+        else {
+            let words = reason ?? L("The session could not start. Check the diagnostic log and JIT status.")
+            if !getHelpInstead(words, entry: entry) { error = words }
+        }
+    }
+    /// (get-help-auto) A launch error opens Get Help by itself (GetHelpView.swift) instead of the
+    /// library's OK alert, with the error's words in the report. False when Get Help or its
+    /// offer is off, or the game is not known: the alert shows as before.
+    private func getHelpInstead(_ words: String, entry: LibraryEntry?) -> Bool {
+        guard let entry else { return false }
+        return GetHelpCenter.launchError(title: entry.title, windowsPath: entry.windowsPath, error: words, onStartScreen: false)
     }
     /// Both flags change in one transaction without animation: the animated
     /// removal of a scrolling view with live content could leave the starting
@@ -1885,6 +1997,45 @@ final class LibraryModel: ObservableObject {
         menu = false
         fputs("[frontend] graceful close requested\n", stderr)
     }
+    /// Stop on the starting screen, while the start runs or once the Dock stopped: back to
+    /// the library at once. The game is asked to close (Alt+F4) and the Wine desktop is
+    /// closed, as after a Dock game ends, and the screen does not wait for that: a start
+    /// may have no window to take the close, and a second game needs Madeira reopened
+    /// anyway (sessionsThisRun), which Play then says.
+    func stopStartToLibrary() {
+        LogStore.shared.log("[frontend] Stop on the starting screen: closing the game, back to the library")
+        LogTrail.ending("Stop on the starting screen")
+        requestQuit()
+        winios_close_desktop()
+        finish()
+        // The Wine desktop's view sits on the app window above the library; Wine is still
+        // closing, so the ended-session hide (which waits for Wine) would leave it up.
+        MainActor.assumeIsolated { EndedSessionSurface.hide(reason: "stopped", whileClosing: true) }   // a button action: main thread
+    }
+    /// Quit game in the in-game menu: back to the library at once, as Stop does, so the
+    /// player never waits on a screen that looks frozen. The game gets the close request
+    /// (Alt+F4) and closes behind the library; the desktop closes once a Dock game and
+    /// Steam have ended, as before, or `forceCloseAfter` seconds after Quit at the latest.
+    func quitToLibrary() {
+        LogStore.shared.log("[frontend] Quit game: back to the library; the game closes behind it")
+        LogTrail.ending("Quit game")
+        let dock = DockStartScreen.shared.active
+        requestQuit()
+        finish()
+        MainActor.assumeIsolated { EndedSessionSurface.hide(reason: "quit", whileClosing: true) }   // a button action: main thread
+        let asked = Date()
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                if wine_process_is_running() == 0 && wineserver_is_running() == 0 { timer.invalidate(); return }
+                let ended = dock && MadeiraDock.pollReport().result == 0
+                let late = Date().timeIntervalSince(asked) > Self.forceCloseAfter
+                guard ended || late else { return }
+                timer.invalidate()
+                winios_close_desktop()
+                LogStore.shared.log("[frontend] Quit game: closing the desktop behind the library (\(ended ? "the Dock game ended" : "\(Int(Self.forceCloseAfter)) s after Quit"))")
+            }
+        }
+    }
     func saveCurrentProfile() {
         let controls = TouchControlsModel.shared
         if let id = current, var entry = entries.first(where: { $0.id == id }) {
@@ -1907,7 +2058,9 @@ final class LibraryModel: ObservableObject {
     }
     private func finish() {
         if sawProcess, let next = steamRunRequest() { restartNotice = next }
-        else if sawProcess, let report = exitReport() { error = report }
+        else if let title = poolAutoTitle { error = JITPoolAuto.message(title) }
+        else if sawProcess, let report = exitReport() { if !getHelpInstead(report, entry: activeEntry) { error = report } }
+        poolAutoTitle = nil
         timer?.invalidate(); timer = nil
         saveCurrentProfile()
         controllerMode = nil
@@ -1931,6 +2084,9 @@ final class LibraryModel: ObservableObject {
         ProMotionIntent.shared.setActive(false)
         ThermalPacing.shared.end()
         fputs("[frontend] returned to library\n", stderr)
+        // madeira-log-trail: the end line, once Wine is done (LogTrail.swift).
+        if Thread.isMainThread { MainActor.assumeIsolated { LogTrail.backInLibrary() } }
+        else { DispatchQueue.main.async { MainActor.assumeIsolated { LogTrail.backInLibrary() } } }
         LogSummary.writeLater(from: LogStore.shared.logURL, source: "madeira-log.txt (this session)")
     }
 }
@@ -2361,6 +2517,15 @@ struct LibraryArtwork: View {
     let entry: LibraryEntry
     var backdrop = false
     var body: some View {
+        // A card's cover from the cache (LibraryCoverCache.swift): the cover file was decoded at full size on the main thread
+        // every time the card drew. The backdrop (Game details) stays as it was.
+        if !backdrop, LibraryCachedArtwork.enabled, let source = LibraryCoverCache.Source.entry(entry) {
+            LibraryCachedArtwork(source: source, glyph: entry.desktop == true ? "desktopcomputer" : "gamecontroller.fill")
+        } else {
+            plain
+        }
+    }
+    private var plain: some View {
         GeometryReader { geometry in
         ZStack {
             Color(uiColor: .secondarySystemFill)
@@ -2818,8 +2983,10 @@ struct LibraryCardButtonStyle: ButtonStyle {
 extension View {
     /// A library card's button style: a grid card shows its press on its artwork
     /// (LibraryCardButtonStyle); a list row keeps the plain style.
-    @ViewBuilder func libraryCardButtonStyle(grid: Bool) -> some View {
-        if grid { buttonStyle(LibraryCardButtonStyle()) } else { buttonStyle(.plain) }
+    /// `pad`: the card's id for a controller (MenuPad.swift), on the store sidebar's pages.
+    @ViewBuilder func libraryCardButtonStyle(grid: Bool, pad: String? = nil) -> some View {
+        if let pad, MenuPad.enabled { buttonStyle(MenuPadCardStyle(id: pad, grid: grid)) }
+        else if grid { buttonStyle(LibraryCardButtonStyle()) } else { buttonStyle(.plain) }
     }
 }
 
@@ -2875,6 +3042,38 @@ struct LibraryBadges: View {
     }
 }
 
+/// Settings' status line, at its far right (after JIT, Memory+ and Ready to play, in Ready to
+/// play's font): the installed Madeira (BuildStamp) and the free space on the drive games go to.
+/// Players asked for both in an easy place; Cameron wanted them here rather than on the library
+/// page (Wave 7). Read when Settings appears and every 30 s. env.MADEIRA_LIBRARY_INFO = 0 hides it.
+struct LibraryInfoLine: View {
+    @State private var free: Int64?
+    let ticks = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+    static let shown = MadeiraConfig.flag("MADEIRA_LIBRARY_INFO")
+    static func freeText(_ bytes: Int64?) -> String? {
+        guard let bytes, bytes >= 0 else { return nil }
+        return String(format: L("%@ free"), ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+    }
+    var body: some View {
+        if Self.shown {
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(verbatim: "Madeira \(BuildStamp.text)").lineLimit(1).minimumScaleFactor(0.7)
+                if let text = Self.freeText(free) { Text(text).lineLimit(1) }
+            }
+            .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+            .onAppear { update() }.onReceive(ticks) { _ in update() }
+        }
+    }
+    private func update() {
+        let drive = LibraryModel.drive
+        DispatchQueue.global(qos: .utility).async {
+            let bytes = drive.freeSpace
+            DispatchQueue.main.async { free = bytes }
+        }
+    }
+}
+
 /// JIT and Memory+ at the top of Settings, each with a green check or a red cross (the
 /// developer interface's badges), and "Ready to play" beside them once both are there.
 /// Checked every 2 s.
@@ -2891,6 +3090,9 @@ struct LibraryStatus: View {
                     Text("Ready to play").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                         .padding(.leading, 4)
                 }
+                // The build and the free space, at the line's far right (settings-info-right).
+                Spacer(minLength: 8)
+                LibraryInfoLine()
             }
             if !memory {
                 Text("Memory+ requires the Increased Memory Limit entitlement in this signed copy of Madeira. Enabling JIT does not grant it. Check that your signing tool enables this capability for Madeira, then sign and install the updated app without deleting your existing installation.")
@@ -2925,7 +3127,9 @@ struct LibrarySectionHeader<Trailing: View>: View {
         if let collapsed {
             HStack(alignment: .firstTextBaseline) {
                 Button {
-                    withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeInOut(duration: 0.2)) { collapsed.wrappedValue.toggle() }
+                    // At once (Cameron, Nov 7: "Yes, instant").
+                    var instant = Transaction(); instant.disablesAnimations = true
+                    withTransaction(instant) { collapsed.wrappedValue.toggle() }
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(title).font(.title2.bold())
@@ -3004,7 +3208,7 @@ struct LibraryStoreTabBar: View {
 
     private var picked: Binding<LibraryStoreTab> {
         Binding(get: { LibraryStoreTab.current(selection, in: tabs) },
-                set: { tab in withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeInOut(duration: 0.2)) { selection = tab.rawValue } })
+                set: { tab in var instant = Transaction(); instant.disablesAnimations = true; withTransaction(instant) { selection = tab.rawValue } })
     }
 
     var body: some View {
@@ -3322,6 +3526,8 @@ struct LibraryView: View {
     /// The Settings tab's own search text, kept apart from the library's.
     @State private var settingsSearch = ""
     @State private var focused: UUID?
+    /// A controller changed the store while on the page: ring its first cover once it is laid out (MenuPad).
+    @State private var padEnter = false
     @ObservedObject private var controller = LibraryController.shared
     @ObservedObject private var input = InputSettings.shared
     @State private var tab = 0
@@ -3334,6 +3540,9 @@ struct LibraryView: View {
     /// The new grid (LibraryGridPage.swift): off by default, and its stored size (a position on the levels).
     @AppStorage(LibraryGridArm.key) private var zoomableGrid = false
     @AppStorage(GridZoomHapticPlayer.key) private var zoomHaptics = true
+    /// Settings › Appearance › Store sidebar (LibrarySidebar.swift).
+    @AppStorage(LibrarySidebar.settingKey) private var sidebarOn = true
+    private var sidebarShown: Bool { LibrarySidebar.enabled && sidebarOn }
     @AppStorage(LibraryGridSize.key) private var gridPosition: Double = -1
     @AppStorage("madeiraLibrarySort") private var sort = "played"
     @AppStorage("madeiraLibraryGroup") private var group = "platform"
@@ -3342,6 +3551,8 @@ struct LibraryView: View {
     @AppStorage("madeiraLibraryHideOthers") private var hideOthers = false
     // The store tab shown with Group by Platform (LibraryStoreTab).
     @AppStorage(LibraryStoreTab.key) private var storeTab = LibraryStoreTab.all.rawValue
+    // The shelf the store sidebar shows (LibrarySidebar.swift).
+    @AppStorage(LibrarySidebar.key) private var shelf = LibraryShelf.ready.rawValue
     private var storeTabs: [LibraryStoreTab] {
         group == "platform" ? LibraryStoreTab.available(steam: MadeiraDock.enabled && (SteamGamesSection.shown || SteamGamesSection.hasInstalled)) : []
     }
@@ -3382,12 +3593,20 @@ struct LibraryView: View {
         // names stay for VoiceOver.
         TabView(selection: Binding(get: { tab }, set: { switchTab(to: $0) })) {
             // The card layouts: the zoomable page or the original one (LibraryGridArm).
-            Group { if LibraryGridArm.zoomable(setting: zoomableGrid, layout: layout) { zoomableLibrary } else { library } }
+            // The store sidebar (LibrarySidebar.swift) unless env.MADEIRA_LIBRARY_SIDEBAR = 0.
+            Group {
+                if sidebarShown { sidebarLibrary }
+                else if LibraryGridArm.zoomable(setting: zoomableGrid, layout: layout) { zoomableLibrary } else { library }
+            }
                 .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
                 .tabItem { Image(systemName: "square.grid.2x2.fill").accessibilityLabel("Library") }
+                // With the sidebar the Library and Settings switch goes: Settings is the gear at the
+                // bottom of the sidebar, and Settings has its own way back to the library.
+                .toolbar(sidebarShown ? .hidden : .automatic, for: .tabBar)
                 .tag(0)
             settingsTab
                 .tabItem { Image(systemName: "gearshape.fill").accessibilityLabel("Settings") }
+                .toolbar(sidebarShown ? .hidden : .automatic, for: .tabBar)
                 .tag(1)
         }
         // The system search field (Liquid Glass on iOS 26) in the title's place, left
@@ -3406,6 +3625,10 @@ struct LibraryView: View {
             LibraryLargeTitle()
             if tab == 0 { libraryToolbar } else { settingsToolbar }
         }
+        // The store sidebar runs the full height of the screen, so on its page the title,
+        // search and buttons move beside it (LibrarySidebarHeader) and the bar is hidden.
+        // iPad Settings with the sidebar (SettingsSplit) draws its own title, search and status too.
+        .toolbar(sidebarShown && (tab == 0 || (LibrarySidebar.padSettings && SettingsPages.enabled)) ? .hidden : .automatic, for: .navigationBar)
         // On the tab view, not inside one tab's page: an alert attached to the Library
         // page cannot present while Settings is showing, so an error raised there (its
         // Enable JIT, for one) waited until the Library tab came back.
@@ -3416,6 +3639,8 @@ struct LibraryView: View {
         } message: { Text(model.error ?? "") }
         // Signing that runs out: the refresh, and the offer when it could not run (SigningRefresh.swift).
         .modifier(SigningRefreshOffer())
+        // (get-help) After a game stopped by itself: "<game> Stopped. Get Help?" (GetHelpView.swift).
+        .modifier(GetHelpOffer(play: play))
         // A setup opened from Files, a chat or a madeira://setup link (GameSetupShare.swift).
         .modifier(GameSetupInboxPresenter())
         .fullScreenCover(isPresented: $onboarding.presented) { OnboardingView() }
@@ -3435,11 +3660,23 @@ struct LibraryView: View {
         .onAppear { GlassSkin.shared.start() }
         .onDisappear { GlassSkin.shared.stop() }
         .onReceive(controller.commands) { command in
-            if selected == nil, !browser, !onboarding.presented, command == "tab" { switchTab(to: 1 - tab) }
+            guard selected == nil, !browser, !onboarding.presented, GetHelpCenter.shared.open == nil else { return }
+            // The shoulders switch tabs; with the store sidebar they switch stores (MenuPad.swift),
+            // and in Settings Menu (and B on iPad, where Settings has no pushed pages) goes back to
+            // the library, as the tab switch is hidden.
+            if !sidebarShown, command == "previous" || command == "next" { switchTab(to: 1 - tab) }
+            if sidebarShown, MenuPad.enabled, tab == 1, MenuPad.shared.sheets == 0, Date() >= MenuPad.shared.quietUntil,
+               command == "menu" || (command == "back" && LibrarySidebar.padSettings && SettingsPages.enabled) {
+                MenuPad.shared.show(); switchTab(to: 0)
+            }
         }
     }
     @ToolbarContentBuilder private var libraryToolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
+        ToolbarItem(placement: .topBarTrailing) { libraryOptions }
+        ToolbarItem(placement: .topBarTrailing) { Button { browser = true } label: { Label("Add executable", systemImage: "plus") } }
+    }
+    /// The library's layout, Group by and Sort by menu: in the bar, or beside the store sidebar.
+    private var libraryOptions: some View {
             Menu {
                 if zoomableGrid {
                     // The new grid is sized by pinching, so the layout menu has no card sizes: one "Cards" entry
@@ -3463,12 +3700,15 @@ struct LibraryView: View {
                         Label("Compact list", systemImage: "list.dash").tag("compactList")
                     }
                 }
+                // The sidebar groups by store itself.
+                if !sidebarShown {
                 Picker("Group by", selection: $group) {
                     Label("Last played", systemImage: "clock.arrow.circlepath").tag("played")
                     Label("Installed", systemImage: "arrow.down.circle").tag("installed")
                     Label("Platform", systemImage: "square.stack").tag("platform")
                     Label("None", systemImage: "square.grid.2x2").tag("none")
                 }.pickerStyle(.menu)
+                }
                 Picker("Sort by", selection: $sort) {
                     Label("Last played", systemImage: "clock").tag("played")
                     Label("Name", systemImage: "textformat.abc").tag("name")
@@ -3476,10 +3716,14 @@ struct LibraryView: View {
                     Label("Folder size", systemImage: "internaldrive").tag("size")
                 }
             } label: { Label("Library options", systemImage: "line.3.horizontal.decrease") }
-        }
-        ToolbarItem(placement: .topBarTrailing) { Button { browser = true } label: { Label("Add executable", systemImage: "plus") } }
     }
     @ToolbarContentBuilder private var settingsToolbar: some ToolbarContent {
+        // The tab switch is hidden with the sidebar: the way back to the library (iPhone).
+        if sidebarShown {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { switchTab(to: 0) } label: { Label(L("Library"), systemImage: "square.grid.2x2") }
+            }
+        }
         ToolbarItem(placement: .topBarTrailing) {
             Button(action: enableJIT) {
                 HStack(spacing: 6) {
@@ -3504,7 +3748,11 @@ struct LibraryView: View {
     /// The Settings tab: its pages (SettingsPages.swift), or, while the search field holds
     /// text or with env.MADEIRA_SETTINGS_PAGES = 0, the one long page below.
     @ViewBuilder private var settingsTab: some View {
-        if SettingsPages.enabled, settingsSearch.trimmingCharacters(in: .whitespaces).isEmpty {
+        if sidebarShown, SettingsPages.enabled, LibrarySidebar.padSettings {
+            // iPad: laid out like the iPad's Settings app, the list always on the left (SettingsPages.swift).
+            SettingsSplit(search: $settingsSearch, startDock: startDock,
+                          enableJIT: enableJIT, library: { switchTab(to: 0) }, active: tab == 1) { settings }
+        } else if SettingsPages.enabled, settingsSearch.trimmingCharacters(in: .whitespaces).isEmpty {
             SettingsPagesList(startDock: startDock)
         } else {
             settings
@@ -3524,10 +3772,13 @@ struct LibraryView: View {
             if settingsShow("diagnostics", "extended logging", "logging", "log", "help", "Claude") {
                 Section {
                     Toggle("Extended logging", isOn: $input.diagnostics)
-                    // ClaudeHelp.swift: the fixes guide, logs and madeira.cfg to a chat.
+                    // ClaudeHelp.swift: one file with the fixes guide and the player's report, for a chat.
                     ClaudeHelpButton(entry: nil)
+                    NavigationLink { Form { LogsSection() }.navigationTitle("Logs") } label: {
+                        Label("Logs", systemImage: "doc.text.magnifyingglass")      // LogsView.swift
+                    }
                 } header: { Text("Diagnostics") } footer: {
-                    Text("Get Help from Claude shares a guide to known fixes, the last logs and madeira.cfg. For one game's config too, use the button on its Game details page.")
+                    Text("Get Help from Claude makes one small file: a guide to known fixes, your settings and the key lines of the last game log, with personal details taken out. For one game's config too, use the button on its Game details page.")
                 }
             }
             if settingsShow("pointer", "mouse", "cursor", "touch", "trackpad", "sensitivity") {
@@ -3568,14 +3819,19 @@ struct LibraryView: View {
                     Text("Flowing chrome on the bars and the Desktop button. Off, they use the system's Liquid Glass.")
                 }
             }
-            if settingsShow("appearance", "grid", "library", "new", "zoom", "pinch", "haptics", "cards") {
+            if settingsShow("appearance", "grid", "library", "new", "zoom", "pinch", "haptics", "cards", "sidebar", "store") {
                 Section {
+                    if LibrarySidebar.enabled {
+                        Toggle("Store sidebar", isOn: $sidebarOn)
+                    }
                     Toggle("New library grid", isOn: $zoomableGrid)
                     if zoomableGrid {
                         Toggle("Zoom haptics", isOn: $zoomHaptics)
                     }
                 } footer: {
-                    Text("Pinch the library's cards to change how many fit across. Off, the cards use the original grid. Zoom haptics click as the pinch crosses a size.")
+                    Text(LibrarySidebar.enabled
+                         ? L("Store sidebar lists your stores down the left of the library. Off, the library is one page with store tabs, as before. New library grid applies only with the sidebar off: pinch the cards to change how many fit across. Zoom haptics click as the pinch crosses a size.")
+                         : L("Pinch the library's cards to change how many fit across. Off, the cards use the original grid. Zoom haptics click as the pinch crosses a size."))
                 }
             }
             if settingsShow("interface", "developer") {
@@ -3646,23 +3902,6 @@ struct LibraryView: View {
                                       part: .installed, open: { selected = $0 })
                 }
                 if SteamGamesSection.shown {
-                    if tab.shows(.other) {
-                        VStack(alignment: .leading, spacing: 14) {
-                            // Games are added with the + in the navigation bar.
-                            LibrarySectionHeader(title: L("Other games"), count: entries.count,
-                                                 collapsed: SteamGamesSection.collapsible ? $hideOthers : nil) { EmptyView() }
-                            if hideOthers && SteamGamesSection.collapsible {
-                                EmptyView()
-                            } else if entries.isEmpty {
-                                Text(search.isEmpty
-                                     ? L("Copy a game's folder into Madeira › wine › drive_c with the Files app, then tap + and choose its .exe.")
-                                     : L("No other games match your search."))
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                cells(entries, width: viewport.size.width)
-                            }
-                        }
-                    }
                     if MadeiraDock.enabled && tab.shows(.steam) {
                         SteamGamesSection(search: search, layout: layout, sort: sort, width: viewport.size.width,
                                           part: steamFirst ? .notInstalled : .all, open: { selected = $0 })
@@ -3692,6 +3931,25 @@ struct LibraryView: View {
                 // Game details page, the others their download sheet.
                 if EALibrary.enabled && tab.shows(.ea) {
                     EAGamesSection(search: search, layout: layout, width: viewport.size.width, open: { selected = $0 })
+                }
+                // The games you added, last (other-games-last): below Steam's Not installed and the stores' sections
+                // (Cameron, Nov 7). Without the Steam section they stay where they were, as the page's own grid.
+                if SteamGamesSection.shown && tab.shows(.other) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        // Games are added with the + in the navigation bar.
+                        LibrarySectionHeader(title: L("Other games"), count: entries.count,
+                                             collapsed: SteamGamesSection.collapsible ? $hideOthers : nil) { EmptyView() }
+                        if hideOthers && SteamGamesSection.collapsible {
+                            EmptyView()
+                        } else if entries.isEmpty {
+                            Text(search.isEmpty
+                                 ? L("Copy a game's folder into Madeira › wine › drive_c with the Files app, then tap + and choose its .exe.")
+                                 : L("No other games match your search."))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            cells(entries, width: viewport.size.width)
+                        }
+                    }
                 }
                 }
             }
@@ -3727,6 +3985,166 @@ struct LibraryView: View {
         }
         }
     }
+    /// The store sidebar's page (LibrarySidebar.swift): a list of shelves on the left and the
+    /// chosen one on the right. A store's page is its own section, as on the page above, so
+    /// sign-in, installs and game pages work the same; Ready to play lists every installed
+    /// game; Other games the games you added.
+    private var sidebarLibrary: some View {
+        LibrarySidebarFrame(selection: $shelf,
+                            readyCount: LibraryReadyGame.all(search: "").count,
+                            otherCount: LibraryReadyGame.added().count,
+                            search: $search,
+                            desktop: { selected = model.entries.first(where: { $0.desktop == true }) ?? .desktopEntry },
+                            settings: { switchTab(to: 1) }) { shelf, width, rail in
+            ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    // The bar's buttons beside the full-height sidebar (its title and search are in the list),
+                    // and JIT and Memory+ when the list is folded to icons.
+                    LibrarySidebarHeader(search: $search, rail: rail, options: { libraryOptions }, add: { browser = true })
+                    switch shelf {
+                    case .ready:
+                        LibraryReadyGames(search: search, width: width, open: { selected = $0 })
+                    case .steam:
+                        SteamGamesSection(search: search, layout: layout, sort: sort, width: width, part: .all, open: { selected = $0 })
+                    case .epic:
+                        EpicGamesSection(search: search, layout: layout, width: width, open: { selected = $0 })
+                    case .gog:
+                        GOGGamesSection(search: search, layout: layout, width: width, open: { selected = $0 })
+                    case .itch:
+                        ItchGamesSection(search: search, layout: layout, width: width, open: { selected = $0 })
+                    case .ea:
+                        EAGamesSection(search: search, layout: layout, width: width, open: { selected = $0 })
+                    case .other:
+                        LibraryShelfTitle(title: L("Other games"), note: L("Games that aren't from a store."))
+                        if entries.isEmpty {
+                            Text(search.isEmpty
+                                 ? L("Copy a game's folder into Madeira › wine › drive_c with the Files app, then tap + and choose its .exe.")
+                                 : L("No other games match your search."))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            cells(entries, width: width)
+                        }
+                        Button { browser = true } label: {
+                            Label("Add a game", systemImage: "plus").font(.headline).frame(minHeight: 44).padding(.horizontal, 18)
+                                .foregroundStyle(.white).background(LibrarySidebar.blue, in: Capsule())
+                        }.buttonStyle(.plain)
+                            .menuPad("other:add", cornerRadius: 22) { browser = true }
+                    }
+                }
+                // Ambient light behind the store sections' cards, as on the page above.
+                .backgroundPreferenceValue(AmbientGlowKey.self) { AmbientGlowLayer(items: $0) }
+                .padding(16).frame(maxWidth: 1100, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
+                // Where the controller-reachable covers and buttons are (MenuPad.swift).
+                .coordinateSpace(name: MenuPadSpace.name)
+                .onPreferenceChange(MenuPadFrames.self) { frames in
+                    MenuPad.shared.frames = frames
+                    if padEnter, let first = MenuPad.shared.entry(for: LibraryShelf.current(self.shelf)) {
+                        padEnter = false; MenuPad.shared.move(to: first)
+                    }
+                }
+            }
+            .refreshable { await SteamGamesSection.refresh() }
+            .id(shelf)
+            // A new store's page replaces the old one at once: no cross-fade, which looked like
+            // ghosting and felt slow (Cameron, Wave 9).
+            .transition(.identity)
+            // The ringed cover stays on screen.
+            .onReceive(MenuPad.shared.$focus) { id in
+                guard let id, !id.hasPrefix("side:") else { return }
+                withAnimation(MenuPad.animation) { reader.scrollTo(id, anchor: .center) }
+            }
+            }
+        }
+        // A controller: the ring over the sidebar and the page (MenuPad.swift); without it
+        // (env.MADEIRA_MENU_CONTROLLER = 0) up and down change the shelf and + adds a game.
+        .onReceive(controller.commands) { command in
+            guard tab == 0, selected == nil, !browser, !onboarding.presented, MenuPad.shared.sheets == 0,
+                  Date() >= MenuPad.shared.quietUntil else { return }
+            if MenuPad.enabled { padCommand(command); return }
+            if command == "add" { browser = true }
+            else if command == "up" || command == "down" {
+                let shelves = LibraryShelf.available
+                let index = shelves.firstIndex(of: LibraryShelf.current(shelf)) ?? 0
+                let next = shelves[(index + (command == "up" ? -1 : 1) + shelves.count) % shelves.count]
+                next.unfold(); shelf = next.rawValue
+            }
+        }
+        .modifier(LibrarySheets(model: model, browser: $browser, selected: $selected, play: play, jit: jit))
+        .onChange(of: scenePhase) { _, phase in if phase == .active { model.refreshFlag() } }
+        .onAppear {
+            GlassSkin.shared.start()
+            if MenuPad.enabled { MenuPad.shared.claimControllerEvents() }
+        }
+        // A game page closed (B on a controller closes it): that press is not the library's too.
+        .onChange(of: selected == nil) { _, closed in if closed { MenuPad.shared.quietUntil = Date().addingTimeInterval(0.3) } }
+    }
+    /// One controller press on the store sidebar's library (MenuPad.swift).
+    private func padCommand(_ command: String) {
+        let pad = MenuPad.shared
+        let current = LibraryShelf.current(shelf)
+        // A ringed cover that is no longer on the page (another store was picked by touch):
+        // the ring goes to the store's row.
+        if !pad.onSidebar, let ringed = pad.focus, pad.frames[ringed] == nil { pad.move(to: MenuPad.side(current)) }
+        // The first press (or the first after a touch) only shows the ring, where it was;
+        // at the very first, on the page's first cover.
+        if pad.show() {
+            if pad.focus == nil { pad.move(to: pad.entry(for: current) ?? MenuPad.side(current)) }
+            if ["up", "down", "left", "right", "accept"].contains(command) { return }
+        }
+        let rows = LibraryShelf.available.map(MenuPad.side) + [MenuPad.desktopRow, MenuPad.settingsRow]
+        let focus = pad.focus ?? MenuPad.side(current)
+        func pick(_ next: LibraryShelf, enter: Bool) {
+            next.unfold()
+            if next != current {
+                var instant = Transaction(); instant.disablesAnimations = true
+                withTransaction(instant) { shelf = next.rawValue }
+                pad.frames = [:]
+            }
+            LogStore.shared.log("[menu-pad] store=\(next.rawValue)")
+            // The ring goes to the store's row, and into its page once the page is laid out
+            // (it stays on the row when the page has nothing to ring).
+            if enter, next == current, let first = pad.entry(for: next) { pad.move(to: first) }
+            else { pad.move(to: MenuPad.side(next)); padEnter = enter }
+        }
+        switch command {
+        case "up", "down":
+            if pad.onSidebar {
+                let index = rows.firstIndex(of: focus) ?? 0
+                pad.move(to: rows[max(0, min(rows.count - 1, index + (command == "up" ? -1 : 1)))])
+            } else if let from = pad.frames[focus], let next = MenuPad.nearest(from: from, direction: command, in: pad.frames) {
+                pad.move(to: next)
+            }
+        case "pageUp", "pageDown":
+            guard !pad.onSidebar, let from = pad.frames[focus] else { return }
+            let jump = max(300, (UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen.bounds.height }.first ?? 800) * 0.75)
+            if let next = MenuPad.nearest(from: from, direction: command == "pageUp" ? "up" : "down", in: pad.frames, jump: jump) { pad.move(to: next) }
+        case "left":
+            guard !pad.onSidebar else { return }
+            if let from = pad.frames[focus], let next = MenuPad.nearest(from: from, direction: "left", in: pad.frames) { pad.move(to: next) }
+            else { pad.move(to: MenuPad.side(current)) }
+        case "right":
+            if pad.onSidebar { pick(current, enter: true) }
+            else if let from = pad.frames[focus], let next = MenuPad.nearest(from: from, direction: "right", in: pad.frames) { pad.move(to: next) }
+        case "accept":
+            if focus == MenuPad.desktopRow { selected = model.entries.first(where: { $0.desktop == true }) ?? .desktopEntry }
+            else if focus == MenuPad.settingsRow { switchTab(to: 1) }
+            else if pad.onSidebar, let next = LibraryShelf(rawValue: String(focus.dropFirst(5))) { pick(next, enter: true) }
+            else { LogStore.shared.log("[menu-pad] open \(focus)"); pad.press.send(focus) }
+        case "back":
+            if !pad.onSidebar { pad.move(to: MenuPad.side(current)) }
+        case "previous", "next":
+            let shelves = LibraryShelf.available
+            let index = shelves.firstIndex(of: current) ?? 0
+            pick(shelves[(index + (command == "previous" ? -1 : 1) + shelves.count) % shelves.count], enter: !pad.onSidebar)
+        case "add": browser = true
+        case "menu": switchTab(to: 1)
+        case "search": pad.search.send()
+        default: break
+        }
+        if !pad.onSidebar, let ringed = pad.focus { pad.remembered[LibraryShelf.current(shelf).rawValue] = ringed }
+    }
+
     /// The Desktop button at the top of the page (both grids).
     private var desktopButton: some View {
         HStack {
@@ -3843,7 +4261,7 @@ struct LibraryView: View {
                     }.padding(4)
                 }
             }.foregroundStyle(.primary)
-        }.libraryCardButtonStyle(grid: !list)
+        }.libraryCardButtonStyle(grid: !list, pad: "entry:" + entry.id.uuidString)
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(focused == entry.id && controller.connected ? Color.accentColor : .clear, lineWidth: 2))
             .id(entry.id)
             .task(id: entry.id, priority: .utility) { await model.refreshMetadata(entry.id) }
@@ -3865,6 +4283,10 @@ private struct LibrarySheets: ViewModifier {
                     // madeira-bcd: the page shows the entry as stored, with its recommended settings.
                     model.save(entry); browser = false; selected = model.entries.first { $0.id == entry.id } ?? entry
                 } }
+                // A sheet is its own hosting view: without this, iOS 18 lets the controller also move
+                // the system's own focus and press buttons on it, besides Madeira's commands.
+                .modifier(ClaimGamepadEvents())
+                .logScreen("add a game")
             }
             .sheet(item: $selected) { entry in
                 // The details page stays up until the session's starting screen takes over (or an error needs the library's alert).
@@ -3876,6 +4298,11 @@ private struct LibrarySheets: ViewModifier {
                         if selected?.id == entry.id, model.startingJIT != entry.id { selected = nil }
                     }
                 })
+                // The game page: A is Play and B is back (LibraryDetail); the system's own focus must
+                // not also walk its rows and press them (Cameron, Wave 9: A on a game card "clicks
+                // through the options"). MenuPad also claims the window.
+                .modifier(ClaimGamepadEvents())
+                .logScreen("game page: \(entry.title)")
             }
             .onChange(of: model.current) { _, current in if current != nil { selected = nil } }
             .onChange(of: model.error) { _, error in if error != nil { selected = nil } }
@@ -3954,6 +4381,10 @@ struct LibraryDetail: View {
     /// (GameRecommendations.swift), and the question before Reset to Recommended.
     @State private var recommended: GameRecommendation?
     @State private var confirmReset = false
+    /// (compat-report) "Copied" on the button for 2 s after a tap.
+    @State private var compatCopied = false
+    /// (get-help) The Get Help sheet (GetHelpView.swift).
+    @State private var getHelp = false
     @State private var leaving = false
     @State private var error: String?
     @State private var copiedLink = false
@@ -4107,6 +4538,10 @@ struct LibraryDetail: View {
             case .steam: return "Steam"
             case .cloud: return "Steam Cloud"
             case .workshop: return "Steam Workshop"
+            case .binds: return "Controller binds"
+            case .epic: return "Epic Games"
+            case .ea: return "EA app"
+            case .assist: return "Gyro aim & turbo"
             case .gog: return "GOG"
             case .itch: return "itch.io"
             case .achievements: return "Achievements"
@@ -4124,6 +4559,10 @@ struct LibraryDetail: View {
             case .steam: return "shippingbox"
             case .cloud: return "icloud"
             case .workshop: return "square.stack.3d.up"
+            case .binds: return "keyboard"
+            case .epic: return "shippingbox"
+            case .ea: return "shippingbox"
+            case .assist: return "gyroscope"
             case .gog: return "bag"
             case .itch: return "bag"
             case .achievements: return "trophy"
@@ -4134,13 +4573,131 @@ struct LibraryDetail: View {
         }
         /// A Steam game's Steam Workshop items (SteamWorkshop.swift).
         case workshop
+        /// Controls › Controller binds and Gyro aim & turbo, pages of their own so they open
+        /// at once like the others (open(_:)).
+        case binds, assist
+        /// An Epic or EA game's store page (repair, version, cloud saves, uninstall): on the
+        /// details page itself before the rebuild, a page like Steam's, GOG's and itch.io's now.
+        case epic, ea
     }
     @State private var path: [Page] = []
+    /// The controller's ring on this page (Cameron, Wave 11: A on a row played the game and the
+    /// iPad's own focus could not get back up to Play): Play, the two switches under it, then
+    /// each page's row, top to bottom. Up and down move it, A presses what it is on.
+    @ObservedObject private var pad = MenuPad.shared
+    @State private var padItem = "play"
+    /// A page A opened on purpose: the guard against the system's own pushes lets it through.
+    @State private var padOpened = false
+    @ObservedObject private var steam = SteamOwnedLibrary.shared
+    @ObservedObject private var steamGames = SteamGamesModel.shared
+    @State private var confirmSteamUninstall = false
+    /// A Steam game Madeira downloaded and that is not updating: Uninstall shows (as
+    /// SteamUninstallSection decides on the store page).
+    private var steamUninstallable: DockGame? {
+        guard let appID = entry.steamAppID, appID != 0, steam.downloads[appID] == nil,
+              let installed = steamGames.games.first(where: { $0.id == appID }),
+              SteamInstallPaths.isManaged(library: installed.library) else { return nil }
+        return installed
+    }
+    /// One rounded group of rows, like a Form section.
+    private func detailGroup<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(spacing: 0) { content() }
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+    /// A row of a group: the ring (a rounded fill and blue edge inside the row, never cut off),
+    /// a line under it unless it is the group's last, and a tap when it has one. `id` nil: the
+    /// ring passes it by.
+    private func detailRow<Content: View>(_ id: String?, last: Bool = false, tap: (() -> Void)? = nil,
+                                          @ViewBuilder _ content: () -> Content) -> some View {
+        let on = id != nil && pad.ring && padItem == id && path.isEmpty
+        let row = content()
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .padding(.horizontal, 16)
+            .contentShape(Rectangle())
+        return Group {
+            if let tap { Button(action: tap) { row }.buttonStyle(.plain) } else { row }
+        }
+        .background {
+            if on {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(LibrarySidebar.picked)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LibrarySidebar.blue, lineWidth: 3)
+                }.padding(4)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if !last { Rectangle().fill(Color(uiColor: .separator)).frame(height: 0.5).padding(.leading, 16) }
+        }
+        .id(id ?? "plain")
+    }
+    private var padItems: [String] {
+        ["play", "fps", "toggle:performance", "toggle:touch"] + pageGroups.flatMap { $0 }.map { "page:\($0)" }
+            + (GetHelp.enabled ? ["help"] : [])
+            + (steamUninstallable != nil ? ["uninstall"] : [])
+    }
+    private func padMove(_ step: Int, reader: ScrollViewProxy) {
+        let items = padItems
+        let index = items.firstIndex(of: padItem) ?? 0
+        let next = items[min(max(index + step, 0), items.count - 1)]
+        guard next != padItem else { return }
+        var instant = Transaction(); instant.disablesAnimations = true
+        withTransaction(instant) { padItem = next }
+        withAnimation(MenuPad.animation) { reader.scrollTo(next, anchor: .center) }
+    }
+    private func padPress() {
+        LogStore.shared.log("[menu-pad] details: A on \(padItem)")
+        switch padItem {
+        case "play": start()
+        case "toggle:performance": entry.performance.toggle()
+        case "toggle:touch": entry.touchControls.toggle()
+        case "fps": entry.fpsMode = FPSChoice.next(after: entry.fpsMode)
+        case "uninstall": confirmSteamUninstall = true
+        case "help": getHelp = true
+        default:
+            if let page = pageGroups.flatMap({ $0 }).first(where: { "page:\($0)" == padItem }) {
+                padOpened = true
+                open(page)
+            }
+        }
+    }
+    /// Opens a page at once, without the slide (Cameron, Nov 7: "Yes, instant").
+    private func open(_ page: Page) {
+        var instant = Transaction(); instant.disablesAnimations = true
+        withTransaction(instant) { path.append(page) }
+    }
+    /// A row that opens `page` (open(_:)): its icon, title, summary and a chevron, like a
+    /// NavigationLink's row.
+    private func pageRow(_ item: Page, icon: Bool = true) -> some View {
+        Button { open(item) } label: { pageRowLabel(item, icon: icon) }
+    }
+    /// A page row's look: icon, title, summary and chevron.
+    private func pageRowLabel(_ item: Page, icon: Bool = true) -> some View {
+        Group {
+            HStack(spacing: 8) {
+                Group {
+                    if icon {
+                        Label { Text(LocalizedStringKey(item.title)).foregroundStyle(.primary) } icon: { Image(systemName: item.symbol).foregroundStyle(Color.accentColor) }
+                    } else {
+                        Text(LocalizedStringKey(item.title)).foregroundStyle(.primary)
+                    }
+                }
+                Spacer(minLength: 8)
+                if let value = summary(item) { Text(value).lineLimit(1).foregroundStyle(.secondary) }
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+    }
+    /// A Game details button row's look: a blue icon (red for Uninstall) and its title.
+    private func detailLabel(_ title: LocalizedStringKey, _ symbol: String, color: Color = .accentColor) -> some View {
+        Label { Text(title).foregroundStyle(color == .red ? Color.red : Color.primary) } icon: { Image(systemName: symbol).foregroundStyle(color) }
+    }
     /// The rows of the details page, in groups. The Desktop entry has no launch options
     /// or library details; a Steam game has its Steam pages.
     private var pageGroups: [[Page]] {
         let launch = entry.usesLaunchOptions || entry.desktop != true
-        let steam: [Page] = entry.steamAppID == nil ? (entry.gogProductID != nil ? [.gog] : entry.itchGameID != nil ? [.itch] : [])
+        let steam: [Page] = entry.steamAppID == nil ? (entry.gogProductID != nil ? [.gog] : entry.itchGameID != nil ? [.itch]
+                                                      : entry.epicAppName != nil ? [.epic] : entry.eaOfferID != nil ? [.ea] : [])
             : (SteamOwnedLibrary.cloudEnabled ? [.steam, .cloud, .achievements] : [.steam, .achievements])
                 + (SteamOwnedLibrary.workshopEnabled && Self.showsWorkshop(entry.steamAppID) ? [.workshop] : [])
         let tuning: [Page] = launch ? [.display, .controls, .launch, .compatibility] : [.display, .controls, .compatibility]
@@ -4187,9 +4744,25 @@ struct LibraryDetail: View {
             case .library: libraryPage
             case .iniFiles: GameIniFilesSection(windowsPath: entry.windowsPath, gameFolder: iniGameFolder)
             case .advanced: advancedPage
+            case .epic:
+                if let appName = entry.epicAppName {
+                    EpicEntrySection(entry: $entry) { leaving = true; dismiss() }
+                    EpicCloudSection(appName: appName)
+                }
+            case .ea: EAEntrySection(entry: $entry) { leaving = true; dismiss() }
+            case .binds:
+                ControllerBindsPage(binds: $entry.controllerBinds, mouseVertical: $entry.padMouseVertical)
+                    .toolbar {
+                        Button("Reset") { entry.controllerBinds = nil; entry.padMouseVertical = nil }
+                            .disabled(entry.controllerBinds == nil && entry.padMouseVertical == nil)
+                    }
+            case .assist:
+                PadAssistPage(settings: $entry.padAssist)
+                    .toolbar { Button("Reset") { entry.padAssist = nil }.disabled(entry.padAssist == nil) }
             }
         }
-        .navigationTitle(page.title).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(LocalizedStringKey(page.title)).navigationBarTitleDisplayMode(.inline)
+        .menuPadNoSystemFocus()
     }
 
     @ViewBuilder private var displayPage: some View {
@@ -4243,22 +4816,11 @@ struct LibraryDetail: View {
                 }
                 if entry.controllerMode == "keys" {
                     Text("The pad acts as keyboard and mouse. Change keys in Controller binds.").font(.caption).foregroundStyle(.secondary)
-                    NavigationLink("Controller binds") {
-                        Form { ControllerBindsPage(binds: $entry.controllerBinds, mouseVertical: $entry.padMouseVertical) }
-                            .navigationTitle("Controller binds")
-                            .toolbar {
-                                Button("Reset") { entry.controllerBinds = nil; entry.padMouseVertical = nil }
-                                    .disabled(entry.controllerBinds == nil && entry.padMouseVertical == nil)
-                            }
-                    }
+                    pageRow(.binds, icon: false)
                 }
             }
             if GamepadInput.enabled {
-                NavigationLink("Gyro aim & turbo") {
-                    Form { PadAssistPage(settings: $entry.padAssist) }
-                        .navigationTitle("Gyro aim & turbo")
-                        .toolbar { Button("Reset") { entry.padAssist = nil }.disabled(entry.padAssist == nil) }
-                }
+                pageRow(.assist, icon: false)
             }
             LabeledContent("Control opacity") {
                 Slider(value: Binding(get: { entry.controlOpacity ?? 0.7 }, set: { entry.controlOpacity = $0 }), in: 0.15...1)
@@ -4470,108 +5032,180 @@ struct LibraryDetail: View {
         } header: { Text("Advanced") } footer: {
             Text("Per-game madeira.cfg lines; they override the global file.")
         }
+        // (get-help) While lines Get Help added are in this game's config (GetHelpView.swift).
+        if GetHelp.enabled {
+            GetHelpUndoSection(windowsPath: entry.windowsPath, title: entry.title) { reloadBCD() }
+        }
+        // (compat-report) Discord: a one-tap copy of #game-compatibility's report format. Here and not in
+        // Game details' last group, which stays short with Uninstall on its own. env.MADEIRA_COMPAT_REPORT = 0 hides it.
+        if CompatReport.enabled {
+            Section {
+                Button {
+                    UIPasteboard.general.string = CompatReport.text(for: entry)
+                    LogStore.shared.log("[compat-report] copied for \(entry.title)")
+                    compatCopied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { compatCopied = false }
+                } label: {
+                    if compatCopied {
+                        Label("Copied", systemImage: "checkmark")
+                    } else {
+                        Label("Copy Compat Report", systemImage: "doc.on.clipboard")
+                    }
+                }
+            } footer: {
+                Text("Copies this device, iOS version, Madeira version and the game's store in the format the Madeira Discord's game-compatibility posts use. Fill in Results before posting.")
+            }
+        }
+        // (game-actions-advanced) madeira-bcd: the setup, help and reset actions, for every entry, the Desktop too
+        // (GameRecommendationsApply.swift). Moved here from Game details with Copy Compat Report, so Game details
+        // ends with Uninstall on its own.
+        Section {
+            Button("Share Setup", systemImage: "square.and.arrow.up") { model.save(entry); shareSetup = true }
+            Button("Apply Shared Setup", systemImage: "square.and.arrow.down") { askSetupSource = true }
+                .confirmationDialog("Apply a shared setup", isPresented: $askSetupSource, titleVisibility: .visible) {
+                    Button("Choose a File") { importSetup = true }
+                    Button("Paste from Clipboard") { readSetup { try GameSetup(text: UIPasteboard.general.string ?? "") } }
+                }
+            Button("Copy Settings", systemImage: "doc.on.doc") {
+                let configText = entry.config ?? ""
+                UIPasteboard.general.string = configText.isEmpty ? "# Default configuration" : configText
+            }
+            // (get-help) Get Help from Claude is in the Get Help sheet's "Still stuck?" now (GetHelpView.swift),
+            // so the game page has one help button (Cameron, Nov 7). Settings › Diagnostics keeps its own.
+            // LogsView.swift (get-help-auto): one scrubbed "<game> log.txt", Get Help's short report.
+            ShareLogsButton(entry: entry)
+            Button("Reset to Recommended", systemImage: "arrow.counterclockwise") { confirmReset = true }
+                .confirmationDialog(GameRecommendations.question(recommended, desktop: entry.desktop == true),
+                                    isPresented: $confirmReset, titleVisibility: .visible) {
+                    Button("Reset", role: .destructive) { resetToRecommended() }
+                }
+        } footer: {
+            Text(GameRecommendations.note(recommended, desktop: entry.desktop == true))
+        }
+        .fileImporter(isPresented: $importSetup,
+                      allowedContentTypes: [GameSetup.contentType, .json, .plainText, .data]) { result in
+            readSetup { try GameSetup.read(file: try result.get()) }
+        }
     }
 
     var body: some View {
         NavigationStack(path: $path) {
-            Form {
-                Section {
-                    HStack(spacing: 20) {
-                        artwork(backdrop: false).frame(width: 120, height: 180).clipShape(RoundedRectangle(cornerRadius: 14))
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text(entry.title).font(.title2.bold())
-                            LibraryBadges(entry: entry)
-                            if let appID = entry.steamAppID, let summary = SteamOwnedLibrary.shared.playtime[appID]?.summary {
-                                Text(summary).font(.subheadline).foregroundStyle(.secondary)
-                            } else if let played = entry.lastPlayed {
-                                Text("Last played \(played.formatted(.relative(presentation: .named)))").font(.subheadline).foregroundStyle(.secondary)
+          ScrollViewReader { reader in
+            // Game details is Madeira's own page, built like the library (Cameron, Wave 12: the
+            // system list's own focus walked under the ring and cut it off at its corners). The
+            // ring moves over Play, the FPS limit, the switches, each page's row, Uninstall and the
+            // share buttons; the pages inside stay system Forms.
+            ScrollView {
+                VStack(spacing: 24) {
+                    ZStack {
+                        HStack(spacing: 20) {
+                            artwork(backdrop: false).frame(width: 120, height: 180).clipShape(RoundedRectangle(cornerRadius: 14))
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(entry.title).font(.title2.bold())
+                                LibraryBadges(entry: entry)
+                                if let appID = entry.steamAppID, let summary = SteamOwnedLibrary.shared.playtime[appID]?.summary {
+                                    Text(summary).font(.subheadline).foregroundStyle(.secondary)
+                                } else if let played = entry.lastPlayed {
+                                    Text("Last played \(played.formatted(.relative(presentation: .named)))").font(.subheadline).foregroundStyle(.secondary)
+                                }
+                                // A game Valve's client starts (Madeira Dock): can it start without a connection?
+                                if DockOffline.enabled, let appID = entry.steamAppID, !entry.startsSteamGameDirectly {
+                                    DockOfflineMark(appID: appID)
+                                }
+                                Button(action: start) {
+                                    HStack(spacing: 10) {
+                                        // Enabling JIT can take seconds with nothing else on screen.
+                                        if model.startingJIT == entry.id {
+                                            ProgressView().tint(.white)
+                                            Text("Starting JIT").fontWeight(.semibold)
+                                        } else {
+                                            Image(systemName: "play.fill"); Text("Play").fontWeight(.semibold)
+                                        }
+                                    }.frame(minWidth: 100, minHeight: 30)
+                                }
+                                .buttonStyle(LibraryPlayStyle(pending: leaving)).disabled(leaving)
+                                .overlay {
+                                    // Play's own shape (LibraryPlayStyle: 14), grown by the gap: the ring follows it.
+                                    RoundedRectangle(cornerRadius: 18)
+                                        .strokeBorder(LibrarySidebar.blue, lineWidth: 3).padding(-4)
+                                        .opacity(pad.ring && padItem == "play" && path.isEmpty ? 1 : 0)
+                                        .allowsHitTesting(false)
+                                }
+                                .scaleEffect(pad.ring && padItem == "play" && path.isEmpty ? 1.04 : 1)
+                                // Holds the iPad's own focus while the ring shows (MenuPadNoSystemFocus.Probe).
+                                .background(MenuPadNoSystemFocus().frame(width: 1, height: 1).allowsHitTesting(false))
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { playFrame = $0 }
                             }
-                            // A game Valve's client starts (Madeira Dock): can it start without a connection?
-                            if DockOffline.enabled, let appID = entry.steamAppID, !entry.startsSteamGameDirectly {
-                                DockOfflineMark(appID: appID)
-                            }
-                            Button(action: start) {
-                                HStack(spacing: 10) {
-                                    // Enabling JIT can take seconds with nothing else on screen.
-                                    if model.startingJIT == entry.id {
-                                        ProgressView().tint(.white)
-                                        Text("Starting JIT").fontWeight(.semibold)
-                                    } else {
-                                        Image(systemName: "play.fill"); Text("Play").fontWeight(.semibold)
-                                    }
-                                }.frame(minWidth: 100, minHeight: 30)
-                            }
-                            .buttonStyle(LibraryPlayStyle(pending: leaving)).disabled(leaving)
-                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { playFrame = $0 }
                         }
-                    }.padding(.vertical, 24)
-                        .listRowBackground(
-                            artwork(backdrop: true).blur(radius: 4)
-                                .overlay(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.48))
-                                .overlay(alignment: .bottom) {
-                                    LinearGradient(colors: [.clear, Color(uiColor: .secondarySystemGroupedBackground)], startPoint: .top, endPoint: .bottom).frame(height: 70)
-                                }.clipped()
-                        )
-                }
-                // A Play error sits under Play.
-                if let error { Section { Text(error).foregroundStyle(.red) } }
-                // A running update blocks Play: its progress shows here too.
-                if let appID = entry.steamAppID, let download = SteamOwnedLibrary.shared.downloads[appID] {
-                    Section { SteamDownloadStatus(download: download) }
-                }
-                if let appName = entry.epicAppName {
-                    EpicEntrySection(entry: $entry) { leaving = true; dismiss() }
-                    EpicCloudSection(appName: appName)
-                }
-                if entry.eaOfferID != nil {
-                    EAEntrySection(entry: $entry) { leaving = true; dismiss() }
-                }
-                Section {
-                    FPSChoice(mode: $entry.fpsMode)
-                    Toggle("Performance overlay", isOn: $entry.performance)
-                    Toggle("Touch controls", isOn: $entry.touchControls)
-                }
-                ForEach(Array(pageGroups.enumerated()), id: \.offset) { _, group in
-                    Section {
-                        ForEach(group, id: \.self) { item in
-                            NavigationLink(value: item) {
-                                if let value = summary(item) {
-                                    LabeledContent { Text(value).lineLimit(1) } label: { Label(item.title, systemImage: item.symbol) }
-                                } else {
-                                    Label(item.title, systemImage: item.symbol)
+                        .padding(.vertical, 24).padding(.horizontal, 20)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .background(
+                        artwork(backdrop: true).blur(radius: 4)
+                            .overlay(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.48))
+                            .overlay(alignment: .bottom) {
+                                LinearGradient(colors: [.clear, Color(uiColor: .secondarySystemGroupedBackground)], startPoint: .top, endPoint: .bottom).frame(height: 70)
+                            }
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .id("play")
+                    // A Play error sits under Play.
+                    if let error {
+                        detailGroup { Text(error).foregroundStyle(.red).padding(16).frame(maxWidth: .infinity, alignment: .leading) }
+                    }
+                    // A running update blocks Play: its progress shows here too.
+                    if let appID = entry.steamAppID, let download = steam.downloads[appID] {
+                        detailGroup { SteamDownloadStatus(download: download).padding(16) }
+                    }
+                    detailGroup {
+                        detailRow("fps") { FPSChoice(mode: $entry.fpsMode) }
+                        detailRow("toggle:performance") { Toggle("Performance overlay", isOn: $entry.performance) }
+                        detailRow("toggle:touch", last: true) { Toggle("Touch controls", isOn: $entry.touchControls) }
+                    }
+                    ForEach(Array(pageGroups.enumerated()), id: \.offset) { _, group in
+                        detailGroup {
+                            ForEach(group, id: \.self) { item in
+                                detailRow("page:\(item)", last: item == group.last, tap: { open(item) }) { pageRowLabel(item) }
+                            }
+                        }
+                    }
+                    // (get-help) The game's report to Madeira's help server: an answer in plain words and
+                    // settings to apply (GetHelpView.swift). env.MADEIRA_GET_HELP = 0 hides it.
+                    if GetHelp.enabled {
+                        detailGroup {
+                            detailRow("help", last: true) { GetHelpRow { getHelp = true } }
+                        }
+                    }
+                    // A Steam game Madeira downloaded: Uninstall on this page too.
+                    if steamUninstallable != nil {
+                        detailGroup {
+                            detailRow("uninstall", last: true, tap: { confirmSteamUninstall = true }) {
+                                detailLabel("Uninstall", "trash", color: .red)
+                            }
+                            .confirmationDialog("Uninstall \(entry.title)? Its downloaded files are deleted from where it is installed. Saves stored elsewhere are kept.",
+                                                isPresented: $confirmSteamUninstall, titleVisibility: .visible) {
+                                Button("Uninstall", role: .destructive) {
+                                    if let installed = steamUninstallable { steam.uninstall(installed) }
+                                    leaving = true; dismiss()
                                 }
                             }
                         }
                     }
                 }
-                // madeira-bcd: always last, for every entry, the Desktop too (GameRecommendationsApply.swift).
-                Section {
-                    Button("Share Setup", systemImage: "square.and.arrow.up") { model.save(entry); shareSetup = true }
-                    Button("Apply Shared Setup", systemImage: "square.and.arrow.down") { askSetupSource = true }
-                        .confirmationDialog("Apply a shared setup", isPresented: $askSetupSource, titleVisibility: .visible) {
-                            Button("Choose a File") { importSetup = true }
-                            Button("Paste from Clipboard") { readSetup { try GameSetup(text: UIPasteboard.general.string ?? "") } }
-                        }
-                    Button("Copy Settings", systemImage: "doc.on.doc") {
-                        let configText = entry.config ?? ""
-                        UIPasteboard.general.string = configText.isEmpty ? "# Default configuration" : configText
-                    }
-                    // ClaudeHelp.swift: the fixes guide, the logs and this game's config to a chat.
-                    ClaudeHelpButton(entry: entry)
-                    Button("Reset to Recommended", systemImage: "arrow.counterclockwise") { confirmReset = true }
-                        .confirmationDialog(GameRecommendations.question(recommended, desktop: entry.desktop == true),
-                                            isPresented: $confirmReset, titleVisibility: .visible) {
-                            Button("Reset", role: .destructive) { resetToRecommended() }
-                        }
-                } footer: {
-                    Text(GameRecommendations.note(recommended, desktop: entry.desktop == true))
-                }
-                .fileImporter(isPresented: $importSetup,
-                              allowedContentTypes: [GameSetup.contentType, .json, .plainText, .data]) { result in
-                    readSetup { try GameSetup.read(file: try result.get()) }
-                }
+                .padding(.horizontal, 20).padding(.vertical, 16)
+                .frame(maxWidth: 760).frame(maxWidth: .infinity)
             }
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            // Up and down move the ring (B and A are handled below, with the rest of the page).
+            .onReceive(LibraryController.shared.commands) { command in
+                guard path.isEmpty, !getHelp, !leaving, !findCover, !importCover, !remove, !confirmReset,
+                      command == "up" || command == "down" else { return }
+                if pad.show() { return }
+                padMove(command == "up" ? -1 : 1, reader: reader)
+            }
+          }
             .navigationTitle("Game details").navigationBarTitleDisplayMode(.inline)
+            .menuPadNoSystemFocus()
             .navigationDestination(for: Page.self) { item in page(item) }
             .toolbarBackground(.regularMaterial, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -4590,6 +5224,8 @@ struct LibraryDetail: View {
             }
         }
         .sheet(isPresented: $shareSetup) { GameSetupShareSheet(entry: entry) }
+        // (get-help) Apply writes the game's config: the page reads it again when the sheet goes.
+        .getHelpSheet($getHelp, entry: entry) { reloadBCD() }
         .sheet(item: $setupToApply) { pending in
             GameSetupApplySheet(setup: pending.setup, gameTitle: entry.title,
                                 otherGame: pending.setup.match(steamAppID: entry.steamAppID, program: GameSetup.programName(entry)) == 0) { controls, ini in
@@ -4625,12 +5261,26 @@ struct LibraryDetail: View {
             Button("Remove", role: .destructive) { leaving = true; model.remove(entry.id); dismiss() }
         }
         .onDisappear { if !leaving { model.save(entry) } }
+        // Madeira's commands never open a page here (B goes back, A plays): a page that opens
+        // while the ring shows (no touch since the controller was used) is the system's own
+        // focus pressing a row (Cameron, Wave 10: Controls, then Gyro aim & turbo). Undone.
+        .onChange(of: path) { old, new in
+            if padOpened { padOpened = false; return }
+            guard MenuPad.enabled, MenuPad.shared.ring, new.count > old.count else { return }
+            LogStore.shared.log("[menu-pad] details: stopped a page the controller did not open (\(new.last?.title ?? "?"))")
+            var instant = Transaction(); instant.disablesAnimations = true
+            withTransaction(instant) { path = old }
+        }
         .onReceive(LibraryController.shared.commands) { command in
-            guard !leaving, !findCover, !importCover, !remove, !confirmReset else { return }
+            guard !getHelp, !leaving, !findCover, !importCover, !remove, !confirmReset else { return }
             if command == "back" {
-                if path.isEmpty { model.save(entry); dismiss() } else { path.removeLast() }
+                if path.isEmpty { model.save(entry); dismiss() }
+                else { var instant = Transaction(); instant.disablesAnimations = true; withTransaction(instant) { path.removeLast() } }
             }
-            if command == "accept", path.isEmpty { start() }
+            // A presses what the ring is on: Play, a switch, or a page's row.
+            if command == "accept", path.isEmpty {
+                if MenuPad.enabled { if !pad.show() { padPress() } } else { start() }
+            }
         }
     }
 }
@@ -5002,6 +5652,14 @@ struct FPSChoice: View {
             Text("60 FPS").tag(1); Text("Display maximum").tag(0); Text("Uncapped").tag(2)
         }.labelsHidden().pickerStyle(.menu) }
     }
+    /// The choices in the menu's order; A on the controller steps to the next one (Game details).
+    static func order(current: Int) -> [Int] {
+        (ProMotionIntent.has30Cap || current == 3 ? [3] : []) + (ProMotionIntent.has40Cap || current == 4 ? [4] : []) + [1, 0, 2]
+    }
+    static func next(after current: Int) -> Int {
+        let choices = order(current: current)
+        return choices[((choices.firstIndex(of: current) ?? -1) + 1) % choices.count]
+    }
 }
 
 /// Holding the display at its maximum refresh rate in the 60 FPS limit
@@ -5119,7 +5777,7 @@ struct RuntimeMemorySyncSettings: View {
     var open: (SettingsSheet) -> Void = { _ in }
     /// Bumped when a Settings sheet closes, so the rows re-read madeira.cfg.
     var refresh = 0
-    /// The keys this section and Settings › Graphics own; All settings and the Settings
+    /// The keys this section and Settings › Display and Graphics own; All settings and the Settings
     /// search leave them out.
     static let featuredKeys: Set<String> = Set(["pool", "vram-mb", "swap-mb", "env.MADEIRA_SWAP_COVERAGE", "donor-pool-mb", "swap-wow64",
                                                 "inproc-sync", "env.MADEIRA_FASTSYNC", "eco"]).union(GraphicsSettings.featuredKeys)
@@ -5158,6 +5816,12 @@ struct RuntimeMemorySyncSettings: View {
     /// ml1257: madeira.cfg swap-mode = 2 selects broad coverage when
     /// env.MADEIRA_SWAP_COVERAGE is unset (virtual_ios.c ios_swap_config).
     static var swapModeBroad: Bool { (Int(MadeiraConfig.get("swap-mode") ?? "") ?? 1) >= 2 }
+    /// (donor-alone) ml2200: donor-pool-mb without swap-mb starts the donor pool on its own
+    /// (WineProcessBridge.m, virtual_ios.c ios_swap_init) unless madeira.cfg has donor-only = 0.
+    /// So the Donor pool picker is open with the swap tier off, and the pickers that shape the
+    /// tier are open while either stage is on.
+    static var donorAlone: Bool { (Int(MadeiraConfig.get("donor-only") ?? "") ?? 1) != 0 }
+    private var tierOn: Bool { swapMB > 0 || (donorPoolMB > 0 && Self.donorAlone) }
     static func gb(_ mb: Int) -> String {
         String(format: "%g GB", Double(mb) / 1024)   // 1.5, 4, 4.25 ...
     }
@@ -5191,10 +5855,10 @@ struct RuntimeMemorySyncSettings: View {
                 ForEach(Self.coverageChoices, id: \.0) { Text($0.1).tag($0.0) }
                 if !Self.coverageChoices.contains(where: { $0.0 == coverage }) { Text(coverage).tag(coverage) }
             }
-            .disabled(swapMB == 0)
+            .disabled(!tierOn)
             mbPicker("Donor pool", key: "donor-pool-mb", value: $donorPoolMB, choices: Self.donorPoolChoices,
                      zero: "Off", label: Self.gb)
-                .disabled(swapMB == 0)
+                .disabled(swapMB == 0 && !Self.donorAlone)
             // ml2021: a 32-bit program's memory takes donor RAM but never the swap file unless asked
             // (madeira.cfg swap-wow64, virtual_ios.c ios_swap_wow64_policy).
             Picker("32-bit programs", selection: Binding(get: { wow64 }, set: { choice in
@@ -5205,7 +5869,7 @@ struct RuntimeMemorySyncSettings: View {
                 ForEach(Self.wow64Choices, id: \.0) { Text($0.1).tag($0.0) }
                 if !Self.wow64Choices.contains(where: { $0.0 == wow64 }) { Text(wow64).tag(wow64) }
             }
-            .disabled(swapMB == 0)
+            .disabled(!tierOn)
             Picker("Sync engine", selection: Binding(get: { engine }, set: { choice in
                 engine = choice; changed = true
                 SyncEngine.apply(choice)
@@ -5227,7 +5891,7 @@ struct RuntimeMemorySyncSettings: View {
                 Text("JIT pool is the memory reserved at launch for translated x86 code (256 to 1152 MB; below 512 MB, large games can run out of room for it).")
                 Text("Video memory is how much graphics memory games are told they have. Automatic sizes it from the memory free at launch. Too high can get Madeira closed for using too much memory; too low makes games keep reloading textures.")
                 Text("Swap tier moves game data to a file on this device's storage when memory runs short, up to the chosen size, at some speed cost. Coverage decides which allocations it moves: large ones only (8 MB and up, the default), every allocation of 1 MB and up, or those plus allocations that overflow the game's address range. Broad backs every new reservation of 4 MB and up (madeira.cfg swap-min-mb moves the floor) as it is made, so the small commits games make inside it are covered too, and the swap tier size limits the storage it uses. Wider coverage saves more memory but can slow a game down.")
-                Text("Donor pool gives the swap tier RAM that does not count against Madeira's memory limit: memory donated by Madeira's helper extension, which creates it, hands it over and exits, used before the swap file while the phone has memory to spare. It stops taking more when iOS reports memory pressure. Experimental; needs the swap tier on.")
+                Text("Donor pool gives the swap tier RAM that does not count against Madeira's memory limit: memory donated by Madeira's helper extension, which creates it, hands it over and exits, used before the swap file while the phone has memory to spare. It stops taking more when iOS reports memory pressure. Experimental. It works without the swap tier too: then no swap file is made, and memory the pool can't cover stays normal app memory.")
                 Text("Sync engine: Fastsync (the default) handles events and semaphores in-process; its per-game options are in each game's details. Madsync is the older in-process engine. Wine standard sync uses neither. Only one engine runs at a time.")
                 Text("Eco mode starts every game with its threads at a low priority, which saves power but makes games run slower. Off by default. It is meant for loading screens: Eco mode in the in-game menu turns it on and off while a game runs.")
                 if changed { Text("Restart Madeira (close it from the app switcher) for these changes to apply.").foregroundStyle(.orange) }
@@ -5269,7 +5933,7 @@ struct LibraryPointerSettings: View {
     }
 }
 
-/// Settings › Graphics: the Direct3D 9, 11 and 12 routes and the Vulkan driver as plain
+/// Settings › Display and Graphics: the Direct3D 9, 11 and 12 routes and the Vulkan driver as plain
 /// controls for madeira.cfg d3d9, d3d11, d3d12 and vulkan (read at each session start by
 /// ContentView.swift and WineProcessBridge.m; docs/BUILDING.md 6b, 6c and 6d). Default
 /// removes the key. The rows show the global file only: a game's own config lines
@@ -5669,6 +6333,9 @@ struct LibraryHUD: View {
             .preferredColorScheme(.dark)
         }.ignoresSafeArea()
         .onAppear { model.saveCurrentProfile() }
+        // (get-help-auto) Get Help over the starting screen: by itself a second after "Madeira Dock
+        // stopped", or from its Get Help button; closing it goes back to the library.
+        .modifier(GetHelpStartScreen())
         .onChange(of: model.menu) { _, open in
             LibraryController.shared.configure(enabled: model.enabled, ownsInput: open)
             if !open { bindsPage = false; assistPage = false }
@@ -5714,6 +6381,11 @@ struct LibraryHUD: View {
                 if let failure = dockStart.failure {
                     Text("Madeira Dock stopped").font(.headline)
                     Text(failure).font(.caption).multilineTextAlignment(.center).frame(maxWidth: 360)
+                    // The elapsed time stays on a stopped start too, as while it ran.
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text("\(Int(context.date.timeIntervalSince(model.startingSince)))s")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.4))
+                    }
                 } else if dockStart.active {
                     // What the Dock start is waiting for, from the host's report, and what it
                     // does with the game's one-time installs.
@@ -5740,11 +6412,13 @@ struct LibraryHUD: View {
                 }
                 // The starting screen's controls are one row of glyph-only buttons, so a
                 // short screen does not push them below the fold. The words stay as
-                // VoiceOver labels. A stopped Dock start can be closed; while a Dock start
+                // VoiceOver labels. Close session is there once the session has begun, while the
+                // start runs and once the Dock stopped, and goes back to the library; while a Dock start
                 // holds the desktop back, Show desktop reveals it.
                 HStack(spacing: 14) {
-                    if dockStart.failure != nil {
-                        launchGlyph(L("Close session"), "stop.circle") { model.requestQuit() }
+                    launchGetHelp(entry)
+                    if model.current != nil {
+                        launchGlyph(L("Close session"), "stop.circle") { model.stopStartToLibrary() }
                     }
                     launchGlyph(showLogs ? L("Hide live log") : L("Show live log"), "text.alignleft", on: showLogs) {
                         model.toggleLaunchLogs()
@@ -5794,8 +6468,9 @@ struct LibraryHUD: View {
                     .modifier(LaunchEntrance(visible: launchVisible, step: 1, rise: CGSize(width: 22, height: 0), still: curtained))
                 launchWideStatus.modifier(LaunchEntrance(visible: launchVisible, step: 2, rise: CGSize(width: 22, height: 0), still: curtained))
                 HStack(spacing: 12) {
-                    if dockStart.failure != nil {
-                        launchGlyph(L("Close session"), "stop.circle") { model.requestQuit() }
+                    launchGetHelp(entry)
+                    if model.current != nil {
+                        launchGlyph(L("Close session"), "stop.circle") { model.stopStartToLibrary() }
                     }
                     launchGlyph(showLogs ? L("Hide live log") : L("Show live log"), "text.alignleft", on: showLogs) {
                         model.toggleLaunchLogs()
@@ -5830,9 +6505,14 @@ struct LibraryHUD: View {
     /// the one-time-install note and the elapsed time under it; or why the Dock stopped.
     @ViewBuilder private var launchWideStatus: some View {
         if let failure = dockStart.failure {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Madeira Dock stopped").font(.headline)
-                Text(failure).font(.subheadline).foregroundStyle(.white.opacity(0.75)).frame(maxWidth: 440, alignment: .leading)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Madeira Dock stopped").font(.headline)
+                    Text(failure).font(.subheadline).foregroundStyle(.white.opacity(0.75)).frame(maxWidth: 440, alignment: .leading)
+                    // The elapsed time stays on a stopped start too, as while it ran.
+                    Text("\(Int(context.date.timeIntervalSince(model.startingSince)))s")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.4))
+                }
             }
         } else {
             TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -5850,6 +6530,21 @@ struct LibraryHUD: View {
                         .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.4))
                 }
             }
+        }
+    }
+    /// (get-help-auto) Once the Dock stopped: a big blue Get Help button first in the control
+    /// row, with words (the other buttons are glyphs), for the sheet that also opens by itself.
+    @ViewBuilder private func launchGetHelp(_ entry: LibraryEntry) -> some View {
+        if dockStart.failure != nil && GetHelp.enabled {
+            Button {
+                GetHelpCenter.shared.openOnStartScreen(entry, error: dockStart.failure)
+            } label: {
+                Label("Get Help", systemImage: "lifepreserver")
+                    .font(.system(size: 17, weight: .bold))
+                    .padding(.horizontal, 20).frame(height: 46)
+                    .background(Capsule().fill(Color.accentColor))
+            }
+            .buttonStyle(.plain).foregroundStyle(.white)
         }
     }
     /// A round glyph button for the starting screen's control row.
@@ -6043,7 +6738,7 @@ struct LibraryHUD: View {
                 }
                 Divider()
                 // Red label and symbol; the menu's .primary style would otherwise win.
-                Button(role: .destructive) { model.requestQuit() } label: {
+                Button(role: .destructive) { model.quitToLibrary() } label: {
                     Label("Quit game", systemImage: "stop.circle").foregroundStyle(.red)
                 }.tint(.red)
                 Text("Closes the running session. Unsaved progress will be lost.").font(.caption).foregroundStyle(.secondary)
@@ -6661,10 +7356,21 @@ enum EndedSessionSurface {
         }
     }
 
-    @MainActor static func hide(reason: String) {
+    /// `whileClosing`: Stop or Quit game went back to the library while Wine is still
+    /// closing the session behind it, so the desktop is hidden without waiting for Wine.
+    @MainActor static func hide(reason: String, whileClosing: Bool = false) {
         guard MadeiraConfig.flag("MADEIRA_LIBRARY_HIDE_ENDED_DESKTOP"), LibraryModel.shared.enabled,
-              LibraryModel.shared.current == nil, wine_process_is_running() == 0 else { return }
-        guard winios_compositor_set_hidden(1) != 0 else { return }
+              LibraryModel.shared.current == nil, whileClosing || wine_process_is_running() == 0 else { return }
+        guard winios_compositor_set_hidden(1) != 0 else {
+            // A session stopped before its desktop drew has no view yet; it may still
+            // attach while Wine closes, so look again until Wine has gone.
+            if whileClosing, wine_process_is_running() != 0 || wineserver_is_running() != 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    MainActor.assumeIsolated { hide(reason: reason, whileClosing: true) }
+                }
+            }
+            return
+        }
         hiddenByUs = true
         LogStore.shared.log("[library-surface] hid ended desktop reason=\(reason)")
     }
