@@ -1,0 +1,79 @@
+diff --git a/src/d3d11/d3d11_context_def.cpp b/src/d3d11/d3d11_context_def.cpp
+index 2f5dcd0..a0bc129 100644
+--- a/src/d3d11/d3d11_context_def.cpp
++++ b/src/d3d11/d3d11_context_def.cpp
+@@ -340,7 +340,8 @@ public:
+         WARN("DeferredContext: An occclusion query End() is called without corresponding Begin()");
+         return;
+       }
+-      promote_flush = true;
++      if (!d3d11OcclusionNoFlushEnabled())
++        promote_flush = true;
+       EmitST([query_id = building_query->second.second](ArgumentEncodingContext &enc) mutable {
+         enc.endVisibilityResultQuery(enc.currentDeferredVisibilityQuery(query_id));
+       });
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+index 3a52bfd..3cc3c67 100644
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -437,7 +437,8 @@ public:
+         EmitST([qeury_ = query->__query()](ArgumentEncodingContext &enc) mutable {
+           enc.endVisibilityResultQuery(std::move(qeury_));
+         });
+-      promote_flush = true;
++      if (!d3d11OcclusionNoFlushEnabled())
++        promote_flush = true;
+       break;
+     }
+     case D3D11_QUERY_PIPELINE_STATISTICS: {
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 7257ecf..2b24afd 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -28,6 +28,7 @@ since it is for internal use only
+ #include "dxmt_staging.hpp"
+ #include "d3d11_resource.hpp"
+ #include "dxmt_texture.hpp"
++#include "util_env.hpp"
+ #include "util_flags.hpp"
+ #include "util_math.hpp"
+ #include "util_win32_compat.h"
+@@ -628,14 +629,36 @@ inline std::atomic<uint32_t> g_cp_bc_stg_unsupported{0};
+ inline std::atomic<uint32_t> g_cp_bc_stg_decoded{0};   /* ml747 */
+ inline std::atomic<uint32_t> g_cp_bc_stg_fail{0};      /* ml747 */
+ 
++inline bool d3d11OcclusionNoFlushEnabled() {
++  static const bool enabled = [] {
++    bool on = env::getEnvVar("MADEIRA_D3D11_OCCLUSION_NO_FLUSH") != "0";
++    Logger::info(
++        "[d3d11-occ-no-flush] " + std::string(on ? "enabled" : "disabled") +
++        " (MADEIRA_D3D11_OCCLUSION_NO_FLUSH=0 restores promote_flush on End(OCCLUSION))"
++    );
++    return on;
++  }();
++  return enabled;
++}
++
+ inline void BCStreamReport() {
+   static std::atomic<uint32_t> tick{0};
+   if ((tick.fetch_add(1, std::memory_order_relaxed) & 0x3FF) != 0)
+     return;
+-  static const char *const kName[16] = {"?","BC1","BC2","BC3","BC4u","BC5u","?","BC7",
+-                                        "?","?","?","?","?","?","BC4s","BC5s"};
+   uint32_t total = 0;
+   for (int i = 0; i < 16; i++) total += g_bc_stream_ok[i].load(std::memory_order_relaxed);
++  if (total == 0 &&
++      g_bc_stream_fail.load(std::memory_order_relaxed) == 0 &&
++      g_bc_clamp_xlated.load(std::memory_order_relaxed) == 0 &&
++      g_bc_clamp_dropped.load(std::memory_order_relaxed) == 0 &&
++      g_cp_xlated.load(std::memory_order_relaxed) == 0 &&
++      g_cp_dropped.load(std::memory_order_relaxed) == 0 &&
++      g_cp_bc_stg_unsupported.load(std::memory_order_relaxed) == 0 &&
++      g_cp_bc_stg_decoded.load(std::memory_order_relaxed) == 0 &&
++      g_cp_bc_stg_fail.load(std::memory_order_relaxed) == 0)
++    return;
++  static const char *const kName[16] = {"?","BC1","BC2","BC3","BC4u","BC5u","?","BC7",
++                                        "?","?","?","?","?","?","BC4s","BC5s"};
+   ERR("[bc-stream] ml744 decoded total=", total,
+       " BC1=", g_bc_stream_ok[1].load(), " BC2=", g_bc_stream_ok[2].load(),
+       " BC3=", g_bc_stream_ok[3].load(), " BC4u=", g_bc_stream_ok[4].load(),

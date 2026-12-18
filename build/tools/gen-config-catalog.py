@@ -1072,6 +1072,18 @@ OVERLAY = {
                         "cycles with the same lock word and no live owner stamp. Guest locks are never released. "
                         "0: no orphan-lock releases. The dead-thread reaper is unchanged. Restart the session after changing it."},
     # madeira-bcd: small staging rings in DXMT's d3d11 (the dxmt change of this wave).
+    # DXMT clear-discard-store on 64-bit (build/dxmt-patches/0002-dxmt-clear-discard-store-x64.patch).
+    "env.DXMT_CLEAR_DISCARD_STORE": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Direct3D 11: discard dead color stores before full clears",
+                "kind": "bool", "default": "1",
+                "sources": ["dxmt/src/dxmt/dxmt_context.cpp", "build/dxmt-patches/0002-dxmt-clear-discard-store-x64.patch"],
+                "note": "1 (default on both 32-bit and 64-bit): marks dead color attachment stores as WMTStoreActionDontCare when the next pass immediately full-clears the target, avoiding redundant TBDR tile-buffer writebacks on Apple Silicon. 0: keeps store actions unchanged. Read once per session."},
+    # DXMT occlusion End() no-flush (build/dxmt-patches/0003-dxmt-occlusion-no-flush-and-bc-stream-quiet.patch).
+    "env.MADEIRA_D3D11_OCCLUSION_NO_FLUSH": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Direct3D 11: skip mid-frame flush on End(OCCLUSION)",
+                "kind": "bool", "default": "1",
+                "sources": ["build/dxmt-patches/0003-dxmt-occlusion-no-flush-and-bc-stream-quiet.patch"],
+                "note": "1 (default): stops End(D3D11_QUERY_OCCLUSION / OCCLUSION_PREDICATE) from setting promote_flush=true, avoiding extra Metal command-buffer splits mid-frame while GetData() and Present() still submit on demand. 0: restores promote_flush on End(OCCLUSION). Read once per session."},
     "env.DXMT_SMALL_RINGS": {"category": "Direct3D 9/10/11 (DXMT)", "title": "Small DXMT staging rings for these programs",
                 "kind": "text", "default": "",
                 "note": "Read by DXMT's d3d11 with the small-rings change. Program file names separated by ';' "
