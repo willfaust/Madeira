@@ -3571,7 +3571,8 @@ struct ContentView: View {
             // one Steam's launch entry names, or the kept launcher goes back. No session runs.
             let program = DockStartProgram.chosen(game.id)
             if let launcher = steamEntry?.program {
-                let outcome = DockStartProgram.apply(launcher: launcher, program: program, folder: installFolder)
+                let outcome = DockStartProgram.apply(launcher: launcher, program: program, folder: installFolder,
+                                                   unityData: MadeiraConfig.flag("MADEIRA_DOCK_START_UNITY_DATA"))
                 if case .failed(let why) = outcome {
                     logStore.log("[dock-start-program] app=\(game.id) launcher=\(launcher) program=\(program ?? "steam") failed: \(why)", level: .error)
                 } else if outcome != .unchanged || program != nil {
