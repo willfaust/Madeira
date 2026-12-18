@@ -586,7 +586,7 @@ struct SteamGamesSection: View {
                     }
                     if part != .installed && signedIn && !groups.notInstalled.isEmpty {
                         Button {
-                            withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeInOut(duration: 0.2)) { showUninstalled.toggle() }
+                            var instant = Transaction(); instant.disablesAnimations = true; withTransaction(instant) { showUninstalled.toggle() }   // at once (Cameron, Nov 7)
                         } label: {
                             HStack {
                                 Text("Not installed").font(.headline)
@@ -635,7 +635,7 @@ struct SteamGamesSection: View {
 
     private func cell(_ item: SteamGamesRules.Item, list: Bool, dense: Bool) -> some View {
         Button { select(item) } label: { SteamGameCell(item: item, list: list, dense: dense) }
-            .libraryCardButtonStyle(grid: !list)
+            .libraryCardButtonStyle(grid: !list, pad: "steam:\(item.id)")
     }
 
     /// An installed game (by Madeira's download or by Steam's client) opens its
@@ -666,6 +666,7 @@ struct SteamSignInCard: View {
             }.padding(14)
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
         }.buttonStyle(.plain)
+            .menuPad("signin:steam", cornerRadius: 16, action: signIn)
     }
 }
 
@@ -682,6 +683,21 @@ struct SteamGameArtwork: View {
     @State private var index = 0
 
     var body: some View {
+        if LibraryCachedArtwork.enabled {
+            // The cache's copy, the blur spot baked in for a not-downloaded game as the zoomable grid draws it (LibraryCoverCache.swift).
+            LibraryCachedArtwork(source: cachedSource, glyph: notDownloaded ? nil : "gamecontroller.fill")
+        } else {
+            asyncArtwork
+        }
+    }
+
+    private var cachedSource: LibraryCoverCache.Source {
+        var source = LibraryCoverCache.Source.steam(appID)
+        source.spot = notDownloaded
+        return source
+    }
+
+    @ViewBuilder private var asyncArtwork: some View {
         let urls = SteamGamesRules.artwork(appID: appID) { steam.game($0) }
         GeometryReader { geometry in
             ZStack {
@@ -1178,6 +1194,7 @@ struct SteamGameSheet: View {
                                     Text(summary).font(.subheadline).foregroundStyle(.secondary)
                                 }
                                 primaryAction(item)
+                                    .menuPadSheet { primaryPress(item)?() }
                             }
                         }.padding(.vertical, 24)
                             .listRowBackground(
@@ -1285,6 +1302,26 @@ struct SteamGameSheet: View {
                 steamActionLabel(partial ? "Resume download" : "Install", symbol: "arrow.down.circle.fill")
             }.buttonStyle(.borderedProminent).disabled(!steam.signedIn)
         }
+    }
+
+    /// What A on a controller does on this sheet (MenuPad.swift): the same as the button above.
+    private func primaryPress(_ item: SteamGamesRules.Item) -> (() -> Void)? {
+        if let installed = item.installed {
+            // The download finished (or Steam's client installed the game): its Game details page.
+            return { let entry = LibraryModel.shared.steamEntry(installed, title: item.name); dismiss(); open(entry) }
+        } else if let download = steam.downloads[appID] {
+            switch download.state {
+            case .active, .queued:
+                return { steam.pause(appID) }
+            case .paused:
+                return { steam.install(appID) }
+            case .failed:
+                return { steam.install(appID) }
+            }
+        } else if item.owned != nil {
+            return steam.signedIn ? { steam.install(appID, library: partial ? nil : target) } : nil
+        }
+        return nil
     }
 }
 

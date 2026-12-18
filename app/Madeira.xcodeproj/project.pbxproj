@@ -191,12 +191,16 @@
 		A1000990 /* GameIniFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000990 /* GameIniFiles.swift */; };
 		A1009C01 /* GameSetupShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2009C01 /* GameSetupShare.swift */; };
 		A1009C04 /* SteamAchievements.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2009C04 /* SteamAchievements.swift */; };
+		A100CA04 /* LogsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200CA04 /* LogsView.swift */; };
 		A100CA01 /* ClaudeHelp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200CA01 /* ClaudeHelp.swift */; };
+		A100CA02 /* PrivacyScrub.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200CA02 /* PrivacyScrub.swift */; };
 		A1000208 /* GameProfiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000208 /* GameProfiles.swift */; };
 		A1000911 /* GameRecommendations.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000911 /* GameRecommendations.swift */; };
 		A1000912 /* GameRecommendationsApply.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000912 /* GameRecommendationsApply.swift */; };
 		A1000400 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000400 /* Library.swift */; };
 		A1000977 /* LibraryCoverSpot.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000977 /* LibraryCoverSpot.swift */; };
+		A1000D51 /* LibrarySidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000D51 /* LibrarySidebar.swift */; };
+		A1000D52 /* MenuPad.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000D52 /* MenuPad.swift */; };
 		A1000976 /* LibraryGridZoomStart.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000976 /* LibraryGridZoomStart.swift */; };
 		A1000975 /* LibraryGridZoomIdle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000975 /* LibraryGridZoomIdle.swift */; };
 		A1000974 /* LibraryGridZoomHaptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000974 /* LibraryGridZoomHaptics.swift */; };
@@ -487,12 +491,16 @@
 		A2000990 /* GameIniFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameIniFiles.swift; sourceTree = "<group>"; };
 		A2009C01 /* GameSetupShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameSetupShare.swift; sourceTree = "<group>"; };
 		A2009C04 /* SteamAchievements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SteamAchievements.swift; sourceTree = "<group>"; };
+		A200CA04 /* LogsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogsView.swift; sourceTree = "<group>"; };
 		A200CA01 /* ClaudeHelp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeHelp.swift; sourceTree = "<group>"; };
+		A200CA02 /* PrivacyScrub.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyScrub.swift; sourceTree = "<group>"; };
 		A2000208 /* GameProfiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameProfiles.swift; sourceTree = "<group>"; };
 		A2000911 /* GameRecommendations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameRecommendations.swift; sourceTree = "<group>"; };
 		A2000912 /* GameRecommendationsApply.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameRecommendationsApply.swift; sourceTree = "<group>"; };
 		A2000400 /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
 		A2000977 /* LibraryCoverSpot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryCoverSpot.swift"; sourceTree = "<group>"; };
+		A2000D51 /* LibrarySidebar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibrarySidebar.swift"; sourceTree = "<group>"; };
+		A2000D52 /* MenuPad.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MenuPad.swift"; sourceTree = "<group>"; };
 		A2000976 /* LibraryGridZoomStart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryGridZoomStart.swift"; sourceTree = "<group>"; };
 		A2000975 /* LibraryGridZoomIdle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryGridZoomIdle.swift"; sourceTree = "<group>"; };
 		A2000974 /* LibraryGridZoomHaptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryGridZoomHaptics.swift"; sourceTree = "<group>"; };
@@ -730,12 +738,16 @@
 				A2000990 /* GameIniFiles.swift */,
 				A2009C01 /* GameSetupShare.swift */,
 				A2009C04 /* SteamAchievements.swift */,
+				A200CA04 /* LogsView.swift */,
 				A200CA01 /* ClaudeHelp.swift */,
+				A200CA02 /* PrivacyScrub.swift */,
 				A2000208 /* GameProfiles.swift */,
 				A2000911 /* GameRecommendations.swift */,
 				A2000912 /* GameRecommendationsApply.swift */,
 				A2000400 /* Library.swift */,
 				A2000977 /* LibraryCoverSpot.swift */,
+				A2000D51 /* LibrarySidebar.swift */,
+				A2000D52 /* MenuPad.swift */,
 				A2000976 /* LibraryGridZoomStart.swift */,
 				A2000975 /* LibraryGridZoomIdle.swift */,
 				A2000974 /* LibraryGridZoomHaptics.swift */,
@@ -1195,12 +1207,16 @@
 				A1000990 /* GameIniFiles.swift in Sources */,
 				A1009C01 /* GameSetupShare.swift in Sources */,
 				A1009C04 /* SteamAchievements.swift in Sources */,
+				A100CA04 /* LogsView.swift in Sources */,
 				A100CA01 /* ClaudeHelp.swift in Sources */,
+				A100CA02 /* PrivacyScrub.swift in Sources */,
 				A1000208 /* GameProfiles.swift in Sources */,
 				A1000911 /* GameRecommendations.swift in Sources */,
 				A1000912 /* GameRecommendationsApply.swift in Sources */,
 				A1000400 /* Library.swift in Sources */,
 				A1000977 /* LibraryCoverSpot.swift in Sources */,
+				A1000D51 /* LibrarySidebar.swift in Sources */,
+				A1000D52 /* MenuPad.swift in Sources */,
 				A1000976 /* LibraryGridZoomStart.swift in Sources */,
 				A1000975 /* LibraryGridZoomIdle.swift in Sources */,
 				A1000974 /* LibraryGridZoomHaptics.swift in Sources */,
