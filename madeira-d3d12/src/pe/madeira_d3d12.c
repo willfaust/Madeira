@@ -3359,6 +3359,30 @@ static long long mad_cfg_int_pe(const char *key, long long dflt) {
     MadeiraCtl(&a);
     return (a.ret && v[0]) ? _strtoi64(v, NULL, 0) : dflt;
 }
+/* d3d12-int-rt-noblend (opt-in, madeira.cfg d3d12-int-rt-noblend = 1): integer
+ * render-target formats, where D3D12 ignores blending and Metal rejects it. */
+static int mad_dxgi_is_int_format(DXGI_FORMAT f) {
+    switch (f) {
+    case DXGI_FORMAT_R32G32B32A32_UINT: case DXGI_FORMAT_R32G32B32A32_SINT:
+    case DXGI_FORMAT_R32G32B32_UINT: case DXGI_FORMAT_R32G32B32_SINT:
+    case DXGI_FORMAT_R16G16B16A16_UINT: case DXGI_FORMAT_R16G16B16A16_SINT:
+    case DXGI_FORMAT_R32G32_UINT: case DXGI_FORMAT_R32G32_SINT:
+    case DXGI_FORMAT_R10G10B10A2_UINT:
+    case DXGI_FORMAT_R8G8B8A8_UINT: case DXGI_FORMAT_R8G8B8A8_SINT:
+    case DXGI_FORMAT_R16G16_UINT: case DXGI_FORMAT_R16G16_SINT:
+    case DXGI_FORMAT_R32_UINT: case DXGI_FORMAT_R32_SINT:
+    case DXGI_FORMAT_R8G8_UINT: case DXGI_FORMAT_R8G8_SINT:
+    case DXGI_FORMAT_R16_UINT: case DXGI_FORMAT_R16_SINT:
+    case DXGI_FORMAT_R8_UINT: case DXGI_FORMAT_R8_SINT:
+        return 1;
+    default: return 0;
+    }
+}
+static int mad_int_rt_noblend_on(void) {
+    static int v = -1;
+    if (v < 0) v = mad_cfg_int_pe("d3d12-int-rt-noblend", 0) ? 1 : 0;   /* default OFF (rule 3); on per game */
+    return v;
+}
 /* madeira-bcd quiet-log (see g_quiet_log): read once, when the device is created. */
 static void mad_quiet_log_init(void) {
     static int done;
@@ -19321,6 +19345,16 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
         }
         rp.colors[i].pixel_format = pf;
         rp.colors[i].blending_enabled = b->BlendEnable != 0;
+        if (rp.colors[i].blending_enabled && mad_int_rt_noblend_on() && mad_dxgi_is_int_format(desc->RTVFormats[i])) {
+            /* d3d12-int-rt-noblend: D3D12 ignores blending on an integer render
+             * target; Metal aborts the app on it ("pixelformat ... is not
+             * blendable", RE Requiem on 204, mesh/tess pipeline). */
+            static LONG said;
+            rp.colors[i].blending_enabled = 0;
+            if (InterlockedIncrement(&said) <= 8)
+                d3d12_log("[d3d12-int-rt-noblend] render target %u format %u is an integer format: blending turned off (D3D12 ignores it; Metal aborts on it)\n",
+                          i, (unsigned)desc->RTVFormats[i]);
+        }
         rp.colors[i].rgb_blend_operation = mad_blend_op(b->BlendOp);
         rp.colors[i].alpha_blend_operation = mad_blend_op(b->BlendOpAlpha);
         rp.colors[i].src_rgb_blend_factor = mad_blend_factor(b->SrcBlend);
