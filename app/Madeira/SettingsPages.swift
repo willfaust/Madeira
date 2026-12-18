@@ -15,8 +15,8 @@ enum SettingsPages {
     static var enabled: Bool { MadeiraConfig.flag("MADEIRA_SETTINGS_PAGES") }
 
     enum Page: Hashable, CaseIterable {
-        case steam, gog, itch, epic, ea, runtimes, graphics, display, memory, pointer, jit, signing, saves, drives,
-             appearance, advanced, credits
+        case steam, gog, itch, epic, ea, runtimes, displayGraphics, memory, pointer, jit, signing, saves, drives,
+             appearance, advanced, logs, credits
 
         var title: String {
             switch self {
@@ -26,8 +26,7 @@ enum SettingsPages {
             case .epic: return "Epic Games"
             case .ea: return "EA app"
             case .runtimes: return "Runtimes"
-            case .graphics: return "Graphics"
-            case .display: return "Display"
+            case .displayGraphics: return "Display and Graphics"
             case .memory: return "Memory and sync"
             case .pointer: return "Pointer and touch"
             case .jit: return "JIT"
@@ -36,6 +35,7 @@ enum SettingsPages {
             case .drives: return "External drives"
             case .appearance: return "Appearance"
             case .advanced: return "Advanced"
+            case .logs: return "Logs"
             case .credits: return "Credits"
             }
         }
@@ -48,8 +48,7 @@ enum SettingsPages {
             case .epic: return "gamecontroller"
             case .ea: return "arrow.down.circle"
             case .runtimes: return "puzzlepiece.extension"
-            case .graphics: return "cpu"
-            case .display: return "display"
+            case .displayGraphics: return "display"
             case .memory: return "memorychip"
             case .pointer: return "cursorarrow"
             case .jit: return "bolt"
@@ -58,6 +57,7 @@ enum SettingsPages {
             case .drives: return "externaldrive"
             case .appearance: return "paintpalette"
             case .advanced: return "wrench.and.screwdriver"
+            case .logs: return "doc.text.magnifyingglass"
             case .credits: return "heart"
             }
         }
@@ -71,8 +71,9 @@ enum SettingsPages {
             case .epic: return EpicLibrary.enabled
             case .ea: return EALibrary.enabled
             case .signing: return SigningRefresh.enabled
-            case .graphics: return GraphicsSettings.shown
-            case .display, .memory: return LibraryView.runtimeSettingsShown
+            // One page for both (display-graphics): it shows when either part would.
+            case .displayGraphics: return GraphicsSettings.shown || LibraryView.runtimeSettingsShown
+            case .memory: return LibraryView.runtimeSettingsShown
             default: return true
             }
         }
@@ -81,9 +82,9 @@ enum SettingsPages {
     /// The rows of the Settings tab, in groups.
     static let groups: [(String?, [Page])] = [
         ("Getting games", [.steam, .gog, .itch, .epic, .ea, .runtimes]),
-        ("Running games", [.graphics, .display, .memory, .pointer]),
+        ("Running games", [.displayGraphics, .memory, .pointer]),
         ("Device", [.jit, .signing, .saves, .drives]),
-        (nil, [.appearance, .advanced, .credits]),
+        (nil, [.appearance, .advanced, .logs, .credits]),
     ]
 }
 
@@ -172,8 +173,10 @@ struct SettingsPageView: View {
             WineMonoSettingsSection()
             if VCRedistModel.enabled { VCRedistSettingsSection() }
             WineGeckoSettingsSection()
-        case .graphics: GraphicsSettings(refresh: refresh)
-        case .display: DisplayRateSettings()
+        case .displayGraphics:
+            // The Direct3D and Vulkan pickers first, then the display rate in its own section.
+            if GraphicsSettings.shown { GraphicsSettings(refresh: refresh) }
+            if LibraryView.runtimeSettingsShown { DisplayRateSettings() }
         case .memory: RuntimeMemorySyncSettings(open: { sheet = $0 }, refresh: refresh)
         case .pointer: Section("Pointer") { LibraryPointerSettings() }
         case .jit: JITSettingsSection()
@@ -186,6 +189,9 @@ struct SettingsPageView: View {
                 Toggle("Extended logging", isOn: $input.diagnostics)
                 // ClaudeHelp.swift: the fixes guide, logs and madeira.cfg to a chat.
                 ClaudeHelpButton(entry: nil)
+                NavigationLink { Form { LogsSection() }.navigationTitle("Logs") } label: {
+                    Label("Logs", systemImage: "doc.text.magnifyingglass")      // LogsView.swift
+                }
             } header: { Text("Diagnostics") } footer: {
                 Text("Get Help from Claude shares a guide to known fixes, the last logs and madeira.cfg. For one game's config too, use the button on its Game details page.")
             }
@@ -194,6 +200,7 @@ struct SettingsPageView: View {
             } footer: {
                 Text("Every option Madeira reads from madeira.cfg, by subsystem.")
             }
+        case .logs: LogsSection()
         case .credits: SettingsCreditsSection()
         }
     }
