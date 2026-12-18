@@ -1,0 +1,20 @@
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 65ee79a..7a415cb 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -1544,10 +1544,12 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
+       auto render = reinterpret_cast<RenderEncoderData *>(former);
+       auto clear = reinterpret_cast<ClearEncoderData *>(latter);
+ 
+-      // MADEIRA (ml1190): DXMT_CLEAR_DISCARD_STORE is a Madeira switch
+-      // (util_madeira_switch.hpp), on by default only in the i386 build.
++      // MADEIRA (ml1190): enable dead color-store discard before full clears on
++      // 64-bit (UE5 / D3D11) as well as 32-bit; DXMT_CLEAR_DISCARD_STORE=0
++      // disables it on every architecture.
+       static const bool discardColor = [] {
+-        const bool enabled = madeiraSwitch("DXMT_CLEAR_DISCARD_STORE");
++        const std::string value = env::getEnvVar("DXMT_CLEAR_DISCARD_STORE");
++        const bool enabled = value.empty() ? true : (value != "0");
+         if (enabled)
+           Logger::info("[clear-store] ml1190 enabled (DXMT_CLEAR_DISCARD_STORE=0 disables)");
+         return enabled;
