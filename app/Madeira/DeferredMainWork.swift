@@ -160,13 +160,18 @@ final class DeferredMainWork {
     /// scrolls. A Steam metadata result that lands mid-scroll republishes the library and rebuilds the page on main in the middle of a
     /// coast; ``whenScrollIdle(_:_:)`` runs its work at the end of the scroll (a short beat after, so the landing frame is not the one
     /// that pays). A later call with the same key replaces the earlier work, so a burst of results is one update.
-    private(set) var scrollActive = false
+    @MainActor final class ScrollActivity: ObservableObject {
+        @Published fileprivate(set) var active = false
+    }
+    let scrollState = ScrollActivity()
+    var scrollActive: Bool { scrollState.active }
     private var scrollWork: [(key: String, work: () -> Void)] = []
     private var scrollFlush: Task<Void, Never>?
     private var scrollObserver: NSObjectProtocol?
 
     func beginScroll() {
-        scrollActive = true
+        guard !scrollState.active else { return }
+        scrollState.active = true
         scrollFlush?.cancel(); scrollFlush = nil
         if scrollObserver == nil {
             // A scroll the app lost to the background never reports its end (UIApplication.willResignActiveNotification).
@@ -177,8 +182,8 @@ final class DeferredMainWork {
     }
 
     func endScroll() {
-        guard scrollActive else { return }
-        scrollActive = false
+        guard scrollState.active else { return }
+        scrollState.active = false
         guard !scrollWork.isEmpty else { return }
         scrollFlush?.cancel()
         scrollFlush = Task { [weak self] in

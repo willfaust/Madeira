@@ -980,7 +980,29 @@ final class LibraryModel: ObservableObject {
     private nonisolated(unsafe) static var resolvedDrive: URL?
     private static let driveLock = NSLock()
     @Published var enabled = false
-    @Published var entries: [LibraryEntry] = []
+    @Published var entries: [LibraryEntry] = [] {
+        didSet {
+            entriesRevision &+= 1
+            rebuildSteamEntryIndex()
+        }
+    }
+    private(set) var entriesRevision = 0
+    private(set) var entriesBySteamAppID: [Int: LibraryEntry] = [:]
+    private(set) var steamEntryPositions: [Int: Int] = [:]
+
+    private func rebuildSteamEntryIndex() {
+        var byID: [Int: LibraryEntry] = [:]
+        var positions: [Int: Int] = [:]
+        byID.reserveCapacity(entries.count)
+        for (position, entry) in entries.enumerated() {
+            if let appID = entry.steamAppID, byID[appID] == nil {
+                byID[appID] = entry
+                positions[appID] = position
+            }
+        }
+        entriesBySteamAppID = byID
+        steamEntryPositions = positions
+    }
     /// The library document's change counter and the last changes (newest last). `persist` is the only writer.
     private(set) var revision = 0
     private var publicationLog: [LibraryPublication] = []
@@ -1073,7 +1095,7 @@ final class LibraryModel: ObservableObject {
         var appID: UInt32 = 0
         guard !quitRequested, wine_steam_run_request(&appID) != 0 else { return nil }
         let id = Int(appID)
-        let name = entries.first { $0.steamAppID == id }?.title
+        let name = entriesBySteamAppID[id]?.title
             ?? MadeiraDock.games(drive: MadeiraDock.drive).first { $0.id == id }?.name
         LogStore.shared.log("[dock-steam-run] the game asked Steam to start app \(id)\(name == nil ? ", which is not installed" : "")")
         guard let name else { return nil }
@@ -1102,6 +1124,7 @@ final class LibraryModel: ObservableObject {
                 let doc = try JSONDecoder().decode(Document.self, from: Data(contentsOf: file))
                 guard doc.version == 1 else { throw LibraryError.message("This library uses a newer format.") }
                 entries = doc.entries
+                rebuildSteamEntryIndex()
             } catch {
                 readOnly = true
                 self.error = "Library could not be opened. The original file was preserved. " + error.localizedDescription
@@ -1188,7 +1211,7 @@ final class LibraryModel: ObservableObject {
     /// played. An existing entry follows the install folder Steam records.
     func steamEntry(_ game: DockGame, title: String? = nil) -> LibraryEntry {
         let folder = game.library + "/common/" + game.installDir
-        if var entry = entries.first(where: { $0.steamAppID == game.id }) {
+        if var entry = entriesBySteamAppID[game.id] {
             entry.relativePath = folder
             return entry
         }
@@ -1208,7 +1231,7 @@ final class LibraryModel: ObservableObject {
     /// A Steam game was uninstalled: its entry goes with its files.
     func removeSteam(appID: Int) {
         steamMetadataWaiting[appID] = nil
-        guard entries.contains(where: { $0.steamAppID == appID }) else { return }
+        guard entriesBySteamAppID[appID] != nil else { return }
         persist(entries.filter { $0.steamAppID != appID })
     }
     /// A store's cover art as a JPEG of at most 1200 pixels, or nil.
@@ -1450,7 +1473,7 @@ final class LibraryModel: ObservableObject {
             (build: SteamInstallFiles.buildID(appID: game.id, steamApps: steamApps),
              size: SteamInstallFiles.sizeOnDisk(appID: game.id, steamApps: steamApps))
         }.value
-        let stored = steamMetadataWaiting[game.id] ?? entries.first { $0.steamAppID == game.id }
+        let stored = steamMetadataWaiting[game.id] ?? entriesBySteamAppID[game.id]
         let picked = stored?.steamProgramSource == "choice" ? stored?.steamProgram : nil
         let known = SteamOwnedLibrary.shared.game(game.id)?.launches != nil
         let install = "\(folder)#\(record.build ?? 0)#\(picked ?? "")#\(known ? 1 : 0)"
@@ -1467,7 +1490,7 @@ final class LibraryModel: ObservableObject {
         var api = program?.api
         if let program, let scanned = await LibraryMetadataScanner.shared.scan(program.url, drive: drive, countBytes: false).api { api = scanned }
         guard !Task.isCancelled else { return }
-        var updated = steamMetadataWaiting[game.id] ?? entries.first { $0.steamAppID == game.id } ?? LibraryEntry(title: title, relativePath: folder, bits: 0)
+        var updated = steamMetadataWaiting[game.id] ?? entriesBySteamAppID[game.id] ?? LibraryEntry(title: title, relativePath: folder, bits: 0)
         updated.steamAppID = game.id
         updated.relativePath = folder
         updated.bits = program?.bits ?? 0
@@ -2580,6 +2603,7 @@ struct AmbientGlow: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var settings = AmbientGlowSettings.shared
+    @ObservedObject private var scrollState = DeferredMainWork.shared.scrollState
 
     private func layer(_ angle: Double, _ mirror: Bool, frame: CGSize) -> some View {
         func art() -> some View {
@@ -2619,37 +2643,30 @@ struct AmbientGlow: View {
         let dark = scheme == .dark
         // A game that is not installed throws a fainter, less vivid light.
         let strength = (dark ? 0.92 : 0.8) * (dimmed ? 0.3 : 1)
-        let plain = layer(0, false, frame: frame), turned = layer(180, false, frame: frame), mirrored = layer(0, true, frame: frame)
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
+        let plain = layer(0, false, frame: frame)
+        let paused = reduceMotion || scrollState.active
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             let f = movie.frame(at: reduceMotion ? 0 : t)
-            ZStack {
-                plain
-                turned.mask { AmbientMovie.mask(f.turned) }
-                mirrored.mask { AmbientMovie.mask(f.mirrored) }
-            }
-            .compositingGroup()
-            .hueRotation(.degrees(f.hue))
-            // In the dark the light adds to the page (plusLighter): a very bright artwork's
-            // light is brought down at the top (AmbientGlow.metal) so it does not glare.
-            // ml1219: off on a light page, where a knee of 0 left every pixel as it was.
-            .colorEffect(ShaderLibrary.ambientKnee(.float(0.3)), isEnabled: dark)
-            .mask { AmbientMovie.mask(f.light) }
-            .mask {
-                let turn = reduceMotion ? 0 : 1.2 * sin(t * 0.12 + Double(seed % 97))
-                ZStack {
-                    AmbientRays(seed: seed, turn: turn).opacity(pressed ? 0 : 1)
-                    AmbientRays(seed: seed, turn: turn, sharp: true).opacity(pressed ? 1 : 0)
+            plain
+                .hueRotation(.degrees(f.hue))
+                // In the dark the light adds to the page (plusLighter): a very bright artwork's
+                // light is brought down at the top (AmbientGlow.metal) so it does not glare.
+                // ml1219: off on a light page, where a knee of 0 left every pixel as it was.
+                .colorEffect(ShaderLibrary.ambientKnee(.float(0.3)), isEnabled: dark)
+                .mask { AmbientMovie.mask(f.light) }
+                .mask {
+                    let turn = paused ? 0 : 1.2 * sin(t * 0.12 + Double(seed % 97))
+                    AmbientRays(seed: seed, turn: turn, sharp: pressed)
+                        // The rays sharpen first, then the light draws in and goes out.
+                        .animation(pressed ? .easeOut(duration: 0.2) : .easeIn(duration: 0.9), value: pressed)
                 }
-                // The rays sharpen first, then the light draws in and goes out.
-                .animation(pressed ? .easeOut(duration: 0.2) : .easeIn(duration: 0.9), value: pressed)
-            }
-            // Closed, the light's outer edge sits inside the shrunken artwork.
-            .scaleEffect(pressed ? LibraryCardArtworkPress.pressedScale * size.width / frame.width : 1)
-            .animation(pressed ? .easeInOut(duration: 0.55) : .easeInOut(duration: 1.6), value: pressed)
-            .opacity(strength * (pressed ? 0 : 1))
-            .animation(pressed ? .easeIn(duration: 0.6) : .easeOut(duration: 1.3), value: pressed)
-            .blendMode(dark ? .plusLighter : .normal)
+                // Closed, the light's outer edge sits inside the shrunken artwork.
+                .scaleEffect(pressed ? LibraryCardArtworkPress.pressedScale * size.width / frame.width : 1)
+                .animation(pressed ? .easeInOut(duration: 0.55) : .easeInOut(duration: 1.6), value: pressed)
+                .opacity(strength * (pressed ? 0 : 1))
+                .animation(pressed ? .easeIn(duration: 0.6) : .easeOut(duration: 1.3), value: pressed)
+                .blendMode(dark ? .plusLighter : .normal)
         }
         .frame(width: frame.width, height: frame.height)
         .allowsHitTesting(false)
@@ -2722,39 +2739,82 @@ private struct AmbientGlowCard: View {
 /// the full artwork.
 @MainActor
 enum AmbientArtwork {
-    private static let cache = NSCache<NSString, UIImage>()
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 128
+        // ~96x144 RGBA8 ≈ 55 KB per thumbnail; 8 MB caps decoded glow thumbnails.
+        c.totalCostLimit = 8 * 1024 * 1024
+        return c
+    }()
 
     static func cached(_ id: String) -> UIImage? { cache.object(forKey: id as NSString) }
 
     static func load(_ item: AmbientGlowItem) async -> UIImage? {
         if let hit = cached(item.id) { return hit }
-        var image: UIImage?
+        let fileURL: URL?
+        let remoteURLs: [URL]
         switch item.art {
         case .steam(let appID):
-            for url in SteamGamesRules.artwork(appID: appID, owned: { SteamOwnedLibrary.shared.game($0) }) {
-                if let found = await fetch(url) { image = found; break }
-            }
+            fileURL = nil
+            remoteURLs = SteamGamesRules.artwork(appID: appID, owned: { SteamOwnedLibrary.shared.game($0) })
         case .library(let entry):
             if let name = entry.coverFile {
-                image = UIImage(contentsOfFile: LibraryModel.documents
-                    .appendingPathComponent("madeira-art/" + URL(fileURLWithPath: name).lastPathComponent).path)
+                fileURL = LibraryModel.documents
+                    .appendingPathComponent("madeira-art/" + URL(fileURLWithPath: name).lastPathComponent)
+                remoteURLs = []
             } else if let id = entry.steamID ?? entry.steamAppID, let url = SteamCatalog.cover(id) {
-                image = await fetch(url)
+                fileURL = nil
+                remoteURLs = [url]
+            } else {
+                fileURL = nil
+                remoteURLs = []
             }
         }
-        guard let image, image.size.width > 0 else { return nil }
-        let size = CGSize(width: 96, height: (96 * image.size.height / image.size.width).rounded())
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let small = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
-        cache.setObject(small, forKey: item.id as NSString)
+        guard fileURL != nil || !remoteURLs.isEmpty else { return nil }
+
+        let small: UIImage? = await Task.detached(priority: .utility) {
+            if let fileURL {
+                return Self.thumbnail(from: fileURL)
+            }
+            for url in remoteURLs {
+                if let data = await Self.fetchData(url), let thumb = Self.thumbnail(from: data) {
+                    return thumb
+                }
+            }
+            return nil
+        }.value
+
+        guard let small else { return nil }
+        let cost = small.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        cache.setObject(small, forKey: item.id as NSString, cost: cost)
         return small
     }
 
-    private static func fetch(_ url: URL) async -> UIImage? {
+    nonisolated private static func fetchData(_ url: URL) async -> Data? {
         guard let (data, response) = try? await URLSession.shared.data(from: url),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return UIImage(data: data)
+        return data
+    }
+
+    nonisolated private static func thumbnail(from url: URL, maxPixelSize: Int = 144) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return makeThumbnail(source, maxPixelSize: maxPixelSize)
+    }
+
+    nonisolated private static func thumbnail(from data: Data, maxPixelSize: Int = 144) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return makeThumbnail(source, maxPixelSize: maxPixelSize)
+    }
+
+    nonisolated private static func makeThumbnail(_ source: CGImageSource, maxPixelSize: Int) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cgImage, scale: 1, orientation: .up)
     }
 }
 
@@ -2829,13 +2889,32 @@ extension View {
 struct LibraryCardArtworkPress: ViewModifier {
     static let pressedScale: CGFloat = 0.94
     @Environment(\.libraryCardPressed) private var pressed
+    @ObservedObject private var settings = AmbientGlowSettings.shared
     let glow: (_ pressed: Bool, _ bounds: Anchor<CGRect>) -> AmbientGlowItem
     func body(content: Content) -> some View {
         content
             .scaleEffect(pressed ? Self.pressedScale : 1)
             .animation(pressed ? .spring(response: 0.26, dampingFraction: 0.86) : .spring(response: 0.42, dampingFraction: 0.58),
                        value: pressed)
-            .anchorPreference(key: AmbientGlowKey.self, value: .bounds) { [glow(pressed, $0)] }
+            .anchorPreference(key: AmbientGlowKey.self, value: .bounds) {
+                settings.mode == .original ? [glow(pressed, $0)] : []
+            }
+    }
+}
+
+private struct LibraryScrollPhaseTracker: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, newPhase in
+                if newPhase == .idle {
+                    DeferredMainWork.shared.endScroll()
+                } else {
+                    DeferredMainWork.shared.beginScroll()
+                }
+            }
+        } else {
+            content
+        }
     }
 }
 
@@ -3292,7 +3371,14 @@ struct LibraryGroupedGames<LocalCell: View>: View {
                 Button {
                     if let installed = item.installed { open(library.steamEntry(installed, title: item.name)) }
                     else { steamSheet = SteamSelection(id: appID) }
-                } label: { SteamGameCell(item: item, list: list, dense: dense) }
+                } label: {
+                    SteamGameCell(item: item, list: list, dense: dense,
+                                  download: steam.downloads[item.id],
+                                  installedBuild: steamGames.builds[item.id],
+                                  installedBranch: steamGames.branches[item.id],
+                                  entry: library.entriesBySteamAppID[item.id],
+                                  playtime: steam.playtime[item.id])
+                }
                     .libraryCardButtonStyle(grid: !list)
             }
         }
@@ -3699,6 +3785,7 @@ struct LibraryView: View {
             .backgroundPreferenceValue(AmbientGlowKey.self) { AmbientGlowLayer(items: $0) }
             .padding(16).frame(maxWidth: 1100).frame(maxWidth: .infinity)
         }
+        .modifier(LibraryScrollPhaseTracker())
         .refreshable { await SteamGamesSection.refresh() }
         .onReceive(controller.commands) { command in
             guard tab == 0, selected == nil, !browser, !onboarding.presented else { return }
@@ -3846,7 +3933,12 @@ struct LibraryView: View {
         }.libraryCardButtonStyle(grid: !list)
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(focused == entry.id && controller.connected ? Color.accentColor : .clear, lineWidth: 2))
             .id(entry.id)
-            .task(id: entry.id, priority: .utility) { await model.refreshMetadata(entry.id) }
+            .task(id: entry.id, priority: .utility) {
+                let id = entry.id
+                DeferredMainWork.shared.whenScrollIdle("meta-\(id)") {
+                    Task(priority: .utility) { await model.refreshMetadata(id) }
+                }
+            }
     }
 }
 

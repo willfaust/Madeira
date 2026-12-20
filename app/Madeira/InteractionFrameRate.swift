@@ -18,8 +18,8 @@ extension UITouch: LiveTouch {
 }
 
 /// Asks the display for 120 Hz, explicitly, while the user's finger is on the app and for a short grace afterwards (and as long as a
-/// scroll view under the finger still drags or coasts). App-wide: every list, sheet and the library grid. It runs only while the
-/// "New library grid" setting is on.
+/// scroll view under the finger still drags or coasts). App-wide: every list, sheet and the library grid (both the default SwiftUI
+/// grid and the zoomable grid).
 ///
 /// Why: on a ProMotion iPhone a UIScrollView coast runs at 80 Hz after a short, quick flick (iOS's own frame-rate policy). A
 /// CADisplayLink whose `preferredFrameRateRange` is 80...120 preferring 120 is the supported way to say "this motion wants the full rate".
@@ -32,8 +32,9 @@ extension UITouch: LiveTouch {
     static let shared = InteractionFrameRate()
     nonisolated static let grace: CFTimeInterval = 0.6
 
-    /// On with the "New library grid" setting; off, nothing in this file runs (no touch recognizer is installed).
-    static var switchedOn: Bool { LibraryGridArm.enabled }
+    /// Active across both the default SwiftUI grid and the zoomable grid so ProMotion panels keep 120 Hz scroll coasts;
+    /// still off while a game runs, in Low Power Mode, in the background, or on 60 Hz panels.
+    static var switchedOn: Bool { true }
 
     static var gameRunning: Bool { LibraryModel.shared.current != nil || wine_process_is_running() != 0 }
 
@@ -55,9 +56,18 @@ extension UITouch: LiveTouch {
 
     var touchesDownCount: Int {
         settle()
-        let live = tracked.compactMap(\.touch).filter(\.isDown)
-        let eventLive = (lastEvent?.allTouches ?? []).filter { $0.isDown }.filter { t in !live.contains { $0 === t } }
-        return live.count + eventLive.count
+        var count = tracked.count
+        if let allTouches = lastEvent?.allTouches {
+            for touch in allTouches where touch.isDown {
+                var seen = false
+                for entry in tracked where entry.touch === touch {
+                    seen = true
+                    break
+                }
+                if !seen { count += 1 }
+            }
+        }
+        return count
     }
 
     /// Forgets the touches that are up (or gone) and stamps the moment the last finger was seen up.

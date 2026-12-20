@@ -299,9 +299,24 @@ final class SteamOwnedLibrary: ObservableObject {
     static var dlcEnabled: Bool { SteamSignIn.flag("MADEIRA_STEAM_DLC", default: true) }
 
     @Published private(set) var signedIn = false
-    @Published private(set) var owned: [SteamOwnedGame] = [] { didSet { ownedRevision &+= 1 } }
+    @Published private(set) var owned: [SteamOwnedGame] = [] {
+        didSet {
+            ownedRevision &+= 1
+            rebuildOwnedIndex()
+        }
+    }
     /// Changes with every write to `owned`, so a reader can keep what it derived from the records.
     private(set) var ownedRevision = 0
+    private var ownedByID: [Int: SteamOwnedGame] = [:]
+
+    private func rebuildOwnedIndex() {
+        var map: [Int: SteamOwnedGame] = [:]
+        map.reserveCapacity(owned.count)
+        for game in owned where map[game.id] == nil {
+            map[game.id] = game
+        }
+        ownedByID = map
+    }
     @Published private(set) var refreshing = false
     @Published private(set) var libraryUpdated: Date?
     /// Steam's playtime and last played, by App ID.
@@ -339,7 +354,7 @@ final class SteamOwnedLibrary: ObservableObject {
     private var timer: Timer?
 
     var hasActiveDownload: Bool { downloads.values.contains { $0.state == .active || $0.state == .queued } }
-    func game(_ appID: Int) -> SteamOwnedGame? { owned.first { $0.id == appID } }
+    func game(_ appID: Int) -> SteamOwnedGame? { ownedByID[appID] }
 
     // MARK: Files
 

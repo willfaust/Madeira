@@ -356,7 +356,10 @@ enum SteamDirectStart {
 /// thread), with the build each Madeira-managed install records.
 @MainActor final class SteamGamesModel: ObservableObject {
     static let shared = SteamGamesModel()
-    @Published private(set) var games: [DockGame] = []
+    @Published private(set) var games: [DockGame] = [] {
+        didSet { gamesRevision &+= 1 }
+    }
+    private(set) var gamesRevision = 0
     /// `buildid` of each install in Madeira's own library folder, by App ID.
     @Published private(set) var builds: [Int: Int] = [:]
     /// The language each of those install records names (`UserConfig.language`).
@@ -483,15 +486,14 @@ struct SteamGamesSection: View {
     @MainActor static var hasInstalled: Bool {
         let library = SteamOwnedLibrary.enabled, account = SteamOwnedLibrary.shared
         let owned = library ? account.owned : []
-        let items = SteamGamesRules.items(installed: SteamGamesModel.shared.games, owned: owned, search: "")
+        let items = LibraryGridSteamItems.items(installed: SteamGamesModel.shared.games, owned: owned, search: "")
         let groups = SteamGamesRules.groups(items, downloading: Set(account.downloads.keys))
         return !groups.installed.isEmpty || !groups.downloading.isEmpty
     }
 
     @MainActor static var shown: Bool {
         let library = SteamOwnedLibrary.enabled, account = SteamOwnedLibrary.shared
-        let owned = library ? account.owned : []
-        let total = SteamGamesRules.items(installed: SteamGamesModel.shared.games, owned: owned, search: "").count
+        let total = SteamGamesModel.shared.games.count + (library ? account.owned.count : 0)
         return SteamGamesRules.showsSection(dock: MadeiraDock.enabled, library: library,
                                             signedIn: library && account.signedIn, count: total)
     }
@@ -524,10 +526,10 @@ struct SteamGamesSection: View {
     /// Sort by data from the Steam games' library entries.
     private var recorded: [Int: SteamGamesRules.Recorded] {
         var result: [Int: SteamGamesRules.Recorded] = [:]
-        for (position, entry) in library.entries.enumerated() {
-            if let appID = entry.steamAppID {
-                result[appID] = SteamGamesRules.Recorded(lastPlayed: entry.lastPlayed, bytes: entry.folderBytes, position: position)
-            }
+        result.reserveCapacity(library.entriesBySteamAppID.count)
+        for (appID, entry) in library.entriesBySteamAppID {
+            result[appID] = SteamGamesRules.Recorded(lastPlayed: entry.lastPlayed, bytes: entry.folderBytes,
+                                                     position: library.steamEntryPositions[appID] ?? -1)
         }
         return result
     }
@@ -634,7 +636,14 @@ struct SteamGamesSection: View {
     }
 
     private func cell(_ item: SteamGamesRules.Item, list: Bool, dense: Bool) -> some View {
-        Button { select(item) } label: { SteamGameCell(item: item, list: list, dense: dense) }
+        Button { select(item) } label: {
+            SteamGameCell(item: item, list: list, dense: dense,
+                          download: steam.downloads[item.id],
+                          installedBuild: model.builds[item.id],
+                          installedBranch: model.branches[item.id],
+                          entry: library.entriesBySteamAppID[item.id],
+                          playtime: steam.playtime[item.id])
+        }
             .libraryCardButtonStyle(grid: !list)
     }
 
@@ -762,17 +771,18 @@ struct SteamGameCell: View {
     let item: SteamGamesRules.Item
     var list = false
     var dense = false
-    @ObservedObject private var steam = SteamOwnedLibrary.shared
-    @ObservedObject private var games = SteamGamesModel.shared
-    @ObservedObject private var library = LibraryModel.shared
+    var download: SteamOwnedLibrary.Download? = nil
+    var installedBuild: Int? = nil
+    var installedBranch: String? = nil
+    var entry: LibraryEntry? = nil
+    var playtime: SteamPlaytime? = nil
+    private var steam: SteamOwnedLibrary { .shared }
+    private var library: LibraryModel { .shared }
 
     var body: some View {
-        let download = steam.downloads[item.id]
         let status = SteamGamesRules.status(installed: item.installed, transfer: download?.transfer,
-                                            updateAvailable: steam.updateAvailable(appID: item.id, installedBuild: games.builds[item.id],
-                                                                                   installedBranch: games.branches[item.id]))
-        // An installed game's format (bits, graphics API, size) is kept on its library entry.
-        let entry = library.entries.first { $0.steamAppID == item.id }
+                                            updateAvailable: steam.updateAvailable(appID: item.id, installedBuild: installedBuild,
+                                                                                   installedBranch: installedBranch))
         let notDownloaded = item.installed?.installed != true && download == nil
         Group {
             if list && dense {
@@ -784,7 +794,7 @@ struct SteamGameCell: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                         if let download { SteamDownloadStatus(download: download) }
-                        else if let summary = steam.playtime[item.id]?.summary {
+                        else if let summary = playtime?.summary {
                             Text(summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
@@ -801,7 +811,7 @@ struct SteamGameCell: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(item.name).font(.headline).lineLimit(2)
                         if let download { SteamDownloadStatus(download: download) } else { pills(status, entry) }
-                        if download == nil, let summary = steam.playtime[item.id]?.summary {
+                        if download == nil, let summary = playtime?.summary {
                             Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
@@ -820,7 +830,7 @@ struct SteamGameCell: View {
                         })
                     Text(item.name).font(.subheadline.weight(.semibold)).lineLimit(2)
                     pills(status, entry)
-                    if let played = steam.playtime[item.id]?.played {
+                    if let played = playtime?.played {
                         Text(played).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }.padding(4)
@@ -830,7 +840,7 @@ struct SteamGameCell: View {
         .accessibilityElement(children: .combine)
         // Read once per install folder, build and picked program, and again when Steam's
         // launch configuration arrives (LibraryModel.refreshSteamMetadata).
-        .task(id: "\(status.showsFormat) \(item.installed?.windowsInstallPath ?? "") \(games.builds[item.id] ?? 0) " +
+        .task(id: "\(status.showsFormat) \(item.installed?.windowsInstallPath ?? "") \(installedBuild ?? 0) " +
                   "\(entry?.steamProgram ?? "") \(steam.game(item.id)?.launches != nil)", priority: .utility) {
             if status.showsFormat, let game = item.installed { await library.refreshSteamMetadata(game, title: item.name) }
         }
