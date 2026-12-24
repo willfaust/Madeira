@@ -54,6 +54,27 @@ video, and WMA audio with its version, block alignment and codec data, so a
 game that reads the file's profile through `IWMProfile` sees the real stream
 types. MS-MPEG4 has no `wg_format`, and its decoded format stands in.
 
+**Compressed samples from the WM reader.** An application can ask the WM
+reader (`IWMSyncReader::SetReadStreamSamples`) for a stream's compressed
+samples and decode them itself. KiriKiri's movie plugin (`krmovie.dll`) does
+this for both streams of a WMV and feeds them to the WMV and WMA decoder DMOs
+(Sabbat of the Witch's video CGs). The reader then opens a compressed-output
+parser, which:
+- exposes an ASF's streams as the decoding one does (the reader needs the same
+  count);
+- reports the codec format of its WMA, WMV1/2/3, WMVA and WVC1 streams as the
+  current format and, once they are enabled with it, hands out the demuxer's
+  packets as they are: the file's bytes, keyframe flags (`delta`) and
+  timestamps;
+- starts the video at a keyframe after a seek;
+- decodes a stream that is enabled with a raw format as usual (MS-MPEG4, which
+  has no `wg_format`, always is).
+
+Wine's reader (in the wine submodule) chooses compressed or decoded per
+stream, and goes back to the previous parser when a reinit fails. Each
+compressed stream logs `first compressed packet delivered` once.
+`MADEIRA_WG_COMPRESSED=0` refuses compressed output for an ASF again.
+
 **The WMV decoder (`wg_transform`).** `video_decoder.c` probes a WMV3
 1920x1080 to I420 transform without codec private data when the DMO is
 created (`check_video_transform_support`), and libavcodec cannot open `wmv3`
@@ -112,6 +133,7 @@ Environment variables (`env.NAME = value` in `madeira.cfg`):
 | `MADEIRA_WG_VIDEO` | on | `0`: MP3/WAV only; an MP4/MOV or an ASF/MPEG file is refused at connect. |
 | `MADEIRA_WG_SOFT_VIDEO` | on | `0`: ASF (WMV/WMA) and MPEG-1/2 files are refused at connect. |
 | `MADEIRA_WG_WMV_TRANSFORM` | on | `0`: every video `wg_transform` but H.264's is refused at create again, so the WMVideo Decoder DMO/MFT cannot be created, as before. Read once per process. WMA is unaffected. |
+| `MADEIRA_WG_COMPRESSED` | on | `0`: a compressed-output parser refuses an ASF, as before: the WM reader's compressed samples are not available (see above). |
 | `MADEIRA_WG_VIDEO_FORMAT` | `nv12` | Native format a video stream reports: `nv12`, `i420`, `yv12`, `yuy2`, `rgb32`, `argb32` or `abgr32`. |
 | `MADEIRA_WMA_SEARCH` | on | `0`: keep the WMA v1/v2 decoder at the bit rate and flags it opened with; no search over other candidates when a bit-reservoir stream fails. A packet that fails is concealed with silence of its length and the next one is decoded as usual. (An xWMA stream still opens at the rate libavformat's xWMA table normalises to.) |
 | `MADEIRA_WMA_DUMP` | off | Set: write each WMA decoder's input to `wma-dump-<n>.bin` in the Documents folder, for reproducing a decode failure on a host. |
@@ -137,8 +159,11 @@ was ever asked for.
   MS-MPEG4 v3 files with WMA2 audio and checks, against an independent
   libavcodec decode, every picture bit-exact, the WM reader's way of reading,
   every format after a keyframe seek, a WMV3 stream of garbage, and the
-  back-pressure cases on the software decoder. WMV9/VC-1 streams are not
-  covered: FFmpeg cannot encode them.
+  back-pressure cases on the software decoder. Compressed output: every
+  packet against an independent demux of the same file; compressed video with
+  decoded audio; a seek starting at a keyframe; back to decoded pictures;
+  MS-MPEG4 refused compressed; `MADEIRA_WG_COMPRESSED=0`. WMV9/VC-1 streams
+  are not covered: FFmpeg cannot encode them.
 - `tests/host/check-wmv-transform.py` (Linux or macOS, needs a configured
   Wine tree): source checks on the transform entries, the switch, and the
   facts of the Wine pin the transform relies on. Then it compiles the
