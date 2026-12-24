@@ -256,7 +256,7 @@ i = virt.index('enum ios_exewin_state\n{')
 code += virt[i:virt.index('static void *anon_mmap_tryfixed( void *start, size_t size, int prot, int flags );', i)]
 code += 'static void *anon_mmap_tryfixed( void *start, size_t size, int prot, int flags );\nstatic void ios_exe_win_note_pending( const void *addr, size_t size );\n'
 code += 'static void ios_exe_win_init(void){ios_exe_win_base=0x140000000;ios_exe_win_size=0x10000000;ios_exe_win_state=1;}\n'
-code += lines('static __thread int ios_exe_win_stripped_request;') + fn(virt, 'ios_exe_win_small_fixed') + fn(virt, 'ios_exe_win_handoff_enabled')
+code += lines('static __thread int ios_exe_win_stripped_request;') + lines('static __thread int ios_exe_win_small_main_request;') + fn(virt, 'ios_exe_win_small_fixed') + fn(virt, 'ios_exe_win_handoff_enabled')
 code += lines('static volatile int ios_exewin_waiters;', 2) + lines('static __thread int ios_exe_win_resource_request;')
 if 'static int ios_exe_win_img_resource;' in virt:
     code += lines('static int ios_exe_win_img_resource;')

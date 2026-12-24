@@ -65,6 +65,9 @@ static void dispatch_after(int64_t at, int queue, dispatch_block_t block)
     later[laters].at = at / 1e9; later[laters++].b = copy;
 }
 static void on_main(dispatch_block_t block) { block(); }
+static unsigned int g_phone_failures;   // phone-rumble: the iPhone's own motor is not looked at here
+static void phone_drop(void) {}
+static void phone_push(float low, float high) {}
 
 __attribute__((objc_root_class)) @interface NSObject { Class isa; }
 + (id)alloc;

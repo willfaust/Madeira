@@ -21,6 +21,7 @@ code = r'''
 #define E_INVALIDARG -2
 #define E_OUTOFMEMORY -3
 #define d3d12_log(...) ((void)0)
+#define mad_not_supported(...) E_NOTIMPL   /* d3d12-notimpl-names: logs the call, returns this */
 #define InitializeCriticalSection(x) ((void)0)
 #define InitializeConditionVariable(x) ((void)0)
 typedef int HRESULT, REFIID, IID, D3D12_FENCE_FLAGS; typedef unsigned DWORD, UINT; typedef unsigned long long UINT64; typedef struct { int x; } ID3D12Device, ID3D12Fence;

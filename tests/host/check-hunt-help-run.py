@@ -53,6 +53,7 @@ enum GetHelpCenter {
     static func gameFinished(windowsPath: String?, started: Date, seconds: Double, ended: String) {}
     static func ratePrompt(title: String, windowsPath: String?, seconds: Double) {}
 }
+enum GameOwnLogs { static func logTail(windowsPath: String?, started: Date) {} }   // (game-log-tail)
 enum RunBadge { static func lastRun(windowsPath: String?, stopped: Bool?) { badges.append("\(LogTrail.session.title ?? "-") \(stopped.map(String.init(describing:)) ?? "nil")") } }
 enum AutoTuneCore { enum Ending { case crashed, played } }
 enum AutoTune { static func play() {}

@@ -93,7 +93,7 @@ bump = alloc[alloc.index('if (off == (size_t)-1)'):]
 assert 'size_t cand = ios_pool_holes_head_place( jit_pool_offset, alloc_size,' in bump   # pool-mid: both holes
 assert 'if (cand + alloc_size <= pool_limit\n            && IOS_POOL_IN_REACH(cand))' in bump, 'bump_ok mirrors the bump'
 
-nt = native[native.index('NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process'):]
+nt = native[native.index('static NTSTATUS ios_allocate_vm( HANDLE process'):]   # hint-storm: the body behind NtAllocateVirtualMemory
 nt = nt[:nt.index('NTSTATUS WINAPI NtAllocateVirtualMemoryEx(')]
 assert 'if (is_jumbo && ios_sc_grant_dead_n && ios_sc_cef_enabled() && ios_sc_current_is_cef_host())' in nt
 assert nt.index('ios_sc_reap_dead();') < nt.index('ios_sc2_route(')
