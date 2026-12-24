@@ -182,6 +182,13 @@ when the app resigns active, everything the mode holds is released.
 `MADEIRA_PAD_KBM=0` removes the choice; `[pad-kbm]` logs the mode switching on
 and off and its releases.
 
+## Macros
+
+Game details › Controls › **Gyro aim, turbo & macros** (`PadMacros.swift`), player 1 only, per game, none until one is set. A face
+button, bumper, trigger or stick click plays up to 12 presses instead of itself: once, again and again while held, or held down until
+pressed again. It works on a paired controller and on the touch controller. The macro's own button does not reach the game.
+`env.MADEIRA_PAD_MACROS = 0` turns macros off. Log tag: `[pad-macro]`.
+
 ## Gyro aim and turbo
 
 Game details › Controls › **Gyro aim & turbo**, and the same page in the

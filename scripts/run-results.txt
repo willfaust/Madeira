@@ -6,6 +6,7 @@
 # keys:   comma-separated: steam:<app id>, exe:<program file name>, title:<game title> (lower case)
 # device: iPhone, iPad or unknown (the record did not say)
 # tier:   runsWell, runsWithFixes, runsWithProblems, startsOnly, doesntRun
+#         startsOnly: opened, but stopped, or the test was too short to show real play
 #         runsWithFixes: worked with fix lines. Every runsWithFixes game needs its lines shown in the app:
 #         Madeira's own list for it (GameRecommendations.swift) or a "hand" line below
 #         (tests/host/check-run-status.py fails otherwise)
@@ -113,3 +114,424 @@ steam:641990,title:the escapists 2 | The Escapists 2 | iPhone | runsWithFixes | 
 steam:2357570,title:overwatch | Overwatch 2 | iPad | doesntRun | 0.2.88 | Closes during start-up (loader self-check) | log ow2-0.2.88-ipad-2026-11-22-1271b689 (same assert at loader+0x441960) | - | -
 steam:311210 | Call of Duty: Black Ops III | unknown | startsOnly | 0.2.88 | Loads past the memory error, then closes by itself about 28 s in | memory bo3-nov22-walls (0.2.88 11:20 MT: all 17 pools fit, exit 27.8 s) | - | -
 steam:641990,title:the escapists 2 | The Escapists 2 | unknown | runsWithFixes | 0.2.84 | Works with its recommended settings (0.2.86 and later add env.MADEIRA_SMC_HOT_PAGE = 0) | memory escapists2-mono-patch-loop-0.2.76 (log 640c1b1b: 60 fps, quit exit 0) | 0.2.84 | -
+
+# Added Dec 23 2026 for the compatibility page (CompatibilityPage.swift): our own records up to
+# 0.2.233 (games/README.md status table, daily runs Dec 19-22, run logs), the iPad sweep of 0.2.101
+# and two Nov 22 lists that were never merged. Oldest build first: for one device the last line is
+# the one shown. Rows written from a log say what the log shows (time with frames, median FPS), not that
+# someone played it through. startsOnly also covers tests too short to show real play.
+# Left out: copies marked not-ours, launch failures from Steam sign-in or JIT, cut logs, and short
+# clean tests where the game already has a better result. Steam ids: name matched exactly in the
+# public Steam app list, or found in our logs/pages; no id = title key only.
+steam:221380,title:age of empires ii hd | Age of Empires II HD | unknown | runsWell | public 0.1.0 | About 45-50 FPS | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+steam:266840,title:age of mythology: extended edition | Age of Mythology: Extended Edition | unknown | runsWell | public 0.1.3 | About 50 FPS, 40 with many units | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:563560,title:alien swarm: reactive drop | Alien Swarm: Reactive Drop | iPhone | runsWithProblems | public 0.1.3 | Plays, but at a very low frame rate on an older iPhone | games/README.md status table (player or the maintainer result) | - | -
+steam:214490,title:alien: isolation | Alien: Isolation | unknown | runsWell | public 0.1.3 | 60 FPS at full graphics | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:3730,title:aliens versus predator classic 2000 | Aliens versus Predator Classic 2000 | iPad | runsWell | public 0.1.0 | Works | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+steam:673130,title:amid evil | Amid Evil | unknown | runsWell | public 0.1.3 | 25-60 FPS depending on settings | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:1158370,title:aragami 2 | Aragami 2 | unknown | runsWell | public 0.1.3 | Works | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:15100,title:assassin's creed | Assassin's Creed | unknown | runsWithProblems | public 0.1.3 | Plays, 15-60 FPS depending on the place | games/README.md status table (player or the maintainer result) | - | -
+steam:209000,title:batman: arkham origins | Batman: Arkham Origins | unknown | runsWithProblems | public 0.1.0 | Runs at top settings; one DirectX 11 option shows black patches and PhysX is slow | games/README.md status table (player or the maintainer result) | - | -
+steam:451020,title:battle chasers: nightwar | Battle Chasers: Nightwar | unknown | runsWell | public 0.1.3 | Works | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:238460,title:battleblock theater | BattleBlock Theater | iPhone | runsWell | public 0.1.3 | 60 FPS | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+title:bio menace | Bio Menace | iPad | runsWell | public 0.1.0 | Plays | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+title:borderlands | Borderlands | unknown | runsWithProblems | public 0.1.0 | First few minutes played at 10-15 FPS | games/README.md status table (player or the maintainer result) | - | -
+steam:499180 | Braid, Anniversary Edition | unknown | runsWell | public 0.1.3 | Plays at 30 FPS | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:552100,title:brick rigs | Brick Rigs | unknown | runsWell | public 0.1.2 | 60 FPS; workshop pictures are missing | games/README.md status table (player or the maintainer result) | public 0.1.2 | -
+steam:10090,title:call of duty: world at war | Call of Duty: World at War | unknown | runsWithProblems | public 0.1.3 | Zombies loaded and played after a failed first start; no controller | games/README.md status table (player or the maintainer result) | - | -
+steam:204360,title:castle crashers | Castle Crashers | unknown | runsWell | public 0.1.0 | About 40 FPS in play | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+steam:1608070,title:crisis core -final fantasy vii- reunion | CRISIS CORE -FINAL FANTASY VII- REUNION | unknown | runsWell | public 0.1.3 | 30 FPS on high settings, 45-60 on low | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:588650,title:dead cells | Dead Cells | unknown | runsWell | public 0.1.1 | Steady 60 FPS | games/README.md status table (player or the maintainer result) | public 0.1.1 | -
+steam:329050,title:devil may cry 4 special edition | Devil May Cry 4 Special Edition | unknown | runsWithProblems | public 0.1.3 | About 50 FPS, dropping to 20 in big fights | games/README.md status table (player or the maintainer result) | - | -
+title:dirt 4 | DiRT 4 | unknown | runsWithProblems | public 0.1.3 | 30 FPS on the lowest settings; needs extra files to start | games/README.md status table (player or the maintainer result) | - | -
+steam:541670,title:disney infinity 3.0: gold edition | Disney Infinity 3.0: Gold Edition | iPhone | runsWell | public 0.1.3 | 25-40 FPS | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:216260,title:don bradman cricket 14 | Don Bradman Cricket 14 | iPhone | runsWell | public 0.1.0 | 25-30 FPS | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+steam:1120810,title:eastern exorcist | Eastern Exorcist | unknown | runsWell | public 0.1.3 | Works | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:19900,title:far cry 2 | Far Cry 2 | unknown | runsWell | public 0.1.0 | 30-35 FPS on medium settings | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+steam:220240,title:far cry 3 | Far Cry 3 | unknown | runsWell | public 0.1.0 | Fully playable, about 30 FPS in the intro | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+steam:609320,title:far: lone sails | FAR: Lone Sails | unknown | runsWell | public 0.1.3 | Plays without major problems | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+title:final fantasy xiv dawntrail benchmark | FINAL FANTASY XIV Dawntrail Benchmark | unknown | runsWell | public 0.1.1 | The benchmark runs with no major problems | games/README.md status table (player or the maintainer result) | public 0.1.1 | -
+steam:240720,title:getting over it with bennett foddy | Getting Over It with Bennett Foddy | unknown | runsWithProblems | public 0.1.3 | Worked at first, then stopped starting | games/README.md status table (player or the maintainer result) | - | -
+title:grand theft auto: san andreas | Grand Theft Auto: San Andreas | unknown | runsWithProblems | public 0.1.3 | Plays, but textures turn purple | games/README.md status table (player or the maintainer result) | - | -
+title:grid autosport | GRID Autosport | unknown | runsWell | public 0.1.3 | About 40 FPS on Ultra; loading can take 2-3 min | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:1145360,title:hades | Hades | unknown | runsWell | public 0.1.0 | Almost always 60 FPS; first section played | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+steam:70,title:half-life | Half-Life | iPhone | runsWell | public 0.1.0 | Works | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+title:harvester | Harvester | unknown | runsWell | public 0.1.3 | Played 10 min; cut-scenes and dialogue work | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:1796470,title:haste | Haste | unknown | runsWithProblems | public 0.1.3 | Plays; the controller did not work | games/README.md status table (player or the maintainer result) | - | -
+steam:1321680,title:hello neighbor 2 | Hello Neighbor 2 | unknown | runsWithProblems | public 0.1.3 | Plays, with some graphical bugs | games/README.md status table (player or the maintainer result) | - | -
+steam:4172730,title:joker on the spring | Joker on the Spring | unknown | runsWell | public 0.1.3 | Plays without major problems | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:220200,title:kerbal space program | Kerbal Space Program | iPad | runsWell | public 0.1.3 | 60 FPS in the menu, about 40 elsewhere | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:21000,title:lego batman | LEGO Batman | unknown | runsWell | public 0.1.3 | 40-50 FPS | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:249130,title:lego marvel super heroes | LEGO MARVEL Super Heroes | unknown | runsWell | public 0.1.3 | 50-60 FPS | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:1460490,title:majikoi! love me seriously! | Majikoi! Love Me Seriously! | unknown | runsWell | public 0.1.0 | Stable; the font looks slightly wrong | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+steam:473950,title:manifold garden | Manifold Garden | unknown | runsWithProblems | public 0.1.3 | Plays, but sometimes crashes when memory runs out | games/README.md status table (player or the maintainer result) | - | -
+steam:204100,title:max payne 3 | Max Payne 3 | iPad | runsWell | public 0.1.0 | 120 FPS | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+steam:363440,title:mega man legacy collection | Mega Man Legacy Collection | unknown | runsWell | public 0.1.0 | Works in a short test | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+steam:287390,title:metro: last light redux | Metro: Last Light Redux | unknown | runsWell | public 0.1.3 | 45-60 FPS with slight stutters | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:2527500,title:miside | MiSide | unknown | runsWithProblems | public 0.1.3 | Plays at 10-15 FPS | games/README.md status table (player or the maintainer result) | - | -
+steam:1110910,title:mortal shell | Mortal Shell | unknown | runsWell | public 0.1.0 | 40-60 FPS on low settings | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+steam:1809540,title:nine sols | Nine Sols | unknown | runsWell | public 0.1.3 | Works flawlessly | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:3510740,title:normal golf game | Normal Golf Game | unknown | runsWithProblems | public 0.1.3 | Playable at about 16-24 FPS | games/README.md status table (player or the maintainer result) | - | -
+steam:753640,title:outer wilds | Outer Wilds | unknown | runsWithProblems | public 0.1.3 | Plays, but at 20 FPS or less on the lowest settings | games/README.md status table (player or the maintainer result) | - | -
+steam:1458140,title:pacific drive | Pacific Drive | unknown | runsWell | public 0.1.3 | Plays | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:739630,title:phasmophobia | Phasmophobia | unknown | runsWell | public 0.1.3 | About 40 FPS on medium settings | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:3897800,title:poker night at the inventory | Poker Night at the Inventory | unknown | runsWell | public 0.1.3 | Steady 60 FPS on low graphics | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:10150,title:prototype | Prototype | unknown | runsWell | public 0.1.0 | Steady 60 FPS with reduced-precision x87 on | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+steam:115320,title:prototype 2 | Prototype 2 | unknown | runsWell | public 0.1.1 | Runs smoothly, with drops in busy scenes | games/README.md status table (player or the maintainer result) | public 0.1.1 | -
+steam:312520,title:rain world | Rain World | unknown | runsWell | public 0.1.3 | Steady 120 FPS | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:1546860,title:saiko no sutoka | Saiko no Sutoka | unknown | runsWell | public 0.1.2 | Steady 30 FPS | games/README.md status table (player or the maintainer result) | public 0.1.2 | -
+steam:764300,title:shantae: half-genie hero ultimate edition | Shantae: Half-Genie Hero Ultimate Edition | iPhone | runsWell | public 0.1.3 | 40-60 FPS, with drops to 20 | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:3722330,title:shift at midnight | Shift At Midnight | iPhone | runsWithProblems | public 0.1.3 | About 10-17 FPS with stutters | games/README.md status table (player or the maintainer result) | - | -
+steam:1147560,title:skul: the hero slayer | Skul: The Hero Slayer | unknown | runsWell | public 0.1.3 | Works | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:307690,title:sleeping dogs: definitive edition | Sleeping Dogs: Definitive Edition | unknown | runsWell | public 0.1.0 | About 45 FPS on low settings | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+steam:433340,title:slime rancher | Slime Rancher | unknown | runsWithProblems | public 0.1.3 | 20-30 FPS at 720p | games/README.md status table (player or the maintainer result) | - | -
+steam:584400,title:sonic mania | Sonic Mania | unknown | runsWell | public 0.1.3 | 60 FPS | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:203650,title:sonic the hedgehog 4: episode ii | Sonic the Hedgehog 4: Episode II | iPhone | runsWell | public 0.1.0 | Plays without problems | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+steam:32370,title:star wars: knights of the old republic | STAR WARS: Knights of the Old Republic | unknown | runsWell | public 0.1.3 | Works after adding game files and settings by hand | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:2318570,title:super crane bug | Super Crane Bug | unknown | runsWell | public 0.1.3 | Plays | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:221640,title:super hexagon | Super Hexagon | unknown | runsWell | public 0.1.3 | Steady 60 FPS, with a slight sound problem | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:732430,title:superflight | Superflight | unknown | runsWell | public 0.1.3 | Plays | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:581630,title:sword with sauce | Sword With Sauce | unknown | runsWell | public 0.1.1 | 30-50 FPS on medium | games/README.md status table (player or the maintainer result) | public 0.1.1 | -
+title:system shock 2 | System Shock 2 | unknown | runsWell | public 0.1.3 | About 40 FPS or more at 800 x 600 | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:1703340,title:the stanley parable: ultra deluxe | The Stanley Parable: Ultra Deluxe | unknown | runsWell | public 0.1.3 | Plays without major problems | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:20900,title:the witcher: enhanced edition | The Witcher: Enhanced Edition | unknown | runsWell | build 64 | Works after adding registry settings by hand (GOG copy) | games/README.md status table (the maintainer result) | build 64 | -
+steam:250320,title:the wolf among us | The Wolf Among Us | unknown | runsWell | public 0.1.3 | Runs without problems | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+title:touhou 6: the embodiment of scarlet devil | Touhou 6: The Embodiment of Scarlet Devil | unknown | runsWell | public 0.1.0 | Steady 60 FPS | games/README.md status table (player or the maintainer result) | public 0.1.0 | -
+steam:553420,title:tunic | TUNIC | unknown | runsWithProblems | public 0.1.3 | About 30 FPS in light scenes, 20 in heavy ones | games/README.md status table (player or the maintainer result) | - | -
+steam:1147860,title:ufo 50 | UFO 50 | iPhone | runsWell | public 0.1.3 | Works once one Windows file is added | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:45760,title:ultra street fighter iv | Ultra Street Fighter IV | unknown | runsWell | public 0.1.1 | Plays perfectly | games/README.md status table (player or the maintainer result) | public 0.1.1 | -
+steam:1382070,title:viewfinder | Viewfinder | unknown | runsWell | public 0.1.3 | 60 FPS at 1080p | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:70300,title:vvvvvv | VVVVVV | unknown | runsWell | public 0.1.3 | Steady 60 FPS; the controller did not work | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:1296830,title:warm snow | Warm Snow | unknown | runsWell | public 0.1.3 | Works | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:1527950,title:wartales | Wartales | unknown | runsWell | public 0.1.3 | 40-50 FPS on low graphics; controller works | games/README.md status table (player or the maintainer result) | public 0.1.3 | -
+steam:2163330,title:yet another zombie survivors | Yet Another Zombie Survivors | unknown | runsWell | public 0.1.1 | About 32 FPS | games/README.md status table (player or the maintainer result) | public 0.1.1 | -
+steam:253230,title:a hat in time | A Hat in Time | unknown | runsWell | public 0.2.0 | Plays at about 30 FPS on the lowest graphics | games/README.md status table (player or the maintainer result) | public 0.2.0 | -
+steam:1055540,title:a short hike | A Short Hike | unknown | runsWell | public 0.2.0 | Steady 60 FPS, controller works | games/README.md status table (player or the maintainer result) | public 0.2.0 | -
+steam:502500,title:ace combat 7: skies unknown | Ace Combat 7: Skies Unknown | unknown | runsWell | public 0.2.0 | Campaign missions load and play | games/README.md status table (player or the maintainer result) | public 0.2.0 | -
+title:assassin's creed iii | Assassin's Creed III | unknown | runsWithProblems | public 0.2.0 | Plays, with control problems | games/README.md status table (player or the maintainer result) | - | -
+steam:361420,title:astroneer | Astroneer | unknown | runsWell | public 0.2.0 | About 25 FPS on Low; controller and touch work | games/README.md status table (player or the maintainer result) | public 0.2.0 | -
+steam:1086940,title:baldur's gate 3 | Baldur's Gate 3 | unknown | runsWithProblems | public 0.2.0 | Starts with its DirectX 11 program; 20-40 FPS that drops after about 10 min | games/README.md status table (player or the maintainer result) | - | -
+steam:1942280,title:brotato | Brotato | unknown | runsWell | public 0.2.0 | Plays | games/README.md status table (player or the maintainer result) | public 0.2.0 | -
+steam:202970,steam:212910,title:call of duty: black ops ii | Call of Duty: Black Ops II | iPad | runsWithProblems | public 0.2.0 | Works, at a low frame rate | games/README.md status table (player or the maintainer result) | - | -
+steam:224760,title:fez | FEZ | unknown | runsWithProblems | public 0.2.0 | Steady 60 FPS, with some missing graphics | games/README.md status table (player or the maintainer result) | - | -
+steam:2142790,title:fields of mistria | Fields of Mistria | unknown | runsWell | public 0.2.0 | Steady 60 FPS; sound, controller and touch work | games/README.md status table (player or the maintainer result) | public 0.2.0 | -
+steam:459220,title:halo wars: definitive edition | Halo Wars: Definitive Edition | iPhone | runsWell | public 0.2.0 | 50-60 FPS on default settings | games/README.md status table (player or the maintainer result) | public 0.2.0 | -
+steam:1092790,title:inscryption | Inscryption | unknown | runsWell | public 0.2.0 | Runs smoothly | games/README.md status table (player or the maintainer result) | public 0.2.0 | -
+steam:21000,title:lego batman | LEGO Batman | iPhone | doesntRun | public 0.2.0 | Would not open (it did on older versions) | games/README.md status table (player or the maintainer result) | - | -
+steam:335670,title:lisa: the painful - definitive edition | LISA: The Painful - Definitive Edition | unknown | runsWell | public 0.2.0 | Runs with no changes | games/README.md status table (player or the maintainer result) | public 0.2.0 | -
+steam:686060,title:mewgenics | Mewgenics | unknown | runsWithProblems | public 0.2.0 | Plays; black-square textures needed a fix line | games/README.md status table (player or the maintainer result) | - | -
+steam:238320,title:outlast | Outlast | unknown | runsWell | public 0.2.0 | Works | games/README.md status table (player or the maintainer result) | public 0.2.0 | -
+steam:2161700,title:persona 3 reload | Persona 3 Reload | unknown | runsWithFixes | public 0.2.0 | Works with fix lines, 27-40 FPS | games/README.md status table (player or the maintainer result) | public 0.2.0 | -
+steam:2059170,title:quasimorph | Quasimorph | unknown | runsWell | public 0.2.0 | Plays well | games/README.md status table (player or the maintainer result) | public 0.2.0 | -
+steam:648800,title:raft | Raft | unknown | runsWithProblems | public 0.2.0 | Plays, but memory can run out while the world is made | games/README.md status table (player or the maintainer result) | - | -
+steam:3748520,title:sprawl zero | Sprawl Zero | iPhone | runsWithProblems | public 0.2.0 | About 20-40 FPS on medium settings | games/README.md status table (player or the maintainer result) | - | -
+steam:1332010,title:stray | Stray | iPhone | runsWell | public 0.2.0 | Plays | games/README.md status table (player or the maintainer result) | public 0.2.0 | -
+steam:1229490,title:ultrakill | ULTRAKILL | unknown | runsWell | public 0.2.0 | 60 FPS at 720p | games/README.md status table (player or the maintainer result) | public 0.2.0 | -
+steam:391540 | Undertale | iPhone | runsWell | public 0.2.0 | Works with the increased memory limit on | games/README.md status table (player or the maintainer result) | public 0.2.0 | -
+steam:2172010,title:until dawn | Until Dawn | unknown | runsWithProblems | public 0.2.0 | Runs at 20-30 FPS on any settings | games/README.md status table (player or the maintainer result) | - | -
+steam:2141730,title:backrooms: escape together | Backrooms: Escape Together | iPhone | doesntRun | Wave 13 | Crashes right after start | games/README.md status table (player or the maintainer result) | - | -
+steam:960090,title:bloons td 6 | Bloons TD 6 | unknown | startsOnly | Wave 13 | Opens; play not recorded | games/README.md status table (player or the maintainer result) | - | -
+steam:3404260,title:dead as disco | Dead as Disco | unknown | runsWell | Wave 13 | Plays | games/README.md status table (player or the maintainer result) | Wave 13 | -
+steam:405640,title:pony island | Pony Island | unknown | runsWell | Wave 13 | Works with one fix line | games/README.md status table (player or the maintainer result) | Wave 13 | -
+steam:2709570,title:supermarket together | Supermarket Together | unknown | runsWell | Wave 13 | Runs perfectly fine | games/README.md status table (player or the maintainer result) | Wave 13 | -
+steam:2379780,title:balatro | Balatro | unknown | runsWell | Test 6 | Runs smoothly | games/README.md status table (player or the maintainer result) | Test 6 | -
+steam:247080,title:crypt of the necrodancer | Crypt of the NecroDancer | unknown | runsWell | Test 6 | Steady 60 FPS | games/README.md status table (player or the maintainer result) | Test 6 | -
+steam:268910,title:cuphead | Cuphead | unknown | runsWell | Test 6 | Plays | games/README.md status table (player or the maintainer result) | Test 6 | -
+steam:1123770,title:curse of the dead gods | Curse of the Dead Gods | unknown | runsWell | Test 6 | Steady 60 FPS | games/README.md status table (player or the maintainer result) | Test 6 | -
+steam:632470,title:disco elysium | Disco Elysium | unknown | runsWithProblems | Test 6 | 60 FPS indoors, 30 outdoors; uses over 8 GB of memory and crashes | games/README.md status table (player or the maintainer result) | - | -
+steam:1875580,title:mina the hollower | Mina the Hollower | unknown | runsWell | Test 6 | Works; the controller is a bit unreliable | games/README.md status table (player or the maintainer result) | Test 6 | -
+steam:1071870,title:biped | Biped | unknown | runsWell | Test 7 | Tutorial played with 2 players, 40-60 FPS | games/README.md status table (player or the maintainer result) | Test 7 | -
+steam:3809440,title:cheese rolling | Cheese Rolling | unknown | runsWithProblems | Test 7 | Runs at a very low frame rate | games/README.md status table (player or the maintainer result) | - | -
+steam:360740,title:downwell | Downwell | unknown | runsWell | Test 7 | Easy 60 FPS; controller and sound work | games/README.md status table (player or the maintainer result) | Test 7 | -
+steam:394510,title:helldivers | Helldivers | unknown | runsWell | Test 7 | Works with OpenGL | games/README.md status table (player or the maintainer result) | Test 7 | -
+steam:1876590,title:i am your beast | I Am Your Beast | unknown | runsWithProblems | Test 7 | Playable at a very low frame rate; the controller did not work | games/README.md status table (player or the maintainer result) | - | -
+steam:1533420,title:neon white | Neon White | unknown | runsWell | Test 7 | About 30 FPS in 3D areas; no sound problems | games/README.md status table (player or the maintainer result) | Test 7 | -
+steam:880940,title:pummel party | Pummel Party | unknown | runsWell | Test 7 | 30-40 FPS with up to 4 local players | games/README.md status table (player or the maintainer result) | Test 7 | -
+steam:213670,title:south park: the stick of truth | South Park: The Stick of Truth | unknown | runsWell | Test 7 | Runs really well; controller and saves work | games/README.md status table (player or the maintainer result) | Test 7 | -
+steam:674940,title:stick fight: the game | Stick Fight: The Game | unknown | runsWell | Test 7 | 25-40 FPS with 4 local players | games/README.md status table (player or the maintainer result) | Test 7 | -
+steam:13570,title:tom clancy's splinter cell: chaos theory | Tom Clancy's Splinter Cell: Chaos Theory | unknown | runsWell | Test 7 | Plays after removing some game files and adding a fix line | games/README.md status table (player or the maintainer result) | Test 7 | -
+steam:2168680,title:nuclear option | Nuclear Option | unknown | runsWell | Test 18 | 30+ FPS in single player on low graphics | games/README.md status table (player or the maintainer result) | Test 18 | -
+steam:3259780,title:final fantasy resonance | FINAL FANTASY RESONANCE | unknown | runsWithProblems | 0.2.23 | Worked on some starts, not on others | games/README.md status table (player or the maintainer result) | - | -
+steam:8190 | Just Cause 2 | unknown | runsWithFixes | 0.2.23 | Works with its recommended settings | games/README.md status table (the maintainer result) | 0.2.23 | -
+steam:2990,title:flatout 2 | FlatOut 2 | iPad | runsWithProblems | 0.2.26 | Works after replacing one game file | games/README.md status table (player or the maintainer result) | - | -
+steam:322500,title:superhot | SUPERHOT | unknown | runsWithProblems | 0.2.26 | Plays; crashes on the first start | games/README.md status table (player or the maintainer result) | - | -
+steam:1100150,title:touhou 11: subterranean animism | Touhou 11: Subterranean Animism | iPhone | runsWell | 0.2.29 | Runs perfectly with the Japanese locale on | games/README.md status table (player or the maintainer result) | 0.2.29 | -
+steam:1196590 | Resident Evil Village | iPhone | runsWithFixes | 0.2.70 | The prologue played to its end | games/README.md status table (the maintainer result) | 0.2.70 | -
+steam:251570 | 7 Days to Die | iPad | runsWithProblems | 0.2.101 | Works only with Start with = Madeira Dock, Steam starts = 7DaysToDie.exe and pool-split = 1 | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:945360,title:among us | Among Us | iPad | startsOnly | 0.2.101 | Reached its terms screen (not accepted) | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:35140,title:batman: arkham asylum goty edition | Batman: Arkham Asylum GOTY Edition | iPad | startsOnly | 0.2.101 | Reached its saved game list | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:346010,title:besiege | Besiege | iPad | startsOnly | 0.2.101 | Reached the main menu | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:311210 | Call of Duty: Black Ops III | iPad | doesntRun | 0.2.101 | Never opened a window | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:548430 | Deep Rock Galactic | iPad | doesntRun | 0.2.101 | Did not reach the menu (worked on 0.2.45) | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:1245620,title:elden ring | ELDEN RING | iPad | doesntRun | 0.2.101 | Gets past anti-cheat (Dock start), then black screen with music | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:4000,title:garry's mod | Garry's Mod | iPad | runsWithProblems | 0.2.101 | Main menu unusable; single player via console and multiplayer work | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:962130 | Grounded | iPad | doesntRun | 0.2.101 | Stops at a Visual C++ runtime box | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:70,title:half-life | Half-Life | iPad | doesntRun | 0.2.101 | Did not start on any try (a Steam start error) | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:220,title:half-life 2 | Half-Life 2 | iPad | runsWell | 0.2.101 | Plays at about 77 fps | iPad sweep 0.2.101, Nov 25-26 2026 | 0.2.101 | -
+steam:728880,title:overcooked! 2 | Overcooked! 2 | iPad | startsOnly | 0.2.101 | Reached its menu or further | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:3241660,title:r.e.p.o. | R.E.P.O. | iPad | doesntRun | 0.2.101 | Flat colour screen | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:648800,title:raft | Raft | iPad | doesntRun | 0.2.101 | Crashes about 30 s in (reached the menu on 0.2.100) | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:312520,title:rain world | Rain World | iPad | doesntRun | 0.2.101 | Did not start (a Steam start error); worked on 0.2.97 | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:304240,title:resident evil (hd) | Resident Evil (HD) | iPad | startsOnly | 0.2.101 | Reached its menu or further | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:21690,title:resident evil 5 | Resident Evil 5 | iPad | startsOnly | 0.2.101 | Reached its menu or further | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:294100 | RimWorld | iPad | runsWithProblems | 0.2.101 | Menu text is blank unless an Arial-named font is added; a fix is in 0.2.180 (env.MADEIRA_ARIAL_FONT = 1), not retested | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:1332010,title:stray | Stray | iPad | doesntRun | 0.2.101 | Stopped at a Visual C++ runtime box | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+title:the planet crafter | The Planet Crafter | iPad | startsOnly | 0.2.101 | Reached its menu or further (GOG copy) | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+steam:1206560,title:worldbox - god simulator | WorldBox - God Simulator | iPad | startsOnly | 0.2.101 | Reached its menu or further | iPad sweep 0.2.101, Nov 25-26 2026 | - | -
+title:brown dust ii | Brown Dust II | iPad | runsWell | 0.2.180 | Ran 2.5 min, usually 60 FPS (from the run's log) | tools/regress-check/cache/runs.json (run log) | 0.2.180 | -
+steam:377160,title:fallout 4 | Fallout 4 | iPad | runsWithProblems | 0.2.180 | Ran 3 min at 60 FPS once; crashed at start in another test | tools/regress-check/cache/runs.json (run log) | - | -
+steam:1259790,title:puyo puyo tetris 2 | Puyo Puyo Tetris 2 | iPhone | startsOnly | 0.2.180 | Drew at about 59 FPS, then memory was almost full and the record ends | daily/2026-12-22/results.tsv | - | -
+title:satisfactory | Satisfactory (Epic) | iPhone | runsWithFixes | 0.2.180 | Epic copy runs (343 s until closed by the player) | project notes, Nov 27 2026 (0.2.180 result) | 0.2.180 | -
+steam:1962700 | Subnautica 2 | iPad | runsWithProblems | 0.2.180 | Ran 16 min, but slowly: about 13 FPS | tools/regress-check/cache/runs.json (run log) | - | -
+steam:377160,title:fallout 4 | Fallout 4 | unknown | runsWell | 0.2.181 | Runs past the menu, with maybe a small stutter now and then | games/README.md status table (the maintainer result) | 0.2.181 | -
+steam:3241660,title:r.e.p.o. | R.E.P.O. | unknown | runsWell | 0.2.181 | In game at 60 FPS | games/README.md status table (the maintainer result) | 0.2.181 | -
+steam:1868140,title:dave the diver | Dave the Diver | iPad | runsWell | 0.2.183 | Ran 6.5 min, usually 60 FPS (from the run's log) | tools/regress-check/cache/runs.json (run log) | 0.2.183 | -
+steam:730,title:counter-strike 2 | Counter-Strike 2 | iPad | runsWithProblems | 0.2.184 | Ran 3 min at 60 FPS on 0.2.183; crashed after about half a minute on 0.2.184 | tools/regress-check/cache/runs.json (run log) | - | -
+steam:976730,title:halo: the master chief collection | Halo: The Master Chief Collection | iPad | runsWell | 0.2.184 | Halo: Reach gameplay at 51-60 FPS | games/README.md status table (the maintainer result) | 0.2.184 | -
+steam:1030300 | Hollow Knight: Silksong | iPad | runsWell | 0.2.184 | Ran 6.5 min, usually 240 FPS (from the run's log) | tools/regress-check/cache/runs.json (run log) | 0.2.184 | -
+steam:3405340,title:megabonk | Megabonk | iPad | runsWell | 0.2.184 | Forest run played | games/README.md status table (the maintainer result) | 0.2.184 | -
+steam:108600,title:project zomboid | Project Zomboid | iPad | runsWithProblems | 0.2.184 | Ran 5 min at 60 FPS, then crashed | tools/regress-check/cache/runs.json (run log) | - | -
+steam:413150,title:stardew valley | Stardew Valley | iPhone | runsWell | 0.2.201 | Ran 2.5 min, usually 60 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.201 | -
+steam:1239080 | Door Kickers 2 | iPad | runsWithProblems | 0.2.203 | Ran over 30 min at 60 FPS, then crashed | daily/2026-12-22/results.tsv | - | -
+steam:787860,title:farming simulator 19 | Farming Simulator 19 | iPhone | doesntRun | 0.2.203 | Closed by itself after 2 s | daily/2026-12-20/results.tsv | - | -
+steam:6060,title:star wars battlefront ii (2005) | STAR WARS Battlefront II (2005) | iPhone | runsWithProblems | 0.2.203 | Ran 3.5 min at about 20 FPS; faster (60-80 FPS) on 0.2.180 and 0.2.182 | tools/regress-check/cache/runs.json (run log) | - | -
+steam:1030300 | Hollow Knight: Silksong | iPhone | runsWell | 0.2.204 | In game, about 170 FPS; the opening video plays | games/README.md status table (the maintainer result) | 0.2.204 | -
+steam:3764200,title:resident evil requiem | Resident Evil Requiem | iPhone | runsWithProblems | 0.2.205 | Drew frames for over a minute at about 27 FPS; crashed in other tests | tools/regress-check/cache/runs.json (run log) | - | -
+steam:1962700 | Subnautica 2 | iPhone | startsOnly | 0.2.205 | Drew for 20 s, then crashed | tools/regress-check/cache/runs.json (run log) | - | -
+steam:20920,title:the witcher 2: assassins of kings enhanced edition | The Witcher 2: Assassins of Kings Enhanced Edition | iPad | doesntRun | 0.2.209 | Could not load on this iPad's memory map | daily/2026-12-19/results.tsv | - | -
+steam:4249150,title:breath of fire iv | Breath of Fire IV | iPhone | doesntRun | 0.2.215 | Could not load on this iPhone's memory map | daily/2026-12-22/results.tsv | - | -
+steam:1515950,title:capcom arcade stadium | Capcom Arcade Stadium | unknown | doesntRun | 0.2.215 | Crashed before its window opened | daily/2026-12-20/results.tsv | - | -
+steam:2215200,title:lego batman: legacy of the dark knight | LEGO Batman: Legacy of the Dark Knight | iPhone | doesntRun | 0.2.215 | Its program needs a fixed load address and could not load | daily/2026-12-19/results.tsv | - | -
+steam:1893810,title:solium infernum | Solium Infernum | iPhone | runsWell | 0.2.215 | Ran 2.5 min, usually 57 FPS (from the run's log) | tools/regress-check/cache/runs.json (run log) | 0.2.215 | -
+steam:3169520 | Warhammer 40,000: Space Marine - Master Crafted Edition | iPad | doesntRun | 0.2.215 | Crashed before its window opened | daily/2026-12-20/results.tsv | - | -
+steam:3717340,title:yakuza kiwami 2 | Yakuza Kiwami 2 | iPhone | doesntRun | 0.2.215 | Crashed at start | daily/2026-12-19/results.tsv | - | -
+steam:1671480,title:abriss - build to destroy | ABRISS - build to destroy | unknown | runsWell | 0.2.216 | Ran 4 min, usually 51 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.216 | -
+steam:42680,title:call of duty: modern warfare 3 (2011) | Call of Duty: Modern Warfare 3 (2011) | iPhone | runsWell | 0.2.216 | Ran 5.5 min, usually 60 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.216 | -
+steam:4380490,title:cat mail co. | Cat Mail Co. | unknown | startsOnly | 0.2.216 | Drew 12 s, then crashed | daily/2026-12-20/results.tsv | - | -
+steam:333640,title:caves of qud | Caves of Qud | iPhone | doesntRun | 0.2.216 | Crashed after 25 s | daily/2026-12-21/results.tsv | - | -
+steam:2281730,title:combat master | Combat Master | unknown | doesntRun | 0.2.216 | Never drew anything, then closed | daily/2026-12-20/results.tsv | - | -
+steam:1621690,title:core keeper | Core Keeper | unknown | runsWithProblems | 0.2.216 | Played briefly at about 29 FPS with long freezes, then crashed | daily/2026-12-20/results.tsv | - | -
+title:crazy taxi | Crazy Taxi | iPhone | runsWell | 0.2.216 | Ran 2.5 min, usually 60 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.216 | -
+steam:374320,title:dark souls iii | DARK SOULS III | unknown | runsWell | 0.2.216 | Ran 6 min, usually 44 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.216 | -
+steam:1490890,title:demon slayer -kimetsu no yaiba- the hinokami chronicles | Demon Slayer -Kimetsu no Yaiba- The Hinokami Chronicles | iPhone | doesntRun | 0.2.216 | Closed after its window opened: it ran out of room for its code | daily/2026-12-20/results.tsv | - | -
+steam:601150,title:devil may cry 5 | Devil May Cry 5 | unknown | startsOnly | 0.2.216 | Ran 40 s, usually 60 FPS (from the run's log) | daily/2026-12-20/results.tsv | - | -
+steam:1984270,title:digimon story time stranger | Digimon Story Time Stranger | iPhone | doesntRun | 0.2.216 | Stopped with a memory error at start; a fix is in 0.2.233, not retested | daily/2026-12-22/results.tsv | - | -
+steam:379720,title:doom (2016) | DOOM (2016) | unknown | doesntRun | 0.2.216 | Its OpenGL version stopped with an error at start | daily/2026-12-20/results.tsv | - | -
+steam:975370,title:dwarf fortress | Dwarf Fortress | unknown | startsOnly | 0.2.216 | Drew 19 s at about 50 FPS, then crashed | daily/2026-12-20/results.tsv | - | -
+steam:359870,title:final fantasy x/x-2 hd remaster | FINAL FANTASY X/X-2 HD Remaster | unknown | doesntRun | 0.2.216 | Its launcher worked; the game then drew nothing | daily/2026-12-20/results.tsv | - | -
+steam:292120,title:final fantasy xiii | FINAL FANTASY XIII | iPhone | doesntRun | 0.2.216 | Its launcher works; the game crashed. A fix is in 0.2.222, not retested | daily/2026-12-20/results.tsv | - | -
+title:fnaf world | FNaF World | iPhone | runsWell | 0.2.216 | Ran 2 min, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.216 | -
+steam:527230,title:for the king | For The King | unknown | runsWell | 0.2.216 | Ran 3 min, usually 60 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.216 | -
+steam:3240220,title:grand theft auto v enhanced | Grand Theft Auto V Enhanced | iPhone | doesntRun | 0.2.216 | Stopped in the Rockstar launcher setup | daily/2026-12-20/results.tsv | - | -
+steam:12110,title:grand theft auto: vice city | Grand Theft Auto: Vice City | iPhone | runsWithProblems | 0.2.216 | Drew 20 s at 60 FPS, then froze | daily/2026-12-20/results.tsv | - | -
+steam:394360,title:hearts of iron iv | Hearts of Iron IV | iPhone | runsWell | 0.2.216 | Ran 4 min, usually 30 FPS (from the run's log); with fix lines in its settings | daily/2026-12-21/results.tsv | 0.2.216 | -
+title:heavy rain demo | Heavy Rain Demo | iPhone | runsWithProblems | 0.2.216 | Ran 1.5 min at 56 FPS; several other starts failed | daily/2026-12-20/results.tsv | - | -
+steam:274170,title:hotline miami 2: wrong number | Hotline Miami 2: Wrong Number | iPad | doesntRun | 0.2.216 | Could not load on this iPad's memory map | daily/2026-12-20/results.tsv | - | -
+steam:32440,title:lego star wars: the complete saga | LEGO Star Wars: The Complete Saga | iPhone | runsWell | 0.2.216 | Ran 12 min, usually 60 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.216 | -
+steam:261180,title:lethal league | Lethal League | iPhone | runsWell | 0.2.216 | Ran 6 min, usually 60 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.216 | -
+steam:3405340,title:megabonk | Megabonk | iPhone | runsWell | 0.2.216 | Ran 11 min, usually 60 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.216 | -
+steam:686060,title:mewgenics | Mewgenics | iPhone | doesntRun | 0.2.216 | Crashed at start | daily/2026-12-20/results.tsv | - | -
+steam:675010,title:mudrunner | MudRunner | unknown | startsOnly | 0.2.216 | Drew 29 s at 60 FPS, then crashed | daily/2026-12-20/results.tsv | - | -
+title:need for speed: hot pursuit | Need for Speed: Hot Pursuit | iPad | startsOnly | 0.2.216 | Ran 44 s, usually 60 FPS (from the run's log) | daily/2026-12-20/results.tsv | - | -
+steam:524220,title:nier:automata | NieR:Automata | unknown | runsWell | 0.2.216 | Ran 21 min, usually 45 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.216 | -
+steam:3527290,title:peak | PEAK | iPhone | runsWithProblems | 0.2.216 | Ran 5.5 min at 36 FPS once; other starts failed | tools/regress-check/cache/runs.json (run log) | - | -
+steam:400,title:portal | Portal | iPhone | runsWell | 0.2.216 | Ran 2 min, usually 60 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.216 | -
+steam:620,title:portal 2 | Portal 2 | unknown | runsWell | 0.2.216 | Ran 15 min, usually 60 FPS (from the run's log); ended normally | tools/regress-check/cache/runs.json (run log) | 0.2.216 | -
+steam:1280770,title:redmatch 2 | Redmatch 2 | unknown | startsOnly | 0.2.216 | Drew 8 s, then closed itself | daily/2026-12-20/results.tsv | - | -
+steam:391220,title:rise of the tomb raider | Rise of the Tomb Raider | iPad | startsOnly | 0.2.216 | Ran at 60 FPS for about half a minute | daily/2026-12-22/results.tsv | - | -
+steam:252950,title:rocket league | Rocket League | iPad | runsWithProblems | 0.2.216 | Ran 2.5 min at 60 FPS once; many other starts failed | tools/regress-check/cache/runs.json (run log) | - | -
+steam:590830,title:s&box | s&box | iPhone | doesntRun | 0.2.216 | Crashed at start; a fix is in 0.2.229, not retested | daily/2026-12-22/results.tsv | - | -
+steam:4818880,title:sakura no uta -to dance over the cherry blossoms- | Sakura no Uta -To Dance Over the Cherry Blossoms- | iPad | startsOnly | 0.2.216 | Ran 72 s, usually 60 FPS (from the run's log) | daily/2026-12-20/results.tsv | - | -
+steam:3636770,title:servant of the lake | Servant of the Lake | unknown | startsOnly | 0.2.216 | Drew 9 s, then only the cursor showed | daily/2026-12-20/results.tsv | - | -
+steam:750920,title:shadow of the tomb raider | Shadow of the Tomb Raider | iPad | runsWithFixes | 0.2.216 | 40-60 FPS on the lowest settings with DirectX 12 off | daily/2026-12-20/results.tsv | 0.2.216 | -
+steam:1657630,title:slime rancher 2 | Slime Rancher 2 | iPhone | runsWithProblems | 0.2.216 | Ran nearly 4 min at 35 FPS once; closed at start in another test | daily/2026-12-22/results.tsv | - | -
+steam:207140,title:speedrunners | SpeedRunners | unknown | startsOnly | 0.2.216 | Ran 44 s, usually 60 FPS (from the run's log) | tools/regress-check/cache/runs.json (run log) | - | -
+steam:2508780,title:story of seasons: grand bazaar | STORY OF SEASONS: Grand Bazaar | iPhone | doesntRun | 0.2.216 | Crashed after its window opened | daily/2026-12-20/results.tsv | - | -
+steam:1778820,title:tekken 8 | TEKKEN 8 | iPad | doesntRun | 0.2.216 | Black screen | daily/2026-12-20/results.tsv | - | -
+steam:242760,title:the forest | The Forest | iPhone | runsWell | 0.2.216 | Ran 5.5 min, usually 28 FPS (from the run's log) | daily/2026-12-21/results.tsv | 0.2.216 | -
+steam:2133760,title:tiny bookshop | Tiny Bookshop | iPhone | runsWell | 0.2.216 | Ran 2 min, usually 60 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.216 | -
+steam:386940,title:ultimate chicken horse | Ultimate Chicken Horse | iPhone | startsOnly | 0.2.216 | Its window opened, but almost nothing was drawn and memory ran low | daily/2026-12-20/results.tsv | - | -
+steam:1229490,title:ultrakill | ULTRAKILL | iPhone | startsOnly | 0.2.216 | Ran about 20 s, then crashed | daily/2026-12-20/results.tsv | - | -
+title:waterpark simulator | Waterpark Simulator | iPhone | runsWell | 0.2.216 | Ran 2 min, usually 28 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.216 | -
+steam:612880,title:wolfenstein ii: the new colossus | Wolfenstein II: The New Colossus | iPad | doesntRun | 0.2.216 | Needs Vulkan, which was off | daily/2026-12-20/results.tsv | - | -
+steam:3717330,title:yakuza kiwami | Yakuza Kiwami | iPad | doesntRun | 0.2.216 | Its program needs a fixed load address and could not load | daily/2026-12-20/results.tsv | - | -
+steam:284160 | BeamNG.drive | iPhone | runsWithProblems | 0.2.221 | Ran over 4 min at 58 FPS on 0.2.190; crashed at start on 0.2.221 | tools/regress-check/cache/runs.json (run log) | - | -
+steam:209160,title:call of duty: ghosts | Call of Duty: Ghosts | iPad | runsWell | 0.2.221 | Ran 2.5 min, usually 60 FPS (from the run's log) | daily/2026-12-21/results.tsv | 0.2.221 | -
+steam:635260,title:carx drift racing online | CarX Drift Racing Online | iPhone | doesntRun | 0.2.221 | Stopped with a Steam error at start; a fix is in 0.2.231, not retested | daily/2026-12-22/results.tsv | - | -
+steam:1903340,title:clair obscur: expedition 33 | Clair Obscur: Expedition 33 | iPhone | startsOnly | 0.2.221 | Ran 47 s, usually 30 FPS (from the run's log) | daily/2026-12-21/results.tsv | - | -
+steam:730,title:counter-strike 2 | Counter-Strike 2 | iPhone | runsWithProblems | 0.2.221 | Ran 91 s, usually 44 FPS (from the run's log); memory almost full when the record ends | daily/2026-12-22/results.tsv | - | -
+title:crysis | Crysis | iPhone | startsOnly | 0.2.221 | Ran 53 s, usually 97 FPS (from the run's log) | daily/2026-12-20/results.tsv | - | -
+steam:1422450,title:deadlock | Deadlock | iPhone | startsOnly | 0.2.221 | Drew frames, then memory was almost full and the record ends | daily/2026-12-22/results.tsv | - | -
+steam:2280,title:doom + doom ii | DOOM + DOOM II | iPhone | runsWell | 0.2.221 | Ran 41 min, usually 60 FPS (from the run's log) | daily/2026-12-21/results.tsv | 0.2.221 | -
+steam:2506160,title:fears to fathom - ironbark lookout | Fears to Fathom - Ironbark Lookout | iPhone | startsOnly | 0.2.221 | Ran 62 s, usually 24 FPS (from the run's log) | daily/2026-12-21/results.tsv | - | -
+steam:12210,title:grand theft auto iv: the complete edition | Grand Theft Auto IV: The Complete Edition | iPhone | doesntRun | 0.2.221 | Stopped at an error in the Rockstar launcher | daily/2026-12-22/results.tsv | - | -
+steam:220,title:half-life 2 | Half-Life 2 | iPhone | runsWell | 0.2.221 | Ran 4 min, usually 43 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.221 | -
+steam:4001890,title:how to fish | How to Fish | iPhone | doesntRun | 0.2.221 | Crashed at start | daily/2026-12-21/results.tsv | - | -
+steam:1672970,title:minecraft dungeons | Minecraft Dungeons | iPhone | startsOnly | 0.2.221 | Ran 96 s, usually 30 FPS (from the run's log) | daily/2026-12-21/results.tsv | - | -
+steam:2929250,title:over the hill | Over the Hill | iPad | startsOnly | 0.2.221 | Ran at 60 FPS; the record is short | daily/2026-12-21/results.tsv | - | -
+steam:1458140,title:pacific drive | Pacific Drive | iPhone | runsWithProblems | 0.2.221 | Runs with DirectX 11, but slowly: about 19 FPS | daily/2026-12-22/results.tsv | - | -
+steam:1118200,title:people playground | People Playground | unknown | runsWell | 0.2.221 | Ran 2 min, usually 60 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.221 | -
+steam:3357650,title:pragmata | PRAGMATA | iPhone | doesntRun | 0.2.221 | Its window opened, but nothing was drawn; it ran out of room for its code | daily/2026-12-21/results.tsv | - | -
+steam:221040,title:resident evil 6 | Resident Evil 6 | iPhone | runsWell | 0.2.221 | Ran 12 min, usually 54 FPS (from the run's log) | daily/2026-12-21/results.tsv | 0.2.221 | -
+steam:632360 | Risk of Rain 2 | unknown | runsWell | 0.2.221 | Ran 5 min, usually 30 FPS (from the run's log) | daily/2026-12-20/results.tsv | 0.2.221 | -
+steam:1374490,title:runescape: dragonwilds | RuneScape: Dragonwilds | iPhone | runsWell | 0.2.221 | Ran 2.5 min, usually 33 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.221 | -
+steam:3164500,title:schedule i | Schedule I | iPhone | runsWell | 0.2.221 | Ran 6.5 min, usually 42 FPS (from the run's log) | daily/2026-12-21/results.tsv | 0.2.221 | -
+steam:41000,title:serious sam hd: the first encounter | Serious Sam HD: The First Encounter | unknown | runsWell | 0.2.221 | Ran 20 min, usually 33 FPS (from the run's log) | daily/2026-12-21/results.tsv | 0.2.221 | -
+steam:250760,title:shovel knight: treasure trove | Shovel Knight: Treasure Trove | iPhone | startsOnly | 0.2.221 | Ran 15 s, usually 60 FPS (from the run's log); ended normally | daily/2026-12-20/results.tsv | - | -
+steam:2513280,title:sonic x shadow generations | SONIC X SHADOW GENERATIONS | iPhone | doesntRun | 0.2.221 | Its program was too big to load | daily/2026-12-20/results.tsv | - | -
+steam:626690,title:sword art online: fatal bullet | Sword Art Online: Fatal Bullet | iPhone | doesntRun | 0.2.221 | Its window opened after 3 min, then it froze | daily/2026-12-21/results.tsv | - | -
+steam:2225070,title:trackmania | Trackmania | iPhone | doesntRun | 0.2.221 | Closed at start by Ubisoft's own check; a fix is in 0.2.231, not retested | daily/2026-12-22/results.tsv | - | -
+steam:11020,title:trackmania nations forever | TrackMania Nations Forever | iPhone | doesntRun | 0.2.221 | Crashed at start | daily/2026-12-21/results.tsv | - | -
+steam:230290,title:universe sandbox | Universe Sandbox | iPad | startsOnly | 0.2.221 | Drew 6 s, then closed | daily/2026-12-20/results.tsv | - | -
+steam:243470,title:watch_dogs | Watch_Dogs | iPhone | doesntRun | 0.2.221 | Closed at start by Ubisoft's own check; a fix is in 0.2.231, not retested | daily/2026-12-22/results.tsv | - | -
+title:yakuza 0 | Yakuza 0 | iPhone | runsWithProblems | 0.2.221 | Played about 54 min at 60 FPS, then froze | daily/2026-12-21/results.tsv | - | -
+steam:42700,title:call of duty: black ops | Call of Duty: Black Ops | iPhone | runsWell | 0.2.224 | Ran 3 min, usually 29 FPS (from the run's log) | daily/2026-12-21/results.tsv | 0.2.224 | -
+steam:202970,steam:212910,title:call of duty: black ops ii | Call of Duty: Black Ops II | iPhone | runsWell | 0.2.224 | Zombies ran about 8 min, usually 54 FPS (from the run's log) | daily/2026-12-21/results.tsv | 0.2.224 | -
+steam:548430 | Deep Rock Galactic | iPhone | runsWithProblems | 0.2.224 | Played 3.5 min on DirectX 11 on 0.2.45; on 0.2.224 a 4 GB iPhone ran out of memory at its window | daily/2026-12-21/results.tsv | - | -
+steam:2212330,title:your only move is hustle | Your Only Move Is HUSTLE | iPhone | runsWell | 0.2.224 | Ran 45 min, usually 30 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.224 | -
+steam:933110,title:age of empires iii: definitive edition | Age of Empires III: Definitive Edition | iPad | doesntRun | 0.2.225 | Ran out of memory space at start | daily/2026-12-21/results.tsv | - | -
+steam:1718570,title:astlibra revision | ASTLIBRA Revision | iPhone | runsWell | 0.2.225 | Ran 2 min, usually 60 FPS (from the run's log) | daily/2026-12-21/results.tsv | 0.2.225 | -
+steam:35140,title:batman: arkham asylum goty edition | Batman: Arkham Asylum GOTY Edition | iPhone | startsOnly | 0.2.225 | Ran 90 s, usually 30 FPS (from the run's log); ended normally | daily/2026-12-22/results.tsv | - | -
+steam:284160 | BeamNG.drive | iPad | runsWithProblems | 0.2.225 | Ran 19 min at 46 FPS on 0.2.203; stopped with a game error at start on 0.2.225 | daily/2026-12-22/results.tsv | - | -
+steam:1286560,title:brother!!! - hardcore platformer | BROTHER!!! - Hardcore Platformer | iPhone | startsOnly | 0.2.225 | Ran smoothly for about a minute | daily/2026-12-21/results.tsv | - | -
+title:chants of sennaar demo | Chants of Sennaar Demo | iPhone | startsOnly | 0.2.225 | Ran 96 s, usually 60 FPS (from the run's log); ended normally | daily/2026-12-21/results.tsv | - | -
+steam:1458100,title:cozy grove | Cozy Grove | iPad | doesntRun | 0.2.225 | Crashed before its window opened | daily/2026-12-21/results.tsv | - | -
+steam:1313140,title:cult of the lamb | Cult of the Lamb | iPhone | runsWell | 0.2.225 | Ran 3 min, usually 60 FPS (from the run's log) | daily/2026-12-21/results.tsv | 0.2.225 | -
+steam:1091500,title:cyberpunk 2077 | Cyberpunk 2077 | iPad | runsWithProblems | 0.2.225 | Played over 6 min on 0.2.184; on 0.2.225 it froze for 28 s, then ran at 25-38 FPS | daily/2026-12-22/results.tsv | - | -
+steam:1091500,title:cyberpunk 2077 | Cyberpunk 2077 | iPhone | doesntRun | 0.2.225 | Crashed at start: it ran out of room for its code | daily/2026-12-21/results.tsv | - | -
+steam:567640,title:danganronpa v3: killing harmony | Danganronpa V3: Killing Harmony | iPhone | doesntRun | 0.2.225 | Crashed 5 s in | daily/2026-12-21/results.tsv | - | -
+steam:2524850,title:denshattack! | Denshattack! | iPhone | startsOnly | 0.2.225 | Its window opened, then memory was almost full and the record ends | daily/2026-12-22/results.tsv | - | -
+steam:1004640,title:final fantasy tactics - the ivalice chronicles | FINAL FANTASY TACTICS - The Ivalice Chronicles | iPhone | doesntRun | 0.2.225 | Closed by itself in under a second | daily/2026-12-22/results.tsv | - | -
+steam:1920430,title:fumes | FUMES | iPhone | runsWell | 0.2.225 | Ran 16 min, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.225 | -
+steam:322170,title:geometry dash | Geometry Dash | iPhone | doesntRun | 0.2.225 | Closed before the game showed | daily/2026-12-21/results.tsv | - | -
+steam:396900,title:grip: combat racing | GRIP: Combat Racing | iPad | runsWithProblems | 0.2.225 | Ran 27 s at 60 FPS once and crashed in another test | daily/2026-12-21/results.tsv | - | -
+steam:550,title:left 4 dead 2 | Left 4 Dead 2 | iPhone | runsWell | 0.2.225 | Ran 3.5 min, usually 33 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.225 | -
+steam:3241760,title:mirai's midnight stream | Mirai's Midnight Stream | iPad | runsWell | 0.2.225 | Ran 12 min, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.225 | -
+steam:17410,title:mirror's edge | Mirror's Edge | iPhone | doesntRun | 0.2.225 | Did not start | daily/2026-12-21/results.tsv | - | -
+steam:481510,title:night in the woods | Night in the Woods | iPhone | runsWell | 0.2.225 | Ran 7.5 min, usually 60 FPS (from the run's log); ended normally | daily/2026-12-22/results.tsv | 0.2.225 | -
+title:nocturnal | Nocturnal | iPhone | runsWell | 0.2.225 | Ran 1.5 min, usually 60 FPS (from the run's log) | daily/2026-12-21/results.tsv | 0.2.225 | -
+steam:881100,title:noita | Noita | iPhone | startsOnly | 0.2.225 | Ran 48 s, usually 57 FPS (from the run's log) | daily/2026-12-22/results.tsv | - | -
+steam:1880620,title:once upon a katamari | Once Upon a KATAMARI | iPhone | runsWithProblems | 0.2.225 | Ran 4.5 min at 60 FPS; crashed after about 2 min in another test | daily/2026-12-22/results.tsv | - | -
+steam:1623730,title:palworld | Palworld | iPhone | startsOnly | 0.2.225 | Its window opened at 60 FPS; the record is only seconds long | daily/2026-12-22/results.tsv | - | -
+steam:3241660,title:r.e.p.o. | R.E.P.O. | iPhone | runsWell | 0.2.225 | Ran 5 min, usually 26 FPS (from the run's log) | daily/2026-12-21/results.tsv | 0.2.225 | -
+steam:253030,title:race the sun | Race The Sun | iPhone | runsWithProblems | 0.2.225 | Ran 46 s at 60 FPS, then closed with an error | daily/2026-12-21/results.tsv | - | -
+steam:2050650,title:resident evil 4 | Resident Evil 4 | iPhone | doesntRun | 0.2.225 | Stopped with a Direct3D error at start | daily/2026-12-21/results.tsv | - | -
+steam:294100 | RimWorld | iPhone | doesntRun | 0.2.225 | Crashed before anything was drawn | daily/2026-12-21/results.tsv | - | -
+steam:1368820,title:rollercoaster tycoon 3: complete edition | RollerCoaster Tycoon 3: Complete Edition | iPhone | runsWithProblems | 0.2.225 | Runs at about 25 FPS and freezes a lot | daily/2026-12-22/results.tsv | - | -
+steam:421120,title:samorost 3 | Samorost 3 | iPhone | doesntRun | 0.2.225 | Crashed at start (Epic copy) | daily/2026-12-22/results.tsv | - | -
+title:shin megami tensei v: vengeance demo | Shin Megami Tensei V: Vengeance Demo | iPhone | startsOnly | 0.2.225 | Ran 25 s, usually 59 FPS (from the run's log) | daily/2026-12-21/results.tsv | - | -
+steam:2868840,title:slay the spire 2 | Slay the Spire 2 | iPhone | runsWithFixes | 0.2.225 | Ran 5.5 min, usually 55 FPS (from the run's log); ended normally | daily/2026-12-22/results.tsv | 0.2.225 | -
+steam:1162750,title:songs of syx | Songs of Syx | iPhone | doesntRun | 0.2.225 | Its window opened, then it closed with an error | daily/2026-12-22/results.tsv | - | -
+steam:329440,title:sonic lost world | Sonic Lost World | iPhone | startsOnly | 0.2.225 | Ran at about 59 FPS for half a minute; controls work | daily/2026-12-21/results.tsv | - | -
+steam:1326470,title:sons of the forest | Sons Of The Forest | iPhone | runsWithProblems | 0.2.225 | Ran 85 s at 60 FPS, then memory ran low | daily/2026-12-22/results.tsv | - | -
+steam:413150,title:stardew valley | Stardew Valley | iPad | runsWithProblems | 0.2.225 | Ran at 60 FPS, then closed after about a minute; played fine on 0.2.184 | daily/2026-12-22/results.tsv | - | -
+steam:512900,title:streets of rogue | Streets of Rogue | iPhone | doesntRun | 0.2.225 | Ran out of memory space at start | daily/2026-12-22/results.tsv | - | -
+steam:250900,title:the binding of isaac: rebirth | The Binding of Isaac: Rebirth | iPhone | runsWell | 0.2.225 | Ran 40 min, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.225 | -
+steam:489830,title:the elder scrolls v: skyrim special edition | The Elder Scrolls V: Skyrim Special Edition | iPhone | runsWithProblems | 0.2.225 | Ran 8 min at 60 FPS on 0.2.216; did not start on 0.2.225 | daily/2026-12-21/results.tsv | - | -
+title:the planet crafter | The Planet Crafter | iPhone | startsOnly | 0.2.225 | Its window opened, but almost nothing was drawn | daily/2026-12-21/results.tsv | - | -
+steam:4704690,title:meccha chameleon | MECCHA CHAMELEON | iPhone | startsOnly | 0.2.227 | Its window opened but nothing was drawn before the player left | daily/2026-12-22/results.tsv | - | -
+steam:798510,title:super dragon ball heroes world mission | SUPER DRAGON BALL HEROES WORLD MISSION | iPhone | runsWell | 0.2.227 | Ran 8 min, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.227 | -
+steam:977950,title:a dance of fire and ice | A Dance of Fire and Ice | iPad | runsWell | 0.2.229 | Ran 2.5 min, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.229 | -
+steam:945360,title:among us | Among Us | iPad | startsOnly | 0.2.229 | Ran 72 s, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | - | -
+steam:655350,title:astro duel 2 | Astro Duel 2 | iPhone | runsWell | 0.2.229 | 60 FPS at all times, even in Low Power Mode | daily/2026-12-22/results.tsv | 0.2.229 | -
+steam:7670,title:bioshock | BioShock | unknown | doesntRun | 0.2.229 | Crashed at start | daily/2026-12-22/results.tsv | - | -
+steam:409710,title:bioshock remastered | BioShock Remastered | iPad | runsWell | 0.2.229 | Ran 4 min, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.229 | -
+steam:4576490,title:casualties: unknown | Casualties: Unknown | iPad | startsOnly | 0.2.229 | Ran 72 s, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | - | -
+steam:504230,title:celeste | Celeste | unknown | startsOnly | 0.2.229 | Ran 31 s, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | - | -
+steam:1313140,title:cult of the lamb | Cult of the Lamb | iPad | startsOnly | 0.2.229 | Drew 15 s, then crashed; a fix is in 0.2.231, not retested | daily/2026-12-22/results.tsv | - | -
+steam:1693980,title:dead space (2023) | Dead Space (2023) | iPhone | startsOnly | 0.2.229 | Draws frames, but the screen stays black | daily/2026-12-22/results.tsv | - | -
+steam:1222140 | Detroit: Become Human | iPad | doesntRun | 0.2.229 | Its window opened, but nothing was ever drawn | daily/2026-12-22/results.tsv | - | -
+steam:782330,title:doom eternal | DOOM Eternal | iPad | doesntRun | 0.2.229 | Its launcher crashed | daily/2026-12-22/results.tsv | - | -
+steam:1245620,title:elden ring | ELDEN RING | iPad | startsOnly | 0.2.229 | Ran 68 s, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | - | -
+steam:22380,title:fallout: new vegas | Fallout: New Vegas | iPhone | runsWithProblems | 0.2.229 | Played 4.5 min, then crashed | daily/2026-12-22/results.tsv | - | -
+steam:388090,title:five nights at freddy's 4 | Five Nights at Freddy's 4 | iPhone | doesntRun | 0.2.229 | Its window opened, but nothing was drawn for 5 min | daily/2026-12-22/results.tsv | - | -
+steam:4530370,title:football manager 27 | Football Manager 27 | iPad | runsWithProblems | 0.2.229 | Drew at 60 FPS, then crashed within a minute | daily/2026-12-22/results.tsv | - | -
+steam:851890,title:gal*gun 2 | Gal*Gun 2 | iPad | startsOnly | 0.2.229 | Ran at 60 FPS for about half a minute; controller works | daily/2026-12-22/results.tsv | - | -
+steam:1761390,title:hatsune miku: project diva mega mix+ | Hatsune Miku: Project DIVA Mega Mix+ | iPad | doesntRun | 0.2.229 | Crashed: it ran out of room for its code | daily/2026-12-22/results.tsv | - | -
+steam:6900,title:hitman: codename 47 | Hitman: Codename 47 | iPhone | doesntRun | 0.2.229 | Crashed at start (GOG copy) | daily/2026-12-22/results.tsv | - | -
+steam:367520,title:hollow knight | Hollow Knight | iPad | runsWell | 0.2.229 | Ran 2.5 min, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.229 | -
+steam:2416450,title:mouse: p.i. for hire | MOUSE: P.I. For Hire | iPhone | doesntRun | 0.2.229 | Its window opened, then it crashed | daily/2026-12-22/results.tsv | - | -
+steam:495140,title:naruto: ultimate ninja storm | NARUTO: Ultimate Ninja STORM | iPhone | runsWell | 0.2.229 | Ran 2 min, usually 60 FPS (from the run's log); ended normally | daily/2026-12-22/results.tsv | 0.2.229 | -
+steam:2694490,title:path of exile 2 | Path of Exile 2 | iPad | doesntRun | 0.2.229 | Closed at start: it could not reach Steam | daily/2026-12-22/results.tsv | - | -
+steam:1687950,title:persona 5 royal | Persona 5 Royal | iPhone | startsOnly | 0.2.229 | Ran 65 s, usually 33 FPS (from the run's log); ended normally | daily/2026-12-22/results.tsv | - | -
+steam:108600,title:project zomboid | Project Zomboid | iPhone | runsWithProblems | 0.2.229 | Ran 3 min at 60 FPS once; other starts on 0.2.229 failed | tools/regress-check/cache/runs.json (run log) | - | -
+steam:242550,title:rayman legends | Rayman Legends | iPhone | doesntRun | 0.2.229 | Ubisoft Connect crashed, so the game never opened | daily/2026-12-22/results.tsv | - | -
+steam:2763740,title:revolution idle | Revolution Idle | iPhone | startsOnly | 0.2.229 | Ran 27 s, usually 40 FPS (from the run's log); ended normally | daily/2026-12-22/results.tsv | - | -
+steam:2868840,title:slay the spire 2 | Slay the Spire 2 | iPad | runsWithFixes | 0.2.229 | Ran 11 min, usually 60 FPS (from the run's log) | tools/regress-check/cache/runs.json (run log) | 0.2.229 | -
+steam:418530,title:spelunky 2 | Spelunky 2 | iPad | doesntRun | 0.2.229 | Its window opened, but nothing was drawn for 3 min | daily/2026-12-22/results.tsv | - | -
+steam:460920,title:steep | Steep | iPad | doesntRun | 0.2.229 | Closed at start by Ubisoft's own check | daily/2026-12-22/results.tsv | - | -
+steam:3489700,title:stellar blade | Stellar Blade | iPad | doesntRun | 0.2.229 | Closed before its window opened | daily/2026-12-22/results.tsv | - | -
+steam:1730590,title:the entropy centre | The Entropy Centre | iPad | runsWithProblems | 0.2.229 | Runs, but slowly: about 14 FPS | daily/2026-12-22/results.tsv | - | -
+steam:397460,title:the jackbox party pack 2 | The Jackbox Party Pack 2 | iPhone | startsOnly | 0.2.229 | Ran about a minute at 30 FPS after a slow start | daily/2026-12-22/results.tsv | - | -
+steam:1017180,title:the long drive | The Long Drive | iPhone | startsOnly | 0.2.229 | Reached its menu, then stopped drawing with memory almost full; a fix is in 0.2.232, not retested | daily/2026-12-22/results.tsv | - | -
+steam:3884860,title:the wolf among us remastered | The Wolf Among Us Remastered | iPhone | startsOnly | 0.2.229 | Drew at 60 FPS, but memory was nearly full | daily/2026-12-22/results.tsv | - | -
+steam:203160,title:tomb raider goty edition (2013) | Tomb Raider GOTY Edition (2013) | iPad | doesntRun | 0.2.229 | Closed by itself after 11 s with nothing drawn | daily/2026-12-22/results.tsv | - | -
+steam:1205450,title:turnip boy commits tax evasion | Turnip Boy Commits Tax Evasion | iPhone | startsOnly | 0.2.229 | Ran 91 s, usually 60 FPS (from the run's log); ended normally | daily/2026-12-22/results.tsv | - | -
+steam:731490,title:crash bandicoot n. sane trilogy | Crash Bandicoot N. Sane Trilogy | iPhone | doesntRun | 0.2.230 | Crashed after its window opened, before anything was drawn | daily/2026-12-22/results.tsv | - | -
+steam:227300,title:euro truck simulator 2 | Euro Truck Simulator 2 | iPad | runsWithProblems | 0.2.230 | Ran 4.5 min at 60 FPS, then memory was almost full and the record ends; a fix is in 0.2.233, not retested | daily/2026-12-22/results.tsv | - | -
+steam:599140,title:graveyard keeper | Graveyard Keeper | iPad | startsOnly | 0.2.230 | Its window opened and drew at 60 FPS, then it crashed | daily/2026-12-22/results.tsv | - | -
+title:starsector | Starsector | iPhone | doesntRun | 0.2.230 | Closed at start with no window; a fix is in 0.2.233, not retested | daily/2026-12-22/results.tsv | - | -
+steam:1089980,title:the henry stickmin collection | The Henry Stickmin Collection | iPhone | doesntRun | 0.2.230 | Crashed at start; a fix is in 0.2.231, not retested | daily/2026-12-22/results.tsv | - | -
+title:touhou 7.5: immaterial and missing power | Touhou 7.5: Immaterial and Missing Power | iPhone | startsOnly | 0.2.230 | Ran 90 s, usually 60 FPS (from the run's log); ended normally | daily/2026-12-22/results.tsv | - | -
+steam:1420810,title:touhou 9: phantasmagoria of flower view | Touhou 9: Phantasmagoria of Flower View | iPhone | runsWell | 0.2.230 | Ran 5 min, usually 60 FPS (from the run's log); ended normally | daily/2026-12-22/results.tsv | 0.2.230 | -
+title:vintage story | Vintage Story | iPhone | runsWell | 0.2.230 | Ran 6 min, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.230 | -
+steam:2401970,title:ace attorney investigations collection | Ace Attorney Investigations Collection | iPhone | doesntRun | 0.2.231 | Stopped with an error at start; a fix is in 0.2.232, not retested | daily/2026-12-22/results.tsv | - | -
+steam:1275890,title:baldi's basics plus | Baldi's Basics Plus | iPhone | runsWell | 0.2.231 | Ran 2 min, usually 240 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.231 | -
+steam:2062430,title:ball x pit | BALL x PIT | unknown | runsWell | 0.2.231 | Ran 2 min, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.231 | -
+steam:2835570 | Buckshot Roulette | iPad | doesntRun | 0.2.231 | Could not start its graphics | daily/2026-12-22/results.tsv | - | -
+steam:255710,title:cities: skylines | Cities: Skylines | iPad | runsWithProblems | 0.2.231 | Ran over a minute at 60 FPS, then memory was almost full and the record ends | daily/2026-12-22/results.tsv | - | -
+steam:949230,title:cities: skylines ii | Cities: Skylines II | iPad | doesntRun | 0.2.231 | Stopped with an error box in its launcher | daily/2026-12-22/results.tsv | - | -
+steam:231430 | Company of Heroes 2 | iPad | doesntRun | 0.2.231 | Closed at start: it needs a Steam web window Madeira doesn't have yet | daily/2026-12-22/results.tsv | - | -
+steam:388410,title:darksiders ii deathinitive edition | Darksiders II Deathinitive Edition | iPad | startsOnly | 0.2.231 | Drew about 10 s at 60 FPS, then crashed | daily/2026-12-22/results.tsv | - | -
+steam:2059530,title:dawn of defiance | Dawn of Defiance | iPhone | runsWithProblems | 0.2.231 | Ran 30 s, then memory was almost full and the record ends | daily/2026-12-22/results.tsv | - | -
+steam:4027450,title:dragon quest heroes: torneko's mystery dungeon -classic hd- | Dragon Quest Heroes: Torneko's Mystery Dungeon -Classic HD- | iPhone | runsWell | 0.2.231 | Ran 1.5 min, usually 57 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.231 | -
+steam:1562430,title:dredge | DREDGE | iPhone | runsWell | 0.2.231 | Ran 2 min, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.231 | -
+steam:239140,title:dying light | Dying Light | iPad | runsWell | 0.2.231 | Ran 15 min, usually 30 FPS (from the run's log); ended normally | daily/2026-12-22/results.tsv | 0.2.231 | -
+steam:1324780,title:easy red 2 | Easy Red 2 | iPad | runsWithProblems | 0.2.231 | Ran about 2 min at 60 FPS, then closed by itself | daily/2026-12-22/results.tsv | - | -
+title:f1 2013 | F1 2013 | iPhone | startsOnly | 0.2.231 | Ran 32 s, usually 30 FPS (from the run's log) | daily/2026-12-22/results.tsv | - | -
+steam:220240,title:far cry 3 | Far Cry 3 | iPad | doesntRun | 0.2.231 | Only Ubisoft Connect opened; the game never started | daily/2026-12-22/results.tsv | - | -
+title:fifa 12 | FIFA 12 | iPhone | runsWithProblems | 0.2.231 | Ran 21 min at 60 FPS once; crashed after about a minute in another test | daily/2026-12-22/results.tsv | - | -
+steam:4530370,title:football manager 27 | Football Manager 27 | iPhone | runsWithProblems | 0.2.231 | Drew at 60 FPS, then crashed within a minute | tools/regress-check/cache/runs.json (run log) | - | -
+steam:5064170,title:go next! | Go Next! | iPhone | doesntRun | 0.2.231 | Crashed at start | daily/2026-12-22/results.tsv | - | -
+steam:12100,title:grand theft auto iii | Grand Theft Auto III | iPhone | runsWell | 0.2.231 | Ran 3 min, usually 30 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.231 | -
+steam:627270,title:injustice 2 | Injustice 2 | iPad | runsWell | 0.2.231 | Ran 12 min, usually 54 FPS (from the run's log); ended normally | daily/2026-12-22/results.tsv | 0.2.231 | -
+steam:3226450,title:iracing arcade | iRacing Arcade | iPhone | startsOnly | 0.2.231 | Ran 32 s, usually 60 FPS (from the run's log); ended normally | daily/2026-12-22/results.tsv | - | -
+steam:648350,title:jurassic world evolution | Jurassic World Evolution | iPad | doesntRun | 0.2.231 | Its program was too big to load (Epic copy) | daily/2026-12-22/results.tsv | - | -
+steam:1244460,title:jurassic world evolution 2 | Jurassic World Evolution 2 | iPad | doesntRun | 0.2.231 | Its program was too big to load | daily/2026-12-22/results.tsv | - | -
+steam:3068300,title:katawa shoujo | Katawa Shoujo | iPad | doesntRun | 0.2.231 | Crashed before its window opened; a fix is in 0.2.233, not retested | daily/2026-12-22/results.tsv | - | -
+steam:233860,title:kenshi | Kenshi | iPad | startsOnly | 0.2.231 | Its window opened, then it froze | daily/2026-12-22/results.tsv | - | -
+title:krunker | Krunker | iPhone | doesntRun | 0.2.231 | Ran out of memory space on this iPhone | daily/2026-12-22/results.tsv | - | -
+steam:1817070,title:marvel's spider-man remastered | Marvel's Spider-Man Remastered | iPad | runsWithProblems | 0.2.231 | Drew 44 s at 30 FPS, froze, then crashed | daily/2026-12-22/results.tsv | - | -
+steam:1625450,title:muck | Muck | iPhone | doesntRun | 0.2.231 | Ran out of memory space and crashed at start | daily/2026-12-22/results.tsv | - | -
+steam:3905010,title:one piece: grand gourmet | ONE PIECE: Grand Gourmet | iPhone | startsOnly | 0.2.231 | Ran 40 s, usually 33 FPS (from the run's log) | daily/2026-12-22/results.tsv | - | -
+steam:1057090,title:ori and the will of the wisps | Ori and the Will of the Wisps | iPhone | runsWell | 0.2.231 | Ran 6.5 min, usually 33 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.231 | -
+steam:1210320,title:potion craft: alchemist simulator | Potion Craft: Alchemist Simulator | iPhone | startsOnly | 0.2.231 | Ran 52 s, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | - | -
+steam:1174180,title:red dead redemption 2 | Red Dead Redemption 2 | iPhone | doesntRun | 0.2.231 | Only the Rockstar launcher opened | daily/2026-12-22/results.tsv | - | -
+steam:339340,title:resident evil 0 | Resident Evil 0 | iPad | runsWithProblems | 0.2.231 | Ran 6.5 min at 30 FPS, then lost its full screen; a fix is in 0.2.233, not retested | daily/2026-12-22/results.tsv | - | -
+steam:2050650,title:resident evil 4 | Resident Evil 4 | iPad | doesntRun | 0.2.231 | Its window opened, then a Direct3D error stopped it | daily/2026-12-22/results.tsv | - | -
+steam:2290180,title:riders republic | Riders Republic | iPhone | doesntRun | 0.2.231 | Its anti-cheat closed the game | daily/2026-12-22/results.tsv | - | -
+steam:314650,title:spaceengine | SpaceEngine | iPad | startsOnly | 0.2.231 | Loaded, then memory was almost full and the record ends | daily/2026-12-22/results.tsv | - | -
+steam:495420,title:state of decay 2 | State of Decay 2 | iPhone | runsWithProblems | 0.2.231 | Drew 46 s at 60 FPS, then its sign-in window crashed | daily/2026-12-22/results.tsv | - | -
+steam:232890,title:stronghold crusader 2 | Stronghold Crusader 2 | iPad | runsWell | 0.2.231 | Ran 3.5 min, usually 60 FPS (from the run's log); ended normally | daily/2026-12-22/results.tsv | 0.2.231 | -
+steam:440 | Team Fortress 2 | iPad | runsWithProblems | 0.2.231 | Ran 2.5 min at 40 FPS with some freezes | daily/2026-12-22/results.tsv | - | -
+steam:22330,title:the elder scrolls iv: oblivion game of the year edition (2009) | The Elder Scrolls IV: Oblivion Game of the Year Edition (2009) | iPhone | startsOnly | 0.2.231 | A save loaded and ran for over a minute | daily/2026-12-22/results.tsv | - | -
+steam:1011670,title:totally reliable delivery service | Totally Reliable Delivery Service | iPhone | doesntRun | 0.2.231 | Memory was almost full before anything was drawn | daily/2026-12-22/results.tsv | - | -
+steam:2052410,title:witch on the holy night | WITCH ON THE HOLY NIGHT | iPhone | runsWell | 0.2.231 | Ran 2.5 min, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.231 | -
+steam:2701660,title:dragon quest iii hd-2d remake | DRAGON QUEST III HD-2D Remake | iPhone | runsWell | 0.2.232 | Ran 13 min, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.232 | -
+steam:1654660,title:en garde! | En Garde! | iPhone | runsWithProblems | 0.2.232 | Ran 7 min at 30 FPS; froze after about 2.5 min in another test | daily/2026-12-22/results.tsv | - | -
+steam:1551360,title:forza horizon 5 | Forza Horizon 5 | iPad | doesntRun | 0.2.232 | Ran 71 s with no window, then stopped | daily/2026-12-22/results.tsv | - | -
+steam:1954200,title:kena: bridge of spirits | Kena: Bridge of Spirits | iPhone | runsWell | 0.2.232 | Ran 4.5 min, usually 30 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.232 | -
+steam:1445790,title:make way | Make Way | iPhone | startsOnly | 0.2.232 | Ran 50 s, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | - | -
+steam:1971650,title:octopath traveler ii | OCTOPATH TRAVELER II | iPhone | runsWell | 0.2.232 | Ran 2 min, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.232 | -
+title:resident evil requiem demo | Resident Evil Requiem Demo | iPhone | startsOnly | 0.2.232 | Ran 86 s, usually 60 FPS (from the run's log); slower later on | daily/2026-12-22/results.tsv | - | -
+steam:19000,title:silent hill: homecoming | Silent Hill: Homecoming | iPad | runsWell | 0.2.232 | Ran 11 min, usually 30 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.232 | -
+steam:314650,title:spaceengine | SpaceEngine | iPhone | runsWithProblems | 0.2.232 | Ran 3.5 min at 40 FPS once; other starts failed | tools/regress-check/cache/runs.json (run log) | - | -
+steam:3183760,title:speedrunners 2: king of speed | SpeedRunners 2: King of Speed | iPhone | startsOnly | 0.2.232 | Its window opened, then it crashed | daily/2026-12-22/results.tsv | - | -
+title:tmodloader | tModLoader | iPad | doesntRun | 0.2.232 | Its start script crashed | daily/2026-12-22/results.tsv | - | -
+steam:3607440,title:a.a.u. black site | A.A.U. Black Site | iPhone | runsWithProblems | 0.2.233 | Runs, but slowly: about 16 FPS over 3 min | tools/regress-check/cache/runs.json (run log) | - | -
+steam:238010,title:deus ex: human revolution - director's cut | Deus Ex: Human Revolution - Director's Cut | iPhone | startsOnly | 0.2.233 | Started and drew at 60 FPS; the record is short | daily/2026-12-22/results.tsv | - | -
+steam:631510,title:devil may cry hd collection | Devil May Cry HD Collection | iPhone | startsOnly | 0.2.233 | Ran 24 s, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | - | -
+steam:304430,title:inside | INSIDE | iPhone | startsOnly | 0.2.233 | Ran 49 s, usually 60 FPS (from the run's log) | daily/2026-12-22/results.tsv | - | -
+steam:1663850,title:replaced | REPLACED | iPhone | runsWell | 0.2.233 | Ran 10 min, usually 40 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.233 | -
+steam:1244090,title:sea of stars | Sea of Stars | iPhone | startsOnly | 0.2.233 | Drew 41 s at 60 FPS, then crashed | daily/2026-12-22/results.tsv | - | -
+steam:269770,title:secrets of grindea | Secrets of Grindea | iPhone | runsWell | 0.2.233 | Ran 3 min, usually 30 FPS (from the run's log) | daily/2026-12-22/results.tsv | 0.2.233 | -

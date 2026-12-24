@@ -138,6 +138,7 @@ env.MADEIRA_EAC_LINUX_SUGGEST	ON				MadeiraConfig.flag fallback true: on unless 
 env.MADEIRA_REC_ROCKET_LEAGUE	ON				SteamSignIn.flag default true: on unless 0	app/Madeira/GameRecommendations.swift:1165
 env.MADEIRA_STEAM_PIN_CLIENT	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/ContentView.swift:3327
 env.MADEIRA_JIT_HELP	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/JITSetup.swift:823
+env.MADEIRA_AMAZON	ON				SteamSignIn.flag default true: on unless 0	app/Madeira/AmazonLibrary.swift:17
 env.MADEIRA_GAMEJOLT	ON				SteamSignIn.flag default true: on unless 0	app/Madeira/GameJoltLibrary.swift:31
 env.MADEIRA_GRAPHICS_PRESETS	ON				cfg value != "0": on unless 0 (catalog kind text, but a switch)	app/Madeira/GraphicsPresets.swift:18
 env.MADEIRA_GAME_ONLY_PROBES	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/LibraryBCD.swift:467
