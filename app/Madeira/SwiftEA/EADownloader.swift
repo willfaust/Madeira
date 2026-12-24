@@ -171,7 +171,7 @@ private final class EAInflater {
             out = data
         }
         if !out.isEmpty {
-            handle.write(out)
+            try handle.write(contentsOf: out)
             crc.update(out); written += Int64(out.count)
         }
     }
@@ -248,7 +248,7 @@ final class EAJournal {
         guard done.insert(key).inserted else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let handle = try? FileHandle(forWritingTo: url) {
-            handle.seekToEndOfFile(); handle.write(Data((key + "\n").utf8)); try? handle.close()
+            _ = try? handle.seekToEnd(); try? handle.write(contentsOf: Data((key + "\n").utf8)); try? handle.close()
         } else {
             try? Data((key + "\n").utf8).write(to: url)
         }
@@ -309,8 +309,17 @@ final class EADownloader: @unchecked Sendable {
             }
         }
 
-        // Free space: what has to be written, less what the files being replaced hold.
-        let needed = toFetch.reduce(Int64(0)) { $0 + $1.uncompressedSize }
+        // Free space: what has to be written, less what the files being replaced hold, plus
+        // the old copies that are still there while their new ones (`parallel` at once) are written.
+        var needed: Int64 = 0
+        var replaced: [Int64] = []
+        for entry in toFetch {
+            let url = Self.url(folder, EAZipDirectory.safeComponents(entry.name) ?? [])
+            let old = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+            needed += max(0, entry.uncompressedSize - old)
+            replaced.append(old)
+        }
+        needed += replaced.sorted(by: >).prefix(parallel).reduce(0, +)
         if let free = Self.freeSpace(at: folder), needed + 512 << 20 > free {
             throw EADownloadError.diskSpace(needed: needed + 512 << 20 - free)
         }
@@ -347,6 +356,7 @@ final class EADownloader: @unchecked Sendable {
                             throw CancellationError()
                         } catch {
                             if Task.isCancelled { throw CancellationError() }
+                            if Self.outOfSpace(error) { throw error }   // no other file would fit either
                             return (entry, .failure(error))
                         }
                     }
@@ -505,15 +515,20 @@ final class EADownloader: @unchecked Sendable {
             } catch {
                 meter.remove(counted)
                 if Task.isCancelled { throw CancellationError() }
-                guard attempt < 4 else { throw error }
+                guard attempt < 4, !outOfSpace(error) else { throw error }
                 EALog.event("[ea-download] retry file attempt=\(attempt) reason=\((error as? EADownloadError)?.errorDescription?.prefix(60) ?? "\(type(of: error))")")
                 try await Task.sleep(nanoseconds: UInt64(attempt) * 2_000_000_000)
             }
         }
     }
 
+    private static func outOfSpace(_ error: Error) -> Bool { (error as? CocoaError)?.code == .fileWriteOutOfSpace }
+
     static func freeSpace(at url: URL) -> Int64? {
-        (try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage)
-            ?? (try? FileManager.default.attributesOfFileSystem(forPath: url.path)[.systemFreeSize] as? NSNumber)?.int64Value
+        // Some volumes answer 0 for the important-usage estimate although they have free blocks.
+        let important = (try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
+        let plain = (try? FileManager.default.attributesOfFileSystem(forPath: url.path)[.systemFreeSize] as? NSNumber)?.int64Value
+        if important == nil && plain == nil { return nil }
+        return max(important ?? 0, plain ?? 0)
     }
 }

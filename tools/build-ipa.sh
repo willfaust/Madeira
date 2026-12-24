@@ -28,6 +28,7 @@ bash "$ROOT/tools/check-prefix-template.sh" "$ROOT/app/Madeira/prefix-template.t
 
 "$ROOT/tools/build/setup-llvm-mingw.sh"
 bash "$ROOT/build/xgameruntime/build.sh"
+bash "$ROOT/build/webwindow/build.sh"
 # Madeira Dock: without dockhost.exe in the bundle the app hides Dock and the Steam library.
 log "Building Madeira Dock"
 "$ROOT/build/madeira-dock/build.sh"
@@ -58,6 +59,7 @@ xcodebuild -downloadComponent MetalToolchain >/dev/null 2>&1 || true
 "$ROOT/tools/build/build-dxmt-ios.sh"
 "$ROOT/tools/build/prepare-vcruntime.sh"
 "$ROOT/build/stage-licenses.sh"
+"$ROOT/tools/fetch-soundfont.sh"
 
 log "Building and verifying the bundled runtime components"
 # Local builds rebuild from source. CI may reuse only fully verified inputs.

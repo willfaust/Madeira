@@ -279,6 +279,13 @@ let m = editor, zones = editorZones
 let canvasScreen = CGSize(width: 800, height: 400)
 var canvasControl = TouchControl()
 editor.controls = [canvasControl]
+var ringZone = GestureZone(); ringZone.setRing(true, screen: CGSize(width: 874, height: 402))
+ringZone.ring![1].with = .key(0x12)
+require(ringZone.kind == .swipe && ringZone.swipe.isEmpty && !ringZone.feedsPad && ringZone.w < 0.1, "a radial menu is a small zone older versions read as an empty swipe")
+require((try? JSONDecoder().decode(GestureZone.self, from: JSONEncoder().encode(ringZone))) == ringZone, "a radial menu is saved with its layout")
+ringZone.ring![0] = RingSlot(action: .pad("A")); require(ringZone.feedsPad, "a controller slot connects the touch controller")
+ringZone.setRing(false, kind: .stick, screen: CGSize(width: 874, height: 402))
+require(ringZone.ring == nil && ringZone.kind == .stick && ringZone.swipe == GestureZone().swipe && ringZone.x + ringZone.w <= 1, "and back to a stick")
 var canvasZone = GestureZone(); canvasZone.x = 0.4; canvasZone.w = 0.4
 editorZones.zones = [canvasZone]
 let area = editorCanvas(canvasScreen, top: 0)

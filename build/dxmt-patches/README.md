@@ -32,6 +32,8 @@ patch that is already applied, and `apply.sh --revert` takes them out. The
 | `0047-nvapi-null-gpu.patch` | From BCD (BCD Material; off by default, no test row): with `env.MADEIRA_NVAPI_NULL_GPU = 1`, `nvapi64.dll` answers the GPU questions asked with a null handle for the first GPU, instead of refusing them, and reports one P0 performance state. `env.MADEIRA_NVAPI_DEVICE_ID` sets the PCI device id. |
 | `0048-gs-input-siv.patch` | From BCD (BCD Material; on by default, no test row): a geometry shader may read `SV_RenderTargetArrayIndex` and `SV_ViewportArrayIndex`; the converter stopped the game there. `env.MADEIRA_GS_INPUT_SIV = 0` restores the stop. |
 | `0036-dxmt-nil-pso-skip.patch` | With `env.MADEIRA_DXMT_NIL_PSO_SKIP = 1` (off by default, no game yet), draws and dispatches after a pipeline that failed to build (a nil SetPSO) are skipped until the next real pipeline, instead of drawing with no pipeline (a GPU hang) or, in Direct3D 11, with the previous one. The nil pipeline is logged as `[nil-pso-skip]` either way. Reworked from icey9527's Madeira-15.6 commits c5fa0477 and aa80acc7. |
+| `0056-dxmt-screen-fx.patch` | The hook for the player's screen effects (Game details › Display › Screen effects): the present path calls the app's `madeira_sfx_apply` on each picture just before it is presented (generated frames too), and the layer's drawables are readable while an effect is on. Nothing happens while none is. Off: `env.MADEIRA_SCREEN_FX = 0`. Checked by `tests/host/check-screen-effects.py`. |
+| `0057-dxmt-video-frames.patch` | The hooks for Smooth motion (Game details › Display), on top of 0056: `nextDrawable`, the presents and the commit call the app's `madeira_vframes_*` (VideoFrames.m), which hands out a stand-in for the drawable and presents it from a worker with iOS 26's interpolated pictures. FPS limits hold the game's own frames through the present limiter. One check per call while it is off. Off: `env.MADEIRA_VIDEO_FRAMES = 0`. Checked by `tests/host/check-video-frames.py`. |
 
 A patch must apply on the current `dxmt` pin. When the pin moves, rebase the
 patches onto it (or drop a patch the new pin already covers).
@@ -43,3 +45,17 @@ patches onto it (or drop a patch the new pin already covers).
 0043 dxmt-rt-over-depth (off by default, env.MADEIRA_D3D11_RT_OVER_DEPTH = 1; after Siliconium and FineWine dxmt 0013, LGPL-2.1-or-later; source: fix dxmt-rt-over-depth/README.md)
 
 0044 dxmt-compile-join (on; off env.MADEIRA_D3D11_COMPILE_JOIN = 0; after protium dxmt 0009, LGPL-2.1-or-later; source: fix dxmt-compile-join/README.md)
+
+0049 d3d9-copy-order (Direct3D 9 read-backs, stretches and resolves wait for the draws before them; a part resolve is not folded into the whole attachment; source: fix d3d9-copy-order/README.md)
+
+0050 d3d9-autogen-mips (a Direct3D 9 texture with automatic mip levels gets the whole chain; source: fix d3d9-autogen-mips/README.md)
+
+0051 d3d9-native-refs (the native Direct3D 9 route counts references as its NFS World profile does, for every program; source: fix d3d9-native-refs/README.md)
+
+0052 dxmt-upload-retry (a texture upload that finds the command memory full is tried again instead of dropped; source: fix dxmt-upload-retry/README.md)
+
+0053 dxmt-bc-dynamic (dynamic BC textures are decoded on a GPU without BC, and block copies that would read past the buffer are skipped; source: fix dxmt-bc-dynamic/README.md)
+
+0054 dxmt-deferred-map (the storage of a linear texture mapped in a deferred context is not reused while the texture still uses it; source: fix dxmt-deferred-map/README.md)
+
+0055 dxgi-vram-32 (a 32-bit program sees at most 3 GB of video memory instead of the lower 32 bits; source: fix dxgi-vram-32/README.md)

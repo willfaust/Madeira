@@ -223,8 +223,31 @@ let ruleSize = rulePart.rules.reduce(0) { $0 + $1.utf8.count + 1 }
 assert(ruleSize <= HelpReport.maxRuleBytes)
 assert(rulePart.key.reduce(0) { $0 + $1.utf8.count + 1 } + ruleSize <= HelpReport.maxKeyBytes + 200, "the rule lines come out of the key lines' budget")
 assert(HelpReport.text(build: "b", device: "d", log: rulePart, game: nil, cfg: nil).contains("## Lines the fix rules look for"))
+// (keep-lines)
+var keptLog = ["[build] v0.2.0 (5)", "[hang] first", "0024 [thread-sample] ml876 b1 cpu=0% asleep"]
+for i in 0..<900 { keptLog.append("[14:35:01.123] [footprint] rev=ml358 used=\(i) left=1") }
+for i in 0..<300 { keptLog.append("[winios-gl] Perf hwnd \(i)") }
+for i in 0..<9 { keptLog.append("ios memory warning level \(i)") }
+for i in 0..<3000 { keptLog.append("0024 failed step \(String(UnicodeScalar(UInt8(97 + i % 26))))\(String(UnicodeScalar(UInt8(97 + i / 26 % 26))))\(String(UnicodeScalar(UInt8(97 + i / 676)))) " + String(repeating: "q", count: 150)) }
+keptLog.append("[session-summary] ended")
+let keptPath = dir.appendingPathComponent("kept-log.txt")
+try! keptLog.joined(separator: "\n").write(to: keptPath, atomically: true, encoding: .utf8)
+let keptPart = HelpReport.read(keptPath)
+assert(keptPart.kept.first == "[session-summary] ended", "in the order of the list: \(keptPart.kept.prefix(3))")
+assert(keptPart.kept.filter { $0.contains("[footprint]") && $0.contains("used=") } == (897..<900).map { "[14:35:01.123] [footprint] rev=ml358 used=\($0) left=1" }, "the last lines, after a time stamp")
+assert(keptPart.kept.contains { $0.contains("897 more [footprint] rev=ml358 lines left out") })
+assert(keptPart.kept.contains { $0.contains("[thread-sample]") } && !keptPart.kept.contains { $0.contains("Perf hwnd") })
+assert(keptPart.kept.filter { $0.hasPrefix("ios memory warning") } == ["ios memory warning level 7", "ios memory warning level 8"])
+let keptSize = keptPart.kept.reduce(0) { $0 + $1.utf8.count + 1 }
+assert(keptSize <= HelpReport.maxKeptBytes)
+assert(keptPart.key.reduce(0) { $0 + $1.utf8.count + 1 } + keptSize <= HelpReport.maxKeyBytes + 200, "the kept lines come out of the key lines' budget")
+assert(HelpReport.text(build: "b", device: "d", log: keptPart, game: nil, cfg: nil).contains("## Kept lines"))
 print("PASS: Swift: PrivacyScrub, LogLines and HelpReport behave as the Python copy does")
 '''
+# (keep-lines) first and last lines of each kind, in a part of their own.
+kept_tags = re.findall(r'\("([^"]+)", \d+, \d+\)', src[src.index('static let keptKinds'):src.index('static let maxKeptBytes')])
+check(len(kept_tags) > 40 and all(t == t.lower() for t in kept_tags) and len(set(kept_tags)) == len(kept_tags)
+      and 'MadeiraConfig.flag("MADEIRA_REPORT_KEEP_LINES")' in src, 'kept kinds are lower-case and single, with an off switch')
 # (report-rule-lines) the lines Get Help's rules look for, in a part of their own.
 rule_tags = strings('static let ruleTags', 'static let rulePerTag')
 check(len(rule_tags) > 30 and all(t == t.lower() for t in rule_tags) and len(set(rule_tags)) == len(rule_tags)

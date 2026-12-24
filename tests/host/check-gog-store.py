@@ -40,7 +40,7 @@ for path in sources:
     require('thebcd69' not in text and 'BCD Material' not in text, f'{path.name}: no BCD code or credit lines')
 
 api = (app / 'SwiftGOG/GOGAPI.swift').read_text()
-require('kSecAttrAccessibleWhenUnlockedThisDeviceOnly' in api and 'kSecAttrSynchronizable as String: false' in api,
+require('kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly' in api and 'kSecAttrSynchronizable as String: false' in api,
         'tokens: one device-only Keychain item, not synchronised')
 for path in sources:
     for line in path.read_text().splitlines():
@@ -66,8 +66,9 @@ require('case .gogSignIn: GOGSignInView()' in content, 'the developer strip hand
 require('GOGLibrary.shared.sessionChanged(active: true)' in content, 'GOG downloads pause for a game session')
 catalog = (app / 'ConfigCatalog.generated.swift').read_text()
 require('key: "env.MADEIRA_GOG"' in catalog, 'Settings › All settings lists env.MADEIRA_GOG')
-require('case .gog: GOGEntrySection(' in library, 'Game details: the GOG page')
-gog = '\n'.join(path.read_text() for path in sources)
+require(re.search(r'case \.gog:\s+GOGEntrySection\(', library) is not None, 'Game details: the GOG page')
+# GOGCloudSaves.swift is the one exception: it uses the Epic saves' scan, compare and path rules, so both stores decide the same way.
+gog = '\n'.join(path.read_text() for path in sources if path.name != 'GOGCloudSaves.swift')
 require(re.search(r'\bEpic[A-Z]\w*', gog) is None, 'GOG code stands on its own (no Epic store types)')
 
 

@@ -54,7 +54,10 @@ struct StorageRow: Identifiable, Equatable, Sendable {
         case epic(String)
         case gog(String)
         case ea(String)
+        case amazon(String)
         case itch(Int)
+        case xbox(String)
+        case gameJolt(Int)
         case program(UUID)
         /// Empty these folders (their files go; folders inside are emptied and stay).
         case clear([URL])
@@ -76,7 +79,7 @@ struct StorageRow: Identifiable, Equatable, Sendable {
 
     var deletable: Bool { if case .info = kind { return false }; return true }
     var isGame: Bool {
-        switch kind { case .steam, .epic, .gog, .ea, .itch, .program: return true; default: return false }
+        switch kind { case .steam, .epic, .gog, .ea, .amazon, .itch, .xbox, .gameJolt, .program: return true; default: return false }
     }
     var isProgram: Bool { if case .program = kind { return true }; return false }
 }
@@ -246,9 +249,9 @@ enum ProgramFolder {
         if ["program files/common files", "program files (x86)/common files", "program files/windows nt", "program files/windowsapps",
             "program files/windows nt/accessories", "program files/internet explorer"].contains(folder) { return nil }
         if folder == "program files (x86)/steam" || folder == "program files/steam" { return nil }
-        // Store-owned places: a Steam library, and the folders the Epic, GOG, EA and itch.io installs live in.
+        // Store-owned places: a Steam library, and the folders the Epic, GOG, EA, Amazon and itch.io installs live in.
         if folderParts.contains(where: { $0.lowercased() == "steamapps" }) { return nil }
-        let storeRoots = ["program files/epic games/", "gog games/", "program files/ea games/", "itch/", "program files (x86)/steam/"]
+        let storeRoots = ["program files/epic games/", "gog games/", "program files/ea games/", "amazon/", "itch/", "program files (x86)/steam/"]
         if storeRoots.contains(where: { (folder + "/").hasPrefix($0) }) { return nil }
         for other in others where other.owner != owner {
             let p = other.path
@@ -354,6 +357,15 @@ enum ProgramFolder {
 
     private static func last(_ folder: String) -> String { (folder as NSString).lastPathComponent }
 
+    /// The Xbox or Game Jolt install behind a library entry, or nil.
+    static func xboxKey(_ entry: LibraryEntry) -> String? {
+        guard let id = entry.xboxProductID, XboxLibrary.shared.installed[id] != nil else { return nil }
+        return id
+    }
+    static func gameJoltKey(_ entry: LibraryEntry) -> Int? {
+        GameJoltLibrary.shared.installed.first { $0.value.programPath == entry.relativePath }?.key
+    }
+
     /// Files path of a drive-relative folder, or nil for one on an external drive (a link Files does not follow).
     private static func driveFiles(_ relative: String) -> String? {
         let clean = relative.replacingOccurrences(of: "\\", with: "/")
@@ -384,13 +396,25 @@ enum ProgramFolder {
             games.append(StorageRow(id: "ea-\(key)", title: g.title, detail: L("EA app"), bytes: g.installBytes > 0 ? g.installBytes : nil,
                                     kind: .ea(key), names: [g.title, Self.last(g.folder)], filesPath: Self.driveFiles(g.folder)))
         }
+        for (key, g) in AmazonLibrary.shared.installed {
+            games.append(StorageRow(id: "amazon-\(key)", title: g.title, detail: "Amazon Games", bytes: g.installBytes > 0 ? g.installBytes : nil,
+                                    kind: .amazon(key), names: [g.title, Self.last(g.folder)], filesPath: Self.driveFiles(g.folder)))
+        }
         for (key, g) in ItchLibrary.shared.installed {
             games.append(StorageRow(id: "itch-\(key)", title: g.title, detail: "itch.io", bytes: g.installBytes > 0 ? g.installBytes : nil,
                                     kind: .itch(key), names: [g.title, Self.last(g.folder)], filesPath: Self.driveFiles(g.folder)))
         }
+        for (key, g) in XboxLibrary.shared.installed {
+            games.append(StorageRow(id: "xbox-\(key)", title: g.title, detail: "Xbox", bytes: g.installBytes > 0 ? g.installBytes : nil,
+                                    kind: .xbox(key), names: [g.title, Self.last(g.folder)], filesPath: Self.driveFiles(g.folder)))
+        }
+        for (key, g) in GameJoltLibrary.shared.installed {
+            games.append(StorageRow(id: "gamejolt-\(key)", title: g.title, detail: "Game Jolt", bytes: g.installBytes > 0 ? g.installBytes : nil,
+                                    kind: .gameJolt(key), names: [g.title, Self.last(g.folder)], filesPath: Self.driveFiles(g.folder)))
+        }
         var programs: [StorageRow] = []
         for e in entries where e.desktop != true && e.steamAppID == nil && e.gogProductID == nil && e.itchGameID == nil
-            && e.epicAppName == nil && e.eaOfferID == nil {
+            && e.epicAppName == nil && e.eaOfferID == nil && e.amazonProductID == nil && Self.xboxKey(e) == nil && Self.gameJoltKey(e) == nil {
             let exe = ((e.relativePath as NSString).lastPathComponent as NSString).deletingPathExtension
             let folder = (e.relativePath as NSString).deletingLastPathComponent
             programs.append(StorageRow(id: "program-\(e.id.uuidString)", title: e.title,
@@ -410,6 +434,7 @@ enum ProgramFolder {
         for g in EpicLibrary.shared.installed.values { out.append(.init(owner: "store", path: g.folder.lowercased())) }
         for g in GOGLibrary.shared.installed.values { out.append(.init(owner: "store", path: g.folder.lowercased())) }
         for g in EALibrary.shared.installed.values { out.append(.init(owner: "store", path: g.folder.lowercased())) }
+        for g in AmazonLibrary.shared.installed.values { out.append(.init(owner: "store", path: g.folder.lowercased())) }
         for g in ItchLibrary.shared.installed.values { out.append(.init(owner: "store", path: g.folder.lowercased())) }
         return out
     }
@@ -450,7 +475,8 @@ enum ProgramFolder {
         }
         return ScanInput(jobs: jobs, owners: ownerPaths(),
                          orphanRoots: [(L("Epic Games"), EpicLibrary.installRoot), ("GOG", GOGLibrary.installRoot),
-                                       (L("EA app"), EALibrary.installRoot), ("itch.io", ItchLibrary.installRoot)])
+                                       (L("EA app"), EALibrary.installRoot), ("Amazon Games", AmazonLibrary.installRoot),
+                                       ("itch.io", ItchLibrary.installRoot)])
     }
 
     private nonisolated static func scan(_ input: ScanInput) -> ScanOutput {
@@ -690,7 +716,7 @@ enum ProgramFolder {
 
     private var anyDownload: Bool {
         !SteamOwnedLibrary.shared.downloads.isEmpty || !EpicLibrary.shared.downloads.isEmpty || !GOGLibrary.shared.downloads.isEmpty
-            || !EALibrary.shared.downloads.isEmpty || !ItchLibrary.shared.downloads.isEmpty
+            || !EALibrary.shared.downloads.isEmpty || !AmazonLibrary.shared.downloads.isEmpty || !ItchLibrary.shared.downloads.isEmpty
     }
 
     /// Why nothing may be deleted right now, or nil.
@@ -734,10 +760,22 @@ enum ProgramFolder {
             if EALibrary.shared.downloads[key] != nil { return .skipped(L("Still downloading. Try again when it finishes.")) }
             EALibrary.shared.uninstall(key)
             result = EALibrary.shared.installed[key] == nil ? .removed : .skipped(L("it could not be removed"))
+        case .amazon(let key):
+            if AmazonLibrary.shared.downloads[key] != nil { return .skipped(L("Still downloading. Try again when it finishes.")) }
+            AmazonLibrary.shared.uninstall(key)
+            result = AmazonLibrary.shared.installed[key] == nil ? .removed : .skipped(L("it could not be removed"))
         case .itch(let key):
             if ItchLibrary.shared.downloads[key] != nil { return .skipped(L("Still downloading. Try again when it finishes.")) }
             ItchLibrary.shared.uninstall(key)
             result = ItchLibrary.shared.installed[key] == nil ? .removed : .skipped(L("the store is busy"))
+        case .xbox(let key):
+            if XboxLibrary.shared.downloads[key] != nil { return .skipped(L("Still downloading. Try again when it finishes.")) }
+            XboxLibrary.shared.uninstall(key)
+            for entry in LibraryModel.shared.entries where entry.xboxProductID == key { LibraryModel.shared.remove(entry.id) }
+            result = .removed
+        case .gameJolt(let key):
+            GameJoltLibrary.shared.uninstall(key)
+            result = GameJoltLibrary.shared.installed[key] == nil ? .removed : .skipped(L("the store is busy"))
         case .program(let id):
             guard let entry = LibraryModel.shared.entries.first(where: { $0.id == id }) else { return .skipped(L("it is no longer in the library")) }
             if let why = await removeProgramFiles(entry, files: files, saves: false) { return .skipped(why) }

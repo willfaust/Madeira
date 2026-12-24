@@ -191,8 +191,10 @@ enum GameRecommendations {
     /// engine (.be\vc_redist), which crashed with a lock held while the setup
     /// waited for it forever (12:43). With the line the setup fails at once and
     /// the installs pass (12:57); the session links its own VC++ DLLs anyway.
+    /// Version 11 (Dec 23 2026, not device-tested): the launcher gets smaller code buffers than the game (pool-code-foreground).
+    /// Version 12 (Dec 23 2026, not device-tested): emulator memory of a closed launcher program is given back (fex-arena-reap).
     static let rdr2Steam = GameRecommendation(
-        id: "rdr2-steam", title: "Red Dead Redemption 2 (Steam)", version: 10,
+        id: "rdr2-steam", title: "Red Dead Redemption 2 (Steam)", version: 12,
         config: """
         # Madeira's recommended settings for Red Dead Redemption 2 (Steam).
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -243,6 +245,8 @@ enum GameRecommendations {
         env.WINEDLLOVERRIDES = video64=
         env.MADEIRA_DEVICE_STATS = 1
         env.MADEIRA_METAL_HUD_MAIN = 1
+        env.MADEIRA_POOL_CODE_FOREGROUND = 1
+        env.MADEIRA_FEX_ARENA_REAP = 1
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -261,8 +265,10 @@ enum GameRecommendations {
     /// reads when Steam starts the game (the service manager and the programs
     /// that keep that session alive), plus the line GTA V Enhanced's list outside
     /// Steam starts with: the [ec-hook] reporter off.
+    /// Version 2 (Dec 23 2026, not device-tested): the launcher gets smaller code buffers than the game (pool-code-foreground).
+    /// Version 3 (Dec 23 2026, not device-tested): emulator memory of a closed launcher program is given back (fex-arena-reap).
     static let rdr2Other = GameRecommendation(
-        id: "rdr2-other", title: "Red Dead Redemption 2 (outside Steam)", version: 1,
+        id: "rdr2-other", title: "Red Dead Redemption 2 (outside Steam)", version: 3,
         config: """
         # Madeira's recommended settings for Red Dead Redemption 2 outside Steam (Rockstar Games Launcher or another store).
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -311,6 +317,8 @@ enum GameRecommendations {
         env.WINEDLLOVERRIDES = video64=
         env.MADEIRA_DEVICE_STATS = 1
         env.MADEIRA_METAL_HUD_MAIN = 1
+        env.MADEIRA_POOL_CODE_FOREGROUND = 1
+        env.MADEIRA_FEX_ARENA_REAP = 1
         env.MADEIRA_EC_HOOK_TRACE = 0
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
@@ -357,8 +365,10 @@ enum GameRecommendations {
     /// Version 12 (gta5e-trusted-hold, Dec 22 2026; 221 log of 03:57): that first helper died because something else
     /// (241 MB) already lay at 0x7300000000, the last place V8's 1 GB at a 4 GB boundary fits ("[jumbo] ml2020 ...
     /// found nothing after 12 tries"). env.MADEIRA_SC2_TRUSTED_HOLD = 1 holds that gigabyte for it from the start.
+    /// Version 13 (Dec 23 2026, not device-tested): the launcher gets smaller code buffers than the game (pool-code-foreground).
+    /// Version 14 (Dec 23 2026, not device-tested): emulator memory of a closed launcher program is given back (fex-arena-reap).
     static let gta5EnhancedSteam = GameRecommendation(
-        id: "gta5e-steam", title: "GTA V Enhanced (Steam)", version: 12,
+        id: "gta5e-steam", title: "GTA V Enhanced (Steam)", version: 14,
         config: """
         # Madeira's recommended settings for GTA V Enhanced (Steam).
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -399,6 +409,8 @@ enum GameRecommendations {
         env.MADEIRA_METAL_HUD_MAIN = 1
         env.MADEIRA_CEF_REAP_BIG = 1
         env.MADEIRA_SC2_TRUSTED_HOLD = 1
+        env.MADEIRA_POOL_CODE_FOREGROUND = 1
+        env.MADEIRA_FEX_ARENA_REAP = 1
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -435,8 +447,10 @@ enum GameRecommendations {
     /// 1536 MB). A device with less than 12 GB of RAM still gets the 3 GB RAM
     /// swap (`smallRAMConfig`); a 12 GB phone or a 16 GB iPad does not. A copy
     /// from outside Steam (Epic, Rockstar's store) gets `gta5LegacyOther`.
+    /// Version 2 (Dec 23 2026, not device-tested): the launcher gets smaller code buffers than the game (pool-code-foreground).
+    /// Version 3 (Dec 23 2026, not device-tested): emulator memory of a closed launcher program is given back (fex-arena-reap).
     static let gta5LegacySteam = GameRecommendation(
-        id: "gta5l-steam", title: "GTA V Legacy (Steam)", version: 1,
+        id: "gta5l-steam", title: "GTA V Legacy (Steam)", version: 3,
         config: """
         # Madeira's recommended settings for GTA V Legacy (Steam).
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -465,6 +479,8 @@ enum GameRecommendations {
         env.WINEDLLOVERRIDES = video64=
         env.MADEIRA_DEVICE_STATS = 1
         env.MADEIRA_METAL_HUD_MAIN = 1
+        env.MADEIRA_POOL_CODE_FOREGROUND = 1
+        env.MADEIRA_FEX_ARENA_REAP = 1
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -485,8 +501,10 @@ enum GameRecommendations {
     /// "start this game in the Wine desktop"), the installer exited 1 after 0.34 s and the game showed "Unable to install
     /// prerequisites". Off switch: Game details > Launch > Start. An already-installed entry keeps its start mode: set
     /// Start to "Wine desktop" by hand (or Reset to Recommended). Also env.MADEIRA_ROCKSTAR_PIPE_TIMEOUT = 1.
+    /// Version 3 (Dec 23 2026, not device-tested): the launcher gets smaller code buffers than the game (pool-code-foreground).
+    /// Version 4 (Dec 23 2026, not device-tested): emulator memory of a closed launcher program is given back (fex-arena-reap).
     static let gta5LegacyOther = GameRecommendation(
-        id: "gta5l-other", title: "GTA V Legacy (outside Steam)", version: 2,
+        id: "gta5l-other", title: "GTA V Legacy (outside Steam)", version: 4,
         config: """
         # Madeira's recommended settings for GTA V Legacy (outside Steam).
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -514,6 +532,8 @@ enum GameRecommendations {
         env.WINEDLLOVERRIDES = video64=
         env.MADEIRA_DEVICE_STATS = 1
         env.MADEIRA_METAL_HUD_MAIN = 1
+        env.MADEIRA_POOL_CODE_FOREGROUND = 1
+        env.MADEIRA_FEX_ARENA_REAP = 1
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -554,8 +574,10 @@ enum GameRecommendations {
     /// to 0 (deleting it only stops new writes; a value already written stays in the Dock prefix's system.reg).
     /// Version 5 (d3dx9-volume-resource, Dec 23 2026, from another project's note, not device-tested): the game loads a 3D
     /// texture out of its own program file with a d3dx9 call Wine did not have. Off: env.MADEIRA_D3DX9_VOLUME_RESOURCE = 0.
+    /// Version 6 (Dec 23 2026, not device-tested): the launcher gets smaller code buffers than the game (pool-code-foreground).
+    /// Version 7 (Dec 23 2026, not device-tested): emulator memory of a closed launcher program is given back (fex-arena-reap).
     static let gta4Steam = GameRecommendation(
-        id: "gta4-steam", title: "Grand Theft Auto IV (Steam)", version: 5,
+        id: "gta4-steam", title: "Grand Theft Auto IV (Steam)", version: 7,
         config: """
         # Madeira's recommended settings for Grand Theft Auto IV (Steam).
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -583,6 +605,8 @@ enum GameRecommendations {
         env.MADEIRA_EC_HOOK_TRACE = 0
         env.DXMT_SMALL_RINGS = Launcher.exe;SocialClubHelper.exe
         env.MADEIRA_D3DX9_VOLUME_RESOURCE = 1
+        env.MADEIRA_POOL_CODE_FOREGROUND = 1
+        env.MADEIRA_FEX_ARENA_REAP = 1
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -616,8 +640,10 @@ enum GameRecommendations {
     /// installer's 32-bit VC++ setup (Redistributables\VCRed\vc_redist.x86.exe) crashed the session, so it is not
     /// started, and the Social Club and launcher processes get small argument rings, as in the launcher's own list.
     /// Version 14: env.MADEIRA_SC2_TRUSTED_HOLD = 1, as the Steam list's version 12.
+    /// Version 15 (Dec 23 2026, not device-tested): the launcher gets smaller code buffers than the game (pool-code-foreground).
+    /// Version 16 (Dec 23 2026, not device-tested): emulator memory of a closed launcher program is given back (fex-arena-reap).
     static let gta5EnhancedOther = GameRecommendation(
-        id: "gta5e-other", title: "GTA V Enhanced (outside Steam)", version: 14,
+        id: "gta5e-other", title: "GTA V Enhanced (outside Steam)", version: 16,
         config: """
         # Madeira's recommended settings for GTA V Enhanced outside Steam (Rockstar Games Launcher or another store).
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -660,6 +686,8 @@ enum GameRecommendations {
         env.DXMT_SMALL_RINGS = Launcher.exe;SocialClubHelper.exe
         env.SteamDeck = 1
         env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_POOL_CODE_FOREGROUND = 1
+        env.MADEIRA_FEX_ARENA_REAP = 1
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -1916,14 +1944,17 @@ enum GameRecommendations {
             // (re9-lists, Dec 22 2026) RE Requiem version 5 and the Demo's version 2.
             // Off: env.MADEIRA_RE9_LISTS = 0 in madeira.cfg (version 4 and the Demo's version 1 again).
             // (reserved-swap, Dec 22 2026) version 6 and the Demo's version 3 add d3d12-reserved-swap = 1.
-            // Off by default (no OK for it yet). On: env.MADEIRA_RE9_RESERVED_SWAP = 1 in madeira.cfg.
+            // Off: env.MADEIRA_RE9_RESERVED_SWAP = 0 in madeira.cfg (version 5 and the Demo's version 2 again).
             if MadeiraConfig.flag("MADEIRA_RE9_LISTS") {
-                let reservedSwap = MadeiraConfig.flag("MADEIRA_RE9_RESERVED_SWAP", fallback: false)
+                let reservedSwap = MadeiraConfig.flag("MADEIRA_RE9_RESERVED_SWAP")
                 let isFolder = !last.hasSuffix(".exe") && last == steamFolder
                 if steamAppID == residentEvilRequiemAppID || steamFolder == "resident evil requiem biohazard requiem",
                    isFolder || last == "re9.exe" { return reservedSwap ? residentEvilRequiemV6 : residentEvilRequiemV5 }
                 if steamAppID == residentEvilRequiemDemoAppID || steamFolder == "resident evil requiem biohazard requiem - demo",
                    isFolder || last == "re9demo.exe" { return reservedSwap ? residentEvilRequiemDemoV3 : residentEvilRequiemDemoV2 }
+                // (re9demo-any-store) The demo from another store has no Steam app id and no Steam folder, so it got no list
+                // (0.2.232, two reports: Direct3D 12 started, presents=0). Its program's name belongs to this demo alone.
+                if steamAppID == nil, last == "re9demo.exe" { return reservedSwap ? residentEvilRequiemDemoV3 : residentEvilRequiemDemoV2 }
             }
             let isFolder = !last.hasSuffix(".exe") && last == steamFolder
             if steamAppID == residentEvilRequiemAppID || steamFolder == "resident evil requiem biohazard requiem",
@@ -1946,8 +1977,9 @@ enum GameRecommendations {
         // (most-tried-lists) Epic starts Graveyard Keeper through its own EOSBootstrapper.exe, in "GraveyardKeeper" plus a few letters.
         if last == "eosbootstrapper.exe", parts.contains(where: { $0.hasPrefix("graveyardkeeper") }) { return graveyardKeeper }
         // (duet-research) Minecraft Dungeons II from the Xbox app: C:\XboxGames\Minecraft Dungeons II\... The first game's Xbox
-        // copy may use the same program name, so the folder decides.
-        if last == "dungeons-wingdk-shipping.exe", parts.contains("minecraft dungeons ii") { return minecraftDungeons2 }
+        // copy may use the same program name, so the folder decides. The library starts Dungeons.exe there (mcd2-xbox-launcher,
+        // 0.2.235 log: "[compat] library launch Dungeons.exe"), which starts Dungeons-WinGDK-Shipping.exe.
+        if last == "dungeons.exe" || last == "dungeons-wingdk-shipping.exe", parts.contains("minecraft dungeons ii") { return minecraftDungeons2 }
         guard last.hasSuffix(".exe") else {
             // A library Steam game: its App ID, or its install folder right under
             // steamapps\common (not a batch file inside it).
@@ -1962,6 +1994,7 @@ enum GameRecommendations {
             if steamAppID == horizonZeroDawnAppID || installFolder == "horizon zero dawn" { return horizonZeroDawn }
             if steamAppID == darkSoulsRemasteredAppID || installFolder == "dark souls remastered" { return darkSoulsRemastered }
             if steamAppID == darkSoulsIIIAppID || installFolder == "dark souls iii" { return darkSoulsIII }
+            if steamAppID == 252950 || installFolder == "rocketleague" { return rocketLeagueEnabled ? rocketLeague : nil }
             if steamAppID == falloutNewVegasAppID || installFolder == "fallout new vegas" { return falloutNewVegas }
             if steamAppID.map(fallout3AppIDs.contains) == true || installFolder == "fallout 3"
                 || installFolder == "fallout 3 goty" { return fallout3 }
@@ -2278,6 +2311,26 @@ extension GameRecommendations {
                    programs: ["overwatch.exe"], steamPrograms: [], list: overwatch2),
         SteamTitle(appIDs: [2536520], folders: ["diablo ii resurrected"],
                    programs: ["d2r.exe"], steamPrograms: [], list: diabloIIResurrected),
+        SteamTitle(appIDs: [1080110], folders: ["f1 2020"],
+                   programs: ["f1_2020.exe", "f1_2020_dx12.exe"], steamPrograms: [], list: f1_2020),
+        SteamTitle(appIDs: [1313140], folders: ["cult of the lamb"],
+                   programs: ["cult of the lamb.exe"], steamPrograms: [], list: cultOfTheLamb),
+        SteamTitle(appIDs: [632360], folders: ["risk of rain 2"],
+                   programs: ["risk of rain 2.exe"], steamPrograms: [], list: riskOfRain2),
+        SteamTitle(appIDs: [220200], folders: ["kerbal space program"],
+                   programs: ["ksp_x64.exe", "ksp.exe"], steamPrograms: [], list: kerbalSpaceProgram),
+        SteamTitle(appIDs: [220240], folders: ["far cry 3"],
+                   programs: ["farcry3.exe", "farcry3_d3d11.exe"], steamPrograms: ["fc3updatersteam.exe"], list: farCry3),
+        SteamTitle(appIDs: [298110], folders: ["far cry 4"],
+                   programs: [], steamPrograms: ["farcry4.exe"], list: farCry4),
+        SteamTitle(appIDs: [204100], folders: ["max payne 3"],
+                   programs: [], steamPrograms: ["playmaxpayne3.exe", "maxpayne3.exe"], list: maxPayne3),
+        SteamTitle(appIDs: [314710], folders: ["mighty no. 9"],
+                   programs: [], steamPrograms: [], list: mightyNo9),
+        SteamTitle(appIDs: [238320], folders: ["outlast"],
+                   programs: ["outlastlauncher.exe", "olgame.exe", "outlast-drmfree.exe"], steamPrograms: [], list: outlast),
+        SteamTitle(appIDs: [757310], folders: ["sable"],
+                   programs: ["sable.exe"], steamPrograms: [], list: sable),
         SteamTitle(appIDs: [1903340], folders: ["expedition 33"],
                    programs: ["expedition33_steam.exe", "sandfall-win64-shipping.exe"], steamPrograms: [], list: clairObscurExpedition33),
         SteamTitle(appIDs: [1547000], folders: ["gta san andreas - the definitive edition"],
@@ -2292,6 +2345,8 @@ extension GameRecommendations {
                    programs: ["spider-man2.exe"], steamPrograms: [], list: marvelsSpiderMan2),
         SteamTitle(appIDs: [2288350], folders: ["raidou tmotsa"],
                    programs: [], steamPrograms: ["raidou tmotsa.exe"], list: raidouRemastered),
+        SteamTitle(appIDs: [1105510], folders: ["yakuza 5 remastered"],
+                   programs: ["yakuza5.exe"], steamPrograms: [], list: yakuza5Remastered),
         SteamTitle(appIDs: [1235140], folders: ["yakuza like a dragon"],
                    programs: [], steamPrograms: ["yakuzalikeadragon.exe"], list: yakuzaLikeADragon),
         // (raw-abs-delta) BmLauncher.exe is not listed here: Arkham City's list has it, and the app ID or folder matches first.
@@ -4056,8 +4111,9 @@ extension GameRecommendations {
     /// Clair Obscur: Expedition 33 (Steam App ID 1903340). Ported on 2026-10-26 from thebcd69's (BCD) tested list for
     /// it (its version 1); not device-tested here. Version 2 (d3d12-upload-swap-mb, Dec 22 2026): buffers of 1 MB and up go
     /// to the swap file. A killed run (log 158D373E) had 1785 MB of upload buffers and 1048 MB of them moved.
+    /// Version 3 (Dec 23 2026, not device-tested): graphics memory blocks start on a 64 KB boundary (d3d12-heap-va-align).
     static let clairObscurExpedition33 = GameRecommendation(
-        id: "clair-obscur-expedition-33", title: "Clair Obscur: Expedition 33", version: 2,
+        id: "clair-obscur-expedition-33", title: "Clair Obscur: Expedition 33", version: 3,
         config: """
         # Madeira's recommended settings for Clair Obscur: Expedition 33.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -4067,6 +4123,7 @@ extension GameRecommendations {
         swap-mode = 2
         swap-min-mb = 1
         upload-swap-mb = 1
+        d3d12-heap-va-align = 1
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -4077,8 +4134,10 @@ extension GameRecommendations {
     /// GTA San Andreas - The Definitive Edition (Steam) (Steam App ID 1547000). Ported on 2026-10-26 from a
     /// thebcd69's (BCD) tested list for it (its version 1); not device-tested here. Left out: MADEIRA_FEX_AVX (the AVX switch
     /// (avx: false) instead).
+    /// Version 2 (Dec 23 2026, not device-tested): the launcher gets smaller code buffers than the game (pool-code-foreground).
+    /// Version 3 (Dec 23 2026, not device-tested): emulator memory of a closed launcher program is given back (fex-arena-reap).
     static let gtasaDeSteam = GameRecommendation(
-        id: "gtasa-de-steam", title: "GTA San Andreas - The Definitive Edition (Steam)", version: 1,
+        id: "gtasa-de-steam", title: "GTA San Andreas - The Definitive Edition (Steam)", version: 3,
         config: """
         # Madeira's recommended settings for GTA San Andreas - The Definitive Edition (Steam).
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -4086,6 +4145,8 @@ extension GameRecommendations {
         env.MADEIRA_DOCK_GAME_SCM = 1
         env.MADEIRA_SPAWN_BLOCK = RockstarErrorHandler
         env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        env.MADEIRA_POOL_CODE_FOREGROUND = 1
+        env.MADEIRA_FEX_ARENA_REAP = 1
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -4185,6 +4246,23 @@ extension GameRecommendations {
         env.MADEIRA_WAIT_CHILDREN = 1
         env.MADEIRA_JIT_DUMP = 0
         """)
+
+    /// Yakuza 5 Remastered (Steam App ID 1105510): Yakuza5.exe needs AVX. Without it the game shows its own "Fatal error"
+    /// box a second after its start and ends (209, iPhone, no AVX switch); with the AVX switch it ran for two minutes.
+    /// The standard line with the game's AVX switch on (Game details). Not device-tested.
+    static let yakuza5Remastered = GameRecommendation(
+        id: "yakuza-5-remastered", title: "Yakuza 5 Remastered", version: 1,
+        config: """
+        # Madeira's recommended settings for Yakuza 5 Remastered.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        # The defaults this list was tested with (upstream's differ).
+        env.MADEIRA_FREE_DELAY_MS = 2000
+        env.MADEIRA_CTX_CPU_AREA = 2
+        env.MADEIRA_WAIT_CHILDREN = 1
+        env.MADEIRA_JIT_DUMP = 0
+        """,
+        avx: true)
 
     /// Yakuza: Like a Dragon (Steam App ID 1235140). Ported on 2026-10-26 from the tested list for it in thebcd69's BCD (its
     /// version 1); not device-tested here.
@@ -4320,14 +4398,16 @@ extension GameRecommendations {
     /// build's defaults, so none are added. A device with less than 10 GB of RAM also gets `satisfactorySmallRAMLines`:
     /// a Test 8 report (Get Help, 2026-11-10, a 6 GB iPad, iOS's limit 4096 MB) reached the game window, then the
     /// footprint climbed to 4053 MB and iOS ended Madeira. NOT device-tested from Steam or on a small device.
+    /// Version 2 (Dec 23 2026, not device-tested): repeated reads of missing memory are not taken for a loop.
     static let satisfactorySteam = GameRecommendation(
-        id: "satisfactory-steam", title: "Satisfactory (Steam)", version: 1,
+        id: "satisfactory-steam", title: "Satisfactory (Steam)", version: 2,
         config: """
         # Madeira's recommended settings for Satisfactory (Steam).
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
         pool-split = 1
         env.MADEIRA_X64_IMAGE_NOCOPY = 1
         env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_SYSCALL_PROBE_LOOP = 1
         rp-carry = 1
         rp-discard = 1
         """,
@@ -4357,8 +4437,10 @@ extension GameRecommendations {
     /// it (its version 1); not device-tested here.
     /// Version 2: the five Social Club lines L.A. Noire's list has. A player's log has SocialClubHelper.exe's chrome_elf.dll
     /// "failed to initialize, aborting" 9 times and the launcher ends with error 17. Not device-tested.
+    /// Version 3 (Dec 23 2026, not device-tested): the launcher gets smaller code buffers than the game (pool-code-foreground).
+    /// Version 4 (Dec 23 2026, not device-tested): emulator memory of a closed launcher program is given back (fex-arena-reap).
     static let rdr1Steam = GameRecommendation(
-        id: "rdr1-steam", title: "Red Dead Redemption (Steam)", version: 2,
+        id: "rdr1-steam", title: "Red Dead Redemption (Steam)", version: 4,
         config: """
         # Madeira's recommended settings for Red Dead Redemption (Steam).
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -4371,6 +4453,8 @@ extension GameRecommendations {
         env.MADEIRA_SPAWN_BLOCK = RockstarErrorHandler
         env.MADEIRA_X64_IMAGE_NOCOPY = 1
         env.DXMT_SMALL_RINGS = Launcher.exe;SocialClubHelper.exe
+        env.MADEIRA_POOL_CODE_FOREGROUND = 1
+        env.MADEIRA_FEX_ARENA_REAP = 1
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -4604,10 +4688,117 @@ extension GameRecommendations {
         swap-mode = 2
         """)
 
+    /// F1 2020 (Steam App ID 1080110). Dec 23 2026: the game resumed a thread with an empty context in another project's log. Not device-tested.
+    static let f1_2020 = GameRecommendation(
+        id: "f1-2020", title: "F1 2020", version: 1,
+        config: """
+        # Madeira's recommended settings for F1 2020.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_ZERO_CONTEXT_KEEP = 1
+        """)
+
+    /// Cult of the Lamb (Steam App ID 1313140). Dec 23 2026: the Unity code memory check is on. Not device-tested.
+    static let cultOfTheLamb = GameRecommendation(
+        id: "cult-of-the-lamb", title: "Cult of the Lamb", version: 1,
+        config: """
+        # Madeira's recommended settings for Cult of the Lamb.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_MZ_VIEW_CHECK = 1
+        """)
+
+    /// Risk of Rain 2 (Steam App ID 632360). Dec 23 2026: Wine's wintypes and the Unity code memory check are on. Not device-tested.
+    static let riskOfRain2 = GameRecommendation(
+        id: "risk-of-rain-2", title: "Risk of Rain 2", version: 1,
+        config: """
+        # Madeira's recommended settings for Risk of Rain 2.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_WINTYPES = 1
+        env.MADEIRA_MZ_VIEW_CHECK = 1
+        """)
+
+    /// Kerbal Space Program (Steam App ID 220200). Dec 23 2026: the Unity code memory check is on. Not device-tested.
+    static let kerbalSpaceProgram = GameRecommendation(
+        id: "kerbal-space-program", title: "Kerbal Space Program", version: 1,
+        config: """
+        # Madeira's recommended settings for Kerbal Space Program.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_MZ_VIEW_CHECK = 1
+        """)
+
+    /// Far Cry 3 (Steam App ID 220240). Dec 23 2026: the game starts through a launcher that takes the code memory first. Not device-tested.
+    /// Version 2 (Dec 23 2026, not device-tested): emulator memory of a closed launcher program is given back (fex-arena-reap).
+    static let farCry3 = GameRecommendation(
+        id: "far-cry-3", title: "Far Cry 3", version: 2,
+        config: """
+        # Madeira's recommended settings for Far Cry 3.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_POOL_CODE_FOREGROUND = 1
+        env.MADEIRA_FEX_ARENA_REAP = 1
+        """)
+
+    /// Far Cry 4 (Steam App ID 298110). Dec 23 2026: the game starts through a launcher that takes the code memory first. Not device-tested.
+    static let farCry4 = GameRecommendation(
+        id: "far-cry-4", title: "Far Cry 4", version: 1,
+        config: """
+        # Madeira's recommended settings for Far Cry 4.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_POOL_CODE_FOREGROUND = 1
+        """)
+
+    /// Max Payne 3 (Steam App ID 204100). Dec 23 2026: the game starts through a launcher that takes the code memory first. Not device-tested.
+    /// Version 2 (Dec 23 2026, not device-tested): emulator memory of a closed launcher program is given back (fex-arena-reap).
+    static let maxPayne3 = GameRecommendation(
+        id: "max-payne-3", title: "Max Payne 3", version: 2,
+        config: """
+        # Madeira's recommended settings for Max Payne 3.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_POOL_CODE_FOREGROUND = 1
+        env.MADEIRA_FEX_ARENA_REAP = 1
+        """)
+
+    /// Mighty No. 9 (Steam App ID 314710). Dec 23 2026: repeated reads of missing memory fail and are not taken for a loop. Not device-tested.
+    static let mightyNo9 = GameRecommendation(
+        id: "mighty-no-9", title: "Mighty No. 9", version: 1,
+        config: """
+        # Madeira's recommended settings for Mighty No. 9.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_SYSCALL_PROBE_LOOP = 1
+        """)
+
+    /// Outlast (Steam App ID 238320). Dec 23 2026: repeated reads of missing memory are not taken for a loop. Not device-tested.
+    static let outlast = GameRecommendation(
+        id: "outlast", title: "Outlast", version: 1,
+        config: """
+        # Madeira's recommended settings for Outlast.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_SYSCALL_PROBE_LOOP = 1
+        """)
+
+    /// Sable (Steam App ID 757310). Dec 23 2026: ported texture memory setting, and a rumble command to a stopped motor no longer ends the app. Not device-tested.
+    static let sable = GameRecommendation(
+        id: "sable", title: "Sable", version: 1,
+        config: """
+        # Madeira's recommended settings for Sable.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_MIP_CLAMP_AUTO = 1
+        env.MADEIRA_HAPTIC_GUARD = 1
+        """)
+
     /// (bring-back-lists-2) PEAK (Steam App ID 3527290). iPhone16,2, 0.2.216: played 331 s, then the log stops at 6120 MB
     /// against a 6143 MB limit with "swap file 0 MB" (two runs). Off: env.MADEIRA_BRING_BACK_LISTS = 0. Not device-tested.
+    /// Version 2 (Dec 23 2026, not device-tested): the Unity code memory check is on.
     static let peak = GameRecommendation(
-        id: "peak", title: "PEAK", version: 1,
+        id: "peak", title: "PEAK", version: 2,
         config: """
         # Madeira's recommended settings for PEAK.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -4615,6 +4806,7 @@ extension GameRecommendations {
         env.MADEIRA_MEM_BREAKDOWN = 1
         swap-mb = 4096
         swap-mode = 2
+        env.MADEIRA_MZ_VIEW_CHECK = 1
         """)
 
     /// (bring-back-lists-2) Ori and the Will of the Wisps (Steam App ID 1057090, oriwotw.exe). iPhone16,1, 0.2.216: three
@@ -5188,7 +5380,7 @@ extension GameRecommendations {
 
 // MARK: BCD's tested lists (generated by build/tools/gen-bcd-recommendations.py; do not edit by hand)
 /// BCD's tested lists (https://github.com/thebcd69/bcd-games, recommended/recommendations.json version 102,
-/// 2026-12-14) for the games Madeira has no list of its own for: 39 of BCD's 451 lists. Searched after Madeira's own
+/// 2026-12-14) for the games Madeira has no list of its own for: 43 of BCD's 451 lists. Searched after Madeira's own
 /// lists and `steamTitles`, so those always win. Not yet tested on Madeira. Includes work from BCD by thebcd69
 /// (https://github.com/thebcd69/bcd-games); BCD Material under GPL-3.0 with BCD's terms (LICENSE-BCD.md).
 /// (ported-lists) Only complete lists BCD's notes do not mark untried; no trace lines; a list here is written
@@ -5264,6 +5456,17 @@ extension GameRecommendations {
             env.MADEIRA_D3D9_X64 = dxmt
             env.MADEIRA_D3D9_LAST = 1
             """)),
+        SteamTitle(appIDs: [3247750], folders: ["mycopunk"],
+                   programs: ["mycopunk.exe"], steamPrograms: [],
+                   list: GameRecommendation(
+            id: "port-mycopunk", title: "Mycopunk", version: 1,
+            config: """
+            # Recommended settings for Mycopunk; not yet tested on Madeira.
+            # Reset to Recommended, at the bottom of the game's settings, brings them back.
+            env.MADEIRA_EC_HOOK_TRACE = 0
+            env.MADEIRA_OPTIN_DLLS = qwave
+            env.MADEIRA_MZ_VIEW_CHECK = 1
+            """)),
         SteamTitle(appIDs: [1681430], folders: ["robocop rogue city"],
                    programs: ["robocop-win64-shipping.exe", "robocop.exe"], steamPrograms: [],
                    list: GameRecommendation(
@@ -5283,6 +5486,16 @@ extension GameRecommendations {
             # Reset to Recommended, at the bottom of the game's settings, brings them back.
             env.MADEIRA_EC_HOOK_TRACE = 0
             env.MADEIRA_FEX_MOFFS_RIP = 1
+            """)),
+        SteamTitle(appIDs: [3241660], folders: ["repo"],
+                   programs: ["repo.exe"], steamPrograms: [],
+                   list: GameRecommendation(
+            id: "port-repo", title: "R.E.P.O.", version: 1,
+            config: """
+            # Recommended settings for R.E.P.O.; not yet tested on Madeira.
+            # Reset to Recommended, at the bottom of the game's settings, brings them back.
+            env.MADEIRA_EC_HOOK_TRACE = 0
+            env.MADEIRA_MZ_VIEW_CHECK = 1
             """)),
         SteamTitle(appIDs: [985810], folders: ["grandchase"],
                    programs: ["grandchase.exe"], steamPrograms: [],
@@ -5325,6 +5538,16 @@ extension GameRecommendations {
             env.MADEIRA_EC_HOOK_TRACE = 0
             env.DXMT_WSI_MONITOR_IDENTITY = 1
             env.DXMT_WSI_MODE_TABLE = 1
+            """)),
+        SteamTitle(appIDs: [892970], folders: ["valheim"],
+                   programs: ["valheim.exe"], steamPrograms: [],
+                   list: GameRecommendation(
+            id: "port-valheim", title: "Valheim", version: 1,
+            config: """
+            # Recommended settings for Valheim; not yet tested on Madeira.
+            # Reset to Recommended, at the bottom of the game's settings, brings them back.
+            env.MADEIRA_EC_HOOK_TRACE = 0
+            env.MADEIRA_MZ_VIEW_CHECK = 1
             """)),
         SteamTitle(appIDs: [4601500], folders: ["arctic drive demo"],
                    programs: ["arctic drive.exe"], steamPrograms: [],
@@ -5497,6 +5720,17 @@ extension GameRecommendations {
             gl-backend = zink
             env.DOTNET_EnableWriteXorExecute = 0
             env.DOTNET_GCRegionRange = 400000000
+            """)),
+        SteamTitle(appIDs: [2947440], folders: ["silent hill f"],
+                   programs: ["shf.exe", "shf-win64-shipping.exe"], steamPrograms: [],
+                   list: GameRecommendation(
+            id: "port-silent-hill-f", title: "SILENT HILL f", version: 1,
+            config: """
+            # Recommended settings for SILENT HILL f; not yet tested on Madeira.
+            # Reset to Recommended, at the bottom of the game's settings, brings them back.
+            env.MADEIRA_EC_HOOK_TRACE = 0
+            env.MADEIRA_X64_IMAGE_NOCOPY = 1
+            d3d12-heap-va-align = 1
             """)),
         SteamTitle(appIDs: [475550], folders: ["beholder"],
                    programs: ["beholder.exe"], steamPrograms: [],

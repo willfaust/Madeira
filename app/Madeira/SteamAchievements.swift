@@ -63,7 +63,7 @@ indirect enum SteamBinaryValue: Equatable {
         switch self {
         case .int(let i): return i
         case .string(let s): return Int64(s.trimmingCharacters(in: .whitespaces))
-        case .float(let f): return Int64(f)
+        case .float(let f): return Int64(exactly: f.rounded(.towardZero))   // nil for NaN, infinity and out of range
         case .object: return nil
         }
     }

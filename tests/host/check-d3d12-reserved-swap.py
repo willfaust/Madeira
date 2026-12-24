@@ -87,6 +87,11 @@ static obj_handle_t MTLDevice_newPlacementHeap(obj_handle_t d, UINT64 n, int o) 
 static void mad_resident(struct mad_device *d, obj_handle_t h) { (void)d; if (h != 77) abort(); resident++; }
 #define d3d12_log(...) ((void)0)
 static int mad_reserved_swap_on(void) { return 1; }
+/* d3d12-heap-va-align off: the heap is made as large as the application asked */
+static void mad_memheap_make(struct mad_device *d, struct mad_memheap *h) {
+    h->mtl = MTLDevice_newPlacementHeap(d->mtl_device, h->desc.SizeInBytes, WMTResourceStorageModePrivate);
+    if (h->mtl) { mad_resident(d, h->mtl); InterlockedExchangeAdd64(&g_mheap_bytes, (LONG64)h->desc.SizeInBytes); }
+}
 @BACK@
 static void tiles(UINT nrange, const UINT *rflags, const UINT *counts) {
     @COUNT@

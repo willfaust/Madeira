@@ -593,6 +593,17 @@ static void init_user(void)
     __atomic_store_n( &ios_win32u_session_peb, NtCurrentTeb()->Peb, __ATOMIC_RELEASE );
 }
 
+/* Process exit (ios_exit_release_slots, server_ios.c): give the ended process's slot back. */
+void ios_client_procs_release( void *peb )
+{
+    int i;
+
+    pthread_mutex_lock( &winproc_lock );
+    for (i = 0; i < ios_client_procs_count; i++)
+        if (ios_client_procs_reg[i].peb == peb) ios_client_procs_reg[i].peb = NULL;
+    pthread_mutex_unlock( &winproc_lock );
+}
+
 /***********************************************************************
  *	     NtUserInitializeClientPfnArrays   (win32u.@)
  */
@@ -615,6 +626,9 @@ NTSTATUS WINAPI NtUserInitializeClientPfnArrays( const ntuser_client_func_ptr *c
     n = ios_client_procs_count;
     for (slot = 0; slot < n; slot++)
         if (ios_client_procs_reg[slot].peb == peb) { entry = &ios_client_procs_reg[slot]; break; }
+    /* an ended process's slot (ios_client_procs_release) before a new one */
+    for (slot = 0; !entry && slot < n; slot++)
+        if (!ios_client_procs_reg[slot].peb) entry = &ios_client_procs_reg[slot];
     if (!entry && n < IOS_MAX_CLIENT_PROCS) entry = &ios_client_procs_reg[n];
     if (entry)
     {
@@ -629,7 +643,7 @@ NTSTATUS WINAPI NtUserInitializeClientPfnArrays( const ntuser_client_func_ptr *c
             __sync_synchronize();
             entry->peb = peb;
             __sync_synchronize();
-            ios_client_procs_count = n + 1;
+            if (entry == &ios_client_procs_reg[n]) ios_client_procs_count = n + 1;
         }
         dprintf(2, "[pfn] peb=%p user32=%p slot=%d\n", peb, user_module,
                 (int)(entry - ios_client_procs_reg));

@@ -561,7 +561,7 @@ struct GOGEntrySection: View {
         } header: {
             Text("GOG")
         } footer: {
-            Text("The game starts its own program in Wine, as GOG Galaxy would. Madeira stands in for GOG Galaxy while the game runs, so a game that uses Galaxy gets its achievements and stats. Galaxy cloud saves are not available yet.")
+            Text("The game starts its own program in Wine, as GOG Galaxy would. Madeira stands in for GOG Galaxy while the game runs, so a game that uses Galaxy gets its achievements and stats.")
         }
         .task(id: id) {
             if let record = gog.installed[id] {
@@ -585,7 +585,9 @@ struct GOGEntrySection: View {
         guard let previous = gog.installed[id], let choice = programs.first(where: { $0.id == key }) else { return }
         gog.chooseProgram(id, choice)
         guard let updated = gog.installed[id] else { return }
+        let before = entry.windowsPath
         entry.relativePath = updated.programPath
+        LibraryPrefs.follow(from: before, to: entry.windowsPath)
         if entry.arguments == previous.arguments { entry.arguments = updated.arguments }
         if entry.workingDirectory == previous.workingWindowsPath { entry.workingDirectory = updated.workingWindowsPath }
         if let inspected = try? LibraryModel.inspect(GOGLibrary.drive.appendingPathComponent(updated.programPath)) {
@@ -606,6 +608,7 @@ struct GOGSettingsSection: View {
         Section {
             if gog.signedIn {
                 LabeledContent("Signed in as", value: gog.accountName ?? "GOG account")
+                GOGCloudSettingRows()
                 Button("Sign out of GOG", role: .destructive) { confirmSignOut = true }
                     .padRow("gog-sign-out") { confirmSignOut = true }
             } else {

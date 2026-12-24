@@ -110,6 +110,8 @@ let crlf = "; comment\r\n[Display]\r\niSize W=1280\r\nbFull Screen=0\r\nsD3DDevi
 var d = IniDocument(text: crlf)
 print("sections=" + d.sections.map { "\($0.name):\($0.settings.count)" }.joined(separator: ","))
 print("same=\(d.text == crlf)")
+let mixedEnds = "[A]\r\nx=1\ny=2\r\nz=3\n"
+precondition(IniDocument(text: mixedEnds).text == mixedEnds, "mixed line ends")
 d.set(line: 2, to: "1600")
 d.set(line: 7, to: "FRENCH")
 print("edited=" + show(d.text))

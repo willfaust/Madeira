@@ -80,8 +80,8 @@ for _k in ('MADEIRA_EMULATE_MRS', 'MADEIRA_CEF_REAP_BIG', 'MADEIRA_INT2D_LOG', '
            'MADEIRA_FAULT_ADDR_LOG', 'MADEIRA_APC_KEEP_INPROC', 'MADEIRA_GNUTLS_NO_CHACHA20', 'MADEIRA_EC_NATIVE_NOWRITE',
            'MADEIRA_TLS_ALERT_TRACE', 'MADEIRA_IMAGE_TAIL_PAGE', 'MADEIRA_GUEST_REGMEM', 'MADEIRA_D3D12_NEW_OPTIONS'):
     check(gen.OVERLAY.get('env.' + _k, {}).get('default') == '0', f'batch 3 (202): env.{_k} is OFF by default in the catalog')
-badtok = [(k, t) for k in pg for t in tds[k]['testGames'].split() if not re.fullmatch(r'exe:[^ ,]+\.exe|steam:[0-9]+', t)]
-check(not badtok, f'every per-game token is exe:<name>.exe or steam:<id>: {badtok}')
+badtok = [(k, t) for k in pg for t in tds[k]['testGames'].split() if not re.fullmatch(r'exe:[^ ,]+\.exe|steam:[0-9]+|dir:[^ ,]+/[^ ,]+', t)]
+check(not badtok, f'every per-game token is exe:<name>.exe, steam:<id> or dir:<folder>/<folder>: {badtok}')
 
 m = re.search(r'per_launch\[\] = \{(.*?)\};', wb, re.S)
 names = set(re.findall(r'"([A-Z0-9_]+)"', m.group(1))) if m else set()
@@ -247,6 +247,11 @@ MadeiraConfig.cfg = [:]
 TestDefaults.applyForGame(exe: "RobloxStudioInstaller.exe", steamAppID: nil, isTest: false, enabled: true, auto: false, options: ro); rs.append(gr())
 TestDefaults.applyForGame(exe: "RobloxStudioInstaller.exe", steamAppID: nil, isTest: true, enabled: true, auto: true, options: ro); rs.append(gr())
 print("roblox=" + rs.joined(separator: ","))
+// mcd2-xbox-launcher: the library entry of the 0.2.235 report, its other spellings, and the games that must stay out
+let dg = "exe:AoE3DE_s.exe dir:XboxGames/Minecraft%20Dungeons%20II"
+print("dir=" + ["XboxGames/Minecraft Dungeons II/Dungeons.exe", #"C:\XboxGames\Minecraft Dungeons II\Dungeons.exe"#, "xboxgames/minecraft dungeons ii/Content/x.exe",
+                "XboxGames/Minecraft Dungeons/Dungeons.exe", "XboxGames/Minecraft Dungeons III/Dungeons.exe", "Steam/Minecraft Dungeons II/Dungeons.exe", "Dungeons.exe"]
+    .map { TestDefaults.matches(dg, exe: $0, steamAppID: nil) ? "1" : "0" }.joined())
 print("fixesAuto=" + TestDefaults.fixesLine(build: "223", isTest: false, enabled: true, options: ao, cfgLine: { _ in nil }, current: { _ in nil }, auto: true))
 '''
 swiftc = shutil.which('swiftc')
@@ -300,6 +305,7 @@ else:
             check(out.get('autoOn') == 'true,false,false', f'game-fixes-auto: autoOn (game page hides those switches): {out.get("autoOn")}')
             check(out.get('fixesAuto') == '[fixes] build 223 stamp=0: 1 on, 3 off; off: MADEIRA_AARCH64_D3DCOMPILER, MADEIRA_AF_TRACE, MADEIRA_HIDE_WINE_EXPORTS (1 of the on are per-game traces)',
                   f'[fixes] line, public build with game-fixes-auto: {out.get("fixesAuto")}')
+            check(out.get('dir') == '1110000', f'mcd2-xbox-launcher: dir: token matches only that folder: {out.get("dir")}')
             check(out.get('roblox') == '1/1/1/-/2000,1/1/-/-/2000,-/-/-/-/-,1/1/-/-/2000,-/-/-/-/-,1/1/1/all/2000',
                   f'roblox-installer-handoff: installer, Studio, another game, config 0, auto off, test build: {out.get("roblox")}')
             check('[game-fixes-auto] for this game ON: MADEIRA_AF_FIX=1' in run.stderr, '[game-fixes-auto] log line')

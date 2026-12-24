@@ -54,6 +54,8 @@ dependency license texts are in `LICENSES/`. See "Why GPL-3.0-or-later" below.
 | **Mesa** 26.2.4 — `opengl32.dll`, `libgallium_wgl.dll` (`x86_64-opengl`, when built) | MIT (most files; each file's SPDX identifier governs), with BSL-1.0 (`src/c11/impl/threads_win32.c`), BLAKE3 (Apache-2.0 selected of CC0-1.0 / Apache-2.0), Berkeley SoftFloat 3e (BSD-3-Clause), zlib 1.3.1 (Zlib) and DirectX-Headers v1.619.1 (MIT) | upstream licences + **Madeira's two patches GPL-3.0-or-later** (`build/mesa-d3d12/patches/`) | Windows x64 OpenGL driver on D3D12 (OpenGL → D3D12 → `madeira_d3d12` → Metal). Built from the pinned release tarball by `build/mesa-d3d12/build.sh`; not committed as a binary. Licence texts in `LICENSES/MIT-Mesa.txt`, `BSL-1.0-Mesa.txt`, `Apache-2.0-BLAKE3.txt`, `BSD-3-SoftFloat-3e.txt`, `Zlib-zlib.txt`, `MIT-DirectX-Headers.txt`. |
 | **cnc-ddraw** v7.1.0.0 (FunkyFr3sh) | **MIT** (Copyright (c) 2022 github.com/FunkyFr3sh); inside it LodePNG (zlib, Lode Vandevenne), Khronos headers (MIT), code from Microsoft Detours (MIT), crc32.c (public domain) | Unmodified sources in `third-party/cnc-ddraw` (SHA256SUMS, `BCD-SOURCE.txt`), built for i686 by `build/wine-i386/build-cnc-ddraw.sh` into the i386 farm as `cnc-ddraw.dll`; not committed as a binary | Opt-in DirectDraw for 32-bit games: linked as `syswow64\ddraw.dll` only with `env.MADEIRA_DDRAW = cnc` (Wine's `ddraw.dll` stays the default). Ported from BCD. Licence text in `LICENSES/MIT-cnc-ddraw.txt`. |
 | **d3d8to9** v1.16.0 (crosire) | **BSD-2-Clause** (Copyright (C) 2015 Patrick Mours) | Unmodified sources in `third-party/d3d8to9` (SHA256SUMS, `BCD-SOURCE.txt`), built for i686 by `build/wine-i386/build-d3d8to9.sh` into the i386 farm as `d3d8to9.dll`; not committed as a binary | Opt-in Direct3D 8 for 32-bit games on the session's Direct3D 9: linked as `syswow64\d3d8.dll` only with `env.MADEIRA_D3D8 = d3d9` (Wine's `d3d8.dll` stays the default). Ported from BCD. Licence text in `LICENSES/BSD-2-d3d8to9.txt`. |
+| **SteamAnyAspectRatioMods** (TLin-Y), the list in `app/Madeira/aspect-mods.json` | **MIT** (Copyright (c) 2026 TLin-Y; the project's own code and documentation) | The list is made from the project's catalog by `build/tools/gen-aspect-mods.py`. **No mod is bundled.** | A game's Mods page downloads one mod from <https://github.com/TLin-Y/SteamAnyAspectRatioMods> at one fixed commit when the player taps Add, and checks its SHA-256. Each mod stays under its own author's licence; the card names the author and links the mod's page. Licence text in `LICENSES/MIT-SteamAnyAspectRatioMods.txt`. |
+| **Microsoft Edge WebView2 SDK** headers (`WebView2.h`, `EventToken.h`) | **BSD-3-Clause** (Copyright (C) Microsoft Corporation) | Unmodified, in `build/webwindow/include` | Compiled into Madeira's own `webwindow/*/webview2loader.dll` (`build/webwindow`, GPL-3.0-or-later), used only with `env.MADEIRA_WEB_WINDOW = 1`. No Microsoft binary is shipped. Licence text in `LICENSES/BSD-3-Clause-WebView2-SDK.txt`. |
 
 ## Wine Linux engine (optional; only in builds that bundle it)
 
@@ -329,6 +331,10 @@ The Direct3D 9 vertex-buffer range refresh (build/dxmt-patches/0027-d3d9-vertex-
 
 Multi-argument ExecuteIndirect from CPU-written records (madeira-d3d12/src/pe/madeira_d3d12.c `mad_indirect_expand` and `mad_indirect_arg_size`, env.MADEIRA_D3D12_INDIRECT_EXPAND, and tests/host/check-d3d12-indirect-expand.py) is by noralstat (thebcd69/bcd-games pull request #67, GPL-3.0-only), taken via BCD 0.1.1023 by thebcd69 and modified for Madeira on 2026-12-22; BCD's additional terms are in LICENSE-BCD.md.
 
+Screen effects (app/Madeira/ScreenEffects.swift, ScreenEffectsUI.swift, ScreenEffectsEngine.h and .m, env.MADEIRA_SCREEN_FX and `screen-fx`): the shader, the looks and the .cube reader are by thebcd69 (BCD, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+Smooth motion (app/Madeira/VideoFrames.h, .m and .swift, env.MADEIRA_VIDEO_FRAMES and `video-frames`): the worker that runs Apple's video frame interpolation, the choice of pixel formats and the color conversion are by thebcd69 (BCD, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md. The one-command-buffer-per-picture arrangement follows patch 0189 of Porthole (https://github.com/tylerkaska112/Porthole, GPL-3.0-or-later, copyright 2026 The Porthole authors).
+
 The compile guard for the code buffer sweep (build/fex-patches/0078-fex-compile-guard.patch, env.MADEIRA_FEX_COMPILE_GUARD) is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-22; additional terms are in LICENSE-BCD.md.
 
 Immediate context protection at creation (build/dxmt-patches/0039-dxmt-ctx-serialize.patch, env.MADEIRA_D3D11_SERIALIZE) is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-22; additional terms are in LICENSE-BCD.md.
@@ -490,10 +496,52 @@ in `build/vulkan-ios/README.md`.
 
 ## Code from Porthole (GPL-3.0-or-later)
 
+The Amazon Games sign-in, service calls, manifest reader and installer in `app/Madeira/SwiftAmazon/` (AmazonAuth.swift,
+AmazonAPI.swift, AmazonManifest.swift; `env.MADEIRA_AMAZON`) are taken from `app/Sources/Amazon/` of Porthole
+(https://github.com/tylerkaska112/Porthole, commit 99ec315), Copyright (C) 2026 The Porthole authors, licensed
+GPL-3.0-or-later like Madeira itself, by way of BCD by thebcd69 (https://github.com/thebcd69/bcd-games), who modified
+them in November 2026. Modified for Madeira on 2026-12-23; each file says what changed.
+
 The Frame generation gates in `dxmt/src/winemetal/unix/winemetal_unix.c` (the drawable gate, the screen-rate gate and the
 slow-game limits) follow patches 0135 to 0138 of Porthole (https://github.com/tylerkaska112/Porthole, commit 99ec315),
 Copyright 2026 The Porthole authors, licensed GPL-3.0-or-later like Madeira itself. The credit is also in the source
 comment, and the code was modified for Madeira. Frame generation stays off unless a game's own setting turns it on (`env.MADEIRA_FRAMEGEN`).
+
+The empty context guard in signal_set_full_context, build/ntdll-unix/signal_arm64_ios.c (env.MADEIRA_ZERO_CONTEXT_KEEP) is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+The size/move loop wake in build/win32u-unix/driver_ios.c and defwnd_ios.c (env.MADEIRA_MOVE_LOOP_WAKE) is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+The view check in mprotect_exec, build/ntdll-unix/virtual_ios.c (env.MADEIRA_MZ_VIEW_CHECK) is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+The heap address alignment in madeira-d3d12/src/pe/madeira_d3d12.c (d3d12-heap-va-align) is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+The code buffer policy for the program being played in build/ntdll-unix/virtual_ios.c (env.MADEIRA_POOL_CODE_FOREGROUND) is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+The release of an ended process's emulator arena memory in build/ntdll-unix/virtual_ios.c (env.MADEIRA_FEX_ARENA_REAP) is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+The system call test in both fault loop breakers, build/ntdll-unix/signal_arm64_ios.c (env.MADEIRA_SYSCALL_PROBE_LOOP) is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+The CoreHaptics exception guard in app/Madeira/PadOutput.m (env.MADEIRA_HAPTIC_GUARD) is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+## JIT inside LiveContainer
+
+The check for LiveContainer's Helper Process Support (MadeiraLCHelper in app/Madeira/JITBuiltInHost.swift) is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), portions copyright 2026 le0-VV, modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+## Controller macros and the Screenshot button
+
+app/Madeira/PadMacros.swift and app/Madeira/GameScreenshot.swift are ported from BCD 0.1.1024 by thebcd69 (GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+## Radial menu
+
+app/Madeira/TouchRing.swift is ported from BCD 0.1.1024 (app/Madeira/BCDRadial.swift and BCDRadialViews.swift) by thebcd69 (GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+## Magnifier
+
+app/Madeira/Magnifier.swift is ported from BCD 0.1.1024 (app/Madeira/BCDMagnifier.swift, BCDMagnifierBar.swift and BCDMagnifierLive.swift) by thebcd69 (GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+## GOG cloud saves
+
+app/Madeira/SwiftGOG/GOGCloudSaves.swift is written for Madeira from the protocol in heroic-gogdl (https://github.com/Heroic-Games-Launcher/heroic-gogdl, GPL-3.0).
 
 ## FEX: a work buffer that cannot be allocated
 
@@ -509,6 +557,8 @@ The MEM_RESET change (build/ntdll-unix/virtual_ios.c `ios_mem_reset_reuse`, env.
 
 The larger-than-depth render target rule (build/dxmt-patches/0043-dxmt-rt-over-depth.patch, env.MADEIRA_D3D11_RT_OVER_DEPTH) is adapted from FineWine patches/dxmt/0013 (https://github.com/stoicswe/FineWine), itself adapted from Siliconium (https://github.com/sirdankdabs/siliconium), LGPL-2.1-or-later, modified for Madeira on 2026-12-23.
 
+Aspect ratio mods (app/Madeira/AspectMods.swift, env.MADEIRA_ASPECT_MODS): the settings-file size rules and the install checks follow work by thebcd69 (https://github.com/thebcd69/bcd-games, GPL-3.0-only), written again for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
 ## Code from protium (DXMT, LGPL-2.1-or-later)
 
 The order in which a Direct3D 11 device stops its compile threads (build/dxmt-patches/0044-dxmt-compile-join.patch, env.MADEIRA_D3D11_COMPILE_JOIN) follows macos/patches/dxmt/0009 of protium (https://github.com/0xLeathery/protium), LGPL-2.1-or-later, modified for Madeira on 2026-12-23.
@@ -516,3 +566,5 @@ The order in which a Direct3D 11 device stops its compile threads (build/dxmt-pa
 ## Code from EmuPC (GPL-3.0)
 
 Reading the status bar's height outside view updates (app/Madeira/Library.swift, LibraryHUD, env.MADEIRA_HUD_BAR_LATE) is adapted from EmuPC (https://github.com/yabdelsa2862-lab/EmuPC, commit aca7175b), itself based on Madeira, GPL-3.0, modified for Madeira on 2026-12-23.
+
+MIDI output (build/ntdll-unix/midi_out_ios.c and midi_out_ios.h, env.MADEIRA_MIDI) is by thebcd69 (BCD, build/ntdll-unix/bcd_midi_ios.c, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md. Its synthesizer is TinySoundFont (build/ntdll-unix/tsf.h, commit a3621a19, only its line endings changed) by Bernhard Schelling, based on SFZero by Steve Folta, under the MIT licence. The app carries the General MIDI sound bank TimGM6mb.sf2 by Tim Brechbill (2004) and David Bolton (2010), unmodified, under GPL-2.0-only, as a separate data file; tools/fetch-soundfont.sh gets it at build time. The notice and both licence texts are in app/Madeira/soundfont/.

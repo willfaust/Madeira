@@ -446,6 +446,8 @@ final class GamepadInput: @unchecked Sendable {
     /// choices, nil when off. Main thread (LibraryModel), read on `queue`.
     func setPadAssist(_ settings: PadAssistSettings?) {
         let live = MainActor.assumeIsolated { () -> PadAssistSettings? in
+            var settings = settings
+            if !PadMacroRows.enabled { settings?.macros = [] }   // (pad-macros)
             let live = Self.enabled ? settings.flatMap { $0.isOff ? nil : $0 } : nil
             let gyro = live?.gyro == true
             controllerGyro = gyro && live?.source != .device
@@ -459,8 +461,13 @@ final class GamepadInput: @unchecked Sendable {
                 let turbo = live.map { $0.turbo.joined(separator: "+") } ?? ""
                 LogStore.shared.log("[pad-assist] gyro=\(gyroText) sensitivity=\(live?.sensitivity ?? 0) "
                                     + "anti-dead-zone=\(live?.antiDeadzone ?? 0) turbo=\(turbo.isEmpty ? "off" : turbo) rate=\(live?.turboRate ?? 0)")
+                if let live, !live.macros.isEmpty {
+                    LogStore.shared.log("[pad-macro] step=\(live.macroStep) ms " + PadMacro.live(live).map { "\($0.trigger.rawValue)/\($0.mode.rawValue): \(PadMacro.text($0.steps))" }.joined(separator: "; "))
+                }
             }
             assist = live
+            macros = live.map(PadMacro.live) ?? []
+            macroPlayer.reset()
             turboState.reset()
             updateTimer()
             sample()
@@ -470,6 +477,9 @@ final class GamepadInput: @unchecked Sendable {
     @MainActor private var controllerGyro = false
     private var assist: PadAssistSettings?
     private var turboState = TurboState()
+    /// (pad-macros) The game's macros and where each run is (queue).
+    private var macros: [PadMacro] = []
+    private var macroPlayer = PadMacroPlayer()
 
     /// Gyro aim's rotation in the player's view, from the source the game's choices allow (queue).
     private func gyroRates(_ assist: PadAssistSettings) -> (turn: Double, pitch: Double)? {
@@ -491,7 +501,9 @@ final class GamepadInput: @unchecked Sendable {
         var stickOnly = assist
         if mouse { stickOnly.gyro = false }
         let rates = stickOnly.gyro ? gyroRates(assist) : nil
+        let raw = pad
         applyPadAssist(&pad, settings: stickOnly, rates: rates, turbo: &turboState, now: DispatchTime.now().uptimeNanoseconds)
+        if !macros.isEmpty { macroPlayer.apply(macros, raw: raw, to: &pad, now: DispatchTime.now().uptimeNanoseconds / 1_000_000) }
         state.buttons = pad.buttons
         state.left_trigger = pad.lt; state.right_trigger = pad.rt
         state.rx = pad.rx; state.ry = pad.ry
@@ -568,6 +580,8 @@ final class GamepadInput: @unchecked Sendable {
     private static var stickDiagLeft = [8, 8, 8, 8]
     private static var stickDiagLive = [false, false, false, false]
     private var touchState = TouchGamepadState()
+    /// Player 1's buttons that were down while the library had the pad: the game sees each again after it is let go.
+    private var menuHeld: UInt16 = 0
     @MainActor private var observers: [NSObjectProtocol] = []
     @MainActor private var started = false
     @MainActor private var profileTimer: Timer?
@@ -838,7 +852,10 @@ final class GamepadInput: @unchecked Sendable {
                     let library = LibraryController.shared
                     library.sample(buttons: labelButtons, lx: state.lx, ly: state.ly, lt: state.left_trigger, rt: state.right_trigger,
                                    name: pad.controller?.vendorName)
-                    if library.ownsInput {
+                    let libraryOwns = library.ownsInput
+                    if libraryOwns { menuHeld = TouchPadRelease.on ? state.buttons : 0 }
+                    else { menuHeld &= state.buttons; state.buttons &= ~menuHeld }
+                    if libraryOwns {
                         state = winios_gamepad()
                         state.connected = 1
                         hidLive = nil

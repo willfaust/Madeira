@@ -40,7 +40,12 @@ struct ModsPage: View {
         let names = ModLayout.names(game.gameFolder).map { $0.lowercased() }
         return (names.contains("unityplayer.dll") || names.contains { $0.hasSuffix("_data") }) && !names.contains("gameassembly.dll")
     }
-    private var listed: [ModRecord] { showsBepInExCard ? mods.filter { !BepInExLoader.isLoader($0) } : mods }
+    /// (aspect-mods) The listed mod for this game, when its files fit this edition of it.
+    @State private var aspect: AspectMod?
+    private var listed: [ModRecord] {
+        let mods = aspect == nil ? mods : mods.filter { $0.aspect == nil }
+        return showsBepInExCard ? mods.filter { !BepInExLoader.isLoader($0) } : mods
+    }
 
     private var store: URL { ModInstaller.store(game.id) }
     private var removingName: String { removing?.name ?? "" }
@@ -60,6 +65,14 @@ struct ModsPage: View {
             }
             .disabled(!hasFolder)
         }
+        if let aspect, let commit = AspectMods.list?.commit {
+            Section {
+                AspectCard(game: game, mod: aspect, commit: commit, record: AspectMods.installed(in: mods), store: store,
+                           blocked: working != nil || bepinexStep != nil, problem: $problem) { removing = AspectMods.installed(in: mods) }
+            } footer: {
+                Text("Made by other players and downloaded from their GitHub project. Madeira hasn't tested every one: if the game stops starting, remove it here.")
+            }
+        }
         WCPSection(game: game)   // wcp-import: hidden with env.MADEIRA_WCP_IMPORT = 0
         Section {
             if listed.isEmpty {
@@ -75,6 +88,7 @@ struct ModsPage: View {
         .navigationTitle("Mods")
         .onAppear(perform: reload)
         .onChange(of: busy.steps[game.id]) { _, step in if step == nil { reload() } }
+        .onChange(of: busy.aspect[game.id]) { _, step in if step == nil { reload() } }
         Section {
             Button { picker = .file } label: { Label("Choose a File", systemImage: "doc.zipper") }
                 .padRow("mods-choose-a-file", when: hasFolder && working == nil && bepinexStep == nil) { picker = .file }
@@ -103,7 +117,7 @@ struct ModsPage: View {
         }
         .confirmationDialog(Text("Remove \(removingName)?"), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             titleVisibility: .visible, presenting: removing) { mod in
-            Button("Remove", role: .destructive) { change(mod) { store in try store.remove(mod.id) } }
+            Button("Remove", role: .destructive) { change(mod) { store in try mod.aspect == nil ? store.remove(mod.id) : AspectMods.remove(mod, store: store) } }
         } message: { _ in
             Text("Its files come out of the game and the game's own files come back.")
         }
@@ -232,6 +246,9 @@ struct ModsPage: View {
     private func reload() {
         let now = ModStore(folder: store, game: game)
         mods = now.mods
+        aspect = AspectCard.on && hasFolder ? AspectMods.mod(app: game.steamAppID).flatMap { mod in
+            AspectMods.installed(in: mods) != nil || AspectMods.isRightEdition(mod, gameFolder: game.gameFolder) ? mod : nil
+        } : nil
         // (mods-plan-first) A change that was cut short (Madeira was closed): the game's own files come back.
         if working == nil, bepinexStep == nil, installing == nil, !repaired, let mod = now.interrupted.first {
             repaired = true
@@ -271,6 +288,8 @@ enum BepInExStep: Equatable { case downloading, installing }
     @Published var steps: [String: BepInExStep] = [:]
     /// (mods-plan-first) The mod a change runs for, by game.
     @Published var mods: [String: String] = [:]
+    /// (aspect-mods) The aspect ratio card's own step, by game; `mods` holds "aspect" meanwhile.
+    @Published var aspect: [String: BepInExStep] = [:]
 }
 
 enum ModPicker: String, Identifiable {
@@ -670,6 +689,14 @@ struct ModErrorText: View {
             case .encrypted: Text("This archive has a password. Madeira can't open it.")
             case .bepinexDownload: Text("BepInEx couldn't be downloaded. Check your connection and try again.")
             case .bepinexHash: Text("The download was not the expected BepInEx file, so nothing was installed.")
+            }
+        } else if let aspect = error as? AspectModError {
+            switch aspect {
+            case .download: Text("The mod couldn't be downloaded. Check your connection and try again.")
+            case .wrongFile: Text("The download was not the expected file, so nothing was installed.")
+            case .otherEdition: Text("This mod is for another edition of the game, so nothing was installed.")
+            case .noSize: Text("The size in this mod's settings file couldn't be changed.")
+            case .clash(let name): Text("\(name) uses the same files. Turn it off first, then add this mod.")
             }
         } else if let archive = error as? ItchArchiveError {
             switch archive {

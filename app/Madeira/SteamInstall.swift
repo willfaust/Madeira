@@ -64,6 +64,34 @@ enum SteamInstallFiles {
         return Set(keys.prefix(512).compactMap { Int($0) })
     }
 
+    /// (steam-download-safe) Off: env.MADEIRA_STEAM_DOWNLOAD_SAFE = 0.
+    nonisolated static var downloadSafe: Bool { SteamSignIn.flag("MADEIRA_STEAM_DOWNLOAD_SAFE", default: true) }
+    /// (steam-download-safe) An update removes the files the new build dropped. Off: env.MADEIRA_STEAM_REMOVE_DROPPED = 0.
+    nonisolated static var removesDropped: Bool { SteamSignIn.flag("MADEIRA_STEAM_REMOVE_DROPPED", default: true) }
+    /// (steam-download-safe) Off by default: no run has shown yet that Valve's client accepts it. On: env.MADEIRA_STEAM_KEEP_OWNER_RECORD = 1.
+    nonisolated static var keepsOwnerRecord: Bool { SteamSignIn.flag("MADEIRA_STEAM_KEEP_OWNER_RECORD", default: false) }
+
+    /// Whether files in this folder can have holes (APFS). exFAT writes every byte.
+    nonisolated static func sparseFiles(_ folder: URL) -> Bool {
+        #if canImport(Darwin)
+        var info = statfs()
+        guard statfs(folder.path, &info) == 0 else { return false }
+        return withUnsafeBytes(of: &info.f_fstypename) { $0.starts(with: Array("apfs".utf8)) }
+        #else
+        return false
+        #endif
+    }
+
+    /// The manifest of each depot the install record holds as its own.
+    static func manifests(appID: Int, steamApps: URL) -> [UInt32: UInt64] {
+        guard let state = record(appID: appID, steamApps: steamApps) else { return [:] }
+        var found: [UInt32: UInt64] = [:]
+        for (key, depot) in (state["InstalledDepots"]?.fields ?? [:]).prefix(512) {
+            if let id = UInt32(key), let gid = depot["manifest"]?.string.flatMap({ UInt64($0) }) { found[id] = gid }
+        }
+        return found
+    }
+
     /// The DLC the install record holds: each `InstalledDepots` entry with a
     /// `dlcappid` (written by Madeira's downloads and by Valve's client), by DLC
     /// app, with the bytes its depots take when the record states them.

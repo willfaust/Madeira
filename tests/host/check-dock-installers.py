@@ -72,7 +72,7 @@ require('provided: { skipLauncher && installsPresentLauncher($0, drive: drive) }
         '[.done, .provided, .pending, .limit].contains($0.status)' in installers,
         'prepare plans a present launcher\'s installer as provided, records it done and counts it as a third-party install')
 bridge = (app / 'WineProcessBridge.m').read_text(encoding='utf-8')
-require('sessionEnv: ["MADEIRA_APC_BUSY_QUEUE": "1"]' in installers and 'launcherSessionEnv = launcherLines(found)' in installers and
+require('sessionEnv: ["MADEIRA_APC_BUSY_QUEUE": "1", "MADEIRA_SELF_WRITE": "1"]' in installers and 'launcherSessionEnv = launcherLines(found)' in installers and
         'where DockInstallers.launcherSessionEnv[name] == nil { unsetenv(name) }' in content and
         'unsetenv("MADEIRA_APC_BUSY_QUEUE");' in bridge,
         'a game whose script runs a shared launcher gets its session lines, cleared at the end')
@@ -437,8 +437,8 @@ func pe(_ url: URL, machine: UInt16) throws {
         require(shared.map(\.status) == [.provided, .pending] &&
                 DockInstallScripts.note(shared)?.contains("Provided by the installed launcher, not run: uplaylauncher") == true,
                 "  planned as provided (not run), named in the note; the other program still runs")
-        require(DockInstallers.launcherLines([tool, ubi]) == ["MADEIRA_APC_BUSY_QUEUE": "1"] && DockInstallers.launcherLines([tool]).isEmpty &&
-                DockInstallers.sharedLauncherSessionNames == ["MADEIRA_APC_BUSY_QUEUE"],
+        require(DockInstallers.launcherLines([tool, ubi]) == ["MADEIRA_APC_BUSY_QUEUE": "1", "MADEIRA_SELF_WRITE": "1"] && DockInstallers.launcherLines([tool]).isEmpty &&
+                DockInstallers.sharedLauncherSessionNames == ["MADEIRA_APC_BUSY_QUEUE", "MADEIRA_SELF_WRITE"],
                 "  a game that runs the launcher gets its session line, another game none")
         let ubiValues = DockInstallers.launcherValues([tool, ubi], drive: drive)
         require(ubiValues.map(\.name) == ["InstallDir"] && ubiValues.first?.key == "Software\\Ubisoft\\Launcher" &&

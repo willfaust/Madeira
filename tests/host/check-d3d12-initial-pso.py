@@ -52,7 +52,8 @@ struct mad_list { void *vtbl; LONG refs; const void *iid; const char *name; stru
   unsigned ncmds, nused, ncdata; void *rec_rs[2], *rec_heap; int rec_tab[2], lat_va[2], lat_data[2]; int rp_nres, rp_flags, rp_open; struct mad_cmd cmds[8]; };
 static int g_list_vtbl, IID_ID3D12GraphicsCommandList, g_oom;
 static int mad_list_type_ok(int t) { return t != 1; }
-static void mad_list_wait_idle(struct mad_list *l) {} static void mad_list_rings_rewind(struct mad_list *l) {}
+static int mad_record_type_ok(int t, const char *who) { (void)who; return mad_list_type_ok(t); }
+static void mad_list_wait_idle(struct mad_list *l) {} static void mad_list_rings_rewind(struct mad_list *l) {} static void mad_list_fillown_drop(struct mad_list *l) {}
 static void ID3D12CommandAllocator_Release(ID3D12CommandAllocator *a) { ((struct mad_alloc *)a)->refs--; } static void ID3D12CommandAllocator_AddRef(ID3D12CommandAllocator *a) { ((struct mad_alloc *)a)->refs++; }
 static struct mad_cmd *mad_list_push(struct mad_list *l, enum mad_ck k) { if (g_oom) return NULL; l->cmds[l->ncmds].kind = k; return &l->cmds[l->ncmds++]; }
 static HRESULT list_QI(ID3D12GraphicsCommandList *l, REFIID r, void **out) { ((struct mad_list *)l)->refs++; *out = l; return S_OK; }

@@ -924,6 +924,12 @@ struct GetHelpOffer: ViewModifier {
         return L("It closed the same way twice. Madeira knows one fix to try.") + " "
     }
 
+    /// One of this modifier's alerts is up.
+    private var asking: Bool {
+        (center.offer != nil || center.fixAsk != nil || center.worksAsk != nil)
+            && model.error == nil && model.current == nil && center.open == nil
+    }
+
     func body(content: Content) -> some View {
         content
             // On a view of its own, so it does not take the place of the library's other alerts.
@@ -998,8 +1004,14 @@ struct GetHelpOffer: ViewModifier {
             .sheet(item: $center.open, onDismiss: startPlayAgain) { target in
                 GetHelpSheet(target: target)
                     .modifier(ClaimGamepadEvents())
+                    // Its own layer, as from the game's page: A, B and X must not reach the library behind it.
+                    .padLayer("get-help", back: nil)
                     .logScreen("get help: \(target.title)")
             }
+            // The questions above are Apple's popups: B closes them, and A must not play the game behind them.
+            .background { NewLookPopupLayer(shown: asking) {
+                if center.offer != nil { center.offer = nil } else if center.fixAsk != nil { center.fixAsk = nil } else { endWorksAsk() }
+            } }
             // (get-help-auto) Play Again from the starting screen's sheet or the game page's: the
             // library shows again (the session ended), then the game starts.
             .onAppear(perform: startPlayAgain)
@@ -1075,6 +1087,8 @@ struct GetHelpStartScreen: ViewModifier {
             .sheet(item: $center.startOpen, onDismiss: closed) { target in
                 GetHelpSheet(target: target)
                     .modifier(ClaimGamepadEvents())
+                    // Its own layer: A, B and X must not reach the starting screen's buttons behind it.
+                    .padLayer("get-help", back: nil)
                     .logScreen("get help: \(target.title)")
             }
             .onChange(of: dockStart.failure) { _, failure in
@@ -1238,14 +1252,14 @@ enum DiscordLog {
         let reserve = (wantMadeira ? min(madeiraSize, madeiraShare) : 0) + extraData.count + gameData.count
         let added = log.map { appendFullLog($0, to: url, after: report.utf8.count, limit: maxBytes - reserve) } ?? 0
         if !gameData.isEmpty, let out = try? FileHandle(forWritingTo: url) {
-            _ = try? out.seekToEnd(); out.write(gameData); try? out.close()
+            _ = try? out.seekToEnd(); try? out.write(contentsOf: gameData); try? out.close()
         }
         var addedMadeira = 0
         if wantMadeira, let madeira {
             addedMadeira = appendFullLog(madeira, to: url, after: report.utf8.count + added + gameData.count, limit: maxBytes - extraData.count)
         }
         if !extraData.isEmpty, let out = try? FileHandle(forWritingTo: url) {
-            _ = try? out.seekToEnd(); out.write(extraData); try? out.close()
+            _ = try? out.seekToEnd(); try? out.write(contentsOf: extraData); try? out.close()
         }
         LogStore.shared.log("[logs] share \(name) (\(report.utf8.count) bytes report + \(added) bytes full log\(gameData.isEmpty ? "" : " + \(gameData.count) bytes game's own logs") + \(addedMadeira) bytes madeira-log.txt + \(extraData.count) bytes run history, scrubbed)")
         return url
@@ -1266,15 +1280,20 @@ enum DiscordLog {
         var buffer = Data(head.utf8)
         var total = 0
         var first = from > 0 // a cut lands mid-line: drop that half line
+        var full = false     // the disk is full: what is there is shared
         LogLines.forEach(in: log, fromByte: from) { raw in
             if first { first = false; return }
+            if full { return }
             let clean = PrivacyScrub.line(raw)
             guard used + total + buffer.count + clean.utf8.count + 1 < limit else { return }
             buffer.append(contentsOf: clean.utf8)
             buffer.append(0x0A)
-            if buffer.count >= 1 << 20 { out.write(buffer); total += buffer.count; buffer.removeAll(keepingCapacity: true) }
+            if buffer.count >= 1 << 20 {
+                do { try out.write(contentsOf: buffer); total += buffer.count } catch { full = true }
+                buffer.removeAll(keepingCapacity: true)
+            }
         }
-        if !buffer.isEmpty { out.write(buffer); total += buffer.count }
+        if !buffer.isEmpty, (try? out.write(contentsOf: buffer)) != nil { total += buffer.count }
         return total
     }
 }
@@ -1718,6 +1737,8 @@ struct GetHelpSheet: View {
     /// (get-help-files) The files this device can send, and whether the second round is running.
     @State private var places: GetHelpFiles.Places?
     @State private var lookingCloser = false
+    /// Cancel, Close or a swipe: nothing more is sent.
+    @State private var gone = false
 
     private var entry: LibraryEntry? {
         model.entries.first { $0.windowsPath.lowercased() == target.windowsPath.lowercased() && !target.windowsPath.isEmpty }
@@ -1740,8 +1761,8 @@ struct GetHelpSheet: View {
                 }
                 .navigationDestination(isPresented: $seeReport) { reportPage }
         }
-        .onAppear(perform: prepare)
-        .onDisappear { task?.cancel() }
+        .onAppear { gone = false; prepare() }
+        .onDisappear { gone = MadeiraConfig.flag("MADEIRA_HELP_SIGNING_TIDY"); task?.cancel() }   // off: env.MADEIRA_HELP_SIGNING_TIDY = 0
         // The sheet claims the controller (ClaimGamepadEvents): B closes (or goes back a step), A does the big button.
         .onReceive(LibraryController.shared.commands) { command in
             if command == "back" { if case .answer = phase, page > 0 { page -= 1 } else { close() } }
@@ -2262,7 +2283,7 @@ struct GetHelpSheet: View {
                     phase = .failed(L(GetHelp.noRunMessage))
                     return
                 }
-                if sendWhenReady { send() }
+                if sendWhenReady, !gone { send() }
             }
         }
     }
@@ -2321,7 +2342,7 @@ struct GetHelpSheet: View {
             LogStore.shared.log("[get-help] looking closer: asked \(need.joined(separator: ",")), sending "
                                 + "\(files.map { "\($0.kind) \($0.text.utf8.count) B" }.joined(separator: ", "))")
             DispatchQueue.main.async {
-                guard phase == .sending, lookingCloser else { return }   // closed or tried again meanwhile
+                guard phase == .sending, lookingCloser, !gone else { return }   // closed or tried again meanwhile
                 guard !files.isEmpty else { show(fallback); return }
                 var again = first
                 again.can_send = nil
@@ -2388,6 +2409,7 @@ struct GetHelpSheet: View {
     }
 
     private func close() {
+        gone = MadeiraConfig.flag("MADEIRA_HELP_SIGNING_TIDY")
         task?.cancel()
         dismiss()
     }

@@ -1,0 +1,30 @@
+From: Madeira <madeira@localhost>
+Subject: [PATCH] kk: no submit while the app is not active
+
+---
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index ecfb082..a7f0b3b 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -52,6 +52,9 @@ kk_queue_release_cmd_buffer_locked(struct kk_queue *queue,
+ #define KK_MADEIRA_GPU_INTERVAL 1
+ extern void madeira_vk_gpu_interval(double start, double end)
+    __attribute__((weak_import));
++/* Madeira: waits while the app is not active; iOS refuses GPU work then, and
++ * the refused commit would lose the device for good. */
++extern void madeira_metal_gate_wait(void) __attribute__((weak_import));
+ #endif
+ #endif
+ 
+@@ -208,6 +211,11 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+    if (vk_queue_is_lost(&queue->vk))
+       return VK_ERROR_DEVICE_LOST;
+ 
++#ifdef KK_MADEIRA_GPU_INTERVAL
++   if (submit->command_buffer_count && madeira_metal_gate_wait)
++      madeira_metal_gate_wait();
++#endif
++
+    for (struct vk_sync_wait *wait = submit->waits,
+                             *end = submit->waits + submit->wait_count;
+         wait != end; ++wait) {

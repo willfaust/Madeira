@@ -83,7 +83,7 @@ enum LogFiles {
         // (log-lastrun) This launch's log alone shares none of the game played before Madeira was opened again.
         let extra = url.lastPathComponent == "madeira-log.txt" ? RunLedger.previousLaunchRun() + (RunLedger.tailText() ?? "") : ""
         if !extra.isEmpty, let handle = try? FileHandle(forWritingTo: out) {
-            _ = try? handle.seekToEnd(); handle.write(Data(extra.utf8)); try? handle.close()
+            _ = try? handle.seekToEnd(); try? handle.write(contentsOf: Data(extra.utf8)); try? handle.close()
         }
         LogStore.shared.log("[logs] share \(url.lastPathComponent) (\(changed) lines with personal details taken out)")
         return out

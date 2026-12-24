@@ -205,14 +205,14 @@ static NTSTATUS find_shared_session_block( SIZE_T offset, SIZE_T size, struct se
 
     assert( offset + size > offset );
 
-    pthread_mutex_lock( &session_lock );
+    shared_lock( &session_lock );
 
     LIST_FOR_EACH_ENTRY( block, &session_blocks, struct session_block, entry )
     {
         if (block->offset < offset && offset + size <= block->offset + block->size)
         {
             *ret = block;
-            pthread_mutex_unlock( &session_lock );
+            shared_unlock( &session_lock );
             return STATUS_SUCCESS;
         }
     }
@@ -223,7 +223,7 @@ static NTSTATUS find_shared_session_block( SIZE_T offset, SIZE_T size, struct se
             wine_dbgstr_longlong(offset), wine_dbgstr_longlong(size), status );
     }
 
-    pthread_mutex_unlock( &session_lock );
+    shared_unlock( &session_lock );
 
     return status;
 }

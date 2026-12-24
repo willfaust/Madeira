@@ -65,7 +65,7 @@ for path in sources:
     require(text.startswith('// SPDX-License-Identifier: GPL-3.0-or-later'), f'{path.name}: licence header')
     require(f'{path.name} in Sources' in project, f'{path.name}: in the Xcode project')
 api = (epic / 'EpicAPI.swift').read_text()
-require('kSecAttrAccessibleWhenUnlockedThisDeviceOnly' in api and 'kSecAttrSynchronizable' in api,
+require('kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly' in api and 'kSecAttrSynchronizable' in api,
         'tokens: one device-only Keychain item, not synchronised')
 for path in sources:
     for line in path.read_text().splitlines():

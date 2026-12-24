@@ -996,7 +996,7 @@ struct SteamSettingsSection: View {
                 if lanOn {
                     LabeledContent("PC address") {
                         TextField("Automatic", text: $lanHost)
-                            .keyboardType(.decimalPad)
+                            .keyboardType(.numbersAndPunctuation)   // the decimal pad has a comma, not a dot, in many regions
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .multilineTextAlignment(.trailing)

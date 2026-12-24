@@ -178,6 +178,7 @@ async fn xbox_auth_post<B: Serialize>(
         let text = match (xerr, status.as_u16()) {
             (Some(x), _) => xerr_player_text(x),
             (None, 401) | (None, 403) => "Xbox refused the sign-in. Sign out of Xbox in Madeira and sign in again.",
+            (None, 400) => "Xbox refused the sign-in request.",
             _ => "Xbox sign-in isn't answering right now. Try again in a bit.",
         };
         return Err(format!("{text} [xbox-auth] rp={rp} stage={stage} http={} xerr={code}", status.as_u16()));
@@ -270,6 +271,31 @@ struct XodusState {
 
 static STATE: OnceLock<XodusState> = OnceLock::new();
 
+/// Gets this device's Xbox credentials if they are missing (first sign-in, or after a sign-out).
+/// Xodus panics when the network or the server fails here, and a panic that leaves an
+/// `extern "C"` function closes the app: it is caught and reported instead.
+fn ensure_device(st: &XodusState) -> Result<(), String> {
+    use futures_util::FutureExt as _;
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    st.rt
+        .block_on(
+            std::panic::AssertUnwindSafe(xodus::tokens::device::ensure_device_credentials(
+                &st.client, &st.tokens,
+            ))
+            .catch_unwind(),
+        )
+        .map_err(|_| "Could not reach Xbox to set up this device. Check your connection and try again.".to_string())
+}
+
+/// Runs Xodus code for an `extern "C"` function. Xodus panics on an answer it does not know, and a
+/// panic that leaves such a function closes the app: here it becomes an error with a message.
+fn guarded<T>(st: &XodusState, work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| st.rt.block_on(work))).unwrap_or_else(|_| {
+        Err("Xbox sent an answer that Madeira doesn't understand. Sign in to Xbox again, then try once more.".to_string())
+    })
+}
+
 fn cstr_opt(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
@@ -358,10 +384,6 @@ pub extern "C" fn madeira_xodus_init(
         });
     let backend = Arc::new(FileTokenBackend::new(token_path));
     let tokens = TokenManager::new(backend.clone(), Arc::new(MemoryBackend::default()));
-
-    rt.block_on(async {
-        xodus::tokens::device::ensure_device_credentials(&client, &tokens).await;
-    });
 
     if let Some(dir) = cstr_opt(runtime_dir) {
         let sock_path = format!("{dir}/xodus.sock");
@@ -537,6 +559,10 @@ pub extern "C" fn madeira_xodus_exchange_da_token(
         }
     };
 
+    if let Err(e) = ensure_device(st) {
+        set_err(error, e);
+        return -1;
+    }
     let device_token = match st.tokens.get_device_sts_token() {
         Ok(Token::Legacy(t)) => t,
         _ => {
@@ -568,8 +594,8 @@ pub extern "C" fn madeira_xodus_exchange_da_token(
         scopes.push(("http://Passport.NET/tb".to_string(), None));
     }
 
-    let outcome = st.rt.block_on(async {
-        xodus::api::live::exchange_user_token(
+    let outcome = guarded(st, async {
+        Ok(xodus::api::live::exchange_user_token(
             &st.client,
             user_token,
             username.clone(),
@@ -579,8 +605,15 @@ pub extern "C" fn madeira_xodus_exchange_da_token(
             CLIENT_ID,
             &scopes,
         )
-        .await
+        .await)
     });
+    let outcome = match outcome {
+        Ok(o) => o,
+        Err(e) => {
+            set_err(error, e);
+            return -1;
+        }
+    };
 
     match outcome {
         Ok(ExchangeUserTokenOutcome::Fault(Some(pp))) => {
@@ -705,6 +738,10 @@ pub extern "C" fn madeira_xodus_fetch_library(
 
     let mkt = cstr_opt(market).unwrap_or_else(|| "US".to_string());
 
+    if let Err(e) = ensure_device(st) {
+        set_err(error, e);
+        return -1;
+    }
     let dev_token = match st.tokens.get_device_sts_token() {
         Ok(Token::Legacy(t)) => t,
         _ => {
@@ -747,7 +784,14 @@ pub extern "C" fn madeira_xodus_fetch_library(
             &st.client,
             dev_token.clone(),
             user_token.clone(),
-            "http://mp.microsoft.com",
+            // xbox-mp-rp-slash: Microsoft documents the Purchase/Collections relying party WITH the
+            // trailing slash; without it every 235 log shows "stage=xsts http=400 xerr=none".
+            // Off: env.MADEIRA_XBOX_MP_RP_SLASH = 0 (XboxLibrary hands it on) asks without the slash again.
+            if std::env::var("MADEIRA_XBOX_MP_RP_SLASH").map_or(true, |v| v != "0") {
+                "http://mp.microsoft.com/"
+            } else {
+                "http://mp.microsoft.com"
+            },
         )
         .await
         .map(|(h, _)| h)
@@ -1544,7 +1588,7 @@ pub extern "C" fn madeira_xodus_prepare_launch(
         }
     };
 
-    let res: Result<usize, String> = st.rt.block_on(async {
+    let res: Result<usize, String> = guarded(st, async {
         let mut header = tokio::fs::File::open(dir.join(HEADER_CACHE))
             .await
             .map_err(|e| format!("The game's package header is missing ({e}); reinstall the game"))?;
@@ -1696,7 +1740,7 @@ pub extern "C" fn madeira_xodus_install_game(
         unsafe { std::ptr::read_volatile(cancel_usize as *const i32) != 0 }
     };
 
-    let res: Result<InstallManifestJson, String> = st.rt.block_on(async {
+    let res: Result<InstallManifestJson, String> = guarded(st, async {
         report(0, 0, "Resolving Xbox package...");
         let content_id = resolve_content_id(&st.client, &pid, &mkt).await?;
         let pkg = fetch_package_details(&st.client, &st.tokens, &content_id).await?;
@@ -1760,6 +1804,10 @@ pub extern "C" fn madeira_xodus_install_game(
             .unpack(&dev_key)
             .map_err(|e| format!("Failed to unpack content key: {e}"))?;
 
+        // A name in the package must not lead out of the game's folder.
+        if let Some(bad) = rfiles.keys().find(|n| package_rel_path(n).split('/').any(|c| c == "..")) {
+            return Err(format!("Refusing unsafe path {bad}"));
+        }
         let total_bytes: u64 = rfiles.values().map(|v| v.length).sum();
         // xbox-launch-unlock: files kept encrypted on disk (as upstream Xodus) and where they sit in the package.
         let mut kept: Vec<KeepEncryptedFile> = rfiles
@@ -1775,6 +1823,21 @@ pub extern "C" fn madeira_xodus_install_game(
         let content_id = remote_xvd.content_id().to_string();
         let done_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
         report(0, total_bytes, "Downloading & extracting...");
+
+        // A stopped download goes on with the files that are missing, as long as Xbox still
+        // offers the same package.
+        let partial_path = out_path.join(".xodus-partial");
+        let partial_id = format!("{} {total_stream_len}", file.relative_url);
+        // Off: env.MADEIRA_XBOX_DOWNLOAD_SAFE = 0 (XboxLibrary hands it on).
+        let resuming = std::env::var("MADEIRA_XBOX_DOWNLOAD_SAFE").map_or(true, |v| v != "0")
+            && std::fs::read_to_string(&partial_path).is_ok_and(|s| s == partial_id);
+        if !resuming {
+            std::fs::write(&partial_path, &partial_id)
+                .map_err(|e| format!("Failed to write to the game's folder: {e}"))?;
+        }
+
+        // A file older than the marker is from an earlier build of the game: it is fetched again.
+        let started = std::fs::metadata(&partial_path).and_then(|m| m.modified()).ok();
 
         let remote_xvd_ref = &remote_xvd;
         let jobs: Vec<(String, SegmentFile)> = rfiles
@@ -1792,7 +1855,7 @@ pub extern "C" fn madeira_xodus_install_game(
             })
             .collect();
 
-        stream::iter(jobs.into_iter().map(Ok::<_, String>))
+        let work = stream::iter(jobs.into_iter().map(Ok::<_, String>))
             .try_for_each_concurrent(4, |(name, seg)| {
                 let client = st.client.clone();
                 let url = url.clone();
@@ -1803,7 +1866,20 @@ pub extern "C" fn madeira_xodus_install_game(
                     }
                     // xbox-launch-unlock: a keep_encrypted file is stored locked as "<name>.xodusenc".
                     let plain_file = out_path.join(package_rel_path(&name));
-                    let target_file = if seg.keep_encrypted { locked_path(&plain_file) } else { plain_file };
+                    let whole_file = if seg.keep_encrypted { locked_path(&plain_file) } else { plain_file };
+                    if resuming
+                        && std::fs::metadata(&whole_file).is_ok_and(|m| {
+                            m.is_file() && m.len() == seg.length && started.is_some() && m.modified().ok() >= started
+                        })
+                    {
+                        let current = done_bytes.fetch_add(seg.length, Ordering::Relaxed) + seg.length;
+                        report(current, total_bytes, "Downloading & extracting...");
+                        return Ok(());
+                    }
+                    // Only a whole file gets its real name.
+                    let mut target_file = whole_file.clone().into_os_string();
+                    target_file.push(".xodus-part");
+                    let target_file = PathBuf::from(target_file);
                     if let Some(parent) = target_file.parent() {
                         std::fs::create_dir_all(parent)
                             .map_err(|e| format!("Failed to create directory for {name}: {e}"))?;
@@ -1838,6 +1914,8 @@ pub extern "C" fn madeira_xodus_install_game(
                                 fout.flush()
                                     .await
                                     .map_err(|e| format!("Failed to flush {name}: {e}"))?;
+                                std::fs::rename(&target_file, &whole_file)
+                                    .map_err(|e| format!("Failed to finish {name}: {e}"))?;
                                 last_err = None;
                                 break;
                             }
@@ -1859,8 +1937,17 @@ pub extern "C" fn madeira_xodus_install_game(
                     }
                     Ok(())
                 }
-            })
-            .await?;
+            });
+        // Xodus retries a file without end when the network is gone or the disk is full, so
+        // Pause and Cancel must also stop the files that are being written now.
+        tokio::select! {
+            done = work => done?,
+            _ = async {
+                while !is_cancelled() {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+            } => return Err("Download cancelled".to_string()),
+        }
 
         if is_cancelled() {
             return Err("Download cancelled".to_string());
@@ -1868,6 +1955,7 @@ pub extern "C" fn madeira_xodus_install_game(
 
         let _ = std::fs::remove_file(&final_path);
         let _ = std::fs::rename(&cache_path, &final_path);
+        let _ = std::fs::remove_file(&partial_path);
 
         // xbox-launch-unlock: what launch has to unlock (madeira_xodus_prepare_launch).
         let _ = std::fs::remove_file(out_path.join(UNLOCKED_MARKER));
@@ -2251,6 +2339,8 @@ async fn handle_tcp_bridge(
                                 use base64::Engine as _;
                                 let val: serde_json::Value =
                                     resp.json().await.unwrap_or(serde_json::Value::Null);
+                                // Half a list must not look like a whole one: the game would start a new save.
+                                let mut incomplete = val.is_null();
                                 let mut items = Vec::new();
                                 if let Some(arr) = val.get("blobs").and_then(|v| v.as_array()) {
                                     for item in arr {
@@ -2288,6 +2378,7 @@ async fn handle_tcp_bridge(
                                         {
                                             let aval: serde_json::Value =
                                                 aresp.json().await.unwrap_or(serde_json::Value::Null);
+                                            incomplete |= aval.is_null();
                                             if let Some(atoms) =
                                                 aval.get("atoms").and_then(|v| v.as_object())
                                             {
@@ -2302,10 +2393,14 @@ async fn handle_tcp_bridge(
                                                     }
                                                 }
                                             }
+                                        } else {
+                                            incomplete = true;
                                         }
                                     }
                                 }
-                                if items.is_empty() {
+                                if incomplete {
+                                    "ERR list incomplete\n".to_string()
+                                } else if items.is_empty() {
                                     "OK\n".to_string()
                                 } else {
                                     format!("OK {}\n", items.join(" "))
@@ -2428,18 +2523,19 @@ async fn handle_tcp_bridge(
                                 let mut atoms_map = serde_json::Map::new();
                                 let mut upload_err: Option<String> = None;
                                 for pair in parts {
-                                    let Some((b64_name, b64_data)) = pair.split_once('=') else {
-                                        continue;
-                                    };
-                                    let Ok(nbytes) =
-                                        base64::engine::general_purpose::STANDARD.decode(b64_name)
-                                    else {
-                                        continue;
-                                    };
-                                    let Ok(dbytes) =
-                                        base64::engine::general_purpose::STANDARD.decode(b64_data)
-                                    else {
-                                        continue;
+                                    // The name's own base64 padding is '=' too: the separator is the
+                                    // first '=' after a whole number of 4-character groups.
+                                    let split = pair.find('=').map(|p| p.next_multiple_of(4));
+                                    let decoded = split
+                                        .and_then(|p| Some((pair.get(..p)?, pair.get(p..)?.strip_prefix('=')?)))
+                                        .and_then(|(name, data)| {
+                                            let b64 = &base64::engine::general_purpose::STANDARD;
+                                            Some((b64.decode(name).ok()?, b64.decode(data).ok()?))
+                                        });
+                                    // Never write a list of files that lacks one of them.
+                                    let Some((nbytes, dbytes)) = decoded else {
+                                        upload_err = Some("ERR bad blob\n".to_string());
+                                        break;
                                     };
                                     let blob_name = String::from_utf8_lossy(&nbytes).to_string();
                                     let atom_id = Uuid::new_v4().to_string();

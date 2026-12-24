@@ -1,0 +1,26 @@
+From: Madeira <madeira@localhost>
+Subject: [PATCH] kk: the exported vkGetDeviceProcAddr can hand out the recording vkCmd* functions
+
+---
+diff --git a/src/kosmickrisp/vulkan/kk_instance.c b/src/kosmickrisp/vulkan/kk_instance.c
+index 29f3ad8..6683eaf 100644
+--- a/src/kosmickrisp/vulkan/kk_instance.c
++++ b/src/kosmickrisp/vulkan/kk_instance.c
+@@ -265,6 +265,17 @@ vkGetInstanceProcAddr(VkInstance instance, const char *pName)
+ PUBLIC VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+ vkGetDeviceProcAddr(VkDevice _device, const char *pName)
+ {
++   /* The driver's own lookup: it hands out the vkCmd* entry points that also
++    * record. Without the recording a secondary command buffer, and the second
++    * submit of a primary one, runs nothing.
++    * MADEIRA_KK_RECORD_TABLE=1 turns it on; unset or 0: the plain table. */
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("MADEIRA_KK_RECORD_TABLE");
++      on = e && e[0] == '1';
++   }
++   if (on)
++      return kk_GetDeviceProcAddr(_device, pName);
+    VK_FROM_HANDLE(vk_device, device, _device);
+    return vk_device_get_proc_addr(device, pName);
+ }

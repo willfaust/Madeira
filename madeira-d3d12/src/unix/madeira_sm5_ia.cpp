@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
+#include <cstdlib>
 
 #include "madeira_ir_abi.h"
 #include "airconv_public.h"
@@ -38,6 +39,8 @@ extern "C" int madeira_sm5_resolve_ia(const void *bc_in, size_t bclen,
     CSignatureParser parser;
     const D3D11_SIGNATURE_PARAMETER *params = NULL;
     uint32_t nparams, n = 0, slot_mask = 0, reg_mask = 0;
+    const char *rate0_off = getenv("MADEIRA_D3D12_STEP_RATE_0");   /* d3d12-small-repairs: 0 = a step rate of 0 is compiled as 1, as before */
+    const bool rate0 = !(rate0_off && rate0_off[0] == '0');
 
     *n_out = 0; *slot_mask_out = 0;
     if (FAILED(DXBCGetInputSignature(bc, &parser))) {
@@ -65,7 +68,7 @@ extern "C" int madeira_sm5_resolve_ia(const void *bc_in, size_t bclen,
         out[n].aligned_byte_offset = ie->offset;
         out[n].format = ie->attr_format;
         out[n].step_function = ie->per_instance ? 1u : 0u;
-        out[n].step_rate = ie->per_instance ? (ie->step_rate ? ie->step_rate : 1u) : 1u;
+        out[n].step_rate = ie->per_instance ? (ie->step_rate || rate0 ? ie->step_rate : 1u) : 1u;   /* 0: never stepped (the compiler knows it) */
         slot_mask |= 1u << ie->slot;
         reg_mask |= 1u << sig->Register;
         n++;

@@ -72,3 +72,7 @@ licence (MIT).
   pipeline data set serializer) into `$MESA_SHADER_CACHE_DIR/kk-metal-archive/*.mtl4a` and later runs
   pass them as lookup archives; `[kk-archive]` lines. Unset or anything but 1: as upstream.
   Touches only `bridge/mtl_compiler.m`.
+- `kosmickrisp-ios-0046-exported-device-proc-addr.patch` (kk-record-table): the exported `vkGetDeviceProcAddr` hands out the `vkCmd*` functions that also record, so a secondary command buffer and a second submit of a primary one run. Off unless `MADEIRA_KK_RECORD_TABLE=1`.
+- `kosmickrisp-ios-0047-query-pool-oom.patch` (kk-query-oom): a query pool that could not get memory reports the error instead of crashing. Off with `MADEIRA_KK_QUERY_OOM=0`.
+- `kosmickrisp-ios-0048-background-gate.patch` (kk-background-gate): a submit waits while the app is not active (`madeira_metal_gate_wait`, weak, app side in Winios/MetalBackgroundGate.m). Off with `background-gpu-gate = 0`.
+- `0012-zink-moltenvk-skipped-draw-state.patch` (zink-skip-state): a draw that is skipped for want of a pipeline leaves neither its topology nor its hash behind. `MADEIRA_ZINK_SKIP_STATE=0` turns it off.

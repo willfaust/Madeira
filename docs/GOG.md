@@ -131,7 +131,7 @@ the prefix gets one: a do-nothing service (`build/gog-galaxy-service`, built int
 
 - Generation 1 builds, which some older games still have. Madeira says so
   instead of downloading.
-- Galaxy cloud saves, and online multiplayer through Galaxy's peer library.
+- Online multiplayer through Galaxy's peer library.
 - Redistributables that need Windows Installer, while the build has none.
 - Delta patches. An update downloads changed files whole.
 - A language or branch picker.
@@ -163,3 +163,16 @@ Madeira's changes: type names prefixed `Galaxy`, no ContentKit package, the toke
 from Madeira's own GOG sign-in, and two compile fixes. Its 14 tests pass against
 this copy. The install script reader follows Playport's
 `GOGInstallScript` (GPL-3.0-or-later) for the script's shape and which actions matter. Which redistributables are skipped follows Playport's GOGDependencies.
+
+## Cloud saves
+
+`GOGCloud.swift` (the app) and `SwiftGOG/GOGCloudSaves.swift` (the protocol, from heroic-gogdl's `saves.py`; host test
+`tests/host/check-gog-cloud.py`). GOG's remote config names a game's save folders for its Galaxy client; each save file is one gzip
+object under `cloudstorage.gog.com/v1/<user>/<client>/<location>/<path>`, reached with the game's own token.
+
+- Runs when Madeira starts and when the game's page opens, never during a session. A newer cloud save is downloaded; a newer save on
+  this device waits for **Sync now** unless `env.MADEIRA_GOG_CLOUD_AUTO_UPLOAD = 1`. If both changed, the player chooses.
+- GOG lists the MD5 of the gzip, not of the save, so `gog-cloud-sync.json` records which pairs were in sync.
+- GOG keeps no older versions. The cloud's copy is saved to Files › Madeira › GOG Cloud Backups before an upload replaces it, and
+  nothing is deleted in the cloud. A slot deleted in the game therefore stays in the cloud.
+- `env.MADEIRA_GOG_CLOUD = 0` turns it off. Log tag: `[gog-cloud]`.

@@ -19,6 +19,11 @@ import UIKit
 // GestureZoneKind, SwipeDirections and GestureZone live in TouchControlPresets.swift's
 // pure section: layouts store zones, and the host test compiles that section alone.
 
+/// (touch-pad-release) No key or button stays down when its finger's lift never comes. Off: env.MADEIRA_TOUCH_PAD_RELEASE = 0.
+enum TouchPadRelease {
+    nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_TOUCH_PAD_RELEASE") }
+}
+
 final class GestureZonesModel: ObservableObject {
     static let shared = GestureZonesModel()
     static let enabled = GamepadInput.flag("MADEIRA_GESTURE_ZONES")
@@ -51,13 +56,14 @@ final class GestureZonesModel: ObservableObject {
         loading = false
     }
     private func save() {
-        guard !loading, !TouchControlsModel.holdsGameLayout, let d = try? JSONEncoder().encode(zones) else { return }
+        guard !loading, !TouchControlsModel.holdsGameLayout, !(TouchPadRelease.on && TouchControlsModel.shared.offlineEdit), let d = try? JSONEncoder().encode(zones) else { return }
         try? d.write(to: Self.url, options: .atomic)
     }
 
     func index(of id: UUID?) -> Int? { id.flatMap { id in zones.firstIndex { $0.id == id } } }
     func contains(_ p: CGPoint, in bounds: CGRect) -> Bool {
-        Self.enabled && zones.contains { $0.contains(p, in: bounds.size) }
+        Self.enabled && (TouchRingModel.shared.touch.isOpen
+            || zones.contains { $0.contains(p, in: bounds.size) && ($0.ring == nil || TouchRingModel.enabled) })
     }
     /// Pinch in the editor: scales the selected zone about its centre.
     private var pinchBase: GestureZone?
@@ -398,11 +404,13 @@ final class GestureZoneView: UIView {
     static var countEnabled: Bool { MadeiraConfig.flag("MADEIRA_SWIPE_COUNT", fallback: true) }
 
     /// A short press: long enough for a game polling at 30 Hz to see it.
-    private func pulse(_ action: ControlAction) {
+    private func pulse(_ action: ControlAction) { Self.pulse(action, control: zone.id) }
+    /// `control`: the zone the controller surface lets press its buttons.
+    static func pulse(_ action: ControlAction, control: UUID) {
         let hold = 0.07
         switch action {
         case .pad(let name):
-            let owner = UUID(), control = zone.id
+            let owner = UUID()
             GamepadInput.shared.touch(owner: owner, control: control, value: TouchPadAction.sample(name))
             DispatchQueue.main.asyncAfter(deadline: .now() + hold) {
                 GamepadInput.shared.touch(owner: owner, control: control, value: nil)
@@ -444,6 +452,7 @@ struct GestureZonesLayer: View {
                 let r = zone.rect(in: screen)
                 Group {
                     if editing { GestureZoneEditBox(zone: zone, screen: screen) }
+                    else if zone.ring != nil { if TouchRingModel.enabled { TouchRingSurface(zone: zone) } }
                     else { GestureZoneSurface(zone: zone) }
                 }
                 .frame(width: r.width, height: r.height)
@@ -545,6 +554,7 @@ private struct GestureZoneEditBox: View {
     }
 
     private var caption: String {
+        if zone.ring != nil { return "Radial" }
         switch zone.kind {
         case .stick: return "Stick: " + (zone.mouseStick == true ? "Mouse" : GestureZonePanel.name(zone.stick))
         case .look:  return "Look"
@@ -600,10 +610,13 @@ struct GestureZonePanel: View {
                 Button { z.selected = nil } label: { Image(systemName: "xmark") }
                 .iconLabel("Close")
             }
-            Picker("Kind", selection: binding(\.kind)) {
-                ForEach(GestureZoneKind.allCases, id: \.self) { Text($0.title) }
+            Picker("Kind", selection: kindChoice) {
+                ForEach(GestureZoneKind.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                if TouchRingModel.enabled || zone.ring != nil { Text("Radial").tag(GestureZoneKind?.none) }
             }.pickerStyle(.segmented)
-            switch zone.kind {
+            if zone.ring != nil {
+                TouchRingSlots(slots: Binding(get: { zone.ring ?? [] }, set: { v in if let i { z.zones[i].ring = v } }))
+            } else { switch zone.kind {
             case .stick:
                 row("Stick acts as", stickMenu)
                 if zone.mouseStick == true {
@@ -650,13 +663,15 @@ struct GestureZonePanel: View {
                     }
                 }
                 row("Tap", menu(binding(\.tap), Self.pressChoices))
-            }
+            } }
             LayerButtons { mv in if let i { mv.apply(&z.zones, i) } }
             hint("Draw order: zones always sit under buttons.")
-            HStack {
-                Text(zone.kind == .swipe ? "Swipe length" : "Sensitivity").font(.subheadline)
-                Slider(value: binding(\.sensitivity), in: 0.25...3)
-                percent(zone.sensitivity)
+            if zone.ring == nil {
+                HStack {
+                    Text(zone.kind == .swipe ? "Swipe length" : "Sensitivity").font(.subheadline)
+                    Slider(value: binding(\.sensitivity), in: 0.25...3)
+                    percent(zone.sensitivity)
+                }
             }
         }
         .padding(14)
@@ -787,6 +802,11 @@ struct GestureZonePanel: View {
         }
     }
 
+    /// (radial-menu) nil is the radial menu.
+    private var kindChoice: Binding<GestureZoneKind?> {
+        Binding(get: { zone.ring != nil ? nil : zone.kind },
+                set: { v in if let i { z.zones[i].setRing(v == nil, kind: v ?? .swipe, screen: screen) } })
+    }
     private func binding<T>(_ path: WritableKeyPath<GestureZone, T>) -> Binding<T> {
         Binding(get: { zone[keyPath: path] },
                 set: { v in if let i { z.zones[i][keyPath: path] = v } })

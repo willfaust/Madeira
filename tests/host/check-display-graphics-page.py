@@ -27,7 +27,7 @@ cases = re.search(r'enum Page: Hashable, CaseIterable \{\s*case ([^\n]+\n[^\n]+)
 check('displayGraphics' in cases and not re.search(r'\bgraphics\b|\bdisplay\b', cases),
       'one page case, no separate graphics or display page')
 check('case .displayGraphics: return "Display and Graphics"' in pages, 'row title is "Display and Graphics"')
-check('("Games", [.displayGraphics, .memory, .pointer, .controllers, .runtimes])' in pages, 'Games: one row, then Memory, Pointer and Runtimes')
+check('("Games", [.compatibility, .displayGraphics, .memory, .pointer, .controllers, .runtimes])' in pages, 'Games: Game compatibility (compat-page), one row, then Memory, Pointer and Runtimes')
 # (landscape move) The page also holds the In games section (touch buttons, landscape), so it always shows.
 check('case .displayGraphics: return true' in pages and 'header: { Text("In games") }' in pages,
       'row always shows: the In games section is on this page')

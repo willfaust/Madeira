@@ -67,7 +67,7 @@ enum GameJoltFormat {
 
     private static func int(_ any: Any?) -> Int? {
         if let n = any as? Int { return n }
-        if let n = any as? Double { return Int(n) }
+        if let n = any as? Double { return Int(exactly: n.rounded(.towardZero)) }
         if let s = any as? String { return Int(s) }
         return nil
     }

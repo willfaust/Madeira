@@ -306,3 +306,32 @@ extension ModInstaller {
         _ = try install(prepared, choices: nil, game: game, store: store, progress: progress)
     }
 }
+
+// MARK: Aspect ratio mods, one tap
+
+extension ModInstaller {
+    /// The listed archive into a temporary file (the caller removes it); AspectMods.install checks it.
+    static func downloadAspect(_ mod: AspectMod, commit: String) async throws -> URL {
+        guard let url = AspectMods.download(mod, commit: commit) else { throw AspectModError.download }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 60
+        do {
+            let (temporary, response) = try await URLSession.shared.download(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                try? FileManager.default.removeItem(at: temporary)
+                throw AspectModError.download
+            }
+            let kept = FileManager.default.temporaryDirectory.appendingPathComponent("aspect-\(UUID().uuidString).zip")
+            try FileManager.default.moveItem(at: temporary, to: kept)
+            return kept
+        } catch {
+            throw AspectModError.download
+        }
+    }
+
+    static func installAspect(_ mod: AspectMod, zip: URL, game: ModGame, store: URL) throws {
+        try AspectMods.install(mod, archive: zip, game: game, store: store) { archive, folder in
+            _ = try ItchArchive.unpackAny(archive, to: folder) { _, _ in }
+        }
+    }
+}

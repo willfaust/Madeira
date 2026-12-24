@@ -331,6 +331,11 @@ enum GalaxyMessages {
         var defaultValue: Double?
     }
 
+    /// A number from GOG's answer as an int stat: held to the type's range (`Int64(_:)` ends the app on a larger one).
+    static func int32(_ v: Double) -> Int32 {
+        v.isNaN ? 0 : Int32(min(max(v, Double(Int32.min)), Double(Int32.max)))
+    }
+
     static func userStatsResponse(_ stats: [UserStat]) -> [UInt8] {
         var w = GalaxyProto.Writer()
         for s in stats {
@@ -341,10 +346,10 @@ enum GalaxyMessages {
             case let .int(v):
                 m.uint(3, 1)
                 m.int(5, v)
-                if let d = s.defaultValue { m.int(8, Int32(clamping: Int64(d))) }
-                if let d = s.minValue { m.int(10, Int32(clamping: Int64(d))) }
-                if let d = s.maxValue { m.int(12, Int32(clamping: Int64(d))) }
-                if let d = s.maxChange { m.int(14, Int32(clamping: Int64(d))) }
+                if let d = s.defaultValue { m.int(8, Self.int32(d)) }
+                if let d = s.minValue { m.int(10, Self.int32(d)) }
+                if let d = s.maxValue { m.int(12, Self.int32(d)) }
+                if let d = s.maxChange { m.int(14, Self.int32(d)) }
             case let .float(v), let .avgRate(v):
                 if case .float = s.value { m.uint(3, 2) } else { m.uint(3, 3) }
                 m.float(4, v)

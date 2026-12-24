@@ -59,6 +59,21 @@ struct PadAssistSettings: Codable, Equatable, Sendable {
     /// Presses a second, 5...30.
     var turboRate = 10.0
 
+    /// (pad-macros) A button that plays presses instead of itself (PadMacros.swift): input name, how it plays, "a, a, lb+a, -".
+    struct MacroSlot: Codable, Equatable, Sendable {
+        var button = "", mode = "once", steps = ""
+        init() {}
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            button = try c.decodeIfPresent(String.self, forKey: .button) ?? ""
+            mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "once"
+            steps = try c.decodeIfPresent(String.self, forKey: .steps) ?? ""
+        }
+    }
+    var macros: [MacroSlot] = []
+    /// Milliseconds each macro step is held.
+    var macroStep = 60
+
     static let turboChoices = ["A", "B", "X", "Y", "LB", "RB", "LT", "RT"]
     static let turboMasks: [String: UInt16] = ["A": 0x1000, "B": 0x2000, "X": 0x4000, "Y": 0x8000, "LB": 0x0100, "RB": 0x0200]
 
@@ -74,13 +89,16 @@ struct PadAssistSettings: Codable, Equatable, Sendable {
         sensitivity = try c.decodeIfPresent(Double.self, forKey: .sensitivity) ?? 1
         invertX = try c.decodeIfPresent(Bool.self, forKey: .invertX) ?? false
         invertY = try c.decodeIfPresent(Bool.self, forKey: .invertY) ?? false
-        antiDeadzone = try c.decodeIfPresent(Double.self, forKey: .antiDeadzone) ?? 0.25
+        // Kept in the sliders' range: a shared setup can hold any number, and the page turns these into Int.
+        antiDeadzone = min(0.5, max(0, try c.decodeIfPresent(Double.self, forKey: .antiDeadzone) ?? 0.25))
         turbo = try c.decodeIfPresent([String].self, forKey: .turbo) ?? []
-        turboRate = try c.decodeIfPresent(Double.self, forKey: .turboRate) ?? 10
+        turboRate = min(30, max(5, try c.decodeIfPresent(Double.self, forKey: .turboRate) ?? 10))
+        macros = (try? c.decodeIfPresent([MacroSlot].self, forKey: .macros)) ?? []
+        macroStep = (try? c.decodeIfPresent(Int.self, forKey: .macroStep)) ?? 60
     }
 
     /// Nothing turned on: the sampler skips the game's settings.
-    var isOff: Bool { !gyro && turbo.isEmpty }
+    var isOff: Bool { !gyro && turbo.isEmpty && macros.allSatisfy { $0.button.isEmpty || $0.steps.isEmpty } }
 
     var turboMask: UInt16 { turbo.reduce(0) { $0 | (Self.turboMasks[$1] ?? 0) } }
 }
@@ -266,6 +284,9 @@ final class PadAssistSensors: @unchecked Sendable {
     private let lock = NSLock()
     private var orientationValue = 3
     private var observer: NSObjectProtocol?
+    /// The screen can turn without a device notification (Landscape when a game starts) and turns a
+    /// moment after one, so its orientation is read again every second while the gyro is on.
+    @MainActor private var recheck: Timer?
 
     @MainActor func setDeviceGyro(_ on: Bool) {
         if on {
@@ -278,9 +299,13 @@ final class PadAssistSensors: @unchecked Sendable {
                                                               object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.updateOrientation() }
             }
+            recheck = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateOrientation() }
+            }
             LogStore.shared.log("[pad-assist] device gyro on")
         } else {
             guard let observer else { return }
+            recheck?.invalidate(); recheck = nil
             manager.stopDeviceMotionUpdates()
             UIDevice.current.endGeneratingDeviceOrientationNotifications()
             NotificationCenter.default.removeObserver(observer)
@@ -408,5 +433,6 @@ struct PadAssistPage: View {
         } header: { Text("Turbo") } footer: {
             Text("A turbo button repeats while you hold it, on the controller and on touch controls.")
         }
+        if PadMacroRows.enabled { PadMacroRows(settings: $settings) }
     }
 }

@@ -282,6 +282,21 @@ and check-frontend fails if a setting is hidden from it. A profile holds:
   `MADEIRA_FRAMEGEN=1`, and DXMT's present path (D3D11 and D3D12 alike) shows a
   MetalFX-interpolated frame between every two game frames; FPS limits do not
   apply while it is on;
+- **Screen effects** (`screenEffects`, off until picked): a look (Crisp, Vivid,
+  Cinema, Old TV, Black and white), sliders and .cube color tables, handed on as
+  the game's `screen-fx` line. One Metal pass (`ScreenEffectsEngine.m`) draws the
+  finished picture again just before DXMT presents it, so it covers Direct3D 9 to
+  12 but not OpenGL, Vulkan or vkd3d-proton. It holds one copy of the picture
+  while an effect is on (4 to 15 MB) and nothing while none is. The Session
+  menu's Display tab changes it live. Off switch: `env.MADEIRA_SCREEN_FX = 0`;
+- **Smooth motion** (`videoFrames`, off until picked, iOS 26 devices only): iOS's
+  own video frame interpolation (VideoToolbox) makes one or up to three pictures
+  between two frames, handed on as the game's `video-frames` line. DXMT's
+  `nextDrawable` hands out a stand-in picture and a worker (`VideoFrames.m`)
+  presents, so the game never waits for the model. FPS limits hold the game's own
+  frames and the panel runs at its maximum. Never together with frame generation.
+  Pictures up to about 1280x720 (Apple's limit; the log says when iOS refuses a
+  size). Off switch: `env.MADEIRA_VIDEO_FRAMES = 0`;
 - launch arguments (double-quoted tokens, at most 64 and 4 KB in total, the
   whole command included; not for Steam games, which start with Steam's own
   launch option, through Madeira Dock or as **The game**), in their own section

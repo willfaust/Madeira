@@ -294,6 +294,9 @@ final class GOGDownloader: @unchecked Sendable {
         var toVerify: [(Planned, URL)] = []
         for item in all {
             let url = paths.existing(item.parts)
+            // A file the new build did not change stays as it is, whatever its size: the game or the
+            // player may have written to it (settings, saves kept in the game's folder).
+            if StoreDownloadSafe.on, !verifyAll, url != nil, unchanged[item.file.path.lowercased()] == item.file.checksum { result.filesKept += 1; continue }
             let size = url.flatMap { (try? fm.attributesOfItem(atPath: $0.path)[.size] as? NSNumber)?.int64Value }
             guard let url, size == item.file.size else { needed.append(item); continue }
             if !verifyAll && (journal.contains(item.file) || unchanged[item.file.path.lowercased()] == item.file.checksum) {
@@ -358,6 +361,7 @@ final class GOGDownloader: @unchecked Sendable {
             return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
         }
 
+        if !needed.isEmpty { journal.markReplacing(repair: verifyAll) }
         var position = 0
         for item in needed {
             try Task.checkCancellation()
@@ -488,8 +492,8 @@ final class GOGJournal {
         let header = "madeira-gog-journal 1 " + build.replacingOccurrences(of: "\n", with: " ")
         var lines = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").components(separatedBy: "\n")
         if lines.first != header {
-            lines = [header]
-            try (header + "\n").write(to: url, atomically: true, encoding: .utf8)
+            lines = [header] + lines.filter { $0.hasPrefix(GOGJournal.replacing) }
+            try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
         }
         done = Set(lines.dropFirst().filter { !$0.isEmpty })
         handle = try FileHandle(forWritingTo: url)
@@ -503,6 +507,20 @@ final class GOGJournal {
         let key = Self.key(file)
         guard !key.contains("\n"), done.insert(key).inserted else { return }
         try? handle?.write(contentsOf: Data((key + "\n").utf8))
+    }
+
+    private static let replacing = "#replacing "
+    /// From here on the folder can hold files of two builds, until `finish`.
+    func markReplacing(repair: Bool) {
+        let line = Self.replacing + (repair ? "repair" : "update")
+        guard done.insert(line).inserted else { return }
+        try? handle?.write(contentsOf: Data((line + "\n").utf8))
+    }
+    /// Whether the journal at `url` stopped while files were being replaced, and if that was a repair; nil: no.
+    static func interruptedRepair(at url: URL) -> Bool? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8),
+              let line = text.components(separatedBy: "\n").last(where: { $0.hasPrefix(Self.replacing) }) else { return nil }
+        return line == Self.replacing + "repair"
     }
 
     /// The install is complete: the journal is no longer needed.

@@ -209,7 +209,10 @@ final class JITCoordinator: ObservableObject {
     }
 
     var automaticDescription: String {
-        StikJITHelper.isAvailable
+        if MadeiraLCHelper.inside && MadeiraLCHelper.enabled {
+            return L("Inside LiveContainer, Automatic means StikDebug. Built-in StikJIT has to be chosen by hand.")
+        }
+        return StikJITHelper.isAvailable
             ? L("StikDebug is installed, so Madeira will open it directly.")
             : L("StikDebug was not detected, so Madeira will use its built-in helper.")
     }
@@ -301,6 +304,7 @@ final class JITCoordinator: ObservableObject {
                 self?.error = StikJITHelper.quietFalseErrors && why == "Shortcuts could not be opened"
                     ? JITNetworkShortcut.stoppedMessage(why)
                     : "The \(JITNetworkShortcut.name) shortcut did not run: \(why)."
+                JITNetworkShortcut.shared.restoreIfNeeded {}
                 return
             }
             LoopbackProbe.waitUntilReachable(within: 15) { [weak self] probe in
@@ -311,6 +315,7 @@ final class JITCoordinator: ObservableObject {
                 } else {
                     self?.status = nil
                     self?.error = ConnectionProblem.vpn.message
+                    JITNetworkShortcut.shared.restoreIfNeeded {}
                 }
             }
         }
@@ -346,6 +351,7 @@ final class JITCoordinator: ObservableObject {
                 completion(.failure(CoordinatorError.setupRequired(message)))
                 return
             }
+            StikJITHelper.jitFromBuiltIn = true   // [jit-early-pool]
             enableBuiltIn(completion: completion)
         }
     }
@@ -405,6 +411,12 @@ final class JITCoordinator: ObservableObject {
     }
 
     func enableBuiltIn(completion: @escaping (Result<Void, Error>) -> Void = { _ in }) {
+        if StikJITHelper.ready {   // a second debugger cannot attach
+            error = nil
+            status = L("Built-in JIT is attached.")
+            completion(.success(()))
+            return
+        }
         guard MadeiraBuiltInJIT.isAvailable else {
             let failure = NSError(
                 domain: "MadeiraJIT", code: 12,
@@ -738,9 +750,13 @@ struct JITSetupView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     LabeledContent("StikDebug",
-                                   value: StikJITHelper.isAvailable ? L("Installed") : L("Not detected"))
+                                   value: MadeiraLCHelper.inside && MadeiraLCHelper.enabled ? L("Can't be checked here")
+                                        : StikJITHelper.isAvailable ? L("Installed") : L("Not detected"))
                     LabeledContent("Built-in helper",
                                    value: MadeiraBuiltInJIT.isAvailable ? "Available" : "Unavailable")
+                    if MadeiraLCHelper.inside {   // livecontainer-jit: which step is missing
+                        Text(MadeiraLCHelper.state.message).font(.caption).foregroundStyle(.secondary)
+                    }
                 } header: {
                     Text("JIT method")
                 } footer: {

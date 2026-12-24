@@ -89,6 +89,18 @@ enum PrivacyScrub {
         Rule("jwt", hints: ["eyj"],
              #"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+"#,
              "<token>"),
+        // RULE amazon-token: Amazon's access and refresh tokens ("Atna|...", "Atnr|..."), also inside an address
+        Rule("amazon-token", hints: ["atna", "atnr"],
+             #"\bAtn[ar](?:\||%7C)[A-Za-z0-9._~+/=%-]+"#,
+             "<token>", caseInsensitive: true),
+        // RULE sign-in-code: the one-use code and proof of a store's sign-in page, and the id a device registered under
+        Rule("sign-in-code", hints: ["authorization_code", "code_verifier", "device_serial", "hardwarehash"],
+             #"((?:authorization_code|code_verifier|device_serial(?:_number)?|hardwareHash)\\*"?\s*[=:]\s*\\*"?)(?!<[a-z-]+>)[^\s"\\&,;)]+"#,
+             "$1<hidden>", caseInsensitive: true),
+        // RULE signed-address: the part of a download address that lets anyone use it
+        Rule("signed-address", hints: ["signature=", "policy=", "key-pair-id=", "x-amz-"],
+             #"([?&](?:Signature|Policy|Key-Pair-Id|X-Amz-(?:Signature|Credential|Security-Token))=)(?!<[a-z-]+>)[^\s"'\\&]+"#,
+             "$1<hidden>", caseInsensitive: true),
         // The next three run before secret-field, which stops at the first space: a store's
         // display name may hold spaces, commas or an apostrophe (-epicusername=First Last).
         // RULE epic-name: up to the closing quote, the next -epic... argument, the next URL field or the line's end.
@@ -192,14 +204,20 @@ enum PrivacyScrub {
         defer { try? out.close() }
         var buffer = Data()
         var changed = 0
+        var failed: Error?
         LogLines.forEach(in: source, fromByte: fromByte) { raw in
+            guard failed == nil else { return }
             let clean = line(raw)
             if clean != raw { changed += 1 }
             buffer.append(contentsOf: clean.utf8)
             buffer.append(0x0A)
-            if buffer.count >= 1 << 20 { out.write(buffer); buffer.removeAll(keepingCapacity: true) }
+            if buffer.count >= 1 << 20 {
+                do { try out.write(contentsOf: buffer) } catch { failed = error }
+                buffer.removeAll(keepingCapacity: true)
+            }
         }
-        if !buffer.isEmpty { out.write(buffer) }
+        if let failed { throw failed }
+        if !buffer.isEmpty { try out.write(contentsOf: buffer) }
         return changed
     }
 }

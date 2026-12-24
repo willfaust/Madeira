@@ -1,0 +1,71 @@
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index f60c3f7..eb3e1c1 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1982,6 +1982,11 @@ extern "C" const uint64_t IosGuestBranchTraceLayout[3] = {
+ static bool IosFreeBefore = false;
+ 
+ // fex-ec-teardown-ctx (ported from BCD 0.1.1023 tools/patch-fex-ios-ec-teardown-ctx.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in). env.MADEIRA_FEX_EC_TEARDOWN_CTX = 1 turns it on; unset or 0: off.
++// madeira [fex-smc-16k]: how much around a trapped code write may hold the running block for the write to count as one to
++// itself. HandleRWXAccessViolation releases the write trap of the whole 16 KB host page (MADEIRA_TRAP_PAGE_SIZE), so a
++// block that lies anywhere in it would never see its next writes to itself.
++// env.MADEIRA_FEX_SMC_16K = 1: 16 KB; unset or 0: 4 KB, as before.
++static uint64_t IosSmcTrapPageSize = FEXCore::Utils::FEX_PAGE_SIZE;
+ static bool IosEcTeardownCtx = false;
+ // fex-threadterm-clear-area (ported from BCD 0.1.1023 tools/patch-fex-ios-threadterm-clear-area.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in). env.MADEIRA_FEX_THREADTERM_CLEAR_AREA = 1 turns it on; unset or 0: off.
+ static bool IosThreadTermClearArea = false;
+@@ -2054,6 +2059,10 @@ NTSTATUS ProcessInit() {
+       const char* E = getenv("MADEIRA_FEX_THREADLIST_LOCK"); // madeira [fex-threadlist-lock]
+       IosThreadListLock = E && E[0] == '1';
+     }
++    {
++      const char* E = getenv("MADEIRA_FEX_SMC_16K"); // madeira [fex-smc-16k]
++      IosSmcTrapPageSize = E && E[0] == '1' ? 0x4000 : FEXCore::Utils::FEX_PAGE_SIZE;
++    }
+     {
+       const char* E = getenv("MADEIRA_FEX_FLUSH_SELFSHARED"); // madeira [fex-flush-selfshared]
+       IosFlushSelfShared = E && E[0] == '1';
+@@ -2779,7 +2788,7 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
+       // MADEIRA: a hot page was not invalidated, and the blocks compiled from it check their own code, so
+       // its writes never need the inline single step.
+       if (!SmcHotPage && CTX->IsAddressInCodeBuffer(Thread, NativeContext->Pc) && !CTX->IsCurrentBlockSingleInst(CPUArea.ThreadState()) &&
+-          CTX->IsAddressInCurrentBlock(Thread, FaultAddress & FEXCore::Utils::FEX_PAGE_MASK, FEXCore::Utils::FEX_PAGE_SIZE)) {
++          CTX->IsAddressInCurrentBlock(Thread, FaultAddress & ~(IosSmcTrapPageSize - 1), IosSmcTrapPageSize)) {
+         // If we are not patching ourself (single inst block case) and potentially patching the current block, this is inline SMC. Reconstruct the current context (before the SMC write) then single step the write to reduce it to regular SMC.
+         Exception::ReconstructThreadState(Thread, *NativeContext);
+         // MADEIRA: one line per fault flooded the log (a data write next to its code faults thousands of
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index 3856af6..a42a08b 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -996,6 +996,11 @@ __attribute__((naked)) extern "C" uint64_t SEHFrameTrampoline1Args(void* Arg0, v
+       ".seh_endproc;");
+ }
+ 
++// madeira [fex-smc-16k]: how much around a trapped code write may hold the running block for the write to count as one to
++// itself. HandleRWXAccessViolation releases the write trap of the whole 16 KB host page (MADEIRA_TRAP_PAGE_SIZE), so a
++// block that lies anywhere in it would never see its next writes to itself.
++// env.MADEIRA_FEX_SMC_16K = 1: 16 KB; unset or 0: 4 KB, as before.
++static uint64_t IosSmcTrapPageSize = FEXCore::Utils::FEX_PAGE_SIZE;
+ // ml-er11: IsHotSMCCodePage answers from the tracker. Set once in BTCpuProcessInit, where getenv is safe.
+ // MADEIRA_WOW_HOT_SMC_CHECK=0 keeps the old answer (never hot).
+ static bool MadeiraWowHotSmcCheck = true;
+@@ -1584,6 +1589,9 @@ void BTCpuProcessInit() {
+     MadeiraWowHotSmcCheck = !(Check && Check[0] == '0' && Check[1] == '\0');
+     LogMan::Msg::EFmt("[smc-hot] ml-er11 wow64: per-instruction check of hot pages {}", MadeiraWowHotSmcCheck ? "on" : "off (MADEIRA_WOW_HOT_SMC_CHECK=0)");
+   }
++  if (const char* SmcEnv = getenv("MADEIRA_FEX_SMC_16K")) { // madeira [fex-smc-16k]
++    IosSmcTrapPageSize = SmcEnv[0] == '1' ? 0x4000 : FEXCore::Utils::FEX_PAGE_SIZE;
++  }
+   ImageTracker.emplace(*CTX, false);
+ 
+   // The 64-bit PEB's ImageBaseAddress is a HOST address: ntdll-unix's init_peb stores the address
+@@ -2329,7 +2337,7 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
+         // needs the fault address in the guest namespace - unlike everything else on this path.
+         const auto GuestFaultAddress = GuestWindow::ToGuestIfInWindow(FaultAddress);
+         if (CTX->IsAddressInCodeBuffer(Thread, Context->Pc) && !CTX->IsCurrentBlockSingleInst(Thread) &&
+-            CTX->IsAddressInCurrentBlock(Thread, GuestFaultAddress & FEXCore::Utils::FEX_PAGE_MASK, FEXCore::Utils::FEX_PAGE_SIZE)) {
++            CTX->IsAddressInCurrentBlock(Thread, GuestFaultAddress & ~(IosSmcTrapPageSize - 1), IosSmcTrapPageSize)) {
+           Context::ReconstructThreadState(TLS, Context);
+           LogMan::Msg::DFmt("Handled inline self-modifying code: pc: {:X} rip: {:X} fault: {:X}", Context->Pc,
+                             Thread->CurrentFrame->State.rip, FaultAddress);

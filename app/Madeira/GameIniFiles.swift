@@ -45,15 +45,25 @@ struct IniDocument: Equatable {
         self.cfgLines = cfgLines
         self.xml = xml
         // Swift reads "\r\n" as one Character, so the ends are checked by scalar.
-        newline = text.range(of: "\r\n") != nil ? "\r\n" : "\n"
+        // A file with both kinds of line ends is split at every "\n"; the "\r" stays at the end of its line.
         let scalars = text.unicodeScalars
+        var crlfEnd = false, lfEnd = false
+        var before: Unicode.Scalar = " "
+        for s in scalars {
+            if s == "\n" { if before == "\r" { crlfEnd = true } else { lfEnd = true } }
+            before = s
+        }
+        let mixed = crlfEnd && lfEnd
+        newline = crlfEnd && !mixed ? "\r\n" : "\n"
         endsWithNewline = scalars.last == "\n"
         var body = text
         if endsWithNewline {
             let crlf = scalars.count >= 2 && scalars[scalars.index(scalars.endIndex, offsetBy: -2)] == "\r"
             body = String(String.UnicodeScalarView(scalars.dropLast(newline == "\r\n" && crlf ? 2 : 1)))
         }
-        lines = body.isEmpty && endsWithNewline ? [] : body.components(separatedBy: newline)
+        lines = body.isEmpty && endsWithNewline ? []
+            : mixed ? body.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map { String(String.UnicodeScalarView($0)) }
+            : body.components(separatedBy: newline)
         settings = []
         if xml { readXML(); return }
         var section = ""
@@ -77,7 +87,7 @@ struct IniDocument: Equatable {
         var open: [String] = []
         var comment = false
         for (i, raw) in lines.enumerated() {
-            let line = raw.trimmingCharacters(in: .whitespaces)
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if comment { if line.contains("-->") { comment = false }; continue }
             if line.hasPrefix("<!--") { comment = !line.contains("-->"); continue }
             guard line.hasPrefix("<"), !line.hasPrefix("<?"), !line.hasPrefix("<!") else { continue }
@@ -145,7 +155,7 @@ struct IniDocument: Equatable {
     /// "  iSize W = 1280 " -> key "iSize W", value "1280". With `cfgLines` also
     /// `fps_max 300`, `sensitivity "2.5" // comment` and `seta r_mode "4"`.
     static func split(_ raw: String, cfgLines: Bool = false) -> Parts? {
-        let blank: (Character) -> Bool = { $0 == " " || $0 == "\t" }
+        let blank: (Character) -> Bool = { $0 == " " || $0 == "\t" || $0 == "\r" }
         if let eq = raw.firstIndex(of: "="), raw.firstIndex(of: "\"").map({ eq < $0 }) ?? true {
             let key = raw[..<eq].trimmingCharacters(in: .whitespaces)
             guard !key.isEmpty else { return nil }
@@ -434,7 +444,9 @@ enum GameIniFiles {
     static func candidates(drive: URL, gameFolder: String, limit: Int = 400) -> [String] {
         var found: [String] = []
         var seen = Set<String>()
-        func scan(_ folder: URL, depth: Int) {
+        func scan(_ place: String, depth: Int) {
+            // A game on an external drive is behind a link (drive_c/External/<name>): its files are named by the place.
+            let folder = drive.appendingPathComponent(place, isDirectory: true).resolvingSymlinksInPath()
             guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey],
                                                               options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return }
             for case let url as URL in walker {
@@ -442,8 +454,10 @@ enum GameIniFiles {
                 if walker.level > depth { walker.skipDescendants(); continue }
                 guard isSettingsFile(url.lastPathComponent) else { continue }
                 let path = url.resolvingSymlinksInPath().path
-                guard path.hasPrefix(drive.path + "/") else { continue }
-                let relative = String(path.dropFirst(drive.path.count + 1))
+                let relative: String
+                if path.hasPrefix(drive.path + "/") { relative = String(path.dropFirst(drive.path.count + 1)) }
+                else if path.hasPrefix(folder.path + "/") { relative = place + path.dropFirst(folder.path.count) }
+                else { continue }
                 if seen.insert(relative.lowercased()).inserted { found.append(relative) }
             }
         }
@@ -451,10 +465,10 @@ enum GameIniFiles {
         for user in ((try? FileManager.default.contentsOfDirectory(atPath: users.path)) ?? []).sorted() {
             for place in ["Documents/My Games", "Documents/Rockstar Games"] {
                 let games = users.appendingPathComponent(user).appendingPathComponent(place, isDirectory: true)
-                if FileManager.default.fileExists(atPath: games.path) { scan(games, depth: 3) }
+                if FileManager.default.fileExists(atPath: games.path) { scan("users/" + user + "/" + place, depth: 3) }
             }
         }
-        if !gameFolder.isEmpty { scan(drive.appendingPathComponent(gameFolder, isDirectory: true), depth: 5) }
+        if !gameFolder.isEmpty { scan(gameFolder, depth: 5) }
         return found
     }
 

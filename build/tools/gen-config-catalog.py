@@ -45,6 +45,9 @@ INT_READERS = {"madeira_cfg_int", "mad_cfg_int_pe"}
 # Titles, kinds and fixed choices for options with a dedicated Settings row.
 # "choices" are (value, label); the empty value means "remove the key".
 OVERLAY = {
+    # compat-page (Dec 23 2026)
+    "env.MADEIRA_COMPAT_PAGE": {"category": 'App & front end', "title": 'Game compatibility page', "kind": "bool", "default": '1',
+        "note": 'On (default): Settings lists how games ran when they were tested. 0: no Game compatibility page.'},
     # build 212
     "env.MADEIRA_FEX_JIT_EXIT_STACK_RESET": {"category": 'FEX emulator', "title": 'Emulator: reset the stack on JIT exit', "kind": "bool", "default": '0',
         "note": 'Off unless set to 1.'},
@@ -159,11 +162,33 @@ OVERLAY = {
     "env.MADEIRA_LINUX_RUNTIME_WINE": {"category": "App & front end", "title": "Wine Linux: use the Linux Wine of the downloaded runtime", "kind": "bool", "default": "1",
                 "note": "Default on. Wine Linux games run on the Wine that comes with the downloaded Linux runtime. 0: the Wine bundled in the app, as before."},
     # (linux-steam-start) app/Madeira/ObeliskLinux.swift, ContentView.swift.
-    "env.MADEIRA_LINUX_STEAM": {"category": "App & front end", "title": "Wine Linux: start Helldivers 2 and Back 4 Blood from Steam", "kind": "bool", "default": "0",
-                "note": "Off by default. 1: only for these two Steam games and only in a build that bundles Wine Linux. Valve's own Linux client signs in with your Steam sign-in and must confirm you own the game, then the game starts with its own Easy Anti-Cheat. 0: both games run on Wine iOS only, as before."},
+    "env.MADEIRA_LINUX_STEAM": {"category": "App & front end", "title": "Wine Linux: start Helldivers 2 and Back 4 Blood from Steam", "kind": "bool", "default": "1",
+                "note": "Default on, only for these two Steam games and only in a build that bundles Wine Linux. Valve's own Linux client signs in with your Steam sign-in and must confirm you own the game, then the game starts with its own Easy Anti-Cheat. 0: both games run on Wine iOS only, as before."},
     # (rocket-league-recommended) app/Madeira/GameRecommendations.swift.
     "env.MADEIRA_REC_ROCKET_LEAGUE": {"category": "App & front end", "title": "Rocket League: the players' recommended list (Wine desktop + Windows services first)", "kind": "bool", "default": "1",
                 "note": "Default on. Rocket League (rocketleague.exe / rocketleague_eac.exe) gets the list players reported working (sen, MrBouza, Discord, Dec 2-4): start in the Wine desktop with Windows services first. Player-reported, unproven by Madeira. 0: no recommended list for Rocket League."},
+    # (pad-macros) app/Madeira/PadMacros.swift.
+    "env.MADEIRA_PAD_MACROS": {"category": "App & front end", "title": "Controller macros", "kind": "bool", "default": "1",
+                "note": "Default on: a game's Gyro aim, turbo & macros page can make a controller button play a chain of presses. Nothing changes for a game until you set a macro. 0: the rows are hidden and saved macros do nothing."},
+    # (game-screenshot) app/Madeira/GameScreenshot.swift.
+    "env.MADEIRA_SCREENSHOT": {"category": "App & front end", "title": "Screenshot button", "kind": "bool", "default": "1",
+                "note": "Default on: the session menu has a Screenshot button that saves the game's picture, without the menu or the touch controls. 0 hides it."},
+    "env.MADEIRA_SCREENSHOT_PHOTOS": {"category": "App & front end", "title": "Screenshots go to Photos too", "kind": "bool", "default": "1",
+                "note": "Default on: iOS asks the first time. 0: screenshots are kept in Files, in Madeira's Screenshots folder, only."},
+    # (gog-cloud-saves) app/Madeira/GOGCloud.swift.
+    "env.MADEIRA_GOG_CLOUD": {"category": "App & front end", "title": "GOG cloud saves", "kind": "bool", "default": "1",
+                "note": "Default on: a signed-in GOG game's saves are compared with GOG's cloud when Madeira starts and when the game's page opens; newer cloud saves are downloaded and what they replace is backed up. 0: off."},
+    "env.MADEIRA_GOG_CLOUD_AUTO_UPLOAD": {"category": "App & front end", "title": "GOG cloud saves: upload without asking", "kind": "bool", "default": "0",
+                "note": "Default off: newer saves on this device go to GOG only with Sync now. 1: they are uploaded at the next check."},
+    # (radial-menu) app/Madeira/TouchRing.swift.
+    "env.MADEIRA_RADIAL_MENU": {"category": "App & front end", "title": "Radial menu for touch layouts", "kind": "bool", "default": "1",
+                "note": "Default on: a gesture zone in the layout editor can be a radial menu, one button that opens a ring of up to eight keys, clicks or controller buttons. No layout has one until you add it. 0: not offered, and saved ones do nothing."},
+    # (magnifier) app/Madeira/Magnifier.swift.
+    "env.MADEIRA_MAGNIFIER": {"category": "App & front end", "title": "Magnifier", "kind": "bool", "default": "1",
+                "note": "Default on: the session menu can enlarge the running game's picture 1.5, 2 or 3 times to read small text, with a bar that moves the view. Every game starts at normal size. 0 hides it."},
+    # (livecontainer-jit) app/Madeira/JITBuiltInHost.swift, StikJITHelper.swift, build/ntdll-unix/signal_arm64_ios.c.
+    "env.MADEIRA_LC_JIT": {"category": "App & front end", "title": "JIT inside LiveContainer", "kind": "bool", "default": "1",
+                "note": "Default on. Acts only when Madeira runs inside LiveContainer: Built-in StikJIT works there when LiveContainer 3.8.13 or newer has Helper Process Support on for Madeira, and StikDebug can be chosen. A normal installation is not affected. 0: both are refused there, as before."},
     # (jit-help) app/Madeira/JITSetup.swift.
     "env.MADEIRA_JIT_HELP": {"category": "App & front end", "title": "Settings > JIT: Help with JIT", "kind": "bool", "default": "1",
                 "note": "Default on. A Help with JIT row under Settings > JIT opens an offline sheet with the plain setup and troubleshooting steps (guides/16-setup-and-jit-troubleshooting.md). 0: no row."},
@@ -201,6 +226,9 @@ OVERLAY = {
     # (jit-help) app/Madeira/JITSetup.swift.
     "env.MADEIRA_JIT_HELP": {"category": "App & front end", "title": "Settings > JIT: Help with JIT", "kind": "bool", "default": "1",
                 "note": "Default on. A Help with JIT row under Settings > JIT opens an offline sheet with the plain setup and troubleshooting steps (guides/16-setup-and-jit-troubleshooting.md). 0: no row."},
+    # (amazon-games) app/Madeira/AmazonLibrary.swift.
+    "env.MADEIRA_AMAZON": {"category": "App & front end", "title": "Amazon Games: sign-in, library and downloads", "kind": "bool", "default": "1",
+                "note": "Default on. Amazon Games in Stores and Settings: sign in on Amazon's own page, see the account's games, install, update and repair them into C:\\Amazon. Installed games start like any other and need no sign-in. 0: no Amazon Games anywhere; installed files stay."},
     # (gamejolt-library) app/Madeira/GameJoltLibrary.swift.
     "env.MADEIRA_GAMEJOLT": {"category": "App & front end", "title": "Game Jolt: add a game by its link", "kind": "bool", "default": "1",
                 "note": "Default on. Settings > Game Jolt > Add a game: paste a Game Jolt link, Madeira downloads the game's Windows build and adds it under Other games (no sign-in, no credentials). 0: no Game Jolt page."},
@@ -786,8 +814,8 @@ OVERLAY = {
                 "note": "[mf-sysmem]: on (default): when the graphics layer cannot make a video texture for a Media Foundation sample pool (NV12 on DXMT, Resident Evil Village's intro video), the pool uses memory buffers instead of failing. 0: the old failure. Log lines start with [mf-sysmem]."},
     "env.MADEIRA_MF_READER_LOG": {"category": "Wine core", "title": 'Media Foundation: log why a source reader fails', "kind": 'bool', "default": '1',
                 "note": "[mf-reader] (LOG ONLY): log each failed step of making a source reader with the stream's name and content type, first 32 lines per process. 0: no log."},
-    "env.MADEIRA_GUEST_MACHINE_X64": {"category": "Wine core", "title": 'Wine: tell x86/x64 programs the PC is x64', "kind": 'bool', "default": '1',
-                "note": "[guest-machine-x64]: on (default): an x86 or x64 program that asks for the native machine (IsWow64Process2, PROCESSOR_ARCHITEW6432) is told AMD64 instead of ARM64. 0: the host's real answer. ARM64 programs and the Windows installer keep the real answer."},
+    "env.MADEIRA_GUEST_MACHINE_X64": {"category": "Wine core", "title": 'Wine: tell x86/x64 programs the PC is x64', "kind": 'bool', "default": '0',
+                "note": "[guest-machine-x64]: off by default. 1: an x86 or x64 program that asks for the native machine (IsWow64Process2, PROCESSOR_ARCHITEW6432) is told AMD64 instead of ARM64. 0: the host's real answer. ARM64 programs and the Windows installer keep the real answer."},
     "env.MADEIRA_KI_LEGACY_FRAME": {"category": "Wine core", "title": 'Wine: old exception frame for hooked KiUserExceptionDispatcher', "kind": 'text', "default": '',
                 "note": "[ki-legacy-frame]: unset: an x64 program that hooks KiUserExceptionDispatcher (Overwatch's loader) gets the old, smaller frame layout. 2: keep the new frame and only drop CONTEXT_XSTATE. 0: off, the Wine 11 frame."},
     "env.MADEIRA_ZINK_INT_ATTRIBS": {"category": "Windows, display & input", "title": "OpenGL on Zink: integer vertex inputs", "kind": "bool", "default": "1",
@@ -1221,6 +1249,9 @@ OVERLAY = {
                       "note": "wcp-import: the name of an imported vkd3d-proton .wcp package. With d3d12 = vkd3d (or d3d11 = dxvk) "
                               "this game's d3d12.dll and d3d12core.dll come from that package instead of the app's own. Unset, or a "
                               "package that is missing, uses the app's. Per game; read at session start. Experimental."},
+    "env.MADEIRA_ASPECT_MODS": {"category": "App & front end", "title": "Aspect ratio mods", "kind": "bool", "default": "1",
+                                "note": "On (default): the Mods page of a game in the list offers its aspect ratio mod. 0: the card is "
+                                        "hidden; a mod already added stays in the Installed list, with its switch and Remove."},
     "env.MADEIRA_WCP_IMPORT": {"category": "Vulkan routes", "title": "Import graphics packages (.wcp)", "kind": "bool", "default": "1",
                                "note": "On (default): the Mods page can import DXVK / vkd3d-proton .wcp packages and a game's "
                                        "d3d11-package / d3d12-package lines are used. 0: the section is hidden and the lines are ignored."},
@@ -2380,6 +2411,9 @@ OVERLAY.setdefault("env.MADEIRA_RECORD_FULLSYNC", {"category": "Steam & Dock", "
                    "note": "[record-fullsync] 1: appmanifest_*.acf and libraryfolders.vdf get F_FULLFSYNC (fsync if refused) at flush, at close of a writable handle and after a rename (file + folder). Untested on a device. A game's own config only. 0 / unset: off."})
 OVERLAY.setdefault("env.MADEIRA_STEAM_CEF_FLAGS", {"category": "Steam & Dock", "title": "Extra switches for Steam's web helper", "kind": "text", "default": "",
                    "note": "[steam-cef-flags] Switches appended to steamwebhelper.exe's browser process (no --type=), after --single-process. Example: --disable-gpu --disable-gpu-compositing. A config's own line only. Empty / 0 / unset: nothing added."})
+OVERLAY.setdefault("env.MADEIRA_WEB_WINDOW", {"category": "App & front end", "title": "Web pages in programs: use iOS's own browser", "kind": "bool", "default": "0",
+                   "note": "[web-window] 1: a program that shows web pages with Microsoft Edge WebView2 gets Madeira's own replacement, and iOS's browser engine shows the page over the program's window (sign-in pages, home pages). On by itself for Bambu Studio. A game's own config only. 0: off, as before.",
+                   "sources": ["app/Madeira/WineProcessBridge.m"]})
 OVERLAY.setdefault("env.MADEIRA_WEBVIEW2_NO_SANDBOX", {"category": "App & front end", "title": "WebView2: start Edge's helper without its sandbox", "kind": "bool", "default": "0",
                    "note": "[webview2-no-sandbox] 1: programs that host Microsoft Edge WebView2 (Battle.net launcher) get it started without the sandbox. A config's own line only. 0 / unset: off."})
 OVERLAY.setdefault("env.MADEIRA_AUTO_FIX_KEEP_FURTHER", {"category": "Memory & JIT pool", "title": "Keep an automatic fix that got the game further", "kind": "bool", "default": "0",
@@ -2453,7 +2487,7 @@ OVERLAY['env.MADEIRA_FEX_PARK_RIP'] = {'category': 'x86 emulation (FEX)', 'title
 # (fex-apple-features) build/fex-patches/0070-fex-apple-features.patch
 OVERLAY['env.MADEIRA_FEX_APPLE_FEATURES'] = {'category': 'x86 emulation (FEX)', 'title': 'FEX: use CSSC, FRINTTS and RPRES where the device has them', 'kind': 'bool', 'default': '0', 'note': 'Off by default. 1: FEX\'s translator may use three Apple-core instruction sets (CSSC, FRINTTS, RPRES) when the app\'s device probe says the device has them. Speed only; the log line "FEX: apple-features" shows what was found.'}
 # (dead-thread-codebuf) build/fex-patches/0076-dead-thread-codebuf.patch
-OVERLAY['env.MADEIRA_FEXLOCK_WALK_BOUND'] = {'category': 'x86 emulation (FEX)', 'title': 'FEX: stop the lock\'s diagnostic stack walk at the top of the stack', 'kind': 'bool', 'default': '0', 'note': 'Off by default, on in Teardown\'s own list. 1: the walk that notes who holds FEX\'s write lock stops at the top of the stack it is on instead of reading one record past it (Teardown died at start with a page fault at the stack top + 8). 0: the walk is unbounded, as before.'}
+OVERLAY['env.MADEIRA_FEXLOCK_WALK_BOUND'] = {'category': 'x86 emulation (FEX)', 'title': 'FEX: stop the lock\'s diagnostic stack walk at the top of the stack', 'kind': 'bool', 'default': '1', 'note': 'On by default. The walk that notes who holds FEX\'s write lock stops at the top of the stack it is on instead of reading one record past it (Teardown, Injustice 2 and Servant of the Lake died at start with a page fault there). 0: the walk is unbounded, as before.'}
 OVERLAY['env.MADEIRA_FEX_LOOKUP_UNMARK_FIRST'] = {'category': 'x86 emulation (FEX)', 'title': 'FEX: stop tracking a thread\'s lookup tables before freeing them', 'kind': 'bool', 'default': '0', 'note': 'Off by default from 235 (on only in its own games). When a thread ends, its lookup tables are taken off the tracking list before the memory is freed, so a new thread given the same address keeps its own entry. 0: the old order.'}
 OVERLAY['env.MADEIRA_FEX_HEAP_OWNER'] = {'category': 'x86 emulation (FEX)', 'title': 'FEX: a finished thread\'s memory heap has no owner', 'kind': 'bool', 'default': '0', 'note': 'Off by default. 1: when a thread ends, the FEX memory heap it used is marked as nobody\'s until another thread takes it, so a later thread that gets the same thread address does not treat it as its own.'}
 OVERLAY['env.MADEIRA_MEM_RESET_REUSE'] = {'category': 'Memory & JIT pool', 'title': 'Give memory back when a game says it is done with it', 'kind': 'bool', 'default': '0', 'note': 'Off by default. 1: when a program resets memory (MEM_RESET), plain private pages leave the app\'s memory total. JIT pool, swap and mapped files are never touched. The log says [mem-reset].'}
@@ -2526,6 +2560,12 @@ OVERLAY['env.MADEIRA_EMU_DISPATCH_GAP'] = {'category': 'Wine core (ntdll)', 'tit
 OVERLAY['env.MADEIRA_FEX_FLUSH_DIRECTION'] = {'category': 'x86 emulation (FEX)', 'title': 'FEX: save the direction flag before every instruction', 'kind': 'bool', 'default': '0', 'note': 'Off by default. 1: a packed program that fills its own code page backwards (STD, REP STOS) no longer runs forwards after the write fault. Written for FTL: Faster Than Light. Log line [flush-direction].'}
 OVERLAY['env.MADEIRA_FEX_SKIP_RESERVE'] = {'category': 'x86 emulation (FEX)', 'title': 'FEX: memory that is only reserved holds no code', 'kind': 'bool', 'default': '0', 'note': 'Off by default. 1: memory a program has set aside but not put in use yet is not treated as code. For games that stop with every thread waiting while a script engine (.NET, JavaScript) is making code; the log line is [skip-reserve]. Upstream FEX always works this way since Nov 16 2026 (ba800514b).'}
 OVERLAY['env.MADEIRA_HUD_BAR_LATE'] = {'category': 'App & front end', 'title': 'In-game screen: read the status bar outside screen updates', 'kind': 'bool', 'default': '1', 'note': 'On by default. The game screen reads the height of the iPhone status bar after each update instead of during it, which could close the app as a game started. 0 in madeira.cfg brings the old way back.'}
+# (screen-fx) app/Madeira/ScreenEffects.swift
+OVERLAY['screen-fx'] = {'category': 'App & front end', 'title': 'Screen effects', 'kind': 'text', 'note': 'Usually set per game in Game details > Display. A look (crisp, vivid, cinema, crt, noir) and/or values, separated by commas: sharpen, bloom, vignette, crt 0 to 100, vibrance -100 to 100, contrast and brightness -50 to 50, gamma 50 to 250 (100 = unchanged), fxaa:1, lut:<file>.cube (added in Game details), lut-strength 0 to 100. Example: cinema,bloom:0. Direct3D games only.'}
+OVERLAY['env.MADEIRA_SCREEN_FX'] = {'category': 'App & front end', 'title': 'Screen effects: the menu rows and the effects', 'kind': 'bool', 'default': '1', 'note': 'On by default; no effect is on until a player picks one. 0: no Screen effects rows and no effects.'}
+# (video-frames) app/Madeira/VideoFrames.swift
+OVERLAY['video-frames'] = {'category': 'App & front end', 'title': 'Smooth motion: extra pictures from iOS 26', 'kind': 'choice', 'choices': [('1', 'One between two frames'), ('3', 'Up to three')], 'note': 'Usually set per game in Game details > Display. iOS makes pictures between the frames of a Direct3D game, up to about 1280x720. Needs iOS 26. Log lines [video-frames].'}
+OVERLAY['env.MADEIRA_VIDEO_FRAMES'] = {'category': 'App & front end', 'title': 'Smooth motion: the menu rows and the pictures', 'kind': 'bool', 'default': '1', 'note': 'On by default; nothing is made until a player picks it for a game. 0: no Smooth motion rows and no extra pictures.'}
 # (fex-store-before-flags) build/fex-patches/0072-fex-store-before-flags.patch
 OVERLAY['env.MADEIRA_FEX_STORE_BEFORE_FLAGS'] = {'category': 'x86 emulation (FEX)', 'title': 'FEX: store before setting the carry', 'kind': 'bool', 'default': '0', 'note': 'Off by default. 1: ADC, SBB, RCL and RCR to memory, and POP to an address based on the stack pointer, give the same result when their write faults on a page with translated code and runs again. For packed and protected programs. Log line [store-before-flags].'}
 # (fex-fast-locks) build/fex-patches/0079-fex-fast-locks.patch
@@ -2557,6 +2597,10 @@ OVERLAY["env.MADEIRA_WORKSHOP_KEEP_OLD"] = {"category": "App & front end", "titl
     "note": "On by default. The new version of a Workshop item is downloaded beside the old one, which needs room for both for a moment. 0: the old version is deleted first."}
 OVERLAY["env.MADEIRA_AUDIO_OWN_STREAMS"] = {"category": "Audio", "title": "Sound: a program that closes ends only its own sound", "kind": "bool", "default": "1",
     "note": "On by default. All programs of a session share one sound output. 1: when a launcher or helper closes, only its own sound ends. 0: the sound of every program ends, as before. Log line [ios-astream] own-streams."}
+OVERLAY["env.MADEIRA_MIDI"] = {"category": "Audio", "title": "MIDI music", "kind": "bool", "default": "1",
+    "note": "On by default. Many older games play their music as MIDI; Madeira plays it with a built-in synthesizer, which takes about 12 MB of memory while a game has MIDI open and nothing otherwise. 0: Windows programs see no MIDI device and that music is silent, as before. Read when the game starts. Log lines [midi]."}
+OVERLAY["env.MADEIRA_MIDI_SOUNDFONT"] = {"category": "Audio", "title": "MIDI music: sound bank", "kind": "text", "default": "",
+    "note": "The .sf2 file MIDI music is played with: a name in Madeira's SoundFonts folder (Files > Madeira > SoundFonts). Empty: the first .sf2 in that folder, else the built-in bank. A bank takes about twice its file size in memory; over 64 MB it is not used."}
 OVERLAY["env.MADEIRA_AUDIO_MIX_EXACT"] = {"category": "Audio", "title": "Sound: full output format and exact speed", "kind": "bool", "default": "1",
     "note": "On by default. 1: the output is always stereo and at least 44.1 kHz, and sound at another rate plays at its exact speed. 0: the output copies the format of the first program that opened sound (a mono launcher takes away every later game's right channel), as before."}
 OVERLAY["env.MADEIRA_DECOMMIT_GUARD"] = {"category": "Memory & JIT pool", "title": "Safe MEM_DECOMMIT edges", "kind": "bool", "default": "1",
@@ -2600,13 +2644,45 @@ OVERLAY["env.MADEIRA_D3D12_EMPTY_SCISSOR"] = {"category": "Direct3D 12", "title"
 OVERLAY["env.MADEIRA_D3D12_APPEND_ALIGN"] = {"category": "Direct3D 12", "title": "Small vertex elements packed as Direct3D 12 packs them", "kind": "bool", "default": "1",
     "note": "(d3d12-append-align) A 1 or 2 byte vertex element placed after another one starts on its own size, not always on 4 bytes. Shader Model 6 games only; older shaders already did this. 0 = always 4, as before."}
 OVERLAY["env.MADEIRA_D3D12_CACHE_KEY_SETTINGS"] = {"category": "Direct3D 12", "title": "Shader settings get their own shader cache", "kind": "bool", "default": "1",
-    "note": "(shader-cache-key) dxil-dual-source, env.MADEIRA_MSC_403, env.MADEIRA_D3D12_DXBC_SLOTS and ags-rewrite = 0 use a shader cache of their own, so turning one on after a run takes effect. Games without them keep their cache. 0 = as before."}
+    "note": "(shader-cache-key) dxil-dual-source, env.MADEIRA_MSC_403, env.MADEIRA_D3D12_DXBC_SLOTS = 1 and ags-rewrite = 0 use a shader cache of their own, so turning one on after a run takes effect. Games without them keep their cache. 0 = as before."}
 OVERLAY["env.MADEIRA_D3D12_DEVICE_FREE"] = {"category": "Direct3D 12", "title": "Closing a Direct3D 12 device frees all of its memory", "kind": "bool", "default": "0",
     "note": "(d3d12-device-free) 1 = when a game closes its device (back to menu, graphics settings) the heaps, argument buffers and residency set it still held are released. 0 = part of that memory stays until the game ends, as before."}
 OVERLAY["env.MADEIRA_LOG_OUTBOX_SWITCH_OFF"] = {"category": "Logs and reports", "title": "Turning off Send crash reports also deletes waiting logs", "kind": "bool", "default": "1",
     "note": "(outbox-switch-off) With Settings > Logs > Send crash reports off, logs that were saved to send by themselves are deleted instead of sent. Reports the player sent with a tap still go. 0 = waiting logs are still sent, as before."}
 OVERLAY["env.MADEIRA_STORE_UPDATE_KEEP"] = {"category": "App & front end", "title": "itch.io and Game Jolt updates keep saves and mods", "kind": "bool", "default": "1",
     "note": "(store-update-keep) An update replaces the game's files but brings along what the player has in its folder: saves, settings, mods. Two games with the same title get a folder each. 0 = the whole folder is replaced, as before."}
+OVERLAY["env.MADEIRA_STEAM_DOWNLOAD_SAFE"] = {"category": "Steam & Dock", "title": "Safer Steam downloads", "kind": "bool", "default": "1",
+    "note": "(steam-download-safe) A download without enough space leaves the installed game as it was. A file deleted during a stopped download is fetched again, a game stays in its folder when Steam renames it, and unfinished files no longer count as space in use. 0 = as before."}
+OVERLAY["env.MADEIRA_STEAM_REMOVE_DROPPED"] = {"category": "Steam & Dock", "title": "Steam updates remove files the new version dropped", "kind": "bool", "default": "1",
+    "note": "(steam-download-safe) Only files that still are exactly as the old version installed them. Mods, saves and changed files stay. 0 = old files stay, as before."}
+OVERLAY["env.MADEIRA_STEAM_KEEP_OWNER_RECORD"] = {"category": "Steam & Dock", "title": "A Steam game's install record is not changed by its add-on game", "kind": "bool", "default": "0",
+    "note": "(steam-download-safe) 1 = installing a game that shares files with another installed game leaves that game's build and beta record alone. Off: no run has shown yet that Steam's client accepts it."}
+OVERLAY["env.MADEIRA_SIGN_IN_LOCKED"] = {"category": "App & front end", "title": "Store sign-ins work while the device is locked", "kind": "bool", "default": "1",
+    "note": "(sign-in-locked) A download queue signs in again and renews its Steam, Epic or GOG sign-in with the screen locked, and one lost request does not end a Steam sign-in. 0 = as before."}
+OVERLAY["env.MADEIRA_STEAM_CLOUD_RECORD"] = {"category": "Steam & Dock", "title": "Steam Cloud keeps each account's saves apart", "kind": "bool", "default": "1",
+    "note": "(steam-cloud-record) Signing in to another Steam account starts from that account's own sync record. A save from the cloud is not put in place while the game runs. A save changed here goes up again after it was deleted in the cloud. 0 = as before."}
+OVERLAY["env.MADEIRA_XBOX_CLOUD_SAVES"] = {"category": "App & front end", "title": "Xbox games use their Xbox cloud saves", "kind": "bool", "default": "1",
+    "note": "(xbox-saves) A game's saves come down from Xbox when it starts, and go up only after all of them came down. 0 = saves stay on this device, nothing goes down or up."}
+OVERLAY["env.MADEIRA_XBOX_DOWNLOAD_SAFE"] = {"category": "App & front end", "title": "Safer Xbox downloads", "kind": "bool", "default": "1",
+    "note": "(xbox-downloads) A stopped Xbox download goes on with the files that are missing, a full disk gives a message at once, and the download pauses properly when Madeira goes to the background. 0 = as before."}
+OVERLAY["env.MADEIRA_XBOX_MP_RP_SLASH"] = {"category": "App & front end", "title": "Xbox store token asked the documented way", "kind": "bool", "default": "1",
+    "note": "(xbox-mp-rp-slash) The Xbox library asks for its store token at http://mp.microsoft.com/ as Microsoft documents it; without the slash Xbox answered 400 for every player on 235. 0 = without the slash, as in 235."}
+OVERLAY["env.MADEIRA_STORE_DOWNLOAD_SAFE"] = {"category": "App & front end", "title": "Safer store downloads", "kind": "bool", "default": "1",
+    "note": "(store-download-safe) Cancel never deletes a folder that was there before the download. A half-finished update is not started. Updates keep files the player changed. A paused itch.io download goes on from where it stopped. 0 = as before."}
+OVERLAY["env.MADEIRA_MOVE_KEEP_SETTINGS"] = {"category": "App & front end", "title": "Moved and updated games keep their settings", "kind": "bool", "default": "1",
+    "note": "(move-keep-settings) A game that is moved to another drive, or whose program has another path after an update, keeps its own config and switches. A move that was cut off can be done again, and an Unreal game moves as a whole. 0 = as before."}
+OVERLAY["env.MADEIRA_GAME_PAGE_CURRENT"] = {"category": "App & front end", "title": "An open game page follows changes made elsewhere", "kind": "bool", "default": "1",
+    "note": "(game-page-current) A shared setup, Reset All, a finished update or a removal while a game's page is open is no longer undone when the page closes, and Play works again after a start that was held. 0 = as before."}
+OVERLAY["env.MADEIRA_START_STOP_CLEAN"] = {"category": "App & front end", "title": "Stop, a second Play and a failed start end cleanly", "kind": "bool", "default": "1",
+    "note": "(start-stop-clean) Stop on the starting screen really stops the start, two starts at once are held, a Home Screen shortcut does not start a half-updated game, and after a failed JIT start Play works again without reopening Madeira. 0 = as before."}
+OVERLAY["env.MADEIRA_TOUCH_PAD_RELEASE"] = {"category": "Windows, display & input", "title": "Touch buttons, keys and the controller let go cleanly", "kind": "bool", "default": "1",
+    "note": "(touch-pad-release) No button stays down when a menu opens or Madeira is left while it is held, a button held in the menu does not reach the game, and a finger on a touch button does not count as a second finger on the game. 0 = as before."}
+OVERLAY["env.MADEIRA_SETUP_SHARE_WHOLE"] = {"category": "App & front end", "title": "Shared setups bring everything they hold", "kind": "bool", "default": "1",
+    "note": "(setup-share-whole) A shared setup also brings its .cfg and .xml settings files and the graphics card choice, keeps a copy of the settings file it replaces, and a settings file with mixed line ends is written back as it was. 0 = as before."}
+OVERLAY["env.MADEIRA_HELP_SIGNING_TIDY"] = {"category": "App & front end", "title": "Get Help and signing tidy up after themselves", "kind": "bool", "default": "1",
+    "note": "(help-signing-privacy) Closing Get Help really stops the report from being sent, auto-fix knows which build a run had, and with the signing refresh off a sign-in file an installer left is deleted. 0 = as before."}
+OVERLAY["env.MADEIRA_APP_ODDS_236"] = {"category": "App & front end", "title": "Small repairs of build 236", "kind": "bool", "default": "1",
+    "note": "(app-odds-236) A real-suspend line in one game's config works (Persona 3 Reload, Graveyard Keeper), achievements earned offline survive a change of Steam client, a game in a folder with letters like é starts with services, and the frame rate line of one game's config counts. 0 = as before."}
 OVERLAY["env.MADEIRA_SAVE_BACKUP_DEEP"] = {"category": "App & front end", "title": "Back up saves: folders named Steam, Logs or Cache inside a game's own", "kind": "bool", "default": "1",
     "note": "(save-backup-deep) Back up saves takes everything in Documents and Saved Games, and leaves out only cache folders in AppData. A game that saves in a folder named Steam, such as Remnant II, was missing from the backup. 0 = as before."}
 OVERLAY["env.MADEIRA_STEAM_SHARED_FOLDER"] = {"category": "Steam & Dock", "title": "Uninstalling a Steam game keeps a folder another game uses", "kind": "bool", "default": "1",
@@ -2637,6 +2713,124 @@ OVERLAY["env.MADEIRA_HLSL_VECTOR_TYPES"] = {"category": "Wine libraries", "title
     "note": "1: for shaders a game compiles while it runs, a signed and an unsigned conversion of the same value are no longer merged into one. Off by default."}
 OVERLAY["env.MADEIRA_FEX_POOL_NULL"] = {"category": "x86 emulation (FEX)", "title": "FEX: cope with a full memory area", "kind": "bool", "default": "0",
     "note": "Off by default from 235 (the maintainer's card; on only in its own games). When FEX has no room for a new work buffer, idle buffers are freed and it tries again. If that fails, the block is not translated. 0: as before, FEX writes to an empty address. Log line [fex-pool-null]."}
+OVERLAY["env.MADEIRA_ZERO_CONTEXT_KEEP"] = {"category": "Wine core (ntdll)", "title": "Keep running when a game resumes with an empty state", "kind": "bool", "default": "0",
+    "note": "1: when a program resumes a thread with an empty program position and stack, the thread's own are kept, not address 0. Off by default, on in the list of F1 2020."}
+OVERLAY["env.MADEIRA_MOVE_LOOP_WAKE"] = {"category": "Input", "title": "Windowed games: no freeze after a tap on the window frame", "kind": "bool", "default": "0",
+    "note": "1: while a window is being moved or resized, its thread keeps reading taps and keys, so letting go is seen. Off by default."}
+OVERLAY["env.MADEIRA_MZ_VIEW_CHECK"] = {"category": "Memory & JIT pool", "title": "Unity games: tell code memory from the file next to it", "kind": "bool", "default": "0",
+    "note": "1: memory a Unity game makes for its code is no longer taken for the end of the file loaded just before it. Off by default, on in the lists of the games it was written for."}
+OVERLAY["d3d12-heap-va-align"] = {"category": "Direct3D 12", "title": "Direct3D 12: start graphics memory where the game expects it", "kind": "int", "default": "0",
+    "note": "1: large blocks of graphics memory start on a 64 KB boundary, as Direct3D 12 promises. 2: on the boundary the game asked for, at most 4 MB. Off by default, on in the lists of Clair Obscur: Expedition 33 and SILENT HILL f."}
+OVERLAY["env.MADEIRA_POOL_CODE_FOREGROUND"] = {"category": "Memory & JIT pool", "title": "Keep code memory for the game, not its launcher", "kind": "bool", "default": "0",
+    "note": "1: programs outside the game's folder, such as its launcher, get code buffers of at most 16 MB, and buffers the game gave back are kept for it for two minutes. Off by default, on in the lists of games that start through a Rockstar or Ubisoft launcher."}
+OVERLAY["env.MADEIRA_GAME_FOLDER"] = {"category": "App & front end", "title": "", "kind": "text", "default": "",
+    "note": "set by the app for one launch: the folder of the program being played; not a setting"}
+OVERLAY["env.MADEIRA_FEX_ARENA_REAP"] = {"category": "Memory & JIT pool", "title": "Give back the memory a closed launcher window leaves behind", "kind": "int", "default": "0",
+    "note": "1: when one of the game's programs ends, what it left in the emulator's own memory is released after three seconds. 2: only counted in the log. Off by default, on in the lists of games that start through a Rockstar or Ubisoft launcher."}
+OVERLAY["env.MADEIRA_D3D12_ROOT_BUF_LEN"] = {"category": "Direct3D 12", "title": "Direct3D 12: draw objects whose shader reads a root buffer", "kind": "bool", "default": "0",
+    "note": "(d3d12-dxbc-draw) Off by default. 1 = a draw or compute call whose older (DXBC) shader reads a buffer bound directly in the root signature is run. 0 = it is skipped, as before."}
+OVERLAY["env.MADEIRA_D3D12_PLAIN_CUBE"] = {"category": "Direct3D 12", "title": "Direct3D 12: plain cube maps and 1D textures for older shaders", "kind": "bool", "default": "0",
+    "note": "(d3d12-dxbc-draw) Off by default. 1 = an older (DXBC) shader that reads a cube map (reflections, sky) or a 1D texture gets the kind of view it declares. 0 = an array view, as before."}
+OVERLAY["env.MADEIRA_D3D12_CLEAR_OWN_VALUES"] = {"category": "Direct3D 12", "title": "Direct3D 12: clears stay right after 32 different values", "kind": "bool", "default": "1",
+    "note": "(d3d12-small-repairs) A command list makes its own buffer for a clear value the device has no room for. 0 = such a clear is dropped or gets a wrong value, as before."}
+OVERLAY["env.MADEIRA_D3D12_MULTIWAIT_ONCE"] = {"category": "Direct3D 12", "title": "Direct3D 12: a wait for several fences signals once", "kind": "bool", "default": "1",
+    "note": "(d3d12-small-repairs) A wait for any of several fences signals its event for the first one only, and a call without an event waits. 0 = as before: every fence signals, and a call without an event fails."}
+OVERLAY["env.MADEIRA_D3D12_STEP_RATE_0"] = {"category": "Direct3D 12", "title": "Direct3D 12: per-instance data that never moves on", "kind": "bool", "default": "1",
+    "note": "(d3d12-small-repairs) A per-instance vertex element with step rate 0 is the same for every instance. 0 = each instance reads the next one, as before."}
+OVERLAY["env.MADEIRA_D3D12_RP_SLOTS"] = {"category": "Direct3D 12", "title": "Direct3D 12: render pass targets keep their slots", "kind": "bool", "default": "1",
+    "note": "(d3d12-small-repairs) A render pass target without access leaves its slot empty. 0 = the targets after it move down one slot, as before."}
+OVERLAY["env.MADEIRA_D3D12_CONST_CHUNK"] = {"category": "Direct3D 12", "title": "Direct3D 12: root constants stay next to their draw", "kind": "bool", "default": "1",
+    "note": "(d3d12-small-repairs) The constants of a draw with an older (DXBC) shader are kept in the same block of memory as the rest of its data. 0 = as before: about 1 draw in 30 could read them from memory the GPU was not told about."}
+OVERLAY["env.MADEIRA_RAWINPUT_OWN"] = {"category": "Windows, display & input", "title": "Raw mouse and keyboard input per program", "kind": "bool", "default": "1",
+    "note": "(rawinput-own-process) Each Windows program keeps its own raw input registrations and device list. 0 = all programs share one set, as before: a launcher could end the mouse and keyboard input of a game."}
+OVERLAY["env.MADEIRA_SHARED_LOCK_ABORT"] = {"category": "Synchronisation", "title": "Ended threads let go of the locks all programs share", "kind": "bool", "default": "1",
+    "note": "(shared-lock-abort) A thread that is ended while it reads a folder, raw input, the clipboard or the display list releases that lock first. 0 = the old code: the lock stayed taken and every program that needed it hung until Madeira was restarted."}
+OVERLAY["env.MADEIRA_DINPUT_UNPLUG"] = {"category": "Controllers", "title": "DirectInput: a controller that disconnects is let go", "kind": "bool", "default": "1",
+    "note": "(dinput-unplug) A controller that disconnects leaves the list of devices in use, and asking for it again says that it is unplugged. 0 = the old code: a game could hang or crash after a controller disconnected."}
+OVERLAY["env.MADEIRA_D3DX9_LOST_STATE"] = {"category": "Wine libraries", "title": "Direct3D 9 effects let go before a device reset", "kind": "bool", "default": "1",
+    "note": "(d3d9-reset-effects) OnLostDevice of a D3DX effect releases the states it saved, as Windows does. 0 = the old code: changing the resolution or leaving the game could fail for good in games that use D3DX effects."}
+OVERLAY["env.MADEIRA_SEH_NULL_CALL"] = {"category": "Exceptions & threads", "title": "Games may catch a call through a null pointer", "kind": "bool", "default": "1",
+    "note": "(seh-null-call) When a 64-bit program calls through a null pointer, the handlers of the calling function are searched, as on Windows. 0 = the old code: the crash was final even when the game had a handler for it."}
+OVERLAY["env.MADEIRA_EXIT_LOCK_WAIT"] = {"category": "Synchronisation", "title": "Wait briefly for a taken lock while a program ends", "kind": "bool", "default": "1",
+    "note": "(exit-lock-wait) While a program ends, a lock that another of its threads holds is waited for up to 0.1 seconds. 0 = the old code: it was entered at once, next to the thread that still used it, which could crash the exit."}
+OVERLAY["env.MADEIRA_DIR_INFO_VERIFY"] = {"category": "Wine core", "title": "Folder lists show the present size and time of a file", "kind": "bool", "default": "1",
+    "note": "(dir-info-fresh) A folder listing checks each remembered file once, so its size and time are right after a write. 0 = the old code: for up to 2 seconds a list could show the old size (save files, downloads, updaters)."}
+OVERLAY["env.MADEIRA_PAD_ARRIVAL_CAPS"] = {"category": "Controllers", "title": "Watching for a controller leaves the windows alone", "kind": "bool", "default": "1",
+    "note": "(pad-arrival-quiet) The thread that waits for a new controller no longer counts as a program reading its controller. 0 = the old code: a launcher in the background could put its window in front of the game."}
+OVERLAY["env.MADEIRA_REG_SAVE_DIR"] = {"category": "Wine server", "title": "The registry is always saved in its own folder", "kind": "bool", "default": "1",
+    "note": "(registry-save-dir) The registry files are written in the Wine folder whatever program was started last. 0 = the old code: a save could land in a game folder and be lost (settings, logins, first-run steps asked again)."}
+OVERLAY["env.MADEIRA_MODE_RESTORE"] = {"category": "Windows, display & input", "title": "Screen size goes back when a full-screen program ends", "kind": "bool", "default": "1",
+    "note": "(mode-restore) A program that changed the screen size and ended without changing it back no longer leaves its size to the desktop and the next program. 0 = the old code."}
+OVERLAY["env.MADEIRA_DESKTOP_ICON_SNAP"] = {"category": "Windows, display & input", "title": "Windows desktop: moved icons keep their place", "kind": "bool", "default": "1",
+    "note": "(desktop-icon-snap) A dragged desktop icon snaps to the grid and its place is saved. 0 = the old code: it stayed where it was dropped until the next start, then went back."}
+OVERLAY["env.MADEIRA_SESSION_IMAGE_INFO"] = {"category": "Wine core (ntdll)", "title": "The first program keeps its own program details", "kind": "bool", "default": "1",
+    "note": "(session-image-info) The program that starts the session keeps its own stack sizes and type while it starts another program. 0 = the old code: its new threads could get the details of the program being started, for good if that start failed."}
+OVERLAY["env.MADEIRA_APC_ADOPT"] = {"category": "Wine server", "title": "Another thread runs a waiting system call for a busy one", "kind": "bool", "default": "0",
+    "note": "(server-apc-adopt) Default off. 1 = when a thread is too busy to do what another program asks of it (memory in another process, a cancelled read), the first waiting thread of its program does it. For games or launchers that hang in WriteProcessMemory, VirtualAllocEx or CreateRemoteThread."}
+OVERLAY["env.MADEIRA_D3D9_COPY_FENCE"] = {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 9: copies wait for the drawing before them", "kind": "bool", "default": "1",
+    "note": "(d3d9-copy-order) A screenshot, read-back or stretched copy waits until the drawing it copies is finished. 0 = the old code: the copy could hold an unfinished picture (flicker, black or old image)."}
+OVERLAY["env.MADEIRA_D3D9_PART_RESOLVE"] = {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 9: anti-aliased copies of a part of the picture", "kind": "bool", "default": "1",
+    "note": "(d3d9-copy-order) Copying a part of an anti-aliased picture, or into another place or format, copies just that. 0 = the old code: the whole picture could be copied 1:1 instead."}
+OVERLAY["env.MADEIRA_D3D9_AUTOGEN_FULL"] = {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 9: automatic mip levels get all their levels", "kind": "bool", "default": "1",
+    "note": "(d3d9-autogen-mips) A texture that asks for automatic mip levels gets the whole chain, as on Windows. 0 = the old code: one level only, which shimmers in the distance."}
+OVERLAY["env.MADEIRA_D3D9_NATIVE_REFS"] = {"category": "Direct3D 9/10/11 (DXMT)", "title": "Native Direct3D 9: a device can be ended and reset", "kind": "bool", "default": "1",
+    "note": "(d3d9-native-refs) Only with d3d9 = native. A device and its surfaces hold each other the way Windows does. 0 = the old code: a device was never freed, or freed while a surface still used it."}
+OVERLAY["env.MADEIRA_DXMT_INIT_RETRY"] = {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 9/10/11: uploads are not dropped", "kind": "bool", "default": "1",
+    "note": "(dxmt-upload-retry) A texture upload that finds its buffer full is tried again after a flush. 0 = the old code: that upload was dropped, which left a black, white or old texture."}
+OVERLAY["env.MADEIRA_DXMT_BC_PLAIN"] = {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 11: changing compressed textures on devices without them", "kind": "bool", "default": "1",
+    "note": "(dxmt-bc-dynamic) On an iPhone or iPad whose GPU has no BC textures, a compressed texture the game changes while running is decoded like the others. 0 = the old code: noise in such textures, and reads past the end of a buffer."}
+OVERLAY["env.MADEIRA_DXMT_DEFERRED_LATEST"] = {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 11: textures written from a second thread stay intact", "kind": "bool", "default": "1",
+    "note": "(dxmt-deferred-map) The memory a deferred context gave a texture is not handed out again while the texture shows it. 0 = the old code: a later write could change a picture that is still being drawn (videos, menus)."}
+OVERLAY["env.MADEIRA_DXGI_VRAM32"] = {"category": "Direct3D 9/10/11 (DXMT)", "title": "32-bit games see the right amount of video memory", "kind": "bool", "default": "1",
+    "note": "(dxgi-vram-32) A 32-bit program is told at most 3 GB of video memory. 0 = the old code: a device with 4 GB or more could be reported as having 0 or 256 MB, which makes a game refuse to start or use its lowest textures."}
+OVERLAY["env.MADEIRA_FEX_SMC_16K"] = {"category": "x86 emulation (FEX)", "title": "Notice code that rewrites itself 4 to 16 KB away", "kind": "bool", "default": "0",
+    "note": "(fex-smc-16k) Default off. 1 = a program that changes the code it is running is noticed when the change is up to 16 KB away, the size of a memory page here, instead of 4 KB. For copy-protected or packed programs that crash or loop at start."}
+OVERLAY["env.MADEIRA_FEX_LINK_RECHECK"] = {"category": "x86 emulation (FEX)", "title": "Check a jump target again before it is linked", "kind": "bool", "default": "0",
+    "note": "(fex-link-recheck) Off by default, on for Project Zomboid. 1 = a jump to code that another thread has just changed is not tied to the old translation. For Java, .NET and script games that crash or misbehave after a while (not tested)."}
+OVERLAY["env.MADEIRA_FEX_CACHE_NO_REBASE"] = {"category": "x86 emulation (FEX)", "title": "Saved translations hold no address of this launch", "kind": "bool", "default": "1",
+    "note": "(fex-cache-rebase) Only with env.FEX_DISKCACHE = 1. A translation that is saved for the next launch looks its addresses up again. 0 = the old code: a program that is loaded elsewhere next time could read the wrong memory from saved code."}
+OVERLAY["env.MADEIRA_KK_RECORD_TABLE"] = {"category": "Vulkan routes", "title": "KosmicKrisp: command lists that are used again", "kind": "bool", "default": "0",
+    "note": "(kk-record-table) Default off. Only with the KosmicKrisp Vulkan driver. 1 = a Vulkan command list that is run from another one, or sent twice, draws every time. For Vulkan and DXVK games with missing parts of the picture on KosmicKrisp."}
+OVERLAY["env.MADEIRA_KK_QUERY_OOM"] = {"category": "Vulkan routes", "title": "KosmicKrisp: out of memory is reported, not a crash", "kind": "bool", "default": "1",
+    "note": "(kk-query-oom) Only with the KosmicKrisp Vulkan driver. When memory runs short while a game makes a query pool, the game gets the error. 0 = the old code: the driver crashed there."}
+OVERLAY["env.MADEIRA_ZINK_SKIP_STATE"] = {"category": "Vulkan routes", "title": "OpenGL: a skipped draw does not spoil the next one", "kind": "bool", "default": "1",
+    "note": "(zink-skip-state) OpenGL games on Zink: after a draw whose pipeline could not be built, the next draws use their own state. 0 = the old code: later draws could use the wrong pipeline or shape (missing or stretched parts)."}
+OVERLAY["env.MADEIRA_WG_AVC_SIZE"] = {"category": "Media", "title": "Films that change their size", "kind": "bool", "default": "1",
+    "note": "(avc-decoder-fixes) A film whose picture size or settings change while it plays is shown right. 0 = the old code: only its first size was used (wrong picture or a stopped film)."}
+OVERLAY["env.MADEIRA_WG_AAC_TIME"] = {"category": "Media", "title": "Film sound follows a jump or a loop", "kind": "bool", "default": "1",
+    "note": "(avc-decoder-fixes) After a film jumps or starts again, its sound gets the new time. 0 = the old code: the sound kept counting, so picture and sound could stop or drift apart."}
+OVERLAY["env.MADEIRA_WG_AVC_REFUSE"] = {"category": "Media", "title": "A full film decoder says so", "kind": "bool", "default": "0",
+    "note": "(avc-decoder-fixes) Off by default, on for Yakuza 5 Remastered. 1 = the film decoder refuses more data until the game has taken its pictures, as on Windows, instead of dropping the oldest. For films that stutter, skip or stop (not tested). Not for Black Ops III."}
+OVERLAY["env.MADEIRA_GDI_WINDOW_TEARDOWN"] = {"category": "Windows, display & input", "title": "Drawing state survives an ended 32-bit program", "kind": "bool", "default": "0",
+    "note": "(gdi-dead-window) Default off. 1 = what Windows drawing still holds in the memory of a 32-bit program that ended is moved before the next 32-bit program gets that memory. For launchers that start one 32-bit program after another and then draw garbage or crash."}
+OVERLAY["env.MADEIRA_WOW64_BASE_CHECK"] = {"category": "Wine core (ntdll)", "title": "32-bit programs: check which program a handle names", "kind": "bool", "default": "1",
+    "note": "(wow64-addresses) A 32-bit program that works on the memory of another program looks up that program each time. 0 = the old code: after a handle number was used again, it could write into the wrong program."}
+OVERLAY["env.MADEIRA_WOW64_SEGMENTS"] = {"category": "Wine core (ntdll)", "title": "32-bit programs: scattered file reads and writes", "kind": "bool", "default": "1",
+    "note": "(wow64-addresses) ReadFileScatter and WriteFileGather of a 32-bit program (databases, some game archives) use the right addresses. 0 = the old code: the call failed or touched the wrong memory."}
+OVERLAY["env.MADEIRA_WOW64_QUERY_0"] = {"category": "Wine core (ntdll)", "title": "32-bit programs: walk memory from address 0", "kind": "bool", "default": "1",
+    "note": "(wow64-addresses) A 32-bit program that lists its memory from address 0 gets its own memory. 0 = the old code: it was told that everything is free, so trainers, protections and crash tools found nothing."}
+OVERLAY["env.MADEIRA_GL_BUFFER_OWNER"] = {"category": "Graphics", "title": "OpenGL: a program that ends frees only its own buffers", "kind": "bool", "default": "1",
+    "note": "(gl-own-buffers) 0 = the old code: a program that let go of OpenGL freed the mapped buffers of every other program too, which could crash the game after its launcher closed."}
+OVERLAY["env.MADEIRA_GL_OFFSETS"] = {"category": "Graphics", "title": "OpenGL: several buffers at once in 32-bit games", "kind": "bool", "default": "1",
+    "note": "(gl-wow64-offsets) A 32-bit OpenGL game that sets several buffers in one call gets the right start and size for each. 0 = the old code: those numbers were read as addresses, so parts were missing."}
+OVERLAY["env.MADEIRA_GL_EXIT_CONTEXTS"] = {"category": "Graphics", "title": "OpenGL: a program that ends gives its memory back", "kind": "bool", "default": "0",
+    "note": "(gl-exit-contexts) Default off. 1 = the OpenGL contexts, textures and buffers of a program that ends are freed. For an OpenGL game that runs out of memory after its launcher or an earlier program used OpenGL."}
+OVERLAY["env.MADEIRA_D3DX_BC7_MIPS"] = {"category": "Wine libraries", "title": "D3DX 10 and 11 load BC7 textures without small levels", "kind": "bool", "default": "1",
+    "note": "(d3dx-bc7-mips) A BC7 texture file loads with the mip levels it has. 0 = the old code: a file without its smallest levels failed to load (missing textures or a stop at start)."}
+OVERLAY["env.MADEIRA_CLIPBOARD_OWN"] = {"category": "Windows, display & input", "title": "Copied data belongs to the program that copied it", "kind": "bool", "default": "1",
+    "note": "(clipboard-own-process) Each program keeps its own list of clipboard data. 0 = the old code: one list for all, so pasting in another program could use a handle that is not its own (empty paste or a crash)."}
+OVERLAY["env.MADEIRA_EC_STACK_WALK"] = {"category": "Exceptions & threads", "title": "Stack walks pass through Windows library code", "kind": "bool", "default": "0",
+    "note": "(ec-stack-walk) Default off. 1 = a 64-bit program that lists its own callers (RtlCaptureStackBackTrace, StackWalk) gets past the Windows libraries. For protections, profilers and crash reporters that need the whole list."}
+OVERLAY["env.MADEIRA_CPU_COUNT_ALL"] = {"category": "Wine core (ntdll)", "title": "A set processor count holds everywhere", "kind": "bool", "default": "1",
+    "note": "(cpu-count-all) Only when a processor count is set for the game. Every Windows call that lists processors then gives that count. 0 = the old code: some calls still listed all of them, so a game could crash or start too many threads."}
+OVERLAY["env.MADEIRA_ALERT_SLOT_FREE"] = {"category": "Synchronisation", "title": "An ended thread gives its wait entry back", "kind": "bool", "default": "1",
+    "note": "(alert-slot-release) 0 = the old code: every thread that ever waited kept its entry in a table of fixed size, so after many threads the wait checks and env.MADEIRA_ALERT_KILL_WAKE no longer saw new ones."}
+OVERLAY["env.MADEIRA_WOW64WIN_POINTERS"] = {"category": "Windows, display & input", "title": "32-bit programs: child windows and pattern pens", "kind": "bool", "default": "1",
+    "note": "(wow64win-pointers) A 32-bit program can name the class of a document window by number and draw with a bitmap pen. 0 = the old code: the number was read as an address, and the address of the bitmap was wrong."}
+OVERLAY["env.MADEIRA_SYSCALL_PROBE_LOOP"] = {"category": "Wine core (ntdll)", "title": "Let a game test the same bad memory address many times", "kind": "bool", "default": "0",
+    "note": "1: when a game asks Windows to read memory that is not there, the request fails each time, as on Windows, and is not taken for an endless loop. Off by default, on in the lists of Mighty No. 9, Outlast and Satisfactory."}
+OVERLAY["env.MADEIRA_HAPTIC_GUARD"] = {"category": "Input", "title": "Controller rumble: keep running when iOS stops the motor", "kind": "bool", "default": "0",
+    "note": "1: a rumble command sent after iOS switched the controller's motor off is caught, and the motor is started again. Off by default, on in the list of Sable."}
 OVERLAY["env.MADEIRA_IAT_SYNC_SPAN"] = {"category": "Memory & JIT pool", "title": "Faster start for games with large files in memory", "kind": "bool", "default": "0",
     "note": "1: when a game's image is changed in memory, words that cannot point into any loaded image are no longer looked up one by one. Off by default."}
 OVERLAY["env.MADEIRA_TZ_INVERSE_DST"] = {"category": "Wine core (ntdll)", "title": "Clock: right time zone for Singapore and three others", "kind": "bool", "default": "0",
@@ -2696,6 +2890,10 @@ OVERLAY["env.MADEIRA_VMODE_DEPTHS"] = {"category": "Windows, display & input", "
 OVERLAY["env.MADEIRA_JIT_LOST_DEBUGGER"] = {"category": "App & front end", "title": "Stay open when the JIT app stops answering", "kind": "bool", "default": "1",
     "note": "[jit-lost-debugger] On by default. When the app that switched on JIT leaves before it has set up the game's JIT memory, Madeira stays open and offers "
             "Enable JIT instead of closing after 10 seconds. 0: close as before.", "sources": ["app/Madeira/StikJITHelper.swift"]}
+OVERLAY["env.MADEIRA_JIT_EARLY_POOL"] = {"category": "App & front end", "title": "Set up JIT memory before Play", "kind": "bool", "default": "0",
+    "note": "[jit-early-pool] Off by default; madeira.cfg only. When JIT was switched on by StikDebug or another app and Play has not been pressed 25 seconds "
+            "later, Madeira sets up the JIT memory in the library, before that app stops answering. 8 GB devices and up; uses about 900 MB while the library is open.",
+    "sources": ["app/Madeira/StikJITHelper.swift"]}
 OVERLAY["env.MADEIRA_FIXED_BASE_CHECK"] = {"category": "App & front end", "title": "Ask to reopen Madeira when a game's fixed address is taken", "kind": "bool", "default": "1",
     "note": "[fixed-base-check] On by default. Some games can load only at one address, and in some app runs iOS has already put Madeira's own memory there; they then end "
             "with 0xC0000018. Play now asks to close and open Madeira again, and the game starts by itself. 0: start without looking.", "sources": ["app/Madeira/Library.swift"]}
@@ -2707,7 +2905,7 @@ OVERLAY["env.MADEIRA_EXE_WINDOW_NEAR_ALLOC"] = {"category": "Memory", "title": "
             "range held at 0x140000000, the range is released to it. For a program whose own code must lie within 2 GB of its exe "
             "(Age of Empires III: Definitive Edition). A later program that can only load at 0x140000000 may then not start."}
 for _key, _value, _risk, _games in (
-        ("env.MADEIRA_EXE_WINDOW_NEAR_ALLOC", "1", "risky: gives up the range kept for a fixed-base program", "exe:AoE3DE_s.exe steam:933110"),
+        ("env.MADEIRA_EXE_WINDOW_NEAR_ALLOC", "1", "risky: gives up the range kept for a fixed-base program", "exe:AoE3DE_s.exe steam:933110 exe:Dungeons-WinGDK-Shipping.exe dir:XboxGames/Minecraft%20Dungeons%20II exe:ForzaHorizon5.exe steam:1551360"),
         ("env.MADEIRA_EXE_WINDOW_SHORT", "1", "queued fix: a fixed-base program behind a launcher", "steam:407810 exe:hr.x64.exe"),
         ("env.MADEIRA_CPU_COUNT_RANDOM", "1", "queued fix: RtlGenRandom with a CPU count override", "exe:ForzaHorizon5.exe steam:1551360"),
         ("env.MADEIRA_VMODE_DEPTHS", "1", "queued fix: more entries in the screen mode list", "exe:gta3.exe exe:gta-vc.exe steam:12100 steam:12110"),
@@ -2786,7 +2984,7 @@ OVERLAY.setdefault("env.MADEIRA_SWAP_SMALL_MAP", {"category": "Memory & JIT pool
 OVERLAY.setdefault("env.MADEIRA_SELF_VM_WRITE", {"category": "Memory & JIT pool", "title": "A process writes into its own memory in-process", "kind": "bool", "default": "0",
     "note": "(self-vm-write) Off by default; on for Forza Horizon 5 only. 1: writes through a handle to the process itself stay in-process.", "sources": ["build/ntdll-unix/virtual_ios.c"]})
 OVERLAY.setdefault("env.MADEIRA_D3D12_DXBC_SLOTS", {"category": "Direct3D 12", "title": "Direct3D 12 DXBC shaders: new buffer slots", "kind": "bool", "default": "0",
-    "note": "(d3d12-dxbc-slots) Off by default. 1: DXBC (SM4/SM5) pipelines bind their buffers at the numbers the shader compiler uses.", "sources": ["madeira-d3d12/src/pe/madeira_d3d12.c"]})
+    "note": "(d3d12-dxbc-slots) Off by default. 1 = Direct3D 12 shaders of the older kind (DXBC, Shader Model 4 and 5) get their buffers at the numbers the shader compiler uses. 0 = the old numbers, which no shader reads: black or missing parts.", "sources": ["madeira-d3d12/src/pe/madeira_d3d12.c"]})
 OVERLAY.setdefault("env.MADEIRA_HELP_LINUX_LOG", {"category": "App & front end", "title": "Wine Linux game log in shared logs", "kind": "bool", "default": "1",
     "note": "(help-linux-log) On. 0: shares and Save copy for Discord do not add the Wine Linux game log.", "sources": ["app/Madeira/LogTrail.swift"]})
 OVERLAY.setdefault("env.MADEIRA_GAME_CFG_SEED", {"category": "Steam & Dock", "title": "Values set in a game's own .cfg file before each start", "kind": "text", "default": "",
@@ -2940,6 +3138,20 @@ PUBLIC_OFF = ("env.MADEIRA_AARCH64_D3DCOMPILER", "env.MADEIRA_GETCTX_NULL", "env
               "env.MADEIRA_EXTERNAL_STAT_VALIDATE",
               "env.MADEIRA_DOCK_GAME_ALIVE_GRACE",
               "env.MADEIRA_DOCK_INSTALL_DIR_SAMEFILE")
+OVERLAY['env.MADEIRA_BUS_SYSCALL_RET'] = {'category': 'Wine core', 'title': 'A system call that faults on its result address fails', 'kind': 'bool', 'default': '1', 'note': 'On by default. A system call that cannot write its result (a page without write access) returns the error to the game, as Windows and Wine on Linux do. Before, the game got a broken exception ("Exception: Code: 202") and ended. 0: the old handling.'}
+OVERLAY['env.MADEIRA_SYSCALL_OUT_GUARD'] = {'category': 'Wine core', 'title': "Write some system call results from the game's side", 'kind': 'bool', 'default': '0', 'note': 'Off by default, on for STAGE TOUR, Sky: Children of the Light and Minecraft Dungeons. 1: the results of NtOpenThreadToken, NtOpenProcessToken and NtProtectVirtualMemory are stored where the emulator can let a write through to a page it watches for translated code.'}
+OVERLAY['env.MADEIRA_X18_STORE_RECHECK'] = {'category': 'Wine core', 'title': 'OpenGL: check the thread pointer after storing it', 'kind': 'bool', 'default': '1', 'note': "On by default. Every OpenGL call hands over the calling thread's pointer from a register that iOS clears when it switches threads. The pointer is now looked at again after it is stored, and stored once more when it was cleared; before, that one OpenGL call was lost. 0: as before."}
+OVERLAY['env.MADEIRA_GETCTX_X18'] = {'category': 'Wine core', 'title': "Garbage collection: read the game's own stack address", 'kind': 'bool', 'default': '0', 'note': 'Off by default, on for games that end with Unity\'s "Unexpected: ... GetThreadContext" or grow without end around garbage collection. 1: when a game asks where its other threads are, the emulator works out the game\'s own registers; without it the emulator\'s stack address is handed back. Not tested on a device.'}
+OVERLAY['env.MADEIRA_ISOS_DOMAIN_MEMBER'] = {'category': 'Wine core', 'title': 'Say the computer belongs to a company domain', 'kind': 'bool', 'default': '0', 'note': 'Off by default, as on a home PC. 1: the old answer (yes), which made Chromium, NW.js and CEF programs believe a company manages the computer.'}
+OVERLAY['env.MADEIRA_HEAP_TAIL_KEEP'] = {'category': 'Memory', 'title': 'Keep a freed 512 KB at the end of a heap block', 'kind': 'bool', 'default': '0', 'note': 'Off by default, on for Rocket League. 1: a 64-bit program that takes and gives back the same buffer over and over no longer returns and asks for the memory each time. Speed at loading; up to 512 KB more per heap block.'}
+OVERLAY['env.MADEIRA_LATE_WINRT_CLASSES'] = {'category': 'Wine core', 'title': 'Find newer Windows parts in an older install', 'kind': 'bool', 'default': '0', 'note': "Off by default, on for Minecraft: Windows' share window and JSON lists are found although the Windows folder was made by an older Madeira. The share window takes the game's request and shows nothing. 0: the game is told they don't exist."}
+OVERLAY['env.MADEIRA_STACK_LOW_ALIAS'] = {'category': 'Memory', 'title': "A thread's stack also answers below 4 GB", 'kind': 'bool', 'default': '0', 'note': 'Off by default, on for Gal*Gun: Double Peace. 1: a program that cuts the address of a local variable to 32 bits still reaches it. Each such access is slow.'}
+OVERLAY['env.MADEIRA_IMAGE_ABOVE_CEILING'] = {'category': 'Memory', 'title': "Load a DLL above Madeira's own limit when nothing is left below", 'kind': 'bool', 'default': '1', 'note': 'On by default. Only used when a DLL finds no room in its usual range: it is then placed above it instead of failing with c0000017 (Make Way, steamclient64.dll). 0: it fails, as before.'}
+OVERLAY['env.MADEIRA_WOW_WINDOWS'] = {'category': 'Memory', 'title': '32-bit programs at once (16)', 'kind': 'text', 'default': '16', 'note': 'How many 32-bit programs can run at the same time when there is room for them. 8: the old number (a 32-bit game with Ubisoft Connect reached it).'}
+OVERLAY['env.MADEIRA_D3D12_BUNDLES'] = {'category': 'Graphics', 'title': 'Direct3D 12: bundles', 'kind': 'bool', 'default': '0', 'note': "Off by default, on for KINGDOM HEARTS HD 1.5+2.5 ReMIX. 1: command bundles are recorded and copied into the list that runs them; without it the game is told they don't exist and reads from an empty pointer. Not tested on a device."}
+OVERLAY['env.MADEIRA_FEX_KUSER_INLINE'] = {'category': 'x86 emulation (FEX)', 'title': 'FEX: read the system clock page without a fault', 'kind': 'bool', 'default': '0', 'note': "Off by default, on for SHINOBI: Art of Vengeance. 1: every load checks in line whether it reads Windows' shared system page (0x7ffe0000), so copy protection that reads it through a register no longer costs a system exception each time (6 million in one start). All other loads get a little slower. Not tested on a device."}
+OVERLAY['env.MADEIRA_TRACKPAD_AUTO_LOOK'] = {'category': 'Input', 'title': 'Trackpad turns the camera while the pointer is hidden', 'kind': 'bool', 'default': '0', 'note': "Off by default, on for Portal 2. 1: with the pointer set to Trackpad, dragging sends the finger's motion instead of a position whenever the game hides Windows' pointer, so the camera turns. A game that draws its own pointer would then lose tap-to-point."}
+OVERLAY['env.MADEIRA_REPORT_TRACE'] = {'category': 'Debugging / logs', 'title': 'More lines for reports whose cause is still open (log only)', 'kind': 'bool', 'default': '0', 'note': 'Off by default, on for the games of open Get Help reports. Extra lines only: who ended the program and what it was started with, the last files it asked for, the calls before a crash, shaders and OpenGL requests that failed, what a paused thread did, a count of the input, and the plain text logs some games write. Changes nothing else.'}
 
 
 def shown(text):

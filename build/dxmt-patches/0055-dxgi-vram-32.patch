@@ -1,0 +1,28 @@
+diff --git a/src/dxgi/dxgi_adapter.cpp b/src/dxgi/dxgi_adapter.cpp
+index fb35f05..03d0f7b 100644
+--- a/src/dxgi/dxgi_adapter.cpp
++++ b/src/dxgi/dxgi_adapter.cpp
+@@ -11,6 +11,8 @@
+ #include <cstdio>     /* ml1007 */
+ #include <cstdlib>
+ #include <mutex>
++#include <algorithm>
++#include "util_env.hpp"
+ #include <atomic> /* madeira-bcd: budget events */
+ #include <string>
+ #include <utility>
+@@ -345,7 +347,13 @@ public:
+     // winemetal_unix.c), so report it whole. The old "/2 on unified memory" was a
+     // guess compensating for a number that was far too large; halving a correct
+     // number would just starve the application of half its real budget.
+-    pDesc->DedicatedVideoMemory = device_.recommendedMaxWorkingSetSize();
++    uint64_t video_memory = device_.recommendedMaxWorkingSetSize();
++    // DedicatedVideoMemory is 32 bits wide in a 32-bit program: 4096 MB came out
++    // as 0 there and 4352 MB as 256 MB. Stop at 3 GB, as DXVK does.
++    if constexpr (sizeof(pDesc->DedicatedVideoMemory) == 4)
++      if (env::getEnvVar("MADEIRA_DXGI_VRAM32") != "0")   /* 0: cut off at 32 bits, as before */
++        video_memory = std::min<uint64_t>(video_memory, 0xC0000000ull);
++    pDesc->DedicatedVideoMemory = SIZE_T(video_memory);
+     pDesc->DedicatedSystemMemory = 0;
+     pDesc->SharedSystemMemory = 0;
+     pDesc->AdapterLuid = GetAdapterLuid(device_);

@@ -94,7 +94,7 @@ import SwiftUI
 
     // MARK: Candidates (memory only)
 
-    /// A game installed by a store's own launcher record (Epic, GOG, itch.io, EA, Xbox, Game Jolt): moving its
+    /// A game installed by a store's own launcher record (Epic, GOG, itch.io, EA, Amazon, Xbox, Game Jolt): moving its
     /// folder would leave that record pointing at the old place, so these stay out of a batch, and
     /// (move-store-games) their page has no Move to. Off for the page: env.MADEIRA_MOVE_STORE_GUARD = 0.
     static func movable(_ entry: LibraryEntry) -> Bool { !(MadeiraConfig.flag("MADEIRA_MOVE_STORE_GUARD") && storeManaged(entry)) }
@@ -103,6 +103,7 @@ import SwiftUI
         if let id = entry.gogProductID, GOGLibrary.shared.installed[id] != nil { return true }
         if let id = entry.itchGameID, ItchLibrary.shared.installed[id] != nil { return true }
         if let id = entry.eaOfferID, EALibrary.shared.installed[id] != nil { return true }
+        if let id = entry.amazonProductID, AmazonLibrary.shared.installed[id] != nil { return true }
         if let id = entry.xboxProductID, XboxLibrary.shared.installed[id] != nil { return true }
         if GameJoltLibrary.shared.installed.values.contains(where: { $0.programPath == entry.relativePath }) { return true }
         return false

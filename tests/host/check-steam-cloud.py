@@ -88,6 +88,7 @@ require('MadeiraConfig.flag("MADEIRA_STEAM_CLOUD_RESUME")' in owned
 # ------------------------------------------------------------------ Swift
 main = r'''
 import Foundation
+enum MadeiraConfig { static func flag(_ name: String, fallback: Bool = true) -> Bool { fallback } }
 enum SteamAppInfo {
     struct SaveFile: Equatable { var root: String; var path: String; var pattern: String; var recursive: Bool; var platforms: [String] }
     struct RootOverride: Equatable { var root: String; var os: String; var useInstead: String; var addPath: String }
@@ -142,6 +143,7 @@ check(only(plan(e(.differ, cloud: 2, local: 3), nil)) == "ask", "different with 
 check(only(plan(e(.cloudOnly, cloud: 1), nil)) == "download", "new in the cloud: downloaded")
 check(only(plan(e(.localOnly, local: 1), nil)) == "upload", "new on this device: uploaded")
 check(only(plan(e(.localOnly, local: 1), hex(1))) == "nothing", "deleted in the cloud: not sent back")
+check(only(plan(e(.localOnly, local: 2), hex(1))) == "upload", "deleted in the cloud and changed here since: sent up")
 let same = plan(e(.same, cloud: 4, local: 4), SteamCloudPlan.missingMark + hex(1))
 check(only(same) == "nothing" && same.settled[key] == hex(4), "identical on both sides: recorded, replacing any mark")
 

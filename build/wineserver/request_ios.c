@@ -321,6 +321,32 @@ static void ios_regflush_request(void)
     ios_regflush_save( "now" );
 }
 
+/* madeira [report-trace] (log only, per game): env.MADEIRA_REPORT_TRACE = 1; unset or 0: off */
+static int ios_report_trace_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv( "MADEIRA_REPORT_TRACE" ); on = e && e[0] == '1'; }
+    return on;
+}
+
+/* madeira [paused-ran] (log only). A thread that the game has paused with SuspendThread must not run. Here it does, unless
+ * MADEIRA_REAL_SUSPEND = 1 (stop_thread, thread.c). Unity's Mono sets a mark bit in the first word of every object while
+ * it believes that all threads stand still; a thread that runs then jumps to a scrambled address (Subnautica). A request
+ * from a paused thread shows that it ran. The first 24, then every 4096th, and always the one that ends a crashed program. */
+static void ios_paused_runner( struct thread *thread, enum request req )
+{
+    extern int ios_real_suspend_enabled(void);
+    static unsigned int seen;
+    int crash = req == REQ_terminate_process &&
+                (unsigned int)thread->req.terminate_process_request.exit_code >= 0xc0000000u;
+
+    if (thread->suspend <= 0 || thread->ios_mach_suspended || !ios_report_trace_on()) return;
+    if (++seen > 24 && seen % 4096 && !crash) return;
+    fprintf( stderr, "[paused-ran] #%u tid=%04x pid=%04x sent request %d while the game had paused it (count %d, "
+             "MADEIRA_REAL_SUSPEND=%d)%s\n", seen, thread->id, thread->process ? thread->process->id : 0, (int)req,
+             thread->suspend, ios_real_suspend_enabled(), crash ? " AND ENDS THE PROGRAM AFTER A CRASH" : "" );
+}
+
 /* madeira-bcd: the ml1055 request census, moved out of call_req_handler unchanged so a
  * direct request (ios_srv_direct_call) is counted the same way. current is thread. */
 static void ios_req_census( struct thread *thread, enum request req )
@@ -346,6 +372,7 @@ static void ios_req_census( struct thread *thread, enum request req )
      * Shapes: single, single alertable, any of many, all of many,
      * signal-and-wait, keyed event, other; objects by the first handle. */
     static unsigned long sel_shape[7], sel_obj[8], sel_multi_sem;
+    ios_paused_runner( thread, req );
     if (req == REQ_select &&
         get_req_data_size() >= sizeof(union apc_result) + sizeof(enum select_opcode))
     {

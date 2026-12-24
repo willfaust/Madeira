@@ -90,6 +90,8 @@ void winios_session_reset(void);
 /* Ends a Dock session: explorer's desktop is asked to close (its own thread posts WM_CLOSE). */
 void winios_close_desktop(void);
 int winios_desktop_point_from_window(double wx, double wy, int *px, int *py);
+/* Main thread: a rectangle of the desktop (pixels) in window points, the reverse of the line above. 0: no desktop shown. */
+int winios_desktop_rect_to_window(double x, double y, double w, double h, double *wx, double *wy, double *ww, double *wh);
 /* Main thread: the client rectangle shown by the direct-mode Metal layer.
  * Returns 0 in desktop mode, for launcher dialogs, or before a valid frame. */
 int winios_game_client_rect(int *x, int *y, int *w, int *h);

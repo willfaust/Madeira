@@ -98,8 +98,8 @@ enum RunTier: String, Codable, CaseIterable {
         case .runsWell: return L("Worked when tested.")
         case .runsWithFixes: return L("Worked when tested, with fix lines (Known fix lines, below, says which Madeira adds and which you add by hand).")
         case .runsWithProblems: return L("Got in game when tested, but crashed, had slow parts or missing sound or video.")
-        case .startsOnly: return L("Opened when tested, but stopped before you could really play.")
-        case .doesntRun: return L("Did not open when tested.")
+        case .startsOnly: return L("Opened when tested, but it stopped, or the test was too short to show real play.")
+        case .doesntRun: return L("Never got as far as showing the game when tested.")
         case .notTested: return L("No proven result yet. Madeira never guesses a rating.")
         }
     }
@@ -256,6 +256,11 @@ enum RunStatusStore {
     static func status(_ entry: LibraryEntry) -> RunStatus {
         guard RunBadge.enabled, entry.desktop != true,
               let game = keys(entry).lazy.compactMap({ index[$0] }).first else { return .notTested }
+        return status(of: game)
+    }
+
+    /// One game's rating on this kind of device (the game page's label, and CompatibilityPage.swift's list).
+    static func status(of game: RunStatusFile.Game) -> RunStatus {
         // This device's newest result; else a result whose device was not recorded; else the other device's.
         if let mine = game.results.last(where: { $0.device == thisDevice }) {
             return RunStatus(tier: mine.tier, result: mine, game: game, otherDevice: false)

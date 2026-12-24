@@ -48,6 +48,11 @@ class SteamSession {
     }
     private var pendingPICSJobs: [UInt64: PICSAccumulator] = [:]
     private let licenseListBox = LicenseListBox()
+    /// The sign-in of the last logon, in memory only and until logoff(): the Keychain item cannot
+    /// be read while the device is locked, and downloads go on then.
+    private var lastSignIn: (accountName: String, refreshToken: String)?
+    /// (sign-in-locked) Off: env.MADEIRA_SIGN_IN_LOCKED = 0.
+    private static var lockedSignIn: Bool { SteamSignIn.flag("MADEIRA_SIGN_IN_LOCKED", default: true) }
 
     /// SteamID used for pre-logon messages.
     /// Universe=Public(1), Type=Individual(1), Instance=Desktop(1), AccountID=0
@@ -107,7 +112,7 @@ class SteamSession {
             SteamLog.trace("Sent ClientHello (\(helloData.count) bytes)")
 
             // Try to log in with stored tokens, retrying up to 2 different servers on timeout/redirect
-            if let tokens = SteamSignIn.credentialsForDock() {
+            if let tokens = SteamSignIn.credentialsForDock() ?? (Self.lockedSignIn ? lastSignIn : nil) {
                 var lastError: Error = SteamError.connectionTimeout
                 var loggedIn = false
                 for attempt in 1...2 {
@@ -140,6 +145,11 @@ class SteamSession {
                 if !loggedIn {
                     throw lastError
                 }
+                lastSignIn = tokens
+            } else if Self.lockedSignIn {
+                // Connected without a logon, every request would time out until Steam closed the socket.
+                await connection.disconnect()
+                throw SteamError.authenticationFailed("Madeira could not read your Steam sign-in. Unlock this device and try again, or sign in again in Settings › Steam.")
             }
         } catch {
             connectionState = .disconnected
@@ -155,7 +165,8 @@ class SteamSession {
             resetIdleTimer()
             return
         }
-        guard connectionState != .connecting else {
+        // .connected is still on its way too: the socket is open, the logon has no answer yet.
+        guard connectionState != .connecting, !(Self.lockedSignIn && connectionState == .connected) else {
             // Already connecting — wait briefly for it to finish
             for _ in 0..<40 {
                 try await Task.sleep(nanoseconds: 500_000_000)
@@ -445,6 +456,7 @@ class SteamSession {
         }
 
         disconnect()
+        lastSignIn = nil
         accountName = ""
         personaName = ""
     }

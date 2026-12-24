@@ -106,7 +106,17 @@ struct GOGInstalledGame: Codable, Sendable {
     private let api = GOGAPI.shared
     private let downloader = GOGDownloader()
 
-    private init() { loadInstalled() }
+    private init() { loadInstalled(); restoreInterrupted() }
+
+    /// An update or repair that Madeira was closed in the middle of comes back as paused, so the
+    /// half-updated game is not started before Resume finishes it.
+    private func restoreInterrupted() {
+        guard Self.enabled, StoreDownloadSafe.on else { return }
+        for id in installed.keys {
+            guard let repair = GOGJournal.interruptedRepair(at: Self.journalURL(id)) else { continue }
+            downloads[id] = Download(kind: repair ? .repair : .update, state: .paused)
+        }
+    }
 
     var hasActiveDownload: Bool { downloads.values.contains { $0.state == .active || $0.state == .queued } }
     func game(_ id: String) -> GOGOwnedGame? { owned.first { $0.id == id } }
@@ -163,6 +173,7 @@ struct GOGInstalledGame: Codable, Sendable {
             accountName = account?.name
             if let account { loadCache(account: account.id) }
             GOGLog.event("[gog-library] start signed-in=\(signedIn ? 1 : 0) cached=\(owned.count) installed=\(installed.count)")
+            if signedIn { GOGCloud.shared.startupCheck() }
             if signedIn, Date().timeIntervalSince(libraryUpdated ?? .distantPast) > 6 * 3600 {
                 await refreshLibrary(interactive: false)
             }
@@ -222,6 +233,7 @@ struct GOGInstalledGame: Codable, Sendable {
         accountName = session.userName.isEmpty ? nil : session.userName
         owned = []; libraryUpdated = nil
         await refreshLibrary(interactive: true)
+        GOGCloud.shared.startupCheck()
     }
 
     /// Removes the tokens and the cached list. Installed games stay and still start:
@@ -329,6 +341,7 @@ struct GOGInstalledGame: Codable, Sendable {
     private func enqueue(_ id: String, kind: Download.Kind) {
         guard Self.enabled else { return }
         guard signedIn else { error = "Sign in to GOG to download games."; return }
+        guard !GOGCloud.shared.isBusy else { error = "Wait for GOG save sync to finish, then try again."; return }
         if active?.id == id || queue.contains(id) { return }
         if inSession { resumeAfterSession.insert(id); downloads[id] = Download(kind: kind, state: .paused); return }
         var item = downloads[id] ?? Download(kind: kind, state: .queued)
@@ -373,7 +386,7 @@ struct GOGInstalledGame: Codable, Sendable {
 
     /// Deletes the game's files and its library entry (its per-game settings).
     func uninstall(_ id: String) {
-        guard let record = installed[id], !inSession else { return }
+        guard let record = installed[id], !inSession, !GOGCloud.shared.isBusy else { return }
         pause(id); downloads[id] = nil
         installed[id] = nil
         writeInstalled()
@@ -385,6 +398,7 @@ struct GOGInstalledGame: Codable, Sendable {
             try? FileManager.default.removeItem(at: files)
             try? FileManager.default.removeItem(at: journal)
         }
+        GOGCloud.shared.forget(id)
         GOGLog.event("[gog-download] uninstalled id=\(id)")
     }
 
@@ -427,7 +441,15 @@ struct GOGInstalledGame: Codable, Sendable {
             let record = installed[id]
             let folder = record?.folder ?? (Self.installRoot + "/" + GOGLibrary.safeName(manifest.installDirectory))
             try? FileManager.default.createDirectory(at: Self.journalURL(id).deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? folder.write(to: Self.journalURL(id).deletingPathExtension().appendingPathExtension("folder"), atomically: true, encoding: .utf8)
+            // Cancel deletes the folder this file names, so it names only a folder this download makes, never one
+            // that was there before (GOG's own installer uses the same place).
+            let folderFile = Self.journalURL(id).deletingPathExtension().appendingPathExtension("folder")
+            if (try? String(contentsOf: folderFile, encoding: .utf8)) != folder {
+                try? FileManager.default.removeItem(at: folderFile)
+                if !StoreDownloadSafe.on || !FileManager.default.fileExists(atPath: Self.drive.appendingPathComponent(folder, isDirectory: true).path) {
+                    try? folder.write(to: folderFile, atomically: true, encoding: .utf8)
+                }
+            }
             let previousData = try? Data(contentsOf: Self.filesURL(id))
             let previous = previousData.flatMap { try? JSONDecoder().decode([GOGFile].self, from: $0) }
             let dlc = Set(depots.map(\.productID)).subtracting([manifest.baseProductID]).sorted()
@@ -737,7 +759,7 @@ struct GOGInstalledGame: Codable, Sendable {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.reconcileSession()
-                if !self.hasActiveDownload { self.timer?.invalidate(); self.timer = nil }
+                if !self.hasActiveDownload, self.resumeAfterSession.isEmpty { self.timer?.invalidate(); self.timer = nil }
             }
         }
     }

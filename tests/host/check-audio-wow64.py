@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """32-bit table of the iOS audio driver (build/ntdll-unix/audio_null_ios.c); no Wine runs.
 
-Part A: the wow64 table has the same 37 slots in the same order as the 64-bit table, and every
+Part A: the wow64 table has the same 38 slots in the same order as the 64-bit table, and every
 entry it shares with the 64-bit table is one that ignores its arguments or whose argument block
 has no pointer.  Part B compiles the production render-scratch allocator against stubs: a caller
 without a guest window gets calloc() (the upstream path, no virtual-memory call), a 32-bit caller
@@ -20,9 +20,9 @@ def table(name):
     return re.findall(r"^\s*(\w+),\s*/\*\s*(\w+)", body, re.M)
 
 t64, t32 = table("audio_null_ios_unix_call_funcs"), table("audio_null_ios_unix_call_wow64_funcs")
-assert len(t64) == len(t32) == 37, (len(t64), len(t32))
+assert len(t64) == len(t32) == 38, (len(t64), len(t32))
 assert [s for _, s in t64] == [s for _, s in t32], "slot order"
-shared_ok = {"process_attach", "process_detach", "start", "stop", "reset", "timer_loop",
+shared_ok = {"process_attach", "process_detach", "main_loop_start", "main_loop_stop", "MADEIRA_UNIX_TIMER_LOOP", "start", "stop", "reset", "timer_loop",
              "release_render_buffer", "release_capture_buffer", "set_sample_rate", "is_started",
              "get_loopback_capture_device", "midi_get_driver", "midi_init", "midi_release",
              "midi_out_message", "midi_in_message", "midi_notify_wait", "aux_message"}
@@ -31,7 +31,7 @@ for (f64, slot), (f32, _) in zip(t64, t32):
         assert slot in shared_ok, ("shared entry with a pointer-carrying block", slot)
     else:
         assert f32.startswith("ios_wow64_"), (slot, f32)
-print("PASS: 37 slots in the same order; shared entries ignore their args or carry no pointers")
+print("PASS: 38 slots in the same order; shared entries ignore their args or carry no pointers")
 
 a = src.index("static BYTE *ios_audio_alloc_scratch(")
 b = src.index("static NTSTATUS ios_process_attach(void *args)")

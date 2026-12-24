@@ -93,12 +93,13 @@ bool MadeiraQueryXodusIpc( const std::string &cmd, std::string &outReply )
             while ((n = recv( sock, tmp, sizeof( tmp ), 0 )) > 0)
             {
                 resp.append( tmp, static_cast<size_t>(n) );
-                if (resp.find( '\n' ) != std::string::npos) break;
+                if (std::memchr( tmp, '\n', static_cast<size_t>(n) )) break;
             }
             while (!resp.empty() && (resp.back() == '\n' || resp.back() == '\r')) resp.pop_back();
-            if (resp.rfind( "OK ", 0 ) == 0)
+            // "OK" alone is an answer too: nothing to list, or done.
+            if (resp == "OK" || resp.rfind( "OK ", 0 ) == 0)
             {
-                outReply = resp.substr( 3 );
+                outReply = resp.size() > 3 ? resp.substr( 3 ) : std::string();
                 ok = true;
             }
         }

@@ -39,6 +39,19 @@ enum MadeiraConfig {
     nonisolated(unsafe) static var off: Set<String> = []
     static func flag(_ n: String, fallback: Bool = true) -> Bool { off.contains(n) ? false : fallback }
 }
+enum StoreDownloadSafe { static var on: Bool { true } }
+final class EpicPathResolver {
+    let root: URL
+    init(root: URL) { self.root = root }
+    func existing(_ parts: [String]) -> URL? {
+        var url = root
+        for part in parts {
+            guard let name = ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).first(where: { $0.lowercased() == part.lowercased() }) else { return nil }
+            url.appendPathComponent(name)
+        }
+        return url
+    }
+}
 enum SteamSignIn {
     nonisolated(unsafe) static var off = Set<String>()
     static func flag(_ name: String, default fallback: Bool) -> Bool { off.contains(name) ? false : fallback }

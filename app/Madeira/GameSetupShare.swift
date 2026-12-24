@@ -62,7 +62,7 @@ struct GameSetup {
     static let localKeys: Set<String> = [
         "id", "title", "relativePath", "bits", "coverFile", "steamID", "lastPlayed", "graphicsAPI",
         "folderBytes", "metadataChecked", "metadataRevision", "desktop", "steamAppID",
-        "steamMetadataInstall", "gogProductID", "itchGameID", "epicAppName", "eaOfferID", "xboxProductID",
+        "steamMetadataInstall", "gogProductID", "itchGameID", "epicAppName", "eaOfferID", "xboxProductID", "amazonProductID",
         "config", "avx", "reportNVIDIA", "controlLayout", "workingDirectory", "liveLogs",
         "loadedDirectX",   // (dx-pill) what this device's last run loaded
     ]
@@ -128,8 +128,9 @@ struct GameSetup {
         } else {
             return nil
         }
-        guard !parts.isEmpty, !parts.contains(where: { $0 == ".." || $0 == "." }),
-              parts.last?.lowercased().hasSuffix(".ini") == true else { return nil }
+        // The kinds the Settings files page can add (GameIniFiles.isSettingsFile).
+        guard !parts.isEmpty, !parts.contains(where: { $0 == ".." || $0 == "." }), let name = parts.last?.lowercased(),
+              name.hasSuffix(".ini") || whole && (name == "boot.config" || [".cfg", ".xml"].contains(where: { name.hasSuffix($0) })) else { return nil }
         return parts.joined(separator: "/")
     }
 
@@ -247,6 +248,8 @@ struct GameSetup {
     /// setting and switch, not only counts) and writes the config through the same safe-line
     /// filter as downloaded settings (SharedConfigs.safe). env.MADEIRA_SHARED_SETUP_SHOW_ALL = 0
     /// goes back to the counts and the config as it came.
+    /// (setup-share-whole) Off: env.MADEIRA_SETUP_SHARE_WHOLE = 0.
+    static var whole: Bool { MadeiraConfig.flag("MADEIRA_SETUP_SHARE_WHOLE") }
     static let showAll = MadeiraConfig.flag("MADEIRA_SHARED_SETUP_SHOW_ALL")
 
     /// The setup's launch arguments; "" when it has none.
@@ -256,7 +259,7 @@ struct GameSetup {
 
     /// Each game setting the setup writes, as "name: value", launch arguments left out (shown on their own).
     var settingLines: [String] {
-        entry.filter { !Self.controlKeys.contains($0.key) && !Self.sameGameKeys.contains($0.key) && $0.key != "arguments" }
+        entry.filter { !Self.controlKeys.contains($0.key) && $0.key != "arguments" }
             .sorted { $0.key < $1.key }
             .map { "\($0.key): \(Self.plain($0.value))" }
     }
@@ -271,7 +274,9 @@ struct GameSetup {
     private static func plain(_ value: Any) -> String {
         if let text = value as? String { return text.isEmpty ? "(empty)" : text }
         if let number = value as? NSNumber { return number.stringValue }
-        if let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]),
+        // JSONSerialization stops the app on a value it cannot write, such as a lone null.
+        if JSONSerialization.isValidJSONObject(value),
+           let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]),
            let text = String(data: data, encoding: .utf8) { return String(text.prefix(200)) }
         return String(describing: value)
     }
@@ -389,15 +394,18 @@ extension GameSetup {
         }
         if !controls { updated.controlLayout = entry.controlLayout }
         else if updated.controls != nil { updated.controlLayout = nil }   // a layout of this device's would take the edits
+        // "The game" starts only a program inside the install folder, like one from Steam's launch configuration.
+        let programPaths = [updated.steamProgram, updated.steamProgramFolder].compactMap { $0 }
+        if sameGame, programPaths.contains(where: { SteamDirectStart.relativePath($0) != $0 }) {
+            updated.steamStart = entry.steamStart
+            updated.steamProgram = entry.steamProgram
+            updated.steamProgramArguments = entry.steamProgramArguments
+            updated.steamProgramFolder = entry.steamProgramFolder
+            updated.steamProgramSource = entry.steamProgramSource
+            LogStore.shared.log("[setup-share] left out a Steam program outside the game's folder", level: .error)
+        }
         try updated.validate()
         let path = entry.windowsPath
-        let profile = GameProfile(windowsPath: path)
-        let checked = safeConfig
-        if checked.dropped > 0 {
-            LogStore.shared.log("[setup-share] left out \(checked.dropped) config line(s) Madeira would not write")
-        }
-        profile.text = checked.text
-        LibraryPrefs.applySharedSwitches(switches, for: path)
         var written = 0
         if applyIni {
             let folder = Self.gameFolder(entry)
@@ -405,12 +413,28 @@ extension GameSetup {
                 guard let local = Self.localIniPath(file.path, gameFolder: folder) else { continue }
                 let url = LibraryModel.drive.appendingPathComponent(local)
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                // The player's own file stays beside it, as Import settings file keeps one.
+                if Self.whole, FileManager.default.fileExists(atPath: url.path) {
+                    let old = try Data(contentsOf: url)
+                    if old != file.data {
+                        var kept = url.path + ".before-setup", n = 2
+                        while FileManager.default.fileExists(atPath: kept) { kept = url.path + ".before-setup-\(n)"; n += 1 }
+                        try old.write(to: URL(fileURLWithPath: kept), options: .atomic)
+                    }
+                }
                 try file.data.write(to: url, options: .atomic)
                 GameIniFiles.add(local, for: path)
                 GameIniFiles.setSavedFingerprint(GameIniFiles.fingerprint(file.data), for: local)
                 written += 1
             }
         }
+        // Last: a settings file that cannot be written leaves the game's config and switches as they were.
+        let checked = safeConfig
+        if checked.dropped > 0 {
+            LogStore.shared.log("[setup-share] left out \(checked.dropped) config line(s) Madeira would not write")
+        }
+        GameProfile(windowsPath: path).text = checked.text
+        LibraryPrefs.applySharedSwitches(switches, for: path)
         entry = updated
         LogStore.shared.log("[setup-share] applied \"\(title)\" to \(entry.title): \(self.entry.count) fields, "
                             + "controls=\(controls), \(written) settings files")
@@ -660,6 +684,7 @@ struct GameSetupInboxSheet: View {
                     var entry = game
                     do {
                         try setup.apply(to: &entry, controls: controls, iniFiles: ini)
+                        model.changedOutsidePage(entry.id)
                         model.save(entry)
                         dismiss()
                     } catch {

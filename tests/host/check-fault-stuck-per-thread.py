@@ -24,6 +24,8 @@ and UBSan, and checks:
     decline, also while other threads fault in between;
   * the page storm ceiling (same page and pc, addresses advancing, no delivery) still
     diverts after 20000;
+  * syscall-probe-loop on: a fault inside a system call with an active __TRY is never counted,
+    one outside such a call is still diverted on its 51st decline;
   * both delivery paths restart the count, the Mach one only after the frame is written.
 Synthetic thread ids and addresses only: no Wine, iOS or device.
 """
@@ -80,6 +82,9 @@ def braced(start):
 
 helpers = src[src.index('static volatile unsigned ios_guest_deliv_seq[16];'):]
 helpers = helpers[:helpers.index('\n}\n', helpers.index('static inline void ios_note_guest_delivery( uint64_t thread )')) + 3]
+# syscall-probe-loop: its three readers (switch, Mach read, thread data) sit between the two; the harness has its own
+probe = helpers.index('/* syscall-probe-loop (env.MADEIRA_SYSCALL_PROBE_LOOP')
+helpers = helpers[:probe] + helpers[helpers.index('static inline void ios_note_guest_delivery( uint64_t thread )'):]
 marker = src.index('LIVELOCK BREAKER, keyed on the faulting PAGE.')
 breaker = braced(src.index('{', src.index('*/', marker)))
 raise_fn = function('static void setup_raise_exception( ucontext_t *sigcontext, EXCEPTION_RECORD *rec, CONTEXT *context )')
@@ -92,7 +97,7 @@ require(breaker.startswith('{\n                        static struct { uint64_t 
         and 'const int ss = ios_fault_slot( (uint64_t)thread );' in breaker,
         'the breaker state is chosen by the faulting thread')
 require(before(raise_fn, 'ios_note_guest_delivery( (uint64_t)pthread_mach_thread_np( pthread_self() ) );',
-               'send_debug_event( rec, context, TRUE, TRUE );'),
+               'status = send_debug_event( get_thread_data(), rec, context, TRUE );'),
         'setup_raise_exception restarts the count of the thread it raises on')
 require(deliver_fn.count('ios_note_guest_delivery(') == 1
         and '*state = mc.__ss;\n    ios_note_guest_delivery( (uint64_t)thread );' in deliver_fn
@@ -164,6 +169,10 @@ static int ios_fault_loop_guest_progress( struct ios_fault_progress *last, uintp
 {
     return 0;
 }
+/* [syscall-probe-loop] (env.MADEIRA_SYSCALL_PROBE_LOOP, opt-in): off until its own cases switch it on */
+static int probe_loop_on, probe_try_active;
+static int ios_syscall_probe_loop_on( void ) { return probe_loop_on; }
+static int ios_mach_syscall_try_active( uintptr_t teb, uint64_t sp ) { return probe_try_active; }
 '''
 
 harness_main = r'''
@@ -259,6 +268,20 @@ int main( void )
     bad |= check( !diverted, "same page and pc, addresses advancing, no delivery: not diverted after 20000" );
     decline( t, addr + 16, pc );
     bad |= check( diverted == 1, "... the storm ceiling diverts on the next one" );
+
+    diverted = 0;
+    t = 0x80003;
+    probe_try_active = 1;
+    for (i = 0; i < 51; i++) decline( t, addr, pc );
+    bad |= check( diverted == 1, "syscall-probe-loop off: a repeated fault inside a guarded system call is diverted as before" );
+    diverted = 0;
+    probe_loop_on = 1;
+    t = 0x90003;
+    for (i = 0; i < 25000; i++) decline( t, addr, pc );
+    bad |= check( !diverted, "syscall-probe-loop on: 25000 faults inside a guarded system call: none diverted" );
+    probe_try_active = 0;
+    for (i = 0; i < 51; i++) decline( t, addr, pc );
+    bad |= check( diverted == 1, "... the same fault outside such a call is diverted on its 51st decline" );
     return bad;
 }
 '''
@@ -282,7 +305,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if run.returncode:
             print(run.stderr[-4000:])
         breaks = [l for l in run.stderr.splitlines() if l.startswith('[fault-stuck] BREAKING LOOP')]
-        require(len(breaks) == 3, f'the log names each of the 3 diversions (got {len(breaks)})')
+        require(len(breaks) == 5, f'the log names each of the 5 diversions (got {len(breaks)})')
 
 print('PASS' if not failures else f'FAILED ({failures})')
 sys.exit(1 if failures else 0)

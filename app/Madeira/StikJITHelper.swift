@@ -139,6 +139,9 @@ enum StikJITHelper {
     /// the older `stikjit` alias remains declared for compatibility.
     static var isAvailable: Bool {
         guard let url = URL(string: "stikdebug://enable-jit") else { return false }
+        // livecontainer-jit: inside LiveContainer canOpenURL asks LiveContainer's own list of schemes, which
+        // has no stikdebug, so it always says no (upstream issue 678). Opening the URL decides there instead.
+        if MadeiraLCHelper.inside && MadeiraLCHelper.enabled { return true }
         return UIApplication.shared.canOpenURL(url)
     }
 
@@ -245,6 +248,20 @@ enum StikJITHelper {
         return lostDebuggerCheck
     }
 
+    /// [jit-detach-stall] The same mark around the detach step, which also stops the whole app until the JIT app answers.
+    private static let detachWaitKey = "madeira.detach-open"
+    static func markDetach(open: Bool) {
+        guard lostDebuggerCheck else { return }
+        if open { UserDefaults.standard.set(true, forKey: detachWaitKey) } else { UserDefaults.standard.removeObject(forKey: detachWaitKey) }
+        UserDefaults.standard.synchronize()   // the app may never run again after the next line
+    }
+    /// True once, when the last app run ended inside the detach step.
+    static func takeDetachStall() -> Bool {
+        guard UserDefaults.standard.bool(forKey: detachWaitKey) else { return false }
+        UserDefaults.standard.removeObject(forKey: detachWaitKey)
+        return lostDebuggerCheck
+    }
+
     /// Whether the debugger is still there after it answered 0. A debugger that ends its session resumes the app
     /// first and detaches after that, so it gets up to 3 s to leave.
     private static func debuggerStays() -> Bool {
@@ -276,6 +293,7 @@ enum StikJITHelper {
             since = nil
             return "the debugger left \(Int(now - start + 0.5)) s after it was first seen, no pool request made"
         }
+        func attachedFor(now: Double) -> Double? { since.map { now - $0 } }
         func age(now: Double) -> String {
             since.map { "\(Int(now - $0 + 0.5)) s after it was first seen" } ?? "not attached"
         }
@@ -288,11 +306,136 @@ enum StikJITHelper {
     static func traceAttach(request: Bool = false) {
         let now = Date().timeIntervalSince1970
         attachTraceLock.lock()
-        let change = attachTrace.look(attached: isDebuggerAttached(), poolTaken: poolTaken, now: now)
+        let change = attachTrace.look(attached: isDebuggerAttached(), poolTaken: poolTaken || (earlyPool != nil && !earlyPoolRefused), now: now)
         let age = attachTrace.age(now: now)
         attachTraceLock.unlock()
         if let change { LogStore.shared.log("[jit-attach] rev=jit-attach-trace-1 " + change) }
         if request { LogStore.shared.log("[jit-attach] pool request: debugger " + age) }
+    }
+
+    // MARK: jit-early-pool
+    /// env.MADEIRA_JIT_EARLY_POOL = 1 (madeira.cfg; off by default): when Play has not come 25 s after a JIT app
+    /// outside Madeira's own helper attached, the library makes the usual pool then, while that app still answers,
+    /// and lets the debugger go. The next start uses it. Player logs, Dec 19-22: with such an app 14 of 24 requests
+    /// later than 45 s got no answer, 1 of 37 between 30 and 45 s. Built-in StikJIT (2 of 40) keeps asking at Play.
+    static var earlyPoolOn: Bool { MadeiraConfig.flag("MADEIRA_JIT_EARLY_POOL", fallback: false) }
+    /// JIT came from Built-in StikJIT in this app run (JITSetup.swift).
+    static var jitFromBuiltIn = false
+
+    /// Everything allocatePool reads that can differ between the library and a game's start.
+    struct PoolPlan: Equatable {
+        var sizeMB: Int
+        var exeWindowMB = 0        // a window wider than 128 MB, measured from the game's own exe
+        var oneRegion = false      // Wine Linux
+        var lines: [String: String] = [:]
+    }
+    /// check-jit-early-pool.py fails when allocatePool or its helpers read a key that is not listed here.
+    static let planKeys = ["exe-window-mb", "pool-split", "pool-page-fit", "pool-pair", "pool-pair-below", "pool-pair-below-wins",
+                           "pool-low", "pool-low-margin", "pool-mid", "pool-addr-probe"]
+    static let planEnvKeys = ["MADEIRA_SC_PA_POOLS", "MADEIRA_SHORT_MAP_WOW_SLOT", "MADEIRA_SHORT_MAP_ALIAS", "MADEIRA_RW_ALIAS_RETRY",
+                              "MADEIRA_NO_EXE_WINDOW", "MADEIRA_EXE_WINDOW_CARVE", "MADEIRA_EXE_WINDOW_SHORT", "MADEIRA_POOL_SPLIT_AUTO",
+                              "MADEIRA_POOL_WINDOW_GUARD", "MADEIRA_POOL_STRAY_KEEP", "MADEIRA_POOL_TOPUP"]
+    private static func currentPlan(sizeMB: Int) -> PoolPlan {
+        var plan = PoolPlan(sizeMB: sizeMB, exeWindowMB: exeWindowAutoMB > 128 ? exeWindowAutoMB : 0, oneRegion: contiguousOnly)
+        for key in planKeys { plan.lines[key] = MadeiraConfig.gameValue(key) ?? MadeiraConfig.get(key) }
+        for name in planEnvKeys {
+            plan.lines[name] = MadeiraConfig.gameValue("env." + name) ?? MadeiraConfig.get("env." + name)
+                ?? getenv(name).map { String(cString: $0) }
+        }
+        return plan
+    }
+
+    enum EarlyMoment: Equatable { case tooSoon, now, tooLate }
+    /// Not in the first 25 s (nearly every start comes by then, and works), and not after 40 s, when the
+    /// answer may no longer come and the library would stand still for nothing.
+    static func earlyMoment(attachedFor seconds: Double) -> EarlyMoment {
+        seconds < 25 ? .tooSoon : (seconds <= 40 ? .now : .tooLate)
+    }
+    /// The pool counts against the app's memory from the moment it is made: 8 GB devices and up only.
+    static func earlyPoolFits(ram: UInt64) -> Bool { ram >= 7_000 << 20 }
+
+    enum EarlyVerdict: Equatable { case use, replace, askAgain }
+    static func earlyVerdict(held: PoolPlan, wanted: PoolPlan, attached: Bool) -> EarlyVerdict {
+        held == wanted ? .use : (attached ? .replace : .askAgain)
+    }
+    /// The parts of a pool span that are pool memory: the holes hold the main thread's stack and must never be unmapped.
+    static func poolPieces(base: Int, size: Int, holes: [(off: Int, end: Int)]) -> [(base: Int, size: Int)] {
+        var pieces: [(base: Int, size: Int)] = []
+        var at = 0
+        for hole in holes.sorted(by: { $0.off < $1.off }) {
+            if hole.off > at { pieces.append((base: base + at, size: hole.off - at)) }
+            at = max(at, hole.end)
+        }
+        if size > at { pieces.append((base: base + at, size: size - at)) }
+        return pieces
+    }
+
+    static let earlyPoolMessage = "This game needs its JIT memory set up another way than the one Madeira prepared. "
+        + "Tap Enable JIT, then press Play as soon as it is on."
+    private static let poolRequestLock = NSLock()   // an early request and a start's own never overlap
+    private static var earlyPool: (rx: UnsafeMutableRawPointer, rw: UnsafeMutableRawPointer, size: Int, plan: PoolPlan)?
+    /// A start could not use the early pool: JIT has to be enabled again, so `ready` no longer counts it.
+    private static var earlyPoolRefused = false
+    /// The early request already let the debugger go: the start's own detach has nobody to ask.
+    private static var earlyDetached = false
+    private static var earlyPoolTried = false
+
+    /// Called every 2 s by the library. `idle`: Madeira is in front, nothing is starting, running or downloading.
+    static func takePoolEarly(idle: @autoclosure () -> Bool) {
+        guard earlyPoolOn, !earlyPoolTried, !poolTaken, !jitFromBuiltIn, isDebuggerAttached() else { return }
+        attachTraceLock.lock()
+        let seconds = attachTrace.attachedFor(now: Date().timeIntervalSince1970)
+        attachTraceLock.unlock()
+        guard let seconds, earlyMoment(attachedFor: seconds) == .now,
+              earlyPoolFits(ram: ProcessInfo.processInfo.physicalMemory), idle() else { return }
+        earlyPoolTried = true
+        // A MADEIRA_ line of madeira.cfg is not in the environment before a start, where allocatePool reads it.
+        if let line = planEnvKeys.first(where: { MadeiraConfig.get("env." + $0) != nil }) {
+            LogStore.shared.log("[jit-early-pool] rev=jit-early-pool-1 not taken: madeira.cfg sets env.\(line)")
+            return
+        }
+        let sizeMB = MadeiraConfig.get("pool").flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            .flatMap { (256...1152).contains($0) ? $0 : nil } ?? 896
+        DispatchQueue.global(qos: .userInitiated).async {
+            poolRequestLock.lock()
+            defer { poolRequestLock.unlock() }
+            guard !poolTaken, isDebuggerAttached() else { return }   // a start came first
+            let plan = currentPlan(sizeMB: sizeMB)
+            LogStore.shared.log("[jit-early-pool] rev=jit-early-pool-1 the debugger has been attached \(Int(seconds)) s and no game was started: "
+                + "making the \(sizeMB)MB pool now (env.MADEIRA_JIT_EARLY_POOL = 0 leaves it to Play)")
+            let started = Date()
+            markPoolRequest(open: true)
+            let pool = requestPool(poolSize: sizeMB << 20, early: true)
+            markPoolRequest(open: false)
+            guard let pool else {
+                LogStore.shared.log(String(format: "[jit-early-pool] no pool after %.1f s; Play asks for its own", Date().timeIntervalSince(started)), level: .error)
+                return
+            }
+            earlyPool = (rx: pool.rx, rw: pool.rw, size: pool.size, plan: plan)
+            poolTaken = false   // held for the first start, which may still need another one
+            markDetach(open: true)
+            jit26_detach()
+            markDetach(open: false)
+            earlyDetached = true
+            LogStore.shared.log(String(format: "[jit-early-pool] held %dMB after %.1f s, debugger let go; %lluMB left for Madeira",
+                                       pool.size >> 20, Date().timeIntervalSince(started), jit_available_memory() >> 20), level: .success)
+        }
+    }
+
+    /// Gives the early pool back, both views, so that the start's own request finds the place free.
+    private static func releaseEarlyPool() {
+        guard let held = earlyPool else { return }
+        earlyPool = nil
+        earlyPoolRefused = false
+        earlyDetached = false
+        let rx = Int(bitPattern: held.rx)
+        var pieces = poolPieces(base: rx, size: held.size, holes: [poolHole, poolHole2].compactMap { $0 })
+        var alias = Int(bitPattern: held.rw)
+        let aliasEnd = alias + held.size
+        if let low = poolLow { pieces.append((base: low.rx, size: low.size)); alias -= rx - low.rx }
+        var kr = vm_deallocate(mach_task_self_, vm_address_t(alias), vm_size_t(aliasEnd - alias))
+        for piece in pieces { kr = max(kr, vm_deallocate(mach_task_self_, vm_address_t(piece.base), vm_size_t(piece.size))) }
+        LogStore.shared.log("[jit-early-pool] released (kr=\(kr))")
     }
 
     /// The region a debugger made but did not report: exactly the requested size, starting where a free run
@@ -483,7 +626,7 @@ enum StikJITHelper {
     /// polls this every 2 s for the whole app run (and waitForDebugger every 0.5 s).
     static var ready: Bool {
         guard SigningStatus.current.debugged else { return false }
-        return !attachCheck || poolTaken || isDebuggerAttached()
+        return !attachCheck || poolTaken || isDebuggerAttached() || (earlyPool != nil && !earlyPoolRefused)
     }
 
     /// CS_DEBUGGED is set but nothing can answer a pool request: JIT has to be
@@ -502,6 +645,8 @@ enum StikJITHelper {
     /// Read once by the next allocatePool, then cleared, so it never carries over
     /// to another game.
     static var exeWindowAutoMB = 0
+    /// What an earlier pool request of this app run added to the window; no session has started since.
+    private static var exeWindowExtension: (base: vm_address_t, size: vm_size_t)?
 
     /// madeira-bcd: the largest executable window (MB, 16MB steps) that an exe
     /// under `folder` needs: one whose relocations are stripped (or that has no
@@ -613,6 +758,9 @@ enum StikJITHelper {
         let holds: [(UInt, UInt)] = [(UInt(madeira_early_window_base), UInt(madeira_early_window_size)),
                                      (UInt(madeira_early_pool_base), UInt(madeira_early_pool_size)),
                                      (UInt(madeira_early_poolb_base), UInt(madeira_early_poolb_size))].filter { $0.1 > 0 }
+            // [jit-early-pool] given back when this game cannot use it
+            + (earlyPool.map { held in poolPieces(base: Int(bitPattern: held.rx), size: held.size, holes: [poolHole, poolHole2].compactMap { $0 })
+                .map { (UInt($0.base), UInt($0.size)) } } ?? [])
         var mapped: [(base: UInt, size: UInt, tag: UInt32)] = []
         var at = vm_address_t(program.base)
         while at < vm_address_t(program.end) {
@@ -649,7 +797,36 @@ enum StikJITHelper {
     /// Set by Wine Linux before its pool request: its arena needs one region.
     static var contiguousOnly = false
 
-    static func allocatePool(poolSize requestedPoolSize: Int = 128 * 1024 * 1024) -> (rx: UnsafeMutableRawPointer, rw: UnsafeMutableRawPointer, size: Int)? {
+    static func allocatePool(poolSize: Int = 128 * 1024 * 1024) -> (rx: UnsafeMutableRawPointer, rw: UnsafeMutableRawPointer, size: Int)? {
+        poolRequestLock.lock()
+        defer { poolRequestLock.unlock() }
+        if let held = earlyPool {   // [jit-early-pool]
+            let wanted = currentPlan(sizeMB: poolSize >> 20)
+            switch earlyVerdict(held: held.plan, wanted: wanted, attached: isDebuggerAttached()) {
+            case .use:
+                poolFailure = nil
+                earlyPool = nil
+                poolTaken = true
+                exeWindowAutoMB = 0
+                LogStore.shared.log("[jit-early-pool] this start uses the \(held.size >> 20)MB pool made in the library", level: .success)
+                return (rx: held.rx, rw: held.rw, size: held.size)
+            case .askAgain:
+                earlyPoolRefused = true
+                poolFailure = earlyPoolMessage
+                exeWindowAutoMB = 0
+                LogStore.shared.log("[jit-early-pool] not usable for this start (held \(held.plan), wanted \(wanted)) and no debugger "
+                    + "is attached: JIT has to be enabled again", level: .error)
+                return nil
+            case .replace:
+                LogStore.shared.log("[jit-early-pool] not usable for this start (held \(held.plan), wanted \(wanted)): asking for its own")
+                releaseEarlyPool()
+            }
+        }
+        return requestPool(poolSize: poolSize, early: false)
+    }
+
+    /// `early`: from the library ([jit-early-pool]); a refusal then leaves Madeira open.
+    private static func requestPool(poolSize requestedPoolSize: Int, early: Bool) -> (rx: UnsafeMutableRawPointer, rw: UnsafeMutableRawPointer, size: Int)? {
         var poolSize = requestedPoolSize      // ml1036: may shrink to fit, see the hole census below
         poolFailure = nil
         LogStore.shared.log("Allocating \(poolSize / 1024 / 1024)MB JIT pool via debugger...")
@@ -808,6 +985,10 @@ enum StikJITHelper {
             guard mb > 128 else { return 0 }
             return min(mb, 960)                             // the window must end below 0x180000000
         }()
+        if !poolTaken, let old = exeWindowExtension {
+            vm_deallocate(mach_task_self_, old.base, old.size)
+            exeWindowExtension = nil
+        }
         func overlapsExeWindow(_ base: vm_address_t, _ len: vm_address_t) -> Bool {
             return base < exeWinBase + exeWinSize && base + len > exeWinBase
         }
@@ -1017,6 +1198,7 @@ enum StikJITHelper {
         // the window then stays 128MB, as without the setting.
         if exeWinWantedMB > 0 && windowHeld && carvedExt > 0 {
             // exe-window-carve: the extension has been held since image load (PROT_NONE).
+            exeWindowExtension = (base: exeWinBase + exeWinSize, size: vm_size_t(carvedExt))
             exeWinSize += carvedExt
             setenv("WINE_IOS_EXE_WINDOW", String(format: "%lx:%lx", Int(exeWinBase), Int(exeWinSize)), 1)
             LogStore.shared.log(String(format: "[exe-window] widened to [0x%lx,0x%lx) %luMB for a large fixed-base image "
@@ -1029,6 +1211,7 @@ enum StikJITHelper {
             let kr = vm_allocate(mach_task_self_, &ext, vm_size_t(extSize), 0 /* VM_FLAGS_FIXED */)
             if kr == KERN_SUCCESS && ext == exeWinBase + exeWinSize {
                 vm_protect(mach_task_self_, ext, vm_size_t(extSize), 0, VM_PROT_NONE)
+                exeWindowExtension = (base: ext, size: vm_size_t(extSize))
                 exeWinSize = wanted
                 setenv("WINE_IOS_EXE_WINDOW", String(format: "%lx:%lx", Int(exeWinBase), Int(exeWinSize)), 1)
                 LogStore.shared.log(String(format: "[exe-window] widened to [0x%lx,0x%lx) %luMB for a large fixed-base image "
@@ -1479,6 +1662,7 @@ enum StikJITHelper {
             poolFailure = requestUnanswered
                 ? "The debugger could not allocate the JIT memory. Restart Madeira, enable JIT and try again."
                 : "The JIT memory landed at an address Madeira cannot use. Restart Madeira, enable JIT and try again."
+            if early { return nil }
             LogStore.shared.log("BAD POOL: no valid placement after retries. Killing in 10s — please relaunch.", level: .error)
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 10) {
                 LogStore.shared.log("BAD POOL — exiting now. Relaunch the app.", level: .error)
@@ -2500,7 +2684,15 @@ enum StikJITHelper {
         if let pm = Int(MadeiraConfig.gameValue("pool-addr-probe") ?? MadeiraConfig.get("pool-addr-probe") ?? "0"), pm == 1 || pm == 2 {
             madeira_pool_addr_probe(Int32(pm))
         }
-        jit26_detach()
+        let attached = isDebuggerAttached(), t0 = Date()
+        // [jit-early-pool] the debugger was let go in the library: this trap would have nobody to answer it.
+        if !earlyDetached || attached {
+            markDetach(open: true)
+            jit26_detach()
+            markDetach(open: false)
+        }
+        earlyDetached = false
+        LogStore.shared.log("[jit-detach] attached before=\(attached) after=\(isDebuggerAttached()), took \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
         // task #34: signal in-process waiters (share-probe poller). CS_DEBUGGED
         // is sticky post-detach, so an env flag is the reliable signal.
         setenv("MADEIRA_DETACHED", "1", 1)

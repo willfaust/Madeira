@@ -135,11 +135,16 @@ enum TestDefaults {
     /// True when a testGames list ("exe:a.exe exe:b.exe steam:123") names this game: exe by file name, case-insensitive.
     static func matches(_ games: String, exe: String, steamAppID: Int?) -> Bool {
         let name = (exe as NSString).lastPathComponent.lowercased()
+        let folder = "/" + exe.replacingOccurrences(of: "\\", with: "/").lowercased()
         for token in games.split(whereSeparator: { $0 == " " || $0 == "," }) {
             // (dispatcher-queue) "%20" in an exe: token stands for a space ("exe:Microsoft%20Bubble.exe"): tokens are split on spaces.
             if token.hasPrefix("exe:"), !name.isEmpty,
                token.dropFirst(4).lowercased().replacingOccurrences(of: "%20", with: " ") == name { return true }
             if token.hasPrefix("steam:"), let id = steamAppID, Int(token.dropFirst(6)) == id { return true }
+            // (mcd2-xbox-launcher) "dir:XboxGames/Minecraft%20Dungeons%20II": any program under that folder of the library, for a
+            // game whose library entry is a starter with a common name (Dungeons.exe, both Minecraft Dungeons games).
+            if token.hasPrefix("dir:"), token.count > 4,
+               folder.contains("/" + token.dropFirst(4).lowercased().replacingOccurrences(of: "%20", with: " ") + "/") { return true }
         }
         return false
     }
@@ -231,6 +236,8 @@ enum TestDefaults {
         ("MADEIRA_DXMT_RING_TRIM", "1", "exe:TheLongDrive.exe steam:1030300 exe:UltimateChickenHorse.exe steam:386940 exe:GH.exe exe:deadlock.exe steam:1422450 steam:1284190 steam:1313140 exe:BeamNG.drive.x64.exe steam:284160 exe:hoi4.exe exe:left4dead2.exe exe:MudRunner.exe exe:NieRAutomata.exe exe:oriwotw.exe steam:1057090 exe:PEAK.exe exe:hollow_knight.exe exe:SlimeRancher.exe steam:433340 exe:SlimeRancher2.exe exe:WaterparkSimulator.exe exe:BREACHLINE.exe exe:FSD-Win64-Shipping.exe steam:548430"),
         ("MADEIRA_SYSTEM_DPI_96", "1", "exe:portal2.exe steam:620"),                                          // Portal 2
         ("MADEIRA_FEX_SMC_CROSSPAGE", "1", "steam:108600 steam:641990 steam:1313140"),                        // Zomboid, Escapists 2, Cult of the Lamb
+        // web-window: Bambu Studio's home page and sign-in, which need WebView2 (Discord report, POISON).
+        ("MADEIRA_WEB_WINDOW", "1", "exe:bambu-studio.exe"),
         ("MADEIRA_WEBVIEW2_NO_SANDBOX", "1", "exe:Battle.net.exe exe:Overwatch.exe exe:Overwatch_loader.exe steam:2357570"),
         ("MADEIRA_AARCH64_D3DCOMPILER", "1", "exe:BeamNG.drive.x64.exe steam:284160"),                        // BeamNG (publicOff)
         ("MADEIRA_X64_HOOK_MIRROR", "1", "exe:GK12.exe steam:2401970"),                                       // Ace Attorney Investigations Collection
@@ -245,6 +252,30 @@ enum TestDefaults {
         ("MADEIRA_WG_64BIT", "1", unrealMovies + " " + unityMovies),
         ("MADEIRA_WG_VIDEO_FORMAT", "argb32", unityMovies),
         ("MADEIRA_D3D11_NO_VIDEO_DEVICE", "1", unityMovies),
+        // syscall-out-guard: died in the first store of NtOpenThreadToken / NtProtectVirtualMemory ("Exception: Code: 202")
+        ("MADEIRA_SYSCALL_OUT_GUARD", "1", "exe:StageTour.exe steam:4452700 exe:Sky.exe steam:2325290 exe:Dungeons-Win64-Shipping.exe steam:1672970"),
+        // getctx-x18: Unity's collector got the emulator stack's address as a thread's Rsp
+        ("MADEIRA_GETCTX_X18", "1", "steam:5064170 exe:Go%20Next.exe exe:SeaOfStars.exe steam:1244090 exe:Annihilated.exe steam:2638080 exe:SonsOfTheForest.exe steam:1326470 exe:Drift%20Racing%20Online.exe steam:635260 exe:Totally%20Reliable%20Delivery%20Service.exe exe:AEONS_ECHO.exe steam:2832330"),
+        // the same games: read a suspended thread's registers fresh
+        ("MADEIRA_CTX_REFRESH_64", "1", "steam:5064170 exe:Go%20Next.exe exe:SeaOfStars.exe steam:1244090 exe:Annihilated.exe steam:2638080 exe:SonsOfTheForest.exe steam:1326470 exe:Drift%20Racing%20Online.exe steam:635260 exe:Totally%20Reliable%20Delivery%20Service.exe exe:AEONS_ECHO.exe steam:2832330"),
+        // heap-tail-keep: 16384 rounds of one 256 KB buffer in its first seconds
+        ("MADEIRA_HEAP_TAIL_KEEP", "1", "exe:RocketLeague.exe steam:252950"),
+        // late-winrt-classes: DataTransferManager and JsonArray were not found
+        ("MADEIRA_LATE_WINRT_CLASSES", "1", "exe:Minecraft.Windows.exe"),
+        // stack-low-alias: a PhysX DLL cuts a stack address to 32 bits
+        ("MADEIRA_STACK_LOW_ALIAS", "1", "exe:GG2Game.exe steam:511740"),
+        // d3d12-bundles: CreateCommandAllocator for bundles was refused, then a read through a null pointer
+        ("MADEIRA_D3D12_BUNDLES", "1", "exe:KINGDOM%20HEARTS%20HD%201.5+2.5%20ReMIX.exe steam:2552430"),
+        // kuser-inline: 6 million faults on 0x7ffe0000 in one start
+        ("MADEIRA_FEX_KUSER_INLINE", "1", "exe:SHINOBI_AOV.exe steam:2361770"),
+        // trackpad-auto-look: Source puts the pointer back in the middle every frame, so positions never turned the camera
+        ("MADEIRA_TRACKPAD_AUTO_LOOK", "1", "exe:portal2.exe steam:620"),
+        // duet2-own-games: Java threads hit a retired method thousands of times (a stale jump); a film decoder that dropped
+        // pictures just before the crash. Leads, not proven for these games.
+        ("MADEIRA_FEX_LINK_RECHECK", "1", "steam:108600"),
+        ("MADEIRA_WG_AVC_REFUSE", "1", "exe:Yakuza5.exe steam:1105510"),
+        // report-trace, log only: the games whose reports of Dec 2026 still have no proven cause
+        ("MADEIRA_REPORT_TRACE", "1", "steam:307690 steam:1912410 steam:1551360 steam:4066520 steam:108600 steam:233860 steam:7670 steam:3192310 steam:34190 steam:21090 steam:322170 steam:3601140 steam:5471710 steam:2215260 steam:3905010 steam:21690 steam:264710 steam:5064170 steam:620 steam:1245620 steam:230290 steam:2486820 steam:1048290 steam:287700 exe:sdhdship.exe exe:ProjectZomboid64.exe exe:Samorost3.exe exe:kenshi_x64.exe exe:Bioshock.exe exe:Minecraft.Windows.exe exe:Microsoft%20Bubble.exe exe:X-Plane%2011%20Installer.exe exe:FarmingSimulator2019Game.exe exe:GeometryDash.exe exe:OPGG.exe exe:re9demo.exe exe:MyLittlePony_x64.exe exe:Go%20Next.exe exe:mgsvtpp.exe exe:Subnautica.exe exe:dirttown.exe exe:Scott.exe"),
     ]
 
     /// (video-auto-games) Unreal games whose player logs show mfplay.dll missing. Off for one game: env.MADEIRA_OPTIN_DLLS = 0

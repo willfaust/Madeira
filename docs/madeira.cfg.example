@@ -67,3 +67,9 @@ env.FEX_EXTENDEDVOLATILEMETADATA = oo2core_5_win64.dll:bink2w64.dll
 
 # MetalFX spatial upscaling factor (Direct3D 11 and 12; choices: 1.5, 2)
 # metalfx-upscale = 1.5
+
+# Screen effects for Direct3D games (usually set per game in Game details > Display): crisp, vivid, cinema, crt, noir, or values
+# screen-fx = sharpen:55,vibrance:20,fxaa:1
+
+# iOS 26: pictures between the frames of a Direct3D game (usually set per game in Game details > Display; choices: 1, 3)
+# video-frames = 1

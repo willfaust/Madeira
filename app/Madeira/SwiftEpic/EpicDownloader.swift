@@ -105,7 +105,9 @@ final class EpicDownloader: @unchecked Sendable {
             let url = paths.existing(item.parts)
             let size = url.flatMap { (try? fm.attributesOfItem(atPath: $0.path)[.size] as? NSNumber)?.int64Value }
             guard let url, size == item.file.size else { needed.append(item); continue }
-            if !verifyAll && (journal.contains(item.file) || unchanged[item.file.name.lowercased()] == item.file.sha1) {
+            // A file that an interrupted download of another build may have replaced is not the previous build's any more.
+            let name = item.file.name.lowercased()
+            if !verifyAll && (journal.contains(item.file) || (unchanged[name] == item.file.sha1 && !journal.touched.contains(name))) {
                 result.filesKept += 1
             } else {
                 toVerify.append((item, url))
@@ -338,10 +340,12 @@ final class EpicMeter: @unchecked Sendable {
 
 /// Files already written for one build: one line per file, so a paused or failed
 /// download resumes without writing them again. A journal for another build is
-/// started over.
+/// started over, but keeps the names of the files that download wrote ("touched").
 final class EpicJournal {
     private let url: URL
     private var done = Set<String>()
+    /// Files (lowercased names) that an unfinished download of another build wrote.
+    private(set) var touched = Set<String>()
     private var handle: FileHandle?
     private static func key(_ file: EpicFileEntry) -> String { file.sha1.epicHex + "\t" + file.name }
 
@@ -352,10 +356,14 @@ final class EpicJournal {
         let header = "madeira-epic-journal 1 " + build.replacingOccurrences(of: "\n", with: " ")
         var lines = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").components(separatedBy: "\n")
         if lines.first != header {
-            lines = [header]
-            try (header + "\n").write(to: url, atomically: true, encoding: .utf8)
+            let old = lines[0].hasPrefix("madeira-epic-journal 1 ") ? Array(lines.dropFirst()) : []
+            let names = Set(old.compactMap { $0.split(separator: "\t", maxSplits: 1).last.map(String.init) })
+            lines = [header] + names.sorted().map { "touched\t" + $0 }
+            try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
         }
-        done = Set(lines.dropFirst().filter { !$0.isEmpty })
+        let entries = lines.dropFirst().filter { !$0.isEmpty }
+        done = Set(entries.filter { !$0.hasPrefix("touched\t") })
+        touched = Set(entries.filter { $0.hasPrefix("touched\t") }.map { $0.dropFirst(8).lowercased() })
         handle = try FileHandle(forWritingTo: url)
         try handle?.seekToEnd()
     }

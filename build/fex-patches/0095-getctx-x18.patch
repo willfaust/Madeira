@@ -1,0 +1,55 @@
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index f60c3f7..96fd2c6 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -3648,22 +3648,47 @@ extern "C" uint32_t BTCpu64IosGuestContext(void* Teb, ARM64_NT_CONTEXT* Context,
+       !IosGcRead(StateAddr + offsetof(FEXCore::Core::CPUState, flags), &Flags)) {
+     return 0;
+   }
++  /* madeira [getctx-x18]: no block for this host pc (a block's first instructions, the dispatcher, FEX's own code). The
++   * native Sp is then this thread's emulator stack, which lies outside its x64 stack: Unity's collector takes
++   * stack base - Rsp, gets a huge number and never collects by itself again. Hand out the guest RSP instead: x23 while the
++   * JIT holds it, State.gregs once FEX saved it. The lower one that lies in the thread's stack never hides a live frame. */
++  auto RspOnly = [&]() -> uint32_t {
++    uint64_t Base = 0, Limit = 0, EmuBase = 0, EmuLimit = 0;
++    if (!IosGcRead(TebAddr + 0x8, &Base) || !IosGcRead(TebAddr + 0x10, &Limit) ||
++        !IosGcRead(Area + offsetof(CHPE_V2_CPU_AREA_INFO, EmulatorStackBase), &EmuBase) ||
++        !IosGcRead(Area + offsetof(CHPE_V2_CPU_AREA_INFO, EmulatorStackLimit), &EmuLimit) || Context->Sp < EmuLimit ||
++        Context->Sp > EmuBase) {
++      return 0;
++    }
++    uint64_t Rsp = 0;
++    const uint64_t Candidates[2] = {Context->X23, Gregs[FEXCore::X86State::REG_RSP]};
++    for (const uint64_t Candidate : Candidates) {
++      if (Candidate >= Limit && Candidate < Base && (!Rsp || Candidate < Rsp)) {
++        Rsp = Candidate;
++      }
++    }
++    if (!Rsp) {
++      return 0;
++    }
++    Context->Sp = Rsp;
++    return 1;
++  };
+   // The block must be readable and contain the host pc before ios_fex_rip_from_hostpc walks it.
+   uint32_t OffsetToTail = 0;
+   uint64_t BlockSize = 0;
+   if (!IosGcRead(BlockBegin, &OffsetToTail) || !IosGcRead(BlockBegin + OffsetToTail, &BlockSize) ||
+       Context->Pc < BlockBegin || Context->Pc >= BlockBegin + BlockSize) {
+-    return 0;
++    return RspOnly();
+   }
+   {
+     uint8_t Probe[1];
+     if (!IosGcRead(BlockBegin + BlockSize - 1, &Probe)) {
+-      return 0;
++      return RspOnly();
+     }
+   }
+   const uint64_t Rip = ios_fex_rip_from_hostpc(BlockBegin, Context->Pc);
+   if (!Rip) {
+-    return 0;
++    return RspOnly();
+   }
+ 
+   // Flags of the snapshot, computed here (no write to the target).

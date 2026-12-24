@@ -3021,9 +3021,9 @@ static UINT64 get_monitor_update_serial(void)
 
 void reset_monitor_update_serial(void)
 {
-    pthread_mutex_lock( &display_lock );
+    shared_lock( &display_lock );
     monitor_update_serial = 0;
-    pthread_mutex_unlock( &display_lock );
+    shared_unlock( &display_lock );
 }
 
 #ifdef WINE_IOS
@@ -3232,7 +3232,7 @@ static BOOL lock_display_devices( BOOL force )
 
     init_display_driver(); /* make sure to load the driver before anything else */
 
-    pthread_mutex_lock( &display_lock );
+    shared_lock( &display_lock );
 
     serial = get_monitor_update_serial();
     if (!force && monitor_update_serial >= serial) return TRUE;
@@ -3277,14 +3277,14 @@ static BOOL lock_display_devices( BOOL force )
     if (!ret)
     {
         ERR( "Failed to read display config.\n" );
-        pthread_mutex_unlock( &display_lock );
+        shared_unlock( &display_lock );
     }
     return ret;
 }
 
 static void unlock_display_devices(void)
 {
-    pthread_mutex_unlock( &display_lock );
+    shared_unlock( &display_lock );
 }
 
 BOOL update_display_cache( BOOL force )
@@ -3303,9 +3303,9 @@ static LONG gamma_serial;
 BOOL use_default_gamma_ramp(void)
 {
     BOOL ret;
-    pthread_mutex_lock( &display_lock );
+    shared_lock( &display_lock );
     ret = !gamma_serial;
-    pthread_mutex_unlock( &display_lock );
+    shared_unlock( &display_lock );
     return ret;
 }
 
@@ -3313,20 +3313,20 @@ BOOL get_float_gamma_ramp( float *data, LONG *serial )
 {
     BOOL ret;
 
-    pthread_mutex_lock( &display_lock );
+    shared_lock( &display_lock );
     memcpy( data, gamma_ramp, sizeof(gamma_ramp) );
     ret = *serial != gamma_serial;
     *serial = gamma_serial;
-    pthread_mutex_unlock( &display_lock );
+    shared_unlock( &display_lock );
 
     return ret;
 }
 
 BOOL get_global_gamma_ramp( void *data )
 {
-    pthread_mutex_lock( &display_lock );
+    shared_lock( &display_lock );
     memcpy( data, gamma_ramp_i, sizeof(gamma_ramp_i) );
-    pthread_mutex_unlock( &display_lock );
+    shared_unlock( &display_lock );
     return TRUE;
 }
 
@@ -3335,7 +3335,7 @@ BOOL set_global_gamma_ramp( void *data )
     const WORD *ramp = data;
     int i;
 
-    pthread_mutex_lock( &display_lock );
+    shared_lock( &display_lock );
 
     if (!memcmp( gamma_ramp_i, ramp, sizeof(gamma_ramp_i) )) goto done;
     for (i = 0; i < GAMMA_RAMP_SIZE; ++i)
@@ -3349,7 +3349,7 @@ BOOL set_global_gamma_ramp( void *data )
     TRACE( "new gamma serial: %u\n", gamma_serial );
 
 done:
-    pthread_mutex_unlock( &display_lock );
+    shared_unlock( &display_lock );
     return TRUE;
 }
 
@@ -3410,6 +3410,23 @@ HBITMAP get_display_bitmap(void)
 
 static void release_display_dc( HDC hdc )
 {
+    pthread_mutex_unlock( &display_dc_lock );
+}
+
+/* Called by virtual_ios.c just before the guest window of an ended 32-bit process is
+ * replaced: win32u's session-wide state must not point into it any more.
+ * env.MADEIRA_GDI_WINDOW_TEARDOWN = 1 turns it on; unset or 0: nothing is moved, as before. */
+void ios_win32u_window_teardown( ULONG_PTR base, ULONG_PTR size )
+{
+    extern void ios_surfaces_window_teardown( ULONG_PTR base, ULONG_PTR size );   /* dce.c */
+    extern void ios_gdi_window_teardown( ULONG_PTR base, ULONG_PTR size );        /* gdiobj.c */
+
+    const char *e = getenv( "MADEIRA_GDI_WINDOW_TEARDOWN" );   /* once per ended 32-bit program */
+
+    if (!(e && e[0] == '1')) return;
+    ios_surfaces_window_teardown( base, size );
+    pthread_mutex_lock( &display_dc_lock );
+    ios_gdi_window_teardown( base, size );
     pthread_mutex_unlock( &display_dc_lock );
 }
 
@@ -4709,6 +4726,18 @@ static int ios_virtual_mode_set_enabled(void)
     return on;
 }
 
+/* mode-restore: env.MADEIRA_MODE_RESTORE = 0: the screen keeps the mode of a program that ended, as before */
+static int ios_mode_restore_on(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_MODE_RESTORE" );
+        on = !(e && e[0] == '0');
+    }
+    return on;
+}
+
 /* iOS-Madeira: NtUserChangeDisplaySettings for the virtual-monitor regime.
  *
  * The sources list is EMPTY here, so find_source() fails for every name --
@@ -4790,6 +4819,21 @@ static LONG ios_virtual_change_display_settings( UNICODE_STRING *devname, const 
             ios_publish_screen_size( TRUE );
             why = "mode programmed";
         }
+    }
+
+    if (apply && ios_mode_restore_on())
+    {
+        /* like apply_display_settings(): explorer's restorer window puts the default
+         * mode back when the program that set a full-screen mode ends */
+        static const WCHAR restorerW[] = {'_','_','w','i','n','e','_','d','i','s','p','l','a','y','_',
+                                          's','e','t','t','i','n','g','s','_','r','e','s','t','o','r','e','r',0};
+        UNICODE_STRING restorer_str = RTL_CONSTANT_STRING( restorerW );
+        HWND restorer_window = NtUserFindWindowEx( NULL, NULL, &restorer_str, NULL, 0 );
+
+        if (restorer_window && NtUserGetWindowThread( restorer_window, NULL ) != GetCurrentThreadId())
+            send_message_timeout( restorer_window, WM_USER + 0, 0,
+                                  (flags & CDS_FULLSCREEN) ? GetCurrentProcessId() : 0,
+                                  SMTO_ABORTIFHUNG, 2000, FALSE );
     }
 
     dprintf( STDERR_FILENO,
@@ -4881,9 +4925,9 @@ static NTSTATUS d3dkmt_open_adapter_from_gdi_display_name( D3DKMT_OPENADAPTERFRO
             return STATUS_UNSUCCESSFUL;
         }
 
-        pthread_mutex_lock( &display_lock );
+        shared_lock( &display_lock );
         ios_virtual_luid_locked( &luid_desc.AdapterLuid );   /* the same choice as before, now shared with QueryDisplayConfig */
-        pthread_mutex_unlock( &display_lock );
+        shared_unlock( &display_lock );
 
         if ((status = NtGdiDdDDIOpenAdapterFromLuid( &luid_desc )))
         {
@@ -4982,9 +5026,9 @@ NTSTATUS WINAPI NtUserEnumDisplayDevices( UNICODE_STRING *device, DWORD index,
          * lock_display_devices calls it (upstream). */
         if (is_adapter)
         {
-            pthread_mutex_lock( &display_lock );
+            shared_lock( &display_lock );
             ios_register_virtual_gpu();
-            pthread_mutex_unlock( &display_lock );
+            shared_unlock( &display_lock );
         }
         {
             /* What DeviceID / DeviceKey say; also for the log line. */

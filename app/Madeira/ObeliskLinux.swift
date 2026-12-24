@@ -545,8 +545,8 @@ struct ObeliskLinuxSteam {
         924970: ["-dx11"],        // Back 4 Blood
     ]
 
-    /// Off by default (no OK for it yet). env.MADEIRA_LINUX_STEAM = 1 in madeira.cfg turns this start on.
-    static var enabled: Bool { MadeiraConfig.flag("MADEIRA_LINUX_STEAM", fallback: false) }
+    /// On by default (the maintainer's OK for 236). env.MADEIRA_LINUX_STEAM = 0 in madeira.cfg turns this start off.
+    static var enabled: Bool { MadeiraConfig.flag("MADEIRA_LINUX_STEAM", fallback: true) }
     static func handles(_ appID: Int?) -> Bool { enabled && appID.map { games[$0] != nil } == true }
 
     /// The status file of madeira-steam-guest in words, or nil while all is well.

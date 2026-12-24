@@ -40,7 +40,7 @@ enum LogSummary {
         "plugplay.exe", "rpcss.exe", "svchost.exe", "steam.exe", "steamwebhelper.exe",
         "steamerrorreporter.exe", "steamerrorreporter64.exe", "steamservice.exe",
         "vulkandriverquery.exe", "vulkandriverquery64.exe", "gldriverquery.exe",
-        "gldriverquery64.exe", "crs-handler.exe", "rundll32.exe", "start.exe",
+        "gldriverquery64.exe", "crs-handler.exe", "crs-video.exe", "rundll32.exe", "start.exe",
         // (log-fixes) crash reporters and anti-cheat services: never the game (Sentry, Nov 9:
         // 10 of 97 reports named one of these instead of the game).
         "unitycrashhandler64.exe", "unitycrashhandler32.exe", "pnkbstra.exe", "pnkbstrb.exe",
@@ -245,6 +245,15 @@ enum LogSummary {
                     facts.processes[index].exitCode = code
                     facts.processes[index].endedAt = facts.lastTime
                 }
+            }
+            // "[child-end] upc.exe status=0xdeadc0de lived=12.34s" (process_ios.c): written once for every program that
+            // ends, also when NtTerminateProcess had no line left (it writes 24 in a session) or the thread's pid is unknown.
+            if let r = line.range(of: "[child-end] "), let s = line.range(of: " status=0x", range: r.upperBound..<line.endIndex),
+               let code = UInt32(line[s.upperBound...].prefix { $0.isHexDigit }, radix: 16),
+               let index = facts.processes.firstIndex(where: {
+                   $0.exitCode == nil && $0.image.lowercased() == line[r.upperBound..<s.lowerBound].lowercased() }) {
+                facts.processes[index].exitCode = code
+                facts.processes[index].endedAt = facts.lastTime
             }
             if line.contains("[dll-missing]"), let path = LogSummary.quoted(line, after: "L\"") {
                 let name = LogSummary.baseName(path).lowercased()

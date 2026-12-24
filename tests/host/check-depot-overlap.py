@@ -59,6 +59,8 @@ struct DepotManifest: Sendable {
     var files: [FileEntry]
 }
 enum SteamInstallFiles {
+    static let downloadSafe = true
+    static func sparseFiles(_ folder: URL) -> Bool { false }
 ''' + safe + r'''
 }
 ''' + journal + r'''

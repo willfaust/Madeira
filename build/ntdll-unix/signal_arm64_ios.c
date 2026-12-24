@@ -3418,6 +3418,47 @@ static inline int ios_fault_slot( uint64_t thread )
     return (int)((thread * 0x9E3779B97F4A7C15ull) >> 60);
 }
 
+/* syscall-probe-loop (env.MADEIRA_SYSCALL_PROBE_LOOP = 1; default off): a fault inside a system call that guards itself with __TRY is
+ * answered by handle_syscall_fault(): the call fails, as ReadProcessMemory on a bad address does on Windows. A program may repeat such a
+ * call as often as it likes. Both loop breakers count the repeats as a livelock: the BSD one skips an instruction on the fifth and plants
+ * 0xDEAD0001 in x0, the Mach one ([fault-stuck]) diverts the thread to abort_thread. With the switch such a fault starts the run over.
+ * From BCD 0.1.1024 by thebcd69 (GPL-3.0-only, LICENSE-BCD.md); modified for Madeira 2026-12-23 (switch, Wine 11.22's thread data). */
+static int ios_syscall_probe_loop_on(void)
+{
+    static int on = -1;
+    int v = __atomic_load_n( &on, __ATOMIC_RELAXED );
+
+    if (v < 0)
+    {
+        const char *e = getenv( "MADEIRA_SYSCALL_PROBE_LOOP" );
+        v = e && e[0] == '1' && !e[1];
+        __atomic_store_n( &on, v, __ATOMIC_RELAXED );
+    }
+    return v;
+}
+
+static int ios_exc_read64( uint64_t addr, uint64_t *out )
+{
+    mach_vm_size_t got = 0;
+    return mach_vm_read_overwrite( mach_task_self(), (mach_vm_address_t)addr, 8, (mach_vm_address_t)(uintptr_t)out, &got ) == KERN_SUCCESS
+           && got == 8;
+}
+
+/* 1 when the thread with this TEB is inside a system call with an active __TRY: its jmp_buf is set and sp lies between its kernel stack
+ * and its syscall frame (is_inside_syscall's test). Read through the kernel: the Mach thread that asks has no TEB and must not fault. */
+static int ios_mach_syscall_try_active( uintptr_t teb, uint64_t sp )
+{
+    const uint64_t base = (uint64_t)teb + offsetof( TEB, GdiTebBatch );
+    uint64_t td = 0, jb = 0, frame = 0, ks;
+
+    if (!teb) return 0;
+    if (!ios_exc_read64( base + offsetof( struct teb_data, cpu_data ) + IOS_TEB_THREAD_DATA_SLOT * sizeof(void *), &td ) || !td) return 0;
+    if (!ios_exc_read64( td + offsetof( struct thread_data, jmp_buf ), &jb ) || !jb) return 0;
+    if (!ios_exc_read64( base + offsetof( struct teb_data, syscall_frame ), &frame ) || !frame) return 0;
+    ks = td + offsetof( struct thread_data, signal_stack ) + signal_stack_size;   /* get_kernel_stack() */
+    return ks < frame && sp >= ks && sp <= frame;
+}
+
 static inline void ios_note_guest_delivery( uint64_t thread )
 {
     __atomic_add_fetch( &ios_guest_deliv_seq[ios_fault_slot( thread )], 1, __ATOMIC_RELEASE );
@@ -7572,6 +7613,18 @@ dispatch_guest_fault:
                             }
                         }
 
+                        /* syscall-probe-loop: the call's own __TRY answers this fault, so it is no livelock; page 0 never matches */
+                        if (ios_syscall_probe_loop_on() &&
+                            ios_mach_syscall_try_active( thread_teb, __darwin_arm_thread_state64_get_sp(state) ))
+                        {
+                            static volatile int try_said;
+                            if (stk[ss].page == fpage && __sync_add_and_fetch( &try_said, 1 ) <= 4)
+                                dprintf( STDERR_FILENO, "[syscall-probe] page 0x%llx pc 0x%llx: a repeated fault inside a system call with a "
+                                                        "__TRY; the call fails each time, not counted as a loop rev=syscall-probe-loop-1\n",
+                                         (unsigned long long)fpage, (unsigned long long)fault_pc_check );
+                            stk[ss].page = 0;
+                        }
+
                         if (fpage == stk[ss].page && fault_pc_check == stk[ss].pc &&
                             (uint64_t)fault_addr != stk[ss].addr)
                         {
@@ -9476,6 +9529,21 @@ NTSTATUS signal_set_full_context( CONTEXT *context )
 {
     extern int ios_is_arm64ec_cur(void);
     struct syscall_frame *frame = get_syscall_frame( get_thread_data() );
+    /* zero-context-keep (env.MADEIRA_ZERO_CONTEXT_KEEP = 1; default off): a resumed context that asks for its control registers
+     * but holds Pc 0 and Sp 0 would run at address 0. Keep the frame's own two instead.
+     * From BCD 0.1.1024 by thebcd69 (GPL-3.0-only, LICENSE-BCD.md); modified for Madeira 2026-12-23 (switch, log line). */
+    if (!context->Pc && !context->Sp && (context->ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL &&
+        frame->pc && frame->sp && ios_is_arm64ec_cur())
+    {
+        static int keep = -1;
+        static LONG said;
+        if (keep < 0) { const char *e = getenv( "MADEIRA_ZERO_CONTEXT_KEEP" ); keep = e && e[0] == '1' && !e[1]; }
+        if (InterlockedIncrement( &said ) <= 8)
+            dprintf( 2, "[zero-context] a context with pc 0 and sp 0 was set: %s (frame pc %p sp %p) rev=zero-context-keep-1\n",
+                     keep ? "the frame's own are kept" : "applied as it is (MADEIRA_ZERO_CONTEXT_KEEP is not 1)",
+                     (void *)frame->pc, (void *)frame->sp );
+        if (keep) { context->Pc = frame->pc; context->Sp = frame->sp; }
+    }
     ULONG_PTR ml944_req_pc = context->Pc, ml944_req_sp = context->Sp;
     DWORD ml944_req_flags = context->ContextFlags;
     NTSTATUS status;
@@ -12101,6 +12169,26 @@ static int ios_bus_syscall_fault( ucontext_t *ctx, EXCEPTION_RECORD *rec )
                     "instead of the process ending\n",(void *)(uintptr_t)rec->ExceptionInformation[1], (void *)pc, (void *)lr );
     return 1;
 }
+
+/* [syscall-out-fault] The same fault inside a system call WITHOUT a __TRY, for example the first store of
+ * NtOpenThreadToken ("*handle = 0") to a page that is not writable. segv_handler and Wine on Linux return the
+ * status to the caller. bus_handler sent it to the guest on the kernel stack, and the next system call of the
+ * dispatcher wrote over the exception record there: "Exception: Code: 202", then an exit code made of stack
+ * bytes (STAGE TOUR, Sky, Minecraft Dungeons). Asked only after the page repair and the alignment test, so a
+ * misaligned access is still emulated. "[syscall-fault-ret]" names the function.
+ * MADEIRA_BUS_SYSCALL_RET=0 restores the old handling. */
+static int ios_bus_syscall_ret( ucontext_t *ctx, EXCEPTION_RECORD *rec )
+{
+    static int enabled = -1;
+
+    if (enabled < 0)
+    {
+        const char *e = getenv( "MADEIRA_BUS_SYSCALL_RET" );
+        enabled = !(e && e[0] == '0');
+    }
+    if (!enabled || !NtCurrentTeb() || get_thread_data()->jmp_buf) return 0;
+    return handle_syscall_fault( ctx, rec );
+}
 #endif
 
 
@@ -14557,7 +14645,14 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
             *addrp = this_addr;
             *seqp = dseq;
         }
-        if (this_pc == *lastp && !fault_restart)
+        if (ios_syscall_probe_loop_on() && NtCurrentTeb() && get_thread_data()->jmp_buf &&
+            is_inside_syscall( get_thread_data(), SP_sig(context) ))
+        {
+            /* syscall-probe-loop: handle_syscall_fault() below fails the call; its repeats are not a loop */
+            *lastp = 0;
+            *cntp = 0;
+        }
+        else if (this_pc == *lastp && !fault_restart)
         {
             (*cntp)++;
             static unsigned long loop_storm;
@@ -15905,7 +16000,12 @@ static int ios_pc_in_app_text( uint64_t pc )
 {
     if (!__atomic_load_n( &ios_app_text_hi, __ATOMIC_ACQUIRE ))
     {
-        const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header( 0 );
+        /* livecontainer-jit: image 0 is LiveContainer's own program when Madeira runs inside it. __dso_handle is the
+         * header of the image this code is in: the same address as image 0 in a normal installation, and no dyld
+         * call on the exception thread. env.MADEIRA_LC_JIT = 0 asks for image 0 as before. */
+        const char *lc = getenv( "MADEIRA_LC_JIT" );
+        const struct mach_header_64 *mh = (lc && lc[0] == '0') ? (const struct mach_header_64 *)_dyld_get_image_header( 0 )
+                                                                    : (const struct mach_header_64 *)&__dso_handle;
         unsigned long size = 0;
         uint8_t *text = mh ? getsegmentdata( mh, "__TEXT", &size ) : NULL;
 
@@ -17398,6 +17498,11 @@ static void bus_handler( int signal, siginfo_t *siginfo, void *sigcontext )
                  * reconstruction path for c0000005 and rewrites the record to
                  * the true guest RIP (proven in ml419's fault #27 flow). */
                 rec = vrec;
+                if (ios_bus_syscall_ret( bus_ctx, &rec ))   /* [syscall-out-fault] */
+                {
+                    ios_fixup_x18_for_return( bus_ctx );
+                    return;
+                }
                 ERR("BUS->AV: unreadable target addr=%p pc=%p rw=%d rev=ml420\n",
                     siginfo->si_addr, pc, (int)vrec.ExceptionInformation[0]);
                 /* ml1043: this path printed neither registers nor a caller. A fault
@@ -17451,7 +17556,7 @@ static void bus_handler( int signal, siginfo_t *siginfo, void *sigcontext )
                     /* [syscall-fault] a permission fault of a system call's __TRY (a write probe of a read-only buffer, a read
                      * of a page that lost READ) fails the call, as above; guest code never reaches this (its stack pointer is not
                      * on the kernel stack and it has no jmp_buf). */
-                    if (ios_bus_syscall_fault( bus_ctx, &vrec ))
+                    if (ios_bus_syscall_fault( bus_ctx, &vrec ) || ios_bus_syscall_ret( bus_ctx, &vrec ))
                     {
                         ios_fixup_x18_for_return( bus_ctx );
                         return;

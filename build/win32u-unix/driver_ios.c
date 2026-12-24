@@ -95,6 +95,11 @@ extern void winios_direct_cursor_warp( int x, int y ) __attribute__((weak));
 
 static int winios_desktop_mode(void);
 
+/* [input-sum] what the session's input did, for "Controls don't work" reports:
+ * counted here, printed by ios_input_sum below. */
+static unsigned int ios_in_abs, ios_in_rel, ios_in_btn, ios_in_key, ios_in_bad, ios_in_warp, ios_in_hidden;
+static unsigned int ios_in_pad_reads, ios_in_pad_pid;
+
 static int winios_mouse_routing_on(void)
 {
     return !winios_mouse_routing_enabled || winios_mouse_routing_enabled();
@@ -133,6 +138,7 @@ static void winios_report_cursor_pos(void)
  * the cursor to read motion), else as a plain position. */
 static BOOL winios_drv_set_cursor_pos( INT x, INT y )
 {
+    __atomic_fetch_add( &ios_in_warp, 1, __ATOMIC_RELAXED );
     if (!winios_direct_cursor_on()) return TRUE;
     if (winios_direct_cursor_warp) winios_direct_cursor_warp( x, y );
     else winios_direct_cursor_pos( x, y );
@@ -166,6 +172,10 @@ void winios_drv_post_mouse(int x, int y, unsigned int flags, unsigned int mouse_
      * a dispatch layer that can fail for its own reasons. */
     ios_foreground_if_none( "an injected mouse event" );   /* MADEIRA_INPUT_FOREGROUND */
     NTSTATUS st = server_send_hardware_message( NULL, 0, &input, 0 );
+    if (flags & MOUSEEVENTF_MOVE)
+        __atomic_fetch_add( (flags & MOUSEEVENTF_ABSOLUTE) ? &ios_in_abs : &ios_in_rel, 1, __ATOMIC_RELAXED );
+    if (flags & ~(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)) __atomic_fetch_add( &ios_in_btn, 1, __ATOMIC_RELAXED );
+    if (st) __atomic_fetch_add( &ios_in_bad, 1, __ATOMIC_RELAXED );
     {
         static unsigned cnt;
         if (cnt++ < 40)
@@ -250,6 +260,8 @@ void winios_drv_post_key(unsigned short vk, unsigned int flags)
 
     ios_foreground_if_none( "an injected key" );
     st = server_send_hardware_message( NULL, 0, &input, 0 );
+    __atomic_fetch_add( &ios_in_key, 1, __ATOMIC_RELAXED );
+    if (st) __atomic_fetch_add( &ios_in_bad, 1, __ATOMIC_RELAXED );
     {
         /* ml647: COUNT EVENTS, and never let a cap masquerade as absence. The
          * old "first 40 lines" cap was exhausted by arrow keys early in the
@@ -619,6 +631,7 @@ static void winios_drv_set_cursor( HWND hwnd, HCURSOR cursor )
     void (*cursor_set)( unsigned int, int, int, int, int, const void * ) = winios_cursor_set;
     void (*cursor_show)( int ) = winios_cursor_show;
 
+    ios_in_hidden = !cursor;   /* [input-sum] */
     if (!winios_desktop_mode())
     {
         if (!winios_direct_cursor_on()) return;
@@ -748,6 +761,29 @@ static __thread int winios_thread_shows_dialog;
 int winios_input_wake_thread(void)
 {
     return winios_thread_shows_dialog;
+}
+
+/* move-loop-wake (env.MADEIRA_MOVE_LOOP_WAKE = 1; default off): a click on a game window's frame starts the size/move loop
+ * (defwnd_ios.c sys_command_size_move). In game mode its GetMessage waits without draining the app's input ring, so the button-up
+ * never arrives. The loop marks its thread while it runs, as a thread that shows a dialog is marked; the old mark comes back after.
+ * From BCD 0.1.1024 by thebcd69 (GPL-3.0-only, LICENSE-BCD.md); modified for Madeira 2026-12-23 (own switch, off by default). */
+int winios_move_loop_wake_enter( int *saved )
+{
+    static int on = -1;
+
+    *saved = winios_thread_shows_dialog;
+    if (on < 0)
+    {
+        const char *wake = getenv( "MADEIRA_GAME_INPUT_WAKE" ), *env = getenv( "MADEIRA_MOVE_LOOP_WAKE" );
+        on = env && env[0] == '1' && !env[1] && !(wake && *wake == '0');
+    }
+    if (on) winios_thread_shows_dialog = 1;
+    return on;
+}
+
+void winios_move_loop_wake_leave( int saved )
+{
+    winios_thread_shows_dialog = saved;
 }
 
 static void winios_note_dialog_thread( HWND hwnd, const RECT *visible )
@@ -1096,6 +1132,62 @@ static void ios_tiny_window_poll(void)
     }
 }
 
+/* madeira [report-trace] (log only, per game): env.MADEIRA_REPORT_TRACE = 1; unset or 0: off */
+static int ios_report_trace_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv( "MADEIRA_REPORT_TRACE" ); on = e && e[0] == '1'; }
+    return on;
+}
+
+/* [input-sum] one line after 1, 2, 4, 8, 16 and 32 minutes of a session. No key
+ * is named. The letter keeps Get Help from folding the lines into one (it drops
+ * the numbers when it looks for repeats). */
+struct winios_gamepad;       /* WiniosGamepad.h, included further down */
+extern int winios_gamepad_get_state( int index, struct winios_gamepad *out );
+static void ios_input_sum(void)
+{
+    static long long t0, next, last;
+    static unsigned int part;
+    static int busy;
+    unsigned int pad[8] = {0};   /* struct winios_gamepad: 20 bytes, packet first */
+    char front[300] = "", reader[300] = "", *p;
+    struct timespec ts;
+    long long now;
+    DWORD pid = 0;
+    HWND fg;
+    int on;
+
+    if (!ios_report_trace_on()) return;
+    clock_gettime( CLOCK_MONOTONIC, &ts );
+    now = (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    if (now - __atomic_exchange_n( &last, now, __ATOMIC_RELAXED ) > 15000)   /* a new session */
+    {
+        t0 = next = part = 0;
+        ios_in_abs = ios_in_rel = ios_in_btn = ios_in_key = ios_in_bad = ios_in_warp = ios_in_pad_reads = ios_in_pad_pid = 0;
+    }
+    if (part >= 6 || now < __atomic_load_n( &next, __ATOMIC_RELAXED )) return;
+    if (__atomic_exchange_n( &busy, 1, __ATOMIC_ACQUIRE )) return;
+    if (!t0) { t0 = now; __atomic_store_n( &next, now + 60000, __ATOMIC_RELAXED ); }
+    else if (now >= next && part < 6)
+    {
+        next = t0 + (60000LL << (part + 1));
+        if ((fg = NtUserGetForegroundWindow())) get_window_thread( fg, &pid );
+        winios_drv_process_image( pid, front, sizeof(front) );
+        winios_drv_process_image( ios_in_pad_pid, reader, sizeof(reader) );
+        on = winios_gamepad_get_state( 0, (struct winios_gamepad *)pad );
+        if ((p = strrchr( front, '\\' ))) memmove( front, p + 1, strlen( p ) );
+        if ((p = strrchr( reader, '\\' ))) memmove( reader, p + 1, strlen( p ) );
+        dprintf( 2, "[input-sum] %c: %d s front=%.40s moves abs=%u rel=%u buttons=%u keys=%u refused=%u recentred=%u "
+                 "cursor-hidden=%u pad on=%d changes=%u read=%u by %.40s\n",
+                 'a' + part, (int)((now - t0) / 1000), front[0] ? front : "nothing", ios_in_abs, ios_in_rel, ios_in_btn,
+                 ios_in_key, ios_in_bad, ios_in_warp, ios_in_hidden, on, pad[0], ios_in_pad_reads,
+                 reader[0] ? reader : "nobody" );
+        part++;
+    }
+    __atomic_store_n( &busy, 0, __ATOMIC_RELEASE );
+}
+
 /* pProcessEvents: runs on every message poll of a wine thread (message_ios.c
  * process_driver_events), so a window's own thread gets here right after it
  * was shown. */
@@ -1105,6 +1197,7 @@ static BOOL winios_drv_process_events( DWORD mask )
     if (ios_offscreen_dialog) ios_apply_offscreen_dialog();
     ios_foreground_if_none( "a message poll" );
     ios_tiny_window_poll();
+    ios_input_sum();
     return winios_pProcessEvents ? winios_pProcessEvents( mask ) : FALSE;
 }
 
@@ -3420,6 +3513,7 @@ ULONG_PTR ios_gamepad_query( UINT index, UINT op, void *buffer )
     if (!buffer || index >= 4) return 0;
     if (op == 3) return ios_gamepad_foreground( buffer );   /* NtUserGamepadOp_Foreground */
     if (op == 0 && index == 0) ios_foreground_check();
+    if (op == 0 && index == 0) { ios_in_pad_reads++; ios_in_pad_pid = GetCurrentProcessId(); }   /* [input-sum] */
     if (!winios_gamepad_get_state( index, &pad )) return 0;
 
     switch (op)

@@ -105,7 +105,7 @@ struct GameJoltInstalledGame: Codable, Identifiable, Sendable {
             status = "Unpacking…"
             let title = game.title
             defer { if keep { ItchKeep.undo(target) } }   // (store-update-keep) nothing is there once finish() ran
-            let bytes: Int64 = try await Task.detached(priority: .userInitiated) {
+            let unpacking = Task.detached(priority: .userInitiated) { () throws -> Int64 in
                 if keep { ItchKeep.recover(target) }
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if let unpacked = try ItchArchive.unpackAny(archive, to: target, keepOld: keep) {
@@ -126,7 +126,9 @@ struct GameJoltInstalledGame: Codable, Identifiable, Sendable {
                 try fm.moveItem(at: archive, to: staging.appendingPathComponent(ItchLibrary.safeName(build.filename)))
                 try ItchKeep.replace(target, with: staging, keepOld: keep)
                 return build.size
-            }.value
+            }
+            // A detached task does not hear Cancel on its own.
+            let bytes = try await withTaskCancellationHandler { try await unpacking.value } onCancel: { unpacking.cancel() }
             guard let program = await Task.detached(priority: .utility, operation: { ItchProgram.find(in: target, title: title) }).value else {
                 throw ItchInstallError.noProgram
             }
@@ -137,9 +139,10 @@ struct GameJoltInstalledGame: Codable, Identifiable, Sendable {
                 let kept = await Task.detached(priority: .userInitiated) { ItchKeep.finish(target, installed: old?.installedAt, oldProgram: old?.launchExe) }.value
                 if kept > 0 { ItchLog.event("[gamejolt] kept id=\(id) files=\(kept)") }
             }
+            let previous = installed[id]?.programPath
             installed[id] = record
             writeInstalled()
-            await LibraryModel.shared.upsertGameJolt(title: title, programPath: record.programPath, installBytes: bytes, cover: game.cover)
+            await LibraryModel.shared.upsertGameJolt(title: title, programPath: record.programPath, previous: GameMover.keepsSettings ? previous : nil, installBytes: bytes, cover: game.cover)
             ItchLog.event("[gamejolt] download done id=\(id) bytes=\(bytes)")
         } catch {
             if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {

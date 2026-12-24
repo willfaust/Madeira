@@ -51,8 +51,9 @@ static const char *look(const char *k) { int i; for (i = 0; i < nS; i++) { size_
 #define GetEnvironmentVariableA env_a
 static DWORD env_a(const char *k, char *v, DWORD n) { const char *s; if (!strcmp(k, "MADEIRA_D3D12_CACHE_KEY_SETTINGS")) { if (!g_env[0]) return 0; strcpy(v, g_env); return strlen(v); } s = look(k); if (!s) return 0; strcpy(v, s); return strlen(v); }
 static long long mad_cfg_int_pe(const char *k, long long d) { const char *s = look(k); return s ? atoll(s) : d; }
-static char """ + re.search(r'g_sc_rt\[\d+\]', src)[0] + ';' + func('mad_sc_key_settings_on') + func('mad_env_is_1') + func('mad_sc_key_settings') + r"""
-static const char *key(const char *a, const char *b, const char *c, const char *d, const char *e) { static char out[8][128]; static int at; int nobc = 0, agsrt = 0; char *o = out[at++ & 7];
+static int mad_dxbc_slots_pe(void) { const char *s = look("MADEIRA_D3D12_DXBC_SLOTS"); return (s && s[0] == '1'); }   /* build 236: off unless 1 */
+static char """ + re.search(r'g_sc_rt\[\d+\]', src)[0] + ';' + func('mad_sc_key_settings_on') + func('mad_env_is_1') + func('mad_env_is_0') + func('mad_sc_key_settings') + r"""
+static const char *key(const char *a, const char *b, const char *c, const char *d, const char *e) { static char out[16][128]; static int at; int nobc = 0, agsrt = 0; char *o = out[at++ & 15];
     const char *q[5] = { a, b, c, d, e }; nS = 0; for (int i = 0; i < 5; i++) if (q[i]) S[nS++] = q[i];
     memset(g_sc_rt, 0, sizeof g_sc_rt);
 """ + key + r"""
@@ -64,10 +65,10 @@ int main(int c, char **v) {
     k = key("dxil-dual-source=1", 0, 0, 0, 0); assert(!strcmp(none, k) == !on);
     assert(!strcmp(k, key("MADEIRA_DXIL_DUAL_SOURCE=1", 0, 0, 0, 0)));          /* the same setting, the same cache */
     assert(!strcmp(none, key("MADEIRA_DXIL_DUAL_SOURCE=1", "dxil-dual-source=0", 0, 0, 0)));   /* the cfg line wins, as in the converter */
-    assert(!strcmp(none, key("MADEIRA_MSC_403=1", 0, 0, 0, 0)) == !on); assert(!strcmp(none, key("MADEIRA_D3D12_DXBC_SLOTS=1", 0, 0, 0, 0)) == !on);
+    assert(!strcmp(none, key("MADEIRA_MSC_403=1", 0, 0, 0, 0)) == !on); assert(!strcmp(none, key("MADEIRA_D3D12_DXBC_SLOTS=1", 0, 0, 0, 0)) == !on); assert(!strcmp(none, key("MADEIRA_D3D12_DXBC_SLOTS=0", 0, 0, 0, 0)));
     assert(!strcmp(none, key("ags-rewrite=0", 0, 0, 0, 0)) == !on);
     k = key("dxil-dual-source=1", "MADEIRA_MSC_403=1", "MADEIRA_D3D12_DXBC_SLOTS=1", "ags-rewrite=0", "dxbc-register-spaces=1");   /* all of them fit */
-    if (on) assert(strstr(k, ",ds,m403,slot,ags0"));
+    if (on) assert(strstr(k, ",ds,m403,slot1,ags0"));
     puts("ok"); return 0;
 }
 """

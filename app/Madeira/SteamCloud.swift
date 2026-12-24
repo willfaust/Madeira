@@ -924,6 +924,9 @@ struct SteamCloudPlan: Equatable, Sendable {
 
     static func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
 
+    /// (steam-cloud-record) Off: env.MADEIRA_STEAM_CLOUD_RECORD = 0.
+    static var recordFixes: Bool { MadeiraConfig.flag("MADEIRA_STEAM_CLOUD_RECORD") }
+
     /// Record marks besides a SHA-1. `missing:<sha>`: a save synced here at
     /// <sha> is gone from this device while the cloud still has it, and no
     /// choice was made yet. `deleted:<sha>`: the user chose to leave it gone
@@ -966,8 +969,8 @@ struct SteamCloudPlan: Equatable, Sendable {
                 }
             case .localOnly:
                 // New on this device. A file the cloud once had and no longer has was
-                // deleted elsewhere: it is not sent back.
-                if known == nil, !entry.localSHA.isEmpty { plan.upload.append(entry) }
+                // deleted elsewhere: it is not sent back, unless this device changed it since.
+                if known == nil || Self.recordFixes && known != hex(entry.localSHA), !entry.localSHA.isEmpty { plan.upload.append(entry) }
             }
         }
         return plan

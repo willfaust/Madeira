@@ -109,13 +109,23 @@ class SteamCredentialAuth {
     /// immediately when no confirmation is needed). Cancel the task to stop.
     func pollForTokens() async throws -> (refreshToken: String, accessToken: String, accountName: String) {
         let deadline = Date().addingTimeInterval(5 * 60)
+        var misses = 0
         while Date() < deadline {
             try Task.checkCancellation()
             var pollRequest = CAuthentication_PollAuthSessionStatus_Request()
             pollRequest.clientID = clientID
             pollRequest.requestID = requestIDData
 
-            let responseData = try await SteamAuthAPI.call("PollAuthSessionStatus", body: pollRequest.serialize())
+            let responseData: Data
+            do {
+                responseData = try await SteamAuthAPI.call("PollAuthSessionStatus", body: pollRequest.serialize())
+                misses = 0
+            } catch let error as URLError where error.code != .cancelled && misses < 5 {
+                // One lost request (Madeira was suspended behind the Steam app) does not end the sign-in.
+                misses += 1
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                continue
+            }
             let pollResponse = try CAuthentication_PollAuthSessionStatus_Response.deserialize(from: responseData)
 
             if pollResponse.newClientID != 0 {

@@ -85,6 +85,7 @@ final class ProMotionIntent {
             link = l
             activeMax = want
             displaySyncApplied = false; armedAt = 0; tickStart = 0   // ml2021: per arming
+            autoKick = false; autoKickSettled = false; idleSpans = 0   // promote-kick-auto: per arming
             fputs("[promote] display link armed preferred=\(Int(want))Hz panel_max=\(ProMotionIntent.panelMaxFPS)Hz\n", stderr)
             // ml2020: stderr written before Wine starts is not in the exported log; say it there too
             LogStore.shared.log("[promote] display link armed min=\(Int(lo))Hz preferred=\(Int(want))Hz panel_max=\(ProMotionIntent.panelMaxFPS)Hz")
@@ -99,6 +100,7 @@ final class ProMotionIntent {
 
     /// The intent that belongs to a given pacing mode (0 = none). See the type comment.
     static func maxHz(for mode: Int32) -> Int {
+        if VideoFrames.running > 0 { return panelMaxFPS }                    // video-frames: room for the pictures between, under any cap
         let floor = panelFloor ? min(60, panelMaxFPS) : 0                 // ml2020: see panelFloor
         if mode == 3 { return holdMaximum ? min(60, panelMaxFPS) : floor }   // 30 cap
         if mode == 1 { return holdMaximum ? panelMaxFPS : floor }            // 60 cap
@@ -107,7 +109,10 @@ final class ProMotionIntent {
 
     /// Arms or releases the link for `mode` and publishes the rates to DXMT.
     static func apply(mode: Int32) {
-        let hz = maxHz(for: mode)
+        var hz = maxHz(for: mode)
+        // The game's own env.MADEIRA_PROMOTE line: a session applies its pacing before the env lines are exported.
+        if mode == 1, MadeiraConfig.flag("MADEIRA_APP_ODDS_236"), let v = MadeiraConfig.gameValue("env.MADEIRA_PROMOTE"),
+           !["0", "off", "no", "false"].contains(v.lowercased()) { hz = panelMaxFPS }
         LogStore.shared.log("[promote] pacing mode \(mode): display intent \(hz) Hz (panel max \(panelMaxFPS), hold-maximum \(holdMaximum), floor \(panelFloor))")
         shared.setActive(hz > 0, maxHz: hz)
         madeira_set_display_max_fps(Int32(panelMaxFPS), Int32(hz))
@@ -137,6 +142,31 @@ final class ProMotionIntent {
     private var kickLayer: CALayer?
     private var kickOn = false
     static var kickEnabled: Bool { MadeiraConfig.flag("MADEIRA_PROMOTE_KICK", fallback: false) }
+    /// promote-kick-auto: a link that ticks at 60 Hz beside a game that is shown 8 to 12 times a second for 20 s is the
+    /// panel's idle rate (10 Hz), not a slow game. Then the kick is tried by itself for 10 s and kept only if the game is
+    /// shown clearly more often. Off: MADEIRA_PROMOTE_KICK_AUTO = 0.
+    static var kickAutoAllowed: Bool { MadeiraConfig.flag("MADEIRA_PROMOTE_KICK_AUTO", fallback: true) }
+    private var autoKick = false, autoKickSettled = false
+    private var idleSpans = 0
+    private var idleFPS = 0.0
+
+    private func judgeAutoKick(linkHz: Double, gameFPS: Double) {
+        guard ProMotionIntent.kickAutoAllowed, !ProMotionIntent.kickEnabled, !autoKickSettled else { return }
+        if autoKick {
+            autoKickSettled = true
+            let helped = gameFPS >= idleFPS * 1.5
+            if !helped { autoKick = false }
+            LogStore.shared.log(String(format: "[promote] kick tried: game shown %.1f times a second before, %.1f with it: %@",
+                                       idleFPS, gameFPS, helped ? "kept" : "taken off again, the screen's idle rate is not the reason"))
+            return
+        }
+        idleSpans = linkHz >= 50 && gameFPS >= 8 && gameFPS <= 12 ? idleSpans + 1 : 0
+        if idleSpans >= 2 {
+            autoKick = true
+            idleFPS = gameFPS
+            LogStore.shared.log(String(format: "[promote] the link runs at %.1f Hz but the game is shown %.1f times a second: trying a transaction per tick", linkHz, gameFPS))
+        }
+    }
 
     /// ml2021: env.MADEIRA_DISPLAY_SYNC applied to the game's layer once the session's
     /// environment is exported (the link is armed a few ms BEFORE the game's config lines
@@ -188,13 +218,14 @@ final class ProMotionIntent {
                                        tickCount, span, hz, span * 1000 / Double(max(1, tickCount - 1)), tickMaxGap * 1000,
                                        (sender.targetTimestamp - sender.timestamp) * 1000,
                                        UInt64(dPresents), stallNote))
+            judgeAutoKick(linkHz: hz, gameFPS: Double(dPresents) / span)
             if stalledFor >= 10 && !tickStallLogged {
                 tickStallLogged = true
                 LogStore.shared.log(String(format: "[stall] ml1304 the title has presented nothing for %.1f s while the link still ticks at %.1f Hz; FPS readings from the link are meaningless while this holds", stalledFor, hz))
             }
             tickStart = now; tickCount = 1; tickMaxGap = 0
         }
-        if ProMotionIntent.kickEnabled { kick() }
+        if ProMotionIntent.kickEnabled || autoKick { kick() }
     }
 
     private func kick() {
@@ -208,7 +239,7 @@ final class ProMotionIntent {
             l.opacity = 0.01
             window.layer.addSublayer(l)
             kickLayer = l
-            LogStore.shared.log("[promote] kick layer added (env.MADEIRA_PROMOTE_KICK = 1): a transaction per tick")
+            LogStore.shared.log("[promote] kick layer added (\(ProMotionIntent.kickEnabled ? "env.MADEIRA_PROMOTE_KICK = 1" : "by itself")): a transaction per tick")
         }
         kickOn.toggle()
         CATransaction.begin()

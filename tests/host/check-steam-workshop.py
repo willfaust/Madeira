@@ -84,6 +84,7 @@ import Darwin
 
 enum SteamLog { static func event(_ m: String) {}; static func trace(_ m: @autoclosure () -> String) {} }
 enum ExternalDrives { static var steamLibraries: [String] { [] } }
+enum SteamSignIn { static func flag(_ name: String, default fallback: Bool) -> Bool { fallback } }
 enum MadeiraConfig { static func get(_ key: String) -> String? { nil } }
 
 var failures = 0
