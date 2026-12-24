@@ -392,7 +392,7 @@ extern "C" int madeira_ags_rewrite(const void *bc, size_t len, void **out, size_
     bool magic = false;
     for (uint32_t i = 0; i < nparts; i++) {
         uint32_t off = rd32(d + 32 + 4 * i);
-        if (off + 8 > len) return 0;
+        if (off + 8ull > len) return 0;   /* ml-erE218: 64-bit sum; off near 4 GB wrapped the 32-bit one and passed */
         uint32_t sz = rd32(d + off + 4);
         if (off + 8ull + sz > len) return 0;
         if (!memcmp(d + off, "DXIL", 4)) { dxil = d + off + 8; dxil_size = sz; }
@@ -486,5 +486,142 @@ extern "C" int madeira_ags_rewrite(const void *bc, size_t len, void **out, size_
     *out = o; *out_len = total;
     if (n_used) snprintf(note_buf, note_cap, "rewrote %u AGS 64-bit atomic(s); %u read the old value (Metal cannot return it)", n, n_used);
     else say(note, "rewrote %s%u AGS 64-bit atomic(s)", "", n);
+    return 1;
+}
+
+/* d3d12-wavesize (Dec 18 2026, TEKKEN 8 on build 212): Apple's converter
+ * refuses some compute shaders that carry an HLSL [WaveSize] attribute with
+ * IRErrorCodeUnsupportedWaveSize (code 6), so the pipeline is never made.
+ * An Apple GPU always runs 32-wide SIMD groups, and madeira-d3d12 reports
+ * WaveLaneCountMin = Max = 32 (OPTIONS1), so a shader whose WaveSize allows 32
+ * runs exactly as written without the attribute. This pass removes the tag
+ * from dx.entryPoints (kDxilWaveSizeTag 11, SM 6.6; kDxilRangedWaveSizeTag 23,
+ * SM 6.8) and resets PSV0's expected wave lane counts to "any". A WaveSize
+ * that does not allow 32 is left alone (the shader would compute wrong
+ * results 32-wide); the note says what it asked for.
+ * Only called after the converter has already refused a shader with code 6
+ * and env MADEIRA_D3D12_WAVESIZE_FIX = 1, so no other shader is touched.
+ * Returns 1 + malloc'd container, 0 when no WaveSize tag was found, -1 when it
+ * was found but not removed or the module could not be read (note says why). */
+extern "C" int madeira_wavesize_rewrite(const void *bc, size_t len, unsigned simd, void **out, size_t *out_len,
+                                        char *note_buf, size_t note_cap)
+{
+    constexpr uint64_t kWaveSizeTag = 11, kRangedWaveSizeTag = 23;
+    note_t note{note_buf, note_cap};
+    const uint8_t *d = (const uint8_t *)bc;
+    *out = nullptr; *out_len = 0;
+    if (note_buf && note_cap) note_buf[0] = 0;
+    if (len < 32 || memcmp(d, "DXBC", 4)) { say(note, "not a DXIL container%s"); return 0; }
+    uint32_t nparts = rd32(d + 28);
+    if (32 + 4ull * nparts > len) return 0;
+    const uint8_t *dxil = nullptr; uint32_t dxil_size = 0;
+    for (uint32_t i = 0; i < nparts; i++) {
+        uint32_t off = rd32(d + 32 + 4 * i);
+        if (off + 8ull > len) return 0;
+        uint32_t sz = rd32(d + off + 4);
+        if (off + 8ull + sz > len) return 0;
+        if (!memcmp(d + off, "DXIL", 4)) { dxil = d + off + 8; dxil_size = sz; }
+    }
+    if (!dxil || dxil_size < 24) { say(note, "no DXIL part%s"); return 0; }
+    uint32_t bc_off = rd32(dxil + 16), bc_size = rd32(dxil + 20);
+    if (8ull + bc_off + bc_size > dxil_size) return 0;
+
+    LLVMContext ctx;
+    ctx.setOpaquePointers(false);   /* DXIL is typed-pointer IR; keep it that way on the way out */
+    auto mb = MemoryBuffer::getMemBuffer(StringRef((const char *)dxil + 8 + bc_off, bc_size), "dxil", false);
+    auto mod = parseBitcodeFile(mb->getMemBufferRef(), ctx);
+    if (!mod) {
+        std::string err = toString(mod.takeError());
+        say(note, "bitcode reader: %s", err.c_str());
+        return -1;
+    }
+    NamedMDNode *eps = (*mod)->getNamedMetadata("dx.entryPoints");
+    if (!eps) { say(note, "no dx.entryPoints%s"); return 0; }
+    unsigned removed = 0, kept = 0, asked_min = 0, asked_max = 0;
+    for (unsigned e = 0; e < eps->getNumOperands(); e++) {
+        MDNode *ep = eps->getOperand(e);
+        if (!ep || ep->getNumOperands() < 5) continue;
+        auto *props = dyn_cast_or_null<MDTuple>(ep->getOperand(4).get());
+        if (!props) continue;
+        SmallVector<Metadata *, 16> keep;
+        bool changed = false;
+        for (unsigned i = 0; i + 1 < props->getNumOperands(); i += 2) {
+            bool ok = true;
+            uint64_t tag = md_int(props->getOperand(i), &ok);
+            if (ok && (tag == kWaveSizeTag || tag == kRangedWaveSizeTag)) {
+                /* value: an i32, or a tuple {min[, max[, preferred]]} (max 0 = min only) */
+                uint64_t mn = 0, mx = 0;
+                const MDOperand &v = props->getOperand(i + 1);
+                if (auto *t = dyn_cast_or_null<MDTuple>(v.get())) {
+                    if (t->getNumOperands() > 0) mn = md_int(t->getOperand(0), &ok);
+                    if (t->getNumOperands() > 1) mx = md_int(t->getOperand(1), &ok);
+                } else {
+                    mn = md_int(v, &ok);
+                }
+                if (!mx) mx = mn;
+                asked_min = (unsigned)mn; asked_max = (unsigned)mx;
+                if (ok && mn && mn <= simd && simd <= mx) { changed = true; removed++; continue; }
+                kept++;
+            }
+            keep.push_back(props->getOperand(i).get());
+            keep.push_back(props->getOperand(i + 1).get());
+        }
+        if (changed) ep->replaceOperandWith(4, keep.empty() ? nullptr : MDTuple::get(ctx, keep));
+    }
+    if (!removed && !kept) { say(note, "no WaveSize tag found%s"); return 0; }
+    if (!removed) {
+        if (note_buf && note_cap)
+            snprintf(note_buf, note_cap, "shader asks WaveSize %u..%u, Apple GPUs run %u-wide: left as is",
+                     asked_min, asked_max, simd);
+        return -1;
+    }
+
+    SmallVector<char, 0> nb;
+    { raw_svector_ostream os(nb); WriteBitcodeToFile(**mod, os); }
+    while (nb.size() & 3) nb.push_back(0);
+
+    /* Same container rebuild as the AGS pass: new DXIL part, PSV0 wave lane
+     * counts reset, HASH and the debug/statistics copies (ILDB, STAT) dropped. */
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> parts;
+    for (uint32_t i = 0; i < nparts; i++) {
+        uint32_t off = rd32(d + 32 + 4 * i), sz = rd32(d + off + 4);
+        uint32_t cc; memcpy(&cc, d + off, 4);
+        std::vector<uint8_t> p(d + off + 8, d + off + 8 + sz);
+        if (!memcmp(&cc, "HASH", 4) || !memcmp(&cc, "ILDB", 4) || !memcmp(&cc, "STAT", 4)) continue;
+        if (!memcmp(&cc, "DXIL", 4)) {
+            std::vector<uint8_t> q(24 + nb.size());
+            memcpy(q.data(), p.data(), 16);
+            wr32(q.data() + 4, (uint32_t)(q.size() / 4));
+            wr32(q.data() + 16, 16);
+            wr32(q.data() + 20, (uint32_t)nb.size());
+            memcpy(q.data() + 24, nb.data(), nb.size());
+            p.swap(q);
+        } else if (!memcmp(&cc, "PSV0", 4) && p.size() >= 4 + 24 && rd32(p.data()) >= 24) {
+            /* PSVRuntimeInfo0: 16-byte stage union, then Minimum/MaximumExpectedWaveLaneCount */
+            wr32(p.data() + 4 + 16, 0);
+            wr32(p.data() + 4 + 20, 0xffffffffu);
+        }
+        parts.push_back({cc, std::move(p)});
+    }
+    size_t total = 32 + 4 * parts.size();
+    for (auto &p : parts) total += 8 + p.second.size();
+    uint8_t *o = (uint8_t *)malloc(total);
+    if (!o) return -1;
+    memcpy(o, d, 24);
+    memset(o + 4, 0, 16);                     /* digest: the converter does not check it */
+    wr32(o + 24, (uint32_t)total);
+    wr32(o + 28, (uint32_t)parts.size());
+    size_t w = 32 + 4 * parts.size();
+    for (size_t i = 0; i < parts.size(); i++) {
+        wr32(o + 32 + 4 * i, (uint32_t)w);
+        memcpy(o + w, &parts[i].first, 4);
+        wr32(o + w + 4, (uint32_t)parts[i].second.size());
+        memcpy(o + w + 8, parts[i].second.data(), parts[i].second.size());
+        w += 8 + parts[i].second.size();
+    }
+    *out = o; *out_len = total;
+    if (note_buf && note_cap)
+        snprintf(note_buf, note_cap, "removed WaveSize %u..%u (Apple GPUs run %u-wide)%s", asked_min, asked_max, simd,
+                 kept ? "; another entry kept its WaveSize" : "");
     return 1;
 }
