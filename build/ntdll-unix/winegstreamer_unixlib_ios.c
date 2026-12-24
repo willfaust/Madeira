@@ -59,11 +59,12 @@
  * wg_parser_apple_ios.c) for the Media Foundation source; MADEIRA_WG_VIDEO=0
  * restores the MP3/WAV-only parser.
  *
- * wg_transform_create also REFUSES anything that is not a WMA family stream.
- * winegstreamer's other transforms (aac, h264, wmv, the resampler, the colour
- * converter) are real GStreamer pipelines with no libavcodec replacement here,
- * and a transform that accepts an H.264 stream and then emits nothing is worse
- * for the caller than one that never opened.
+ * wg_transform_create also REFUSES anything that is not a WMA family stream,
+ * H.264 / AAC (wg_transform_avc_ios.c) or Windows Media video
+ * (wg_transform_wmv_ios.c).  winegstreamer's other transforms are real
+ * GStreamer pipelines with no replacement here, and a transform that accepts a
+ * stream and then emits nothing is worse for the caller than one that never
+ * opened.
  *
  * DECODING
  * --------
@@ -506,6 +507,11 @@ static int wma_diag_on( void )
 
 static unsigned int wma_av_log_count;
 
+/* The WMV transform's decoders (wg_transform_wmv_ios.c) are the wg_parser
+ * core's, opened with this instead of MAV_DECODER_MARKER. */
+static const char wmv_decoder_marker;
+#define WMV_DECODER_MARKER ((void *)&wmv_decoder_marker)
+
 /* ml1980: the same callback serves the wg_parser core, whose demuxer and
  * decoder contexts are told apart by their class (the demuxer / its I/O) or
  * by the marker the core leaves in AVCodecContext.opaque, so a parser
@@ -520,6 +526,9 @@ static const char *av_log_owner( void *avcl )
     if (!strcmp( cls->class_name, "AVCodecContext" )
         && ((AVCodecContext *)avcl)->opaque == MAV_DECODER_MARKER)
         return "[wg-parser] av:";
+    if (!strcmp( cls->class_name, "AVCodecContext" )
+        && ((AVCodecContext *)avcl)->opaque == WMV_DECODER_MARKER)
+        return "[wmv] av:";
     return "[wma] av:";
 }
 
@@ -1607,6 +1616,9 @@ static void report_failures( struct wma_transform *transform )
 /* MADEIRA avc-transform: H.264 / AAC on VideoToolbox / AudioToolbox
  * (MADEIRA_WG_AVC_TRANSFORM=0 turns it off). */
 #include "wg_transform_avc_ios.c"
+/* MADEIRA wmv-transform: WMV1/2/3, WMVA and WVC1 on libavcodec
+ * (MADEIRA_WG_WMV_TRANSFORM=0 turns it off). */
+#include "wg_transform_wmv_ios.c"
 
 /***********************************************************************
  *           wg_transform_create
@@ -1625,11 +1637,11 @@ static NTSTATUS transform_create( struct wg_transform_create_params *params )
     params->transform = 0;
 
     if (avc_wants( params )) return avc_transform_create( params );
+    if (wmv_wants( params )) return wmv_create( params );
 
     if (!in || !out)
     {
-        /* Video, or a malformed block: winegstreamer's other transforms live
-         * here too and this port has no replacement for them. */
+        /* A malformed block, or an input or output no transform here takes. */
         return STATUS_NOT_SUPPORTED;
     }
 
@@ -1800,6 +1812,7 @@ static NTSTATUS transform_destroy( wg_transform_t handle )
     struct avc_transform *avc = avc_get( handle );
 
     if (avc) return avc_transform_destroy( avc );
+    if (get_wmv_transform( handle )) return wmv_destroy( handle );
     if (!transform) return STATUS_INVALID_HANDLE;
 
     pthread_mutex_lock( &transform->lock );
@@ -1840,6 +1853,7 @@ static NTSTATUS transform_push_data( wg_transform_t handle, struct wg_sample *sa
     NTSTATUS status;
 
     if (avc && sample) return avc_transform_push( avc, sample, data, result );
+    if (get_wmv_transform( handle )) return wmv_push_data( handle, sample, data, result );
     if (!transform || !sample) return STATUS_INVALID_HANDLE;
     /* No fake success: bytes with nowhere to read
      * them from is a caller bug, and quietly accepting them would look like a
@@ -1913,6 +1927,7 @@ static NTSTATUS transform_read_data( wg_transform_t handle, struct wg_sample *sa
     size_t avail, copy, frames;
 
     if (avc && sample) return avc_transform_read( avc, sample, data, result );
+    if (get_wmv_transform( handle )) return wmv_read_data( handle, sample, data, result );
     if (!transform || !sample) return STATUS_INVALID_HANDLE;
     /* Consuming PCM into a buffer that does not exist would lose it silently. */
     if (sample->max_size && !data) return STATUS_INVALID_PARAMETER;
@@ -1981,6 +1996,7 @@ static NTSTATUS transform_get_output_type( wg_transform_t handle, struct wg_medi
     UINT32 size;
 
     if (avc) return avc_transform_get_output_type( avc, type );
+    if (get_wmv_transform( handle )) return wmv_get_output_type( handle, type );
     if (!transform) return STATUS_INVALID_HANDLE;
 
     pthread_mutex_lock( &transform->lock );
@@ -2011,6 +2027,7 @@ static NTSTATUS transform_set_output_type( wg_transform_t handle, const struct w
     UINT tag;
 
     if (avc_get( handle )) return avc_transform_set_output_type( avc_get( handle ), type );
+    if (get_wmv_transform( handle )) return wmv_set_output_type( handle, type );
     if (!transform) return STATUS_INVALID_HANDLE;
     if (!out) return STATUS_NOT_SUPPORTED;
 
@@ -2117,6 +2134,8 @@ static NTSTATUS wma_transform_get_status( void *args )
 
     if (avc_get( params->transform ))
         return avc_transform_get_status( avc_get( params->transform ), &params->accepts_input );
+    if (get_wmv_transform( params->transform ))
+        return wmv_get_status( params->transform, &params->accepts_input );
     if (!transform) return STATUS_INVALID_HANDLE;
     pthread_mutex_lock( &transform->lock );
     params->accepts_input = (transform->pcm_len == transform->pcm_pos);
@@ -2130,6 +2149,7 @@ static NTSTATUS wma_transform_drain( void *args )
     NTSTATUS status;
 
     if (avc_get( *(wg_transform_t *)args )) return avc_transform_drain( avc_get( *(wg_transform_t *)args ) );
+    if (get_wmv_transform( *(wg_transform_t *)args )) return wmv_drain( *(wg_transform_t *)args );
     if (!transform) return STATUS_INVALID_HANDLE;
     pthread_mutex_lock( &transform->lock );
     WMA_LOG( "drain: transform=%p after %u packets\n", transform, transform->packet_count );
@@ -2160,6 +2180,7 @@ static NTSTATUS wma_transform_flush( void *args )
     struct wma_transform *transform = get_transform( *(wg_transform_t *)args );
 
     if (avc_get( *(wg_transform_t *)args )) return avc_transform_flush( avc_get( *(wg_transform_t *)args ) );
+    if (get_wmv_transform( *(wg_transform_t *)args )) return wmv_flush( *(wg_transform_t *)args );
     if (!transform) return STATUS_INVALID_HANDLE;
     pthread_mutex_lock( &transform->lock );
     report_failures( transform );

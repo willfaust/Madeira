@@ -2,7 +2,7 @@
 
 Upstream Wine implements the unix side of `winegstreamer.dll` with GStreamer,
 which does not exist on iOS. Without it `winegstreamer.dll` cannot load, and
-three things that Windows programs use every day have no decoder:
+these things that Windows programs use every day have no decoder:
 
 - the Windows WMA decoder MFT/DMO (`CLSID_CWMADecMediaObject` in `wmadmod.dll`,
   which forwards to `CLSID_wg_wma_decoder` in winegstreamer). FAudio asks COM
@@ -10,7 +10,16 @@ three things that Windows programs use every day have no decoder:
   mixer as PCM, which sounds like loud static;
 - quartz's MPEG-I and "GStreamer" splitters (DirectShow MP3/WAV playback);
 - Media Foundation's fallback media source (MP4/MOV video through the source
-  resolver).
+  resolver);
+- the Windows Media Format reader (`wm_reader.c` behind `wmvcore`'s
+  `WMCreateSyncReader`, and DirectShow's WM ASF Reader on top of it), which
+  plays WMV/WMA (ASF) files;
+- the WMVideo Decoder DMO and MFT (`CLSID_CWMVDecMediaObject`, Wine's
+  `wmv_decoder_create()` in `dlls/winegstreamer/video_decoder.c`), which a
+  DirectShow graph or a Media Foundation pipeline uses to decode compressed
+  Windows Media video. Sabbat of the Witch's `krmovie.dll` reads compressed
+  WMV3 samples from `IWMSyncReader` and decodes them with it; without it the
+  DMO could not even be created and the cutscenes were a white screen.
 
 This port supplies that unix side in `libntdll_unix.a`, bound by name in
 `load_builtin_unixlib()` (`build/ntdll-unix/virtual_ios.c`).
@@ -18,16 +27,19 @@ This port supplies that unix side in `libntdll_unix.a`, bound by name in
 **32-bit (WoW64) and 64-bit (ARM64EC) processes both get it.** The ARM64EC
 farm ships `winegstreamer.dll` and `wmadmod.dll`, so an x64 program's xWMA
 voices (XAudio2/FAudio's WMA decoder DMO) decode instead of playing silence.
-A 64-bit process gets the WMA transform only: its `wg_parser` (quartz / Media
-Foundation source) is refused as before unless `MADEIRA_WG_64BIT=1`.
+A 64-bit process gets the transforms only (WMA, WMV, H.264 and AAC): its
+`wg_parser` (quartz / Media Foundation source) is refused as before unless
+`MADEIRA_WG_64BIT=1`.
 `MADEIRA_WG_64BIT=0` gives 64-bit processes the generic stub table again.
 
 ## Pieces
 
 | File | What it is |
 |---|---|
-| `build/ntdll-unix/winegstreamer_unixlib_ios.c` | Both unix call tables (entry for entry with `dlls/winegstreamer/unixlib.h`), the wow64 thunks, and the `wg_transform` subset `wma_decoder.c` uses, on libavcodec: WMA v1/v2/Pro/Lossless and XMA1/2 only. Other transforms (AAC, H.264, WMV, resampler, colour converter) are refused at create, and `wg_muxer` returns `STATUS_NOT_IMPLEMENTED`. |
-| `build/ntdll-unix/wg_parser_av_ios.c` | The `wg_parser` core, `#include`d by the file above: the PE read thread's pull protocol as an AVIOContext, libavformat demux (mp3, wav, mov), MPEG audio / PCM decode through libavcodec + libswresample, a packet queue with back-pressure, B-frame reordering, keyframe seek with exact trim, and conversion to the formats `quartz_parser.c` / `media_source.c` ask for. |
+| `build/ntdll-unix/winegstreamer_unixlib_ios.c` | Both unix call tables (entry for entry with `dlls/winegstreamer/unixlib.h`), the wow64 thunks, and the `wg_transform` subset `wma_decoder.c` uses, on libavcodec: WMA v1/v2/Pro/Lossless and XMA1/2. The two files below add the video decoders and AAC; other transforms are refused at create, and `wg_muxer` returns `STATUS_NOT_IMPLEMENTED`. (Wine's resampler, colour converter and video processor no longer come through here: since Wine 11.22 they are PE code in `resampledmo.dll`, `colorcnv.dll` and `msvproc.dll`.) |
+| `build/ntdll-unix/wg_transform_avc_ios.c` | `#include`d by the file above: the H.264 and AAC decoder transforms, on VideoToolbox and AudioToolbox. |
+| `build/ntdll-unix/wg_transform_wmv_ios.c` | Likewise: the WMV decoder transform behind the WMVideo Decoder DMO/MFT (WMV1, WMV2, WMV3, WMVA, WVC1), on libavcodec; see below. |
+| `build/ntdll-unix/wg_parser_av_ios.c` | The `wg_parser` core, `#include`d by the file above: the PE read thread's pull protocol as an AVIOContext, libavformat demux (mp3, wav, mov; asf, mpeg, mpegvideo), MPEG audio / PCM / WMA decode through libavcodec + libswresample, Windows Media, MS-MPEG4 and MPEG-1/2 video decoded in software by libavcodec (soft-video), a packet queue with back-pressure, B-frame reordering, keyframe seek with exact trim, and conversion (`mav_convert_picture`, which the WMV transform uses too) to the formats `quartz_parser.c`, `media_source.c` and `wm_reader.c` ask for: NV12, I420, YV12, YUY2, UYVY, YVYU, BGRx, BGRA, RGBA, 24-bit BGR (the WM reader's default, bottom-up), RGB565 and RGB555. |
 | `build/ntdll-unix/wg_parser_apple_ios.c` | H.264/HEVC on VideoToolbox (NV12 out) and AAC on an AudioToolbox AudioConverter (float PCM out). Its own translation unit with no Wine or FFmpeg header. |
 | `build/ntdll-unix/wg_parser_backend_ios.h` | The contract between the core and a decoder backend; plain C types only, so the host test can supply stub backends. |
 | `build/ffmpeg/build.sh` | FFmpeg 7.1.5, pinned by SHA-256, LGPL-only configuration. |
@@ -35,6 +47,38 @@ Foundation source) is refused as before unless `MADEIRA_WG_64BIT=1`.
 FFmpeg is built with no H.264, HEVC or AAC decoder or parser: those streams go
 to the platform decoders. See `THIRD-PARTY-NOTICES.md` for the exact component
 list and its licence.
+
+**The WM reader's files (ASF).** The streams of an ASF are described to
+`wm_reader.c` by their own `wg_format` codec formats: WMV1/WMV2/WMV3/WMVA/WVC1
+video, and WMA audio with its version, block alignment and codec data, so a
+game that reads the file's profile through `IWMProfile` sees the real stream
+types. MS-MPEG4 has no `wg_format`, and its decoded format stands in.
+
+**The WMV decoder (`wg_transform`).** `video_decoder.c` probes a WMV3
+1920x1080 to I420 transform without codec private data when the DMO is
+created (`check_video_transform_support`), and libavcodec cannot open `wmv3`
+or `vc1` without it. So a create whose input type has no codec private data
+succeeds with the decoder closed and logs `[decoder not open: ...]`; frames
+pushed into such a transform are dropped and logged. A sequence header that
+libavcodec refuses refuses the create. As in upstream's GStreamer
+`wg_transform.c`, `push_data` only queues the compressed frame (at most
+`input_queue_length` + 1, then `MF_E_NOTACCEPTING`) and `read_data` decodes
+until a picture comes out. Nothing ready is `MF_E_TRANSFORM_NEED_MORE_INPUT`,
+which the DMO turns into `S_FALSE`. A picture is never split, so
+`WG_SAMPLE_FLAG_INCOMPLETE` (on which Wine's DMO wrapper calls
+`ProcessOutput` again) is never set. Output formats: NV12, YV12, I420/IYUV,
+YUY2, UYVY, YVYU, RGB32, ARGB32, ABGR32, RGB24, RGB565 and RGB555, top-down
+or bottom-up. The frame is laid out as upstream's does it (4-byte aligned
+rows, NV12 at 2) with `MFVideoFlag_BottomUpLinearRep` saying which way up, or
+at the stride of the caller's 2D buffer, whose sign then says it. An aperture
+smaller than the frame is where the picture goes. A picture is not scaled: a
+different size is cropped or padded with black, unless the caller allowed a
+format change (WMV callers never do). Each picture is a sync point and keeps
+the time and duration of the sample it was coded in, flagged
+`WG_SAMPLE_FLAG_PRESERVE_TIMESTAMPS`. Limits: WMV3 and VC-1 are checked by
+codec-id plumbing only, because FFmpeg cannot encode them. The DMO never
+drains, so a picture the decoder holds back (WMV3 with B-frames) is lost at
+the end of a stream, as with GStreamer.
 
 **One demuxer, several readers: back-pressure.** Each stream is read on its
 own thread by quartz and Media Foundation; a packet read for another stream
@@ -63,15 +107,21 @@ Environment variables (`env.NAME = value` in `madeira.cfg`):
 
 | Variable | Default | Effect |
 |---|---|---|
-| `MADEIRA_WG_64BIT` | WMA only | `0`: 64-bit processes get the stub table again; `1`: their `wg_parser` too (see above). |
+| `MADEIRA_WG_64BIT` | transforms only | `0`: 64-bit processes get the stub table again; `1`: their `wg_parser` too (see above). |
 | `MADEIRA_WG_PARSER` | on | `0`: `wg_parser_create` returns `STATUS_NOT_IMPLEMENTED` again, as before this series; quartz and the MF source then fail the way they did. The WMA decoder is unaffected. |
-| `MADEIRA_WG_VIDEO` | on | `0`: MP3/WAV only; an MP4/MOV is refused at connect. |
+| `MADEIRA_WG_VIDEO` | on | `0`: MP3/WAV only; an MP4/MOV or an ASF/MPEG file is refused at connect. |
+| `MADEIRA_WG_SOFT_VIDEO` | on | `0`: ASF (WMV/WMA) and MPEG-1/2 files are refused at connect. |
+| `MADEIRA_WG_WMV_TRANSFORM` | on | `0`: every video `wg_transform` but H.264's is refused at create again, so the WMVideo Decoder DMO/MFT cannot be created, as before. Read once per process. WMA is unaffected. |
 | `MADEIRA_WG_VIDEO_FORMAT` | `nv12` | Native format a video stream reports: `nv12`, `i420`, `yv12`, `yuy2`, `rgb32`, `argb32` or `abgr32`. |
 | `MADEIRA_WMA_SEARCH` | on | `0`: keep the WMA v1/v2 decoder at the bit rate and flags it opened with; no search over other candidates when a bit-reservoir stream fails. A packet that fails is concealed with silence of its length and the next one is decoded as usual. (An xWMA stream still opens at the rate libavformat's xWMA table normalises to.) |
 | `MADEIRA_WMA_DUMP` | off | Set: write each WMA decoder's input to `wma-dump-<n>.bin` in the Documents folder, for reproducing a decode failure on a host. |
 
-Log tags: `[wma]` for the decoder, `[wg-parser]` for the parser; both are
-rate-limited per process (`MADEIRA_DIAG=1` lifts the `[wma]` cap).
+Log tags: `[wma]` for the WMA decoder, `[wmv]` for the WMV decoder (one line
+per create and per destroy, refusals with their reason), `[wg-parser]` for the
+parser. All are rate-limited per process (`MADEIRA_DIAG=1` lifts the `[wma]`
+and `[wmv]` caps). Each parser stream logs `stream N: first picture delivered`
+(or `first audio buffer delivered`) once, so a log shows whether any sample
+was ever asked for.
 
 ## Tests
 
@@ -83,6 +133,23 @@ rate-limited per process (`MADEIRA_DIAG=1` lifts the `[wma]` cap).
   (a slow video reader loses nothing, while the same build without
   back-pressure drops pictures; an unread stream holds the other reader once;
   one thread reading both never waits; disconnect wakes a waiting reader).
+- `tests/host/check-wg-parser-asf.py` (Linux): synthesises WMV7, WMV8 and
+  MS-MPEG4 v3 files with WMA2 audio and checks, against an independent
+  libavcodec decode, every picture bit-exact, the WM reader's way of reading,
+  every format after a keyframe seek, a WMV3 stream of garbage, and the
+  back-pressure cases on the software decoder. WMV9/VC-1 streams are not
+  covered: FFmpeg cannot encode them.
+- `tests/host/check-wmv-transform.py` (Linux or macOS, needs a configured
+  Wine tree): source checks on the transform entries, the switch, and the
+  facts of the Wine pin the transform relies on. Then it compiles the
+  production file under ASan/UBSan and drives WMV7 and WMV8 streams through
+  both call tables: every picture bit-exact against libavcodec, every output
+  format in both orientations at the default layout and at a 2D buffer's
+  stride of either sign, apertures, timestamps, the queue limit, drain,
+  flush, `set_output_type`, Wine's DMO-wrapper loop, two threads, refusals,
+  the wow64 thunks, WMA through the same entries, and
+  `MADEIRA_WG_WMV_TRANSFORM=0`. WMV3/WVC1/WMVA are covered by codec-id
+  plumbing only.
 - `tests/host/check-wma-decoder.py` (Linux or macOS, needs a configured
   Wine tree for the generated headers): compiles the production
   `winegstreamer_unixlib_ios.c` under ASan/UBSan against a host FFmpeg built
