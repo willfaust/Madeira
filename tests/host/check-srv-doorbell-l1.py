@@ -54,6 +54,7 @@ probe_harness = r'''
 #include "madeira_cfg.h"
 
 typedef int semaphore_t;
+typedef unsigned int mach_port_t;
 static semaphore_t ios_srv_wake_sem = 0;
 #define semaphore_signal(s) ((void)(s))
 ''' + wake + r'''
@@ -176,6 +177,7 @@ static int sem_timedwait( sem_t *s, const struct timespec *limit )
 }
 
 typedef int semaphore_t;
+typedef unsigned int mach_port_t;
 static sem_t real_sem;
 static semaphore_t ios_srv_wake_sem = 0;
 #define semaphore_signal(s) sem_post(&real_sem)

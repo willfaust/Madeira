@@ -76,6 +76,6 @@ int main(void){
   subprocess.run([str(exe)],check=True)
 print('PASS real driver entry keeps default failure and opt-in native result')
 project=(root/'app/Madeira.xcodeproj/project.pbxproj').read_text()
-assert project.count('"OTHER_LDFLAGS[sdk=iphoneos*]" = ("$(inherited)", "$(MADEIRA_VULKAN_LDFLAGS)");')==2
+assert project.count('"OTHER_LDFLAGS[sdk=iphoneos*]" = ("$(inherited)", "-framework", "MetalFX", "$(MADEIRA_VULKAN_LDFLAGS)");')==2   # MetalFX: device builds only (pull request 653)
 assert 'libmadeira_vulkan.a in Frameworks' not in project
 print('PASS no unconditional Vulkan archive dependency in app project')
