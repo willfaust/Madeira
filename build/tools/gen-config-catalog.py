@@ -1238,6 +1238,9 @@ OVERLAY = {
     "eco": { "note": 'Runs guest threads at a lower iOS QoS class so the system favours efficiency and saves power; can cost speed. Class chosen by eco-qos.',"title": "Eco scheduling"},
     "eco-qos": {"title": "Eco QoS class", "kind": "choice", "note": "The QoS class guest threads run at while eco is on.",
                 "choices": [("", "Utility (default)"), ("background", "Background"), ("initiated", "User initiated")]},
+    "env.MADEIRA_WG_VIDEO_AHEAD": {"title": "Media: decode video ahead (32-bit programs)",
+                "note": "0 decodes a movie's video on the thread that asks for it, as before; by default each video stream "
+                        "decodes ahead on a thread of its own, so the audio is not held up behind a picture."},
     "env.MADEIRA_WG_COMPRESSED": {"title": "Media: compressed WMV/WMA samples (32-bit programs)",
                 "note": "0 refuses the WM reader's compressed samples of an ASF again; by default an application that "
                         "decodes them itself (KiriKiri's movie plugin, through the WMV/WMA decoder DMOs) gets the file's packets."},
