@@ -1,16 +1,16 @@
 [submodule "FEX"]
 	path = FEX
-	url = https://github.com/willfaust/FEX.git
-	branch = ios-port-2607
+	url = https://github.com/camhoc/FEX.git
+	branch = madeira-0.2.233
 [submodule "wine"]
 	path = wine
-	url = https://github.com/willfaust/wine.git
-	branch = madeira-lgpl
+	url = https://github.com/camhoc/wine.git
+	branch = madeira-0.2.233
 [submodule "dxmt"]
 	path = dxmt
-	url = https://github.com/willfaust/dxmt.git
-	branch = ios-port
+	url = https://github.com/camhoc/dxmt.git
+	branch = madeira-0.2.233
 [submodule "madeira-dock"]
 	path = madeira-dock
-	url = https://github.com/willfaust/madeira-dock.git
-	branch = main
+	url = https://github.com/camhoc/madeira-dock.git
+	branch = madeira-0.2.233
