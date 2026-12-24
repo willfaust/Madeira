@@ -537,7 +537,9 @@ struct EAEntrySection: View {
                 if !record.contentID.isEmpty { LabeledContent("Content ID", value: record.contentID) }
             }
             LabeledContent("Offer ID", value: id)
-            if entry.showsEngineChoice, record != nil {
+            if LibraryEntry.engineChoiceOn {
+                if entry.showsEngineChoice, record != nil { EngineChoiceRows(entry: $entry, padID: "ea-engine") }   // (engine-choice)
+            } else if entry.showsEngineChoice, record != nil {
                 // Local test build: an EA game under Wine Linux (ContentView.startWineLinuxEAEntry).
                 Picker("Engine", selection: Binding(get: { entry.engine ?? "ios" },
                                                     set: { entry.engine = $0 == "ios" ? nil : $0 })) {

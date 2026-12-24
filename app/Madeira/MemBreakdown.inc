@@ -10,6 +10,8 @@
  * 256 MB since the last dump, or first passes 70 %, 85 % and 95 % of the limit (footprint + remaining),
  * it prints one [mem-bd] summary line (internal, compressed, iokit-mapped, purgeable, graphics/media
  * ledgers) and one [mem-bd] line per VM tag (top 12 by dirty+compressed), from vm_region_recurse_64.
+ * mem-bd-2 (Dec 23 2026, memory-lists-2): also the 8 fullest 1 GB address windows, so the JIT pool, the game's own
+ * memory and the driver's can be told apart late in a run; pages of mapped files (the swap file) are counted apart.
  * At most 40 dumps per run. Read-only: it never maps, frees or changes memory. */
 #include <mach/mach.h>
 #include <mach/vm_statistics.h>
@@ -45,7 +47,7 @@ static void mem_bd_dump(const task_vm_info_data_t *vmi, mach_msg_type_number_t c
     double limit = 0;
     if (cnt >= TASK_VM_INFO_REV4_COUNT) limit = ((double)vmi->phys_footprint + (double)vmi->limit_bytes_remaining) / MB;
     fprintf(stderr, "[mem-bd] #%u %s: footprint %.0f MB of %.0f | internal %.0f compressed %.0f external %.0f "
-            "purgeable-nonvol %.0f graphics %.0f (+%.0f compressed) media %.0f rev=mem-bd-1\n",
+            "purgeable-nonvol %.0f graphics %.0f (+%.0f compressed) media %.0f rev=mem-bd-2\n",
             n, why, vmi->phys_footprint / MB, limit, vmi->internal / MB, vmi->compressed / MB, vmi->external / MB,
             cnt >= TASK_VM_INFO_REV3_COUNT ? vmi->ledger_purgeable_nonvolatile / MB : -1.0,
             cnt >= TASK_VM_INFO_REV3_COUNT ? vmi->ledger_tag_graphics_footprint / MB : -1.0,
@@ -56,6 +58,10 @@ static void mem_bd_dump(const task_vm_info_data_t *vmi, mach_msg_type_number_t c
     enum { NTAG = 256 };
     static uint64_t res[NTAG], dirty[NTAG], swp[NTAG], virt[NTAG];
     memset(res, 0, sizeof res); memset(dirty, 0, sizeof dirty); memset(swp, 0, sizeof swp); memset(virt, 0, sizeof virt);
+    enum { NWIN = 4096 };
+    static struct { uint64_t win, dirty, swp, file, res; } win[NWIN];
+    memset(win, 0, sizeof win);
+    unsigned nwin = 0;
     vm_address_t addr = 0;
     natural_t depth = 0;
     unsigned regions = 0;
@@ -71,6 +77,14 @@ static void mem_bd_dump(const task_vm_info_data_t *vmi, mach_msg_type_number_t c
         dirty[t] += info.pages_dirtied;
         swp[t] += info.pages_swapped_out;
         virt[t] += size;
+        /* Addresses only rise, so the window of this region is the last one or a new one. */
+        uint64_t w = (uint64_t)addr >> 30;
+        if ((!nwin || win[nwin - 1].win != w) && nwin < NWIN) win[nwin++].win = w;
+        if (win[nwin - 1].win == w) {
+            win[nwin - 1].res += info.pages_resident;
+            if (info.external_pager) win[nwin - 1].file += info.pages_resident;
+            else { win[nwin - 1].dirty += info.pages_dirtied; win[nwin - 1].swp += info.pages_swapped_out; }
+        }
         regions++;
         addr += size;
         if (regions > 2000000) break;
@@ -84,7 +98,15 @@ static void mem_bd_dump(const task_vm_info_data_t *vmi, mach_msg_type_number_t c
                 n, best, mem_bd_tag_name((unsigned)best), dirty[best] * pg, swp[best] * pg, res[best] * pg, virt[best] / MB);
         dirty[best] = swp[best] = 0;
     }
-    fprintf(stderr, "[mem-bd] #%u %u regions walked\n", n, regions);
+    for (int k = 0; k < 8; k++) {
+        int best = -1; uint64_t bv = 0;
+        for (unsigned i = 0; i < nwin; i++) if (win[i].dirty + win[i].swp > bv) { bv = win[i].dirty + win[i].swp; best = (int)i; }
+        if (best < 0 || bv * pg < 16.0) break;
+        fprintf(stderr, "[mem-bd] #%u window 0x%llx (1 GB): dirty %.0f MB compressed %.0f MB resident %.0f MB of which file %.0f MB\n",
+                n, (unsigned long long)(win[best].win << 30), win[best].dirty * pg, win[best].swp * pg, win[best].res * pg, win[best].file * pg);
+        win[best].dirty = win[best].swp = 0;
+    }
+    fprintf(stderr, "[mem-bd] #%u %u regions walked, %u windows\n", n, regions, nwin);
 }
 
 static void *mem_bd_thread(void *arg)
@@ -97,7 +119,7 @@ static void *mem_bd_thread(void *arg)
         task_vm_info_data_t vmi;
         mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
         if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmi, &cnt) != KERN_SUCCESS || cnt < TASK_VM_INFO_REV1_COUNT) {
-            fprintf(stderr, "[mem-bd] task_info failed; trace stops rev=mem-bd-1\n");
+            fprintf(stderr, "[mem-bd] task_info failed; trace stops rev=mem-bd-2\n");
             return NULL;
         }
         uint64_t fp = vmi.phys_footprint;
@@ -113,7 +135,7 @@ static void *mem_bd_thread(void *arg)
         if (why) { mem_bd_dump(&vmi, cnt, why, ++n); last = fp; }
         usleep(1000000);
     }
-    fprintf(stderr, "[mem-bd] 40 dumps done; trace stops rev=mem-bd-1\n");
+    fprintf(stderr, "[mem-bd] 40 dumps done; trace stops rev=mem-bd-2\n");
     return NULL;
 }
 
@@ -127,6 +149,6 @@ static void madeira_mem_breakdown_start(void)
     pthread_t th;
     if (pthread_create(&th, NULL, mem_bd_thread, NULL) == 0) {
         pthread_detach(th);
-        fprintf(stderr, "[mem-bd] on (env.MADEIRA_MEM_BREAKDOWN = 1): footprint breakdown every +256 MB and at 70/85/95%% of the limit rev=mem-bd-1\n");
+        fprintf(stderr, "[mem-bd] on (env.MADEIRA_MEM_BREAKDOWN = 1): footprint breakdown every +256 MB and at 70/85/95%% of the limit rev=mem-bd-2\n");
     }
 }

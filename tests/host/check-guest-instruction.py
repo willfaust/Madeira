@@ -26,6 +26,7 @@ functions = ''.join(function(native, signature) for signature in (
     'static int ios_jit_code_bounds(',
     'static unsigned short ios_jit_mapping_machine(',   # upstream aa70ae1 moved the ml349 read here
     'void *ios_jit_translate_addr_for_owner(',
+    'static void ios_jit_pe_span(',   # iat-sync-span: the sync loop below asks for it
     'static int ios_va_is_x86_code(',
     'int ios_jit_guest_code_window(',
 ))
@@ -144,6 +145,9 @@ static int sync_slots(uint64_t *slots, size_t count, void *sync_owner)
     int keep_ok = 0;
     static unsigned char ios_sync_keep[1];
     unsigned long keep_hits = 0;
+    /* iat-sync-span: the same results with the span test (1) and without it (0) */
+    const int span_on = SPAN_ON;
+    uintptr_t span_lo = 0, span_hi = 0;
 ''' + loop + r'''
     (void)x86_first; (void)exec_first; (void)keep_hits; (void)jit_rw_dest;
     return fixup_count;
@@ -573,7 +577,7 @@ with tempfile.TemporaryDirectory(prefix='guest-instruction-') as directory:
     code = prefix + functions + suffix
     cc = os.environ.get('CC', 'cc')
     flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-             '-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+             '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-DSPAN_ON=0']
     env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1', UBSAN_OPTIONS='halt_on_error=1')
     unit = folder / 'check.c'
     unit.write_text(code)
@@ -581,6 +585,8 @@ with tempfile.TemporaryDirectory(prefix='guest-instruction-') as directory:
     subprocess.run([cc, *flags, str(unit), '-o', str(binary)], check=True)
     for case in ('targets', 'snapshot', 'calls', 'block', 'source-body', 'edges', 'operand'):
         subprocess.run([str(binary), case], env=env, check=True)
+    subprocess.run([cc, *flags, '-USPAN_ON', '-DSPAN_ON=1', str(unit), '-o', str(binary)], check=True)
+    subprocess.run([str(binary), 'targets'], env=env, check=True)   # iat-sync-span on
     legacy = 'if (!ios_jit_code_bounds( &ios_jit_mappings[i], off, &t_off, &t_sz )) return 0;'
     assert code.count(legacy) == 1
     unit.write_text(code.replace(legacy, '''t_off = ios_jit_mappings[i].text_offset;

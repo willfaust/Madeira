@@ -1,0 +1,82 @@
+diff --git a/src/airconv/dxbc_converter_ts.cpp b/src/airconv/dxbc_converter_ts.cpp
+index 94a55c3..6e5d5ac 100644
+--- a/src/airconv/dxbc_converter_ts.cpp
++++ b/src/airconv/dxbc_converter_ts.cpp
+@@ -9,6 +9,7 @@
+ #include "llvm/IR/Instructions.h"
+ #include "llvm/IR/Value.h"
+ #include "llvm/Support/AtomicOrdering.h"
++#include <cstdlib>
+ 
+ namespace dxmt::dxbc {
+ 
+@@ -106,6 +107,19 @@ get_integer_factor(float factor, SM50ShaderInternal *pHullStage) {
+   return integer_factor;
+ }
+ 
++/* madeira [tess-limits]: three upstream DXMT fixes of Nov 25 2026 (3Shain/dxmt 8377538, 583210c, 5be53a7): the payload struct is
++ * packed as estimate_payload_size() counts it, the declared mesh workgroup maximum covers every patch of a group, and the quad
++ * domain's workload count is no longer too small. MADEIRA_DXMT_TESS_LIMITS=1 turns them on; dxmt_shader_cache.cpp keeps such
++ * shaders in their own cache file. */
++static bool
++madeira_tess_limits() {
++  static const bool on = [] {
++    const char *value = std::getenv("MADEIRA_DXMT_TESS_LIMITS");
++    return value && value[0] == '1' && !value[1];
++  }();
++  return on;
++}
++
+ uint32_t
+ get_max_potential_workload_count(uint32_t max_tess_factor, SM50ShaderInternal *pHullStage) {
+ 
+@@ -116,6 +130,8 @@ get_max_potential_workload_count(uint32_t max_tess_factor, SM50ShaderInternal *p
+   case microsoft::D3D11_SB_TESSELLATOR_DOMAIN_TRI:
+     return std::ceil((max_tess_factor - 1) / 4.0) * 3 + (max_tess_factor & 1);
+   case microsoft::D3D11_SB_TESSELLATOR_DOMAIN_QUAD:
++    if (madeira_tess_limits())
++      return max_tess_factor + ((max_tess_factor & 1) == 0);
+     return std::ceil((max_tess_factor - 1) / 4.0) * 4 + (max_tess_factor & 1);
+     ;
+   }
+@@ -275,7 +291,7 @@ convert_dxbc_vertex_hull_shader(
+ 
+   uint32_t max_workload_count = get_max_potential_workload_count(factor_int, pHullStage);
+ 
+-  func_signature.UseMaxMeshWorkgroupSize(max_workload_count);
++  func_signature.UseMaxMeshWorkgroupSize(madeira_tess_limits() ? max_workload_count * patch_per_group : max_workload_count);
+ 
+   constexpr uint32_t size_workload_info = sizeof(TessMeshWorkload);
+ 
+@@ -283,7 +299,7 @@ convert_dxbc_vertex_hull_shader(
+       context,
+       {hs_output_per_group_type, hs_pcout_per_group_scaler_type, types._int,
+        llvm::ArrayType::get(types._int, max_workload_count * patch_per_group * size_workload_info / 4)},
+-      "payload"
++      "payload", madeira_tess_limits()
+   );
+   uint32_t payload_struct_size = module.getDataLayout().getTypeAllocSize(payload_struct_type);
+ 
+@@ -910,7 +926,7 @@ convert_dxbc_tesselator_domain_shader(
+       context,
+       {hs_output_per_group_type, hs_pcout_per_group_scaler_type, types._int,
+        llvm::ArrayType::get(types._int, max_workload_count * patch_per_group * size_workload_info / 4)},
+-      "payload"
++      "payload", madeira_tess_limits()
+   );
+   uint32_t payload_struct_size = module.getDataLayout().getTypeAllocSize(payload_struct_type);
+ 
+diff --git a/src/dxmt/dxmt_shader_cache.cpp b/src/dxmt/dxmt_shader_cache.cpp
+index 5387c62..82f652a 100644
+--- a/src/dxmt/dxmt_shader_cache.cpp
++++ b/src/dxmt/dxmt_shader_cache.cpp
+@@ -62,7 +62,8 @@ ShaderCache::ShaderCache(WMTMetalVersion metal_version) {
+   std::string path = GetDXMTShaderCacheDirectory();
+   /* madeira ml1382: shaders built with DXMT_PRECISE_MINMAX=0 (fast min/max) get their own file */
+   path += str::format("shaders_", (unsigned int)metal_version,
+-                      env::getEnvVar("DXMT_PRECISE_MINMAX") == "0" ? "_fastminmax" : "", ".db");
++                      env::getEnvVar("DXMT_PRECISE_MINMAX") == "0" ? "_fastminmax" : "",
++                      env::getEnvVar("MADEIRA_DXMT_TESS_LIMITS") == "1" ? "_tess2" : "", ".db");
+   scache_writer_ = WMT::CacheWriter::alloc_init(path.c_str(), kDXMTShaderCacheVersion);
+   scache_reader_ = WMT::CacheReader::alloc_init(path.c_str(), kDXMTShaderCacheVersion);
+ }

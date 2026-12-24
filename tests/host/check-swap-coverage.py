@@ -652,7 +652,7 @@ for sig, first in [
     ('static void ios_swap_commit( void *base, size_t size, unsigned int vprot, struct file_view *view )\n{', 'if (ios_swap_fd < 0) return;'),
     ('static void ios_swap_reserve( void *base, size_t size, unsigned int vprot, struct file_view *view )\n{', 'if (ios_swap_fd < 0 || !ios_swap_wide) return;'),
     ('static void ios_swap_note( int why, size_t size )\n{', 'if (ios_swap_fd < 0 || !ios_swap_v2) return;'),
-    ('static void ios_swap_release_range( void *base, size_t size, int copy_back )\n{', 'if (ios_swap_fd < 0 || !ios_swap_n) return;'),
+    ('static void ios_swap_release_range( void *base, size_t size, int copy_back )\n{', 'if (ios_swap_fd < 0) return;'),
 ]:
     b = body_of(virt, sig)
     stmts = [l.strip() for l in b.splitlines()[1:] if l.strip() and not re.match(r'^(char|unsigned|int|static|struct|uint64_t|size_t|void)\b', l.strip())]

@@ -148,6 +148,17 @@ let healthyWindowText = LogSummary.text(healthyWindow, source: "test")
 assert(healthyWindowText.contains("Problems found: none") && !healthyWindowText.contains("could not reserve"))
 assert(!text.contains("could not be allocated") && !text.contains("could not reserve"))
 
+// (eac-stop-words) Easy Anti-Cheat's starter ends with 60105 (0xEAC9): Helldivers 2 on 0.2.231.
+let eac = LogSummary.facts(lines: [
+    "[WineProc] Target exe: C:\\madeira\\dockhost.exe",
+    #"00d4:err:process:NtCreateUserProcess NtCreateUserProcess: image=L"C:\\Helldivers 2\\start_protected_game.exe" cmdline=L"x""#,
+    "[srv-own] new_thread tid=00fc pid=00f8 requester=00d4 request_unixfd=-1 rev=ml586",
+    "00fc:err:process:NtTerminateProcess NtTerminateProcess(handle=0xffffffffffffffff, exit_code=0xeac9) syscalls=0 unix_calls=11346"])
+let eacText = LogSummary.text(eac, source: "test")
+assert(eacText.contains("! start_protected_game.exe stopped itself: Easy Anti-Cheat could not start."))
+assert(eacText.contains("exit code 60105 (Easy Anti-Cheat could not start)"))
+assert(!eacText.contains("none of the known signs") && !text.contains("Easy Anti-Cheat"))
+
 // A launch with no session leaves the last summary alone; a file is read across 1 MB chunks.
 let dir = URL(fileURLWithPath: CommandLine.arguments[1])
 let empty = dir.appendingPathComponent("empty.txt"), logFile = dir.appendingPathComponent("madeira-log.txt")

@@ -31,6 +31,7 @@ enum GetHelpCore { static let server = URL(string: "https://example.invalid")! }
 enum BuildStamp { static let text = "test" }
 enum ClaudeHelp { static func deviceLine() -> String { usleep(300); return "Device: x" } }
 let autoSend = true
+enum CrashReports { static let on = true }   // (outbox-switch-off)
 struct NWPath { enum S { case satisfied }; var status = S.satisfied }
 final class NWPathMonitor { var pathUpdateHandler: ((NWPath) -> Void)?; func start(queue: DispatchQueue) {} }
 final class UIApplication { enum S { case active }; static let shared = UIApplication(); var applicationState = S.active
@@ -43,7 +44,7 @@ protocol URLSessionDataDelegate: AnyObject { func urlSession(_ s: URLSession, da
     func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) }
 let countLock = NSLock(); var missing = 0, started = 0
 let net = DispatchQueue(label: "net", attributes: .concurrent)
-class URLSessionTask { var taskDescription: String?; var response: AnyObject?; var taskIdentifier = 0; weak var s: URLSession?
+class URLSessionTask { func cancel() {}; var taskDescription: String?; var response: AnyObject?; var taskIdentifier = 0; weak var s: URLSession?
     func resume() { net.asyncAfter(deadline: .now() + .microseconds(Int.random(in: 0...3000))) { self.finish() } }
     func finish() { guard let s else { return }
         response = HTTPURLResponse(url: GetHelpCore.server, statusCode: 200, httpVersion: nil, headerFields: nil)
@@ -53,6 +54,7 @@ final class URLSessionDataTask: URLSessionTask {}
 final class URLSession { let d: URLSessionDataDelegate
     init(configuration: URLSessionConfiguration, delegate: URLSessionDataDelegate, delegateQueue: OperationQueue?) { d = delegate }
     func uploadTask(with r: URLRequest, fromFile f: URL) -> URLSessionDataTask { make(FileManager.default.isReadableFile(atPath: f.path)) }
+    func getAllTasks(completionHandler: ([URLSessionTask]) -> Void) {}
     func make(_ there: Bool) -> URLSessionDataTask { let t = URLSessionDataTask(); t.s = self
         countLock.lock(); started += 1; if !there { missing += 1 }; t.taskIdentifier = started; countLock.unlock(); return t } }
 """

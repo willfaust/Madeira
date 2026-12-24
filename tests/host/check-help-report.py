@@ -208,8 +208,28 @@ assert(crashPart.crash.count == HelpReport.maxCrashLines && Set(crashPart.crash)
 assert(crashPart.crashDropped == 20)
 assert(!crashPart.key.contains { $0.contains("[crash-report]") } && !crashPart.tail.contains { $0.contains("[crash-report]") })
 assert(HelpReport.text(build: "b", device: "d", log: crashPart, game: nil, cfg: nil).contains("## Crash report"))
+// (report-rule-lines)
+var ruleLog = ["[build] v0.2.0 (5)"]
+for i in 0..<9 { ruleLog.append("[census-hold] idx=\(i) tid=0024 HOLDS fexlock @0x7c004f0110 run_state=3 susp=1 pc=0x1482ca368") }
+ruleLog.append("00f4:err:ntdll:hard_error_log [hard-error-log]   param 0: L\"" + String(repeating: "x", count: 300) + "Error at hooking API\"")
+for i in 0..<400 { ruleLog.append("[mem-bd] " + String(repeating: "y", count: 580) + "\(i)") }
+for i in 0..<3000 { ruleLog.append("0024 failed step \(String(UnicodeScalar(UInt8(97 + i % 26))))\(String(UnicodeScalar(UInt8(97 + i / 26 % 26))))\(String(UnicodeScalar(UInt8(97 + i / 676)))) " + String(repeating: "q", count: 150)) }
+let rulePath = dir.appendingPathComponent("rule-log.txt")
+try! ruleLog.joined(separator: "\n").write(to: rulePath, atomically: true, encoding: .utf8)
+let rulePart = HelpReport.read(rulePath)
+assert(rulePart.rules.filter { $0.contains("HOLDS fexlock") }.count == HelpReport.rulePerTag, "a sign is kept rulePerTag times")
+assert(rulePart.rules.contains { $0.contains("Error at hooking API") }, "a long line keeps its end")
+let ruleSize = rulePart.rules.reduce(0) { $0 + $1.utf8.count + 1 }
+assert(ruleSize <= HelpReport.maxRuleBytes)
+assert(rulePart.key.reduce(0) { $0 + $1.utf8.count + 1 } + ruleSize <= HelpReport.maxKeyBytes + 200, "the rule lines come out of the key lines' budget")
+assert(HelpReport.text(build: "b", device: "d", log: rulePart, game: nil, cfg: nil).contains("## Lines the fix rules look for"))
 print("PASS: Swift: PrivacyScrub, LogLines and HelpReport behave as the Python copy does")
 '''
+# (report-rule-lines) the lines Get Help's rules look for, in a part of their own.
+rule_tags = strings('static let ruleTags', 'static let rulePerTag')
+check(len(rule_tags) > 30 and all(t == t.lower() for t in rule_tags) and len(set(rule_tags)) == len(rule_tags)
+      and not set(rule_tags) & set(noise_tags) and 'MadeiraConfig.flag("MADEIRA_REPORT_RULE_LINES")' in src,
+      'rule tags are lower-case, single, never noise, with an off switch')
 # (crash-capture) the Wine crash block is kept verbatim, with its own caps and off switch.
 check('lower.contains("[crash-report]")' in src and 'maxCrashLines' in src
       and 'MadeiraConfig.flag("MADEIRA_REPORT_CRASH_BLOCK")' in src,

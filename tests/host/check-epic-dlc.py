@@ -54,7 +54,7 @@ func wineserver_is_running() -> Int32 { 0 }
     func downloadEnded(appID: Int, name: String, outcome: Outcome, queueEmpty: Bool) {}
     func progress(doneBytes: UInt64, totalBytes: UInt64) {}
 }
-@MainActor final class EpicCloud { static let shared = EpicCloud(); var isBusy = false; func startupCheck() {} }
+@MainActor final class EpicCloud { static let shared = EpicCloud(); var isBusy = false; func startupCheck() {}; func forget(_ app: String) {} }
 @MainActor final class LibraryModel {
     static let shared = LibraryModel()
     nonisolated(unsafe) static var drive = URL(fileURLWithPath: CommandLine.arguments[1])

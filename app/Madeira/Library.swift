@@ -470,6 +470,12 @@ struct LibraryEntry: Codable, Identifiable {
     /// "linux" is Wine Linux (ObeliskLinux.swift: LKD + FEX + Linux Wine, wsd, DXMT native),
     /// offered only in builds that bundle it. One engine per app run. Optional, so older files decode.
     var engine: String?
+    /// (engine-choice) Who set `engine`: "player" (the Engine picker or an alert's button) or "madeira"
+    /// (linux-auto-windows moved the game to Wine iOS). nil with an `engine`: an older Madeira stored it.
+    var engineBy: String?
+    /// env.MADEIRA_ENGINE_CHOICE = 0 in madeira.cfg: no Automatic, and the Engine picker only where it was
+    /// before (Epic, EA and hand-added games with Easy Anti-Cheat files, and Rocket League).
+    static let engineChoiceOn = MadeiraConfig.flag("MADEIRA_ENGINE_CHOICE", fallback: true)
     /// Only in a build that bundles the engine: a game set to Wine Linux, opened in a build without it,
     /// runs on Wine iOS (the Engine picker that could set it back is hidden there). The setting is kept.
     var runsOnWineLinux: Bool { effectiveEngine == "linux" && ObeliskLinuxSession.bundledInThisBuild }
@@ -477,8 +483,12 @@ struct LibraryEntry: Codable, Identifiable {
     /// Rocket League ("Sugar"), the game players used it for. env.MADEIRA_LINUX_DEFAULT = 0 in
     /// madeira.cfg: no game starts on Wine Linux by itself.
     static let wineLinuxDefaultEpicApps: Set<String> = ["Sugar"]
+    /// (engine-choice) The same for Steam games, by App ID: Helldivers 2 and Back 4 Blood, whose Easy Anti-Cheat
+    /// cannot run on Wine iOS at all (linux-steam-start-2).
+    static let wineLinuxDefaultSteamApps: Set<Int> = MadeiraConfig.flag("MADEIRA_LINUX_STEAM", fallback: false) ? [553850, 924970] : []
     var defaultsToWineLinux: Bool {
-        guard ObeliskLinuxSession.bundledInThisBuild, let app = epicAppName, Self.wineLinuxDefaultEpicApps.contains(app) else { return false }
+        guard ObeliskLinuxSession.bundledInThisBuild,
+              epicAppName.map(Self.wineLinuxDefaultEpicApps.contains) ?? steamAppID.map(Self.wineLinuxDefaultSteamApps.contains) ?? false else { return false }
         return MadeiraConfig.flag("MADEIRA_LINUX_DEFAULT", fallback: true)
     }
     /// The engine a start uses: the stored choice, else this game's default. `engine` stays nil for the default.
@@ -488,6 +498,7 @@ struct LibraryEntry: Codable, Identifiable {
     /// for such games (and for one already set to Wine Linux, or Rocket League), off by default.
     /// Proton does the same: its EAC runtime is switched on only for games that ship EAC files.
     /// env.MADEIRA_EAC_LINUX_SUGGEST = 0: the Engine choice is offered for every game, as before.
+    /// (engine-choice) Read only with env.MADEIRA_ENGINE_CHOICE = 0; otherwise every game has the choice.
     static let eacMarkers: Set<String> = ["easyanticheat", "easyanticheat_x64.dll", "easyanticheat_x86.dll", "easyanticheat_eos.dll",
                                           "easyanticheat_launcher.exe", "easyanticheat_eos_setup.exe", "easyanticheat_setup.exe"]
     private nonisolated(unsafe) static var eacScanCache: [String: Bool] = [:]
@@ -506,12 +517,15 @@ struct LibraryEntry: Codable, Identifiable {
             return names.prefix(200).contains { scan(url.appendingPathComponent($0), depth: depth - 1) }
         }
         let found = scan(folder, depth: 2)
-        Self.eacScanCache[folder.path] = found
+        // (engine-choice) "Not found" is not kept: a page opened while the game was still downloading hid
+        // the files until Madeira was reopened. The Engine rows and the log ask once per page or start.
+        if found || !Self.engineChoiceOn { Self.eacScanCache[folder.path] = found }
         return found
     }
     /// Whether this game's page offers the Engine choice (a build that bundles Wine Linux only).
     var showsEngineChoice: Bool {
-        guard ObeliskLinuxSession.bundled else { return false }
+        guard ObeliskLinuxSession.bundledInThisBuild else { return false }
+        if Self.engineChoiceOn { return desktop != true && bigPicture != true && !isBatch }
         guard MadeiraConfig.flag("MADEIRA_EAC_LINUX_SUGGEST", fallback: true) else { return true }
         if engine == "linux" { return true }
         if let app = epicAppName, Self.wineLinuxEpicProgram[app] != nil { return true }
@@ -526,15 +540,19 @@ struct LibraryEntry: Codable, Identifiable {
         desktop != true && steamAppID == nil && epicAppName == nil && gogProductID == nil
             && itchGameID == nil && eaOfferID == nil && !isBatch
     }
-    /// The Linux prefix key of a game added by hand (ObeliskLinuxSession.gameHome).
-    var wineLinuxCustomKey: String { "custom-" + id.uuidString }
+    /// The Linux prefix key of a game added by hand, or from GOG or itch.io (ObeliskLinuxSession.gameHome).
+    var wineLinuxCustomKey: String {
+        if let gogProductID { return "gog-" + gogProductID }
+        if let itchGameID { return "itch-\(itchGameID)" }
+        return "custom-" + id.uuidString
+    }
     /// A game added by hand, split for Wine Linux: the game's top folder under drive_c
     /// (mounted read-only at /opt/game) and the program inside it. The top folder is the
-    /// first folder under C:\, or the second one under Program Files, Games or users.
+    /// first folder under C:\, or the second one under Program Files, Games, GOG Games, itch or users.
     var wineLinuxCustomFolderAndProgram: (folder: String, program: String)? {
         let parts = relativePath.split(separator: "/").map(String.init)
         guard parts.count >= 2 else { return nil }
-        let nested = ["program files", "program files (x86)", "games", "users"].contains(parts[0].lowercased())
+        let nested = ["program files", "program files (x86)", "games", "gog games", "itch", "users"].contains(parts[0].lowercased())
         let depth = nested && parts.count >= 3 ? 2 : 1
         return (parts[..<depth].joined(separator: "/"), parts[depth...].joined(separator: "/"))
     }
@@ -662,7 +680,7 @@ struct LibraryEntry: Codable, Identifiable {
     /// no gap (NO GAP FITS size=0x20000000, c0000017) and UnityPlayer.dll writes to address 0 (Unity issue
     /// 14288). Unity's own -systemallocator argument makes it allocate through malloc instead; Husk PR 193
     /// measured 16 regions (4 GB) -> 4 (1 GB) at the same memory use. A launch argument only: no game file
-    /// changes. On by itself for Cozy Grove, Touhou Fumo Racing, Sex Empire and PeepingHG2 on a map that ends below 512 GB, and for
+    /// changes. On by itself for Cozy Grove, Touhou Fumo Racing, Sex Empire, PeepingHG2 and Muck on a map that ends below 512 GB, and for
     /// CarX Drift Racing Online and Make Way on every map;
     /// a game's own env.MADEIRA_UNITY_SYSTEM_ALLOCATOR = 1 turns it on for another Unity game (any map), = 0 off.
     /// unity-short-map (build 231): the 454 GB map (no extended VA, ends 0x7180000000) runs out as well: Sex
@@ -709,7 +727,9 @@ struct LibraryEntry: Codable, Identifiable {
         }
         // PeepingHG2 on 224 (iPhone17,3, map ends 0x7180000000): NO GAP FITS size=0x20010000 (largest gap 509 MB),
         // then the write to 0 in UnityPlayer.dll, over and over until the stack is gone (0xC00000FD).
-        guard ["cozygrove.exe", "touhoufumoracing.exe", "sex empire - episode 1.exe", "peepinghg2.exe"].contains(exe) else { return (false, "") }
+        // Muck on 231 (iPhone14,2, map ends 0x458000000): two regions, then NO GAP FITS size=0x20010000 (largest gap 390 MB)
+        // and the write to 0 in UnityPlayer.dll.
+        guard ["cozygrove.exe", "touhoufumoracing.exe", "sex empire - episode 1.exe", "peepinghg2.exe", "muck.exe"].contains(exe) else { return (false, "") }
         var low: UInt64 = 0, high: UInt64 = 0
         guard jit_task_map_range(&low, &high), high > 0, high < 0x8000000000 else { return (false, "") }
         return (true, String(format: "address map ends at 0x%llx", high))
@@ -1177,6 +1197,13 @@ struct LibraryEntry: Codable, Identifiable {
         guard FileManager.default.fileExists(atPath: player.path) else { return false }
         LogStore.shared.log("[unity-vdcfg] \(url.lastPathComponent) is a Unity player: env.MADEIRA_VDCFG_PATH = 1 for it (env.MADEIRA_UNITY_VDCFG = 0 turns this off)")
         return true
+    }
+
+    /// (dock-web-helper) Whether this start will ask Dock for Valve's web helper: the game's own line, madeira.cfg's, else
+    /// the games the switch turns on for by itself (TestDefaults, as applyEnvironment does below).
+    var wantsSteamWebHelper: Bool {
+        if let line = ownLine("env.MADEIRA_DOCK_WEB_HELPER") ?? MadeiraConfig.get("env.MADEIRA_DOCK_WEB_HELPER") { return line == "1" }
+        return TestDefaults.autoOn(name: "MADEIRA_DOCK_WEB_HELPER", value: "1", exe: steamProgram ?? relativePath, steamAppID: steamAppID)
     }
 
     /// Runs on the launch worker, before the JIT pool is taken.
@@ -2368,6 +2395,7 @@ final class LibraryModel: ObservableObject {
         savedLayout = controls.layoutID
         let zones = GestureZonesModel.shared
         savedZones = zones.zones
+        TouchControlsModel.holdsGameLayout = MadeiraConfig.flag("MADEIRA_SHARED_LAYOUT_KEEP")   // (shared-layout-keep) from here to finish()
         if ControlPresetsModel.managerEnabled, let id = entry.controlLayout, !ControlPresetStore.isBuiltIn(id),
            let layout = ControlPresetsModel.shared.store.preset(id) {
             // (layout-manager) A game on a custom layout starts with the layout as it is now, so an
@@ -2770,6 +2798,7 @@ final class LibraryModel: ObservableObject {
         GamepadInput.shared.setPadAssist(nil)
         let controls = TouchControlsModel.shared
         controls.editing = false; controls.selected = nil
+        TouchControlsModel.holdsGameLayout = false   // (shared-layout-keep) what follows is the player's own again
         controls.controls = savedControls; controls.visible = savedVisible; controls.sizeScale = savedSize
         GestureZonesModel.shared.selected = nil; GestureZonesModel.shared.zones = savedZones
         if ControlPresetsModel.enabled { controls.layoutID = savedLayout }
@@ -2925,6 +2954,7 @@ final class LibraryJITState: ObservableObject {
         self.timer = timer
     }
     func refresh() {
+        StikJITHelper.traceAttach()   // [jit-attach] log only
         let now = StikJITHelper.ready
         // JIT came on some other way (StikDebug's own list, say): an old failure no longer applies.
         if now { Task { @MainActor in if LibraryModel.shared.jitFailure != nil { LibraryModel.shared.jitFailure = nil } } }
@@ -3759,6 +3789,7 @@ struct LibraryDetail: View {
         switch page {
         case .display: return entry.metalFXUpscale.map { "\(entry.resolution) · MetalFX \($0 == 2 ? "2" : "1.5")×" } ?? entry.resolution
         case .controls: return entry.controllerMode == "keys" ? "Keyboard and mouse" : entry.controllerMode == "dinput" ? "XInput and DirectInput" : nil
+        case .launch where LibraryEntry.engineChoiceOn && entry.runsOnWineLinux: return "Wine Linux"   // (engine-choice)
         case .launch: return entry.usesLaunchOptions ? (entry.runsInDesktop ? L("Wine desktop") : L("Directly")) : nil
         case .steam: return entry.startsSteamGameDirectly ? "The game" : "Madeira Dock"
         case .advanced: return Self.pageA ? nil : Self.configSummary(bcd.configText)   // madeira-bcd: the game's own config file
@@ -4066,8 +4097,12 @@ struct LibraryDetail: View {
     }
 
     @ViewBuilder private var launchPage: some View {
-        // Local test build: a game added by hand may run under Wine Linux too.
-        if entry.showsEngineChoice, entry.isAddedByHand {
+        // (engine-choice) Every game has the Engine choice here; env.MADEIRA_ENGINE_CHOICE = 0 goes back to the old rows.
+        if LibraryEntry.engineChoiceOn {
+            if entry.showsEngineChoice {
+                Section { EngineChoiceRows(entry: $entry, padID: "gl-engine") } header: { Text("Engine") }
+            }
+        } else if entry.showsEngineChoice, entry.isAddedByHand {
             Section {
                 Picker("Engine", selection: Binding(get: { entry.engine ?? "ios" }, set: {
                     entry.engine = $0 == "ios" ? nil : $0; model.save(entry)
@@ -4505,7 +4540,7 @@ struct LibraryDetail: View {
                     Text(entry.launchArguments).font(.caption.monospaced()).textSelection(.enabled)
                 }
             } header: { Text("Executable") }
-            if model.entries.contains(where: { $0.id == entry.id }) { GameMoveSection(entry: $entry) }
+            if model.entries.contains(where: { $0.id == entry.id }), BatchMove.movable(entry) { GameMoveSection(entry: $entry) }
         }
     }
 
@@ -4571,7 +4606,7 @@ struct LibraryDetail: View {
         }
         if entry.steamAppID == nil && entry.desktop != true {
             Section("Executable") { Text(entry.windowsPath).font(.caption.monospaced()).textSelection(.enabled) }
-            if model.entries.contains(where: { $0.id == entry.id }) { GameMoveSection(entry: $entry) }
+            if model.entries.contains(where: { $0.id == entry.id }), BatchMove.movable(entry) { GameMoveSection(entry: $entry) }
             // Hidden only while the game's store page shows its own Uninstall (same condition as EpicEntrySection,
             // GOGEntrySection, ItchEntrySection, EAEntrySection: installed record, no download running); this button did
             // nothing there (cause unproven). A stale or missing record, or a manual game, keeps the button.
@@ -6044,10 +6079,28 @@ struct LibraryHUD: View {
     /// safe area, and with the game view in portrait its reported top inset can
     /// be zero while the status bar is showing; the larger of the reported inset
     /// and the visible status bar's height is used.
-    static func topInset(_ geo: GeometryProxy) -> CGFloat {
-        let bar = UIApplication.shared.phoneScenes.compactMap { $0 as? UIWindowScene }
+    private func topInset(_ geo: GeometryProxy) -> CGFloat {
+        max(geo.safeAreaInsets.top, Self.barReadLate ? statusBarHeight : Self.statusBarNow())
+    }
+    /// (hud-bar-late) The bar's height is read outside view updates: statusBarFrame first applies a pending
+    /// status bar change, which lays the library's window out, and inside `body` that is a SwiftUI update
+    /// within an update, which can stop the app as a game starts. From yabdelsa2862-lab/EmuPC aca7175b
+    /// (Madeira based, GPL-3.0). env.MADEIRA_HUD_BAR_LATE = 0 in madeira.cfg reads it in `body` as before.
+    private static let barReadLate = MadeiraConfig.flag("MADEIRA_HUD_BAR_LATE")
+    @State private var statusBarHeight: CGFloat = 0
+    private static func statusBarNow() -> CGFloat {
+        UIApplication.shared.phoneScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive }?.statusBarManager?.statusBarFrame.height ?? 0
-        return max(geo.safeAreaInsets.top, bar)
+    }
+    @MainActor private func readStatusBar() async {
+        guard Self.barReadLate else { return }
+        // Twice: right after the update, and when the bar's own change has settled.
+        for delay in [0, 600] {
+            try? await Task.sleep(for: .milliseconds(delay))
+            if Task.isCancelled { return }
+            let bar = Self.statusBarNow()
+            if bar != statusBarHeight { statusBarHeight = bar }
+        }
     }
     @ObservedObject private var model = LibraryModel.shared
     @ObservedObject private var controls = TouchControlsModel.shared
@@ -6123,13 +6176,13 @@ struct LibraryHUD: View {
                         .opacity(curtain.hidesStartingScreen ? 0 : 1)
                 }
                 if !model.startingScreen && model.performance { LibraryFloatingItem(isMenu: false, viewport: geo.size, insets: geo.safeAreaInsets) }
-                if model.liveLogs && !model.startingScreen { LibraryLiveLogs().frame(maxWidth: 550, maxHeight: 140).padding(.top, Self.topInset(geo) + 60).padding(.horizontal, 12).allowsHitTesting(false) }
-                if !model.sessionMessage.isEmpty && !model.startingScreen { Text(model.sessionMessage).font(.caption).padding(10).background(.regularMaterial, in: Capsule()).frame(maxWidth: .infinity).padding(.top, Self.topInset(geo) + 12).allowsHitTesting(false) }
-                if !model.startingScreen && !model.menu { MouseLockToast().frame(maxWidth: .infinity).padding(.top, Self.topInset(geo) + (model.sessionMessage.isEmpty ? 12 : 56)).animation(.easeInOut, value: hw.lockDropped) }
+                if model.liveLogs && !model.startingScreen { LibraryLiveLogs().frame(maxWidth: 550, maxHeight: 140).padding(.top, topInset(geo) + 60).padding(.horizontal, 12).allowsHitTesting(false) }
+                if !model.sessionMessage.isEmpty && !model.startingScreen { Text(model.sessionMessage).font(.caption).padding(10).background(.regularMaterial, in: Capsule()).frame(maxWidth: .infinity).padding(.top, topInset(geo) + 12).allowsHitTesting(false) }
+                if !model.startingScreen && !model.menu { MouseLockToast().frame(maxWidth: .infinity).padding(.top, topInset(geo) + (model.sessionMessage.isEmpty ? 12 : 56)).animation(.easeInOut, value: hw.lockDropped) }
                 // (heat-hold, power-notice) The heat and Low Power Mode / Eco mode notices (FPSOverlay.swift, ThermalPacing).
                 if !model.startingScreen && !model.menu {
                     HeatPowerToast(maxWidth: min(480, geo.size.width - 60)).frame(maxWidth: .infinity)
-                        .padding(.top, Self.topInset(geo) + (model.sessionMessage.isEmpty ? 12 : 56) + (hw.lockDropped || hw.lockRefusedHint ? 56 : 0))
+                        .padding(.top, topInset(geo) + (model.sessionMessage.isEmpty ? 12 : 56) + (hw.lockDropped || hw.lockRefusedHint ? 56 : 0))
                 }
                 // iPadOS refused the pointer lock (HardwareInput.swift, LockRefusedNotice): once per game.
                 if hw.lockRefusedHint && !hw.lockDropped && !model.startingScreen && !model.menu {
@@ -6141,7 +6194,7 @@ struct LibraryHUD: View {
                         .padding(.horizontal, 14).padding(.vertical, 10)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
                         .frame(maxWidth: .infinity)
-                        .padding(.top, Self.topInset(geo) + (model.sessionMessage.isEmpty ? 12 : 56))
+                        .padding(.top, topInset(geo) + (model.sessionMessage.isEmpty ? 12 : 56))
                         .allowsHitTesting(false)
                         .transition(.opacity)
                 }
@@ -6159,6 +6212,7 @@ struct LibraryHUD: View {
                 }
             }
             .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85), value: model.menu)
+            .task(id: "\(geo.size) \(model.startingScreen) \(model.menu)") { await readStatusBar() }
             .onAppear {
                 // Under the Play button's flood (LaunchCurtain): once laid out, hand the
                 // cover's frame over and let the flood gather into it. Otherwise the

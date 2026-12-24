@@ -21,7 +21,7 @@ def cut(start, end):
 fmt = cut("struct WAVEFORMATEX_stub {", "struct create_stream_params {")
 stream = cut("struct ios_stream {", "/* ml739: one stream object per client")
 downmix = cut("#define IOS_SPK_FRONT_LEFT", "/* ------------------- Tier-2: RemoteIO real output")
-mix = cut("static void ios_mix_stream(", "/* Core Audio real-time thread. See ios_mix_stream")
+mix = cut("static _Atomic int g_mix_rate_on", "/* Core Audio real-time thread. See ios_mix_stream")
 # bcd-audio-clock-guard-1 (Upstream Madeira #655 via BCD): the mixer now reads the clock guard helpers and its switch.
 # HARNESS_CLOCK_GUARD=1 in the environment runs the same checks with the guard on.
 clock_guard = (root / "build/ntdll-unix/audio_clock_guard.h").read_text() + r"""

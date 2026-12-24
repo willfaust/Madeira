@@ -55,7 +55,7 @@ require('if ((char *)base < host_start) ios_decommit_zero_committed( base, host_
         'both partial host-page edges go through ios_decommit_zero_committed')
 require('size_t zeroed = ios_decommit_zero_committed( base, (char *)base + size );' in decommit,
         'a range inside one host page goes through ios_decommit_zero_committed')
-require('if (get_page_vprot( base ) & VPROT_COMMITTED)\n            {\n                dc_verify = base;' in decommit,
+require('if ((get_page_vprot( base ) & VPROT_COMMITTED) &&\n                (!ios_decommit_guard_on() || (get_unix_prot( get_host_page_vprot( base )) & PROT_READ)))\n            {\n                dc_verify = base;' in decommit,
         'the single-host-page read-back runs only when the first guest page was committed (and zeroed)')
 require(decommit.rindex('ios_decommit_zero_committed(') < decommit.index('set_page_vprot_bits( base, size, 0, VPROT_COMMITTED );'),
         'VPROT_COMMITTED is cleared only after the zeroing has read it')

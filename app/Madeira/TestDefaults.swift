@@ -110,7 +110,6 @@ enum TestDefaults {
     /// (208, 209) Fixes with no recorded device test, and switches added after build 184, start OFF in public builds. `env.NAME = 1` in madeira.cfg or in a
     /// game's own config turns one on. Internal test builds are unchanged.
     static let publicOff = ["MADEIRA_AARCH64_D3DCOMPILER", "MADEIRA_GETCTX_NULL", "MADEIRA_CS2_VOLATILE_STRIP",
-                            "MADEIRA_PAGE_FRESH_ENTRY",
                             // (209) added after build 184
                             "MADEIRA_POINTER_PREMOVE",
                             "MADEIRA_QUEUE_KEEP_UPS",
@@ -137,7 +136,9 @@ enum TestDefaults {
     static func matches(_ games: String, exe: String, steamAppID: Int?) -> Bool {
         let name = (exe as NSString).lastPathComponent.lowercased()
         for token in games.split(whereSeparator: { $0 == " " || $0 == "," }) {
-            if token.hasPrefix("exe:"), !name.isEmpty, token.dropFirst(4).lowercased() == name { return true }
+            // (dispatcher-queue) "%20" in an exe: token stands for a space ("exe:Microsoft%20Bubble.exe"): tokens are split on spaces.
+            if token.hasPrefix("exe:"), !name.isEmpty,
+               token.dropFirst(4).lowercased().replacingOccurrences(of: "%20", with: " ") == name { return true }
             if token.hasPrefix("steam:"), let id = steamAppID, Int(token.dropFirst(6)) == id { return true }
         }
         return false
@@ -212,6 +213,9 @@ enum TestDefaults {
     /// Fixes written for named games that have no per-game test row (game-fixes.tsv / GameFixToggles rows with one env
     /// line). exe:/steam: tokens as in testGames. Used only when the build's catalog has the switch.
     static let moreGames: [(name: String, value: String, games: String)] = [
+        // 235, the maintainer's card (features + repairs on, riskier engine changes off except in their own games):
+        ("MADEIRA_QPC_SPIN_GAPS", "1", "steam:495420 steam:374320 steam:1718570 steam:2868840 steam:3607440 steam:2131650"),   // qpc-spin-relief-2 games
+        ("MADEIRA_X64_IMAGE_AUTO_RUN", "1", "exe:P5R.exe exe:JWE.exe exe:jwe2.exe"),   // x64-image-auto-run: Persona 5 Royal, Jurassic World Evolution 1 and 2
         ("MADEIRA_DXMT_DYN_KEEP_MB", "256", "exe:fifa.exe exe:fut12go.exe"),                                // FIFA 12
         ("MADEIRA_EC_NATIVE_NOWRITE", "1", "exe:hades2.exe steam:1145350"),                                   // Hades II mods
         ("MADEIRA_ICMP_CTX_FIX", "1", "exe:RobloxStudioBeta.exe exe:RobloxPlayerBeta.exe exe:RobloxStudioInstaller.exe"),   // Roblox
@@ -230,7 +234,12 @@ enum TestDefaults {
         ("MADEIRA_WEBVIEW2_NO_SANDBOX", "1", "exe:Battle.net.exe exe:Overwatch.exe exe:Overwatch_loader.exe steam:2357570"),
         ("MADEIRA_AARCH64_D3DCOMPILER", "1", "exe:BeamNG.drive.x64.exe steam:284160"),                        // BeamNG (publicOff)
         ("MADEIRA_X64_HOOK_MIRROR", "1", "exe:GK12.exe steam:2401970"),                                       // Ace Attorney Investigations Collection
+        // (dispatcher-queue) Wine had no Windows.System.DispatcherQueue; the game's ad SDK ends its bootstrap ("Error initializing
+        // dispatcher queue", then "Intentionally caused fatal error"). Microsoft Bubble (Xbox, Unity), 0.2.233 Xbox 1 log Dec 23.
+        ("MADEIRA_DISPATCHER_QUEUE", "1", "exe:Microsoft%20Bubble.exe"),
         ("MADEIRA_CS2_VOLATILE_STRIP", "1", "exe:cs2.exe steam:730"),                                         // Counter-Strike 2 (publicOff)
+        // (pool-reserve-lend) DLLs refused with room left: Blender, Dawn of Defiance, Demon Slayer (Hinokami Chronicles), Poppy Playtime.
+        ("MADEIRA_POOL_RESERVE_LEND", "1", "exe:blender.exe steam:2059530 steam:1490890 exe:APK-Win64-Shipping.exe exe:Poppy_Playtime-Win64-Shipping.exe steam:1721470"),
         // (video-auto-games) Movies. Unreal games: "LogWmfMedia: Failed to load mfplay.dll" turned every Windows movie off.
         ("MADEIRA_OPTIN_DLLS", "mfplay", unrealMovies),
         ("MADEIRA_WG_64BIT", "1", unrealMovies + " " + unityMovies),

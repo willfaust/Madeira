@@ -126,6 +126,7 @@ enum ModInstaller {
 
     /// <Application Support>/Mods/<game>.
     static func store(_ gameID: String) -> URL {
+        ModStore.planFirst = MadeiraConfig.flag("MADEIRA_MODS_PLAN_FIRST")   // (mods-plan-first)
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("Mods", isDirectory: true).appendingPathComponent(gameID, isDirectory: true)
     }

@@ -20,7 +20,7 @@ def func(sig):
     return swift[start:swift.index('\n    }\n', start) + 7]
 
 
-assert 'environment["MADEIRA_POOL_STRAY_KEEP"] == "1"' in swift, 'off unless the value is 1'
+assert 'environment["MADEIRA_POOL_STRAY_KEEP"]) == "1"' in swift, 'off unless the value is 1'
 assert swift.count('keepStray: poolStrayKeepOn && poolLowOn && !pairBelow)') == 1, 'only the pool-pair call, only with pool-low'
 assert swift.index('strayLow = nil  // pool-stray-keep') < swift.index('pairSecond = takeSecondRegion(') \
     < swift.index('lowRegion = takeLowRegion('), 'reset, B, then region C'
@@ -45,6 +45,7 @@ final class LogStore { enum Level { case info, error, success }
     static let shared = LogStore(); var lines: [String] = []
     func log(_ s: String, level: Level = .info) { lines.append(s) } }
 enum MadeiraConfig { static var cfg: [String: String] = [:]
+    static func early(_ n: String, old: String?) -> String? { old }   // (early-config-lines) the real one: check-early-config-lines.py
     static func gameValue(_ k: String) -> String? { cfg[k] }
     static func get(_ k: String) -> String? { nil } }
 

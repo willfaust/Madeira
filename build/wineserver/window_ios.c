@@ -2291,12 +2291,31 @@ static bool is_dpi_awareness_compatible( struct window *win, struct window *othe
 }
 
 
+/* [dead-window-layer] Winios.m drops a window's picture when its program calls DestroyWindow. A program
+ * that ends, crashes or is killed with a window open does not, and the picture stayed over the game or
+ * the desktop until the app closed. Every window goes through here, before its handle can be used
+ * again; for one its program destroyed the second call finds nothing.
+ * env.MADEIRA_DEAD_WINDOW_LAYER=0 = the old way. */
+extern void winios_pDestroyWindow( void *hwnd ) __attribute__((weak));
+
+static void ios_drop_window_layer( user_handle_t handle )
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_DEAD_WINDOW_LAYER" );
+        on = !(e && e[0] == '0');
+    }
+    if (on && winios_pDestroyWindow) winios_pDestroyWindow( (void *)(intptr_t)(int)handle );
+}
+
 /* destroy a window */
 void free_window_handle( struct window *win )
 {
     struct window *child, *next;
 
     assert( win->handle );
+    ios_drop_window_layer( win->handle );   /* [dead-window-layer] */
 
     /* hide the window */
     if (is_visible(win))

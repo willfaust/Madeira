@@ -80,6 +80,7 @@ enum CrashReports {
         subscribed = false
         MXMetricManager.shared.remove(subscriber)
         queue.async { try? FileManager.default.removeItem(at: folder) }
+        LogOutbox.shared.kick()   // (outbox-switch-off) drops what waits in the outbox too
     }
 
     fileprivate static func received(_ payloads: [MXDiagnosticPayload]) {
@@ -352,7 +353,9 @@ struct CrashReportsSection: View {
             }
         } footer: {
             if LogOutbox.enabled {
-                Text(L("When Madeira crashes, freezes or logs an error, a short report goes to the Madeira team's server on Cloudflare the next time it opens. When a game stops by itself, its logs go there too. Personal details are taken out first."))
+                // (send-logs-text) what is sent: every run and the app log, not only games that stopped (LogTrail, LogOutbox.sendAppLog)
+                Text(LogOutbox.everyRunLine ? L("When Madeira crashes, freezes or logs an error, a short report goes to the Madeira team's server on Cloudflare the next time it opens. The logs of every game you play and Madeira's own log go there too. Personal details are taken out first.")
+                                            : L("When Madeira crashes, freezes or logs an error, a short report goes to the Madeira team's server on Cloudflare the next time it opens. When a game stops by itself, its logs go there too. Personal details are taken out first."))
             } else {
                 Text("When Madeira crashes, freezes or logs an error, a short report goes to the Madeira team's server on Cloudflare the next time it opens, with all personal details taken out.")
             }

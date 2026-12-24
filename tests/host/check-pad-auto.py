@@ -27,6 +27,10 @@ req(cv.index("GamepadInput.sessionGameFolder =") < cv.index("GamepadInput.shared
 br = (ROOT / "app/Madeira/WineProcessBridge.m").read_text()
 req('setenv("SDL_JOYSTICK_RAWINPUT", "0", 0);' in br and br.index('setenv("SDL_JOYSTICK_RAWINPUT"') < br.index('static const char *const per_launch[]'),
     "SDL's RAWINPUT driver is off by default, before the config lines (they win)")
+req(src.index('if mode.value == "xinput-hid", Self.enabled {') < src.index('guard ["hid", "dualsense", "generic"].contains(mode.value)')
+    and 'setenv("MADEIRA_HIDPAD", "xinput-hid", 1)' in src and 'hidActive = true; hidKeepsXInput = true; sample()' in src,
+    "xinput-hid keeps player 1 on XInput and adds the HID device")
+req('sessionIsSDLOnXInput || Self.sessionIsXInputHID' in src, "xinput-hid holds the XInput slot for touch controls from the start")
 req('sessionIsSDLOnXInput = reason != nil' in src and '(optedIn || sdlTouch) && touchControls' in src, "an SDL game's XInput slot is there from the start for touch controls")
 cat = (ROOT / "app/Madeira/ConfigCatalog.generated.swift").read_text()
 req('("", "Automatic (recommended)"), ("xinput", "XInput (always)")' in cat, "Controller API picker: Automatic (recommended) + XInput (always)")

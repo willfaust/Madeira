@@ -1,0 +1,77 @@
+[kk-tess-indirect] From Mesa merge request 47632 (Sercan Firat, based on Mach9 and Hadron), MIT, reworked.
+
+diff --git a/src/kosmickrisp/libkk/kk_tessellation.cl b/src/kosmickrisp/libkk/kk_tessellation.cl
+index c4a9cae..dc6dd05 100644
+--- a/src/kosmickrisp/libkk/kk_tessellation.cl
++++ b/src/kosmickrisp/libkk/kk_tessellation.cl
+@@ -17,7 +17,10 @@ libkk_tess_setup_indirect(
+    uint32_t in_index_size_B, uint64_t vertex_outputs /* bitfield */,
+ 
+    /* Tess control invocation counter if active, else zero */
+-   global uint32_t *tcs_statistic)
++   global uint32_t *tcs_statistic,
++
++   /* [kk-tess-indirect] TCS grid in threadgroups, as the dispatch takes it */
++   uint32_t tcs_grid_in_groups)
+ {
+    uint count = indirect[0], instance_count = indirect[1];
+    unsigned in_patches = count / p->input_patch_size;
+@@ -82,7 +85,8 @@ libkk_tess_setup_indirect(
+    grids[2] = 1;
+ 
+    /* TCS grid size */
+-   grids[3] = in_patches * p->output_patch_size;
++   grids[3] =
++      tcs_grid_in_groups ? in_patches : in_patches * p->output_patch_size;
+    grids[4] = instance_count;
+    grids[5] = 1;
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index 8d89312..5a3b978 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -1931,6 +1931,26 @@ kk_dispatch_compute(mtl_compute_encoder *enc, struct kk_grid grid,
+                                                      local_size);
+ }
+ 
++/* [kk-tess-indirect] From Mesa merge request 47632 by Sercan Firat, reworked.
++ * libkk_tess_setup_indirect writes the VS and TCS grids in threads, but an
++ * indirect dispatch takes threadgroups: the VS ran 64 times and the TCS once
++ * per output control point too often, and wrote past the draw's buffers.
++ * MADEIRA_KK_TESS_INDIRECT=1 dispatches one VS thread per group and one TCS
++ * group per patch. Unset or 0: as before. */
++static bool
++kk_tess_indirect_exact(void)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("MADEIRA_KK_TESS_INDIRECT");
++      int v = e && e[0] == '1' && !e[1];
++      if (v)
++         fprintf(stderr, "[kk-tess-indirect] on\n");
++      on = v;
++   }
++   return on;
++}
++
+ static struct kk_draw_data
+ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
+ {
+@@ -1955,6 +1975,7 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
+          .vp = gfx->per_draw_data.vertex_params,
+          .vertex_outputs = vs->info.vs.outputs_written,
+          .tcs_statistic = 0,
++         .tcs_grid_in_groups = kk_tess_indirect_exact(),
+       };
+ 
+       if (draw.index.el_size_B) {
+@@ -1986,6 +2007,9 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
+    {
+       mtl_compute_pipeline_state *pipeline = vs->pipeline.gfx.pre_render[0];
+       struct mtl_size local_size = {64, 1, 1};
++      /* [kk-tess-indirect] the grid counts vertices, not groups of 64 */
++      if (grid_vs.mode != KK_GRID_DIRECT && kk_tess_indirect_exact())
++         local_size.x = 1;
+       mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
+                                        MTL_STAGE_DISPATCH);
+       mtl_compute_set_pipeline_state(enc, pipeline);

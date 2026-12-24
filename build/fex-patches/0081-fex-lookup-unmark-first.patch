@@ -1,0 +1,27 @@
+diff --git a/FEXCore/Source/Interface/Core/LookupCache.cpp b/FEXCore/Source/Interface/Core/LookupCache.cpp
+index 8c444b0..722aea1 100644
+--- a/FEXCore/Source/Interface/Core/LookupCache.cpp
++++ b/FEXCore/Source/Interface/Core/LookupCache.cpp
+@@ -188,8 +188,21 @@ LookupCache::LookupCache(FEXCore::Context::ContextImpl* CTX)
+ LookupCache::~LookupCache() {
+   // ml606: free what was actually mapped. PagePointer/TotalCacheSize only
+   // describe the full layout and are wrong (PagePointer is 0) in L1-only mode.
++  // madeira [fex-lookup-unmark-first] rev=1, after Broyojo/hadron patches/fex 0010 (MIT): unmark before freeing.
++  // Once the range is free, another thread's new lookup cache can be given the same address and mark it, and
++  // unmarking afterwards takes that mark away: the next touch of an uncommitted page there is then not handled.
++  // env.MADEIRA_FEX_LOOKUP_UNMARK_FIRST = 0 restores the old order.
++  static const bool UnmarkFirst = [] {
++    const char* E = std::getenv("MADEIRA_FEX_LOOKUP_UNMARK_FIRST");
++    return E && E[0] == '1';
++  }();
++  if (UnmarkFirst) {
++    ctx->SyscallHandler->UnmarkOvercommitRange(AllocationBase, AllocationSize);
++  }
+   FEXCore::Allocator::VirtualFree(reinterpret_cast<void*>(AllocationBase), AllocationSize);
+-  ctx->SyscallHandler->UnmarkOvercommitRange(AllocationBase, AllocationSize);
++  if (!UnmarkFirst) {
++    ctx->SyscallHandler->UnmarkOvercommitRange(AllocationBase, AllocationSize);
++  }
+ 
+   LookupCacheLive.fetch_sub(1, std::memory_order_relaxed);
+   LookupCacheBytesLive.fetch_sub(AllocationSize, std::memory_order_relaxed);

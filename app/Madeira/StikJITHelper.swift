@@ -260,6 +260,41 @@ enum StikJITHelper {
         return check && !attachedNow ? .lost : .answeredZero
     }
 
+    /// [jit-attach] LOG ONLY: how long the JIT debugger has been attached, and whether it left before any game asked
+    /// for JIT memory. Times are clock seconds; the library looks every 2 s, so a line can be 2 s late.
+    struct AttachTrace {
+        private var since: Double?
+        /// The line to log when the debugger came or went since the last look.
+        mutating func look(attached: Bool, poolTaken: Bool, now: Double) -> String? {
+            if poolTaken { since = nil; return nil }   // it leaves after the pool by design
+            if attached {
+                guard since == nil else { return nil }
+                since = now
+                return "the debugger is attached"
+            }
+            guard let start = since else { return nil }
+            since = nil
+            return "the debugger left \(Int(now - start + 0.5)) s after it was first seen, no pool request made"
+        }
+        func age(now: Double) -> String {
+            since.map { "\(Int(now - $0 + 0.5)) s after it was first seen" } ?? "not attached"
+        }
+    }
+    // The library looks on the main thread, a Wine Linux start asks for its pool on another.
+    private static let attachTraceLock = NSLock()
+    private static var attachTrace = AttachTrace()
+
+    /// Called every 2 s by the library (LibraryJITState), and with `request` right before the pool request.
+    static func traceAttach(request: Bool = false) {
+        let now = Date().timeIntervalSince1970
+        attachTraceLock.lock()
+        let change = attachTrace.look(attached: isDebuggerAttached(), poolTaken: poolTaken, now: now)
+        let age = attachTrace.age(now: now)
+        attachTraceLock.unlock()
+        if let change { LogStore.shared.log("[jit-attach] rev=jit-attach-trace-1 " + change) }
+        if request { LogStore.shared.log("[jit-attach] pool request: debugger " + age) }
+    }
+
     /// The region a debugger made but did not report: exactly the requested size, starting where a free run
     /// started before the request, and not there before. Any other change of the map is left alone.
     static func unreportedRegion(size: UInt, freeBefore: [UInt], mapped: [(base: UInt, size: UInt)]) -> UInt? {
@@ -631,6 +666,7 @@ enum StikJITHelper {
 
         let debuggerAttached = isDebuggerAttached()
         LogStore.shared.log("[jit-debugger] attached=\(debuggerAttached ? 1 : 0) at the pool request")
+        traceAttach(request: true)
         // With no debugger attached, a JIT request fails the launch with a message; 0 lets it crash the app as before.
         // CS_DEBUGGED stays set after a debugger detaches (JIT enabled by a tool
         // that attaches and leaves, or without Madeira's script), and the pool
@@ -834,7 +870,7 @@ enum StikJITHelper {
                 }
                 // [exe-window-short] the whole 128MB is lost, but its start is often still free: keep
                 // [0x140000000, first occupant) for the game's own fixed-base program.
-                if ProcessInfo.processInfo.environment["MADEIRA_EXE_WINDOW_SHORT"] == "1" {   // 1: hold the free start of a window that something else sits in (default: hold nothing)
+                if MadeiraConfig.early("MADEIRA_EXE_WINDOW_SHORT", old: ProcessInfo.processInfo.environment["MADEIRA_EXE_WINDOW_SHORT"]) == "1" {   // 1: hold the free start of a window that something else sits in (default: hold nothing)
                     holdShortExeWindow(base: exeWinBase, end: exeWinBase + exeWinSize, occupantFound: pkr == KERN_SUCCESS,
                                        occupant: pa, firstRequest: firstPoolRequest)
                 }
@@ -918,7 +954,7 @@ enum StikJITHelper {
         // user_tag=2", malloc). With env.MADEIRA_EXE_WINDOW_CARVE = 1 the part of the
         // placeholder the window needs is never unmapped: it becomes the extension.
         // Off by default. placeholderState is for the log line after a failed widen.
-        let carveOn = (ProcessInfo.processInfo.environment["MADEIRA_EXE_WINDOW_CARVE"].map { $0 != "0" } ?? false)
+        let carveOn = (MadeiraConfig.early("MADEIRA_EXE_WINDOW_CARVE", old: ProcessInfo.processInfo.environment["MADEIRA_EXE_WINDOW_CARVE"]).map { $0 != "0" } ?? false)
         let carveWanted: vm_address_t = (exeWinWantedMB > 0 && windowHeld && vm_address_t(exeWinWantedMB) << 20 > exeWinSize)
             ? (vm_address_t(exeWinWantedMB) << 20) - exeWinSize : 0
         var carvedExt: vm_address_t = 0
@@ -2059,7 +2095,7 @@ enum StikJITHelper {
     ///      maps into between the census and the plug is refused, and first-fit then takes it);
     ///   2. a B that still lands below the window is kept and becomes region C.
     private static var poolStrayKeepOn: Bool {
-        ProcessInfo.processInfo.environment["MADEIRA_POOL_STRAY_KEEP"] == "1"
+        MadeiraConfig.early("MADEIRA_POOL_STRAY_KEEP", old: ProcessInfo.processInfo.environment["MADEIRA_POOL_STRAY_KEEP"]) == "1"
     }
     /// [pool-topup] env.MADEIRA_POOL_TOPUP = 1 (off by default; on for the games it was written for). 463 player launches
     /// that asked for 848 MB or more (builds 209 to 229): 351 got 848 MB or more and 2 of them ran out ("[jit-pool]
@@ -2072,7 +2108,7 @@ enum StikJITHelper {
     ///      but never more than is missing, so the pool costs no more memory than one that fitted.
     /// A game with its own `pool-low = 1` keeps that behaviour. `pool-low = 0` in its config turns part 2 off.
     private static var poolTopupOn: Bool {
-        ProcessInfo.processInfo.environment["MADEIRA_POOL_TOPUP"] == "1"
+        MadeiraConfig.early("MADEIRA_POOL_TOPUP", old: ProcessInfo.processInfo.environment["MADEIRA_POOL_TOPUP"]) == "1"
     }
 
     /// [pool-topup] an explicit `pool-low = 0` (the game's own file or madeira.cfg): no region C.

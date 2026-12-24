@@ -21,9 +21,11 @@ struct ModsPage: View {
     @State private var picked: (URL, Bool)?
     @State private var installing: ModInstallRequest?
     @State private var removing: ModRecord?
-    @State private var working: String?
+    /// The mod being turned on or off; like the card's work it outlives this page, so that nothing runs beside it.
+    private var working: String? { busy.mods[game.id] }
     @State private var problem: Error?
     @State private var iniNote = false
+    @State private var repaired = false
     /// The card's download/install in flight for this game; it outlives this page (BepInExBusy).
     @ObservedObject private var busy = BepInExBusy.shared
     private var bepinexStep: BepInExStep? { busy.steps[game.id] }
@@ -228,12 +230,20 @@ struct ModsPage: View {
     }
 
     private func reload() {
-        mods = ModStore(folder: store, game: game).mods
+        let now = ModStore(folder: store, game: game)
+        mods = now.mods
+        // (mods-plan-first) A change that was cut short (Madeira was closed): the game's own files come back.
+        if working == nil, bepinexStep == nil, installing == nil, !repaired, let mod = now.interrupted.first {
+            repaired = true
+            change(mod) { try $0.disable(mod.id) }
+        }
     }
 
     /// Turns a mod on or off, or removes it, away from the main thread; the row says what is happening.
     private func change(_ mod: ModRecord, _ work: @escaping (ModStore) throws -> Void) {
-        working = mod.id
+        guard working == nil else { return }
+        let id = game.id
+        busy.mods[id] = mod.id
         problem = nil
         let folder = store, game = game
         Task.detached {
@@ -242,7 +252,7 @@ struct ModsPage: View {
             do { try work(store) } catch { failure = error }
             let notes = store.notes, failed = failure
             await MainActor.run {
-                working = nil
+                BepInExBusy.shared.mods[id] = nil
                 problem = failed
                 if notes.contains("ini-missing") { iniNote = true }
                 reload()
@@ -259,6 +269,8 @@ enum BepInExStep: Equatable { case downloading, installing }
 @MainActor final class BepInExBusy: ObservableObject {
     static let shared = BepInExBusy()
     @Published var steps: [String: BepInExStep] = [:]
+    /// (mods-plan-first) The mod a change runs for, by game.
+    @Published var mods: [String: String] = [:]
 }
 
 enum ModPicker: String, Identifiable {

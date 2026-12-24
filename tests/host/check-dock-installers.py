@@ -79,7 +79,7 @@ require('sessionEnv: ["MADEIRA_APC_BUSY_QUEUE": "1"]' in installers and 'launche
 require('SteamSignIn.flag(name, default: true)' in installers, 'every installer switch defaults on and reads env.NAME')
 for switch in ('MADEIRA_DOCK_INSTALLERS', 'MADEIRA_INSTALL_DEFAULT_KEY', 'MADEIRA_DOCK_INSTALL_CHOICE',
                'MADEIRA_DOCK_INSTALL_SCM', 'MADEIRA_DOCK_INSTALL_SERVER_SYNC', 'MADEIRA_DOTNET_FUSION',
-               'MADEIRA_INSTALL_SKIP_DOTNET', 'MADEIRA_INSTALL_SKIP_DIRECTX', 'MADEIRA_DOCK_INSTALL_REGISTRY',
+               'MADEIRA_INSTALL_SKIP_DOTNET', 'MADEIRA_INSTALL_SKIP_DIRECTX', 'MADEIRA_INSTALL_SKIP_MESSAGE', 'MADEIRA_DOCK_INSTALL_REGISTRY',
                'MADEIRA_INSTALL_ALL_LIBRARIES', 'MADEIRA_INSTALL_DRIVE_LINKS',
                'MADEIRA_INSTALL_SKIP_LAUNCHER', 'MADEIRA_INSTALL_LAUNCHER_REGISTRY'):
     require(f'flag("{switch}")' in installers, f'switch {switch} is read')

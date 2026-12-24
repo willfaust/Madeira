@@ -520,7 +520,10 @@ struct EpicEntrySection: View {
                 }
             }
             if record != nil { EpicDLCRows(app: app) }
-            if entry.showsEngineChoice {
+            if LibraryEntry.engineChoiceOn {
+                // (engine-choice) The same rows as Advanced › Launch, kept here because players know them here.
+                if entry.showsEngineChoice, record != nil { EngineChoiceRows(entry: $entry, padID: "epic-engine") }
+            } else if entry.showsEngineChoice {
                 // ADR-0036: the engine is chosen per game, as Obelisk does on macOS.
                 Picker("Engine", selection: Binding(get: { entry.effectiveEngine },
                                                     set: { entry.engine = $0 == entry.defaultEngine ? nil : $0 })) {

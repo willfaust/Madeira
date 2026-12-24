@@ -69,7 +69,7 @@ assert anon.count('ios_pool_tail_for_head( alloc_size, "anon RWX" )') == 1 and a
 assert anon.index('ios_tail_carve_census_once( "anon RWX", alloc_size )') < anon.index('ios_pool_tail_for_head(') < anon.index('EXHAUSTED (anon RWX)')
 img_at = src.index('ios_pool_recycle_code_range( alloc_size ))\n                    offset = ios_pool_alloc_range_vm')
 img = src[img_at:src.index('EXHAUSTED (image')]
-assert img.count('ios_pool_tail_for_head( alloc_size, "image" )') == 1 and img.count('ios_pool_alloc_range_vm(alloc_size') == 2
+assert img.count('ios_pool_tail_for_head( alloc_size, "image" )') == 1 and img.count('ios_pool_alloc_range_vm(alloc_size') == 3   # 3rd: pool-reserve-lend
 assert img.index('ios_tail_carve_census_once( "image", alloc_size )') < img.index('ios_pool_tail_for_head(')
 assert 'if (offset == (size_t)-1)\n                {\n                    /* pool-tail-for-head' in img
 for need in ('__sync_lock_test_and_set( &done, 1 )', 'live=%u', 'free=%u', 'retired by an exited process', 'largest_free'):

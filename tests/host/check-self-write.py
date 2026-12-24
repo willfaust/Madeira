@@ -104,6 +104,8 @@ enum { FALSE, TRUE, PAGE_READONLY = 2, PAGE_READWRITE = 4, PAGE_WRITECOPY = 8, P
 #define ROUND_ADDR(addr,mask) ((void *)((UINT_PTR)(addr) & ~(UINT_PTR)(mask)))
 #define ROUND_SIZE(addr,size,mask) (((SIZE_T)(size) + ((UINT_PTR)(addr) & (mask)) + (mask)) & ~(UINT_PTR)(mask))
 #define TRACE(...) do { } while (0)
+/* swap-late: calls off a move to the swap file on that range; none is ever under way here */
+static void ios_swap_late_touch( const void *base, size_t size ) { (void)base; (void)size; }
 #define HandleToULong(h) ((ULONG)(ULONG_PTR)(h))
 #define NtCurrentProcess() ((HANDLE)~(ULONG_PTR)0)
 #define NtCurrentTeb() (&teb)

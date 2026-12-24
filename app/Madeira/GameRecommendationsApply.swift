@@ -98,11 +98,10 @@ extension GameRecommendations {
     /// A library entry's recommendation: the Desktop's is the standard list.
     static func recommendation(for entry: LibraryEntry) -> GameRecommendation? {
         if entry.desktop == true { return standard }
-        // (218) Internal test builds only, until a player or the owner has retested them.
-        if TestDefaults.isTestBuild {
-            if entry.epicAppName == "5daeb974a22a435988892319b3a4f476" { return falloutNewVegasEpic }
-            if entry.steamAppID == 1693980 { return deadSpace2023 }
-        }
+        // (duet-lists, Dec 23 2026) In every build: players on public builds stopped at the walls these two answer (Dead Space:
+        // "unimplemented: ID3D12PipelineState::GetCachedBlob", then its DirectX Error box). Test builds only before.
+        if entry.epicAppName == "5daeb974a22a435988892319b3a4f476" { return falloutNewVegasEpic }
+        if entry.steamAppID == 1693980 { return deadSpace2023 }
         let rec = recommendation(windowsPath: entry.windowsPath, steamAppID: entry.steamAppID)
         // (shared-configs) A game with only the standard list takes the settings other players
         // said work for it, once approved (SharedConfigs.swift). A list of its own always wins.
@@ -278,7 +277,8 @@ extension GameRecommendations {
                 // (recommended-merge) The player changed the file (or it is this list version already): missing lines only.
                 if isPorted(rec) { return nil }   // (ported-lists) nothing is merged into a player's config
                 RecommendedMerge.merge(rec, windowsPath: windowsPath, title: title, ownLines: ownLines,
-                                       alreadyAtThisVersion: mark == stamp(rec))
+                                       alreadyAtThisVersion: mark == stamp(rec),
+                                       writtenVersion: mark.hasPrefix(rec.id + "#") ? mark.split(separator: "#").dropFirst().first.flatMap { Int($0) } : nil)
                 return nil
             }
             // The standard list gives way to the game's own list as on first sight, switches too.

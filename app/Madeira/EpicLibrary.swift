@@ -519,6 +519,7 @@ struct EpicInstalledGame: Codable, Sendable {
             try? FileManager.default.removeItem(at: folder)
             for url in records { try? FileManager.default.removeItem(at: url) }
         }
+        EpicCloud.shared.forget(app)   // (epic-saves-gone)
         EpicLog.event("[epic-download] uninstalled app=\(app)")
     }
 

@@ -815,7 +815,9 @@ enum DockInstallScripts {
 
     /// Why a program was left out because Wine has its own of what it installs (DockInstallers.runnable). Nothing
     /// is wrong and nothing is asked of the player, so the screens leave these out; the log still lists them.
-    static let wineProvides: Set<String> = ["Wine's own .NET is used", "Wine's own DirectX is used"]
+    static let wineProvides: Set<String> = ["Wine's own .NET is used", "Wine's own DirectX is used", codecMessage]
+    /// (installermessage-skip) Why Capcom's InstallerMessage.exe is left out.
+    nonisolated static let codecMessage = "It only shows a message about video codecs"
 
     /// The Dock sheet's line about the plan, or nil when every program is already done or left out because
     /// Wine provides it (`wineProvides`).
@@ -1007,6 +1009,8 @@ struct DockInstallLedger: Codable, Equatable, Sendable {
 /// - `MADEIRA_DOTNET_FUSION`: place Wine's fusion.dll in the .NET 2.0 folder when missing.
 /// - `MADEIRA_INSTALL_SKIP_DIRECTX`: Microsoft's DirectX redistributable (DXSETUP.exe) is left out
 ///   (Wine's own d3dx9/d3dx10/d3dx11, D3DCompiler, XAudio and XInput answer; off: it runs).
+/// - `MADEIRA_INSTALL_SKIP_MESSAGE`: Capcom's InstallerMessage.exe (a window about missing video codecs, no installer)
+///   is left out (off: it runs).
 /// - `MADEIRA_INSTALL_SKIP_DOTNET`: .NET Framework 2.0-4.x setups are left out (Wine's own
 ///   .NET answers for them; off: they run like any other program).
 /// - `MADEIRA_INSTALL_SKIP_LAUNCHER`: a shared launcher's installer (sharedLauncherInstallers)
@@ -1270,7 +1274,8 @@ enum DockInstallers {
     /// start showed a failed install. What it installs, Wine has its own of: d3dx9_*, d3dx10_*, d3dx11_*,
     /// D3DCompiler_*, XAudio2, X3DAudio and XInput.
     nonisolated static func runnable(_ process: SteamInstallProcess, drive: URL, has32Bit: Bool, hasMsiexec: Bool,
-                                     skipDotNet: Bool = false, skipDirectX: Bool = false) -> String? {
+                                     skipDotNet: Bool = false, skipDirectX: Bool = false, skipMessage: Bool = false) -> String? {
+        if skipMessage && isCodecMessage(process) { return DockInstallScripts.codecMessage }
         if skipDotNet && isDotNetFramework(process) { return "Wine's own .NET is used" }
         if skipDirectX && isDirectXRedist(process) { return "Wine's own DirectX is used" }
         if process.executable.lowercased().hasSuffix(".msi") { return hasMsiexec ? nil : "Windows Installer package" }
@@ -1366,6 +1371,14 @@ enum DockInstallers {
         if file == "dxsetup.exe" { return true }
         let key = process.run.key.lowercased()
         return key.contains("\\commonredist\\directx")
+    }
+
+    /// Capcom's InstallerMessage.exe (Resident Evil 4, Village and Requiem, Monster Hunter Rise): a .NET window that asks
+    /// Windows for its video codecs and tells the player about missing ones. It installs nothing. In player logs each run that
+    /// ended had failed ("statuses=installermessage=1"; "System.TypeLoadException: ... InstallerMessage.Form1+<CodecCheck>"),
+    /// and in one it sat unseen in front of the game's first start.
+    nonisolated static func isCodecMessage(_ process: SteamInstallProcess) -> Bool {
+        process.executable.split(separator: "\\").last?.lowercased() == "installermessage.exe"
     }
 
     nonisolated static var bundleHas32Bit: Bool { bundled("i386-windows") }
@@ -1549,6 +1562,7 @@ enum DockInstallers {
         }
         let defaultKey = flag("MADEIRA_INSTALL_DEFAULT_KEY")
         let skipDotNet = flag("MADEIRA_INSTALL_SKIP_DOTNET")   // 0: .NET Framework setups run too
+        let skipMessage = flag("MADEIRA_INSTALL_SKIP_MESSAGE")   // 0: Capcom's codec message window runs too
         let skipDirectX = flag("MADEIRA_INSTALL_SKIP_DIRECTX")   // 0: the DirectX redistributable runs too
         let skipLauncher = flag("MADEIRA_INSTALL_SKIP_LAUNCHER")   // 0: a shared launcher's installer runs again when the launcher is in the prefix
         let (found, scripts) = Self.found(game, drive: drive, defaultKey: defaultKey)
@@ -1592,7 +1606,8 @@ enum DockInstallers {
                                             done: { DockInstallScripts.marked($0, in: registry[$0.hive] ?? "") },
                                             exists: { resolve($0, drive: drive) != nil },
                                             runnable: { runnable($0, drive: drive, has32Bit: has32Bit, hasMsiexec: hasMsiexec,
-                                                                 skipDotNet: skipDotNet, skipDirectX: skipDirectX) },
+                                                                 skipDotNet: skipDotNet, skipDirectX: skipDirectX,
+                                                                 skipMessage: skipMessage) },
                                             provided: { skipLauncher && installsPresentLauncher($0, drive: drive) })
         // A shared launcher already in the prefix: its installer's run is recorded done for this
         // game, as Valve's client would after running it, so later starts see it done.

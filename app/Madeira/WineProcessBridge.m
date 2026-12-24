@@ -27,6 +27,7 @@ void wine_session_quit_asked(void) { __atomic_store_n(&g_madeira_quit_asked, 1, 
 #include <dirent.h>
 #include <string.h>
 #include <strings.h>
+#include "../../build/madeira_wait_children.h"   /* launcher-wait-system */
 #include "../../build/madeira_cfg.h"   /* ml1095: one config file */
 #include "../../build/madeira_redact.h"   /* the arguments are logged with credential-like values redacted */
 #include <sys/stat.h>
@@ -1322,9 +1323,10 @@ static void madeira_overlay_xaudio2(NSFileManager *fm, NSString *prefix, BOOL x8
             NSString *old = [fm destinationOfSymbolicLinkAtPath:dst error:nil];
             /* xaudio2-keep-builtin: Wine's own link ends in "/xaudio2_7.dll", so the "/xaudio2" test below also
              * takes away the builtin the farm linked a moment ago, and a game that creates XAudio2 2.7 by class id gets
-             * c0000135 and no sound. MADEIRA_XAUDIO2_KEEP_BUILTIN = 1: only a link into Documents/xaudio2* goes. */
+             * c0000135 and no sound. Only a link into Documents/xaudio2* goes (xaudio2-keep-all: for every game,
+             * as it was before the installer came in 191). MADEIRA_XAUDIO2_KEEP_BUILTIN = 0: both go. */
             const char *keep = getenv("MADEIRA_XAUDIO2_KEEP_BUILTIN");
-            BOOL ours = keep && keep[0] == '1' ? [old containsString:@"/Documents/xaudio2"] : [old containsString:@"/xaudio2"];
+            BOOL ours = keep && keep[0] == '0' ? [old containsString:@"/xaudio2"] : [old containsString:@"/Documents/xaudio2"];
             if (old && ours) [fm removeItemAtPath:dst error:nil];   /* removed in Settings */
         }
     }
@@ -3240,7 +3242,11 @@ static void *wine_process_thread(void *arg) {
              * slices (MADEIRA_AUDIO_IO_US, audio_null_ios.c). MADEIRA_AUDIO_IO_MS
              * sets the slice; 0 keeps the system's. */
             {
+                /* (early-config-lines) The env lines are exported further down: read this one from the files. */
+                char io_cfg[32] = "", early[16] = "";
                 const char *io = getenv("MADEIRA_AUDIO_IO_MS");
+                if (!(madeira_cfg_get("env.MADEIRA_EARLY_CONFIG_LINES", early, sizeof early) && madeira_cfg_off_word(early))
+                    && madeira_cfg_get("env.MADEIRA_AUDIO_IO_MS", io_cfg, sizeof io_cfg) && io_cfg[0]) io = io_cfg;
                 double ms = io && *io ? atof(io) : 5.0;
                 if (ms > 0 && ![session setPreferredIOBufferDuration:ms / 1000.0 error:&aerr])
                     LOG("AVAudioSession setPreferredIOBufferDuration(%.1fms) failed: %{public}s",
@@ -4435,8 +4441,20 @@ static void *wine_process_thread(void *arg) {
                         "it started still run (%s) -- a launcher started the game; the session goes on until "
                         "they exit (MADEIRA_WAIT_CHILDREN=1)\n", n, names);
                 unsigned ticks = 0, quitTicks = 0;
+                /* launcher-wait-system (from BCD): see madeira_wait_children.h. Off unless env.MADEIRA_WAIT_SYSTEM_END = 1 */
+                extern int madeira_live_user_processes(char *buf, int len);
+                const char *se = getenv("MADEIRA_WAIT_SYSTEM_END");
+                const int systemEnd = se && se[0] == '1';
+                char userNames[256];
+                unsigned systemTicks = 0;
                 while ((n = madeira_live_game_children(names, sizeof names, -1.0)) > 0) {
-                    usleep(200 * 1000);
+                    usleep(MADEIRA_WAIT_STEP_MS * 1000);
+                    if (systemEnd && madeira_wait_system_tick(&systemTicks,
+                            madeira_live_user_processes(userNames, sizeof userNames), names)) {
+                        dprintf(STDERR_FILENO, "[WineProc] launcher-wait-system: only Wine's own processes (%s) have been "
+                                "left for 10 s, ending the session\n", names);
+                        break;
+                    }
                     /* quit-ends-children: the player quit and the desktop was closed, but a
                      * game that ignores the close (Stardew Valley, Nov 8) kept the session,
                      * and with it Steam downloads and Repair, held forever. 10 s after

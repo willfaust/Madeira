@@ -347,3 +347,157 @@ enum JITShortcutFile {
         waiting(outcome)
     }
 }
+
+/// The port this device's own Remote Pairing service listens on, StikJIT's `rsdPort`
+/// (and the self-refresh's install port). From willfaust/Madeira 7ff0e0e. It used to be 49152 on every device; on iOS
+/// 27.0.1 it moved (the 18 Pro advertised 52682 while a 13 Pro on an older iOS kept
+/// 49152), and a connection to 49152 timed out through a working LocalDevVPN.
+///
+/// remoted advertises it as `_remotepairing._tcp` (Info.plist NSBonjourServices). Every
+/// other Apple device on the network advertises one too, so the instance taken is the one
+/// whose resolved addresses belong to this device's own interfaces. 49152 when none does
+/// within `timeout` (or Local Network access is off). Log tag: [jit-port].
+///
+/// (upstream-jit-port-lookup rev 2) The lookup runs only when 49152 does not answer while lockdownd does, through the
+/// same LocalDevVPN: a device that answers there keeps 49152 and nothing is browsed. madeira.cfg `jit-port-lookup = 0`
+/// = always 49152, nothing asked.
+final class RemotePairingPort: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
+    static let fallback: UInt16 = 49152
+    /// madeira.cfg `jit-port-lookup = 0` turns the lookup off (always 49152, as before).
+    static var enabled: Bool { MadeiraConfig.bool("jit-port-lookup", default: true) }
+    /// 49152 is silent and lockdownd is not: the port moved, or the device is not answering for JIT. Blocks up to 0.8 s.
+    static func moved() -> Bool {
+        !LoopbackProbe.check(timeout: 0.4, port: fallback).reachable && LoopbackProbe.check(timeout: 0.4).reachable
+    }
+
+    /// Strong references while a lookup runs (NetServiceBrowser keeps only a weak delegate).
+    private static var running: [RemotePairingPort] = []
+
+    private let browser = NetServiceBrowser()
+    private var services: [NetService] = []
+    private var otherPorts: [Int] = []
+    private var finished = false
+    private let localAddresses = RemotePairingPort.ownAddresses()
+    private let started = CFAbsoluteTimeGetCurrent()
+    private let completion: @MainActor (UInt16) -> Void
+
+    private init(completion: @escaping @MainActor (UInt16) -> Void) {
+        self.completion = completion
+    }
+
+    /// From the main thread; `completion` runs on the main thread.
+    static func resolve(timeout: TimeInterval = 3, completion: @escaping @MainActor (UInt16) -> Void) {
+        guard enabled else {
+            MainActor.assumeIsolated { completion(fallback) }
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let look = moved()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if look { browse(timeout: timeout, completion: completion) } else { completion(fallback) }
+                }
+            }
+        }
+    }
+
+    private static func browse(timeout: TimeInterval, completion: @escaping @MainActor (UInt16) -> Void) {
+        let lookup = RemotePairingPort(completion: completion)
+        running.append(lookup)
+        lookup.browser.delegate = lookup
+        lookup.browser.searchForServices(ofType: "_remotepairing._tcp.", inDomain: "local.")
+        Timer.scheduledTimer(withTimeInterval: timeout, repeats: false) { _ in
+            lookup.finish(nil, "no service of this device")
+        }
+    }
+
+    /// From any thread.
+    static func resolve(timeout: TimeInterval = 3) async -> UInt16 {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                resolve(timeout: timeout) { continuation.resume(returning: $0) }
+            }
+        }
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        services.append(service)
+        service.delegate = self
+        service.resolve(withTimeout: 2)
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict: [String: NSNumber]) {
+        let code = errorDict[NetService.errorCode]?.intValue ?? 0
+        finish(nil, code == -72008 ? "Local Network access is off for Madeira" : "browse error \(code)")
+    }
+
+    func netServiceDidResolveAddress(_ sender: NetService) {
+        guard sender.port > 0, sender.port <= Int(UInt16.max) else { return }
+        let ours = (sender.addresses ?? []).contains { data in
+            RemotePairingPort.key(of: data).map(localAddresses.contains) ?? false
+        }
+        if ours {
+            finish(UInt16(sender.port), "this device's service")
+        } else {
+            otherPorts.append(sender.port)
+        }
+    }
+
+    private func finish(_ port: UInt16?, _ how: String) {
+        guard !finished else { return }
+        finished = true
+        browser.stop()
+        services.forEach { $0.stop() }
+        let others = otherPorts.isEmpty ? "" : ", other devices on \(otherPorts.map(String.init).joined(separator: ","))"
+        LogStore.shared.log(String(format: "[jit-port] %d (%@%@) in %.0f ms",
+                                   Int(port ?? Self.fallback), port == nil ? "fallback: \(how)" : how,
+                                   others, (CFAbsoluteTimeGetCurrent() - started) * 1000),
+                            level: port == nil ? .error : .info)
+        Self.running.removeAll { $0 === self }
+        let chosen = port ?? Self.fallback
+        MainActor.assumeIsolated { completion(chosen) }
+    }
+
+    /// This device's interface addresses (IPv4 and IPv6, loopback excluded) as raw bytes.
+    private static func ownAddresses() -> Set<Data> {
+        var result = Set<Data>()
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return result }
+        defer { freeifaddrs(list) }
+        for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            guard let address = entry.pointee.ifa_addr,
+                  Int32(entry.pointee.ifa_flags) & IFF_LOOPBACK == 0,
+                  let raw = key(of: address) else { continue }
+            result.insert(raw)
+        }
+        return result
+    }
+
+    private static func key(of data: Data) -> Data? {
+        guard data.count >= MemoryLayout<sockaddr>.size else { return nil }
+        return data.withUnsafeBytes { bytes in
+            bytes.baseAddress.flatMap { key(of: $0.assumingMemoryBound(to: sockaddr.self)) }
+        }
+    }
+
+    private static func key(of address: UnsafePointer<sockaddr>) -> Data? {
+        switch Int32(address.pointee.sa_family) {
+        case AF_INET:
+            return address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                var raw = $0.pointee.sin_addr
+                return Data(bytes: &raw, count: MemoryLayout<in_addr>.size)
+            }
+        case AF_INET6:
+            return address.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) {
+                var raw = $0.pointee.sin6_addr
+                var bytes = Data(bytes: &raw, count: MemoryLayout<in6_addr>.size)
+                // getifaddrs embeds the interface index in a link-local address (fe80::/10,
+                // bytes 2-3, KAME style); Bonjour's addresses carry it in sin6_scope_id.
+                if bytes[0] == 0xfe, bytes[1] & 0xc0 == 0x80 { bytes[2] = 0; bytes[3] = 0 }
+                return bytes
+            }
+        default:
+            return nil
+        }
+    }
+}

@@ -65,7 +65,8 @@ final class GamepadInput: @unchecked Sendable {
         if setting == "0" { return }
         let optedIn = setting == "1"
         // sdl-pad-xinput: an SDL game looks for pads at start; touch controls count as one from then on.
-        let sdlTouch = Self.sessionIsSDLOnXInput
+        // pad-xinput-hid: Unity's older input looks once, at start, too.
+        let sdlTouch = Self.sessionIsSDLOnXInput || Self.sessionIsXInputHID
         let touch = (optedIn || sdlTouch) && touchControls && Self.touchEnabled
         let paired = GCController.controllers().contains { $0.extendedGamepad != nil }
         guard touch || paired else { return }
@@ -92,7 +93,9 @@ final class GamepadInput: @unchecked Sendable {
     /// controller served by the wineserver (build/wineserver/hidpad_ios.c) -- a
     /// DualSense when the pad is a PlayStation one, a generic HID gamepad
     /// otherwise -- and leaves XInput. "dualsense" / "generic" force that
-    /// identity. Read once, at session start (beginPadSession): the device
+    /// identity. "xinput-hid" (pad-xinput-hid): player 1 stays an XInput pad and
+    /// Windows also lists the HID device an XInput pad has there, for games that
+    /// look for it first. Read once, at session start (beginPadSession): the device
     /// exists before the game enumerates, so a change applies at the next start.
     /// The game's own lines come first (MadeiraConfig.gameValue), so a game's
     /// config or its recommended settings choose its mode.
@@ -126,6 +129,8 @@ final class GamepadInput: @unchecked Sendable {
     /// sdl-pad-xinput: this session's automatic choice was XInput for an SDL game; reserveSessionSlot then
     /// also reserves slot 0 for touch controls, so SDL's first scan finds the pad. Main actor only.
     @MainActor private static var sessionIsSDLOnXInput = false
+    /// pad-xinput-hid: this session's XInput pad also has its HID device ("xinput-hid"). Main actor only.
+    @MainActor private static var sessionIsXInputHID = false
 
     /// pad-auto: the install folder of the game this session starts (a library entry's folder, never
     /// a folder that holds several games); set by ContentView before beginPadSession, nil when none.
@@ -228,6 +233,7 @@ final class GamepadInput: @unchecked Sendable {
     /// registry entries. In XInput mode it only unsets that and logs.
     @MainActor func beginPadSession() {
         Self.sessionIsSDLOnXInput = false
+        Self.sessionIsXInputHID = false
         if ObeliskLinuxSession.shared.isGameSession {
             queue.async { [self] in hidActive = false; hidKeepsXInput = false }
             beginPadOutput(xinput: false, hid: false, value: "linux")
@@ -254,6 +260,15 @@ final class GamepadInput: @unchecked Sendable {
         unsetenv("MADEIRA_HIDPAD"); unsetenv("MADEIRA_HIDPAD_NAME")
         // An earlier session in this app run may have taken player 1 off XInput.
         queue.async { [self] in hidActive = false; hidKeepsXInput = false }
+        // pad-xinput-hid: XInput as always, plus the HID device ("IG_" in its path) Windows shows for such a pad.
+        if mode.value == "xinput-hid", Self.enabled {
+            setenv("MADEIRA_HIDPAD", "xinput-hid", 1)
+            Self.sessionIsXInputHID = true
+            queue.async { [self] in hidActive = true; hidKeepsXInput = true; sample() }
+            LogStore.shared.log("[hid-pad] ml2100 session mode=xinput-hid source=\(mode.source) kind=xinput-hid xinput-slot0=kept (env.MADEIRA_PAD_MODE = xinput: no HID device)")
+            beginPadOutput(xinput: output.xinput, hid: false, value: output.value)
+            return
+        }
         guard ["hid", "dualsense", "generic"].contains(mode.value) else {
             LogStore.shared.log("[hid-pad] ml2100 session mode=xinput source=\(mode.source)")
             beginPadOutput(xinput: output.xinput && Self.enabled, hid: false, value: output.value)

@@ -390,9 +390,28 @@ static struct ratio min_ratio( struct ratio x, struct ratio y )
     return x.num * y.den <= y.num * x.den ? x : y;
 }
 
+/* server_ios.c: a thread killed while it holds user_mutex, which all processes share, exits after
+ * releasing it, as it does for ntdll's own locks ([section-abort]). Exiting inside, it left the lock
+ * held and the next window call of every other program waited for good.
+ * env.MADEIRA_USER_LOCK_ABORT=0 = the old exit. */
+extern void ios_server_section_enter(void);
+extern void ios_server_section_leave(void);
+
+static int user_lock_section_on(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_USER_LOCK_ABORT" );
+        on = !(e && e[0] == '0');
+    }
+    return on;
+}
+
 void user_lock(void)
 {
     pthread_mutex_lock( &user_mutex );
+    if (user_lock_section_on()) ios_server_section_enter();
     if (!user_lock_rec++) user_lock_thread = GetCurrentThreadId();
 }
 
@@ -400,6 +419,7 @@ void user_unlock(void)
 {
     if (!--user_lock_rec) user_lock_thread = 0;
     pthread_mutex_unlock( &user_mutex );
+    if (user_lock_section_on()) ios_server_section_leave();
 }
 
 void user_check_not_lock(void)

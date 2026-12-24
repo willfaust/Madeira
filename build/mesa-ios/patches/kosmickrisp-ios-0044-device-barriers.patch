@@ -1,0 +1,43 @@
+From da764ab0966e57f9a7f434f06fe82261a8879a95 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Wed, 23 Dec 2026 04:39:44 +0000
+Subject: [PATCH 2/2] kk: MADEIRA_KK_DEVICE_BARRIERS keeps workaround 18 on iOS
+ 27
+
+---
+ src/kosmickrisp/vulkan/kk_physical_device.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index aaea14b..f8867ce 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -1159,6 +1159,13 @@ kk_parse_environment_options(struct kk_physical_device *pdev)
+       settings->disabled_workarounds |= BITFIELD64_BIT(index);
+    }
+ 
++   /* [kk-device-barriers] see below */
++   const char *db = getenv("MADEIRA_KK_DEVICE_BARRIERS");
++   const bool keep_wa18 = db && db[0] == '1' && !db[1] &&
++                          !(settings->disabled_workarounds & BITFIELD64_BIT(18));
++   if (keep_wa18)
++      fprintf(stderr, "[kk-device-barriers] on\n");
++
+    /* Workarounds resolved on macOS 27 */
+    if (ns_is_os_version_at_least(27, 0, 0)) {
+ #if DETECT_OS_APPLE && TARGET_OS_IPHONE
+@@ -1180,6 +1187,14 @@ kk_parse_environment_options(struct kk_physical_device *pdev)
+       settings->disabled_workarounds |= BITFIELD64_BIT(17);
+       settings->disabled_workarounds |= BITFIELD64_BIT(18);
+    }
++   /* [kk-device-barriers] Red Dead Redemption 2's trees and rocks flash on
++    * macOS 27 (M4 Pro) without KK_WORKAROUND_18, which the block above turns
++    * off there. MADEIRA_KK_DEVICE_BARRIERS=1 keeps it on for iOS 27 too. Below
++    * Apple family 9 the check further down still turns it off, and an
++    * explicit MESA_KK_DISABLE_WORKAROUNDS=18 still wins. The setting is part
++    * of the pipeline cache UUID through disabled_workarounds. */
++   if (keep_wa18)
++      settings->disabled_workarounds &= ~BITFIELD64_BIT(18);
+    /* M5 only workarounds */
+    if (pdev->info.gpu_apple_family >= 10) {
+       settings->disabled_workarounds &= ~BITFIELD64_BIT(2);

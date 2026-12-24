@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 Madeira contributors
+// Madeira Converter Exception: see LICENSE-EXCEPTION.md
+
 import Foundation
 
 /// Settings › Steam › Download server (download-region-picker).

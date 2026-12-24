@@ -137,6 +137,14 @@ enum MadeiraConfig {
         return parse(text)[key].flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    /// (early-config-lines) A switch that is read before WineProcessBridge.m exports the env lines, or after a fix was
+    /// turned on for this game in the environment only: the game's own line, then madeira.cfg's, then the environment,
+    /// the order the native readers use. `old` is what the caller read before this, used while the switch is off.
+    static func early(_ name: String, old: @autoclosure () -> String?) -> String? {
+        guard flag("MADEIRA_EARLY_CONFIG_LINES") else { return old() }
+        return gameValue("env." + name) ?? get("env." + name) ?? getenv(name).map { String(cString: $0) }
+    }
+
     /// Makes `text` the running game's lines: written and exported as
     /// MADEIRA_CFG_GAME when it sets anything, otherwise the variable is unset
     /// and the file removed, so a previous game's lines never apply. Returns the
@@ -173,20 +181,33 @@ enum MadeiraConfig {
     private static let running = Running()
     static func endGame() { running.set([:]) }
 
-    private static func writeGame(_ text: String?) throws -> [String: String] {
+    /// (cfg-semicolon) A game's own lines with one ";" taken off the end of a number: "pool-split = 1;" was read as "1;",
+    /// which counts as off (player log: "[madeira-env] game MADEIRA_X64_IMAGE_NOCOPY=1;"). Only plain numbers: a list
+    /// value may end in ";". Off: env.MADEIRA_CFG_SEMICOLON = 0 in madeira.cfg.
+    static func withoutSemicolons(_ text: String) -> String {
+        text.replacingOccurrences(of: #"(?m)^([ \t]*[A-Za-z][A-Za-z0-9_.-]*[ \t]*=[ \t]*-?[0-9]+)[ \t]*;[ \t]*(?=\r?$)"#,
+                                  with: "$1", options: .regularExpression)
+    }
+
+    private static func writeGame(_ raw: String?) throws -> [String: String] {
+        let clean = flag("MADEIRA_CFG_SEMICOLON")
+        let text = clean ? raw.map(withoutSemicolons) : raw
         let profileURL = bcdProfileURL()
         unsetenv("MADEIRA_CFG_GAME")
         let pairs = parse(text ?? "")
         guard let u = gameURL else { return [:] }
         if let profileURL {
-            let profileText = readText(profileURL) ?? ""
+            let ownText = readText(profileURL) ?? ""
+            let profileText = clean ? withoutSemicolons(ownText) : ownText
             let profilePairs = parse(profileText)
-            if pairs.isEmpty || text == nil {
+            // The game's own file is read as it is, unless a semicolon was taken out of it: then the copy below is.
+            if (pairs.isEmpty || text == nil) && profileText == ownText {
                 try? FileManager.default.removeItem(at: u)
                 if !profilePairs.isEmpty { setenv("MADEIRA_CFG_GAME", profileURL.path, 1) }
                 return profilePairs
             }
-            if let text {
+            do {
+                let text = text ?? ""
                 let merged = (text.hasSuffix("\n") ? text : text + "\n")
                     + "# the game's own file (\(profileURL.lastPathComponent)), after the lines above so it wins\n"
                     + profileText

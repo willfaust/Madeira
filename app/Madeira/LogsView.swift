@@ -440,7 +440,7 @@ struct LogViewer: View {
 //     Documents/logs session, minus 2 minutes), so other games' logs stay out.
 //  Never: browser storage (LevelDB "000003.log" files in Local Storage, IndexedDB, webcache,
 //  BrowserCaches: they hold sign-in state), login/chat/changelog files, binary files, symlinks.
-//  The newest 12 files go in, each at most its last 256 KB, all together at most 1 MB; each line
+//  The newest 12 files go in (the game's own first, then Steam's logs), each at most its last 256 KB, all together at most 1 MB; each line
 //  is scrubbed (PrivacyScrub: tokens, passwords, user names, Steam IDs, e-mails, public IPs), then cut
 //  to 2000 characters. Read-only: nothing in drive_c is changed.
 //
@@ -607,10 +607,19 @@ enum GameOwnLogs {
             walked.insert(real.path)
             walk(real, depth: depth, since: since, drive: drive, budget: &budget, into: &found)
         }
-        // One file once (resolved path), newest first.
+        // One file once (resolved path): the game's own files first, then Steam's logs, each newest first.
+        // (game-log-first) Steam writes its logs last, when the game ends, and up to 256 KB of each goes in: they
+        // filled the 1 MB cap and Easy Red 2's Player.log (18 KB, 8th by date) was listed but left out.
+        let steamLogs = "c:\\program files (x86)\\steam\\logs\\"
+        func isSteams(_ f: Found) -> Bool { f.shown.lowercased().hasPrefix(steamLogs) }
         var seen = Set<String>()
-        let files = found.sorted { $0.modified > $1.modified }
-            .filter { seen.insert($0.url.resolvingSymlinksInPath().path).inserted }.prefix(maxFiles)
+        let once = found.sorted { $0.modified > $1.modified }
+            .filter { seen.insert($0.url.resolvingSymlinksInPath().path).inserted }
+        let steams = once.filter(isSteams)
+        // Steam's logs keep room of their own too: a third of the files and a quarter of the size.
+        let own = once.filter { !isSteams($0) }.prefix(steams.isEmpty ? maxFiles : maxFiles - 4)
+        let files = Array(own) + steams.prefix(maxFiles - own.count)
+        let steamRoom = steams.isEmpty ? 0 : limit / 4
         guard !files.isEmpty else {
             LogStore.shared.log("[share-game-logs] none found (game folder: \(gameFolder ? "yes" : "no"))")
             return ""
@@ -618,11 +627,12 @@ enum GameOwnLogs {
         let time = DateFormatter()
         time.locale = Locale(identifier: "en_US_POSIX")
         time.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        var out = "\n\n## The game's own log files (\(files.count), newest first, personal details taken out)\n"
+        var out = "\n\n## The game's own log files (\(files.count), Steam's last, newest first, personal details taken out)\n"
         out += files.map { "- \(PrivacyScrub.line($0.shown)) (\($0.size) bytes, written \(time.string(from: $0.modified)))" }.joined(separator: "\n") + "\n"
         var used = out.utf8.count
         for file in files {
-            let room = limit - used - 512
+            let room = limit - used - 512 - (isSteams(file) ? 0 : steamRoom)
+            if room <= 2048, !isSteams(file), steamRoom > 0 { continue }   // Steam's logs still follow
             guard room > 2048 else { out += "\n(More files were left out to keep the shared file under its size cap.)\n"; break }
             let cap = min(perFileCap, UInt64(room))
             let from = file.size > cap ? file.size - cap : 0

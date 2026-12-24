@@ -66,6 +66,7 @@ static __thread void *cur_peb;
 void *ios_jit_current_peb(void) { return cur_peb; }
 static void ios_fdt_reg( int fd, int kind, void *peb ) { (void)fd; (void)kind; (void)peb; }
 static int full_logs;
+void ios_alert_process_started( void *peb ) { (void)peb; }   /* alert-kill-wake: sync.c */
 static void wine_log_write( const char *format, ... ) { if (strstr( format, "table FULL" )) full_logs++; }
 '''
 

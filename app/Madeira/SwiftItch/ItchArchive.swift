@@ -155,7 +155,7 @@ enum ItchArchive {
     /// Unpacks `archive` into `destination`, replacing what was there only once every
     /// entry is in. `progress` gets the bytes written so far and the total.
     @discardableResult
-    static func unpack(_ archive: URL, to destination: URL,
+    static func unpack(_ archive: URL, to destination: URL, keepOld: Bool = false,
                        progress: (UInt64, UInt64) -> Void = { _, _ in }) throws -> UInt64 {
         let list = try entries(archive)
         let total = list.reduce(UInt64(0)) { $0 + $1.size }
@@ -185,8 +185,7 @@ enum ItchArchive {
                 done += entry.size
                 progress(done, total)
             }
-            if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
-            try fm.moveItem(at: staging, to: destination)
+            try ItchKeep.replace(destination, with: staging, keepOld: keepOld)
         } catch {
             try? fm.removeItem(at: staging)
             throw error
@@ -338,7 +337,7 @@ extension ItchArchive {
     /// Unpacks the .7z `archive` into `destination`, replacing what was there only once
     /// every file is in. `progress` gets the bytes written so far and the total.
     @discardableResult
-    static func unpack7z(_ archive: URL, to destination: URL,
+    static func unpack7z(_ archive: URL, to destination: URL, keepOld: Bool = false,
                          progress: @escaping (UInt64, UInt64) -> Void = { _, _ in }) throws -> UInt64 {
         var opened: OpaquePointer?
         let reasonSize = 64
@@ -384,8 +383,7 @@ extension ItchArchive {
             if let failure = output.failure { throw failure }
             guard result == Int32(I7Z_OK) else { throw sevenZipError(result, String(cString: reason)) }
             progress(total, total)
-            if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
-            try fm.moveItem(at: staging, to: destination)
+            try ItchKeep.replace(destination, with: staging, keepOld: keepOld)
         } catch {
             try? fm.removeItem(at: staging)
             throw error
@@ -394,10 +392,10 @@ extension ItchArchive {
     }
 
     /// Unpacks a .zip or .7z by its contents; nil when it is neither.
-    static func unpackAny(_ archive: URL, to destination: URL,
+    static func unpackAny(_ archive: URL, to destination: URL, keepOld: Bool = false,
                           progress: @escaping (UInt64, UInt64) -> Void = { _, _ in }) throws -> UInt64? {
-        if isZip(archive) { return try unpack(archive, to: destination, progress: progress) }
-        if is7z(archive) { return try unpack7z(archive, to: destination, progress: progress) }
+        if isZip(archive) { return try unpack(archive, to: destination, keepOld: keepOld, progress: progress) }
+        if is7z(archive) { return try unpack7z(archive, to: destination, keepOld: keepOld, progress: progress) }
         return nil
     }
 
@@ -449,5 +447,138 @@ extension ItchArchive {
             unpacked += bytes
         }
         return (unpacked, removed, rar && archives.isEmpty)
+    }
+}
+
+/// (store-update-keep) An update of an itch.io or Game Jolt game brings a whole new folder. What the player has in the
+/// old one -- saves, settings and mods of games that keep them beside the program -- comes along. The old folder waits
+/// beside the new one until the update is complete, and goes back when it fails or Madeira is closed in the middle.
+/// Whose a file is follows from its date: unpacking writes every file of the build in one run, so what is newer than
+/// that (a save) or older (a mod copied in with its own date) is the player's. Old files of the build itself are not
+/// kept: a stale script or .pak beside new ones can stop a game.
+enum ItchKeep {
+    static let changedFolder = "Files from before the update"
+    private static let planName = ".madeira-keep.json"
+
+    private static func beside(_ target: URL, _ what: String) -> URL {
+        target.deletingLastPathComponent().appendingPathComponent("." + target.lastPathComponent + "." + what, isDirectory: true)
+    }
+    /// The old folder while the new one is being completed / while the player's files move over.
+    static func aside(_ target: URL) -> URL { beside(target, "before-update") }
+    static func carrying(_ target: URL) -> URL { beside(target, "carrying") }
+
+    /// Puts `staging` in place of `destination`; with `keepOld` the old folder is set aside, else it goes.
+    static func replace(_ destination: URL, with staging: URL, keepOld: Bool) throws {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: destination.path) else { try fm.moveItem(at: staging, to: destination); return }
+        guard keepOld else {
+            try fm.removeItem(at: destination)
+            try fm.moveItem(at: staging, to: destination)
+            return
+        }
+        let old = aside(destination)
+        try fm.moveItem(at: destination, to: old)   // recover() ran first: nothing is there
+        do { try fm.moveItem(at: staging, to: destination) }
+        catch { try? fm.moveItem(at: old, to: destination); throw error }
+    }
+
+    /// The update failed after the folders changed places: the old one comes back.
+    static func undo(_ target: URL) {
+        let fm = FileManager.default, old = aside(target)
+        guard fm.fileExists(atPath: old.path) else { return }
+        try? fm.removeItem(at: target)
+        try? fm.moveItem(at: old, to: target)
+    }
+
+    /// Before an update and at start: what an update left when Madeira was closed in the middle of it.
+    static func recover(_ target: URL) { carry(target); undo(target) }
+
+    /// Uninstall: nothing of the game stays beside its folder.
+    static func remove(_ target: URL) {
+        for url in [target, aside(target), carrying(target), beside(target, "not-moved")] { try? FileManager.default.removeItem(at: url) }
+    }
+
+    struct File { var path: String; var date: Date; var size: Int64 }
+
+    /// The files that are not the build's. `made`: when the folder was made (unpacking began). `installed`: when it
+    /// was complete; nil for a game installed before this was written down. Then the build's files are those that
+    /// follow each other without a pause: 2 minutes, and a second for every MB of the file.
+    static func players(_ files: [File], made: Date?, installed: Date?) -> [String] {
+        let begin = made.map { $0.addingTimeInterval(-5) } ?? .distantPast
+        var out: [String] = [], last = made, mine = false
+        for file in files.sorted(by: { $0.date < $1.date }) {
+            if file.date < begin { out.append(file.path); continue }
+            if let installed { mine = file.date > installed }
+            else if !mine, let last, file.date.timeIntervalSince(last) > 120 + Double(file.size) / 1_000_000 { mine = true }
+            if mine { out.append(file.path) } else { last = file.date }
+        }
+        return out
+    }
+
+    /// The new folder is complete: the player's files move over and the old folder goes. Returns how many came along.
+    @discardableResult
+    static func finish(_ target: URL, installed: Date?, oldProgram: String?, skip: String = ".madeira") -> Int {
+        let fm = FileManager.default, old = aside(target)
+        guard let walker = fm.enumerator(atPath: old.path) else { return 0 }
+        var files: [File] = []
+        while let path = walker.nextObject() as? String {
+            guard path != oldProgram, !path.hasPrefix(skip),
+                  let info = try? fm.attributesOfItem(atPath: old.appendingPathComponent(path).path),
+                  info[.type] as? FileAttributeType == .typeRegular, let date = info[.modificationDate] as? Date else { continue }
+            files.append(File(path: path, date: date, size: (info[.size] as? NSNumber)?.int64Value ?? 0))
+        }
+        let made = (try? fm.attributesOfItem(atPath: old.path))?[.creationDate] as? Date
+        // A build whose one folder has the version in its name ("Game 1.1"): its saves go to the new one ("Game 1.2").
+        var rename: (String, String)?
+        if let oldProgram, let slash = oldProgram.firstIndex(of: "/") {
+            let was = String(oldProgram[..<slash])
+            let now = ((try? fm.contentsOfDirectory(atPath: target.path)) ?? []).filter { name in
+                var folder: ObjCBool = false
+                return !name.hasPrefix(".") && fm.fileExists(atPath: target.appendingPathComponent(name).path, isDirectory: &folder) && folder.boolValue
+            }
+            if now.count == 1, !fm.fileExists(atPath: target.appendingPathComponent(was).path) { rename = (was + "/", now[0] + "/") }
+        }
+        var plan: [String: String] = [:]
+        for path in players(files, made: made, installed: installed) {
+            plan[path] = rename.map { path.hasPrefix($0.0) ? $0.1 + path.dropFirst($0.0.count) : path } ?? path
+        }
+        // What moves is on disk before anything does, so that a closed Madeira can go on with it.
+        do {
+            try JSONEncoder().encode(plan).write(to: old.appendingPathComponent(planName), options: .atomic)
+            try fm.moveItem(at: old, to: carrying(target))
+        } catch { return 0 }
+        return carry(target)
+    }
+
+    /// A file the new build has too stays the build's; the player's changed copy goes to `changedFolder`. Programs go
+    /// there as well, renamed, so that none can be taken for the game.
+    @discardableResult
+    private static func carry(_ target: URL) -> Int {
+        let fm = FileManager.default, old = carrying(target)
+        guard let data = try? Data(contentsOf: old.appendingPathComponent(planName)),
+              let plan = try? JSONDecoder().decode([String: String].self, from: data) else { return 0 }
+        var moved = 0, all = true
+        for (path, place) in plan.sorted(by: { $0.key < $1.key }) {
+            let from = old.appendingPathComponent(path)
+            guard fm.fileExists(atPath: from.path) else { continue }
+            var name = place, to = target.appendingPathComponent(name)
+            let program = to.pathExtension.lowercased() == "exe"
+            if program || fm.fileExists(atPath: to.path) {
+                if fm.contentsEqual(atPath: from.path, andPath: to.path) { continue }
+                if !name.hasPrefix(changedFolder + "/") { name = changedFolder + "/" + name }
+                to = target.appendingPathComponent(program ? name + ".old" : name)
+                try? fm.removeItem(at: to)
+            }
+            do {
+                try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.moveItem(at: from, to: to)
+                moved += 1
+            } catch { all = false }
+        }
+        if all { try? fm.removeItem(at: old) } else {   // what could not be moved is not thrown away
+            try? fm.removeItem(at: beside(target, "not-moved"))
+            try? fm.moveItem(at: old, to: beside(target, "not-moved"))
+        }
+        return moved
     }
 }

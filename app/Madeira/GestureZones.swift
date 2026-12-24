@@ -51,7 +51,7 @@ final class GestureZonesModel: ObservableObject {
         loading = false
     }
     private func save() {
-        guard !loading, let d = try? JSONEncoder().encode(zones) else { return }
+        guard !loading, !TouchControlsModel.holdsGameLayout, let d = try? JSONEncoder().encode(zones) else { return }
         try? d.write(to: Self.url, options: .atomic)
     }
 

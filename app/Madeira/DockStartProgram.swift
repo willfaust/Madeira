@@ -83,6 +83,16 @@ enum DockStartProgram {
         if let own = recommended[appID] { return own }
         return eacOfflineEnabled() ? eacOffline[appID] : nil
     }
+    /// (dock-keep-launcher) Launchers a game cannot start without, so no program takes their place: PlayGTAV.exe opens the
+    /// Rockstar Games Launcher, and GTA V Enhanced started without it closes with its own box ("ERR_NO_LAUNCHER: Please run
+    /// Grand Theft Auto V using Rockstar Games Launcher"). A choice stored before counts as Steam's own program, which puts a
+    /// kept launcher back. Off: env.MADEIRA_DOCK_KEEP_LAUNCHER = 0.
+    static let neededLaunchers: Set<String> = ["playgtav.exe"]
+    static func usable(_ program: String?, launcher: String, keepLauncher: Bool) -> String? {
+        let name = launcher.replacingOccurrences(of: "\\", with: "/").split(separator: "/").last.map { $0.lowercased() } ?? ""
+        return keepLauncher && neededLaunchers.contains(name) ? nil : program
+    }
+
     /// Stored for a recommended game when the player picks Steam's own program, so the
     /// recommendation does not come back.
     static let steamOwn = ""

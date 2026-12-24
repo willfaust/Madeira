@@ -968,7 +968,7 @@ enum AutoTuneCore {
   },
   {
    "id": "bioshock-freed-view-read",
-   "fix": "config-only (existing switch MADEIRA_FREE_DELAY_MS)",
+   "fix": "config-only (FEX option X87REDUCEDPRECISION)",
    "proof": "line",
    "when": [
     "crashed"
@@ -978,18 +978,18 @@ enum AutoTuneCore {
     "access violation: read of 0x06325d88"
    ],
    "none": [
-    "MADEIRA_FREE_DELAY_MS"
+    "FEX_X87REDUCEDPRECISION"
    ],
    "lines": [
     {
-     "key": "env.MADEIRA_FREE_DELAY_MS",
-     "value": "5000",
-     "plain": "Memory BioShock gives back stays readable for 5 seconds, so the game's late read of a block it already freed does not crash."
+     "key": "env.FEX_X87REDUCEDPRECISION",
+     "value": "0",
+     "plain": "Uses full precision for the game's older floating point maths. It can be slower."
     }
    ],
    "min_build": 218,
-   "say": "BioShock reads a 4 MB block of memory about 2 seconds after it gave that block back, and that read crashed it before its window showed. Apply the fix below, which keeps freed blocks readable for a few seconds, then start the game again. If it still closes, send a new report.",
-   "reason": "Game thread creates a 0x411000 view, frees it ~1.9 s later, then reads inside it at Bioshock.exe+0x3f158d. MADEIRA_FREE_DELAY_MS keeps whole-view releases of private 1-16 MB allocations mapped for N ms (Ghost of Tsushima hold, 2000 tested there). 5000 gives margin over the 1.9-1.92 s gap. Untested on BioShock. The -dx9 crash at +0x3f1749 is not covered (cause unproven).",
+   "say": "BioShock reads memory it already gave back and closes before its window shows. The cause isn't known yet. The line below is something to try, not a sure fix. If the game still closes, send a new report.",
+   "reason": "MADEIRA_FREE_DELAY_MS = 5000, offered here before, does not fix it: a 229 iPhone18,1 run with it still crashed before any window, at Bioshock.exe+0x3f1721 (games/pages/bioshock.notes.md). Full x87 precision is a weak guess: Madeira turns reduced precision on for every 32-bit game, stock FEX does not. Untested on BioShock. The -dx9 crash at +0x3f1749 is not covered (cause unproven).",
    "evidence": [
     "games/bioshock/logs/221_BioShock-2007_iPhone18-1_2026-12-20.txt (221, iPhone18,1, free-origin32 on): '[fault-rgn]   history: view 0x7a06130000+0x411000 protect=0x23 DELETED by tid 00fc 1920 ms ago', '... CREATED by tid 00fc 2661 ms ago', crash '[crash-report] 32-bit guest, exception 0xc0000005 at 0x10cf158d (Bioshock.exe+0x3f158d)' / 'access violation: read of 0x06325d88' (inside that view). Same in a player log (216, DELETED 1904 ms ago) and all 3 no-dx9 212 Get Help reports."
    ]

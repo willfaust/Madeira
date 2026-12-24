@@ -1,0 +1,21 @@
+diff --git a/src/dxmt/dxmt_dynamic.cpp b/src/dxmt/dxmt_dynamic.cpp
+index 1908a1c..0b22ebe 100644
+--- a/src/dxmt/dxmt_dynamic.cpp
++++ b/src/dxmt/dxmt_dynamic.cpp
+@@ -295,6 +295,16 @@ DynamicBuffer::recycle(uint64_t current_seq_id, Rc<BufferAllocation> &&allocatio
+ 
+ uint32_t
+ DynamicBuffer::nextSuballocation() {
++  /* madeira [replay-slots]: after ExecuteCommandList the current name is the command list's own allocation. A list that
++   * can run again writes the same slots again, so the immediate context must not hand out the slots after them. 0 makes
++   * the caller take a new allocation, until the list gives this one back (recycle). From Mullion 999f30a (dttdrv,
++   * LGPL-2.1-or-later), reworked. MADEIRA_DXMT_REPLAY_SLOTS=1 turns it on; off: as before. */
++  static const bool replay_slots = env::getEnvVar("MADEIRA_DXMT_REPLAY_SLOTS") == "1";
++  if (replay_slots) {
++    std::lock_guard<dxmt::mutex> lock(mutex_);
++    if (owned_by_command_list_)
++      return 0;
++  }
+   if (name_->hasSuballocatoin(name_suballocation_ + 1)) {
+     return ++name_suballocation_;
+   }

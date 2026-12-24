@@ -31,8 +31,22 @@ case "${1:-}" in
     --check) mode=check ;;
     *) echo "usage: apply.sh [--revert | --check]" >&2; exit 2 ;;
 esac
-# The pinned FEX commit already holds every patch in this folder (its .madeira-patches file says so).
-if [ "$mode" = apply ] && [ -f "$F/.madeira-patches" ]; then echo "fex-patches: in the pinned commit"; exit 0; fi
+# The pinned FEX commit already holds every patch in this folder (its .madeira-patches file says so),
+# except changes to rpmalloc: that is a submodule of FEX, so they are applied here.
+if [ "$mode" = apply ] && [ -f "$F/.madeira-patches" ]; then
+    for p in "${patches[@]}"; do
+        grep -q '^+++ b/External/rpmalloc/' "$p" || continue
+        part=(-p3 --include='rpmalloc/*' "$p")
+        if git -C "$F/External/rpmalloc" apply --reverse --check "${part[@]}" 2>/dev/null; then
+            echo "fex-patches: rpmalloc part of $(basename "$p") already applied"
+        else
+            git -C "$F/External/rpmalloc" apply "${part[@]}"
+            echo "fex-patches: applied the rpmalloc part of $(basename "$p")"
+        fi
+    done
+    echo "fex-patches: in the pinned commit"
+    exit 0
+fi
 fexhash() { git -C "$F" rev-parse --short HEAD 2>/dev/null || echo unknown; }
 fail() { echo "fex-patches: $1 (FEX $(fexhash))" >&2; exit 1; }
 if [ "$mode" = revert ]; then

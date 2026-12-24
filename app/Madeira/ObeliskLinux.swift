@@ -522,6 +522,44 @@ struct ObeliskLinuxGame {
     var registry: String? = nil
     var licenseFolder: URL? = nil
     var driveCLink: String? = nil
+    /// (linux-steam-start) A Steam game: what the guest's Steam part needs. Holds a sign-in: never logged.
+    var steam: ObeliskLinuxSteam? = nil
+}
+
+/// (linux-steam-start) A Steam game on Wine Linux. Valve's own Linux client (from the Voile release the player
+/// downloaded) runs in the guest beside the game, inside tools/obelisk/steam-guest/madeira-steam-guest: it signs in
+/// with the player's own Steam sign-in and must say that the account owns the game before the game starts. The game
+/// reaches it through Proton's steam.exe and lsteamclient, both already in the bundled Linux Wine. Easy Anti-Cheat
+/// then runs its own Linux part, unmodified, as on a Steam Deck. Nothing here answers for Steam or for the anti-cheat.
+struct ObeliskLinuxSteam {
+    let appID: Int
+    /// The launch entry's working folder inside the game folder: nil is the program's own folder, "" the game folder.
+    let workingFolder: String?
+    /// Madeira Dock's one-use sign-in envelope (MadeiraDock.envelope).
+    var envelope: Data
+
+    /// The Steam games this start is written for, with the argument each needs to draw with Direct3D 11: the
+    /// engine's iOS renderer is DXMT, which has no Direct3D 12. Every other Steam game is refused.
+    static let games: [Int: [String]] = [
+        553850: ["--use-d3d11"],  // Helldivers 2
+        924970: ["-dx11"],        // Back 4 Blood
+    ]
+
+    /// Off by default (no OK for it yet). env.MADEIRA_LINUX_STEAM = 1 in madeira.cfg turns this start on.
+    static var enabled: Bool { MadeiraConfig.flag("MADEIRA_LINUX_STEAM", fallback: false) }
+    static func handles(_ appID: Int?) -> Bool { enabled && appID.map { games[$0] != nil } == true }
+
+    /// The status file of madeira-steam-guest in words, or nil while all is well.
+    static func problem(_ text: String, title: String) -> String? {
+        guard text.hasPrefix("stopped"), let code = Int(text.dropFirst(7).trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        switch code {
+        case 30: return "The Steam client in the installed Linux runtime is not one Madeira knows. Download the Linux runtime again in Settings › Runtimes › Wine Linux, then start \(title) again."
+        case 33, 37: return "Steam did not take the saved sign-in. Sign in to Steam again in Madeira, then start \(title) again."
+        case 34: return "Steam did not confirm in 90 seconds that this account is online and owns \(title). Check the connection and the signed-in account, then try again."
+        case 38: return "Steam did not hand out the ownership ticket for \(title). Try again in a few minutes."
+        default: return "Steam could not start on the Linux engine (code \(code))."
+        }
+    }
 }
 
 extension ObeliskLinuxSession {
@@ -544,12 +582,62 @@ extension ObeliskLinuxSession {
             return "\(game.program) is missing from the game folder."
         }
         if !complete(runtimeState) { return "The Linux runtime is not installed. Install it in Settings › Runtimes › Wine Linux." }
+        // (linux-engine-183) The engine and the runtime must be from the same release: with another one Rocket League
+        // stopped on its first picture (22 Nov). A runtime copied by cable names no release and is left alone.
+        let state = (try? String(contentsOf: runtimeState, encoding: .utf8)) ?? ""
+        if let have = state.split(separator: " ").first(where: { $0.hasPrefix("v26.") }),
+           have.compare(LinuxRuntimeRelease.pinned.version, options: .numeric) == .orderedAscending {
+            return "This Madeira needs the Linux runtime \(LinuxRuntimeRelease.pinned.version), and \(have) is installed. Download it again in Settings › Runtimes › Wine Linux. Your games and their saves stay."
+        }
         // No prefix yet: Wine makes a new one on the first start (launchScript). A copy by cable that
         // did not finish is refused instead of being mixed with a new prefix.
         if fm.fileExists(atPath: prefixState(game.key).path), !complete(prefixState(game.key)) {
             return "The Linux prefix for \(game.title) was not copied completely. Copy it again with tools/obelisk/install-linux-runtime.py, or reset it in Game details."
         }
+        if game.steam != nil, !steamPartsPresent {
+            return "The installed Linux runtime has no Steam parts yet. Download it again in Settings › Runtimes › Wine Linux, then start \(game.title) again."
+        }
         return LinuxSwapSettings.selected().refusal(available: LinuxSwapSettings.freeBytes(at: linuxSupport))
+    }
+
+    /// (linux-steam-start) Valve's client files, kept from the runtime download (LinuxRuntimeInstaller.relativePath).
+    static var steamParts: URL { linuxSupport.appendingPathComponent("runtime/steam", isDirectory: true) }
+    static var steamPartsPresent: Bool {
+        ["linux64/steamclient.so", "steamclient.dll", "steamclient64.dll"].allSatisfy {
+            FileManager.default.fileExists(atPath: steamParts.appendingPathComponent($0).path)
+        }
+    }
+
+    /// Puts the Steam part of a start into the guest home: the small program that runs Valve's client, the game's id
+    /// and working folder, and the sign-in (mode 0600; the program deletes it before reading it).
+    private static func stageSteam(_ steam: ObeliskLinuxSteam, home: URL) throws {
+        let fm = FileManager.default
+        guard let source = Bundle.main.url(forResource: "obelisk-guestfiles", withExtension: nil)?.appendingPathComponent("madeira-steam-guest"),
+              fm.fileExists(atPath: source.path) else {
+            throw Failure.message("This build of Madeira has no Steam part for Wine Linux.")
+        }
+        removeSteamHandoff(home)
+        let program = home.appendingPathComponent(".obelisk-steam-guest")
+        try? fm.removeItem(at: program)
+        try fm.copyItem(at: source, to: program)
+        chmod(program.path, 0o755)
+        let folder = steam.workingFolder.map { $0.isEmpty ? "/opt/game" : "/opt/game/" + $0 } ?? ""
+        try writePrivate(Data("\(steam.appID)\n\(folder)\n".utf8), to: home.appendingPathComponent(".obelisk-steam"))
+        try writePrivate(steam.envelope, to: home.appendingPathComponent(".obelisk-steam-auth"))
+    }
+
+    private static func removeSteamHandoff(_ home: URL) {
+        for name in [".obelisk-steam-auth", ".obelisk-steam", ".obelisk-steam-status", ".obelisk-steam-status.new"] {
+            unlink(home.appendingPathComponent(name).path)
+        }
+    }
+
+    private static func writePrivate(_ data: Data, to url: URL) throws {
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw Failure.message("A Linux start file was refused (\(errno)).") }
+        let written = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        fsync(fd); close(fd)
+        guard written == data.count else { unlink(url.path); throw Failure.message("A Linux start file was not fully written.") }
     }
 
     /// The guest script: reads its arguments from a private file, deletes it, starts Wine,
@@ -610,6 +698,33 @@ extension ObeliskLinuxSession {
     fi
     cd "$(dirname "$exe")"
     /opt/wine/bin/wineserver -p0
+    # (linux-steam-start) A Steam game: Valve's own Linux client signs in beside the game and must say the account
+    # owns it before the game starts; the game then starts through Proton's steam.exe, which leads to that client.
+    if [ -f /home/user/.obelisk-steam ]; then
+        app= folder=
+        { read -r app; read -r folder; } < /home/user/.obelisk-steam
+        rm -f /home/user/.obelisk-steam
+        [ -z "$folder" ] || cd "$folder" || exit 4
+        steam="$WINEPREFIX/drive_c/Program Files (x86)/Steam"
+        mkdir -p "$steam" /home/user/.steam
+        cp -u /opt/steam/steamclient.dll /opt/steam/steamclient64.dll "$steam/" || exit 4
+        ln -sfn /opt/steam/linux64 /home/user/.steam/sdk64
+        export Steam3Master=127.0.0.1:41001 SteamClientService=127.0.0.1:41002
+        state=/home/user/.obelisk-steam-status
+        /home/user/.obelisk-steam-guest /opt/steam/linux64/steamclient.so "$app" /home/user/.obelisk-steam-auth "$state" "$stop_file" &
+        guest=$!
+        echo "[linux-game] stage=steam" >&2
+        while [ ! -s "$state" ] && kill -0 "$guest" 2>/dev/null && [ ! -e "$stop_file" ]; do sleep 1; done
+        rm -f /home/user/.obelisk-steam-auth
+        if [ "$(cat "$state" 2>/dev/null)" != ready ]; then
+            echo "[linux-game] Steam: $(cat "$state" 2>/dev/null || echo "no answer"); the game was not started" >&2
+            /opt/wine/bin/wineserver -k
+            exit 4
+        fi
+        export SteamAppId="$app" SteamGameId="$app" SteamOS=1
+        set -- "$exe" "$@"
+        exe='C:\\windows\\system32\\steam.exe'
+    fi
     /opt/wine/bin/wine "$exe" "$@" &
     game=$!
     set --
@@ -626,8 +741,21 @@ extension ObeliskLinuxSession {
     exit "${status:-0}"
     """
 
-    /// Wine from the bundle (the same build as the diagnostic), copied once to Application Support.
+    /// (linux-engine-183) The installed runtime's own Linux Wine, the one its DLLs were built with, else the bundled
+    /// one. As in twentyrru's madeira-linux 0.2.183-eac (User-8753102, GPL-3.0). fileExists, not isExecutableFile:
+    /// access(X_OK) fails in the app's data container. env.MADEIRA_LINUX_RUNTIME_WINE = 0: always the bundled Wine.
+    private static var runtimeWine: URL? {
+        let wine = linuxSupport.appendingPathComponent("runtime/wine", isDirectory: true)
+        guard MadeiraConfig.flag("MADEIRA_LINUX_RUNTIME_WINE", fallback: true),
+              FileManager.default.fileExists(atPath: wine.appendingPathComponent("bin/wineserver").path) else { return nil }
+        return wine
+    }
+
+    /// Wine from the runtime when it has one, else from the bundle (the same build as the diagnostic), copied once to
+    /// Application Support.
     private static func prepareWine() throws -> URL {
+        if let wine = runtimeWine { LogStore.shared.log("[obelisk-linux] Wine: the runtime's own"); return wine }
+        LogStore.shared.log("[obelisk-linux] Wine: the bundled one")
         let fm = FileManager.default
         guard let source = Bundle.main.url(forResource: "obelisk-guestfiles", withExtension: nil),
               let version = try? String(contentsOf: source.appendingPathComponent("runtime-id.txt"), encoding: .utf8) else {
@@ -808,6 +936,7 @@ extension ObeliskLinuxSession {
     ///    (LibraryEntry.epicAntiCheatOffProgram). Wine iOS is the only engine with Rocket League frames on
     ///    record (216, 170 s at 60 fps); Wine Linux has none.
     static func windowsEngineReason(for entry: LibraryEntry) -> (player: String, log: String)? {
+        if let small = smallMapReason(for: entry) { return small }
         guard MadeiraConfig.flag("MADEIRA_LINUX_AUTO_WINDOWS", fallback: true) else { return nil }
         let config = MadeiraConfig.parse((entry.gameConfigText ?? "") + "\n" + GameProfile(windowsPath: entry.windowsPath).text)
         func isOn(_ key: String) -> Bool? {
@@ -815,16 +944,24 @@ extension ObeliskLinuxSession {
             return !["0", "off", "no", "false"].contains(raw)
         }
         if isOn("env.MADEIRA_LINUX_AUTO_WINDOWS") == false { return nil }
-        var low: UInt64 = 0, high: UInt64 = 0
-        if jit_task_map_range(&low, &high), high > 0, high <= 0x10_0000_0000 {
-            return ("This device gives Madeira the small memory map (\(high >> 30) GB, no extended virtual addressing). Wine Linux needs the larger one, so \(entry.title) now starts on Wine iOS. Anti-cheat (online play) needs Wine Linux. You can change it back in the game's details under Engine.",
-                    String(format: "address map ends at 0x%llx (%llu GB, the small map)", high, high >> 30))
-        }
         if isOn("env.MADEIRA_LINUX_NOEAC") == true, let app = entry.epicAppName, LibraryEntry.epicAntiCheatOffProgram[app] != nil {
             return ("Anti-cheat is off for \(entry.title), so it does not need Wine Linux. It now starts on Wine iOS without anti-cheat (offline modes only). You can change it back in the game's details under Engine.",
                     "anti-cheat is off in the game's config (env.MADEIRA_LINUX_NOEAC = 1)")
         }
         return nil
+    }
+
+    /// The first of those two cases alone: this device's address map is too small for Wine Linux. nil also when
+    /// env.MADEIRA_LINUX_AUTO_WINDOWS = 0 says to start it anyway.
+    static func smallMapReason(for entry: LibraryEntry) -> (player: String, log: String)? {
+        guard MadeiraConfig.flag("MADEIRA_LINUX_AUTO_WINDOWS", fallback: true) else { return nil }
+        var low: UInt64 = 0, high: UInt64 = 0
+        guard jit_task_map_range(&low, &high), high > 0, high <= 0x10_0000_0000 else { return nil }
+        let config = MadeiraConfig.parse((entry.gameConfigText ?? "") + "\n" + GameProfile(windowsPath: entry.windowsPath).text)
+        if let raw = config["env.MADEIRA_LINUX_AUTO_WINDOWS"]?.trimmingCharacters(in: .whitespaces).lowercased(),
+           ["0", "off", "no", "false"].contains(raw) { return nil }
+        return ("This device gives Madeira the small memory map (\(high >> 30) GB, no extended virtual addressing). Wine Linux needs the larger one, so \(entry.title) now starts on Wine iOS. Anti-cheat (online play) needs Wine Linux. You can change it back in the game's details under Engine.",
+                String(format: "address map ends at 0x%llx (%llu GB, the small map)", high, high >> 30))
     }
 
     /// Settings validated by ObeliskHello's Rocket League runs on iPhone (16 Nov, HANDOFF and ADR-0026 to 0032).
@@ -927,6 +1064,7 @@ extension ObeliskLinuxSession {
                 try? fm.removeItem(at: home.appendingPathComponent(".obelisk-stop"))
                 try Self.writeArguments(arguments, to: home.appendingPathComponent(".obelisk-args"))
                 try Self.writeGuestExtras(game, home: home)
+                if let steam = game.steam { try Self.stageSteam(steam, home: home) } else { Self.removeSteamHandoff(home) }
                 let logs = LibraryModel.documents.appendingPathComponent("logs", isDirectory: true)
                 try fm.createDirectory(at: logs, withIntermediateDirectories: true)
                 let log = logs.appendingPathComponent("obelisk-linux-game-\(UUID().uuidString).log")
@@ -940,7 +1078,9 @@ extension ObeliskLinuxSession {
                 for path in [wine.path, home.path, game.folder.path, socketDirectory] where path.contains(";") || path.contains("=") {
                     throw Failure.message("A Linux mount path contains a separator: \(path)")
                 }
-                setenv("FEXDARWIN_BIND", "/opt/wine=\(wine.path):ro;/home/user=\(home.path);/opt/game=\(game.folder.path):ro;/run/obelisk=\(socketDirectory)", 1)
+                // (linux-steam-start) /opt/steam only for a Steam game. /opt/obelisk is not mounted: it is for a client outside the guest.
+                let steamBind = game.steam == nil ? "" : ";/opt/steam=\(Self.steamParts.path):ro"
+                setenv("FEXDARWIN_BIND", "/opt/wine=\(wine.path):ro;/home/user=\(home.path);/opt/game=\(game.folder.path):ro;/run/obelisk=\(socketDirectory)" + steamBind, 1)
                 Self.applyGameEnvironment(ramBudgetMiB: ramBudgetMiB)
                 setenv("FEXDARWIN_TRACE", "0", 1)
                 // (linux-profile-trace) the engine's own per-process profile (CPU, syscalls, JIT, SMC faults),
@@ -1010,6 +1150,7 @@ extension ObeliskLinuxSession {
                     self.endSessionInput()
                     LibraryModel.shared.launchFailed(self.status)
                     self.writeResult(exitCode: nil, verified: false)
+                    if game.steam != nil { SteamOwnedLibrary.shared.dockEnded() }   // (linux-steam-start)
                 }
             }
         }
@@ -1033,7 +1174,10 @@ extension ObeliskLinuxSession {
     /// Deletes any guest arguments file left behind (it can hold a one-use Epic code).
     static func removeGameArguments() {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: linuxSupport.appendingPathComponent("games").path) else { return }
-        for name in names { unlink(gameHome(name).appendingPathComponent(".obelisk-args").path) }
+        for name in names {
+            unlink(gameHome(name).appendingPathComponent(".obelisk-args").path)
+            unlink(gameHome(name).appendingPathComponent(".obelisk-steam-auth").path)
+        }
     }
 
     @MainActor fileprivate func gameFinished() {
@@ -1041,6 +1185,13 @@ extension ObeliskLinuxSession {
         LibraryModel.shared.finishLinuxSession()
         UIApplication.shared.isIdleTimerDisabled = false
         Self.removeGameArguments()
+        // (linux-steam-start) why Steam stopped the start, in words; the app's own Steam connection may come back.
+        if let key = currentGameKey, key.hasPrefix("steam-") {
+            let state = (try? String(contentsOf: Self.gameHome(key).appendingPathComponent(".obelisk-steam-status"), encoding: .utf8)) ?? ""
+            LogStore.shared.log("[linux-steam] ended, Steam said: \(state.isEmpty ? "nothing" : state.trimmingCharacters(in: .newlines))")
+            if let words = ObeliskLinuxSteam.problem(state, title: gameTitle) { LibraryModel.shared.error = words }
+            SteamOwnedLibrary.shared.dockEnded()
+        }
     }
 }
 
@@ -1100,7 +1251,7 @@ extension ObeliskLinuxSession {
         var url = support; try url.setResourceValues(values)
         let free = try support.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage ?? 0
         guard free > bytes else {
-            throw LinuxRuntimeError.message(String(format: "The Linux runtime needs %.1f GB of free space while it installs (about 1.4 GB once installed).", Double(bytes) / 1e9))
+            throw LinuxRuntimeError.message(String(format: "The Linux runtime needs %.1f GB of free space while it installs (about 1.9 GB once installed).", Double(bytes) / 1e9))
         }
         return support
     }
@@ -1113,7 +1264,7 @@ extension ObeliskLinuxSession {
             await refreshRelease()
             let release = self.release
             let support: URL
-            do { support = try prepareFolder(needing: release.size + 2_000_000_000) }
+            do { support = try prepareFolder(needing: release.size + 2_600_000_000) }
             catch { fail(error); return }
             log("download \(release.version) \(release.url.absoluteString)")
             phase = .downloading(0)
@@ -1154,7 +1305,7 @@ extension ObeliskLinuxSession {
         phase = .checking
         Task {
             await refreshRelease()
-            do { _ = try prepareFolder(needing: 2_000_000_000) } catch { fail(error); return }
+            do { _ = try prepareFolder(needing: 2_600_000_000) } catch { fail(error); return }
             var accepted = [release]
             if release != .pinned { accepted.append(.pinned) }
             install(archive: file, accepted: accepted, removeAfter: false, scoped: file.startAccessingSecurityScopedResource())
@@ -1267,7 +1418,7 @@ struct ObeliskLinuxSettingsSection: View {
                 Link(destination: runtime.release.page) {
                     Label("Voile \(runtime.release.version) on GitHub", systemImage: "arrow.up.right.square")
                 }
-                Text("The runtime is Voile \(runtime.release.version) by Zagrios, the one Obelisk uses on macOS: Madeira downloads it from its GitHub release (about 506 MB, about 1.4 GB once installed). You can also download voile-\(runtime.release.version).tar.xz from that page yourself and pick it with Install from a file.")
+                Text("The runtime is Voile \(runtime.release.version) by Zagrios, the one Obelisk uses on macOS: Madeira downloads it from its GitHub release (about 506 MB, about 1.9 GB once installed). You can also download voile-\(runtime.release.version).tar.xz from that page yourself and pick it with Install from a file.")
                     .font(.caption).foregroundStyle(.secondary)
                 if installed {
                     Button("Remove the runtime", role: .destructive) { confirmRemove = true }
@@ -1277,7 +1428,7 @@ struct ObeliskLinuxSettingsSection: View {
         } header: {
             Text("Wine Linux · Experimental")
         } footer: {
-            Text("Wine Linux runs a game in a Linux environment (Obelisk's engine: LKD, FEX and Linux Wine), with its anti-cheat, from its own Linux prefix. For an installed Epic Games or EA app game that uses Easy Anti-Cheat, open the game's page, then Epic Games or EA app, then Engine. For a game added by hand it is in Advanced › Launch › Engine. Steam, GOG and itch.io games can't use Wine Linux yet, so their pages don't show Engine. Madeira has to restart before switching engines.")
+            Text("Wine Linux runs a game in a Linux environment (Obelisk's engine: LKD, FEX and Linux Wine), with its anti-cheat, from its own Linux prefix. Choose it per game: open the game's page, then Advanced › Launch › Engine. Automatic picks the engine for you. Games Wine Linux can't start say why there. Madeira has to restart before switching engines.")
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
             if case .success(let url) = result { runtime.install(file: url) }
@@ -1371,5 +1522,125 @@ struct LinuxPrefixResetRow: View {
         } message: {
             Text("The current prefix (Windows settings and saves kept in it) is moved aside, not deleted. The next start under Wine Linux makes a new one.")
         }
+    }
+}
+
+// MARK: - (engine-choice) The Engine choice on every game's page
+
+extension LibraryEntry {
+    /// Steam games Wine Linux can start, by App ID (ContentView.startWineLinuxSteamEntry). Empty with
+    /// env.MADEIRA_LINUX_STEAM = 0.
+    static let wineLinuxSteamApps: Set<Int> = ObeliskLinuxSteam.enabled ? Set(ObeliskLinuxSteam.games.keys) : []
+
+    static func engineName(_ engine: String) -> String { engine == "linux" ? "Wine Linux" : "Wine iOS" }
+
+    /// The engine Automatic starts this game on, on this device and with this game's config.
+    var automaticEngine: String {
+        defaultEngine == "linux" && ObeliskLinuxSession.windowsEngineReason(for: self) != nil ? "ios" : defaultEngine
+    }
+    /// The engine the player chose, or nil (Automatic, or Madeira moved the game itself).
+    var pickedEngine: String? { engineBy == "madeira" ? nil : engine }
+    /// The picker's value: "auto", "ios" or "linux".
+    mutating func pickEngine(_ choice: String) {
+        engine = choice == "auto" ? nil : choice
+        engineBy = choice == "auto" ? nil : "player"
+    }
+
+    /// Why Wine Linux cannot start this game, or nil. The Engine rows show it instead of a choice that would do nothing.
+    @MainActor var wineLinuxBlocked: String? {
+        if let appID = steamAppID, !Self.wineLinuxSteamApps.contains(appID) {
+            return L("Steam games start through Madeira Dock, which runs only on Wine iOS, so Wine Linux can't start this game yet.")
+        }
+        if let app = epicAppName {
+            guard let record = EpicLibrary.shared.installed[app] else { return L("Install the game first to choose its engine.") }
+            if record.requiresOwnershipToken { return L("Epic asks this game for an ownership check that Wine Linux can't pass on yet.") }
+        }
+        if let offer = eaOfferID, EALibrary.shared.installed[offer] == nil { return L("Install the game first to choose its engine.") }
+        // The bundled Linux Wine has x86_64-windows only (no i386-windows), so a 32-bit program cannot load.
+        if bits == 32 { return L("This is a 32-bit game. Wine Linux in this Madeira runs 64-bit games only.") }
+        if steamAppID == nil, epicAppName == nil, eaOfferID == nil, wineLinuxCustomFolderAndProgram == nil {
+            return L("Wine Linux needs the game in a folder of its own, not directly on C:.")
+        }
+        if ObeliskLinuxSession.smallMapReason(for: self) != nil {
+            return L("This device gives Madeira too little address space for Wine Linux.")
+        }
+        return nil
+    }
+    /// The Linux prefix this game uses (ContentView's start functions).
+    var wineLinuxPrefixKey: String {
+        if let app = epicAppName { return app }
+        if let offer = eaOfferID { return "ea-" + EALibrary.safeName(offer) }
+        if let appID = steamAppID { return "steam-\(appID)" }
+        return wineLinuxCustomKey
+    }
+
+    /// "Wine Linux, picked by the player. Automatic uses Wine iOS for this game. Easy Anti-Cheat files: no."
+    /// The words are read by Get Help's rules engine-picked-*: keep them in step (fixbook/log-rules.json).
+    /// `scan`: look for the anti-cheat files (only when the pick is not Automatic's engine).
+    func engineWords(scan: Bool) -> String {
+        let ran = runsOnWineLinux ? "linux" : "ios", auto = automaticEngine
+        let who: String
+        if engine == nil { who = "chosen by Automatic" }
+        else if engineBy == "madeira" { who = "chosen by Madeira for this device or config" }
+        else if engineBy == "player" || engine == "linux" { who = "picked by the player" }
+        else { who = "kept from an older Madeira" }
+        var words = "\(Self.engineName(ran)), \(who). Automatic uses \(Self.engineName(auto)) for this game."
+        if scan, ran != auto { words += " Easy Anti-Cheat files: \(hasEasyAntiCheatFiles ? "yes" : "no")." }
+        return words
+    }
+}
+
+/// Game page › Advanced › Launch › Engine (and the Epic and EA pages): Automatic or one engine for this game,
+/// or, where Wine Linux cannot start the game, the engine it uses and why there is no choice.
+struct EngineChoiceRows: View {
+    @Binding var entry: LibraryEntry
+    let padID: String
+    @State private var antiCheat = false
+
+    private var choice: Binding<String> {
+        Binding(get: { entry.pickedEngine ?? "auto" }, set: { new in
+            guard new != (entry.pickedEngine ?? "auto") else { return }
+            entry.pickEngine(new)
+            LogStore.shared.log("[engine-choice] \(entry.title): set to \(new == "auto" ? "Automatic" : LibraryEntry.engineName(new)); Automatic uses \(LibraryEntry.engineName(entry.automaticEngine))")
+        })
+    }
+
+    var body: some View {
+        let auto = entry.automaticEngine
+        let automatic = L("Automatic") + " (" + LibraryEntry.engineName(auto) + ")"
+        if let why = entry.wineLinuxBlocked, entry.pickedEngine != "linux" {
+            LabeledContent("Engine") { Text(verbatim: LibraryEntry.engineName(entry.effectiveEngine == "linux" ? auto : entry.effectiveEngine)) }
+            note(why)
+        } else {
+            Picker("Engine", selection: choice) {
+                Text(verbatim: automatic).tag("auto")
+                Text(verbatim: "Wine iOS").tag("ios")
+                Text(verbatim: "Wine Linux").tag("linux")
+            }
+            .padPicker(padID, choice, ["auto", "ios", "linux"])
+            .onAppear { antiCheat = entry.hasEasyAntiCheatFiles }
+            if let why = entry.wineLinuxBlocked {
+                note(why)
+            } else if entry.pickedEngine == nil {
+                note(L("Madeira picks the engine that suits this game. Choose one yourself only to try something."))
+            } else if entry.pickedEngine == "linux", auto == "ios" {
+                note(antiCheat
+                     ? L("Your own pick. This game has Easy Anti-Cheat, which only Wine Linux can run, but Wine Linux is experimental and the game may still not start.")
+                     : L("Not recommended for this game. This is your own pick: if the game doesn't start, set Engine back to Automatic."))
+            } else if entry.pickedEngine != auto {
+                note(L("This is your own pick. Automatic uses the other engine for this game."))
+            }
+            if entry.pickedEngine == nil, auto == "ios", antiCheat {
+                note(L("Easy Anti-Cheat files were found in this game's folder. Only Wine Linux can run them; it is experimental."))
+            }
+            if entry.runsOnWineLinux {
+                note(L("Wine Linux is made for 64-bit DirectX 11 and 12 games. The game gets its own Linux prefix, so settings and saves from Wine iOS are not there. Start options are not used."))
+                LinuxPrefixResetRow(key: entry.wineLinuxPrefixKey)
+            }
+            note(L("Madeira has to restart before switching engines."))
+        }
+    }
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text).font(.caption).foregroundStyle(.secondary)
     }
 }

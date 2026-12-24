@@ -377,9 +377,13 @@ static void ios_fdt_autopsy( const char *what, int fd, int ret, int err )
  * slot's fd is never one the old owner still reads. */
 #define IOS_PROC_SLOT_CLAIMED ((void *)1)
 
+extern void ios_alert_process_started( void *peb );   /* sync.c */
+
 static void ios_register_proc_socket(void *peb_id, int fd)
 {
     int idx, n;
+
+    ios_alert_process_started( peb_id );
     for (idx = 0; idx < IOS_MAX_PROC_SOCKETS; idx++)
         if (ios_proc_sockets[idx].peb == NULL &&
             __sync_bool_compare_and_swap( &ios_proc_sockets[idx].peb, NULL, IOS_PROC_SLOT_CLAIMED )) break;
@@ -915,6 +919,8 @@ static BOOL ios_read_reply_paged( uintptr_t dst, size_t size, BOOL *fault )
  * the destination could not be written. req is the request code, for the log only. */
 static BOOL ios_read_reply_guest( void *buffer, size_t size, int req, BOOL *fault )
 {
+    extern int ios_swap_late_kw_begin( const void *base, size_t size );   /* virtual_ios.c */
+    extern void ios_swap_late_kw_end( int slot );
     static unsigned int alias_logs, efault_logs;
     uintptr_t dst = (uintptr_t)buffer, page, end = dst + size;
     ssize_t ret;
@@ -930,7 +936,10 @@ static BOOL ios_read_reply_guest( void *buffer, size_t size, int req, BOOL *faul
     }
     while (size)
     {
-        if ((ret = read( get_thread_data()->reply_fd, (void *)dst, size )) > 0)
+        int kw = ios_swap_late_kw_begin( (void *)dst, size );   /* swap-late: the kernel writes there */
+        ret = read( get_thread_data()->reply_fd, (void *)dst, size );
+        ios_swap_late_kw_end( kw );
+        if (ret > 0)
         {
             dst += ret;
             size -= ret;
@@ -4540,6 +4549,28 @@ void server_leave_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigse
 }
 
 
+#ifdef WINE_IOS
+/* The same section for a mutex that ntdll does not own (win32u's user lock). */
+void ios_server_section_enter(void)
+{
+    ios_section_set_state( ios_section_state() + 1 );
+}
+
+/* call after the mutex is released */
+void ios_server_section_leave(void)
+{
+    uintptr_t state = ios_section_state() - 1;
+
+    ios_section_set_state( state );
+    if (state == IOS_SECTION_ABORT)
+    {
+        ios_section_set_state( IOS_SECTION_ABORT | IOS_SECTION_EXITING );
+        abort_thread( 0 );
+    }
+}
+#endif
+
+
 /***********************************************************************
  *              wait_select_reply
  *
@@ -6759,6 +6790,7 @@ static void init_teb_data( struct thread_data *data )
 /* ml-erE040: the session's PEB once process_exit_wrapper ran for it, and its status;
  * cleared when a session starts (server_init_process). */
 static void *ios_session_ended_peb;
+extern void *ios_session_peb_get( void );
 static int ios_session_end_status;
 
 /* ml-erE040: has process_exit_wrapper run for this pseudo-process? For thread_ios.c's
@@ -6811,6 +6843,10 @@ void process_exit_wrapper( int status )
         {   /* Madeira child-exit: this child's process ended; its slot in process_ios.c must not keep a session alive */
             extern void ios_child_slot_exited( void *peb );
             ios_child_slot_exited( dead_peb );
+        }
+        {   /* audio-own-streams: and its sound streams end with it, whichever way it ended */
+            extern void ios_audio_process_ended( void *peb );
+            ios_audio_process_ended( dead_peb );
         }
         {   /* child-exit: and the status it ended with stays in the table's ring (for a game-end watch);
              * an error status of a process no slot holds is said once per exit, so a log shows when the watch missed one */
@@ -6882,6 +6918,10 @@ void process_exit_wrapper( int status )
         /* ml-erE040: let the session's boot thread know, if another thread is ending it */
         ios_session_end_status = status;
         __atomic_store_n( &ios_session_ended_peb, session ? session : caller, __ATOMIC_RELEASE );
+        {   /* audio-own-streams */
+            extern void ios_audio_process_ended( void *peb );
+            ios_audio_process_ended( session ? session : caller );
+        }
         close( fd_socket );
     }
 #else
@@ -7645,6 +7685,7 @@ void server_init_process( struct thread_data *data )
 
 #ifdef WINE_IOS
     __atomic_store_n( &ios_session_ended_peb, NULL, __ATOMIC_RELEASE );   /* ml-erE040: a new session */
+    ios_alert_process_started( ios_session_peb_get() );
 #endif
     server_pid = -1;
     if (env_socket)
@@ -7915,6 +7956,19 @@ size_t server_init_process_child( int child_fd_socket )
 #endif
 
 
+#ifdef WINE_IOS
+static int ios_create_suspended_on(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_CREATE_SUSPENDED" );
+        on = e && e[0] == '1';
+    }
+    return on;
+}
+#endif
+
 /***********************************************************************
  *           server_init_process_done
  */
@@ -7976,8 +8030,16 @@ void server_init_process_done(void)
     /* On iOS, the parent's PE code (CreateProcessInternalW) should call
      * NtResumeThread to unsuspend the child. But since we use thread-based
      * CreateProcess, the resume mechanism may not work correctly.
-     * Force suspend=0 so the child proceeds immediately. */
-    if (suspend)
+     * Force suspend=0 so the child proceeds immediately.
+     *
+     * [create-suspended] That also ran a program its starter asked for with CREATE_SUSPENDED: a mod
+     * loader or script extender that starts the game stopped, changes it in memory and then resumes
+     * it found it already running. env.MADEIRA_CREATE_SUSPENDED = 1 (default 0) keeps the wait;
+     * CreateProcessInternalW resumes every other start itself. Off by default: every program start
+     * passes here and the wait has not been tried on a device. */
+    if (suspend && ios_create_suspended_on())
+        dprintf(STDERR_FILENO, "[create-suspended] waiting for the starter's ResumeThread\n");
+    else if (suspend)
     {
         dprintf(STDERR_FILENO, "[Wine init_done] overriding suspend=%d → 0 for iOS\n", suspend);
         suspend = 0;

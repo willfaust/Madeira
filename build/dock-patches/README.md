@@ -25,6 +25,7 @@ submodule pin does not change.
 | `0016-dock-ceg-scm-restart.patch` | Same class, when the restart rounds did not help: with `MADEIRA_DOCK_CEG_SCM_RESTART=1`, and only when this host started the service manager, one fresh services.exe and one more service start. Needs 0015 |
 | `0017-dock-steam-views-log.patch` | Log only: `launch-view-split` (0 or 1 = `MADEIRA_DOCK_STEAM_VIEWS`) when HKCU has a `Software\Wow6432Node` key, the state in which no game finds Steam unless 0014 is on. Needs 0014 |
 | `0018-dock-steam-views-auto.patch` | 0014 runs without a line, but only when that key exists; `MADEIRA_DOCK_STEAM_VIEWS=0` turns it off, `=1` runs it always. Needs 0017 |
+| `0019-dock-web-helper.patch` | A game that quits because `ISteamHTMLSurface` has no web helper (Company of Heroes 2): with `MADEIRA_DOCK_WEB_HELPER=1` Dock starts Valve's own `steamwebhelper.exe` (from `Program Files\Steam Web Helper`, else Steam Big Picture's folder) with its own process id as `-steampid`, waits up to 45 s for the helper's shared section, then launches the game either way and ends the helper with the session (`web-helper-*` events). Off unless set |
 
 A patch must apply on the current `madeira-dock` pin. When the pin moves,
 rebase the patches onto it (or drop a patch the new pin already covers).

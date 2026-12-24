@@ -73,6 +73,10 @@ static uintptr_t ios_usable_va_floor;
 static void ios_oversize_commit_failed(const void *addr, SIZE_T size, NTSTATUS status) {}
 static int ios_jumbo_aligned_enabled(void) { return 1; }   /* ml2020's aligned walk, on as by default */
 static const uint64_t ios_req_hint = 0;   /* batch 3 step 97: [fex-spill] (off here: returns the failure unchanged) */
+/* va-hint-past-end: only reached with a hint, and there is none here. */
+static int ios_va_hint_past_end(unsigned st, ULONG_PTR hint, SIZE_T size, ULONG type, ULONG_PTR map_end) { return 0; }
+static ULONG_PTR ios_wow_map_end(void) { return 0; }
+static ULONG_PTR ios_va_hint_align(SIZE_T size) { return 0; }
 static NTSTATUS ios_fex_spill_try(void **r, SIZE_T *s, ULONG t, ULONG p, NTSTATUS failed) { return failed; }
 static NTSTATUS run(void **ret, SIZE_T *size_ptr, ULONG type, ULONG protect)
 {

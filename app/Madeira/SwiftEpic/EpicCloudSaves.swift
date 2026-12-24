@@ -385,7 +385,9 @@ enum EpicSaveVerdict: Equatable {
 
 enum EpicSavePlanner {
     /// `cloud` nil: the account has no save snapshot for the game. Maps are path -> SHA-1.
-    static func decide(device: [String: String], cloud: [String: String]?, baseline: EpicSaveBaseline?) -> EpicSaveVerdict {
+    /// `askWhenGone` (epic-saves-gone): every save is gone from this device since the last sync (the Windows drive was
+    /// reset, the game reinstalled). That is no newer save to upload: the player is asked. false: an upload, as before.
+    static func decide(device: [String: String], cloud: [String: String]?, baseline: EpicSaveBaseline?, askWhenGone: Bool = true) -> EpicSaveVerdict {
         let cloudMap = cloud ?? [:]
         if device.isEmpty && cloudMap.isEmpty { return .empty }
         if device == cloudMap { return .inSync }
@@ -397,6 +399,7 @@ enum EpicSavePlanner {
         let deviceChanged = device != baseline.device
         // Nothing in the cloud any more (deleted elsewhere): never fetched back, and not a conflict.
         if cloudMap.isEmpty { return deviceChanged ? .upload : .inSync }
+        if askWhenGone, device.isEmpty, !baseline.device.isEmpty { return .conflict }
         switch (deviceChanged, cloudMap != baseline.cloud) {
         case (false, false): return .inSync
         case (false, true): return .download

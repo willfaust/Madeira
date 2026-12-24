@@ -1810,7 +1810,8 @@ final class SteamOwnedLibrary: ObservableObject {
             await running?.value
             do {
                 let apps = try ExternalDrives.nativeURL(library, write: true)
-                try SteamInstallFiles.delete(appID: appID, folderName: game.folderName, steamApps: apps)
+                try SteamInstallFiles.delete(appID: appID, folderName: game.folderName, steamApps: apps,
+                                                    keepShared: SteamSignIn.flag("MADEIRA_STEAM_SHARED_FOLDER", default: true))
                 setTarget(appID, nil)
                 SteamLog.event("[steam-depot] cancelled app=\(appID) partial-files-removed=1")
             } catch { self.error = "The partial install was kept: " + error.localizedDescription }
@@ -1851,7 +1852,8 @@ final class SteamOwnedLibrary: ObservableObject {
             do {
                 let apps = try ExternalDrives.nativeURL(game.library, write: true)
                 try await Task.detached(priority: .utility) {
-                    try SteamInstallFiles.delete(appID: game.id, folderName: game.installDir, steamApps: apps)
+                    try SteamInstallFiles.delete(appID: game.id, folderName: game.installDir, steamApps: apps,
+                                                        keepShared: SteamSignIn.flag("MADEIRA_STEAM_SHARED_FOLDER", default: true))
                 }.value
                 LibraryModel.shared.removeSteam(appID: game.id)
                 DockInstallers.setRunsNext(game.id, true, prefix: MadeiraDock.prefix)

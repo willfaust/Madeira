@@ -105,6 +105,7 @@ enum MadeiraConfig {
 extension MadeiraConfig { static func parse(_ text: String) -> [String: String] { [:] } }
 struct GameProfile { let windowsPath: String; var text: String { "" } }
 enum TestDefaults {
+    static func autoOn(name: String, value: String, exe: String, steamAppID: Int?) -> Bool { false }   // dock-web-helper
     static func applyForGame(exe: String, steamAppID: Int?) {}
     static func logFixesForGame(_ lines: [String: String]) {}
 }

@@ -64,6 +64,16 @@ import SwiftUI
     private static var storeURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("epic-cloud-sync.json")
     }
+    /// (epic-saves-gone) Off: env.MADEIRA_EPIC_SAVES_GONE = 0.
+    private static var savesGone: Bool { SteamSignIn.flag("MADEIRA_EPIC_SAVES_GONE", default: true) }
+    /// (epic-saves-gone) Uninstalled: what was in sync then says nothing about a later install, whose new start would
+    /// count as this device's newer save. The next check compares afresh: no saves here means download, others ask.
+    func forget(_ app: String) {
+        guard Self.savesGone, records[app]?.baseline != nil else { return }
+        records[app]?.baseline = nil
+        persist()
+    }
+
     private func persist() {
         guard let data = try? JSONEncoder().encode(records) else { return }
         try? FileManager.default.createDirectory(at: Self.storeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -155,7 +165,8 @@ import SwiftUI
             throw EpicContentError.invalid("The account or game session changed. Try sync again when no game is running.")
         }
         let deviceMap = Dictionary(device.map { ($0.path, $0.sha) }, uniquingKeysWith: { a, _ in a })
-        let verdict = EpicSavePlanner.decide(device: deviceMap, cloud: latest?.snapshot.files, baseline: records[app]?.baseline)
+        let verdict = EpicSavePlanner.decide(device: deviceMap, cloud: latest?.snapshot.files, baseline: records[app]?.baseline,
+                                             askWhenGone: Self.savesGone)
         return Looked(context: context, device: device, latest: latest, verdict: verdict)
     }
 
@@ -384,6 +395,7 @@ struct EpicCloudSection: View {
                     Button("Use Epic's saves", role: .destructive) { Task { await cloud.resolve(appName, useCloud: true) } }
                     Button("Cancel", role: .cancel) {}
                 }
+            if state.deviceFiles > 0 {   // (epic-saves-gone) none here: nothing to keep
             Button("Keep this device's saves…") { confirmDevice = true }
                 .padRow("ecloud-keep-this-device-s-saves", when: rowsOn) { confirmDevice = true }
                 .confirmationDialog("Upload this device's saves as Epic's newest snapshot? Other devices will get them. The older snapshots stay in the cloud.",
@@ -391,6 +403,7 @@ struct EpicCloudSection: View {
                     Button("Upload this device's saves", role: .destructive) { Task { await cloud.resolve(appName, useCloud: false) } }
                     Button("Cancel", role: .cancel) {}
                 }
+            }
         case .upload:
             Label("This device has newer saves", systemImage: "icloud.and.arrow.up").foregroundStyle(.secondary)
             summary(state)

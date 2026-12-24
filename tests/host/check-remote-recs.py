@@ -42,7 +42,7 @@ enum SharedConfigs {
 }
 struct GameRecommendation: Equatable { let id: String; let title: String; let version: Int; let config: String
   var avx: Bool? = nil; var nvidia: Bool? = nil; var olderNvidia: Bool? = nil; var wineVCRT: Bool? = nil; var fastSync: Bool? = nil
-  var semaphoreFastPath: Bool? = nil; var fpsMode: Int? = nil; var smallRAMConfig: String? = nil
+  var semaphoreFastPath: Bool? = nil; var fpsMode: Int? = nil; var smallRAMConfig: String? = nil; var smallRAMWasForAllIn: ClosedRange<Int>? = nil
   var resolution: String? = nil; var display: String? = nil; var launchMode: String? = nil; var startServices: Bool? = nil; var steamDirectProgram: String? = nil }
 enum GameRecommendations { static let standard = GameRecommendation(id: "standard", title: "s", version: 1, config: "a = 1") }
 '''

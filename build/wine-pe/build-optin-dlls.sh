@@ -119,3 +119,34 @@ for n in $PATCHED; do
     rm -f "$out" "$B/dlls/$n/arm64ec-windows/"*.o
     # The shipped <name>.dll is NOT rebuilt here; build-modules.sh / the normal Wine build makes it from the restored file.
 done
+
+# ---- msvcp-exit-thunks: second copies of the C++ runtime DLLs the farm DOES ship ----
+# In the shipped msvcp DLLs the import stubs for memcpy, memmove and memset have no x64 exit thunk, so a game that brings its own
+# x64 vcruntime140.dll closes at its first such call. The second copies are the same source built with MADEIRA_MSVCP_EXIT_THUNKS
+# (wine/dlls/msvcp90/exception.c, shared by all seven). A game gets one only when its config lists it, for example
+# env.MADEIRA_OPTIN_DLLS = msvcp140. OPTIN_THUNKS="msvcp140" overrides the list; OPTIN_THUNKS= (empty) skips them.
+THUNKS="${OPTIN_THUNKS-msvcp60 msvcp80 msvcp90 msvcp100 msvcp110 msvcp120 msvcp140}"
+if [ -n "$THUNKS" ]; then
+    [ -f "$B/config.status" ] || { echo "build-optin-dlls: $B is not configured (run build-modules.sh first)" >&2; exit 1; }
+    [ -x "$STRIP" ] || { echo "build-optin-dlls: no $STRIP" >&2; exit 1; }
+    src="$R/wine/dlls/msvcp90/exception.c"
+    grep -q MADEIRA_MSVCP_EXIT_THUNKS "$src" || { echo "build-optin-dlls: $src has no MADEIRA_MSVCP_EXIT_THUNKS block" >&2; exit 1; }
+    keep="$(mktemp -d)"; cp -p "$src" "$keep/exception.c"
+    # The first copies must be made again from the restored file, never from these objects.
+    thunk_clean() { for n in $THUNKS; do rm -f "$B/dlls/$n/arm64ec-windows/$n.dll" "$B/dlls/$n/arm64ec-windows/exception.o"; done; }
+    thunk_restore() { cp -p "$keep/exception.c" "$src"; rm -rf "$keep"; thunk_clean; }
+    trap 'thunk_restore; rm -rf "$T"' EXIT
+    { echo '#define MADEIRA_MSVCP_EXIT_THUNKS 1'; echo '#line 1'; cat "$keep/exception.c"; } > "$src"
+    thunk_clean
+    targets=(); for n in $THUNKS; do targets+=("dlls/$n/arm64ec-windows/$n.dll"); done
+    PATH="$TC:$PATH" make -C "$B" -j"$JOBS" "${targets[@]}" > "$B.msvcp-optin.log" 2>&1 \
+        || { echo "build-optin-dlls: the msvcp copies did not build (log $B.msvcp-optin.log)" >&2; grep -m 10 "error" "$B.msvcp-optin.log" >&2; exit 1; }
+    for n in $THUNKS; do
+        tmp="$SHIP/$n-optin.dll.tmp"
+        cp "$B/dlls/$n/arm64ec-windows/$n.dll" "$tmp"
+        "$STRIP" --strip-debug "$tmp"; pad_image "$tmp"
+        mv "$tmp" "$SHIP/$n-optin.dll"; ls -l "$SHIP/$n-optin.dll"
+    done
+    thunk_restore; trap 'rm -rf "$T"' EXIT
+    python3 "$R/tests/host/check-msvcp-exit-thunks.py" "$SHIP"
+fi

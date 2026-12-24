@@ -19,4 +19,11 @@ check('stored.relativePath = listed.relativePath' in f, 'the folder stays the li
 catp = root / 'build/tools/gen-config-catalog.py'
 if catp.exists(): check('"env.MADEIRA_PAGE_FRESH_ENTRY": {' in catp.read_text(), 'catalog entry')
 else: print('SKIP: build/tools/gen-config-catalog.py not in this tree')
+# (page-fresh-entry-public) On in public builds too: public players' pages saved the older copy (Dec 21-22 2026 logs).
+td = (root / 'app/Madeira/TestDefaults.swift').read_text()
+off = td[td.index('static let publicOff = ['):]; off = off[:off.index(']')]
+check('"MADEIRA_CS2_VOLATILE_STRIP"' in off and 'MADEIRA_PAGE_FRESH_ENTRY' not in off, 'not forced off in public builds')
+row = [l for l in (root / 'app/Madeira/ConfigCatalog.generated.swift').read_text().splitlines()
+       if 'key: "env.MADEIRA_PAGE_FRESH_ENTRY"' in l]
+check(len(row) == 1 and 'defaultValue: "1"' in row[0] and 'Public builds: off' not in row[0], 'All settings shows it on')
 print('FAILED' if bad else 'OK'); sys.exit(1 if bad else 0)

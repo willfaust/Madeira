@@ -56,7 +56,7 @@ check(start.index('guard StikJITHelper.ready, wine_process_is_running() == 0') <
       start.index('DockStartProgram.apply(launcher: launcher, program: program, folder: installFolder,') <
       start.index('DockInstallers.prepare('),
       'the swap runs after the check that no session runs, before the session starts')
-check('let program = DockStartProgram.chosen(game.id)' in start, "the choice is read by the game's App ID")
+check('let picked = DockStartProgram.chosen(game.id)' in start and 'let program = DockStartProgram.usable(picked,' in start, "the choice is read by the game's App ID")
 check('Picker("Steam starts"' in games and 'Text("Steam\'s choice").tag("")' in games and
       'DockStartProgram.setChosen(appID, next)' in games, 'Game details › Steam offers the choice and stores it')
 check('dockProgram = DockStartProgram.chosen(appID)' in games, 'the page shows the stored choice')
