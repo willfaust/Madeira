@@ -84,7 +84,9 @@ ar() { touch "$2"; }
     for relative in set(re.findall(r'"\$ROOT/([^"]+\.sh)"', entry)) | {'build/rppairing-ios/build.sh'}:
         path = pipeline / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('#!/bin/bash\nexit 0\n')
+        # A script the entry point loads with "." shares its shell, so its stand-in must not exit.
+        loaded = f'. "$ROOT/{relative}"' in entry
+        path.write_text('#!/bin/bash\n' if loaded else '#!/bin/bash\nexit 0\n')
         path.chmod(0o755)
     (pipeline / 'tools/build/runtime-components.py').write_text('import sys\nassert sys.argv[1:] == ["build", "all"]\n')
     pairing = pipeline / 'build/rppairing-ios'

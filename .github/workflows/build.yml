@@ -48,7 +48,7 @@ jobs:
           python3 tests/host/check-app-link-inputs.py
           python3 tests/host/check-runtime-components.py
           python3 tests/host/check-wow-routes.py
-          python3 tests/host/check-bcd-recommendations.py
+          python3 tests/host/check-recommendation-data.py
           python3 tests/host/check-dxmt-d9-vb-range.py
       - name: Check touch control layouts and editor
         run: python3 tests/host/check-control-presets.py
