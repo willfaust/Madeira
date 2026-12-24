@@ -93,7 +93,7 @@ static void req_fix(struct req *r)
     if (r->a.layout) r->a.layout = (uint64_t)(uintptr_t)&r->layout;
 }
 
-static const struct mad_dxc_env g_env = { 0x1234567890abcdefull, "Sep 25 2026 12:00:00", 1, 1, 0 };
+static const struct mad_dxc_env g_env = { 0x1234567890abcdefull, "Sep 25 2026 12:00:00", 1, 1, 0, 0 };
 
 static void key_of(const struct req *r, const struct mad_dxc_env *env, uint64_t *k, uint64_t *c)
 {
@@ -211,6 +211,10 @@ static void test_key(void)
         e = g_env; e.ags_rewrite = 0; expect_diff(&g_base, &e, "AGS rewrite switch");
         e = g_env; e.compat_flags = 0; expect_diff(&g_base, &e, "compatibility flags");
         e = g_env; e.dual_source = 1; expect_diff(&g_base, &e, "dual-source blending");
+        struct madeira_ir_input_layout pl;
+        memset(&pl, 0, sizeof pl);
+        pl.n = 1; pl.el[0].format = 25; strcpy(pl.el[0].semantic, "INDEX");
+        e = g_env; e.packed_layout = &pl; expect_diff(&g_base, &e, "packed vertex inputs");
     }
     {   /* A table pointing outside the ranges must not read out of bounds. */
         struct req *x = malloc(sizeof *x);

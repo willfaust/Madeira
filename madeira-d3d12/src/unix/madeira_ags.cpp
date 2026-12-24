@@ -49,10 +49,14 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Metadata.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/Verifier.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
+
+#include "../madeira_ir_abi.h"
 
 using namespace llvm;
 
@@ -623,5 +627,381 @@ extern "C" int madeira_wavesize_rewrite(const void *bc, size_t len, unsigned sim
     if (note_buf && note_cap)
         snprintf(note_buf, note_cap, "removed WaveSize %u..%u (Apple GPUs run %u-wide)%s", asked_min, asked_max, simd,
                  kept ? "; another entry kept its WaveSize" : "");
+    return 1;
+}
+
+/* d3d12-persistent-cull (Dec 24 2026, Resident Evil Requiem): RE Engine culls its meshlets with a persistent job queue.
+ * Every wave of PersistentClusterCulling / PersistentShadowClusterCulling takes instances, puts child jobs in a 512-slot
+ * ring and then stays in its loop
+ *     while (instances left || jobs.live != 0 || jobs.workers > 0)
+ * so a wave with nothing to do SPINS on two atomics until every other wave has finished. That ends only if the GPU keeps
+ * running the waves it is waiting for. vkd3d-proton marks the same two entries of re9.exe ENABLE_FAIR_SCHEDULING (and
+ * CLAMP_WAVE_SIZE_TO_THREAD_GROUP32: Apple GPUs already run 32-wide). Metal has no such request, and an iPhone run ended
+ * these pipelines with command buffer error 2 (timeout) three times.
+ *
+ * The wait is not needed for a complete result. A wave that adds jobs goes round its own loop again after adding them, so
+ * the last wave to add always sees them: an idle wave may leave. This pass turns the exit test into
+ *     while (instances left || (jobs.live > 0 && idle rounds < 1024))
+ * - `workers > 0` becomes false: nobody waits for a wave that is still culling an instance;
+ * - `live == 0` becomes `live <= 0`: the counter is below zero while a job was taken before its producer counted it, and
+ *   that producer counts it and then looks again itself;
+ * - the limit of idle rounds is the net: a wave leaves in any case (at worst some meshlets are missing for one frame).
+ *
+ * Only a shader with exactly this shape is touched: `icmp sgt (WaveReadLaneFirst(phi(.., jobs.Or(N + 4, 0)))), 0` reached
+ * from `icmp eq (WaveReadLaneFirst(phi(.., jobs.Or(N, 0)))), 0` on the same buffer, inside a loop, once in the module.
+ * Off unless env MADEIRA_D3D12_PERSISTENT_CULL_FIX = 1.
+ * Returns 1 + malloc'd container, 0 when the shader is not one of these, -1 when it is but does not have the shape
+ * (note says why; the caller keeps the original). */
+namespace {
+constexpr unsigned kOpWaveReadLaneFirst = 118, kAtomicOr = 2, kCullIdleRounds = 1024;
+
+static bool dx_const(const CallInst *c, unsigned i, uint64_t *v)
+{
+    auto *k = c && i < c->arg_size() ? dyn_cast<ConstantInt>(c->getArgOperand(i)) : nullptr;
+    if (!k) return false;
+    *v = k->getZExtValue();
+    return true;
+}
+
+/* v = WaveReadLaneFirst(phi(.., handle.InterlockedOr(offset, 0), ..)): the atomic that reads the counter, or null. */
+static CallInst *cull_counter_read(Value *v, uint64_t *offset)
+{
+    auto *c = dyn_cast<CallInst>(v);
+    uint64_t k;
+    if (!c || !dx_const(c, 0, &k) || k != kOpWaveReadLaneFirst || c->arg_size() < 2) return nullptr;
+    auto *p = dyn_cast<PHINode>(c->getArgOperand(1));
+    if (!p) return nullptr;
+    CallInst *hit = nullptr;
+    for (Value *in : p->incoming_values()) {
+        auto *a = dyn_cast<CallInst>(in);
+        uint64_t op, off, val;
+        if (!a || !dx_const(a, 0, &k) || k != kOpAtomicBinOp || a->arg_size() < 7) continue;
+        if (!dx_const(a, 2, &op) || op != kAtomicOr || !dx_const(a, 3, &off) || !dx_const(a, 6, &val) || val) continue;
+        if (hit) return nullptr;
+        hit = a; *offset = off;
+    }
+    return hit;
+}
+
+static bool is_zero(Value *v) { auto *k = dyn_cast<ConstantInt>(v); return k && k->isZero(); }
+
+/* The outermost loop header around `inner` that `inner` can get back to: it dominates `inner` and one of its predecessors
+ * is dominated by it (a back edge). */
+static BasicBlock *cull_loop_header(DominatorTree &dt, BasicBlock *inner)
+{
+    BasicBlock *found = nullptr;
+    for (auto *n = dt.getNode(inner); n; n = n->getIDom()) {
+        BasicBlock *b = n->getBlock();
+        bool back = false;
+        for (BasicBlock *p : predecessors(b)) back |= dt.dominates(b, p);
+        if (back) found = b;
+    }
+    return found;
+}
+
+static int cull_rewrite(Module &m, note_t &note)
+{
+    ICmpInst *workers = nullptr, *live = nullptr;
+    unsigned hits = 0;
+    for (Function &f : m)
+        for (BasicBlock &b : f)
+            for (Instruction &i : b) {
+                auto *w = dyn_cast<ICmpInst>(&i);
+                uint64_t ow = 0, ol = 0;
+                if (!w || w->getPredicate() != ICmpInst::ICMP_SGT || !is_zero(w->getOperand(1))) continue;
+                CallInst *aw = cull_counter_read(w->getOperand(0), &ow);
+                if (!aw) continue;
+                for (BasicBlock &lb : f) {
+                    auto *br = dyn_cast<BranchInst>(lb.getTerminator());
+                    auto *l = br && br->isConditional() ? dyn_cast<ICmpInst>(br->getCondition()) : nullptr;
+                    if (!l || l->getPredicate() != ICmpInst::ICMP_EQ || !is_zero(l->getOperand(1)) || !l->hasOneUse()) continue;
+                    CallInst *al = cull_counter_read(l->getOperand(0), &ol);
+                    if (!al || al->getArgOperand(1) != aw->getArgOperand(1) || ow != ol + 4) continue;
+                    DominatorTree dt(f);
+                    if (!dt.dominates(br->getSuccessor(0), w->getParent())) continue;   /* workers is read only when live is 0 */
+                    workers = w; live = l; hits++;
+                }
+            }
+    if (hits != 1) { say(note, hits ? "the wait loop was found %s%u times" : "the wait loop was not found%s", "", hits); return -1; }
+
+    Function &f = *workers->getFunction();
+    DominatorTree dt(f);
+    BasicBlock *head = cull_loop_header(dt, workers->getParent());
+    if (!head || head == live->getParent()) { say(note, "the wait is not inside a loop%s"); return -1; }
+
+    /* idle = rounds that got as far as the live test; a round that still had an instance does not count. */
+    LLVMContext &ctx = m.getContext();
+    Type *i32 = Type::getInt32Ty(ctx);
+    PHINode *idle = PHINode::Create(i32, pred_size(head), "", &head->front());
+    BasicBlock *test = live->getParent();
+    IRBuilder<> bt(live);
+    Value *one_more = bt.CreateAdd(idle, ConstantInt::get(i32, 1));
+    Value *none = bt.CreateICmpSLE(live->getOperand(0), ConstantInt::get(i32, 0));
+    Value *enough = bt.CreateICmpUGE(one_more, ConstantInt::get(i32, kCullIdleRounds));
+    live->replaceAllUsesWith(bt.CreateOr(none, enough));
+    live->eraseFromParent();
+    workers->replaceAllUsesWith(ConstantInt::getFalse(ctx));
+    workers->eraseFromParent();
+
+    /* Carry the count to the latches: a phi where the paths with and without the test meet. The test's block and the
+     * path around it join in one block (the loop's exit test), which dominates every latch. */
+    BasicBlock *join = nullptr;
+    for (auto *n = dt.getNode(test)->getIDom(); n && !join; n = n->getBlock() == head ? nullptr : n->getIDom())
+        for (auto *c : *n) {
+            BasicBlock *b = c->getBlock();
+            if (b == test || pred_size(b) < 2) continue;
+            bool all = true, any = false;
+            for (BasicBlock *p : predecessors(head))
+                if (dt.dominates(head, p)) { any = true; all &= dt.dominates(b, p); }
+            if (any && all) { join = b; break; }
+        }
+    if (!join) { say(note, "the loop has no single exit test%s"); return -1; }
+    PHINode *next = PHINode::Create(i32, pred_size(join), "", &join->front());
+    for (BasicBlock *p : predecessors(join)) next->addIncoming(dt.dominates(test, p) ? one_more : (Value *)idle, p);
+    for (BasicBlock *p : predecessors(head))
+        idle->addIncoming(dt.dominates(head, p) ? (Value *)next : ConstantInt::get(i32, 0), p);
+    std::string bad;
+    raw_string_ostream os(bad);
+    if (verifyFunction(f, &os)) { os.flush(); say(note, "the rewritten shader is not valid: %s", bad.c_str()); return -1; }
+    return 1;
+}
+
+static bool has_text(const uint8_t *d, size_t len, const char *s)
+{
+    size_t n = strlen(s);
+    for (size_t i = 0; i + n <= len; i++) if (d[i] == (uint8_t)s[0] && !memcmp(d + i, s, n)) return true;
+    return false;
+}
+}  // namespace
+
+extern "C" int madeira_cull_rewrite(const void *bc, size_t len, void **out, size_t *out_len, char *note_buf, size_t note_cap)
+{
+    note_t note{note_buf, note_cap};
+    const uint8_t *d = (const uint8_t *)bc;
+    *out = nullptr; *out_len = 0;
+    if (note_buf && note_cap) note_buf[0] = 0;
+    if (len < 32 || memcmp(d, "DXBC", 4)) return 0;
+    uint32_t nparts = rd32(d + 28);
+    if (32 + 4ull * nparts > len) return 0;
+    const uint8_t *dxil = nullptr; uint32_t dxil_size = 0;
+    bool named = false;
+    for (uint32_t i = 0; i < nparts; i++) {
+        uint32_t off = rd32(d + 32 + 4 * i);
+        if (off + 8ull > len) return 0;
+        uint32_t sz = rd32(d + off + 4);
+        if (off + 8ull + sz > len) return 0;
+        if (!memcmp(d + off, "DXIL", 4)) { dxil = d + off + 8; dxil_size = sz; }
+        /* the entry's name is plain text in PSV0's string table */
+        if (!memcmp(d + off, "PSV0", 4))
+            named = has_text(d + off + 8, sz, "PersistentClusterCulling") || has_text(d + off + 8, sz, "PersistentShadowClusterCulling");
+    }
+    if (!named || !dxil || dxil_size < 24) return 0;
+    uint32_t bc_off = rd32(dxil + 16), bc_size = rd32(dxil + 20);
+    if (8ull + bc_off + bc_size > dxil_size) return 0;
+
+    LLVMContext ctx;
+    ctx.setOpaquePointers(false);   /* DXIL is typed-pointer IR; keep it that way on the way out */
+    auto mb = MemoryBuffer::getMemBuffer(StringRef((const char *)dxil + 8 + bc_off, bc_size), "dxil", false);
+    auto mod = parseBitcodeFile(mb->getMemBufferRef(), ctx);
+    if (!mod) {
+        std::string err = toString(mod.takeError());
+        say(note, "bitcode reader: %s", err.c_str());
+        return -1;
+    }
+    int rc = cull_rewrite(**mod, note);
+    if (rc <= 0) return rc;
+    SmallVector<char, 0> nb;
+    { raw_svector_ostream os(nb); WriteBitcodeToFile(**mod, os); }
+    while (nb.size() & 3) nb.push_back(0);
+
+    /* Same container rebuild as above: new DXIL part; HASH and the copies of the old bitcode (ILDB, STAT) dropped. */
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> parts;
+    for (uint32_t i = 0; i < nparts; i++) {
+        uint32_t off = rd32(d + 32 + 4 * i), sz = rd32(d + off + 4), cc = rd32(d + off);
+        if (!memcmp(&cc, "HASH", 4) || !memcmp(&cc, "ILDB", 4) || !memcmp(&cc, "STAT", 4)) continue;
+        std::vector<uint8_t> p(d + off + 8, d + off + 8 + sz);
+        if (!memcmp(&cc, "DXIL", 4)) {
+            std::vector<uint8_t> q(24 + nb.size());
+            memcpy(q.data(), p.data(), 16);
+            wr32(q.data() + 4, (uint32_t)(q.size() / 4));
+            wr32(q.data() + 16, 16);
+            wr32(q.data() + 20, (uint32_t)nb.size());
+            memcpy(q.data() + 24, nb.data(), nb.size());
+            p.swap(q);
+        }
+        parts.push_back({cc, std::move(p)});
+    }
+    size_t total = 32 + 4 * parts.size();
+    for (auto &p : parts) total += 8 + p.second.size();
+    uint8_t *o = (uint8_t *)malloc(total);
+    if (!o) return -1;
+    memcpy(o, d, 24);
+    memset(o + 4, 0, 16);                     /* digest: the converter does not check it */
+    wr32(o + 24, (uint32_t)total);
+    wr32(o + 28, (uint32_t)parts.size());
+    size_t w = 32 + 4 * parts.size();
+    for (size_t i = 0; i < parts.size(); i++) {
+        wr32(o + 32 + 4 * i, (uint32_t)w);
+        memcpy(o + w, &parts[i].first, 4);
+        wr32(o + w + 4, (uint32_t)parts[i].second.size());
+        memcpy(o + w + 8, parts[i].second.data(), parts[i].second.size());
+        w += 8 + parts[i].second.size();
+    }
+    *out = o; *out_len = total;
+    say(note, "an idle wave leaves the job loop instead of waiting for the others%s");
+    return 1;
+}
+
+/* d3d12-rgb10a2-uint (Dec 24 2026, PRAGMATA): Metal has no vertex format for DXGI_FORMAT_R10G10B10A2_UINT; its only
+ * 10:10:10:2 format is normalized. RE Engine packs the bone numbers of its 8-bone meshes that way (INDEX0, INDEX1), so Metal
+ * refused VS_SkinningMesh8* ("Cannot convert attribute from MTLAttributeFormatUInt1010102Normalized to int4 or uint4") and
+ * the draws were skipped. This pass lets the shader unpack: every dx.op.loadInput of such an input reads component 0, which
+ * the vertex descriptor fills with the raw 32 bits (MTLVertexFormatUInt), and takes its own 10 or 2 bits out of it.
+ * Off unless env MADEIRA_D3D12_RGB10A2_UINT = 1.
+ * Returns 1 + malloc'd container, 0 when the shader reads no such input, -1 when it does but cannot be rewritten (note says
+ * why; the caller keeps the original). */
+namespace {
+constexpr unsigned kOpLoadInput = 4, kDxgiRgb10a2Uint = 25;
+
+static bool packed_semantic(const madeira_ir_input_layout *L, StringRef name, uint64_t index)
+{
+    for (uint32_t i = 0; i < L->n && i < 31; i++) {
+        const madeira_ir_input_element &e = L->el[i];
+        if (e.format == kDxgiRgb10a2Uint && e.semantic_index == index &&
+            name.equals_insensitive(StringRef(e.semantic, strnlen(e.semantic, sizeof e.semantic)))) return true;
+    }
+    return false;
+}
+
+static int rgb10a2_rewrite(Module &m, const madeira_ir_input_layout *L, note_t &note)
+{
+    /* The input signature: dx.entryPoints[0][2][0] = { {id, name, comp type, kind, {semantic index per row}, ..}, .. } */
+    NamedMDNode *eps = m.getNamedMetadata("dx.entryPoints");
+    MDNode *ep = eps && eps->getNumOperands() == 1 ? eps->getOperand(0) : nullptr;
+    auto *sigs = ep && ep->getNumOperands() > 2 ? dyn_cast_or_null<MDTuple>(ep->getOperand(2).get()) : nullptr;
+    auto *in = sigs && sigs->getNumOperands() ? dyn_cast_or_null<MDTuple>(sigs->getOperand(0).get()) : nullptr;
+    if (!in) return 0;
+    std::vector<std::pair<uint64_t, std::vector<bool>>> packed;   /* signature id, packed? per row */
+    for (const MDOperand &o : in->operands()) {
+        auto *e = dyn_cast_or_null<MDTuple>(o.get());
+        auto *nm = e && e->getNumOperands() > 4 ? dyn_cast_or_null<MDString>(e->getOperand(1).get()) : nullptr;
+        auto *ix = nm ? dyn_cast_or_null<MDTuple>(e->getOperand(4).get()) : nullptr;
+        if (!ix) continue;
+        bool ok = true, any = false;
+        uint64_t id = md_int(e->getOperand(0), &ok);
+        std::vector<bool> rows;
+        for (const MDOperand &r : ix->operands()) { rows.push_back(packed_semantic(L, nm->getString(), md_int(r, &ok))); any = any || rows.back(); }
+        if (ok && any) packed.push_back({id, rows});
+    }
+    if (packed.empty()) return 0;
+
+    std::vector<CallInst *> loads;
+    for (Function &f : m)
+        for (BasicBlock &b : f)
+            for (Instruction &i : b) {
+                auto *c = dyn_cast<CallInst>(&i);
+                if (!c || !is_dx_op(c, kOpLoadInput)) continue;
+                bool ok = c->arg_size() >= 4;
+                uint64_t id = ok ? cint(c->getArgOperand(1), &ok) : 0;
+                if (!ok) { say(note, "an input is read with a computed id%s"); return -1; }
+                for (auto &p : packed) {
+                    if (p.first != id) continue;
+                    bool row_ok = true;
+                    uint64_t row = cint(c->getArgOperand(2), &row_ok);
+                    size_t n = 0;
+                    for (bool r : p.second) n += r;
+                    if (!row_ok && n != p.second.size()) { say(note, "a computed row mixes packed and other inputs%s"); return -1; }
+                    if (row_ok && (row >= p.second.size() || !p.second[row])) continue;
+                    if (!c->getType()->isIntegerTy(32) || !isa<ConstantInt>(c->getArgOperand(3))) {
+                        say(note, "a packed input is not read as 32-bit integers%s"); return -1;
+                    }
+                    loads.push_back(c);
+                }
+            }
+    if (loads.empty()) return 0;
+    for (CallInst *c : loads) {
+        unsigned col = (unsigned)cast<ConstantInt>(c->getArgOperand(3))->getZExtValue();
+        IRBuilder<> b(c->getNextNode());
+        c->setArgOperand(3, ConstantInt::get(c->getArgOperand(3)->getType(), 0));
+        Value *s = b.CreateLShr(c, ConstantInt::get(c->getType(), 10 * (col & 3)));
+        Value *v = (col & 3) == 3 ? s : b.CreateAnd(s, ConstantInt::get(c->getType(), 1023));
+        c->replaceUsesWithIf(v, [&](Use &u) { return u.getUser() != s && u.getUser() != v; });
+    }
+    say(note, "%s%u read(s) of 10:10:10:2 integer inputs unpacked in the shader", "", (unsigned)loads.size());
+    return 1;
+}
+}  // namespace
+
+extern "C" int madeira_rgb10a2_rewrite(const void *bc, size_t len, const struct madeira_ir_input_layout *L, void **out,
+                                       size_t *out_len, char *note_buf, size_t note_cap)
+{
+    note_t note{note_buf, note_cap};
+    const uint8_t *d = (const uint8_t *)bc;
+    *out = nullptr; *out_len = 0;
+    if (note_buf && note_cap) note_buf[0] = 0;
+    if (!L || len < 32 || memcmp(d, "DXBC", 4)) return 0;
+    uint32_t nparts = rd32(d + 28);
+    if (32 + 4ull * nparts > len) return 0;
+    const uint8_t *dxil = nullptr; uint32_t dxil_size = 0;
+    for (uint32_t i = 0; i < nparts; i++) {
+        uint32_t off = rd32(d + 32 + 4 * i);
+        if (off + 8ull > len) return 0;
+        uint32_t sz = rd32(d + off + 4);
+        if (off + 8ull + sz > len) return 0;
+        if (!memcmp(d + off, "DXIL", 4)) { dxil = d + off + 8; dxil_size = sz; }
+    }
+    if (!dxil || dxil_size < 24) return 0;
+    uint32_t bc_off = rd32(dxil + 16), bc_size = rd32(dxil + 20);
+    if (8ull + bc_off + bc_size > dxil_size) return 0;
+
+    LLVMContext ctx;
+    ctx.setOpaquePointers(false);   /* DXIL is typed-pointer IR; keep it that way on the way out */
+    auto mb = MemoryBuffer::getMemBuffer(StringRef((const char *)dxil + 8 + bc_off, bc_size), "dxil", false);
+    auto mod = parseBitcodeFile(mb->getMemBufferRef(), ctx);
+    if (!mod) {
+        std::string err = toString(mod.takeError());
+        say(note, "bitcode reader: %s", err.c_str());
+        return -1;
+    }
+    int rc = rgb10a2_rewrite(**mod, L, note);
+    if (rc <= 0) return rc;
+    SmallVector<char, 0> nb;
+    { raw_svector_ostream os(nb); WriteBitcodeToFile(**mod, os); }
+    while (nb.size() & 3) nb.push_back(0);
+
+    /* Same container rebuild as above: new DXIL part; HASH and the copies of the old bitcode (ILDB, STAT) dropped. */
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> parts;
+    size_t total = 32;
+    for (uint32_t i = 0; i < nparts; i++) {
+        uint32_t off = rd32(d + 32 + 4 * i), sz = rd32(d + off + 4), cc = rd32(d + off);
+        if (!memcmp(&cc, "HASH", 4) || !memcmp(&cc, "ILDB", 4) || !memcmp(&cc, "STAT", 4)) continue;
+        std::vector<uint8_t> p(d + off + 8, d + off + 8 + sz);
+        if (!memcmp(&cc, "DXIL", 4)) {
+            std::vector<uint8_t> q(24 + nb.size());
+            memcpy(q.data(), p.data(), 16);
+            wr32(q.data() + 4, (uint32_t)(q.size() / 4));
+            wr32(q.data() + 16, 16);
+            wr32(q.data() + 20, (uint32_t)nb.size());
+            memcpy(q.data() + 24, nb.data(), nb.size());
+            p.swap(q);
+        }
+        total += 12 + p.size();
+        parts.push_back({cc, std::move(p)});
+    }
+    uint8_t *o = (uint8_t *)malloc(total);
+    if (!o) return -1;
+    memcpy(o, d, 24);
+    memset(o + 4, 0, 16);                     /* digest: the converter does not check it */
+    wr32(o + 24, (uint32_t)total);
+    wr32(o + 28, (uint32_t)parts.size());
+    size_t w = 32 + 4 * parts.size();
+    for (size_t i = 0; i < parts.size(); i++) {
+        wr32(o + 32 + 4 * i, (uint32_t)w);
+        memcpy(o + w, &parts[i].first, 4);
+        wr32(o + w + 4, (uint32_t)parts[i].second.size());
+        memcpy(o + w + 8, parts[i].second.data(), parts[i].second.size());
+        w += 8 + parts[i].second.size();
+    }
+    *out = o; *out_len = total;
     return 1;
 }
