@@ -64,6 +64,7 @@ struct GameSetup {
         "folderBytes", "metadataChecked", "metadataRevision", "desktop", "steamAppID",
         "steamMetadataInstall", "gogProductID", "itchGameID", "epicAppName", "eaOfferID",
         "config", "avx", "reportNVIDIA", "controlLayout", "workingDirectory", "liveLogs",
+        "loadedDirectX",   // (dx-pill) what this device's last run loaded
     ]
     /// Fields that only mean something for the same Steam game: its chosen program.
     static let sameGameKeys: Set<String> = [
@@ -73,6 +74,7 @@ struct GameSetup {
     static let controlKeys: Set<String> = [
         "touchControls", "controls", "zones", "controlOpacity", "controlSize", "controllerMode",
         "controllerBinds", "padMouseVertical", "padAssist",
+        "mouseSpeed", "stickMouseSpeed", "mouseInvertY", "mouseSwapButtons",
     ]
 
     /// An entry's fields for a setup: everything but localKeys.
@@ -241,6 +243,67 @@ struct GameSetup {
         return out
     }
 
+    /// (shared-setup-show-all) Shows every change before Apply (launch arguments, each game
+    /// setting and switch, not only counts) and writes the config through the same safe-line
+    /// filter as downloaded settings (SharedConfigs.safe). env.MADEIRA_SHARED_SETUP_SHOW_ALL = 0
+    /// goes back to the counts and the config as it came.
+    static let showAll = MadeiraConfig.flag("MADEIRA_SHARED_SETUP_SHOW_ALL")
+
+    /// The setup's launch arguments; "" when it has none.
+    var launchArguments: String {
+        ((entry["arguments"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Each game setting the setup writes, as "name: value", launch arguments left out (shown on their own).
+    var settingLines: [String] {
+        entry.filter { !Self.controlKeys.contains($0.key) && !Self.sameGameKeys.contains($0.key) && $0.key != "arguments" }
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key): \(Self.plain($0.value))" }
+    }
+
+    /// Each launch switch the setup turns on.
+    var switchLines: [String] {
+        switches.filter { ($0.value as? Bool) == true || (($0.value as? String).map { !$0.isEmpty } ?? false) }
+            .sorted { $0.key < $1.key }
+            .map { pair in (pair.value as? String).map { "\(pair.key): \($0)" } ?? pair.key }
+    }
+
+    private static func plain(_ value: Any) -> String {
+        if let text = value as? String { return text.isEmpty ? "(empty)" : text }
+        if let number = value as? NSNumber { return number.stringValue }
+        if let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]),
+           let text = String(data: data, encoding: .utf8) { return String(text.prefix(200)) }
+        return String(describing: value)
+    }
+
+    /// The config as Apply writes it: comments and blank lines kept, a "key = value" line only when
+    /// its key is plain (letters, digits, . _ -, at most 80) and its value is one line. Like
+    /// SharedConfigs.safe, without its 300-character value cap: Madeira's own Battle.net line
+    /// (env.MADEIRA_CHILD_ARGS, GameRecommendations.swift) is longer, and an empty value stays.
+    /// `dropped` counts the lines left out.
+    var safeConfig: (text: String, dropped: Int) {
+        guard Self.showAll else { return (config, 0) }
+        var kept: [String] = [], dropped = 0
+        for raw in config.split(separator: "\n", omittingEmptySubsequences: false) {
+            let raw = raw.hasSuffix("\r") ? raw.dropLast() : raw[...]   // CRLF text
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { kept.append(String(raw)); continue }
+            if let eq = line.firstIndex(of: "="), Self.plainKey(line[..<eq].trimmingCharacters(in: .whitespaces)),
+               !line.contains("\r") {
+                kept.append(String(raw))
+            } else {
+                dropped += 1
+            }
+        }
+        return (kept.joined(separator: "\n"), dropped)
+    }
+
+    private static func plainKey(_ key: String) -> Bool {
+        !key.isEmpty && key.count <= 80 && key.unicodeScalars.allSatisfy {
+            CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0)
+        }
+    }
+
     /// The config lines a setup writes, comments left out, for the apply sheet to show.
     var configLines: [String] {
         config.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -329,7 +392,11 @@ extension GameSetup {
         try updated.validate()
         let path = entry.windowsPath
         let profile = GameProfile(windowsPath: path)
-        profile.text = config
+        let checked = safeConfig
+        if checked.dropped > 0 {
+            LogStore.shared.log("[setup-share] left out \(checked.dropped) config line(s) Madeira would not write")
+        }
+        profile.text = checked.text
         LibraryPrefs.applySharedSwitches(switches, for: path)
         var written = 0
         if applyIni {
@@ -477,8 +544,34 @@ struct GameSetupApplySheet: View {
                             .foregroundStyle(.orange)
                     }
                 }
-                if !setup.configLines.isEmpty || !setup.iniFiles.isEmpty {
+                // (shared-setup-show-all) Launch arguments first and in full: they change how the game starts.
+                if GameSetup.showAll, !setup.launchArguments.isEmpty {
                     Section {
+                        Text(setup.launchArguments).font(.caption.monospaced()).textSelection(.enabled)
+                    } header: {
+                        Text("Launch arguments")
+                    } footer: {
+                        Text("The game starts with these. Only apply them if you trust who shared this setup.")
+                            .foregroundStyle(.orange)
+                    }
+                }
+                if !setup.configLines.isEmpty || !setup.iniFiles.isEmpty
+                    || (GameSetup.showAll && (!setup.settingLines.isEmpty || !setup.switchLines.isEmpty)) {
+                    Section {
+                        if GameSetup.showAll, !setup.settingLines.isEmpty {
+                            DisclosureGroup("Game settings") {
+                                ForEach(Array(setup.settingLines.enumerated()), id: \.offset) {
+                                    Text($0.element).font(.caption.monospaced()).textSelection(.enabled)
+                                }
+                            }
+                        }
+                        if GameSetup.showAll, !setup.switchLines.isEmpty {
+                            DisclosureGroup("Launch switches") {
+                                ForEach(Array(setup.switchLines.enumerated()), id: \.offset) {
+                                    Text($0.element).font(.caption.monospaced()).textSelection(.enabled)
+                                }
+                            }
+                        }
                         if !setup.configLines.isEmpty {
                             DisclosureGroup("Config lines") {
                                 ForEach(Array(setup.configLines.enumerated()), id: \.offset) {

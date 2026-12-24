@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import QuartzCore
+import os
 
 /// Frame-rate intent for the ProMotion panel. CAMetalLayer presents alone
 /// don't express one: iOS parks the display at 60Hz and only promotes on
@@ -13,7 +14,7 @@ import QuartzCore
 /// MAX and RAW, where the game is meant to run above 60, and for the 40 cap,
 /// whose 25ms spacing needs the 120Hz grid (at 60Hz it would land on 33.3ms).
 ///
-/// Opt-in `env.MADEIRA_PROMOTE = 1` (Settings > Display > Hold the display
+/// Opt-in `env.MADEIRA_PROMOTE = 1` (Settings > Display and Graphics > Hold the display
 /// at its maximum rate) also arms it in the 60 cap. The panel rate is the
 /// grid a present snaps to: the 60 cap is a minimum spacing between
 /// presentations (afterMinimumDuration), and a drawable becomes visible at
@@ -120,6 +121,14 @@ final class ProMotionIntent {
     private var tickStart: CFTimeInterval = 0
     private var tickLast: CFTimeInterval = 0
     private var tickMaxGap: CFTimeInterval = 0
+    /// ml1304: the link ticks whether or not the title draws. A deadlocked title
+    /// (2026-11-26: Steam's overlay renderer stalled the present path) kept this
+    /// reporter printing a healthy "60.0 Hz" for 300 s while `presents` never moved,
+    /// so the one line that described the frame loop said it was fine. Track the
+    /// game's own present counter here and say so when it stops advancing.
+    private var tickPresents: UInt64 = 0
+    private var tickPresentsChangedAt: CFTimeInterval = 0
+    private var tickStallLogged = false
     /// ml2021 (opt-in, env.MADEIRA_PROMOTE_KICK = 1): a one-pixel layer whose opacity
     /// alternates every tick, so each tick commits a CoreAnimation transaction. The
     /// DXMT note of 2026-07-03 found that this device's compositor completes our
@@ -159,9 +168,30 @@ final class ProMotionIntent {
         let span = now - tickStart
         if span >= 10 {
             let hz = Double(tickCount - 1) / span
-            LogStore.shared.log(String(format: "[promote] link ran %d ticks in %.1f s = %.1f Hz (mean %.1f ms, longest gap %.1f ms, target %.0f ms)",
+            // ml1304: the tick count above describes the display LINK, which keeps
+            // running when the title is dead. Report the title's own present counter
+            // beside it, so "60.0 Hz" can never again describe a frozen game.
+            let presents = madeira_shown_frame_count()
+            let dPresents = presents &- tickPresents
+            // fps-stall (port of willfaust/Madeira#636, TimmyTurner51): env.MADEIRA_FPS_STALL = 0 turns the stall
+            // readout and the [stall] line off; the present count is still logged.
+            if dPresents > 0 || tickPresentsChangedAt == 0 || !madeiraFPSStallOn {
+                tickPresentsChangedAt = now
+                tickStallLogged = false
+            }
+            let stalledFor = dPresents == 0 ? now - tickPresentsChangedAt : 0
+            tickPresents = presents
+            let stallNote = stalledFor >= 2
+                ? String(format: " (STALLED %.1f s: the link is live, the title is not presenting)", stalledFor)
+                : ""
+            LogStore.shared.log(String(format: "[promote] link ran %d ticks in %.1f s = %.1f Hz (mean %.1f ms, longest gap %.1f ms, target %.0f ms) | game presents +%llu%@",
                                        tickCount, span, hz, span * 1000 / Double(max(1, tickCount - 1)), tickMaxGap * 1000,
-                                       (sender.targetTimestamp - sender.timestamp) * 1000))
+                                       (sender.targetTimestamp - sender.timestamp) * 1000,
+                                       UInt64(dPresents), stallNote))
+            if stalledFor >= 10 && !tickStallLogged {
+                tickStallLogged = true
+                LogStore.shared.log(String(format: "[stall] ml1304 the title has presented nothing for %.1f s while the link still ticks at %.1f Hz; FPS readings from the link are meaningless while this holds", stalledFor, hz))
+            }
             tickStart = now; tickCount = 1; tickMaxGap = 0
         }
         if ProMotionIntent.kickEnabled { kick() }
@@ -169,8 +199,8 @@ final class ProMotionIntent {
 
     private func kick() {
         if kickLayer == nil {
-            guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                .flatMap({ $0.windows }).first(where: { $0.isKeyWindow }) ?? UIApplication.shared.connectedScenes
+            guard let window = UIApplication.shared.phoneScenes.compactMap({ $0 as? UIWindowScene })
+                .flatMap({ $0.windows }).first(where: { $0.isKeyWindow }) ?? UIApplication.shared.phoneScenes
                 .compactMap({ $0 as? UIWindowScene }).flatMap({ $0.windows }).first else { return }
             let l = CALayer()
             l.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
@@ -188,49 +218,293 @@ final class ProMotionIntent {
     }
 }
 
-/// Opt-in `env.MADEIRA_THERMAL_CAP = 1`: when iOS reports the device as
-/// serious or critical, a session paced at the 60 cap, MAX or RAW drops to the
-/// 40 cap (three refreshes at 120 Hz, so evenly spaced; the 30 cap where 40 is
-/// not offered). A hot device clocks its CPU down, and at the 60 cap a frame
-/// that misses 16.7 ms waits for the next 60 Hz vblank and shows at 33.3 ms, so
-/// an emulated game swings between 60 and the 30s; a steady 40 does less work
-/// per second and stays even. The session's own mode comes back once the
-/// device is nominal again. A cap chosen during the session (the HUD pill or
-/// the in-game menu) wins: it is never replaced or restored. Not saved.
-final class ThermalPacing {
-    static let shared = ThermalPacing()
-    static var enabled: Bool { MadeiraConfig.flag("MADEIRA_THERMAL_CAP", fallback: false) }
-    private var observer: NSObjectProtocol?
-    private var restoreMode: Int32?
-    private var ourMode: Int32 = -1
+// heat-hold-begin: plain Swift, no UIKit (tests/host/check-heat-hold.py runs it on the host)
+/// (heat-hold) Decides when a hot device's game is held at a lower, even frame rate. Fed once a second.
+///
+/// It steps in only when all of this held for the last `window` seconds: the device was hot, the game drew every
+/// second, and its rate SWUNG (the gap between its slow and fast seconds is `swing` fps or more) around an average
+/// that a lower cap costs at most a fifth of. A game that holds its rate while hot, or runs below every cap, is left
+/// alone. It lets go once the device has been cool for `cool` seconds, and holds longer each time it had to step in
+/// again, so the rate does not flip back and forth.
+struct HeatHold: Equatable {
+    enum Step: Equatable { case none, hold(Int), release }
+    static let window = 20
+    static let swing = 6
+    static let cool = 30
+    static let minHold = 60
+    /// Held only because iOS kept the fast cores back (thermal state fine): try the full rate again after this long.
+    static let probe = 300
 
-    /// From a session's start, after its pacing is applied.
-    func begin() {
-        end()
-        guard Self.enabled else { return }
-        observer = NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification,
-                                                          object: nil, queue: .main) { [weak self] _ in self?.evaluate() }
-        LogStore.shared.log("[thermal-cap] on: 40 FPS while the device is serious or critical (env.MADEIRA_THERMAL_CAP)")
-        evaluate()
+    private(set) var held: Int?
+    private(set) var recent: [Int] = []     // fps of the last seconds, only while hot and drawing
+    private(set) var heldSeconds = 0
+    private var coolSeconds = 0
+    private var patience = 1                // doubles after each release, up to 8
+
+    /// Average without the two slowest seconds (one loading hitch is not a slow game), and the slow and fast ends.
+    static func shape(_ fps: [Int]) -> (average: Double, low: Int, high: Int) {
+        let kept = fps.sorted().dropFirst(2)
+        guard let first = kept.first, let last = kept.last else { return (0, 0, 0) }
+        return (Double(kept.reduce(0, +)) / Double(kept.count), first, last)
     }
 
-    /// From a session's end.
+    /// `serious`: iOS reports serious or critical. `clamped`: iOS keeps the fast cores back (madeira_cpu_clamped_seconds).
+    /// `caps`: the caps on offer below the session's own, highest first.
+    mutating func step(fps: Int, serious: Bool, clamped: Bool, caps: [Int]) -> Step {
+        let hot = serious || clamped
+        if held != nil {
+            heldSeconds += 1
+            coolSeconds = hot ? 0 : coolSeconds + 1
+            let cooled = coolSeconds >= Self.cool && heldSeconds >= Self.minHold * patience
+            let probing = !serious && heldSeconds >= Self.probe * patience
+            if cooled || probing {
+                held = nil; heldSeconds = 0; coolSeconds = 0; recent = []
+                patience = min(patience * 2, 8)
+                return .release
+            }
+        }
+        guard hot, fps > 0 else { recent = []; return .none }
+        recent.append(fps)
+        if recent.count > Self.window { recent.removeFirst() }
+        guard recent.count == Self.window else { return .none }
+        let (average, low, high) = Self.shape(recent)
+        guard high - low >= Self.swing,
+              let cap = caps.first(where: { $0 < (held ?? .max) && average >= Double($0) && average <= Double($0) * 1.25 })
+        else { return .none }
+        held = cap; heldSeconds = 0; coolSeconds = 0; recent = []
+        return .hold(cap)
+    }
+
+    /// The timer did not run, or Madeira was not the active app: nothing known about these seconds.
+    mutating func skip() { recent = []; coolSeconds = 0 }
+}
+
+/// (power-notice) Says once a session that Low Power Mode or Eco mode is what slows the game: only after `window`
+/// seconds in a row with the mode on, the game drawing, and an average under 9/10 of the rate it may run at.
+struct PowerNoticeRule: Equatable {
+    enum Cause: String, Equatable { case lowPower = "Low Power Mode", eco = "Eco mode" }
+    static let window = 15
+    private var recent: [Int] = []
+    private var last: Cause?
+    private var told: [Cause] = []
+
+    mutating func step(fps: Int, target: Int, lowPower: Bool, eco: Bool) -> Cause? {
+        let cause: Cause? = lowPower ? .lowPower : eco ? .eco : nil
+        if cause != last { recent = []; last = cause }
+        guard let cause, !told.contains(cause), fps > 0 else { recent = []; return nil }
+        recent.append(fps)
+        if recent.count > Self.window { recent.removeFirst() }
+        guard recent.count == Self.window,
+              recent.reduce(0, +) * 10 < target * 9 * Self.window else { return nil }
+        told.append(cause); recent = []
+        return cause
+    }
+
+    mutating func skip() { recent = [] }
+}
+// heat-hold-end
+
+/// Heat and power while a game session runs, looked at once a second.
+///
+/// (heat-hold, Dec 22 2026) A hot device clocks its CPU down, and iOS may take the fast cores away altogether, so a
+/// game that held 60 swings between 60 and the 30s. By itself (on by default), Madeira then holds it at 40 (30 where
+/// 40 is not offered) as HeatHold decides: only a game that is already swinging, at a cost of at most a fifth of its
+/// average, and only until the device has cooled. "Hot" is iOS's thermal state serious or critical, or the clamp the
+/// [xp] sampler sees (the fast cores withheld or pinned at their lowest clock under load), which iOS also applies while
+/// it still reports nominal. Madeira lowers no setting in the game and saves nothing.
+/// A cap chosen during the session (the HUD pill, the in-game menu, a tap on the notice) wins: from then on the
+/// session is left alone.
+///   env.MADEIRA_THERMAL_CAP = 0   off
+///   env.MADEIRA_THERMAL_CAP = 1   the older opt-in rule: always the lower cap at serious or critical, until nominal
+/// On by default: env.MADEIRA_POWER_NOTICE = 0 turns off the Low Power Mode / Eco mode notice (PowerNoticeRule).
+/// Log tags: [thermal-cap], [power-notice].
+final class ThermalPacing: ObservableObject {
+    static let shared = ThermalPacing()
+    enum Rule { case off, auto, always }
+    /// Read each time it is needed: a game's own config lines are exported a moment after the session begins.
+    static var rule: Rule {
+        guard MadeiraConfig.flag("MADEIRA_THERMAL_CAP") else { return .off }
+        return MadeiraConfig.flag("MADEIRA_THERMAL_CAP", fallback: false) ? .always : .auto
+    }
+    static var noticeOn: Bool { MadeiraConfig.flag("MADEIRA_POWER_NOTICE") }
+
+    struct Notice: Equatable {
+        enum Tap: Equatable { case undoHold, ecoOff, dismiss }
+        let text: String
+        let symbol: String
+        let tap: Tap
+    }
+    /// On screen over the game for `noticeSeconds`, then gone.
+    @Published private(set) var notice: Notice?
+    /// The cap being held for heat right now, for the in-game menu's row.
+    @Published private(set) var heldFPS: Int?
+    private static let noticeSeconds = 12.0
+
+    private var timer: Timer?
+    private var restoreMode: Int32?
+    private var ourMode: Int32 = -1
+    private var handsOff = false            // the player chose a cap this session
+    private var hold = HeatHold()
+    private var power = PowerNoticeRule()
+    private var lastFrames: UInt64 = 0
+    private var lastTickNS: UInt64 = 0
+    private var alwaysState: ProcessInfo.ThermalState?
+    private var lowPowerLogged: Bool?       // so a log says when Low Power Mode changed mid-session
+
+    /// From a session's start, after its pacing is applied. Main thread.
+    func begin() {
+        stop()
+        handsOff = false; hold = HeatHold(); power = PowerNoticeRule(); alwaysState = nil; lowPowerLogged = nil
+        lastFrames = madeira_shown_frame_count(); lastTickNS = SessionSummary.nowNS()
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        t.tolerance = 0.1
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    /// From a session's end. Any thread: a late hop never stops the next session's timer.
     func end() {
-        if let o = observer { NotificationCenter.default.removeObserver(o) }
-        observer = nil; restoreMode = nil; ourMode = -1
+        if Thread.isMainThread { stop(); return }
+        let ending = timer
+        DispatchQueue.main.async { [self] in if timer === ending { stop() } }
+    }
+
+    private func stop() {
+        timer?.invalidate(); timer = nil
+        restoreMode = nil; ourMode = -1
+        notice = nil; heldFPS = nil
     }
 
     /// The session's cap was changed by hand: leave it alone from now on.
-    func userChose() { restoreMode = nil; ourMode = -1 }
+    func userChose() {
+        handsOff = true
+        restoreMode = nil; ourMode = -1; heldFPS = nil
+        if notice?.tap == .undoHold { notice = nil }
+    }
 
-    private func evaluate() {
+    /// A tap on the notice, or the in-game menu's button.
+    func tapNotice() {
+        guard let notice else { return }
+        self.notice = nil
+        switch notice.tap {
+        case .undoHold: undoHold()
+        case .ecoOff:
+            madeira_set_eco(0)
+            LogStore.shared.log("[power-notice] tapped: Eco mode off for this session")
+        case .dismiss: break
+        }
+    }
+
+    /// Back to the session's own frame rate, and no more holds this session.
+    func undoHold() {
+        if let restore = restoreMode, madeira_get_vsync_locked() == ourMode { apply(restore) }
+        LogStore.shared.log("[thermal-cap] the player went back to the session's own rate: left alone from now on")
+        userChose()
+    }
+
+    private func apply(_ mode: Int32) {
+        madeira_set_vsync_locked(mode)
+        ProMotionIntent.apply(mode: mode)
+    }
+
+    private func show(_ new: Notice) {
+        notice = new
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.noticeSeconds) { [weak self] in
+            if self?.notice == new { self?.notice = nil }
+        }
+    }
+
+    private func tick() {
+        let now = SessionSummary.nowNS()
+        let elapsed = now > lastTickNS ? now - lastTickNS : 0
+        guard elapsed >= 500_000_000 else { return }
+        let frames = madeira_shown_frame_count()
+        let new = frames >= lastFrames ? min(frames - lastFrames, 1_000_000) : 0
+        lastFrames = frames; lastTickNS = now
+        guard elapsed <= 3_000_000_000, UIApplication.shared.applicationState == .active else {
+            hold.skip(); power.skip(); return
+        }
+        let fps = Int((Double(new) * 1_000_000_000 / Double(elapsed)).rounded())
         let state = ProcessInfo.processInfo.thermalState
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let eco = madeira_get_eco() != 0
+        let mode = madeira_get_vsync_locked()
+        if lowPowerLogged != lowPower {
+            if lowPowerLogged != nil || lowPower { LogStore.shared.log("[power-notice] Low Power Mode is \(lowPower ? "on" : "off")") }
+            lowPowerLogged = lowPower
+        }
+
+        // The power governor switches Eco mode many times a minute by itself: not the player's to turn off.
+        let ecoByHand = eco && getenv("MADEIRA_POWER_GOV_MW") == nil
+        let target = mode == 3 ? 30 : mode == 4 ? 40 : 60
+        if let cause = power.step(fps: fps, target: target, lowPower: lowPower, eco: ecoByHand) { powerNotice(cause, fps: fps) }
+
+        guard !handsOff else { return }
+        switch Self.rule {
+        case .off: if heldFPS != nil { release(why: "env.MADEIRA_THERMAL_CAP = 0") }
+        case .always: if state != alwaysState { alwaysState = state; evaluateAlways(state) }
+        case .auto:
+            // The slow cores are the player's own choice in both modes, so only real heat counts then.
+            let clamped = !lowPower && !eco && madeira_cpu_clamped_seconds() >= 10
+            holdStep(fps: fps, mode: mode, state: state, clamped: clamped)
+        }
+    }
+
+    private func powerNotice(_ cause: PowerNoticeRule.Cause, fps: Int) {
+        LogStore.shared.log("[power-notice] \(cause.rawValue) is on and the game runs at \(fps) fps\(Self.noticeOn ? "" : " (notice off: env.MADEIRA_POWER_NOTICE)")")
+        guard Self.noticeOn else { return }
+        switch cause {
+        case .lowPower:
+            show(Notice(text: L("Low Power Mode is on, so games run slower. You can turn it off in Settings › Battery."),
+                        symbol: "battery.25percent", tap: .dismiss))
+        case .eco:
+            show(Notice(text: L("Eco mode is on, so games run slower. Tap to turn it off."), symbol: "leaf", tap: .ecoOff))
+        }
+    }
+
+    /// Only the 60 cap (the default) is held: MAX, RAW, 40 and 30 were picked for this game.
+    private func holdStep(fps: Int, mode: Int32, state: ProcessInfo.ThermalState, clamped: Bool) {
+        if restoreMode != nil {
+            guard mode == ourMode else { userChose(); return }   // changed somewhere else
+        } else {
+            // Generated frames ignore the caps, so holding would change nothing there.
+            guard mode == 1, !MadeiraConfig.flag("MADEIRA_FRAMEGEN", fallback: false) else { return }
+        }
+        var caps: [Int] = []
+        if ProMotionIntent.has40Cap { caps.append(40) }
+        if ProMotionIntent.has30Cap { caps.append(30) }
+        let average = hold.recent.isEmpty ? fps : hold.recent.reduce(0, +) / hold.recent.count
+        switch hold.step(fps: fps, serious: state == .serious || state == .critical, clamped: clamped, caps: caps) {
+        case .none: break
+        case .release: release(why: "cooler, or time to try the full rate again")
+        case .hold(let cap):
+            if restoreMode == nil { restoreMode = mode }
+            ourMode = cap == 40 ? 4 : 3
+            apply(ourMode)
+            heldFPS = cap
+            LogStore.shared.log("[thermal-cap] hold \(cap) FPS: the game swung around \(average) fps for \(HeatHold.window) s, "
+                                + "thermal \(DeviceLoadDiagnostics.thermalName(state)), fast cores held back \(clamped ? 1 : 0) "
+                                + "(env.MADEIRA_THERMAL_CAP = 0 turns this off)")
+            show(Notice(text: String(format: L("Your device is hot, so Madeira holds a steady %lld FPS. Tap to go back."), cap),
+                        symbol: "thermometer.high", tap: .undoHold))
+        }
+    }
+
+    private func release(why: String) {
+        guard let restore = restoreMode else { return }
+        if madeira_get_vsync_locked() == ourMode { apply(restore) }
+        LogStore.shared.log("[thermal-cap] hold ended (\(why)): back to the session's mode \(restore)")
+        restoreMode = nil; ourMode = -1; heldFPS = nil
+        if notice?.tap == .undoHold { notice = nil }
+    }
+
+    /// env.MADEIRA_THERMAL_CAP = 1.
+    private func evaluateAlways(_ state: ProcessInfo.ThermalState) {
         let current = madeira_get_vsync_locked()
         if let restore = restoreMode {
             guard current == ourMode else { userChose(); return }
             guard state == .nominal else { return }
-            madeira_set_vsync_locked(restore)
-            ProMotionIntent.apply(mode: restore)
+            apply(restore)
             LogStore.shared.log("[thermal-cap] nominal again: back to the session's mode \(restore)")
             restoreMode = nil; ourMode = -1
             return
@@ -242,9 +516,44 @@ final class ThermalPacing {
             return
         }
         restoreMode = current; ourMode = target
-        madeira_set_vsync_locked(target)
-        ProMotionIntent.apply(mode: target)
+        apply(target)
         LogStore.shared.log("[thermal-cap] \(state == .critical ? "critical" : "serious"): mode \(current) -> \(target == 4 ? "40" : "30") FPS cap")
+    }
+}
+
+/// The heat and power notice over the game: one tap acts on it (or dismisses it), and it goes away by itself.
+struct HeatPowerToast: View {
+    @ObservedObject private var pacing = ThermalPacing.shared
+    let maxWidth: CGFloat
+
+    var body: some View {
+        if let notice = pacing.notice {
+            Button { ThermalPacing.shared.tapNotice() } label: {
+                Label(notice.text, systemImage: notice.symbol)
+                    .font(.caption).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: maxWidth)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            }
+            .buttonStyle(.plain)
+            .transition(.opacity)
+        }
+    }
+}
+
+/// Under the in-game menu's FPS limit while a hold is on: the limit still shows the player's own choice.
+struct HeatHoldRow: View {
+    @ObservedObject private var pacing = ThermalPacing.shared
+
+    var body: some View {
+        if let fps = pacing.heldFPS {
+            HStack {
+                Text(String(format: L("Held at %lld FPS while your device is hot"), fps)).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(L("Stop")) { ThermalPacing.shared.undoHold() }.font(.caption)
+            }
+        }
     }
 }
 
@@ -259,12 +568,20 @@ final class ThermalPacing {
 ///     at 1fps it's ~3s.
 ///   - Display value refreshes every 250ms regardless.
 ///   - Tap to hide.
+/// fps-stall (port of willfaust/Madeira#636): read once; env.MADEIRA_FPS_STALL = 0 = no STALL readout.
+private let madeiraFPSStallOn = MadeiraConfig.flag("MADEIRA_FPS_STALL")
+
 struct FPSOverlay: View {
     /// Compact = landscape side-bar variant: FPS + pacing pill stacked
     /// vertically, no present counter (fits a ~120pt pillarbox bar).
     var compact: Bool = false
     @State private var presentCount: UInt64 = 0
     @State private var fps: Double = 0
+    /// ml1304: seconds since the title last presented. The pill's figures all come
+    /// from the present path, so a stalled title otherwise shows its last values
+    /// forever (60 FPS beside a 13 s frame). The stall replaces the frame rate.
+    @State private var stalledFor: Double = 0
+    @State private var lastPresentAt: Date? = nil
     @State private var visible: Bool = true
     @State private var timer: Timer? = nil
     @State private var displayTimer: Timer? = nil
@@ -281,12 +598,27 @@ struct FPSOverlay: View {
     /// ml606: live phys_footprint in MB, refreshed on the 250ms display tick.
     @State private var memMB: Int = 0
     @State private var thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
+    /// iOS sent a memory warning (UIApplication.didReceiveMemoryWarningNotification) in the last
+    /// 10 s: memoryWarningUntil is when it stops counting, checked on the 250ms display tick.
+    @State private var memoryWarning = false
+    @State private var memoryWarningUntil: CFAbsoluteTime = 0
 
-    /// iOS jetsams this app at EXACTLY 4096MB of phys_footprint (memory:
-    /// "Jetsam = EXACTLY 4096MB"). task_info(TASK_VM_INFO) reports the very
-    /// same counter the kernel judges us on, so this is the real number and
-    /// not an approximation from resident size.
-    private static let jetsamLimitMB = 4096
+    /// How much more phys_footprint iOS allows before it jetsams Madeira. The limit
+    /// depends on the device and the entitlements (4096 MB on older devices, about
+    /// 8 GB on an 8 GB iPad with the increased-memory-limit entitlement), so it is
+    /// read, not assumed: os_proc_available_memory() is the headroom the kernel
+    /// judges against, and phys_footprint plus it is the real limit.
+    @State private var memHeadroomMB: Int = 0
+    /// Used only where os_proc_available_memory() answers 0 (no limit known).
+    private static let fallbackLimitMB = 4096
+
+    private func readHeadroomMB(footprintMB: Int) -> Int {
+        let available = Int(os_proc_available_memory() >> 20)
+        return available > 0 ? available : Self.fallbackLimitMB - footprintMB
+    }
+
+    /// The jetsam limit this device and signature give Madeira, in MB.
+    private var memLimitMB: Int { memMB + memHeadroomMB }
 
     private func readFootprintMB() -> Int {
         var info = task_vm_info_data_t()
@@ -303,7 +635,7 @@ struct FPSOverlay: View {
     /// Headroom-based, because the absolute number means nothing without the
     /// ceiling: green >768MB free, yellow >384MB, orange >128MB, red below.
     private var memColor: Color {
-        let free = Self.jetsamLimitMB - memMB
+        let free = memHeadroomMB
         if memMB == 0 { return .secondary }
         if free > 768 { return .green }
         if free > 384 { return .yellow }
@@ -315,12 +647,13 @@ struct FPSOverlay: View {
         Group {
             if visible && compact {
                 VStack(spacing: 4) {
-                    Text(String(format: "%.1f", fps))
-                        .foregroundColor(fpsColor)
+                    Text(stalledFor >= 2 ? String(format: "STALL %.0fs", stalledFor) : String(format: "%.1f", fps))
+                        .foregroundColor(stalledFor >= 2 ? .red : fpsColor)
                     pacingPill
                     capturePill
                     ecoPill
                     fencePill
+                    memoryPill
                     thermalPill
                 }
                 .font(.system(.caption, design: .monospaced))
@@ -333,9 +666,10 @@ struct FPSOverlay: View {
                     // ml605 died at 4080MB against a 4096MB limit with no warning
                     // of any kind in the log, so having it on screen turns "it
                     // vanished" into "we watched it climb".
-                    Text("\(memMB)MB")
+                    // Footprint / limit: the limit is this device's (memLimitMB), not a fixed 4096.
+                    Text(memHeadroomMB > 0 ? "\(memMB)/\(memLimitMB)MB" : "\(memMB)MB")
                         .foregroundColor(memColor)
-                        .frame(width: 56, alignment: .trailing)
+                        .frame(width: 104, alignment: .trailing)
                     Text("|")
                         .foregroundColor(.secondary)
                     Text("Present:")
@@ -346,13 +680,14 @@ struct FPSOverlay: View {
                         .foregroundColor(.secondary)
                     Text("FPS:")
                         .foregroundColor(.secondary)
-                    Text(String(format: "%.1f", fps))
-                        .foregroundColor(fpsColor)
-                        .frame(width: 40, alignment: .trailing)
+                    Text(stalledFor >= 2 ? String(format: "STALL %.0fs", stalledFor) : String(format: "%.1f", fps))
+                        .foregroundColor(stalledFor >= 2 ? .red : fpsColor)
+                        .frame(width: 56, alignment: .trailing)
                     pacingPill
                     capturePill
                     ecoPill
                     fencePill
+                    memoryPill
                     thermalPill
                 }
                 .font(.system(.caption, design: .monospaced))
@@ -362,13 +697,17 @@ struct FPSOverlay: View {
                 .cornerRadius(6)
             } else {
                 Circle()
-                    .fill(Color.black.opacity(0.3))
+                    .fill(memoryLowNow ? Color.orange : Color.black.opacity(0.3))
                     .frame(width: 12, height: 12)
             }
         }
         .onTapGesture { visible.toggle() }
         .onAppear { startTimers() }
         .onDisappear { stopTimers() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            memoryWarningUntil = CFAbsoluteTimeGetCurrent() + 10
+            memoryWarning = true
+        }
     }
 
     /// Pacing pill, cycles 60 → MAX(n) → RAW → 30 → 40 → 60. Shared by the wide
@@ -397,7 +736,7 @@ struct FPSOverlay: View {
                 fputs("[hud] tap fps-cap -> \(pillLabel(for: vsyncMode))\n", stderr)
                 ThermalPacing.shared.userChose()
                 madeira_set_vsync_locked(vsyncMode)
-                ProMotionIntent.apply(mode: vsyncMode)
+                if !ObeliskLinuxSession.shared.isGameSession { ProMotionIntent.apply(mode: vsyncMode) }
             }
     }
 
@@ -484,6 +823,29 @@ struct FPSOverlay: View {
         }
     }
 
+    /// The jetsam warning: iOS ends Madeira at its memory limit (memLimitMB) and sends a memory warning before that
+    /// (in the logs at about 670 to 820 MB left). True from 384 MB of headroom (memColor's
+    /// orange and red tiers) and for 10 s after an iOS memory warning. The collapsed dot
+    /// turns orange too, so the warning shows when the readout is hidden.
+    private var memoryLowNow: Bool { Self.lowMemPillEnabled && (memoryWarning || (memMB > 0 && memHeadroomMB <= 384)) }
+
+    /// Off with `env.MADEIRA_LOW_MEM_PILL = 0`.
+    private static var lowMemPillEnabled: Bool { SteamSignIn.flag("MADEIRA_LOW_MEM_PILL", default: true) }
+
+    @ViewBuilder
+    private var memoryPill: some View {
+        if memoryLowNow {
+            let critical = memMB > 0 && memHeadroomMB <= 128
+            Text(critical ? "MEM!" : "LOW MEM")
+                .foregroundColor(.white)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(critical ? Color.red : Color.orange)
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(critical ? Color.red : Color.orange, lineWidth: 1))
+                .accessibilityLabel("Memory is low. iOS may close Madeira.")
+        }
+    }
+
     private func pillLabel(for mode: Int32) -> String {
         switch mode {
         case 1: return "60"
@@ -516,16 +878,19 @@ struct FPSOverlay: View {
     private func startTimers() {
         stopTimers()
         let now = CFAbsoluteTimeGetCurrent()
-        let c = madeira_shown_frame_count()
+        let c = ObeliskLinuxSession.sessionShownFrames()
         samples = [(now, c)]
         presentCount = c
         vsyncMode = madeira_get_vsync_locked()
-        ProMotionIntent.apply(mode: vsyncMode)
+        if !ObeliskLinuxSession.shared.isGameSession { ProMotionIntent.apply(mode: vsyncMode) }
 
         // 100ms sampling — keeps the buffer fresh
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
             let t = CFAbsoluteTimeGetCurrent()
-            let cur = madeira_shown_frame_count()
+            let cur = ObeliskLinuxSession.sessionShownFrames()
+            // ml1304: only a changing counter means the title is drawing.
+            if cur != presentCount { lastPresentAt = Date() }
+            stalledFor = madeiraFPSStallOn ? (lastPresentAt.map { Date().timeIntervalSince($0) } ?? 0) : 0
             samples.append((t, cur))
             if samples.count > bufferCapacity { samples.removeFirst() }
             presentCount = cur
@@ -533,12 +898,15 @@ struct FPSOverlay: View {
 
         // 250ms display refresh — computes adaptive-window FPS
         memMB = readFootprintMB()
+        memHeadroomMB = readHeadroomMB(footprintMB: memMB)
         displayTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
             fps = computeAdaptiveFPS()
             // ml606: piggybacks on the existing tick, so it costs one extra
             // task_info per 250ms and no additional SwiftUI invalidation.
             memMB = readFootprintMB()
+            memHeadroomMB = readHeadroomMB(footprintMB: memMB)
             thermalState = ProcessInfo.processInfo.thermalState
+            if memoryWarning && CFAbsoluteTimeGetCurrent() > memoryWarningUntil { memoryWarning = false }
         }
     }
 

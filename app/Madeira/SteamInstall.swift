@@ -169,6 +169,63 @@ enum SteamInstallFiles {
         return cleaned
     }
 
+    /// What the install check found: the record says `recorded` bytes are installed,
+    /// the game's folder holds `found`.
+    struct InstallShortfall: Equatable, Sendable {
+        let recorded: Int64
+        let found: Int64
+        var missing: Int64 { recorded - found }
+    }
+
+    /// The install check's answer (steam-install-check-2).
+    enum InstallCheck: Equatable, Sendable {
+        /// No large gap, or nothing to check (no record, or under 2 GB recorded).
+        case fine
+        /// The folder holds far less than the record says. A missing or empty folder counts as 0 bytes.
+        case short(InstallShortfall)
+        /// The check could not be finished (walk too long, folder unreadable); the reason is for the log.
+        case notChecked(String)
+    }
+
+    /// Whether an install record says far more than the folder holds (a game copied
+    /// from a PC while Steam was updating it, an unfinished copy, files removed by
+    /// hand). Compares the record's `SizeOnDisk` with the file sizes under
+    /// `common/<installDir>`. Reports only a large gap (the folder holds under 70 % of
+    /// the recorded bytes AND at least 1 GB is missing), so ordinary differences
+    /// (compression, skipped optional depots, a few removed files) never warn.
+    /// A folder that does not exist, or holds no files, counts as 0 bytes found.
+    /// `.notChecked` when the walk passes `maxEntries` / `maxSeconds` or the folder
+    /// cannot be read. Read-only; walks the drive, so call it off the main actor.
+    /// Switch off: `env.MADEIRA_INSTALL_CHECK = 0`.
+    nonisolated static func installCheck(appID: Int, installDir: String, steamApps: URL,
+                                         maxEntries: Int = 300_000, maxSeconds: Double = 2) -> InstallCheck {
+        guard let recorded = sizeOnDisk(appID: appID, steamApps: steamApps), recorded >= 2 << 30 else { return .fine }
+        let folder = steamApps.appendingPathComponent("common", isDirectory: true)
+            .appendingPathComponent(safeFolderName(installDir), isDirectory: true)
+        var isDir: ObjCBool = false
+        var found: Int64 = 0
+        if FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir) {
+            guard isDir.boolValue else { return .notChecked("common/\(installDir) is not a folder") }
+            guard let walker = FileManager.default.enumerator(
+                at: folder, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+                options: [], errorHandler: { _, _ in true }) else { return .notChecked("folder unreadable") }
+            let start = Date()
+            var entries = 0
+            for case let url as URL in walker {
+                entries += 1
+                if entries > maxEntries { return .notChecked("walk stopped at \(maxEntries) entries") }
+                if Date().timeIntervalSince(start) > maxSeconds {
+                    return .notChecked("walk stopped after \(Int(maxSeconds)) s (\(entries) entries)")
+                }
+                guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                      values.isRegularFile == true, let size = values.fileSize else { continue }
+                found += Int64(size)
+            }
+        }
+        guard found < recorded * 7 / 10, recorded - found >= 1 << 30 else { return .fine }
+        return .short(InstallShortfall(recorded: recorded, found: found))
+    }
+
     /// The `AppState` block of `appmanifest_<appid>.acf` when the file is
     /// readable, bounded, and names this app.
     private static func record(appID: Int, steamApps: URL) -> SteamValue? {

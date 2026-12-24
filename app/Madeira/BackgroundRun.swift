@@ -92,6 +92,11 @@ import UserNotifications
     private func log(_ line: String) { LogStore.shared.log("[bg-run] " + line) }
 
     private var gameRunning: Bool { wine_process_is_running() != 0 }
+    // WSD owns Linux audio; do not deactivate its shared AVAudioSession when
+    // releasing a download hold that was acquired before Linux started.
+    private var linuxGameRunning: Bool {
+        ObeliskLinuxSession.shared.isGameSession && ObeliskLinuxSession.shared.running
+    }
 
     /// Called once at app start.
     func start() {
@@ -99,6 +104,8 @@ import UserNotifications
         started = true
         // No command buffer leaves a game thread while Madeira is away (Winios/MetalBackgroundGate.m).
         if MadeiraConfig.get("background-gpu-gate") != "0" {
+            // env.MADEIRA_METAL_GATE_SKIP_SYSTEM = 0: hold SwiftUI's render thread too (0.2.180 behaviour).
+            madeira_metal_gate_skip_system(MadeiraConfig.flag("MADEIRA_METAL_GATE_SKIP_SYSTEM") ? 1 : 0)
             log("Metal background gate: \(madeira_metal_gate_install()) command buffer class(es)")
         }
         let nc = NotificationCenter.default
@@ -328,15 +335,16 @@ import UserNotifications
         }
     }
 
-    /// Back as it was: the game session's own category (WineProcessBridge.m), and a
-    /// session we only made active for a download made inactive again.
+    /// Back as it was: the game session's own category (WineProcessBridge.m: it mixes
+    /// with other apps unless MADEIRA_AUDIO_MIX=0), and a session we only made active for
+    /// a download made inactive again.
     private func restoreSession() {
         let session = AVAudioSession.sharedInstance()
         if changedCategory {
-            try? session.setCategory(.playback, options: [])
+            try? session.setCategory(.playback, options: MadeiraConfig.flag("MADEIRA_AUDIO_MIX") ? [.mixWithOthers] : [])
             changedCategory = false
         }
-        if activatedSession, !gameRunning {
+        if activatedSession, !gameRunning, !linuxGameRunning {
             try? session.setActive(false, options: [.notifyOthersOnDeactivation])
         }
         activatedSession = false

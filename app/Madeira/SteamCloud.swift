@@ -238,7 +238,7 @@ struct SteamCloudPaths: Sendable {
     func validateInstallURL(_ url: URL) throws -> URL {
         guard let externalLibraryRoot else { return url }
         guard try externalLibraryRoot.checkResourceIsReachable() else { throw ExternalStorageError.unavailable }
-        if let externalLibraryID { try ExternalStorageIdentity.verify(externalLibraryID, root: externalLibraryRoot) }
+        if let externalLibraryID { try ExternalStorageIdentity.verify(externalLibraryID, root: externalLibraryRoot, useStat: ExternalDrives.statValidate) }
         let path = url.standardizedFileURL.path
         let install = installFolder.standardizedFileURL.path
         guard path == install || path.hasPrefix(install + "/") else { return url }
@@ -484,7 +484,8 @@ struct SteamCloudAudit: Equatable, Sendable {
             audit.entries.append(entry)
         }
         // Local files the game's save patterns cover that the cloud does not list.
-        var folders: [(label: String, url: URL, pattern: String, recursive: Bool)] = []
+        var folders: [(label: String, url: URL, pattern: String, recursive: Bool, siblings: [String])] = []
+        let patternFix = MadeiraConfig.flag("MADEIRA_CLOUD_PATTERN_FIX")
         // "all" is how many games list every platform (Psychonauts, Dark Souls: Prepare
         // to Die Edition); dropping it left their local saves never offered for upload.
         for save in saveFiles where save.platforms.isEmpty || save.platforms.contains("windows")
@@ -500,9 +501,14 @@ struct SteamCloudAudit: Equatable, Sendable {
             // an upload named with the placeholder itself.
             let folderPath = save.path.isEmpty ? "" : (paths.components(save.path)?.joined(separator: "/") ?? save.path) + "/"
             let label = "%\(SteamCloudPaths.canonical(root: save.root))%" + folderPath
-            folders.append((label, folder, save.pattern.isEmpty ? "*" : save.pattern, save.recursive))
+            // Steam reads "*.*" as every file, extensionless ones too (Loop Hero's loop_save0);
+            // fnmatch wants a dot, so those were never offered for upload and the cloud copy
+            // came down over them. Idea from GameNative faf27cd1c (ideas only, GPL-3).
+            // env.MADEIRA_CLOUD_PATTERN_FIX = 0: the pattern is used as written, as before.
+            let pattern = save.pattern.isEmpty ? "*" : (patternFix && save.pattern == "*.*" ? "*" : save.pattern)
+            folders.append((label, folder, pattern, save.recursive, patternFix ? save.siblings : []))
         }
-        folders.append(("", paths.remoteFolder, "*", true))
+        folders.append(("", paths.remoteFolder, "*", true, []))
         var seen = Set<String>()
         for folder in folders {
             let options: FileManager.DirectoryEnumerationOptions = folder.recursive ? [] : [.skipsSubdirectoryDescendants]
@@ -514,14 +520,34 @@ struct SteamCloudAudit: Equatable, Sendable {
                 visited += 1
                 if visited > 5_000 { break }
                 _ = try paths.validateInstallURL(url)
-                guard fnmatch(folder.pattern, url.lastPathComponent, FNM_CASEFOLD) == 0, let local = attributes(url) else { continue }
-                let fileKey = key(url)
-                guard !known.contains(fileKey), seen.insert(fileKey).inserted else { continue }
-                // Both resolved: the enumerator may spell the same folder differently (/private/var).
-                let relative = url.resolvingSymlinksInPath().path.dropFirst(base.count).drop { $0 == "/" }
-                audit.entries.append(SteamCloudEntry(path: folder.label + String(relative), kind: .localOnly,
-                                                     localSize: local.size, localTime: local.time,
-                                                     localSHA: sha1(of: url) ?? Data()))
+                guard fnmatch(folder.pattern, url.lastPathComponent, FNM_CASEFOLD) == 0 else { continue }
+                // The matched file, then the files Steam syncs beside it (same name, each
+                // `siblings` extension), when they exist. Idea from GameNative 4f7f4c49d.
+                var candidates = [url]
+                if !folder.siblings.isEmpty {
+                    let stem = url.deletingPathExtension().lastPathComponent
+                    let dir = url.deletingLastPathComponent()
+                    let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+                    for ext in folder.siblings {
+                        let want = stem + "." + ext
+                        if let name = names.first(where: { $0.caseInsensitiveCompare(want) == .orderedSame }),
+                           name.caseInsensitiveCompare(url.lastPathComponent) != .orderedSame {
+                            candidates.append(dir.appendingPathComponent(name))
+                        }
+                    }
+                }
+                for file in candidates {
+                    guard let local = attributes(file) else { continue }
+                    let fileKey = key(file)
+                    // One entry per local file: a file two rules select (or a sibling that
+                    // another rule matches too) is offered once.
+                    guard !known.contains(fileKey), seen.insert(fileKey).inserted else { continue }
+                    // Both resolved: the enumerator may spell the same folder differently (/private/var).
+                    let relative = file.resolvingSymlinksInPath().path.dropFirst(base.count).drop { $0 == "/" }
+                    audit.entries.append(SteamCloudEntry(path: folder.label + String(relative), kind: .localOnly,
+                                                         localSize: local.size, localTime: local.time,
+                                                         localSHA: sha1(of: file) ?? Data()))
+                }
             }
         }
         return audit
@@ -664,23 +690,62 @@ enum SteamCloudTransfer {
         guard let url = info.url, info.fileSize <= UInt64(maxFileBytes), info.rawSize <= UInt64(maxFileBytes) else {
             throw SteamFileError.invalid("Steam gave no usable address for this Steam Cloud file.")
         }
+        let body = try await download(url, headers: info.headers)
+        let first = standardReading(body, info: info, expectedSHA: expectedSHA)
+        if case .ok(let file) = first { return file }
+        if repairEnabled {
+            // (cloud-repair) Only now, after the usual reading failed: a body shorter than the size Steam announced was cut
+            // off on the way, so ask once more. A second reply is checked the same way; a failed second request changes nothing.
+            var bodies = [body]
+            if body.count < Int(info.fileSize) {
+                LogStore.shared.log("[steam-cloud] repair: a download stopped at \(body.count) of \(info.fileSize) bytes; fetching it once more")
+                try Task.checkCancellation()
+                if let again = try? await download(url, headers: info.headers), again != body {
+                    if case .ok(let file) = standardReading(again, info: info, expectedSHA: expectedSHA) {
+                        LogStore.shared.log("[steam-cloud] repair: the second download checks out (\(again.count) bytes)")
+                        return file
+                    }
+                    bodies.append(again)
+                }
+            }
+            try Task.checkCancellation()
+            // The other ways a cloud file can be packed; a result counts only when its SHA-1 is the one Steam listed,
+            // so nothing unverified is ever returned.
+            for candidate in bodies {
+                if let hit = SteamCloudRepair.unpack(candidate, rawSize: Int(info.rawSize), expectedSHA: expectedSHA) {
+                    LogStore.shared.log("[steam-cloud] repair: file read as \(hit.how) (\(candidate.count) bytes in, \(hit.file.count) out); checksum matches")
+                    return hit.file
+                }
+            }
+            LogStore.shared.log("[steam-cloud] repair: no reading matched the checksum. " + SteamCloudRepair.describe(body, info: info), level: .error)
+        }
+        if case .unpackFailed = first { throw SteamFileError.invalid("A Steam Cloud file could not be unpacked.") }
+        throw SteamFileError.invalid("A Steam Cloud file did not match its checksum.")
+    }
+
+    /// The reading 0.2.47 always did: a one-entry ZIP when Steam says the served form differs, else the bytes as served.
+    private enum Reading { case ok(Data), unpackFailed, checksumFailed }
+    private static func standardReading(_ body: Data, info: SteamCloudDownloadInfo, expectedSHA: Data) -> Reading {
+        var file = body
+        if info.fileSize != info.rawSize || (body.count != Int(info.rawSize) && body.starts(with: [0x50, 0x4b, 0x03, 0x04])) {
+            guard let unpacked = unzipFirstEntry(body, rawSize: Int(info.rawSize)) else { return .unpackFailed }
+            file = unpacked
+        }
+        return Data(Insecure.SHA1.hash(data: file)) == expectedSHA ? .ok(file) : .checksumFailed
+    }
+
+    /// env.MADEIRA_CLOUD_REPAIR = 0 turns the retry and the other readings off (downloads then behave exactly as before).
+    /// On by default: both only run after the usual reading of a download failed.
+    static var repairEnabled: Bool { MadeiraConfig.flag("MADEIRA_CLOUD_REPAIR") }
+
+    private static func download(_ url: URL, headers: [(name: String, value: String)]) async throws -> Data {
         var request = URLRequest(url: url)
-        for header in info.headers { request.setValue(header.value, forHTTPHeaderField: header.name) }
+        for header in headers { request.setValue(header.value, forHTTPHeaderField: header.name) }
         let (body, response) = try await http.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw SteamFileError.invalid("Steam Cloud download failed (HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)).")
         }
-        var file = body
-        if info.fileSize != info.rawSize || (body.count != Int(info.rawSize) && body.starts(with: [0x50, 0x4b, 0x03, 0x04])) {
-            guard let unpacked = unzipFirstEntry(body, rawSize: Int(info.rawSize)) else {
-                throw SteamFileError.invalid("A Steam Cloud file could not be unpacked.")
-            }
-            file = unpacked
-        }
-        guard Data(Insecure.SHA1.hash(data: file)) == expectedSHA else {
-            throw SteamFileError.invalid("A Steam Cloud file did not match its checksum.")
-        }
-        return file
+        return body
     }
 
     /// Puts downloaded bytes in place. An existing file is first copied under
@@ -922,6 +987,14 @@ struct SteamCloudUploadBlock: Sendable {
     var length: UInt64 = 0
     var explicitBody = Data()
 
+    /// Steam stores a file's content once, by its SHA-1. For content it already has (a game's own
+    /// backup copy of a save, for example) it asks for no parts, and a commit answers "not
+    /// committed": the file is in the batch by its name and hash alone. The same reading as
+    /// GameNative's SteamAutoCloud. `result`: the answer's EResult (1 OK, 29 DuplicateRequest; 0: none given).
+    static func alreadyStored(result: Int32, blocks: Int) -> Bool {
+        blocks == 0 && [0, 1, 29].contains(result)
+    }
+
     /// CCloud_ClientBeginFileUpload_Response: encrypt_file = 1, block_requests = 2
     /// { url_host = 1, url_path = 2, use_https = 3, http_method = 4,
     /// request_headers = 5 { name = 1, value = 2 }, block_offset = 6,
@@ -1039,5 +1112,71 @@ struct SteamCloudState: Equatable, Sendable {
         a.phase == b.phase && a.audit == b.audit && a.checked == b.checked && a.conflicts == b.conflicts
             && a.lastUpload == b.lastUpload && a.problem == b.problem
             && a.lastDownload?.files == b.lastDownload?.files && a.lastDownload?.backedUp == b.lastDownload?.backedUp
+    }
+}
+
+/// (cloud-repair) Other readings of a cloud download whose usual reading failed. Our own code, from the published formats:
+/// RFC 1950 (zlib), RFC 1952 (gzip) and RFC 1951 (deflate). Apple's COMPRESSION_ZLIB decodes a bare deflate stream.
+enum SteamCloudRepair {
+    /// The first reading whose result is exactly `rawSize` bytes with the expected SHA-1, and its name for the log.
+    static func unpack(_ body: Data, rawSize: Int, expectedSHA: Data) -> (file: Data, how: String)? {
+        guard rawSize >= 0, rawSize <= SteamCloudTransfer.maxFileBytes, !body.isEmpty else { return nil }
+        let bytes = [UInt8](body)
+        func matches(_ data: Data) -> Bool { data.count == rawSize && Data(Insecure.SHA1.hash(data: data)) == expectedSHA }
+        var tries: [(String, () -> Data?)] = [("as served", { body })]
+        if let start = zlibStart(bytes) { tries.append(("a zlib stream", { inflate(bytes, from: start, trailer: 4, rawSize: rawSize) })) }
+        if let start = gzipStart(bytes) { tries.append(("gzip", { inflate(bytes, from: start, trailer: 8, rawSize: rawSize) })) }
+        tries.append(("bare deflate", { inflate(bytes, from: 0, trailer: 0, rawSize: rawSize) }))
+        for (name, read) in tries { if let data = read(), matches(data) { return (file: data, how: name) } }
+        return nil
+    }
+
+    /// RFC 1950: CMF says deflate (low nibble 8, window at most 32 KB), CMF*256+FLG is a multiple of 31, and no preset dictionary.
+    static func zlibStart(_ b: [UInt8]) -> Int? {
+        guard b.count >= 6, b[0] & 0x0f == 8, b[0] >> 4 <= 7, (Int(b[0]) << 8 | Int(b[1])) % 31 == 0, b[1] & 0x20 == 0 else { return nil }
+        return 2
+    }
+
+    /// RFC 1952: 1f 8b, method 8, then the optional extra field, name, comment and header CRC the flags name.
+    static func gzipStart(_ b: [UInt8]) -> Int? {
+        guard b.count >= 18, b[0] == 0x1f, b[1] == 0x8b, b[2] == 8, b[3] & 0xe0 == 0 else { return nil }
+        let flags = b[3]
+        var at = 10
+        if flags & 0x04 != 0 {
+            guard at + 2 <= b.count else { return nil }
+            at += 2 + (Int(b[at]) | Int(b[at + 1]) << 8)
+        }
+        for bit: UInt8 in [0x08, 0x10] where flags & bit != 0 {   // zero-ended name, then comment
+            while at < b.count, b[at] != 0 { at += 1 }
+            at += 1
+        }
+        if flags & 0x02 != 0 { at += 2 }
+        return at < b.count ? at : nil
+    }
+
+    /// Decodes the deflate data between `from` and the format's `trailer` (zlib: Adler-32, 4 bytes; gzip: CRC-32 and
+    /// size, 8 bytes) into exactly `rawSize` bytes. The trailer is left out so the decoder sees deflate data only.
+    static func inflate(_ b: [UInt8], from: Int, trailer: Int, rawSize: Int) -> Data? {
+        let end = b.count - trailer
+        guard from < end else { return nil }
+        if rawSize == 0 { return Data() }
+        let capacity = rawSize + 64
+        var output = Data(count: capacity)
+        // Decode straight from the byte array into one output buffer (no second copy of the source slice).
+        let written = b.withUnsafeBufferPointer { input in
+            output.withUnsafeMutableBytes { out in
+                compression_decode_buffer(out.bindMemory(to: UInt8.self).baseAddress!, capacity,
+                                          input.baseAddress! + from, end - from, nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard written == rawSize else { return nil }
+        output.count = rawSize
+        return output
+    }
+
+    /// For the log only: sizes and the first bytes, never the file's contents beyond eight bytes.
+    static func describe(_ body: Data, info: SteamCloudDownloadInfo) -> String {
+        let head = body.prefix(8).map { String(format: "%02x", $0) }.joined(separator: " ")
+        return "arrived \(body.count) bytes, Steam said \(info.fileSize) on the wire and \(info.rawSize) unpacked; first bytes \(head.isEmpty ? "none" : head)"
     }
 }

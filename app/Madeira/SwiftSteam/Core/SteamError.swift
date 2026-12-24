@@ -38,6 +38,10 @@ enum SteamError: LocalizedError, Equatable {
     /// or expired sign-in from a transient network failure.
     case logonDenied(UInt32)
     case invalidMessage
+    /// Steam said it could not run the request (DestJobFailed).
+    case requestFailed
+    /// Steam answered the request with this EResult instead of doing it.
+    case requestRefused(Int32)
 
     // Library
     case appInfoNotFound(UInt32)
@@ -108,6 +112,10 @@ enum SteamError: LocalizedError, Equatable {
                 : "Steam refused the connection (code \(code)). Try again later."
         case .invalidMessage:
             return "Received an invalid message from Steam."
+        case .requestFailed:
+            return "Steam could not answer the request. Try again in a moment."
+        case .requestRefused(let code):
+            return "Steam refused the request (code \(code)). Try again later."
         case .appInfoNotFound(let appID):
             return "Steam has no information for app \(appID)."
         case .depotNotFound:

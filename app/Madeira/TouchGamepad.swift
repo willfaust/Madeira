@@ -39,7 +39,49 @@ enum TouchPadAction {
         "Menu": 0x0010, "View": 0x0020, "Guide": 0x0400
     ]
     static func supported(_ name: String) -> Bool {
-        buttons[name] != nil || ["LT", "RT", "LS", "RS"].contains(name)
+        buttons[name] != nil || ["LT", "RT", "LS", "RS", dpad8].contains(name)
+    }
+
+    // touch-dpad8 (Dec 21 2026, Discord player Anji Mito's "An Eight way D-pad"; the maintainer's go):
+    // one round D-pad control that reads the thumb's angle from its centre and snaps it to
+    // eight directions; a diagonal holds two D-pad buttons at once (up+right = 1|8), as a
+    // real pad's rocker does. The thumb can roll between directions without lifting.
+    // The four single D↑/D↓/D←/D→ buttons are unchanged (one finger = one direction).
+    // Off: env.MADEIRA_TOUCH_DPAD8 = 0 hides it from the Controller list (saved ones still work).
+    static let dpad8 = "D8"
+
+    // pad-latch (Dec 21 2026, Discord player Rain's "hold-hold function (toggle)"; the maintainer's go):
+    // a controller button with Latch on is pressed by one tap and let go by the next, like the
+    // key and mouse buttons' Latch. Sticks and the 8-way D-pad are directional and never latch.
+    // Off: env.MADEIRA_PAD_LATCH = 0 (or env.MADEIRA_BUTTON_LATCH = 0) hides it and ignores saved ones.
+    static func latchable(_ name: String) -> Bool { supported(name) && !["LS", "RS", dpad8].contains(name) }
+    // touch-pad-min-hold (Dec 22 2026; the idea, "TouchTapLatch", from upstream Madeira PR 681 by
+    // Muhammad Mugni Hadi): the game reads player 1 as a snapshot, so a tap shorter than the time
+    // between two of its reads was never seen (33 ms apart at 30 fps, more in a slow scene). A quick
+    // tap on a controller button now stays down for this long, like the key buttons' minimum hold.
+    // Sticks follow the finger and are never held.
+    static let defaultMinimumHoldMs = 60.0
+    /// `env.MADEIRA_TOUCH_PAD_MIN_HOLD_MS`: 0 to 500 in milliseconds (0 = off), anything else the default.
+    static func minimumHold(_ raw: String?) -> Double {
+        let ms = raw.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) } ?? defaultMinimumHoldMs
+        return (ms.isFinite && ms >= 0 && ms <= 500 ? ms : defaultMinimumHoldMs) / 1000
+    }
+    /// Seconds a lifted button still has to stay down after being held for `held` seconds.
+    static func remainingHold(_ name: String, held: Double, minimum: Double) -> Double {
+        guard supported(name), !["LS", "RS"].contains(name), held.isFinite else { return 0 }
+        return max(0, minimum - max(0, held))
+    }
+
+    /// Fraction of the control's radius the thumb must leave the centre before a direction counts.
+    static let dpad8DeadZone = 0.25
+    /// D-pad bits clockwise from up: up, up+right, right, down+right, down, down+left, left, up+left.
+    static let dpad8Bits: [UInt16] = [1, 1 | 8, 8, 2 | 8, 2, 2 | 4, 4, 1 | 4]
+    /// The sector 0...7 (0 = up, clockwise) for a vector with y UP, or -1 inside the dead zone.
+    static func dpad8Sector(x: Double, y: Double) -> Int {
+        guard x.isFinite, y.isFinite, hypot(x, y) >= dpad8DeadZone else { return -1 }
+        var a = atan2(x, y) * 180 / .pi
+        if a < 0 { a += 360 }
+        return Int((a + 22.5) / 45) % 8
     }
     static func vector(x: Double, y: Double) -> (Double, Double) {
         guard x.isFinite && y.isFinite else { return (0, 0) }
@@ -49,6 +91,11 @@ enum TouchPadAction {
     static func sample(_ name: String, x: Double = 0, y: Double = 0) -> GamepadSample {
         var result = GamepadSample()
         result.buttons = buttons[name] ?? 0
+        if name == dpad8 {
+            let k = dpad8Sector(x: x, y: y)
+            result.buttons = k < 0 ? 0 : dpad8Bits[k]
+            return result
+        }
         if name == "LT" { result.lt = 255 }
         if name == "RT" { result.rt = 255 }
         let (x, y) = vector(x: x, y: y)
@@ -112,21 +159,26 @@ struct TouchGamepadState {
 struct TouchPadSurface: UIViewRepresentable {
     let control: UUID
     let action: String
+    var latch = false
     let changed: (CGSize, Bool) -> Void
     func makeUIView(context: Context) -> TouchPadView { TouchPadView() }
     func updateUIView(_ view: TouchPadView, context: Context) {
-        view.configure(control: control, action: action, changed: changed)
+        view.configure(control: control, action: action, latch: latch, changed: changed)
     }
     static func dismantleUIView(_ view: TouchPadView, coordinator: ()) { view.releaseAll() }
 }
 
 final class TouchPadView: UIView {
-    private struct Finger { var owner: UUID; var start: CGPoint }
+    private struct Finger { var owner: UUID; var start: CGPoint; var beganAt = CACurrentMediaTime() }
     private var fingers: [ObjectIdentifier: Finger] = [:]
     private var control = UUID()
     private var action = ""
     private var changed: ((CGSize, Bool) -> Void)?
     private var previousSize = CGSize.zero
+    /// pad-latch: Latch is on for this button, and whether it is held down now (its own hold owner).
+    private var latch = false
+    private var latched = false
+    private let latchOwner = UUID()
 
     init() {
         super.init(frame: .zero)
@@ -137,9 +189,10 @@ final class TouchPadView: UIView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     deinit { NotificationCenter.default.removeObserver(self) }
-    func configure(control: UUID, action: String, changed: @escaping (CGSize, Bool) -> Void) {
-        if self.control != control || self.action != action { releaseAll() }
-        self.control = control; self.action = action; self.changed = changed
+    func configure(control: UUID, action: String, latch: Bool = false, changed: @escaping (CGSize, Bool) -> Void) {
+        let latch = latch && TouchPadAction.latchable(action)
+        if self.control != control || self.action != action || self.latch != latch { releaseAll() }
+        self.control = control; self.action = action; self.latch = latch; self.changed = changed
     }
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -152,32 +205,61 @@ final class TouchPadView: UIView {
             GamepadInput.shared.touch(owner: finger.owner, control: control, value: nil)
         }
         fingers.removeAll()
+        if latched {
+            latched = false
+            GamepadInput.shared.touch(owner: latchOwner, control: control, value: nil)
+            changed?(.zero, false)
+            LogStore.shared.log("[pad-latch] off (released) pad=\(action)")
+        }
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if latch {
+            // pad-latch: the first finger down flips it; lifts and further fingers do nothing.
+            guard fingers.isEmpty, UIApplication.shared.applicationState == .active else { return }
+            for touch in touches { fingers[ObjectIdentifier(touch)] = Finger(owner: UUID(), start: .zero) }
+            latched.toggle()
+            GamepadInput.shared.touch(owner: latchOwner, control: control,
+                                      value: latched ? TouchPadAction.sample(action) : nil)
+            changed?(.zero, latched)
+            LogStore.shared.log("[pad-latch] \(latched ? "on" : "off") pad=\(action)")
+            return
+        }
         for touch in touches {
             fingers[ObjectIdentifier(touch)] = Finger(owner: UUID(), start: touch.location(in: self))
         }
         update(touches)
     }
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { update(touches) }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { if !latch { update(touches) } }
     private func update(_ touches: Set<UITouch>) {
         guard UIApplication.shared.applicationState == .active else { interrupted(); return }
         for touch in touches {
             guard let finger = fingers[ObjectIdentifier(touch)] else { continue }
-            let point = touch.location(in: self), radius = max(1, bounds.width * 0.35)
-            let (x, y) = TouchPadAction.vector(x: Double((point.x - finger.start.x) / radius),
-                                              y: Double((finger.start.y - point.y) / radius))
+            let point = touch.location(in: self)
+            // touch-dpad8: the 8-way D-pad reads from its own centre, so the first touch on a
+            // corner is already that diagonal; sticks read from where the finger landed.
+            let eight = action == TouchPadAction.dpad8
+            let origin = eight ? CGPoint(x: bounds.midX, y: bounds.midY) : finger.start
+            let radius = max(1, bounds.width * (eight ? 0.5 : 0.35))
+            let (x, y) = TouchPadAction.vector(x: Double((point.x - origin.x) / radius),
+                                              y: Double((origin.y - point.y) / radius))
             GamepadInput.shared.touch(owner: finger.owner, control: control,
                 value: TouchPadAction.sample(action, x: x, y: y))
             changed?(CGSize(width: x, height: -y), true)
         }
     }
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches) }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches) }
-    private func finish(_ touches: Set<UITouch>) {
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches, lifted: true) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches, lifted: false) }
+    /// `lifted`: the finger came up by itself, so a short tap keeps its minimum hold; a cancelled one lets go now.
+    private func finish(_ touches: Set<UITouch>, lifted: Bool) {
+        if latch {
+            for touch in touches { fingers[ObjectIdentifier(touch)] = nil }
+            return            // a latched button stays down until the next tap
+        }
         for touch in touches {
             guard let finger = fingers.removeValue(forKey: ObjectIdentifier(touch)) else { continue }
-            GamepadInput.shared.touch(owner: finger.owner, control: control, value: nil)
+            let hold = lifted ? TouchPadAction.remainingHold(action, held: CACurrentMediaTime() - finger.beganAt,
+                                                             minimum: GamepadInput.touchMinimumHold) : 0
+            GamepadInput.shared.touch(owner: finger.owner, control: control, value: nil, after: hold)
         }
         if fingers.isEmpty { changed?(.zero, false) }
     }

@@ -39,6 +39,8 @@ import UserNotifications
     static let shared = SteamDownloadBackground()
     /// On iOS 26 and later, Steam downloads continue in the background as a continued-processing task that iOS shows with its progress. 0: only the short grace period, then a clean pause until Madeira is active again.
     static var continuedEnabled: Bool { SteamSignIn.flag("MADEIRA_BACKGROUND_DOWNLOADS", default: true) }
+    /// When iOS ends the continued-processing task, the download keeps going while Madeira keeps itself running (background-download minutes), as on earlier iOS. 0: it pauses at once, as 0.2.100.
+    static let expiryFallback = MadeiraConfig.flag("MADEIRA_BG_EXPIRY_FALLBACK")
     /// Local notifications when a Steam download finishes, fails or pauses while Madeira is in the background (permission asked at the first download). 0: none, and no permission request.
     static var notificationsEnabled: Bool { SteamSignIn.flag("MADEIRA_DOWNLOAD_NOTIFICATIONS", default: true) }
 
@@ -185,10 +187,26 @@ import UserNotifications
         task.progress.totalUnitCount = 1
         task.expirationHandler = { [weak self] in
             DispatchQueue.main.async {
-                self?.log("continued-processing expired; pausing downloads")
-                self?.pauseDownloads?()
-                self?.notify("Download paused", body: "Open Madeira to continue downloading.")
-                self?.finishContinued(success: false)
+                guard let self else { return }
+                // (bg-expiry-fallback, Nov 25 2026) iOS ended the task (it does not say why: a stall
+                // watchdog, the person's cancel, or system load). the maintainer, 0.2.100 iPad: it ended 2.6 s
+                // after Madeira left the screen and the download paused at once ("continued-processing
+                // expired; pausing downloads" 21:46:09), though the sheet says iOS 26 keeps it going.
+                // Now the download carries on the way it does on earlier iOS: Madeira keeps itself
+                // running (BackgroundRun.swift, background-download minutes, default 60), and pauses
+                // when that ends. env.MADEIRA_BG_EXPIRY_FALLBACK = 0: pause at once, as 0.2.100.
+                if Self.expiryFallback, self.isBackground, self.activeDownload?() == true {
+                    self.log("continued-processing expired; keeping the download going without it")
+                    self.finishContinued(success: false)
+                    self.beginGrace()
+                    if self.graceTask != nil { return }
+                    self.log("could not keep running; pausing downloads")
+                } else {
+                    self.log("continued-processing expired; pausing downloads")
+                }
+                self.pauseDownloads?()
+                self.notify("Download paused", body: "Open Madeira to continue downloading.")
+                self.finishContinued(success: false)
             }
         }
         log("continued-processing running")

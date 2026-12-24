@@ -55,7 +55,45 @@ static void MPStartPressureSource(void) {
 
 /// Blocks for at most ~15 s. Returns the MB registered with the tier. `purgeable` picks
 /// madeira.cfg donor-pool-kind = purgeable (ml1152) over the ledger-tagged default.
+static long MadeiraDonorPoolCollect(long megabytes, int purgeable, int (*add)(unsigned int, unsigned long long));
 long MadeiraDonorPoolStart(long megabytes, int purgeable) {
+    return MadeiraDonorPoolCollect(megabytes, purgeable, madeira_donor_pool_add);
+}
+
+// Wine Linux (ObeliskLinux.swift, 28 Nov 2026): the same donated regions, mapped one after the
+// other into one reserved range of this process. LKD's swap tier takes its pages first
+// (LKD_SWAP_DONOR, lkd/src/mm/window.c) and shares them into the guest's memory.
+static mach_vm_address_t linux_donor_base;
+static uint64_t linux_donor_size, linux_donor_capacity;
+static int LinuxDonorAdd(unsigned int entry, unsigned long long size) {
+    if (linux_donor_size + size > linux_donor_capacity) return -1;
+    mach_vm_address_t at = linux_donor_base + linux_donor_size;
+    kern_return_t kr = mach_vm_map(mach_task_self(), &at, size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, entry, 0, FALSE,
+                                   VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
+    if (kr != KERN_SUCCESS) { fprintf(stderr, "[linux-donor] map of a donated region failed: %d\n", kr); return -1; }
+    mach_port_deallocate(mach_task_self(), entry);   // the mapping keeps the memory
+    linux_donor_size += size;
+    return 0;
+}
+
+/// Returns the bytes mapped from `*base`, or 0. Blocks for at most ~15 s.
+unsigned long long ObeliskLinuxDonorStart(long megabytes, unsigned long long *base) {
+    *base = 0;
+    if (megabytes < 512) return 0;
+    if (!linux_donor_base) {
+        uint64_t capacity = (uint64_t)megabytes << 20;
+        mach_vm_address_t at = 0;
+        if (mach_vm_allocate(mach_task_self(), &at, capacity, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) return 0;
+        // Only address space until the regions arrive: nothing here is touched.
+        linux_donor_base = at;
+        linux_donor_capacity = capacity;
+        MadeiraDonorPoolCollect(megabytes, 0, LinuxDonorAdd);
+    }
+    *base = linux_donor_base;
+    return linux_donor_size;
+}
+
+static long MadeiraDonorPoolCollect(long megabytes, int purgeable, int (*add)(unsigned int, unsigned long long)) {
     const uint64_t region = 512ull << 20;
     const int64_t timeout = 10 * NSEC_PER_SEC;
     long regions = megabytes / 512, added = 0;
@@ -95,7 +133,7 @@ long MadeiraDonorPoolStart(long megabytes, int purgeable) {
             dispatch_semaphore_signal(reply);
         }];
         if (dispatch_semaphore_wait(reply, dispatch_time(DISPATCH_TIME_NOW, timeout)) || entry == MACH_PORT_NULL) break;
-        if (madeira_donor_pool_add(entry, region) != 0) { mach_port_deallocate(mach_task_self(), entry); break; }
+        if (add(entry, region) != 0) { mach_port_deallocate(mach_task_self(), entry); break; }
         added++;
     }
     // The extension exits; from then on its regions are billed to nobody.
@@ -116,6 +154,6 @@ long MadeiraDonorPoolStart(long megabytes, int purgeable) {
     }
     [connection invalidate];
     fprintf(stderr, "[swap] ml1150 donor pool: %ld x 512 MB registered, extension %s\n", added, gone ? "exited" : "did NOT report exiting");
-    if (added) MPStartPressureSource();
+    if (added && add == madeira_donor_pool_add) MPStartPressureSource();
     return added * 512;
 }

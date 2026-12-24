@@ -21,13 +21,24 @@
 // concrete command buffer classes the device hands out are found once, at
 // install, and their -commit is wrapped. Metal 4 queues (KosmicKrisp) are not
 // covered.
+//
+// (gpu-meter-vk) The same wrapped -commit is where the GPU busy figure of the
+// overlay and the session summary comes from for games that do not draw
+// through DXMT: MoltenVK (Vulkan, and OpenGL through Zink) commits here too.
+// KosmicKrisp's Metal 4 queue reports its own times (madeira_vk_gpu_interval).
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 
+#include <dlfcn.h>
+#include <os/lock.h>
 #include <pthread.h>
+#include <string.h>
+#include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 
 #define MBG_CLASSES 4
@@ -36,6 +47,27 @@ static pthread_mutex_t mbg_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t mbg_cond = PTHREAD_COND_INITIALIZER;
 static int mbg_inactive;
 static unsigned mbg_logged;
+/* 1 (default): while inactive, a commit whose caller is SwiftUI's RenderBox is not held. Held, it left
+ * the main thread waiting on RenderBox in the scene-update watchdog (10 s) when Madeira went to the
+ * background: 0x8BADF00D, Sentry GET-HELP-LOGS-31W. 0 = hold every off-main commit (0.2.180). Only
+ * RenderBox is matched (not all system images): a tail-called commit could show libdispatch as caller. */
+static int mbg_skip_render = 1;
+
+void madeira_metal_gate_skip_system(int on) { mbg_skip_render = on; }
+
+static int mbg_inactive_now(void) {
+    pthread_mutex_lock(&mbg_lock);
+    int v = mbg_inactive;
+    pthread_mutex_unlock(&mbg_lock);
+    return v;
+}
+
+/* Looked up only while inactive, never on the active render path. */
+static int mbg_caller_is_renderbox(void *ra) {
+    Dl_info info;
+    if (!ra || !dladdr(ra, &info) || !info.dli_fname) return 0;
+    return strstr(info.dli_fname, "/RenderBox.framework/") != NULL;
+}
 
 static Class mbg_class[MBG_CLASSES];
 static IMP mbg_orig[MBG_CLASSES];
@@ -64,13 +96,117 @@ static void mbg_wait(void) {
     pthread_mutex_unlock(&mbg_lock);
 }
 
+/* ---- (gpu-meter-vk) GPU busy time for every way a game draws ------------
+ * winemetal's own meter (madeira_gpu_meter_*, winemetal_unix.c) counts DXMT and Madeira's Direct3D 12, whose command
+ * buffers it commits. MoltenVK and KosmicKrisp never pass it, so their games read n/a. This second meter counts what
+ * winemetal does not, the same way (the part of GPUStartTime..GPUEndTime no earlier buffer covered), and
+ * madeira_gpu_total_* below hands out one figure: winemetal's while it moves, else this one.
+ * Off by default (such games read n/a; nothing is attached): env.MADEIRA_GPU_METER_VK = 1 turns it on. */
+extern void madeira_gpu_meter_enable(int on);
+extern double madeira_gpu_meter_busy_seconds(void);
+extern uint64_t madeira_gpu_meter_cmdbufs(void);
+
+static _Atomic int vkm_on;        /* someone reads the figure */
+static _Atomic int vkm_attach;    /* and winemetal's meter stands still: count commits here */
+static os_unfair_lock vkm_lock = OS_UNFAIR_LOCK_INIT;
+static double vkm_busy_s, vkm_last_end;
+static uint64_t vkm_buffers;
+
+static int vkm_enabled(void) {
+    static _Atomic int v = -1;
+    int on = atomic_load_explicit(&v, memory_order_relaxed);
+    if (on < 0) {
+        const char *e = getenv("MADEIRA_GPU_METER_VK");
+        on = (e && e[0] == '1' && !e[1]);
+        atomic_store_explicit(&v, on, memory_order_relaxed);
+    }
+    return on;
+}
+
+/* One finished piece of GPU work, in seconds on Metal's clock. Also called by KosmicKrisp from its commit feedback
+ * (build/mesa-ios/patches, looked up in the app and weak there); any thread. */
+__attribute__((used, visibility("default")))
+void madeira_vk_gpu_interval(double start, double end) {
+    if (!atomic_load_explicit(&vkm_on, memory_order_relaxed) || start <= 0.0 || end <= start) return;
+    os_unfair_lock_lock(&vkm_lock);
+    if (start < vkm_last_end) start = vkm_last_end;
+    if (end > start) vkm_busy_s += end - start;
+    if (end > vkm_last_end) vkm_last_end = end;
+    vkm_buffers++;
+    os_unfair_lock_unlock(&vkm_lock);
+}
+
+/* SwiftUI's render thread commits through here too, and its work is not the game's. dladdr is slow, so the answer is
+ * kept per calling address (code addresses are 4-byte aligned: bit 0 holds it). */
+static int vkm_caller_is_ui(void *ra) {
+    static _Atomic uintptr_t seen[16];
+    uintptr_t key = (uintptr_t)ra & ~(uintptr_t)3;
+    _Atomic uintptr_t *slot = &seen[(key >> 2) & 15];
+    uintptr_t v = atomic_load_explicit(slot, memory_order_relaxed);
+    if (v && (v & ~(uintptr_t)3) == key) return (int)(v & 1);
+    int ui = mbg_caller_is_renderbox(ra);
+    atomic_store_explicit(slot, key | (uintptr_t)ui, memory_order_relaxed);
+    return ui;
+}
+
+static void vkm_note_commit(id<MTLCommandBuffer> buffer, void *ra) {
+    if (!atomic_load_explicit(&vkm_attach, memory_order_relaxed) || vkm_caller_is_ui(ra)) return;
+    [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        madeira_vk_gpu_interval(done.GPUStartTime, done.GPUEndTime);
+    }];
+}
+
+/* What the overlay and the session summary read; main thread. Both figures only grow. Each call adds what one of the
+ * two meters gained since the last call, so a game that uses both (a Direct3D game with an OpenGL window) is not
+ * counted twice. winemetal's comes first, and until it has stood still for 2 s nothing is attached here. */
+static double tot_busy_s, tot_dxmt_s, tot_vk_s, tot_dxmt_moved_at = -10.0;
+static uint64_t tot_buffers, tot_dxmt_n, tot_vk_n;
+
+static double vkm_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+static void vkm_update(void) {
+    double dxmt_s = madeira_gpu_meter_busy_seconds(), vk_s;
+    uint64_t dxmt_n = madeira_gpu_meter_cmdbufs(), vk_n;
+    os_unfair_lock_lock(&vkm_lock);
+    vk_s = vkm_busy_s; vk_n = vkm_buffers;
+    os_unfair_lock_unlock(&vkm_lock);
+    if (dxmt_n != tot_dxmt_n) {
+        tot_busy_s += dxmt_s - tot_dxmt_s;
+        tot_buffers += dxmt_n - tot_dxmt_n;
+        tot_dxmt_moved_at = vkm_now();
+        atomic_store_explicit(&vkm_attach, 0, memory_order_relaxed);
+    } else if (vkm_now() - tot_dxmt_moved_at > 2.0) {
+        tot_busy_s += vk_s - tot_vk_s;
+        tot_buffers += vk_n - tot_vk_n;
+        atomic_store_explicit(&vkm_attach, atomic_load_explicit(&vkm_on, memory_order_relaxed), memory_order_relaxed);
+    }
+    tot_dxmt_s = dxmt_s; tot_dxmt_n = dxmt_n;
+    tot_vk_s = vk_s; tot_vk_n = vk_n;
+}
+
+void madeira_gpu_total_enable(int on) {
+    madeira_gpu_meter_enable(on);
+    atomic_store_explicit(&vkm_on, on && vkm_enabled(), memory_order_relaxed);
+    vkm_update();
+}
+
+double madeira_gpu_total_busy_seconds(void) { vkm_update(); return tot_busy_s; }
+uint64_t madeira_gpu_total_cmdbufs(void) { return tot_buffers; }   /* as of the last madeira_gpu_total_busy_seconds */
+
 /* The wrapped -commit: the original of the nearest wrapped class. */
 static void mbg_commit(id self, SEL cmd) {
     IMP orig = NULL;
     for (Class c = object_getClass(self); c && !orig; c = class_getSuperclass(c))
         for (int i = 0; i < mbg_count; i++)
             if (mbg_class[i] == c) { orig = mbg_orig[i]; break; }
-    if (![NSThread isMainThread]) mbg_wait();
+    if (![NSThread isMainThread]) {
+        if (!(mbg_skip_render && mbg_inactive_now() && mbg_caller_is_renderbox(__builtin_return_address(0)))) mbg_wait();
+        vkm_note_commit(self, __builtin_return_address(0));
+    }
     if (orig) ((void (*)(id, SEL))orig)(self, cmd);
 }
 

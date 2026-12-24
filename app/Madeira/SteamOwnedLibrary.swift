@@ -138,10 +138,22 @@ struct SteamOwnedDLC: Codable, Identifiable, Hashable, Sendable {
 
     /// The owned DLC of a game: owned DLC apps whose parent is the game, or
     /// which the game lists or its depots name; by name, at most 1024.
-    static func list(for game: SteamAppInfo, owned: [UInt32: SteamAppInfo]) -> [SteamOwnedDLC] {
+    /// A DLC whose files Steam keeps in its own product info (the game has
+    /// `depots.hasdepotsindlc`) counts those depots too (`ownDepots`,
+    /// env.MADEIRA_STEAM_DLC_OWN_DEPOTS): before 230 Phantom Liberty read
+    /// "No download" and could not be added to an installed Cyberpunk 2077.
+    static func list(for game: SteamAppInfo, owned: [UInt32: SteamAppInfo],
+                     ownDepots: Bool = SteamOwnedLibrary.dlcOwnDepots) -> [SteamOwnedDLC] {
         let known = Set(game.knownDLC)
         let ids = owned.values.filter { $0.type == .dlc && ($0.parentID == game.appID || known.contains($0.appID)) }
             .map(\.appID).filter { $0 != game.appID }
+        var game = game
+        if ownDepots {
+            for id in ids.sorted() {
+                guard let dlc = owned[id], !game.depots.contains(where: { $0.dlcAppID == id }) else { continue }
+                game.addDepotsInDLC(dlc)
+            }
+        }
         func total(_ depots: [SteamAppInfo.DepotInfo], _ bytes: (SteamAppInfo.DepotInfo) -> UInt64) -> UInt64 {
             depots.reduce(0) { sum, depot in
                 let (next, overflow) = sum.addingReportingOverflow(bytes(depot))
@@ -297,13 +309,34 @@ final class SteamOwnedLibrary: ObservableObject {
     /// Owned DLC is listed and downloaded with its game (SteamDLC); off with
     /// `env.MADEIRA_STEAM_DLC = 0`, when downloads take no DLC as before.
     static var dlcEnabled: Bool { SteamSignIn.flag("MADEIRA_STEAM_DLC", default: true) }
+    /// A DLC's files that Steam keeps in the DLC's own product info
+    /// (`depots.hasdepotsindlc`, Cyberpunk 2077's Phantom Liberty) are listed
+    /// and downloaded with the game (SteamOwnedDLC.list, run, addDepotsInDLC).
+    /// `env.MADEIRA_STEAM_DLC_OWN_DEPOTS = 0`: only the game's own depots count, as 229.
+    nonisolated static var dlcOwnDepots: Bool { MadeiraConfig.flag("MADEIRA_STEAM_DLC_OWN_DEPOTS") }
+    /// On by default. env.MADEIRA_STEAM_CDN_ROTATE = 0 restores ordering the
+    /// content servers by failure count first: one failure sends a server behind
+    /// every server with none, so downloads narrow to the servers that have not
+    /// failed. Read once, when the downloader is created.
+    static var cdnRotationEnabled: Bool { SteamSignIn.flag("MADEIRA_STEAM_CDN_ROTATE", default: true) }
 
     @Published private(set) var signedIn = false
     @Published private(set) var owned: [SteamOwnedGame] = [] { didSet { ownedRevision &+= 1 } }
+    /// steam-multi-account (`env.MADEIRA_STEAM_MULTI_ACCOUNT = 1`): the games only the
+    /// other saved accounts own, from their last cached lists. Empty when the switch is off.
+    @Published private(set) var otherGames: [SteamOwnedGame] = [] { didSet { ownedRevision &+= 1 } }
+    /// App ID -> the saved account that owns it (games in `otherGames` only).
+    private(set) var otherOwners: [Int: String] = [:]
+    /// What the library lists: the signed-in account's games, then the other accounts'.
+    var listed: [SteamOwnedGame] { otherGames.isEmpty ? owned : owned + otherGames }
     /// Changes with every write to `owned`, so a reader can keep what it derived from the records.
     private(set) var ownedRevision = 0
     @Published private(set) var refreshing = false
     @Published private(set) var libraryUpdated: Date?
+    /// The last time asking Steam for the account's games failed for a reason other than an
+    /// expired sign-in (no connection, Steam down); nil once a request works again. Search says
+    /// so instead of quietly finding nothing (the maintainer, Nov 11 2026).
+    @Published private(set) var libraryUnreachable: Date?
     /// Steam's playtime and last played, by App ID.
     @Published private(set) var playtime: [Int: SteamPlaytime] = [:]
     @Published var error: String?
@@ -327,7 +360,11 @@ final class SteamOwnedLibrary: ObservableObject {
     private lazy var gate = SteamConnectionGate(close: { [session] in await session.suspend() },
                                                 reopen: { [session] in session.resume() })
     private lazy var fetcher = SteamLibraryFetcher(session: session)
-    private lazy var downloader = DepotDownloader(session: session)
+    private lazy var downloader: DepotDownloader = {
+        let downloader = DepotDownloader(session: session)
+        downloader.rotatesContentServers = Self.cdnRotationEnabled
+        return downloader
+    }()
     private var started = false
     private var lastLibraryRefreshAttempt: Date?
     /// Which account the cached list belongs to: a SHA-256 of the account name,
@@ -339,7 +376,11 @@ final class SteamOwnedLibrary: ObservableObject {
     private var timer: Timer?
 
     var hasActiveDownload: Bool { downloads.values.contains { $0.state == .active || $0.state == .queued } }
-    func game(_ appID: Int) -> SteamOwnedGame? { owned.first { $0.id == appID } }
+    func game(_ appID: Int) -> SteamOwnedGame? {
+        owned.first { $0.id == appID } ?? (otherGames.isEmpty ? nil : otherGames.first { $0.id == appID })
+    }
+    /// The saved account that owns a game the signed-in account does not (steam-multi-account).
+    func otherOwner(of appID: Int) -> String? { otherOwners[appID] }
 
     // MARK: Files
 
@@ -359,6 +400,8 @@ final class SteamOwnedLibrary: ObservableObject {
     }
     /// The library a download of `appID` goes to.
     func library(for appID: Int) -> String { targets[appID] ?? Self.installLibrary }
+    /// The library picked for this game's download, nil when it follows Settings › External drives.
+    func chosenLibrary(for appID: Int) -> String? { targets[appID] }
     func installMoved(_ appID: Int, to library: String) { setTarget(appID, library) }
     func steamApps(for appID: Int) -> URL { Self.drive.appendingPathComponent(library(for: appID), isDirectory: true) }
     private static var supportFolder: URL {
@@ -366,8 +409,30 @@ final class SteamOwnedLibrary: ObservableObject {
         return base.appendingPathComponent("Madeira", isDirectory: true)
     }
     private static var cacheURL: URL { supportFolder.appendingPathComponent("steam-library.json") }
+    /// steam-multi-account: each account's last list, by account key (no names on disk).
+    private static func accountCacheURL(_ key: String) -> URL {
+        supportFolder.appendingPathComponent("steam-accounts", isDirectory: true).appendingPathComponent(key + ".json")
+    }
     private static var playtimeURL: URL { supportFolder.appendingPathComponent("steam-playtime.json") }
     private struct Cache: Codable { var version: Int; var updated: Date; var account: String; var games: [SteamOwnedGame] }
+    /// Free games added with Add a Free Game. Steam can grant a free game as the app
+    /// itself, with no package (TF2, Test 15 log: packages=0 apps=1), and the library is
+    /// built from the license list's packages, so these app IDs are kept and read too.
+    private static var freeAppsURL: URL { supportFolder.appendingPathComponent("steam-free-apps.json") }
+    private struct FreeApps: Codable { var account: String; var apps: [UInt32] }
+    private func freeApps() -> [UInt32] {
+        guard let account = Self.accountKey(SteamSignIn.accountName),
+              let data = try? Data(contentsOf: Self.freeAppsURL), data.count <= 1 << 20,
+              let saved = try? JSONDecoder().decode(FreeApps.self, from: data), saved.account == account else { return [] }
+        return Array(saved.apps.prefix(256))
+    }
+    private func keepFreeApps(_ ids: [UInt32]) {
+        guard let account = Self.accountKey(SteamSignIn.accountName) else { return }
+        var apps = freeApps()
+        for id in ids where !apps.contains(id) { apps.append(id) }
+        try? FileManager.default.createDirectory(at: Self.supportFolder, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(FreeApps(account: account, apps: Array(apps.suffix(256)))).write(to: Self.freeAppsURL, options: .atomic)
+    }
 
     // MARK: Lifecycle
 
@@ -382,6 +447,7 @@ final class SteamOwnedLibrary: ObservableObject {
         SteamDownloadBackground.shared.attach(self)
         signedIn = SteamSignIn.isSignedIn
         if signedIn { loadCaches() }
+        reloadOtherAccounts()   // steam-multi-account (empty when off)
         SteamLog.event("[steam-library] start signed-in=\(signedIn ? 1 : 0) cached=\(owned.count)")
         if signedIn { refreshIfStale() }
     }
@@ -408,6 +474,7 @@ final class SteamOwnedLibrary: ObservableObject {
 
     /// Sign-in was stored or removed (SteamSignIn.didChange).
     private func signInChanged() {
+        defer { reloadOtherAccounts() }   // steam-multi-account (empty when off)
         let now = SteamSignIn.isSignedIn
         guard now != signedIn || (now && Self.accountKey(SteamSignIn.accountName) != cachedAccount) else { return }
         signedIn = now
@@ -415,22 +482,101 @@ final class SteamOwnedLibrary: ObservableObject {
             for id in Array(downloads.keys) { pause(id) }
             session.logoff()
             clearCaches()
-            owned = []; libraryUpdated = nil; playtime = [:]; downloads = [:]
+            owned = []; libraryUpdated = nil; playtime = [:]; downloads = [:]; libraryUnreachable = nil
             SteamLog.event("[steam-library] signed out: list cleared")
+        } else if SteamAccounts.enabled && cachedAccount != nil {
+            // steam-multi-account: another saved account took the place of the signed-in one.
+            accountSwitched()
+            Task { await refreshLibrary(interactive: true) }
         } else {
             owned = []; libraryUpdated = nil; playtime = [:]
             Task { await refreshLibrary(interactive: true) }
         }
     }
 
+    // MARK: Several accounts (steam-multi-account, off by default)
+
+    /// The signed-in account changed to another saved one: the app's connection logs
+    /// off (it is logged on as the old account), downloads pause (Steam gives depot keys
+    /// to the owner only; Resume switches back), and the new account's last list shows
+    /// at once. Playtime comes back with the next refresh.
+    private func accountSwitched() {
+        for id in Array(downloads.keys) where downloads[id]?.state == .active || downloads[id]?.state == .queued {
+            pause(id)
+        }
+        session.logoff()
+        writeCache()   // the outgoing account's list, under its own key (cachedAccount is still its)
+        owned = []; libraryUpdated = nil; playtime = [:]; libraryUnreachable = nil
+        loadCaches()
+        signedIn = true
+        SteamLog.event("[steam-account] switched: cached=\(owned.count)")
+    }
+
+    /// Reads the other saved accounts' last lists; a game the signed-in account owns
+    /// is listed once, as its own. A removed or signed-out account's list file goes.
+    private func reloadOtherAccounts() {
+        guard SteamAccounts.enabled, signedIn else {
+            if !otherGames.isEmpty { otherGames = [] }
+            otherOwners = [:]
+            return
+        }
+        let mine = Set(owned.map(\.id))
+        let saved = SteamAccounts.savedNames
+        var games: [SteamOwnedGame] = [], owners: [Int: String] = [:]
+        for name in saved {
+            guard let key = Self.accountKey(name), let cache = Self.readCache(Self.accountCacheURL(key)), cache.account == key else { continue }
+            for game in cache.games where !mine.contains(game.id) && owners[game.id] == nil {
+                games.append(game); owners[game.id] = name
+            }
+        }
+        var names = saved
+        if let active = SteamSignIn.accountName { names.append(active) }
+        let keep = Set(names.compactMap { name in Self.accountKey(name).map { key in key + ".json" } })
+        let folder = Self.supportFolder.appendingPathComponent("steam-accounts", isDirectory: true)
+        for file in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where !keep.contains(file) {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(file))
+        }
+        otherOwners = owners
+        otherGames = games.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        SteamLog.event("[steam-account] other accounts=\(saved.count) extra games=\(games.count)")
+    }
+
+    /// Before a game the signed-in account does not own starts or downloads: the saved
+    /// account that owns it becomes the signed-in one, so Madeira Dock, Steam Cloud and
+    /// the download all use the owner. Returns a message when it could not switch; nil
+    /// when nothing was needed or the switch worked. Never while a game session runs.
+    func useOwner(of appID: Int) -> String? {
+        guard SteamAccounts.enabled, signedIn, !owned.isEmpty, !owned.contains(where: { $0.id == appID }),
+              let owner = otherOwners[appID] else { return nil }
+        guard !inSession, !sessionRunning, !gate.heldForDock else { return nil }
+        guard SteamSignIn.switchAccount(to: owner) else {
+            return "This game belongs to your Steam account \(owner), and Madeira could not switch to it. Its sign-in may have expired: in Settings › Steam, remove it and add it again."
+        }
+        accountSwitched()
+        reloadOtherAccounts()
+        SteamLog.event("[steam-account] switched to the owner of app \(appID)")
+        return nil
+    }
+
+    private static func readCache(_ url: URL) -> Cache? {
+        guard let data = try? Data(contentsOf: url), data.count <= 64 << 20,
+              let cache = try? JSONDecoder().decode(Cache.self, from: data), cache.version == 2 else { return nil }
+        return cache
+    }
+
     private func loadCaches() {
         let account = Self.accountKey(SteamSignIn.accountName)
         cachedAccount = account
+        var mainCache = false
         if let data = try? Data(contentsOf: Self.cacheURL), data.count <= 64 << 20,
            let cache = try? JSONDecoder().decode(Cache.self, from: data), cache.version == 2, cache.account == account {
+            owned = cache.games; libraryUpdated = cache.updated; mainCache = true
+        } else if SteamAccounts.enabled, let account, let cache = Self.readCache(Self.accountCacheURL(account)), cache.account == account {
+            // steam-multi-account: an account switched back in shows its own last list.
             owned = cache.games; libraryUpdated = cache.updated
         }
-        if !owned.isEmpty, let data = try? Data(contentsOf: Self.playtimeURL), data.count <= 16 << 20,
+        // The playtime file belongs to the account of the main cache.
+        if mainCache, !owned.isEmpty, let data = try? Data(contentsOf: Self.playtimeURL), data.count <= 16 << 20,
            let cached = try? JSONDecoder().decode([Int: SteamPlaytime].self, from: data) {
             playtime = cached
         }
@@ -441,6 +587,9 @@ final class SteamOwnedLibrary: ObservableObject {
         DockOffline.clear()   // the offline notes belonged to that account
         try? FileManager.default.removeItem(at: Self.cacheURL)
         try? FileManager.default.removeItem(at: Self.playtimeURL)
+        try? FileManager.default.removeItem(at: Self.freeAppsURL)
+        // steam-multi-account: no account is signed in, so no account's list is kept.
+        try? FileManager.default.removeItem(at: Self.supportFolder.appendingPathComponent("steam-accounts", isDirectory: true))
     }
 
     // MARK: Library
@@ -454,19 +603,93 @@ final class SteamOwnedLibrary: ObservableObject {
         refreshing = true
         defer { refreshing = false }
         do {
-            let apps = try await fetcher.fetchOwnedApps()
+            var apps = try await fetcher.fetchOwnedApps()
+            // Free games granted as an app with no package are not in the license list.
+            let known = Set(apps.map(\.appID))
+            let extra = freeApps().filter { !known.contains($0) }
+            if !extra.isEmpty {
+                let infos = (try? await fetcher.fetchAppInfos(appIDs: extra)) ?? []
+                apps += infos.filter { $0.type.isPlayable }
+                SteamLog.event("[steam-free] library adds kept free apps=\(extra.count) read=\(infos.count)")
+            }
             var ownedDLC: [UInt32: SteamAppInfo] = [:]
             if Self.dlcEnabled { for dlc in fetcher.ownedDLC { ownedDLC[dlc.appID] = dlc } }
             let games = apps.filter(\.installableOnWindows).map { SteamOwnedGame($0, ownedDLC: ownedDLC) }
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             owned = games
             libraryUpdated = Date()
+            libraryUnreachable = nil
             cachedAccount = Self.accountKey(SteamSignIn.accountName)
             writeCache()
+            reloadOtherAccounts()   // steam-multi-account: a game now owned here leaves the others' list
             SteamLog.event("[steam-library] owned apps=\(apps.count) windows-installable=\(games.count) dlc=\(ownedDLC.count)")
             await refreshPlaytime()
         } catch {
+            if case SteamError.logonDenied(let code) = error, SteamError.signInExpiredCodes.contains(code) {} else {
+                libraryUnreachable = Date()
+            }
             handleSessionError(error, context: "library", report: interactive)
+        }
+    }
+
+    // MARK: Add a free game
+
+    /// The app ID in what the player typed: the number itself, or a store or
+    /// SteamDB link with `/app/<id>` in it. nil when there is none.
+    nonisolated static func freeGameAppID(_ text: String) -> UInt32? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let id = UInt32(text), id > 0 { return id }
+        guard let range = text.range(of: "/app/") else { return nil }
+        let digits = text[range.upperBound...].prefix { $0.isASCII && $0.isNumber }
+        guard let id = UInt32(digits), id > 0 else { return nil }
+        return id
+    }
+
+    /// Adds a free Steam game to the signed-in account (Steam's free license, as
+    /// its "Add to Library" button does), then rereads the library so the game
+    /// shows. A free game the account never added has no license, so it is not
+    /// in the license list the library is built from. Returns what to tell the player.
+    func addFreeGame(_ text: String) async -> String {
+        guard let appID = Self.freeGameAppID(text) else {
+            return L("Type the game's Steam app ID (the number in its store link), or paste the store link.")
+        }
+        guard Self.enabled, signedIn else { return L("Sign in to Steam first.") }
+        guard !inSession else { return L("Quit the game that is running, then try again.") }
+        if let game = game(Int(appID)) {
+            return String(format: L("%@ is already in your Steam library."), game.name)
+        }
+        do {
+            let answer = try await fetcher.requestFreeLicense(appID: appID)
+            guard answer.eresult == 1, !(answer.grantedApps.isEmpty && answer.grantedPackages.isEmpty) else {
+                return L("Steam did not add this game. It may not be free, or it may not be available in your region.")
+            }
+            keepFreeApps(answer.grantedApps.isEmpty ? [appID] : answer.grantedApps)
+            // The granted packages are in the license list now (SteamLibraryFetcher), and
+            // Steam also pushes a new list itself. Read the library until the game is in it;
+            // a read already running (pull down, coming back to the app) is waited for.
+            for attempt in 1...4 {
+                var waited = 0
+                while refreshing && waited < 40 { try? await Task.sleep(nanoseconds: 250_000_000); waited += 1 }
+                if attempt > 1 { try? await Task.sleep(nanoseconds: 1_500_000_000) }
+                await refreshLibrary(interactive: false)
+                if let game = game(Int(appID)) {
+                    SteamLog.event("[steam-free] added app=\(appID) reads=\(attempt)")
+                    return String(format: L("%@ was added to your Steam library."), game.name)
+                }
+                SteamLog.event("[steam-free] read \(attempt) app=\(appID) not in library owned=\(owned.count) unreachable=\(libraryUnreachable == nil ? 0 : 1)")
+            }
+            // Still not there: say why when Steam's app info tells (no Windows download).
+            if let info = try? await fetcher.fetchAppInfo(appID: appID) {
+                SteamLog.event("[steam-free] app=\(appID) type=\(info.type) windows=\(info.supportsWindows ? 1 : 0) installable=\(info.installableOnWindows ? 1 : 0)")
+                if !info.installableOnWindows {
+                    return String(format: L("Steam added %@ to your account, but it has no Windows download Madeira can install."), info.name)
+                }
+                return String(format: L("Steam added %@ to your account. Pull down on the Library to show it."), info.name)
+            }
+            return L("Steam added the game to your account. Pull down on the Library to show it.")
+        } catch {
+            handleSessionError(error, context: "free", report: false)
+            return SteamSignIn.message(error)
         }
     }
 
@@ -475,6 +698,13 @@ final class SteamOwnedLibrary: ObservableObject {
         try? FileManager.default.createDirectory(at: Self.supportFolder, withIntermediateDirectories: true)
         try? JSONEncoder().encode(Cache(version: 2, updated: updated, account: account, games: owned))
             .write(to: Self.cacheURL, options: .atomic)
+        if SteamAccounts.enabled {
+            // steam-multi-account: a copy per account, read while another account is signed in.
+            let url = Self.accountCacheURL(account)
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? JSONEncoder().encode(Cache(version: 2, updated: updated, account: account, games: owned))
+                .write(to: url, options: .atomic)
+        }
     }
 
     /// DLC names by app ID, asked of Steam once per DLC while the app runs.
@@ -715,6 +945,8 @@ final class SteamOwnedLibrary: ObservableObject {
         for game in games {
             guard !inSession else { break }
             await syncCloud(game.id)
+            // Cut off by a game start: the sync runs again after the game (refreshPlaytime).
+            if cloudCutOff { cloudAudited = false }
         }
     }
 
@@ -732,8 +964,20 @@ final class SteamOwnedLibrary: ObservableObject {
         let steamID = session.steamID
         guard let info = try await fetcher.fetchAppInfo(appID: UInt32(appID)) else { return nil }
         let drive = Self.drive
-        let external = try ExternalDrives.externalRoot(for: game.library)
-        let install = try ExternalDrives.nativeURL(game.library + "/common/" + game.installDir)
+        // The drive check reads the disk, so it runs off the main thread and may
+        // reuse a 30 s pass (env.MADEIRA_EXTERNAL_VERIFY_CACHE = 0: the old in-line calls).
+        let library = game.library, installDir = game.installDir
+        let external: (root: URL, identity: String?)?
+        let install: URL
+        if MadeiraConfig.flag("MADEIRA_EXTERNAL_VERIFY_CACHE") {
+            (external, install) = try await Task.detached(priority: .utility) {
+                (try ExternalDrives.externalRoot(for: library, cached: true),
+                 try ExternalDrives.nativeURL(library + "/common/" + installDir, cached: true))
+            }.value
+        } else {
+            external = try ExternalDrives.externalRoot(for: library)
+            install = try ExternalDrives.nativeURL(library + "/common/" + installDir)
+        }
         let paths = SteamCloudPaths(
             drive: drive, userFolder: user.url,
             installFolder: install,
@@ -742,18 +986,79 @@ final class SteamOwnedLibrary: ObservableObject {
         return (info, paths)
     }
 
-    private func cloudListing(_ appID: Int) async throws -> SteamCloudListing {
+    /// `refused`: Steam gave a result other than OK. The list is then empty without saying that the cloud is.
+    private func cloudListing(_ appID: Int) async throws -> (list: SteamCloudListing, refused: Int32?) {
         var request = ProtobufEncoder()
         request.writeUInt32(fieldNumber: 1, value: UInt32(appID))      // appid
         request.writeUInt64(fieldNumber: 2, value: 0)                  // synced_change_number: the whole list
-        return try SteamCloudListing.parse(
-            try await session.callServiceMethod(method: .cloudGetAppFileChangelist, body: request.data, timeout: 20))
+        let answer = try await session.callServiceMethodWithResult(method: .cloudGetAppFileChangelist, body: request.data, timeout: 20)
+        // 0: the answer names no result.
+        let refused = SteamSession.readsJobStatus && answer.eresult != 1 && answer.eresult != 0
+        return (try SteamCloudListing.parse(answer.body), refused ? answer.eresult : nil)
     }
+
+    /// `env.MADEIRA_STEAM_CLOUD_RESUME = 0`: a check or transfer that a game start cuts off is kept
+    /// as failed, the start-up sync does not go on after the game, and Play asks at once while the
+    /// game's own check still runs, as before.
+    static var cloudResume: Bool { MadeiraConfig.flag("MADEIRA_STEAM_CLOUD_RESUME") }
+    /// `env.MADEIRA_STEAM_CLOUD_DEDUPE = 0`: a save whose content Steam already stores stops the
+    /// whole upload ("Steam did not accept a save file"), as before.
+    static var cloudDedupe: Bool { MadeiraConfig.flag("MADEIRA_STEAM_CLOUD_DEDUPE") }
+    /// Whether cloud work stopped because a game session took the account's connection.
+    private var cloudCutOff: Bool { Self.cloudResume && cloudBlocked }
 
     private var cloudBusy: Set<Int> = []
     private var deleting: Set<Int> = []
     var hasStorageWork: Bool {
         hasActiveDownload || !cloudBusy.isEmpty || !deleting.isEmpty || cloud.values.contains { $0.phase == .checking }
+    }
+
+    /// `env.MADEIRA_MOVE_IGNORE_STALE_CLOUD = 0`: moving a game (and removing a
+    /// drive) waits for all cloud work of every game, as before. On, moving a
+    /// game waits only for its own cloud work (another game's check or sync
+    /// reads and writes only that game's files; the launch-time check of every
+    /// installed game used to refuse a move for as long as it ran), and a
+    /// check left at .checking with no check running no longer blocks.
+    static var moveIgnoresStaleCloud: Bool { SteamSignIn.flag("MADEIRA_MOVE_IGNORE_STALE_CLOUD", default: true) }
+    /// Cloud checks that are running now (checkCloud), by App ID.
+    private var checkingSince: [Int: Date] = [:]
+
+    /// What stops a game move or a drive removal, for the log line when one is refused.
+    struct StorageBlockers {
+        var download = false
+        var cloudBusy: [Int] = []
+        var deleting: [Int] = []
+        var checking: [Int] = []
+        var isEmpty: Bool { !download && cloudBusy.isEmpty && deleting.isEmpty && checking.isEmpty }
+        var summary: String {
+            func ids(_ list: [Int]) -> String { list.isEmpty ? "-" : list.map(String.init).joined(separator: ",") }
+            return "download=\(download) cloudBusy=\(ids(cloudBusy)) deleting=\(ids(deleting)) checking=\(ids(checking))"
+        }
+    }
+
+    /// `scoped`: a game move, which cares about cloud work of `appID` only
+    /// (nil for a game that is not from Steam). Not scoped: every game's.
+    func storageBlockers(scoped: Bool = false, appID: Int? = nil) -> StorageBlockers {
+        let relaxed = Self.moveIgnoresStaleCloud
+        func relevant(_ id: Int) -> Bool { !(relaxed && scoped) || id == appID }
+        var result = StorageBlockers()
+        result.download = hasActiveDownload
+        result.deleting = deleting.sorted()
+        // A running transfer (cloudBusy) always counts for the game it belongs to.
+        result.cloudBusy = cloudBusy.filter(relevant).sorted()
+        result.checking = cloud.keys.filter { id in
+            guard relevant(id), cloud[id]?.phase == .checking else { return false }
+            return !relaxed || checkingSince[id] != nil     // .checking but not running: stale
+        }.sorted()
+        return result
+    }
+
+    /// A game move or drive removal is refused while this returns something; logs why.
+    func moveBlocker(_ what: String, scoped: Bool = false, appID: Int? = nil) -> StorageBlockers? {
+        let blockers = storageBlockers(scoped: scoped, appID: appID)
+        guard !blockers.isEmpty else { return nil }
+        LogStore.shared.log("[\(what)] blocked: \(blockers.summary)")
+        return blockers
     }
     func externalStorageReconnected() {
         for (id, var state) in cloud where SteamGamesModel.shared.games.contains(where: { $0.id == id && ExternalDrives.driveName(library: $0.library) != nil }) {
@@ -764,17 +1069,33 @@ final class SteamOwnedLibrary: ObservableObject {
     /// Compares the game's cloud saves with the prefix and returns what to do
     /// about the differences. Reads only (it records files found identical).
     @discardableResult
-    func checkCloud(_ appID: Int) async -> SteamCloudPlan? {
+    func checkCloud(_ appID: Int, again: Bool = false) async -> SteamCloudPlan? {
         guard Self.cloudEnabled, signedIn, !cloudBlocked else { return nil }
         guard !deleting.contains(appID), GameMover.shared.moving == nil else { return nil }
-        var state = cloud[appID] ?? SteamCloudState()
+        let before = cloud[appID]
+        var state = before ?? SteamCloudState()
+        var step = "app-info"      // which answer could not be read, for the log
         state.phase = .checking
         cloud[appID] = state
+        checkingSince[appID] = Date()
+        defer { checkingSince[appID] = nil }
         do {
             guard let context = try await cloudContext(appID) else {
                 state.phase = .failed(Self.cloudNoFolders); cloud[appID] = state; return nil
             }
-            let listing = try await cloudListing(appID)
+            step = "file-list"
+            let answer = try await cloudListing(appID)
+            if let refused = answer.refused {
+                SteamLog.event("[steam-cloud] app=\(appID) file-list refused result=\(refused) synced-before=\(baseline(appID).isEmpty ? 0 : 1)")
+                // A game that has synced has cloud saves this answer does not show. One that never
+                // did is left alone: nothing is copied either way on an answer that lists nothing.
+                guard baseline(appID).isEmpty else { throw SteamError.requestRefused(refused) }
+                state.audit = SteamCloudAudit(); state.conflicts = []; state.checked = Date(); state.phase = .ready
+                cloud[appID] = state
+                return SteamCloudPlan()
+            }
+            let listing = answer.list
+            step = "compare"
             let saveFiles = context.info.saveFiles, paths = context.paths, drive = Self.drive
             let result = try await Task.detached(priority: .utility) { () -> (SteamCloudAudit, String?) in
                 let audit = try SteamCloudAudit.run(listing: listing, saveFiles: saveFiles, paths: paths)
@@ -807,8 +1128,19 @@ final class SteamOwnedLibrary: ObservableObject {
             if let elsewhere = result.1 { SteamLog.event("[steam-cloud] app=\(appID) saves-found-elsewhere=\(elsewhere == "(not found)" ? 0 : 1)") }
             return plan
         } catch {
+            if cloudCutOff {
+                // The start closed the connection: this says nothing about the saves. The next
+                // Play (or the sync after the game) checks them again.
+                if var kept = before, kept.phase == .ready { kept.checked = nil; cloud[appID] = kept } else { cloud[appID] = nil }
+                SteamLog.event("[steam-cloud] app=\(appID) check stopped by a game start step=\(step)")
+                return nil
+            }
+            if case SteamError.protobufError(let detail) = error, SteamSession.readsJobStatus, !again {
+                SteamLog.event("[steam-cloud] app=\(appID) unreadable answer step=\(step) detail=\"\(detail)\": asking again")
+                return await checkCloud(appID, again: true)
+            }
             state.phase = .failed(SteamSignIn.message(error)); cloud[appID] = state
-            SteamLog.event("[steam-cloud] app=\(appID) failed reason=\(Self.reason(error))")
+            SteamLog.event("[steam-cloud] app=\(appID) failed reason=\(Self.reason(error)) step=\(step)")
             return nil
         }
     }
@@ -873,8 +1205,10 @@ final class SteamOwnedLibrary: ObservableObject {
             }
             SteamLog.event("[steam-cloud] app=\(appID) downloaded files=\(done) backed-up=\(backedUp)")
         } catch {
-            SteamLog.event("[steam-cloud] app=\(appID) download failed after=\(done) reason=\(Self.reason(error))")
-            state.problem = "Steam Cloud download stopped: \(SteamSignIn.message(error)) Saves already downloaded are in place; nothing else was changed."
+            SteamLog.event("[steam-cloud] app=\(appID) download failed after=\(done) reason=\(Self.reason(error)) game-start=\(cloudCutOff ? 1 : 0)")
+            if cloudCutOff { state.checked = nil } else {
+                state.problem = "Steam Cloud download stopped: \(SteamSignIn.message(error)) Saves already downloaded are in place; nothing else was changed."
+            }
         }
         recordBaseline(appID, settled: settled)
         state.lastDownload = (done, backedUp); state.phase = .ready; cloud[appID] = state
@@ -966,8 +1300,16 @@ final class SteamOwnedLibrary: ObservableObject {
                 request.writeUInt32(fieldNumber: 7, value: 0xFFFF_FFFF)              // platforms_to_sync: all
                 request.writeUInt32(fieldNumber: 9, value: session.cellID)           // cell_id
                 request.writeUInt64(fieldNumber: 13, value: batchID)                 // upload_batch_id
-                let answer = try SteamCloudUploadBlock.parse(
-                    try await session.callServiceMethod(method: .cloudClientBeginFileUpload, body: request.data, timeout: 30))
+                let reply = try await session.callServiceMethodWithResult(method: .cloudClientBeginFileUpload, body: request.data, timeout: 30)
+                let answer = try SteamCloudUploadBlock.parse(reply.body)
+                if Self.cloudDedupe, SteamCloudUploadBlock.alreadyStored(result: reply.eresult, blocks: answer.blocks.count) {
+                    // Nothing to send or commit; the batch names the file. The comparison
+                    // after the upload is what shows that the cloud has it.
+                    SteamLog.event("[steam-cloud] app=\(appID) upload file=\(done + 1)/\(wanted.count) bytes=\(file.count) already-stored=1 result=\(reply.eresult)")
+                    done += 1
+                    state.phase = .uploading(done: done, of: wanted.count); cloud[appID] = state
+                    continue
+                }
                 guard !answer.encrypt else { throw SteamFileError.invalid("Steam asked for an encrypted upload, which is not supported.") }
                 var sent = true
                 var statuses: [Int] = []
@@ -981,11 +1323,11 @@ final class SteamOwnedLibrary: ObservableObject {
                 commit.writeBytes(fieldNumber: 3, value: sha)                        // file_sha
                 commit.writeString(fieldNumber: 4, value: entry.path)                // filename
                 var committed = false
-                var reply = ProtobufDecoder(try await session.callServiceMethod(method: .cloudClientCommitFileUpload, body: commit.data, timeout: 30))
-                while let tag = try reply.readTag() {
-                    if tag.fieldNumber == 1, tag.wireType == .varint { committed = try reply.readVarint() != 0 } else { try reply.skip(wireType: tag.wireType) }
+                var outcome = ProtobufDecoder(try await session.callServiceMethod(method: .cloudClientCommitFileUpload, body: commit.data, timeout: 30))
+                while let tag = try outcome.readTag() {
+                    if tag.fieldNumber == 1, tag.wireType == .varint { committed = try outcome.readVarint() != 0 } else { try outcome.skip(wireType: tag.wireType) }
                 }
-                SteamLog.event("[steam-cloud] app=\(appID) upload file=\(done + 1)/\(wanted.count) bytes=\(file.count) parts=\(answer.blocks.count) http=\(statuses.map(String.init).joined(separator: ",")) committed=\(committed ? 1 : 0)")
+                SteamLog.event("[steam-cloud] app=\(appID) upload file=\(done + 1)/\(wanted.count) bytes=\(file.count) parts=\(answer.blocks.count) result=\(reply.eresult) http=\(statuses.map(String.init).joined(separator: ",")) committed=\(committed ? 1 : 0)")
                 guard sent, committed else { throw SteamFileError.invalid("Steam did not accept a save file.") }
                 done += 1
                 state.phase = .uploading(done: done, of: wanted.count); cloud[appID] = state
@@ -994,8 +1336,10 @@ final class SteamOwnedLibrary: ObservableObject {
             SteamLog.event("[steam-cloud] app=\(appID) uploaded files=\(done) blocks-per-file=steam-decided")
         } catch {
             await complete(false)
-            SteamLog.event("[steam-cloud] app=\(appID) upload failed after=\(done) reason=\(Self.reason(error))")
-            state.problem = "Steam Cloud upload stopped: \(SteamSignIn.message(error)) This device's saves were not changed."
+            SteamLog.event("[steam-cloud] app=\(appID) upload failed after=\(done) reason=\(Self.reason(error)) game-start=\(cloudCutOff ? 1 : 0)")
+            if cloudCutOff { state.checked = nil } else {
+                state.problem = "Steam Cloud upload stopped: \(SteamSignIn.message(error)) This device's saves were not changed."
+            }
         }
         state.lastUpload = done; state.phase = .ready; cloud[appID] = state
         return done > 0
@@ -1041,12 +1385,28 @@ final class SteamOwnedLibrary: ObservableObject {
         return nil
     }
 
+    /// Whether Play waits for the game's running check without asking first: a check takes
+    /// seconds, while a transfer may take long and is asked about.
+    func cloudCheckOnly(_ appID: Int) -> Bool {
+        guard Self.cloudResume, cloudWaitingFor == nil else { return false }
+        switch cloud[appID]?.phase {
+        case .downloading, .uploading: return false
+        default: return true
+        }
+    }
+
     /// Waits for a running sync, syncs once more, and returns what still holds the start.
-    func settleCloud(_ appID: Int) async -> CloudHold? {
+    /// `patience`: how long it waits before Play asks (seconds).
+    func settleCloud(_ appID: Int, patience: Int = 120) async -> CloudHold? {
         guard Self.cloudPlayCheck else { return nil }
         cloudWaitingFor = appID
         defer { cloudWaitingFor = nil }
-        for _ in 0..<600 where cloudBusy.contains(appID) { try? await Task.sleep(nanoseconds: 200_000_000) }
+        for _ in 0..<(patience * 5) where cloudBusy.contains(appID) { try? await Task.sleep(nanoseconds: 200_000_000) }
+        if patience < 120, cloudBusy.contains(appID) || cloudHold(appID) == nil {
+            let hold = cloudHold(appID)
+            SteamLog.event("[steam-cloud] app=\(appID) before-play waited for the running check result=\(hold.map { "\($0)" } ?? "clear")")
+            return hold
+        }
         cloud[appID]?.problem = nil      // a transfer that stops again says so again
         await syncCloud(appID)
         let hold = cloudHold(appID)
@@ -1292,14 +1652,37 @@ final class SteamOwnedLibrary: ObservableObject {
         DepotDownloader.hasPartialDownload(appID: UInt32(appID), steamApps: steamApps(for: appID))
     }
 
+    /// Same answer, read off the main thread: the downloading folder can be on a
+    /// drive busy with a download (iOS killed Madeira for a main-thread read
+    /// there, Nov 17). Off with `env.MADEIRA_PARTIAL_ASYNC = 0` (reads in line).
+    func hasPartialDownloadAsync(_ appID: Int) async -> Bool {
+        guard SteamSignIn.flag("MADEIRA_PARTIAL_ASYNC", default: true) else { return hasPartialDownload(appID) }
+        let apps = steamApps(for: appID)
+        return await Task.detached(priority: .utility) {
+            DepotDownloader.hasPartialDownload(appID: UInt32(appID), steamApps: apps)
+        }.value
+    }
+
+    /// (manifest-keep) Nothing is downloaded or moved over a game whose install record cannot be read.
+    private func refusedForRecord(_ appID: Int) -> Bool {
+        guard ManifestKeep.isBroken(appID)
+                || SteamGamesModel.shared.games.first(where: { $0.id == appID })?.needsRepair == true else { return false }
+        error = "Steam's record for this game can't be read, so nothing is downloaded over it. Check the drive first."
+        SteamLog.event("[manifest-keep] app=\(appID) install refused: its record cannot be read")
+        return true
+    }
+
     /// Installs or updates a game: queues it and starts when nothing else downloads.
     /// `library` picks where a new download goes; nil keeps the earlier choice
     /// (or the default from Settings › External drives).
     func install(_ appID: Int, library: String? = nil) {
         guard Self.enabled else { return }
-        guard !deleting.contains(appID), GameMover.shared.moving == nil else { error = "Wait for the file operation to finish."; return }
+        guard !deleting.contains(appID), !retargeting.contains(appID), GameMover.shared.moving == nil else { error = "Wait for the file operation to finish."; return }
         guard signedIn else { error = "Sign in to Steam to download games."; return }
         if active?.id == appID || queue.contains(appID) { return }
+        // steam-multi-account: a game of another saved account downloads as that account.
+        if let problem = useOwner(of: appID) { error = problem; return }
+        if refusedForRecord(appID) { return }
         let installed = SteamGamesModel.shared.games.first(where: { $0.id == appID })?.library
         let target = ExternalInstallTarget.select(existing: targets[appID], installed: installed, requested: library, fallback: Self.installLibrary)
         guard SteamInstallPaths.isManaged(library: target) else { error = "The install library is invalid."; return }
@@ -1311,8 +1694,94 @@ final class SteamOwnedLibrary: ObservableObject {
         item.state = .queued
         downloads[appID] = item
         queue.append(appID)
+        // A game ran earlier in this app run: what it leaves behind keeps Madeira busy, and menus and
+        // downloads crawl until Madeira is reopened (Test 12 logs, Nov 11). Said once per app run.
+        if LibraryModel.sessionsThisRun > 0, !Self.restartHintShown {
+            Self.restartHintShown = true
+            LibraryModel.shared.restartEntry = nil
+            LibraryModel.shared.restartNotice = L("A game ran since Madeira was opened. Downloads and menus can be slow until Madeira is reopened. Tap Close Madeira, then open Madeira again. The download keeps what it has so far.")
+            SteamLog.event("[restart-hint] a download started after a game ran in this app run")
+        }
         startTimer()
         pump()
+    }
+    private static var restartHintShown = false
+
+    /// (install-on-retarget, Nov 22 2026) A download that has not finished moves to another library
+    /// (the install sheet's Install on). the maintainer's Fallout 4 was aimed at a drive that was unplugged:
+    /// every Try Again failed with "<drive> is not connected", and install(library:) keeps the earlier
+    /// target first (ExternalInstallTarget.select), so the sheet could not change it.
+    /// - The old place is reachable: the game's folder (steamapps/common/<folder>) moves first, and its
+    ///   journal (steamapps/downloading/<id>) only after the folder moved in full (or there was none):
+    ///   the journal marks chunks as done without checking them, so a journal without its files would
+    ///   finish with empty files. Without the journal, files already there are checked by SHA-1.
+    ///   If either already exists at the new place, nothing is moved and the download starts over there.
+    /// - The old place is an unplugged drive: nothing can be moved; the download starts over on the
+    ///   new place, and the parts stay on that drive.
+    /// Then the download starts again. env.MADEIRA_INSTALL_ON_RETARGET = 0: no retarget (as in 0.2.84).
+    static var retargetEnabled: Bool { enabled && SteamSignIn.flag("MADEIRA_INSTALL_ON_RETARGET", default: true) }
+    /// Games whose parts are being moved by retarget: Install, Cancel and Uninstall wait for it.
+    @Published private(set) var retargeting: Set<Int> = []
+    /// `connected`: whether the old place's drive is mounted, from ExternalDrives' list of this launch
+    /// (no drive read on the main thread: the Nov 17 watchdog kill).
+    func retarget(_ appID: Int, to library: String, oldConnected connected: Bool) {
+        guard Self.retargetEnabled else { return }
+        if refusedForRecord(appID) { return }
+        let old = self.library(for: appID)
+        guard library != old || targets[appID] == nil, SteamInstallPaths.isManaged(library: library) else { return }
+        if inSession { error = "Close the game first."; return }
+        guard active?.id != appID, !queue.contains(appID), !deleting.contains(appID), !retargeting.contains(appID),
+              GameMover.shared.moving == nil else { error = "Pause the download and wait for the file operation to finish."; return }
+        guard !SteamGamesModel.shared.games.contains(where: { $0.id == appID }) else { return }   // installed: Move, not this
+        let folder = game(appID)?.folderName
+        resumeAfterSession.remove(appID)
+        setTarget(appID, library)
+        guard connected, library != old else {
+            SteamLog.event("[install-on] app=\(appID) retarget old=\(connected ? "same" : "unreachable") parts-moved=0")
+            install(appID)
+            return
+        }
+        retargeting.insert(appID)
+        Task { @MainActor in
+            let moved = await Task.detached(priority: .utility) { () -> String in
+                let fm = FileManager.default
+                // Each path through nativeURL (its per-part checks), as GameMover does.
+                func url(_ base: String, _ part: String) -> URL? { try? ExternalDrives.nativeURL(base + "/" + part, write: true) }
+                let journal = "downloading/\(appID)"
+                let common = folder.map { "common/" + $0 }
+                guard let jFrom = url(old, journal), let jTo = url(library, journal) else { return "unreadable" }
+                let cFrom = common.flatMap { url(old, $0) }, cTo = common.flatMap { url(library, $0) }
+                if fm.fileExists(atPath: jTo.path) || (cTo.map { fm.fileExists(atPath: $0.path) } ?? false) { return "target-exists" }
+                var folderMoved = false
+                if let cFrom, let cTo, fm.fileExists(atPath: cFrom.path) {
+                    do {
+                        try fm.createDirectory(at: cTo.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try fm.moveItem(at: cFrom, to: cTo)
+                        folderMoved = true
+                    } catch {
+                        // Files already copied are kept as a head start (no journal: checked by SHA-1).
+                        return "files-failed"
+                    }
+                }
+                // The journal only goes with its files: no folder moved (none found under this name, or
+                // unreadable) leaves it behind, and the download starts over at the new place.
+                guard folderMoved else { return "none" }
+                guard fm.fileExists(atPath: jFrom.path) else { return "files" }
+                do {
+                    try fm.createDirectory(at: jTo.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.moveItem(at: jFrom, to: jTo)
+                    return "files+journal"
+                } catch {
+                    try? fm.removeItem(at: jTo)   // never a part-copied journal
+                    return "files"
+                }
+            }.value
+            retargeting.remove(appID)
+            SteamLog.event("[install-on] app=\(appID) retarget old=reachable moved=\(moved)")
+            // Cancelled meanwhile (its target was cleared): stay cancelled.
+            guard targets[appID] == library else { return }
+            install(appID)
+        }
     }
 
     func pause(_ appID: Int) {
@@ -1328,7 +1797,7 @@ final class SteamOwnedLibrary: ObservableObject {
     /// Stops a download. A first-time install also loses its partial files;
     /// an update of an installed game is only paused, never deleted.
     func cancelInstall(_ appID: Int, installed: Bool) {
-        guard !deleting.contains(appID), !cloudBusy.contains(appID), cloud[appID]?.phase != .checking,
+        guard !deleting.contains(appID), !retargeting.contains(appID), !cloudBusy.contains(appID), cloud[appID]?.phase != .checking,
               GameMover.shared.moving == nil else { error = "Wait for the file operation to finish."; return }
         let running = active?.id == appID ? active?.task : nil
         pause(appID)
@@ -1358,14 +1827,25 @@ final class SteamOwnedLibrary: ObservableObject {
 
     /// Removes an install that Madeira's downloads own (its library folder is
     /// Madeira Dock's own), with its library entry (its per-game settings).
-    func uninstall(_ game: DockGame) {
-        guard SteamInstallPaths.isManaged(library: game.library), !inSession else { return }
+    func uninstall(_ game: DockGame) { _ = beginUninstall(game) }
+
+    /// The one uninstall path (the game's page and the batch uninstall use it): its
+    /// guards run now, and the returned task ends true once the install is removed,
+    /// false when it could not be (`error` says why). nil: refused, nothing started.
+    /// `report: false` (the batch uninstall) keeps the reason in `lastUninstallError` and leaves `error` (the Steam alert) alone.
+    func beginUninstall(_ game: DockGame, report: Bool = true) -> Task<Bool, Never>? {
+        lastUninstallError = nil
+        guard SteamInstallPaths.isManaged(library: game.library), !inSession else { return nil }
         guard !deleting.contains(game.id), !cloudBusy.contains(game.id), cloud[game.id]?.phase != .checking,
-              GameMover.shared.moving == nil else { error = "Wait for the file operation to finish."; return }
+              GameMover.shared.moving == nil else {
+            lastUninstallError = "Wait for the file operation to finish."
+            if report { error = lastUninstallError }
+            return nil
+        }
         let running = active?.id == game.id ? active?.task : nil
         pause(game.id); downloads[game.id] = nil
         deleting.insert(game.id)
-        Task { @MainActor in
+        return Task { @MainActor in
             defer { deleting.remove(game.id) }
             await running?.value
             do {
@@ -1378,8 +1858,21 @@ final class SteamOwnedLibrary: ObservableObject {
                 setTarget(game.id, nil)
                 SteamGamesModel.shared.refresh()
                 SteamLog.event("[steam-depot] uninstalled app=\(game.id)")
-            } catch { self.error = "The install could not be removed: " + error.localizedDescription }
+                return true
+            } catch {
+                let why = "The install could not be removed: " + error.localizedDescription
+                self.lastUninstallError = why
+                if report { self.error = why }
+                return false
+            }
         }
+    }
+
+    private(set) var lastUninstallError: String?
+
+    /// A delete, a cloud sync or a cloud check of this game is running (the batch uninstall waits for it).
+    func storageBusy(_ appID: Int) -> Bool {
+        deleting.contains(appID) || cloudBusy.contains(appID) || cloud[appID]?.phase == .checking
     }
 
     private func pump() {
@@ -1398,6 +1891,11 @@ final class SteamOwnedLibrary: ObservableObject {
         var outcome = SteamDownloadBackground.Outcome.paused
         do {
             // The chosen drive is unplugged: fail rather than fill this device.
+            // (external-late-drives) A drive plugged in after Madeira opened is opened now; one already open is only looked at.
+            if ExternalDrives.lateDrives {
+                let place = targets[appID] == nil ? ExternalDrives.steamInstallMissing.map { "External/" + $0 } : nil
+                _ = await ExternalDrives.openNow(place ?? self.library(for: appID), why: "Steam download")
+            }
             let library = library(for: appID)
             if targets[appID] == nil, let missing = ExternalDrives.steamInstallMissing {
                 throw SteamDriveMissing(name: missing)
@@ -1415,9 +1913,34 @@ final class SteamOwnedLibrary: ObservableObject {
             // package often lists the DLC app but not its depots (New Vegas's
             // Courier's Stash). Steam still refuses a key for anything not owned.
             let ownedApps = Self.dlcEnabled ? Set((game(appID)?.dlc ?? []).map { UInt32($0.id) }) : []
-            let dlcDepots = Set(info.depots.filter { $0.dlcAppID.map { ownedApps.contains($0) } ?? false }.map(\.depotID))
             // The version the player picked (SteamBranch); a beta code is checked with Steam again.
-            try await fetcher.applyBranch(&info, branch: SteamBranch.chosen(appID), code: SteamBranch.code(appID))
+            let branch = SteamBranch.chosen(appID)
+            if let fallback = SteamBranch.defaultBranch(appID), fallback == branch {
+                SteamLog.event("[steam-branch] app=\(appID) default=\(branch)")
+            }
+            try await fetcher.applyBranch(&info, branch: branch, code: SteamBranch.code(appID))
+            // Owned DLC whose files are in its own product info, not the game's
+            // (hasdepotsindlc: Phantom Liberty): read now and added to the
+            // selection. A DLC turned off is not read. A failed read leaves the
+            // DLC out; the game installs without it.
+            if Self.dlcOwnDepots {
+                let read = ownedApps.subtracting(info.dlcOff)
+                    .filter { id in !info.depots.contains(where: { $0.dlcAppID == id }) }.sorted().prefix(256)
+                if !read.isEmpty {
+                    var added = 0
+                    do {
+                        for dlc in try await fetcher.fetchAppInfos(appIDs: Array(read)) where read.contains(dlc.appID) {
+                            added += info.addDepotsInDLC(dlc)
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        SteamLog.event("[steam-dlc] own-depots app=\(appID) read-failed=\(type(of: error))")
+                    }
+                    SteamLog.event("[steam-dlc] own-depots app=\(appID) hasdepotsindlc=\(info.hasDepotsInDLC ? 1 : 0) dlc-read=\(read.count) added=\(added)")
+                }
+            }
+            let dlcDepots = Set(info.depots.filter { $0.dlcAppID.map { ownedApps.contains($0) } ?? false }.map(\.depotID))
             let steamApps = try ExternalDrives.nativeURL(library, write: true)
             let common = try ExternalDrives.nativeURL(library + "/common", write: true)
             _ = try ExternalDrives.nativeURL(library + "/common/" + SteamInstallFiles.safeFolderName(info.installDir.isEmpty ? "app_\(appID)" : info.installDir), write: true)
@@ -1452,7 +1975,9 @@ final class SteamOwnedLibrary: ObservableObject {
                 handleSessionError(error, context: "depot")
                 outcome = .failed(SteamSignIn.message(error))
             } else if let missing = error as? SteamDriveMissing {
-                let message = "\(missing.name) is not connected. Plug it in and restart Madeira, or choose This iPhone under Settings › External drives."
+                let message = String(format: ExternalDrives.lateDrives
+                    ? L("%@ is not connected. Plug it in and try again, or choose %@ under Settings › External drives.")
+                    : L("%@ is not connected. Plug it in and restart Madeira, or choose %@ under Settings › External drives."), missing.name, ExternalDrives.thisDevice)
                 downloads[appID]?.state = .failed(message)
                 SteamLog.event("[steam-depot] failed app=\(appID) reason=drive-missing")
                 outcome = .failed(message)
@@ -1478,6 +2003,13 @@ final class SteamOwnedLibrary: ObservableObject {
         switch error {
         case SteamError.logonDenied(let code): return "logon-\(code)"
         case SteamError.connectionTimeout: return "timeout"
+        case SteamError.disconnected: return "disconnected"
+        case SteamError.connectionFailed: return "connect"
+        case SteamError.transportFailed(_, let code): return "net-\(code)"
+        case SteamError.noServersAvailable: return "no-servers"
+        case SteamError.protobufError, SteamError.invalidMessage: return "unreadable"
+        case SteamError.requestFailed: return "request-failed"
+        case SteamError.requestRefused(let code): return "result-\(code)"
         case SteamError.depotKeyNotFound: return "depot-key"
         case SteamError.depotNotFound: return "no-windows-depot"
         case SteamError.insufficientDiskSpace: return "disk-space"

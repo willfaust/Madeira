@@ -86,6 +86,7 @@ enum BCDLaunch {
     /// A start from upstream's library: this game's madeira-bcd options. The
     /// FPS limit is the entry's (upstream's FPS picker, which offers 40 FPS too).
     static func applyLibrary(_ entry: LibraryEntry) {
+        applyVCRTArm64(entry)
         if entry.desktop == true {
             applyExtras(avx: false, wineVCRT: false, nvidia: false, profile: nil)
             return
@@ -105,7 +106,7 @@ enum BCDLaunch {
         }
         let program = path.split(separator: "\\").last.map(String.init) ?? path
         let cardLog = card.map { $0.id + " " + $0.vendorHex + ":" + $0.deviceHex } ?? "-"
-        LogStore.shared.log("[bcd] library launch \(program): avx=\(LibraryPrefs.avx(path) ? 1 : 0) "
+        LogStore.shared.log("[compat] library launch \(program): avx=\(LibraryPrefs.avx(path) ? 1 : 0) "
                             + "wine-vcrt=\(LibraryPrefs.wineVCRT(path) ? 1 : 0) nvidia=\(nvidia ? 1 : 0) "
                             + "older-nvidia=\(olderNvidia ? 1 : 0) gpu-card=\(cardLog) "
                             + "japanese=\(LibraryPrefs.japanese(path) ? 1 : 0) "
@@ -132,6 +133,55 @@ enum BCDLaunch {
         }
         if let entry, entry.desktop != true, isUnityIL2CPP(entry) { return ("1", "Unity IL2CPP game (GameAssembly.dll)") }
         return nil
+    }
+
+    /// The ARM64 Visual C++ runtime marker (env.MADEIRA_VCRT_ARM64_KEY, written by
+    /// build/ntdll-unix/server_ios.c) for an Unreal Engine game. Its bootstrap program
+    /// sees an ARM64 machine and asks for "Microsoft Visual C++ 2015-2022
+    /// Redistributable (arm64)" on every start (Satisfactory exits with 0x2329, and
+    /// Subnautica 2 does the same); installing the x64 one or wine-vcrt changes nothing.
+    /// Set to 1 here for an Unreal game, unset for every other start so one game's value
+    /// never carries over. A line in madeira.cfg or the game's own file is exported after
+    /// this and wins (0 turns it off for that game). env.MADEIRA_VCRT_ARM64_AUTO = 0 in
+    /// madeira.cfg turns the automatic choice off.
+    static func applyVCRTArm64(_ entry: LibraryEntry?) {
+        guard let entry, entry.desktop != true, MadeiraConfig.flag("MADEIRA_VCRT_ARM64_AUTO"), isUnreal(entry) else {
+            unsetenv("MADEIRA_VCRT_ARM64_KEY")
+            unsetenv("MADEIRA_VCRT_X64_KEY")
+            return
+        }
+        setenv("MADEIRA_VCRT_ARM64_KEY", "1", 1)
+        LogStore.shared.log("[vcrt-arm64] Unreal game: MADEIRA_VCRT_ARM64_KEY=1 (automatic; a line in madeira.cfg or the game's config wins, env.MADEIRA_VCRT_ARM64_AUTO = 0 turns this off)")
+        // (vcrt-x64-key) The x64 marker too (UE4 bootstraps that look for it). Off: env.MADEIRA_VCRT_X64_AUTO = 0.
+        if MadeiraConfig.flag("MADEIRA_VCRT_X64_AUTO") {
+            setenv("MADEIRA_VCRT_X64_KEY", "1", 1)
+            LogStore.shared.log("[vcrt-x64] Unreal game: MADEIRA_VCRT_X64_KEY=1 (automatic; env.MADEIRA_VCRT_X64_AUTO = 0 turns this off)")
+        } else { unsetenv("MADEIRA_VCRT_X64_KEY") }
+    }
+
+    /// A packaged Unreal Engine game keeps an Engine folder (with Binaries or Extras)
+    /// next to its bootstrap program. The game's folder is checked, and for a program
+    /// started below it (a direct Steam start of Binaries\Win64\*-Shipping.exe) each
+    /// folder between the two.
+    static func isUnreal(_ entry: LibraryEntry) -> Bool {
+        guard let url = LibraryEntry.hostURL(ofWindowsPath: entry.windowsPath) else { return false }
+        var isDir: ObjCBool = false
+        let fm = FileManager.default
+        let folder = (fm.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue ? url : url.deletingLastPathComponent())
+            .resolvingSymlinksInPath().standardizedFileURL
+        var candidates = [folder]
+        if let launched = LibraryEntry.hostURL(ofWindowsPath: entry.launchWindowsPath)?.resolvingSymlinksInPath().standardizedFileURL,
+           launched.path.hasPrefix(folder.path + "/") {
+            var dir = launched.deletingLastPathComponent()
+            while dir.path.hasPrefix(folder.path + "/") { candidates.append(dir); dir = dir.deletingLastPathComponent() }
+        }
+        return candidates.contains { dir in
+            let engine = dir.appendingPathComponent("Engine", isDirectory: true)
+            return ["Binaries", "Extras"].contains { sub in
+                var d: ObjCBool = false
+                return fm.fileExists(atPath: engine.appendingPathComponent(sub).path, isDirectory: &d) && d.boolValue
+            }
+        }
     }
 
     /// A Unity IL2CPP build keeps GameAssembly.dll next to its exe. A direct Steam
@@ -235,5 +285,248 @@ enum D3D9Identity {
             changed = true
         }
         return changed ? lines.joined(separator: "\n") : nil
+    }
+}
+
+/// A library game that ran out of JIT pool (`[jit-pool] EXHAUSTED`, which ends many
+/// big games at start: Slay the Spire 2 with Steam code 45, Satisfactory before its
+/// logo) gets the two lines that fixed those games added to its own config:
+/// `pool-split = 1` (about 880 MB instead of 560-630 MB) and
+/// `env.MADEIRA_X64_IMAGE_NOCOPY = 1` (pure-x64 DLLs are not copied into the pool).
+/// The pool is set up once per app run, so they apply after Madeira is reopened, and
+/// the alert at the end of the session says so. A key the game's config already sets,
+/// to any value, is left alone, so a player's `pool-split = 0` stays.
+/// `env.MADEIRA_JIT_POOL_AUTO = 0` turns this off.
+enum JITPoolAuto {
+    static let lines: [(key: String, value: String)] = [("pool-split", "1"), ("env.MADEIRA_X64_IMAGE_NOCOPY", "1")]
+
+    /// (jit-pool-auto-launcher) A launcher-type program: its name says "launcher", or it is
+    /// one of the launchers the recommended lists carry. NOCOPY is not written for it:
+    /// Cyberpunk's redprelauncher.exe faulted in 0.2.181 logs with pool-split + NOCOPY
+    /// (fix cyberpunk-strip-nocopy; the cause of that fault is not proven) and
+    /// reached the intro video with pool-split alone. pool-split is still added.
+    /// `env.MADEIRA_JIT_POOL_AUTO_LAUNCHER = 0` brings the old behaviour back (both lines for every game).
+    /// Not steam.exe or battle.net.exe: a Dock start of a Steam game runs steam.exe, and those games
+    /// (Slay the Spire 2, Satisfactory) are the ones NOCOPY was added for.
+    static let launcherPrograms: Set<String> = ["redprelauncher.exe", "playgtav.exe"]
+    static func programName(_ path: String) -> String {
+        (path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path).lowercased()
+    }
+    static func isLauncherProgram(_ path: String) -> Bool {
+        let name = programName(path)
+        return name.contains("launcher") || launcherPrograms.contains(name)
+    }
+
+    /// The lines `text` does not set yet. `launcher`: the game's program is launcher-type, so NOCOPY is left out.
+    static func missing(_ text: String, launcher: Bool = false) -> [(key: String, value: String)] {
+        let values = GameProfile.parse(text)
+        return lines.filter { values[$0.key] == nil && !(launcher && $0.key == "env.MADEIRA_X64_IMAGE_NOCOPY") }
+    }
+
+    /// `text` with the missing lines added, or nil when nothing is missing.
+    static func added(to text: String, launcher: Bool = false) -> String? {
+        let add = missing(text, launcher: launcher)
+        guard !add.isEmpty else { return nil }
+        var out = text
+        if !out.isEmpty, !out.hasSuffix("\n") { out += "\n" }
+        out += "# Added by Madeira: this game ran out of JIT memory\n"
+        out += add.map { "\($0.key) = \($0.value)" }.joined(separator: "\n") + "\n"
+        return out
+    }
+
+    /// Adds the missing lines to the game's config. Returns true when it changed it.
+    /// `program`: what the entry starts (LibraryEntry.launchRelativePath), for the launcher check.
+    static func apply(windowsPath: String, title: String, program: String = "") -> Bool {
+        guard MadeiraConfig.flag("MADEIRA_JIT_POOL_AUTO") else {
+            LogStore.shared.log("[jit-pool-auto] \(title): ran out of JIT memory; automatic settings are off (MADEIRA_JIT_POOL_AUTO=0)")
+            return false
+        }
+        // (pool-fit) A fitted pool that ran out was small by Madeira's own choice (env.MADEIRA_POOL_FIT), not by
+        // iPadOS's: JITPoolFit already put the next starts back on the standard pool, so no lines are written.
+        if JITPoolFit.fittedNow {
+            LogStore.shared.log("[jit-pool-auto] \(title): ran out of JIT memory in a fitted pool (pool-fit); the next start uses the standard pool, no lines added")
+            return false
+        }
+        // (auto-fix) The lines were tried for this game and came out again (the next run still failed, or Undo):
+        // do not write them back, or the player gets one more failed start and the lines for good.
+        // (auto-fix-keep-further) With env.MADEIRA_AUTO_FIX_KEEP_FURTHER = 1 for the game they are written back once.
+        if AutoTune.triedAndOut("jit-pool-auto", windowsPath: windowsPath),
+           !AutoTune.retryOnce("jit-pool-auto", windowsPath: windowsPath, title: title) {
+            LogStore.shared.log("[jit-pool-auto] \(title): ran out of JIT memory; its lines were tried and taken out again, so they are not added back")
+            return false
+        }
+        let launcher = isLauncherProgram(program) && MadeiraConfig.flag("MADEIRA_JIT_POOL_AUTO_LAUNCHER")
+        if launcher {
+            LogStore.shared.log("[jit-pool-auto] \(title): its program (\(programName(program))) is launcher-type; pool-split only, no NOCOPY (MADEIRA_JIT_POOL_AUTO_LAUNCHER=0 adds both)")
+        }
+        let already = launcher ? "its config already sets pool-split" : "its config already sets pool-split and MADEIRA_X64_IMAGE_NOCOPY"
+        // (auto-lines-record) Write through Get Help's shared writer as auto-tune rule "jit-pool-auto", so the record
+        // knows these two lines are Madeira's (Reset to clean state and an AutoTune takeOut can take them out, and Get Help
+        // can see who added them). env.MADEIRA_JIT_POOL_AUTO_RECORD = 0: the old direct write below, no record.
+        if MadeiraConfig.flag("MADEIRA_JIT_POOL_AUTO_RECORD") {
+            let add = missing(GameProfile(windowsPath: windowsPath).text, launcher: launcher).map {
+                GetHelpCore.ConfigLine(key: $0.key, value: $0.value, plain: "")
+            }
+            guard !add.isEmpty else {
+                LogStore.shared.log("[jit-pool-auto] \(title): ran out of JIT memory; \(already)")
+                return false
+            }
+            if case .added = GetHelp.apply(add, windowsPath: windowsPath, title: title, source: .autoTune("jit-pool-auto")) {
+                LogStore.shared.log("[jit-pool-auto] \(title): ran out of JIT memory; recorded \(add.map(\.key).joined(separator: ", ")) in its config for the next start")
+                return true
+            }
+            return false
+        }
+        let file = GameProfile(windowsPath: windowsPath)
+        let text = file.text
+        guard let out = added(to: text, launcher: launcher) else {
+            LogStore.shared.log("[jit-pool-auto] \(title): ran out of JIT memory; \(already)")
+            return false
+        }
+        let keys = missing(text, launcher: launcher).map(\.key).joined(separator: ", ")
+        file.text = out
+        guard file.text == out else {
+            LogStore.shared.log("[jit-pool-auto] \(title): could not write its config", level: .error)
+            return false
+        }
+        LogStore.shared.log("[jit-pool-auto] \(title): ran out of JIT memory; added \(keys) to its config for the next start")
+        return true
+    }
+
+    /// The starting screen's words when the pool ran out before the game came up
+    /// (LibraryModel.poolRestartNote). `added`: this start added the lines; otherwise the
+    /// config already had them (or MADEIRA_JIT_POOL_AUTO=0) and a fresh run may still get
+    /// a bigger pool from iPadOS.
+    static var startHeadline: String { L("Not enough memory") }
+    static func startMessage(_ title: String, added: Bool) -> String {
+        added
+            ? String(format: L("%@ ran out of JIT memory, so Madeira gave it bigger memory settings. Tap Close Madeira (the round arrow below), then open Madeira again: %@ starts by itself."), title, title)
+            : String(format: L("%@ ran out of JIT memory. Tap Close Madeira (the round arrow below), then open Madeira again; that often gives more memory, and %@ starts by itself."), title, title)
+    }
+
+    /// The alert after the session.
+    static func message(_ title: String) -> String {
+        "\(title) ran out of JIT memory, so Madeira gave it bigger JIT memory settings. To use them, close Madeira (swipe it away in the app switcher), open it again and start \(title)."
+    }
+}
+
+/// (game-only-probes) Log-only probes written for one game ran in every game, because the
+/// engine reads them as "on unless 0" (Raft's TlsFree walk, Overwatch's heap ring on every
+/// RtlAllocateHeap/RtlFreeHeap, the GDI+ probe in every launcher UI, Halo's block ring).
+/// Before a library launch this exports `0` for each probe whose game this is not; the game
+/// that needs a probe gets nothing exported and keeps the engine's default (on). A line in
+/// madeira.cfg or the game's own config (`env.MADEIRA_TLS_PROBE = 1`) still wins: those are
+/// exported after this. An entry that cannot be told apart (the Desktop, a store's own
+/// program with no app id) keeps every probe on, as before.
+/// `env.MADEIRA_GAME_ONLY_PROBES = 0` turns all of this off. ind-probe is a madeira.cfg key,
+/// not an env name, and the 0.2.181 catalog already says default off, so it is not handled here.
+enum GameOnlyProbes {
+    struct Probe {
+        let key: String
+        let steamIDs: Set<Int>
+        let programs: Set<String>   // lower-case file names
+        let titles: Set<String>     // lower-case, whole title
+        let words: [String]         // lower-case, anywhere in the title or path
+    }
+    static let probes: [Probe] = [
+        // Overwatch 2 (Battle.net starts it; the Steam copy is 2357570).
+        Probe(key: "MADEIRA_EC_EXIT_PROBE", steamIDs: [2357570], programs: ["overwatch.exe", "overwatch launcher.exe"], titles: [], words: ["overwatch", "battle.net"]),
+        Probe(key: "MADEIRA_EC_PTR_ORIGIN", steamIDs: [2357570], programs: ["overwatch.exe", "overwatch launcher.exe"], titles: [], words: ["overwatch", "battle.net"]),
+        // Batman: Arkham Asylum's launcher (BmLauncher.exe).
+        Probe(key: "MADEIRA_GDIP_PROBE", steamIDs: [35140], programs: ["bmlauncher.exe", "shippingpc-bmgame.exe"], titles: [], words: ["arkham asylum"]),
+        // Raft.
+        Probe(key: "MADEIRA_TLS_PROBE", steamIDs: [648800], programs: ["raft.exe"], titles: ["raft"], words: []),
+        // Halo: The Master Chief Collection.
+        Probe(key: "MADEIRA_HALO_EXIT_RING", steamIDs: [976730], programs: ["mcclauncher.exe", "mcc-win64-shipping.exe"], titles: [], words: ["master chief"]),
+    ]
+    /// Store programs: they start other games, so a probe stays on for them when no app id says which game.
+    static let hostPrograms: Set<String> = [
+        "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "galaxyclient.exe", "eadesktop.exe",
+        "ealauncher.exe", "upc.exe", "ubisoftconnect.exe",
+    ]
+    static func programName(_ path: String) -> String {
+        (path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path).lowercased()
+    }
+    /// The keys this app run exported as 0 for the last launch, so the next launch can clear them.
+    private static var exportedOff: Set<String> = []
+
+    static func owns(_ p: Probe, _ entry: LibraryEntry) -> Bool {
+        if let id = entry.steamAppID ?? entry.steamID, p.steamIDs.contains(id) { return true }
+        let programs: Set<String> = [GameOnlyProbes.programName(entry.relativePath), GameOnlyProbes.programName(entry.launchRelativePath)]
+        if !p.programs.isDisjoint(with: programs) { return true }
+        let title = entry.title.lowercased()
+        if p.titles.contains(title) { return true }
+        let hay = title + " " + entry.relativePath.lowercased()
+        return p.words.contains { hay.contains($0) }
+    }
+    /// A game known to be another one? Only then do the probes go off.
+    static func isKnownGame(_ entry: LibraryEntry) -> Bool {
+        if entry.desktop == true { return false }
+        if entry.steamAppID != nil || entry.steamID != nil { return true }
+        return hostPrograms.isDisjoint(with: [GameOnlyProbes.programName(entry.relativePath), GameOnlyProbes.programName(entry.launchRelativePath)])
+    }
+
+    /// Call on the launch worker after the entry's own environment is set, before the session starts.
+    /// `entry` nil (no library game): every probe keeps the engine's default. Returns the keys exported as 0.
+    @discardableResult
+    static func apply(_ entry: LibraryEntry?) -> [String] {
+        for key in exportedOff { unsetenv(key) }   // an earlier launch's 0 must not reach this one
+        exportedOff = []
+        guard let entry, MadeiraConfig.flag("MADEIRA_GAME_ONLY_PROBES"), isKnownGame(entry) else { return [] }
+        var off: [String] = []
+        for p in probes where !owns(p, entry) {
+            setenv(p.key, "0", 1)
+            exportedOff.insert(p.key)
+            off.append(p.key)
+        }
+        let on = probes.filter { owns($0, entry) }.map(\.key)
+        LogStore.shared.log("[game-only-probes] \(entry.title): off for this game: \(off.joined(separator: " ")); kept on: \(on.isEmpty ? "none" : on.joined(separator: " ")) (env.MADEIRA_GAME_ONLY_PROBES = 0 turns this off; a line in madeira.cfg or the game's config still wins)")
+        return off
+    }
+}
+
+/// short-map-notice: the user address map (TASK_VM_INFO.max_address) is shorter than 512 GB although the
+/// extended-virtual-addressing entitlement is there. Sentry, Nov 16 2026: an iPhone19,4 launched with
+/// address-map=[...,0x7180000000) 454GB and 3.3 GB free for every Slay the Spire 2, Tetris Effect, Mina
+/// the Hollower and Hades II start (0 of 33 worked) and with 512GB and 8.1 GB free earlier that day.
+/// Madeira's guest band [0x7000000000, 0x8000000000) is then 6 GB instead of 16 GB. A 63 GB map (iOS 26
+/// without the entitlement) is a different case and is not covered here.
+enum ShortMap {
+    /// The map's size in GB when it is shorter than 512 GB but still past 0x7000000000, else nil.
+    static var gigabytes: UInt64? {
+        var low: UInt64 = 0, high: UInt64 = 0
+        guard jit_task_map_range(&low, &high), high > 0x7000000000, high < 0x8000000000 else { return nil }
+        return high >> 30
+    }
+    static var headline: String { L("Less memory space than usual") }
+    static func message(_ title: String, gigabytes: UInt64) -> String {
+        String(format: L("iOS gave Madeira a smaller memory map for this start (%llu GB instead of 512 GB), and big games like %@ often fail that way. Tap Close Madeira (the round arrow below), restart the iPhone, open Madeira first, then start %@."), gigabytes, title, title)
+    }
+}
+
+/// respawn-guard: the Wine side refused a new copy of a program that had already started
+/// itself again 3 times inside 60 s with each copy closing within 6 s (Fallout: New Vegas
+/// with FalloutNV.exe swapped in for FalloutNVLauncher.exe started itself 32 times until one
+/// copy ran out of memory). At the session's end the player is told; nothing else changes
+/// (a Steam starts choice stays as it is). env.MADEIRA_RESPAWN_GUARD = 0 turns it off.
+enum RespawnGuard {
+    static var enabled: Bool { MadeiraConfig.flag("MADEIRA_RESPAWN_GUARD", fallback: true) }
+
+    static func reset() { madeira_respawn_guard_reset() }
+
+    /// The stopped program's file name, nil when the guard did not act this session.
+    static func stoppedProgram() -> String? {
+        guard enabled else { return nil }
+        var buf = [CChar](repeating: 0, count: 512)
+        guard madeira_respawn_guard_image(&buf, Int32(buf.count)) > 0 else { return nil }
+        let path = String(cString: buf)
+        return path.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map(String.init) ?? path
+    }
+
+    /// The note for the player, nil when the guard did not act.
+    static func finish(_ entry: LibraryEntry?) -> String? {
+        guard let program = stoppedProgram(), let entry else { return nil }
+        LogStore.shared.log("[respawn-guard] \(entry.title): \(program) kept starting itself; stopped")
+        return String(format: L("%@ kept restarting itself (%@), so Madeira stopped it."), entry.title, program)
     }
 }

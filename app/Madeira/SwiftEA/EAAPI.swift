@@ -75,6 +75,8 @@ struct EAOwnedGame: Codable, Identifiable, Hashable, Sendable {
     /// The program the catalog names when the manifest has none.
     var executePath: String?
     var multiplayerID: String?
+    /// Local test build: bought on Steam and linked to the EA account (nil = EA store).
+    var steam: Bool?
     var cover: URL?
     var wide: URL?
 }
@@ -462,10 +464,31 @@ final class EAAPI: @unchecked Sendable {
     /// The account's PC games (base games only, every page), with what the catalog says
     /// about installing and starting each.
     func ownedGames() async throws -> [EAOwnedGame] {
+        // Local test build: also the games bought on Steam and linked to the EA account (the EA
+        // app lists them). STEAM as a storefront value is not verified against EA's schema:
+        // a refused query falls back to the EA store only, as before.
+        // env.MADEIRA_EA_STEAM_LINKED = 0: the EA store only, as before.
+        guard MadeiraConfig.flag("MADEIRA_EA_STEAM_LINKED", fallback: true) else { return try await ownedGames(storefronts: "[EA]") }
+        do {
+            var games = try await ownedGames(storefronts: "[EA, STEAM]")
+            // Which of them came from Steam: the launch names Steam as their entitlement source.
+            if let steamOnly = try? await ownedGames(storefronts: "[STEAM]") {
+                let ids = Set(steamOnly.map(\.id)), slugs = Set(steamOnly.map(\.slug).filter { !$0.isEmpty })
+                for i in games.indices where ids.contains(games[i].id) || slugs.contains(games[i].slug) { games[i].steam = true }
+            }
+            LogStore.shared.log("[ea-library] owned games with the Steam storefront: \(games.count), from Steam: \(games.filter { $0.steam == true }.map(\.id))")
+            return games
+        } catch {
+            LogStore.shared.log("[ea-library] Steam storefront refused (\(error.localizedDescription)); EA store only", level: .error)
+            return try await ownedGames(storefronts: "[EA]")
+        }
+    }
+
+    private func ownedGames(storefronts: String) async throws -> [EAOwnedGame] {
         let query = """
         query MadeiraOwnedGames($next: String, $limit: Int) {
           me {
-            ownedGameProducts(storefronts: [EA], locale: "en", paging: {limit: $limit, next: $next}, productFound: true,
+            ownedGameProducts(storefronts: \(storefronts), locale: "en", paging: {limit: $limit, next: $next}, productFound: true,
                               orderBy: {field: NAME, direction: ASC}, type: [DIGITAL_FULL_GAME, PACKAGED_FULL_GAME],
                               downloadableOnly: false, entitlementEnabled: true, platforms: [PC]) {
               next
@@ -475,7 +498,7 @@ final class EAAPI: @unchecked Sendable {
                   id name downloadable gameSlug
                   trialDetails { trialType }
                   baseItem(availabilities: [VISIBLE]) { title id baseGameSlug gameType }
-                  gameProductUser(storefronts: [EA]) { status gameProductUserTrial { trialTimeRemainingSeconds } }
+                  gameProductUser(storefronts: \(storefronts)) { status gameProductUserTrial { trialTimeRemainingSeconds } }
                 }
               }
             }

@@ -177,6 +177,11 @@ class SteamSession {
         try await licenseListBox.value(timeout: timeout)
     }
 
+    /// Packages a free-license request just granted join the license list at once.
+    func addGrantedLicenses(_ packageIDs: [UInt32]) {
+        licenseListBox.add(packageIDs)
+    }
+
     /// Reset the idle disconnect timer — called after each activity
     private func resetIdleTimer() {
         idleDisconnectTask?.cancel()
@@ -446,6 +451,44 @@ class SteamSession {
 
     // MARK: - Message Sending
 
+    /// (steam-job-replies) Jobs Steam said it still works on (JobHeartbeat) since their time limit last began.
+    private var jobBeats: Set<UInt64> = []
+
+    /// `env.MADEIRA_STEAM_JOB_REPLIES = 0`: any message that names a waiting request is taken as
+    /// its answer, and a Steam Cloud answer is read whatever result Steam gave it, as before.
+    static var readsJobStatus: Bool { MadeiraConfig.flag("MADEIRA_STEAM_JOB_REPLIES") }
+
+    /// What Steam says about a request that is not its answer: it is still working on it
+    /// (JobHeartbeat, 123) or will not answer it (DestJobFailed, 113). Both name the request
+    /// as an answer does. True: the message is dealt with.
+    private func handleJobStatus(_ message: SteamMessageCodec.IncomingMessage) -> Bool {
+        let job = message.header.jobidTarget
+        switch message.rawEMsg {
+        case 123:
+            if pendingJobs[job] != nil || pendingPICSJobs[job] != nil { jobBeats.insert(job) }
+            return true
+        case 113:
+            if let continuation = pendingJobs.removeValue(forKey: job) {
+                SteamLog.event("[steam-job] Steam could not run a request")
+                continuation.resume(throwing: SteamError.requestFailed)
+            } else if let acc = pendingPICSJobs.removeValue(forKey: job) {
+                SteamLog.event("[steam-job] Steam could not run an app info request")
+                acc.continuation.resume(throwing: SteamError.requestFailed)
+            }
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// A request's time limit. A JobHeartbeat for it starts the limit again, at most three times.
+    private func waitForTimeLimit(job: UInt64, _ timeout: TimeInterval) async {
+        for _ in 0..<4 {
+            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            guard jobBeats.remove(job) != nil else { return }
+        }
+    }
+
     /// Get a unique job ID for request/response correlation
     func nextJobID() -> UInt64 {
         jobIDCounter += 1
@@ -485,7 +528,7 @@ class SteamSession {
 
             // Timeout
             Task {
-                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                await self.waitForTimeLimit(job: jobID, timeout)
                 if let cont = pendingJobs.removeValue(forKey: jobID) {
                     cont.resume(throwing: SteamError.connectionTimeout)
                 }
@@ -526,7 +569,7 @@ class SteamSession {
 
             // Timeout — return partial results if any arrived, otherwise error
             Task {
-                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                await self.waitForTimeLimit(job: jobID, timeout)
                 if let acc = pendingPICSJobs.removeValue(forKey: jobID) {
                     if acc.messages.isEmpty {
                         acc.continuation.resume(throwing: SteamError.connectionTimeout)
@@ -585,7 +628,7 @@ class SteamSession {
 
             // Timeout
             Task {
-                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                await self.waitForTimeLimit(job: jobID, timeout)
                 if let cont = pendingJobs.removeValue(forKey: jobID) {
                     cont.resume(throwing: SteamError.connectionTimeout)
                 }
@@ -668,6 +711,8 @@ class SteamSession {
             handleMultiMessage(message)
             return
         }
+
+        if Self.readsJobStatus, handleJobStatus(message) { return }
 
         // Accumulate multi-part PICSProductInfoResponse messages.
         // Steam sends several responses per request; pendingResponseCount counts down to 0.

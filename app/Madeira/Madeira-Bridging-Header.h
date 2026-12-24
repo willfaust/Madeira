@@ -12,6 +12,8 @@
 #import "SwiftSteam/lzma_shim.h"
 // itch.io .7z downloads (ItchArchive.swift): a streaming 7z reader over liblzma and zlib.
 #import "SwiftItch/itch_7z.h"
+// wcp-import: .wcp (xz tar) unpack and DLL kind (SwiftWCP/wcp_untar.c).
+#import "SwiftWCP/wcp_untar.h"
 // On-device remote pairing for Built-in StikJIT (build/rppairing-ios, JITPairing.swift).
 #import "MadeiraRPPairing.h"
 // madeira-bcd: the bundled prefix template, read by the Dock's Reset (DockReset.swift).
@@ -20,6 +22,13 @@
 
 // Wine file-based logging (server_ios.c)
 void wine_log_set_file(const char *path);
+
+// (game-child-exit) The child-process table as text (build/ntdll-unix/process_ios.c): one line per
+// process, tab-separated; LogTrail.gameChildEnd reads the ended ones for the [game-end] line.
+int madeira_child_report(char *buf, int len);
+// respawn-guard (process_ios.c): the image a self-respawn loop was stopped for this session, "" when none.
+int madeira_respawn_guard_image(char *buf, int len);
+void madeira_respawn_guard_reset(void);
 
 // UI log callback (wine_log_ios.c) — forwards C logs to Swift UI
 typedef void (*wine_ui_log_callback_t)(const char *message);
@@ -40,6 +49,7 @@ void madeira_bg_cpu_stats(double *cpu_s, double *wall_s, double *held_s);
 // Metal command buffers off the main thread wait while Madeira is inactive
 // (Winios/MetalBackgroundGate.m). Returns the number of classes wrapped.
 int madeira_metal_gate_install(void);
+void madeira_metal_gate_skip_system(int on);
 
 // DXMT present counter (winemetal_unix.c) — for SwiftUI FPS overlay
 #include <stdint.h>
@@ -57,14 +67,24 @@ void madeira_gpu_meter_enable(int on);
 /// MB served from the donor pool, the pool's registered size, takes the guard refused.
 void madeira_swap_overlay_stats(unsigned long long *file_mb, unsigned long long *donor_mb, unsigned long long *donor_pool_mb,
                                 unsigned long long *donor_guarded);
+/// swap-disk-overlay: MB the swap file really occupies on storage (st_blocks), 0 with the tier off (virtual_ios.c).
+unsigned long long madeira_swap_disk_mb(void);
 double madeira_gpu_meter_busy_seconds(void);
 uint64_t madeira_gpu_meter_cmdbufs(void);
+// (gpu-meter-vk) The same figure for every way a game draws: DXMT and Direct3D 12 (winemetal's meter above), or
+// MoltenVK and KosmicKrisp (Winios/MetalBackgroundGate.m). Main thread; read the seconds first, then the count.
+void madeira_gpu_total_enable(int on);
+double madeira_gpu_total_busy_seconds(void);
+uint64_t madeira_gpu_total_cmdbufs(void);
 // ml1098: ask the D3D12 runtime to capture the next N frames (winemetal_unix.c)
 void madeira_capture_request(int frames);
 // ml1133: ECO switch (ntdll unix sync.c). 1 = every guest thread drops to a
 // low QoS class (efficiency cores, lower clocks) to save the SoC burst budget.
 void madeira_set_eco(int on);
 int madeira_get_eco(void);
+// (heat-hold) Seconds iOS has kept the fast cores back under load: withheld, or pinned at their lowest clock
+// (server_ios.c, from the [xp] sampler). 0 when it does not, or when the sampler is off.
+int madeira_cpu_clamped_seconds(void);
 // ml1136: live GPU encoder-sync mode (winemetal_unix.c): 1, 5, 6; 7 = mode 0 (no fences).
 // The D3D12 runtime applies it at the next Present, for lists that start after that.
 void madeira_set_fence_mode(int mode);
@@ -111,3 +131,7 @@ int madeira_d3d12_canary_run_log(const char *fixture_dir, const char *dylib_path
  * what was applied, for the [hwinput] log. */
 void madeira_phone_pointer_setup(void);
 const char *madeira_phone_pointer_status(void);
+
+/* DonorPool.m: donated regions mapped together for Wine Linux's swap tier (LKD_SWAP_DONOR).
+ * Returns the bytes mapped at *base, or 0. Blocks up to ~15 s. */
+unsigned long long ObeliskLinuxDonorStart(long megabytes, unsigned long long *base);

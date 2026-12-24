@@ -55,6 +55,9 @@ struct SteamAppInfo {
     /// The branch an install takes (SteamBranch, Game details › Steam ›
     /// Version): "public" unless the player picked a beta.
     var branch = SteamAppInfo.publicBranch
+    /// `depots.hasdepotsindlc "1"`: some DLC of this app keep their files in
+    /// their own product info, not in this app's depots (addDepotsInDLC).
+    var hasDepotsInDLC = false
 
     static let publicBranch = "public"
 
@@ -84,6 +87,10 @@ struct SteamAppInfo {
         var recursive: Bool
         /// Lower-cased platform names the entry is limited to; empty = all.
         var platforms: [String]
+        /// `siblings`: extensions Steam also syncs next to each matched file
+        /// (Portal: "tga", Quake 4: "txt;tga"); quick.sav with "tga" brings quick.tga.
+        /// Idea from GameNative 4f7f4c49d (GPL-3, ideas only, code written here).
+        var siblings: [String] = []
     }
 
     /// One `ufs.rootoverrides` entry: on `os`, files the cloud lists under
@@ -149,6 +156,12 @@ struct SteamAppInfo {
         /// `depotfromapp`: the depot belongs to another app, and Valve's client
         /// installs it as that app ("required app N").
         var fromApp: UInt32? = nil
+        /// The DLC app whose own product info lists this depot (the game has
+        /// `depots.hasdepotsindlc`: Cyberpunk 2077's Phantom Liberty). Its key,
+        /// manifest code and content-server authorization are asked for under
+        /// that app; the install record still names it under the game, with
+        /// its `dlcappid`, as Valve's client writes it. Nil for the app's own depots.
+        var ownerApp: UInt32? = nil
 
         /// Check if depot is for the specified OS
         func supports(os: String) -> Bool {
@@ -304,6 +317,30 @@ struct SteamAppInfo {
         return installDepots(os: os, arch: arch, language: language, ownedDLC: own).filter { $0.dlcAppID == dlcID }
     }
 
+    /// Adds the depots a DLC keeps in its own product info to this app's, as
+    /// Valve's client does for a game with `depots.hasdepotsindlc` (Cyberpunk
+    /// 2077's Phantom Liberty, 2138330): each one names the DLC (`dlcappid`,
+    /// so installDepots takes it only when owned and not turned off) and its
+    /// owner app (`ownerApp`, for the key and manifest requests). A depot this
+    /// app already lists, a shared redistributable and a depot taken from
+    /// another app (`depotfromapp`, usually this game's own) are left out.
+    /// Metadata only: Steam still decides access when the key is asked for.
+    /// Returns how many depots were added.
+    @discardableResult
+    mutating func addDepotsInDLC(_ dlc: SteamAppInfo) -> Int {
+        guard dlc.appID != appID else { return 0 }
+        var known = Set(depots.map(\.depotID))
+        var added = 0
+        for var depot in dlc.depots.sorted(by: { $0.depotID < $1.depotID }).prefix(256)
+        where !depot.isSharedInstall && depot.fromApp == nil && depot.depotID != appID && known.insert(depot.depotID).inserted {
+            if depot.dlcAppID == nil || depot.dlcAppID == appID { depot.dlcAppID = dlc.appID }
+            depot.ownerApp = dlc.appID
+            depots.append(depot)
+            added += 1
+        }
+        return added
+    }
+
     /// The DLC this app knows: the ones it lists and the ones its depots name,
     /// without itself; at most 1024.
     var knownDLC: [UInt32] {
@@ -417,6 +454,7 @@ struct SteamAppInfo {
         // Depots section
         if let depots = appInfo["depots"] as? [String: Any] {
             info.depots = parseDepots(depots, appID: appID)
+            info.hasDepotsInDLC = (depots["hasdepotsindlc"] as? String) == "1"
 
             // Build ID
             if let branches = depots["branches"] as? [String: Any],
@@ -448,7 +486,10 @@ struct SteamAppInfo {
                 info.saveFiles.append(SaveFile(root: text(entry["root"]), path: text(entry["path"]),
                                                pattern: text(entry["pattern"]),
                                                recursive: (entry["recursive"] as? String) == "1",
-                                               platforms: platforms.sorted()))
+                                               platforms: platforms.sorted(),
+                                               // Steam splits this list on spaces, commas and semicolons.
+                                               siblings: text(entry["siblings"]).split(whereSeparator: { " ,;".contains($0) })
+                                                   .map(String.init).prefix(8).map { $0 }))
             }
             for entry in entries(ufs["rootoverrides"]) {
                 info.rootOverrides.append(RootOverride(root: text(entry["root"]), os: text(entry["os"]),
@@ -763,16 +804,32 @@ enum SteamBranch {
     private static let codesKey = "steam-beta-codes"
     private static let unlockedKey = "steam-beta-unlocked"
 
-    /// The branch the game's downloads take.
+    /// madeira steam-branch-default (camhawk): the Steam branch a game installs
+    /// on when the player has not picked one, for games whose public build does
+    /// not run here but an older branch does. Only branches Steam lists without
+    /// a password. RimWorld 1.7 (Dec 3 2026) moved to a .NET/Vulkan engine that
+    /// dies at start; its "version-1.6" branch ("Latest 1.6 version") still runs.
+    /// Off line: env.MADEIRA_STEAM_BRANCH_DEFAULT = 0 (default off until tested).
+    static let gameDefaults: [Int: String] = [294100: "version-1.6"]
+
+    static func defaultBranch(_ appID: Int) -> String? {
+        guard MadeiraConfig.flag("MADEIRA_STEAM_BRANCH_DEFAULT", fallback: false) else { return nil }
+        return gameDefaults[appID].flatMap { SteamAppInfo.validBranchName($0) ? $0 : nil }
+    }
+
+    /// The branch the game's downloads take: the player's pick (an explicit
+    /// "public" included), else the game's default above, else public.
     static func chosen(_ appID: Int) -> String {
         let value = (UserDefaults.standard.dictionary(forKey: chosenKey) as? [String: String])?[String(appID)]
-        return value.flatMap { SteamAppInfo.validBranchName($0) ? $0 : nil } ?? SteamAppInfo.publicBranch
+        if let picked = value.flatMap({ SteamAppInfo.validBranchName($0) ? $0 : nil }) { return picked }
+        return defaultBranch(appID) ?? SteamAppInfo.publicBranch
     }
 
     static func choose(_ branch: String, for appID: Int) {
         guard SteamAppInfo.validBranchName(branch) else { return }
         var all = UserDefaults.standard.dictionary(forKey: chosenKey) as? [String: String] ?? [:]
-        all[String(appID)] = branch == SteamAppInfo.publicBranch ? nil : branch
+        // With a game default, "public" is kept as a pick so it wins over the default.
+        all[String(appID)] = branch == SteamAppInfo.publicBranch && defaultBranch(appID) == nil ? nil : branch
         UserDefaults.standard.set(all, forKey: chosenKey)
         SteamLog.event("[steam-branch] app=\(appID) choice=\(branch)")
     }

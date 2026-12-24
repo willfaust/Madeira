@@ -497,6 +497,12 @@ struct DeveloperPortal {
     /// `env.MADEIRA_SIGNING_REFRESH = 1` brings all of it back.
     nonisolated static var enabled: Bool { MadeiraConfig.flag("MADEIRA_SIGNING_REFRESH", fallback: false) }
 
+    /// (signing-expiry-warning) With the refresh off, Madeira still says when its weekly signing is
+    /// about to run out: a "Signing" row in Settings and, from `offerDays` before, one alert a day
+    /// over the library that tells the player to refresh it where they installed it. It never signs
+    /// in and never asks Apple for anything. `env.MADEIRA_SIGNING_WARNING = 0` hides both.
+    nonisolated static var warningEnabled: Bool { MadeiraConfig.flag("MADEIRA_SIGNING_WARNING") }
+
     /// Madeira refreshes by itself from this many days before the signing runs out, and
     /// offers it from `offerDays`.
     static let automaticDays = 5
@@ -525,6 +531,8 @@ struct DeveloperPortal {
         /// The signing is about to run out and Madeira could not refresh it by itself.
         case expiring
         case failed(String)
+        /// (signing-expiry-warning) The refresh is off: refresh it in the app that installed it.
+        case reminder
     }
 
     /// When this copy stops opening; nil when its signing does not run out weekly, or
@@ -614,6 +622,30 @@ struct DeveloperPortal {
         let rested = Date().timeIntervalSince1970 - UserDefaults.standard.double(forKey: Self.attemptedKey) > 6 * 3600
         if days <= Self.automaticDays, !signInRefused, rested, refresh(automatic: true) { return }
         offerIfDue()
+    }
+
+    /// (signing-expiry-warning) The library is on screen and the refresh is off: from `offerDays`
+    /// before the weekly signing runs out, once a day, say so. Uses the same once-a-day key as the offer.
+    func warnIfDue() {
+        guard !Self.enabled, Self.warningEnabled else { return }
+        update()
+        guard let days = daysLeft, days <= Self.offerDays, prompt == nil, !signingIn,
+              !OnboardingModel.shared.presented else { return }
+        let today = Int(Date().timeIntervalSince1970 / 86400)
+        guard UserDefaults.standard.integer(forKey: Self.offeredKey) != today else { return }
+        UserDefaults.standard.set(today, forKey: Self.offeredKey)
+        LogStore.shared.log("[signing] expiry reminder shown days-left=\(days)")
+        prompt = .reminder
+    }
+
+    /// (signing-expiry-warning) The Settings row's value: "Expires in 5 days", "Expires tomorrow".
+    var expiryText: String {
+        switch daysLeft {
+        case nil: return L("Doesn't expire soon")
+        case 0: return L("Expires today")
+        case 1: return L("Expires tomorrow")
+        case let days?: return String(format: L("Expires in %@ days"), String(days))
+        }
     }
 
     private func offerIfDue() {
@@ -792,6 +824,7 @@ struct SigningSettingsSection: View {
                     } label: {
                         Label(signing.account == nil ? "Sign in with Apple ID…" : "Sign in again…", systemImage: "person.crop.circle")
                     }
+                    .padRow("sign-apple-id") { signing.signingIn = true }
                 }
                 if let appleID = signing.account?.appleID {
                     LabeledContent("Apple ID", value: appleID)
@@ -808,9 +841,13 @@ struct SigningSettingsSection: View {
                         }
                     }
                     .disabled(signing.working || signing.signInRefused || !signing.weekly)
+                    .padRow("sign-refresh", when: !(signing.working || signing.signInRefused || !signing.weekly)) { signing.refresh() }
                     if case .failed(let message) = signing.status {
                         Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                        if signing.deviceUnreachable { Button(LocalDevVPN.actionTitle) { LocalDevVPN.open() } }
+                        if signing.deviceUnreachable {
+                            Button(LocalDevVPN.actionTitle) { LocalDevVPN.open() }.padRow("sign-vpn") { LocalDevVPN.open() }
+                        }
+
                     } else if signing.status == .refreshed {
                         Label("Refreshed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     }
@@ -838,6 +875,9 @@ struct SigningRefreshOffer: ViewModifier {
 
     private var message: String {
         if case .failed(let why) = signing.prompt { return why }
+        if signing.prompt == .reminder {
+            return L("Refresh Madeira in the app you installed it with (SideStore, AltStore or your signer) before then. If it runs out, Madeira won't open until you refresh it.")
+        }
         if signing.signInRefused { return SigningRefresh.signInRefusedMessage }
         return LoopbackProbe.vpnInterfaceUp
             ? "Madeira can renew it for another \(SigningProfile.week) days."
@@ -856,12 +896,14 @@ struct SigningRefreshOffer: ViewModifier {
     func body(content: Content) -> some View {
         // Switched off (SigningRefresh.enabled), nothing starts a refresh or sets a prompt.
         content
-            .onAppear { if SigningRefresh.enabled { signing.libraryAppeared() } }
+            .onAppear { if SigningRefresh.enabled { signing.libraryAppeared() } else { signing.warnIfDue() } }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-                if SigningRefresh.enabled { signing.libraryAppeared() }
+                if SigningRefresh.enabled { signing.libraryAppeared() } else { signing.warnIfDue() }
             }
             .alert(title, isPresented: Binding(get: { signing.prompt != nil }, set: { if !$0 { signing.prompt = nil } })) {
-                if needsSignIn {
+                if signing.prompt == .reminder {
+                    // Only OK: nothing in Madeira renews it while the refresh is off.
+                } else if needsSignIn {
                     Button("Sign In…") { signing.signingIn = true }
                 } else if needsLocalDevVPN {
                     Button(LocalDevVPN.actionTitle) { LocalDevVPN.open() }
