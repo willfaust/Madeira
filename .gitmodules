@@ -1,16 +1,16 @@
 [submodule "FEX"]
 	path = FEX
 	url = https://github.com/camhoc/FEX.git
-	branch = madeira-0.3.4
+	branch = madeira-0.3.6
 [submodule "wine"]
 	path = wine
 	url = https://github.com/camhoc/wine.git
-	branch = madeira-0.3.4
+	branch = madeira-0.3.6
 [submodule "dxmt"]
 	path = dxmt
 	url = https://github.com/camhoc/dxmt.git
-	branch = madeira-0.3.4
+	branch = madeira-0.3.6
 [submodule "madeira-dock"]
 	path = madeira-dock
 	url = https://github.com/camhoc/madeira-dock.git
-	branch = madeira-0.3.4
+	branch = madeira-0.3.6
