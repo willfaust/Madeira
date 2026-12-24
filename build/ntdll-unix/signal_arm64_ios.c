@@ -19143,6 +19143,7 @@ void init_syscall_frame( LPTHREAD_START_ROUTINE entry, void *arg, TEB *teb )
         /* M8: Ask the debugger to write TEB data to page 0 via BRK #0xf00d cmd 3.
          * The debugger may have kernel privileges that the app doesn't.
          * Uses GDB M (memory write) command to write TEB data at address 0. */
+#if !TARGET_OS_SIMULATOR
         if (!mapped) {
             ERR("page0: trying debugger (BRK #0xf00d, x16=3)...\n");
             register uintptr_t x0_val __asm__("x0") = (uintptr_t)teb;
@@ -19167,6 +19168,7 @@ void init_syscall_frame( LPTHREAD_START_ROUTINE entry, void *arg, TEB *teb )
                 if (peb0 == peb_real) mapped = 8;
             }
         }
+#endif
 
         if (!mapped) {
             ERR("ALL page0 mapping approaches FAILED (including debugger) — relying on Mach handler only\n");

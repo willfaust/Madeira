@@ -110,10 +110,10 @@ static const struct module_table *get_module_table( const NPI_MODULEID *id, UINT
  * sizes, rows or only the count) within MADEIRA_NSI_CACHE_MS of the last
  * successful one is answered from that result with the provider's own
  * semantics: every row and the count, or STATUS_BUFFER_OVERFLOW with the
- * count untouched when the caller's buffer is too small. Eight tables of at
+ * count untouched when the caller's buffer is too small. Up to 32 tables, at
  * most 1 MB each; a failed read is never kept. Row and field reads (unix
  * calls 1 and 2) always go to the provider. */
-#define IOS_NSI_CACHE_SLOTS 8
+#define IOS_NSI_CACHE_SLOTS 32
 #define IOS_NSI_CACHE_MAX_BYTES (1u << 20)
 
 struct ios_nsi_cache_slot

@@ -11,6 +11,7 @@ final class LogTail {
     private var pollTimer: DispatchSourceTimer?
     private let queue = DispatchQueue(label: "com.madeira.logtail", qos: .utility)
     private var lineBuffer = Data()
+    private var readBuffer = [UInt8](repeating: 0, count: 64 * 1024)
     private var lastSize: off_t = 0
     private var displayPaused = false
     /// Poll ticks since the last read while the display is paused.
@@ -137,26 +138,30 @@ final class LogTail {
 
     private func readAvailable() {
         guard fd >= 0 else { return }
-        var buf = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
-            let n = buf.withUnsafeMutableBytes { ptr in
+            let n = readBuffer.withUnsafeMutableBytes { ptr in
                 read(fd, ptr.baseAddress, ptr.count)
             }
             if n <= 0 { break }
-            lineBuffer.append(contentsOf: buf[0..<n])
+            lineBuffer.append(contentsOf: readBuffer[0..<n])
             flushLines()
         }
     }
 
     private func flushLines() {
-        while let nlIdx = lineBuffer.firstIndex(of: 0x0A) {
-            let lineData = lineBuffer.prefix(nlIdx)
-            lineBuffer.removeSubrange(0...nlIdx)
-            if let line = String(data: Data(lineData), encoding: .utf8),
+        var start = lineBuffer.startIndex
+        while start < lineBuffer.endIndex, let nlIdx = lineBuffer[start...].withUnsafeBytes({ raw -> Int? in
+            guard raw.count > 0, let base = raw.baseAddress,
+                  let hit = memchr(base, 0x0A, raw.count) else { return nil }
+            return start + base.distance(to: UnsafeRawPointer(hit))
+        }) {
+            if nlIdx > start, let line = String(data: lineBuffer[start..<nlIdx], encoding: .utf8),
                !line.isEmpty {
                 onLine(line)
             }
+            start = nlIdx + 1
         }
+        if start > lineBuffer.startIndex { lineBuffer.removeSubrange(lineBuffer.startIndex..<start) }
         // Don't let the buffer grow unbounded if a single "line" is huge
         if lineBuffer.count > 1024 * 1024 {
             lineBuffer.removeAll(keepingCapacity: true)
