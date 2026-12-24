@@ -419,7 +419,7 @@ press = function(button, 'private func press(_ down: Bool) {')
 # minimum hold moved into releaseAfterMinimumHold, which the lift and a stopped rapid fire share.
 assert 'releaseHeldNow()' in press.split('case .key, .mouseLeft', 1)[1].split('case .keyboardToggle', 1)[0].rsplit('if down {', 1)[1].split('return', 1)[0], 'a new press releases a held-back one first'
 assert 'releaseAfterMinimumHold()' in press, 'the lift keeps the minimum hold'
-after = function(button, 'private func releaseAfterMinimumHold() {')
+after = function(button, 'private func releaseAfterMinimumHold(_ minimum: Double = TouchControlButton.minimumHold) {')
 assert 'guard left > 0 else { sendAll(down: false); return }' in after, 'a long press releases at once'
 assert 'guard holdToken == token, let action = heldAction else { return }' in after, 'a stale delayed release does nothing'
 start = function(button, 'private func startRapid(_ rate: Double) {')

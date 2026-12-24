@@ -18,7 +18,7 @@ def func(sig):
     return swift[start:swift.index('\n    }\n', start) + 7]
 
 
-assert 'environment["MADEIRA_POOL_TOPUP"] == "1"' in swift, 'off unless the value is 1'
+assert 'environment["MADEIRA_POOL_TOPUP"]) == "1"' in swift, 'off unless the value is 1'
 assert 'let topup = poolTopupOn && !contiguousOnly' in swift, 'never for a Wine Linux session'
 row = cat.split('"env.MADEIRA_POOL_TOPUP": (')[1].split('\n')[0]
 assert 'steam:' in row and 'steam:1091500' not in row, 'per game; Cyberpunk 2077 has its own pool-low'
@@ -44,6 +44,7 @@ final class LogStore { enum Level { case info, error, success }
     static let shared = LogStore(); var lines: [String] = []
     func log(_ s: String, level: Level = .info) { lines.append(s) } }
 enum MadeiraConfig { static var cfg: [String: String] = [:]
+    static func early(_ n: String, old: String?) -> String? { old }   // (early-config-lines) the real one: check-early-config-lines.py
     static func gameValue(_ k: String) -> String? { cfg[k] }
     static func get(_ k: String) -> String? { nil } }
 enum Map {

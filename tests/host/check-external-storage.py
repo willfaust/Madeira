@@ -159,6 +159,17 @@ try fm.removeItem(at: apps.appendingPathComponent("downloading"))
 try SteamInstallFiles.delete(appID: 9000, folderName: "Game", steamApps: apps)
 check(!fm.fileExists(atPath: manifest.path) && !fm.fileExists(atPath: apps.appendingPathComponent("common/Game").path),
       "successful uninstall removes payload and record")
+// (steam-shared-folder) another game's record names the same folder, in another spelling
+func acf(_ id: Int, _ dir: String) { try! Data("\"AppState\"\n{\n\t\"appid\"\t\"\(id)\"\n\t\"installdir\"\t\"\(dir)\"\n}\n".utf8).write(to: apps.appendingPathComponent("appmanifest_\(id).acf")) }
+func sharedGame() { acf(9000, "Game"); acf(9100, "GAME"); acf(9200, "Other"); try! FileManager.default.createDirectory(at: apps.appendingPathComponent("common/Game"), withIntermediateDirectories: true)
+    try! Data("s".utf8).write(to: apps.appendingPathComponent("common/Game/save.dat")) }
+func there(_ p: String) -> Bool { FileManager.default.fileExists(atPath: apps.appendingPathComponent(p).path) }
+sharedGame(); try SteamInstallFiles.delete(appID: 9000, folderName: "Game", steamApps: apps)
+check(there("common/Game/save.dat") && !there("appmanifest_9000.acf") && there("appmanifest_9100.acf"), "uninstall keeps a folder another game uses")
+try SteamInstallFiles.delete(appID: 9100, folderName: "Game", steamApps: apps)
+check(!there("common/Game") && there("appmanifest_9200.acf"), "the last game of a folder takes it along")
+sharedGame(); try SteamInstallFiles.delete(appID: 9000, folderName: "Game", steamApps: apps, keepShared: false)
+check(!there("common/Game"), "off: the folder goes, as before")
 rejects("uninstall rejects an unavailable library") { try SteamInstallFiles.delete(appID: 9000, folderName: "Game", steamApps: tmp.appendingPathComponent("offline")) }
 rejects("uninstall rejects a folder traversal") { try SteamInstallFiles.delete(appID: 9000, folderName: "../other", steamApps: apps) }
 exit(failures == 0 ? 0 : 1)

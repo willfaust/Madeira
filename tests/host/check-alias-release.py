@@ -62,7 +62,11 @@ def function(source, signature):
 enabled = function(src, 'static int ios_alias_release_enabled(void)')
 release = function(src, 'static void ios_alias_release_view( const void *base, size_t size )')
 foreign = function(src, 'static int ios_pool_foreign_overlap( uintptr_t rw_start, size_t size )')
-split = function(src, 'static const char *ios_decommit_alias_split( char *base, size_t size,')
+# decommit-guard: the plain parts go through ios_decommit_zero_part; every guest page counts as committed here
+split = ('static int ios_decommit_guard_on(void) { return 1; }\n'
+         'static size_t ios_decommit_zero_committed( char *a, char *b ) { memset( a, 0, b - a ); return b - a; }\n'
+         + function(src, 'static void ios_decommit_zero_part( char *start, char *end )')
+         + function(src, 'static const char *ios_decommit_alias_split( char *base, size_t size,'))
 check("the switch is read once in virtual_ios.c", src.count('getenv( "MADEIRA_ALIAS_RELEASE" )') == 1)
 
 cc = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")

@@ -68,7 +68,7 @@ check("a replay starts and ends with nothing known (encoder handles are reused a
 draw = src[src.index("static void exec_draw(struct mad_exec *e, const struct mad_cmd *c) {"):]
 draw = draw[:draw.index("\n}\n")]
 need = [
-    "tess_go:\n    dd = mad_dd_begin(e->renc);",
+    "    }\n    dd = mad_dd_begin(e->renc);",   # after d3d12-empty-scissor's early return: a dropped draw notes nothing
     "    if (dd && (tv || gsemu)) dd = NULL;",
     "    if (dd && !mad_dd_pso(dd, c_pso.pso)) c_pso.type = WMTRenderCommandNop;",
     "        if (!dd || mad_dd_vp(dd, &c_vp.viewport)) MAD_APPEND(&c_vp);",

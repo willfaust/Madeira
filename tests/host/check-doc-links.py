@@ -19,7 +19,10 @@ link_pat = re.compile(r'\[([^\]]+)\]\(([^)]+)\)')
 # Only check tracked Madeira files to avoid submodule directories (FEX/, etc.)
 res = subprocess.run(['git', 'ls-files', '*.md'], cwd=root, capture_output=True, text=True)
 if res.returncode == 0 and res.stdout.strip():
-    md_files = sorted([root / p for p in res.stdout.splitlines() if p.strip()])
+    # FEX/ and dxmt/ are other projects' trees. In a source zip they are plain folders, so git lists
+    # their files too; their docs link to files those projects keep elsewhere.
+    md_files = sorted([root / p for p in res.stdout.splitlines()
+                       if p.strip() and not p.startswith(('FEX/', 'dxmt/'))])
 else:
     md_files = sorted(root.glob('docs/*.md')) + [root / 'README.md', root / 'CONTRIBUTING.md']
 

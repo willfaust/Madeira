@@ -356,6 +356,26 @@ static void gate_and_cmdline( void )
             child_extra_args( NULL, g, l1 ) || child_extra_args( "", g, l1 ) ||
             child_extra_args( "GTA5_Enhanced.ex -a", g, l1 )) FAIL("child args mismatch\n");
     }
+    {   /* child-args-quoted: a program name with spaces */
+        int l1, l2;
+        WCHAR *b = w( "\\??\\C:\\x\\Buckshot Roulette.exe", &l1 ), *g = w( "C:\\x\\game.exe", &l2 );
+        const char *e = child_extra_args( "\"Buckshot Roulette.exe\" --rendering-driver opengl3", b, l1 );
+        if (!e || strcmp( e, "--rendering-driver opengl3" )) FAIL("quoted child args\n");
+        e = child_extra_args( " \"game.exe\"-a \"b c\"", g, l2 );
+        if (!e || strcmp( e, "-a \"b c\"" )) FAIL("quoted child args, no space after the name\n");
+        if (child_extra_args( "Buckshot Roulette.exe --x", b, l1 ) || child_extra_args( "\"Buckshot Roulette.exe --x", b, l1 ) ||
+            child_extra_args( "\"Buckshot Roulette.exe\"", b, l1 ) || child_extra_args( "\"Buckshot Roulette.exe\"  ", b, l1 ) ||
+            child_extra_args( "\"", b, l1 ) || child_extra_args( "\"\" -a", b, l1 ) ||
+            child_extra_args( "\"Buckshot Roulette.exe\" -a", g, l2 )) FAIL("quoted child args mismatch\n");
+        if (child_extra_args( "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.exe\" -a", b, l1 ))
+            FAIL("over-long quoted name\n");
+        setenv( "MADEIRA_CHILD_ARGS_QUOTED", "0", 1 );
+        if (child_extra_args( "\"Buckshot Roulette.exe\" -a", b, l1 )) FAIL("MADEIRA_CHILD_ARGS_QUOTED=0 still takes quotes\n");
+        e = child_extra_args( "game.exe -a", g, l2 );
+        if (!e || strcmp( e, "-a" )) FAIL("MADEIRA_CHILD_ARGS_QUOTED=0 changed a plain name\n");
+        unsetenv( "MADEIRA_CHILD_ARGS_QUOTED" );
+    }
+    printf("PASS: a program name with spaces is taken in double quotes, unless MADEIRA_CHILD_ARGS_QUOTED=0\n");
     printf("PASS: env.MADEIRA_CHILD_ARGS appends only to the named image, only when it has arguments\n");
 
     expect( rewrite( cl, 1, NULL, &how ),

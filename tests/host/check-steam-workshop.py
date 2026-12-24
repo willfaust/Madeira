@@ -38,6 +38,8 @@ project = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='u
 doc = (root / 'docs/STEAM_WORKSHOP.md').read_text(encoding='utf-8')
 
 # Source checks.
+check('SteamSignIn.flag("MADEIRA_WORKSHOP_KEEP_OLD", default: true)' in model and 'try update.commit {' in model and
+      'try update.recover()' in model and 'SteamWorkshopRecord.updateFolder(' in model, 'an update keeps the old version, with an off switch')
 for name in ['SteamWorkshop.swift', 'SteamWorkshopFiles.swift']:
     check(project.count(f'/* {name} in Sources */') == 2 and project.count(f'/* {name} */') >= 2, f'{name} is in the app target')
 for method in ['PublishedFile.GetUserFiles#1', 'PublishedFile.QueryFiles#1', 'PublishedFile.GetDetails#1',
@@ -225,6 +227,40 @@ func fields(_ data: Data) throws -> [UInt32: [ProtoWireType]] {
         let complete = try String(contentsOf: url, encoding: .utf8)
         require(complete.contains("\t\"NeedsDownload\"\t\t\"0\""), "with everything installed nothing needs downloading")
         require(SteamWorkshopRecord.parse(Data("garbage {".utf8), appID: 1).entries.isEmpty, "an unreadable record reads as empty")
+
+        // An update keeps the old version until the new one is complete.
+        let fm = FileManager.default
+        func contents(_ url: URL) -> String? { try? String(contentsOf: url, encoding: .utf8) }
+        func put(_ value: String, _ folder: URL) throws {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(value.utf8).write(to: folder.appendingPathComponent("mod.txt"))
+        }
+        struct Refused: Error {}
+        let next = SteamWorkshopItem(id: 900, content: 2, timeUpdated: 30)
+        let update = SteamWorkshopUpdate(next, appID: 4000, steamApps: steamApps)
+        let mod = update.live.appendingPathComponent("mod.txt")
+        try put("old", update.live)
+        try fm.createDirectory(at: update.root.appendingPathComponent("1_29/files"), withIntermediateDirectories: true)
+        try update.recover()
+        try update.prepare()
+        require(!fm.fileExists(atPath: update.root.appendingPathComponent("1_29").path) && contents(mod) == "old", "prepare drops another version's leftovers and leaves the installed one")
+        try put("new", update.files)
+        try update.prepare()
+        require(contents(update.files.appendingPathComponent("mod.txt")) == "new", "a second try goes on from what is there")
+        var refused = false
+        do { try update.commit { throw Refused() } } catch { refused = true }
+        require(refused && contents(mod) == "old" && contents(update.files.appendingPathComponent("mod.txt")) == "new", "a record that cannot be written puts the old version back")
+        // The app ended between the two moves.
+        try fm.moveItem(at: update.live, to: update.root.appendingPathComponent("old"))
+        try update.recover()
+        require(contents(mod) == "old", "an interrupted swap gets its old version back")
+        var seen: String?
+        try update.commit { seen = contents(mod) }
+        require(seen == "new" && contents(mod) == "new" && !fm.fileExists(atPath: update.root.path), "a complete update takes the old one's place and leaves nothing behind")
+        // The app ended after both moves: the new version is in place, the backup goes.
+        try put("older", update.root.appendingPathComponent("old"))
+        try update.recover()
+        require(contents(mod) == "new" && !fm.fileExists(atPath: update.root.appendingPathComponent("old").path), "a finished swap keeps the new version")
 
         if failures > 0 { print("FAILURES: \(failures)"); exit(1) }
         print("PASS: all Steam Workshop Swift checks")

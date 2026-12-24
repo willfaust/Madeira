@@ -227,6 +227,48 @@ func makeMod(_ id: String, _ files: [String: String]) -> ModRecord {
     return try! store.add(id: id, name: id, content: relative, target: target, kind: layout.kind)
 }
 
+// (mods-plan-first) Madeira closed in the middle: each step of turning a mod on and off, cut off by a full disk of its own kind.
+do {
+    let g = scratch.appendingPathComponent("Cut/Game", isDirectory: true), url = scratch.appendingPathComponent("Cut/Mods", isDirectory: true)
+    let own = ["one.pak": "1", "two.pak": "2", "three.pak": "3"]
+    for (n, x) in own { write(x, g.appendingPathComponent(n)) }
+    let clean = snapshot(g)
+    let game2 = ModGame(id: "cut", gameFolder: g, drive: scratch.appendingPathComponent("Cut"), program: nil, bethesda: nil, readConfig: { "" }, writeConfig: { _ in })
+    for (n, x) in ["one.pak": "m1", "two.pak": "m2", "three.pak": "m3", "new.pak": "m4"] { write(x, url.appendingPathComponent("m/files/" + n)) }
+    struct Closed: Error {}
+    // `state` = mods.json as it was on disk when Madeira closed after `moved` files.
+    for off in [false, true] {
+        for moved in 0...4 {
+            let s = ModStore(folder: url, game: game2)
+            if s.mods.isEmpty { _ = try s.add(id: "m", name: "m", content: "m/files", target: "", kind: .gameFolder) }
+            if off { try s.enable("m") }
+            var disk: Data?, steps = 0
+            let copy = scratch.appendingPathComponent("Cut/at-\(moved)-\(off)")
+            // Cut a real run by hand: keep the folders as they are after `moved` files, with the json of that moment.
+            if !off {
+                let whole = ModStore(folder: url, game: game2)
+                try whole.enable("m", progress: { _, _ in steps += 1; if disk == nil { disk = try? Data(contentsOf: url.appendingPathComponent("mods.json")) } })
+                let plan = try JSONDecoder().decode(ModManifest.self, from: disk!)
+                check(plan.files.count == 4 && plan.files.values.filter { $0.backup != nil }.count == 3 && !plan.mods[0].enabled, "cut on after \(moved): the plan was on disk before the first file")
+                for (i, st) in plan.files.values.sorted(by: { $0.path < $1.path }).enumerated() where i >= moved {   // these had not moved yet
+                    try? fm.removeItem(at: g.appendingPathComponent(st.path))
+                    if let b = st.backup { try fm.moveItem(at: whole.backups.appendingPathComponent(b), to: g.appendingPathComponent(st.path)) }
+                }
+                try disk!.write(to: url.appendingPathComponent("mods.json"))
+            } else {
+                let st = s.manifest.files.values.sorted { $0.path < $1.path }
+                for x in st.prefix(moved) { try fm.removeItem(at: g.appendingPathComponent(x.path)); if let b = x.backup { try fm.moveItem(at: s.backups.appendingPathComponent(b), to: g.appendingPathComponent(x.path)) } }
+            }
+            _ = copy
+            let next = ModStore(folder: url, game: game2)
+            check(off ? next.interrupted.isEmpty : next.interrupted.map(\.id) == ["m"], "cut \(off ? "off" : "on") after \(moved): \(off ? "still on" : "known as cut short")")
+            if moved % 2 == 0, !off { try next.enable("m"); check(read(g.appendingPathComponent("two.pak")) == "m2", "cut on after \(moved): turning it on again works") }
+            try next.disable("m")
+            check(snapshot(g) == clean && next.manifest.files.isEmpty && ModLayout.names(next.backups).isEmpty, "cut \(off ? "off" : "on") after \(moved): the game's own files are back, byte for byte")
+        }
+    }
+} catch { check(false, "cut short: \(error)") }
+
 let a = makeMod("modA", ["textures/rock.dds": "A", "ModA.esp": "esp-a", "textures/new/leaf.dds": "leaf"])
 let b = makeMod("modB", ["Textures/ROCK.dds": "B", "ModB.esm": "esm-b"])
 check(a.target == "Data" && a.plugins == ["ModA.esp"] && b.plugins == ["ModB.esm"], "the mods go into Data with their plugins")
