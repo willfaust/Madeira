@@ -175,7 +175,8 @@ struct EASheets: ViewModifier {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { open(entry) }
                 }
             }
-            .sheet(isPresented: $sheets.eaSignIn) { EASignInView() }
+            .sheet(isPresented: $sheets.eaSignIn) { EASignInView().storePadSheet() }
+            .storeAsk(ea.error != nil) { ea.error = nil }
             .alert("EA app", isPresented: Binding(get: { ea.error != nil }, set: { if !$0 { ea.error = nil } })) {
                 Button("OK", role: .cancel) { ea.error = nil }
             } message: { Text(ea.error ?? "") }
@@ -402,6 +403,7 @@ struct EAGameSheet: View {
                         Section("Download") {
                             EADownloadStatus(download: download)
                             Button("Cancel download", role: .destructive) { confirmCancel = true }
+                                .storeAsk(confirmCancel) { confirmCancel = false }
                             if case .failed = download.state {
                                 Text("Finished files are kept. Try again to continue where it stopped.")
                                     .font(.caption).foregroundStyle(.secondary)
@@ -554,6 +556,7 @@ struct EAEntrySection: View {
             }
             if record != nil, download == nil {
                 Button("Uninstall", role: .destructive) { confirmUninstall = true }
+                    .storeAsk(confirmUninstall) { confirmUninstall = false }
                     .padRow("ea-uninstall") { confirmUninstall = true }
             }
         } header: {
@@ -584,6 +587,7 @@ struct EASettingsSection: View {
             if ea.signedIn {
                 LabeledContent("Signed in as", value: ea.accountName ?? "EA account")
                 Button("Sign out of EA", role: .destructive) { confirmSignOut = true }
+                    .storeAsk(confirmSignOut) { confirmSignOut = false }
                     .padRow("ea-sign-out") { confirmSignOut = true }
             } else {
                 Button { open(.eaSignIn) } label: { Label("Sign in to EA", systemImage: "person.crop.circle.badge.plus") }
@@ -647,6 +651,7 @@ struct EASignInView: View {
                     }
                 }
             }
+            .storeAsk(pasting) { pasting = false }
             .alert("Sign in with an address", isPresented: $pasting) {
                 TextField("qrc:///html/login_successful.html?code=…", text: $pasted).autocorrectionDisabled().textInputAutocapitalization(.never)
                 Button("Sign in") { submit(pasted) }
@@ -654,6 +659,7 @@ struct EASignInView: View {
             } message: {
                 Text("If the page shows an address that ends in login_successful.html with a code, copy that whole address and paste it here.")
             }
+            .storeAsk(failure != nil) { failure = nil }
             .alert("EA app", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                 Button("OK", role: .cancel) { failure = nil; reload += 1 }
             } message: { Text(failure ?? "") }

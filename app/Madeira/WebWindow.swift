@@ -118,7 +118,8 @@ final class WebPageBox: UIView {
     private func cut() {
         guard !holes.isEmpty else { layer.mask = nil; return }
         let path = UIBezierPath(rect: bounds)
-        for h in holes { path.append(UIBezierPath(rect: h)) }
+        // (hunt-desktop-windows) env.MADEIRA_HUNT_DESKTOP_WINDOWS = 0: the windows' rectangles as they are
+        for h in MadeiraConfig.flag("MADEIRA_HUNT_DESKTOP_WINDOWS") ? WebPlace.disjoint(holes) : holes { path.append(UIBezierPath(rect: h)) }
         let m = CAShapeLayer()
         m.fillRule = .evenOdd
         m.path = path.cgPath

@@ -1,0 +1,65 @@
+diff --git a/FEXCore/Source/Interface/IR/IREmitter.cpp b/FEXCore/Source/Interface/IR/IREmitter.cpp
+index f305ad3e..91275627 100644
+--- a/FEXCore/Source/Interface/IR/IREmitter.cpp
++++ b/FEXCore/Source/Interface/IR/IREmitter.cpp
+@@ -13,6 +13,7 @@ $end_info$
+ #include <FEXCore/Utils/LogManager.h>
+ 
+ #include <cstdint>
++#include <cstdlib>
+ #include <cstring>
+ 
+ namespace FEXCore::IR {
+@@ -94,6 +95,16 @@ void IREmitter::ResetWorkingList() {
+   InvalidNode = reinterpret_cast<Ref>(DualListData.ListAllocate(sizeof(OrderedNode)));
+   memset(InvalidNode, 0, sizeof(OrderedNode));
+   CurrentCodeBlock = nullptr;
++  LastCodeBlockHint = nullptr;
++}
++
++// MADEIRA fex-append-hint: env.MADEIRA_FEX_APPEND_HINT = 1 turns it on; unset or 0: the search starts at the current block, as before.
++static bool IosAppendHintOn() {
++  static const bool On = [] {
++    const char* E = std::getenv("MADEIRA_FEX_APPEND_HINT");
++    return E && E[0] == '1';
++  }();
++  return On;
+ }
+ 
+ void IREmitter::ReplaceAllUsesWithRange(Ref Node, Ref NewNode, AllNodesIterator Begin, AllNodesIterator End) {
+@@ -166,8 +177,11 @@ IREmitter::IRPair<IROp_CodeBlock> IREmitter::CreateNewCodeBlockAfter(Ref insertA
+   } else {
+     LOGMAN_THROW_A_FMT(CurrentCodeBlock != nullptr, "CurrentCodeBlock must not be null here");
+ 
+-    // Find last block
+-    auto LastBlock = CurrentCodeBlock;
++    // Find last block. MADEIRA fex-append-hint (after squark's FEX patch 0051, jason5545/squark-app): start at the block
++    // appended here last. From the current block, code with thousands of conditional jumps walked over every block it had
++    // already queued for each new one. Blocks are never unlinked while they are being made, so whatever was linked behind
++    // the hint since then is a step or two away.
++    auto LastBlock = LastCodeBlockHint ? LastCodeBlockHint : CurrentCodeBlock;
+ 
+     while (LastBlock->Header.Next.GetNode(DualListData.ListBegin()) != InvalidNode) {
+       LastBlock = LastBlock->Header.Next.GetNode(DualListData.ListBegin());
+@@ -175,6 +189,9 @@ IREmitter::IRPair<IROp_CodeBlock> IREmitter::CreateNewCodeBlockAfter(Ref insertA
+ 
+     // Append it after the last block
+     LinkCodeBlocks(LastBlock, CodeNode);
++    if (IosAppendHintOn()) {
++      LastCodeBlockHint = CodeNode;
++    }
+   }
+ 
+   SetWriteCursor(OldCursor);
+diff --git a/FEXCore/Source/Interface/IR/IREmitter.h b/FEXCore/Source/Interface/IR/IREmitter.h
+index a0eb87ff..7329c073 100644
+--- a/FEXCore/Source/Interface/IR/IREmitter.h
++++ b/FEXCore/Source/Interface/IR/IREmitter.h
+@@ -602,6 +602,7 @@ protected:
+ 
+   Ref InvalidNode {};
+   Ref CurrentCodeBlock {};
++  Ref LastCodeBlockHint {}; // MADEIRA fex-append-hint: the block CreateNewCodeBlockAtEnd linked last
+   fextl::vector<Ref> CodeBlocks;
+   uint64_t Entry {};
+   bool SupportsTSOImm9 {};

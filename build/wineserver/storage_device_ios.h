@@ -17,7 +17,10 @@
 
 /* Metadata for the virtual disk containing the prefix, not a raw host disk.
  * No manufacturer, hardware serial or physical-media capabilities are inferred. */
-struct madeira_disk_info { uint64_t bytes; };
+/* volume-c-device: `volume` is set on the C: volume (partition 1 of the same disk);
+ * `flash` lets both answer the seek-penalty and trim queries (Wine's mountmgr
+ * answers them the same way; the prefix is on the device's flash storage). */
+struct madeira_disk_info { uint64_t bytes; unsigned int volume; unsigned int flash; };
 
 /* The ProductId a program reads from the disk. The descriptor's product field
  * is sized from this literal, so it and the copy below can never disagree
@@ -75,7 +78,7 @@ static inline unsigned int madeira_disk_ioctl( const struct madeira_disk_info *d
     {
     case IOCTL_STORAGE_GET_DEVICE_NUMBER:
     {
-        const STORAGE_DEVICE_NUMBER number = { FILE_DEVICE_DISK, 0, 0 };
+        const STORAGE_DEVICE_NUMBER number = { FILE_DEVICE_DISK, 0, disk->volume ? 1 : 0 };
         return madeira_disk_copy_reply( &number, sizeof(number), out, out_size, written );
     }
     case IOCTL_DISK_GET_DRIVE_GEOMETRY:
@@ -93,12 +96,33 @@ static inline unsigned int madeira_disk_ioctl( const struct madeira_disk_info *d
         value.Length.QuadPart = disk->bytes;
         return madeira_disk_copy_reply( &value, sizeof(value), out, out_size, written );
     }
+    case IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS:
+    {
+        VOLUME_DISK_EXTENTS value = {0};
+        if (!disk->volume) return STATUS_NOT_SUPPORTED;
+        value.NumberOfDiskExtents = 1;
+        value.Extents[0].ExtentLength.QuadPart = disk->bytes;
+        return madeira_disk_copy_reply( &value, sizeof(value), out, out_size, written );
+    }
     case IOCTL_STORAGE_QUERY_PROPERTY:
     {
         STORAGE_PROPERTY_QUERY query;
         struct { STORAGE_DEVICE_DESCRIPTOR descriptor; char product[sizeof(MADEIRA_DISK_PRODUCT)]; } value = {0};
         if (!in || in_size < sizeof(query)) return STATUS_INVALID_PARAMETER;
         memcpy( &query, in, sizeof(query) );
+        if (disk->flash && (query.PropertyId == StorageDeviceSeekPenaltyProperty ||
+                            query.PropertyId == StorageDeviceTrimProperty))
+        {
+            /* DEVICE_SEEK_PENALTY_DESCRIPTOR and DEVICE_TRIM_DESCRIPTOR have the same layout. */
+            DEVICE_TRIM_DESCRIPTOR reply = {0};
+            if (query.QueryType == PropertyExistsQuery) return STATUS_SUCCESS;
+            if (query.QueryType != PropertyStandardQuery) return STATUS_NOT_SUPPORTED;
+            reply.Version = reply.Size = sizeof(reply);
+            reply.TrimEnabled = query.PropertyId == StorageDeviceTrimProperty;
+            if (out_size < sizeof(reply))
+                return madeira_disk_copy_reply( &reply, sizeof(STORAGE_DESCRIPTOR_HEADER), out, out_size, written );
+            return madeira_disk_copy_reply( &reply, sizeof(reply), out, out_size, written );
+        }
         if (query.PropertyId != StorageDeviceProperty) return STATUS_NOT_SUPPORTED;
         if (query.QueryType == PropertyExistsQuery) return STATUS_SUCCESS;
         if (query.QueryType != PropertyStandardQuery) return STATUS_NOT_SUPPORTED;

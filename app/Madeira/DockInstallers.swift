@@ -4,6 +4,16 @@
 
 import Foundation
 
+/// (hunt-dock-start) One-time installs that never ran are offered again. Off: env.MADEIRA_HUNT_DOCK_START = 0.
+enum HuntDockStart {
+    static var on: Bool { SteamSignIn.flag("MADEIRA_HUNT_DOCK_START", default: true) }
+}
+
+/// (hunt-dock-client) Changing Steam's client and resetting installs leave nothing behind. Off: env.MADEIRA_HUNT_DOCK_CLIENT = 0.
+enum HuntDockClient {
+    static var on: Bool { SteamSignIn.flag("MADEIRA_HUNT_DOCK_CLIENT", default: true) }
+}
+
 // MARK: - Steam install scripts
 
 /// One "Run Process" entry of a game's Steam install script (installscript.vdf).
@@ -609,8 +619,11 @@ enum RegistrySeed {
 /// Only a value the file already has is changed; its comments, order and line ends stay, and a name it lacks is logged,
 /// never added. The first change keeps the old values in <file>.madeira-seed; 0 puts them back. Missing or empty = nothing
 /// is touched. Called from the Dock start, only while no session runs.
+///
+/// spaceengine-user-cfg: a file that starts with ~/ is in the Windows user folder. SpaceEngine reads
+/// Documents/Cosmographic/SpaceEngine/config/main-user.cfg (235 player log), which the lines above never reached.
 enum GameCfgSeed {
-    /// (files, [(key, value)]) or nil when off or malformed. Files are paths inside the game's folder.
+    /// (files, [(key, value)]) or nil when off or malformed. Files are paths inside the game's folder, or ~/ and a path in the user folder.
     static func parse(_ raw: String?) -> (files: [String], pairs: [(String, String)])? {
         guard let raw = raw?.trimmingCharacters(in: .whitespaces), let colon = raw.firstIndex(of: ":") else { return nil }
         let files = raw[..<colon].split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
@@ -647,18 +660,38 @@ enum GameCfgSeed {
         return (old, missing)
     }
 
-    /// `folder`: the game's install folder. `gameConfig`: the game's own config text (GameProfile.text).
-    @MainActor static func write(folder: URL, gameConfig: String, label: String) {
+    private static let userMark = "~/"
+
+    private static func url(_ name: String, folder: URL, user: URL?) -> URL? {
+        name.hasPrefix(userMark) ? user?.appendingPathComponent(String(name.dropFirst(userMark.count))) : folder.appendingPathComponent(name)
+    }
+
+    /// Where the values from before the first change are kept. For a file in the user folder that is the game's own folder,
+    /// with the path in the name, so 0 in one game's config never touches another game's file.
+    private static func side(_ name: String, folder: URL, file: URL) -> URL {
+        guard name.hasPrefix(userMark) else { return file.appendingPathExtension("madeira-seed") }
+        return folder.appendingPathComponent((name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "user") + ".madeira-seed")
+    }
+
+    /// The config file a side file belongs to.
+    private static func owner(of side: URL, user: URL?) -> URL? {
+        let name = side.deletingPathExtension().lastPathComponent.removingPercentEncoding ?? ""
+        guard name.hasPrefix(userMark) else { return side.deletingPathExtension() }
+        return validFile(name) ? url(name, folder: side, user: user) : nil
+    }
+
+    /// `folder`: the game's install folder. `user`: the Windows user folder. `gameConfig`: the game's own config text (GameProfile.text).
+    @MainActor static func write(folder: URL, user: URL? = nil, gameConfig: String, label: String) {
         guard let raw = GameProfile.parse(gameConfig)["env.MADEIRA_GAME_CFG_SEED"]?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return }
         func log(_ text: String, error: Bool = false) { LogStore.shared.log("[game-cfg-seed] \(label) \(text)", level: error ? .error : .info) }
         guard wine_process_is_running() == 0, wineserver_is_running() == 0 else { log("not written: a Wine session is running", error: true); return }
-        if raw == "0" { restore(folder: folder, log: { log($0) }); return }
+        if raw == "0" { restore(folder: folder, user: user, log: { log($0) }); return }
         guard let seed = parse(raw) else { log("not written: the line could not be read", error: true); return }
         let fm = FileManager.default
-        guard let name = seed.files.first(where: { fm.fileExists(atPath: folder.appendingPathComponent($0).path) }) else {
+        guard let name = seed.files.first(where: { url($0, folder: folder, user: user).map { fm.fileExists(atPath: $0.path) } ?? false }),
+              let file = url(name, folder: folder, user: user) else {
             log("not written: none of \(seed.files.joined(separator: ", ")) exists", error: true); return
         }
-        let file = folder.appendingPathComponent(name)
         guard let data = fm.contents(atPath: file.path), let text = IniFileText(data: data) else {
             log("\(name) not written: it could not be read as text", error: true); return
         }
@@ -670,7 +703,7 @@ enum GameCfgSeed {
         guard let out = text.data(doc.text) else { log("\(name) not written: text did not encode", error: true); return }
         do {
             // The values from before the first change stay in the side file, whatever a later line asks for.
-            let side = file.appendingPathExtension("madeira-seed")
+            let side = side(name, folder: folder, file: file)
             var kept = IniDocument(text: (try? String(contentsOf: side, encoding: .utf8)) ?? "")
             for (key, value) in old where kept.value(section: "", key: key) == nil { kept.add(section: "", key: key, value: value) }
             try Data(kept.text.utf8).write(to: side, options: .atomic)
@@ -680,12 +713,11 @@ enum GameCfgSeed {
     }
 
     /// Puts back the values every <file>.madeira-seed in the folder's config files kept, then removes it.
-    @MainActor private static func restore(folder: URL, log: @MainActor (String) -> Void) {
+    @MainActor private static func restore(folder: URL, user: URL?, log: @MainActor (String) -> Void) {
         let fm = FileManager.default
         for dir in [folder] + ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []) {
             for side in ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []) where side.pathExtension == "madeira-seed" {
-                let file = side.deletingPathExtension()
-                guard let kept = try? String(contentsOf: side, encoding: .utf8), let data = fm.contents(atPath: file.path),
+                guard let file = owner(of: side, user: user), let kept = try? String(contentsOf: side, encoding: .utf8), let data = fm.contents(atPath: file.path),
                       let text = IniFileText(data: data) else { continue }
                 var doc = IniDocument(text: text.text, cfgLines: true)
                 let values = IniDocument(text: kept).settings.map { ($0.key, $0.value) }
@@ -1463,6 +1495,7 @@ enum DockInstallers {
             do { changed = try SteamInstallScripts.mark(runs, prefix: prefix) } catch { failure = error.localizedDescription }
         case .reset?, .resetSignOut?:
             if flag("MADEIRA_DOCK_RESET_CLEAN") {   // 0: Reset only forgets the records; installed files stay
+                DockReset.linkedServicesToo = HuntDockClient.on   // (hunt-dock-client)
                 cleaned = DockReset.clean(drive: drive, prefix: prefix, documents: prefix.deletingLastPathComponent(),
                                           appID: app, signOut: request == .resetSignOut, baseline: DockReset.baselineProvider())
             }
@@ -1771,6 +1804,8 @@ enum DockInstallers {
                                 "statuses=\(statuses.joined(separator: ","))", level: failed > 0 ? .error : .info)
         } else {
             LogStore.shared.log("[dock-installers] app=\(app) results reason=\(reason) none: the batch did not start", level: .error)
+            // (hunt-dock-start) prepare() already turned the choice to Skip for a run that never happened.
+            if HuntDockStart.on { ledger.runNext[String(app)] = nil }
         }
         try? FileManager.default.removeItem(at: file)
         ledger.session = []; ledger.sessionApp = 0

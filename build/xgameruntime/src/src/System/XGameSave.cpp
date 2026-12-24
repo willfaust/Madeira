@@ -18,19 +18,28 @@
  */
 
 #include "../private.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
 #include <vector>
 
+#ifndef E_GS_INVALID_CONTAINER_NAME
+#define E_GS_INVALID_CONTAINER_NAME    _HRESULT_TYPEDEF_(0x80830001L)
+#endif
+#ifndef E_GS_OUT_OF_LOCAL_STORAGE
+#define E_GS_OUT_OF_LOCAL_STORAGE      _HRESULT_TYPEDEF_(0x80830003L)
+#endif
+// (xbox-saves-safe) This was 0x80830006, which is E_GS_QUOTA_EXCEEDED in Microsoft's list.
 #ifndef E_GS_CONTAINER_NOT_IN_SYNC
-#define E_GS_CONTAINER_NOT_IN_SYNC     _HRESULT_TYPEDEF_(0x80830006L)
+#define E_GS_CONTAINER_NOT_IN_SYNC     _HRESULT_TYPEDEF_(0x8083000AL)
 #endif
 #ifndef E_GS_PROVIDED_BUFFER_TOO_SMALL
 #define E_GS_PROVIDED_BUFFER_TOO_SMALL _HRESULT_TYPEDEF_(0x80830007L)
@@ -52,6 +61,7 @@ struct XGameSaveContainer
     fs::path dir;
     std::string name;
     std::string scid;
+    fs::path rootDir;
 };
 
 struct XGameSaveUpdate
@@ -153,6 +163,171 @@ static bool CloudSavesOn()
     return !(GetEnvironmentVariableA( "MADEIRA_XBOX_CLOUD_SAVES", buf, sizeof( buf ) ) == 1 && buf[0] == '0');
 }
 
+// (xbox-saves-safe) A save is written whole or not at all, a container comes down from Xbox whole, a save
+// deleted here stays deleted, and each Xbox account has its own saves. Off: env.MADEIRA_XBOX_SAVES_SAFE = 0.
+static bool SavesSafe()
+{
+    char buf[8] = {};
+    return !(GetEnvironmentVariableA( "MADEIRA_XBOX_SAVES_SAFE", buf, sizeof( buf ) ) == 1 && buf[0] == '0');
+}
+
+// Half a second into the second, so that reading it back in whole seconds gives the same one.
+static void SetMtimeUnixSecs( const fs::path &p, int64_t secs )
+{
+    auto fromNow = std::chrono::seconds( secs ) + std::chrono::milliseconds( 500 ) -
+        std::chrono::system_clock::now().time_since_epoch();
+    std::error_code ec;
+    fs::last_write_time( p, fs::file_time_type::clock::now() +
+        std::chrono::duration_cast<fs::file_time_type::duration>( fromNow ), ec );
+}
+
+// The time of the newest file in a container; 0 without files.
+static int64_t NewestFileSecs( const fs::path &dir )
+{
+    int64_t newest = 0;
+    std::error_code ec;
+    for (auto &entry : fs::directory_iterator( dir, ec ))
+    {
+        int64_t fileTs = entry.is_regular_file( ec ) ? FileMtimeUnixSecs( entry.path() ) : 0;
+        if (fileTs > newest) newest = fileTs;
+    }
+    return newest;
+}
+
+static bool WriteWholeFile( const fs::path &p, const void *data, size_t size )
+{
+    std::ofstream out( p, std::ios::binary | std::ios::trunc );
+    if (out && size) out.write( static_cast<const char *>(data), static_cast<std::streamsize>(size) );
+    out.close();
+    return static_cast<bool>(out);
+}
+
+// A new folder for files that are not complete yet, where no game looks.
+static fs::path StagingDir( const fs::path &rootDir )
+{
+    static std::atomic<unsigned> next{ 0 };
+    fs::path dir = rootDir / ".madeira_backup" / (".new-" + std::to_string( ++next ));
+    std::error_code ec;
+    fs::remove_all( dir, ec );
+    fs::create_directories( dir, ec );
+    return dir;
+}
+
+// What the player deleted here, and when: "<seconds> <container>/<blob>", or "<container>/" for all of it.
+// Xbox still has it, so without this list the next start would bring it back.
+static std::mutex g_deletedMutex;
+
+static std::map<std::string, int64_t> ReadDeleted( const fs::path &rootDir )
+{
+    std::map<std::string, int64_t> deleted;
+    std::ifstream in( rootDir / ".madeira_deleted" );
+    std::string line;
+    while (std::getline( in, line ))
+    {
+        size_t sep = line.find( ' ' );
+        if (sep != std::string::npos) deleted[line.substr( sep + 1 )] = std::strtoll( line.c_str(), nullptr, 10 );
+    }
+    return deleted;
+}
+
+static void NoteDeleted( const fs::path &rootDir, const std::vector<std::string> &rels )
+{
+    if (rels.empty()) return;
+    std::lock_guard<std::mutex> lock( g_deletedMutex );
+    auto deleted = ReadDeleted( rootDir );
+    int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch() ).count();
+    for (const auto &rel : rels) deleted[rel] = now;
+    std::string text;
+    for (const auto &d : deleted) text += std::to_string( d.second ) + " " + d.first + "\n";
+    std::error_code ec;
+    fs::path part = rootDir / ".madeira_deleted.new";
+    if (WriteWholeFile( part, text.data(), text.size() )) fs::rename( part, rootDir / ".madeira_deleted", ec );
+}
+
+struct CloudBlob
+{
+    std::string rel;
+    std::string b64Atom;
+    int64_t cloudTs;
+};
+
+static bool FetchCloudBlob( const std::string &scid, const CloudBlob &blob, std::vector<UINT8> &data )
+{
+    std::string reply;
+    if (!MadeiraQueryXodusIpc( "GSAVE_GET " + scid + " " + blob.b64Atom, reply )) return false;
+    Base64Decode( reply, data );
+    return true;
+}
+
+// Brings one container down. The files of a container belong together, so either Xbox's newer copy replaces
+// all of them, or this device's stay. False when something could not be fetched or written: the local save is
+// then as it was.
+static bool BringContainerDown( const XGameSaveProvider *p, const std::string &container, const std::vector<CloudBlob> &blobs )
+{
+    fs::path dir = p->rootDir / container;
+    int64_t cloudTs = 0;
+    for (const auto &b : blobs) if (b.cloudTs > cloudTs) cloudTs = b.cloudTs;
+    int64_t localTs = NewestFileSecs( dir );
+    bool keepLocal = localTs > 0 && (cloudTs <= 0 || localTs >= cloudTs);
+
+    std::map<std::string, int64_t> deleted;
+    {
+        std::lock_guard<std::mutex> lock( g_deletedMutex );
+        deleted = ReadDeleted( p->rootDir );
+    }
+    auto deletedSince = [&]( const std::string &rel )
+    {
+        auto it = deleted.find( rel );
+        return it != deleted.end() && it->second >= cloudTs;
+    };
+
+    std::error_code ec;
+    std::vector<std::pair<fs::path, fs::path>> ready; // staged file, final place
+    fs::path staging = StagingDir( p->rootDir );
+    bool ok = true;
+    for (const auto &b : blobs)
+    {
+        fs::path localPath = p->rootDir / b.rel;
+        if (keepLocal && fs::exists( localPath, ec )) continue;
+        if (deletedSince( b.rel ) || deletedSince( container + "/" )) continue;
+        std::vector<UINT8> data;
+        fs::path part = staging / std::to_string( ready.size() );
+        if (!FetchCloudBlob( p->scid, b, data ) || !WriteWholeFile( part, data.data(), data.size() ))
+        {
+            ok = false;
+            break;
+        }
+        ready.emplace_back( part, localPath );
+    }
+    // Every local file that is about to be replaced is kept in the backup.
+    for (size_t i = 0; ok && i < ready.size(); ++i)
+    {
+        if (!fs::exists( ready[i].second, ec )) continue;
+        fs::path backupPath = p->rootDir / ".madeira_backup" / fs::relative( ready[i].second, p->rootDir, ec );
+        fs::create_directories( backupPath.parent_path(), ec );
+        fs::copy_file( ready[i].second, backupPath, fs::copy_options::overwrite_existing, ec );
+        if (ec) ok = false;
+    }
+    if (ok)
+    {
+        TRACE( "cloud save %s: %u file(s) come down (localTs=%lld, cloudTs=%lld)\n", container.c_str(),
+               static_cast<unsigned>(ready.size()), static_cast<long long>(localTs), static_cast<long long>(cloudTs) );
+        // Until all of them are in place they look old, so a cut in between is repaired at the next start.
+        // After that they carry the time Xbox has: progress made on the PC later is newer than that.
+        for (auto &f : ready)
+        {
+            fs::create_directories( f.second.parent_path(), ec );
+            if (cloudTs > 0) SetMtimeUnixSecs( f.first, 1 );
+            fs::rename( f.first, f.second, ec );
+            if (ec) ok = false;
+        }
+        for (auto &f : ready) if (ok && cloudTs > 0) SetMtimeUnixSecs( f.second, cloudTs );
+    }
+    fs::remove_all( staging, ec );
+    return ok;
+}
+
 static bool CloudSavesCameDown( const std::string &scid )
 {
     std::lock_guard<std::mutex> lock( g_syncedMutex );
@@ -166,6 +341,8 @@ static void SyncCloudSavesFromXbox( XGameSaveProvider *p )
     if (!MadeiraQueryXodusIpc( "GSAVE_LIST " + p->scid, reply )) return;
 
     bool complete = true;
+    const bool safe = SavesSafe();
+    std::map<std::string, std::vector<CloudBlob>> containers;
     size_t pos = 0;
     while (pos < reply.size())
     {
@@ -188,6 +365,12 @@ static void SyncCloudSavesFromXbox( XGameSaveProvider *p )
         Base64Decode( b64Rel, relBytes );
         std::string rel( relBytes.begin(), relBytes.end() );
         if (!IsSafeRelPath( rel )) continue;
+        if (safe)
+        {
+            size_t slash = rel.rfind( '/' );
+            if (slash != std::string::npos) containers[rel.substr( 0, slash )].push_back( { rel, b64Atom, cloudTs } );
+            continue;
+        }
 
         fs::path localPath = p->rootDir / rel;
         std::error_code ec;
@@ -223,6 +406,10 @@ static void SyncCloudSavesFromXbox( XGameSaveProvider *p )
         out.close();
         if (!out) complete = false;
     }
+    for (const auto &c : containers)
+    {
+        if (!BringContainerDown( p, c.first, c.second )) complete = false;
+    }
     if (complete)
     {
         std::lock_guard<std::mutex> lock( g_syncedMutex );
@@ -238,13 +425,56 @@ static fs::path GetSaveRoot( const char *configurationId )
         std::strcpy( appData, "C:\\Users\\Public" );
     }
     fs::path p = fs::path( appData ) / "Madeira" / "XboxSaves";
-    if (configurationId && *configurationId)
-        p /= configurationId;
-    else
-        p /= "default";
+    std::string folder = (configurationId && *configurationId) ? configurationId : "default";
     std::error_code ec;
+    // The account that uses these saves first keeps this folder. Another account gets one of its own, so one
+    // player's saves never go up into another player's Xbox cloud.
+    char xuid[64] = {};
+    if (SavesSafe() && MadeiraIsXboxSignedIn() &&
+        GetEnvironmentVariableA( "MADEIRA_XBOX_XUID", xuid, sizeof( xuid ) ) > 0 && std::strtoull( xuid, nullptr, 10 ) != 0)
+    {
+        static std::mutex ownerMutex;
+        std::lock_guard<std::mutex> lock( ownerMutex );
+        fs::create_directories( p, ec );
+        std::string owner;
+        {
+            std::ifstream in( p / (folder + ".owner") );
+            in >> owner;
+        }
+        if (owner.empty()) WriteWholeFile( p / (folder + ".owner"), xuid, std::strlen( xuid ) );
+        else if (owner != xuid) folder += std::string( "." ) + xuid;
+    }
+    p /= folder;
     fs::create_directories( p, ec );
     return p;
+}
+
+// Sends a container's files up to Xbox, one container at a time: two at once could leave the older one on Xbox.
+static void UploadContainer( const fs::path &dir, const std::string &name, const std::string &scid )
+{
+    static std::mutex uploadMutex;
+    std::lock_guard<std::mutex> lock( uploadMutex );
+    std::error_code ec;
+    // The folder's own time too: it is what a deleted file changes.
+    int64_t localTs = std::max( NewestFileSecs( dir ), FileMtimeUnixSecs( dir ) );
+    std::string cmd = "GSAVE_SYNC_CONTAINER " + scid + " " +
+        Base64Encode( reinterpret_cast<const UINT8 *>(name.data()), name.size() ) + " " + std::to_string( localTs );
+    for (auto &entry : fs::directory_iterator( dir, ec ))
+    {
+        if (!entry.is_regular_file( ec )) continue;
+        std::string blobName = entry.path().filename().string();
+        std::ifstream in( entry.path(), std::ios::binary | std::ios::ate );
+        std::streamsize sz = in ? static_cast<std::streamsize>(in.tellg()) : -1;
+        if (sz < 0) return; // never a list that lacks a file
+        in.seekg( 0, std::ios::beg );
+        std::vector<UINT8> buf( static_cast<size_t>(sz) );
+        if (sz > 0 && !in.read( reinterpret_cast<char *>(buf.data()), sz )) return;
+        cmd += " " + Base64Encode( reinterpret_cast<const UINT8 *>(blobName.data()), blobName.size() ) + "=" +
+            Base64Encode( buf.data(), buf.size() );
+    }
+    std::string reply;
+    bool sent = MadeiraQueryXodusIpc( cmd, reply );
+    TRACE( "cloud upload %s: %s %s\n", name.c_str(), sent ? "sent" : "not sent", reply.c_str() );
 }
 
 class XGameSaveImpl : public IXGameSaveImpl3
@@ -376,6 +606,12 @@ public:
     {
         if (!provider || !containerName) return E_INVALIDARG;
         std::error_code ec;
+        if (SavesSafe())
+        {
+            // An empty name would be the folder of every save.
+            if (!IsSafeRelPath( containerName )) return E_GS_INVALID_CONTAINER_NAME;
+            NoteDeleted( provider->rootDir, { std::string( containerName ) + "/" } );
+        }
         fs::remove_all( provider->rootDir / containerName, ec );
         return S_OK;
     }
@@ -416,6 +652,7 @@ public:
                 info.totalSize += entry.file_size( ec );
             }
         }
+        info.lastModifiedTime = NewestFileSecs( dir );
         callback( &info, context );
         return S_OK;
     }
@@ -446,6 +683,7 @@ public:
                     info.totalSize += blob.file_size( ec );
                 }
             }
+            info.lastModifiedTime = NewestFileSecs( entry.path() );
             if (!callback( &info, context )) break;
         }
         return S_OK;
@@ -458,6 +696,7 @@ public:
         c->dir = provider->rootDir / containerName;
         c->name = containerName;
         c->scid = provider->scid;
+        c->rootDir = provider->rootDir;
         std::error_code ec;
         fs::create_directories( c->dir, ec );
         *containerContext = c;
@@ -664,9 +903,55 @@ public:
         return S_OK;
     }
 
+    // Writes an update to this device: every new file is complete before the first one takes its place, so a
+    // full disk or an app that iOS ends in the middle leaves the save from before.
+    static HRESULT SaveUpdateHere( XGameSaveUpdateHandle updateContext )
+    {
+        const XGameSaveContainer *c = updateContext->container;
+        std::error_code ec;
+        fs::create_directories( c->dir, ec );
+        fs::path staging = StagingDir( c->rootDir );
+        for (size_t i = 0; i < updateContext->writes.size(); ++i)
+        {
+            const auto &w = updateContext->writes[i];
+            if (!WriteWholeFile( staging / std::to_string( i ), w.data.data(), w.data.size() ))
+            {
+                fs::remove_all( staging, ec );
+                return E_GS_OUT_OF_LOCAL_STORAGE;
+            }
+        }
+        std::vector<std::string> gone;
+        for (const auto &del : updateContext->deletes)
+        {
+            fs::remove( c->dir / del, ec );
+            gone.push_back( c->name + "/" + del );
+        }
+        if (!c->scid.empty()) NoteDeleted( c->rootDir, gone );
+        HRESULT hr = S_OK;
+        for (size_t i = 0; i < updateContext->writes.size(); ++i)
+        {
+            fs::path place = c->dir / updateContext->writes[i].blob;
+            fs::create_directories( place.parent_path(), ec );
+            fs::rename( staging / std::to_string( i ), place, ec );
+            if (ec) hr = E_FAIL;
+        }
+        fs::remove_all( staging, ec );
+        updateContext->writes.clear();
+        updateContext->deletes.clear();
+        return hr;
+    }
+
     HRESULT WINAPI XGameSaveSubmitUpdate( XGameSaveUpdateHandle updateContext ) override
     {
         if (!updateContext || !updateContext->container) return E_INVALIDARG;
+        if (SavesSafe())
+        {
+            HRESULT hr = SaveUpdateHere( updateContext );
+            const XGameSaveContainer *c = updateContext->container;
+            if (SUCCEEDED( hr ) && !c->scid.empty() && MadeiraIsXboxSignedIn() && CloudSavesCameDown( c->scid ))
+                UploadContainer( c->dir, c->name, c->scid );
+            return hr;
+        }
         std::error_code ec;
         fs::create_directories( updateContext->container->dir, ec );
         for (const auto &del : updateContext->deletes)
@@ -717,8 +1002,51 @@ public:
         return S_OK;
     }
 
+    struct AsyncSubmitContext
+    {
+        HRESULT status;
+        bool upload;
+        fs::path dir;
+        std::string name;
+        std::string scid;
+    };
+
     HRESULT WINAPI XGameSaveSubmitUpdateAsync( XGameSaveUpdateHandle updateContext, XAsyncBlock *async ) override
     {
+        if (SavesSafe())
+        {
+            if (!async || !updateContext || !updateContext->container) return E_INVALIDARG;
+            // The game's thread only writes the files. Sending them to Xbox takes seconds (minutes on a bad
+            // connection) and runs on the queue, as the game asked; it needs nothing of the update's handles.
+            const XGameSaveContainer *c = updateContext->container;
+            auto *ctx = new AsyncSubmitContext();
+            ctx->status = SaveUpdateHere( updateContext );
+            ctx->upload = SUCCEEDED( ctx->status ) && !c->scid.empty() && MadeiraIsXboxSignedIn() && CloudSavesCameDown( c->scid );
+            ctx->dir = c->dir;
+            ctx->name = c->name;
+            ctx->scid = c->scid;
+            HRESULT beginHr = ::XAsyncBegin( async, ctx, reinterpret_cast<const void *>(this), "XGameSaveSubmit",
+                []( XAsyncOp op, const XAsyncProviderData *data ) -> HRESULT
+                {
+                    auto *c = static_cast<AsyncSubmitContext *>(data->context);
+                    if (op == XAsyncOp::DoWork)
+                    {
+                        if (c->upload) UploadContainer( c->dir, c->name, c->scid );
+                        ::XAsyncComplete( data->async, c->status, 0 );
+                    }
+                    else if (op == XAsyncOp::Cleanup)
+                    {
+                        delete c;
+                    }
+                    return S_OK;
+                } );
+            if (FAILED( beginHr ))
+            {
+                delete ctx;
+                return beginHr;
+            }
+            return ::XAsyncSchedule( async, 0 );
+        }
         HRESULT res = XGameSaveSubmitUpdate( updateContext );
         if (!async) return E_INVALIDARG;
         HRESULT hr = ::XAsyncBegin( async, reinterpret_cast<void *>(static_cast<INT_PTR>(res)), reinterpret_cast<const void *>(this), "XGameSaveSubmit",

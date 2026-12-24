@@ -116,7 +116,7 @@ enum ClaudeHelp {
             .sorted { modified($0) > modified($1) }) + sessionLogs(in: docs)
         var fallback: (url: URL, lines: [Substring])?
         for url in files {
-            guard let data = try? Data(contentsOf: url, options: .alwaysMapped) else { continue }
+            guard let data = try? Data(contentsOf: url, options: .alwaysMapped), names(data, title) else { continue }
             let text = String(decoding: data, as: UTF8.self)
             guard let run = lastRun(of: title, in: text.split(separator: "\n", omittingEmptySubsequences: false)) else { continue }
             if run.started {
@@ -150,7 +150,7 @@ enum ClaudeHelp {
             .filter { fm.fileExists(atPath: $0.path) } + sessionLogs(in: docs))
             .sorted { modified($0) > modified($1) }
         for url in files.prefix(40) {
-            guard let data = try? Data(contentsOf: url, options: .alwaysMapped) else { continue }
+            guard let data = try? Data(contentsOf: url, options: .alwaysMapped), names(data, title) else { continue }
             let text = String(decoding: data, as: UTF8.self)
             for run in runs(of: title, in: text.split(separator: "\n", omittingEmptySubsequences: false)) where run.started {
                 if streamRun {
@@ -167,6 +167,12 @@ enum ClaudeHelp {
             }
         }
         return nil
+    }
+
+    /// (launch-logs) Whether a log can hold a run of `title`: a log without the name is not cut into lines.
+    private static func names(_ log: Data, _ title: String) -> Bool {
+        let name = title.trimmingCharacters(in: .whitespaces)
+        return !LogWords.on || name.isEmpty || !name.utf8.allSatisfy { $0 < 128 } || log.range(of: Data(name.utf8)) != nil
     }
 
     /// Every run of `title` in a log's lines, newest first (see lastRun).
@@ -193,6 +199,7 @@ enum ClaudeHelp {
             let endMarker = "[run-end] #\(number)"
             var end = lines.count - 1
             for j in (i + 1)..<max(i + 1, lines.count) where lines[j].contains(endMarker) { end = j; break }
+            end = LogRuns.heldEnd(lines, from: i, to: end)   // (hunt-help-run)
             let run = Array(lines[i...end])
             let started = run.contains { $0.contains("Running full Wine sequence") || $0.contains("[WineProc] Target exe: ") }
             return (run, started)

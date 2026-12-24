@@ -24,6 +24,24 @@ enum TouchPadRelease {
     nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_TOUCH_PAD_RELEASE") }
 }
 
+/// (hunt-game-fingers) One finger's press, drag or key ends only with that finger. Off: env.MADEIRA_HUNT_GAME_FINGERS = 0.
+enum HuntGameFingers {
+    nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT_GAME_FINGERS") }
+}
+
+/// (hunt-touch-feel) "Haptic feedback" holds for zones and radial menus too and is kept when changed in a game; a latched
+/// controller button follows a screen change. Off: env.MADEIRA_HUNT_TOUCH_FEEL = 0.
+enum HuntTouchFeel {
+    nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT_TOUCH_FEEL") }
+    static var haptics: Bool { !on || TouchControlsModel.shared.hapticsEnabled }
+}
+
+/// (hunt2-layout-editor) A zone dragged after a drag that was cut off starts where it is, and a session that ends with the
+/// editor open keeps its edited controls as unsaved ones. Off: env.MADEIRA_HUNT2_LAYOUT_EDITOR = 0.
+enum Hunt2LayoutEditor {
+    nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT2_LAYOUT_EDITOR") }
+}
+
 final class GestureZonesModel: ObservableObject {
     static let shared = GestureZonesModel()
     static let enabled = GamepadInput.flag("MADEIRA_GESTURE_ZONES")
@@ -206,7 +224,7 @@ final class GestureZoneView: UIView {
     private func release(_ f: Finger) {
         if zone.kind == .stick, zone.mouseStick != true {
             if zone.stick.isPad { GamepadInput.shared.touch(owner: f.owner, control: zone.id, value: nil) }
-            if let q = zone.stick.stickKeys { for vk in PadKeyboardMouse.sectorKeys(f.stickDir, q) { SessionInput.key(vk, 0) } }
+            if let q = zone.stick.stickKeys { for vk in PadKeyboardMouse.sectorKeys(f.stickDir, q) { SharedHolds.key(vk, false, by: f.owner.uuidString) } }
         }
         if zone.kind == .stick, f.thresholdOn, let a = zone.thresholdAction { holdThreshold(a, f, down: false) }
         if f.sidePressed, let a = f.side {
@@ -239,7 +257,7 @@ final class GestureZoneView: UIView {
         f.sidePressed = true
         fingers[key] = f
         holdThreshold(a, f, down: true)
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if HuntTouchFeel.haptics { UIImpactFeedbackGenerator(style: .light).impactOccurred() }   // (hunt-touch-feel)
         LogStore.shared.log("[ctl-look-sides] down \(a == .mouseLeft ? "left" : "right")")
     }
 
@@ -258,8 +276,8 @@ final class GestureZoneView: UIView {
             let next = PadKeyboardMouse.sector(min(1, x), min(1, y))
             guard next != f.stickDir else { return }
             let old = Set(PadKeyboardMouse.sectorKeys(f.stickDir, q)), new = Set(PadKeyboardMouse.sectorKeys(next, q))
-            for vk in old.subtracting(new) { SessionInput.key(vk, 0) }
-            for vk in new.subtracting(old) { SessionInput.key(vk, 1) }
+            for vk in old.subtracting(new) { SharedHolds.key(vk, false, by: f.owner.uuidString) }   // (hunt2-shared-holds)
+            for vk in new.subtracting(old) { SharedHolds.key(vk, true, by: f.owner.uuidString) }
             f.stickDir = next
         }
     }
@@ -286,15 +304,16 @@ final class GestureZoneView: UIView {
     /// Presses or releases `a` the way a held button would. Scroll and the keyboard toggle
     /// have no held state: they fire once when the stick crosses the point.
     private func holdThreshold(_ a: ControlAction, _ f: Finger, down: Bool) {
+        let owner = f.thresholdOwner.uuidString   // (hunt2-shared-holds)
         switch a {
         case .pad(let name):
             // The zone's id is the control the pad surface allows; the owner is separate from the stick's.
             GamepadInput.shared.touch(owner: f.thresholdOwner, control: zone.id,
                                       value: down ? TouchPadAction.sample(name) : nil)
-        case .key(let vk): SessionInput.key(vk, down ? 1 : 0)
-        case .mouseLeft:   SessionInput.pointer(0, 0, MouseTuning.current.swapped(down ? 0x0002 : 0x0004), 0)
-        case .mouseRight:  SessionInput.pointer(0, 0, MouseTuning.current.swapped(down ? 0x0008 : 0x0010), 0)
-        case .mouseMiddle: SessionInput.pointer(0, 0, down ? 0x0020 : 0x0040, 0)
+        case .key(let vk): SharedHolds.key(vk, down, by: owner)
+        case .mouseLeft:   SharedHolds.button(MouseTuning.current.swapped(down ? 0x0002 : 0x0004), down, by: owner)
+        case .mouseRight:  SharedHolds.button(MouseTuning.current.swapped(down ? 0x0008 : 0x0010), down, by: owner)
+        case .mouseMiddle: SharedHolds.button(down ? 0x0020 : 0x0040, down, by: owner)
         case .scrollUp, .scrollDown, .keyboardToggle: if down { pulse(a) }
         case .none, .joystickWASD, .joystickArrows: break
         }
@@ -407,7 +426,7 @@ final class GestureZoneView: UIView {
     private func pulse(_ action: ControlAction) { Self.pulse(action, control: zone.id) }
     /// `control`: the zone the controller surface lets press its buttons.
     static func pulse(_ action: ControlAction, control: UUID) {
-        let hold = 0.07
+        let hold = 0.07, tapped = UUID().uuidString   // (hunt2-shared-holds)
         switch action {
         case .pad(let name):
             let owner = UUID()
@@ -416,16 +435,16 @@ final class GestureZoneView: UIView {
                 GamepadInput.shared.touch(owner: owner, control: control, value: nil)
             }
         case .key(let vk):
-            SessionInput.key(vk, 1)
-            DispatchQueue.main.asyncAfter(deadline: .now() + hold) { SessionInput.key(vk, 0) }
+            SharedHolds.key(vk, true, by: tapped)
+            DispatchQueue.main.asyncAfter(deadline: .now() + hold) { SharedHolds.key(vk, false, by: tapped) }
         case .mouseLeft, .mouseRight:
             let tuning = MouseTuning.current
             let down = tuning.swapped(action == .mouseLeft ? 0x0002 : 0x0008), up = tuning.swapped(action == .mouseLeft ? 0x0004 : 0x0010)
-            SessionInput.pointer(0, 0, down, 0)
-            DispatchQueue.main.asyncAfter(deadline: .now() + hold) { SessionInput.pointer(0, 0, up, 0) }
+            SharedHolds.button(down, true, by: tapped)
+            DispatchQueue.main.asyncAfter(deadline: .now() + hold) { SharedHolds.button(up, false, by: tapped) }
         case .mouseMiddle:
-            SessionInput.pointer(0, 0, 0x0020, 0)
-            DispatchQueue.main.asyncAfter(deadline: .now() + hold) { SessionInput.pointer(0, 0, 0x0040, 0) }
+            SharedHolds.button(0x0020, true, by: tapped)
+            DispatchQueue.main.asyncAfter(deadline: .now() + hold) { SharedHolds.button(0x0040, false, by: tapped) }
         case .scrollUp, .scrollDown:
             SessionInput.pointer(0, 0, 0x0800, action.wheelDelta)
         case .keyboardToggle:
@@ -433,7 +452,7 @@ final class GestureZoneView: UIView {
         case .none, .joystickWASD, .joystickArrows:
             break
         }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if HuntTouchFeel.haptics { UIImpactFeedbackGenerator(style: .light).impactOccurred() }   // (hunt-touch-feel)
     }
 }
 
@@ -468,6 +487,7 @@ private struct GestureZoneEditBox: View {
     let screen: CGSize
     @ObservedObject private var z = GestureZonesModel.shared
     @State private var base: GestureZone?
+    @State private var starts: [(at: CGPoint, zone: GestureZone)] = []   // (hunt2-layout-editor)
 
     private var selected: Bool { z.selected == zone.id }
     private var outline: RoundedRectangle { RoundedRectangle(cornerRadius: 12) }
@@ -485,11 +505,11 @@ private struct GestureZoneEditBox: View {
                     .overlay(Text(caption).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white))
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                        .onChanged { v in edit { b, i in
+                        .onChanged { v in edit(v.startLocation) { b, i in
                             z.zones[i].x = min(max(b.x + v.translation.width / screen.width, 0), 1 - b.w)
                             z.zones[i].y = min(max(b.y + v.translation.height / screen.height, 0), 1 - b.h)
                         } }
-                        .onEnded { _ in base = nil })
+                        .onEnded { _ in base = nil; starts = [] })
                 if zone.locked == true {
                     Image(systemName: "lock.fill").font(.system(size: 13)).foregroundStyle(.white.opacity(0.8))
                         .position(x: g.size.width - 16, y: 16)
@@ -509,7 +529,7 @@ private struct GestureZoneEditBox: View {
             .contentShape(Rectangle())
             .position(x: size.width / 2 * CGFloat(1 + h.x), y: size.height / 2 * CGFloat(1 + h.y))
             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                .onChanged { v in edit { b, i in
+                .onChanged { v in edit(v.startLocation) { b, i in
                     let dx = v.translation.width / screen.width, dy = v.translation.height / screen.height
                     let minW = 0.06, minH = 0.08
                     var x = b.x, y = b.y, w = b.w, hh = b.h
@@ -519,13 +539,20 @@ private struct GestureZoneEditBox: View {
                     if h.y == 1 { hh = min(max(b.h + dy, minH), 1 - b.y) }
                     z.zones[i].x = x; z.zones[i].y = y; z.zones[i].w = w; z.zones[i].h = hh
                 } }
-                .onEnded { _ in base = nil })
+                .onEnded { _ in base = nil; starts = [] })
     }
 
-    private func edit(_ apply: (GestureZone, Int) -> Void) {
+    private func edit(_ start: CGPoint, _ apply: (GestureZone, Int) -> Void) {
         z.selected = zone.id
         TouchControlsModel.shared.selected = nil
         guard zone.locked != true, let i = z.index(of: zone.id) else { return }
+        if Hunt2LayoutEditor.on {
+            // (hunt2-layout-editor) A cancelled drag has no onEnded: each drag, known by where it began, has its own base.
+            let from = starts.first { $0.at == start }?.zone ?? z.zones[i]
+            if !starts.contains(where: { $0.at == start }) { starts.append((start, from)) }
+            apply(from, i)
+            return
+        }
         if base == nil { base = z.zones[i] }
         if let b = base { apply(b, i) }
     }

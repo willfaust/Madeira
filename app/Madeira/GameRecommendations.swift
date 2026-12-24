@@ -100,16 +100,35 @@ struct GameRecommendation: Equatable {
     /// gets the lines, the copy those versions wrote comes out of the config (RecommendedMerge.retiring).
     var smallRAMWasForAllIn: ClosedRange<Int>? = nil
 
+    /// (phone-list-lines, Dec 24 2026) Lines only an iPhone gets, after `config` and the small-memory lines, and Launch
+    /// arguments for "The game" that replace `programArguments` on an iPhone. For a game whose best renderer differs between
+    /// iPhone and iPad (Slay the Spire 2: OpenGL plays on iPhone19,4, D3D12 does not; D3D12 plays on iPad16,8).
+    /// nil: iPhone and iPad get the same list. Off (madeira.cfg): env.MADEIRA_PHONE_LIST_LINES = 0.
+    var phoneConfig: String? = nil
+    var phoneProgramArguments: String? = nil
+
+    /// The iPhone-only lines this device gets, if any.
+    var phoneLinesHere: String? { GameRecommendations.phoneDevice ? phoneConfig : nil }
+
+    /// The Launch arguments this device gets, if any.
+    var programArgumentsHere: String? {
+        if GameRecommendations.phoneDevice, let args = phoneProgramArguments { return args }
+        return programArguments
+    }
+
     /// The small-memory lines this device gets, if any.
     var smallRAMLinesHere: String? {
         (smallRAMWasForAllIn != nil ? GameRecommendations.tightMemoryDevice : GameRecommendations.smallRAMDevice) ? smallRAMConfig : nil
     }
 
     /// The config file's text as GameProfile stores it (one trailing newline): `config`,
-    /// and `smallRAMLinesHere` after it.
+    /// `smallRAMLinesHere` after it, then `phoneLinesHere`.
     var fileText: String {
         var text = config.hasSuffix("\n") ? config : config + "\n"
         if let extra = smallRAMLinesHere {
+            text += extra.hasSuffix("\n") ? extra : extra + "\n"
+        }
+        if let extra = phoneLinesHere {
             text += extra.hasSuffix("\n") ? extra : extra + "\n"
         }
         return text
@@ -146,6 +165,17 @@ enum GameRecommendations {
     /// An 8 GB (or smaller) device: under 10 GB installed. It gets a list's
     /// `smallRAMConfig`; a 12 GB phone or a 16 GB iPad does not.
     static var smallRAMDevice: Bool { deviceRAMBytes < 10 << 30 }
+
+    /// (phone-list-lines) An iPhone: it gets a list's `phoneConfig` and `phoneProgramArguments`. Tests set it.
+    /// Off (madeira.cfg): env.MADEIRA_PHONE_LIST_LINES = 0.
+    /// By the model name ("iPhone19,4"), so this file needs only Foundation (the macOS fixture compiles it); a Mac or an iPad is not.
+    static var phoneIdiom: Bool = {
+        var u = utsname()
+        uname(&u)
+        let machine = withUnsafeBytes(of: &u.machine) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
+        return machine.hasPrefix("iPhone")
+    }()
+    static var phoneDevice: Bool { phoneIdiom && MadeiraConfig.flag("MADEIRA_PHONE_LIST_LINES") }
 
     /// (drg-tight-memory) Madeira is signed with the raised memory limit. Host tests set it; there it starts as true.
     static var raisedMemoryLimit: Bool = {
@@ -999,8 +1029,14 @@ enum GameRecommendations {
     /// the game's check was given (bo3-wndproc-pe, which is turned on for this game by its test row).
     /// version 5 adds the Steam update trace (log only, one line at Play) for Valve's "update required" (19)
     /// launch wait seen on 216 (steam-update-trace; public builds leave that switch off).
+    /// version 6 (bo3-load-crash, Dec 23 2026), for the loading crash of 231 (33-50 s in, a job thread copying a
+    /// streamed block with a bad source or length; cause unproven): FEX keeps x86 order for vector loads and stores
+    /// and for block copies too (the 231 logs say `vector=false memcpyset=false`; slower, to be taken out again if
+    /// the crash stays), and at the crash the code before the callers, what the registers point to and which file
+    /// reads the stack points into are logged. BLOCK_RING_FIRST is gone: it was for the old check loop, and hides
+    /// from the crashed job thread's ring every block another job thread ran before it.
     static let blackOps3 = GameRecommendation(
-        id: "black-ops-3", title: "Call of Duty: Black Ops III", version: 5,
+        id: "black-ops-3", title: "Call of Duty: Black Ops III", version: 6,
         config: """
         # Madeira's recommended settings for Call of Duty: Black Ops III.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -1016,8 +1052,11 @@ enum GameRecommendations {
         env.MADEIRA_WNDPROC_TRACE = 1
         env.MADEIRA_TERM_TRACE = 1
         env.MADEIRA_BLOCK_RING = 1
-        env.MADEIRA_BLOCK_RING_FIRST = 1
         env.MADEIRA_READ_RECORD = 1
+        env.MADEIRA_GUEST_REGMEM = 1
+        env.MADEIRA_TLS_PROBE = 1
+        env.FEX_VECTORTSOENABLED = 1
+        env.FEX_MEMCPYSETTSOENABLED = 1
         env.MADEIRA_STEAM_UPDATE_TRACE = 1
         """)
     /// Horizon Forbidden West (Complete Edition, Steam 2420110), community builds
@@ -1298,6 +1337,20 @@ enum GameRecommendations {
         dxil-dual-source = 1
         """)
 
+    /// Sonic & SEGA All-Stars Racing (Steam 34190, 32-bit, Direct3D 9). (dx-natives-from-game, Dec 23 2026) A player's 233 runs
+    /// (iPhone19,3) all end at start with a read of 0 at 00622DDE: the game compiles a shader with D3DXCompileShader (d3dx9_42) and
+    /// uses the result without a check, and Wine's compiler gave none. The game ships Microsoft's own d3dx9_42 and d3dcompiler_42
+    /// in redist/directx9c; these lines let it use them. Not run on a device. Off: env.MADEIRA_DX_NATIVES = 0.
+    static let sonicSegaRacing = GameRecommendation(
+        id: "sonic-sega-all-stars-racing", title: "Sonic & SEGA All-Stars Racing", version: 1,
+        config: """
+        # Madeira's recommended settings for Sonic & SEGA All-Stars Racing.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_DX_NATIVES = 1
+        env.MADEIRA_DX_NATIVES_FROM = redist/directx9c: d3dx9_42,d3dcompiler_42
+        """)
+
     /// SpaceEngine (Steam 314650, system\SpaceEngine.exe, OpenGL). (spaceengine-list, Dec 21 2026) On the default Zink
     /// OpenGL the game stops itself: `CRITICAL ERROR: Old OpenGL version (4.1 (Core Profile) Mesa 25.0.7)` (216 and an old
     /// IPA, iPad15,7). With WineMetalGL it gets `Renderer: A16 GPU (WineMetalGL)` and loads its catalogs (216 player log
@@ -1310,8 +1363,10 @@ enum GameRecommendations {
     /// of video memory (strategy 0 = VideoMemorySize is the limit) and 2048 MB of RAM; the WINEMETALGL lines keep fewer
     /// compiled pipelines and less per-draw memory; the guest log prints the game's own memory lines. Not run on a device.
     /// Off: env.MADEIRA_GAME_CFG_SEED = 0 puts the game's own values back.
+    /// Version 3 (spaceengine-user-cfg, Dec 23 2026): the 235 run logged "[game-cfg-seed] app=314650 not written: none of config/main-user.cfg,
+    /// config/main-def.cfg exists" and the game then loaded its config from Documents and set itself "Max SE VRAM: 3072 Mb".
     static let spaceEngine = GameRecommendation(
-        id: "spaceengine", title: "SpaceEngine", version: 2,
+        id: "spaceengine", title: "SpaceEngine", version: 3,
         config: """
         # Madeira's recommended settings for SpaceEngine.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -1320,7 +1375,7 @@ enum GameRecommendations {
         swap-mb = 8192
         swap-mode = 2
         env.MADEIRA_MEM_BREAKDOWN = 1
-        env.MADEIRA_GAME_CFG_SEED = config/main-user.cfg|config/main-def.cfg: VideoMemoryStrategy=0,VideoMemorySize=1024,RAMSizeMax=2048
+        env.MADEIRA_GAME_CFG_SEED = ~/Documents/Cosmographic/SpaceEngine/config/main-user.cfg|config/main-user.cfg|config/main-def.cfg: VideoMemoryStrategy=0,VideoMemorySize=1024,RAMSizeMax=2048
         env.WINEMETALGL_TRANSIENT_MB = 64
         env.WINEMETALGL_PREWARM = 0
         env.WINEMETALGL_PREDICT_PIPELINES = 0
@@ -1340,8 +1395,12 @@ enum GameRecommendations {
     /// 2867 MB ("ml992: clamping reported physical memory 3868 MB -> 2867 MB") and it refused: "User's device has
     /// insufficient RAM memory to install Studio". Studio's floor is 3 GB (vinegarhq/vinegar issue 831). Only the number it
     /// is told changes, not the memory it gets. Not device-tested. Off: delete the line.
+    /// (studio-panels-in-place, Dec 23 2026) version 3: + env.MADEIRA_DESKTOP_FIT = 0. The desktop shows a Direct3D window
+    /// that sticks out past its edge scaled over the whole desktop (made for one big game window). Studio's panels are
+    /// Direct3D windows inside its main window, so one such panel would cover everything. Not device-tested. Off: delete
+    /// the line.
     static let robloxStudio = GameRecommendation(
-        id: "roblox-studio", title: "Roblox Studio", version: 2,
+        id: "roblox-studio", title: "Roblox Studio", version: 3,
         config: """
         # Madeira's recommended settings for Roblox Studio.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -1351,6 +1410,7 @@ enum GameRecommendations {
         swap-mode = 2
         swap-images = 1
         totalphys = 8192
+        env.MADEIRA_DESKTOP_FIT = 0
         env.WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = C:\\no-webview2
         """,
         resolution: "1280x720", display: "fit")
@@ -1439,7 +1499,7 @@ enum GameRecommendations {
     // reservations) and the mem-breakdown trace (log only), so the next report says what still fills the memory. None is
     // device-tested with these lines. Off: delete the lines from the game's config.
 
-    /// Deadlock (Steam 1422160, game/bin/win64/deadlock.exe). 216 player run (daily/2026-12-19 Deadlock_auto-logs_75959712):
+    /// Deadlock (Steam 1422450, game/bin/win64/deadlock.exe). 216 player run (daily/2026-12-19 Deadlock_auto-logs_75959712):
     /// "iOS memory warning #1: 6553 MB in use, 1638 MB left ... swap file 0 MB", last footprint 8174 of 8192 MB, no game-end line.
     static let deadlock = GameRecommendation(
         id: "deadlock", title: "Deadlock", version: 1,
@@ -1721,8 +1781,10 @@ enum GameRecommendations {
     /// v11 (ow2-multiblock-off, Dec 22 2026): MADEIRA_FEX_MB0_EXES = Overwatch.exe turns multiblock off for Overwatch
     /// alone (every run that got through its start-up had it off); the client and the other games keep it. Plus
     /// Overwatch's log-only quit trace. Off: drop the two lines.
+    /// v12 (volume-c-device, Dec 24 2026): MADEIRA_VOLUME_C_DEVICE = 1, so Overwatch can open the C: volume, and
+    /// (fex-rwx-downgrade) MADEIRA_FEX_RWX_DOWNGRADE for Overwatch.exe alone. Off: drop them.
     static let battleNet = GameRecommendation(
-        id: "battle-net", title: "Battle.net", version: 11,
+        id: "battle-net", title: "Battle.net", version: 12,
         config: """
         # Madeira's recommended settings for Battle.net.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -1749,6 +1811,8 @@ enum GameRecommendations {
         env.MADEIRA_FAULT_GUARD_RATE = 1
         env.MADEIRA_FEX_MB0_EXES = Overwatch.exe
         env.MADEIRA_EC_EXIT_HINT_TRACE = 1
+        env.MADEIRA_VOLUME_C_DEVICE = 1
+        env.MADEIRA_FEX_RWX_DOWNGRADE = Overwatch.exe
         env.MADEIRA_CHILD_ARGS = Battle.net.exe --enable-logging=stderr --v=0 --use-angle=d3d11 --in-process-gpu --renderer-process-limit=2 --disable-gpu-process-for-dx12-info-collection --js-flags="--no-opt --no-sparkplug" --disable-site-isolation-trials --autoplay-policy=user-gesture-required --host-resolver-rules="MAP youtube.com ~NOTFOUND, MAP *.youtube.com ~NOTFOUND, MAP youtube-nocookie.com ~NOTFOUND, MAP *.youtube-nocookie.com ~NOTFOUND, MAP *.googlevideo.com ~NOTFOUND, MAP *.ytimg.com ~NOTFOUND" --log-severity=info --disable-remote-fonts --disable-quic --disable-gpu-rasterization
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -1901,7 +1965,7 @@ enum GameRecommendations {
                       ghostOfTsushima, godOfWar, horizonZeroDawn, horizonForbiddenWest, ratchetClankRiftApart, crysisRemastered,
                       crysis2Remastered, crysis3Remastered, rockstarLauncher, rockstarLauncherSetup, battleNet, battleNetSetup,
                       steamBigPicture, rocketLeague,
-                      darkSoulsRemastered, darkSoulsIII, falloutNewVegas, fallout3, blackOps1, blackOps2, blackOps3, borderlands2, residentEvilRequiemV4, residentEvilRequiemV5, residentEvilRequiemV6, residentEvilRequiemDemoV2, residentEvilRequiemDemoV3, stateOfDecay2, nierAutomata, residentEvilVillage, viewfinder, peak, oriWillOfTheWisps, spaceEngine, robloxStudio, standard, melonLoader]
+                      darkSoulsRemastered, darkSoulsIII, falloutNewVegas, fallout3, blackOps1, blackOps2, blackOps3, borderlands2, residentEvilRequiemV4, residentEvilRequiemV5, residentEvilRequiemV6, residentEvilRequiemV7, residentEvilRequiemDemoV2, residentEvilRequiemDemoV3, residentEvilRequiemDemoV4, stateOfDecay2, nierAutomata, residentEvilVillage, viewfinder, peak, oriWillOfTheWisps, spaceEngine, robloxStudio, standard, melonLoader]
         + steamTitles.map(\.list)
 
     // MARK: Recognising a game
@@ -1948,6 +2012,17 @@ enum GameRecommendations {
             if MadeiraConfig.flag("MADEIRA_RE9_LISTS") {
                 let reservedSwap = MadeiraConfig.flag("MADEIRA_RE9_RESERVED_SWAP")
                 let isFolder = !last.hasSuffix(".exe") && last == steamFolder
+                // (re9-lists-2, Dec 24 2026) version 7 and the Demo's version 4: d3d12-reserved-swap and the culling wait fix, both as
+                // lines of the game's own list. Copies from another store too: both program names belong to this game alone.
+                // Off: env.MADEIRA_RE9_LISTS_2 = 0 in madeira.cfg.
+                if MadeiraConfig.flag("MADEIRA_RE9_LISTS_2") {
+                    if steamAppID == residentEvilRequiemAppID || steamFolder == "resident evil requiem biohazard requiem",
+                       isFolder || last == "re9.exe" { return residentEvilRequiemV7 }
+                    if steamAppID == residentEvilRequiemDemoAppID || steamFolder == "resident evil requiem biohazard requiem - demo",
+                       isFolder || last == "re9demo.exe" { return residentEvilRequiemDemoV4 }
+                    if steamAppID == nil, last == "re9.exe" { return residentEvilRequiemV7 }
+                    if steamAppID == nil, last == "re9demo.exe" { return residentEvilRequiemDemoV4 }
+                }
                 if steamAppID == residentEvilRequiemAppID || steamFolder == "resident evil requiem biohazard requiem",
                    isFolder || last == "re9.exe" { return reservedSwap ? residentEvilRequiemV6 : residentEvilRequiemV5 }
                 if steamAppID == residentEvilRequiemDemoAppID || steamFolder == "resident evil requiem biohazard requiem - demo",
@@ -2157,7 +2232,7 @@ extension GameRecommendations {
                    programs: ["lunareclipse.exe", "lunareclipse-win64-shipping.exe"], steamPrograms: [], list: lunarEclipse),
         SteamTitle(appIDs: [976730], folders: ["halo the master chief collection"],
                    programs: ["mcclauncher.exe", "mcc-win64-shipping.exe"], steamPrograms: [], list: haloMCC),
-        SteamTitle(appIDs: [1422160], folders: ["deadlock"],
+        SteamTitle(appIDs: [1422450], folders: ["deadlock"],
                    programs: ["deadlock.exe"], steamPrograms: [], list: deadlock),
         SteamTitle(appIDs: [394360], folders: ["hearts of iron iv"],
                    programs: ["hoi4.exe"], steamPrograms: [], list: heartsOfIron4),
@@ -2443,6 +2518,8 @@ extension GameRecommendations {
                    programs: ["totally reliable delivery service.exe"], steamPrograms: [], list: totallyReliable),
         SteamTitle(appIDs: [], folders: [],
                    programs: ["yanderesimulator.exe"], steamPrograms: [], list: yandereSimulator),
+        SteamTitle(appIDs: [307690], folders: ["sleepingdogsdefinitiveedition"],
+                   programs: ["sdhdship.exe"], steamPrograms: [], list: sleepingDogsDefinitive),
         SteamTitle(appIDs: [1326470], folders: ["sons of the forest"],
                    programs: ["sonsoftheforest.exe"], steamPrograms: [], list: sonsOfTheForest),
         SteamTitle(appIDs: [2835570], folders: ["buckshot roulette"],
@@ -2461,6 +2538,8 @@ extension GameRecommendations {
                    programs: [], steamPrograms: [], list: iRacingArcade),
         SteamTitle(appIDs: [1374490], folders: [],
                    programs: ["rsdragonwilds-win64-shipping.exe"], steamPrograms: [], list: runescapeDragonwilds),
+        SteamTitle(appIDs: [34190], folders: [],
+                   programs: [], steamPrograms: [], list: sonicSegaRacing),
     ]
 
     /// [cyberpunk-oversize-2gb] Cyberpunk 2077 (Steam App ID 1091500, Cyberpunk2077.exe; also the GOG copy). Our own list,
@@ -3000,20 +3079,26 @@ extension GameRecommendations {
     ///   these five lines were set. Matched by code, NOT proven on PRAGMATA.
     /// - env.MADEIRA_FEX_AVX = 1: every PRAGMATA log had it from the app's own switch ("avx=1").
     /// The JIT pool ran out only in CrashReport.exe, after the game had already crashed. Not device-tested.
+    /// Version 2 (pragmata-list-2, Dec 24 2026): a 0.2.235 run on iPhone18,1 (12 GB) reached the 3D world and stopped at 8129 of
+    /// 8191 MB after about four minutes; 45 reserved buffers held 350 MB of graphics memory. As in RE Requiem's list they go to
+    /// the swap file, with the two swap lines that run had. The textures (2311 MB) stay: this may only delay the stop.
     static let pragmata = GameRecommendation(
-        id: "pragmata", title: "PRAGMATA", version: 1,
+        id: "pragmata", title: "PRAGMATA", version: 2,
         config: """
         # Madeira's recommended settings for PRAGMATA.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
         env.MADEIRA_EC_HOOK_TRACE = 0
         env.MADEIRA_X64_IMAGE_NOCOPY = 1
         pool-split = 1
+        swap-mb = 8192
+        swap-mode = 2
         env.MADEIRA_FEX_AVX = 1
         d3d12-pso-cached-blob = 1
         d3d12-binding-tier = 3
         d3d12-fl-12-1 = 1
         d3d12-tile-based = 0
         d3d12-tiled-resources = 1
+        d3d12-reserved-swap = 1
         d3d12-typed-uav-load = 1
         """)
 
@@ -3756,6 +3841,25 @@ extension GameRecommendations {
         env.MADEIRA_DXMT_ASTC_CLAMP = 2
         """)
 
+    /// (sleeping-dogs-6gb, Dec 24 2026) Sleeping Dogs: Definitive Edition (Steam App ID 307690, SDHDShip.exe, Direct3D 11). iPhone15,4
+    /// (6 GB, a GPU without BC formats), 0.2.234: with swap alone every logged run ended at iOS's 4096 MB limit ("[mem-bd] #12 95% of
+    /// limit: footprint 3998 MB of 4096 ... graphics 356 (+1624 compressed)"). The same phone model with d3d11.mipClampBC=1 as well played
+    /// for 11 minutes at about 30 fps (peak 3419 MB; 3814 MB in the highest of three runs) until it was closed. BCD by thebcd69 keeps the same dxmt line for small
+    /// devices. The lines go only on a device whose apps get about 4 GB (tightMemoryDevice); no list before this one gave them (0...0).
+    static let sleepingDogsDefinitive = GameRecommendation(
+        id: "sleeping-dogs-definitive-edition", title: "Sleeping Dogs: Definitive Edition", version: 1,
+        config: """
+        # Madeira's recommended settings for Sleeping Dogs: Definitive Edition.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        """,
+        smallRAMConfig: """
+        swap-mb = 8192
+        swap-mode = 2
+        dxmt = d3d11.mipClampBC=1
+        """,
+        smallRAMWasForAllIn: 0...0)
+
     /// (memory-lists-2, Dec 23 2026) Yandere Simulator (free from its developer's site, YandereSimulator.exe, Unity). iPhone18,3: 5820 MB of 6144 with "swap file
     /// 0 MB", two memory warnings, 3032 MB of compressed textures that never change. Not device-tested.
     static let yandereSimulator = GameRecommendation(
@@ -3949,11 +4053,24 @@ extension GameRecommendations {
     /// Version 4 (2026-12-22) adds MADEIRA_CHILD_SWAP: on build 221 iPhones the launcher started the native ARM64
     /// program, which these lines are not written for (player logs: draco.dll failed to initialize). It also adds
     /// MADEIRA_ARM64_TLS_SYNC, that failure's own fix, for a player who sets the swap to 0. Not device-tested.
+    /// Version 5 (2026-12-24) adds the memory lines of the config the owner made the standard for this game on
+    /// 2026-12-13: a swap file, also for the game's x64 images, split pool pieces, released code copies dropped, no
+    /// hot SMC pages. That config used swap blocks of 1 MB and up; here it is swap-mode 2 (whole reservations),
+    /// because an 8 GB iPhone's apps get 6.1 to 6.6 GB: build 190 drove a map at a 6.7 GB peak with blocks, at 4.3 GB
+    /// with mode 2 and at 8.2 GB without a swap file (iPhone18,2). An 8 GB iPad on 0.2.235 without one was closed by
+    /// iOS at 8133 MB while a map loaded. A device with less than 10 GB of RAM also gets `beamngSmallRAMLines`. The list as a whole is not
+    /// device-tested.
     static let beamngDrive = GameRecommendation(
-        id: "beamng-drive", title: "BeamNG.drive", version: 4,
+        id: "beamng-drive", title: "BeamNG.drive", version: 5,
         config: """
         # Madeira's recommended settings for BeamNG.drive.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        swap-mb = 8192
+        swap-mode = 2
+        swap-images = 1
+        env.MADEIRA_ALIAS_RELEASE = 1
+        env.MADEIRA_SMC_HOT_PAGE = 0
+        pool-split = 1
         pool-low = 1
         env.MADEIRA_POOL_LOW_IMAGES = 1
         env.MADEIRA_POOL_RECYCLE_IMAGES = 1
@@ -3972,7 +4089,12 @@ extension GameRecommendations {
         env.MADEIRA_CTX_CPU_AREA = 2
         env.MADEIRA_WAIT_CHILDREN = 1
         env.MADEIRA_JIT_DUMP = 0
-        """)
+        """,
+        smallRAMConfig: beamngSmallRAMLines)
+
+    /// BeamNG.drive on a device with less than 10 GB of RAM: near the memory limit, large textures made from then on
+    /// lose their top detail level. The map load that ended at 8133 MB held about 2.7 GB of graphics memory.
+    static let beamngSmallRAMLines = "env.MADEIRA_MIP_CLAMP_AUTO = 1"
 
     /// Monster Hunter Stories 3: Twisted Reflection Trial Version (Steam App ID 3470630). Ported on 2026-10-26 from
     /// thebcd69's (BCD) tested list for it (its version 1); not device-tested here.
@@ -4057,9 +4179,12 @@ extension GameRecommendations {
     /// Version 2 (ow2-multiblock-off, Dec 22 2026): FEX_MULTIBLOCK 1 -> 0. In the kept logs 11 of 16 runs with 0 got
     /// through start-up into the game's main function (exit code 0); none of 8 with 1 did (c0000005 or c00000e5).
     /// MADEIRA_X64_RWX_PLAIN = 1: the first game code ran after 4.8 s instead of 25 s (0.2.201, one run each).
+    /// Version 3 (volume-c-device, Dec 24 2026): MADEIRA_VOLUME_C_DEVICE = 1. The game opens the C: volume just before the
+    /// point where it ends by itself, and got "path not found"; whether that is why it ends is not proven.
+    /// MADEIRA_FEX_RWX_DOWNGRADE (fex-rwx-downgrade): code pages it locks again after decrypting them count as locked.
     /// Off: drop the lines (or env.MADEIRA_SHARED_SECTION_EXEC = 0).
     static let overwatch2 = GameRecommendation(
-        id: "overwatch-2", title: "Overwatch", version: 2,
+        id: "overwatch-2", title: "Overwatch", version: 3,
         config: """
         # Madeira's recommended settings for Overwatch.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -4077,6 +4202,8 @@ extension GameRecommendations {
         env.FEX_MULTIBLOCK = 0
         env.MADEIRA_X64_RWX_PLAIN = 1
         env.MADEIRA_EC_EXIT_HINT_TRACE = 1
+        env.MADEIRA_VOLUME_C_DEVICE = 1
+        env.MADEIRA_FEX_RWX_DOWNGRADE = Overwatch.exe
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -4611,6 +4738,49 @@ extension GameRecommendations {
         env.MADEIRA_JIT_DUMP = 0
         """)
 
+    /// (re9-lists-2, Dec 24 2026) Resident Evil Requiem version 7 = version 6 plus env.MADEIRA_D3D12_PERSISTENT_CULL_FIX = 1: the
+    /// game's meshlet culling shaders wait in a loop for each other and ended in GPU timeouts ("[FAULTED] C#303125
+    /// PersistentClusterCulling", the Demo on 0.2.232, iPhone18,3); Madeira then skips them for the rest of the run. The line
+    /// takes the wait out (madeira_ags.cpp). Off: env.MADEIRA_RE9_LISTS_2 = 0 (version 5 or 6 again), or
+    /// env.MADEIRA_D3D12_PERSISTENT_CULL_FIX = 0 in the game's own settings. Not device-tested.
+    static let residentEvilRequiemV7 = GameRecommendation(
+        id: "resident-evil-requiem", title: "Resident Evil Requiem", version: 7,
+        config: """
+        # Madeira's recommended settings for Resident Evil Requiem.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        exe-window-mb = 576
+        pool = 896
+        pool-split = 1
+        pool-low = 1
+        pool-mid = 1
+        pool-pair-below = 1
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        env.MADEIRA_FEX_AVX = 1
+        env.MADEIRA_WG_64BIT = 1
+        env.MADEIRA_X64_API_BODIES = 0
+        swap-mb = 4096
+        swap-mode = 2
+        swap-images = 1
+        async-submit = 1
+        d3d12-pso-cached-blob = 1
+        d3d12-int-rt-noblend = 1
+        d3d12-binding-tier = 3
+        d3d12-fl-12-1 = 1
+        d3d12-tile-based = 0
+        d3d12-tiled-resources = 1
+        d3d12-reserved-swap = 1
+        d3d12-typed-uav-load = 1
+        env.MADEIRA_D3D12_PERSISTENT_CULL_FIX = 1
+        env.MADEIRA_WARMER_SWEEP_CYCLES = 30
+        env.MADEIRA_DXGI_VMI_TRACE = 1
+        # The defaults this list was tested with (upstream's differ).
+        env.MADEIRA_FREE_DELAY_MS = 2000
+        env.MADEIRA_CTX_CPU_AREA = 2
+        env.MADEIRA_WAIT_CHILDREN = 1
+        env.MADEIRA_JIT_DUMP = 0
+        """)
+
     /// (bring-back-lists, Dec 21 2026) State of Decay 2 (Steam App ID 495420, StateOfDecay2-Win64-Shipping.exe; the Xbox
     /// sign-in runs in UnrealCEFSubProcess.exe, an old Chromium). The owner's known-good iPhone config (0.2.183, Dec 2:
     /// sign-in page drew; 0.2.188 iPhone18,2 log 77559216: 341 s with frames, quit normally). Without it, 0.2.216 runs
@@ -4904,6 +5074,40 @@ extension GameRecommendations {
         d3d12-tiled-resources = 1
         d3d12-reserved-swap = 1
         d3d12-typed-uav-load = 1
+        env.MADEIRA_WARMER_SWEEP_CYCLES = 30
+        env.MADEIRA_DXGI_VMI_TRACE = 1
+        # The defaults this list was tested with (upstream's differ).
+        env.MADEIRA_FREE_DELAY_MS = 2000
+        env.MADEIRA_CTX_CPU_AREA = 2
+        env.MADEIRA_WAIT_CHILDREN = 1
+        env.MADEIRA_JIT_DUMP = 0
+        """)
+
+    /// (re9-lists-2, Dec 24 2026) Resident Evil Requiem Demo version 4 = version 3 plus env.MADEIRA_D3D12_PERSISTENT_CULL_FIX = 1,
+    /// as the full game's version 7. Off: env.MADEIRA_RE9_LISTS_2 = 0 (version 2 or 3 again). Not device-tested.
+    static let residentEvilRequiemDemoV4 = GameRecommendation(
+        id: "resident-evil-requiem-demo", title: "Resident Evil Requiem Demo", version: 4,
+        config: """
+        # Madeira's recommended settings for Resident Evil Requiem Demo.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        env.MADEIRA_FEX_AVX = 1
+        env.MADEIRA_WG_64BIT = 1
+        env.MADEIRA_X64_API_BODIES = 0
+        swap-mb = 4096
+        swap-mode = 2
+        swap-images = 1
+        async-submit = 1
+        d3d12-pso-cached-blob = 1
+        d3d12-int-rt-noblend = 1
+        d3d12-binding-tier = 3
+        d3d12-fl-12-1 = 1
+        d3d12-tile-based = 0
+        d3d12-tiled-resources = 1
+        d3d12-reserved-swap = 1
+        d3d12-typed-uav-load = 1
+        env.MADEIRA_D3D12_PERSISTENT_CULL_FIX = 1
         env.MADEIRA_WARMER_SWEEP_CYCLES = 30
         env.MADEIRA_DXGI_VMI_TRACE = 1
         # The defaults this list was tested with (upstream's differ).
@@ -5232,7 +5436,7 @@ extension GameRecommendations {
     /// 11 minutes in: "EXEC ALLOC FAILED even at 0x100000 - JIT pool exhausted; forcing honest fault at 0xdead", then 0 fps.
     /// Off: env.MADEIRA_FEX_DEAD_THREAD_FREE = 0.
     static let slayTheSpire2 = GameRecommendation(
-        id: "slay-the-spire-2", title: "Slay the Spire 2", version: 4,
+        id: "slay-the-spire-2", title: "Slay the Spire 2", version: 5,
         config: """
         # Madeira's recommended settings for Slay the Spire 2.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -5253,7 +5457,15 @@ extension GameRecommendations {
         env.MADEIRA_CTX_CPU_AREA = 2
         env.MADEIRA_WAIT_CHILDREN = 1
         env.MADEIRA_JIT_DUMP = 0
-        """)
+        """,
+        // (phone-list-lines, bring-back third pass, Dec 24 2026) iPhone19,4: the 225 runs that played (106-467 s, 7 of 8) had the
+        // Steam launch option "--rendering-driver opengl3" ("OpenGL API 4.1" in each log); every D3D12 run there (221 x4, 235)
+        // stopped within 6 s of frames. On iPad16,8 D3D12 plays (229: 326-2109 s). So OpenGL on iPhone only. Not device-tested
+        // in this form.
+        phoneConfig: """
+        env.MADEIRA_CHILD_ARGS = SlayTheSpire2.exe --rendering-driver opengl3
+        """,
+        phoneProgramArguments: "--rendering-driver opengl3")
 
     /// GOALS (Steam App ID 2753000, GOALS.exe, a .NET game). Sentry GET-HELP-LOGS-14T (Nightly 0.2.29, iPhone14,8): CoreCLR asks for
     /// its default 256 GB GC region ("[jumbo#1] ... size=0x3fe3754000 (261687 MB) ... st=0xc0000017"), then "GC heap

@@ -113,7 +113,7 @@ final class TouchRingModel: ObservableObject {
             radius = TouchRingGeometry.radius(screen: size)
             center = TouchRingGeometry.center(handle: CGPoint(x: r.midX, y: r.midY), screen: size, radius: radius,
                                               insets: (i.left, i.right, i.top, i.bottom))
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if HuntTouchFeel.haptics { UIImpactFeedbackGenerator(style: .light).impactOccurred() }   // (hunt-touch-feel)
         }
         guard zone != nil else { return }
         touch.began(at: p, position: position(p), filled: filled)
@@ -121,7 +121,7 @@ final class TouchRingModel: ObservableObject {
     func moved(_ p: CGPoint) {
         var next = touch
         next.moved(to: p, position: position(p), filled: filled)
-        if next.highlighted != touch.highlighted, next.highlighted != nil { UISelectionFeedbackGenerator().selectionChanged() }
+        if next.highlighted != touch.highlighted, next.highlighted != nil, HuntTouchFeel.haptics { UISelectionFeedbackGenerator().selectionChanged() }   // (hunt-touch-feel)
         if next != touch { touch = next }
     }
     func ended() {
@@ -130,9 +130,10 @@ final class TouchRingModel: ObservableObject {
         LogStore.shared.log("[ctl-radial] slot=\(i + 1) \(slot.name)")
         guard let with = slot.with, case .key(let vk) = with else { GestureZoneView.pulse(slot.action, control: zone.id); return }
         // Alt+Tab: the held key goes down first and comes up last.
-        SessionInput.key(vk, 1)
+        let owner = UUID().uuidString   // (hunt2-shared-holds)
+        SharedHolds.key(vk, true, by: owner)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { GestureZoneView.pulse(slot.action, control: zone.id) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { SessionInput.key(vk, 0) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { SharedHolds.key(vk, false, by: owner) }
     }
     func cancel() { if touch != TouchRingTouch() { touch.cancelled() } }
 

@@ -962,6 +962,8 @@ struct SteamSettingsSection: View {
                     .padToggle("steam-multi-account", $multiAccountOn)
                 Button("Sign out of Steam", role: .destructive) { confirmSignOut = true }
                     .padRow("steam-sign-out") { confirmSignOut = true }
+                    // (hunt-pad-popups) On this row, not the section: a section's background is made once per row.
+                    .background { NewLookPopupLayer(shown: HuntPadPopups.on && confirmSignOut) { confirmSignOut = false } }
                 Picker("Status", selection: $status) {
                     ForEach(SteamOnlineStatus.allCases) { Text($0.title).tag($0) }
                 }

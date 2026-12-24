@@ -93,6 +93,8 @@ prelude = r'''
 #include <sys/mman.h>
 #include <pthread.h>
 #include <signal.h>
+/* swap-release-remap: tests/host/check-swap-release-remap.py runs the real one */
+static int ios_swap_copy_back_remap( char *oa, size_t olen ) { (void)oa; (void)olen; return 0; }
 #ifdef __linux__
 #include <linux/falloc.h>
 #else

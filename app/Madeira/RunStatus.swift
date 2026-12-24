@@ -475,7 +475,7 @@ struct RunStatusWhyList: View {
             let upTo = RunStatusStore.file?.newestBuild ?? "?"
             let said = String(format: L("Nothing it uses changed up to %@"), upTo)
             // The data can be older than this app: say so rather than claim a build it never looked at.
-            return upTo == RunStatusStore.runningBuild ? said : said + " · " + String(format: L("this app is %@"), RunStatusStore.runningBuild)
+            return upTo == RunStatusStore.runningBuild || upTo.hasPrefix(RunStatusStore.runningBuild + " (") ? said : said + " · " + String(format: L("this app is %@"), RunStatusStore.runningBuild)
         }
         return RunStatusStore.retestReason(status)
     }

@@ -106,6 +106,14 @@ enum WCPStore {
     /// The undo: delete the folder. A game whose line still names it falls back to the bundle's DLLs (and the log says so).
     static func remove(_ name: String) { try? FileManager.default.removeItem(at: root.appendingPathComponent(name)) }
 
+    /// (hunt-mods-files) Whether the game's line for `key` names exactly `name` ("dxvk-2.4" is not "dxvk-2.4.1").
+    static func uses(_ config: String, key: String, name: String) -> Bool {
+        config.components(separatedBy: "\n").contains { line in
+            let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            return parts.count == 2 && parts[0] == key && parts[1] == name
+        }
+    }
+
     /// `config` with the game's line for `key` set to `name` (nil: line removed). Other lines untouched.
     static func setLine(_ config: String, key: String, to name: String?) -> String {
         var lines = config.components(separatedBy: "\n").filter { !($0.trimmingCharacters(in: .whitespaces).hasPrefix(key + " ") || $0.trimmingCharacters(in: .whitespaces).hasPrefix(key + "=")) }

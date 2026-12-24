@@ -179,13 +179,14 @@ struct ItchSheets: ViewModifier {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { open(entry) }
                 }
             }
-            .sheet(isPresented: $sheets.itchSignIn) { ItchSignInView() }
+            .sheet(isPresented: $sheets.itchSignIn) { ItchSignInView().storePadSheet() }
             .sheet(isPresented: $sheets.itchFind) {
                 ItchFindView { id in
                     sheets.itchFind = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { sheets.itchGame = .init(id: id) }
                 }
             }
+            .storeAsk(itch.error != nil) { itch.error = nil }
             .alert("itch.io", isPresented: Binding(get: { itch.error != nil }, set: { if !$0 { itch.error = nil } })) {
                 Button("OK", role: .cancel) { itch.error = nil }
             } message: { Text(itch.error ?? "") }
@@ -380,6 +381,7 @@ struct ItchGameSheet: View {
                         Section("Download") {
                             ItchDownloadStatus(download: download)
                             Button("Cancel download", role: .destructive) { confirmCancel = true }
+                                .storeAsk(confirmCancel) { confirmCancel = false }
                         }
                     }
                     Section {
@@ -511,6 +513,7 @@ struct ItchEntrySection: View {
             LabeledContent("itch.io game ID", value: "\(id)")
             if record != nil, download == nil {
                 Button("Uninstall", role: .destructive) { confirmUninstall = true }
+                    .storeAsk(confirmUninstall) { confirmUninstall = false }
                     .padRow("itch-uninstall") { confirmUninstall = true }
             }
         } header: {
@@ -627,6 +630,7 @@ struct ItchSettingsSection: View {
             if itch.signedIn {
                 LabeledContent("Signed in as", value: itch.accountName ?? "itch.io account")
                 Button("Sign out of itch.io", role: .destructive) { confirmSignOut = true }
+                    .storeAsk(confirmSignOut) { confirmSignOut = false }
                     .padRow("itch-sign-out") { confirmSignOut = true }
             } else {
                 Button { showSignIn = true } label: { Label("Sign in to itch.io", systemImage: "person.crop.circle.badge.plus") }
@@ -638,7 +642,7 @@ struct ItchSettingsSection: View {
             Text("Madeira signs in with an API key you make on itch.io, kept in this device's Keychain for this device only. Signing out removes it; installed games stay and still play. You can also delete the key on itch.io at any time.")
         }
         .onAppear { itch.start() }
-        .sheet(isPresented: $showSignIn) { ItchSignInView() }
+        .sheet(isPresented: $showSignIn) { ItchSignInView().storePadSheet() }
         .confirmationDialog("Sign out of itch.io?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { itch.signOut() }
         }

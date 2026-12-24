@@ -49,6 +49,7 @@
 #include <xgamesave.h>
 #include <xgame.h>
 #include <xgameinvite.h>
+#include <xgameprotocol.h>
 #include <xerror.h>
 #include <xnetworking.h>
 #include <xpersistentlocalstorage.h>
@@ -76,6 +77,7 @@ extern IXGameSaveImpl3 *x_gamesave_impl;
 extern IXNetworkingImpl2 *x_networking_impl;
 extern IXErrorImpl *x_error_impl;
 extern IXGameInviteImpl2 *x_game_invite_impl;
+extern IXGameProtocolImpl *x_game_protocol_impl;
 extern IXSystemImpl5 *x_system_impl;
 extern IXSystemAnalyticsImpl *x_system_analytics_impl;
 extern IXGameImpl3 *x_game_impl;

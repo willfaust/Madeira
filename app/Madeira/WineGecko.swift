@@ -79,7 +79,7 @@ struct WineGeckoPin {
         let key = "wine-gecko-auto-tried"
         let last = UserDefaults.standard.double(forKey: key)
         let now = Date().timeIntervalSince1970
-        guard now - last > 86_400 else { return }
+        guard now - last > 86_400 || (last - now > 86_400 && MadeiraConfig.flag("MADEIRA_HUNT2_CLOCK")) else { return }      // (hunt2-clock) also after the clock was ahead and is right again. Off: env.MADEIRA_HUNT2_CLOCK = 0
         UserDefaults.standard.set(now, forKey: key)
         install(automatic: true)
     }

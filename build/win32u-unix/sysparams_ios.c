@@ -47,7 +47,53 @@ WINE_DEFAULT_DEBUG_CHANNEL(system);
 
 #define WINE_ENUM_PHYSICAL_SETTINGS  ((DWORD) -3)
 
-static LONG dpi_context; /* process DPI awareness context */
+/* process DPI awareness context. Every Windows program here shares this file's variables: with one value for all, the first
+ * program that set it decided for the rest (ERROR_ACCESS_DENIED), and running programs changed with it. Off by default,
+ * because sizes of windows can change: env.MADEIRA_DPI_OWN = 1 keeps one per program. */
+struct dpi_context_state
+{
+    struct dpi_context_state *next;
+    void *peb;
+    DWORD pid;
+    LONG context;
+};
+
+static LONG *process_dpi_context(void)
+{
+    static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+    static struct dpi_context_state *states, shared;
+    static int own = -1;
+    struct dpi_context_state *state;
+    void *peb;
+    DWORD pid;
+
+    if (own < 0)
+    {
+        const char *e = getenv( "MADEIRA_DPI_OWN" );
+        own = e && e[0] == '1';
+    }
+    if (!own) return &shared.context;
+
+    peb = NtCurrentTeb()->Peb;
+    pid = GetCurrentProcessId();
+    pthread_mutex_lock( &mutex );
+    for (state = states; state; state = state->next) if (state->peb == peb) break;
+    if (!state && (state = calloc( 1, sizeof(*state) )))
+    {
+        state->peb = peb;
+        state->next = states;
+        states = state;
+    }
+    if (!state) state = &shared;
+    else if (state->pid != pid)  /* new, or an ended program had this PEB */
+    {
+        state->pid = pid;
+        state->context = 0;
+    }
+    pthread_mutex_unlock( &mutex );
+    return &state->context;
+}
+
 
 static HKEY video_key, enum_key, control_key, config_key, volatile_base_key;
 
@@ -3629,7 +3675,7 @@ UINT get_thread_dpi_awareness_context(void)
     UINT context;
 
     if (!info->client_info || !(context = info->client_info->dpi_context))
-        context = ReadNoFence( &dpi_context );
+        context = ReadNoFence( process_dpi_context() );
     return context ? context : NTUSER_DPI_UNAWARE;
 }
 
@@ -8761,7 +8807,7 @@ BOOL WINAPI NtUserSetProcessDpiAwarenessContext( ULONG context, ULONG unknown )
         return FALSE;
     }
 
-    if (InterlockedCompareExchange( &dpi_context, context, 0 ))
+    if (InterlockedCompareExchange( process_dpi_context(), context, 0 ))
     {
         RtlSetLastWin32Error( ERROR_ACCESS_DENIED );
         return FALSE;
@@ -8784,7 +8830,7 @@ ULONG WINAPI NtUserGetProcessDpiAwarenessContext( HANDLE process )
         return NTUSER_DPI_UNAWARE;
     }
 
-    context = ReadNoFence( &dpi_context );
+    context = ReadNoFence( process_dpi_context() );
     if (!context) return NTUSER_DPI_UNAWARE;
     return context;
 }

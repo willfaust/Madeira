@@ -1,0 +1,32 @@
+diff --git a/External/rpmalloc/rpmalloc/rpmalloc.c b/External/rpmalloc/rpmalloc/rpmalloc.c
+index b794de5c..e86cc687 100644
+--- a/External/rpmalloc/rpmalloc/rpmalloc.c
++++ b/External/rpmalloc/rpmalloc/rpmalloc.c
+@@ -1214,6 +1214,27 @@ ios_fex_band_select(ios_valloc2_t valloc2) {
+ 		}
+ 	}
+ 
++#if !defined(__arm64ec__) && !defined(_M_ARM64EC)
++	/* madeira [short-map-fex-arena]: last resort of the WoW64 (32-bit guest) build. On a 454 GB
++	 * map the band above lies past the map's end and 32 to 64 GB is refused, so everything
++	 * above has failed and this process would die on its first host allocation. Wine has already
++	 * set an arena aside (it hands it to the ARM64EC build itself, ml797): ask for it. The query
++	 * answers 0 when there is none or when env.MADEIRA_SHORT_MAP_FEX_ARENA = 0. */
++	if (!ios_fex_band_base) {
++		typedef LONG(NTAPI* ios_query_process_t)(HANDLE, ULONG, PVOID, ULONG, PULONG);
++		HMODULE nt = GetModuleHandleW(L"ntdll.dll");
++		ios_query_process_t query = nt ? (ios_query_process_t)(void*)GetProcAddress(nt, "NtQueryInformationProcess") : 0;
++		ULONG_PTR arena[2] = {0, 0};
++		if (query && !query(GetCurrentProcess(), 1011 /* ProcessWineIosFexArena */, arena, sizeof(arena), 0) &&
++		    arena[0] && arena[1] > arena[0]) {
++			ios_fex_band_base = arena[0];
++			ios_fex_band_end = arena[1] - 1; /* inclusive, like the bands above */
++			i = ios_va_cat(buf, 0, "[va-profile] short-map-fex-arena: using Wine's arena\n");
++			ios_va_emit(buf, i);
++		}
++	}
++#endif
++
+ 	if (ios_fex_band_base) {
+ 		i = ios_va_cat(buf, 0, "[va-profile] ml706 SELECTED base=");
+ 		i = ios_va_hex(buf, i, ios_fex_band_base);

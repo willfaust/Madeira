@@ -936,6 +936,29 @@ struct PadSheet: ViewModifier {
     }
 }
 
+/// (hunt-pad-popups) Sheets and questions over the game page, the Library, the Store list and Settings are
+/// layers of their own: A, B, X and the D-pad no longer act on the page behind them. Off: env.MADEIRA_HUNT_PAD_POPUPS = 0.
+enum HuntPadPopups {
+    nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT_PAD_POPUPS") }
+}
+extension View {
+    /// (hunt-pad-popups) padSheet, for the sheets that had no layer.
+    @ViewBuilder func huntPadSheet() -> some View { if HuntPadPopups.on { padSheet() } else { self } }
+}
+
+/// (store-pad-popups) The stores' own questions, errors and sign-in sheets are layers of their own too, so A, B, X and the
+/// D-pad no longer act on the page behind them. Off: env.MADEIRA_STORE_PAD_POPUPS = 0.
+enum StorePadPopups {
+    nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_STORE_PAD_POPUPS") }
+}
+extension View {
+    /// Next to a question or an error: while it is up, B closes it.
+    func storeAsk(_ shown: Bool, close: @escaping () -> Void) -> some View {
+        background { NewLookPopupLayer(shown: StorePadPopups.on && shown, close: close) }
+    }
+    @ViewBuilder func storePadSheet() -> some View { if StorePadPopups.on { padSheet() } else { self } }
+}
+
 /// A store's game card for the highlight: A presses it, as a tap does.
 struct PadCardStyle: PrimitiveButtonStyle {
     let id: String

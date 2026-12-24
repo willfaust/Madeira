@@ -76,6 +76,8 @@ struct MadeiraApp: App {
         // (SigningRefresh.swift), only while the refresh is switched on.
         // With the refresh off nothing would ever take it in: it is deleted, not left in a plain file.
         if SigningRefresh.enabled { SigningAccountStore.takeIn() } else if MadeiraConfig.flag("MADEIRA_HELP_SIGNING_TIDY") { SigningAccountStore.discardHandoff() }
+        // Files of a Wine Linux start that iOS ended before the engine took them (ObeliskLinux.swift).
+        if MadeiraConfig.flag("MADEIRA_LINUX_START_TIDY") { ObeliskLinuxSession.removeGameArguments() }
         // Use one profile before Wine or Steam Cloud reads the prefix.
         ProfileUnification.run()
         // Games and downloads keep going when Madeira leaves the screen (BackgroundRun.swift).
@@ -91,6 +93,7 @@ struct MadeiraApp: App {
                 .modifier(ClaimGamepadEvents())
                 .modifier(FoldableFillsWindow())   // iPhone Duo: no dead column beside the library
                 .onAppear {
+                    LaunchLogs.libraryShown()                     // (launch-logs) the last session's log is read from here on (LogStore.swift)
                     // external-launch-async: never on the main thread (0x8BADF00D with a drive plugged in, 0.2.182).
                     if ExternalDrives.launchAsync { ExternalDrives.mountAllAtLaunch() } else { ExternalDrives.shared.mountAll() }
                     GamepadInput.shared.start()
@@ -223,6 +226,7 @@ enum ExternalDisplay {
         w.isHidden = false
         window = w
         active = true
+        if Hunt2SessionScreen.on { MetalBackedView.refreshDisplayMode(reason: "external-on") }   // (hunt2-session-screen) a Wine Linux picture's layer takes the TV's size too
         LogStore.shared.log("[display] external screen connected \(Int(scene.screen.bounds.width))x\(Int(scene.screen.bounds.height)): game view moved there")
         logLatencyFacts(scene, why: "connected")
         // Again once the game view has been laid out there and sound has settled on its output.
@@ -232,6 +236,13 @@ enum ExternalDisplay {
                 logLatencyFacts(scene, why: "5 s later")
             }
         }
+    }
+
+    /// (hunt2-session-screen) The game view on the TV again for the guest's size as it is now: its shape was
+    /// worked out when the TV was connected, usually before the game, and kept.
+    @MainActor static func layOut() {
+        guard active, let view = window?.rootViewController?.view else { return }
+        view.setNeedsLayout(); view.layoutIfNeeded()
     }
 
     /// Log only (tv-lag): what iOS says about the second screen and where sound

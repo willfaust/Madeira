@@ -61,6 +61,7 @@ pieces = [
     function(arm, "static uint8_t LoadAcquire8("),
     function(arm, "static bool StoreCAS8("),
     "template<typename T>\nusing CASExpectedFn = T (*)(T Src, T Expected);\ntemplate<typename T>\nusing CASDesiredFn = T (*)(T Src, T Desired);\n",
+    "static bool MadeiraSmallRepairs() { return true; }\n",   # fex-small-repairs
     "template<bool Retry>\n" + function(arm, "static uint16_t DoCAS16("),
     "template<bool Retry>\n" + function(arm, "static uint32_t DoCAS32("),
     "template<bool Retry>\n" + function(arm, "static uint64_t DoCAS64("),

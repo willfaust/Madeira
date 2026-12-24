@@ -169,7 +169,8 @@ import SwiftUI
 
     /// Off the main thread: reading and packing the saves is not its work.
     nonisolated private static func compare(_ context: Context, _ baseline: EpicSaveBaseline?) async throws -> (GOGSaveView, EpicSaveVerdict) {
-        let view = try await GOGCloudSaves.look(folders: context.folders, baseline: baseline, transport: context.transport)
+        let view = try await GOGCloudSaves.look(folders: context.folders, baseline: baseline, transport: context.transport,
+                                                anyCase: MadeiraConfig.flag("MADEIRA_GOG_CLOUD_SPELLING", fallback: true))
         return (view, GOGCloudSaves.decide(view))
     }
 
@@ -390,6 +391,7 @@ struct GOGCloudSection: View {
             Text("Nothing is changed until you choose which to keep.").font(.caption).foregroundStyle(.secondary)
             Button("Keep GOG's saves…") { confirmCloud = true }
                 .padRow("gcloud-keep-gog-s-saves", when: rowsOn) { confirmCloud = true }
+                .storeAsk(confirmCloud) { confirmCloud = false }
                 .confirmationDialog("Use GOG's saves on this device? The files they replace are copied to Files › Madeira › GOG Cloud Backups first.",
                                     isPresented: $confirmCloud, titleVisibility: .visible) {
                     Button("Use GOG's saves", role: .destructive) { Task { await cloud.resolve(appName, useCloud: true) } }
@@ -398,6 +400,7 @@ struct GOGCloudSection: View {
             if state.deviceFiles > 0 {   // none here: nothing to keep
             Button("Keep this device's saves…") { confirmDevice = true }
                 .padRow("gcloud-keep-this-device-s-saves", when: rowsOn) { confirmDevice = true }
+                .storeAsk(confirmDevice) { confirmDevice = false }
                 .confirmationDialog("Upload this device's saves over GOG's? Other devices will get them. GOG keeps no older copies, so the replaced ones are copied to Files › Madeira › GOG Cloud Backups first.",
                                     isPresented: $confirmDevice, titleVisibility: .visible) {
                     Button("Upload this device's saves", role: .destructive) { Task { await cloud.resolve(appName, useCloud: false) } }

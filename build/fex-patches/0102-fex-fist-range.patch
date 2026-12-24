@@ -1,0 +1,42 @@
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87F64.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87F64.cpp
+index 82b7a00c..dd623053 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87F64.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87F64.cpp
+@@ -169,10 +169,37 @@ void OpDispatchBuilder::FILDF64(OpcodeArgs) {
+   StoreX87FIP(Op);
+ }
+ 
++// MADEIRA fex-fist-range: an x87 store to an integer that cannot hold the value (too big, or not a number) writes the
++// "integer indefinite" on x86: 0x8000, 0x80000000 or 0x8000000000000000. ARM's conversion gives the largest integer or 0
++// instead, and a 16-bit store kept the low half of a 32-bit integer. The full-precision x87 path already does it right;
++// this is the reduced one, which 32-bit programs use. Off: MADEIRA_FEX_FIST_RANGE=0. Read once, at the first translation.
++static bool MadeiraFistRange() {
++  static const bool Enabled = [] {
++    const char* Env = getenv("MADEIRA_FEX_FIST_RANGE");
++    return !(Env && Env[0] == '0' && Env[1] == '\0');
++  }();
++  return Enabled;
++}
++
+ void OpDispatchBuilder::FISTF64(OpcodeArgs, bool Truncate) {
+   const auto Size = OpSizeFromSrc(Op);
+ 
+   Ref data = _ReadStackValue(0);
++  if (MadeiraFistRange()) {
++    // Round first, so that the range test sees the number that will be stored. A value that fits stays as it is; every
++    // other one becomes the lowest integer, which is what x86 stores. A value below the range ends there by itself for
++    // 32 and 64 bits, because ARM's conversion stops at the lowest integer.
++    const auto F64 = OpSize::i64Bit;
++    data = _Vector_FToI(F64, F64, data, Truncate ? IR::RoundMode::TowardsZero : IR::RoundMode::Host);
++    Ref Max = Size == OpSize::i64Bit ? LoadAndCacheNamedVectorConstant(F64, NAMED_VECTOR_CVTMAX_F64_I64) :
++              Size == OpSize::i32Bit ? LoadAndCacheNamedVectorConstant(F64, NAMED_VECTOR_CVTMAX_F64_I32) :
++                                       _VCastFromGPR(F64, F64, Constant(0x40E0'0000'0000'0000ULL)); // 32768.0
++    Ref Min = _VFNeg(F64, F64, Max);
++    data = _VBSL(F64, _VFCMPGT(F64, F64, Max, data), data, Min);
++    if (Size == OpSize::i16Bit) {
++      data = _VBSL(F64, _VFCMPGT(F64, F64, Min, data), Min, data);
++    }
++  }
+   bool CanUseFloatReg = Size == OpSize::i64Bit;
+   if (CanUseFloatReg) {
+     // If possible, it's faster to keep the data in an FPR than doing a GPR transfer.

@@ -1,8 +1,25 @@
 {
  "version": 1,
- "generated": "2026-12-23",
- "newestBuild": "0.2.236",
+ "generated": "2026-12-24",
+ "newestBuild": "0.3.4 (304)",
  "games": [
+  {
+   "keys": [
+    "title:3dmark"
+   ],
+   "title": "3DMark",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "Stopped at start: it ran out of room for its code",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
   {
    "keys": [
     "steam:251570"
@@ -317,6 +334,24 @@
   },
   {
    "keys": [
+    "steam:813230",
+    "title:animal well"
+   ],
+   "title": "ANIMAL WELL",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.235",
+     "summary": "Closed at start: it needs a Windows file Madeira doesn't have",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.235"
+  },
+  {
+   "keys": [
     "steam:1158370",
     "title:aragami 2"
    ],
@@ -346,10 +381,17 @@
      "build": "Test 18",
      "summary": "Starts, then gets stuck",
      "source": "Regression Timeline (Nov 21): log d092b971"
+    },
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.2.235",
+     "summary": "Its launcher opened, but nothing was drawn in 100 s",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "Test 18"
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -385,6 +427,42 @@
    ],
    "retest": true,
    "retestBuild": "public 0.2.0"
+  },
+  {
+   "keys": [
+    "steam:289650",
+    "title:assassin's creed unity"
+   ],
+   "title": "Assassin's Creed Unity",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.235",
+     "summary": "Closed with an error before drawing anything",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.235"
+  },
+  {
+   "keys": [
+    "steam:805550",
+    "title:assetto corsa competizione"
+   ],
+   "title": "Assetto Corsa Competizione",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.2.216",
+     "summary": "Ran 2.5 min, but slowly: about 20 FPS; ended normally",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.216"
   },
   {
    "keys": [
@@ -537,9 +615,16 @@
      "build": "0.2.231",
      "summary": "Ran 2 min, usually 60 FPS (from the run's log)",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.2.229",
+     "summary": "Ran 2 min, usually 36 FPS (from the run's log)",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
-   "lastGood": "0.2.231",
+   "lastGood": "0.2.229",
    "retest": true,
    "retestBuild": "0.2.231"
   },
@@ -645,6 +730,25 @@
   },
   {
    "keys": [
+    "steam:460790",
+    "title:bayonetta"
+   ],
+   "title": "Bayonetta",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.2.233",
+     "summary": "Ran 2 min, usually 60 FPS (from the run's log); ended normally",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "lastGood": "0.2.233",
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
     "steam:284160"
    ],
    "title": "BeamNG.drive",
@@ -724,10 +828,17 @@
      "build": "0.2.229",
      "summary": "Crashed at start",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "Crashed at start",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.229"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -780,10 +891,17 @@
      "build": "Wave 13",
      "summary": "Opens; play not recorded",
      "source": "games/README.md status table (player or the maintainer result)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.233",
+     "summary": "Ran 49 s, usually 60 FPS (from the run's log)",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "Wave 13"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -991,11 +1109,18 @@
      "build": "0.2.231",
      "summary": "Could not start its graphics",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.235",
+     "summary": "Ran at 60 FPS, then crashed after almost 6 min; a fix is in 0.2.236, not retested",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "lastGood": "0.2.23",
    "retest": true,
-   "retestBuild": "0.2.231"
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -1108,11 +1233,18 @@
      "build": "0.2.221",
      "summary": "Ran 2.5 min, usually 60 FPS (from the run's log)",
      "source": "daily/2026-12-21/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.2.233",
+     "summary": "Ran 7 min, usually 40 FPS (from the run's log)",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
-   "lastGood": "0.2.221",
+   "lastGood": "0.2.233",
    "retest": true,
-   "retestBuild": "0.2.221"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -1292,10 +1424,17 @@
      "build": "0.2.229",
      "summary": "Ran 31 s, usually 60 FPS (from the run's log)",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.235",
+     "summary": "Ran 49 s, usually 60 FPS (from the run's log)",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.229"
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -1423,11 +1562,18 @@
      "build": "0.2.231",
      "summary": "Closed at start: it needs a Steam web window Madeira doesn't have yet",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.2.235",
+     "summary": "Closed at start: the Steam web window it needs crashed",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "lastGood": "0.2.25",
    "retest": true,
-   "retestBuild": "0.2.231"
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -1442,10 +1588,17 @@
      "build": "0.2.216",
      "summary": "Played briefly at about 29 FPS with long freezes, then crashed",
      "source": "daily/2026-12-20/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.234",
+     "summary": "Ran 3 min at 44 FPS, with long freezes",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.216"
+   "retestBuild": "0.2.234"
   },
   {
    "keys": [
@@ -1544,6 +1697,25 @@
    "lastGood": "public 0.1.3",
    "retest": true,
    "retestBuild": "public 0.1.3"
+  },
+  {
+   "keys": [
+    "steam:223710",
+    "title:cry of fear"
+   ],
+   "title": "Cry of Fear",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.2.231",
+     "summary": "Ran 23 min, usually 60 FPS (from the run's log)",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "lastGood": "0.2.231",
+   "retest": true,
+   "retestBuild": "0.2.231"
   },
   {
    "keys": [
@@ -1665,10 +1837,17 @@
      "build": "0.2.225",
      "summary": "Crashed at start: it ran out of room for its code",
      "source": "daily/2026-12-21/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.233",
+     "summary": "Ran 42 s at 60 FPS, then memory was almost full and the record ends",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.225"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -1757,10 +1936,17 @@
      "build": "0.2.231",
      "summary": "Ran 30 s, then memory was almost full and the record ends",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.234",
+     "summary": "Drew for 5 s, then stopped with a game error",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.231"
+   "retestBuild": "0.2.234"
   },
   {
    "keys": [
@@ -1924,10 +2110,17 @@
      "build": "0.2.225",
      "summary": "Its window opened, then memory was almost full and the record ends",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.236",
+     "summary": "Its window opened, then memory was almost full and the record ends",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.225"
+   "retestBuild": "0.2.236"
   },
   {
    "keys": [
@@ -2002,10 +2195,17 @@
      "build": "0.2.216",
      "summary": "Ran 40 s, usually 60 FPS (from the run's log)",
      "source": "daily/2026-12-20/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.2.233",
+     "summary": "Ran 18.5 min at 60 FPS, then crashed",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.216"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -2080,6 +2280,24 @@
   },
   {
    "keys": [
+    "steam:495280",
+    "title:disgaea 2 pc"
+   ],
+   "title": "Disgaea 2 PC",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.2.234",
+     "summary": "Ran 44 s, usually 60 FPS (from the run's log); ended normally",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.234"
+  },
+  {
+   "keys": [
     "steam:541670",
     "title:disney infinity 3.0: gold edition"
    ],
@@ -2147,11 +2365,18 @@
      "build": "0.2.221",
      "summary": "Ran 41 min, usually 60 FPS (from the run's log)",
      "source": "daily/2026-12-21/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.2.233",
+     "summary": "Ran 49 min, usually 60 FPS (from the run's log)",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
-   "lastGood": "0.2.221",
+   "lastGood": "0.2.233",
    "retest": true,
-   "retestBuild": "0.2.221"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -2271,6 +2496,25 @@
    "lastGood": "0.2.231",
    "retest": true,
    "retestBuild": "0.2.231"
+  },
+  {
+   "keys": [
+    "steam:65800",
+    "title:dungeon defenders"
+   ],
+   "title": "Dungeon Defenders",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.2.235",
+     "summary": "Ran 2.5 min, usually 93 FPS (from the run's log); a few freezes",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "lastGood": "0.2.235",
+   "retest": true,
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -2408,6 +2652,42 @@
   },
   {
    "keys": [
+    "steam:311690",
+    "title:enter the gungeon"
+   ],
+   "title": "Enter the Gungeon",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.2.221",
+     "summary": "Ran 9.5 min, usually 60 FPS (from the run's log)",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "lastGood": "0.2.221",
+   "retest": true,
+   "retestBuild": "0.2.221"
+  },
+  {
+   "keys": [
+    "title:escape room - the sick colleague"
+   ],
+   "title": "Escape Room - The Sick Colleague",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "Stopped when it ran out of memory space",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
     "steam:227300",
     "title:euro truck simulator 2"
    ],
@@ -2478,11 +2758,18 @@
      "build": "0.2.181",
      "summary": "Runs past the menu, with maybe a small stutter now and then",
      "source": "games/README.md status table (the maintainer result)"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.2.216",
+     "summary": "Ran 4.5 min, usually 47 FPS (from the run's log)",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
-   "lastGood": "0.2.181",
+   "lastGood": "0.2.216",
    "retest": true,
-   "retestBuild": "0.2.181"
+   "retestBuild": "0.2.216"
   },
   {
    "keys": [
@@ -2601,6 +2888,24 @@
   },
   {
    "keys": [
+    "steam:1959390",
+    "title:fear the spotlight"
+   ],
+   "title": "Fear the Spotlight",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.231",
+     "summary": "Closed before its window opened",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.231"
+  },
+  {
+   "keys": [
     "steam:2506160",
     "title:fears to fathom - ironbark lookout"
    ],
@@ -2673,6 +2978,24 @@
   },
   {
    "keys": [
+    "steam:1173770",
+    "title:final fantasy"
+   ],
+   "title": "FINAL FANTASY",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.236",
+     "summary": "Drew for about 27 s",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.236"
+  },
+  {
+   "keys": [
     "steam:3259780",
     "title:final fantasy resonance"
    ],
@@ -2727,6 +3050,24 @@
   },
   {
    "keys": [
+    "steam:595520",
+    "title:final fantasy xii the zodiac age"
+   ],
+   "title": "FINAL FANTASY XII THE ZODIAC AGE",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.235",
+     "summary": "Its window opened, then it stopped with an error",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.235"
+  },
+  {
+   "keys": [
     "steam:292120",
     "title:final fantasy xiii"
    ],
@@ -2738,10 +3079,17 @@
      "build": "0.2.216",
      "summary": "Its launcher works; the game crashed. A fix is in 0.2.222, not retested",
      "source": "daily/2026-12-20/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.235",
+     "summary": "Drew for about 55 s at 30 FPS",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.216"
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -2852,10 +3200,17 @@
      "build": "0.2.231",
      "summary": "Drew at 60 FPS, then crashed within a minute",
      "source": "tools/regress-check/cache/runs.json (run log)"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.2.235",
+     "summary": "Drew at 60 FPS, then crashed within a minute",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.231"
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -2896,6 +3251,25 @@
   },
   {
    "keys": [
+    "steam:3874000",
+    "title:fortune seller"
+   ],
+   "title": "Fortune Seller",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.2.233",
+     "summary": "Ran 4 min, usually 59 FPS (from the run's log); crashed later while Madeira was in the background",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "lastGood": "0.2.233",
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
     "steam:1551360",
     "title:forza horizon 5"
    ],
@@ -2907,10 +3281,17 @@
      "build": "0.2.232",
      "summary": "Ran 71 s with no window, then stopped",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.2.234",
+     "summary": "Ran 70 s with no window, then stopped",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.232"
+   "retestBuild": "0.2.234"
   },
   {
    "keys": [
@@ -2948,6 +3329,25 @@
    ],
    "retest": true,
    "retestBuild": "0.2.229"
+  },
+  {
+   "keys": [
+    "steam:1062140",
+    "title:garden story"
+   ],
+   "title": "Garden Story",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.2.236",
+     "summary": "Ran 2.5 min, usually 30 FPS (from the run's log); ended normally",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "lastGood": "0.2.236",
+   "retest": true,
+   "retestBuild": "0.2.236"
   },
   {
    "keys": [
@@ -3078,10 +3478,17 @@
      "build": "0.2.216",
      "summary": "Stopped in the Rockstar launcher setup",
      "source": "daily/2026-12-20/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "Stopped in the Rockstar launcher",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.216"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -3156,6 +3563,24 @@
   },
   {
    "keys": [
+    "steam:219990",
+    "title:grim dawn"
+   ],
+   "title": "Grim Dawn",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.2.233",
+     "summary": "Ran 33 s at 60 FPS, then froze",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
     "steam:396900",
     "title:grip: combat racing"
    ],
@@ -3198,6 +3623,24 @@
   },
   {
    "keys": [
+    "steam:70100",
+    "title:hacker evolution"
+   ],
+   "title": "Hacker Evolution",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "Could not load on this iPhone's memory map",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
     "steam:1145360",
     "title:hades"
    ],
@@ -3214,6 +3657,24 @@
    "lastGood": "public 0.1.0",
    "retest": true,
    "retestBuild": "public 0.1.0"
+  },
+  {
+   "keys": [
+    "steam:1145350",
+    "title:hades ii"
+   ],
+   "title": "Hades II",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.234",
+     "summary": "Drew at 60 FPS for about half a minute",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.234"
   },
   {
    "keys": [
@@ -3299,11 +3760,18 @@
      "build": "0.2.184",
      "summary": "Halo: Reach gameplay at 51-60 FPS",
      "source": "games/README.md status table (the maintainer result)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "Its window opened, then it ran out of room for its code",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "lastGood": "0.2.184",
    "retest": true,
-   "retestBuild": "0.2.184"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -3416,6 +3884,24 @@
   },
   {
    "keys": [
+    "steam:553850",
+    "title:helldivers 2"
+   ],
+   "title": "HELLDIVERS 2",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.2.229",
+     "summary": "Its window opened, but nothing was drawn in almost 6 min",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.229"
+  },
+  {
+   "keys": [
     "steam:1321680",
     "title:hello neighbor 2"
    ],
@@ -3431,6 +3917,78 @@
    ],
    "retest": true,
    "retestBuild": "public 0.1.3"
+  },
+  {
+   "keys": [
+    "steam:1373880",
+    "title:hello neighbor 2 alpha 1"
+   ],
+   "title": "Hello Neighbor 2 Alpha 1",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.233",
+     "summary": "Ran 47 s, usually 34 FPS (from the run's log); memory was low at the end",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
+    "steam:1092730",
+    "title:hello neighbor alpha 3"
+   ],
+   "title": "Hello Neighbor Alpha 3",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.233",
+     "summary": "Ran 45 s, usually 32 FPS (from the run's log)",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
+    "steam:1096710",
+    "title:hello neighbor alpha 4"
+   ],
+   "title": "Hello Neighbor Alpha 4",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.233",
+     "summary": "Ran 39 s at 30 FPS, then crashed",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
+    "steam:1817230",
+    "title:hi-fi rush"
+   ],
+   "title": "Hi-Fi RUSH",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.235",
+     "summary": "Drew for 10 s, then closed with an error (Xbox copy)",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -3503,6 +4061,23 @@
   },
   {
    "keys": [
+    "title:horizon chase turbo"
+   ],
+   "title": "Horizon Chase Turbo",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.234",
+     "summary": "Drew for almost half a minute with no problem seen",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.234"
+  },
+  {
+   "keys": [
     "steam:274170",
     "title:hotline miami 2: wrong number"
    ],
@@ -3536,6 +4111,24 @@
    ],
    "retest": true,
    "retestBuild": "0.2.221"
+  },
+  {
+   "keys": [
+    "steam:477160",
+    "title:human fall flat"
+   ],
+   "title": "Human Fall Flat",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.2.229",
+     "summary": "Ran 76 s, usually 60 FPS (from the run's log)",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.229"
   },
   {
    "keys": [
@@ -3573,6 +4166,24 @@
    "lastGood": "0.2.231",
    "retest": true,
    "retestBuild": "0.2.231"
+  },
+  {
+   "keys": [
+    "steam:347000",
+    "title:innerspace"
+   ],
+   "title": "InnerSpace",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.236",
+     "summary": "Ran 9.5 min, but slowly: about 25 FPS; ended normally",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.236"
   },
   {
    "keys": [
@@ -3728,6 +4339,24 @@
   },
   {
    "keys": [
+    "steam:5037200",
+    "title:just volleyball"
+   ],
+   "title": "just volleyball",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.233",
+     "summary": "Drew for about half a minute with no problem seen",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
     "steam:3068300",
     "title:katawa shoujo"
    ],
@@ -3799,6 +4428,24 @@
    "lastGood": "public 0.1.3",
    "retest": true,
    "retestBuild": "public 0.1.3"
+  },
+  {
+   "keys": [
+    "steam:2552430",
+    "title:kingdom hearts -hd 1.5+2.5 remix-"
+   ],
+   "title": "KINGDOM HEARTS -HD 1.5+2.5 ReMIX-",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "Crashed at start",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -4018,6 +4665,24 @@
   },
   {
    "keys": [
+    "steam:1745510",
+    "title:lunacid"
+   ],
+   "title": "Lunacid",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.234",
+     "summary": "Its window opened, then it crashed before drawing anything",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.234"
+  },
+  {
+   "keys": [
     "steam:1460490",
     "title:majikoi! love me seriously!"
    ],
@@ -4070,6 +4735,24 @@
    ],
    "retest": true,
    "retestBuild": "public 0.1.3"
+  },
+  {
+   "keys": [
+    "steam:2767030",
+    "title:marvel rivals"
+   ],
+   "title": "Marvel Rivals",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.180",
+     "summary": "Its launcher stopped with an error before the game opened",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.180"
   },
   {
    "keys": [
@@ -4165,11 +4848,18 @@
      "build": "0.2.216",
      "summary": "Ran 11 min, usually 60 FPS (from the run's log)",
      "source": "daily/2026-12-20/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.2.229",
+     "summary": "Ran 3 min, usually 60 FPS (from the run's log)",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
-   "lastGood": "0.2.216",
+   "lastGood": "0.2.229",
    "retest": true,
-   "retestBuild": "0.2.216"
+   "retestBuild": "0.2.229"
   },
   {
    "keys": [
@@ -4217,6 +4907,41 @@
   },
   {
    "keys": [
+    "title:microsoft bubble"
+   ],
+   "title": "Microsoft Bubble",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "Stopped with an error at start; a fix is in 0.2.235, not retested",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
+    "steam:2537590",
+    "title:microsoft flight simulator 2024"
+   ],
+   "title": "Microsoft Flight Simulator 2024",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "Its window opened, then it closed before drawing anything; a fix is in 0.2.235, not retested",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
     "steam:1875580",
     "title:mina the hollower"
    ],
@@ -4251,6 +4976,41 @@
    ],
    "retest": true,
    "retestBuild": "0.2.221"
+  },
+  {
+   "keys": [
+    "steam:1912410",
+    "title:minecraft dungeons ii"
+   ],
+   "title": "Minecraft Dungeons II",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.233",
+     "summary": "Ran 44 s at 58 FPS, then crashed",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
+    "title:minecraft for windows"
+   ],
+   "title": "Minecraft for Windows",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "Crashed before its window opened",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -4306,6 +5066,24 @@
    ],
    "retest": true,
    "retestBuild": "public 0.1.3"
+  },
+  {
+   "keys": [
+    "steam:2350790",
+    "title:moonlighter 2: the endless vault"
+   ],
+   "title": "Moonlighter 2: The Endless Vault",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.225",
+     "summary": "Drew for a short time with an 8 s freeze, then closed",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.225"
   },
   {
    "keys": [
@@ -4398,6 +5176,24 @@
    "lastGood": "0.2.229",
    "retest": true,
    "retestBuild": "0.2.229"
+  },
+  {
+   "keys": [
+    "steam:1222680",
+    "title:need for speed heat"
+   ],
+   "title": "Need for Speed Heat",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.2.235",
+     "summary": "Closed before its window opened",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -4783,10 +5579,17 @@
      "build": "0.2.225",
      "summary": "Its window opened at 60 FPS; the record is only seconds long",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.235",
+     "summary": "Ran over 2 min at 28 FPS, then memory ran low and it slowed to 1-3 FPS",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.225"
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -4801,10 +5604,17 @@
      "build": "0.2.229",
      "summary": "Closed at start: it could not reach Steam",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.2.235",
+     "summary": "Closed before its window opened",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.229"
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -4819,10 +5629,35 @@
      "build": "0.2.216",
      "summary": "Ran 5.5 min at 36 FPS once; other starts failed",
      "source": "tools/regress-check/cache/runs.json (run log)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.235",
+     "summary": "Ran 5.5 min at 36 FPS on 0.2.216; on 0.2.235 the record ends as its window opened",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.216"
+   "retestBuild": "0.2.235"
+  },
+  {
+   "keys": [
+    "steam:3480",
+    "title:peggle deluxe"
+   ],
+   "title": "Peggle Deluxe",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.235",
+     "summary": "Drew for a moment, then froze",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -4893,10 +5728,17 @@
      "build": "0.2.229",
      "summary": "Ran 65 s, usually 33 FPS (from the run's log); ended normally",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.235",
+     "summary": "Ran 51 s, then froze twice for over 30 s",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.229"
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -4916,6 +5758,24 @@
    "lastGood": "public 0.1.3",
    "retest": true,
    "retestBuild": "public 0.1.3"
+  },
+  {
+   "keys": [
+    "steam:593600",
+    "title:pixark"
+   ],
+   "title": "PixARK",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.2.221",
+     "summary": "Its window opened, but nothing was drawn in over 7 min",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.221"
   },
   {
    "keys": [
@@ -5023,6 +5883,13 @@
      "build": "0.2.231",
      "summary": "Ran 52 s, usually 60 FPS (from the run's log)",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.231",
+     "summary": "Ran 52 s at 60 FPS once; in another test it froze after 24 s",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
@@ -5041,10 +5908,35 @@
      "build": "0.2.221",
      "summary": "Its window opened, but nothing was drawn; it ran out of room for its code",
      "source": "daily/2026-12-21/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.235",
+     "summary": "Drew for 32 s at about 18 FPS, with freezes",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.221"
+   "retestBuild": "0.2.235"
+  },
+  {
+   "keys": [
+    "steam:3384600",
+    "title:professor layton and the new world of steam"
+   ],
+   "title": "Professor Layton and the New World of Steam",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.235",
+     "summary": "Its window opened, but nothing was drawn in a minute",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -5182,6 +6074,24 @@
   },
   {
    "keys": [
+    "steam:1799840",
+    "title:queen's domain"
+   ],
+   "title": "Queen's Domain",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.236",
+     "summary": "Drew at 60 FPS on 0.2.234; on a 4 GB iPhone with 0.2.236 memory was almost full before it drew",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.236"
+  },
+  {
+   "keys": [
     "steam:3241660",
     "title:r.e.p.o."
    ],
@@ -5295,10 +6205,17 @@
      "build": "0.2.229",
      "summary": "Ubisoft Connect crashed, so the game never opened",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "Ubisoft Connect crashed, so the game never opened",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.229"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -5335,6 +6252,24 @@
    ],
    "retest": true,
    "retestBuild": "0.2.216"
+  },
+  {
+   "keys": [
+    "steam:2138720",
+    "title:rematch"
+   ],
+   "title": "REMATCH",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.235",
+     "summary": "Its anti-cheat did not start",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -5386,10 +6321,18 @@
      "build": "0.2.231",
      "summary": "Ran 6.5 min at 30 FPS, then lost its full screen; a fix is in 0.2.233, not retested",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.2.234",
+     "summary": "Ran 6 min, usually 30 FPS (from the run's log)",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
+   "lastGood": "0.2.234",
    "retest": true,
-   "retestBuild": "0.2.231"
+   "retestBuild": "0.2.234"
   },
   {
    "keys": [
@@ -5455,6 +6398,24 @@
   },
   {
    "keys": [
+    "steam:418370",
+    "title:resident evil 7 biohazard"
+   ],
+   "title": "Resident Evil 7 Biohazard",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.229",
+     "summary": "Drew for 5 s, then crashed",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.229"
+  },
+  {
+   "keys": [
     "steam:3764200",
     "title:resident evil requiem"
    ],
@@ -5507,14 +6468,21 @@
      "build": "0.2.70",
      "summary": "The prologue played to its end",
      "source": "games/README.md status table (the maintainer result)"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.2.233",
+     "summary": "Ran 4 min, usually 60 FPS (from the run's log); ended normally",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
-   "lastGood": "0.2.70",
+   "lastGood": "0.2.233",
    "handLines": [
     "env.MADEIRA_WG_64BIT = 1"
    ],
    "retest": true,
-   "retestBuild": "0.2.70"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -5640,10 +6608,17 @@
      "build": "0.2.216",
      "summary": "Ran 2.5 min at 60 FPS once; many other starts failed",
      "source": "tools/regress-check/cache/runs.json (run log)"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.2.235",
+     "summary": "Ran 2.5 min at 60 FPS on 0.2.216; on 0.2.235 memory was almost full after 10 s and the record ends",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.216"
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -5718,6 +6693,42 @@
    "lastGood": "public 0.1.2",
    "retest": true,
    "retestBuild": "public 0.1.2"
+  },
+  {
+   "keys": [
+    "steam:206420",
+    "title:saints row iv: re-elected"
+   ],
+   "title": "Saints Row IV: Re-Elected",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.236",
+     "summary": "Its window opened, but nothing was drawn in 80 s",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.236"
+  },
+  {
+   "keys": [
+    "steam:55230",
+    "title:saints row: the third"
+   ],
+   "title": "Saints Row: The Third",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.234",
+     "summary": "Drew at 60 FPS for a few seconds, then closed normally",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.234"
   },
   {
    "keys": [
@@ -5875,10 +6886,17 @@
      "build": "0.2.216",
      "summary": "Drew 9 s, then only the cursor showed",
      "source": "daily/2026-12-20/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "On a 4 GB iPhone, memory was almost full after 12 s and the record ends",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.216"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -6009,6 +7027,42 @@
   },
   {
    "keys": [
+    "steam:2333000",
+    "title:silver pines"
+   ],
+   "title": "Silver Pines",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.235",
+     "summary": "Its window opened, then it froze before drawing anything",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.235"
+  },
+  {
+   "keys": [
+    "steam:3354750",
+    "title:skate."
+   ],
+   "title": "skate.",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.231",
+     "summary": "Its anti-cheat did not start",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.231"
+  },
+  {
+   "keys": [
     "steam:1147560",
     "title:skul: the hero slayer"
    ],
@@ -6053,11 +7107,18 @@
      "build": "0.2.229",
      "summary": "Ran 11 min, usually 60 FPS (from the run's log)",
      "source": "tools/regress-check/cache/runs.json (run log)"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.2.233",
+     "summary": "Ran 11 min at 60 FPS on 0.2.229; closed by itself after about 80 s on 0.2.233",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "lastGood": "0.2.229",
    "retest": true,
-   "retestBuild": "0.2.229"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -6072,11 +7133,18 @@
      "build": "public 0.1.0",
      "summary": "About 45 FPS on low settings",
      "source": "games/README.md status table (player or the maintainer result)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.234",
+     "summary": "Ran 97 s at 60 FPS, then memory was almost full and the record ends",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "lastGood": "public 0.1.0",
    "retest": true,
-   "retestBuild": "public 0.1.0"
+   "retestBuild": "0.2.234"
   },
   {
    "keys": [
@@ -6091,10 +7159,17 @@
      "build": "public 0.1.3",
      "summary": "20-30 FPS at 720p",
      "source": "games/README.md status table (player or the maintainer result)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.233",
+     "summary": "Ran 7 min, but slowly: about 25 FPS, with freezes",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "public 0.1.3"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -6146,10 +7221,53 @@
      "build": "0.2.225",
      "summary": "Its window opened, then it closed with an error",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.235",
+     "summary": "Closed with an error: its Java program ran out of memory space",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.225"
+   "retestBuild": "0.2.235"
+  },
+  {
+   "keys": [
+    "steam:34190",
+    "title:sonic & sega all-stars racing"
+   ],
+   "title": "Sonic & SEGA All-Stars Racing",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "Its window opened, then it crashed before drawing anything",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
+    "steam:1237320",
+    "title:sonic frontiers"
+   ],
+   "title": "Sonic Frontiers",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "Crashed at start",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -6187,6 +7305,24 @@
    "lastGood": "public 0.1.3",
    "retest": true,
    "retestBuild": "public 0.1.3"
+  },
+  {
+   "keys": [
+    "steam:2486820",
+    "title:sonic racing: crossworlds"
+   ],
+   "title": "Sonic Racing: CrossWorlds",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "Closed before its window opened",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -6282,10 +7418,17 @@
      "build": "0.2.232",
      "summary": "Ran 3.5 min at 40 FPS once; other starts failed",
      "source": "tools/regress-check/cache/runs.json (run log)"
+    },
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.2.235",
+     "summary": "Drew for 17 s after a slow load with memory almost full; the record ends there",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.232"
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -6322,6 +7465,24 @@
    ],
    "retest": true,
    "retestBuild": "0.2.232"
+  },
+  {
+   "keys": [
+    "steam:239350",
+    "title:spelunky"
+   ],
+   "title": "Spelunky",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.2.233",
+     "summary": "Drew at 60 FPS for about 35 s",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -6484,6 +7645,13 @@
      "build": "0.2.229",
      "summary": "Closed at start by Ubisoft's own check",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.2.229",
+     "summary": "Closed at start by Ubisoft's own check; a fix is in 0.2.235, not retested",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
@@ -6525,6 +7693,24 @@
    "lastGood": "Test 7",
    "retest": true,
    "retestBuild": "Test 7"
+  },
+  {
+   "keys": [
+    "steam:573090",
+    "title:stormworks: build and rescue"
+   ],
+   "title": "Stormworks: Build and Rescue",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.233",
+     "summary": "Ran 99 s, usually 40 FPS (from the run's log)",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -6606,6 +7792,24 @@
    "lastGood": "0.2.231",
    "retest": true,
    "retestBuild": "0.2.231"
+  },
+  {
+   "keys": [
+    "steam:264710",
+    "title:subnautica"
+   ],
+   "title": "Subnautica",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.233",
+     "summary": "Ran 3 min, then crashed (Xbox copy)",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -6735,6 +7939,24 @@
   },
   {
    "keys": [
+    "steam:690040",
+    "title:superhot: mind control delete"
+   ],
+   "title": "SUPERHOT: MIND CONTROL DELETE",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.233",
+     "summary": "Drew for about 20 s, slowly (6-12 FPS)",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
     "steam:2709570",
     "title:supermarket together"
    ],
@@ -6852,6 +8074,24 @@
   },
   {
    "keys": [
+    "steam:389730",
+    "title:tekken 7"
+   ],
+   "title": "TEKKEN 7",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.235",
+     "summary": "Its window opened, then it crashed before drawing anything",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.235"
+  },
+  {
+   "keys": [
     "steam:1778820",
     "title:tekken 8"
    ],
@@ -6881,11 +8121,18 @@
      "build": "build 34",
      "summary": "Works",
      "source": "test notes:194"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.235",
+     "summary": "Worked on older builds; did not start on 0.2.235, on an iPhone with a small memory map",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "lastGood": "build 34",
    "retest": true,
-   "retestBuild": "build 34"
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -6900,11 +8147,18 @@
      "build": "0.2.225",
      "summary": "Ran 40 min, usually 60 FPS (from the run's log)",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.2.235",
+     "summary": "Ran 40 min at 60 FPS on 0.2.225; did not start on 0.2.235, on an iPhone with a small memory map",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "lastGood": "0.2.225",
    "retest": true,
-   "retestBuild": "0.2.225"
+   "retestBuild": "0.2.235"
   },
   {
    "keys": [
@@ -6937,10 +8191,18 @@
      "build": "0.2.225",
      "summary": "Ran 8 min at 60 FPS on 0.2.216; did not start on 0.2.225",
      "source": "daily/2026-12-21/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.2.233",
+     "summary": "Ran 45 min, usually 52 FPS (from the run's log)",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
+   "lastGood": "0.2.233",
    "retest": true,
-   "retestBuild": "0.2.225"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -7294,11 +8556,18 @@
      "build": "0.2.29",
      "summary": "Runs perfectly with the Japanese locale on",
      "source": "games/README.md status table (player or the maintainer result)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.233",
+     "summary": "Drew for a moment, then its screen stopped updating",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "lastGood": "0.2.29",
    "retest": true,
-   "retestBuild": "0.2.29"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -7385,6 +8654,48 @@
      "build": "0.2.221",
      "summary": "Crashed at start",
      "source": "daily/2026-12-21/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.236",
+     "summary": "Could not load on this iPhone's memory map",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.236"
+  },
+  {
+   "keys": [
+    "title:train sim world 7: free starter edition"
+   ],
+   "title": "Train Sim World 7: Free Starter Edition",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.234",
+     "summary": "Drew for almost half a minute with no problem seen (Xbox copy)",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.234"
+  },
+  {
+   "keys": [
+    "steam:4066520",
+    "title:trust your gut"
+   ],
+   "title": "Trust Your Gut",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.221",
+     "summary": "Crashed at start",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
@@ -7589,6 +8900,23 @@
   },
   {
    "keys": [
+    "title:vampire party"
+   ],
+   "title": "Vampire Party",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.2.233",
+     "summary": "Opened and closed normally; almost no play in the record",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
     "steam:1382070",
     "title:viewfinder"
    ],
@@ -7743,6 +9071,24 @@
   },
   {
    "keys": [
+    "steam:3699590",
+    "title:well dweller"
+   ],
+   "title": "Well Dweller",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.233",
+     "summary": "Drew for about 26 s with no problem seen",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
     "steam:2052410",
     "title:witch on the holy night"
    ],
@@ -7777,6 +9123,23 @@
    ],
    "retest": true,
    "retestBuild": "0.2.216"
+  },
+  {
+   "keys": [
+    "title:world tamer"
+   ],
+   "title": "World Tamer",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.2.233",
+     "summary": "Took about 37 s to start drawing, then drew for a few seconds with pauses",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -7867,6 +9230,24 @@
    "lastGood": "public 0.1.1",
    "retest": true,
    "retestBuild": "public 0.1.1"
+  },
+  {
+   "keys": [
+    "steam:378360",
+    "title:ymir"
+   ],
+   "title": "Ymir",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.233",
+     "summary": "Stopped at start: it ran out of room for its code",
+     "source": "daily/2026-12-23/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [

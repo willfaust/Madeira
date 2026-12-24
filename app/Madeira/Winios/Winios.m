@@ -1051,10 +1051,25 @@ void winios_post_key(int vk, int down) {
     winios_q_push_ev(WINIOS_EV_KEY, vk, 0, down ? 0 : KEYEVENTF_KEYUP, 0);
 }
 
+/* A thread of a program that ended runs on until its next server request and exits there. In the drain that request is
+ * the injected event, with g_input_drain_lock held. The lock is one for all programs, so nothing got touch, mouse or key
+ * input any more. The key's destructor runs on the dying thread and gives the lock back.
+ * env.MADEIRA_INPUT_DRAIN_RELEASE = 0: as before. */
+static pthread_key_t g_drain_key;
+static int g_drain_key_ready;
+static void winios_drain_release(void *lock) { pthread_mutex_unlock((pthread_mutex_t *)lock); }
+static void winios_drain_key_init(void) {
+    const char *e = getenv("MADEIRA_INPUT_DRAIN_RELEASE");
+    if (!(e && e[0] == '0')) g_drain_key_ready = !pthread_key_create(&g_drain_key, winios_drain_release);
+}
+
 /* Serial, nonblocking consumer: keys remain FIFO even with several Wine
  * threads polling at once. Only the queue owner injects into wineserver. */
 static BOOL winios_drain_input(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, winios_drain_key_init);
     if (pthread_mutex_trylock(&g_input_drain_lock)) return FALSE;
+    if (g_drain_key_ready) pthread_setspecific(g_drain_key, &g_input_drain_lock);
     BOOL drained = FALSE;
     for (;;) {
         winios_input_event_t e;
@@ -1089,6 +1104,7 @@ static BOOL winios_drain_input(void) {
             winios_drv_post_mouse(e.x, e.y, e.flags, e.data, NULL);
         drained = TRUE;
     }
+    if (g_drain_key_ready) pthread_setspecific(g_drain_key, NULL);
     pthread_mutex_unlock(&g_input_drain_lock);
     return drained;
 }
@@ -1748,6 +1764,38 @@ static void winios_ensure_compositor(void) {
     }
 }
 
+/* desktop-zorder: Wine's window order (driver_ios.c winios_drv_note_order; the
+ * switch is read there). hwnd -> place, 1 = furthest back. A window without a
+ * place, like the desktop window's own layer, stays behind all of them. */
+static NSDictionary<NSNumber *, NSNumber *> *g_window_order;   /* main thread only */
+
+void winios_window_order(const void *const *hwnds, unsigned int count, unsigned long long seq) {
+    NSMutableDictionary<NSNumber *, NSNumber *> *order = [NSMutableDictionary dictionaryWithCapacity:count];
+    for (unsigned int i = 0; i < count; i++) order[@((uintptr_t)hwnds[i])] = @(i + 1);
+    uintptr_t front = count ? (uintptr_t)hwnds[count - 1] : 0;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        static unsigned long long applied;
+        if (seq < applied) return;   /* a newer list is already up */
+        applied = seq;
+        g_window_order = order;
+        __block unsigned moved = 0;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [g_layers enumerateKeysAndObjectsUsingBlock:^(NSNumber *key, CALayer *l, BOOL *stop) {
+            CGFloat z = order[key].doubleValue;   /* the arrow is at 10000 */
+            if (l.zPosition != z) { l.zPosition = z; moved++; }
+        }];
+        [CATransaction commit];
+        static unsigned n;
+        if (moved && (++n <= 16 || (n % 128) == 0)) {
+            fprintf(stderr, "[win-order] #%u %u windows, front 0x%llx: %u layers restacked "
+                            "(MADEIRA_DESKTOP_ZORDER=0 disables)\n", n, count,
+                    (unsigned long long)front, moved);
+            fflush(stderr);
+        }
+    });
+}
+
 /* main thread only */
 static CALayer *winios_layer_for(HWND hwnd, bool create) {
     NSNumber *key = @((uintptr_t)hwnd);
@@ -1760,6 +1808,7 @@ static CALayer *winios_layer_for(HWND hwnd, bool create) {
         /* A surface or swapchain can arrive before the window's position.
          * Stay hidden until Wine delivers the frame and visibility. */
         l.hidden = YES;
+        l.zPosition = g_window_order[key].doubleValue;   /* desktop-zorder */
         [g_compositor_view.layer addSublayer:l];
         g_layers[key] = l;
         fprintf(stderr, "[winios] layer created for hwnd=%p (%lu layers)\n",
@@ -1823,12 +1872,27 @@ static int winios_desktop_fit_enabled(void) {
     if (enabled < 0) { const char *e = getenv("MADEIRA_DESKTOP_FIT"); enabled = !(e && e[0] == '0'); }
     return enabled;
 }
+/* (hunt-desktop-windows) A hidden window is not fitted, and gives the fit up: a launcher that hides itself when its
+ * game starts kept it, and taps and the arrow in the game went through the launcher's size.
+ * env.MADEIRA_HUNT_DESKTOP_WINDOWS = 0: as before. */
+static BOOL winios_fit_shown_only(void) {
+    const char *e = getenv("MADEIRA_HUNT_DESKTOP_WINDOWS");   /* 0: a hidden window keeps the fit, and windows over a web page may cancel each other out */
+    return !(e && e[0] == '0');
+}
 static BOOL winios_desktop_fit(NSNumber *key, CAMetalLayer *ml, CGRect c) {
     int desk_w = 0, desk_h = 0;
     winios_screen_size(&desk_w, &desk_h);
     CGRect desk = CGRectMake(0, 0, desk_w, desk_h);
     BOOL outside = desk_w > 0 && desk_h > 0 && c.size.width >= 64 && c.size.height >= 64
         && !CGRectContainsRect(CGRectInset(desk, -8, -8), c);
+    if (winios_desktop_fit_enabled() && winios_fit_shown_only() && g_layers[key].hidden) {   /* (hunt-desktop-windows) */
+        if (g_fit_key && [g_fit_key isEqual:key]) {
+            g_fit_key = nil;
+            for (NSNumber *other in g_metal_layers.allKeys)   /* a shown window that is fitted too takes it back */
+                if (![other isEqual:key]) winios_place_metal_layer(other);
+        }
+        return NO;
+    }
     if (!winios_desktop_fit_enabled() || !outside || !ml.superlayer || !g_compositor_view) {
         if (g_fit_key && [g_fit_key isEqual:key]) g_fit_key = nil;
         return NO;
@@ -2217,6 +2281,7 @@ void winios_window_visibility(HWND hwnd, int visible) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         l.hidden = hidden;
+        if (winios_fit_shown_only()) winios_place_metal_layer(@((uintptr_t)hwnd));   /* (hunt-desktop-windows) the fit follows the shown state */
         [CATransaction commit];
         winios_sync_metal_hidden(@((uintptr_t)hwnd), l);
         winios_swap_layer_note(@((uintptr_t)hwnd), "parent shown or hidden");
@@ -2742,6 +2807,16 @@ int winios_surface_present(HWND hwnd, int dx, int dy, int dw, int dh,
             }
             else if (!winios_game_window_shown(k)) return;
         }
+        /* window-no-fade: a layer without a view animates every change, so each
+         * repaint of a window faded in over a quarter of a second.
+         * MADEIRA_WINDOW_NO_FADE=0: let it. */
+        static int no_fade = -1;
+        if (no_fade < 0) {
+            const char *e = getenv("MADEIRA_WINDOW_NO_FADE");
+            no_fade = !(e && !strcmp(e, "0"));
+        }
+        [CATransaction begin];
+        if (no_fade) [CATransaction setDisableActions:YES];
         CALayer *l = winios_layer_for(hwnd, true);
         CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
         CGDataProviderRef dp = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
@@ -2771,6 +2846,7 @@ int winios_surface_present(HWND hwnd, int dx, int dy, int dw, int dh,
         }
         CGDataProviderRelease(dp);
         CGColorSpaceRelease(cs);
+        [CATransaction commit];
     });
     return 1;
 }

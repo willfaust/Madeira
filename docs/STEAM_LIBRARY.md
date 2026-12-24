@@ -278,7 +278,8 @@ beta takes each depot's manifest for the branch (`manifests.<branch>`), and the
 public one for a depot the beta does not change, as Valve's client does; the
 manifest request code names the branch for a depot with its own beta manifest
 (`app_branch`). For a password-protected beta, the code is checked again and
-Steam's private depot section (`ClientPICSPrivateBeta`, binary KeyValues) gives
+Steam's private depot section (`ClientPICSPrivateBeta`, text KeyValues; off
+`env.MADEIRA_STEAM_PRIVATE_BETA_TEXT = 0`: binary only) gives
 the branch's manifests; without a code Steam accepts, the download stops with
 "needs a beta code" instead of taking the public build. A branch Steam no
 longer lists falls back to public. The install record states the branch's

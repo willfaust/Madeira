@@ -1,0 +1,48 @@
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index ccc7faf..c5c991b 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -4028,6 +4028,10 @@ public:
+       if ((pFirstConstant[i] | pNumConstants[i]) % 16 || pNumConstants[i] > D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT)
+         return;
+ 
++    // madeira [cb-full-range]: a call without a range binds the whole buffer, also when the same buffer is in the slot with
++    // a range from *SetConstantBuffers1. env.MADEIRA_DXMT_CB_FULL_RANGE = 0: the old range stays, as before.
++    static const bool cb_full_range = env::getEnvVar("MADEIRA_DXMT_CB_FULL_RANGE") != "0";
++
+     std::lock_guard<mutex_t> lock(mutex);
+ 
+     auto &ShaderStage = state_.ShaderStages[Stage];
+@@ -4051,8 +4055,20 @@ public:
+             ShaderStage.ConstantBuffers.set_dirty(slot);
+             entry.NumConstants = pNumConstants[slot - StartSlot];
+           }
++          if (pFirstConstant) {
++            entry.Ranged = true;
++          } else if (entry.Ranged && cb_full_range) {
++            D3D11_BUFFER_DESC desc;
++            pConstantBuffer->GetDesc(&desc);
++            entry.Ranged = false;
++            entry.FirstConstant = 0;
++            entry.NumConstants = desc.ByteWidth >> 4;
++            ShaderStage.ConstantBuffers.set_dirty(slot);
++            EmitST([=](ArgumentEncodingContext &enc) mutable { enc.bindConstantBufferOffset<Stage>(slot, 0); });
++          }
+           continue;
+         }
++        entry.Ranged = pFirstConstant != nullptr;
+         entry.FirstConstant = pFirstConstant ? pFirstConstant[slot - StartSlot] : 0;
+         if (pNumConstants) {
+           entry.NumConstants = pNumConstants[slot - StartSlot];
+diff --git a/src/d3d11/d3d11_context_state.hpp b/src/d3d11/d3d11_context_state.hpp
+index a7aaec1..75971fc 100644
+--- a/src/d3d11/d3d11_context_state.hpp
++++ b/src/d3d11/d3d11_context_state.hpp
+@@ -35,6 +35,7 @@ struct CONSTANT_BUFFER_B {
+   Com<D3D11ResourceCommon, false> Buffer;
+   UINT FirstConstant;
+   UINT NumConstants;
++  bool Ranged = false; // madeira [cb-full-range]: set with *SetConstantBuffers1 and a range
+ };
+ 
+ typedef BindingSet<CONSTANT_BUFFER_B, 14> ConstantBufferBindingSet;

@@ -206,12 +206,14 @@ struct TouchPadSurface: UIViewRepresentable {
     let control: UUID
     let action: String
     var latch = false
+    var screen = CGSize.zero   // (hunt-touch-feel)
     /// (touch-long-press) Seconds the finger must stay down before the button is held; nil = at once.
     var longDelay: Double?
     let changed: (CGSize, Bool) -> Void
     func makeUIView(context: Context) -> TouchPadView { TouchPadView() }
     func updateUIView(_ view: TouchPadView, context: Context) {
-        view.configure(control: control, action: action, latch: latch, longDelay: longDelay, changed: changed)
+        view.configure(control: control, action: action, latch: latch, longDelay: longDelay,
+                       screen: HuntTouchFeel.on ? screen : .zero, changed: changed)
     }
     static func dismantleUIView(_ view: TouchPadView, coordinator: ()) { view.releaseAll() }
 }
@@ -223,6 +225,7 @@ final class TouchPadView: UIView {
     private var action = ""
     private var changed: ((CGSize, Bool) -> Void)?
     private var previousSize = CGSize.zero
+    private var screen = CGSize.zero   // (hunt-touch-feel)
     /// pad-latch: Latch is on for this button, and whether it is held down now (its own hold owner).
     private var latch = false
     private var latched = false
@@ -242,10 +245,13 @@ final class TouchPadView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     deinit { NotificationCenter.default.removeObserver(self) }
     func configure(control: UUID, action: String, latch: Bool = false, longDelay: Double? = nil,
-                   changed: @escaping (CGSize, Bool) -> Void) {
+                   screen: CGSize = .zero, changed: @escaping (CGSize, Bool) -> Void) {
         let latch = latch && TouchPadAction.latchable(action)
         let longDelay = TouchPadAction.latchable(action) ? longDelay : nil
         if self.control != control || self.action != action || self.latch != latch || self.longDelay != longDelay { releaseAll() }
+        // (hunt-touch-feel) A new screen size ends every hold (configureGamepad), so the latch must not stay on without one.
+        if latched, self.screen != screen { releaseAll() }
+        self.screen = screen
         self.control = control; self.action = action; self.latch = latch; self.longDelay = longDelay; self.changed = changed
     }
     override func layoutSubviews() {

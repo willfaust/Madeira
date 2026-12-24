@@ -200,7 +200,22 @@ enum LogSummary {
             }
         }
 
+        /// (launch-logs) The words `feed` looks for, each as short as the longest text every use of it starts with. An
+        /// ASCII line with none of them can only move the clock. A new `if` in `feed` needs its word here.
+        static let words = LogWords(["] [flight] ", "Running full Wine sequence", "[win-name] ", "[WineProc] ", "[session-log] Steam game ",
+            ":err:process:NtCreateUserProcess ", "[srv-own] new_thread ", ":err:process:NtTerminateProcess ", "[child-end] ",
+            "[dll-missing]", "Unhandled ", "[exec-recover] ", "[redeliv] terminating process", "[dock-start-program] ",
+            "[exit-report] status=", "[frontend] ", "JIT pool allocation FAILED", "[wow-window] ", "no hole fits a ",
+            "SMALL JIT POOL", "JIT pool: RX=", "[jit-pool] ", "[dock-report] "] + SteamMiss.words)
+
         mutating func feed(_ raw: String) {
+            if LogWords.on, let found = Self.words.find(raw), found.isEmpty {
+                if let time = LogWords.time(raw) {
+                    if facts.firstTime == nil { facts.firstTime = time }
+                    facts.lastTime = time
+                }
+                return
+            }
             let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
             if line.contains("] [flight] ") { return }   // (flight-recorder) Wine's copied traces are no new facts (literal = FlightRecorder.tag, so check-help-report needs no LogTrail.swift)
             if let time = LogSummary.timestamp(line) {
@@ -498,16 +513,31 @@ enum LogSummary {
     /// in it (the app was opened and closed) leaves the last summary in place.
     @discardableResult
     static func write(from log: URL, source: String) -> Bool {
-        guard let f = facts(fromFileAt: log), f.sawSession else { return false }
+        let size = bytes(log)
+        guard let f = facts(fromFileAt: log) else { return false }
+        guard f.sawSession else { read(size); return false }
         let out = log.deletingLastPathComponent().appendingPathComponent(fileName)
         do {
             try text(f, source: source).write(to: out, atomically: true, encoding: .utf8)
             keepGameLog(log)
+            read(size)
             return true
         } catch {
             fputs("[log-summary] could not write \(fileName): \(error.localizedDescription)\n", stderr)
             return false
         }
+    }
+
+    /// (launch-logs) How long the running log was when it was last summarized.
+    private static let readKey = "log-summary-read"
+    private static func bytes(_ log: URL) -> Int { (try? FileManager.default.attributesOfItem(atPath: log.path)[.size] as? NSNumber)?.intValue ?? -1 }
+    private static func read(_ size: Int) { UserDefaults.standard.set(size, forKey: readKey) }
+    /// At the start, for the log that was just put aside: nothing came after its last summary. Asked once: from here
+    /// on the number belongs to the new log.
+    static func wasRead(_ log: URL) -> Bool {
+        let size = UserDefaults.standard.object(forKey: readKey) as? Int
+        UserDefaults.standard.removeObject(forKey: readKey)
+        return size != nil && size == bytes(log)
     }
 
     /// Documents/madeira-last-game-log.txt: a copy of the last log that had a game
@@ -632,6 +662,137 @@ enum SteamMiss: Equatable {
     static func worse(_ a: SteamMiss?, _ b: SteamMiss) -> SteamMiss {
         if case .tooOld? = a { return a! }
         return b
+    }
+}
+
+/// (launch-logs) Finds many words in a line in one walk over its bytes, in place of one search of the line per word:
+/// a killed session's log is read at the next start, and it can hold hundreds of thousands of lines.
+/// It answers for ASCII lines only (nil otherwise): there a byte is a character, so its answer is the one
+/// String.contains gives. Other lines take the old way. Off: env.MADEIRA_LAUNCH_LOGS = 0.
+struct LogWords {
+    static let on = MadeiraConfig.flag("MADEIRA_LAUNCH_LOGS")
+
+    /// Which words a line holds, by their place in the list.
+    struct Found {
+        fileprivate(set) var bits: SIMD8<UInt64> = .zero
+        var isEmpty: Bool { bits == .zero }
+        func any(_ other: Found) -> Bool { (bits & other.bits) != .zero }
+        fileprivate mutating func insert(_ i: Int) { bits[i >> 6] |= 1 << UInt64(i & 63) }
+    }
+
+    let words: [String]
+    private var classOf = [UInt8](repeating: 0, count: 256)
+    private var classes = 1
+    private var next: [UInt16] = []   // state * classes + class -> state
+    private var ends: [Found] = []    // the words that end in a state
+    private var hot: [Bool] = []
+
+    /// `ignoringCase`: the words are lower-case, a line's A-Z count as a-z.
+    init(_ words: [String], ignoringCase: Bool = false) {
+        self.words = words
+        precondition(words.count <= 512 && words.allSatisfy { !$0.isEmpty && $0.utf8.allSatisfy { $0 < 128 } })
+        for b in words.joined().utf8 where classOf[Int(b)] == 0 { classOf[Int(b)] = UInt8(classes); classes += 1 }
+        if ignoringCase { for b in 0x41...0x5A { classOf[b] = classOf[b + 0x20] } }
+        // Aho-Corasick: a tree of the words, then each missing step goes where the longest matching end leads.
+        var tree: [[Int]] = [[Int](repeating: -1, count: classes)]
+        ends = [Found()]
+        for (i, word) in words.enumerated() {
+            var s = 0
+            for b in word.utf8 {
+                let c = Int(classOf[Int(b)])
+                if tree[s][c] < 0 { tree[s][c] = tree.count; tree.append([Int](repeating: -1, count: classes)); ends.append(Found()) }
+                s = tree[s][c]
+            }
+            ends[s].insert(i)
+        }
+        precondition(tree.count <= 65536)
+        var back = [Int](repeating: 0, count: tree.count)
+        var queue: [Int] = []
+        for c in 0..<classes { if tree[0][c] < 0 { tree[0][c] = 0 } else { queue.append(tree[0][c]) } }
+        var at = 0
+        while at < queue.count {
+            let s = queue[at]; at += 1
+            ends[s].bits |= ends[back[s]].bits
+            for c in 0..<classes {
+                if tree[s][c] < 0 { tree[s][c] = tree[back[s]][c] } else { back[tree[s][c]] = tree[back[s]][c]; queue.append(tree[s][c]) }
+            }
+        }
+        next = tree.flatMap { $0.map { UInt16($0) } }
+        hot = ends.map { !$0.isEmpty }
+    }
+
+    /// The set of some of the words, to ask `any` with.
+    func set(_ some: [String]) -> Found {
+        var out = Found()
+        for word in some { out.insert(words.firstIndex(of: word)!) }
+        return out
+    }
+
+    func find(_ line: String) -> Found? { Self.bytes(of: line) { find($0) } ?? nil }
+
+    func find(_ line: UnsafeBufferPointer<UInt8>) -> Found? {
+        var out = Found()
+        var all: UInt8 = 0
+        classOf.withUnsafeBufferPointer { classOf in next.withUnsafeBufferPointer { next in hot.withUnsafeBufferPointer { hot in
+            var s = 0
+            for b in line {
+                all |= b
+                s = Int(next[s &* classes &+ Int(classOf[Int(b)])])
+                if hot[s] { out.bits |= ends[s].bits }
+            }
+        } } }
+        return all < 128 ? out : nil
+    }
+
+    /// The line's bytes in place; nil for a string that is not stored as UTF-8.
+    static func bytes<R>(of line: String, _ body: (UnsafeBufferPointer<UInt8>) -> R) -> R? {
+        line.utf8.withContiguousStorageIfAvailable(body)
+    }
+
+    /// LogSummary.timestamp for an ASCII line that may still end in "\r".
+    static func time(_ line: String) -> String? {
+        bytes(of: line) { b -> String? in
+            guard b.count - (b.last == 0x0D ? 1 : 0) > 10, b[0] == 0x5B else { return nil }
+            var colons = 0
+            for c in b[1...8] {
+                if c == 0x3A { colons += 1 } else if c < 0x30 || c > 0x39 { return nil }
+            }
+            return colons == 2 ? String(decoding: b[1...8], as: UTF8.self) : nil
+        } ?? nil
+    }
+
+    /// What `0x[0-9A-Fa-f]+|\b(?=[0-9A-Fa-f]*[0-9])[0-9A-Fa-f]{4,}\b|[0-9]+` replaced with `mark` gives, for an ASCII
+    /// line; nil for any other line.
+    static func withoutNumbers(_ line: String, from start: Int = 0, mark: UInt8) -> String? {
+        bytes(of: line) { b -> String? in
+            guard b.allSatisfy({ $0 < 128 }) else { return nil }
+            func digit(_ c: UInt8) -> Bool { c >= 0x30 && c <= 0x39 }
+            func hex(_ c: UInt8) -> Bool { digit(c) || (c | 0x20 >= 0x61 && c | 0x20 <= 0x66) }
+            func word(_ c: UInt8) -> Bool { digit(c) || (c | 0x20 >= 0x61 && c | 0x20 <= 0x7A) || c == 0x5F }
+            var out: [UInt8] = []
+            out.reserveCapacity(b.count)
+            var i = start
+            while i < b.count {
+                let c = b[i]
+                guard hex(c) else { out.append(c); i += 1; continue }
+                if c == 0x30, i + 2 < b.count, b[i + 1] == 0x78, hex(b[i + 2]) {
+                    i += 2
+                    while i < b.count, hex(b[i]) { i += 1 }
+                    out.append(mark); continue
+                }
+                if i == start || !word(b[i - 1]) {
+                    var end = i, digits = false
+                    while end < b.count, hex(b[end]) { digits = digits || digit(b[end]); end += 1 }
+                    if digits, end - i >= 4, end == b.count || !word(b[end]) { out.append(mark); i = end; continue }
+                }
+                if digit(c) {
+                    while i < b.count, digit(b[i]) { i += 1 }
+                    out.append(mark); continue
+                }
+                out.append(c); i += 1
+            }
+            return String(decoding: out, as: UTF8.self)
+        } ?? nil
     }
 }
 

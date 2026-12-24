@@ -1169,6 +1169,20 @@ static void create_dir( const char *name, struct stat *st )
     }
     if (!S_ISDIR(st->st_mode)) fatal_error( "%s is not a directory\n", name );
     if (st->st_uid != getuid()) fatal_error( "%s is not owned by you\n", name );
+    /* madeira [server-dir-repair]: a move to a new phone, a restored backup or a copy in Files brings the folder back
+     * with other permissions (0755), and refusing them here ended every session before any game ran. The app's container
+     * is private to it, so make the folder ours again. After EmuPC b9783fb (yabdelsa2862-lab, their issue 59), LGPL-2.1+
+     * as this file. env.MADEIRA_SERVER_DIR_REPAIR = 0 turns it off. */
+    if (st->st_mode & 077)
+    {
+        const char *e = getenv( "MADEIRA_SERVER_DIR_REPAIR" );
+        if (!(e && e[0] == '0'))
+        {
+            ws_log( "[server-dir] %s had mode %03o: set to 700 rev=server-dir-repair-1", name, st->st_mode & 0777 );
+            if (chmod( name, 0700 ) == -1 || lstat( name, st ) == -1)
+                fatal_error( "chmod %s: %s\n", name, strerror( errno ));
+        }
+    }
     if (st->st_mode & 077) fatal_error( "%s must not be accessible by other users\n", name );
 }
 

@@ -449,6 +449,14 @@ struct LibraryEntry: Codable, Identifiable {
     /// which leaves out the launcher's .NET runtime: it crashed in Wine Mono once
     /// the game had quit, so the session never ended cleanly.
     static let epicAntiCheatOffProgram: [String: String] = ["Sugar": "RocketLeague.exe"]
+    /// (hunt2-page-save) The same game of a store, whatever the entry's id.
+    func isSameStoreGame(as other: LibraryEntry) -> Bool {
+        func same<T: Equatable>(_ field: KeyPath<LibraryEntry, T?>) -> Bool {
+            self[keyPath: field] != nil && self[keyPath: field] == other[keyPath: field]
+        }
+        return same(\.steamAppID) || same(\.gogProductID) || same(\.itchGameID) || same(\.epicAppName)
+            || same(\.eaOfferID) || same(\.amazonProductID) || same(\.xboxProductID)
+    }
     /// (epic-program-1) Per game, off by default: `env.MADEIRA_EPIC_PROGRAM = FalloutNV.exe` in an Epic
     /// game's own config starts that program (a file name, or a path below the folder of the program
     /// Epic names, with no "..") instead of Epic's. Fallout: New Vegas (Epic, Dec 19 scan, build 216,
@@ -460,7 +468,8 @@ struct LibraryEntry: Codable, Identifiable {
     static func epicProgramOverride(_ config: String?) -> String? {
         guard let config else { return nil }
         var value: String?
-        for raw in config.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+        // (hunt2-config-lines) "\r\n" is one Character: a config with Windows line ends was one long line here.
+        for raw in config.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             guard !line.hasPrefix("#"), let eq = line.firstIndex(of: "=") else { continue }
             if line[..<eq].trimmingCharacters(in: .whitespaces) == "env.MADEIRA_EPIC_PROGRAM" {
@@ -488,7 +497,10 @@ struct LibraryEntry: Codable, Identifiable {
     static let engineChoiceOn = MadeiraConfig.flag("MADEIRA_ENGINE_CHOICE", fallback: true)
     /// Only in a build that bundles the engine: a game set to Wine Linux, opened in a build without it,
     /// runs on Wine iOS (the Engine picker that could set it back is hidden there). The setting is kept.
-    var runsOnWineLinux: Bool { effectiveEngine == "linux" && ObeliskLinuxSession.bundledInThisBuild }
+    var runsOnWineLinux: Bool { effectiveEngine == "linux" && ObeliskLinuxSession.bundledInThisBuild && !xboxNeedsWineIOS }
+    /// (xbox-wine-ios) An Xbox game is unlocked with the player's licence only on its way to Wine iOS; Wine Linux got the
+    /// program still locked, so it could not start. Off: env.MADEIRA_XBOX_WINE_IOS = 0.
+    var xboxNeedsWineIOS: Bool { xboxProductID != nil && MadeiraConfig.flag("MADEIRA_XBOX_WINE_IOS") }
     /// (linux-default) Epic games that start on Wine Linux unless their Engine choice says Wine iOS:
     /// Rocket League ("Sugar"), the game players used it for. env.MADEIRA_LINUX_DEFAULT = 0 in
     /// madeira.cfg: no game starts on Wine Linux by itself.
@@ -534,7 +546,8 @@ struct LibraryEntry: Codable, Identifiable {
     }
     /// Whether this game's page offers the Engine choice (a build that bundles Wine Linux only).
     var showsEngineChoice: Bool {
-        guard ObeliskLinuxSession.bundledInThisBuild else { return false }
+        // (engine-switch) also in a build without Wine Linux, once another engine has registered itself.
+        guard ObeliskLinuxSession.bundledInThisBuild || (Self.engineChoiceOn && GameEngines.any) else { return false }
         if Self.engineChoiceOn { return desktop != true && bigPicture != true && !isBatch }
         guard MadeiraConfig.flag("MADEIRA_EAC_LINUX_SUGGEST", fallback: true) else { return true }
         if engine == "linux" { return true }
@@ -1234,11 +1247,31 @@ struct LibraryEntry: Codable, Identifiable {
         return TestDefaults.autoOn(name: "MADEIRA_DOCK_WEB_HELPER", value: "1", exe: steamProgram ?? relativePath, steamAppID: steamAppID)
     }
 
+    /// (studio-by-hand) The Desktop card's session has no program of its own, so a program opened by hand in it gets none
+    /// of the fixes written for it. Roblox Studio stops at its own allocator check without them (190 log, HardAssert), and
+    /// its installer died four times that way (0.2.235 iPad log, Dec 23, TaskDialogIndirect). When Studio or its installer
+    /// is on this C: drive, the Desktop session starts with Studio's fixes. Off: env.MADEIRA_ROBLOX_DESKTOP = 0.
+    var fixesProgram: String {
+        guard desktop == true, MadeiraConfig.flag("MADEIRA_ROBLOX_DESKTOP"), Self.robloxStudioOnDrive(Self.hostDrive) else { return relativePath }
+        LogStore.shared.log("[studio-by-hand] Roblox Studio is on drive C: this Desktop session gets its fixes (env.MADEIRA_ROBLOX_DESKTOP = 0 turns this off)")
+        return "RobloxStudioBeta.exe"
+    }
+    /// The places a player or the installer puts it: C:\ itself, the user's Desktop and Downloads, and Roblox's own folders.
+    static func robloxStudioOnDrive(_ drive: URL) -> Bool {
+        let fm = FileManager.default, user = "users/mobile/"
+        for folder in ["Program Files/Roblox/Versions", "Program Files (x86)/Roblox/Versions", user + "AppData/Local/Roblox/Versions"]
+        where fm.fileExists(atPath: drive.appendingPathComponent(folder).path) { return true }
+        return ["", user + "Desktop", user + "Downloads"].contains { folder in
+            let url = folder.isEmpty ? drive : drive.appendingPathComponent(folder)
+            return ((try? fm.contentsOfDirectory(atPath: url.path)) ?? []).contains { GameRecommendations.isRobloxStudio($0) }
+        }
+    }
+
     /// Runs on the launch worker, before the JIT pool is taken.
     func applyEnvironment() {
         configureLaunch()
         // (test-defaults, job L change) test builds: this game's own traces ON, the previous game's off again.
-        TestDefaults.applyForGame(exe: relativePath, steamAppID: steamAppID)
+        TestDefaults.applyForGame(exe: fixesProgram, steamAppID: steamAppID)   // studio-by-hand: the Desktop card
         // MADEIRA_ARGS now holds an Epic game's sign-in code; nothing else needs it.
         Self.setTransientArguments(nil, for: id)
         // x87: exported only when chosen. Automatic leaves FEX's own default (reduced
@@ -1376,7 +1409,9 @@ struct LibraryEntry: Codable, Identifiable {
         // else the program's own). It is exported when the bridge's default, the folder of
         // what it starts, differs: explorer.exe (desktop mode) and cmd.exe (a .bat, the
         // services batch) live elsewhere. The Desktop entry keeps explorer's default.
-        if desktop != true, launchDirectory != Self.folder(of: command.exe) {
+        // (hunt-game-start) explorer.exe has no folder in its name, which reads as C:\, and the bridge has no default for a
+        // program directly on C:\: a game there started in the wrong folder.
+        if desktop != true, launchDirectory != Self.folder(of: command.exe) || MadeiraConfig.flag("MADEIRA_HUNT_GAME_START") && launchDirectory == "C:\\" {
             setenv("MADEIRA_WORKDIR", launchDirectory, 1)
         }
         // Every session's virtual monitor takes this entry's Resolution
@@ -1647,6 +1682,7 @@ final class LibraryModel: ObservableObject {
         guard var entry = entries.first(where: { $0.id == id }), entry.startsSteamGameDirectly else { return }
         entry.steamStart = nil
         save(entry)
+        if GamePageSave.on { changedOutsidePage(id) }   // (hunt2-page-save) an open page of the game shows it, and does not save the old one back
         LogStore.shared.log("[steam-needed] \(entry.title): Start with set back to Madeira Dock")
     }
     private var readOnly = false
@@ -1732,7 +1768,13 @@ final class LibraryModel: ObservableObject {
         // madeira-bcd: a game seen for the first time gets Madeira's recommended settings
         // (GameRecommendationsApply.swift): a finished Steam download, a new or saved entry.
         let isNew = !next.contains { $0.id == entry.id || (entry.steamAppID != nil && $0.steamAppID == entry.steamAppID) }
-        GameRecommendations.prepare(&entry, new: isNew)
+        // (hunt2-page-save) Not new either: a store's download made the entry while the game's page, with an entry of its own, was open.
+        if GamePageSave.on, isNew, let made = next.first(where: { $0.isSameStoreGame(as: entry) }) {
+            if entry.coverFile == nil { entry.coverFile = made.coverFile }
+            GameRecommendations.prepare(&entry)
+        } else {
+            GameRecommendations.prepare(&entry, new: isNew)
+        }
         // A Steam game has one entry: a details page opened before its card first saved
         // one (refreshSteamMetadata) updates that entry.
         if let i = next.firstIndex(where: { $0.id == entry.id }) ??
@@ -1808,6 +1850,50 @@ final class LibraryModel: ObservableObject {
         else { return nil }
         return UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.85)
     }
+    /// (store-cover-kept) Writes the cover a store sent and returns its file name. A cover the player picked while it was on
+    /// its way has the same file name, so it is not written over: nil. Off: env.MADEIRA_STORE_COVER_KEPT = 0.
+    @MainActor
+    func placeStoreCover(_ jpeg: Data, for id: UUID, asked: Date) -> String? {
+        let dir = Self.documents.appendingPathComponent("madeira-art", isDirectory: true)
+        let name = id.uuidString + ".jpg", file = dir.appendingPathComponent(name)
+        if MadeiraConfig.flag("MADEIRA_STORE_COVER_KEPT") {
+            // The game's page stores the entry a moment after the file, so the file's own date counts too.
+            let written = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+            if entries.first(where: { $0.id == id })?.coverFile != nil || written.map({ $0 >= asked.addingTimeInterval(-1) }) == true { return nil }
+        }
+        guard (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
+              (try? jpeg.write(to: file, options: .atomic)) != nil else { return nil }
+        return name
+    }
+    /// (hunt-library-save) The last step of a store's finished download. `entry` was copied from `stored` before the program was
+    /// read and the cover fetched (up to a minute), and saving that copy took back every setting changed meanwhile, or put back a
+    /// game uninstalled meanwhile. Only what the download changed goes onto the entry as it is now.
+    @MainActor
+    func saveDownloaded(_ entry: LibraryEntry, copied stored: LibraryEntry?, same: (LibraryEntry) -> Bool, installed: Bool) {
+        var entry = entry
+        entry.metadataChecked = nil
+        guard LibrarySaveFresh.on else { save(entry); return }
+        guard installed else {
+            LogStore.shared.log("[library] \(entry.title): uninstalled while its entry was being made; not added again"); return
+        }
+        guard var now = entries.first(where: { $0.id == (stored ?? entry).id }) ?? entries.first(where: same) else {
+            if stored == nil { save(entry) }   // else: taken out of the library meanwhile
+            return
+        }
+        // Its page made the entry meanwhile: the same comparison, against an entry nothing was set on.
+        let before = stored ?? LibraryEntry(title: now.title, relativePath: now.relativePath, bits: 0)
+        func take<T: Equatable>(_ field: WritableKeyPath<LibraryEntry, T>, always: Bool = false) {
+            if entry[keyPath: field] != before[keyPath: field], always || now[keyPath: field] == before[keyPath: field] {
+                now[keyPath: field] = entry[keyPath: field]
+            }
+        }
+        // The files' own facts, then what a player can set too: a change made meanwhile stays.
+        take(\.relativePath, always: true); take(\.folderBytes, always: true); take(\.bits, always: true); take(\.graphicsAPI, always: true)
+        take(\.arguments); take(\.workingDirectory); take(\.launchMode); take(\.startServices); take(\.coverFile)
+        // Read again at the next look. (Without its date, save() would take the old files' size and graphics API for the newer ones.)
+        now.metadataRevision = nil
+        save(now)
+    }
     /// A GOG download finished (GOGLibrary): the game gets its library entry, or an
     /// existing one follows the new build's program and keeps its title, artwork and
     /// settings. Arguments and working folder follow GOG's play task unless the player
@@ -1829,16 +1915,12 @@ final class LibraryModel: ObservableObject {
             entry.bits = inspected.bits
             entry.graphicsAPI = inspected.graphicsAPI ?? entry.graphicsAPI
         }
+        let asked = Date()   // (store-cover-kept)
         if entry.coverFile == nil, let cover, let jpeg = await Self.storeCover(cover) {
-            let dir = Self.documents.appendingPathComponent("madeira-art", isDirectory: true)
-            let name = entry.id.uuidString + ".jpg"
-            if (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
-               (try? jpeg.write(to: dir.appendingPathComponent(name), options: .atomic)) != nil {
-                entry.coverFile = name
-            }
+            if let name = placeStoreCover(jpeg, for: entry.id, asked: asked) { entry.coverFile = name }
         }
-        entry.metadataChecked = nil
-        save(entry)
+        saveDownloaded(entry, copied: existing, same: { $0.gogProductID == game.productID },
+                       installed: GOGLibrary.shared.installed[game.productID] != nil)
     }
     /// A GOG game was uninstalled: its entry goes with its files.
     func removeGOG(productID: String) {
@@ -1853,7 +1935,8 @@ final class LibraryModel: ObservableObject {
     @MainActor
     func upsertItch(_ game: ItchInstalledGame, cover: URL?, setupFinished: Bool = false) async {
         guard !readOnly else { return }
-        var entry = entries.first { $0.itchGameID == game.gameID } ?? LibraryEntry(title: game.title, relativePath: game.programPath, bits: 0)
+        let existing = entries.first { $0.itchGameID == game.gameID }
+        var entry = existing ?? LibraryEntry(title: game.title, relativePath: game.programPath, bits: 0)
         entry.itchGameID = game.gameID
         let before = entry.windowsPath
         entry.relativePath = game.programPath
@@ -1869,16 +1952,12 @@ final class LibraryModel: ObservableObject {
             entry.bits = inspected.bits
             entry.graphicsAPI = inspected.graphicsAPI ?? entry.graphicsAPI
         }
+        let asked = Date()   // (store-cover-kept)
         if entry.coverFile == nil, let cover, let jpeg = await Self.storeCover(cover) {
-            let dir = Self.documents.appendingPathComponent("madeira-art", isDirectory: true)
-            let name = entry.id.uuidString + ".jpg"
-            if (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
-               (try? jpeg.write(to: dir.appendingPathComponent(name), options: .atomic)) != nil {
-                entry.coverFile = name
-            }
+            if let name = placeStoreCover(jpeg, for: entry.id, asked: asked) { entry.coverFile = name }
         }
-        entry.metadataChecked = nil
-        save(entry)
+        saveDownloaded(entry, copied: existing, same: { $0.itchGameID == game.gameID },
+                       installed: ItchLibrary.shared.installed[game.gameID] != nil)
     }
     /// An itch.io game was uninstalled: its entry goes with its files.
     func removeItch(gameID: Int) {
@@ -1891,8 +1970,8 @@ final class LibraryModel: ObservableObject {
     func upsertGameJolt(title: String, programPath: String, previous: String? = nil, installBytes: Int64, cover: URL?) async {
         guard !readOnly else { return }
         // An update often has another program path (the version in a folder's name): the game's own entry follows it.
-        var entry = entries.first { $0.relativePath == programPath } ?? previous.flatMap { old in entries.first { $0.relativePath == old } }
-            ?? LibraryEntry(title: title, relativePath: programPath, bits: 0)
+        let existing = entries.first { $0.relativePath == programPath } ?? previous.flatMap { old in entries.first { $0.relativePath == old } }
+        var entry = existing ?? LibraryEntry(title: title, relativePath: programPath, bits: 0)
         let before = entry.windowsPath
         entry.relativePath = programPath
         LibraryPrefs.follow(from: before, to: entry.windowsPath)
@@ -1902,16 +1981,12 @@ final class LibraryModel: ObservableObject {
             entry.bits = inspected.bits
             entry.graphicsAPI = inspected.graphicsAPI ?? entry.graphicsAPI
         }
+        let asked = Date()   // (store-cover-kept)
         if entry.coverFile == nil, let cover, let jpeg = await Self.storeCover(cover) {
-            let dir = Self.documents.appendingPathComponent("madeira-art", isDirectory: true)
-            let name = entry.id.uuidString + ".jpg"
-            if (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
-               (try? jpeg.write(to: dir.appendingPathComponent(name), options: .atomic)) != nil {
-                entry.coverFile = name
-            }
+            if let name = placeStoreCover(jpeg, for: entry.id, asked: asked) { entry.coverFile = name }
         }
-        entry.metadataChecked = nil
-        save(entry)
+        saveDownloaded(entry, copied: existing, same: { $0.relativePath == programPath },
+                       installed: GameJoltLibrary.shared.installed.values.contains { $0.programPath == programPath })
     }
     /// A Game Jolt game was uninstalled: its entry goes with its files.
     func removeGameJolt(programPath: String) {
@@ -1938,16 +2013,12 @@ final class LibraryModel: ObservableObject {
             entry.bits = inspected.bits
             entry.graphicsAPI = inspected.graphicsAPI ?? entry.graphicsAPI
         }
+        let asked = Date()   // (store-cover-kept)
         if entry.coverFile == nil, let cover, let jpeg = await Self.storeCover(cover) {
-            let dir = Self.documents.appendingPathComponent("madeira-art", isDirectory: true)
-            let name = entry.id.uuidString + ".jpg"
-            if (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
-               (try? jpeg.write(to: dir.appendingPathComponent(name), options: .atomic)) != nil {
-                entry.coverFile = name
-            }
+            if let name = placeStoreCover(jpeg, for: entry.id, asked: asked) { entry.coverFile = name }
         }
-        entry.metadataChecked = nil
-        save(entry)
+        saveDownloaded(entry, copied: existing, same: { $0.eaOfferID == game.offerID },
+                       installed: EALibrary.shared.installed[game.offerID] != nil)
     }
     /// An EA game was uninstalled: its entry goes with its files.
     func removeEA(offerID: String) {
@@ -1975,16 +2046,12 @@ final class LibraryModel: ObservableObject {
             entry.bits = inspected.bits
             entry.graphicsAPI = inspected.graphicsAPI ?? entry.graphicsAPI
         }
+        let asked = Date()   // (store-cover-kept)
         if entry.coverFile == nil, let cover, let jpeg = await Self.storeCover(cover) {
-            let dir = Self.documents.appendingPathComponent("madeira-art", isDirectory: true)
-            let name = entry.id.uuidString + ".jpg"
-            if (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
-               (try? jpeg.write(to: dir.appendingPathComponent(name), options: .atomic)) != nil {
-                entry.coverFile = name
-            }
+            if let name = placeStoreCover(jpeg, for: entry.id, asked: asked) { entry.coverFile = name }
         }
-        entry.metadataChecked = nil
-        save(entry)
+        saveDownloaded(entry, copied: existing, same: { $0.amazonProductID == game.productID },
+                       installed: AmazonLibrary.shared.installed[game.productID] != nil)
     }
     /// The library starts a program in this drive folder (an Amazon game added by hand): its files stay.
     func hasProgram(under folder: String) -> Bool {
@@ -2001,7 +2068,8 @@ final class LibraryModel: ObservableObject {
     @MainActor
     func upsertEpic(_ game: EpicInstalledGame, cover: URL?) async {
         guard !readOnly else { return }
-        var entry = entries.first { $0.epicAppName == game.appName } ?? LibraryEntry(title: game.title, relativePath: game.programPath, bits: 0)
+        let existing = entries.first { $0.epicAppName == game.appName }
+        var entry = existing ?? LibraryEntry(title: game.title, relativePath: game.programPath, bits: 0)
         entry.epicAppName = game.appName
         let before = entry.windowsPath
         entry.relativePath = game.programPath
@@ -2012,16 +2080,12 @@ final class LibraryModel: ObservableObject {
             entry.bits = inspected.bits
             entry.graphicsAPI = inspected.graphicsAPI ?? entry.graphicsAPI
         }
+        let asked = Date()   // (store-cover-kept)
         if entry.coverFile == nil, let cover, let jpeg = await Self.epicCover(cover) {
-            let dir = Self.documents.appendingPathComponent("madeira-art", isDirectory: true)
-            let name = entry.id.uuidString + ".jpg"
-            if (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
-               (try? jpeg.write(to: dir.appendingPathComponent(name), options: .atomic)) != nil {
-                entry.coverFile = name
-            }
+            if let name = placeStoreCover(jpeg, for: entry.id, asked: asked) { entry.coverFile = name }
         }
-        entry.metadataChecked = nil
-        save(entry)
+        saveDownloaded(entry, copied: existing, same: { $0.epicAppName == game.appName },
+                       installed: EpicLibrary.shared.installed[game.appName] != nil)
     }
     /// Epic's cover art as a JPEG of at most 1200 pixels, or nil.
     private static func epicCover(_ url: URL) async -> Data? {
@@ -2432,14 +2496,16 @@ final class LibraryModel: ObservableObject {
     }
     func prepare(_ entry: LibraryEntry) {
         guard MadeiraConfig.flag("MADEIRA_LAUNCH_EARLY"), current == nil else { return }   // 0: Play keeps the Game details page up until the session begins
-        preparingSince = Date(); preparing = entry
+        let since = Date()
+        preparingSince = since; preparing = entry
         // The starting screen draws in the controls window (LibraryHUD), which otherwise
         // only comes up with the session's game view.
         TouchControlsHost.attach()
         let id = entry.id
         // A start that neither begins nor reports an error lets the screen go.
         DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
-            if let self, self.preparing?.id == id, self.current == nil { self.preparing = nil }
+            // (hunt-game-start) Not the screen of a later start of the same game. Off: env.MADEIRA_HUNT_GAME_START = 0.
+            if let self, self.preparing?.id == id, self.current == nil, self.preparingSince == since || !MadeiraConfig.flag("MADEIRA_HUNT_GAME_START") { self.preparing = nil }
         }
     }
     /// A Steam game's saves may not be the latest (SteamOwnedLibrary.cloudHold):
@@ -2470,6 +2536,7 @@ final class LibraryModel: ObservableObject {
  quitRequestedAt = nil; forceCloseOffered = false; dockGameEnded = false; dockGameEndedAt = nil; installsRestartReady = false
  dockGraceLogged = false; dockEndedWhileStarting = false; dockShownFrames = madeira_shown_frame_count(); dockShownMovedAt = .distantPast   // [dock-game-alive-grace] per session
         LibraryController.shared.configure(enabled: enabled, ownsInput: false)
+        SharedHolds.reset()   // (hunt2-shared-holds)
         Self.sessionsThisRun += 1
         launchPresent = madeira_frame_count(); launchStarted = Date(); launchSlow = false; launchLogs = entry.liveLogs
         launchSurface = winios_surface_present_count()
@@ -2521,7 +2588,7 @@ final class LibraryModel: ObservableObject {
         padAssist = entry.padAssist
         GamepadInput.shared.setPadAssist(padAssist)
         MetalHostView.shared.isHidden = false
-        if entry.runsOnWineLinux { ProMotionIntent.shared.setActive(true) }
+        if entry.runsOnWineLinux || OutsideEngineSession.shared.running { ProMotionIntent.shared.setActive(true) }   // (engine-switch)
         else { ProMotionIntent.apply(mode: entry.effectiveFPSMode); ThermalPacing.shared.begin() }
         SessionSummary.shared.begin(title: entry.title)   // (session-summary) one line on how the session ran
         if remember { var played = entry; played.lastPlayed = Date(); save(played) }
@@ -2539,6 +2606,15 @@ final class LibraryModel: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.poll() }
     }
     private func poll() {
+        // (engine-switch) a game on a registered engine: its own first-frame call ends the starting screen.
+        if OutsideEngineSession.shared.running {
+            if launching && OutsideEngineSession.shared.firstFrame {
+                showGameView(reason: "engine-first-frame")
+                sessionMessage = ""
+            }
+            else if launching && Date().timeIntervalSince(launchStarted) > 30 { launchSlow = true }
+            return
+        }
         if activeEntry?.runsOnWineLinux == true {
             let linux = ObeliskLinuxSession.shared
             if launching && linux.gameReady {
@@ -2693,6 +2769,8 @@ final class LibraryModel: ObservableObject {
             if ["present", "surface", "game-window"].contains(reason), MadeiraConfig.flag("MADEIRA_SHOWN_STEP_DIRECT") { LogTrail.step("game shown (\(reason))") }
         }
         LogStore.shared.setDisplayActive(liveLogs)
+        // (hunt2-session-screen) Show Game View on Wine Linux: the loading stage's words end with the starting screen.
+        if Hunt2SessionScreen.on, launching, activeEntry?.runsOnWineLinux == true { sessionMessage = "" }
         var transaction = Transaction(); transaction.disablesAnimations = true
         dockShownMovedAt = Date()   // [dock-game-alive-grace] v2: the window showing counts as a sign of life
         withTransaction(transaction) { launchLogs = false; launching = false }
@@ -2725,7 +2803,14 @@ final class LibraryModel: ObservableObject {
 
     func setFPS(_ mode: Int) {
         if activeEntry?.runsOnWineLinux == true {
-            sessionMessage = "Live frame pacing is not connected to Wine Linux yet."
+            let words = "Live frame pacing is not connected to Wine Linux yet."
+            sessionMessage = words
+            // (hunt2-session-screen) Nothing else takes it off the game's picture.
+            if Hunt2SessionScreen.on {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                    if self?.sessionMessage == words { self?.sessionMessage = "" }
+                }
+            }
             return
         }
         fpsMode = mode
@@ -2745,7 +2830,7 @@ final class LibraryModel: ObservableObject {
     func setVideoFrames(_ pictures: Int) {
         VideoFrames.change(to: pictures)
         guard let id = current, var entry = entries.first(where: { $0.id == id }) else { return }
-        entry.videoFrames = pictures > 0 ? pictures : nil
+        entry.videoFrames = VideoFrames.kept(pictures)   // (hunt-screen-effects)
         save(entry)
     }
     func showMenu() {
@@ -2768,6 +2853,12 @@ final class LibraryModel: ObservableObject {
         exit(0)
     }
     func requestQuit() {
+        if OutsideEngineSession.shared.running {   // (engine-switch)
+            quitRequested = true; quitRequestedAt = Date(); menu = false
+            OutsideEngineSession.shared.requestStop()
+            sessionMessage = L("Close requested. Waiting for the game…")
+            return
+        }
         if activeEntry?.runsOnWineLinux == true {
             quitRequested = true; quitRequestedAt = Date(); menu = false
             ObeliskLinuxSession.shared.requestGameStop()
@@ -2795,12 +2886,17 @@ final class LibraryModel: ObservableObject {
     func stopStartToLibrary() {
         LogStore.shared.log("[frontend] Stop on the starting screen: closing the game, back to the library")
         LogTrail.ending("Stop on the starting screen")
+        let dock = DockStartScreen.shared.active
+        // (hunt2-session-close) As Quit game: a game with no window yet never gets the close request above, and went on
+        // behind the library with its sound, for good.
+        if Hunt2SessionClose.on { _ = madeira_audio_background(0, 1, 1) }
         requestQuit()
         winios_close_desktop()
         finish()
         // The Wine desktop's view sits on the app window above the library; Wine is still
         // closing, so the ended-session hide (which waits for Wine) would leave it up.
         MainActor.assumeIsolated { EndedSessionSurface.hide(reason: "stopped", whileClosing: true) }   // a button action: main thread
+        if Hunt2SessionClose.on { closeBehind(dock: dock, asked: "Stop") }
     }
     /// Quit game in the in-game menu: back to the library at once, as Stop does, so the
     /// player never waits on a screen that looks frozen. The game gets the close request
@@ -2816,19 +2912,28 @@ final class LibraryModel: ObservableObject {
         requestQuit()
         finish()
         MainActor.assumeIsolated { EndedSessionSurface.hide(reason: "quit", whileClosing: true) }   // a button action: main thread
+        closeBehind(dock: dock, asked: "Quit game")
+    }
+    /// The rest of Quit game (and of Stop), behind the library: until the program is gone, or Madeira closes with it.
+    private func closeBehind(dock: Bool, asked button: String) {
         let asked = Date()
+        var desktopClosing = false
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { timer in
             MainActor.assumeIsolated {
                 // The game is gone: lift the Quit mute so the next game has sound.
                 if wine_process_is_running() == 0 && wineserver_is_running() == 0 { timer.invalidate(); _ = madeira_audio_background(0, 0, 0); return }
+                // (hunt2-session-close) env.MADEIRA_ONE_SESSION_PER_RUN = 0: the next game is on, and it has sound.
+                if Hunt2SessionClose.on, self.current != nil { timer.invalidate(); _ = madeira_audio_background(0, 0, 0); return }
+                guard !desktopClosing else { return }
                 let ended = dock && MadeiraDock.pollReport().result == 0
                 let late = Date().timeIntervalSince(asked) > Self.forceCloseAfter
                 guard ended || late else { return }
-                timer.invalidate()
                 winios_close_desktop()
                 wine_session_quit_asked()   // quit-ends-children
-                _ = madeira_audio_background(0, 0, 0)   // lift the Quit mute for the next game
-                LogStore.shared.log("[frontend] Quit game: closing the desktop behind the library (\(ended ? "the Dock game ended" : "\(Int(Self.forceCloseAfter)) s after Quit"))")
+                // (hunt2-session-close) The sound stays off until the program is gone (above): one that was slow to close was heard again here.
+                if Hunt2SessionClose.on { desktopClosing = true }
+                else { timer.invalidate(); _ = madeira_audio_background(0, 0, 0) }   // lift the Quit mute for the next game
+                LogStore.shared.log("[frontend] \(button): closing the desktop behind the library (\(ended ? "the Dock game ended" : "\(Int(Self.forceCloseAfter)) s after it"))")
             }
         }
         // quit-force: a game that ignores the close request (or waits on an in-game "quit?" box
@@ -2841,8 +2946,8 @@ final class LibraryModel: ObservableObject {
         let quitForceOff = (MadeiraConfig.gameValue("env.MADEIRA_QUIT_FORCE_EXIT") ?? MadeiraConfig.get("env.MADEIRA_QUIT_FORCE_EXIT")) == "0"
         if !dock, !quitForceOff {
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.quitForceExitAfter) {
-                guard wine_process_is_running() != 0 else { return }
-                LogStore.shared.log("[quit-force] the program still runs \(Int(Self.quitForceExitAfter)) s after Quit game; closing Madeira (env.MADEIRA_QUIT_FORCE_EXIT = 0 turns this off)", level: .error)
+                guard wine_process_is_running() != 0, !Hunt2SessionClose.on || self.current == nil else { return }   // (hunt2-session-close) not the next game
+                LogStore.shared.log("[quit-force] the program still runs \(Int(Self.quitForceExitAfter)) s after \(button); closing Madeira (env.MADEIRA_QUIT_FORCE_EXIT = 0 turns this off)", level: .error)
                 exit(0)
             }
         }
@@ -2888,6 +2993,11 @@ final class LibraryModel: ObservableObject {
         guard activeEntry?.runsOnWineLinux == true else { return }
         finish()
     }
+    /// (engine-switch) OutsideEngineSession calls it when a game on a registered engine has ended.
+    func finishOutsideEngineSession() {
+        guard current != nil else { return }
+        finish()
+    }
     private func finish() {
         if let note = RespawnGuard.finish(activeEntry) { error = note }   // respawn-guard
         else if sawProcess, let next = steamRunRequest() { restartNotice = next }
@@ -2897,6 +3007,8 @@ final class LibraryModel: ObservableObject {
         poolAutoTitle = nil; poolRestartNote = nil; poolRestartHeadline = nil; poolRestartEntry = nil
         timer?.invalidate(); timer = nil
         if MadeiraConfig.flag("MADEIRA_PAD_OUTPUT_END") { madeira_pad_output_session_end() }   // ml2108: a crashed game leaves the pad rumbling
+        // (hunt2-layout-editor) An editor still open ends first: an edited built-in layout is the game's own from here on.
+        if Hunt2LayoutEditor.on { TouchControlsModel.shared.editing = false }
         saveCurrentProfile()
         if DirectXPill.enabled, let id = current { noteDirectX(id, from: dxLogStart) }   // (dx-pill)
         if sawProcess, steamMissHints, let entry = activeEntry { noteSteamMiss(entry, from: dxLogStart) }
@@ -3579,6 +3691,10 @@ struct LibraryDetail: View {
     /// (stock-apple-stage3) Settings › Appearance › Game art behind pages (RunStatus.swift StockArtBackdrop).
     @AppStorage(StockApple.artKey) private var artSetting = true
     @State private var leaving = false
+    /// (hunt2-held-start) Play left this page open once (it waits, or was held): what changes from then on is saved at once.
+    @State private var heldStart = false
+    /// (hunt2-page-save) The stored entry as this page last had it (GamePageSave.mark).
+    @State private var pageBase: Data?
     @State private var error: String?
     /// (will-it-run) The card under Play, and Play's "Play anyway?" (RunStatus.swift WillItRun).
     @State private var willItRun: [WillItRun.Item] = []
@@ -3630,6 +3746,31 @@ struct LibraryDetail: View {
         bcd = BCDGameValues(windowsPath: entry.windowsPath)
         bcd.unityIL2CPP = BCDLaunch.isUnityIL2CPP(entry)
     }
+    /// (hunt2-page-save) With nothing changed here, the page takes the stored entry over (the game's page in another tab may
+    /// have changed it). True when nothing on the page waits to be saved.
+    @discardableResult private func followStored() -> Bool {
+        guard GamePageSave.on else { return false }
+        let stored = model.entries.first { $0.id == entry.id }
+        guard let base = pageBase else {
+            pageBase = GamePageSave.mark(stored ?? entry)
+            return pageBase != nil && pageBase == GamePageSave.mark(entry)
+        }
+        guard base == GamePageSave.mark(entry) else { return false }
+        if let stored, let now = GamePageSave.mark(stored), now != base { entry = stored; pageBase = now; reloadBCD() }
+        return true
+    }
+    /// (hunt2-page-save) Saves the page's entry when it closes; not when nothing changed on it.
+    private func savePage() {
+        guard GamePageSave.on else { model.save(entry); return }
+        if followStored(), model.entries.contains(where: { $0.id == entry.id }) { return }
+        model.save(entry); pageBase = GamePageSave.mark(entry)
+    }
+    /// (hunt2-page-save) One of the game's own pages closed, or Madeira left the front (iOS closes it there without a word):
+    /// what was changed is saved now, not only when the game page itself closes.
+    private func keepChanges() {
+        guard GamePageSave.on, !leaving, model.current != entry.id, pageBase != nil, pageBase != GamePageSave.mark(entry) else { return }
+        savePage()
+    }
     private func migrateEntryOptions() {
         let path = entry.windowsPath
         let file = GameProfile(windowsPath: path)
@@ -3673,6 +3814,7 @@ struct LibraryDetail: View {
     }
     private func start() {
         guard !leaving else { return }
+        followStored()   // (hunt2-page-save)
         // (will-it-run) A game that did not open when tested: ask once on this visit to the page.
         if !playAnywayOK, let question = WillItRun.playAnywayQuestion(entry) {
             LogStore.shared.log("[will-it-run] play anyway asked: \(entry.title)")
@@ -3683,7 +3825,7 @@ struct LibraryDetail: View {
         // program is chosen (no client or sign-in involved).
         // A GOG game starts once its files are complete (GOGLibrary).
         if let product = entry.gogProductID {
-            if GOGLibrary.shared.downloads[product] != nil {
+            if GOGLibrary.shared.downloads[product] != nil || GOGLibrary.shared.updateUnfinished(product) {
                 error = L("This game's download has not finished. Resume it and wait for it to complete before playing."); return
             }
             if GOGLibrary.shared.installed[product] == nil {
@@ -3702,7 +3844,7 @@ struct LibraryDetail: View {
         // An EA game starts once its files are complete and the account is signed in
         // (EALibrary.prepareLaunch gets its licence and the EA app's environment).
         if let offer = entry.eaOfferID {
-            if EALibrary.shared.downloads[offer] != nil {
+            if EALibrary.shared.downloads[offer] != nil || EALibrary.shared.updateUnfinished(offer) {
                 error = "This game's download has not finished. Resume it and wait for it to complete before playing."; return
             }
             if EALibrary.shared.installed[offer] == nil {
@@ -3723,7 +3865,7 @@ struct LibraryDetail: View {
         }
         // An Epic game starts once its files are complete (EpicLibrary).
         if let app = entry.epicAppName {
-            if EpicLibrary.shared.downloads[app] != nil {
+            if EpicLibrary.shared.downloads[app] != nil || EpicLibrary.shared.updateUnfinished(app) {
                 error = L("This game's download has not finished. Resume it and wait for it to complete before playing."); return
             }
             if EpicLibrary.shared.installed[app] == nil {
@@ -3922,6 +4064,7 @@ struct LibraryDetail: View {
         switch page {
         case .display: return entry.metalFXUpscale.map { "\(entry.resolution) · MetalFX \($0 == 2 ? "2" : "1.5")×" } ?? entry.resolution
         case .controls: return entry.controllerMode == "keys" ? "Keyboard and mouse" : entry.controllerMode == "dinput" ? "XInput and DirectInput" : nil
+        case .launch where LibraryEntry.engineChoiceOn && entry.outsideEngine != nil: return entry.outsideEngine?.info.name   // (engine-switch)
         case .launch where LibraryEntry.engineChoiceOn && entry.runsOnWineLinux: return "Wine Linux"   // (engine-choice)
         case .launch: return entry.usesLaunchOptions ? (entry.runsInDesktop ? L("Wine desktop") : L("Directly")) : nil
         case .steam: return entry.startsSteamGameDirectly ? "The game" : "Madeira Dock"
@@ -3998,6 +4141,8 @@ struct LibraryDetail: View {
         .toolbar {
             if PageToolbarOnce.on, page == .binds || page == .assist || page == .mouse { resetButton(page) }
         }
+        // (hunt-pad-popups) The questions and pickers of this page's rows: B closes them, and nothing behind them acts.
+        .background { NewLookPopupLayer(shown: HuntPadPopups.on && pageAsks) { closePageAsks() } }
         // (new-look) The page follows the highlight, and is its own layer: the highlight starts on
         // its first row, B goes back to the game page and the highlight returns to that row.
         .padScrollFollow(reader)
@@ -4011,6 +4156,9 @@ struct LibraryDetail: View {
         }
         .navigationTitle(LocalizedStringKey(page.title)).navigationBarTitleDisplayMode(.inline)
         .padNoSystemFocus()
+        // (hunt2-page-save) The game page under this one closed, and saved, when this one was pushed over it. (Leaving Madeira: GamePageFollow.)
+        .onAppear { followStored() }
+        .onDisappear { keepChanges() }
     }
 
     /// The Reset button of Controller binds, Gyro aim & turbo and Mouse: what it clears and when it
@@ -4102,7 +4250,8 @@ struct LibraryDetail: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if VideoFrames.enabled {
-                VideoFramesRows(pictures: entry.videoFrames ?? 0) { entry.videoFrames = $0 > 0 ? $0 : nil; if $0 > 0 { entry.frameGeneration = nil } }
+                // (hunt-screen-effects) madeira.cfg's own setting shows, and Off stays off
+                VideoFramesRows(pictures: entry.frameGeneration == true ? entry.videoFrames ?? 0 : VideoFrames.shown(entry.videoFrames)) { entry.videoFrames = VideoFrames.kept($0); if $0 > 0 { entry.frameGeneration = nil } }
             }
             if ScreenEffects.enabled { ScreenEffectsRows(text: entry.screenEffects) { entry.screenEffects = $0 } }
             metalAPIRows
@@ -4771,6 +4920,7 @@ struct LibraryDetail: View {
                         .confirmationDialog(Self.removeQuestion, isPresented: Self.removeHere ? $remove : .constant(false), titleVisibility: .visible) {
                             removeButton
                         }
+                        .background { NewLookPopupLayer(shown: HuntPadPopups.on && remove) { remove = false } }   // (hunt-pad-popups)
                 } footer: {
                     if removeFilesShown { Text("Off: only the library entry goes, and your files and saves stay in drive_c. A folder shared with another game is never deleted.") }
                 }
@@ -4990,9 +5140,11 @@ struct LibraryDetail: View {
             .onAppear { if entry.steamAppID != nil { MadeiraDockModel.shared.refresh(); SteamGamesModel.shared.refresh() } }
             // madeira-bcd: the game's own switches and config file, and its recommended settings.
             .onAppear {
+                let same = followStored()   // (hunt2-page-save)
                 migrateEntryOptions()
                 prepareRecommendation()
                 reloadBCD()
+                if same { pageBase = GamePageSave.mark(entry) }   // what the two above changed is saved
             }
         // The controller: the page is a layer of its tab; B goes back, X is Play (PadHighlight.swift).
         .padLayer("game", start: lookReturn ?? "gp-play", back: { lookBack() }, play: { start() }, page: true)
@@ -5011,8 +5163,8 @@ struct LibraryDetail: View {
             if RunBadge.autoWhy == entry.id { RunBadge.autoWhy = nil; if RunBadge.enabled { runWhy = true } }
             if RunBadge.autoHelp == entry.id { RunBadge.autoHelp = nil; if GetHelp.enabled { getHelp = true } }
         }
-        .sheet(isPresented: $shareSetup) { GameSetupShareSheet(entry: entry) }
-        .sheet(isPresented: $layoutsOpen) { ControlLayoutsView(entry: $entry) { model.save(entry) } }
+        .sheet(isPresented: $shareSetup) { GameSetupShareSheet(entry: entry).huntPadSheet() }   // (hunt-pad-popups)
+        .sheet(isPresented: $layoutsOpen) { ControlLayoutsView(entry: $entry) { model.save(entry) }.huntPadSheet() }
         // (get-help) Apply writes the game's config: the page reads it again when the sheet goes.
         .getHelpSheet($getHelp, entry: entry) { reloadBCD() }
         .sheet(item: $setupToApply) { pending in
@@ -5026,6 +5178,7 @@ struct LibraryDetail: View {
                     setupError = "This setup could not be applied: \(error.localizedDescription)"
                 }
             }
+            .huntPadSheet()
         }
         .alert("Shared setup", isPresented: Binding(get: { setupError != nil }, set: { if !$0 { setupError = nil } })) {
             Button("OK", role: .cancel) {}
@@ -5034,7 +5187,7 @@ struct LibraryDetail: View {
             entry.steamID = match.id
             if renamesFromSteam { entry.title = match.name }
             entry.coverFile = nil
-        } }
+        }.huntPadSheet() }
         .fileImporter(isPresented: $importCover, allowedContentTypes: [.image]) { result in
             do {
                 let url = try result.get(); let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
@@ -5051,14 +5204,14 @@ struct LibraryDetail: View {
             } catch { self.error = error.localizedDescription }
         }
         .modifier(GamePageFollow(id: entry.id, model: model, replaced: {
-            if let stored = model.entries.first(where: { $0.id == entry.id }) { entry = stored; reloadBCD() }
-        }, removed: { leaving = true; closePage() }))
+            if let stored = model.entries.first(where: { $0.id == entry.id }) { entry = stored; pageBase = GamePageSave.mark(stored); reloadBCD() }
+        }, removed: { leaving = true; closePage() }, left: { keepChanges() }))
         .confirmationDialog(Self.removeQuestion, isPresented: Self.removeHere ? .constant(false) : $remove, titleVisibility: .visible) {
             removeButton
         }
         // Not when this game's own session took the page away: its start saved the entry (LibraryModel.begin).
         .onChange(of: storedPath) { old, new in takeStoreUpdate(from: old, to: new) }
-        .onDisappear { if !leaving, !GamePageCurrent.on || model.current != entry.id { model.save(entry) } }
+        .onDisappear { if !leaving, !GamePageCurrent.on || model.current != entry.id { savePage() } }
     }
 
     /// An update can end while this page is open and give the game another program, arguments or way to start
@@ -5069,6 +5222,8 @@ struct LibraryDetail: View {
         entry.relativePath = new
         entry.arguments = stored.arguments; entry.workingDirectory = stored.workingDirectory
         entry.launchMode = stored.launchMode; entry.startServices = stored.startServices
+        // (hunt-odds) What the new files are too: closing the page wrote the old build's size, 32/64-bit and graphics API back.
+        if MadeiraConfig.flag("MADEIRA_HUNT_ODDS") { entry.folderBytes = stored.folderBytes; entry.bits = stored.bits; entry.graphicsAPI = stored.graphicsAPI }
         reloadBCD()
     }
 }
@@ -5078,9 +5233,50 @@ enum StartStopClean {
     nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_START_STOP_CLEAN") }
 }
 
+/// (hunt-library-save) A finished store download keeps the settings changed meanwhile. Off: env.MADEIRA_HUNT_LIBRARY_SAVE = 0.
+enum LibrarySaveFresh {
+    static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT_LIBRARY_SAVE") }
+}
+
+/// (hunt2-session-screen) What the screens show while a session runs. Off: env.MADEIRA_HUNT2_SESSION_SCREEN = 0.
+enum Hunt2SessionScreen {
+    nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT2_SESSION_SCREEN") }
+}
+
+/// (hunt2-session-close) Stop and Quit game leave nothing running or heard behind the library. Off: env.MADEIRA_HUNT2_SESSION_CLOSE = 0.
+enum Hunt2SessionClose {
+    static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT2_SESSION_CLOSE") }
+}
+
+/// (hunt2-held-start) A start that waited uses the game's settings as they are by then. Off: env.MADEIRA_HUNT2_HELD_START = 0.
+enum Hunt2HeldStart {
+    static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT2_HELD_START") }
+    /// What the page's copy holds, to see a change of it.
+    static func stamp(_ entry: LibraryEntry) -> Data? {
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        return try? encoder.encode(entry)
+    }
+}
+
+/// (hunt-launch-end) A start that ends before its session leaves nothing behind. Off: env.MADEIRA_HUNT_LAUNCH_END = 0.
+enum HuntLaunchEnd {
+    nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT_LAUNCH_END") }
+}
+
 /// (game-page-current) Off: env.MADEIRA_GAME_PAGE_CURRENT = 0.
 enum GamePageCurrent {
     static var on: Bool { MadeiraConfig.flag("MADEIRA_GAME_PAGE_CURRENT") }
+}
+
+/// (hunt2-page-save) What is changed on a game's page is saved when Madeira leaves the front and when one of its pages
+/// closes, and a page nothing was changed on saves nothing over newer settings. Off: env.MADEIRA_HUNT2_PAGE_SAVE = 0.
+enum GamePageSave {
+    static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT2_PAGE_SAVE") }
+    /// An entry's saved form, to tell whether it changed.
+    static func mark(_ entry: LibraryEntry) -> Data? {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        return try? encoder.encode(entry)
+    }
 }
 
 /// A game page keeps its own copy of the entry. When the stored one is replaced elsewhere (a shared setup opened from
@@ -5091,10 +5287,13 @@ struct GamePageFollow: ViewModifier {
     @ObservedObject var model: LibraryModel
     let replaced: () -> Void
     let removed: () -> Void
+    /// (hunt2-page-save) Madeira left the front.
+    let left: () -> Void
     func body(content: Content) -> some View {
         content
             .onChange(of: model.outsideChanges[id]) { _, _ in if GamePageCurrent.on { replaced() } }
             .onChange(of: model.entries.contains(where: { $0.id == id })) { was, now in if GamePageCurrent.on, was && !now { removed() } }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in left() }
     }
 }
 
@@ -5156,6 +5355,12 @@ struct LibraryGameConfigEditor: View {
     }
 }
 
+/// (hunt-page-state) A page shows how things are now: Find on Steam's newest search, a download's running step,
+/// covers that open after a pinch that was called off. Off: env.MADEIRA_HUNT_PAGE_STATE = 0.
+enum HuntPageState {
+    nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT_PAGE_STATE") }
+}
+
 /// Game details › Find on Steam: searches the public store by title; choosing
 /// a result gives the entry that app's name and store artwork.
 struct SteamSearchView: View {
@@ -5184,11 +5389,15 @@ struct SteamSearchView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear { submitted = query }
             .task(id: submitted) {
-                guard !submitted.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+                guard !submitted.trimmingCharacters(in: .whitespaces).isEmpty else {
+                    if HuntPageState.on { loading = false }   // (hunt-page-state) the search it replaced leaves this to us
+                    return
+                }
                 loading = true; error = nil
                 do { let found = try await SteamCatalog.search(submitted); try Task.checkCancellation(); results = found; if found.isEmpty { error = L("No matches. Try a different title.") } }
                 catch is CancellationError { return }
-                catch { self.error = error.localizedDescription }
+                // (hunt-page-state) Another title was searched: URLSession ends the old request with URLError.cancelled.
+                catch { if HuntPageState.on, Task.isCancelled { return }; self.error = error.localizedDescription }
                 loading = false
             }
         }
@@ -5614,16 +5823,16 @@ struct DisplayRateSettings: View {
     }
 }
 
-/// One row of Settings › Credits: a person, their GitHub account and what they did.
+/// One row of Settings › Credits: a person, their GitHub account (nil shows no link) and what they did.
 struct MadeiraCredit: View {
     let name: String
-    let handle: String
+    var handle: String? = nil
     let role: String
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(name).font(.body.weight(.semibold))
-                if let url = URL(string: "https://github.com/\(handle)") {
+                if let handle, let url = URL(string: "https://github.com/\(handle)") {
                     Link("@\(handle)", destination: url).font(.subheadline)
                 }
             }
@@ -6478,6 +6687,7 @@ struct LibraryHUD: View {
     }
     /// What the start is doing before the Dock reports (or for a game without Dock).
     private var launchIdleStatus: String {
+        if OutsideEngineSession.shared.running { return OutsideEngineSession.shared.status }   // (engine-switch)
         if model.activeEntry?.runsOnWineLinux == true { return ObeliskLinuxSession.shared.loadingDescription }
         if let entry = model.preparing { return model.startingJIT == entry.id ? L("Enabling JIT…") : L("Getting ready…") }
         return model.launchSlow ? L("Still starting…") : L("Starting your game…")
@@ -6887,7 +7097,7 @@ struct LibraryHUD: View {
 
     /// Smooth motion on the running game, next to the effects. Not while MetalFX frame generation runs.
     @ViewBuilder private var videoFramesSection: some View {
-        if VideoFrames.enabled && model.activeEntry?.runsOnWineLinux != true && model.activeEntry?.frameGeneration != true {
+        if VideoFrames.enabled && model.activeEntry?.runsOnWineLinux != true && !OutsideEngineSession.shared.running && model.activeEntry?.frameGeneration != true {
             Section { VideoFramesRows(pictures: videoFramesChoice, live: true) { videoFramesChoice = $0; model.setVideoFrames($0) } }
                 .onAppear { videoFramesChoice = VideoFrames.running }
         }
@@ -6895,7 +7105,7 @@ struct LibraryHUD: View {
 
     /// Screen effects on the running game: the classic More page and the Display tab show the same section.
     @ViewBuilder private var screenEffectsSection: some View {
-        if ScreenEffects.enabled && model.activeEntry?.runsOnWineLinux != true {
+        if ScreenEffects.enabled && model.activeEntry?.runsOnWineLinux != true && !OutsideEngineSession.shared.running {
             Section { ScreenEffectsRows(text: ScreenEffects.current, live: true) { model.setScreenEffects($0) } }
         }
     }
@@ -7705,7 +7915,7 @@ final class LibraryKeyInput: UIView, UIKeyInput {
                     else { self.held.insert(vk); SessionInput.key(vk, 1) }
                     button?.isSelected = self.held.contains(vk)
                 } else if let chord = DesktopKeys.chord(vk) {
-                    for (code, down) in DesktopKeys.chordEvents(chord, held: self.held) { winios_post_key(code, Int32(down)) }
+                    for (code, down) in DesktopKeys.chordEvents(chord, held: self.held) { HuntSessionKeys.post(code, Int32(down)) }   // (hunt-session-keys)
                 } else { self.press(vk) }
             }, for: .touchUpInside)
             row.addArrangedSubview(button)
@@ -8518,8 +8728,17 @@ extension LibraryDetail {
     fileprivate func lookBack() {
         guard !getHelp, !leaving, !findCover, !importCover, !remove, !confirmReset, !confirmResetQuick, !confirmSteamUninstall else { return }
         // B takes the top page off the tab's stack (this page, or one of its pages over it).
-        model.save(entry)
+        savePage()
         stack.back()
+    }
+
+    /// (hunt-pad-popups) A question, a file picker or an error over one of the game's own pages.
+    fileprivate var pageAsks: Bool {
+        askSetupSource || importSetup || importCover || confirmReset || confirmResetFixes || setupError != nil
+    }
+    fileprivate func closePageAsks() {
+        askSetupSource = false; importSetup = false; importCover = false
+        confirmReset = false; confirmResetFixes = false; setupError = nil
     }
 
     /// Closes the game page: off the tab's stack, with any of its pages over it.
@@ -8590,6 +8809,10 @@ extension LibraryDetail {
             // Play may have moved the game to another engine (linux-auto-windows).
             if let stored = model.entries.first(where: { $0.id == entry.id }) { entry.engine = stored.engine }
             leaving = false
+            if Hunt2HeldStart.on { heldStart = true }
+        }
+        .onChange(of: heldStart ? Hunt2HeldStart.stamp(entry) : nil) { old, _ in
+            if old != nil, heldStart, !leaving, model.current == nil { savePage() }   // (hunt2-held-start)
         }
     }
 
@@ -8616,6 +8839,7 @@ extension LibraryDetail {
                                 isPresented: $confirmResetQuick, titleVisibility: .visible) {
                 Button("Reset", role: .destructive) { quickFixNote = ""; resetToRecommended() }
             }
+            .background { NewLookPopupLayer(shown: HuntPadPopups.on && confirmResetQuick) { confirmResetQuick = false } }   // (hunt-pad-popups)
             if !quickFixNote.isEmpty { Text(quickFixNote).font(.footnote).foregroundStyle(.secondary) }
         }
     }
@@ -8741,6 +8965,7 @@ extension LibraryDetail {
             }
             Button(L("Cancel"), role: .cancel) {}
         } message: { Text(playAnyway ?? "") }
+        .background { NewLookPopupLayer(shown: HuntPadPopups.on && playAnyway != nil) { playAnyway = nil } }   // (hunt-pad-popups)
     }
 
     /// (will-it-run) Reads the game's folder for anti-cheat and the free space off the main thread,

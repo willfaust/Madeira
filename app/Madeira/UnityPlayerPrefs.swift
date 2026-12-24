@@ -52,7 +52,26 @@ enum UnityPlayerPrefs {
     }
 
     private static func escapeKey(_ s: String) -> String {
-        s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
+        if GameOptionsFix.on { return wineName(s) }
+        return s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
+    }
+
+    /// (hunt-game-options) A key's name as Wine writes it (server/unicode.c, dump_strW): \xe9 for a letter that is
+    /// not ASCII, with four digits when a hex digit follows it.
+    private static func wineName(_ s: String) -> String {
+        let units = Array(s.utf16)
+        var out = ""
+        for (i, unit) in units.enumerated() {
+            if unit > 127 {
+                let next = i + 1 < units.count ? units[i + 1] : 0
+                let hexFollows = next < 128 && Character(Unicode.Scalar(UInt8(next))).isHexDigit
+                out += "\\x" + String(format: hexFollows ? "%04x" : "%x", unit)
+            } else {
+                let c = Character(Unicode.Scalar(UInt8(unit)))
+                out += c == "\\" || c == "[" || c == "]" ? "\\" + String(c) : String(c)
+            }
+        }
+        return out
     }
 
     /// "[Software\\Company\\Product] 1730000000" -> "Software\\Company\\Product".
@@ -446,6 +465,7 @@ struct UnityOptionsPage: View {
 
     /// (ini-editor-async) The registry and the game folder are read in the background.
     private func load() async {
+        GameOptionsFix.on = MadeiraConfig.flag("MADEIRA_HUNT_GAME_OPTIONS")   // (hunt-game-options)
         let registry = registry
         let folder = LibraryModel.drive.appendingPathComponent(gameFolder, isDirectory: true)
         let started = Date()

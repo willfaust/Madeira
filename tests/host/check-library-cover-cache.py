@@ -35,7 +35,7 @@ check("redraws when its cover lands", "LibraryCoverCache.shared.updates" in view
 check("shows a bitmap only for its own key", "shownKey == source?.variant" in view and "onChange(of: source?.variant)" in view)
 check("switch", 'MadeiraConfig.flag("MADEIRA_LIBRARY_COVER_CACHE")' in view)
 check("a card off screen before its cover landed withdraws its request (cover-withdraw)",
-      ".onDisappear { if let source, shownKey != source.variant { LibraryCoverCache.shared.withdraw(source) } }" in view)
+      ".onDisappear { watch(nil); if let source, shownKey != source.variant { LibraryCoverCache.shared.withdraw(source) } }" in view)
 start = cache.index("    func withdraw(_ source: Source) {")
 wd = cache[start:cache.index("\n    }\n", start)]
 check("withdraw drops only a waiting view request (not decoding, not a reconsider, not the ahead lane)",

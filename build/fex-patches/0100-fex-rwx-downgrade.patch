@@ -1,0 +1,61 @@
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index f60c3f7..3534c54 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -2489,6 +2489,17 @@ NTSTATUS ProcessInit() {
+   }
+ #endif
+   InvalidationTracker.emplace(*CTX, Threads);
++#ifdef FEX_IOS_HOST
++  {
++    /* madeira [fex-rwx-downgrade] (InvalidationTracker.h): program names separated by ';' or ',', or 1 for every 64-bit
++     * program of the session. Unset, empty or 0: nothing changes. */
++    const char* Downgrade = getenv("MADEIRA_FEX_RWX_DOWNGRADE");
++    if (Downgrade && (!strcmp(Downgrade, "1") || IosNameInList(Downgrade, AppConfigName.c_str()))) {
++      InvalidationTracker->RWXDowngrade = true;
++      LogMan::Msg::EFmt("[fex-rwx-downgrade] rev=fex-rwx-downgrade-1 on for {} (MADEIRA_FEX_RWX_DOWNGRADE=0 turns it off)", AppConfigName);
++    }
++  }
++#endif
+   {
+     // MADEIRA fex-code-read-safe (MetalSharp FEX 0150 port). Default off; MADEIRA_FEX_CODE_READ_SAFE=1 turns it on.
+     const char* CodeReadOpt = getenv("MADEIRA_FEX_CODE_READ_SAFE");
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index 4edc8b8..36e294e 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -187,9 +187,14 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
+       if (EffectiveRWX) {
+         LogMan::Msg::DFmt("Add SMC interval: {:X} - {:X}", AlignedBase, AlignedBase + AlignedSize);
+         RWXIntervals.Insert(ProtInterval);
++      } else if (RWXDowngrade) {
++        // madeira [fex-rwx-downgrade]: executable but no longer writable, see InvalidationTracker.h
++        RWXIntervals.Remove(ProtInterval);
+       }
+       if (DEPDisabled && !HasExec) {
+         DEPPromotedIntervals.Insert(ProtInterval);
++      } else if (DEPDisabled && RWXDowngrade) {
++        DEPPromotedIntervals.Remove(ProtInterval);
+       }
+       return true;
+ #endif
+diff --git a/Source/Windows/Common/InvalidationTracker.h b/Source/Windows/Common/InvalidationTracker.h
+index c4ddda8..a686fdd 100644
+--- a/Source/Windows/Common/InvalidationTracker.h
++++ b/Source/Windows/Common/InvalidationTracker.h
+@@ -44,6 +44,15 @@ public:
+   InvalidationTracker(FEXCore::Context::Context& CTX, const std::unordered_map<DWORD, FEXCore::Core::InternalThreadState*>& Threads);
+ #endif
+   void HandleMemoryProtectionNotification(uint64_t Address, uint64_t Size, ULONG Prot);
++#if defined(ARCHITECTURE_arm64ec)
++  /* madeira [fex-rwx-downgrade] rev=fex-rwx-downgrade-1. From FEX-Emu/FEX PR 6248 (Moonchime,
++   * https://github.com/FEX-Emu/FEX/pull/6248, MIT; open when taken, Dec 20 2026). A page the program made
++   * executable + writable and later executable only stayed listed as writable code: a write to it was let through
++   * (the page went back to writable) instead of giving the program the access violation Windows gives.
++   * FEX's own write traps never get here: they are set with IntervalsLock held shared, inside a syscall callback.
++   * Set once, before the first thread runs, from env.MADEIRA_FEX_RWX_DOWNGRADE (ARM64EC/Module.cpp). */
++  bool RWXDowngrade {false};
++#endif
+   // Called when fetching guest code from `Address` was refused. Returns true if the OS considers it executable, in which case it
+   // is now tracked and execution should be retried. Not every mapping or protection change is notified, so the tracked intervals
+   // can be missing executable memory.

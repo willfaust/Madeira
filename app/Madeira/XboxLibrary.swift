@@ -51,6 +51,8 @@ private struct XboxLibraryPayload: Codable {
     let items: [XboxOwnedGame]
     /// xbox-xsts-reason: optional Xbox tokens Xbox refused ("[xbox-auth] ..." codes, no tokens).
     let notices: [String]?
+    /// (xbox-library-whole) A part of the list could not be fetched just now.
+    var incomplete: Bool?
 }
 
 private struct XboxManifestPayload: Decodable {
@@ -67,7 +69,7 @@ private struct XboxManifestPayload: Decodable {
 enum XboxProgramPick {
     static func isHelper(_ path: String) -> Bool {
         let name = (path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path).lowercased()
-        return ["unitycrashhandler", "crashpad_handler", "crashreport", "unins", "vc_redist", "vcredist", "dxsetup"]
+        return ["unitycrashhandler", "crashpad_handler", "crashreport", "unins", "vc_redist", "vcredist", "dxsetup", "gamelaunchhelper"]
             .contains(where: name.hasPrefix)
     }
 
@@ -117,6 +119,23 @@ enum XboxProgramPick {
     /// (xbox-mp-rp-slash) The store token is asked for "http://mp.microsoft.com/", as Microsoft documents it.
     /// Off: env.MADEIRA_XBOX_MP_RP_SLASH = 0 (without the slash, as in 235).
     static var mpSlash: Bool { SteamSignIn.flag("MADEIRA_XBOX_MP_RP_SLASH", default: true) }
+    /// (xbox-init-background) Xbox's start-up (madeira_xodus_init) runs off the main thread at launch:
+    /// 235 had a launch killed by iOS's watchdog with the main thread waiting inside it.
+    /// Off: env.MADEIRA_XBOX_INIT_BACKGROUND = 0 (on the main thread, as in 235).
+    static var initBackground: Bool { SteamSignIn.flag("MADEIRA_XBOX_INIT_BACKGROUND", default: true) }
+    /// (xbox-saves-safe) Xbox saves are written and synced whole, and stay apart per account. The Xbox runtime in
+    /// Wine and the bridge in madeira-xodus read it too. Off: env.MADEIRA_XBOX_SAVES_SAFE = 0.
+    static var savesSafe: Bool { SteamSignIn.flag("MADEIRA_XBOX_SAVES_SAFE", default: true) }
+    /// (xbox-launch-safe) A game that was unlocked for a start that never came is locked again before the next
+    /// start, and a start that waited too long for JIT unlocks it again. Off: env.MADEIRA_XBOX_LAUNCH_SAFE = 0.
+    static var launchSafe: Bool { SteamSignIn.flag("MADEIRA_XBOX_LAUNCH_SAFE", default: true) }
+    /// (xbox-library-whole) Games stay in the list when a part of it could not be fetched, and a refresh that
+    /// was running at a sign-out does not bring the old account's list back. Off: env.MADEIRA_XBOX_LIBRARY_WHOLE = 0.
+    static var libraryWhole: Bool { SteamSignIn.flag("MADEIRA_XBOX_LIBRARY_WHOLE", default: true) }
+    /// Counts sign-ins and sign-outs: a refresh belongs to the one it started in.
+    private var session = 0
+    /// The one start-up run in flight; every async caller awaits this same task.
+    private var initTask: Task<Void, Never>?
 
     @Published private(set) var signedIn = false
     @Published private(set) var accountName: String?
@@ -126,6 +145,8 @@ enum XboxProgramPick {
     @Published private(set) var refreshing = false
     @Published private(set) var libraryUpdated: Date?
     @Published var error: String?
+    private var sessionBackedOff = false
+    private var loggedBackoffOnce = false
 
     struct Download: Equatable {
         enum State: Equatable { case queued, active, paused, failed(String) }
@@ -173,27 +194,69 @@ enum XboxProgramPick {
         relockLeftovers()
         repairPrograms()
         loadCache()
-        ensureInitialized()
-        syncAuthState()
-        if signedIn && owned.isEmpty {
-            Task { await refreshLibrary(interactive: false) }
+        guard Self.initBackground else {
+            ensureInitialized()
+            syncAuthState()
+            if signedIn && owned.isEmpty {
+                Task { await refreshLibrary(interactive: false) }
+            }
+            return
+        }
+        Task {
+            await ensureInitializedAsync()
+            // A failed background start-up must not be retried here on the main thread (syncAuthState
+            // would call ensureInitialized()); the next refresh, sign-in or Play retries it off-main.
+            guard xodusReady else { return }
+            syncAuthState()
+            if signedIn && owned.isEmpty {
+                await refreshLibrary(interactive: false)
+            }
         }
     }
 
-    func ensureInitialized() {
-        guard !xodusReady else { return }
-        let home = NSHomeDirectory()
-        let runtime = Self.support.path
-        try? FileManager.default.createDirectory(at: Self.support, withIntermediateDirectories: true)
+    /// Runs madeira_xodus_init; callable from any thread (the Rust side lets one caller in at a time).
+    nonisolated private static func runInit(home: String, runtime: String) -> (ok: Bool, error: String?) {
+        try? FileManager.default.createDirectory(atPath: runtime, withIntermediateDirectories: true)
         var errPtr: UnsafeMutablePointer<CChar>?
         let rc = madeira_xodus_init(home, runtime, &errPtr)
-        if rc == 0 {
-            xodusReady = true
-        } else if let errPtr {
-            let msg = String(cString: errPtr)
-            madeira_xodus_string_free(errPtr)
-            fputs("[xbox-init] \(msg)\n", stderr)
+        if rc == 0 { return (true, nil) }
+        let msg = errPtr.map { ptr -> String in
+            let s = String(cString: ptr)
+            madeira_xodus_string_free(ptr)
+            return s
         }
+        return (false, msg)
+    }
+
+    private func applyInit(_ result: (ok: Bool, error: String?)) {
+        if result.ok {
+            xodusReady = true
+        } else if let msg = result.error {
+            LogStore.shared.log("[xbox-init] \(msg)", level: .error)
+        }
+    }
+
+    /// Main-thread start-up, for the callers that can't wait (sign-in page, sign-out, launch setup).
+    /// If the background run is still going, this waits for it inside madeira_xodus_init and then returns.
+    func ensureInitialized() {
+        guard !xodusReady else { return }
+        applyInit(Self.runInit(home: NSHomeDirectory(), runtime: Self.support.path))
+    }
+
+    /// Start-up off the main thread. A refresh, sign-in or Play that comes first awaits the same run.
+    func ensureInitializedAsync() async {
+        guard !xodusReady else { return }
+        guard Self.initBackground else { ensureInitialized(); return }
+        if initTask == nil {
+            let home = NSHomeDirectory(), runtime = Self.support.path
+            initTask = Task { [weak self] in
+                let result = await Task.detached(priority: .userInitiated) { XboxLibrary.runInit(home: home, runtime: runtime) }.value
+                guard let self else { return }
+                self.applyInit(result)
+                if !result.ok { self.initTask = nil }   // a later caller tries again
+            }
+        }
+        await initTask?.value
     }
 
     func syncAuthState() {
@@ -228,7 +291,7 @@ enum XboxProgramPick {
     }
 
     func exchangeDAToken(_ daJson: String, finish: Bool) async throws -> ExchangeResult {
-        ensureInitialized()
+        await ensureInitializedAsync()
         return try await Task.detached(priority: .userInitiated) {
             var inlinePtr: UnsafeMutablePointer<CChar>?
             var errPtr: UnsafeMutablePointer<CChar>?
@@ -254,6 +317,9 @@ enum XboxProgramPick {
     }
 
     func completeSignIn() async {
+        session += 1
+        sessionBackedOff = false
+        loggedBackoffOnce = false
         syncAuthState()
         await refreshLibrary(interactive: true)
     }
@@ -261,7 +327,10 @@ enum XboxProgramPick {
     func signOut() {
         ensureInitialized()
         madeira_xodus_sign_out()
+        session += 1
         signedIn = false
+        sessionBackedOff = false
+        loggedBackoffOnce = false
         accountName = nil
         subscriptionName = nil
         owned = []
@@ -273,14 +342,27 @@ enum XboxProgramPick {
 
     func refreshLibrary(interactive: Bool) async {
         guard Self.enabled else { return }
-        ensureInitialized()
+        await ensureInitializedAsync()
+        if Self.initBackground && !xodusReady { return }   // start-up failed; no main-thread retry
         syncAuthState()
         guard signedIn, !refreshing else { return }
+        if !interactive && sessionBackedOff { return }
+        if interactive {
+            sessionBackedOff = false
+            loggedBackoffOnce = false
+        }
         refreshing = true
-        defer { refreshing = false }
+        let mine = session
+        defer {
+            refreshing = false
+            // Another account signed in meanwhile, and its own refresh found this one running.
+            if Self.libraryWhole, mine != session, signedIn { Task { await refreshLibrary(interactive: false) } }
+        }
 
         let market = Locale.current.region?.identifier ?? "US"
         setenv("MADEIRA_XBOX_MP_RP_SLASH", Self.mpSlash ? "1" : "0", 1)
+        setenv("MADEIRA_XBOX_LAUNCH_SAFE", Self.launchSafe ? "1" : "0", 1)
+        setenv("MADEIRA_XBOX_LIBRARY_WHOLE", Self.libraryWhole ? "1" : "0", 1)
         do {
             let json = try await Task.detached(priority: .userInitiated) {
                 var outPtr: UnsafeMutablePointer<CChar>?
@@ -298,27 +380,54 @@ enum XboxProgramPick {
                 } ?? "Failed to fetch Xbox library"
                 throw NSError(domain: "XboxLibrary", code: Int(rc), userInfo: [NSLocalizedDescriptionKey: msg])
             }.value
+            if Self.libraryWhole, mine != session { return }
 
             if let data = json.data(using: .utf8) {
                 let payload = try JSONDecoder().decode(XboxLibraryPayload.self, from: data)
                 // xbox-mp-rp-slash: how many games came back (a count only), so a log shows whether the list filled.
                 LogStore.shared.log("[xbox-library] games=\(payload.items.count) token-refusals=\(payload.notices?.count ?? 0)")
                 for notice in payload.notices ?? [] {
-                    LogStore.shared.log("[xbox-library] \(notice)", level: .error)
+                    if notice.contains("http=400") {
+                        sessionBackedOff = true
+                        if !loggedBackoffOnce {
+                            loggedBackoffOnce = true
+                            LogStore.shared.log("[xbox-library] \(notice)", level: .error)
+                        }
+                    } else {
+                        LogStore.shared.log("[xbox-library] \(notice)", level: .error)
+                    }
                 }
-                subscriptionName = payload.subscription
-                owned = payload.items
+                if Self.libraryWhole, payload.incomplete == true {
+                    let fetched: Set<String> = Set(payload.items.map { $0.productId })
+                    let kept = owned.filter { !fetched.contains($0.productId) }
+                    LogStore.shared.log("[xbox-library] incomplete: \(kept.count) game(s) of the last list kept")
+                    subscriptionName = payload.subscription ?? subscriptionName
+                    owned = payload.items + kept
+                } else {
+                    subscriptionName = payload.subscription
+                    owned = payload.items
+                }
                 libraryUpdated = Date()
                 saveCache()
                 syncAuthState()
             }
         } catch {
+            if Self.libraryWhole, mine != session { return }
             if interactive {
                 self.error = error.localizedDescription
             }
-            // xbox-xsts-reason: through LogStore, so the code reaches the logs players send
-            // (stderr reaches madeira-log.txt only while a game runs).
-            LogStore.shared.log("[xbox-library] \(error.localizedDescription)", level: .error)
+            let msg = error.localizedDescription
+            if msg.contains("http=400") {
+                sessionBackedOff = true
+                if !loggedBackoffOnce {
+                    loggedBackoffOnce = true
+                    LogStore.shared.log("[xbox-library] \(msg)", level: .error)
+                }
+            } else {
+                // xbox-xsts-reason: through LogStore, so the code reaches the logs players send
+                // (stderr reaches madeira-log.txt only while a game runs).
+                LogStore.shared.log("[xbox-library] \(msg)", level: .error)
+            }
         }
     }
 
@@ -361,11 +470,21 @@ enum XboxProgramPick {
     }
 
     func cancel(_ productId: String) {
+        let running = active?.id == productId ? active?.task : nil
         pause(productId)
         downloads.removeValue(forKey: productId)
         if installed[productId] == nil, let game = game(productId) {
             let folder = Self.drive.appendingPathComponent(Self.installRoot + "/" + Self.safeName(game.title))
-            try? FileManager.default.removeItem(at: folder)
+            guard Self.downloadSafe, let running else {
+                try? FileManager.default.removeItem(at: folder)
+                return
+            }
+            // The download still writes there until it has stopped. Started again meanwhile: it goes on with the files.
+            Task {
+                await running.value
+                guard downloads[productId] == nil, installed[productId] == nil else { return }
+                try? FileManager.default.removeItem(at: folder)
+            }
         }
     }
 
@@ -392,7 +511,7 @@ enum XboxProgramPick {
     // no licence, no launch. The unlocked copies are deleted when the session
     // ends, and at the next start of the library after a crash or force quit.
 
-    private var unlockedFolder: URL?
+    private var unlocked: Set<URL> = []
     private var unlockedSeenRunning = false
     private var unlockedSince = Date.distantPast
     private var unlockTimer: Timer?
@@ -409,7 +528,17 @@ enum XboxProgramPick {
     /// Before Play: licence check and unlock. Throws (and leaves nothing unlocked) without a licence.
     func unlockForLaunch(_ entry: LibraryEntry) async throws {
         guard let folder = installFolder(for: entry) else { return }
-        ensureInitialized()
+        await ensureInitializedAsync()
+        // An earlier start that never ran: its timer must not lock the game in the middle of this one.
+        if Self.launchSafe, !unlocked.isEmpty, LibraryModel.shared.current == nil, !Self.sessionRunning {
+            unlockTimer?.invalidate()
+            unlockTimer = nil
+            let earlier = unlocked
+            unlocked = []
+            await Task.detached(priority: .userInitiated) { for folder in earlier { XboxLibrary.relock(folder) } }.value
+        }
+        setenv("MADEIRA_XBOX_LAUNCH_SAFE", Self.launchSafe ? "1" : "0", 1)
+        setenv("MADEIRA_XBOX_DOWNLOAD_SAFE", Self.downloadSafe ? "1" : "0", 1)
         let market = Locale.current.region?.identifier ?? "US"
         let path = folder.path
         try await Task.detached(priority: .userInitiated) { () throws -> Void in
@@ -423,7 +552,7 @@ enum XboxProgramPick {
             } ?? "Xbox licence check failed"
             throw NSError(domain: "XboxLibrary", code: Int(rc), userInfo: [NSLocalizedDescriptionKey: msg])
         }.value
-        unlockedFolder = folder
+        if Self.launchSafe { unlocked.insert(folder) } else { unlocked = [folder] }
         unlockedSeenRunning = false
         unlockedSince = Date()
         unlockTimer?.invalidate()
@@ -432,9 +561,15 @@ enum XboxProgramPick {
         }
     }
 
+    /// False when the game was locked again while its start still waited for something: it is unlocked anew then.
+    func isUnlocked(_ entry: LibraryEntry) -> Bool {
+        guard Self.launchSafe, let folder = installFolder(for: entry) else { return true }
+        return unlocked.contains(folder)
+    }
+
     /// Locks the game again once its session has run and ended, or if it never started within 2 minutes.
     private func checkUnlockedSession() {
-        guard let folder = unlockedFolder else {
+        guard !unlocked.isEmpty else {
             unlockTimer?.invalidate()
             unlockTimer = nil
             return
@@ -444,10 +579,11 @@ enum XboxProgramPick {
             return
         }
         guard unlockedSeenRunning || Date().timeIntervalSince(unlockedSince) > 120 else { return }
-        unlockedFolder = nil
+        let folders = unlocked
+        unlocked = []
         unlockTimer?.invalidate()
         unlockTimer = nil
-        Task.detached(priority: .utility) { XboxLibrary.relock(folder) }
+        Task.detached(priority: .utility) { for folder in folders { XboxLibrary.relock(folder) } }
     }
 
     nonisolated static func relock(_ folder: URL) {
@@ -466,7 +602,7 @@ enum XboxProgramPick {
         guard LibraryModel.shared.current == nil, !Self.sessionRunning else { return }
         let folders = installed.values
             .map { Self.drive.appendingPathComponent($0.folder, isDirectory: true) }
-            .filter { $0 != unlockedFolder }
+            .filter { !unlocked.contains($0) }
         guard !folders.isEmpty else { return }
         Task.detached(priority: .utility) { for folder in folders { XboxLibrary.relock(folder) } }
     }
@@ -486,6 +622,7 @@ enum XboxProgramPick {
         let runtimeDir = Self.support.path
         setenv("XDG_RUNTIME_DIR", runtimeDir, 1)
         setenv("XODUS_SOCKET", runtimeDir + "/xodus.sock", 1)
+        setenv("MADEIRA_XBOX_SAVES_SAFE", Self.savesSafe ? "1" : "0", 1)
         // camhawk (Madeira): games see a signed-in Xbox user only when the player
         // really is signed in; the token bridge needs its per-run key.
         unsetenv("MADEIRA_XBOX_IPC_PORT")
@@ -532,7 +669,9 @@ enum XboxProgramPick {
         let cancelFlag = UnsafeMutablePointer<Int32>.allocate(capacity: 1)
         cancelFlag.initialize(to: 0)
 
+        setenv("MADEIRA_XBOX_LAUNCH_SAFE", Self.launchSafe ? "1" : "0", 1)
         setenv("MADEIRA_XBOX_DOWNLOAD_SAFE", Self.downloadSafe ? "1" : "0", 1)
+        setenv("MADEIRA_XBOX_PROGRAM_PICK", SteamSignIn.flag("MADEIRA_XBOX_PROGRAM_PICK", default: true) ? "1" : "0", 1)
         downloads[nextId] = Download(state: .active, progress: XboxDownloadProgress(phase: .preparing, doneBytes: 0, totalBytes: 0, status: "Preparing…"))
         background.downloadStarted(appID: 0, name: game.title)
 
@@ -604,6 +743,9 @@ enum XboxProgramPick {
             self.active = nil
 
             switch result {
+            case .success where Self.downloadSafe && self.downloads[nextId] == nil && self.installed[nextId] == nil:
+                // Cancelled while its last file was finished: `cancel` removes the folder.
+                self.background.downloadEnded(appID: 0, name: game.title, outcome: .paused, queueEmpty: self.queue.isEmpty)
             case .success(let manifest):
                 let record = XboxInstalledGame(
                     productId: nextId,
@@ -615,6 +757,8 @@ enum XboxProgramPick {
                 self.installed[nextId] = record
                 self.saveInstalled()
                 self.downloads.removeValue(forKey: nextId)
+                // Paused and started again in its last moment: it is here now.
+                if Self.downloadSafe { self.queue.removeAll { $0 == nextId } }
                 let entry = LibraryModel.shared.xboxEntry(record)
                 LibraryModel.shared.save(entry)
                 self.background.downloadEnded(appID: 0, name: game.title, outcome: .completed, queueEmpty: self.queue.isEmpty)

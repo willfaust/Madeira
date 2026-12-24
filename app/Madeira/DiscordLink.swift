@@ -115,10 +115,12 @@ final class DiscordLink: ObservableObject {
     }
 
     /// At app start, for a linked player, at most once a week: the server drops a match nobody has used for 180 days.
+    /// Also after the clock was ahead and is right again (hunt2-clock). Off: env.MADEIRA_HUNT2_CLOCK = 0.
     func renewIfDue() {
         guard username != nil else { return }
         let last = UserDefaults.standard.object(forKey: Self.checkedKey) as? Date ?? .distantPast
-        if Date().timeIntervalSince(last) > 7 * 86_400 { Task { await refresh() } }
+        let since = Date().timeIntervalSince(last)
+        if since > 7 * 86_400 || (-since > 7 * 86_400 && MadeiraConfig.flag("MADEIRA_HUNT2_CLOCK")) { Task { await refresh() } }
     }
 
     private func fail(_ message: String?) { problem = L(message ?? "Something went wrong. Try again in a few minutes.") }

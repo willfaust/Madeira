@@ -87,6 +87,7 @@ struct mad_dxc_env {
     uint32_t ags_rewrite;       /* ml1149 rewrite enabled */
     uint32_t compat_flags;      /* compatibility flags handed to the compiler */
     uint32_t dual_source;       /* d3d12-dxil-dual-source: compiled with dual-source blending forced on */
+    const struct madeira_ir_input_layout *packed_layout;   /* d3d12-rgb10a2-uint: set = its R10G10B10A2_UINT inputs are unpacked in the shader */
 };
 
 static inline void mad_dxc_key(const struct madeira_ir_convert_args *a,
@@ -106,6 +107,15 @@ static inline void mad_dxc_key(const struct madeira_ir_convert_args *a,
     mad_dxc_hu32(&s, env->ags_rewrite);
     mad_dxc_hu32(&s, env->compat_flags);
     if (env->dual_source) mad_dxc_hadd(&s, "dsrc", 4);   /* only when set: every existing cache entry keeps its key */
+    if (env->packed_layout) {   /* the same */
+        const struct madeira_ir_input_layout *pl = env->packed_layout;
+        mad_dxc_hadd(&s, "v10a", 4);
+        for (uint32_t i = 0; i < pl->n && i < 31; i++) {
+            if (pl->el[i].format != 25) continue;
+            mad_dxc_hstr(&s, pl->el[i].semantic, sizeof pl->el[i].semantic);
+            mad_dxc_hu32(&s, pl->el[i].semantic_index);
+        }
+    }
 
     mad_dxc_hu64(&s, a->dxil_len);
     if (a->dxil && a->dxil_len) mad_dxc_hadd(&s, (const void *)(uintptr_t)a->dxil, (size_t)a->dxil_len);

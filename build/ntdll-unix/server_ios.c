@@ -471,6 +471,7 @@ static void *ios_storm_end_thread( void *arg )
     extern void ios_jit_reclaim_process( void *peb );
     extern void ios_fd_cache_release( void *peb );
     extern void ios_subfloor_release_owner( void *owner );
+    extern void ios_lowalloc_release_owner( void *peb );
     extern void ios_wow_window_release( void *peb_id );
     char name[64];
     int i, n, fd = -1;
@@ -503,6 +504,7 @@ static void *ios_storm_end_thread( void *arg )
     ios_fd_cache_release( a.peb );
     ios_exit_release_slots( a.peb );   /* ml-er3 */
     ios_subfloor_release_owner( a.peb );
+    ios_lowalloc_release_owner( a.peb );
     ios_jit_reclaim_process( a.peb );
     ios_wow_window_release( a.peb );
     wine_log_write( "[redeliv] the Windows process %s (peb=%p) is released: socket, child table, JIT allocations, guest window rev=storm-end",
@@ -6923,6 +6925,10 @@ void process_exit_wrapper( int status )
         {   /* ml1205: its ml938 sub-floor windows go with it */
             extern void ios_subfloor_release_owner( void *owner );
             ios_subfloor_release_owner( dead_peb );
+        }
+        {   /* and its low names (virtual_ios.c) */
+            extern void ios_lowalloc_release_owner( void *peb );
+            ios_lowalloc_release_owner( dead_peb );
         }
         /* Task #25: release this pseudo-process's JIT pool allocations
          * (module copies, trampolines, FEX CodeBuffers). Children only —

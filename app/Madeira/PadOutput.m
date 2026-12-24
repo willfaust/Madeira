@@ -60,6 +60,14 @@ static void on_main(dispatch_block_t block)
     else dispatch_async(dispatch_get_main_queue(), block);
 }
 
+/* hunt-pad-output: a level that stays the same is started again before its 30 s end, and a pad that stops being player 1
+ * loses player 1's trigger effects. Off: env.MADEIRA_HUNT_PAD_OUTPUT = 0. */
+static BOOL hunt_pad_output_on(void)
+{
+    const char *e = getenv("MADEIRA_HUNT_PAD_OUTPUT");
+    return !e || strcmp(e, "0") != 0;
+}
+
 // ---------------------------------------------------------------- rumble
 
 @interface MadeiraRumble : NSObject
@@ -285,6 +293,18 @@ static BOOL MadeiraHapticTry(void (NS_NOESCAPE ^call)(void))
     return MadeiraHapticTry(^{ [player sendParameters:@[intensity] atTime:CHHapticTimeImmediate error:nil]; });
 }
 
+/* (hunt-pad-output) push runs only when the game changes a level, so a steady one needs this to be started again. */
+- (void)renewLater:(int)i
+{
+    if (!hunt_pad_output_on()) return;
+    CFAbsoluteTime started = _startedAt[i];
+    __weak MadeiraRumble *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 26 * (int64_t)NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        MadeiraRumble *rumble = weakSelf;
+        if (rumble && rumble->_playing[i] && rumble->_startedAt[i] == started) [rumble push];
+    });
+}
+
 - (void)push
 {
     for (int i = 0; i < 2; i++) {
@@ -325,6 +345,7 @@ static BOOL MadeiraHapticTry(void (NS_NOESCAPE ^call)(void))
             }
             _playing[i] = YES;
             _startedAt[i] = CFAbsoluteTimeGetCurrent();
+            [self renewLater:i];   // (hunt-pad-output)
             if (![self sendLevel:level to:player]) {
                 [self dropEngine:i];
                 continue;
@@ -568,6 +589,7 @@ void madeira_pad_output_set_slot(int slot, GCController *controller)
         if (slot < 0 || slot >= PAD_SLOTS || g_slot[slot] == controller) return;
         [g_rumble[slot] teardown];
         g_rumble[slot] = nil;
+        if (slot == 0 && g_slot[0] && hunt_pad_output_on()) triggers_off(g_slot[0]);   // (hunt-pad-output) it may stay on as another player
         g_slot[slot] = controller;
         if (controller) g_rumble[slot] = [[MadeiraRumble alloc] initWithController:controller slot:slot];
         if (slot == 0) {

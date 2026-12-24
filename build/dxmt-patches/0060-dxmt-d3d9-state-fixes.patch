@@ -1,0 +1,258 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index cc89e5e..a48be36 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -1189,7 +1189,11 @@ MTLD3D9Device::drainPendingClear() {
+   // one Clear encoder per bound colour target; each folds into the next
+   // matching Render's loadAction.
+   if (pc.color_valid) {
+-    const bool srgb_write_pass = m_renderStates[D3DRS_SRGBWRITEENABLE] != 0;
++    // madeira [d3d9-clear-srgb]: the state Clear was called with, not the one a
++    // later SetRenderState left (DXVK and the partial clear below read it in
++    // Clear). MADEIRA_D3D9_CLEAR_SRGB=0 is the old way.
++    static const bool clear_srgb = env::getEnvVar("MADEIRA_D3D9_CLEAR_SRGB") != "0";
++    const bool srgb_write_pass = clear_srgb ? pc.srgb_write : m_renderStates[D3DRS_SRGBWRITEENABLE] != 0;
+     for (unsigned i = 0; i < D3D_MAX_SIMULTANEOUS_RENDERTARGETS; ++i) {
+       MTLD3D9Surface *rt = m_renderTargets[i].ptr();
+       if (!rt || IsNullFormat(rt->desc().Format))
+@@ -6543,6 +6547,7 @@ MTLD3D9Device::Clear(DWORD Count, const D3DRECT *pRects, DWORD Flags, D3DCOLOR C
+     if (Flags & D3DCLEAR_TARGET) {
+       // Decode D3DCOLOR (0xAARRGGBB). DXVK DecodeD3DCOLOR same shape.
+       m_pendingClear.color_valid = true;
++      m_pendingClear.srgb_write = m_renderStates[D3DRS_SRGBWRITEENABLE] != 0;
+       m_pendingClear.color[0] = ((Color >> 16) & 0xFF) / 255.0;
+       m_pendingClear.color[1] = ((Color >> 8) & 0xFF) / 255.0;
+       m_pendingClear.color[2] = (Color & 0xFF) / 255.0;
+@@ -12293,6 +12298,7 @@ MTLD3D9Device::SetVertexShaderConstantF(UINT StartRegister, const float *pConsta
+       auto &changes = m_recordingBlock->m_changes;
+       const uint16_t rec_lo = static_cast<uint16_t>(StartRegister);
+       const uint16_t rec_hi = static_cast<uint16_t>(hot_end);
++      changes.vs_recorded.recordF(rec_lo, rec_hi);
+       if (changes.vs_const_f_hi <= changes.vs_const_f_lo) {
+         changes.vs_const_f_lo = rec_lo;
+         changes.vs_const_f_hi = rec_hi;
+@@ -12387,6 +12393,7 @@ MTLD3D9Device::SetVertexShaderConstantI(UINT StartRegister, const int *pConstant
+   if (m_inStateBlockRecord) {
+     std::memcpy(&m_recordingBlock->m_snapVsConstantsI[StartRegister][0], pConstantData, bytes);
+     m_recordingBlock->m_changes.vs_constants = true;
++    m_recordingBlock->m_changes.vs_recorded.recordI(StartRegister, Vector4iCount);
+     return D3D_OK;
+   }
+   if (std::memcmp(&m_vsConstantsI[StartRegister][0], pConstantData, bytes) == 0)
+@@ -12428,6 +12435,7 @@ MTLD3D9Device::SetVertexShaderConstantB(UINT StartRegister, const BOOL *pConstan
+     for (UINT i = 0; i < BoolCount; ++i)
+       m_recordingBlock->m_snapVsConstantsB[StartRegister + i] = pConstantData[i] ? TRUE : FALSE;
+     m_recordingBlock->m_changes.vs_constants = true;
++    m_recordingBlock->m_changes.vs_recorded.recordB(StartRegister, BoolCount);
+     return D3D_OK;
+   }
+   // Unchanged-value short-circuit: normalise on the stack so we can
+@@ -12717,6 +12725,7 @@ MTLD3D9Device::SetPixelShaderConstantF(UINT StartRegister, const float *pConstan
+     auto &changes = m_recordingBlock->m_changes;
+     const uint16_t rec_lo = static_cast<uint16_t>(StartRegister);
+     const uint16_t rec_hi = static_cast<uint16_t>(StartRegister + Vector4fCount);
++    changes.ps_recorded.recordF(rec_lo, rec_hi);
+     if (changes.ps_const_f_hi <= changes.ps_const_f_lo) {
+       changes.ps_const_f_lo = rec_lo;
+       changes.ps_const_f_hi = rec_hi;
+@@ -12775,6 +12784,7 @@ MTLD3D9Device::SetPixelShaderConstantI(UINT StartRegister, const int *pConstantD
+   if (m_inStateBlockRecord) {
+     std::memcpy(&m_recordingBlock->m_snapPsConstantsI[StartRegister][0], pConstantData, bytes);
+     m_recordingBlock->m_changes.ps_constants = true;
++    m_recordingBlock->m_changes.ps_recorded.recordI(StartRegister, Vector4iCount);
+     return D3D_OK;
+   }
+   if (std::memcmp(&m_psConstantsI[StartRegister][0], pConstantData, bytes) == 0)
+@@ -12816,6 +12826,7 @@ MTLD3D9Device::SetPixelShaderConstantB(UINT StartRegister, const BOOL *pConstant
+     for (UINT i = 0; i < BoolCount; ++i)
+       m_recordingBlock->m_snapPsConstantsB[StartRegister + i] = pConstantData[i] ? TRUE : FALSE;
+     m_recordingBlock->m_changes.ps_constants = true;
++    m_recordingBlock->m_changes.ps_recorded.recordB(StartRegister, BoolCount);
+     return D3D_OK;
+   }
+   bool any_change = false;
+diff --git a/src/d3d9/d3d9_device.hpp b/src/d3d9/d3d9_device.hpp
+index 3e2f18d..1f57617 100644
+--- a/src/d3d9/d3d9_device.hpp
++++ b/src/d3d9/d3d9_device.hpp
+@@ -2077,6 +2077,7 @@ private:
+   struct PendingClear {
+     bool color_valid = false;
+     double color[4] = {}; // linear RGBA in [0, 1]
++    bool srgb_write = false; // D3DRS_SRGBWRITEENABLE when Clear was called
+     bool depth_valid = false;
+     float depth = 1.0f;
+     bool stencil_valid = false;
+diff --git a/src/d3d9/d3d9_state_block.cpp b/src/d3d9/d3d9_state_block.cpp
+index 5c608ad..3997100 100644
+--- a/src/d3d9/d3d9_state_block.cpp
++++ b/src/d3d9/d3d9_state_block.cpp
+@@ -230,26 +230,18 @@ MTLD3D9StateBlock::Capture() {
+   // F registers are range-gated separately from the I/B bool so a
+   // recorded handful of registers stays a handful.
+   if (m_changes.vs_const_f_hi > m_changes.vs_const_f_lo) {
+-    std::memcpy(
+-        m_snapVsConstantsF[m_changes.vs_const_f_lo], m_device->m_vsConstantsF[m_changes.vs_const_f_lo],
+-        static_cast<size_t>(m_changes.vs_const_f_hi - m_changes.vs_const_f_lo) * sizeof(float) * 4
+-    );
++    m_changes.vs_recorded.copyF(m_snapVsConstantsF, m_device->m_vsConstantsF, m_changes.vs_const_f_lo, m_changes.vs_const_f_hi);
+     m_snapVsConstFMax = m_device->m_vsConstFMax;
+   }
+   if (m_changes.vs_constants) {
+-    std::memcpy(m_snapVsConstantsI, m_device->m_vsConstantsI, sizeof(m_snapVsConstantsI));
+-    std::memcpy(m_snapVsConstantsB, m_device->m_vsConstantsB, sizeof(m_snapVsConstantsB));
++    m_changes.vs_recorded.copyIB(m_snapVsConstantsI, m_device->m_vsConstantsI, m_snapVsConstantsB, m_device->m_vsConstantsB);
+   }
+   if (m_changes.ps_const_f_hi > m_changes.ps_const_f_lo) {
+-    std::memcpy(
+-        m_snapPsConstantsF[m_changes.ps_const_f_lo], m_device->m_psConstantsF[m_changes.ps_const_f_lo],
+-        static_cast<size_t>(m_changes.ps_const_f_hi - m_changes.ps_const_f_lo) * sizeof(float) * 4
+-    );
++    m_changes.ps_recorded.copyF(m_snapPsConstantsF, m_device->m_psConstantsF, m_changes.ps_const_f_lo, m_changes.ps_const_f_hi);
+     m_snapPsConstFMax = m_device->m_psConstFMax;
+   }
+   if (m_changes.ps_constants) {
+-    std::memcpy(m_snapPsConstantsI, m_device->m_psConstantsI, sizeof(m_snapPsConstantsI));
+-    std::memcpy(m_snapPsConstantsB, m_device->m_psConstantsB, sizeof(m_snapPsConstantsB));
++    m_changes.ps_recorded.copyIB(m_snapPsConstantsI, m_device->m_psConstantsI, m_snapPsConstantsB, m_device->m_psConstantsB);
+   }
+   // Com<,false>::operator= AddRefs new target before releasing old.
+   // RT/DS excluded (wined3d stateblock doesn't capture framebuffer).
+@@ -420,10 +412,7 @@ MTLD3D9StateBlock::Apply() {
+     pod_dirty |= dxmt::D9ES_DIRTY_FFP;
+   }
+   if (m_changes.vs_const_f_hi > m_changes.vs_const_f_lo) {
+-    std::memcpy(
+-        m_device->m_vsConstantsF[m_changes.vs_const_f_lo], m_snapVsConstantsF[m_changes.vs_const_f_lo],
+-        static_cast<size_t>(m_changes.vs_const_f_hi - m_changes.vs_const_f_lo) * sizeof(float) * 4
+-    );
++    m_changes.vs_recorded.copyF(m_device->m_vsConstantsF, m_snapVsConstantsF, m_changes.vs_const_f_lo, m_changes.vs_const_f_hi);
+     pod_dirty |= dxmt::D9ES_DIRTY_VS_CONST_F;
+     // Raise (never lower) the sticky upload-clamp mark: the device's
+     // live mark may already cover registers this snapshot doesn't.
+@@ -433,15 +422,11 @@ MTLD3D9StateBlock::Apply() {
+     }
+   }
+   if (m_changes.vs_constants) {
+-    std::memcpy(m_device->m_vsConstantsI, m_snapVsConstantsI, sizeof(m_snapVsConstantsI));
+-    std::memcpy(m_device->m_vsConstantsB, m_snapVsConstantsB, sizeof(m_snapVsConstantsB));
++    m_changes.vs_recorded.copyIB(m_device->m_vsConstantsI, m_snapVsConstantsI, m_device->m_vsConstantsB, m_snapVsConstantsB);
+     pod_dirty |= dxmt::D9ES_DIRTY_VS_CONST_I | dxmt::D9ES_DIRTY_VS_CONST_B;
+   }
+   if (m_changes.ps_const_f_hi > m_changes.ps_const_f_lo) {
+-    std::memcpy(
+-        m_device->m_psConstantsF[m_changes.ps_const_f_lo], m_snapPsConstantsF[m_changes.ps_const_f_lo],
+-        static_cast<size_t>(m_changes.ps_const_f_hi - m_changes.ps_const_f_lo) * sizeof(float) * 4
+-    );
++    m_changes.ps_recorded.copyF(m_device->m_psConstantsF, m_snapPsConstantsF, m_changes.ps_const_f_lo, m_changes.ps_const_f_hi);
+     pod_dirty |= dxmt::D9ES_DIRTY_PS_CONST_F;
+     if (m_snapPsConstFMax > m_device->m_psConstFMax) {
+       m_device->m_psConstFMax = m_snapPsConstFMax;
+@@ -449,8 +434,7 @@ MTLD3D9StateBlock::Apply() {
+     }
+   }
+   if (m_changes.ps_constants) {
+-    std::memcpy(m_device->m_psConstantsI, m_snapPsConstantsI, sizeof(m_snapPsConstantsI));
+-    std::memcpy(m_device->m_psConstantsB, m_snapPsConstantsB, sizeof(m_snapPsConstantsB));
++    m_changes.ps_recorded.copyIB(m_device->m_psConstantsI, m_snapPsConstantsI, m_device->m_psConstantsB, m_snapPsConstantsB);
+     pod_dirty |= dxmt::D9ES_DIRTY_PS_CONST_I | dxmt::D9ES_DIRTY_PS_CONST_B;
+   }
+   for (uint32_t i = 0; i < D3D9_MAX_TEXTURE_UNITS; ++i) {
+diff --git a/src/d3d9/d3d9_state_block_changes.hpp b/src/d3d9/d3d9_state_block_changes.hpp
+index f19476f..452abd8 100644
+--- a/src/d3d9/d3d9_state_block_changes.hpp
++++ b/src/d3d9/d3d9_state_block_changes.hpp
+@@ -3,6 +3,8 @@
+ #include "d3d9.h"
+ 
+ #include <cstdint>
++#include <cstdlib>
++#include <cstring>
+ 
+ // The per-category + per-render-state change-tracking mask a state block owns,
+ // factored out of d3d9_device.hpp so the D3DSBT_PIXELSTATE /
+@@ -36,6 +38,75 @@ inline constexpr uint32_t kSbcTransformMaskWords = (kSbcMaxTransforms + 63) / 64
+ // per-element because layering bugs hinge on stomping
+ // ALPHABLENDENABLE / ZENABLE alongside the one render state the app
+ // meant to flip.
++// madeira [d3d9-block-constants]: which shader constants one stage of a
++// recorded block holds, one bit per register (wined3d and DXVK keep the same).
++// Before, a block that recorded c0 and c100 also gave back c1..c99, with the
++// values from BeginStateBlock, and one recorded integer gave back every
++// integer and bool. MADEIRA_D3D9_BLOCK_CONSTANTS=0 is that old way.
++// listed is false when nothing was recorded one by one (a predefined block, a
++// seed capture): then every register of the marked range counts.
++struct D3D9RecordedConstants {
++  uint64_t f[4] = {};
++  uint16_t i = 0;
++  uint16_t b = 0;
++  bool listed = false;
++
++  static bool
++  enabled() {
++    static const bool on = [] {
++      const char *value = std::getenv("MADEIRA_D3D9_BLOCK_CONSTANTS");
++      return !(value && value[0] == '0' && !value[1]);
++    }();
++    return on;
++  }
++  void
++  recordF(uint32_t from, uint32_t to) {
++    listed = enabled();
++    for (uint32_t r = from; r < to && r < 256; ++r)
++      f[r / 64] |= uint64_t(1) << (r % 64);
++  }
++  void
++  recordI(uint32_t from, uint32_t count) {
++    listed = enabled();
++    for (uint32_t r = from; r < from + count && r < 16; ++r)
++      i |= uint16_t(1u << r);
++  }
++  void
++  recordB(uint32_t from, uint32_t count) {
++    listed = enabled();
++    for (uint32_t r = from; r < from + count && r < 16; ++r)
++      b |= uint16_t(1u << r);
++  }
++  // Copies the held registers of [lo, hi), neighbours in one go.
++  template <typename T>
++  void
++  copyF(T (*to)[4], const T (*from)[4], uint32_t lo, uint32_t hi) const {
++    for (uint32_t r = lo; r < hi;) {
++      uint32_t end = hi;
++      if (listed) {
++        if (!(f[r / 64] >> (r % 64) & 1)) {
++          ++r;
++          continue;
++        }
++        for (end = r + 1; end < hi && (f[end / 64] >> (end % 64) & 1);)
++          ++end;
++      }
++      std::memcpy(to[r], from[r], size_t(end - r) * sizeof(T) * 4);
++      r = end;
++    }
++  }
++  template <typename I, typename B>
++  void
++  copyIB(I (*to_i)[4], const I (*from_i)[4], B *to_b, const B *from_b) const {
++    for (uint32_t r = 0; r < 16; ++r) {
++      if (!listed || (i >> r & 1))
++        std::memcpy(to_i[r], from_i[r], sizeof(I) * 4);
++      if (!listed || (b >> r & 1))
++        to_b[r] = from_b[r];
++    }
++  }
++};
++
+ struct D3D9StateBlockChanges {
+   bool render_states[256] = {};
+   // One bit per (stage, element), including D3DTSS_CONSTANT at bit 32.
+@@ -83,6 +154,8 @@ struct D3D9StateBlockChanges {
+   uint16_t vs_const_f_hi = 0;
+   uint16_t ps_const_f_lo = 0;
+   uint16_t ps_const_f_hi = 0;
++  D3D9RecordedConstants vs_recorded;
++  D3D9RecordedConstants ps_recorded;
+   // Per-slot bit, PS samplers 0..15 + VS samplers 16..19. A SetTexture
+   // wholly overwrites its snapshot slot, so per-slot bits also keep
+   // recorded blocks from pinning every texture bound at Begin time.

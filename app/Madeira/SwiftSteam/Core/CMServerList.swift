@@ -29,13 +29,26 @@ actor CMServerList {
     private var lastFetched: Date?
     private let cacheKey = "swiftsteam_cm_servers_websocket"
     private let staleInterval: TimeInterval = 3600
+    /// (steam-cm-list-cache) The servers Madeira knows serve on when Steam's directory does not answer.
+    /// Set from `env.MADEIRA_STEAM_CM_LIST_CACHE`.
+    private let keepsList: Bool
+
+    init(keepsList: Bool = true) { self.keepsList = keepsList }
 
     // MARK: - Public API
 
     /// Get the best available CM server to connect to
     func getServer(excluding: Set<String> = []) async throws -> CMServer {
         if servers.isEmpty || isListStale {
-            try await refreshServerList()
+            do { try await refreshServerList() } catch {
+                let code = (error as? URLError)?.code
+                guard keepsList, !(error is CancellationError), code != .cancelled, code != .notConnectedToInternet else { throw error }
+                let known = servers.isEmpty ? loadCachedServers() ?? [] : servers
+                guard !known.isEmpty else { throw error }
+                SteamLog.trace("CM directory unavailable, using \(known.count) known servers")
+                servers = known
+                lastFetched = Date().addingTimeInterval(60 - staleInterval)   // ask again in a minute
+            }
         }
 
         let available = servers.filter { !excluding.contains($0.endpoint) }
@@ -95,7 +108,9 @@ actor CMServerList {
             throw SteamError.connectionFailed("Invalid CM directory URL")
         }
 
-        let (data, response) = try await URLSession.shared.data(from: url)
+        var request = URLRequest(url: url)
+        if keepsList { request.timeoutInterval = 15 }
+        let (data, response) = try await URLSession.shared.data(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse,
               httpResponse.statusCode == 200 else {

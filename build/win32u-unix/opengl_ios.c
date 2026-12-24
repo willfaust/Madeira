@@ -872,9 +872,53 @@ static void zink_init_extensions( struct opengl_funcs *funcs, BOOLEAN extensions
     /* desktop OpenGL only: no ES profiles */
 }
 
+/* gl-map-retry: a refused glMapBufferRange is said once in the log with its numbers, and tried again after glFinish
+ * when the request itself was right. Godot 4 (Buckshot Roulette) copies to the address without testing it and
+ * crashes at 0. A request that OpenGL has to refuse (past the end, already mapped, nothing bound) stays refused.
+ * glGetError is read only after a retry that worked, to take back the error of the first try. */
+static void *(*pz_glMapBufferRange)( GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access );
+static void (*pz_glGetBufferParameteriv)( GLenum target, GLenum pname, GLint *params );
+static GLenum (*pz_glGetError)( void );
+
+static void *zink_glMapBufferRange( GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access )
+{
+    static int logged;
+    void *ptr = pz_glMapBufferRange( target, offset, length, access );
+    GLint size = -1, mapped = -1;
+    BOOL valid;
+
+    if (ptr) return ptr;
+    pz_glGetBufferParameteriv( target, GL_BUFFER_SIZE, &size );   /* -1: no buffer bound */
+    pz_glGetBufferParameteriv( target, GL_BUFFER_MAPPED, &mapped );
+    valid = size > 0 && !mapped && offset >= 0 && length > 0 && offset <= size && length <= size - offset;
+    if (valid)
+    {
+        pz_glFinish();
+        if ((ptr = pz_glMapBufferRange( target, offset, length, access ))) pz_glGetError();
+    }
+    if (__atomic_fetch_add( &logged, 1, __ATOMIC_RELAXED ) < 16)
+        ERR( "[gl-map-retry] v1 glMapBufferRange refused: target %#x offset %lld length %lld access %#x | buffer size %d mapped %d | %s\n",
+             target, (long long)offset, (long long)length, access, size, mapped,
+             ptr ? "worked after glFinish" : valid ? "refused again after glFinish" : "the request is not valid, not tried again" );
+    return ptr;
+}
+
 static void *zink_get_proc_address( const char *name )
 {
-    return pOSMesaGetProcAddress( name );
+    void *ptr = pOSMesaGetProcAddress( name );
+
+    if (ptr && !strcmp( name, "glMapBufferRange" ))
+    {
+        const char *off = getenv( "MADEIRA_GL_MAP_RETRY" );   /* 0: a refused OpenGL buffer map goes back to the game as it is (Zink) */
+
+        if (off && off[0] == '0') return ptr;
+        if (!pz_glGetBufferParameteriv) pz_glGetBufferParameteriv = pOSMesaGetProcAddress( "glGetBufferParameteriv" );
+        if (!pz_glGetError) pz_glGetError = pOSMesaGetProcAddress( "glGetError" );
+        if (!pz_glGetBufferParameteriv || !pz_glGetError || !pz_glFinish) return ptr;
+        pz_glMapBufferRange = ptr;
+        return zink_glMapBufferRange;
+    }
+    return ptr;
 }
 
 static struct opengl_context *zink_context_create( const struct opengl_context_attrs *attrs, struct opengl_context *share )

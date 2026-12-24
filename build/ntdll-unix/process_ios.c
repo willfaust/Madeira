@@ -6114,6 +6114,14 @@ NTSTATUS WINAPI NtQueryInformationProcess( HANDLE handle, PROCESSINFOCLASS class
         }
         break;
 
+    /* madeira [short-map-fex-arena]: see winternl.h; only the caller's own process. */
+    case ProcessWineIosFexArena:
+        len = 2 * sizeof(ULONG_PTR);
+        if (size != len) return STATUS_INFO_LENGTH_MISMATCH;
+        if (handle != GetCurrentProcess()) return STATUS_INVALID_PARAMETER;
+        ios_fex_arena_for_wow( info );
+        break;
+
     case ProcessImageFileName:
         /* FIXME: Should return a device path */
     case ProcessImageFileNameWin32:

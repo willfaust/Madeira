@@ -28,7 +28,13 @@ def require(condition, label):
 
 
 dock = (app / 'MadeiraDock.swift').read_text()
-view = (app / 'MadeiraDockView.swift').read_text()
+# (hunt-launch-end) startFailed only clears what startDock set, for a session that never ran.
+def without_start_failed(text):
+    if 'func startFailed() {' not in text: return text
+    head, tail = text.split('    func startFailed() {', 1)
+    body, rest = tail.split('\n    }\n', 1)
+    return head + rest if 'setenv(' not in body.replace('unsetenv(', '') else text
+view = without_start_failed((app / 'MadeiraDockView.swift').read_text())
 runtime = (app / 'SteamRuntime.swift').read_text()
 content = (app / 'ContentView.swift').read_text()
 installers = (app / 'DockInstallers.swift').read_text()

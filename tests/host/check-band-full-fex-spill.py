@@ -56,7 +56,7 @@ call = ('            if (!ios_steered)\n'
         '                st = ios_fex_spill_try( ret, size_ptr, type, protect, st );\n')
 check(call in src and src.count('ios_fex_spill_try(') == 2,
       'one call site: right after normal placement, only for a hint-less, limit-less STATUS_NO_MEMORY')
-check(src.count('ios_arena_guard_enabled()') == 2, 'the arena guard keeps its two gates (untouched)')
+check(src.count('ios_arena_guard_enabled()') == 3, 'the arena guard keeps its gates (untouched; the third is the memory query, memory-small-repairs)')
 
 catalog = ROOT / 'app/Madeira/ConfigCatalog.generated.swift'
 if catalog.exists():

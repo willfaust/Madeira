@@ -62,6 +62,12 @@ enum ModError: LocalizedError, Equatable {
     }
 }
 
+/// (hunt-mods-files) On by default; ModInstaller.store sets it. Off: env.MADEIRA_HUNT_MODS_FILES = 0.
+enum ModFilesFix { static var on = true }
+
+/// (hunt2-files-back) On by default; ModInstaller.store sets it. Off: env.MADEIRA_HUNT2_FILES_BACK = 0.
+enum ModFolderBack { static var on = true }
+
 // MARK: Paths
 
 enum ModPath {
@@ -405,6 +411,8 @@ struct FomodChoices {
     /// selected[step][group]: the picked plugins' indexes.
     var selected: [[Set<Int>]]
     private var prepared: Set<Int> = []
+    /// (hunt-mods-files) What each choice of a page was when its picks were made.
+    private var preparedKinds: [Int: [[FomodPluginKind]]] = [:]
     let fileState: (String) -> String
 
     init(_ config: FomodConfig, fileState: @escaping (String) -> String = { _ in "missing" }) {
@@ -460,8 +468,10 @@ struct FomodChoices {
     /// Picks each group's starting choices the first time its page shows: the required
     /// and recommended ones, and for a group that needs one, the first that can be used.
     mutating func prepare(_ step: Int) {
-        guard step >= 0, step < config.steps.count, !prepared.contains(step) else { return }
+        guard step >= 0, step < config.steps.count else { return }
+        if prepared.contains(step) { if ModFilesFix.on { renew(step) }; return }
         prepared.insert(step)
+        preparedKinds[step] = kinds(step)
         for (g, group) in config.steps[step].groups.enumerated() {
             let kinds = group.plugins.indices.map { kind(step, g, $0) }
             let usable = group.plugins.indices.filter { kinds[$0] != .notUsable }
@@ -474,6 +484,33 @@ struct FomodChoices {
             case .atLeastOne: pick = wanted.isEmpty ? Set(usable.prefix(1)) : Set(wanted)
             case .any: pick = Set(wanted)
             }
+            selected[step][g] = pick
+        }
+    }
+
+    private func kinds(_ step: Int) -> [[FomodPluginKind]] {
+        config.steps[step].groups.enumerated().map { g, group in group.plugins.indices.map { kind(step, g, $0) } }
+    }
+
+    /// (hunt-mods-files) A page shown again after Back and another choice on an earlier page: what that choice changed
+    /// gets its starting pick again (one that can't be used goes, a required or recommended one comes in); the
+    /// person's own picks stay.
+    private mutating func renew(_ step: Int) {
+        let now = kinds(step), old = preparedKinds[step] ?? now
+        guard now != old else { return }
+        preparedKinds[step] = now
+        for (g, group) in config.steps[step].groups.enumerated() where now[g] != old[g] {
+            let usable = group.plugins.indices.filter { now[g][$0] != .notUsable }
+            let wanted: (Int) -> Bool = { now[g][$0] == .required || now[g][$0] == .recommended }
+            let changed = usable.filter { now[g][$0] != old[g][$0] }
+            var pick = selected[step][g].filter { usable.contains($0) && (!changed.contains($0) || group.kind.single || wanted($0)) }
+            if group.kind.single {
+                if let first = changed.first(where: wanted) { pick = [first] }
+            } else {
+                pick.formUnion(changed.filter(wanted))
+            }
+            if group.kind == .all { pick = Set(usable) }
+            if pick.isEmpty, group.kind == .exactlyOne || group.kind == .atLeastOne, let first = usable.first(where: wanted) ?? usable.first { pick = [first] }
             selected[step][g] = pick
         }
     }
@@ -559,8 +596,11 @@ enum ModLayout {
     static let archiveExtensions: Set<String> = ["bsa", "ba2"]
 
     static func names(_ folder: URL) -> [String] {
-        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".") }
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".") && !isMacExtra($0) }
     }
+
+    /// (hunt-mods-files) The folder a Mac adds to its zips: file details, nothing of the mod.
+    static func isMacExtra(_ name: String) -> Bool { ModFilesFix.on && name.lowercased() == "__macosx" }
 
     static func hasPlugins(_ folder: URL) -> Bool {
         names(folder).contains { pluginExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
@@ -598,11 +638,14 @@ enum ModLayout {
         }
         let all = levels.flatMap { $0 }
         if let match = all.lazy.compactMap({ dir in hasFomod(dir).map { (dir, $0) } }).first { return (match.0, .fomod, match.1) }
-        if let dir = all.first(where: { dir in ModPath.child("Data", of: dir).map(ModPath.isDirectory) ?? false }) {
+        // (hunt-mods-files) A Data folder inside BepInEx is a BepInEx plugin's own, not the game's.
+        let depth = folder.pathComponents.count
+        let inBepInEx: (URL) -> Bool = { dir in ModFilesFix.on && dir.pathComponents.dropFirst(depth).contains { $0.lowercased() == "bepinex" } }
+        if let dir = all.first(where: { dir in !inBepInEx(dir) && (ModPath.child("Data", of: dir).map(ModPath.isDirectory) ?? false) }) {
             // A Data folder that is itself all the mod has: the folder above holds it.
             return (dir, .gameFolder, nil)
         }
-        if let dir = all.first(where: hasPlugins) { return (dir, .data, nil) }
+        if let dir = all.first(where: { !inBepInEx($0) && hasPlugins($0) }) { return (dir, .data, nil) }
         if let dir = all.first(where: isBepInEx) { return (dir, .bepinex, nil) }
         var top = folder
         while true {
@@ -937,8 +980,20 @@ final class ModStore {
     /// Names a backup for every original the mod will replace and saves that, before anything moves.
     private func plan(_ list: [(String, String)], for id: String) throws {
         let fm = FileManager.default
+        // (hunt-mods-files) "Meshes/a" and "meshes/b" in one mod go into one new folder: Windows programs see only one of two.
+        var spelled: [String: String] = [:]
+        func oneFolder(_ path: String) -> String {
+            guard ModFilesFix.on else { return path }
+            var parts = path.split(separator: "/").map(String.init)
+            for i in 0..<max(parts.count - 1, 0) {
+                let at = parts[...i].joined(separator: "/")
+                if fm.fileExists(atPath: game.gameFolder.appendingPathComponent(at).path) { continue }
+                if let first = spelled[at.lowercased()] { parts[i] = first } else { spelled[at.lowercased()] = parts[i] }
+            }
+            return parts.joined(separator: "/")
+        }
         for (relative, inside) in list where manifest.files[relative.lowercased()] == nil {
-            let actual = ModPath.existing(relative, under: game.gameFolder)
+            let actual = oneFolder(ModPath.existing(relative, under: game.gameFolder))
             let current = game.gameFolder.appendingPathComponent(actual)
             let backup = fm.fileExists(atPath: current.path) ? UUID().uuidString + "-" + current.lastPathComponent : nil
             manifest.files[relative.lowercased()] = ModDeployedFile(path: actual, backup: backup, owners: [id], sources: [id: inside])
@@ -1003,7 +1058,7 @@ final class ModStore {
     /// The mod's files: (relative to the game's folder, inside its content).
     func files(of mod: ModRecord) throws -> [(String, String)] {
         let content = contentURL(mod)
-        let list = try ModPath.files(in: content).filter { !$0.lowercased().hasPrefix("fomod/") }
+        let list = try ModPath.files(in: content).filter { !$0.lowercased().hasPrefix("fomod/") && !ModLayout.isMacExtra(String($0.prefix { $0 != "/" })) }
         return list.map { (mod.target.isEmpty ? $0 : mod.target + "/" + $0, $0) }
     }
 
@@ -1113,6 +1168,8 @@ final class ModStore {
                 if originalInPlace(state) { manifest.files[key] = nil; continue }
                 if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
                 if let backup = state.backup {
+                    // The folder it was in can be gone (a game update, deleted by hand): without it the mod could never go off (hunt2-files-back).
+                    if ModFolderBack.on, fm.fileExists(atPath: game.gameFolder.path) { try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true) }
                     try fm.moveItem(at: backups.appendingPathComponent(backup), to: target)
                 }
                 manifest.files[key] = nil
@@ -1158,25 +1215,41 @@ final class ModStore {
             .sorted().map { "users/" + $0 }
     }
 
+    /// (hunt-mods-files) A list or .ini as Windows programs write it: not UTF-8 when a name has an accent.
+    private static func readText(_ url: URL) -> (text: String, encoding: String.Encoding)? {
+        if let text = try? String(contentsOf: url, encoding: .utf8) { return (text, .utf8) }
+        guard ModFilesFix.on, let data = try? Data(contentsOf: url) else { return nil }
+        for encoding in [String.Encoding.windowsCP1252, .isoLatin1] {
+            if let text = String(data: data, encoding: encoding), text.data(using: encoding) == data { return (text, encoding) }
+        }
+        return nil
+    }
+    private static func write(_ text: String, to url: URL, _ encoding: String.Encoding) throws {
+        try (text.data(using: encoding) ?? Data(text.utf8)).write(to: url, options: .atomic)
+    }
+
     private func updatePlugins(_ mod: ModRecord, on: Bool) throws {
         guard let bethesda = game.bethesda, !mod.plugins.isEmpty else { return }
+        // (hunt-mods-files) A plugin another mod that is on has too (an update beside the old one) stays in the list.
+        let kept = on || !ModFilesFix.on ? [] : manifest.mods.filter { $0.enabled && $0.id != mod.id }.flatMap(\.plugins).map { $0.lowercased() }
+        let names = mod.plugins.filter { !kept.contains($0.lowercased()) }
         let fm = FileManager.default
         for user in users {
             let relative = user + "/AppData/Local/" + bethesda.folder + "/plugins.txt"
             let url = game.drive.appendingPathComponent(ModPath.existing(relative, under: game.drive))
-            let old = try? String(contentsOf: url, encoding: .utf8)
+            let read = Self.readText(url), old = read?.text, encoding = read?.encoding ?? .utf8
             if on {
                 if old == nil { manifest.madePluginLists.append(relative) }
                 try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try PluginsTxt.adding(mod.plugins, to: old, game: bethesda).write(to: url, atomically: true, encoding: .utf8)
+                try Self.write(PluginsTxt.adding(names, to: old, game: bethesda), to: url, encoding)
             } else if let old {
-                let text = PluginsTxt.removing(mod.plugins, from: old, game: bethesda)
+                let text = PluginsTxt.removing(names, from: old, game: bethesda)
                 let lines = text.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.hasPrefix("#") }
                 if manifest.madePluginLists.contains(relative), lines.isEmpty || lines == [bethesda.master] {
                     try fm.removeItem(at: url)
                     manifest.madePluginLists.removeAll { $0 == relative }
                 } else {
-                    try text.write(to: url, atomically: true, encoding: .utf8)
+                    try Self.write(text, to: url, encoding)
                 }
             }
         }
@@ -1191,7 +1264,7 @@ final class ModStore {
             let url = game.drive.appendingPathComponent(ModPath.existing(relative, under: game.drive))
             guard let data = try? Data(contentsOf: url) else { continue }
             found = true
-            let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+            let read = Self.readText(url), text = read?.text ?? String(decoding: data, as: UTF8.self)
             var edited = IniEdit.setting(text, section: "Archive", key: "bInvalidateOlderFiles", value: "1")
             edited = IniEdit.setting(edited, section: "Archive", key: "SInvalidationFile", value: "")
             guard edited != text else { continue }
@@ -1203,9 +1276,32 @@ final class ModStore {
                 }
                 manifest.iniBackups.append(relative)
             }
-            try edited.write(to: url, atomically: true, encoding: .utf8)
+            try Self.write(edited, to: url, read?.encoding ?? .utf8)
         }
         if !found { notes.append("ini-missing") }
+    }
+
+    /// (hunt-mods-files) The lines the mods that are on load through, put back when something else wrote the game's
+    /// config anew (Reset to Recommended, a shared setup). True when one was missing.
+    func restoreConfig() -> Bool {
+        guard ModFilesFix.on else { return false }
+        let on = manifest.mods.filter(\.enabled)
+        let old = game.readConfig()
+        var text = old
+        if on.contains(where: \.bepinex) {
+            let result = ModConfigLines.adding(text)
+            if result.added { text = result.text; manifest.addedOverride = true }
+        }
+        for dll in Set(on.flatMap { $0.dlls ?? [] }).sorted() {
+            let result = ModConfigLines.adding(text, dll: dll)
+            guard result.added else { continue }
+            text = result.text
+            manifest.addedDLLs = Set((manifest.addedDLLs ?? []) + [dll]).sorted()
+        }
+        guard text != old else { return false }
+        game.writeConfig(text)
+        try? save()
+        return true
     }
 
     /// The BepInEx line is in the game's config while a BepInEx mod is on.

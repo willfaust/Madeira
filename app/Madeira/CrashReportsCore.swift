@@ -291,12 +291,14 @@ enum CrashReportsCore {
         private(set) var order: [String] = []
         private(set) var found: [String: ErrorItem] = [:]
         private(set) var kept: [String] = []
+        /// Applied to a long line first; CrashReports.swift sets it (hunt2-report-files).
+        var clean: (String) -> String = { $0 }
 
         mutating func see(_ line: String) {
             guard let (level, message) = CrashReportsCore.parse(line) else { return }
             let isError = level == "ERR"
             guard isError || CrashReportsCore.trailTags.contains(where: { message.contains($0) }) else { return }
-            kept.append(line.count > 600 ? String(line.prefix(600)) + "…" : line)
+            kept.append(line.count > 600 ? String(clean(line).prefix(600)) + "…" : line)
             if kept.count > CrashReportsCore.tailLines * 2 { kept.removeFirst(kept.count - CrashReportsCore.tailLines) }
             // Its own lines are never an error to send, or one failed send would report the next.
             guard isError, !message.hasPrefix("[crash-reports]") else { return }
@@ -306,7 +308,7 @@ enum CrashReportsCore {
                 found[key] = item
             } else if order.count < 200 {
                 order.append(key)
-                found[key] = ErrorItem(text: message.count > 400 ? String(message.prefix(400)) + "…" : message, count: 1)
+                found[key] = ErrorItem(text: message.count > 400 ? String(clean(message).prefix(400)) + "…" : message, count: 1)
             }
         }
 

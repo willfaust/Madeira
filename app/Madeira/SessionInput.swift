@@ -2,6 +2,45 @@
 // Wine Linux engine, written by @twentyrru (github.com/User-8753102/madeira-linux). See THIRD-PARTY-NOTICES.md.
 import Foundation
 
+/// (hunt-session-keys) The key bar and the keyboard row's combinations go where every other key goes, so they also reach
+/// a game on the Wine Linux engine. Off: env.MADEIRA_HUNT_SESSION_KEYS = 0.
+enum HuntSessionKeys {
+    nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT_SESSION_KEYS") }
+    static func post(_ vk: Int32, _ down: Int32) {
+        if on { SessionInput.key(vk, down) } else { winios_post_key(vk, down) }
+    }
+}
+
+/// (hunt2-linux-keys) On the Wine Linux engine a held key stays down when another key is pressed, and the number pad, Caps Lock,
+/// Print Screen, Scroll Lock, Pause and Num Lock reach the game. Off: env.MADEIRA_HUNT2_LINUX_KEYS = 0.
+enum Hunt2LinuxKeys {
+    nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT2_LINUX_KEYS") }
+}
+
+/// (hunt2-shared-holds) Two controls on one key or mouse button (a fire button for each thumb, a stick and a D-pad on the
+/// arrows): it goes up when the last of them lets go, not the first. Off: env.MADEIRA_HUNT2_SHARED_HOLDS = 0.
+enum SharedHolds {
+    nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT2_SHARED_HOLDS") }
+    private static let lock = NSLock()
+    /// Who holds each input now: a virtual key, or 0x10000 + a mouse button's down flag.
+    nonisolated(unsafe) private static var owners: [Int32: Set<String>] = [:]
+    /// Whether this press or release goes to the game.
+    private static func passes(_ input: Int32, _ down: Bool, _ owner: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if down { owners[input, default: []].insert(owner) } else { owners[input]?.remove(owner) }
+        return down || !on || owners[input]?.isEmpty ?? true
+    }
+    static func key(_ vk: Int32, _ down: Bool, by owner: String) {
+        if passes(vk, down, owner) { SessionInput.key(vk, down ? 1 : 0) }
+    }
+    /// `flag`: MOUSEEVENTF's button down flag, or the up flag, which is twice that.
+    static func button(_ flag: UInt32, _ down: Bool, by owner: String) {
+        if passes(0x10000 + Int32(down ? flag : flag / 2), down, owner) { SessionInput.pointer(0, 0, flag, 0) }
+    }
+    /// A new session starts with nothing held.
+    static func reset() { lock.lock(); owners.removeAll(); lock.unlock() }
+}
+
 /// All native calls remain the fallback. Only an explicitly installed Linux
 /// session redirects input; the pad sampler and mouse queue may call off-main.
 enum SessionInput {

@@ -16,7 +16,7 @@ struct WCPSection: View {
             Section {
                 ForEach(packages, id: \.name) { p in
                     let key = WCPStore.key(forType: p.meta.type)
-                    let using = config.contains("\(key) = \(p.name)")
+                    let using = WCPStore.uses(config, key: key, name: p.name)
                     VStack(alignment: .leading, spacing: 6) {
                         Text(verbatim: "\(p.meta.type.uppercased()) \(p.meta.versionName)").font(.headline)
                         HStack {
@@ -62,7 +62,7 @@ struct WCPSection: View {
     private func remove(_ p: WCPStore.Installed) {
         // This game's line goes too; another game that names the package falls back to the bundle's DLLs (logged).
         let key = WCPStore.key(forType: p.meta.type)
-        if game.readConfig().contains("\(key) = \(p.name)") { game.writeConfig(WCPStore.setLine(game.readConfig(), key: key, to: nil)) }
+        if WCPStore.uses(game.readConfig(), key: key, name: p.name) { game.writeConfig(WCPStore.setLine(game.readConfig(), key: key, to: nil)) }
         WCPStore.remove(p.name)
         packages = WCPStore.installed(); config = game.readConfig()
     }

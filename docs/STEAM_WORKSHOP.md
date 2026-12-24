@@ -48,7 +48,9 @@ downloads, and Download continues them afterwards from the finished chunks.
   `GetDetails` for installed items that are no longer subscribed, `Subscribe`
   and `Unsubscribe` on the subscription list with `notify_client`.
 - **An item's files**: a current item is one manifest (`hcontent_file`) of the
-  game's own Workshop depot, whose depot ID is the App ID. The depot key, the
+  game's own Workshop depot, whose depot ID is the App ID unless the game's
+  product info names another (`depots.workshopdepot`; off
+  `env.MADEIRA_STEAM_WORKSHOP_DEPOT = 0`). The depot key, the
   manifest request code, the content servers and the chunk download, check and
   resume are the game downloads' own (`docs/STEAM_LIBRARY.md`); the journal is
   `steamapps/workshop/downloads/madeira/<app>_<item>`. An older item is one

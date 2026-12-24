@@ -51,6 +51,8 @@ extern ULONG_PTR ios_wow_base_for_peb( void *peb_id );
  * reserves before its PEB exists).  0 when the caller is not in a WoW
  * process, which makes this the per-process "is this a WoW process" test. */
 extern ULONG_PTR ios_wow_base(void);
+/* madeira [short-map-fex-arena]: the FEX arena for the WoW64 emulator (virtual_ios.c). */
+extern void ios_fex_arena_for_wow( ULONG_PTR *range );
 
 /* Published by the app before __wine_main: nonzero when this session's MAIN
  * image is 32-bit.  virtual_init then arms the session and reserves the main

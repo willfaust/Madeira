@@ -40,6 +40,7 @@ struct get_current_padding_params { stream_handle stream; HRESULT result; UINT32
 struct get_position_params { stream_handle stream; BOOL device; HRESULT result; UINT64 *pos; UINT64 *qpctime; };
 static uint64_t fake_now;                       /* ns */
 static uint64_t mach_absolute_time(void) { return fake_now; }
+static uint64_t mach_continuous_time(void) { return fake_now; }
 static uint64_t mach_to_ns(uint64_t m) { return m; }
 """ + guard + switch + stream + r"""
 static int fake_live; static uint64_t fake_elapsed;

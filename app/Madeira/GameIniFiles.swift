@@ -17,6 +17,9 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// (hunt-game-options) On by default; the two pages set it when they open. Off: env.MADEIRA_HUNT_GAME_OPTIONS = 0.
+enum GameOptionsFix { static var on = true }
+
 /// An .ini or .cfg file's text, its settings found by line. Setting a value
 /// rewrites that value only; every other byte stays as it was. A .cfg file
 /// (`cfgLines`) can also have Source and id Tech lines: `name value`,
@@ -40,6 +43,8 @@ struct IniDocument: Equatable {
     let endsWithNewline: Bool
     let cfgLines: Bool
     let xml: Bool
+    /// (hunt-game-options) `name value` lines whose value was deleted: they hold "" until a new value is typed.
+    private var emptied: Set<Int> = []
 
     init(text: String, cfgLines: Bool = false, xml: Bool = false) {
         self.cfgLines = cfgLines
@@ -239,6 +244,15 @@ struct IniDocument: Equatable {
         guard let i = settings.firstIndex(where: { $0.line == line }),
               let parts = xml ? Self.splitXML(lines[line]) : Self.split(lines[line], cfgLines: cfgLines) else { return }
         var raw = lines[line]
+        // (hunt-game-options) `fps_max 300` with its value deleted: a bare name is no setting, so the next key typed was lost.
+        if GameOptionsFix.on, !xml, parts.spaced, !parts.quoted || emptied.contains(line) {
+            let whole = parts.quoted ? raw.index(before: parts.range.lowerBound)..<raw.index(after: parts.range.upperBound) : parts.range
+            raw.replaceSubrange(whole, with: value.isEmpty || value.contains(" ") ? "\"" + value + "\"" : value)
+            if value.isEmpty { emptied.insert(line) } else if !value.contains(" ") { emptied.remove(line) }
+            lines[line] = raw
+            settings[i].value = value
+            return
+        }
         let written = xml ? Self.xmlEscape(value) : parts.spaced && !parts.quoted && value.contains(" ") ? "\"" + value + "\"" : value
         raw.replaceSubrange(parts.range, with: written)
         if value.isEmpty && !parts.quoted && !xml {
@@ -673,7 +687,8 @@ enum GameConfigFolders {
     /// Copies `source` into `folder` (under drive_c, made if missing). A file with
     /// the same name there (any case) is renamed NAME.before-import first, and the
     /// copy takes its spelling. Returns the copy's path and the backup's, under drive_c.
-    static func importFile(_ source: URL, into folder: String, drive: URL) throws -> (file: String, backup: String?) {
+    /// `putBack` (hunt2-files-back): the renamed file gets its name back when the copy fails.
+    static func importFile(_ source: URL, into folder: String, drive: URL, putBack: Bool = true) throws -> (file: String, backup: String?) {
         let fm = FileManager.default
         let data = try Data(contentsOf: source)
         let dir = drive.appendingPathComponent(folder, isDirectory: true)
@@ -687,7 +702,11 @@ enum GameConfigFolders {
             backup = folder + "/" + kept
             name = existing
         }
-        try data.write(to: dir.appendingPathComponent(name), options: .atomic)
+        do { try data.write(to: dir.appendingPathComponent(name), options: .atomic) } catch {
+            // Nothing was imported (a full drive): the game's own file goes back under its name (hunt2-files-back).
+            if let backup, putBack { try? fm.moveItem(at: drive.appendingPathComponent(backup), to: dir.appendingPathComponent(name)) }
+            throw error
+        }
         return (folder + "/" + name, backup)
     }
 }
@@ -901,7 +920,8 @@ struct IniFileImport: View {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         do {
-            let done = try GameConfigFolders.importFile(source, into: folder, drive: LibraryModel.drive)
+            let done = try GameConfigFolders.importFile(source, into: folder, drive: LibraryModel.drive,
+                                                         putBack: MadeiraConfig.flag("MADEIRA_HUNT2_FILES_BACK"))   // (hunt2-files-back)
             LogStore.shared.log("[ini-editor] imported \(done.file)" + (done.backup.map { ", kept the old one as \($0)" } ?? ""))
             imported(done.file)
             dismiss()
@@ -1136,6 +1156,7 @@ struct IniFileEditor: View {
     /// (ini-editor-async, the maintainer Nov 8: tapping a file froze the screen) Reads and parses in the
     /// background; the page shows a spinner meanwhile and the log says how long each step took.
     private func load() async {
+        GameOptionsFix.on = MadeiraConfig.flag("MADEIRA_HUNT_GAME_OPTIONS")   // (hunt-game-options)
         let url = url, file = file
         // MADEIRA_INI_UTF16=0: open UTF-16 .ini files the old way (as Latin-1), off switch for [ini-utf16]
         let iniUTF16 = MadeiraConfig.flag("MADEIRA_INI_UTF16", fallback: true)

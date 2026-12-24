@@ -1,0 +1,255 @@
+diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
+index 1fde94f0..12e0a965 100644
+--- a/FEXCore/Source/Interface/Context/Context.h
++++ b/FEXCore/Source/Interface/Context/Context.h
+@@ -150,6 +150,7 @@ public:
+ 
+   bool IsAddressInCurrentBlock(FEXCore::Core::InternalThreadState* Thread, uint64_t Address, uint64_t Size) override;
+   bool IsCurrentBlockSingleInst(FEXCore::Core::InternalThreadState* Thread) override;
++  bool MustFinishBlockAfterSMC(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPC, uint64_t GuestFaultAddress) override;
+   uint64_t GetGuestBlockEntry(FEXCore::Core::InternalThreadState* Thread) override;
+ 
+   uint64_t RestoreRIPFromHostPC(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPC) override;
+diff --git a/FEXCore/Source/Interface/Core/CPUBackend.h b/FEXCore/Source/Interface/Core/CPUBackend.h
+index 67340042..be87df59 100644
+--- a/FEXCore/Source/Interface/Core/CPUBackend.h
++++ b/FEXCore/Source/Interface/Core/CPUBackend.h
+@@ -105,7 +105,11 @@ namespace CPU {
+       // If this block represents a single guest instruction.
+       bool SingleInst;
+ 
+-      uint8_t _Pad[3];
++      // MADEIRA fex-smc-late-state: some guest instruction in this block starts with x87, MMX or upper AVX values that are
++      // only in host registers. One bit per RIP entry, set for those instructions, follows the RIP entries.
++      bool HasLateState;
++
++      uint8_t _Pad[2];
+     };
+ 
+     /**
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 44b675a8..8437e634 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -267,6 +267,46 @@ bool ContextImpl::IsCurrentBlockSingleInst(FEXCore::Core::InternalThreadState* T
+   return InlineTail && InlineTail->SingleInst;
+ }
+ 
++// MADEIRA fex-smc-late-state: a write to a page that also holds the running block's code is trapped. The handler then
++// rebuilds the guest state from the context and runs the instruction again on its own, so that a change to the block itself
++// takes effect. But x87 values, MMX values and the upper AVX halves stay in host registers until the end of the block, so
++// the restart lost them: `fld; mov [next to the code], eax; fstp` stored garbage. When such values exist at this
++// instruction and the write is not to the block's own bytes, true: let the block run on, as for a write to any other code.
++// Off: MADEIRA_FEX_SMC_LATE_STATE=0.
++bool ContextImpl::MustFinishBlockAfterSMC(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPC, uint64_t GuestFaultAddress) {
++  static const bool Enabled = [] {
++    const char* Env = getenv("MADEIRA_FEX_SMC_LATE_STATE");
++    return !(Env && Env[0] == '0' && Env[1] == '\0');
++  }();
++
++  const uint64_t BlockBegin = Thread->CurrentFrame->State.InlineJITBlockHeader;
++  auto [InlineHeader, InlineTail] = GetFrameBlockInfo(Thread->CurrentFrame);
++  if (!Enabled || !InlineTail || !InlineTail->HasLateState || HostPC < BlockBegin || HostPC >= BlockBegin + InlineTail->Size) {
++    return false;
++  }
++
++  // A store of the JIT is at most 32 bytes.
++  if (IsAddressInCurrentBlock(Thread, GuestFaultAddress, 32)) {
++    return false;
++  }
++
++  auto RIPEntry = reinterpret_cast<const uint8_t*>(BlockBegin + InlineHeader->OffsetToBlockTail + InlineTail->OffsetToRIPEntries);
++  uint64_t StartingHostPC = BlockBegin;
++  std::optional<uint32_t> Current;
++  bool Passed = false;
++  for (uint32_t i = 0; i < InlineTail->NumberOfRIPEntries; ++i) {
++    auto Offset = FEXCore::Utils::vl64pair::Decode(RIPEntry);
++    RIPEntry += Offset.Size;
++    if (!Passed && HostPC >= StartingHostPC + Offset.IntegerARMPC) {
++      StartingHostPC += Offset.IntegerARMPC;
++      Current = i;
++    } else {
++      Passed = true; // keep walking: the bits follow the last entry
++    }
++  }
++  return Current && (RIPEntry[*Current / 8] >> (*Current % 8)) & 1;
++}
++
+ uint64_t ContextImpl::GetGuestBlockEntry(FEXCore::Core::InternalThreadState* Thread) {
+   auto [_, InlineTail] = GetFrameBlockInfo(Thread->CurrentFrame);
+   return InlineTail ? InlineTail->RIP : 0;
+@@ -1425,7 +1465,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+ 
+         if (ExtendedDebugInfo || Thread->OpDispatcher->CanHaveSideEffects(TableInfo, DecodedInfo) ||
+             MadeiraMoffsRip(TableInfo)) { // fex-moffs-rip: MADEIRA_FEX_MOFFS_RIP=1
+-          Thread->OpDispatcher->_GuestOpcode(InstAddress - GuestRIP);
++          Thread->OpDispatcher->_GuestOpcode(InstAddress - GuestRIP, Thread->OpDispatcher->HasLateState());
+         }
+ 
+         // madeira [jit-inval]: an instruction that failed to decode (NoExec/partial, InstSize 0, no TableInfo)
+diff --git a/FEXCore/Source/Interface/Core/JIT/DebugData.h b/FEXCore/Source/Interface/Core/JIT/DebugData.h
+index ffbd9f76..6e011b00 100644
+--- a/FEXCore/Source/Interface/Core/JIT/DebugData.h
++++ b/FEXCore/Source/Interface/Core/JIT/DebugData.h
+@@ -19,6 +19,7 @@ struct DebugDataSubblock {
+ struct DebugDataGuestOpcode {
+   uint64_t GuestEntryOffset;
+   ptrdiff_t HostEntryOffset;
++  bool LateState {}; // MADEIRA fex-smc-late-state: see JITCodeTail::HasLateState
+ };
+ 
+ /**
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index f820e92f..7015d8b0 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -1409,6 +1409,16 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCodeImpl(uint64_t Entry, uint64_t
+ 
+       CurrentPCOffset = GuestOpcode.HostEntryOffset;
+       CurrentRIPOffset = GuestOpcode.GuestEntryOffset;
++      JITBlockTail.HasLateState |= GuestOpcode.LateState;
++    }
++
++    if (JITBlockTail.HasLateState) {
++      const size_t Bytes = (DebugData->GuestOpcodes.size() + 7) / 8;
++      memset(JITRIPEntriesLocation, 0, Bytes);
++      for (size_t i = 0; i < DebugData->GuestOpcodes.size(); i++) {
++        JITRIPEntriesLocation[i / 8] |= uint8_t(DebugData->GuestOpcodes[i].LateState) << (i % 8);
++      }
++      JITRIPEntriesLocation += Bytes;
+     }
+   }
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
+index 5e4e37f0..318dc20d 100644
+--- a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
+@@ -47,7 +47,7 @@ DEF_OP(WFET) {
+ DEF_OP(GuestOpcode) {
+   auto Op = IROp->C<IR::IROp_GuestOpcode>();
+   // metadata
+-  DebugData->GuestOpcodes.push_back({Op->GuestEntryOffset, GetCursorAddress<uint8_t*>() - CodeData.BlockBegin});
++  DebugData->GuestOpcodes.push_back({Op->GuestEntryOffset, GetCursorAddress<uint8_t*>() - CodeData.BlockBegin, Op->LateState});
+ }
+ 
+ DEF_OP(Fence) {
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index c38d02c9..534b4157 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -1368,6 +1368,13 @@ public:
+     RegCache.Partial &= ~Mask;
+   }
+ 
++  // MADEIRA fex-smc-late-state: MMX registers or upper AVX halves written in this block and not yet stored to the context.
++  // The x87 stack is tracked by its own pass.
++  bool HasLateState() const {
++    const uint64_t MMMask = ((1ull << (MM7Index - MM0Index + 1)) - 1) << MM0Index;
++    return (RegCache.Written & (MMMask | (~0ull << AVXHigh0Index))) != 0;
++  }
++
+   IR::OpSize GetGPROpSize() const {
+     return Is64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit;
+   }
+diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
+index a51e94db..10c76b1f 100644
+--- a/FEXCore/Source/Interface/IR/IR.json
++++ b/FEXCore/Source/Interface/IR/IR.json
+@@ -190,8 +190,9 @@
+         "JITDispatchOverride": "NoOp"
+       },
+ 
+-      "GuestOpcode u32:$GuestEntryOffset": {
+-        "Desc": ["Marks the beginning of a guest opcode"],
++      "GuestOpcode u32:$GuestEntryOffset, i1:$LateState{false}": {
++        "Desc": ["Marks the beginning of a guest opcode",
++                 "LateState: some guest state (x87, MMX, upper AVX halves) is only in host registers here, not in the context"],
+         "HasSideEffects": true
+       },
+ 
+diff --git a/FEXCore/Source/Interface/IR/Passes/x87StackOptimizationPass.cpp b/FEXCore/Source/Interface/IR/Passes/x87StackOptimizationPass.cpp
+index 3cb1b2ef..3a8fe834 100644
+--- a/FEXCore/Source/Interface/IR/Passes/x87StackOptimizationPass.cpp
++++ b/FEXCore/Source/Interface/IR/Passes/x87StackOptimizationPass.cpp
+@@ -323,6 +323,14 @@ private:
+   // If slow path is true, then StackData is always empty.
+   FixedSizeStack<StackMemberInfo> StackData;
+ 
++  // MADEIRA fex-smc-late-state: is part of the x87 state not in the context at this point?
++  bool HasLateState() const {
++    if (SlowPath) {
++      return FlushTopPending || FlushValidPending || std::ranges::any_of(FlushValuesPending, [](bool V) { return V; });
++    }
++    return StackData.TopOffset != 0 || StackData.getValidMask() || StackData.getInvalidMask();
++  }
++
+   void InvalidateCaches();
+   void InvalidateCachedRegs();
+ 
+@@ -768,6 +776,10 @@ void X87StackOptimization::Run(IREmitter* Emit) {
+ 
+     IREmit->SetCurrentCodeBlock(BlockNode);
+     for (auto [CodeNode, IROp] : CurrentIR.GetCode(BlockNode)) {
++      if (IROp->Op == OP_GUESTOPCODE && HasLateState()) {
++        // MADEIRA fex-smc-late-state
++        CurrentIR.GetOp<IROp_Header>(CodeNode)->CW<IROp_GuestOpcode>()->LateState = true;
++      }
+       if (!LoweredX87(IROp->Op)) {
+         continue;
+       }
+diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
+index d8f7d47b..7fb14a5c 100644
+--- a/FEXCore/include/FEXCore/Core/Context.h
++++ b/FEXCore/include/FEXCore/Core/Context.h
+@@ -81,6 +81,9 @@ public:
+ 
+   FEX_DEFAULT_VISIBILITY virtual bool IsAddressInCurrentBlock(FEXCore::Core::InternalThreadState* Thread, uint64_t Address, uint64_t Size) = 0;
+   FEX_DEFAULT_VISIBILITY virtual bool IsCurrentBlockSingleInst(FEXCore::Core::InternalThreadState* Thread) = 0;
++  // MADEIRA fex-smc-late-state: see ContextImpl::MustFinishBlockAfterSMC.
++  FEX_DEFAULT_VISIBILITY virtual bool
++  MustFinishBlockAfterSMC(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPC, uint64_t GuestFaultAddress) = 0;
+   FEX_DEFAULT_VISIBILITY virtual uint64_t GetGuestBlockEntry(FEXCore::Core::InternalThreadState* Thread) = 0;
+ 
+   ///< State reconstruction helpers
+diff --git a/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp b/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp
+index 94bdd378..ec74c26e 100644
+--- a/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp
++++ b/Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp
+@@ -118,7 +118,8 @@ bool SyscallHandler::HandleSegfault(FEXCore::Core::InternalThreadState* Thread,
+ 
+     auto CTX = Thread->CTX;
+     if (CTX->IsAddressInCodeBuffer(Thread, ArchHelpers::Context::GetPc(ucontext)) && !CTX->IsCurrentBlockSingleInst(Thread) &&
+-        CTX->IsAddressInCurrentBlock(Thread, FaultAddress & FEXCore::Utils::FEX_PAGE_MASK, FEXCore::Utils::FEX_PAGE_SIZE)) {
++        CTX->IsAddressInCurrentBlock(Thread, FaultAddress & FEXCore::Utils::FEX_PAGE_MASK, FEXCore::Utils::FEX_PAGE_SIZE) &&
++        !CTX->MustFinishBlockAfterSMC(Thread, ArchHelpers::Context::GetPc(ucontext), FaultAddress)) {
+       // If we are not in a single-instruction block, and the SMC write address could intersect with the current block,
+       // reconstruct the context and repeat the faulting instruction as a single-instruction block so any SMC it performs
+       // is immediately picked up.
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 010ec10e..e0a7754d 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -2793,7 +2793,8 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
+       // MADEIRA: a hot page was not invalidated, and the blocks compiled from it check their own code, so
+       // its writes never need the inline single step.
+       if (!SmcHotPage && CTX->IsAddressInCodeBuffer(Thread, NativeContext->Pc) && !CTX->IsCurrentBlockSingleInst(CPUArea.ThreadState()) &&
+-          CTX->IsAddressInCurrentBlock(Thread, FaultAddress & ~(IosSmcTrapPageSize - 1), IosSmcTrapPageSize)) {
++          CTX->IsAddressInCurrentBlock(Thread, FaultAddress & ~(IosSmcTrapPageSize - 1), IosSmcTrapPageSize) &&
++          !CTX->MustFinishBlockAfterSMC(Thread, NativeContext->Pc, FaultAddress)) {
+         // If we are not patching ourself (single inst block case) and potentially patching the current block, this is inline SMC. Reconstruct the current context (before the SMC write) then single step the write to reduce it to regular SMC.
+         Exception::ReconstructThreadState(Thread, *NativeContext);
+         // MADEIRA: one line per fault flooded the log (a data write next to its code faults thousands of
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index a42a08b6..2a74b47c 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -2337,7 +2337,8 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
+         // needs the fault address in the guest namespace - unlike everything else on this path.
+         const auto GuestFaultAddress = GuestWindow::ToGuestIfInWindow(FaultAddress);
+         if (CTX->IsAddressInCodeBuffer(Thread, Context->Pc) && !CTX->IsCurrentBlockSingleInst(Thread) &&
+-            CTX->IsAddressInCurrentBlock(Thread, GuestFaultAddress & ~(IosSmcTrapPageSize - 1), IosSmcTrapPageSize)) {
++            CTX->IsAddressInCurrentBlock(Thread, GuestFaultAddress & ~(IosSmcTrapPageSize - 1), IosSmcTrapPageSize) &&
++            !CTX->MustFinishBlockAfterSMC(Thread, Context->Pc, GuestFaultAddress)) {
+           Context::ReconstructThreadState(TLS, Context);
+           LogMan::Msg::DFmt("Handled inline self-modifying code: pc: {:X} rip: {:X} fault: {:X}", Context->Pc,
+                             Thread->CurrentFrame->State.rip, FaultAddress);

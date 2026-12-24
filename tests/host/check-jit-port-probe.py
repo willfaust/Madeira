@@ -17,7 +17,7 @@ hf = setup[setup.index("private func helperFailure("):]
 hf = hf[:hf.index("    func resetDDI")]
 ok("problem == .vpn, loopbackAnswered != false" in hf and "LoopbackProbe.check(timeout: 0.4).reachable" in hf and 'MadeiraConfig.flag("MADEIRA_JIT_PORT_PROBE")' in hf and "LoopbackProbe.vpnInterfaceUp" in hf,
    "asked only when the helper failed as a connection problem, lockdownd answered and the VPN is up, and the switch is on")
-ok("timeout: 0.4, port: Self.jitPort" in hf and "private static let jitPort: UInt16 = 49152" in setup, "a 0.4 s probe of port 49152")
+ok("timeout: 0.4, port: jitPort" in hf and "HuntJITSetup.on ? helperPort : Self.jitPort" in hf and "private static let jitPort: UInt16 = 49152" in setup, "a 0.4 s probe of the port the helper was sent to (49152 unless the lookup found another)")
 ok("[jit-port-probe]" in hf and "problem = probe.reachable ? nil : .device" in hf, "logged; no answer means .device, an answer shows the helper's own words (never .vpn)")
 ok(setup.count("helperFailure(response.message)") == 2, "still exactly two helperFailure(response.message) call sites")
 enum = setup[setup.index("enum ConnectionProblem"):setup.index("var message: String")]

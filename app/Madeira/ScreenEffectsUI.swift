@@ -12,6 +12,12 @@ import UniformTypeIdentifiers
 extension ScreenEffects {
     /// The app-wide switch, for the rows.
     static var enabled: Bool { MadeiraConfig.flag("MADEIRA_SCREEN_FX") }
+    /// (hunt-screen-effects) env.MADEIRA_HUNT_SCREEN_EFFECTS = 0: "Off" and a color table added again as before.
+    static var huntFixes: Bool { MadeiraConfig.flag("MADEIRA_HUNT_SCREEN_EFFECTS") }
+    /// (hunt-screen-effects) What a game without a line of its own uses: madeira.cfg's effects.
+    static var appWide: String? { huntFixes ? MadeiraConfig.get(key) : nil }
+    /// (hunt-screen-effects) The line to keep: "Off" needs one of its own where madeira.cfg turns effects on for every game.
+    static func kept(_ c: Config) -> String? { c.text ?? (Config(appWide).isOn ? Look.off.rawValue : nil) }
 
     /// The effects the running game started with or was given since; what the Session menu shows.
     private(set) static var current: String?
@@ -32,6 +38,7 @@ extension ScreenEffects {
         let name = tableName(for: source.lastPathComponent)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try data.write(to: folder.appendingPathComponent(name), options: .atomic)
+        if huntFixes { rewritten = name }   // (hunt-screen-effects) the file behind the name in use may have changed
         return name
     }
     static func deleteTable(_ name: String) {
@@ -56,6 +63,7 @@ extension ScreenEffects {
     private static let loads = DispatchQueue(label: "madeira.screen-fx", qos: .userInitiated)
     private static var wanted = ""        // on `loads`: the table the last apply asked for
     private static var loadedTable = ""   // main thread
+    private static var rewritten = ""     // main thread, (hunt-screen-effects): a table file written since it was last loaded
 
     /// Main thread. The numbers count at once; a color table is read off the main thread and follows.
     static func apply(_ config: Config) {
@@ -72,7 +80,8 @@ extension ScreenEffects {
         p.lut_strength = Float(config.tableStrength) / 100
         p.fxaa = config.fxaa ? 1 : 0
         madeira_sfx_set_params(&p)
-        guard config.table != loadedTable else { return }
+        guard config.table != loadedTable || (!config.table.isEmpty && config.table == rewritten) else { return }
+        rewritten = ""
         loadedTable = config.table
         let name = config.table, file = folder.appendingPathComponent(name)
         loads.sync { wanted = name }
@@ -105,11 +114,11 @@ struct ScreenEffectsRows: View {
 
     @State private var stored = 0   // drawn again after a change that `text` does not show
 
-    private var config: ScreenEffects.Config { draft ?? ScreenEffects.Config(live && stored >= 0 ? ScreenEffects.current : text) }
+    private var config: ScreenEffects.Config { draft ?? ScreenEffects.Config(live && stored >= 0 ? ScreenEffects.current : text ?? ScreenEffects.appWide) }
     private func store(_ c: ScreenEffects.Config) {
         draft = nil; stored += 1
         if live { ScreenEffects.apply(c) }
-        commit(c.text)
+        commit(ScreenEffects.kept(c))
     }
 
     var body: some View {

@@ -42,7 +42,8 @@ enum EpicDownloadError: LocalizedError {
 ///   that later files need again stays in memory up to `memoryBudget`, and on disk
 ///   beyond it, until its last use.
 /// - Each file is written to a temporary name, checked against its SHA-1 and only
-///   then renamed into place, so an interrupted update leaves the old file.
+///   then renamed into place, so an interrupted update leaves the old file. A big
+///   file's temporary file stays when the download stops, and Resume goes on from it.
 /// - Paths stay inside the install folder; directory names are matched without
 ///   case, as Windows does.
 final class EpicDownloader: @unchecked Sendable {
@@ -51,6 +52,10 @@ final class EpicDownloader: @unchecked Sendable {
     var attempts = 6
     /// Pause between retries of one chunk, doubled per attempt (tests set 0).
     var retryDelay: Double = 0.25
+    /// (epic-download-safe) EpicLibrary.downloadSafe.
+    var safe = true
+    /// A file this big keeps what has arrived when its download stops (tests set less).
+    var resumeBytes: Int64 = 32 << 20
 
     private let http: URLSession
 
@@ -129,12 +134,28 @@ final class EpicDownloader: @unchecked Sendable {
             }
         }
 
+        // The start of a big file that an earlier try of this build left: its whole parts are kept.
+        var begun: [String: (parts: Int, bytes: Int64)] = [:]
+        if safe {
+            Self.removeParts(journal.strays, folder: folder)
+            for item in needed where item.file.size >= resumeBytes && journal.hasBegun(item.file) {
+                let temp = Self.temporary(for: try paths.create(item.parts))
+                guard let size = (try? fm.attributesOfItem(atPath: temp.path)[.size] as? NSNumber)?.int64Value else { continue }
+                var have: (parts: Int, bytes: Int64) = (0, 0)
+                for part in item.file.parts {
+                    guard have.bytes + Int64(part.size) <= size else { break }
+                    have = (have.parts + 1, have.bytes + Int64(part.size))
+                }
+                if have.parts > 0 { begun[item.file.name] = have }
+            }
+        }
+
         // Chunks the needed files use: their first-use order and use counts.
         var order: [EpicGUID] = []
         var position: [EpicGUID: Int] = [:]
         var uses: [EpicGUID: Int] = [:]
         for item in needed {
-            for part in item.file.parts {
+            for part in item.file.parts.dropFirst(begun[item.file.name]?.parts ?? 0) {
                 guard let info = manifest.chunks[part.guid], UInt64(part.offset) + UInt64(part.size) <= UInt64(info.windowSize) else {
                     throw EpicFormatError.unsupported("file part without its chunk")
                 }
@@ -144,18 +165,23 @@ final class EpicDownloader: @unchecked Sendable {
         }
 
         // Free space: what grows, plus room for the largest temporary file.
-        var growth: Int64 = 0, largest: Int64 = 0
+        var growth: Int64 = 0, largest: Int64 = 0, used: Int64 = 0, peak: Int64 = 0
         for item in needed {
             let old = paths.existing(item.parts).flatMap { (try? fm.attributesOfItem(atPath: $0.path)[.size] as? NSNumber)?.int64Value } ?? 0
             growth += max(0, item.file.size - old)
             largest = max(largest, item.file.size)
+            // With a file that is partly here already: file by file, what is taken at the most.
+            let have = begun[item.file.name]?.bytes ?? 0
+            peak = max(peak, used + item.file.size - have)
+            used += item.file.size - have - old
         }
+        let room = begun.isEmpty ? growth + largest : max(0, peak)
         // Checked before any chunk is fetched, on a resume too (only what is still needed
         // counts). Some volumes report zero for the important-usage estimate although they
         // have free blocks, so the plain capacity is the fallback (ported from
         // willfaust/Madeira#207, iediot).
-        if let free = Self.freeSpace(at: folder), free < growth + largest + (64 << 20) {
-            throw EpicDownloadError.diskSpace(needed: growth + largest + (64 << 20) - free)
+        if let free = Self.freeSpace(at: folder), free < room + (64 << 20) {
+            throw EpicDownloadError.diskSpace(needed: room + (64 << 20) - free)
         }
 
         // Progress covers the whole build, as the Steam downloader's does: what files already
@@ -213,14 +239,20 @@ final class EpicDownloader: @unchecked Sendable {
         for item in needed {
             try Task.checkCancellation()
             let target = try paths.create(item.parts)
-            let temp = target.deletingLastPathComponent().appendingPathComponent(".\(target.lastPathComponent).madeira-part")
-            try? fm.removeItem(at: temp)
-            guard fm.createFile(atPath: temp.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+            let temp = Self.temporary(for: target), have = begun[item.file.name]
+            let resumable = safe && item.file.size >= resumeBytes
+            if have == nil {
+                try? fm.removeItem(at: temp)
+                guard fm.createFile(atPath: temp.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+                if resumable { journal.begin(item.file) }
+            }
             do {
-                let handle = try FileHandle(forWritingTo: temp)
                 var sha = Insecure.SHA1()
+                if let have { try EpicCodec.sha1(startOf: temp, bytes: have.bytes, into: &sha) }
+                let handle = try FileHandle(forWritingTo: temp)
                 do {
-                    for part in item.file.parts {
+                    if let have { try handle.truncate(atOffset: UInt64(have.bytes)); try handle.seekToEnd() }
+                    for part in item.file.parts.dropFirst(have?.parts ?? 0) {
                         let data = try await chunk(part.guid)
                         let slice = data.subdata(in: Int(part.offset)..<Int(part.offset + part.size))
                         try handle.write(contentsOf: slice)
@@ -230,10 +262,15 @@ final class EpicDownloader: @unchecked Sendable {
                     try handle.close()
                 } catch { try? handle.close(); throw error }
                 if item.file.size > 0, Data(sha.finalize()) != item.file.sha1 { throw EpicFormatError.checksum("file") }
+                // Only from here on does the folder hold files of two builds: an update stopped earlier changed nothing.
+                if safe { journal.replacing(repair: verifyAll) }
                 if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
                 try fm.moveItem(at: temp, to: target)
             } catch {
-                try? fm.removeItem(at: temp)
+                // A file that is not what the manifest says starts over; one that only stopped goes on from here.
+                var damaged = false
+                if case EpicFormatError.checksum? = error as? EpicFormatError { damaged = true }
+                if !resumable || damaged { try? fm.removeItem(at: temp) }
                 throw error
             }
             journal.record(item.file)
@@ -250,9 +287,29 @@ final class EpicDownloader: @unchecked Sendable {
                 if let parts = EpicManifest.components(file.name), let url = paths.existing(parts) { try? fm.removeItem(at: url) }
             }
         }
+        if safe { Self.removeParts(journal.begunNames, folder: folder) }
         journal.finish()
         result.bytesFetched = meter.fetchedThisRun
         return result
+    }
+
+    private static func temporary(for target: URL) -> URL {
+        target.deletingLastPathComponent().appendingPathComponent(".\(target.lastPathComponent).madeira-part")
+    }
+
+    /// Deletes the temporary files of these files of a manifest.
+    private static func removeParts(_ names: [String], folder: URL) {
+        let paths = EpicPathResolver(root: folder)
+        for name in names {
+            guard let parts = EpicManifest.components(name), let last = parts.last, let parent = paths.existing(Array(parts.dropLast())) else { continue }
+            let target = paths.existing(parts) ?? parent.appendingPathComponent(last)
+            try? FileManager.default.removeItem(at: temporary(for: target))
+        }
+    }
+
+    /// A stopped update or repair that will not go on: the starts of big files it left in `folder` go.
+    static func discardParts(journal: URL, folder: URL) {
+        removeParts(EpicJournal.begunNames(at: journal), folder: folder)
     }
 
     /// One chunk from the CDN, retried on the next base URL after a failure.
@@ -341,11 +398,17 @@ final class EpicMeter: @unchecked Sendable {
 /// Files already written for one build: one line per file, so a paused or failed
 /// download resumes without writing them again. A journal for another build is
 /// started over, but keeps the names of the files that download wrote ("touched").
+/// "part": a big file whose temporary file stays when the download stops. "replacing": files
+/// of an installed game are being replaced, by an update or a repair.
 final class EpicJournal {
     private let url: URL
     private var done = Set<String>()
     /// Files (lowercased names) that an unfinished download of another build wrote.
     private(set) var touched = Set<String>()
+    private var begun = Set<String>()
+    /// Files that a download of another build had begun: their temporary files are of no use.
+    private(set) var strays: [String] = []
+    private static let part = "part\t", replaces = "replacing\t"
     private var handle: FileHandle?
     private static func key(_ file: EpicFileEntry) -> String { file.sha1.epicHex + "\t" + file.name }
 
@@ -357,12 +420,14 @@ final class EpicJournal {
         var lines = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").components(separatedBy: "\n")
         if lines.first != header {
             let old = lines[0].hasPrefix("madeira-epic-journal 1 ") ? Array(lines.dropFirst()) : []
-            let names = Set(old.compactMap { $0.split(separator: "\t", maxSplits: 1).last.map(String.init) })
-            lines = [header] + names.sorted().map { "touched\t" + $0 }
+            strays = old.compactMap(Self.begunName)
+            let names = Set(old.filter { !$0.hasPrefix(Self.part) && !$0.hasPrefix(Self.replaces) }.compactMap { $0.split(separator: "\t", maxSplits: 1).last.map(String.init) })
+            lines = [header] + names.sorted().map { "touched\t" + $0 } + (old.last { $0.hasPrefix(Self.replaces) }.map { [$0] } ?? [])
             try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
         }
         let entries = lines.dropFirst().filter { !$0.isEmpty }
-        done = Set(entries.filter { !$0.hasPrefix("touched\t") })
+        done = Set(entries.filter { !$0.hasPrefix("touched\t") && !$0.hasPrefix(Self.part) && !$0.hasPrefix(Self.replaces) })
+        begun = Set(entries.filter { $0.hasPrefix(Self.part) })
         touched = Set(entries.filter { $0.hasPrefix("touched\t") }.map { $0.dropFirst(8).lowercased() })
         handle = try FileHandle(forWritingTo: url)
         try handle?.seekToEnd()
@@ -375,6 +440,45 @@ final class EpicJournal {
         let key = Self.key(file)
         guard !key.contains("\n"), done.insert(key).inserted else { return }
         try? handle?.write(contentsOf: Data((key + "\n").utf8))
+    }
+
+    private static func begunName(_ line: String) -> String? {
+        guard line.hasPrefix(part) else { return nil }
+        let fields = line.split(separator: "\t", maxSplits: 2)
+        return fields.count == 3 ? String(fields[2]) : nil
+    }
+    private static func lines(at url: URL) -> [String] {
+        let lines = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").components(separatedBy: "\n")
+        return lines[0].hasPrefix("madeira-epic-journal 1 ") ? Array(lines.dropFirst()) : []
+    }
+    func hasBegun(_ file: EpicFileEntry) -> Bool { begun.contains(Self.part + Self.key(file)) }
+    /// Files whose temporary files may still be there.
+    var begunNames: [String] { begun.compactMap(Self.begunName) }
+    static func begunNames(at url: URL) -> [String] { lines(at: url).compactMap(begunName) }
+
+    func begin(_ file: EpicFileEntry) {
+        let line = Self.part + Self.key(file)
+        guard !line.contains("\n"), begun.insert(line).inserted else { return }
+        try? handle?.write(contentsOf: Data((line + "\n").utf8))
+    }
+
+    private var replacingNoted = false
+    /// Files are about to be replaced (noted once per run).
+    func replacing(repair: Bool) {
+        guard !replacingNoted else { return }
+        replacingNoted = true
+        try? handle?.write(contentsOf: Data((Self.replaces + (repair ? "repair" : "update") + "\n").utf8))
+    }
+    /// Whether the journal at `url` stopped while files were being replaced, and if that was a repair; nil: no.
+    static func interruptedRepair(at url: URL) -> Bool? {
+        lines(at: url).last { $0.hasPrefix(replaces) }.map { $0 == replaces + "repair" }
+    }
+
+    /// Whether what the journal at `url` wrote over the installed build came from another one. A stopped repair of the same
+    /// build leaves only that build's files.
+    static func holdsTwoBuilds(at url: URL, installed: String) -> Bool {
+        guard interruptedRepair(at: url) != nil, let text = try? String(contentsOf: url, encoding: .utf8) else { return false }
+        return !text.hasPrefix("madeira-epic-journal 1 " + installed + "\n") || text.contains("\ntouched\t")
     }
 
     /// The install is complete: the journal is no longer needed.

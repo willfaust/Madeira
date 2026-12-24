@@ -3475,9 +3475,21 @@ void ios_default_keyed_event_register( HANDLE handle )
     pthread_mutex_unlock( &ios_keyed_event_lock );
 }
 
+/* The lock is one for all programs. NtCreateKeyedEvent below is a server request, and a thread of a program that ended
+ * exits at its next request, unless it is inside an uninterrupted section (server_ios.c): then it first leaves the
+ * section. env.MADEIRA_KEYED_EVENT_HOLD = 0: a plain lock, as before, which such a thread kept for good. */
+static int ios_keyed_event_hold(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv( "MADEIRA_KEYED_EVENT_HOLD" ); on = !(e && e[0] == '0'); }
+    return on;
+}
+
 HANDLE ios_default_keyed_event(void)
 {
     TEB *teb = NtCurrentTeb();
+    const int hold = ios_keyed_event_hold();
+    sigset_t sigset;
     void *peb = teb ? teb->Peb : NULL;
     ULONG_PTR pid = teb ? (ULONG_PTR)teb->ClientId.UniqueProcess : 0;
     HANDLE handle = 0;
@@ -3492,7 +3504,8 @@ HANDLE ios_default_keyed_event(void)
         if (!on) ERR( "[keyed-event] MADEIRA_KEYED_EVENT_PER_PROCESS=0: one default keyed event for every process\n" );
     }
     if (!on || !peb) return keyed_event;
-    pthread_mutex_lock( &ios_keyed_event_lock );
+    if (hold) server_enter_uninterrupted_section( &ios_keyed_event_lock, &sigset );
+    else pthread_mutex_lock( &ios_keyed_event_lock );
     for (i = 0; i < ARRAY_SIZE(ios_keyed_events); i++)
         if (ios_keyed_events[i].peb == peb && ios_keyed_events[i].pid == pid)
         {
@@ -3514,7 +3527,8 @@ HANDLE ios_default_keyed_event(void)
             handle = keyed_event;
         }
     }
-    pthread_mutex_unlock( &ios_keyed_event_lock );
+    if (hold) server_leave_uninterrupted_section( &ios_keyed_event_lock, &sigset );
+    else pthread_mutex_unlock( &ios_keyed_event_lock );
     return handle;
 }
 

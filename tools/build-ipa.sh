@@ -60,6 +60,7 @@ xcodebuild -downloadComponent MetalToolchain >/dev/null 2>&1 || true
 "$ROOT/tools/build/prepare-vcruntime.sh"
 "$ROOT/build/stage-licenses.sh"
 "$ROOT/tools/fetch-soundfont.sh"
+"$ROOT/tools/stage-icu-data.sh"
 
 log "Building and verifying the bundled runtime components"
 # Local builds rebuild from source. CI may reuse only fully verified inputs.

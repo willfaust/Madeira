@@ -50,6 +50,9 @@ extension GameRecommendations {
         }
         // (ported-lists) A ported list is as weak as the standard list: a remote list for the game's App ID wins.
         if isPorted(base), let remote = RemoteRecs.replacement(base: standard, steamAppID: steamAppID) { return remote }
+        // (hunt-lists-drives) An engine's preset is as weak: it stands in for the standard list, not for a list of the game's own.
+        if base?.id.hasPrefix("engine-") == true, MadeiraConfig.flag("MADEIRA_HUNT_LISTS_DRIVES"),
+           let remote = RemoteRecs.replacement(base: standard, steamAppID: steamAppID) { return remote }
         // (remote-recs) A newer list for the game from the signed file the Get Help server serves (RemoteRecs.swift).
         return RemoteRecs.replacement(base: base, steamAppID: steamAppID) ?? base
     }
@@ -242,6 +245,8 @@ extension GameRecommendations {
         let r = row.trimmingCharacters(in: .whitespaces)
         // (auto-lines-record) The record's auto-tune header is Madeira's tail too, like "# Added by Madeira:".
         return r.hasPrefix("# Get Help added these") || r.hasPrefix("# Added by Madeira:") || r.hasPrefix(GetHelpCore.autoTuneHeaderPrefix)
+            // (hunt2-config-lines) A fix switched on from the game's page too: it kept newer lists out of the config.
+            || (r.hasPrefix(GameFixToggles.header) && MadeiraConfig.flag("MADEIRA_HUNT2_CONFIG_LINES"))
     }
 
     private static func due(_ windowsPath: String, _ found: GameRecommendation?, ownLines: String?,
@@ -343,7 +348,7 @@ extension GameRecommendations {
         if let mode = rec.display { entry.display = mode == DisplayMode.fit.rawValue ? nil : mode }
         if let mode = rec.launchMode { entry.launchMode = mode == "desktop" ? mode : nil }
         if let on = rec.startServices { entry.startServices = on ? true : nil }
-        if let args = rec.programArguments { entry.arguments = args }
+        if let args = rec.programArgumentsHere { entry.arguments = args }   // (phone-list-lines) an iPhone takes phoneProgramArguments
         // (grounded-direct-start) "The game" starts this program without Steam; Steam games only, and only when
         // the program is in the install folder (a missing one leaves Madeira Dock). Off: env.MADEIRA_REC_STEAM_DIRECT = 0.
         if let program = rec.steamDirectProgram, entry.steamAppID != nil, SteamSignIn.flag("MADEIRA_REC_STEAM_DIRECT", default: true) {

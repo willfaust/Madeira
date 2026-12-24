@@ -45,6 +45,7 @@ protocol URLSessionDataDelegate: AnyObject { func urlSession(_ s: URLSession, da
 let countLock = NSLock(); var missing = 0, started = 0
 let net = DispatchQueue(label: "net", attributes: .concurrent)
 class URLSessionTask { func cancel() {}; var taskDescription: String?; var response: AnyObject?; var taskIdentifier = 0; weak var s: URLSession?
+    enum State { case running, suspended, canceling, completed }; var state = State.running, countOfBytesSent: Int64 = 0   // (hunt-log-upload)
     func resume() { net.asyncAfter(deadline: .now() + .microseconds(Int.random(in: 0...3000))) { self.finish() } }
     func finish() { guard let s else { return }
         response = HTTPURLResponse(url: GetHelpCore.server, statusCode: 200, httpVersion: nil, headerFields: nil)

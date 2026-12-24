@@ -2608,6 +2608,11 @@ static void madeira_link_optin_dlls(NSFileManager *fm, NSString *prefix, NSStrin
         if ([wanted containsObject:@"sfc"]) [wanted addObject:@"sfc_os"];
         if ([wanted containsObject:@"icuin"]) [wanted addObject:@"icuuc"];
     }
+    /* optin-stock-always: DLLs every Windows has and this build ships only as -optin files. A program that imports one
+     * could not start without a config line: ANIMAL WELL on build 235, "Library XPSPRINT.DLL (which is needed by ...)
+     * not found", c0000135. So they are linked in every session, and a game's list adds to them. A link costs nothing
+     * until a program asks for the DLL. MADEIRA_OPTIN_DLLS = 0 leaves them out too. */
+    if (!optList || !*optList || !off) [wanted addObjectsFromArray:@[ @"xpsprint", @"avicap32", @"ntdsapi" ]];
 
     NSArray<NSString *> *optDirs = use_arm64ec ? @[ sysx64, sys32Dir ] : @[ sysx64 ];
     for (NSString *file in ecFiles) {
@@ -2946,7 +2951,16 @@ static void madeira_seed_winsxs_arm64_comctl(NSFileManager *fm, NSString *prefix
 {
     NSString *winsxs = [prefix stringByAppendingPathComponent:@"drive_c/windows/winsxs"];
     NSString *manifests = [winsxs stringByAppendingPathComponent:@"manifests"];
-    NSString *dirName = @"arm64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef";
+    /* studio-by-hand (MADEIRA_WINSXS_AMD64_COMCTL = 1): in a native ARM64 session (the Wine desktop) the entry is
+     * called amd64_ instead: x64 programs find it, and explorer and the other native ARM64 programs, which look for
+     * arm64_, keep the Common-Controls they have today. Roblox Studio's installer, 0.2.235 iPad log Dec 23:
+     * "unimplemented function COMCTL32.dll.TaskDialogIndirect, aborting" in a session started from the Desktop card. */
+    const char *a = getenv("MADEIRA_WINSXS_AMD64_COMCTL");   /* 1: Common-Controls 6.0 for 64-bit programs in the Wine desktop (off by default) */
+    const char *all = getenv("MADEIRA_WINSXS_X64_COMCTL");
+    BOOL amd64 = !use_arm64ec && a && a[0] == '1' && !(all && all[0]);
+    NSString *dirTail = @"_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef";
+    NSString *dirName = [(amd64 ? @"amd64" : @"arm64") stringByAppendingString:dirTail];
+    NSString *otherDir = [(amd64 ? @"arm64" : @"amd64") stringByAppendingString:dirTail];
     NSString *asmDir = [winsxs stringByAppendingPathComponent:dirName];
     NSString *manifest = [manifests stringByAppendingPathComponent:[dirName stringByAppendingString:@".manifest"]];
     NSString *src = [[bundle stringByAppendingPathComponent:@"arm64ec-windows"] stringByAppendingPathComponent:@"comctl32_v6.dll"];
@@ -2956,6 +2970,8 @@ static void madeira_seed_winsxs_arm64_comctl(NSFileManager *fm, NSString *prefix
     /* The links name the bundle path, which changes on reinstall: always rebuild. */
     [fm removeItemAtPath:manifest error:nil];
     [fm removeItemAtPath:link error:nil];
+    [fm removeItemAtPath:[manifests stringByAppendingPathComponent:[otherDir stringByAppendingString:@".manifest"]] error:nil];
+    [fm removeItemAtPath:[[winsxs stringByAppendingPathComponent:otherDir] stringByAppendingPathComponent:@"comctl32.dll"] error:nil];
     /* comctl-v6-native-target (old line 188; opt-in since build 202): a Steam (Dock) session starts
      * dockhost.exe/explorer.exe as a native ARM64 program (use_arm64ec false), but the 64-bit game it
      * launches is an ARM64EC child of the same prefix and reads this same winsxs store. Returning here
@@ -2965,7 +2981,7 @@ static void madeira_seed_winsxs_arm64_comctl(NSFileManager *fm, NSString *prefix
      * env.MADEIRA_WINSXS_X64_COMCTL = 1 (the game's own config; test builds set it for RE Requiem and
      * Hearts of Iron IV) seeds it for a native target too; env.MADEIRA_WINSXS_COMCTL_NATIVE = 0 is the
      * off line for that part and wins. An x64 target is unchanged: seeded unless X64_COMCTL = 0. */
-    if (!use_arm64ec)
+    if (!use_arm64ec && !amd64)
     {
         const char *n = getenv("MADEIRA_WINSXS_COMCTL_NATIVE");
         if (!(e && e[0] == '1'))
@@ -2995,8 +3011,8 @@ static void madeira_seed_winsxs_arm64_comctl(NSFileManager *fm, NSString *prefix
         @"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
         @"<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\n"
         @"  <assemblyIdentity type=\"win32\" name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.2600.2982\" "
-        @"processorArchitecture=\"arm64\" publicKeyToken=\"6595b64144ccf1df\"/>\n"
-        @"  <file name=\"comctl32.dll\">\n%s  </file>\n</assembly>\n", madeira_comctl32_v6_body];
+        @"processorArchitecture=\"%s\" publicKeyToken=\"6595b64144ccf1df\"/>\n"
+        @"  <file name=\"comctl32.dll\">\n%s  </file>\n</assembly>\n", amd64 ? "amd64" : "arm64", madeira_comctl32_v6_body];
     if (![fm createSymbolicLinkAtPath:link withDestinationPath:src error:nil] ||
         ![[text dataUsingEncoding:NSUTF8StringEncoding] writeToFile:manifest atomically:YES])
     {
@@ -3004,7 +3020,7 @@ static void madeira_seed_winsxs_arm64_comctl(NSFileManager *fm, NSString *prefix
         dprintf(STDERR_FILENO, "[WineProc] winsxs: 64-bit Common-Controls 6.0 FAILED\n");
         return;
     }
-    dprintf(STDERR_FILENO, "[WineProc] winsxs: 64-bit Common-Controls 6.0 seeded (arm64_, ARM64EC comctl32_v6, %s session)\n", use_arm64ec ? "ARM64EC" : "native ARM64");
+    dprintf(STDERR_FILENO, "[WineProc] winsxs: 64-bit Common-Controls 6.0 seeded (%s_, ARM64EC comctl32_v6, %s session)\n", amd64 ? "amd64" : "arm64", use_arm64ec ? "ARM64EC" : "native ARM64");
 }
 
 /* FEX's WOW64 module cannot call sysctl, and without an answer it assumes the
@@ -3633,6 +3649,24 @@ static void *wine_process_thread(void *arg) {
                     setenv(k.UTF8String, v.UTF8String, 1);
                     LOG("game config env: %{public}s=%{public}s", k.UTF8String, v.UTF8String);
                     fprintf(stderr, "[madeira-env] game %s=%s\n", k.UTF8String, v.UTF8String);
+                }
+                /* openssl-old-sha (env.MADEIRA_OPENSSL_OLD_SHA = 0 turns it off). OpenSSL 1.0.2 up to 1.0.2k has a broken
+                 * SHA-1 routine for processors with the SHA extension on Windows: it returns to a garbage address.
+                 * Unreal Engine 4.13 to 4.21 games carry it, and Intel's advice for its own 10th generation is this
+                 * variable, which makes OpenSSL use its other routine:
+                 * https://www.intel.com/content/www/us/en/developer/articles/troubleshooting/openssl-sha-crash-bug-requires-application-update.html
+                 * FEX reports that extension on every device. Hello Neighbor Alpha 4 on build 233 ended with
+                 * "[fault_rip] cnt=1 rip=0x3c". A value from madeira.cfg or the game's own config is kept. */
+                {
+                    static const char shaOff[] = ":~0x20000000";
+                    const char *sw = getenv("MADEIRA_OPENSSL_OLD_SHA"), *cap = getenv("OPENSSL_ia32cap");
+                    if (sw && !strcmp(sw, "0")) {
+                        if (cap && !strcmp(cap, shaOff)) unsetenv("OPENSSL_ia32cap");   /* ours, from an earlier game */
+                    } else if (!cap) {
+                        setenv("OPENSSL_ia32cap", shaOff, 1);
+                        fprintf(stderr, "[openssl-old-sha] OPENSSL_ia32cap=%s: old OpenSSL copies leave out their broken SHA routine "
+                                "(MADEIRA_OPENSSL_OLD_SHA=0 reverts)\n", shaOff);
+                    }
                 }
                 madeira_env_drop_off_values();   /* [off-values] after both exports, so the last line for a switch counts */
                 madeira_mem_breakdown_start();   /* mem-breakdown: after the game's own lines, so its env line counts */
@@ -4387,7 +4421,7 @@ static void *wine_process_thread(void *arg) {
         const char *launch_workdir = getenv("MADEIRA_WORKDIR");   /* set by the library for one launch: the working folder (Steam's, or the entry's); not a setting */
         char workdir[512] = "";
         if (launch_workdir && (launch_workdir[0] == 'C' || launch_workdir[0] == 'c') && launch_workdir[1] == ':' &&
-            launch_workdir[2] == '\\' && launch_workdir[3] && !strstr(launch_workdir, "..") &&
+            launch_workdir[2] == '\\' && !strstr(launch_workdir, "..") &&
             strlen(launch_workdir) < sizeof(workdir) - 2)
             snprintf(workdir, sizeof(workdir), "%s", launch_workdir);
         unsetenv("MADEIRA_WORKDIR");
@@ -4400,7 +4434,7 @@ static void *wine_process_thread(void *arg) {
             snprintf(unix_dir, sizeof(unix_dir), "%s/drive_c/%s", g_prefix_path, windir);
             int rc = chdir(unix_dir);
             setenv("PWD", unix_dir, 1);
-            snprintf(wine_cwd, sizeof(wine_cwd), "%s\\", workdir);
+            snprintf(wine_cwd, sizeof(wine_cwd), workdir[3] ? "%s\\" : "%s", workdir);   /* (hunt-game-start) C:\ itself */
             setenv("MADEIRA_INITIAL_CWD", wine_cwd, 1);
             dprintf(STDERR_FILENO, "[WineProc] working folder from the launch: chdir(%s) = %d errno=%d, MADEIRA_INITIAL_CWD=%s\n",
                     unix_dir, rc, rc ? errno : 0, wine_cwd);

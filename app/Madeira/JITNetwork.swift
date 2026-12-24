@@ -211,7 +211,8 @@ enum JITShortcutFile {
         }
     }
 
-    enum Outcome { case done(String), failed(String) }
+    /// `superseded`: an Enable JIT ran "start" again while this run had not returned (hunt-jit-setup).
+    enum Outcome { case done(String), failed(String), superseded }
 
     /// quiet-false-errors: what Enable JIT says when the shortcut stopped. "Shortcuts could
     /// not be opened" (GET-HELP-LOGS-1D4) means the Shortcuts app itself would not open,
@@ -249,6 +250,16 @@ enum JITShortcutFile {
     var cellularOffOnPurpose: Bool { pending?.hasPrefix("done cellular") == true }
     private var waiting: ((Outcome) -> Void)?
     private var timeout: Timer?
+    /// (hunt-jit-setup) The next run() is another Enable JIT's "start".
+    private var startForEnable = false
+    /// (hunt-jit-setup) run() is telling the run it replaces; the "done" now owed belongs to the new run.
+    private var replacing = false
+
+    /// (hunt-jit-setup) "start" for an Enable JIT: one that still waits gets `.superseded`, since this one carries on.
+    func startEnabling(completion: @escaping (Outcome) -> Void) {
+        startForEnable = HuntJITSetup.on
+        start(completion: completion)
+    }
 
     /// Runs "start". Pending from before it runs: even a "start" that fails part-way may
     /// have changed something.
@@ -273,6 +284,7 @@ enum JITShortcutFile {
 
     /// Runs "done" when "start" ran since the last "done", then calls `completion`.
     func restoreIfNeeded(completion: @escaping () -> Void) {
+        if replacing { completion(); return }
         guard let input = pending else { completion(); return }
         pending = nil
         run(input) { _ in completion() }
@@ -300,7 +312,10 @@ enum JITShortcutFile {
     }
 
     private func run(_ input: String, completion: @escaping (Outcome) -> Void) {
-        finish(.failed("superseded"))
+        replacing = HuntJITSetup.on
+        finish(startForEnable ? .superseded : .failed("superseded"))
+        replacing = false
+        startForEnable = false
         var c = URLComponents()
         c.scheme = "shortcuts"
         c.host = "x-callback-url"
@@ -346,6 +361,7 @@ enum JITShortcutFile {
         switch outcome {
         case .done(let result): LogStore.shared.log("[jit-shortcut] returned output=\(result.isEmpty ? "none" : "a VPN name")")
         case .failed(let why):  LogStore.shared.log("[jit-shortcut] failed: \(why)", level: .error)
+        case .superseded:       LogStore.shared.log("[jit-shortcut] this run is replaced by the next one")
         }
         waiting(outcome)
     }

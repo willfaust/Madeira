@@ -390,6 +390,7 @@ struct EpicCloudSection: View {
             Text("Nothing is changed until you choose which to keep.").font(.caption).foregroundStyle(.secondary)
             Button("Keep Epic's saves…") { confirmCloud = true }
                 .padRow("ecloud-keep-epic-s-saves", when: rowsOn) { confirmCloud = true }
+                .storeAsk(confirmCloud) { confirmCloud = false }
                 .confirmationDialog("Use Epic's saves on this device? The files they replace are copied to Files › Madeira › Epic Cloud Backups first.",
                                     isPresented: $confirmCloud, titleVisibility: .visible) {
                     Button("Use Epic's saves", role: .destructive) { Task { await cloud.resolve(appName, useCloud: true) } }
@@ -398,6 +399,7 @@ struct EpicCloudSection: View {
             if state.deviceFiles > 0 {   // (epic-saves-gone) none here: nothing to keep
             Button("Keep this device's saves…") { confirmDevice = true }
                 .padRow("ecloud-keep-this-device-s-saves", when: rowsOn) { confirmDevice = true }
+                .storeAsk(confirmDevice) { confirmDevice = false }
                 .confirmationDialog("Upload this device's saves as Epic's newest snapshot? Other devices will get them. The older snapshots stay in the cloud.",
                                     isPresented: $confirmDevice, titleVisibility: .visible) {
                     Button("Upload this device's saves", role: .destructive) { Task { await cloud.resolve(appName, useCloud: false) } }

@@ -355,5 +355,8 @@ struct madeira_ir_vs_input {
     char name[60];              /* the converter's name for the input */
     uint32_t attribute;         /* Metal vertex attribute index */
 };
+/* d3d12-rgb10a2-uint: set in madeira_ir_vs_input.attribute when the shader was rewritten to unpack this input itself, so
+ * the vertex descriptor must hand it the raw 32 bits (MTLVertexFormatUInt). */
+#define MADEIRA_IR_VSIN_RGB10A2_UINT 0x10000u
 
 #endif /* MADEIRA_IR_ABI_H */

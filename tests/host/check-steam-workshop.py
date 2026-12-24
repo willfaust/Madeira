@@ -57,8 +57,8 @@ check('var workshopReady: Bool { Self.workshopEnabled && signedIn && !inSession 
 check('guard workshopReady else { throw SteamError.disconnected }' in owned and owned.count('guard workshopReady else') == 2,
       'calls and downloads refuse during a session')
 check('SteamWorkshopModel.shared.stopForSession()' in owned, 'a game session stops Workshop downloads')
-check('func installWorkshopItem(' in downloader and 'depotKey(depotID: appID, appID: appID)' in downloader
-      and 'fetchManifest(depotID: appID, appID: appID, manifestGID: manifestGID' in downloader,
+check('func installWorkshopItem(' in downloader and 'depotKey(depotID: depotID, appID: appID)' in downloader and 'let depotID = workshopDepot ?? appID' in downloader
+      and 'fetchManifest(depotID: depotID, appID: appID, manifestGID: manifestGID' in downloader,
       "an item is a manifest of the app's own Workshop depot")
 check('[steam-workshop] download begin' in downloader and '[steam-workshop] download complete' in downloader, 'downloads are logged')
 check('case .workshop:' in library and 'SteamWorkshopSections(appID: UInt32(appID), title: entry.title)' in library,

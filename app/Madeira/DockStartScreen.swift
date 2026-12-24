@@ -342,8 +342,14 @@ final class DockStartScreen: ObservableObject {
             if current.result != nil {
                 exitObserved = true
                 if let words = DockStartStatus.failure(result: current.result, words: current.failure, launching: model.launching) {
-                    failure = words
                     LogStore.shared.log("[dock-status] host-ended result=\(current.result ?? 0) starting=\(model.launching ? 1 : 0)", level: .error)
+                    // (hunt2-session-screen) The desktop was shown and no game window came: the words are on the starting screen, so it comes back.
+                    if hold != nil, !model.launching, Hunt2SessionScreen.on {
+                        LibraryKeyboard.hide(); model.menu = false
+                        var transaction = Transaction(); transaction.disablesAnimations = true
+                        withTransaction(transaction) { model.launching = true }
+                    }
+                    failure = words
                     MainActor.assumeIsolated { MadeiraDock.cleanup() }
                 }
             }

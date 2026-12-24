@@ -90,6 +90,8 @@ prelude = r'''
 #include <sys/mman.h>
 #include <linux/falloc.h>
 #include <pthread.h>
+/* swap-release-remap: tests/host/check-swap-release-remap.py runs the real one */
+static int ios_swap_copy_back_remap( char *oa, size_t olen ) { (void)oa; (void)olen; return 0; }
 /* ml1291's deferred punches: a worker thread, the free list under virtual_mutex, and
  * ml1293's MS_KILLPAGES (Darwin: drop dirty pages before the punch; a plain msync here). */
 #define pthread_setname_np(name) ((void)(name))   /* Darwin's one-argument form */

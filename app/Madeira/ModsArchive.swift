@@ -127,8 +127,23 @@ enum ModInstaller {
     /// <Application Support>/Mods/<game>.
     static func store(_ gameID: String) -> URL {
         ModStore.planFirst = MadeiraConfig.flag("MADEIRA_MODS_PLAN_FIRST")   // (mods-plan-first)
+        ModFilesFix.on = MadeiraConfig.flag("MADEIRA_HUNT_MODS_FILES")   // (hunt-mods-files)
+        ModFolderBack.on = MadeiraConfig.flag("MADEIRA_HUNT2_FILES_BACK")   // (hunt2-files-back)
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("Mods", isDirectory: true).appendingPathComponent(gameID, isDirectory: true)
+    }
+
+    /// (hunt-mods-files) At a game's start: the config lines its mods load through are there. Not while a mod is being changed.
+    @MainActor static func restoreConfigLines(_ entry: LibraryEntry) {
+        let id = entry.id.uuidString, folder = store(id), windowsPath = entry.windowsPath
+        guard ModFilesFix.on, BepInExBusy.shared.mods[id] == nil, BepInExBusy.shared.steps[id] == nil,
+              FileManager.default.fileExists(atPath: folder.appendingPathComponent("mods.json").path) else { return }
+        let game = ModGame(id: id, gameFolder: LibraryModel.drive, drive: LibraryModel.drive,
+                           readConfig: { GameProfile(windowsPath: windowsPath).text },
+                           writeConfig: { GameProfile(windowsPath: windowsPath).text = $0 })
+        if ModStore(folder: folder, game: game).restoreConfig() {
+            LogStore.shared.log("[mods] \(entry.title): the config lines its mods load through were missing; put back")
+        }
     }
 
     /// Whether `url` is the picker's copy (asCopy puts it in the app's temporary folder or

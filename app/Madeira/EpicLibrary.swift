@@ -96,6 +96,9 @@ struct EpicInstalledGame: Codable, Sendable {
     /// left out, as before.
     static var dlcEnabled: Bool { MadeiraConfig.flag("MADEIRA_EPIC_DLC") }
 
+    /// (epic-download-safe) What a stopped Epic download keeps, resumes and cleans up. Off: `env.MADEIRA_EPIC_DOWNLOAD_SAFE = 0`.
+    static var downloadSafe: Bool { SteamSignIn.flag("MADEIRA_EPIC_DOWNLOAD_SAFE", default: true) }
+
     @Published private(set) var signedIn = false
     private(set) var accountID: String?
     @Published private(set) var accountName: String?
@@ -118,6 +121,8 @@ struct EpicInstalledGame: Codable, Sendable {
     @Published private(set) var downloads: [String: Download] = [:]
     private var queue: [String] = []
     private var active: (app: String, task: Task<Void, Never>)?
+    /// Uninstalls whose files are still being deleted: a new install of the game waits for them.
+    private var removals: [String: Task<Void, Never>] = [:]
     private var inSession = false
     private var resumeAfterSession = Set<String>()
     private var resumeAfterBackground = Set<String>()
@@ -130,7 +135,17 @@ struct EpicInstalledGame: Codable, Sendable {
     private let api = EpicAPI.shared
     private let downloader = EpicDownloader()
 
-    private init() { loadInstalled() }
+    private init() { loadInstalled(); restoreInterrupted() }
+
+    /// An update or repair that Madeira was closed in the middle of comes back as paused, so the
+    /// half-updated game is not started before Resume finishes it (as GOGLibrary).
+    private func restoreInterrupted() {
+        guard Self.enabled, Self.downloadSafe else { return }
+        for app in installed.keys {
+            guard let repair = EpicJournal.interruptedRepair(at: Self.journalURL(app)) else { continue }
+            downloads[app] = Download(kind: repair ? .repair : .update, state: .paused)
+        }
+    }
 
     var hasActiveDownload: Bool { downloads.values.contains { $0.state == .active || $0.state == .queued } }
     func game(_ app: String) -> EpicOwnedGame? { owned.first { $0.appName == app } }
@@ -182,7 +197,7 @@ struct EpicInstalledGame: Codable, Sendable {
             accountName = account?.name
             if let account { loadCache(account: account.id) }
             EpicLog.event("[epic-library] start signed-in=\(signedIn ? 1 : 0) cached=\(owned.count) installed=\(installed.count)")
-            if signedIn, Date().timeIntervalSince(libraryUpdated ?? .distantPast) > 6 * 3600 {
+            if signedIn, !(-60...6 * 3600).contains(Date().timeIntervalSince(libraryUpdated ?? .distantPast))   /* (store-clock-ahead) a date ahead counts as old */ {
                 await refreshLibrary(interactive: false)
             }
             if signedIn { EpicCloud.shared.startupCheck() }
@@ -429,7 +444,7 @@ struct EpicInstalledGame: Codable, Sendable {
                 let result = try await downloader.install(
                     manifest: manifest, baseURLs: location.baseURLs, secrets: location.secrets,
                     folder: Self.drive.appendingPathComponent(record.folder, isDirectory: true),
-                    previous: repair ? nil : previous, verifyAll: repair, keep: baseFiles, journal: Self.journalURL(item.appName)) { progress in
+                    previous: repair && !Self.downloadSafe ? nil : previous, verifyAll: repair, keep: baseFiles, journal: Self.journalURL(item.appName)) { progress in
                         Task { @MainActor in
                             EpicLibrary.shared.downloads[app]?.progress = progress
                             EpicLibrary.shared.background.progress(doneBytes: progress.doneBytes, totalBytes: progress.totalBytes)
@@ -479,16 +494,28 @@ struct EpicInstalledGame: Codable, Sendable {
         FileManager.default.fileExists(atPath: Self.journalURL(app).path)
     }
 
+    /// An installed game's update stopped while it replaced files, also after Cancel: its folder holds files of two builds.
+    func updateUnfinished(_ app: String) -> Bool {
+        guard Self.downloadSafe, let record = installed[app] else { return false }
+        return EpicJournal.holdsTwoBuilds(at: Self.journalURL(app), installed: app + "#" + record.buildVersion)
+    }
+
     // MARK: Downloads
 
-    func install(_ app: String) { enqueue(app, kind: installed[app] == nil ? .install : .update) }
+    func install(_ app: String) {
+        let repair = updateUnfinished(app) && EpicJournal.interruptedRepair(at: Self.journalURL(app)) == true
+        enqueue(app, kind: installed[app] == nil ? .install : repair ? .repair : .update)
+    }
     func repair(_ app: String) { enqueue(app, kind: .repair) }
 
-    private func enqueue(_ app: String, kind: Download.Kind) {
+    /// `resuming`: a download that Madeira itself paused goes on. It waits for a save sync instead of giving up.
+    private func enqueue(_ app: String, kind: Download.Kind, resuming: Bool = false) {
         guard Self.enabled else { return }
         guard signedIn else { error = "Sign in to Epic Games to download games."; return }
-        guard !EpicCloud.shared.isBusy else { error = "Wait for Epic save sync to finish, then try again."; return }
-        if active?.app == app || queue.contains(app) { return }
+        guard resuming && Self.downloadSafe || !EpicCloud.shared.isBusy else { error = "Wait for Epic save sync to finish, then try again."; return }
+        if queue.contains(app) { return }
+        // Still running, unless it was just told to stop: then it waits for its own end and goes on.
+        if let current = active, current.app == app, !Self.downloadSafe || !current.task.isCancelled { return }
         if inSession { resumeAfterSession.insert(app); downloads[app] = Download(kind: kind, state: .paused); return }
         var item = downloads[app] ?? Download(kind: kind, state: .queued)
         item.state = .queued
@@ -499,12 +526,11 @@ struct EpicInstalledGame: Codable, Sendable {
     }
 
     func pause(_ app: String) {
-        if let current = active, current.app == app {
-            current.task.cancel()
-        } else if let index = queue.firstIndex(of: app) {
+        if let index = queue.firstIndex(of: app) {
             queue.remove(at: index)
             downloads[app]?.state = .paused
         }
+        if let current = active, current.app == app { current.task.cancel() }
         resumeAfterSession.remove(app)
     }
 
@@ -515,12 +541,23 @@ struct EpicInstalledGame: Codable, Sendable {
         let firstInstall = installed[app] == nil
         pause(app)
         downloads[app] = nil
+        if !firstInstall, Self.downloadSafe, let record = installed[app] {
+            let folder = Self.drive.appendingPathComponent(record.folder, isDirectory: true)
+            let journals = ([app] + ownedDLC(app).map(\.appName)).map(Self.journalURL)
+            Task {
+                await running?.value
+                guard downloads[app] == nil, active?.app != app else { return }
+                for journal in journals { EpicDownloader.discardParts(journal: journal, folder: folder) }
+            }
+        }
         guard firstInstall, let game = game(app) else { return }
         let folder = Self.drive.appendingPathComponent(Self.installRoot).appendingPathComponent(game.folderName)
         Task {
             await running?.value
             let keep = FileManager.default.fileExists(atPath: Self.keepURL(app).path)
-            if !keep { try? FileManager.default.removeItem(at: folder) }
+            if !keep { try? FileManager.default.removeItem(at: folder) } else if Self.downloadSafe {
+                EpicDownloader.discardParts(journal: Self.journalURL(app), folder: folder)
+            }
             try? FileManager.default.removeItem(at: Self.journalURL(app))
             try? FileManager.default.removeItem(at: Self.keepURL(app))
             EpicLog.event("[epic-download] cancelled app=\(app) partial-files-removed=\(keep ? 0 : 1)")
@@ -537,7 +574,7 @@ struct EpicInstalledGame: Codable, Sendable {
         let folder = Self.drive.appendingPathComponent(record.folder, isDirectory: true)
         let apps = [app] + (record.dlc ?? [:]).keys
         let records = apps.map(Self.manifestURL) + apps.map(Self.journalURL)
-        Task.detached(priority: .utility) {
+        removals[app] = Task.detached(priority: .utility) {
             try? FileManager.default.removeItem(at: folder)
             for url in records { try? FileManager.default.removeItem(at: url) }
         }
@@ -546,7 +583,7 @@ struct EpicInstalledGame: Codable, Sendable {
     }
 
     private func pump() {
-        guard active == nil, !inSession, !queue.isEmpty else { return }
+        guard active == nil, !inSession, !queue.isEmpty, !(Self.downloadSafe && EpicCloud.shared.isBusy) else { return }
         let app = queue.removeFirst()
         downloads[app]?.state = .active
         let task = Task { @MainActor [weak self] in
@@ -560,6 +597,8 @@ struct EpicInstalledGame: Codable, Sendable {
     private func run(_ app: String) async {
         let kind = downloads[app]?.kind ?? .install
         var outcome = SteamDownloadBackground.Outcome.paused
+        downloader.safe = Self.downloadSafe
+        if let removal = removals.removeValue(forKey: app) { await removal.value }
         do {
             guard let game = game(app) ?? installed[app].map({ record in
                 EpicOwnedGame(appName: record.appName, title: record.title, namespace: record.namespace, catalogItemID: record.catalogItemID,
@@ -592,7 +631,7 @@ struct EpicInstalledGame: Codable, Sendable {
             let result = try await downloader.install(
                 manifest: manifest, baseURLs: location.baseURLs, secrets: location.secrets,
                 folder: Self.drive.appendingPathComponent(folder, isDirectory: true),
-                previous: kind == .repair ? nil : previous, verifyAll: kind == .repair, keep: dlcNames, journal: Self.journalURL(app)) { progress in
+                previous: kind == .repair && !Self.downloadSafe ? nil : previous, verifyAll: kind == .repair, keep: dlcNames, journal: Self.journalURL(app)) { progress in
                     Task { @MainActor in
                         EpicLibrary.shared.downloads[app]?.progress = progress
                         EpicLibrary.shared.background.progress(doneBytes: progress.doneBytes, totalBytes: progress.totalBytes)
@@ -611,6 +650,11 @@ struct EpicInstalledGame: Codable, Sendable {
             finished.installBytes += (record?.dlc ?? [:]).values.reduce(0) { $0 + $1.installBytes }
             installed[app] = finished
             writeInstalled()
+            // Epic served a newer build than the list read earlier names: that is no update to offer.
+            if Self.downloadSafe, let at = owned.firstIndex(where: { $0.appName == app }), owned[at].buildVersion != finished.buildVersion {
+                owned[at].buildVersion = finished.buildVersion
+                if let accountID { writeCache(account: accountID) }
+            }
             try? FileManager.default.removeItem(at: Self.keepURL(app))
             // The game is complete and in the library before its DLC downloads.
             if !ownedDLC(app).isEmpty {
@@ -618,13 +662,15 @@ struct EpicInstalledGame: Codable, Sendable {
                 if try await installDLC(app, base: manifest, repair: kind == .repair, recheck: result.filesWritten > 0),
                    let record = installed[app] { finished = record }
             }
+            queue.removeAll { $0 == app }
             downloads[app] = nil
             outcome = .completed
             await LibraryModel.shared.upsertEpic(finished, cover: game.cover)
             EpicLog.event("[epic-download] done app=\(app) written=\(result.filesWritten) kept=\(result.filesKept) fetched=\(result.bytesFetched)")
         } catch {
             if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
-                if downloads[app] != nil { downloads[app]?.state = .paused }
+                // Resumed while it was stopping: it is in the queue again and stays "waiting".
+                if downloads[app] != nil, !queue.contains(app) { downloads[app]?.state = .paused }
                 EpicLog.event("[epic-download] paused app=\(app)")
             } else {
                 downloads[app]?.state = .failed(error.localizedDescription)
@@ -646,15 +692,20 @@ struct EpicInstalledGame: Codable, Sendable {
         guard running != inSession else { return }
         inSession = running
         if running {
-            if let current = active { resumeAfterSession.insert(current.app); current.task.cancel() }
+            if let current = active, wantsResume(current.app, current.task) { resumeAfterSession.insert(current.app); current.task.cancel() }
             for app in queue { resumeAfterSession.insert(app); downloads[app]?.state = .paused }
             queue.removeAll()
             if !resumeAfterSession.isEmpty { EpicLog.event("[epic-download] paused for a game session count=\(resumeAfterSession.count)") }
         } else {
             let resume = resumeAfterSession.sorted()
             resumeAfterSession.removeAll()
-            for app in resume { enqueue(app, kind: downloads[app]?.kind ?? .install) }
+            for app in resume { enqueue(app, kind: downloads[app]?.kind ?? .install, resuming: true) }
         }
+    }
+
+    /// Not a download the player paused or cancelled that is still coming to its end.
+    private func wantsResume(_ app: String, _ task: Task<Void, Never>) -> Bool {
+        !Self.downloadSafe || downloads[app] != nil && !task.isCancelled
     }
 
     var sessionRunning: Bool {
@@ -669,6 +720,7 @@ struct EpicInstalledGame: Codable, Sendable {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.reconcileSession()
+                self.pump()   // one that waited for a save sync
                 if !self.hasActiveDownload, self.resumeAfterSession.isEmpty { self.timer?.invalidate(); self.timer = nil }
             }
         }
@@ -678,7 +730,7 @@ struct EpicInstalledGame: Codable, Sendable {
     /// continued-processing task): downloads pause cleanly (finished files are
     /// journaled) and continue when Madeira is active.
     private func pauseForBackground() {
-        if let current = active { resumeAfterBackground.insert(current.app); current.task.cancel() }
+        if let current = active, wantsResume(current.app, current.task) { resumeAfterBackground.insert(current.app); current.task.cancel() }
         for app in queue { resumeAfterBackground.insert(app); downloads[app]?.state = .paused }
         queue.removeAll()
         EpicLog.event("[epic-download] paused for the background count=\(resumeAfterBackground.count)")
@@ -687,7 +739,7 @@ struct EpicInstalledGame: Codable, Sendable {
     private func resumeFromBackground() {
         let apps = resumeAfterBackground.sorted()
         resumeAfterBackground.removeAll()
-        for app in apps { enqueue(app, kind: downloads[app]?.kind ?? .install) }
+        for app in apps { enqueue(app, kind: downloads[app]?.kind ?? .install, resuming: true) }
     }
 
     // MARK: Launch
@@ -717,6 +769,9 @@ struct EpicInstalledGame: Codable, Sendable {
             }
         } catch let error as URLError where record.canRunOffline {
             EpicLog.event("[epic-launch] app=\(app) offline reason=url-\(error.code.rawValue)")
+        } catch EpicAPIError.http(let status) where status >= 500 && record.canRunOffline && SteamSignIn.flag("MADEIRA_EPIC_OFFLINE_5XX", default: true) {
+            // (epic-offline-5xx) Epic's servers are down: as without a connection. Off: `env.MADEIRA_EPIC_OFFLINE_5XX = 0`.
+            EpicLog.event("[epic-launch] app=\(app) offline reason=http-\(status)")
         } catch EpicAPIError.signedOut {
             signedIn = false; accountName = nil; accountID = nil
             throw EpicAPIError.signedOut

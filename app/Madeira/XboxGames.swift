@@ -137,7 +137,8 @@ struct XboxSheets: ViewModifier {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { open(entry) }
                     }
                 }
-                .sheet(isPresented: $sheets.xboxSignIn) { XboxSignInView() }
+                .sheet(isPresented: $sheets.xboxSignIn) { XboxSignInView().storePadSheet() }
+                .storeAsk(xbox.error != nil) { xbox.error = nil }
                 .alert("Xbox", isPresented: Binding(get: { xbox.error != nil }, set: { if !$0 { xbox.error = nil } })) {
                     Button("OK", role: .cancel) { xbox.error = nil }
                 } message: { Text(xbox.error ?? "") }
@@ -327,6 +328,7 @@ struct XboxGameSheet: View {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text(item.title).font(.title2.bold())
                                 primaryAction(item)
+                                    .modifier(XboxPadSheet { primaryPress(item)?() })
                             }
                         }.padding(.vertical, 24)
                     }
@@ -334,6 +336,7 @@ struct XboxGameSheet: View {
                         Section("Download") {
                             XboxDownloadStatus(download: download)
                             Button("Cancel download", role: .destructive) { confirmCancel = true }
+                                .storeAsk(confirmCancel) { confirmCancel = false }
                         }
                     }
                     Section {
@@ -359,6 +362,18 @@ struct XboxGameSheet: View {
         }
     }
 
+    /// (store-pad-popups) What the controller's A does: the main button.
+    private func primaryPress(_ item: XboxItem) -> (() -> Void)? {
+        if let download = xbox.downloads[productId] {
+            switch download.state {
+            case .active, .queued: return { xbox.pause(productId) }
+            case .paused, .failed: return { xbox.install(productId) }
+            }
+        }
+        if let installed = item.installed { return { let entry = LibraryModel.shared.xboxEntry(installed); dismiss(); open(entry) } }
+        return item.owned != nil && xbox.signedIn ? { xbox.install(productId) } : nil
+    }
+
     @ViewBuilder private func primaryAction(_ item: XboxItem) -> some View {
         if let download = xbox.downloads[productId] {
             switch download.state {
@@ -381,6 +396,14 @@ struct XboxGameSheet: View {
                 steamActionLabel("Install", symbol: "arrow.down.circle.fill")
             }.buttonStyle(.borderedProminent).disabled(!xbox.signedIn)
         }
+    }
+}
+
+/// (store-pad-popups) The layer the other stores' sheets have.
+private struct XboxPadSheet: ViewModifier {
+    let accept: () -> Void
+    @ViewBuilder func body(content: Content) -> some View {
+        if StorePadPopups.on { content.padSheet(accept: accept) } else { content }
     }
 }
 
@@ -411,6 +434,8 @@ struct XboxEntrySection: View {
             LabeledContent("Product ID", value: pid)
             if record != nil, download == nil {
                 Button("Uninstall", role: .destructive) { confirmUninstall = true }
+                    .padRow("xbox-uninstall", when: StorePadPopups.on) { confirmUninstall = true }
+                    .storeAsk(confirmUninstall) { confirmUninstall = false }
             }
         } header: {
             Text("Xbox")
@@ -440,8 +465,11 @@ struct XboxSettingsSection: View {
                 LabeledContent("Signed in as", value: xbox.accountName ?? "Xbox account")
                 LabeledContent("Subscription", value: xbox.subscriptionName ?? "None")
                 Button("Sign out of Xbox", role: .destructive) { confirmSignOut = true }
+                    .padRow("xbox-sign-out", when: StorePadPopups.on) { confirmSignOut = true }
+                    .storeAsk(confirmSignOut) { confirmSignOut = false }
             } else {
                 Button { open(.xboxSignIn) } label: { Label("Sign in to Xbox", systemImage: "person.crop.circle.badge.plus") }
+                    .padRow("xbox-sign-in", when: StorePadPopups.on) { open(.xboxSignIn) }
             }
         } header: {
             Text("Xbox")
@@ -494,6 +522,7 @@ struct XboxSignInView: View {
                     }
                 }
             }
+            .storeAsk(failure != nil) { failure = nil }
             .alert("Xbox", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                 Button("OK", role: .cancel) { failure = nil; reload += 1 }
             } message: { Text(failure ?? "") }

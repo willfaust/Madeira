@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes app/Madeira/run-status.json (the "Does it run?" status labels) from our own records.
 
-usage: make-run-status.py --newest 0.2.82 --core-changed 0.2.82 [--results scripts/run-results.txt]
+usage: make-run-status.py --newest "0.3.4 (304)" --core-changed "0.3.4 (304)" [--results scripts/run-results.txt]
                           [--out app/Madeira/run-status.json] [--extra extra.json] [--check]
 
   --newest        the build this file ships in
@@ -22,10 +22,34 @@ DEVICES = {"iPhone", "iPad", "unknown"}
 KEY = re.compile(r"^(steam:\d+|exe:[^,\s][^,]*\.exe|title:[^,]+)$")
 
 
+# A nightly is named "0.3.M (N)"; N is the build number. From 0.3.4 on the number follows the name
+# (build-number-304, the maintainer Dec 23 2026 11:28 PM MT: 0.3.4 is build 304, 0.3.5 is 305: 0.3.M is 300 + M).
+# The four older names are the only others whose N is known without the "(N)".
+NAMED = {"0.3.0": 233, "0.3.1": 234, "0.3.2": 235, "0.3.3": 236}
+
+
+def named(name):
+    """The build number a name stands for by itself, or None: the four above, and 300 + M for 0.3.M from 0.3.4 on."""
+    m = re.fullmatch(r"0\.3\.(\d+)", name)
+    return NAMED.get(name, 300 + int(m[1]) if m and int(m[1]) >= 4 else None)
+
+
 def build_number(build):
-    """0.2.N -> N; anything else (Wave 5, build 67, public 0.2.0) is older than every 0.2.x nightly."""
-    m = re.fullmatch(r"0\.2\.(\d+)", build.strip())
-    return int(m.group(1)) if m else -1
+    """The build number that ranks a result: 0.2.N, "0.3.M (N)" and a bare N give N, and a name in
+    NAMED its number; anything else (Wave 5, build 67, public 0.2.0) is older than every nightly."""
+    build = build.strip()
+    m = re.fullmatch(r"0\.2\.(\d+)|0\.\d+\.\d+ \((\d+)\)|(\d+)", build)
+    return int(next(g for g in m.groups() if g)) if m else (named(build) or -1)
+
+
+def build_problem(build):
+    """Why this build can't be ranked, or None: a new-style name with no number, or the wrong one."""
+    m = re.fullmatch(r"(0\.(?:[3-9]|\d\d+)\.\d+)(?: \((\d+)\))?", build.strip())
+    if m and not m[2] and named(m[1]) is None:
+        return f"build {build!r} needs its build number: \"{m[1]} (N)\""
+    if m and m[2] and (named(m[1]) or int(m[2])) != int(m[2]):
+        return f"build {build!r}: {m[1]} is build {named(m[1])}"
+    return None
 
 
 def parse(path):
@@ -51,6 +75,7 @@ def parse(path):
         if tier not in TIERS: problems.append(f"line {n}: tier {tier!r}")
         if not source or source == "-": problems.append(f"line {n}: no source (only proven results)")
         if not build or not summary: problems.append(f"line {n}: build and summary are needed")
+        if build_problem(build): problems.append(f"line {n}: {build_problem(build)}")
         game = games.setdefault(keys[0], {"keys": [], "title": title, "results": []})
         for k in keys:
             if k not in game["keys"]: game["keys"].append(k)
@@ -84,14 +109,15 @@ def main():
     ap.add_argument("--extra")
     ap.add_argument("--check", action="store_true")
     a = ap.parse_args()
-    if build_number(a.newest) < 0 or build_number(a.core_changed) < 0:
-        sys.exit("--newest and --core-changed must look like 0.2.N")
+    for value in (a.newest, a.core_changed):
+        if build_problem(value) or build_number(value) < 0:
+            sys.exit(build_problem(value) or f"{value!r}: --newest and --core-changed must look like \"0.3.4 (304)\", 0.2.236 or 304")
 
     games, problems = parse(a.results)
     extra = json.loads(Path(a.extra).read_text()) if a.extra else {}
     core = build_number(a.core_changed)
     for first_key, game in games.items():
-        # Builds that are not 0.2.N (Wave 13, Test 16, build 67) all rank the same; on a tie the
+        # Builds that have no build number (Wave 13, Test 16, build 67) all rank the same; on a tie the
         # later line in run-results.txt wins, so add newer results below older ones.
         newest = max(enumerate(game["results"]), key=lambda ir: (build_number(ir[1]["build"]), ir[0]))[1]
         tested = build_number(newest["build"])

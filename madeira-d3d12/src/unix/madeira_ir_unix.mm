@@ -378,6 +378,12 @@ extern "C" int madeira_ags_rewrite(const void *bc, size_t len, void **out, size_
 /* d3d12-wavesize: madeira_ags.cpp too (same LLVM reader/writer). */
 extern "C" int madeira_wavesize_rewrite(const void *bc, size_t len, unsigned simd, void **out, size_t *out_len,
                                         char *note, size_t note_cap);
+/* d3d12-persistent-cull: madeira_ags.cpp too. */
+extern "C" int madeira_cull_rewrite(const void *bc, size_t len, void **out, size_t *out_len,
+                                    char *note, size_t note_cap);
+/* d3d12-rgb10a2-uint: madeira_ags.cpp too. */
+extern "C" int madeira_rgb10a2_rewrite(const void *bc, size_t len, const struct madeira_ir_input_layout *L, void **out,
+                                       size_t *out_len, char *note, size_t note_cap);
 
 extern "C" int madeira_sm5_resolve_ia(const void *bc, size_t bclen,
                                       const struct madeira_ir_input_layout *L,
@@ -758,8 +764,10 @@ static void mad_sc_store(uint64_t key, const struct madeira_ir_convert_args *a,
     if (!mad_sc_path(key, path, sizeof path)) return;
     /* Write-then-rename so a crash mid-write can never leave a torn entry that
      * a later run would trust. */
-    if (snprintf(tmp, sizeof tmp, "%s.tmp%u", path, (unsigned)getpid()) >= (int)sizeof tmp) return;
-    fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    /* The process id was the same for every thread of every program in Madeira, so two threads that stored one shader at once
+     * wrote one file, each cutting it to nothing first. A name of its own for each, as the DXIL cache does. */
+    if (snprintf(tmp, sizeof tmp, "%s.tmpXXXXXX", path) >= (int)sizeof tmp) return;
+    fd = mkstemp(tmp);
     if (fd < 0) return;
 
     mad_sc_header_fill(&h, a, entry, len);
@@ -846,6 +854,10 @@ static void mad_sc_hash_spaces(uint64_t *key)
 {
     static const char tag[] = "dxbc-register-spaces";
     if (mad_dxbc_spaces()) mad_sc_hash_add(key, tag, sizeof tag);
+    /* dxmt-shader-fixes: a run with the translator's repairs off (dxmt/src/airconv/madeira_shader_fixes.hpp) must not read
+     * the shaders of a run with them on, or the other way round. On is the default and leaves the key as it was. */
+    { const char *fixes = getenv("MADEIRA_DXMT_SHADER_FIXES");
+      if (fixes && fixes[0] == '0' && !fixes[1]) mad_sc_hash_add(key, "no-shader-fixes", 15); }
 }
 
 /* ml1083: one shader's declaration ranges, in the runtime's record format, with
@@ -1703,6 +1715,57 @@ static int mad_wavesize_fix_on(void)
     return on;
 }
 
+/* d3d12-persistent-cull (Dec 24 2026, Resident Evil Requiem): RE Engine's two persistent meshlet culling shaders wait in a
+ * loop for the other waves; on an iPhone they ended in GPU timeouts and were then skipped for the rest of the run.
+ * madeira_ags.cpp takes the wait out before the conversion. OFF unless the game's own config has
+ * env.MADEIRA_D3D12_PERSISTENT_CULL_FIX = 1 (0 or unset = the game's shader as it is). */
+static int mad_cull_fix_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("MADEIRA_D3D12_PERSISTENT_CULL_FIX");
+        on = (v && v[0] == '1') ? 1 : 0;
+        if (on) fprintf(stderr, "[madeira-ir] d3d12-persistent-cull: on (env MADEIRA_D3D12_PERSISTENT_CULL_FIX = 1)\n");
+    }
+    return on;
+}
+
+/* d3d12-rgb10a2-uint (Dec 24 2026, PRAGMATA): Metal has no vertex format for R10G10B10A2_UINT, which RE Engine uses for the bone
+ * numbers of its 8-bone meshes; Metal refused those pipelines and the characters' draws were skipped. madeira_ags.cpp
+ * makes the vertex shader unpack the raw 32 bits. OFF unless env.MADEIRA_D3D12_RGB10A2_UINT = 1 (0 or unset = as before). */
+static int mad_rgb10a2_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("MADEIRA_D3D12_RGB10A2_UINT");
+        on = (v && v[0] == '1') ? 1 : 0;
+        if (on) fprintf(stderr, "[madeira-ir] d3d12-rgb10a2-uint: on (env MADEIRA_D3D12_RGB10A2_UINT = 1)\n");
+    }
+    return on;
+}
+/* 1 = this conversion is an ordinary vertex stage (stage-in from a vertex descriptor) whose layout has such an element. */
+static int mad_rgb10a2_wanted(const struct madeira_ir_convert_args *a)
+{
+    const struct madeira_ir_input_layout *L = (const struct madeira_ir_input_layout *)(uintptr_t)a->layout;
+    if (!L || a->gs_emulation || a->tess_stage || a->gs_stage || !mad_rgb10a2_on()) return 0;
+    for (uint32_t i = 0; i < L->n && i < 31; i++) if (L->el[i].format == 25 /* DXGI_FORMAT_R10G10B10A2_UINT */) return 1;
+    return 0;
+}
+/* The converter names an input after its semantic ('index0'); same rule as mad_semantic_match on the PE side. */
+static int mad_rgb10a2_input(const struct madeira_ir_input_layout *L, const char *name)
+{
+    const char *t = strrchr(name, '.');
+    char want[48];
+    t = t ? t + 1 : name;
+    for (uint32_t i = 0; i < L->n && i < 31; i++) {
+        const struct madeira_ir_input_element *e = &L->el[i];
+        if (e->format != 25) continue;
+        snprintf(want, sizeof want, "%.31s%u", e->semantic, e->semantic_index);
+        if (!strcasecmp(t, want) || (!e->semantic_index && !strncasecmp(t, e->semantic, sizeof e->semantic))) return 1;
+    }
+    return 0;
+}
+
 /* ml1149: read once; madeira.cfg ags-rewrite = 0 turns the rewrite off. */
 static int mad_ags_enabled(void)
 {
@@ -1846,12 +1909,16 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
     IRShaderReflection *refl = NULL;
     void *ags_buf = NULL;   /* ml1149: rewritten container, borrowed by `input` */
     void *wave_buf = NULL;  /* d3d12-wavesize: rewritten container, borrowed by `input` */
+    void *cull_buf = NULL;  /* d3d12-persistent-cull: rewritten container, borrowed by `input` */
     const void *in_bytes = NULL;   /* d3d12-wavesize: what `input` was made from */
     size_t in_len = 0;
     int status = MADEIRA_IR_COMPILE_FAILED;
     const char *entry = (const char *)(uintptr_t)a->entry_point;
     IRShaderStage stage = IRShaderStageInvalid;
     int dxil_ds = 0;   /* d3d12-dxil-dual-source */
+    int cull_on = 0;   /* d3d12-persistent-cull */
+    int v10_wanted = 0, v10_on = 0;   /* d3d12-rgb10a2-uint */
+    void *v10_buf = NULL;   /* its rewritten container, borrowed by `input` */
     size_t need = 0;
     const char *nm = NULL;
     IRVersionedRootSignatureDescriptor desc;
@@ -1878,6 +1945,7 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
      * blending"). Decided before the cache key, which folds it in. */
     dxil_ds = a->ps_valid && (a->ps_flags & MADEIRA_IR_PS_DUAL_SOURCE_BLEND) &&
               g_ir.IRCompilerSetDualSourceBlendingConfiguration && mad_dxil_dual_source_enabled();
+    v10_wanted = mad_rgb10a2_wanted(a);
     pthread_once(&g_dxc_once, mad_dxc_init_once);
     dxc_disk = g_dxc_disk_on;
     dxc_slot = g_dxc_slot_on;
@@ -1887,10 +1955,11 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
         size_t hit_len = 0;
         env.converter_ident = g_ir.ident;
         env.build_stamp = MAD_SC_BUILD;
-        /* bit 1: d3d12-wavesize; 0 while it is off, so existing cache keys stay */
-        env.ags_rewrite = (uint32_t)mad_ags_enabled() | (mad_wavesize_fix_on() ? 2u : 0u);
+        /* bit 1: d3d12-wavesize, bit 2: d3d12-persistent-cull; 0 while they are off, so existing cache keys stay */
+        env.ags_rewrite = (uint32_t)mad_ags_enabled() | (mad_wavesize_fix_on() ? 2u : 0u) | (mad_cull_fix_on() ? 4u : 0u);
         env.compat_flags = mad_ir_compat_flags();
         env.dual_source = (uint32_t)dxil_ds;
+        env.packed_layout = v10_wanted ? (const struct madeira_ir_input_layout *)(uintptr_t)a->layout : NULL;
         mad_dxc_key(a, &env, &dxc_key, &dxc_check);
         if (dxc_slot) hit = mad_dxc_slot_take(dxc_key, dxc_check, &hit_len);
         if (!hit && dxc_disk) {
@@ -2017,6 +2086,27 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
         in_bytes = rc == 1 ? (const void *)ags_buf : (const void *)src;   /* d3d12-wavesize */
         in_len = rc == 1 ? ags_len : src_len;
     }
+    if (input && mad_cull_fix_on()) {   /* d3d12-persistent-cull */
+        size_t cl = 0;
+        char cn[192];
+        int cr = madeira_cull_rewrite(in_bytes, in_len, &cull_buf, &cl, cn, sizeof cn);
+        IRObject *in2 = cr == 1 ? g_ir.IRObjectCreateFromDXIL((const uint8_t *)cull_buf, cl, IRBytecodeOwnershipNone) : NULL;
+        if (in2) { g_ir.IRObjectDestroy(input); input = in2; cull_on = 1; }
+        if (cr != 0 && (a->out_buf || dxc_slot))   /* the conversion that is reported, as ml1149 does */
+            dprintf(2, "[madeira-ir] d3d12-persistent-cull: %u-byte shader: %s%s\n", (unsigned)in_len, cn,
+                    in2 ? "" : " -- the original is used");
+    }
+    if (input && v10_wanted) {   /* d3d12-rgb10a2-uint; a vertex shader, so never together with the pass above */
+        size_t vl = 0;
+        char vn[192];
+        int vr = madeira_rgb10a2_rewrite(in_bytes, in_len, (const struct madeira_ir_input_layout *)(uintptr_t)a->layout,
+                                         &v10_buf, &vl, vn, sizeof vn);
+        IRObject *in2 = vr == 1 ? g_ir.IRObjectCreateFromDXIL((const uint8_t *)v10_buf, vl, IRBytecodeOwnershipNone) : NULL;
+        if (in2) { g_ir.IRObjectDestroy(input); input = in2; v10_on = 1; }
+        if (vr != 0 && (a->out_buf || dxc_slot))
+            dprintf(2, "[madeira-ir] d3d12-rgb10a2-uint: %u-byte vertex shader: %s%s\n", (unsigned)in_len, vn,
+                    in2 ? "" : " -- the original is used");
+    }
     if (!input) { status = MADEIRA_IR_BAD_DXIL; goto done; }
 
     compiler = g_ir.IRCompilerCreate();
@@ -2066,6 +2156,28 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
 
     output = g_ir.IRCompilerAllocCompileAndLink(compiler, (entry && entry[0]) ? entry : NULL,
                                                 input, &err);
+    if (!output && cull_on) {   /* d3d12-persistent-cull: the converter refused the rewritten shader -> the game's own */
+        IRObject *in0 = g_ir.IRObjectCreateFromDXIL((const uint8_t *)in_bytes, in_len, IRBytecodeOwnershipNone);
+        dprintf(2, "[madeira-ir] d3d12-persistent-cull: rewritten shader refused (code %u), the original is used\n",
+                (unsigned)(err ? g_ir.IRErrorGetCode(err) : 0));
+        if (in0) {
+            if (err) { g_ir.IRErrorDestroy(err); err = NULL; }
+            g_ir.IRObjectDestroy(input);
+            input = in0;
+            output = g_ir.IRCompilerAllocCompileAndLink(compiler, (entry && entry[0]) ? entry : NULL, input, &err);
+        }
+    }
+    if (!output && v10_on) {   /* d3d12-rgb10a2-uint: the converter refused the rewritten shader -> the game's own */
+        IRObject *in0 = g_ir.IRObjectCreateFromDXIL((const uint8_t *)in_bytes, in_len, IRBytecodeOwnershipNone);
+        dprintf(2, "[madeira-ir] d3d12-rgb10a2-uint: rewritten shader refused (code %u), the original is used\n",
+                (unsigned)(err ? g_ir.IRErrorGetCode(err) : 0));
+        if (in0) {
+            if (err) { g_ir.IRErrorDestroy(err); err = NULL; }
+            g_ir.IRObjectDestroy(input);
+            input = in0; v10_on = 0;
+            output = g_ir.IRCompilerAllocCompileAndLink(compiler, (entry && entry[0]) ? entry : NULL, input, &err);
+        }
+    }
     /* d3d12-wavesize: refused for its [WaveSize] -> drop a WaveSize that allows
      * 32 (Apple's SIMD width) and convert once more. */
     if (!output && err && g_ir.IRErrorGetCode(err) == IRErrorCodeUnsupportedWaveSize && mad_wavesize_fix_on()) {
@@ -2191,6 +2303,8 @@ extern "C" int madeira_ir_convert_impl(struct madeira_ir_convert_args *a) {
                         const IRVertexInputInfo_1_0 *vi = &vsi.info_1_0.vertex_inputs[i];
                         snprintf(all_vsin[i].name, sizeof all_vsin[i].name, "%s", vi->name ? vi->name : "");
                         all_vsin[i].attribute = vi->attributeIndex;
+                        if (v10_on && mad_rgb10a2_input((const struct madeira_ir_input_layout *)(uintptr_t)a->layout, all_vsin[i].name))
+                            all_vsin[i].attribute |= MADEIRA_IR_VSIN_RGB10A2_UINT;
                     }
                     n_vsin = (uint32_t)n;
                 }
@@ -2318,6 +2432,8 @@ done:
     free(irp);
     free(ags_buf);
     free(wave_buf);   /* d3d12-wavesize: after `input`, which borrowed it */
+    free(cull_buf);   /* d3d12-persistent-cull: the same */
+    free(v10_buf);    /* d3d12-rgb10a2-uint: the same */
     free(dxc_blob);
     free(lib_bytes);
     free(lib2_bytes);

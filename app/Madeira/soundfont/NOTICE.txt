@@ -1,0 +1,17 @@
+MIDI music in Madeira
+
+TimGM6mb.sf2, the General MIDI sound bank
+  Copyright 2004 Tim Brechbill (https://www.timbrechbill.com)
+  Copyright 2010 David Bolton
+  Licence: GNU General Public License, version 2 (GPL-2.0.txt in this folder).
+  There is no warranty; see the licence.
+  Unmodified. SHA-256 c5378b62028c920cb11e4803327983fee2f2cdff5dc89c708e39da417e51c854
+  Source: https://github.com/musescore/musescore-old/commit/90c33ef9d87b3f5ff92efd3b07d89eb455fb1fef
+  It is a data file that Madeira's synthesizer reads, a separate work under its
+  own licence beside Madeira. The .sf2 file is itself the form it is edited in.
+
+TinySoundFont, the synthesizer
+  Copyright (C) 2017-2023 Bernhard Schelling, based on SFZero,
+  Copyright (C) 2012 Steve Folta.
+  Licence: MIT (LICENSE-TinySoundFont.txt in this folder).
+  https://github.com/schellingb/TinySoundFont, commit a3621a19c6504885cd9583e6e26c35bc954fc8ec

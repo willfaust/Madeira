@@ -1,0 +1,25 @@
+diff --git a/src/d3d11/d3d11_multithread.cpp b/src/d3d11/d3d11_multithread.cpp
+index df83a94..cecace6 100644
+--- a/src/d3d11/d3d11_multithread.cpp
++++ b/src/d3d11/d3d11_multithread.cpp
+@@ -1,6 +1,7 @@
+ #include "d3d11_multithread.hpp"
+ #include "thread.hpp"
+ #include "util_bit.hpp"
++#include "util_env.hpp"
+ #include "util_likely.hpp"
+ #include <atomic>
+ 
+@@ -31,6 +32,12 @@ void d3d11_device_mutex::lock() {
+ void d3d11_device_mutex::unlock() noexcept {
+   if (!protected_)
+     return;
++  // madeira [mt-unlock-owner]: another thread may turn protection on between this thread's lock() and unlock(). That
++  // lock() took nothing; giving it back wrapped the count to 0xffffffff, and this thread's next lock was never released.
++  // env.MADEIRA_D3D11_MT_UNLOCK_OWNER = 0: as before.
++  static const bool owner_only = env::getEnvVar("MADEIRA_D3D11_MT_UNLOCK_OWNER") != "0";
++  if (owner_only && unlikely(owner_.load(std::memory_order_relaxed) != dxmt::this_thread::get_id()))
++    return;
+   counter_--;
+   if (likely(counter_ == 0))
+     owner_.store(0, std::memory_order_release);

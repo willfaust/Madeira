@@ -72,6 +72,7 @@ struct GameJoltInstalledGame: Codable, Identifiable, Sendable {
 
     private func run(_ id: Int) async {
         defer { busy = false; status = nil; task = nil }
+        var fetched: URL?, made: URL?   // (itch-download-safe) the archive; a first install's folder, when it was not there before
         do {
             let game = try await GameJoltAPI.shared.game(id: id)
             guard let build = GameJoltFormat.choose(game.builds) else { throw GameJoltAPIError.noWindowsBuild }
@@ -85,33 +86,39 @@ struct GameJoltInstalledGame: Codable, Identifiable, Sendable {
             let folder = old?.folder ?? (taken ? plain + " (\(id))" : plain)
             let target = LibraryModel.drive.appendingPathComponent(folder, isDirectory: true)
             try fm.createDirectory(at: Self.downloadsFolder, withIntermediateDirectories: true)
+            let archive = Self.downloadsFolder.appendingPathComponent("\(id)-\(build.id)." + ((build.filename as NSString).pathExtension.isEmpty ? "bin" : (build.filename as NSString).pathExtension))
+            let resumeFile = Self.downloadsFolder.appendingPathComponent("\(id).resume")
             if let free = ItchLibrary.freeSpace(at: URL.documentsDirectory), build.size > 0 {
-                let needed = build.size * (isExe ? 1 : 3) - free
+                let needed = build.size * (isExe ? 1 : 3) - min(build.size, ItchDownloadSafe.fetched(archive, resumeFile: resumeFile)) - free
                 if needed > 0 { throw ItchInstallError.diskSpace(needed: needed) }
             }
-            let archive = Self.downloadsFolder.appendingPathComponent("\(id)-\(build.id)." + ((build.filename as NSString).pathExtension.isEmpty ? "bin" : (build.filename as NSString).pathExtension))
-            try? fm.removeItem(at: archive)
+            if !ItchDownloadSafe.on { try? fm.removeItem(at: archive) }
+            fetched = archive
             status = "Downloading \(game.title)…"
             ItchLog.event("[gamejolt] download start id=\(id) build=\(build.id) bytes=\(build.size)")
             let request = try await GameJoltAPI.shared.downloadRequest(build: build.id)
-            let transfer = ItchTransfer(destination: archive, resumeFile: Self.downloadsFolder.appendingPathComponent("\(id).resume")) { done, total in
+            let transfer = ItchTransfer(destination: archive, resumeFile: resumeFile) { done, total in
                 Task { @MainActor in
                     let total = total > 0 ? total : UInt64(max(0, build.size))
                     GameJoltLibrary.shared.fraction = total > 0 ? min(1, Double(done) / Double(total)) : 0
                 }
             }
-            try await transfer.run(request)
+            // Whole since a Cancel during unpacking: not downloaded again.
+            if !fm.fileExists(atPath: archive.path) { try await transfer.run(request) }
             try Task.checkCancellation()
             status = "Unpacking…"
             let title = game.title
+            if ItchDownloadSafe.on, installed[id] == nil, !fm.fileExists(atPath: target.path) { made = target }
             defer { if keep { ItchKeep.undo(target) } }   // (store-update-keep) nothing is there once finish() ran
             let unpacking = Task.detached(priority: .userInitiated) { () throws -> Int64 in
                 if keep { ItchKeep.recover(target) }
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if let unpacked = try ItchArchive.unpackAny(archive, to: target, keepOld: keep) {
-                    try? fm.removeItem(at: archive)
-                    if ItchProgram.find(in: target, title: title) == nil {
+                    let nested = ItchProgram.find(in: target, title: title) == nil
+                    if !nested || !ItchDownloadSafe.canWait(archive) { try? fm.removeItem(at: archive) }
+                    if nested {
                         let inner = try ItchArchive.unpackInner(in: target)
+                        try? fm.removeItem(at: archive)
                         if inner.rar { throw ItchInstallError.innerRar }
                         return Int64(unpacked - min(unpacked, inner.removed) + inner.unpacked)
                     }
@@ -146,9 +153,13 @@ struct GameJoltInstalledGame: Codable, Identifiable, Sendable {
             ItchLog.event("[gamejolt] download done id=\(id) bytes=\(bytes)")
         } catch {
             if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                if let made { try? FileManager.default.removeItem(at: made) }
                 ItchLog.event("[gamejolt] cancelled id=\(id)")
                 return
             }
+            // A file that does not unpack is downloaded anew; one that found no room is kept.
+            let useless = (error as? ItchArchiveError).map { $0.reason != "damaged-write" } ?? (error as? ItchInstallError).map { $0.reason != "disk-space" } ?? false
+            if ItchDownloadSafe.on, useless, let fetched { try? FileManager.default.removeItem(at: fetched) }
             failure = error.localizedDescription
             let reason = (error as? GameJoltAPIError)?.reason ?? (error as? ItchInstallError)?.reason ?? (error as? URLError).map { "url-\($0.code.rawValue)" } ?? "error"
             ItchLog.event("[gamejolt] failed id=\(id) reason=\(reason)")

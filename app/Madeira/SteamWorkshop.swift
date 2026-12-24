@@ -187,8 +187,14 @@ final class SteamWorkshopModel: ObservableObject {
 
     // MARK: Downloads
 
+    /// (move-workshop) A game's Workshop items move with it (GameMover.move). `env.MADEIRA_MOVE_WORKSHOP = 0`: they stay
+    /// behind and have to be downloaded again, as before.
+    static var movesAlong: Bool { MadeiraConfig.flag("MADEIRA_MOVE_WORKSHOP") }
+    var downloading: Bool { worker != nil || !queue.isEmpty }
+
     func download(_ item: SteamWorkshopItem, appID: UInt32) {
         guard item.downloadable, steamApps(appID) != nil else { return }
+        if Self.movesAlong, GameMover.shared.moving != nil { error = "Wait for the file operation to finish."; return }
         if case .active = jobs[item.id] { return }
         if jobs[item.id] == .queued { return }
         var item = item
@@ -559,6 +565,8 @@ struct SteamWorkshopBrowseView: View {
     @State private var items: [SteamWorkshopItem] = []
     @State private var total = 0
     @State private var page: UInt32 = 0
+    /// Counts the loads: only the last one started may fill the list.
+    @State private var turn = 0
     @State private var loading = false
     @State private var failure: String?
 
@@ -621,15 +629,22 @@ struct SteamWorkshopBrowseView: View {
         if reset { items = []; total = 0; page = 0 }
         loading = true
         failure = nil
-        defer { loading = false }
+        // (workshop-browse-order) A request is not stopped by a new choice under Show: the answer to the old one is dropped.
+        // Off: env.MADEIRA_WORKSHOP_BROWSE_ORDER = 0.
+        turn += 1
+        let mine = turn
+        func outdated() -> Bool { mine != turn && MadeiraConfig.flag("MADEIRA_WORKSHOP_BROWSE_ORDER") }
+        defer { if !outdated() { loading = false } }
         do {
             let next = page + 1
             let result = try await model.browse(appID, order: order, text: search, page: next)
+            if outdated() { return }
             let known = Set(items.map(\.id))
             items += result.items.filter { !known.contains($0.id) }
             total = result.items.isEmpty ? items.count : result.total
             page = next
         } catch {
+            if outdated() { return }
             failure = (error as? SteamWorkshopModel.Refused)?.errorDescription ?? SteamSignIn.message(error)
             page = max(page, 1)
         }

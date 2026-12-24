@@ -969,7 +969,8 @@ struct DotNet10SettingsSection: View {
             guard missing.contains(part), !removed.contains(part) else { return false }
             if part == .xaudio2 && !xaudio2 { return false }
             if part == .visualCpp && !visualCpp { return false }
-            return now - (tried[part] ?? 0) > retrySeconds
+            let last = tried[part] ?? 0
+            return now - last > retrySeconds || (last - now > retrySeconds && MadeiraConfig.flag("MADEIRA_HUNT2_CLOCK"))      // (hunt2-clock) also after the clock was ahead and is right again. Off: env.MADEIRA_HUNT2_CLOCK = 0
         }
     }
 
@@ -1161,6 +1162,95 @@ enum DXNativesInstaller {
                   let facts = VCRedistInstaller.peFacts(data) else { return false }
             return facts.machine == (arch == "x86" ? 0x14c : 0x8664)
         }.sorted()
+    }
+}
+
+/// (dx-natives-from-game) The same Microsoft DLLs, taken from the DirectX cabinets a game ships in its own folder, so its
+/// player downloads nothing. In a game's own config:
+///     env.MADEIRA_DX_NATIVES = 1
+///     env.MADEIRA_DX_NATIVES_FROM = redist/directx9c: d3dx9_42,d3dcompiler_42
+/// The folder is a path inside the game's folder. Before the game starts, each named DLL that is not in Documents/dxnative
+/// (x64) or Documents/dxnative-32 (x86) yet is unpacked there from "<release>_<name>_<x64|x86>.cab"; the game's files are only
+/// read. A DLL that is missing or damaged is left out and logged, and Wine's own stays. Off: env.MADEIRA_DX_NATIVES = 0.
+enum DXNativesFromGame {
+    static func parse(_ raw: String?) -> (folder: String, bases: [String])? {
+        guard let raw, let colon = raw.firstIndex(of: ":") else { return nil }
+        let folder = raw[..<colon].trimmingCharacters(in: .whitespaces)
+        let parts = folder.split(separator: "/", omittingEmptySubsequences: false)
+        guard !folder.contains("\\"), parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+        let names = raw[raw.index(after: colon)...].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+        guard !names.isEmpty, names.count <= 8, names.allSatisfy({ name in
+            DXNativesPin.families.contains { name.hasPrefix($0) && Int(name.dropFirst($0.count)) != nil }
+        }) else { return nil }
+        return (folder, names)
+    }
+
+    /// One DLL out of a cabinet that holds it directly; throws when the cabinet or the DLL is not right.
+    static func dll(_ name: String, cabinet: URL, arch: String) throws -> Data {
+        let bytes = try Data(contentsOf: cabinet, options: .alwaysMapped)
+        guard bytes.count >= 36, bytes.count <= 64 << 20 else { throw VCRedistError.message("\(cabinet.lastPathComponent) has an impossible size.") }
+        return try bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            var handle: OpaquePointer?
+            let opened = madeira_cab_open(raw.baseAddress, raw.count, &handle)
+            guard opened == Int32(MADEIRA_CAB_OK), let cab = handle else {
+                throw VCRedistError.message("\(cabinet.lastPathComponent) could not be read (\(String(cString: madeira_cab_strerror(opened)))).")
+            }
+            defer { madeira_cab_close(cab) }
+            for index in 0..<madeira_cab_file_count(cab) {
+                guard let stored = madeira_cab_file_name(cab, index), String(cString: stored).lowercased() == name else { continue }
+                let size = Int(madeira_cab_file_size(cab, index))
+                guard size > 0, size <= 16 << 20 else { throw VCRedistError.message("\(name) in \(cabinet.lastPathComponent) has an impossible size.") }
+                var out = Data(count: size)
+                let rc = out.withUnsafeMutableBytes { madeira_cab_extract(cab, index, $0.baseAddress, $0.count) }
+                guard rc == Int32(MADEIRA_CAB_OK) else {
+                    throw VCRedistError.message("\(name) could not be unpacked (\(String(cString: madeira_cab_strerror(rc)))).")
+                }
+                try XAudio2Installer.check(out, name: name, arch: arch)   // PE machine + a signature directory
+                return out
+            }
+            throw VCRedistError.message("\(cabinet.lastPathComponent) does not hold \(name).")
+        }
+    }
+
+    /// `game`: the game's install folder. `into` gives the folder of an architecture. Returns the DLLs placed, "x86/d3dx9_42.dll".
+    static func place(_ want: (folder: String, bases: [String]), game: URL, into: (String) -> URL, have: (String) -> [String],
+                      log: (String) -> Void) -> [String] {
+        let fm = FileManager.default
+        let source = game.appendingPathComponent(want.folder, isDirectory: true)
+        let cabinets = ((try? fm.contentsOfDirectory(atPath: source.path)) ?? []).sorted()
+        var placed: [String] = []
+        for arch in ["x86", "x64"] {
+            let present = Set(have(arch).map { $0.lowercased() })
+            for base in want.bases where !present.contains(base + ".dll") {
+                guard let cabinet = cabinets.first(where: { DXNativesInstaller.wanted(cabinet: $0, bases: [base])?.arch == arch }) else {
+                    log("\(arch) \(base): no cabinet for it in \(want.folder)"); continue
+                }
+                do {
+                    let data = try dll(base + ".dll", cabinet: source.appendingPathComponent(cabinet), arch: arch)
+                    let folder = into(arch)
+                    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                    #if canImport(Darwin)
+                    var values = URLResourceValues(); values.isExcludedFromBackup = true
+                    var marked = folder; try? marked.setResourceValues(values)
+                    #endif
+                    try data.write(to: folder.appendingPathComponent(base + ".dll"), options: .atomic)
+                    placed.append(arch + "/" + base + ".dll")
+                } catch { log("\(arch) \(base): not placed: \(error.localizedDescription)") }
+            }
+        }
+        return placed
+    }
+
+    /// `gameConfig`: the game's own config text (GameProfile.text).
+    @MainActor static func prepare(game: URL, gameConfig: String, label: String) {
+        let config = GameProfile.parse(gameConfig)
+        guard config["env.MADEIRA_DX_NATIVES"]?.trimmingCharacters(in: .whitespaces) == "1", let raw = config["env.MADEIRA_DX_NATIVES_FROM"] else { return }
+        func log(_ text: String) { LogStore.shared.log("[dx-natives] \(label) " + text) }
+        guard wine_process_is_running() == 0, wineserver_is_running() == 0 else { log("not taken from the game's folder: a Wine session is running"); return }
+        guard let want = parse(raw) else { log("not taken from the game's folder: the line could not be read"); return }
+        let placed = place(want, game: game, into: DXNativesInstaller.folder, have: DXNativesInstaller.installedNames, log: log)
+        log(placed.isEmpty ? "nothing new taken from \(want.folder)" : "taken from the game's own \(want.folder): \(placed.joined(separator: ", "))")
+        DXNativesModel.shared.refresh()
     }
 }
 

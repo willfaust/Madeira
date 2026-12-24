@@ -239,6 +239,7 @@ struct GOGSaveView: Sendable {
     var device: [String: EpicDeviceSave]
     var cloud: [String: GOGCloudFile]
     var baseline: EpicSaveBaseline?
+    var anyCase = true
 
     var deviceMap: [String: String] { device.mapValues(\.sha) }
     var cloudMap: [String: String] { cloud.mapValues(\.hash) }
@@ -259,19 +260,42 @@ enum GOGCloudSaves {
         return out
     }
 
-    /// The cloud's live files in the folders this game names.
-    static func cloudFiles(_ all: [GOGCloudFile], folders: [String: URL]) -> [String: GOGCloudFile] {
-        var out: [String: GOGCloudFile] = [:]
+    /// The cloud's live files in the folders this game names. `anyCase`: names that differ only in case are one file, the newest.
+    static func cloudFiles(_ all: [GOGCloudFile], folders: [String: URL], anyCase: Bool = true) -> [String: GOGCloudFile] {
+        var out: [String: GOGCloudFile] = [:], spelling: [String: String] = [:]
         for file in all where file.hash != GOGCloudFile.deleted {
             guard let slash = file.name.firstIndex(of: "/"), folders[String(file.name[..<slash])] != nil,
                   file.name.index(after: slash) < file.name.endIndex else { continue }
+            if anyCase {
+                if let other = spelling[file.name.lowercased()].flatMap({ out[$0] }) {
+                    if other.modified ?? .distantPast > file.modified ?? .distantPast { continue }
+                    out[other.name] = nil
+                }
+                spelling[file.name.lowercased()] = file.name
+            }
             out[file.name] = file
         }
         return out
     }
 
-    static func look(folders: [String: URL], baseline: EpicSaveBaseline?, transport: GOGCloudTransport) async throws -> GOGSaveView {
-        GOGSaveView(folders: folders, device: try scan(folders), cloud: cloudFiles(try await transport.list(), folders: folders), baseline: baseline)
+    /// `map` by the cloud's spelling of its names: Windows ignores case, so "Profile/1.sav" in the cloud and "profile/1.sav" here are
+    /// one file. As two, an upload left the old save in the cloud beside the new one, and the next download put the old one over it.
+    static func respelled<T>(_ map: [String: T], like cloud: [String: GOGCloudFile]) -> [String: T] {
+        let spelling = Dictionary(cloud.keys.map { ($0.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
+        var out: [String: T] = [:]
+        for (name, value) in map {
+            let own = spelling[name.lowercased()] ?? name
+            if out[own] == nil || name == own { out[own] = value }
+        }
+        return out
+    }
+
+    /// `anyCase` (gog-cloud-spelling): the two sides' names are matched without case. false: letter for letter, as before.
+    static func look(folders: [String: URL], baseline: EpicSaveBaseline?, transport: GOGCloudTransport, anyCase: Bool = true) async throws -> GOGSaveView {
+        let device = try scan(folders), cloud = cloudFiles(try await transport.list(), folders: folders, anyCase: anyCase)
+        guard anyCase else { return GOGSaveView(folders: folders, device: device, cloud: cloud, baseline: baseline, anyCase: false) }
+        let known = baseline.map { EpicSaveBaseline(device: respelled($0.device, like: cloud), cloud: respelled($0.cloud, like: cloud), snapshot: $0.snapshot) }
+        return GOGSaveView(folders: folders, device: respelled(device, like: cloud), cloud: cloud, baseline: known)
     }
 
     /// Whether the device's file is what the cloud holds: the pair was seen together before, or packing it gives GOG's hash.
@@ -374,7 +398,7 @@ enum GOGCloudSaves {
             try await validate()
             try await transport.write(item.name, gzip: item.gzip, md5: item.md5, modified: item.modified)
         }
-        let after = cloudFiles(try await transport.list(), folders: view.folders)
+        let after = cloudFiles(try await transport.list(), folders: view.folders, anyCase: view.anyCase)
         guard names.allSatisfy({ after[$0] != nil }) else { throw GOGCloudError.invalid("GOG did not list every uploaded save. Sync again to check.") }
         return (names.count, backedUp, after)
     }

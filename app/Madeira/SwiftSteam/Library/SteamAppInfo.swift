@@ -30,6 +30,8 @@ struct SteamAppInfo {
     var parentID: UInt32?
     /// The app has a Steam Workshop (`common.workshop_visible`).
     var workshopVisible = false
+    /// The depot that holds the app's Workshop items (`depots.workshopdepot`); nil when it is the app's own number.
+    var workshopDepot: UInt32?
     /// Steam's launch configuration (`config.launch`), in Steam's order.
     /// SteamDirectStart and Madeira Dock select an installed Windows entry;
     /// Dock passes its original key to Valve's client.
@@ -455,6 +457,7 @@ struct SteamAppInfo {
         if let depots = appInfo["depots"] as? [String: Any] {
             info.depots = parseDepots(depots, appID: appID)
             info.hasDepotsInDLC = (depots["hasdepotsindlc"] as? String) == "1"
+            if let depot = (depots["workshopdepot"] as? String).flatMap(UInt32.init), depot != 0, depot != appID { info.workshopDepot = depot }
 
             // Build ID
             if let branches = depots["branches"] as? [String: Any],

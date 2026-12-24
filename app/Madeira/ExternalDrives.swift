@@ -195,6 +195,8 @@ final class ExternalDrives: ObservableObject {
 
     /// Opens every saved folder and refreshes the links. Safe to call again; it
     /// must run before the wineserver starts for Windows to list the drives.
+    /// (drive-choice-kept) A drive can take a while to answer, and Settings is open meanwhile: what the player changed there
+    /// since (where Steam games go, a drive that was removed) stays. Off: env.MADEIRA_DRIVE_CHOICE_KEPT = 0.
     @MainActor func mountAll() {
         guard loadFailure == nil, wine_process_is_running() == 0 else { return }
         // MADEIRA (external-launch-async): one open or add at a time, and a caller never waits behind a stuck one for good.
@@ -208,9 +210,10 @@ final class ExternalDrives: ObservableObject {
         let fm = FileManager.default
         try? fm.createDirectory(at: Self.linkRoot, withIntermediateDirectories: true)
         try? fm.createDirectory(at: Self.dosdevices, withIntermediateDirectories: true)
-        var next = folders
-        for i in folders.indices {
-            let folder = folders[i]
+        let kept = MadeiraConfig.flag("MADEIRA_DRIVE_CHOICE_KEPT")
+        var next: [ExternalFolder] = [], fresh: [UUID: Data] = [:]
+        onMain { next = self.folders }
+        for (i, folder) in next.enumerated() {
             LogStore.shared.log("[external] \(folder.name): checking")         // external-mount-wait: before validateRoot of an already-open drive
             if let root = mounted[folder.id], (try? Self.validateRoot(root, identity: folder.libraryID)) != nil { continue }
             onMain { self.mounted.removeValue(forKey: folder.id)?.stopAccessingSecurityScopedResource() }
@@ -227,8 +230,13 @@ final class ExternalDrives: ObservableObject {
                     openStep = "link"
                     try link(folder, to: url, owned: true)
                     openStep = "bookmark refresh"
-                    if stale { next[i].bookmark = try url.bookmarkData() }
-                    onMain { self.mounted[folder.id] = url }
+                    if stale { next[i].bookmark = try url.bookmarkData(); fresh[folder.id] = next[i].bookmark }
+                    var registered = true
+                    onMain {
+                        registered = !kept || self.folders.contains { $0.id == folder.id }
+                        if registered { self.mounted[folder.id] = url }
+                    }
+                    guard registered else { url.stopAccessingSecurityScopedResource(); unlink(folder); continue }
                     Self.setProblem(nil, for: folder.name)
                     LogStore.shared.log("[external] \(folder.name): opened")
                 } catch { url.stopAccessingSecurityScopedResource(); throw error }
@@ -237,7 +245,17 @@ final class ExternalDrives: ObservableObject {
                 unlink(folder)
             }
         }
-        do { try save(next) } catch { LogStore.shared.log("[external] bookmark refresh could not be saved") }
+        do {
+            if kept {
+                var failed: Error?
+                onMain {
+                    var now = self.folders
+                    for i in now.indices { if let bookmark = fresh[now[i].id] { now[i].bookmark = bookmark } }
+                    if !fresh.isEmpty { do { try self.save(now) } catch { failed = error } }
+                }
+                if let failed { throw failed }
+            } else { try save(next) }
+        } catch { LogStore.shared.log("[external] bookmark refresh could not be saved") }
         LogStore.shared.log("[external] links done; listing Steam libraries")
         publishOpened()
         refreshSteam()
@@ -826,12 +844,46 @@ enum ExternalGameScan {
                                                    "redistributables", "directx", "dotnet", "vcredist", "__installer", "windows", "system32",
                                                    "$recycle.bin", "system volume information", "engine", "node_modules"]
 
+    /// (hunt-lists-drives) On by default. Off: env.MADEIRA_HUNT_LISTS_DRIVES = 0.
+    static var fixed: Bool { MadeiraConfig.flag("MADEIRA_HUNT_LISTS_DRIVES") }
+
+    /// (external-scan-games) A game that only starts like a helper ("CrashBandicoot4.exe") is listed, and so is one in a
+    /// folder called Windows, as Unreal's own packaging names it. Off: env.MADEIRA_EXTERNAL_SCAN_GAMES = 0.
+    private static let careful = MadeiraConfig.flag("MADEIRA_EXTERNAL_SCAN_GAMES")
+    private static let crashTools = ["report", "handler", "pad", "send", "dump", "logger", "upload", "client", "catch", "monitor", "service", "sight", "rpt"]
+
+    /// Whether a program's name (lower case) is that of a helper, not of a game.
+    static func isHelper(_ name: String) -> Bool {
+        // (hunt-lists-drives) UnityCrashHandler64.exe: the word is in the middle.
+        if fixed, crashTools.contains(where: { name.contains("crash" + $0) }) { return true }
+        return skipNames.contains { skip in
+            if careful, skip == "crash", !crashTools.contains(where: { name.contains($0) }), name != "crash.exe" { return false }
+            return name.hasPrefix(skip) || name.contains("_" + skip) || name.contains("-" + skip)
+        }
+    }
+
+    /// (hunt-lists-drives) The game's folder to name an entry after, past Binaries/Win64, bin and the like; nil when the
+    /// program is in none of its own.
+    static func title(_ url: URL, root: URL) -> String? {
+        let relative = "games/" + url.path.dropFirst(root.path.count + 1)        // "games": gameFolder stops there
+        var folder = GameMover.gameFolder(relative)
+        // Unreal: <game>/<Project>/Binaries/Win64, with <game>/Engine beside <Project>.
+        let above = (folder as NSString).deletingLastPathComponent
+        if relative.lowercased().contains("/binaries/"), above.contains("/"),
+           FileManager.default.fileExists(atPath: root.appendingPathComponent(above.dropFirst(6) + "/Engine").path) { folder = above }
+        return folder.contains("/") ? (folder as NSString).lastPathComponent : nil
+    }
+
     /// Every subfolder is searched, within a budget of folders and time so a
     /// huge drive still returns.
     static func scan(_ root: URL) -> [URL] {
         var found: [URL] = [], budget = Budget()
         walk(root, depth: 40, into: &found, budget: &budget)
         return found
+    }
+
+    private static func isWindowsItself(_ folder: URL) -> Bool {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).contains { $0.lowercased() == "system32" }
     }
 
     private struct Budget { var folders = 0; let deadline = Date().addingTimeInterval(20) }
@@ -843,8 +895,9 @@ enum ExternalGameScan {
         for item in items.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
             let name = item.lastPathComponent.lowercased()
             if (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                if depth > 0, !skipFolders.contains(name), !item.isSymlink { walk(item, depth: depth - 1, into: &found, budget: &budget) }
-            } else if item.pathExtension.lowercased() == "exe", !skipNames.contains(where: { name.hasPrefix($0) || name.contains("_" + $0) || name.contains("-" + $0) }) {
+                let skipped = skipFolders.contains(name) && !(careful && name == "windows" && !isWindowsItself(item))
+                if depth > 0, !skipped, !item.isSymlink { walk(item, depth: depth - 1, into: &found, budget: &budget) }
+            } else if item.pathExtension.lowercased() == "exe", !isHelper(name) {
                 found.append(item)
             }
         }
@@ -914,7 +967,8 @@ struct ExternalGamesSheet: View {
                 var entry = try LibraryModel.inspect(url)
                 // A program's own name is often generic: use its folder's.
                 let parent = url.deletingLastPathComponent()
-                if parent.path != root.path { entry.title = parent.lastPathComponent }
+                if ExternalGameScan.fixed { entry.title = ExternalGameScan.title(url, root: root) ?? entry.title }
+                else if parent.path != root.path { entry.title = parent.lastPathComponent }
                 library.save(entry)
             } catch { failed.append(url.lastPathComponent + ": " + error.localizedDescription) }
         }
@@ -1065,13 +1119,54 @@ struct ExternalDrivesSection: View {
 
     /// What a non-Steam entry's move takes along: the program's folder, or the
     /// folder above it when the program sits in a bin/Win64-style subfolder.
-    static func gameFolder(_ relativePath: String) -> String {
+    nonisolated static func gameFolder(_ relativePath: String) -> String {
         var parts = relativePath.split(separator: "/").map(String.init).dropLast()
         let inner: Set<String> = ["bin", "bin32", "bin64", "binaries", "win32", "win64", "x86", "x64", "x86_64", "system", "game", "release", "shipping"]
         while parts.count > 1, inner.contains(parts.last!.lowercased()) { parts = parts.dropLast() }
         // Never a top-level container such as "Games" or "External/<name>" itself.
         return parts.joined(separator: "/")
     }
+
+    /// (move-safe) Move to takes only a folder that is the game's own, whole with its empty folders and file dates, and a
+    /// game does not start while its files are on their way. Off: env.MADEIRA_MOVE_SAFE = 0.
+    nonisolated static var safe: Bool { MadeiraConfig.flag("MADEIRA_MOVE_SAFE") }
+
+    /// Folders that hold more than one game, by their last name.
+    private static let containers: Set<String> = ["games", "program files", "program files (x86)", "programs", "common files", "windows", "system32",
+        "syswow64", "users", "public", "programdata", "appdata", "local", "locallow", "roaming", "temp", "tmp", "desktop", "downloads",
+        "documents", "my documents", "my games", "saved games", "onedrive", "steam", "steamlibrary", "common", "epic games", "gog games",
+        "ea games", "amazon", "itch", "gamejolt", "xboxgames"]
+
+    /// Whether `folder` (relative to drive_c) is Windows' own, a store's, or one that holds other programs or files too. Moving
+    /// it would take all of that along and delete it here. A name only: no disk is read.
+    static func isShared(_ folder: String, stores: [String]) -> Bool {
+        var parts = folder.lowercased().split(separator: "/").map(String.init)
+        let whole = parts.joined(separator: "/")
+        if parts.first == "external" { parts = Array(parts.dropFirst(2)) }
+        guard let first = parts.first, let last = parts.last else { return true }
+        if first == "windows" || parts.contains("steamapps") || containers.contains(last) { return true }
+        if first == "users", parts.count < 4 { return true }                    // Users/<name>, or a folder right in it
+        if ["program files", "program files (x86)"].contains(first), parts.count > 1, ["steam", "common files"].contains(parts[1]) { return true }
+        // A store's install: this folder, one inside it or one around it.
+        return stores.contains { store in
+            let store = store.lowercased()
+            return store == whole || store.hasPrefix(whole + "/") || whole.hasPrefix(store + "/")
+        }
+    }
+
+    /// The folder a move of this entry takes, or nil when Move to has nothing of its own to take.
+    static func ownFolder(_ entry: LibraryEntry, stores: [String]) -> String? {
+        let folder = gameFolder(entry.relativePath)
+        return isShared(folder, stores: stores) ? nil : folder
+    }
+
+    /// Whether a game's files are being moved right now, by its own move or by that of a program in the same folder.
+    func isMoving(_ entry: LibraryEntry) -> Bool {
+        guard Self.safe, let moving else { return false }
+        if moving == entry.id { return true }
+        return movingFolder.map { entry.relativePath.lowercased().hasPrefix($0.lowercased() + "/") } ?? false
+    }
+    private var movingFolder: String?
 
     /// Where a library entry is now (a drive name, or ExternalDrives.thisDevice).
     static func place(_ relativePath: String) -> String {
@@ -1080,7 +1175,7 @@ struct ExternalDrivesSection: View {
 
     func move(_ entry: LibraryEntry, toSteamLibrary target: String? = nil, toRoot root: String? = nil) async throws -> LibraryEntry {
         guard moving == nil else { throw Failure(errorDescription: "Another game is being moved.") }
-        guard wine_process_is_running() == 0 else { throw Failure(errorDescription: "Close the running game first.") }
+        guard wine_process_is_running() == 0, !Self.safe || LibraryModel.shared.current == nil else { throw Failure(errorDescription: "Close the running game first.") }
         guard SteamOwnedLibrary.shared.moveBlocker("move", scoped: true, appID: entry.steamAppID) == nil else { throw Failure(errorDescription: "Wait for downloads and cloud operations to finish.") }
         var entry = entry
         var items: [(from: URL, to: URL)] = []
@@ -1113,6 +1208,18 @@ struct ExternalDrivesSection: View {
             if FileManager.default.fileExists(atPath: fromJournal.path) {
                 items.append((fromJournal, try ExternalDrives.nativeURL(target + "/" + journal, write: true)))
             }
+            // (move-workshop) The game finds its Workshop items beside itself (steamapps/workshop), so they go along.
+            // Where the new place has items of this game already, those are the ones in use from now on.
+            if SteamWorkshopModel.movesAlong {
+                guard !SteamWorkshopModel.shared.downloading else { throw Failure(errorDescription: "Wait for the Workshop downloads to finish or stop them first.") }
+                let content = "/workshop/content/\(appID)", list = "/workshop/appworkshop_\(appID).acf"
+                let from = try [content, list].map { try ExternalDrives.nativeURL(game.library + $0, write: true) }
+                let to = try [content, list].map { try ExternalDrives.nativeURL(target + $0, write: true) }
+                if from.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }),
+                   !to.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+                    items += Array(zip(from, to)).map { (from: $0.0, to: $0.1) }
+                }
+            }
             newPath = target + "/common/" + game.installDir
         } else {
             guard let root else { throw Failure(errorDescription: "Choose where to move the game.") }
@@ -1124,6 +1231,12 @@ struct ExternalDrivesSection: View {
             let name = (folder as NSString).lastPathComponent
             guard !folder.isEmpty, !["games", "external"].contains(folder.lowercased()), folder.split(separator: "/").count >= (folder.hasPrefix("External/") ? 3 : 1)
             else { throw Failure(errorDescription: "This game's folder cannot be moved.") }
+            if Self.safe {
+                func has(_ name: String) -> Bool { (try? ExternalDrives.nativeURL(folder + "/" + name)).map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
+                guard !Self.isShared(folder, stores: BatchMove.storeFolders), !has("steam.exe"), !has("steamapps") else {
+                    throw Failure(errorDescription: String(format: L("The folder %@ holds more than this game, so it was not moved. Put the game in a folder of its own first."), name))
+                }
+            }
             let dest = root + "/" + name
             guard dest.caseInsensitiveCompare(folder) != .orderedSame else { return entry }
             items.append((try ExternalDrives.nativeURL(folder, write: true), try ExternalDrives.nativeURL(dest, write: true)))
@@ -1135,13 +1248,14 @@ struct ExternalDrivesSection: View {
         }
         let copy = items.map { (from: $0.from.resolvingSymlinksInPath(), to: $0.to) }
 
+        movingFolder = movedFolder?.from ?? (entry.steamAppID == nil ? nil : entry.relativePath)
         moving = entry.id; progress = 0
         stage = .copying; copiedBytes = 0; totalBytes = 0; bytesPerSecond = 0; speedSamples = []
         generation += 1
         let thisMove = generation
         let oldPath = entry.relativePath
         MoveBackground.shared.started(entry.title)
-        defer { moving = nil; MoveBackground.shared.ended() }
+        defer { moving = nil; movingFolder = nil; MoveBackground.shared.ended() }
         LogStore.shared.log("[move] \(entry.title): \(entry.relativePath) -> \(newPath)")
         let started = Date()
         try await Task.detached(priority: .userInitiated) {
@@ -1199,6 +1313,11 @@ struct ExternalDrivesSection: View {
             copied(Int64(chunk.count))
         }
         try output.synchronize()
+        // Some games load their add-ons in the order of the files' dates (Oblivion, Fallout 3, New Vegas), and saves are
+        // listed by date. A drive that keeps no dates changes nothing about the copy.
+        if safe, let dates = try? FileManager.default.attributesOfItem(atPath: from.path) {
+            try? FileManager.default.setAttributes(dates.filter { $0.key == .modificationDate || $0.key == .creationDate }, ofItemAtPath: to.path)
+        }
     }
 
     nonisolated private static func copyVerifyDelete(_ wanted: [(from: URL, to: URL)], progress: @escaping (Double) -> Void,
@@ -1210,6 +1329,7 @@ struct ExternalDrivesSection: View {
         let finals = wanted.map { $0.to }
         let items = !keepsSettings ? wanted : wanted.map { (from: $0.from, to: $0.to.deletingLastPathComponent().appendingPathComponent(".madeira-moving-" + $0.to.lastPathComponent)) }
         for item in items where keepsSettings && fm.fileExists(atPath: item.to.path) { try fm.removeItem(at: item.to) }
+        var empty: [URL] = []        // folders without anything in them: a game may write there without making them
         func files(_ url: URL) -> [(URL, Int64)] {
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return [] }
@@ -1225,6 +1345,7 @@ struct ExternalDrivesSection: View {
                 func walk(_ dir: URL) {
                     guard unreadable == nil else { return }
                     guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { unreadable = dir; return }
+                    if safe, names.isEmpty { empty.append(dir) }
                     for name in names.sorted() {
                         let child = dir.appendingPathComponent(name)
                         let attributes = try? fm.attributesOfItem(atPath: child.path)
@@ -1252,6 +1373,12 @@ struct ExternalDrivesSection: View {
         }
         var failure: String?
         let sources = items.map { files($0.from) }
+        // Made again by path from the item each belongs to.
+        let folders: [[String]] = items.map { item -> [String] in
+            let prefix: String = item.from.path + "/"
+            let inside: [String] = empty.map(\.path).filter { $0.hasPrefix(prefix) }
+            return inside.map { String($0.dropFirst(prefix.count)) }
+        }
         if let failure { throw Failure(errorDescription: failure) }
         let total = sources.flatMap { $0 }.reduce(Int64(0)) { $0 + $1.1 }
         guard !sources.isEmpty, !(sources.first?.isEmpty ?? true) else { throw Failure(errorDescription: "The game's files were not found.") }
@@ -1292,6 +1419,9 @@ struct ExternalDrivesSection: View {
                     let copied = Int64((try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1)
                     guard copied == size else { throw Failure(errorDescription: "The copy of \(file.lastPathComponent) does not match.") }
                 }
+            }
+            for (item, names) in zip(items, folders) {
+                for name in names { try fm.createDirectory(at: item.to.appendingPathComponent(name, isDirectory: true), withIntermediateDirectories: true) }
             }
             onBytes(done, total)
             onStage(.checking)

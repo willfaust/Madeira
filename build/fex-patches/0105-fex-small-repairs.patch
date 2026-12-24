@@ -1,0 +1,204 @@
+diff --git a/FEXCore/Source/Interface/Core/CPUID.cpp b/FEXCore/Source/Interface/Core/CPUID.cpp
+index e672f62f..dac5e9a1 100644
+--- a/FEXCore/Source/Interface/Core/CPUID.cpp
++++ b/FEXCore/Source/Interface/Core/CPUID.cpp
+@@ -9,6 +9,7 @@ $end_info$
+ #include "Common/StringConv.h"
+ #include "Interface/Context/Context.h"
+ #include "Interface/Core/CPUID.h"
++#include "Interface/Core/IosSmallRepairs.h"
+ 
+ #include <FEXCore/Config/Config.h>
+ #include <FEXCore/Core/CPUID.h>
+@@ -719,7 +720,7 @@ FEXCore::CPUID::FunctionResults CPUIDEmu::Function_04h(uint32_t Leaf) const {
+               (7 << 22);  // Associativity - 1 : Claiming 8 way
+ 
+     // 8MB
+-    Res.ecx = 0x4000; // Number of sets - 1 : Claiming 16384 sets
++    Res.ecx = MadeiraSmallRepairs() ? 0x3FFF : 0x4000; // Number of sets - 1 : Claiming 16384 sets (MADEIRA fex-small-repairs)
+ 
+     Res.edx = (0 << 0) | // Write-back invalidate
+               (0 << 1) | // Cache inclusiveness - Includes lower caches
+@@ -1538,7 +1539,7 @@ FEXCore::CPUID::FunctionResults CPUIDEmu::Function_8000_001Dh(uint32_t Leaf) con
+               (7 << 22);  // Associativity - 1 : Claiming 8 way
+ 
+     // 8MB
+-    Res.ecx = 0x4000; // Number of sets - 1 : Claiming 16384 sets
++    Res.ecx = MadeiraSmallRepairs() ? 0x3FFF : 0x4000; // Number of sets - 1 : Claiming 16384 sets (MADEIRA fex-small-repairs)
+ 
+     Res.edx = (0 << 0) | // Write-back invalidate
+               (0 << 1);  // Cache inclusiveness - Includes lower caches
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 8437e634..e4f23b53 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -3078,26 +3078,6 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+         if (sz > g_madeira_max_alloc_size) g_madeira_max_alloc_size = sz;
+       }
+ 
+-      if (idx == 1) {
+-        uint64_t rbx = Frame->State.gregs[FEXCore::X86State::REG_RBX];
+-        uint64_t rcx = Frame->State.gregs[FEXCore::X86State::REG_RCX];
+-        if (rbx >= 0x10000ull && rbx < 0x800000000000ull) {
+-          uint64_t rbx_0 = *reinterpret_cast<uint64_t*>(rbx);
+-          if (rbx_0 >= 0x10000ull && rbx_0 < 0x800000000000ull) {
+-            uint64_t vt = *reinterpret_cast<uint64_t*>(rbx_0);
+-            if (vt >= 0x10000ull && vt < 0x800000000000ull) {
+-              g_madeira_last_vt = vt;
+-              g_madeira_last_vt2 = *reinterpret_cast<uint64_t*>(vt + 0x10);
+-            }
+-          }
+-        }
+-        if (rcx >= 0x10000ull && rcx < 0x800000000000ull) {
+-          uint64_t bytes = *reinterpret_cast<uint64_t*>(rcx);
+-          uint8_t b0 = bytes & 0xff;
+-          if (b0 >= 0x20 && b0 <= 0x7e) g_madeira_last_str = bytes;
+-        }
+-      }
+-
+       if ((n & 0xFFF) == 0) {
+         /* Wall-clock elapsed since first HOT sum — answers "is the game
+          * still alive at minute N?" Uses time(NULL) for second resolution. */
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+index cea0b58a..3ecee9a9 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+@@ -16,6 +16,7 @@
+ #include "Interface/Core/Dispatcher/Arm64ECFastLocks.h"
+ #include "Interface/Core/Dispatcher/Dispatcher.h"
+ #include "Interface/Core/IosProfMap.h"
++#include "Interface/Core/IosSmallRepairs.h"
+ #include "Interface/Core/LookupCache.h"
+ #include "Utils/MemberFunctionToPointer.h"
+ 
+@@ -1454,6 +1455,17 @@ void Dispatcher::EmitF64ToExtF80() {
+   (void)Bind(&Done);
+ }
+ 
++// MADEIRA fex-small-repairs: the range checks of the x87 helpers below change NZCV, which holds the guest's flags. The
++// handler a fallback calls saves and restores what it finds there, so `cmp; fsin; jz` jumped on the range check. The
++// atan and log2 helpers already put the saved flags back first; the others did not.
++void Dispatcher::RestoreGuestNZCVForFallback() {
++  if (!MadeiraSmallRepairs()) {
++    return;
++  }
++  ldr(TMP1.W(), STATE.R(), offsetof(FEXCore::Core::CpuStateFrame, State.flags[24]));
++  msr(ARMEmitter::SystemRegister::NZCV, TMP1);
++}
++
+ void Dispatcher::EmitF64Sin() {
+   F64SinHandlerAddress = GetCursorAddress<uint64_t>();
+ 
+@@ -1550,6 +1562,7 @@ void Dispatcher::EmitF64Sin() {
+ 
+   // Fallback path.
+   (void)Bind(&Fallback);
++  RestoreGuestNZCVForFallback();
+   ldp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::QReg::q4, ARMEmitter::QReg::q5, ARMEmitter::Reg::rsp, 32);
+   ldp<ARMEmitter::IndexType::POST>(ARMEmitter::QReg::q2, ARMEmitter::QReg::q3, ARMEmitter::Reg::rsp, 64);
+   str<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::lr, ARMEmitter::Reg::rsp, -16);
+@@ -1672,6 +1685,7 @@ void Dispatcher::EmitF64Cos() {
+ 
+   // Fallback path.
+   (void)Bind(&Fallback);
++  RestoreGuestNZCVForFallback();
+   ldr<ARMEmitter::IndexType::POST>(ARMEmitter::QReg::q2, ARMEmitter::Reg::rsp, 16);
+   str<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::lr, ARMEmitter::Reg::rsp, -16);
+   ldr(TMP1, STATE_PTR(CpuStateFrame, Pointers.FallbackHandlerPointers[FEXCore::Core::OPINDEX_F64COS].ABIHandler));
+@@ -1813,6 +1827,7 @@ void Dispatcher::EmitF64Tan() {
+ 
+   // Fallback path.
+   (void)Bind(&Fallback);
++  RestoreGuestNZCVForFallback();
+   ldr<ARMEmitter::IndexType::POST>(ARMEmitter::QReg::q2, ARMEmitter::Reg::rsp, 16);
+   str<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::lr, ARMEmitter::Reg::rsp, -16);
+   ldr(TMP1, STATE_PTR(CpuStateFrame, Pointers.FallbackHandlerPointers[FEXCore::Core::OPINDEX_F64TAN].ABIHandler));
+@@ -1891,6 +1906,7 @@ void Dispatcher::EmitF64Scale() {
+ 
+   // Fallback path.
+   (void)Bind(&Fallback);
++  RestoreGuestNZCVForFallback();
+   str<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::lr, ARMEmitter::Reg::rsp, -16);
+   ldr(TMP1, STATE_PTR(CpuStateFrame, Pointers.FallbackHandlerPointers[FEXCore::Core::OPINDEX_F64SCALE].ABIHandler));
+   ldr(TMP4, STATE_PTR(CpuStateFrame, Pointers.FallbackHandlerPointers[FEXCore::Core::OPINDEX_F64SCALE].Func));
+@@ -1984,6 +2000,7 @@ void Dispatcher::EmitF64F2XM1() {
+ 
+   // Fallback path.
+   (void)Bind(&Fallback);
++  RestoreGuestNZCVForFallback();
+   ldr<ARMEmitter::IndexType::POST>(ARMEmitter::QReg::q2, ARMEmitter::Reg::rsp, 16);
+   str<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::lr, ARMEmitter::Reg::rsp, -16);
+   ldr(TMP1, STATE_PTR(CpuStateFrame, Pointers.FallbackHandlerPointers[FEXCore::Core::OPINDEX_F64F2XM1].ABIHandler));
+@@ -2679,6 +2696,7 @@ void Dispatcher::EmitF64FPREM() {
+   ret();
+ 
+   (void)Bind(&Fallback);
++  RestoreGuestNZCVForFallback();
+   fmov(ARMEmitter::Size::i64Bit, VTMP1.D(), TMP3);
+   fmov(ARMEmitter::Size::i64Bit, VTMP2.D(), TMP4);
+   ldr<ARMEmitter::IndexType::POST>(ARMEmitter::QReg::q2, ARMEmitter::Reg::rsp, 16);
+@@ -2769,6 +2787,7 @@ void Dispatcher::EmitF64FPREM1() {
+   ret();
+ 
+   (void)Bind(&Fallback);
++  RestoreGuestNZCVForFallback();
+   fmov(ARMEmitter::Size::i64Bit, VTMP1.D(), TMP3);
+   fmov(ARMEmitter::Size::i64Bit, VTMP2.D(), TMP4);
+   ldr<ARMEmitter::IndexType::POST>(ARMEmitter::QReg::q2, ARMEmitter::Reg::rsp, 16);
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
+index 3a1e3de9..df2f5def 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
+@@ -133,6 +133,7 @@ private:
+     ARMEmitter::ForwardLabel Table;
+   };
+ 
++  void RestoreGuestNZCVForFallback();
+   void EmitF64Sin();
+   void EmitF64Cos();
+   void EmitF64Tan();
+diff --git a/FEXCore/Source/Interface/Core/IosSmallRepairs.h b/FEXCore/Source/Interface/Core/IosSmallRepairs.h
+new file mode 100644
+index 00000000..e54581a6
+--- /dev/null
++++ b/FEXCore/Source/Interface/Core/IosSmallRepairs.h
+@@ -0,0 +1,16 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++
++#include <cstdlib>
++
++namespace FEXCore {
++// MADEIRA fex-small-repairs: one off switch for a few small repairs, each marked with this name where it is.
++// Off: MADEIRA_FEX_SMALL_REPAIRS=0. Read once per process.
++inline bool MadeiraSmallRepairs() {
++  static const bool Enabled = [] {
++    const char* Env = getenv("MADEIRA_FEX_SMALL_REPAIRS");
++    return !(Env && Env[0] == '0' && Env[1] == '\0');
++  }();
++  return Enabled;
++}
++} // namespace FEXCore
+diff --git a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+index 32cca0ec..e55deff1 100644
+--- a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
++++ b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ 
+ #include "Interface/Core/CPUBackend.h"
++#include "Interface/Core/IosSmallRepairs.h"
+ #include "Interface/Context/Context.h"
+ #include <FEXCore/Utils/SpinWaitLock.h>
+ 
+@@ -916,6 +917,10 @@ static uint16_t DoCAS16(uint16_t DesiredSrc, uint16_t ExpectedSrc, uint64_t Addr
+             Tear = true;
+             FEXCORE_TELEMETRY_SET(TYPE_CAS_16BIT_TEAR, 1);
+           }
++        } else if (MadeiraSmallRepairs()) {
++          // MADEIRA fex-small-repairs: another thread changed the upper byte after it was loaded. The failed CAS left the
++          // new value in ExpectedUpper; without it this returned the expected value and the guest took the store as done.
++          ActualUpper = ExpectedUpper;
+         }
+ 
+         ActualLower = ExpectedLower;

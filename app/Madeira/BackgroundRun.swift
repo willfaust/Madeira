@@ -63,8 +63,8 @@ import UserNotifications
     static var gameSound: Bool { (MadeiraConfig.gameValue("background-sound") ?? MadeiraConfig.get("background-sound")) == "1" }
 
     private static func minutes(_ raw: String?, default dflt: Double) -> Double {
-        guard let raw, let v = Double(raw) else { return dflt }
-        return max(0, v)
+        guard let raw, let v = Double(raw), !v.isNaN else { return dflt }
+        return min(max(0, v), 525_600)   // (hunt-launch-end) "inf" is a number to Double: at most a year, so Int() holds it
     }
 
     /// A download (or other work) that wants to keep going in the background.

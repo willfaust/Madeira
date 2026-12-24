@@ -126,6 +126,11 @@ enum JITPairingFileStore {
     }
 }
 
+/// (hunt-jit-setup) Enable JIT, Check setup and the Madeira JIT shortcut asked twice. Off: env.MADEIRA_HUNT_JIT_SETUP = 0.
+enum HuntJITSetup {
+    nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT_JIT_SETUP") }
+}
+
 @MainActor
 final class JITCoordinator: ObservableObject {
     static let shared = JITCoordinator()
@@ -190,6 +195,16 @@ final class JITCoordinator: ObservableObject {
     private var loopbackAnswered: Bool?
     /// The port the JIT helper connects to on the device (the helper's "Timed out connecting to 10.7.0.1:49152").
     private static let jitPort: UInt16 = 49152
+    /// (hunt-jit-setup) The port the last request was sent with; RemotePairingPort may have found another one.
+    private var helperPort = RemotePairingPort.fallback
+    /// (hunt-jit-setup) The helper's enable request runs, which lasts as long as its debugger does. The helper takes one
+    /// request at a time, so anything sent meanwhile would wait behind it and run in the middle of the game.
+    private var helperEnabling = false
+    /// The first enable's own wait for the debugger has ended (attached, failed or timed out).
+    private var helperWaitOver = false
+    /// Enables asked for while that request runs: they share its result instead of sending another request.
+    private var helperWaiters: [(Result<Void, Error>) -> Void] = []
+    private var helperWaitersTimer: Timer?
     @Published var showSetup = false
     @Published private(set) var busy = false
     @Published private(set) var status: String?
@@ -270,7 +285,8 @@ final class JITCoordinator: ObservableObject {
             self?.loopbackAnswered = probe.reachable
             guard let self, !probe.reachable, JITNetworkShortcut.shared.enabled else { proceed(false); return }
             status = "Running the \(JITNetworkShortcut.name) shortcut…"
-            JITNetworkShortcut.shared.start { [weak self] outcome in
+            JITNetworkShortcut.shared.startEnabling { [weak self] outcome in
+                if case .superseded = outcome { return }   // (hunt-jit-setup) a newer Enable JIT carries on
                 if case .failed(let why) = outcome {
                     stopped(JITNetworkShortcut.stoppedMessage(why))
                     return
@@ -298,6 +314,7 @@ final class JITCoordinator: ObservableObject {
         error = nil
         status = "Running the \(JITNetworkShortcut.name) shortcut…"
         JITNetworkShortcut.shared.start { [weak self] outcome in
+            if case .superseded = outcome { self?.busy = false; return }   // (hunt-jit-setup) Enable JIT carries on
             if case .failed(let why) = outcome {
                 self?.busy = false
                 self?.status = nil
@@ -334,6 +351,7 @@ final class JITCoordinator: ObservableObject {
                 return
             }
             busy = true
+            if HuntJITSetup.on { StikJITHelper.jitFromBuiltIn = false }   // (hunt-jit-setup)
             status = L("Waiting for StikDebug…")
             StikJITHelper.enableJIT { [weak self] result in
                 Task { @MainActor in
@@ -390,11 +408,13 @@ final class JITCoordinator: ObservableObject {
             error = CoordinatorError.pairingMissing.localizedDescription
             return
         }
+        if helperTaken() { return }
         busy = true
         error = nil
         connectionProblem = nil
         status = L("Checking LocalDevVPN and the Developer Disk Image…")
-        RemotePairingPort.resolve { port in
+        RemotePairingPort.resolve { [weak self] port in
+            self?.helperPort = port
             MadeiraBuiltInJIT.send(.prepare(pairingData: pairing, rsdPort: port)) { [weak self] result in
                 guard let self else { return }
                 busy = false
@@ -437,12 +457,55 @@ final class JITCoordinator: ObservableObject {
             return
         }
 
+        if HuntJITSetup.on {   // (hunt-jit-setup)
+            connectionProblem = nil
+            StikJITHelper.jitFromBuiltIn = true
+            if helperEnabling { joinEnable(completion); return }
+            helperEnabling = true
+            helperWaitOver = false
+        }
         busy = true
         error = nil
         status = L("Starting Madeira's JIT helper…")
         RemotePairingPort.resolve { [weak self] port in
+            self?.helperPort = port
             self?.sendEnable(pairing: pairing, script: script, rsdPort: port, completion: completion)
         }
+    }
+
+    /// (hunt-jit-setup) An enable while the helper's enable request already runs: wait for that one's debugger.
+    private func joinEnable(_ completion: @escaping (Result<Void, Error>) -> Void) {
+        LogStore.shared.log("[jit-built-in] the helper is already enabling JIT: this request waits for it")
+        busy = true
+        error = nil
+        status = L("Waiting for Madeira's JIT helper to attach…")
+        helperWaiters.append(completion)
+        guard helperWaitOver, helperWaitersTimer == nil else { return }   // else the first enable's wait ends this one too
+        helperWaitersTimer = StikJITHelper.waitForDebugger { [weak self] result in self?.endWaiters(result) }
+    }
+
+    /// (hunt-jit-setup) The enable the waiting ones share has its result.
+    private func endWaiters(_ result: Result<Void, Error>) {
+        helperWaitersTimer?.invalidate()
+        helperWaitersTimer = nil
+        guard !helperWaiters.isEmpty else { return }
+        let waiters = helperWaiters
+        helperWaiters = []
+        busy = false
+        switch result {
+        case .success: status = L("Built-in JIT is attached."); error = nil
+        case .failure(let failure): error = failure.localizedDescription
+        }
+        waiters.forEach { $0(result) }
+    }
+
+    /// (hunt-jit-setup) Whether the helper is busy with its enable request; says so instead of sending it another one.
+    private func helperTaken() -> Bool {
+        guard HuntJITSetup.on, helperEnabling else { return false }
+        error = nil
+        connectionProblem = nil
+        status = StikJITHelper.ready ? L("Built-in JIT is attached.") : L("Waiting for Madeira's JIT helper to attach…")
+        return true
     }
 
     private func sendEnable(pairing: Data, script: Data, rsdPort: UInt16,
@@ -457,6 +520,7 @@ final class JITCoordinator: ObservableObject {
                 readinessTimer = StikJITHelper.waitForDebugger { [weak self] result in
                     guard !readinessFinished else { return }
                     readinessFinished = true
+                    self?.helperWaitOver = true
                     self?.busy = false
                     switch result {
                     case .success:
@@ -466,23 +530,29 @@ final class JITCoordinator: ObservableObject {
                         self?.error = failure.localizedDescription
                     }
                     completion(result)
+                    self?.endWaiters(result)
                 }
             },
             completion: { [weak self] result in
+                self?.helperEnabling = false
                 switch result {
                 case .success(let response):
                     self?.txmPresent = response.txmPresent
                     LogStore.shared.log("[jit-built-in] \(response.message)",
                                         level: response.success ? .success : .error)
-                    if !response.success && !readinessFinished, let self {
-                        readinessFinished = true
-                        readinessTimer?.invalidate()
+                    if !response.success, let self, !readinessFinished || !helperWaiters.isEmpty {
                         busy = false
                         let message = helperFailure(response.message)
                         error = message
-                        completion(.failure(NSError(
+                        let failure = NSError(
                             domain: "MadeiraJIT", code: 13,
-                            userInfo: [NSLocalizedDescriptionKey: message])))
+                            userInfo: [NSLocalizedDescriptionKey: message])
+                        if !readinessFinished {
+                            readinessFinished = true
+                            readinessTimer?.invalidate()
+                            completion(.failure(failure))
+                        }
+                        endWaiters(.failure(failure))
                     }
                 case .failure(let failure):
                     if !readinessFinished {
@@ -492,6 +562,7 @@ final class JITCoordinator: ObservableObject {
                         self?.error = failure.localizedDescription
                         completion(.failure(failure))
                     }
+                    self?.endWaiters(.failure(failure))
                 }
             })
     }
@@ -499,6 +570,9 @@ final class JITCoordinator: ObservableObject {
     /// The helper's failure as shown: a connection problem gets its plain explanation
     /// (the helper's own message is already in the log).
     private func helperFailure(_ message: String) -> String {
+        // (hunt-jit-setup) "Not reachable" may date from an earlier Enable JIT: LocalDevVPN can be connected since.
+        if HuntJITSetup.on, loopbackAnswered == false { loopbackAnswered = LoopbackProbe.check(timeout: 0.4).reachable }
+        let jitPort = HuntJITSetup.on ? helperPort : Self.jitPort
         var problem = ConnectionProblem(helperMessage: message) ?? (loopbackAnswered == false ? .vpn : nil)
         // (jit-port-probe) The helper timed out or was refused, yet LocalDevVPN is up and lockdownd answers (checked
         // again now: the last loopback result may be old): "Connect LocalDevVPN" is never the right advice. Ask the JIT
@@ -506,9 +580,9 @@ final class JITCoordinator: ObservableObject {
         // means a one-off, and the helper's own words are shown.
         if problem == .vpn, loopbackAnswered != false, MadeiraConfig.flag("MADEIRA_JIT_PORT_PROBE"), LoopbackProbe.vpnInterfaceUp,
            LoopbackProbe.check(timeout: 0.4).reachable {
-            let probe = LoopbackProbe.check(timeout: 0.4, port: Self.jitPort)
+            let probe = LoopbackProbe.check(timeout: 0.4, port: jitPort)
             LogStore.shared.log(String(format: "[jit-port-probe] port %d: %@ in %.0f ms (%@); helper said: %@",
-                                       Int(Self.jitPort), probe.reachable ? "answers" : "no answer", probe.milliseconds,
+                                       Int(jitPort), probe.reachable ? "answers" : "no answer", probe.milliseconds,
                                        probe.detail, message))
             problem = probe.reachable ? nil : .device
         }
@@ -517,8 +591,10 @@ final class JITCoordinator: ObservableObject {
     }
 
     func resetDDI() {
+        if helperTaken() { return }
         busy = true
         error = nil
+        if HuntJITSetup.on { connectionProblem = nil }   // (hunt-jit-setup)
         status = L("Resetting the Developer Disk Image cache…")
         MadeiraBuiltInJIT.send(.resetDDI) { [weak self] result in
             self?.busy = false

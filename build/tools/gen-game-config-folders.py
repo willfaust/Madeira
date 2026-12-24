@@ -27,6 +27,10 @@ def windows(meta):
     return not whens or any(w.get('os') in (None, 'windows') for w in whens)
 
 
+# Folders the manifest lacks, seen in player logs (spaceengine-user-cfg).
+OWN = {'spaceengine': ['<winDocuments>/Cosmographic/SpaceEngine/config']}
+
+
 def main(source, target, commit=''):
     with open(source, encoding='utf-8') as f:
         manifest = yaml.safe_load(f)
@@ -53,6 +57,9 @@ def main(source, target, commit=''):
         names = [n for n in dict.fromkeys(names) if n and '|' not in n and '\t' not in n]
         key = '|'.join(names)
         lines[key] = lines.get(key, []) + [p for p in paths if p not in lines.get(key, [])]
+    for name, paths in OWN.items():
+        key = next((k for k in lines if name in k.split('|')), name)
+        lines[key] = paths + [p for p in lines.get(key, []) if p not in paths]
     with open(target, 'w', encoding='utf-8', newline='\n') as out:
         out.write('# Where games keep their settings files, on Windows. Made by build/tools/gen-game-config-folders.py\n')
         out.write('# from the Ludusavi manifest (github.com/mtkennerly/ludusavi-manifest, MIT' +

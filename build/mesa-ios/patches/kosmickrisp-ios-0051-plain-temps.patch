@@ -1,0 +1,32 @@
+[kk-plain-temps] kk: very long shaders no longer take minutes in Apple's compiler
+From Mesa 88c65221e2b (Nicolas Gonzalez, MR 45954), MIT, with a switch.
+
+diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
+index e8329bcf3a5..44c478a3a3b 100644
+--- a/src/kosmickrisp/compiler/nir_to_msl.c
++++ b/src/kosmickrisp/compiler/nir_to_msl.c
+@@ -2444,6 +2444,15 @@ msl_gather_info(struct nir_to_msl_ctx *ctx, struct nir_to_msl_options *options)
+ static void
+ predeclare_ssa_values(struct nir_to_msl_ctx *ctx, nir_function_impl *impl)
+ {
++   /* Every one of these is written before it is read (SSA), so "= type(0)" does
++    * nothing but make Apple's compiler take minutes on very long shaders.
++    * MADEIRA_KK_PLAIN_TEMPS=0: write it all the same, as Mesa 26.3 does. */
++   static int zero_temps = -1;
++   if (zero_temps < 0) {
++      const char *e = getenv("MADEIRA_KK_PLAIN_TEMPS");
++      zero_temps = e && !strcmp(e, "0");
++   }
++
+    nir_foreach_block(block, impl) {
+       nir_foreach_instr(instr, block) {
+          nir_def *def;
+@@ -2476,7 +2485,7 @@ predeclare_ssa_values(struct nir_to_msl_ctx *ctx, nir_function_impl *impl)
+             const char *type = msl_type_for_def(ctx->types, def);
+             if (!type)
+                continue;
+-            if (msl_def_is_sampler(ctx, def)) {
++            if (!zero_temps || msl_def_is_sampler(ctx, def)) {
+                P_IND(ctx, "%s t%u;\n", type, def->index);
+             } else
+                P_IND(ctx, "%s t%u = %s(0);\n", type, def->index, type);

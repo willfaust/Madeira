@@ -327,6 +327,7 @@ enum StikJITHelper {
         var sizeMB: Int
         var exeWindowMB = 0        // a window wider than 128 MB, measured from the game's own exe
         var oneRegion = false      // Wine Linux
+        var shortMapSlot = false   // short-map-fex-arena: this start takes the 4 GB slot by itself
         var lines: [String: String] = [:]
     }
     /// check-jit-early-pool.py fails when allocatePool or its helpers read a key that is not listed here.
@@ -335,6 +336,9 @@ enum StikJITHelper {
     static let planEnvKeys = ["MADEIRA_SC_PA_POOLS", "MADEIRA_SHORT_MAP_WOW_SLOT", "MADEIRA_SHORT_MAP_ALIAS", "MADEIRA_RW_ALIAS_RETRY",
                               "MADEIRA_NO_EXE_WINDOW", "MADEIRA_EXE_WINDOW_CARVE", "MADEIRA_EXE_WINDOW_SHORT", "MADEIRA_POOL_SPLIT_AUTO",
                               "MADEIRA_POOL_WINDOW_GUARD", "MADEIRA_POOL_STRAY_KEEP", "MADEIRA_POOL_TOPUP"]
+    /// short-map-fex-arena: what the app exports about a start. Compared as one answer (shortMapSlot), not line by line:
+    /// on a usual map they change nothing about the pool, and a 32-bit game must not have to enable JIT again there.
+    static let planStartKeys = ["MADEIRA_LAUNCH_32BIT", "MADEIRA_SWAP_X64_TITLE", "MADEIRA_WOW_HOLD_WINDOWS"]
     private static func currentPlan(sizeMB: Int) -> PoolPlan {
         var plan = PoolPlan(sizeMB: sizeMB, exeWindowMB: exeWindowAutoMB > 128 ? exeWindowAutoMB : 0, oneRegion: contiguousOnly)
         for key in planKeys { plan.lines[key] = MadeiraConfig.gameValue(key) ?? MadeiraConfig.get(key) }
@@ -342,6 +346,7 @@ enum StikJITHelper {
             plan.lines[name] = MadeiraConfig.gameValue("env." + name) ?? MadeiraConfig.get("env." + name)
                 ?? getenv(name).map { String(cString: $0) }
         }
+        plan.shortMapSlot = shortMapSlotAuto()
         return plan
     }
 
@@ -511,6 +516,18 @@ enum StikJITHelper {
     private static let shortMapWowHoldBase: vm_address_t = 0x7000000000
     private static let shortMapWowHoldSize: vm_size_t = 0x100000000
     private static var shortMapWowHoldTaken = false
+    /// The game itself is 32-bit: its library entry is, or its Steam folder has 32-bit programs and the largest is not 64-bit.
+    static func shortMapWowAuto(entryIs32: Bool, folderHas32: Bool, largestIs64: Bool) -> Bool {
+        !largestIs64 && (entryIs32 || folderHas32)
+    }
+    /// The three lines are planStartKeys: jit-early-pool compares the answer.
+    private static func shortMapSlotAuto() -> Bool {
+        var low: UInt64 = 0, high: UInt64 = 0
+        return shortMapWowAuto(entryIs32: getenv("MADEIRA_LAUNCH_32BIT") != nil,
+                               folderHas32: (getenv("MADEIRA_WOW_HOLD_WINDOWS").map { String(cString: $0) } ?? "0") != "0",
+                               largestIs64: getenv("MADEIRA_SWAP_X64_TITLE") != nil)
+            && jit_task_map_range(&low, &high) && high > 0x7140000000 && high < 0x7200000000
+    }
     private static func takeShortMapWowHold() {
         guard !shortMapWowHoldTaken else { return }
         unsetenv("WINE_IOS_SHORT_MAP_WOW_HOLD")
@@ -518,7 +535,10 @@ enum StikJITHelper {
         let v = (MadeiraConfig.gameValue("env.MADEIRA_SHORT_MAP_WOW_SLOT") ?? MadeiraConfig.get("env.MADEIRA_SHORT_MAP_WOW_SLOT")
                  ?? getenv("MADEIRA_SHORT_MAP_WOW_SLOT").map { String(cString: $0) } ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard v == "1", !scHoldTaken else { return }
+        // short-map-fex-arena: with no line of its own the slot is taken by itself for a game that is 32-bit (it cannot
+        // start on such a map without it). 0 keeps it off. A 64-bit game with 32-bit helpers never gets it by itself.
+        let auto = v.isEmpty && shortMapSlotAuto()
+        guard v == "1" || auto, !scHoldTaken else { return }
         let sc = (MadeiraConfig.gameValue("env.MADEIRA_SC_PA_POOLS") ?? MadeiraConfig.get("env.MADEIRA_SC_PA_POOLS") ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sc.hasPrefix("2") else { return }
@@ -992,7 +1012,7 @@ enum StikJITHelper {
         func overlapsExeWindow(_ base: vm_address_t, _ len: vm_address_t) -> Bool {
             return base < exeWinBase + exeWinSize && base + len > exeWinBase
         }
-        let skipWindow = (ProcessInfo.processInfo.environment["MADEIRA_NO_EXE_WINDOW"].map { $0 != "0" } ?? false)
+        let skipWindow = (MadeiraConfig.early("MADEIRA_NO_EXE_WINDOW", old: ProcessInfo.processInfo.environment["MADEIRA_NO_EXE_WINDOW"]).map { $0 != "0" } ?? false)
         var windowHeld = false
         if !skipWindow && madeira_early_window_base == UInt(exeWinBase) && madeira_early_window_size == UInt(exeWinSize) {
             // ml1040: already held since image load (JITAllocator.c constructor).
@@ -1098,7 +1118,7 @@ enum StikJITHelper {
         // on; the split only acts when the single pool would not fit ("no split needed"
         // otherwise). An explicit pool-split = 0 (game or madeira.cfg) still wins.
         let splitAuto = splitSet.isEmpty
-            && (ProcessInfo.processInfo.environment["MADEIRA_POOL_SPLIT_AUTO"].map { $0 != "0" } ?? true)
+            && (MadeiraConfig.early("MADEIRA_POOL_SPLIT_AUTO", old: ProcessInfo.processInfo.environment["MADEIRA_POOL_SPLIT_AUTO"]).map { $0 != "0" } ?? true)
         let splitValue = splitAuto ? "1" : splitSet
         if splitAuto {
             LogStore.shared.log("[pool-split-auto] pool-split is not set: on for this launch (a line pool-split = 0, or env.MADEIRA_POOL_SPLIT_AUTO = 0, turns this off)")
@@ -1270,7 +1290,7 @@ enum StikJITHelper {
             LogStore.shared.log("[exe-window] exe-window-mb = \(exeWinWantedMB) ignored: the executable window is not held", level: .error)
         }
         let windowGuard = !windowHeld && !skipWindow
-            && (ProcessInfo.processInfo.environment["MADEIRA_POOL_WINDOW_GUARD"].map { $0 != "0" } ?? true)
+            && (MadeiraConfig.early("MADEIRA_POOL_WINDOW_GUARD", old: ProcessInfo.processInfo.environment["MADEIRA_POOL_WINDOW_GUARD"]).map { $0 != "0" } ?? true)
         if windowGuard {
             LogStore.shared.log("[pool-window-guard] the executable window is not held: the census skips it and its free part is plugged during the pool request (env.MADEIRA_POOL_WINDOW_GUARD = 0 turns this off)")
         }
@@ -1315,7 +1335,7 @@ enum StikJITHelper {
             // 0.2.101 (about 400-500 MB more mapped at launch) and nothing says what maps it. List the mappings of
             // 8 MB or more in [0x119000000, 0x180000000) with their VM tag, protection and resident pages (the
             // first 24), so the next sweep can compare two builds. Read-only: vm_region_recurse_64, no allocation.
-            if ProcessInfo.processInfo.environment["MADEIRA_POOL_OCCUPANTS"] != "0" {
+            if MadeiraConfig.early("MADEIRA_POOL_OCCUPANTS", old: ProcessInfo.processInfo.environment["MADEIRA_POOL_OCCUPANTS"]) != "0" {
                 var oa = vm_address_t(goodLow)
                 var logged = 0
                 while oa < 0x180000000 && logged < 24 {
@@ -1539,7 +1559,7 @@ enum StikJITHelper {
                 // debugger is still attached, before giving up. Off (unset or 0) = old behaviour.
                 // [jit-lost-debugger] asked of a debugger that has left, the second request would only trap.
                 if attempt == 0 && debuggerAttached && (!lostDebuggerCheck || debuggerStays())
-                    && ProcessInfo.processInfo.environment["MADEIRA_POOL_RX_RETRY"] == "1" {
+                    && MadeiraConfig.early("MADEIRA_POOL_RX_RETRY", old: ProcessInfo.processInfo.environment["MADEIRA_POOL_RX_RETRY"]) == "1" {
                     LogStore.shared.log(String(format: "[pool-rx-retry] rev=pool-rx-retry-1 the debugger answered 0 after %.1f s "
                         + "for %luMB: asking once more (env.MADEIRA_POOL_RX_RETRY = 0 turns this off)",
                         Date().timeIntervalSince(brkStart), poolSize >> 20))

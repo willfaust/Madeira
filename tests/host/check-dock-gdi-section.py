@@ -37,6 +37,12 @@ def require(condition, label):
 
 
 content = (app / 'ContentView.swift').read_text(encoding='utf-8')
+# (hunt-launch-end) startFailed only clears what startDock set, for a session that never ran.
+def without_start_failed(text):
+    if 'func startFailed() {' not in text: return text
+    head, tail = text.split('    func startFailed() {', 1)
+    body, rest = tail.split('\n    }\n', 1)
+    return head + rest if 'setenv(' not in body.replace('unsetenv(', '') else text
 start = content.index('private func startDock(')
 body = content[start:content.index('\n    }\n', start)]
 line = 'setenv("MADEIRA_GDI_SHARED_SECTION", "1", 1)'
@@ -46,7 +52,7 @@ require(body.index(line) < body.index('MadeiraDock.requestLaunch('), 'before the
 for path in sorted(app.rglob('*')):
     if path.suffix not in ('.swift', '.m', '.mm', '.c', '.h') or path.name == 'ConfigCatalog.generated.swift':
         continue
-    text = path.read_text(encoding='utf-8', errors='replace')
+    text = without_start_failed(path.read_text(encoding='utf-8', errors='replace'))
     count = text.count('"MADEIRA_GDI_SHARED_SECTION"')
     expected = 1 if path.name == 'ContentView.swift' else 0
     if count != expected:

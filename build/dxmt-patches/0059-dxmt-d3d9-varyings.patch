@@ -1,0 +1,755 @@
+diff --git a/src/airconv/airconv_public.h b/src/airconv/airconv_public.h
+index b041532..bb0cad6 100644
+--- a/src/airconv/airconv_public.h
++++ b/src/airconv/airconv_public.h
+@@ -582,6 +582,10 @@ struct DXSO_SHADER_PSO_PIXEL_SHADER_DATA {
+      constant carrying no runtime blob. Mirrors the SM50 (DXBC) sibling's
+      SM50_SHADER_PSO_PIXEL_SHADER_DATA::unorm_output_reg_mask. */
+   uint32_t unorm_output_reg_mask;
++  /* madeira [d3d9-varyings]: bit i = the shader's i-th dcl names a
++     semantic the paired vertex function does not produce; its register
++     reads zero (dxso_missing_ps_inputs, madeira_d3d9_varyings.hpp). */
++  uint32_t missing_input_mask;
+ };
+ 
+ /* PS-only specialisation: per-stage texture kind. SM 1.0..1.3 PS has
+diff --git a/src/airconv/dxso_compile.cpp b/src/airconv/dxso_compile.cpp
+index f752187..b0fb813 100644
+--- a/src/airconv/dxso_compile.cpp
++++ b/src/airconv/dxso_compile.cpp
+@@ -12,6 +12,7 @@
+ #include "air_type.hpp"
+ #include "airconv_context.hpp"
+ #include "airconv_public.h"
++#include "madeira_d3d9_varyings.hpp"
+ #include "metallib_writer.hpp"
+ #include "nt/air_builder.hpp"
+ 
+@@ -30,10 +31,13 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <limits>
++#include <map>
+ #include <memory>
+ #include <new>
+ #include <optional>
++#include <set>
+ #include <string>
++#include <vector>
+ 
+ namespace dxmt {
+ 
+@@ -91,6 +95,9 @@ compile_dxso(
+   // SM3 row is todo_wine (wine's own GL-backend miss, not native) and its
+   // expected values are the flat colours, so native flat-shades SM3 too.
+   const bool ps_flat_colors = !is_vertex && ps_args != nullptr && ps_args->flat_shading != 0;
++  // madeira [d3d9-varyings], see madeira_d3d9_varyings.hpp.
++  const bool varyings = madeira_d3d9_varyings();
++  const uint32_t ps_missing_inputs = !is_vertex && ps_args != nullptr ? ps_args->missing_input_mask : 0u;
+ 
+   // air.version / air.language_version: AGX rejects PS metallibs
+   // missing these. Mirrors dxbc::setup_metal_version's
+@@ -117,6 +124,15 @@ compile_dxso(
+   // x/y/z and 1 for w, rather than whatever the interpolant carries.
+   std::array<uint8_t, 16> ps_input_mask;
+   ps_input_mask.fill(0xF);
++  // madeira [d3d9-varyings]: the further semantics of a v# that carries more than one (dcl_texcoord0 v0.xy,
++  // dcl_texcoord1 v0.zw). input_arg_idx / ps_input_mask hold the last one, these hold the ones before it.
++  struct PsPackedInput {
++    int arg;
++    uint8_t mask;
++    bool texcoord;
++  };
++  std::array<std::vector<PsPackedInput>, 16> ps_packed_inputs;
++  std::map<std::string, int> ps_named_args;
+   // Parallel to input_arg_idx: true when v<N> was dcl'd as TEXCOORD.
+   // Drives the POINTSPRITEENABLE per-input substitution at tex_inputs
+   // load time; SM3 PS reads texcoords via v# (input_arg_idx) rather
+@@ -206,7 +222,9 @@ compile_dxso(
+   bool legacy_ps = !is_vertex && shader->header.major < 3;
+   bool ps_t_is_stage_in =
+       !is_vertex && (shader->header.major >= 2 || (shader->header.major == 1 && shader->header.minor == 4));
++  uint32_t dcl_index = ~0u;
+   for (const auto &d : shader->metadata.dcls) {
++    ++dcl_index;
+     if (is_vertex) {
+       if (d.bound_to.type != DxsoRegisterType::Input || d.bound_to.num >= input_arg_idx.size())
+         continue;
+@@ -257,8 +275,20 @@ compile_dxso(
+       effective_index = d.bound_to.num;
+     }
+ 
++    // madeira [d3d9-varyings]: nothing in the paired vertex function produces this semantic. Metal refuses a pipeline
++    // that reads such an input, so the register reads zero.
++    if (dcl_index < 32 && (ps_missing_inputs & (1u << dcl_index)))
++      continue;
++
+     const char *base = nullptr;
+-    switch (effective_usage) {
++    std::string named; // madeira [d3d9-varyings]: semantics the switch below has no name for
++    if (varyings && (effective_usage == DxsoUsage::Position || effective_usage == DxsoUsage::PointSize) &&
++        effective_index != 0)
++      named = dxso_varying_name(effective_usage, effective_index);
++    else if (varyings && (effective_usage == DxsoUsage::TessFactor || effective_usage == DxsoUsage::PositionT ||
++                          effective_usage == DxsoUsage::Sample))
++      named = dxso_varying_name(effective_usage, effective_index);
++    switch (named.empty() ? effective_usage : DxsoUsage::Sample) {
+     case DxsoUsage::Position:
+       // SM3 PS dcl_position v# carries SV_Position. Reuse the
+       // InputPosition emitted at the signature head: a second
+@@ -302,19 +332,33 @@ compile_dxso(
+     default:
+       break; // TessFactor/Sample/etc; skip
+     }
+-    if (!base)
++    if (!base && named.empty())
+       continue;
+-    int arg_idx = (int)sig.DefineInput(
+-        air::InputFragmentStageIn{
+-            .user = std::string(base) + std::to_string(effective_index),
+-            .type = air::msl_float4,
+-            .interpolation = ps_flat_colors && effective_usage == DxsoUsage::Color
+-                                 ? air::Interpolation::flat
+-                                 : air::Interpolation::center_perspective,
+-            .pull_mode = false,
+-        }
+-    );
++    if (named.empty())
++      named = std::string(base) + std::to_string(effective_index);
++    int arg_idx;
++    if (auto known = ps_named_args.find(named); varyings && known != ps_named_args.end()) {
++      arg_idx = known->second;
++    } else {
++      arg_idx = (int)sig.DefineInput(
++          air::InputFragmentStageIn{
++              .user = named,
++              .type = air::msl_float4,
++              .interpolation = ps_flat_colors && effective_usage == DxsoUsage::Color
++                                   ? air::Interpolation::flat
++                                   : air::Interpolation::center_perspective,
++              .pull_mode = false,
++          }
++      );
++      ps_named_args[named] = arg_idx;
++    }
++    if (is_v && varyings && input_arg_idx[d.bound_to.num] >= 0 &&
++        input_arg_idx[d.bound_to.num] != ps_position_arg_idx)
++      ps_packed_inputs[d.bound_to.num].push_back(
++          {input_arg_idx[d.bound_to.num], ps_input_mask[d.bound_to.num], ps_v_is_texcoord[d.bound_to.num]}
++      );
+     if (is_v) {
++      ps_v_is_texcoord[d.bound_to.num] = false;
+       input_arg_idx[d.bound_to.num] = arg_idx;
+       ps_input_mask[d.bound_to.num] = d.mask.raw();
+       if (effective_usage == DxsoUsage::Texcoord)
+@@ -821,6 +865,14 @@ compile_dxso(
+   oN_arg_idx.fill(-1);
+   std::array<bool, 16> oN_is_position{};
+   std::array<Value *, 16> oN_slot{};
++  // madeira [d3d9-varyings]: the semantics of an o# that carries more than one (dcl_texcoord0 o1.xy,
++  // dcl_texcoord1 o1.zw). Such a register has a slot of its own and each semantic takes its lanes from it at the end.
++  // arg -1 is POSITION0, -2 is PSIZE0.
++  struct VsPackedOutput {
++    int arg;
++    uint8_t mask;
++  };
++  std::array<std::vector<VsPackedOutput>, 16> oN_packed;
+   bool sm12_vs_varyings = is_vertex && shader->header.major <= 2;
+   bool sm3_vs_outputs = is_vertex && shader->header.major == 3;
+   uint32_t clip_dist_field_idx = ~0u;
+@@ -898,15 +950,28 @@ compile_dxso(
+       bool vs3_sem_color[2] = {};
+       bool vs3_sem_texcoord[8] = {};
+       bool vs3_sem_fog = false;
++      std::array<uint32_t, 16> oN_dcl_count{};
++      for (const auto &d : shader->metadata.dcls)
++        if (varyings && d.bound_to.type == DxsoRegisterType::Output && d.bound_to.num < 16)
++          ++oN_dcl_count[d.bound_to.num];
++      std::set<std::string> vs3_named;
+       for (const auto &d : shader->metadata.dcls) {
+         if (d.bound_to.type != DxsoRegisterType::Output || d.bound_to.num >= oN_arg_idx.size())
+           continue;
+-        if (d.dcl.usage == DxsoUsage::Position) {
+-          oN_is_position[d.bound_to.num] = true;
++        const bool packed = oN_dcl_count[d.bound_to.num] > 1;
++        const uint8_t packed_mask = d.mask.raw() ? d.mask.raw() : 0xF;
++        if (d.dcl.usage == DxsoUsage::Position && (!varyings || d.dcl.usage_index == 0)) {
++          if (packed)
++            oN_packed[d.bound_to.num].push_back({-1, packed_mask});
++          else
++            oN_is_position[d.bound_to.num] = true;
+           continue;
+         }
+-        if (d.dcl.usage == DxsoUsage::PointSize) {
+-          oN_is_pointsize[d.bound_to.num] = true;
++        if (d.dcl.usage == DxsoUsage::PointSize && (!varyings || d.dcl.usage_index == 0)) {
++          if (packed)
++            oN_packed[d.bound_to.num].push_back({-2, packed_mask});
++          else
++            oN_is_pointsize[d.bound_to.num] = true;
+           oPts_used = true;
+           continue;
+         }
+@@ -922,9 +987,14 @@ compile_dxso(
+           base = "FOG";
+           break;
+         default:
+-          break; // Depth / etc; TODO
++          break; // Depth / etc, named below
+         }
+-        if (!base)
++        std::string named;
++        if (base)
++          named = std::string(base) + std::to_string(d.dcl.usage_index);
++        else if (varyings)
++          named = dxso_varying_name(d.dcl.usage, d.dcl.usage_index);
++        if (named.empty() || (varyings && !vs3_named.insert(named).second))
+           continue;
+         // Track which of the PS-stub interpolants (COLOR0..1,
+         // TEXCOORD0..7, FOG0) the shader covers itself; semantics beyond
+@@ -937,12 +1007,16 @@ compile_dxso(
+           vs3_sem_texcoord[d.dcl.usage_index] = true;
+         else if (d.dcl.usage == DxsoUsage::Fog && d.dcl.usage_index == 0)
+           vs3_sem_fog = true;
+-        oN_arg_idx[d.bound_to.num] = (int)sig.DefineOutput(
++        const int named_arg = (int)sig.DefineOutput(
+             air::OutputVertex{
+-                .user = std::string(base) + std::to_string(d.dcl.usage_index),
++                .user = named,
+                 .type = air::msl_float4,
+             }
+         );
++        if (packed)
++          oN_packed[d.bound_to.num].push_back({named_arg, packed_mask});
++        else
++          oN_arg_idx[d.bound_to.num] = named_arg;
+       }
+       // Stub the legacy interpolants the shader does not declare, the
+       // same full-set contract the SM1/2 path and the PS side keep:
+@@ -1189,7 +1263,7 @@ compile_dxso(
+         oN_slot[i] = out_slot;
+       } else if (oN_is_pointsize[i]) {
+         oN_slot[i] = oPts_slot;
+-      } else if (oN_arg_idx[i] >= 0) {
++      } else if (oN_arg_idx[i] >= 0 || !oN_packed[i].empty()) {
+         oN_slot[i] = builder.CreateAlloca(float4Ty, nullptr, ("o" + std::to_string(i)).c_str());
+         builder.CreateStore(zero4, oN_slot[i]);
+       }
+@@ -1350,6 +1424,24 @@ compile_dxso(
+         src = point_sprite_v;
+       else {
+         src = fn->getArg(input_arg_idx[i]);
++        // madeira [d3d9-varyings]: a v# with several semantics takes each one's lanes from its own varying.
++        if (!is_vertex && !ps_packed_inputs[i].empty()) {
++          Value *merged = ConstantVector::get({zero, zero, zero, one});
++          auto take = [&](Value *from, uint8_t mask) {
++            for (uint32_t lane = 0; lane < 4; ++lane)
++              if (mask & (1u << lane))
++                merged = builder.CreateInsertElement(
++                    merged, builder.CreateExtractElement(from, builder.getInt32(lane)), builder.getInt32(lane)
++                );
++          };
++          for (const auto &p : ps_packed_inputs[i])
++            take(point_sprite_v && p.texcoord ? point_sprite_v : fn->getArg(p.arg), p.mask);
++          take(src, ps_input_mask[i]);
++          src = merged;
++          auto *packed_slot = builder.CreateGEP(inputArrTy, inputs, {builder.getInt32(0), builder.getInt32(i)});
++          builder.CreateStore(src, packed_slot);
++          continue;
++        }
+         // Partial dcl mask: overwrite undeclared lanes with the input
+         // register defaults instead of the raw interpolant.
+         if (!is_vertex && i < ps_input_mask.size() && ps_input_mask[i] != 0xF) {
+@@ -1750,6 +1842,40 @@ compile_dxso(
+   // Declared up front so store_dst can read its predicate fields.
+   // Each iteration of the lowering loop overwrites it via it.next(ins).
+   DxsoInstruction ins{};
++  // The last step of store_dst: predicate and write mask. gate, when set, is a condition on the whole write.
++  auto store_lanes = [&](const DxsoDstRegister &dst, Value *value, Value *slot, Value *gate) {
++    // Predicated execution: per-lane gate on p0. The predicate's
++    // swizzle picks which p0 lane drives each result lane; modifier
++    // Not inverts it (DXVK src/dxso/dxso_compiler.cpp
++    // emitPredicateOp + emitPredicateLoad).
++    Value *pmask = nullptr;
++    if (ins.has_predicate && ins.predicate.base.type == DxsoRegisterType::Predicate && ins.predicate.base.num == 0) {
++      pmask = builder.CreateLoad(bool4Ty, p0_slot);
++      if (ins.predicate.swizzle.raw() != 0b11100100u) {
++        int sw[4] = {
++            (int)ins.predicate.swizzle[0], (int)ins.predicate.swizzle[1], (int)ins.predicate.swizzle[2],
++            (int)ins.predicate.swizzle[3]
++        };
++        pmask = builder.CreateShuffleVector(pmask, pmask, ArrayRef<int>(sw, 4));
++      }
++      if (ins.predicate.modifier == DxsoRegModifier::Not)
++        pmask = builder.CreateNot(pmask);
++    }
++    if (dst.mask.raw() == 0xF && !pmask && !gate) {
++      builder.CreateStore(value, slot);
++      return;
++    }
++    auto *cur = builder.CreateLoad(float4Ty, slot);
++    Value *to_write = pmask ? builder.CreateSelect(pmask, value, cur) : value;
++    Value *blended = cur;
++    for (uint32_t i = 0; i < 4; ++i) {
++      if (dst.mask[i]) {
++        auto *e = builder.CreateExtractElement(to_write, builder.getInt32(i));
++        blended = builder.CreateInsertElement(blended, e, builder.getInt32(i));
++      }
++    }
++    builder.CreateStore(gate ? builder.CreateSelect(gate, blended, cur) : blended, slot);
++  };
+   auto store_dst = [&](const DxsoDstRegister &dst, Value *value) {
+     if (!value)
+       return;
+@@ -1771,6 +1897,27 @@ compile_dxso(
+     bool force_saturate = is_vertex && dst.base.type == DxsoRegisterType::RasterizerOut && dst.base.num == 1;
+     if (dst.saturate || force_saturate)
+       value = air.CreateFPUnOp(llvm::air::AIRBuilder::saturate, value);
++    // madeira [d3d9-varyings]: a vs_3_0 `mov o[aL + N]` writes the output register the index names. The o# slots are
++    // separate variables, so each one takes the value only when the index is its own.
++    if (varyings && dst.has_relative && sm3_vs_outputs && dst.base.type == DxsoRegisterType::TexcoordOut) {
++      Value *off = nullptr;
++      if (dst.relative.base.type == DxsoRegisterType::Loop)
++        off = builder.CreateLoad(Type::getInt32Ty(context), aL_slot);
++      else if (dst.relative.base.type == DxsoRegisterType::Addr && dst.relative.base.num == 0 && a0_slot)
++        off = builder.CreateExtractElement(
++            builder.CreateLoad(int4Ty, a0_slot), builder.getInt32(dst.relative.swizzle[0])
++        );
++      if (!off)
++        return;
++      Value *index = builder.CreateAdd(builder.getInt32(dst.base.num), off);
++      for (uint32_t n = 0; n < oN_slot.size(); ++n) {
++        if (!oN_slot[n])
++          continue;
++        Value *mine = builder.CreateICmpEQ(index, builder.getInt32(n));
++        store_lanes(dst, value, oN_slot[n], mine);
++      }
++      return;
++    }
+     // Relative-addressed destinations (a vs_3_0 `mov o[aL + N]` writing an
+     // output array inside a loop) are not supported: the switch below
+     // indexes the static base register, so an indexed write lands on the
+@@ -1835,37 +1982,7 @@ compile_dxso(
+     }
+     if (!slot)
+       return;
+-    // Predicated execution: per-lane gate on p0. The predicate's
+-    // swizzle picks which p0 lane drives each result lane; modifier
+-    // Not inverts it (DXVK src/dxso/dxso_compiler.cpp
+-    // emitPredicateOp + emitPredicateLoad).
+-    Value *pmask = nullptr;
+-    if (ins.has_predicate && ins.predicate.base.type == DxsoRegisterType::Predicate && ins.predicate.base.num == 0) {
+-      pmask = builder.CreateLoad(bool4Ty, p0_slot);
+-      if (ins.predicate.swizzle.raw() != 0b11100100u) {
+-        int sw[4] = {
+-            (int)ins.predicate.swizzle[0], (int)ins.predicate.swizzle[1], (int)ins.predicate.swizzle[2],
+-            (int)ins.predicate.swizzle[3]
+-        };
+-        pmask = builder.CreateShuffleVector(pmask, pmask, ArrayRef<int>(sw, 4));
+-      }
+-      if (ins.predicate.modifier == DxsoRegModifier::Not)
+-        pmask = builder.CreateNot(pmask);
+-    }
+-    if (dst.mask.raw() == 0xF && !pmask) {
+-      builder.CreateStore(value, slot);
+-      return;
+-    }
+-    auto *cur = builder.CreateLoad(float4Ty, slot);
+-    Value *to_write = pmask ? builder.CreateSelect(pmask, value, cur) : value;
+-    Value *blended = cur;
+-    for (uint32_t i = 0; i < 4; ++i) {
+-      if (dst.mask[i]) {
+-        auto *e = builder.CreateExtractElement(to_write, builder.getInt32(i));
+-        blended = builder.CreateInsertElement(blended, e, builder.getInt32(i));
+-      }
+-    }
+-    builder.CreateStore(blended, slot);
++    store_lanes(dst, value, slot, nullptr);
+   };
+ 
+   // Two-source arithmetic helper: load both operands, run `op`, store
+@@ -2630,7 +2747,9 @@ compile_dxso(
+           break;
+         Value *ddx;
+         Value *ddy;
+-        if (samp_kind[slot] == DxsoTextureType::Texture2D) {
++        // madeira [d3d9-varyings]: a depth texture is 2D too; three-lane gradients do not fit its sample call.
++        if (samp_kind[slot] == DxsoTextureType::Texture2D ||
++            (varyings && samp_kind[slot] == DxsoTextureType::Texture2DDepth)) {
+           ddx = builder.CreateShuffleVector(ddx4, ddx4, ArrayRef<int>(xy, 2));
+           ddy = builder.CreateShuffleVector(ddy4, ddy4, ArrayRef<int>(xy, 2));
+         } else {
+@@ -4033,6 +4152,31 @@ compile_dxso(
+   } else {
+     Value *retval = UndefValue::get(retTy);
+     if (is_vertex) {
++      // madeira [d3d9-varyings]: POSITION0 / PSIZE0 that share their o# with another semantic. PSIZE0 is a scalar in the
++      // first lane its declaration names (DXVK emitLinkerOutputSetup takes the same lane).
++      for (int i = 0; i < 16; ++i)
++        for (const auto &p : oN_packed[i]) {
++          if (p.arg >= 0)
++            continue;
++          Value *from = builder.CreateLoad(float4Ty, oN_slot[i]);
++          if (p.arg == -2) {
++            uint32_t lane = 0;
++            while (lane < 3 && !(p.mask & (1u << lane)))
++              ++lane;
++            if (oPts_slot)
++              builder.CreateStore(
++                  builder.CreateVectorSplat(4, builder.CreateExtractElement(from, builder.getInt32(lane))), oPts_slot
++              );
++            continue;
++          }
++          Value *to = builder.CreateLoad(float4Ty, out_slot);
++          for (uint32_t lane = 0; lane < 4; ++lane)
++            if (p.mask & (1u << lane))
++              to = builder.CreateInsertElement(
++                  to, builder.CreateExtractElement(from, builder.getInt32(lane)), builder.getInt32(lane)
++              );
++          builder.CreateStore(to, out_slot);
++        }
+       Value *pos = builder.CreateLoad(float4Ty, out_slot);
+       if (position_transformed) {
+         // Window-space (POSITIONT/XYZRHW) -> clip space, then the perspective
+@@ -4155,6 +4299,19 @@ compile_dxso(
+         auto *v = builder.CreateLoad(float4Ty, oN_slot[i]);
+         retval = builder.CreateInsertValue(retval, v, {(unsigned)oN_arg_idx[i]});
+       }
++      for (int i = 0; i < 16; ++i)
++        for (const auto &p : oN_packed[i]) {
++          if (p.arg < 0)
++            continue;
++          Value *from = builder.CreateLoad(float4Ty, oN_slot[i]);
++          Value *v = ConstantAggregateZero::get(float4Ty);
++          for (uint32_t lane = 0; lane < 4; ++lane)
++            if (p.mask & (1u << lane))
++              v = builder.CreateInsertElement(
++                  v, builder.CreateExtractElement(from, builder.getInt32(lane)), builder.getInt32(lane)
++              );
++          retval = builder.CreateInsertValue(retval, v, {(unsigned)p.arg});
++        }
+       // Stub interpolants ride the oD/oT/oFog arrays (see the SM3
+       // signature tail); insert their seeded slots too.
+       for (int i = 0; i < 2; ++i) {
+diff --git a/src/airconv/madeira_d3d9_varyings.hpp b/src/airconv/madeira_d3d9_varyings.hpp
+new file mode 100644
+index 0000000..2d892b5
+--- /dev/null
++++ b/src/airconv/madeira_d3d9_varyings.hpp
+@@ -0,0 +1,118 @@
++#pragma once
++#include "dxso_decoder.hpp"
++#include <cstdint>
++#include <cstdlib>
++#include <string>
++#include <vector>
++
++namespace dxmt {
++
++/* madeira [d3d9-varyings]: how a Direct3D 9 vertex shader hands its results to the pixel shader (shader model 3).
++ * MADEIRA_D3D9_VARYINGS=0 turns it off: the shaders are then the same as before.
++ *
++ * Metal refuses a pipeline whose fragment function USES an input the vertex function does not produce (the draws are then
++ * skipped). Direct3D 9 allows it. So: the vertex shader now hands over every semantic it declares, and a pixel shader input
++ * that nothing produces reads zero. d3d9_shader.cpp puts the switch in the shader cache's key. */
++inline bool
++madeira_d3d9_varyings() {
++  static const bool on = [] {
++    const char *value = std::getenv("MADEIRA_D3D9_VARYINGS");
++    return !(value && value[0] == '0' && !value[1]);
++  }();
++  return on;
++}
++
++/* The Metal name of a semantic, the same on both sides. Empty for the two that are built-in outputs, not varyings:
++ * POSITION0 and PSIZE0. */
++inline std::string
++dxso_varying_name(DxsoUsage usage, uint32_t index) {
++  const char *base = nullptr;
++  switch (usage) {
++  case DxsoUsage::Position:
++    if (index == 0)
++      return {};
++    base = "POSITION";
++    break;
++  case DxsoUsage::PointSize:
++    if (index == 0)
++      return {};
++    base = "PSIZE";
++    break;
++  case DxsoUsage::BlendWeight:
++    base = "BLENDWEIGHT";
++    break;
++  case DxsoUsage::BlendIndices:
++    base = "BLENDINDICES";
++    break;
++  case DxsoUsage::Normal:
++    base = "NORMAL";
++    break;
++  case DxsoUsage::Texcoord:
++    base = "TEXCOORD";
++    break;
++  case DxsoUsage::Tangent:
++    base = "TANGENT";
++    break;
++  case DxsoUsage::Binormal:
++    base = "BINORMAL";
++    break;
++  case DxsoUsage::TessFactor:
++    base = "TESSFACTOR";
++    break;
++  case DxsoUsage::PositionT:
++    base = "POSITIONT";
++    break;
++  case DxsoUsage::Color:
++    base = "COLOR";
++    break;
++  case DxsoUsage::Fog:
++    base = "FOG";
++    break;
++  case DxsoUsage::Depth:
++    base = "DEPTH";
++    break;
++  case DxsoUsage::Sample:
++    base = "SAMPLE";
++    break;
++  }
++  return base ? std::string(base) + std::to_string(index) : std::string{};
++}
++
++/* Bit i: the i-th declaration of a shader model 3 pixel shader names a semantic that the vertex stage does not produce.
++ * vs is null for the generated fixed-function vertex shader; position_transformed is its XYZRHW form, which hands six
++ * more semantics through (ffp_compile.cpp). 0 for older pixel shaders: every vertex shader makes all they can read. */
++inline uint32_t
++dxso_missing_ps_inputs(const DxsoShaderMetadata &ps, const DxsoShaderMetadata *vs, bool position_transformed) {
++  if (ps.major < 3 || !madeira_d3d9_varyings())
++    return 0;
++  uint32_t missing = 0;
++  for (size_t i = 0; i < ps.dcls.size() && i < 32; ++i) {
++    const auto &in = ps.dcls[i];
++    if (in.bound_to.type != DxsoRegisterType::Input)
++      continue;
++    const DxsoUsage usage = in.dcl.usage;
++    const uint32_t index = in.dcl.usage_index;
++    if (dxso_varying_name(usage, index).empty())
++      continue;
++    // Every vertex function has these, written or not.
++    if ((usage == DxsoUsage::Color && index < 2) || (usage == DxsoUsage::Texcoord && index < 8) ||
++        (usage == DxsoUsage::Fog && index == 0))
++      continue;
++    bool made = false;
++    if (vs) {
++      if (vs->major >= 3)
++        for (const auto &out : vs->dcls)
++          if (out.bound_to.type == DxsoRegisterType::Output && out.bound_to.num < 16 && out.dcl.usage == usage &&
++              out.dcl.usage_index == index)
++            made = true;
++    } else if (position_transformed && index == 0) {
++      made = usage == DxsoUsage::BlendWeight || usage == DxsoUsage::BlendIndices || usage == DxsoUsage::Normal ||
++             usage == DxsoUsage::Tangent || usage == DxsoUsage::Binormal || usage == DxsoUsage::Depth;
++    }
++    if (!made)
++      missing |= 1u << i;
++  }
++  return missing;
++}
++
++} // namespace dxmt
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index e956959..cc89e5e 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -44,6 +44,7 @@
+ #include "dxmt_format.hpp"
+ #include "dxmt_resource_initializer.hpp"
+ #include "dxso_header.hpp"
++#include "madeira_d3d9_varyings.hpp"
+ #include "log/log.hpp"
+ #include "wsi_platform.hpp"
+ #include "wsi_window.hpp"
+@@ -10196,7 +10197,11 @@ MTLD3D9Device::ResolveClusterState(
+                )
+              : ps->getVariantTask(
+                    alpha_test ? alpha_func : D3DCMP_ALWAYS, ps_samp_kinds, point_sprite, fog_mode, fog_coord_w,
+-                   dual_source, rs[D3DRS_SHADEMODE] == D3DSHADE_FLAT, emit_sample_mask, unorm_snap_mask
++                   dual_source, rs[D3DRS_SHADEMODE] == D3DSHADE_FLAT, emit_sample_mask, unorm_snap_mask,
++                   // madeira [d3d9-varyings]
++                   dxso_missing_ps_inputs(
++                       ps->metadata(), ffp_vs ? nullptr : &vs->metadata(), res.resolved_position_transformed
++                   )
+                );
+   // Every render-pass attachment + the pipeline must share one sample count.
+   // A bound DS whose sample count disagrees with the color target (an app
+diff --git a/src/d3d9/d3d9_ps_variant_key.hpp b/src/d3d9/d3d9_ps_variant_key.hpp
+index 4fc2198..4b15676 100644
+--- a/src/d3d9/d3d9_ps_variant_key.hpp
++++ b/src/d3d9/d3d9_ps_variant_key.hpp
+@@ -89,6 +89,9 @@ programmable_ps_variant_key(
+     // shader used on both an 8-bit-unorm and a float RT must fork one metallib
+     // per mask. Unlike the alpha ref / bump-env below it is not a runtime tail.
+     uint32_t unorm_snap_mask,
++    // madeira [d3d9-varyings]: the inputs the paired vertex function does not
++    // produce. 0 for nearly every pair, and then the key is the old one.
++    uint32_t missing_input_mask,
+     // Accepted only to make the de-specialisation explicit and regression-
+     // proof: the alpha ref and the bump-env matrix / luminance scale +
+     // offset ride the shared PS uniform tail and must never enter the key.
+@@ -110,6 +113,8 @@ programmable_ps_variant_key(
+   mix(flat_shading ? 3u : 2u);
+   mix(emit_sample_mask ? 1u : 0u);
+   mix(unorm_snap_mask);
++  if (missing_input_mask)
++    mix(uint64_t(missing_input_mask) | (1ull << 32));
+   return key;
+ }
+ 
+diff --git a/src/d3d9/d3d9_shader.cpp b/src/d3d9/d3d9_shader.cpp
+index ff97c91..0123aa6 100644
+--- a/src/d3d9/d3d9_shader.cpp
++++ b/src/d3d9/d3d9_shader.cpp
+@@ -4,6 +4,7 @@
+ #include "d3d9_device.hpp"
+ #include "d3d9_point_size.hpp"
+ #include "d3d9_ps_variant_key.hpp"
++#include "madeira_d3d9_varyings.hpp"
+ #include "dxmt_shader_cache.hpp"
+ #include "log/log.hpp"
+ #include "sha1/sha1_util.hpp"
+@@ -232,7 +233,7 @@ log_shader_dump(
+ // the three codegen changes that needed it, and the failure is silent and
+ // durable, because the cache is keyed by executable and outlives the build that
+ // wrote it.
+-static constexpr uint32_t kD9ShaderCacheEpoch = 11;
++static constexpr uint32_t kD9ShaderCacheEpoch = 12; // 12: madeira [d3d9-varyings]
+ 
+ static bool
+ hash_dxso_args(Sha1HashState &h, const DXSO_SHADER_COMPILATION_ARGUMENT_DATA *args) {
+@@ -276,6 +277,10 @@ hash_dxso_args(Sha1HashState &h, const DXSO_SHADER_COMPILATION_ARGUMENT_DATA *ar
+       // The 8-bit-unorm snap mask changes the color store (rint round-to-even),
+       // so it keys the disk digest exactly as it keys the in-memory variant.
+       h.update(d->unorm_output_reg_mask);
++      // madeira [d3d9-varyings]: the inputs that read zero for want of a
++      // vertex output. Only present when set, so other entries keep their key.
++      if (d->missing_input_mask)
++        h.update(uint64_t(d->missing_input_mask) | (1ull << 32));
+       node = d->next;
+       break;
+     }
+@@ -372,6 +377,9 @@ compile_dxso_to_function(
+     hs.update(static_cast<uint32_t>(0x64397378u)); /* domain tag "d9sx" */
+     hs.update(kD9ShaderCacheEpoch);
+     hs.update(DXMT_VERSION, std::strlen(DXMT_VERSION));
++    // madeira [d3d9-varyings]: shaders made with the switch off are not the same shaders.
++    if (!madeira_d3d9_varyings())
++      hs.update(static_cast<uint32_t>(0x6e6f7672u)); /* "novr" */
+     hs.update(byte_code, dwordCount * sizeof(DWORD));
+     cache_key.first = hs.final();
+     Sha1HashState hv;
+@@ -617,6 +625,7 @@ struct D3D9PsVariant {
+   bool flat_shading;
+   bool emit_sample_mask;
+   uint32_t unorm_snap_mask;
++  uint32_t missing_input_mask;
+ };
+ struct D3D9FfpVsVariant {
+   MTLD3D9Device *device;
+@@ -787,7 +796,8 @@ D3D9FunctionCompileTask::compile(D3D9PsVariant &v) {
+   // PS shape for the common case.
+   DXSO_SHADER_COMPILATION_ARGUMENT_DATA *head;
+   bool emit_alpha = v.alpha_test_func != D3DCMP_ALWAYS;
+-  if (emit_alpha || v.dual_source || v.flat_shading || v.emit_sample_mask || v.unorm_snap_mask) {
++  if (emit_alpha || v.dual_source || v.flat_shading || v.emit_sample_mask || v.unorm_snap_mask ||
++      v.missing_input_mask) {
+     alpha_arg.next = &samp_arg;
+     alpha_arg.type = DXSO_SHADER_PSO_PIXEL_SHADER;
+     alpha_arg.alpha_test_func = v.alpha_test_func;
+@@ -795,6 +805,7 @@ D3D9FunctionCompileTask::compile(D3D9PsVariant &v) {
+     alpha_arg.flat_shading = v.flat_shading ? 1u : 0u;
+     alpha_arg.emit_sample_mask = v.emit_sample_mask ? 1u : 0u;
+     alpha_arg.unorm_output_reg_mask = v.unorm_snap_mask;
++    alpha_arg.missing_input_mask = v.missing_input_mask;
+     head = reinterpret_cast<DXSO_SHADER_COMPILATION_ARGUMENT_DATA *>(&alpha_arg);
+   } else {
+     head = reinterpret_cast<DXSO_SHADER_COMPILATION_ARGUMENT_DATA *>(&samp_arg);
+@@ -1197,7 +1208,7 @@ MTLD3D9PixelShaderModule::decRef() {
+ D3D9CompiledFunction *
+ MTLD3D9PixelShaderModule::getVariantTask(
+     uint32_t alpha_test_func, const uint8_t samp_kinds[16], bool point_sprite, int fog_mode, bool fog_coord_w,
+-    bool dual_source, bool flat_shading, bool emit_sample_mask, uint32_t unorm_snap_mask
++    bool dual_source, bool flat_shading, bool emit_sample_mask, uint32_t unorm_snap_mask, uint32_t missing_input_mask
+ ) {
+   // The compiler's binding pre-scan and this metadata mask use the same
+   // dxso_opcode_samples/dxso_sampling_slot helpers (including SM1 implicit
+@@ -1227,7 +1238,7 @@ MTLD3D9PixelShaderModule::getVariantTask(
+   // short-circuits here; the pipeline builder treats null as a hard mismatch.
+   uint64_t key = programmable_ps_variant_key(
+       alpha_test_func, samp_kinds, point_sprite, fog_mode, fog_coord_w, dual_source, flat_shading, emit_sample_mask,
+-      unorm_snap_mask
++      unorm_snap_mask, missing_input_mask
+   );
+   if (auto it = m_variantCache.find(key); it != m_variantCache.end()) {
+     // Full-key verify (same discipline as the bytecode module cache): confirm
+@@ -1239,7 +1250,7 @@ MTLD3D9PixelShaderModule::getVariantTask(
+         std::memcmp(v->samp_kinds, samp_kinds, sizeof(v->samp_kinds)) == 0 && v->point_sprite == point_sprite &&
+         v->fog_mode == fog_mode && v->fog_coord_w == fog_coord_w && v->dual_source == dual_source &&
+         v->flat_shading == flat_shading && v->emit_sample_mask == emit_sample_mask &&
+-        v->unorm_snap_mask == unorm_snap_mask)
++        v->unorm_snap_mask == unorm_snap_mask && v->missing_input_mask == missing_input_mask)
+       return it->second.get();
+     // Verified 64-bit collision: fall through to a fresh (uncached) compile.
+   }
+@@ -1259,6 +1270,7 @@ MTLD3D9PixelShaderModule::getVariantTask(
+   input.flat_shading = flat_shading;
+   input.emit_sample_mask = emit_sample_mask;
+   input.unorm_snap_mask = unorm_snap_mask;
++  input.missing_input_mask = missing_input_mask;
+   auto task = std::make_unique<D3D9FunctionCompileTask>(std::move(input));
+   auto *raw = task.get();
+   // See the VS module path: pin a collision loser for module lifetime rather
+diff --git a/src/d3d9/d3d9_shader.hpp b/src/d3d9/d3d9_shader.hpp
+index 295a88e..443f8af 100644
+--- a/src/d3d9/d3d9_shader.hpp
++++ b/src/d3d9/d3d9_shader.hpp
+@@ -169,7 +169,7 @@ public:
+   D3D9CompiledFunction *getVariantTask(
+       uint32_t alpha_test_func, const uint8_t samp_kinds[16], bool point_sprite, int fog_mode = -1,
+       bool fog_coord_w = false, bool dual_source = false, bool flat_shading = false, bool emit_sample_mask = false,
+-      uint32_t unorm_snap_mask = 0
++      uint32_t unorm_snap_mask = 0, uint32_t missing_input_mask = 0
+   );
+ 
+ private:
+@@ -278,11 +278,11 @@ public:
+   getVariantTask(
+       uint32_t alpha_test_func, const uint8_t samp_kinds[16], bool point_sprite, int fog_mode = -1,
+       bool fog_coord_w = false, bool dual_source = false, bool flat_shading = false, bool emit_sample_mask = false,
+-      uint32_t unorm_snap_mask = 0
++      uint32_t unorm_snap_mask = 0, uint32_t missing_input_mask = 0
+   ) {
+     return m_module->getVariantTask(
+         alpha_test_func, samp_kinds, point_sprite, fog_mode, fog_coord_w, dual_source, flat_shading, emit_sample_mask,
+-        unorm_snap_mask
++        unorm_snap_mask, missing_input_mask
+     );
+   }
+ 
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index 84b86e5..b548135 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -6430,6 +6430,7 @@ struct DXSO_SHADER_PSO_PIXEL_SHADER_DATA32 {
+   uint32_t flat_shading;
+   uint32_t emit_sample_mask;
+   uint32_t unorm_output_reg_mask;
++  uint32_t missing_input_mask;
+ };
+ 
+ struct DXSO_SHADER_PS_SAMPLER_LAYOUT_DATA32 {
+@@ -6529,6 +6530,7 @@ dxso_compilation_argument32_convert(
+       data->flat_shading = src->flat_shading;
+       data->emit_sample_mask = src->emit_sample_mask;
+       data->unorm_output_reg_mask = src->unorm_output_reg_mask;
++      data->missing_input_mask = src->missing_input_mask;
+       break;
+     }
+     case DXSO_SHADER_PS_SAMPLER_LAYOUT: {

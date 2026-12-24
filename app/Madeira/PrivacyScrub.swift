@@ -131,6 +131,10 @@ enum PrivacyScrub {
                                      "authorization", "exchange", "refresh", "epicuid"],
              #"((?:^|[^A-Za-z0-9])"?[A-Za-z_-]*(?:password|passwd|token|secret|username|user_name|userid|user_id|epicuid|accountid|account_id|accountname|account_name|personaname|persona_name|displayname|display_name|steamid|steam_id|appleid|apple_id|email|cookie|sessionid|session_id|ticket|apikey|api_key|authorization|exchangecode|exchange_code)\\*"?(?:\s*[=:]\s*\\*"?|"\s+"))(?!\\+")(?!(?:\d{1,4}|true|false|yes|no|none|null|nil|ok|unused|empty|<[a-z-]+>)(?=[\s"\\&,;)]|$))(?:(?<=")[^"\r\n]+|[^\s"&,;)]+)"#,
              "$1<hidden>", caseInsensitive: true),
+        // RULE xml-field: <UserName>First Last</UserName>, a game's own .xml settings
+        Rule("xml-field", hints: ["</"],
+             #"(<[A-Za-z_-]*(?:password|passwd|token|secret|username|user_name|userid|user_id|accountid|account_id|accountname|account_name|personaname|persona_name|displayname|display_name|playername|player_name|nickname|steamid|email|sessionid|session_id)>)[^<\r\n]+(?=</)"#,
+             "$1<hidden>", caseInsensitive: true),
         // RULE steam-login
         Rule("steam-login", hints: ["logging in user", "logged in as", "signed in as"],
              #"((?:Logging in user|logged in as|signed in as)\s+'?)[^'\s,;]+"#,
@@ -170,8 +174,69 @@ enum PrivacyScrub {
              "<long-id>", minLength: 48),
     ]
 
+    /// (launch-logs) Every hint of every rule, looked for in one walk over a line, and each rule's own ones.
+    private static let words = LogWords(Array(Set(rules.flatMap(\.hints))).sorted(), ignoringCase: true)
+    private static let hintSets = rules.map { words.set($0.hints) }
+
+    /// (launch-logs) The rules whose hints (".", ":", "-", none) are on most lines, and what a text they match must hold.
+    private struct Shape: OptionSet {
+        let rawValue: Int
+        static let ipv4 = Shape(rawValue: 1), ipv6Full = Shape(rawValue: 2), mac = Shape(rawValue: 4), longHex = Shape(rawValue: 8)
+    }
+    private static let shapes: [Shape] = rules.map {
+        ["ipv4": .ipv4, "ipv6-full": .ipv6Full, "mac": .mac, "long-hex": .longHex][$0.name] ?? []
+    }
+
+    private static func shapes(_ b: UnsafeBufferPointer<UInt8>) -> Shape {
+        var out: Shape = []
+        var dots = 0            // dots in this run of digits and dots, each with a digit before it
+        var hex = 0             // this run of hex digits
+        var colons = 0          // colons in this run of hex digits and colons
+        var separators = 0      // ":" and "-" in this run of hex digits and those two
+        var last: UInt8 = 0
+        for c in b {
+            let digit = c >= 0x30 && c <= 0x39
+            if digit {
+                if dots >= 3 { out.insert(.ipv4) }
+            } else if c == 0x2E, last >= 0x30, last <= 0x39 { dots += 1 } else { dots = 0 }
+            if digit || (c | 0x20 >= 0x61 && c | 0x20 <= 0x66) {
+                hex += 1
+                if hex >= 48 { out.insert(.longHex) }
+            } else {
+                hex = 0
+                if c == 0x3A { colons += 1; separators += 1; if colons >= 7 { out.insert(.ipv6Full) } }
+                else if c == 0x2D { separators += 1; colons = 0 }
+                else { colons = 0; separators = 0 }
+                if separators >= 5 { out.insert(.mac) }
+            }
+            last = c
+        }
+        return out
+    }
+
+    /// The same as `line`'s own loop, with the hints and shapes looked up once; nil for a line that is not ASCII.
+    private static func quick(_ text: String) -> String? {
+        func look(_ s: String) -> (found: LogWords.Found, shapes: Shape)? {
+            LogWords.bytes(of: s) { b in words.find(b).map { ($0, shapes(b)) } } ?? nil
+        }
+        guard var now = look(text) else { return nil }
+        var out = text
+        let length = text.utf8.count
+        for (i, rule) in rules.enumerated() where length >= rule.minLength
+            && (rule.hints.isEmpty || now.found.any(hintSets[i])) && now.shapes.isSuperset(of: shapes[i]) {
+            let replaced = rule.regex.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: rule.template)
+            if replaced != out {
+                out = replaced
+                guard let again = look(out) else { return nil }
+                now = again
+            }
+        }
+        return out
+    }
+
     /// One line, scrubbed.
     static func line(_ text: String) -> String {
+        if LogWords.on, let out = quick(text) { return out }
         var out = text
         var lower = text.lowercased()
         let length = text.utf8.count
@@ -188,7 +253,8 @@ enum PrivacyScrub {
 
     /// Several lines, scrubbed one by one.
     static func text(_ text: String) -> String {
-        text.split(separator: "\n", omittingEmptySubsequences: false).map { line(String($0)) }.joined(separator: "\n")
+        // Swift reads "\r\n" as one character, which is not "\n" (hunt2-report-files).
+        text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }.map { line(String($0)) }.joined(separator: "\n")
     }
 
     /// Writes a scrubbed copy of `source` to `target`, line by line (a log can be tens of MB).

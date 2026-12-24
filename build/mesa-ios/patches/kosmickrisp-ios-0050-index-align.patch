@@ -1,0 +1,28 @@
+[kk-index-align] kk: Metal on iOS 26 drops the last 16-bit index of an odd count
+From Mesa 57d6e2fb8d4 (Aitor Camacho, MR 45988), MIT, with a switch.
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index 5a3b9783fd6..10fccdee23c 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -1672,6 +1672,20 @@ kk_sanitize_index_range(struct kk_cmd_buffer *cmd, struct kk_addr_range range)
+       range.range = sizeof(uint32_t);
+    }
+ 
++   /* KK_WORKAROUND_12: Metal on iOS and macOS 26 drops the last index when the
++    * end of the range is not 4-byte aligned, which loses the last triangle of
++    * an odd number of 16-bit indices. The added bytes are never read.
++    * MADEIRA_KK_INDEX_ALIGN=0: pass the range as it is, as Mesa 26.3 does. */
++   static int align_end = -1;
++   if (align_end < 0) {
++      const char *e = getenv("MADEIRA_KK_INDEX_ALIGN");
++      align_end = !(e && !strcmp(e, "0"));
++   }
++   struct kk_physical_device *pdev =
++      kk_device_physical(kk_cmd_buffer_device(cmd));
++   if (align_end && !(pdev->settings.disabled_workarounds & BITFIELD64_BIT(12)))
++      range.range = align64(range.addr + range.range, 4u) - range.addr;
++
+    return range;
+ }
+ 

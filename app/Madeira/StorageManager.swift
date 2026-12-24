@@ -32,6 +32,9 @@ import SwiftUI
 import UIKit
 
 enum StorageUsage {
+    /// (storage-all-stores) Xbox and Game Jolt count like the other stores: nothing is cleared under their downloads, and
+    /// their games' folders are not taken for an added program's own. Off: env.MADEIRA_STORAGE_ALL_STORES = 0.
+    static var allStores: Bool { MadeiraConfig.flag("MADEIRA_STORAGE_ALL_STORES") }
     static var enabled: Bool { MadeiraConfig.flag("MADEIRA_STORAGE_SCREEN") }
     static var deleteEnabled: Bool { MadeiraConfig.flag("MADEIRA_STORAGE_DELETE") }
     static var removeFilesEnabled: Bool { MadeiraConfig.flag("MADEIRA_REMOVE_FILES_TOGGLE") }
@@ -436,6 +439,10 @@ enum ProgramFolder {
         for g in EALibrary.shared.installed.values { out.append(.init(owner: "store", path: g.folder.lowercased())) }
         for g in AmazonLibrary.shared.installed.values { out.append(.init(owner: "store", path: g.folder.lowercased())) }
         for g in ItchLibrary.shared.installed.values { out.append(.init(owner: "store", path: g.folder.lowercased())) }
+        if StorageUsage.allStores {
+            for g in XboxLibrary.shared.installed.values { out.append(.init(owner: "store", path: g.folder.lowercased())) }
+            for g in GameJoltLibrary.shared.installed.values { out.append(.init(owner: "store", path: g.folder.lowercased())) }
+        }
         return out
     }
 
@@ -717,6 +724,7 @@ enum ProgramFolder {
     private var anyDownload: Bool {
         !SteamOwnedLibrary.shared.downloads.isEmpty || !EpicLibrary.shared.downloads.isEmpty || !GOGLibrary.shared.downloads.isEmpty
             || !EALibrary.shared.downloads.isEmpty || !AmazonLibrary.shared.downloads.isEmpty || !ItchLibrary.shared.downloads.isEmpty
+            || StorageUsage.allStores && (!XboxLibrary.shared.downloads.isEmpty || GameJoltLibrary.shared.busy)
     }
 
     /// Why nothing may be deleted right now, or nil.

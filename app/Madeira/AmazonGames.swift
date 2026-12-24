@@ -157,7 +157,8 @@ struct AmazonSheets: ViewModifier {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { open(entry) }
                 }
             }
-            .sheet(isPresented: $sheets.amazonSignIn) { AmazonSignInView() }
+            .sheet(isPresented: $sheets.amazonSignIn) { AmazonSignInView().storePadSheet() }
+            .storeAsk(amazon.error != nil) { amazon.error = nil }
             .alert("Amazon Games", isPresented: Binding(get: { amazon.error != nil }, set: { if !$0 { amazon.error = nil } })) {
                 Button("OK", role: .cancel) { amazon.error = nil }
             } message: { Text(amazon.error ?? "") }
@@ -377,6 +378,7 @@ struct AmazonGameSheet: View {
                         Section("Download") {
                             AmazonDownloadStatus(download: download)
                             Button("Cancel download", role: .destructive) { confirmCancel = true }
+                                .storeAsk(confirmCancel) { confirmCancel = false }
                             if case .failed = download.state {
                                 Text("Finished files are kept. Try again to continue where it stopped.")
                                     .font(.caption).foregroundStyle(.secondary)
@@ -493,6 +495,7 @@ struct AmazonEntrySection: View {
             if LibraryEntry.engineChoiceOn, entry.showsEngineChoice, record != nil { EngineChoiceRows(entry: $entry, padID: "amazon-engine") }   // (engine-choice)
             if record != nil, download == nil {
                 Button("Uninstall", role: .destructive) { confirmUninstall = true }
+                    .storeAsk(confirmUninstall) { confirmUninstall = false }
                     .padRow("amazon-uninstall") { confirmUninstall = true }
             }
         } header: {
@@ -523,6 +526,7 @@ struct AmazonSettingsSection: View {
             if amazon.signedIn {
                 LabeledContent("Signed in as", value: amazon.accountName ?? "Amazon account")
                 Button("Sign out of Amazon Games", role: .destructive) { confirmSignOut = true }
+                    .storeAsk(confirmSignOut) { confirmSignOut = false }
                     .padRow("amazon-sign-out") { confirmSignOut = true }
             } else {
                 Button { open(.amazonSignIn) } label: { Label("Sign in to Amazon Games", systemImage: "person.crop.circle.badge.plus") }
@@ -585,6 +589,7 @@ struct AmazonSignInView: View {
                     }
                 }
             }
+            .storeAsk(pasting) { pasting = false }
             .alert("Sign in with an address", isPresented: $pasting) {
                 TextField("https://www.amazon.com/?openid…", text: $pasted).autocorrectionDisabled().textInputAutocapitalization(.never)
                 Button("Sign in") { submit(pasted) }
@@ -592,6 +597,7 @@ struct AmazonSignInView: View {
             } message: {
                 Text("If you end up on Amazon's home page after signing in, copy the whole address of that page and paste it here.")
             }
+            .storeAsk(failure != nil) { failure = nil }
             .alert("Amazon Games", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                 Button("OK", role: .cancel) { failure = nil; reload += 1 }
             } message: { Text(failure ?? "") }

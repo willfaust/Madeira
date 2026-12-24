@@ -116,7 +116,17 @@ enum TestDefaults {
                             "MADEIRA_ALLOW_ARM64_ENTRIES",
                             "MADEIRA_EXTERNAL_STAT_VALIDATE",
                             "MADEIRA_DOCK_GAME_ALIVE_GRACE",
-                            "MADEIRA_DOCK_INSTALL_DIR_SAMEFILE"]
+                            "MADEIRA_DOCK_INSTALL_DIR_SAMEFILE",
+                            // (switches-237-defaults) Repairs new in 237 that could change a game that works today (the maintainer, Dec 23 2026 9:18 PM MT:
+                            // off, and on per game when its log shows the need). Each one's reason: the build notes.
+                            "MADEIRA_D3D12_VIEWPORT_ARRAYS", "MADEIRA_D3D12_COPY_BC_BLOCKS", "MADEIRA_DXMT_SHADER_FIXES", "MADEIRA_D3D9_VARYINGS",
+                            "MADEIRA_D3D9_BLOCK_CONSTANTS", "MADEIRA_D3D9_CLEAR_SRGB", "MADEIRA_DXMT_HOOK_ONCE", "MADEIRA_DXMT_NULL_SAMPLER",
+                            "MADEIRA_DXMT_UAV_ONLY_SIZE", "MADEIRA_DXMT_CLEAR3D_ONCE", "MADEIRA_KK_REAL_FORMATS", "MADEIRA_KK_PLAIN_TEMPS",
+                            "MADEIRA_VK_SWAPCHAIN_CHAIN", "MADEIRA_WINDOW_NO_FADE", "MADEIRA_ZINK_BATCH_SIZE", "MADEIRA_OPENSSL_OLD_SHA",
+                            "MADEIRA_QPC_TIGHT_SYNC", "MADEIRA_MOUSE_POINTER_OWN", "MADEIRA_DINPUT_PAD_GUIDS", "MADEIRA_WOW_HOOK_CHAIN",
+                            "MADEIRA_AUDIO_VOLUME", "MADEIRA_AUDIO_QPC", "MADEIRA_FOREGROUND_RETURN", "MADEIRA_KEY_REPEAT_STOP",
+                            "MADEIRA_DINPUT_QUIET_ACQUIRE", "MADEIRA_INPUT_INTERNAL_SKIP", "MADEIRA_FEX_FIST_RANGE", "MADEIRA_FEX_SMC_LATE_STATE",
+                            "MADEIRA_FEX_TRAP_SIBLING", "MADEIRA_FEX_SMALL_REPAIRS", "MADEIRA_FEX_EARLY_TRAP", "MADEIRA_MEM_SMALL_REPAIRS"]
     static func applyPublicOff(cfgLine: (String) -> String? = { MadeiraConfig.get($0) },
                                current: (String) -> String? = { getenv($0).map { String(cString: $0) } },
                                set: (String, String) -> Void = { setenv($0, $1, 0) }) {
@@ -220,10 +230,17 @@ enum TestDefaults {
     static let moreGames: [(name: String, value: String, games: String)] = [
         // 235, the maintainer's card (features + repairs on, riskier engine changes off except in their own games):
         ("MADEIRA_QPC_SPIN_GAPS", "1", "steam:495420 steam:374320 steam:1718570 steam:2868840 steam:3607440 steam:2131650"),   // qpc-spin-relief-2 games
-        ("MADEIRA_X64_IMAGE_AUTO_RUN", "1", "exe:P5R.exe exe:JWE.exe exe:jwe2.exe"),   // x64-image-auto-run: Persona 5 Royal, Jurassic World Evolution 1 and 2
+        ("MADEIRA_X64_IMAGE_AUTO_RUN", "1", "exe:P5R.exe exe:JWE.exe exe:jwe2.exe exe:NeedForSpeedHeat.exe steam:1222680 exe:SonicRacingCrossWorlds.exe exe:SonicRacingCrossWorldsSteam.exe steam:2486820 exe:Undisputed.exe steam:1451190 exe:Minecraft.Windows.exe"),   // x64-image-auto-run: Persona 5 Royal, Jurassic World Evolution 1 and 2; x64-image-auto-run-games: Need for Speed Heat, Sonic Racing: CrossWorlds, Undisputed, Minecraft for Windows
         ("MADEIRA_DXMT_DYN_KEEP_MB", "256", "exe:fifa.exe exe:fut12go.exe"),                                // FIFA 12
         ("MADEIRA_EC_NATIVE_NOWRITE", "1", "exe:hades2.exe steam:1145350"),                                   // Hades II mods
         ("MADEIRA_ICMP_CTX_FIX", "1", "exe:RobloxStudioBeta.exe exe:RobloxPlayerBeta.exe exe:RobloxStudioInstaller.exe"),   // Roblox
+        // dxbc-slots-list: these games' Direct3D 12 shaders are DXBC (shader model 5) in player logs, and every such run drew
+        // empty colour tables: the runtime binds buffers 29/30/16, the compiler reads 0/1/2. SMT V demo, Sonic Racing: CrossWorlds,
+        // Hi-Fi RUSH, Dead Space (2023), Resident Evil 7, Pacific Drive, Kena.
+        // Candidates, same shaders but the black picture not proven to come from this: Dead Space, Resident Evil 7, Spider-Man Remastered, Elden Ring.
+        ("MADEIRA_D3D12_DXBC_SLOTS", "1", "exe:SonicRacingCrossWorlds.exe exe:SonicRacingCrossWorldsSteam.exe exe:SonicRacingCrossWorldsDemo.exe steam:2486820 steam:3601140 exe:SMT5V.exe exe:SMT5V-Win64-Shipping.exe steam:1875830 exe:Hi-Fi-RUSH.exe steam:1817230 exe:Dead%20Space.exe steam:1693980 exe:re7.exe steam:418370 exe:PenDriverPro.exe exe:PenDriverPro-Win64-Shipping.exe steam:1458140 exe:Kena.exe exe:Kena-Win64-Shipping.exe steam:1954200 exe:Spider-Man.exe steam:1817070 exe:eldenring.exe steam:1245620"),
+        ("MADEIRA_D3D12_ROOT_BUF_LEN", "1", "exe:SonicRacingCrossWorlds.exe exe:SonicRacingCrossWorldsSteam.exe exe:SonicRacingCrossWorldsDemo.exe steam:2486820 steam:3601140 exe:SMT5V.exe exe:SMT5V-Win64-Shipping.exe steam:1875830 exe:Hi-Fi-RUSH.exe steam:1817230 exe:Dead%20Space.exe steam:1693980 exe:re7.exe steam:418370 exe:PenDriverPro.exe exe:PenDriverPro-Win64-Shipping.exe steam:1458140 exe:Kena.exe exe:Kena-Win64-Shipping.exe steam:1954200 exe:Spider-Man.exe steam:1817070 exe:eldenring.exe steam:1245620"),
+        ("MADEIRA_D3D12_PLAIN_CUBE", "1", "exe:SonicRacingCrossWorlds.exe exe:SonicRacingCrossWorldsSteam.exe exe:SonicRacingCrossWorldsDemo.exe steam:2486820 steam:3601140 exe:SMT5V.exe exe:SMT5V-Win64-Shipping.exe steam:1875830 exe:Hi-Fi-RUSH.exe steam:1817230 exe:Dead%20Space.exe steam:1693980 exe:re7.exe steam:418370 exe:PenDriverPro.exe exe:PenDriverPro-Win64-Shipping.exe steam:1458140 exe:Kena.exe exe:Kena-Win64-Shipping.exe steam:1954200 exe:Spider-Man.exe steam:1817070 exe:eldenring.exe steam:1245620"),
         // roblox-installer-handoff: the installer starts Studio and exits; the session must go on with Studio.
         // + unity-short-map: Epic's starter exits after ~1 s (Graveyard Keeper). ONE row per name: the first row wins.
         ("MADEIRA_WAIT_CHILDREN", "1", "exe:RobloxStudioInstaller.exe exe:EOSBootstrapper.exe"),
@@ -231,9 +248,10 @@ enum TestDefaults {
         ("MADEIRA_GUEST_LOG_LIMIT", "2000", "exe:RobloxStudioInstaller.exe exe:RobloxStudioBeta.exe"),
         // dxmt-bc-astc: 6 GB iPhones store these games' compressed textures 4 to 8 times bigger (player logs with BC = NO, most
         // ended at 3.9 to 4.09 of 4096 MB). Does nothing on an iPhone 15 Pro or newer, whose GPU samples them as they are.
-        ("MADEIRA_DXMT_BC_ASTC", "1", "exe:SlimeRancher.exe steam:433340 exe:TheLongDrive.exe steam:1030300 exe:UltimateChickenHorse.exe steam:386940 exe:DREDGE.exe exe:F1_2013.exe exe:t6zm.exe exe:GH.exe exe:FSD-Win64-Shipping.exe steam:548430"),
+        ("MADEIRA_DXMT_BC_ASTC", "1", "exe:SlimeRancher.exe steam:433340 exe:TheLongDrive.exe steam:1017180 exe:UltimateChickenHorse.exe steam:386940 exe:DREDGE.exe exe:F1_2013.exe exe:t6zm.exe exe:GH.exe exe:FSD-Win64-Shipping.exe steam:548430"),
+        // (hunt-lists-drives) The Long Drive is 1017180; 1030300, here before, is Hollow Knight: Silksong.
         // dxmt-ring-trim: these logs held 160 to 580 MB of finished upload blocks.
-        ("MADEIRA_DXMT_RING_TRIM", "1", "exe:TheLongDrive.exe steam:1030300 exe:UltimateChickenHorse.exe steam:386940 exe:GH.exe exe:deadlock.exe steam:1422450 steam:1284190 steam:1313140 exe:BeamNG.drive.x64.exe steam:284160 exe:hoi4.exe exe:left4dead2.exe exe:MudRunner.exe exe:NieRAutomata.exe exe:oriwotw.exe steam:1057090 exe:PEAK.exe exe:hollow_knight.exe exe:SlimeRancher.exe steam:433340 exe:SlimeRancher2.exe exe:WaterparkSimulator.exe exe:BREACHLINE.exe exe:FSD-Win64-Shipping.exe steam:548430"),
+        ("MADEIRA_DXMT_RING_TRIM", "1", "exe:TheLongDrive.exe steam:1017180 exe:UltimateChickenHorse.exe steam:386940 exe:GH.exe exe:deadlock.exe steam:1422450 steam:1284190 steam:1313140 exe:BeamNG.drive.x64.exe steam:284160 exe:hoi4.exe exe:left4dead2.exe exe:MudRunner.exe exe:NieRAutomata.exe exe:oriwotw.exe steam:1057090 exe:PEAK.exe exe:hollow_knight.exe exe:SlimeRancher.exe steam:433340 exe:SlimeRancher2.exe exe:WaterparkSimulator.exe exe:BREACHLINE.exe exe:FSD-Win64-Shipping.exe steam:548430"),
         ("MADEIRA_SYSTEM_DPI_96", "1", "exe:portal2.exe steam:620"),                                          // Portal 2
         ("MADEIRA_FEX_SMC_CROSSPAGE", "1", "steam:108600 steam:641990 steam:1313140"),                        // Zomboid, Escapists 2, Cult of the Lamb
         // web-window: Bambu Studio's home page and sign-in, which need WebView2 (Discord report, POISON).
@@ -244,6 +262,8 @@ enum TestDefaults {
         // (dispatcher-queue) Wine had no Windows.System.DispatcherQueue; the game's ad SDK ends its bootstrap ("Error initializing
         // dispatcher queue", then "Intentionally caused fatal error"). Microsoft Bubble (Xbox, Unity), 0.2.233 Xbox 1 log Dec 23.
         ("MADEIRA_DISPATCHER_QUEUE", "1", "exe:Microsoft%20Bubble.exe"),
+        // (thread-fault-isolate) NVIDIA's GfeSDK.dll uses a lock it already freed; its own thread ends instead of the game (3 logs on 235).
+        ("MADEIRA_THREAD_FAULT_ISOLATE", "GfeSDK.dll", "exe:TEKKEN%207.exe exe:TekkenGame-Win64-Shipping.exe steam:389730"),
         ("MADEIRA_CS2_VOLATILE_STRIP", "1", "exe:cs2.exe steam:730"),                                         // Counter-Strike 2 (publicOff)
         // (pool-reserve-lend) DLLs refused with room left: Blender, Dawn of Defiance, Demon Slayer (Hinokami Chronicles), Poppy Playtime.
         ("MADEIRA_POOL_RESERVE_LEND", "1", "exe:blender.exe steam:2059530 steam:1490890 exe:APK-Win64-Shipping.exe exe:Poppy_Playtime-Win64-Shipping.exe steam:1721470"),
@@ -266,10 +286,17 @@ enum TestDefaults {
         ("MADEIRA_STACK_LOW_ALIAS", "1", "exe:GG2Game.exe steam:511740"),
         // d3d12-bundles: CreateCommandAllocator for bundles was refused, then a read through a null pointer
         ("MADEIRA_D3D12_BUNDLES", "1", "exe:KINGDOM%20HEARTS%20HD%201.5+2.5%20ReMIX.exe steam:2552430"),
+        // d3d12-rgb10a2-uint: Metal refused the 8-bone characters' vertex shaders (bone numbers packed as 10:10:10:2)
+        ("MADEIRA_D3D12_RGB10A2_UINT", "1", "exe:PRAGMATA.exe steam:3357650 exe:re9.exe steam:3764200 exe:re9demo.exe steam:4459100"),
+        // terminate-busy-thread: a thread the game terminated kept a core and a 64 MB code buffer to the end of the run
+        ("MADEIRA_TERMINATE_BUSY", "1", "exe:P5R.exe steam:1687950"),
         // kuser-inline: 6 million faults on 0x7ffe0000 in one start
         ("MADEIRA_FEX_KUSER_INLINE", "1", "exe:SHINOBI_AOV.exe steam:2361770"),
         // trackpad-auto-look: Source puts the pointer back in the middle every frame, so positions never turned the camera
         ("MADEIRA_TRACKPAD_AUTO_LOOK", "1", "exe:portal2.exe steam:620"),
+        // switches-237-defaults: written for these games, off for the rest
+        ("MADEIRA_D3D9_VARYINGS", "1", "steam:41000"),                  // Serious Sam HD: The First Encounter
+        ("MADEIRA_OPENSSL_OLD_SHA", "1", "steam:521890 steam:851890"),  // Hello Neighbor, Gal*Gun 2
         // duet2-own-games: Java threads hit a retired method thousands of times (a stale jump); a film decoder that dropped
         // pictures just before the crash. Leads, not proven for these games.
         ("MADEIRA_FEX_LINK_RECHECK", "1", "steam:108600"),

@@ -1,0 +1,25 @@
+[zink-batch-size] zink: a batch counts what a small buffer or texture takes, not its slab
+From Mesa 23f2d1025f5 (mozixun, MR 45818), MIT, with a switch.
+
+diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
+index 4000b5cbb4d..5165a830683 100644
+--- a/src/gallium/drivers/zink/zink_batch.c
++++ b/src/gallium/drivers/zink/zink_batch.c
+@@ -1059,7 +1059,16 @@ zink_batch_reference_resource_move(struct zink_context *ctx, struct zink_resourc
+    batch_hashlist_update(bs, hash);
+    bs->last_added_obj = res->obj;
+    if (!(res->base.b.flags & PIPE_RESOURCE_FLAG_SPARSE)) {
+-      bs->resource_size += res->obj->size;
++      /* obj->size is the whole slab (up to 2 MiB) for a small resource, so a
++       * few thousand of them read as an out-of-memory batch, which is then cut
++       * and waited for. Count what the resource itself takes.
++       * MADEIRA_ZINK_BATCH_SIZE=0: count the slab, as Mesa 25.0 does. */
++      static int own_size = -1;
++      if (own_size < 0) {
++         const char *e = getenv("MADEIRA_ZINK_BATCH_SIZE");
++         own_size = !(e && !strcmp(e, "0"));
++      }
++      bs->resource_size += own_size ? bo->base.base.size : res->obj->size;
+    } else {
+       /* Sparse backing pages are not directly referenced by the batch as
+        * there can be a lot of them.

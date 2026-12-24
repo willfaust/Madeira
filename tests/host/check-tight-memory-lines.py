@@ -14,6 +14,7 @@ def func(src, head):
 if not shutil.which('swiftc'):
     print('SKIP: no Swift compiler'); sys.exit(0)
 swift = 'import Foundation\nenum GetHelpCore { static let autoTuneHeaderPrefix = "# Auto-tune" }\n' \
+    'enum GameFixToggles { static let header = "# New fix turned on from the game page: " }\nenum MadeiraConfig { static func flag(_ n: String) -> Bool { true } }\n' \
     'enum GameRecommendations {\n' + func(apply, '    static func splitAdded(') + func(apply, '    private static func isAddedHeader(') + '}\n' \
     'enum RecommendedMerge {\n' + re.search(r'    static let marker = .*\n', merge).group(0) + func(merge, '    static func retiring(') + '}\n' + r"""
 let six = ["pool = 640", "swap-mb = 8192", "swap-mode = 2"], id = "deep-rock-galactic"

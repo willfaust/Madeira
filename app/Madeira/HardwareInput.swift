@@ -1861,7 +1861,19 @@ final class HardwareInput: ObservableObject {
         let tuning = MouseTuning.current
         let edges = buttonsPosted.update(Set(gameButtons.map { tuning.swapped($0) }))
         for b in edges.up { let e = b.event(down: false); SessionInput.pointer(0, 0, e.flags, e.data) }
+        if !edges.down.isEmpty { postCommandForClick() }   // (hunt-command-click)
         for b in edges.down { let e = b.event(down: true); SessionInput.pointer(0, 0, e.flags, e.data) }
+    }
+
+    /// (hunt-command-click) A Command held back until its partner is known (`key`) goes down before a click too, where it
+    /// works as Control. As Windows' key it stays held back: that key does nothing to a click.
+    /// Off: env.MADEIRA_HUNT_COMMAND_CLICK = 0.
+    private func postCommandForClick() {
+        let held = deferredCommands.filter { postedKey($0) != $0 }
+        guard !held.isEmpty, MadeiraConfig.flag("MADEIRA_HUNT_COMMAND_CLICK") else { return }
+        let wanted = keysPosted.down.union(held.intersection(keys.wanted(focused: keyboardFocused)))
+        for command in keysPosted.update(wanted).down { SessionInput.key(postedKey(command), 1) }
+        deferredCommands.subtract(held)
     }
 
     /// Reached from the mouse queue (GCMouse scroll) and from main (UIKit,

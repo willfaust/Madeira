@@ -51,7 +51,7 @@ check(re.search(r'int steer_ok = steer_top && \(', valve) is not None
       and re.search(r'NTSTATUS sst = !steer_ok \? STATUS_NO_MEMORY :\s*allocate_virtual_memory\(', valve) is not None
       and 'if (sst)' in valve,
       'a skipped top slot sends the valve straight to its second range')
-check(src.count('ios_arena_guard_enabled()') == 2, 'the switch has exactly two gates: the refusal and the steering valve')
+check(src.count('ios_arena_guard_enabled()') == 3, 'the switch has exactly three gates: the refusal, the steering valve and the memory query (memory-small-repairs)')
 
 check('if (n <= 64 || (n <= 65536 && (n % 64) == 0) || (n > 65536 && (n & (n - 1)) == 0))' in src,
       '[alloc-fail]: the first 64, every 64th up to 65536, then powers of two only')

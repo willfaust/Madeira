@@ -6,6 +6,7 @@ driver build of Mesa 26.3.1 (`build/mesa-ios/build-kosmickrisp.sh`, `docs/KOSMIC
 script applies only its own set. All patches change Mesa code and are offered under Mesa's
 licence (MIT).
 
+- `kosmickrisp-ios-0051-plain-temps.patch` (kk-plain-temps): very long shaders: repaired. `MADEIRA_KK_PLAIN_TEMPS=0` turns it off.
 - `0008-zink-moltenvk-zero-unwritten-fs-inputs.patch`: Metal refuses a fragment input that the
   vertex shader does not output at the same location, component and type. At program link
   (MoltenVK only), the vertex stage first stores zero into every varying component the fragment
@@ -53,13 +54,17 @@ licence (MIT).
   alignment and dyld refused 0.2.97's driver); `check-linkedit-align.py` fails the build on such a
   file. Build-only, no runtime switch; fallback per game is
   `vulkan = gl/libvulkan_kosmickrisp-26.2.4.dylib`.
+- `0013-zink-batch-size.patch` (zink-batch-size): openGL frames cut and waited for: repaired. `MADEIRA_ZINK_BATCH_SIZE=0` turns it off.
 - `0010-zink-moltenvk-int-vertex-attribs.patch`: Metal refuses a pipeline whose vertex shader reads an int or uint input from a float, normalized or scaled vertex format ("Cannot convert attribute from MTLAttributeFormatFloat to int1"), and Zink then skips those draws (Vintage Story). On MoltenVK, such attributes get the same-size SINT/UINT format. `MADEIRA_ZINK_INT_ATTRIBS=0` turns this off, and `=1` turns it on for other drivers.
+- `0014-zink-usage-order.patch` (zink-usage-order): a read-back can miss the wait: repaired. `MADEIRA_ZINK_USAGE_ORDER=0` turns it off.
 - `0011-zink-unsync-upload-switch.patch`: `MADEIRA_ZINK_UNSYNC_UPLOAD=0` uploads new textures through Zink's driver thread instead of the application's thread. The two threads can otherwise pass each other's fence and record an upload into a batch that is already closed, which leaves the texture with another texture's pixels. Default: stock behaviour.
 - `kosmickrisp-ios-0043-full-keys.patch` (kk-full-keys): with `MADEIRA_KK_FULL_KEYS=1` (off by default) the shader cache keys
   also hold the state they left out (alpha to coverage and to one, depth clip and clamp, attachment maps, and the render state
   of a pipeline without a fragment shader), so a cached pipeline is never handed to another one. Touches only `kk_shader.c`.
+- `kosmickrisp-ios-0049-real-formats.patch` (kk-real-formats): kosmicKrisp claims BC textures on GPUs that have none: repaired. `MADEIRA_KK_REAL_FORMATS=0` turns it off.
 - `kosmickrisp-ios-0044-device-barriers.patch` (kk-rdr2-barriers): `MADEIRA_KK_DEVICE_BARRIERS=1` (off by default, on for Red Dead
   Redemption 2) keeps KK_WORKAROUND_18 on iOS 27 for Apple family 9 GPUs and newer. Touches only `kk_physical_device.c`.
+- `kosmickrisp-ios-0050-index-align.patch` (kk-index-align): last triangle missing on iOS 26: repaired. `MADEIRA_KK_INDEX_ALIGN=0` turns it off.
 - `kosmickrisp-ios-0045-tess-indirect.patch` (kk-tess-indirect): `MADEIRA_KK_TESS_INDIRECT=1` (off by default, on for Enshrouded)
   gives indirect draws with tessellation the right dispatch size. Touches `kk_tessellation.cl` and `kk_cmd_draw.c`.
 - `kosmickrisp-ios-0008-compile-timing-probe.patch` (0.2.99, kk-compile-timing): log only. Times

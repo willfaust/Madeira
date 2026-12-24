@@ -608,7 +608,9 @@ enum NextLibraryGame {
 /// Uncompressed zip (saves are small, and many are compressed already). No
 /// zip64: the backup stops before 3.5 GB or 65,535 files.
 final class SaveZipWriter {
-    static let maxEntries = 0xFFFF
+    /// (hunt2-files-back) Off: env.MADEIRA_HUNT2_FILES_BACK = 0.
+    static let full = MadeiraConfig.flag("MADEIRA_HUNT2_FILES_BACK")
+    static let maxEntries = full ? 0xFFFE : 0xFFFF      // 0xFFFF in the end record means "see the zip64 record"
     private let handle: FileHandle
     private var central = Data()
     private(set) var count = 0
@@ -694,8 +696,10 @@ struct SaveZipReader {
         guard eocd >= 0 else { throw fail("Not a zip file.") }
         var count = try u16(eocd + 10)
         var cdOffset = try u32(eocd + 16)
-        if count == 0xFFFF || cdOffset == 0xFFFF_FFFF {
-            let loc = eocd - 20
+        let loc = eocd - 20
+        // A backup of exactly 65,535 files from an earlier build has no zip64 record: its count is meant as it is (hunt2-files-back).
+        let plain = try SaveZipWriter.full && cdOffset != 0xFFFF_FFFF && (loc < 0 || u32(loc) != 0x0706_4b50)
+        if (count == 0xFFFF || cdOffset == 0xFFFF_FFFF) && !plain {
             guard try u32(loc) == 0x0706_4b50 else { throw fail("Broken zip64 record.") }
             let z = try u64(loc + 8)
             guard try u32(z) == 0x0606_4b50 else { throw fail("Broken zip64 record.") }
@@ -770,6 +774,8 @@ struct SaveZipReader {
 // MARK: - Save backups
 
 enum SaveBackup {
+    /// (hunt-save-restore) A failed backup leaves no half zip; a restore reaches the profile games use. Off: env.MADEIRA_HUNT_SAVE_RESTORE = 0.
+    static var huntOn: Bool { MadeiraConfig.flag("MADEIRA_HUNT_SAVE_RESTORE", fallback: true) }
     /// Folders under each C:\users\<name> that hold saves and settings.
     static let roots = ["Documents", "Saved Games", "AppData/Roaming", "AppData/LocalLow", "AppData/Local"]
     /// Folder names that are caches or Windows' own files, never saves.
@@ -802,6 +808,8 @@ enum SaveBackup {
         let stamp = DateFormatter(); stamp.dateFormat = "yyyy-MM-dd_HH-mm"
         let out = fm.temporaryDirectory.appendingPathComponent("Madeira-saves-\(stamp.string(from: Date())).zip")
         try? fm.removeItem(at: out)
+        var finished = false
+        defer { if !finished, huntOn { try? fm.removeItem(at: out) } }   // (hunt-save-restore) no space: up to 3.5 GB stayed
         let zip = try SaveZipWriter(url: out)
         var leftOut = 0
         let deep = MadeiraConfig.flag("MADEIRA_SAVE_BACKUP_DEEP", fallback: true)
@@ -828,8 +836,23 @@ enum SaveBackup {
             }
         }
         try zip.finish()
+        finished = true
         LogStore.shared.log("[saves] backup: \(zip.count) files, \(zip.offset) bytes, \(leftOut) left out")
         return BackupResult(url: out, files: zip.count, bytes: zip.offset, leftOut: leftOut)
+    }
+
+    /// (hunt-save-restore) The folders under users/ a backup's file goes to. `user` is its folder in the zip, `own` the
+    /// unix user's, which every prefix ends up with (ProfileUnification), and `profile` the registry's, another one until
+    /// Madeira is opened again after a prefix was made. A file only the zip's old profile has goes to both of these too;
+    /// one that is also in the zip's `own` folder is an older copy (ProfileUnification keeps the old folder) and stays there.
+    static func targets(user: String, own: String, profile: String?, newerInOwn: Bool) -> [String] {
+        func same(_ a: String, _ b: String) -> Bool { a.caseInsensitiveCompare(b) == .orderedSame }
+        if same(user, "Public") { return [user] }
+        var live = [own]
+        if let profile, !same(profile, own) { live.append(profile) }
+        if same(user, own) { return live }
+        if newerInOwn { return live.contains { same($0, user) } ? [] : [user] }
+        return live.contains { same($0, user) } ? live : live + [user]
     }
 
     /// Puts a backup's files back (overwriting). Only entries under users/.
@@ -840,13 +863,31 @@ enum SaveBackup {
         let zip = try SaveZipReader(url: url)
         let fm = FileManager.default
         var n = 0
+        // (hunt-save-restore) No prefix yet (Madeira was just installed): made now, as its first start would, so its profile is known.
+        let prefix = MadeiraDock.prefix
+        let own = huntOn ? ProfileUnification.unixUser() : nil
+        if own != nil, SteamCloudPaths.profileName(prefix: prefix) == nil, wine_process_is_running() == 0, wineserver_is_running() == 0 {
+            madeira_seed_prefix_if_needed(prefix.path)
+        }
+        let profile = own == nil ? nil : SteamCloudPaths.profileName(prefix: prefix)
+        let ownPrefix = "users/\((own ?? "").lowercased())/"
+        let ownFiles = Set(zip.entries.map { $0.name.lowercased() }.filter { $0.hasPrefix(ownPrefix) }.map { $0.dropFirst(ownPrefix.count) })
         for e in zip.entries where !e.name.hasSuffix("/") {
             let parts = e.name.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
             guard parts.count >= 3, parts[0].lowercased() == "users",
                   !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { continue }
-            let dst = parts.reduce(drive) { $0.appendingPathComponent($1) }
-            try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try zip.extract(e).write(to: dst, options: .atomic)
+            var users = [parts[1]]
+            if let own, parts.count > 3 {   // (hunt-save-restore)
+                users = targets(user: parts[1], own: own, profile: profile,
+                                newerInOwn: ownFiles.contains(parts.dropFirst(2).joined(separator: "/").lowercased()[...]))
+            }
+            if users.isEmpty { continue }
+            let data = try zip.extract(e)
+            for user in users {
+                let dst = ([parts[0], user] + parts.dropFirst(2)).reduce(drive) { $0.appendingPathComponent($1) }
+                try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: dst, options: .atomic)
+            }
             n += 1
         }
         if n == 0 { throw LibraryError.message("That zip holds no saves (nothing under users/).") }

@@ -200,6 +200,7 @@ static unsigned int cursor_history_latest;
 
 static void queue_hardware_message( struct desktop *desktop, struct message *msg, int always_queue );
 static void free_message( struct message *msg );
+static void stop_key_repeat( struct desktop *desktop );
 
 /* set the caret window in a given thread input, requires write lock on the thread input shared member */
 static void set_caret_window( struct thread_input *input, input_shm_t *shared, user_handle_t win )
@@ -684,6 +685,11 @@ static void set_foreground_input( struct desktop *desktop, struct process *proce
     old_input_shm = desktop->foreground_input ? desktop->foreground_input->shared : &dummy_obj.shm.input;
 
     set_clip_rectangle( desktop, NULL, SET_CURSOR_NOCLIP, 1 );
+    {   /* From Wine 77bf09aa (Marc-Aurel Zent): the new window did not get the key press. env.MADEIRA_KEY_REPEAT_STOP = 0: as before */
+        static int stop = -1;
+        if (stop < 0) { const char *e = getenv( "MADEIRA_KEY_REPEAT_STOP" ); stop = !(e && e[0] == '0'); }
+        if (stop) stop_key_repeat( desktop );
+    }
     desktop->foreground_input = input;
     desktop->foreground_pid = process->id;
 
@@ -811,6 +817,13 @@ static inline int filter_contains_hw_range( unsigned int first, unsigned int las
 }
 
 /* get the QS_* bit corresponding to a given hardware message */
+static int ios_input_internal_skip(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv( "MADEIRA_INPUT_INTERNAL_SKIP" ); on = !(e && e[0] == '0'); }
+    return on;
+}
+
 static inline int get_hardware_msg_bit( unsigned int message )
 {
     if (message >= WM_POINTERUPDATE && message <= WM_POINTERLEAVE) return QS_POINTER;
@@ -2842,7 +2855,9 @@ static int get_hardware_message( struct thread *thread, unsigned int hw_id, user
             {
                 /* wake the other thread */
                 set_queue_bits( win_thread->queue, msg_bit );
-                got_one = 1;
+                /* From Wine 8b6132d4 (Rémi Bernon), Wine bug 60818: only an input message keeps the order between threads, an
+                 * internal one (QS_HARDWARE) does not. env.MADEIRA_INPUT_INTERNAL_SKIP = 0: as before. */
+                if (msg_bit != QS_HARDWARE || !ios_input_internal_skip()) got_one = 1;
             }
             else
             {

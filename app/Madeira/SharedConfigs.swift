@@ -197,7 +197,7 @@ enum SharedConfigs {
         guard enabled, !publicKey.isEmpty, GetHelp.enabled, let key = GetHelp.key else { return }
         let last = UserDefaults.standard.double(forKey: "shared-configs-checked")
         let now = Date().timeIntervalSince1970
-        guard now - last >= refreshEvery else { return }
+        guard now - last >= refreshEvery || (last - now >= refreshEvery && MadeiraConfig.flag("MADEIRA_HUNT2_CLOCK")) else { return }      // (hunt2-clock) also after the clock was ahead and is right again. Off: env.MADEIRA_HUNT2_CLOCK = 0
         UserDefaults.standard.set(now, forKey: "shared-configs-checked")
         var request = URLRequest(url: GetHelpCore.server.appendingPathComponent("shared/configs"), timeoutInterval: 20)
         request.setValue(key, forHTTPHeaderField: "x-madeira-key")

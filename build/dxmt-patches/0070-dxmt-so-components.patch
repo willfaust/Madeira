@@ -1,0 +1,59 @@
+diff --git a/src/d3d11/d3d11_input_layout.cpp b/src/d3d11/d3d11_input_layout.cpp
+index 8c03b2b..8dd0414 100644
+--- a/src/d3d11/d3d11_input_layout.cpp
++++ b/src/d3d11/d3d11_input_layout.cpp
+@@ -5,6 +5,7 @@
+ #include "d3d11_state_object.hpp"
+ #include "dxmt_format.hpp"
+ #include "sha1/sha1_util.hpp"
++#include "util_env.hpp"
+ #include "util_math.hpp"
+ #include "log/log.hpp"
+ 
+@@ -190,6 +191,10 @@ HRESULT ExtractMTLStreamOutputElements(
+   }
+   const D3D11_SIGNATURE_PARAMETER *pParameters;
+   auto numParameters = parser.GetParameters(&pParameters);
++  // madeira [so-components]: an entry is ComponentCount components from StartComponent, counted from the first component
++  // the output has in its register (two float2 outputs share one register). Entries with Start >= Count were dropped or
++  // refused, and the output in .zw was written with the values of .xy. env.MADEIRA_DXMT_SO_COMPONENTS = 0: as before.
++  static const bool so_components = env::getEnvVar("MADEIRA_DXMT_SO_COMPONENTS") != "0";
+   for (unsigned i = 0; i < NumEntries; i++) {
+     auto entry = pEntries[i];
+     if (entry.Stream != 0) {
+@@ -206,12 +211,12 @@ HRESULT ExtractMTLStreamOutputElements(
+       ERR("CreateEmulatedVertexStreamOutputShader: only slot 0 supported");
+       return E_INVALIDARG;
+     }
+-    if ((entry.ComponentCount - entry.StartComponent) < 0 ||
++    if ((!so_components && (entry.ComponentCount - entry.StartComponent) < 0) ||
+         (entry.ComponentCount + entry.StartComponent) > 4) {
+       ERR("CreateEmulatedVertexStreamOutputShader: invalid components");
+       return E_INVALIDARG;
+     }
+-    if ((entry.ComponentCount - entry.StartComponent) == 0) {
++    if (so_components ? entry.ComponentCount == 0 : (entry.ComponentCount - entry.StartComponent) == 0) {
+       continue;
+     }
+     if (entry.SemanticName == nullptr) {
+@@ -238,10 +243,19 @@ HRESULT ExtractMTLStreamOutputElements(
+       return E_INVALIDARG;
+     }
+     auto reg_id = pDesc->Register;
++    uint32_t first_component = so_components && (pDesc->Mask & 0xf) ? __builtin_ctz(pDesc->Mask & 0xf) : 0;
+     for (unsigned i = 0; i < entry.ComponentCount; i++) {
+       auto offset = offsets[entry.OutputSlot];
+       offsets[entry.OutputSlot] += sizeof(float);
+-      auto component = entry.StartComponent + i;
++      auto component = first_component + entry.StartComponent + i;
++      if (component > 3) {
++        // the output has fewer components than the entry asks for: leave the rest of its place unwritten
++        pStreamOut[element_count++] = {.Register = 0xffffffff,
++                                       .Component = 0,
++                                       .OutputSlot = entry.OutputSlot,
++                                       .Offset = offset};
++        continue;
++      }
+       pStreamOut[element_count++] = {.Register = reg_id,
+                                      .Component = component,
+                                      .OutputSlot = entry.OutputSlot,

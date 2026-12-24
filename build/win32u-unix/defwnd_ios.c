@@ -449,6 +449,8 @@ static HICON set_window_icon( HWND hwnd, WPARAM type, HICON icon )
     {
         icon_small = get_window_icon_info( hwnd, ICON_SMALL, icon_small, &ii_small );
         user_driver->pSetWindowIcons( hwnd, icon, &ii, icon_small, &ii_small );
+        delete_window_icon_info( icon_small, &ii_small );
+        delete_window_icon_info( icon, &ii );
     }
 
     return ret;
