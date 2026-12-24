@@ -183,6 +183,25 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             targets.targets('arm64ec')
 
+    def test_wine_targets_leave_out_dlls_wine_does_not_build_for_the_arch(self):
+        spec = importlib.util.spec_from_file_location('targets', ROOT / 'build/windows-runtime/targets.py')
+        targets = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(targets)
+        targets.ROOT = self.root
+        for name, archs in [('kernelbase', ''), ('crtdll', 'ENABLE_ARCHS = i386\n'),
+                            ('wow64', 'ENABLE_ARCHS = aarch64 x86_64\n'),
+                            ('dmsynth', 'ENABLE_ARCHS = $(CXX_PE_ARCHS)\n')]:
+            self.write(f'wine/dlls/{name}/Makefile.in', f'MODULE = {name}.dll\n{archs}'.encode())
+        names = {'kernelbase.dll', 'crtdll.dll', 'dmsynth.dll'}
+        self.write('app/Madeira/arm64ec-windows/crtdll.dll', b'tracked')
+        self.assertEqual([name for _, name, _ in targets.targets('arm64ec', names)],
+                         ['dmsynth.dll', 'kernelbase.dll'])
+        self.assertEqual([name for _, name, _ in targets.targets('aarch64', {'wow64.dll'})], ['wow64.dll'])
+        # No rule and no tracked file: say so before make does.
+        (self.root / 'app/Madeira/arm64ec-windows/crtdll.dll').unlink()
+        with self.assertRaisesRegex(ValueError, 'only for i386'):
+            targets.targets('arm64ec', names)
+
     def test_cache_round_trip_and_dock_ownership(self):
         snapshots = self.snapshots()
         self.assertNotIn('arm64ec-windows/dockhost.exe', snapshots['windows']['files'])

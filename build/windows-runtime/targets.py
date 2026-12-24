@@ -20,9 +20,12 @@ def targets(arch, names=None):
     modules = {}
     for category in ('dlls', 'programs'):
         for makefile in (ROOT / 'wine' / category).glob('*/Makefile.in'):
-            match = re.search(r'^MODULE\s*=\s*(\S+)', makefile.read_text(), re.M)
+            text = makefile.read_text()
+            match = re.search(r'^MODULE\s*=\s*(\S+)', text, re.M)
             if match:
-                modules[match[1].lower()] = (makefile.parent.name, category, match[1])
+                archs = re.search(r'^ENABLE_ARCHS\s*=\s*(.*)', text, re.M)
+                modules[match[1].lower()] = (makefile.parent.name, category, match[1],
+                                             archs[1].split() if archs else None)
     result = []
     farm = ROOT / f'app/Madeira/{arch}-windows'
     if names is None:
@@ -43,7 +46,14 @@ def targets(arch, names=None):
             if dest.suffix.lower() in {'.exe', '.tlb'} or name.startswith('.'):
                 continue  # versioned test programs and type libraries
             raise ValueError(f'No source owner for {dest.relative_to(ROOT)}')
-        directory, category, module = modules[source]
+        directory, category, module, archs = modules[source]
+        # Wine has no rule for a module on an architecture its ENABLE_ARCHS leaves out (crtdll,
+        # msvcr71 and other 32-bit-only DLLs). The farm keeps the tracked file for those.
+        if archs and arch not in archs and not any(a.startswith('$') for a in archs):
+            if not dest.is_file():
+                raise ValueError(f'{dest.relative_to(ROOT)}: Wine builds {module} only for '
+                                 f'{" ".join(archs)}, and the farm has no tracked file')
+            continue
         if category == 'programs' and arch == 'arm64ec':
             continue  # tracked, or built by build.sh; build-modules.sh takes DLLs only
         result.append((f'{category}/{directory}/{arch}-windows/{module}', dest.name, directory))
