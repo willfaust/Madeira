@@ -568,3 +568,111 @@ The order in which a Direct3D 11 device stops its compile threads (build/dxmt-pa
 Reading the status bar's height outside view updates (app/Madeira/Library.swift, LibraryHUD, env.MADEIRA_HUD_BAR_LATE) is adapted from EmuPC (https://github.com/yabdelsa2862-lab/EmuPC, commit aca7175b), itself based on Madeira, GPL-3.0, modified for Madeira on 2026-12-23.
 
 MIDI output (build/ntdll-unix/midi_out_ios.c and midi_out_ios.h, env.MADEIRA_MIDI) is by thebcd69 (BCD, build/ntdll-unix/bcd_midi_ios.c, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md. Its synthesizer is TinySoundFont (build/ntdll-unix/tsf.h, commit a3621a19, only its line endings changed) by Bernhard Schelling, based on SFZero by Steve Folta, under the MIT licence. The app carries the General MIDI sound bank TimGM6mb.sf2 by Tim Brechbill (2004) and David Bolton (2010), unmodified, under GPL-2.0-only, as a separate data file; tools/fetch-soundfont.sh gets it at build time. The notice and both licence texts are in app/Madeira/soundfont/.
+
+dxmt-psize-topology: "Point size only for points" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+dxmt-unhandled-op: "An unknown shader instruction does not end the game" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+dxmt-tex-limit: "Texture sizes Metal cannot make are refused" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+dxmt-swapchain-rotation: "Screen rotation calls answer as on a PC" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+dxmt-local-share-nomach: "A shared texture works inside the app when iOS gives no port" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+dxmt-blend-state-null: "No crash on a blend state question without a description" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+dxmt-tiny-fullscreen: "A tiny window is not taken for the screen size" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+dxmt-d3d9-any-extent: "Direct3D 9 fullscreen accepts any sensible size" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+dxmt-query-watchdog: "A lost GPU answer does not stop the game" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+dxmt-d9-batch-guards: "Direct3D 9 draw batches stay inside their buffers" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+dxmt-modes-any-bpp: "Screen sizes are listed whatever colour depth is asked" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+dxmt-rottr-backbuffer: "Rise of the Tomb Raider: a broken window height is repaired" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+dxmt-headroom-zero: "No memory left counts as no memory left" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+dxmt-heap-untracked: "Direct3D 12 memory blocks without Metal tracking" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+dxmt-residency-lock: "One thread at a time changes the GPU memory list" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+wine-d3dx-hresult: "DirectX helper calls always write their result" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+wine-apiset-memory: "Newer names of the Windows memory library" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+wine-mf-session-keep-node: "A video goes on when the GPU cannot take its format" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md. The change to Wine is by wenze-allen (willfaust/wine pull request 78, LGPL-2.1-or-later), as carried in BCD.
+
+wine-mf-discard-copy: "Direct3D 9 video pictures are copied without a read-back" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md. The change to Wine is by wenze-allen (willfaust/wine pull request 78, LGPL-2.1-or-later), as carried in BCD.
+
+wine-xattr-one-list: "Faster folder listings" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+wine-d3dx9-effect-compiler: "Mini Ninjas: effects are built by the newer compiler" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+wine-wmreader-streams: "Windows Media reader gives its compressed streams" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md. The change to Wine is by wenze-allen (willfaust/wine pull request 78, LGPL-2.1-or-later), as carried in BCD.
+
+fex-lookup-nomem: "No crash when a thread starts without memory for its code table" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+fex-dep-repromote: "Memory freed and taken again can hold code again" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+fex-callret-small: "Smaller call table per thread" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+fex-no-cpu-area: "Threads of Windows itself do not crash the translator" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+ntdll-hint-storm: "Spelunky 2: a memory request that can never work is moved" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+ntdll-wow-alloc-inside: "The Binding of Isaac: memory stays inside the 32-bit window" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+ntdll-wow-unity-plain: "32-bit Unity games write their code at full speed" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+ntdll-reserved-skip: "32-bit games find room past the system's fixed blocks" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+ntdll-x64-nocopy-dataimp: "Launchers that run without a pool copy find their library data" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+ntdll-exe-window-small-main: "Titanfall 2 starts at the address it wants" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+win32u-report-hz: "Games are told the real refresh rate" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+ntdll-commit-guard-clear: "A leftover guard mark does not block new memory" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+ntdll-gl-empty-extensions: "Far Cry 4's hardware check survives without OpenGL" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+ntdll-kill-reap: "A program ended by another one gives its memory back" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+win32u-display-follow: "Dying Light: the picture fills the screen at every resolution" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+app-system32-x86-tools: "Batch files find reg, find and xcopy" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-24; additional terms are in LICENSE-BCD.md.
+
+wine-effect-fresh-shaders: "Each shader of an effect file is built right" is by thebcd69 (BCD's Wine branch, LGPL-2.1-or-later), modified for Madeira on 2026-12-24.
+
+wine-dir-path-check: "A folder that was moved is still listed right" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only; additional terms are in LICENSE-BCD.md), modified for Madeira on 2026-12-24.
+
+win32u-session-modes: "A saved screen size is remembered" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only; additional terms are in LICENSE-BCD.md), modified for Madeira on 2026-12-24.
+
+d3d12-zero-clear: "Direct3D 12 pictures are cleared to black through any view" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only; additional terms are in LICENSE-BCD.md), modified for Madeira on 2026-12-24.
+
+dxmt-swap-retry-bgra8: "LEGO City Undercover gets a normal window buffer" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only; additional terms are in LICENSE-BCD.md), modified for Madeira on 2026-12-24.
+
+dxmt-d9-indexed-vertex-range: "Resident Evil 4 (2005): far less data copied per draw" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only; additional terms are in LICENSE-BCD.md), modified for Madeira on 2026-12-24.
+
+audio-silent-mic: "A silent microphone for games that want one" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only; additional terms are in LICENSE-BCD.md), modified for Madeira on 2026-12-24.
+
+pause-game: "Pause button in the in-game menu" follows an idea of thebcd69 (BCD 0.1.1024); written for Madeira on 2026-12-24.
+
+phone-rumble: "The iPhone itself vibrates when no controller is connected" follows an idea of thebcd69 (BCD 0.1.1024); written for Madeira on 2026-12-24.
+
+no-input-hint: "A hint when nothing can control the game" follows an idea of thebcd69 (BCD 0.1.1024); written for Madeira on 2026-12-24.
+
+pad-home-share: "A controller's Home and Share buttons reach the game at once" follows an idea of thebcd69 (BCD 0.1.1024); written for Madeira on 2026-12-24.
+
+touch-look-speed: "A quick swipe turns the camera further" follows an idea and figures of thebcd69 and sky9662 (BCD 0.1.1024); written for Madeira on 2026-12-24.
+
+touch-auto-hide: "Touch controls can hide when nobody uses them" follows an idea of thebcd69 (BCD 0.1.1024); written for Madeira on 2026-12-24.
+
+controls-refit: "Touch buttons land right after folding an iPhone Duo" follows an idea of thebcd69 (BCD 0.1.1024); written for Madeira on 2026-12-24.
+
+folder-pick-open: "Adding a drive works on copies signed with another App ID" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only; additional terms are in LICENSE-BCD.md), modified for Madeira on 2026-12-24.
+
+apiset-older-off-line: "Off line for older Windows library names, and Counter-Strike: Source gets its line" is by thebcd69 (BCD 0.1.1024, GPL-3.0-only; additional terms are in LICENSE-BCD.md), modified for Madeira on 2026-12-24.

@@ -184,6 +184,7 @@ proposing anything to it.
 - **TheHadesc** ([@TheHadesc](https://github.com/TheHadesc)): Madeira Dock starts for games whose Steam launch entries do not start at zero, and a touch gamepad that survives the in-game keyboard
 - **MetalSharp, Avery Felts** ([metalsharp/MetalSharp-Wine](https://github.com/metalsharp/MetalSharp-Wine), AGPL-3.0; its FEX patches are MIT): the thread-context, stack-walk, network-cost and code-read fixes in Wine and FEX that Madeira ported (ec-ctx-keep-native, unwind-selfloop, net-connection-cost, fex-code-read-safe); each is off unless a game turns it on
 - **Alloy by Flake** ([FlakeIdea/alloy](https://github.com/FlakeIdea/alloy), GPL-3.0): the DXMT 10-bit layer and maximum frame latency options
+- **Work from pull requests**: [@achilsivex](https://github.com/achilsivex) (#580), [@domainus](https://github.com/domainus) (#596, #600), [@martingoonwood](https://github.com/martingoonwood) (#581), [@NevesHenry](https://github.com/NevesHenry) (#611, #620), [@RageMC](https://github.com/RageMC) (#651), [@SirDank](https://github.com/SirDank) (#594, #609, #610), [@TimmyTurner51](https://github.com/TimmyTurner51) (#638 to #643), [@Vuqar05](https://github.com/Vuqar05) (#622)
 
 Madeira is built on [Wine](https://www.winehq.org/), [FEX-Emu](https://github.com/FEX-Emu/FEX),
 [DXMT](https://github.com/3Shain/DXMT) by Feifan He (3Shain) with the Direct3D 9

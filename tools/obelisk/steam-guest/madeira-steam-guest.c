@@ -14,11 +14,17 @@
  * Usage: madeira-steam-guest <steamclient.so> <app id> <auth file> <status file> <stop file>
  *        madeira-steam-guest --check <steamclient.so>      no account: checks the client's layout, then exits
  * The auth file is Dock's MDOCK001 envelope. It is unlinked before it is read. No token, account name, Steam ID
- * or path is ever printed: numbers only.
+ * or path is ever printed: numbers, and source file names from Valve's failed checks.
  * Status file: "ready" or "stopped <code>". Codes are Dock's: 30 unknown client, 33 logon refused, 34 no answer in
  * time, 37 bad sign-in file, 38 no ownership ticket.
+ *
+ * The program beside this file is built from it, on x86-64 Ubuntu 24.04 with gcc 13.3.0
+ * (Ubuntu 13.3.0-6ubuntu2~24.04.2), GNU ld 2.42 and glibc 2.39:
+ *   gcc -O2 -Wall -Wextra -s -Wl,--export-dynamic-symbol=pipe2 -o madeira-steam-guest madeira-steam-guest.c -ldl
+ * The same tools give the same bytes; another gcc gives a program that differs.
  */
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -30,6 +36,7 @@
 #include <sys/ipc.h>
 #include <sys/sem.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -50,7 +57,7 @@ static const struct { unsigned slot; uintptr_t rva; } layout[] = {
 #define USER_VTABLE 0x2b37ff8u
 
 static const char *status_path;
-static FILE *events;   /* this program's own lines; the client's output goes to /dev/null (quiet_client) */
+static FILE *events;   /* this program's own lines; the client's output is dropped (quiet_client) */
 
 static void event(const char *name, long value)
 {
@@ -71,13 +78,55 @@ static void status(const char *text)
     if (ok) rename(tmp, status_path); else unlink(tmp);
 }
 
+/* Valve's client names a failed check as "path/file.cpp (line) : text". Only the file's name and the line number go
+ * to the log, so a player's log names the check that stopped it. Called by stdio before the client can exit. */
+static ssize_t client_text(void *unused, const char *text, size_t size)
+{
+    static int shown;
+    (void)unused;
+    for (size_t at = 0; shown < 40 && at + 6 < size; ++at) {
+        if (memcmp(text + at, ".cpp (", 6)) continue;
+        size_t from = at, end = at + 6;
+        while (from && at - from < 48 && (isalnum((unsigned char)text[from - 1]) || text[from - 1] == '_')) --from;
+        long line = 0;
+        while (end < size && end < at + 12 && isdigit((unsigned char)text[end])) line = line * 10 + (text[end++] - '0');
+        if (from == at || end == size || text[end] != ')' || !line) continue;
+        char name[72];
+        snprintf(name, sizeof name, "check-failed %.*s.cpp", (int)(at - from), text + from);
+        event(name, line);
+        ++shown;
+    }
+    return (ssize_t)size;
+}
+
 /* The game log can be shared by the player, and Valve's client may print account details or paths: only this
- * program's own numbers stay in it. */
+ * program's own numbers and the lines of client_text stay in it. */
 static void quiet_client(void)
 {
     int own = fcntl(2, F_DUPFD_CLOEXEC, 3), null = open("/dev/null", O_WRONLY | O_CLOEXEC);
     if (own >= 0) events = fdopen(own, "w");
-    if (events && null >= 0) { dup2(null, 1); dup2(null, 2); }
+    if (!events || null < 0) return;
+    dup2(null, 1);
+    dup2(null, 2);
+    FILE *text = fopencookie(NULL, "w", (cookie_io_functions_t){.write = client_text});
+    if (!text) return;
+    setvbuf(text, NULL, _IONBF, 0);
+    stderr = text;
+}
+
+/* LKD (ObeliskCore 0.2.183-eac, lkd/src/fs/pipe.c) answers EINVAL to a pipe in packet mode (O_DIRECT). Valve's client
+ * asks for one in its gamepad helper and ends itself when it gets none (controllerxinput_linux.cpp, the check
+ * "m_rgPipe[ 0 ] >= 0 && m_rgPipe[ 1] >= 0"), before any sign-in: Helldivers 2 on 236. This definition comes before
+ * libc's for the client's import, so the client gets an ordinary pipe there, and Valve's file stays as it is.
+ * Its only other pipe2 call asks for no packet mode. Needs -Wl,--export-dynamic-symbol=pipe2. */
+int pipe2(int ends[2], int flags)
+{
+    int got = (int)syscall(SYS_pipe2, ends, flags);
+    if (got && errno == EINVAL && (flags & O_DIRECT)) {
+        got = (int)syscall(SYS_pipe2, ends, flags & ~O_DIRECT);
+        event("plain-pipe", got == 0);
+    }
+    return got;
 }
 
 /* Valve's client builds its locks on System V semaphores; an engine without them (ObeliskCore 0.2.180-eac) leaves
