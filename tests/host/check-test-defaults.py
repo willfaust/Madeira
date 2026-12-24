@@ -38,7 +38,7 @@ check('TestDefaults.logFixes()' in ma and ma.index('TestDefaults.apply()') < ma.
       '[fixes] line logged once at app start, after the test defaults (job N part B)')
 lib = (app / 'Library.swift').read_text(encoding='utf-8')
 ae = lib[lib.index('func applyEnvironment() {'):]
-check(ae.index('TestDefaults.applyForGame(exe: relativePath, steamAppID: steamAppID)') < ae.index('setTransientArguments'),
+check(ae.index('TestDefaults.applyForGame(exe: fixesProgram, steamAppID: steamAppID)') < ae.index('setTransientArguments'),
       'per-game traces set at the start of each launch (applyEnvironment)')
 check('let testGames: String' in cc and 'testGames: String = "")' in cc, 'ConfigOption.testGames, default ""')
 check('setenv($0, $1, 0)' in td, 'set with overwrite = 0 (kill list and config lines win)')
@@ -93,7 +93,7 @@ check(not clash, 'no test default on a per-launch name' + (f': {clash}' if clash
 # roblox-installer-handoff: a player opens RobloxStudioInstaller.exe, which starts Studio and exits; that session needs Studio's fixes
 # and must go on with Studio.
 _rb = 'RobloxStudioInstaller.exe'
-check(all(on_for('env.' + k, e) for k in ('MADEIRA_UCRT_ATTACH_ORDER', 'MADEIRA_ILLEGAL_OWNER', 'MADEIRA_IMAGE_PATCH_TRACE') for e in (_rb, 'RobloxStudioBeta.exe')),
+check(all(on_for('env.' + k, e) for k in ('MADEIRA_UCRT_ATTACH_ORDER', 'MADEIRA_UCRT_GIVE_ALLOC', 'MADEIRA_DESKTOP_ZORDER', 'MADEIRA_WINSXS_AMD64_COMCTL', 'MADEIRA_ILLEGAL_OWNER', 'MADEIRA_IMAGE_PATCH_TRACE') for e in (_rb, 'RobloxStudioBeta.exe')),
       'roblox-installer-handoff: per-game rows cover the installer and Studio')
 _mg = {m[0]: (m[1], m[2].split()) for m in re.findall(r'\("(MADEIRA_[A-Z0-9_]+)", "([^"]*)", "([^"]*)"\)', td[td.index('static let moreGames'):td.index('static func autoWanted')])}
 _wc = _mg.get('MADEIRA_WAIT_CHILDREN', ('', []))   # one row per name (first wins): shared with unity-short-map (exe:EOSBootstrapper.exe)

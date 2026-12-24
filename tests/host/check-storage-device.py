@@ -19,7 +19,7 @@ test = r'''
 #include <sys/statvfs.h>
 #include "storage_device_ios.h"
 
-static struct madeira_disk_info disk = { 512ULL * 1024 * 1024 * 1024 };
+static struct madeira_disk_info disk = { .bytes = 512ULL * 1024 * 1024 * 1024 };
 static unsigned char buffer[256];
 static size_t written;
 
@@ -160,6 +160,30 @@ int main(void)
     assert(request(IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), 128) == (unsigned int)STATUS_NOT_SUPPORTED);
     assert(request(IOCTL_DISK_SET_DRIVE_LAYOUT, NULL, 0, 128) == (unsigned int)STATUS_NOT_SUPPORTED);
     assert(request(0xffffffff, NULL, 0, 128) == (unsigned int)STATUS_NOT_SUPPORTED);
+    /* volume-c-device. Switch off: the disk has no extents and no flash answers. */
+    assert(request(IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, 128) == (unsigned int)STATUS_NOT_SUPPORTED);
+    query.PropertyId = StorageDeviceTrimProperty;
+    assert(request(IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), 128) == (unsigned int)STATUS_NOT_SUPPORTED);
+    /* Switch on: the C: volume is partition 1 of disk 0 and covers it; no seek penalty, trim. */
+    disk.flash = 1;
+    assert(request(IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, 128) == (unsigned int)STATUS_NOT_SUPPORTED);
+    fixed_reply(IOCTL_STORAGE_GET_DEVICE_NUMBER, number, sizeof(number));
+    disk.volume = 1;
+    static const unsigned char volume_number[12] = {7,0,0,0, 0,0,0,0, 1,0,0,0};
+    fixed_reply(IOCTL_STORAGE_GET_DEVICE_NUMBER, volume_number, sizeof(volume_number));
+    _Static_assert(sizeof(VOLUME_DISK_EXTENTS) == 32, "Windows volume extents ABI");
+    unsigned char extents[32] = {1};
+    memcpy(extents + 24, &bytes, sizeof(bytes));
+    fixed_reply(IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, extents, sizeof(extents));
+    for (int trim = 0; trim < 2; trim++)
+    {
+        const unsigned char reply[12] = {12,0,0,0, 12,0,0,0, trim,0,0,0};
+        query.PropertyId = trim ? StorageDeviceTrimProperty : StorageDeviceSeekPenaltyProperty;
+        assert(request(IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), 7) == (unsigned int)STATUS_BUFFER_TOO_SMALL);
+        assert(!request(IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), 8) && written == 8);
+        assert(!request(IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), 128) && written == 12);
+        assert(!memcmp(buffer + 17, reply, sizeof(reply)));
+    }
     disk.bytes = 0;
     assert(request(IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, 128) == (unsigned int)STATUS_DEVICE_NOT_READY);
     disk.bytes = UINT64_MAX;

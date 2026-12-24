@@ -36,7 +36,7 @@ check(all(f'{n}.framework in Frameworks' in project for n in ('VideoToolbox', 'C
 check('#include "VideoFrames.h"' in read(app / 'Madeira-Bridging-Header.h'), 'Swift sees the engine')
 check(lib.index('MadeiraConfig.applyGame(gameConfigText)') < lib.index('VideoFrames.atLaunch(gameLines)'), "the launch reads the game's own lines first")
 check('VideoFrames.ended()' in lib, "one game's setting never reaches the next")
-check(lib.count('        videoFramesSection\n') == 2 and 'VideoFramesRows(pictures: entry.videoFrames ?? 0)' in lib, 'Game details and both Session menus have the row')
+check(lib.count('        videoFramesSection\n') == 2 and 'VideoFramesRows(pictures: entry.frameGeneration == true ? entry.videoFrames ?? 0 : VideoFrames.shown(entry.videoFrames))' in lib, 'Game details and both Session menus have the row')
 check(lib.count('entry.videoFrames = nil }') == 2 and 'if $0 > 0 { entry.frameGeneration = nil }' in lib and 'MADEIRA_FRAMEGEN' in swift, 'never two frame generators')
 check('MadeiraConfig.flag("MADEIRA_VIDEO_FRAMES")' in swift, 'off line')
 check('if VideoFrames.running > 0 { return panelMaxFPS }' in read(app / 'FPSOverlay.swift'), 'the panel has room for the pictures')

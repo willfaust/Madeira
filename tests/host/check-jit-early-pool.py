@@ -80,6 +80,8 @@ enum H {
     static var poolLow: (rx: Int, size: Int)?
     static let attachTraceLock = NSLock()
     static var attachTrace = AttachTrace()
+    static var slotAuto = false
+    static func shortMapSlotAuto() -> Bool { slotAuto }
     static func markPoolRequest(open: Bool) {}
     static func markDetach(open: Bool) {}
     static func requestPool(poolSize: Int, early: Bool) -> (rx: UnsafeMutableRawPointer, rw: UnsafeMutableRawPointer, size: Int)? {
@@ -133,6 +135,8 @@ precondition(freed[1] == (0x148000000, 0x20000000) && freed[2] == (0x169000000, 
 H.detachDebugger(); precondition(detaches == 2)
 
 hold(); p = H.allocatePool(poolSize: 512 << 20); precondition(p == nil)
+hold(); H.slotAuto = true; p = H.allocatePool(poolSize: 896 << 20); precondition(p == nil && H.refused); H.slotAuto = false   // short-map-fex-arena
+hold(); setenv("MADEIRA_LAUNCH_32BIT", "1", 1); p = H.allocatePool(poolSize: 896 << 20); precondition(p != nil && requests.count == 1); unsetenv("MADEIRA_LAUNCH_32BIT")   // a usual map
 hold(); H.contiguousOnly = true; p = H.allocatePool(poolSize: 896 << 20); precondition(p == nil)
 hold(); H.exeWindowAutoMB = 336; p = H.allocatePool(poolSize: 896 << 20); precondition(p == nil && H.exeWindowAutoMB == 0)
 hold(); setenv("MADEIRA_POOL_STRAY_KEEP", "1", 1); p = H.allocatePool(poolSize: 896 << 20); precondition(p == nil); unsetenv("MADEIRA_POOL_STRAY_KEEP")

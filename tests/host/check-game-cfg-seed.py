@@ -88,6 +88,25 @@ checks = r"""
         go("0")
         check(text(user) == original, "0 after two different lines still brings back the first values")
 
+        // spaceengine-user-cfg: ~/ is the Windows user folder.
+        let home = folder.deletingLastPathComponent().appendingPathComponent("home")
+        let docs = home.appendingPathComponent("Documents/Cosmographic/SpaceEngine/config")
+        try! fm.createDirectory(at: docs, withIntermediateDirectories: true)
+        func goUser(_ value: String) { GameCfgSeed.write(folder: folder, user: home, gameConfig: "env.MADEIRA_GAME_CFG_SEED = " + value, label: "t") }
+        goUser(line)
+        check(text(user) == changed, "no file in Documents yet: the one in the game's folder is used")
+        goUser("0")
+        let mine = docs.appendingPathComponent("main-user.cfg")
+        try! original.write(to: mine, atomically: true, encoding: .utf8)
+        goUser(line)
+        check(text(mine) == changed && text(user) == original, "the file in Documents comes first")
+        check(try! fm.contentsOfDirectory(atPath: docs.path) == ["main-user.cfg"], "nothing else is written in Documents")
+        go("0")
+        check(text(mine) == changed, "no user folder: its file is left alone")
+        goUser("0")
+        check(text(mine) == original && !(try! fm.contentsOfDirectory(atPath: folder.path)).contains { $0.hasSuffix(".madeira-seed") }, "0 puts the file in Documents back")
+        check(GameCfgSeed.parse("~/../x.cfg: a=1") == nil && GameCfgSeed.parse("~: a=1") == nil, "no way out of the user folder")
+
         for bad in ["../x.cfg: a=1", "/x.cfg: a=1", "a/../x.cfg: a=1", "x.exe: a=1", "x.cfg", "x.cfg: a", "x.cfg: a=1 2", "x.cfg: a={", "x\\\\y.cfg: a=1", ": a=1", "0"] {
             check(GameCfgSeed.parse(bad) == nil, "refused: \(bad)")
         }

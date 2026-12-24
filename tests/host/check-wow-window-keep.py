@@ -70,7 +70,7 @@ check('wb == ios_wow_base()' in ref and 'MADEIRA_WOW_WINDOW_KEEP=0 reverts' in r
 wt = body('static int ios_wow_window_try( ULONG_PTR base, unsigned *guard_owned )')
 check('if (ios_wow_guard_inside())' in wt
       and 'anon_mmap_tryfixed( (void *)base, IOS_WOW_WINDOW_SIZE, PROT_NONE, MAP_NORESERVE )' in wt
-      and 'mmap_add_reserved_area( (void *)base, IOS_WOW_WINDOW_SIZE );' in wt
+      and 'ios_wow_add_reserved( (void *)base, IOS_WOW_WINDOW_SIZE );' in wt
       and wt.index('if (ios_wow_guard_inside())') < wt.index('/* preferred: the 4 GB window plus our own guard page */'),
       'with the guard inside, the window reserves exactly 4 GB (guard_owned stays 0) before the old guard-page paths')
 ceil = body('static ULONG_PTR ios_wow_ceiling_for_charact(')

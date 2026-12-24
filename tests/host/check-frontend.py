@@ -110,6 +110,7 @@ enum TestDefaults {
     static func logFixesForGame(_ lines: [String: String]) {}
 }
 enum ObeliskLinuxSession { static let bundledInThisBuild = false; static let bundled = false }
+enum GameEngines { static let any = false }   // (engine-switch) no engine registered here
 func jit_task_map_range(_ low: UnsafeMutablePointer<UInt64>, _ high: UnsafeMutablePointer<UInt64>) -> Bool { false }
 enum LogTrail {
     static var ring = ""
@@ -376,6 +377,18 @@ expect(roblox.runsInDesktop && roblox.launchMode == nil && roblox.directLaunchMo
        && game.directLaunchMode == nil, "roblox-studio-desktop: the Wine desktop by itself, other games as before")
 roblox.launchMode = roblox.directLaunchMode
 expect(!roblox.runsInDesktop, "roblox-studio-desktop: Directly is kept when the player chose it")
+do {   // studio-by-hand
+    let drive = FileManager.default.temporaryDirectory.appendingPathComponent("studio-by-hand-\(UUID().uuidString)")
+    try! FileManager.default.createDirectory(at: drive.appendingPathComponent("users/mobile/Downloads"), withIntermediateDirectories: true)
+    expect(!LibraryEntry.robloxStudioOnDrive(drive), "studio-by-hand: nothing of Roblox on the drive")
+    let installer = drive.appendingPathComponent("users/mobile/Downloads/RobloxStudioInstaller (1).exe")
+    try! Data().write(to: installer)
+    expect(LibraryEntry.robloxStudioOnDrive(drive), "studio-by-hand: the installer in Downloads")
+    try! FileManager.default.removeItem(at: installer)
+    try! FileManager.default.createDirectory(at: drive.appendingPathComponent("Program Files/Roblox/Versions"), withIntermediateDirectories: true)
+    expect(LibraryEntry.robloxStudioOnDrive(drive), "studio-by-hand: Studio installed")
+    try? FileManager.default.removeItem(at: drive)
+}
 var svcBat = bat; svcBat.startServices = true; svcBat.launchMode = nil
 expect(svcBat.servicesScript?.hasSuffix("call \"C:\\Games\\Tool\\run game.bat\" fast\r\n") == true
        && svcBat.launchArguments == "/c \"C:\\madeira-games\\\(svcBat.id.uuidString).bat\"", "services + .bat: CALLed from the batch")
@@ -733,6 +746,13 @@ for who in ('name: "Will Faust", handle: "willfaust"', 'name: "Nick", handle: "1
             'name: "meshoklv", handle: "meshoklv"',
             'name: "TheHadesc", handle: "TheHadesc"'):
     check('MadeiraCredit(' + who in credits, 'Settings credits: ' + who)
+# (credits-page-2) The first five, in this order; BCD has no link because its GitHub account is gone.
+top = [('Will Faust', 'willfaust'), ('Nick', '125hz'), ('camhawk', 'camhoc'), ('BCD', ''), ('BOR1NG', 'aaf2tbz')]
+readme_credits = (root / 'README.md').read_text().split('\n## Credits\n', 1)[1]
+check(re.findall(r'MadeiraCredit\(name: "([^"]+)",(?: handle: "([^"]+)",)? role: "', credits)[:5] == top,
+      'Settings credits: Will Faust, Nick, camhawk, BCD, BOR1NG come first')
+check(re.findall(r'^- \*\*([^*]+)\*\*(?: \(\[@([^]]+)\])?', readme_credits, re.M)[:5] == top,
+      'README credits: the same first five')
 check('https://github.com/\\(handle)' in block(lib, 'struct MadeiraCredit: View'),
       'a credit links the GitHub account')
 check('complete application folders' not in lib and 'Section("Library")' not in settings_pages,

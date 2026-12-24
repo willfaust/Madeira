@@ -42,15 +42,18 @@ static const char *g_env = "";
 static DWORD GetEnvironmentVariableA(const char *k, char *v, DWORD n) { size_t l = strlen(g_env); (void)k; if (!l) return 0; strcpy(v, g_env); return (DWORD)l; }
 '''
 
-draw = func('exec_draw'); a = draw.index('    if (e->has_sc && mad_empty_scissor_on()) {'); skip = draw[a:draw.index('    dd = mad_dd_begin(', a)]
+draw = func('exec_draw'); a = draw.index('    if (!va && e->has_sc && mad_empty_scissor_on()) {'); skip = draw[a:draw.index('    dd = mad_dd_begin(', a)]
 check('decided after the pass is begun and before the draw is encoded', draw.rindex('if (!exec_begin_render(e))') < a < draw.index('exec_arg_slot(e') and draw.index('tess_go:') < a)
 a = draw.index('        LONG x0, y0, x1, y1;\n        if (mad_sc_cut(&e->sc, tw, th'); enc = draw[a:draw.index('    memset(sb, 0', a)]
 code = PRE + r"""
 typedef struct { LONG left, top, right, bottom; } D3D12_RECT; typedef struct ID3D12GraphicsCommandList ID3D12GraphicsCommandList; enum mad_ck { MC_SCISSOR };
-struct mad_cmd { union { D3D12_RECT scissor; } u; }; struct mad_list { struct mad_cmd c; int pushed; };
+struct mad_cmd { union { D3D12_RECT scissor; struct { D3D12_RECT r; UINT n, at; } scs; } u; }; struct mad_list { struct mad_cmd c; int pushed; };
 static struct mad_cmd *mad_list_push(struct mad_list *l, enum mad_ck k) { l->pushed++; return &l->c; }
 struct mad_exec { int has_sc; D3D12_RECT sc; UINT enc_w, enc_h; };
 static volatile LONG g_empty_scissor;
+enum { va = 0 };   /* one rectangle; arrays: check-d3d12-viewport-arrays.py, and here as with MADEIRA_D3D12_VIEWPORT_ARRAYS = 0 */
+static int mad_vp_arrays_on(void) { return 0; }
+static int mad_list_vp_array(struct mad_list *l, const void *p, UINT bytes, UINT *at) { return 0; }
 enum { WMTRenderCommandSetScissorRect }; struct sc { int type; struct { UINT64 x, y, width, height; } scissor_rect; };
 static struct { LONG x, y, w, h; } metal;   /* what the encoder holds */
 #define MAD_APPEND(c) (metal.x = (LONG)(c)->scissor_rect.x, metal.y = (LONG)(c)->scissor_rect.y, metal.w = (LONG)(c)->scissor_rect.width, metal.h = (LONG)(c)->scissor_rect.height)

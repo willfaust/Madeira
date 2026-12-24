@@ -122,7 +122,7 @@ static int test_unmap(void *addr, size_t size)
 }
 #define munmap test_unmap
 
-static void mmap_add_reserved_area(void *addr, size_t size)
+static void ios_wow_add_reserved(void *addr, size_t size)
 {
     event('R');
     assert((ULONG_PTR)addr == base &&

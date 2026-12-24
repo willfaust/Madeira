@@ -37,6 +37,7 @@ def function(signature):
 
 
 code = (function('static int ios_rcpc2_unscaled( uint32_t insn, unsigned *bytes, int *opc )') +
+        function('static int ios_lowmem_full(void)') +
         function('static int ios_emulate_store_rel( ucontext_t *ctx, uint32_t insn, uintptr_t addr )') +
         function('static int ios_pc_in_app_text( uint64_t pc )') +
         function('static int ios_emulate_load_acq( ucontext_t *ctx, uint32_t insn, uintptr_t addr )') +

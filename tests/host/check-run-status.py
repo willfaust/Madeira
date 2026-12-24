@@ -156,6 +156,23 @@ STEAM = {
     1527950: "Wartales", 243470: "Watch_Dogs", 2052410: "WITCH ON THE HOLY NIGHT",
     612880: "Wolfenstein II: The New Colossus", 1206560: "WorldBox - God Simulator", 3717330: "Yakuza Kiwami",
     3717340: "Yakuza Kiwami 2", 2163330: "Yet Another Zombie Survivors", 2212330: "Your Only Move Is HUSTLE",
+    # daily run Dec 23 2026
+    813230: "ANIMAL WELL", 289650: "Assassin's Creed Unity", 805550: "Assetto Corsa Competizione", 460790: "Bayonetta",
+    223710: "Cry of Fear", 495280: "Disgaea 2 PC", 65800: "Dungeon Defenders", 311690: "Enter the Gungeon",
+    1959390: "Fear the Spotlight", 1173770: "FINAL FANTASY", 595520: "FINAL FANTASY XII THE ZODIAC AGE",
+    3874000: "Fortune Seller", 1062140: "Garden Story", 219990: "Grim Dawn", 70100: "Hacker Evolution",
+    1145350: "Hades II", 553850: "HELLDIVERS 2", 1373880: "Hello Neighbor 2 Alpha 1",
+    1092730: "Hello Neighbor Alpha 3", 1096710: "Hello Neighbor Alpha 4", 1817230: "Hi-Fi RUSH",
+    477160: "Human Fall Flat", 347000: "InnerSpace", 5037200: "just volleyball",
+    2552430: "KINGDOM HEARTS -HD 1.5+2.5 ReMIX-", 1745510: "Lunacid", 2767030: "Marvel Rivals",
+    2537590: "Microsoft Flight Simulator 2024", 1912410: "Minecraft Dungeons II",
+    2350790: "Moonlighter 2: The Endless Vault", 1222680: "Need for Speed Heat", 3480: "Peggle Deluxe",
+    593600: "PixARK", 3384600: "Professor Layton and the New World of Steam", 1799840: "Queen's Domain",
+    2138720: "REMATCH", 418370: "Resident Evil 7 Biohazard", 206420: "Saints Row IV: Re-Elected",
+    55230: "Saints Row: The Third", 2333000: "Silver Pines", 3354750: "skate.", 34190: "Sonic & SEGA All-Stars Racing",
+    1237320: "Sonic Frontiers", 2486820: "Sonic Racing: CrossWorlds", 239350: "Spelunky",
+    573090: "Stormworks: Build and Rescue", 264710: "Subnautica", 690040: "SUPERHOT: MIND CONTROL DELETE",
+    389730: "TEKKEN 7", 4066520: "Trust Your Gut", 3699590: "Well Dweller", 378360: "Ymir",
 }
 
 # Title keys that are another store's name for the game (Steam's store now calls it "Overwatch®" too).
@@ -263,6 +280,23 @@ with tempfile.TemporaryDirectory() as tmp:
                         "--core-changed", data["newestBuild"], "--out", out], capture_output=True, text=True)
     same = r.returncode == 0 and json.load(open(out))["games"] == games
     ok(same, "run-status.json matches make-run-status.py output for run-results.txt" + ("" if r.returncode == 0 else ": " + r.stderr.strip()))
+
+# 6. builds rank by build number, whichever way they are named (0.2.N, then "0.3.M (N)"; 0.3.4 is 304)
+with tempfile.TemporaryDirectory() as tmp:
+    def generate(newest, core, *builds):
+        rows, out = os.path.join(tmp, "rows.txt"), os.path.join(tmp, "out.json")
+        with open(rows, "w", encoding="utf-8") as f:
+            f.write("".join(f"title:g{i} | G{i} | iPhone | runsWell | {b} | Ran | test | - | -\n" for i, b in enumerate(builds)))
+        r = subprocess.run([sys.executable, os.path.join(root, "scripts/make-run-status.py"), "--results", rows,
+                            "--newest", newest, "--core-changed", core, "--out", out], capture_output=True, text=True)
+        return [g["retest"] for g in json.load(open(out))["games"]] if r.returncode == 0 else r.stderr
+    names = ("0.2.235", "0.2.236", "0.3.3", "0.3.4 (304)", "304", "0.3.9 (309)", "Wave 5", "public 0.2.0")
+    ok(generate("0.3.4 (304)", "0.2.236", *names) == [True, False, False, False, False, False, True, True]
+       and generate("304", "0.3.4 (304)", *names) == [True, True, True, False, False, False, True, True],
+       "0.2.N, 0.3.M (N) and a bare N rank by build number")
+    ok("needs its build number" in str(generate("0.4.0", "304", "304")) and "needs its build number" in str(generate("304", "304", "0.4.0"))
+       and generate("0.3.5", "0.3.5", "0.3.4", "0.3.5", "304", "305") == [True, False, True, False]
+       and "is build 304" in str(generate("0.3.4 (237)", "304", "304")) and "is build 305" in str(generate("0.3.5 (238)", "304", "304")), "a new name with no build number, or the wrong one, is refused")
 
 print(f"{fails} failed")
 sys.exit(1 if fails else 0)

@@ -91,6 +91,8 @@ require('MainActor.assumeIsolated { EndedSessionSurface.hide(reason: "stopped", 
         'Stop hides the Wine desktop over the library while Wine is still closing')
 quit = library[library.index('    func quitToLibrary() {'):]
 quit = quit[:quit.index('\n    }\n')]
+behind = library[library.index('    private func closeBehind(dock: Bool'):]   # (hunt2-session-close) its last part, which Stop has too
+quit += behind[:behind.index('\n    }\n')]
 require(quit.index('requestQuit()') < quit.index('finish()') < quit.index('whileClosing: true') < quit.index('winios_close_desktop()')
         and 'forceCloseAfter' in quit and 'pollReport().result == 0' in quit,
         'Quit game goes back to the library at once and closes the desktop once the game ended, or after forceCloseAfter')

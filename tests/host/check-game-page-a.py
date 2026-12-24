@@ -37,15 +37,15 @@ card = lib[lib.index('@ViewBuilder var gamePageACard'):]; card = card[:card.inde
 check('AutoTune.selfNote(entry.windowsPath)' in card and 'AutoTune.undoAutoFix' in card and 'reloadBCD()' in card,
       'card shows what auto-fix changed by itself, Undo takes it out and reloads the config')
 check('GameRecommendations.standard.id' in card, '"Set up by Madeira" only for a game with a list of its own')
-check('static let selfOn = MadeiraConfig.flag("MADEIRA_AUTO_FIX_SELF", fallback: false)' in at, 'env.MADEIRA_AUTO_FIX_SELF, default OFF in build 201')
+check('static let selfOn = MadeiraConfig.flag("MADEIRA_AUTO_FIX_SELF", fallback: true)' in at, 'env.MADEIRA_AUTO_FIX_SELF, on by default')
 j = at[at.index('private static func judge('):]; j = j[:j.index('static let configChanged')]
 o = j[j.index('s.offer = rule.id; s.offerAt = Date()'):]
-check(o.index('if selfApplies(windowsPath), s.tried.count < selfTries, !rule.tapOnly {') < 1600 and 'tryNextStart(windowsPath: windowsPath, title: title)' in o[:1500],
+check(o.index('if selfApplies(windowsPath), s.tried.count < selfTries, byItself {') < 2200 and 'tryNextStart(windowsPath: windowsPath, title: title)' in o[:2300],
       'a ready offer is applied by itself through tryNextStart (same writer, record and Undo)')
 check(o.index('save(s, windowsPath)') < o.index('tryNextStart('), 'the offer is saved before tryNextStart reads it')
-check('let toHelp' in j and 'rule.tapOnly {' in o[:1600], '(auto-fix-log-rules) a rule whose fix is not device-proven is never applied by itself')
+check('let toHelp' in j and 'let byItself = AutoTuneCore.mayTryItself(rule, tryOn: tryOn)' in o[:2000], '(auto-fix-try) which rules may be applied by itself is decided in one place (host test auto-fix-try-test.swift)')
 check('static let logRulesOn = MadeiraConfig.flag("MADEIRA_AUTO_FIX_LOG_RULES", fallback: true)' in at, 'env.MADEIRA_AUTO_FIX_LOG_RULES, default on')
-check('needTwice, s.seen != rule.id' in j, 'still only after the second failed run like it (MADEIRA_AUTO_FIX_TWICE)')
+check('needTwice, !(tryOn && tookOut), s.seen != rule.id' in j, 'still only after the second failed run like it (MADEIRA_AUTO_FIX_TWICE), except right after a fix that did not help')
 check('clearSelfNote(windowsPath)   // (auto-fix-self)' in at, 'Undo clears the card')
 gh = (root / 'app/Madeira/GetHelpView.swift').read_text()
 check('static let selfTries = 3' in at, 'at most 3 fixes that did not stay are applied by itself per game')

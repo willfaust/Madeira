@@ -57,6 +57,8 @@ code = r'''
 #include <sys/mman.h>
 #include <sys/types.h>
 #include <unistd.h>
+/* lock-repairs: a misaligned address goes here; tests/host/check-lock-repairs.py runs the real one */
+static int ios_mach_rmw_lse2( uint32_t insn, uintptr_t p, uint64_t gpr[32] ) { (void)insn; (void)p; (void)gpr; return 0; }
 '''
 code += helper
 code += r'''

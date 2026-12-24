@@ -44,6 +44,7 @@ extension = linux[linux.index('extension LibraryEntry {\n    /// Steam games Win
 stubs = '''
 import Foundation
 func L(_ s: String) -> String { s }
+enum GameEngines { static func name(_ id: String) -> String? { nil } }   // (engine-switch) no engine registered here
 struct Record { var requiresOwnershipToken = false }
 @MainActor final class EpicLibrary { static let shared = EpicLibrary(); var installed: [String: Record] = ["Sugar": Record(), "Token": Record(requiresOwnershipToken: true), "Fine": Record()] }
 @MainActor final class EALibrary { static let shared = EALibrary(); var installed: [String: Record] = ["ea1": Record()]; nonisolated static func safeName(_ s: String) -> String { s } }
@@ -56,7 +57,7 @@ enum ObeliskLinuxSession {
 }
 struct LibraryEntry {
     var id = UUID(), title = "Game", relativePath = "Games/X/x.exe", bits = 64
-    var steamAppID: Int?, epicAppName: String?, gogProductID: String?, itchGameID: Int?, eaOfferID: String?, amazonProductID: String?
+    var steamAppID: Int?, epicAppName: String?, gogProductID: String?, itchGameID: Int?, eaOfferID: String?, amazonProductID: String?, xboxProductID: String?
     var hasEasyAntiCheatFiles = false
 FIELDS
 CUSTOM

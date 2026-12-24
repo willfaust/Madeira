@@ -35,6 +35,7 @@ typedef int kern_return_t;
 typedef uintptr_t vm_address_t;
 typedef size_t vm_size_t;
 #define KERN_SUCCESS 0
+static int ios_mem_small_repairs(void) { return 1; }
 /* ios_exe_win_handoff_enabled (#240) rounds the hand-off size as virtual_ios.c does. */
 #define ROUND_SIZE(addr, size, mask) ((((size_t)(size)) + ((uintptr_t)(addr) & (mask)) + (mask)) & ~(size_t)(mask))
 static const uintptr_t host_page_mask = 0x3fff;

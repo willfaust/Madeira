@@ -128,8 +128,11 @@ actor EpicAPI {
     func manifest(_ location: EpicManifestLocation) async throws -> Data { Data(builds[location.manifestURLs[0].lastPathComponent]!.utf8) }
 }
 struct EpicDownloadProgress: Equatable, Sendable { var totalBytes: UInt64 = 0; var doneBytes: UInt64 = 0 }
+enum EpicJournal { static func interruptedRepair(at url: URL) -> Bool? { nil }; static func holdsTwoBuilds(at url: URL, installed: String) -> Bool { false } }
 /// Writes a manifest's files with the real one's rules for what is kept and removed.
 final class EpicDownloader {
+    var safe = true
+    static func discardParts(journal: URL, folder: URL) {}
     struct Result { var filesWritten = 0, filesKept = 0; var bytesFetched: UInt64 = 0; var installBytes: Int64 = 0 }
     func install(manifest: EpicManifest, baseURLs: [URL], secrets: [String: String], folder: URL, previous: EpicManifest?, verifyAll: Bool,
                  keep: Set<String> = [], journal: URL, progress: @escaping @Sendable (EpicDownloadProgress) -> Void) async throws -> Result {

@@ -18,7 +18,9 @@ let loaded = AutoTuneCore.logRules(from: data, taken: Set(builtIn.rules.map(\.id
 for why in loaded.refused { print("  left out: \(why)") }
 check(loaded.rules.count + loaded.refused.count == rawRules.count, "every table rule is either loaded or left out with a reason")
 let okReasons = ["its fix is in no build yet", "only for endings auto-tune does not see"]
-check(loaded.refused.allSatisfy { r in okReasons.contains { r.hasSuffix($0) } },
+// A say-only rule (steps for the player, "lines": []) has nothing to add to a config, so auto-fix leaves it out.
+let sayOnly = Set(rawRules.filter { ($0["lines"] as? [Any])?.isEmpty == true }.compactMap { $0["id"] as? String })
+check(loaded.refused.allSatisfy { r in okReasons.contains { r.hasSuffix($0) } || (r.hasSuffix(": no config line") && sayOnly.contains(String(r.dropLast(": no config line".count)))) },
       "nothing left out for a bad pattern, key or value (every regex compiles in NSRegularExpression)")
 for (label, want) in [("Madeira Nightly 0.2.233 · 12-23 05:43", 233), ("Madeira 0.3.0 (233) · 12-24 05:00", 233), ("v0.3.1 (237)", 237),
                       ("0.2.48", 48), ("Madeira 0.3.0 · 12-24 05:00", nil), ("", nil)] as [(String, Int?)] {
