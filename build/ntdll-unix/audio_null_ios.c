@@ -41,6 +41,46 @@
 #include <unistd.h>
 #include <time.h>
 #include <AudioToolbox/AudioToolbox.h>
+#include "audio_clock_guard.h"   /* Upstream Madeira #655 (TimmyTurner51), via BCD 0.1.1009 (thebcd69): ring/clock arithmetic, host-tested */
+
+/* madeira fix-marker: bcd-audio-clock-guard-1
+ * Port of Upstream Madeira #655 (TimmyTurner51) as carried by BCD 0.1.1009 (thebcd69,
+ * https://github.com/thebcd69/bcd-games commit 438afa4). Madeira change (Dec 11 2026): OFF by default.
+ * env.MADEIRA_AUDIO_CLOCK_GUARD = 1 in ONE game's own config turns it on; unset or 0 keeps every
+ * calculation below exactly as it was before this fix. Read once (first stream create), so the
+ * real-time callback only loads an int. */
+static _Atomic int g_clock_guard = -1;
+static int ios_audio_clock_guard_init(void)
+{
+    int v = atomic_load_explicit(&g_clock_guard, memory_order_relaxed);
+    if (v < 0) {
+        const char *e = getenv("MADEIRA_AUDIO_CLOCK_GUARD");
+        int expect = -1;
+        v = (e && e[0] == '1' && !e[1]) ? 1 : 0;
+        if (atomic_compare_exchange_strong(&g_clock_guard, &expect, v))
+            fprintf(stderr, "[ios_audio] clock-guard rev=compat-audio-clock-guard-1 %s\n",
+                    v ? "on (MADEIRA_AUDIO_CLOCK_GUARD=1)" : "off");
+    }
+    return v;
+}
+/* Safe on the real-time thread: no getenv, no I/O. Not yet read = off. */
+static inline int ios_audio_clock_guard_on(void)
+{
+    return atomic_load_explicit(&g_clock_guard, memory_order_relaxed) == 1;
+}
+
+/* Madeira: env.MADEIRA_PP_OFF = all or a comma list; "audio-nan" turns the NaN-to-silence guard off. */
+static int pp_audio_nan_slow(void)
+{
+    const char *e = getenv("MADEIRA_PP_OFF"), *p;
+    size_t n = strlen("audio-nan");
+    if (!e) return 1;
+    if (!strcmp(e, "all")) return 0;
+    for (p = e; (p = strstr(p, "audio-nan")); p += n)
+        if ((p == e || p[-1] == ',') && (p[n] == ',' || !p[n])) return 0;
+    return 1;
+}
+static int g_pp_audio_nan_on = 1;   /* set once by pp_audio_nan_init at the first stream create */
 
 /* Struct/enum mirrors from wine/dlls/mmdevapi/unixlib.h. Repeating the
  * essential layout here avoids include-path drama with Wine's COM
@@ -86,7 +126,16 @@ struct endpoint {
     unsigned int device;
 };
 
-struct main_loop_params { HANDLE event; };
+/* Wine 11.22: main_loop became main_loop_start / main_loop_stop (no arguments,
+ * the driver runs its own main loop if it needs one), release_stream no longer
+ * carries a timer thread and timer_loop left the table: upstream drivers now
+ * run the timer on a TEB-less "system thread" they create themselves. Here the
+ * timer stays on a real Wine thread that mmdevapi creates, as before: start
+ * answers MADEIRA_S_PE_TIMER the first time and mmdevapi (Madeira's patch in
+ * dlls/mmdevapi/client.c) then starts that thread into the extra call at the
+ * end of the table (MADEIRA_UNIX_TIMER_LOOP == funcs_count). Both values are
+ * defined in wine/dlls/mmdevapi/unixlib.h; keep them in step. */
+#define IOS_MADEIRA_S_PE_TIMER ((HRESULT)0x004d5054)
 
 struct get_endpoint_ids_params {
     EDataFlow flow;
@@ -127,7 +176,6 @@ struct stream_handle_only { stream_handle stream; };
 
 struct release_stream_params {
     stream_handle stream;
-    HANDLE timer_thread;
     HRESULT result;
 };
 
@@ -335,6 +383,10 @@ static const char IOS_DEVICE_NAME[] = "ios-null";
 struct ios_stream {
     int valid;
     int started;
+    /* Wine 11.22 timer thread bookkeeping (see the top of the file): start has
+     * asked mmdevapi for the thread / it has not entered the loop yet / it is
+     * in the loop. release_stream waits on the last two. */
+    _Atomic int timer_asked, timer_pending, timer_running;
     uint64_t start_mach;        /* mach_absolute_time() at start() (null-mode clock) */
     uint64_t accumulated_frames; /* null-mode: frames "played" before last stop */
     UINT32 sample_rate;
@@ -369,6 +421,19 @@ struct ios_stream {
     /* MADEIRA_AUDIO_RESUME: mach time up to which ios_stream_drain has
      * played this stream's ring by the clock while iOS held the endpoint stopped. */
     uint64_t drain_mach;
+    /* bcd-audio-clock-guard-1, Upstream Madeira #655 (TimmyTurner51): Clock continuity (ml1460/ml1461/ml1462).
+     * One monotonic clock (re-anchored fallback on live reads) and mixer wrap telemetry.
+     * Only used with env.MADEIRA_AUDIO_CLOCK_GUARD = 1. */
+    _Atomic uint64_t pos_reported; /* last value handed to the game; monotonic */
+    uint64_t fb_frames;            /* fallback anchor: frames counted at fb_mach */
+    uint64_t fb_mach;              /* fallback anchor: mach_absolute_time() */
+    _Atomic uint32_t pos_backs;    /* times an answer would have gone backwards */
+    _Atomic uint32_t pos_back_max; /* worst backward step, in frames */
+    _Atomic int32_t pos_src;       /* 0 live, 1 fallback, 2 held at pos_reported */
+    _Atomic int32_t pos_last_src;  /* previous answer's source, to count flips */
+    _Atomic uint32_t pos_flips;    /* times the source changed since the stream opened */
+    _Atomic uint32_t st_past_wr;   /* passes that found play_pos PAST write_pos */
+    _Atomic uint32_t st_ring_lap;  /* passes where the writer had lapped the reader */
 };
 
 /* ml739: one stream object per client, mirroring Wine's CoreAudio driver.
@@ -564,7 +629,7 @@ extern NTSTATUS NtSetEvent( HANDLE handle, void *prev_state );
 /* Per-function call counters. Print every 1000 calls so we can confirm
  * FMOD is actually exercising the driver. Cheap atomic increments. */
 #include <stdatomic.h>
-#define NULL_AUDIO_FN_COUNT 37
+#define NULL_AUDIO_FN_COUNT 40
 static _Atomic uint32_t g_call_counter[NULL_AUDIO_FN_COUNT];
 #define LOG_FN_CALL(idx, name) do { \
     uint32_t n = atomic_fetch_add_explicit(&g_call_counter[idx], 1, memory_order_relaxed) + 1; \
@@ -754,6 +819,14 @@ static void ios_mix_stream(struct ios_stream *s, float *out, UInt32 nframes,
 
     play  = atomic_load_explicit(&s->play_pos, memory_order_relaxed);
     wr    = atomic_load_explicit(&s->write_pos, memory_order_acquire);
+    if (ios_audio_clock_guard_on()) {
+        /* bcd-audio-clock-guard-1: guard impossible ordering (play_pos briefly past write_pos) against uint64 wrap. */
+        avail = ios_frames_ahead(wr, play);
+        if (wr < play)
+            atomic_fetch_add_explicit(&s->st_past_wr, 1, memory_order_relaxed);
+        else if (avail > cap)
+            atomic_fetch_add_explicit(&s->st_ring_lap, 1, memory_order_relaxed);
+    } else
     avail = wr - play;
 
     /* frames of THIS stream that cover nframes of device time */
@@ -789,6 +862,10 @@ static void ios_mix_stream(struct ios_stream *s, float *out, UInt32 nframes,
                 memcpy(&i32, fr + (size_t)c * 4, 4);
                 v = (float)i32 * (1.0f / 2147483648.0f);
             }
+            /* Playport (Kao953 fork, audio 0291): a NaN or infinity from a game's mixer would
+             * pass the full-scale clamp below (every comparison with NaN is false) and reach
+             * the speaker as noise; make it silence. env.MADEIRA_PP_OFF = audio-nan or all. */
+            if (g_pp_audio_nan_on && !(v >= -1.0e9f && v <= 1.0e9f)) v = 0.0f;
             l += v * s->mix_gain[c][0];
             r += v * s->mix_gain[c][1];
         }
@@ -859,7 +936,8 @@ static OSStatus ios_audio_render_cb(void *refcon, AudioUnitRenderActionFlags *fl
     /* Summing independent clients can exceed full scale; clamp rather than
      * letting it wrap into noise. */
     for (k = 0; k < total; k++) {
-        if (out[k] > 1.0f) { out[k] = 1.0f; clamped++; }
+        if (g_pp_audio_nan_on && !(out[k] == out[k])) { out[k] = 0.0f; clamped++; }   /* NaN -> silence (Playport audio 0291) */
+        else if (out[k] > 1.0f) { out[k] = 1.0f; clamped++; }
         else if (out[k] < -1.0f) { out[k] = -1.0f; clamped++; }
     }
     if (clamped) atomic_fetch_add_explicit(&g_dev.clamped, clamped, memory_order_relaxed);
@@ -1421,6 +1499,20 @@ static NTSTATUS ios_process_detach(void *args) {
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS ios_main_loop_start(void *args) {
+    /* Wine 11.22: nothing waits on an event any more and this driver has no
+     * main loop of its own. */
+    (void)args;
+    LOG_FN_CALL(2, "main_loop_start");
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS ios_main_loop_stop(void *args) {
+    (void)args;
+    return STATUS_SUCCESS;
+}
+
+#if 0   /* Wine 11.4 main_loop, kept for reference */
 static NTSTATUS ios_main_loop(void *args) {
     /* CONTRACT (mmdevapi client.c main_loop_start): the PE side blocks
      * WaitForSingleObject(event, INFINITE) until the driver signals this
@@ -1433,6 +1525,7 @@ static NTSTATUS ios_main_loop(void *args) {
     NtSetEvent(p->event, NULL);
     return STATUS_SUCCESS;
 }
+#endif
 
 static NTSTATUS ios_get_endpoint_ids(void *args) {
     LOG_FN_CALL(3, "get_endpoint_ids");
@@ -1506,6 +1599,7 @@ static int ios_audio_is_spatial_probe(const struct is_format_supported_params *p
 }
 
 static NTSTATUS ios_create_stream(void *args) {
+    { static int pp_done; if (!pp_done) { pp_done = 1; g_pp_audio_nan_on = pp_audio_nan_slow(); } }
     LOG_FN_CALL(4, "create_stream");
     struct create_stream_params *p = args;
     uint64_t dur_frames;
@@ -1549,6 +1643,11 @@ static NTSTATUS ios_create_stream(void *args) {
     s->pending_frames = 0;
     atomic_store(&s->write_pos, 0);
     atomic_store(&s->play_pos, 0);
+    ios_audio_clock_guard_init();   /* bcd-audio-clock-guard-1: read the switch before any render pass */
+    atomic_store(&s->pos_reported, 0);
+    atomic_store(&s->pos_last_src, -1);
+    s->fb_frames = 0;
+    s->fb_mach = mach_absolute_time();
 
     if (p->flow == eRender && s->ring)
         ios_dev_attach(s, p->fmt);   /* failure -> null-mode */
@@ -1583,9 +1682,20 @@ static NTSTATUS ios_release_stream(void *args) {
      * about to free. Nothing here touches another client's stream. */
     s->valid = 0;
     s->started = 0;
-    if (p->timer_thread) {
-        NtWaitForSingleObject(p->timer_thread, FALSE, NULL);
-        NtClose(p->timer_thread);
+    /* Wine 11.22: no thread handle to join any more. Wait for the timer loop
+     * to leave instead; one that was asked for but has not arrived yet gets
+     * two seconds (mmdevapi failed to create it), a running one wakes within
+     * 10 ms. */
+    {
+        unsigned int waited_ms = 0;
+        while (atomic_load_explicit(&s->timer_running, memory_order_acquire) ||
+               (atomic_load_explicit(&s->timer_pending, memory_order_acquire) && waited_ms < 2000)) {
+            usleep(1000);
+            if (++waited_ms == 5000) {
+                fprintf(stderr, "[ios_audio] release: stream=%p timer loop still running after 5 s, releasing anyway\n", (void *)s);
+                break;
+            }
+        }
     }
     ios_dev_detach(s);
     ios_dev_stop_if_idle();
@@ -1611,6 +1721,11 @@ static NTSTATUS ios_start(void *args) {
         ios_dev_start();
     }
     p->result = S_OK;
+    /* once per stream: ask mmdevapi for the timer thread (see the top of the file) */
+    if (!atomic_exchange_explicit(&s->timer_asked, 1, memory_order_acq_rel)) {
+        atomic_store_explicit(&s->timer_pending, 1, memory_order_release);
+        p->result = IOS_MADEIRA_S_PE_TIMER;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -1637,6 +1752,10 @@ static NTSTATUS ios_reset(void *args) {
     /* Drop queued-but-unplayed audio (only legal while stopped). */
     atomic_store(&s->write_pos, 0);
     atomic_store(&s->play_pos, 0);
+    atomic_store(&s->pos_reported, 0);   /* bcd-audio-clock-guard-1 */
+    atomic_store(&s->pos_last_src, -1);
+    s->fb_frames = 0;
+    s->fb_mach = mach_absolute_time();
     s->pending_frames = 0;
     p->result = S_OK;
     return STATUS_SUCCESS;
@@ -1676,6 +1795,28 @@ static UINT32 ios_audio_lead_ms(void)
     return (UINT32)cached;
 }
 
+/* audio-short-ring: how soon a wake-up the client did not answer is repeated.
+ *
+ * A client that never queues more than two periods (Microsoft's own XAudio2 2.7, SDL's WASAPI
+ * backend) has no room when the loop wakes it 1 ms after its last write, and was then not woken
+ * again for 10 ms: one period per ~11 ms while the device plays one per 10 ms, so its 20 ms ran
+ * dry over and over (Final Fantasy XIII, Resident Evil 6: gaps in every 10 s window). With
+ * MADEIRA_AUDIO_RETRY_MS = 1..9 the wake-up is repeated after that many ms, for about 24 ms, and
+ * only then does the loop fall back to the 10 ms beat for a client that is paused. Unset, 0 or
+ * anything else: 10 ms, two tries, as before. */
+static UINT32 ios_audio_retry_ms(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        const char *e = getenv("MADEIRA_AUDIO_RETRY_MS");
+        int v = e ? atoi(e) : 0;
+        cached = (v >= 1 && v <= 9) ? v : 10;
+        if (cached != 10)
+            fprintf(stderr, "[ios_audio] short-ring rev=audio-short-ring-1 on: unanswered wake-ups repeat after %d ms\n", cached);
+    }
+    return (UINT32)cached;
+}
+
 static uint64_t ns_to_mach(uint64_t ns) {
     if (!g_timebase.denom) mach_timebase_info(&g_timebase);
     return ns * g_timebase.denom / g_timebase.numer;
@@ -1709,8 +1850,13 @@ static NTSTATUS ios_timer_loop(void *args) {
     uint64_t rep_ns = 0, rep_wr = 0, rep_short = 0, rep_clamped = 0;
     uint32_t rep_cbs = 0, rep_short_cbs = 0, wakes = 0, unanswered = 0;
     uint64_t pad_min = UINT64_MAX, pad_max = 0, late_max_ns = 0;
+    const uint32_t retry_ms = ios_audio_retry_ms();
+    const uint64_t retry_ns = (uint64_t)retry_ms * 1000000;
+    const uint32_t give_up = retry_ms < 10 ? 24 / retry_ms + 1 : 2;   /* tries before the 10 ms beat */
 
     if (!s) return STATUS_SUCCESS;
+    atomic_store_explicit(&s->timer_running, 1, memory_order_release);
+    atomic_store_explicit(&s->timer_pending, 0, memory_order_release);
     LOG_FN_CALL(9, "timer_loop");
     if (ios_audio_lead_ms()) ios_audio_timer_thread_rt();
     while (s->valid) {
@@ -1746,7 +1892,7 @@ static NTSTATUS ios_timer_loop(void *args) {
 
         if (pad < lead) {
             if (wr != sig_wr) unanswered = 0;
-            if (wr != sig_wr || now - sig_ns >= 10000000) {
+            if (wr != sig_wr || now - sig_ns >= retry_ns) {
                 if (wr == sig_wr) unanswered++;
                 NtSetEvent(s->event, NULL);
                 sig_wr = wr;
@@ -1754,9 +1900,10 @@ static NTSTATUS ios_timer_loop(void *args) {
                 wakes++;
             }
             /* Look again for the client's answer in 1 ms; a client that left two
-             * wake-ups unanswered (paused, starved) is looked at on the 10 ms beat
-             * until it writes again, not 1000 times a second. */
-            sleep_ns = unanswered >= 2 ? 10000000 : 1000000;
+             * wake-ups unanswered (paused, starved; more with MADEIRA_AUDIO_RETRY_MS)
+             * is looked at on the 10 ms beat until it writes again, not 1000 times a
+             * second. */
+            sleep_ns = unanswered >= give_up ? 10000000 : 1000000;
         } else {
             sleep_ns = (pad - lead) * 1000000000ull / rate;   /* until the lead is used up */
             if (sleep_ns < 1000000) sleep_ns = 1000000;
@@ -1786,6 +1933,36 @@ static NTSTATUS ios_timer_loop(void *args) {
                     (unsigned long long)(clamped - rep_clamped));
             rep_ns = now; rep_wr = wr; rep_short = shrt; rep_cbs = cbs; rep_short_cbs = scbs;
             rep_clamped = clamped; wakes = 0; pad_min = UINT64_MAX; pad_max = 0; late_max_ns = 0;
+            if (ios_audio_clock_guard_on())   /* bcd-audio-clock-guard-1: telemetry, only with the switch on */
+            {
+                uint32_t backs = atomic_load_explicit(&s->pos_backs, memory_order_relaxed);
+                uint32_t bmax  = atomic_load_explicit(&s->pos_back_max, memory_order_relaxed);
+                uint32_t past  = atomic_load_explicit(&s->st_past_wr, memory_order_relaxed);
+                uint32_t lap   = atomic_load_explicit(&s->st_ring_lap, memory_order_relaxed);
+                int32_t src_now = atomic_load_explicit(&s->pos_src, memory_order_relaxed);
+                int32_t prev_src = atomic_exchange_explicit(&s->pos_last_src, src_now, memory_order_relaxed);
+                uint32_t flips = 0;
+                int64_t div;
+                if (past || lap)
+                    fprintf(stderr, "[ios_audio] clock-guard stream=%p past-write %u, ring-lap %u passes\n",
+                            (void *)s, past, lap);
+                if (backs)
+                    fprintf(stderr, "[ios_audio] ml1460 clock: absorbed %u backward step(s), worst %.1f ms "
+                            "(%u frames at %u Hz); position now %llu frames, live=%d\n",
+                            backs, (double)bmax * 1000.0 / (double)rate, bmax, (unsigned int)rate,
+                            (unsigned long long)atomic_load_explicit(&s->pos_reported, memory_order_relaxed),
+                            src_now == 0);
+                if (prev_src >= 0 && prev_src != src_now)
+                    flips = atomic_fetch_add_explicit(&s->pos_flips, 1, memory_order_relaxed) + 1;
+                div = (int64_t)atomic_load_explicit(&s->play_pos, memory_order_relaxed)
+                      - (int64_t)elapsed_frames(s);
+                if (flips || (div < 0 ? -div : div) > (int64_t)(rate / 10))
+                    fprintf(stderr, "[ios_audio] ml1461 clocks: source flips %u (now %s), "
+                            "play_pos minus elapsed_frames %+.1f ms at %u Hz\n",
+                            atomic_load_explicit(&s->pos_flips, memory_order_relaxed),
+                            src_now == 0 ? "live" : src_now == 1 ? "fallback" : "held",
+                            (double)div * 1000.0 / (double)rate, (unsigned int)rate);
+            }
         }
 
         deadline = mach_absolute_time() + ns_to_mach(sleep_ns);
@@ -1793,6 +1970,8 @@ static NTSTATUS ios_timer_loop(void *args) {
         t = mach_absolute_time();
         if (t > deadline && mach_to_ns(t - deadline) > late_max_ns) late_max_ns = mach_to_ns(t - deadline);
     }
+    /* last touch of the stream: release_stream frees it once this is clear */
+    atomic_store_explicit(&s->timer_running, 0, memory_order_release);
     return STATUS_SUCCESS;
 }
 
@@ -2036,8 +2215,13 @@ static NTSTATUS ios_get_current_padding(void *args) {
     if (!s) { if (p->padding) *p->padding = 0; p->result = AUDCLNT_E_NOT_INITIALIZED; return STATUS_SUCCESS; }
     if (p->padding) {
         if (ios_stream_is_live(s)) {
+            if (ios_audio_clock_guard_on()) {   /* bcd-audio-clock-guard-1 */
+                uint64_t wr = atomic_load(&s->write_pos), play = atomic_load(&s->play_pos);
+                *p->padding = (UINT32)ios_padding_frames(wr, play, s->buffer_frames);
+            } else {
             uint64_t pad = atomic_load(&s->write_pos) - atomic_load(&s->play_pos);
             *p->padding = (UINT32)(pad > s->buffer_frames ? s->buffer_frames : pad);
+            }
         } else {
             *p->padding = 0; /* null-mode: always hungry */
         }
@@ -2071,6 +2255,40 @@ static NTSTATUS ios_get_position(void *args) {
     /* THIS is the function that drives FMOD's clock. Tier-2: frames the
      * RT callback actually consumed — the true hardware clock. Null-mode
      * fallback: wall-clock synthesis as before. */
+    if (p->pos && ios_audio_clock_guard_on()) {
+        /* bcd-audio-clock-guard-1, Upstream Madeira #655 (TimmyTurner51): one clock, monotonic. Switching
+         * between hardware count and synthesis cannot move the reported position backwards. */
+        uint64_t cand, prev;
+        int src;
+        if (ios_stream_is_live(s)) {
+            cand = atomic_load_explicit(&s->play_pos, memory_order_acquire);
+            s->fb_mach = mach_absolute_time();
+            s->fb_frames = cand;
+            src = 0;
+        } else {
+            uint64_t now = mach_absolute_time();
+            uint64_t ns = now > s->fb_mach ? mach_to_ns(now - s->fb_mach) : 0;
+            uint64_t rate = s->sample_rate ? s->sample_rate : IOS_AUDIO_SAMPLE_RATE;
+            cand = s->fb_frames + ns * rate / 1000000000ull;
+            src = 1;
+        }
+        prev = atomic_load_explicit(&s->pos_reported, memory_order_relaxed);
+        {
+            uint32_t back = 0;
+            uint64_t held = ios_clock_hold(cand, prev, &back);
+            if (back) {
+                atomic_fetch_add_explicit(&s->pos_backs, 1, memory_order_relaxed);
+                if (back > atomic_load_explicit(&s->pos_back_max, memory_order_relaxed))
+                    atomic_store_explicit(&s->pos_back_max, back, memory_order_relaxed);
+                src = 2;
+            }
+            cand = held;
+        }
+        if (cand != prev)
+            atomic_store_explicit(&s->pos_reported, cand, memory_order_relaxed);
+        atomic_store_explicit(&s->pos_src, src, memory_order_relaxed);
+        *p->pos = cand;
+    } else
     if (p->pos) {
         if (ios_stream_is_live(s))
             *p->pos = atomic_load(&s->play_pos);
@@ -2250,14 +2468,14 @@ static NTSTATUS ios_aux_message(void *args) {
 const void *audio_null_ios_unix_call_funcs[] = {
     ios_process_attach,                /* process_attach */
     ios_process_detach,                /* process_detach */
-    ios_main_loop,                     /* main_loop */
+    ios_main_loop_start,               /* main_loop_start (args == NULL) */
+    ios_main_loop_stop,                /* main_loop_stop  (args == NULL) */
     ios_get_endpoint_ids,              /* get_endpoint_ids */
     ios_create_stream,                 /* create_stream */
     ios_release_stream,                /* release_stream */
     ios_start,                         /* start */
     ios_stop,                          /* stop */
     ios_reset,                         /* reset */
-    ios_timer_loop,                    /* timer_loop */
     ios_get_render_buffer,             /* get_render_buffer */
     ios_release_render_buffer,         /* release_render_buffer */
     ios_get_capture_buffer,            /* get_capture_buffer */
@@ -2285,6 +2503,7 @@ const void *audio_null_ios_unix_call_funcs[] = {
     ios_midi_message,                  /* midi_in_message */
     ios_midi_notify_wait,              /* midi_notify_wait */
     ios_aux_message,                   /* aux_message */
+    ios_timer_loop,                    /* MADEIRA_UNIX_TIMER_LOOP (== funcs_count), Madeira only */
 };
 
 /* The MIDI/aux blocks carry pointers too, and a 32-bit mmdevapi builds them
@@ -2379,15 +2598,6 @@ static NTSTATUS ios_wow64_aux_message(void *args)
  * not in the window.
  */
 
-static NTSTATUS ios_wow64_main_loop(void *args)
-{
-    struct {
-        PTR32 event;
-    } *params32 = args;
-    struct main_loop_params params = { .event = IOS_WOW_HANDLE(params32->event) };
-    return ios_main_loop(&params);
-}
-
 static NTSTATUS ios_wow64_get_endpoint_ids(void *args)
 {
     struct {
@@ -2447,21 +2657,8 @@ static NTSTATUS ios_wow64_create_stream(void *args)
     return status;
 }
 
-static NTSTATUS ios_wow64_release_stream(void *args)
-{
-    struct {
-        stream_handle stream;
-        PTR32 timer_thread;
-        HRESULT result;
-    } *params32 = args;
-    struct release_stream_params params = {
-        .stream = params32->stream,
-        .timer_thread = IOS_WOW_HANDLE(params32->timer_thread),
-    };
-    NTSTATUS status = ios_release_stream(&params);
-    params32->result = params.result;
-    return status;
-}
+/* Wine 11.22: { stream, result } only, the same layout for both bitnesses. */
+#define ios_wow64_release_stream ios_release_stream
 
 static NTSTATUS ios_wow64_get_render_buffer(void *args)
 {
@@ -2793,14 +2990,14 @@ static NTSTATUS ios_wow64_get_prop_value(void *args)
 const void *audio_null_ios_unix_call_wow64_funcs[] = {
     ios_process_attach,                /* process_attach  (args == NULL) */
     ios_process_detach,                /* process_detach  (args == NULL) */
-    ios_wow64_main_loop,               /* main_loop */
+    ios_main_loop_start,               /* main_loop_start (args == NULL) */
+    ios_main_loop_stop,                /* main_loop_stop  (args == NULL) */
     ios_wow64_get_endpoint_ids,        /* get_endpoint_ids */
     ios_wow64_create_stream,           /* create_stream */
     ios_wow64_release_stream,          /* release_stream */
     ios_start,                         /* start           { stream, result } */
     ios_stop,                          /* stop            { stream, result } */
     ios_reset,                         /* reset           { stream, result } */
-    ios_timer_loop,                    /* timer_loop      { stream } */
     ios_wow64_get_render_buffer,       /* get_render_buffer */
     ios_release_render_buffer,         /* release_render_buffer (no pointers) */
     ios_wow64_get_capture_buffer,      /* get_capture_buffer */
@@ -2828,4 +3025,6 @@ const void *audio_null_ios_unix_call_wow64_funcs[] = {
     ios_wow64_midi_message,            /* midi_in_message */
     ios_wow64_midi_notify_wait,        /* midi_notify_wait */
     ios_wow64_aux_message,             /* aux_message */
+    ios_timer_loop,                    /* MADEIRA_UNIX_TIMER_LOOP (== funcs_count), Madeira only;
+                                        * { stream } is a UINT64, same layout for a 32-bit caller */
 };

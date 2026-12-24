@@ -1,0 +1,72 @@
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index d25f3f8ce..c9f135057 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -2658,6 +2658,22 @@ NTSTATUS ResetToConsistentState(EXCEPTION_RECORD* Exception, CONTEXT* GuestConte
+  * CodeInvalidationMutex), so external serialization isn't strictly
+  * required for its correctness. Drop the BEFORE/AFTER mutex entirely
+  * and just call into the tracker directly on AFTER. */
++/* MADEIRA [skip-reserve] rev=skip-reserve-1. Port of upstream FEX ba800514b (Ryan Houdek, MIT, Nov 16 2026,
++ * "wow64/arm64ec: Stop tracking reserve only allocations"): memory that is reserved but not committed cannot
++ * hold code, so the tracker is not told about it; the later commit is still notified.
++ * OFF unless env MADEIRA_FEX_SKIP_RESERVE = 1. Read once per process. */
++static bool SkipReserveOnly() {
++  static const bool On = [] {
++    const char* E = getenv("MADEIRA_FEX_SKIP_RESERVE");
++    const bool V = E && E[0] == '1' && E[1] == '\0';
++    if (V) {
++      LogMan::Msg::EFmt("[skip-reserve] rev=skip-reserve-1 xtajit64 on (MADEIRA_FEX_SKIP_RESERVE=1)");
++    }
++    return V;
++  }();
++  return On;
++}
++
+ void NotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot, BOOL After, NTSTATUS Status) {
+   if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !GetCPUArea().ThreadState()) {
+     return;
+@@ -2665,7 +2681,8 @@ void NotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot, BOOL
+ 
+   if (After) {
+     // MEM_RESET(_UNDO) ignores the passed permissions
+-    if (!Status && !(Type & (MEM_RESET | MEM_RESET_UNDO))) {
++    const bool ReserveOnly = (Type & (MEM_COMMIT | MEM_RESERVE)) == MEM_RESERVE; // MADEIRA [skip-reserve]
++    if (!Status && !(Type & (MEM_RESET | MEM_RESET_UNDO)) && !(ReserveOnly && SkipReserveOnly())) {
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), Prot);
+     }
+   }
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index b975c4196..f06acff12 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -2226,12 +2226,29 @@ void BTCpuNotifyMemoryDirty(void* Address, SIZE_T Size) {
+ // HOST: wine/dlls/wow64/virtual.c:158/198 `addr = guest_ptr32_in( base, *addr32 )` before the call
+ // and the value NtAllocateVirtualMemory(Ex) returned after it; the guest only sees it again through
+ // put_addr_in() at :177/:221. Cross-process: syscall.c:1593, entry->addr, the target's host address.
++/* MADEIRA [skip-reserve] rev=skip-reserve-1. Port of upstream FEX ba800514b (Ryan Houdek, MIT, Nov 16 2026,
++ * "wow64/arm64ec: Stop tracking reserve only allocations"): memory that is reserved but not committed cannot
++ * hold code, so the tracker is not told about it; the later commit is still notified.
++ * OFF unless env MADEIRA_FEX_SKIP_RESERVE = 1. Read once per process. */
++static bool SkipReserveOnly() {
++  static const bool On = [] {
++    const char* E = getenv("MADEIRA_FEX_SKIP_RESERVE");
++    const bool V = E && E[0] == '1' && E[1] == '\0';
++    if (V) {
++      LogMan::Msg::EFmt("[skip-reserve] rev=skip-reserve-1 wow64 on (MADEIRA_FEX_SKIP_RESERVE=1)");
++    }
++    return V;
++  }();
++  return On;
++}
++
+ void BTCpuNotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot, BOOL After, ULONG Status) {
+   if (!After) {
+     ThreadCreationMutex.lock();
+   } else {
+     // MEM_RESET(_UNDO) ignores the passed permissions
+-    if (!Status && !(Type & (MEM_RESET | MEM_RESET_UNDO))) {
++    const bool ReserveOnly = (Type & (MEM_COMMIT | MEM_RESERVE)) == MEM_RESERVE; // MADEIRA [skip-reserve]
++    if (!Status && !(Type & (MEM_RESET | MEM_RESET_UNDO)) && !(ReserveOnly && SkipReserveOnly())) {
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), Prot);
+     }
+     ThreadCreationMutex.unlock();

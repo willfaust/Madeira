@@ -1,0 +1,12 @@
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -655,7 +655,8 @@
+  * printed. Vertex and fragment work of a pass overlap on Apple GPUs, so their
+  * sum can be more than the pass's wall time. Command buffers that go through
+  * the remote path (wmtr) are not traced. Changes no rendering state. */
+-#define MADEIRA_PT_SLOTS 4096u
++/* pass-time-1b (0012): a counter sample buffer is at most 32768 B = 4096 samples = 1024 slots of 4. */
++#define MADEIRA_PT_SLOTS 1024u
+ #define MADEIRA_PT_TOP 64u
+ struct madeira_pt_meta {
+   uint8_t kind; /* 1 render, 2 compute */

@@ -1,0 +1,54 @@
+From: Madeira <madeira@localhost>
+Subject: [PATCH] wsi-metal: tell the app when a Vulkan frame is presented (fps-overlay-vulkan-presents)
+
+KosmicKrisp presents through Mesa's Metal WSI, which never passed a Madeira frame counter, so the FPS overlay,
+the session summary and AutoTest read 0 frames for d3d12 = vkd3d and vulkan = kosmickrisp games. The app's
+madeira_vk_frame_presented (WiniosGL.m, weak here) is called after each present. Off: env.MADEIRA_FPS_COUNT_VK = 0 in the app.
+---
+--- a/src/vulkan/wsi/wsi_common_metal_layer.m	2026-12-02 14:09:33.529359050 -0700
++++ b/src/vulkan/wsi/wsi_common_metal_layer.m	2026-12-02 14:09:33.544187450 -0700
+@@ -36,6 +36,28 @@
+ #endif
+ #include <TargetConditionals.h>
+ 
++/* Madeira (fps-overlay-vulkan-presents): the app counts a frame whenever one of
++ * its present paths runs. KosmicKrisp presents here, in Mesa, so nothing in the
++ * app saw these frames and the FPS readout, session summary and AutoTest read 0
++ * for every Vulkan-on-KosmicKrisp game (d3d12 = vkd3d, vulkan = kosmickrisp).
++ * madeira_vk_frame_presented is looked up in the app (this dylib links with
++ * -undefined dynamic_lookup) and is weak: if the app does not export it, or
++ * MADEIRA_FPS_COUNT_VK = 0 is set in the app, nothing is counted, as before. */
++#if TARGET_OS_IPHONE
++extern void madeira_vk_frame_presented(const void *layer) __attribute__((weak_import));
++static inline void
++madeira_count_present(id<CAMetalDrawable> drawable)
++{
++   if (madeira_vk_frame_presented)
++      madeira_vk_frame_presented((__bridge const void *)drawable.layer);
++}
++#else
++static inline void
++madeira_count_present(id<CAMetalDrawable> drawable)
++{
++}
++#endif
++
+ void
+ wsi_metal_layer_size(const CAMetalLayer *metal_layer,
+    uint32_t *width, uint32_t *height)
+@@ -404,6 +426,7 @@
+       [commandEncoder endEncoding];
+       [commandBuffer presentDrawable:drawable];
+       [commandBuffer commit];
++      madeira_count_present(drawable);
+ 
+       *drawable_ptr = nil;
+    }
+@@ -415,6 +438,7 @@
+    @autoreleasepool {
+       id<CAMetalDrawable> drawable = [(id<CAMetalDrawable>)*drawable_ptr autorelease];
+       [drawable present];
++      madeira_count_present(drawable);
+ 
+       *drawable_ptr = nil;
+    }

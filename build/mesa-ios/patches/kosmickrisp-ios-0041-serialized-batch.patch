@@ -1,0 +1,113 @@
+diff -ruN a/src/compiler/nir/nir_builder.c b/src/compiler/nir/nir_builder.c
+--- a/src/compiler/nir/nir_builder.c	2026-12-05 03:19:33.873257965 +0000
++++ b/src/compiler/nir/nir_builder.c	2026-12-05 03:19:33.936259758 +0000
+@@ -743,6 +743,31 @@
+    return nir_vec(b, comp, 4);
+ }
+ 
++/* MADEIRA kk-serialized-batch: per-thread batch state, see nir_builder.h. */
++static __thread unsigned madeira_ncs_batch_depth;
++static __thread bool madeira_ncs_batch_dirty;
++
++void
++nir_call_serialized_batch_begin(void)
++{
++   madeira_ncs_batch_depth++;
++}
++
++void
++nir_call_serialized_batch_end(nir_shader *shader)
++{
++   assert(madeira_ncs_batch_depth);
++   if (--madeira_ncs_batch_depth)
++      return;
++
++   if (madeira_ncs_batch_dirty) {
++      madeira_ncs_batch_dirty = false;
++      nir_foreach_function_impl(impl, shader) {
++         nir_index_ssa_defs(impl);
++      }
++   }
++}
++
+ nir_def *
+ nir_call_serialized(nir_builder *b, const uint32_t *serialized,
+                     size_t serialized_size_B, nir_def **args)
+@@ -764,7 +789,13 @@
+    nir_def *ret = nir_inline_function_impl(b, func->impl, args, NULL);
+ 
+    /* Indices & metadata are completely messed up now */
+-   nir_index_ssa_defs(b->impl);
++   /* MADEIRA kk-serialized-batch: inside a batch the full-function re-index
++    * is done once by nir_call_serialized_batch_end instead of after every
++    * call (it walks the whole function, so N calls cost N walks). */
++   if (madeira_ncs_batch_depth)
++      madeira_ncs_batch_dirty = true;
++   else
++      nir_index_ssa_defs(b->impl);
+    nir_progress(true, b->impl, nir_metadata_none);
+    ralloc_free(memctx);
+    return ret;
+diff -ruN a/src/compiler/nir/nir_builder.h b/src/compiler/nir/nir_builder.h
+--- a/src/compiler/nir/nir_builder.h	2026-12-05 03:19:33.873289874 +0000
++++ b/src/compiler/nir/nir_builder.h	2026-12-05 03:19:33.938285405 +0000
+@@ -2514,6 +2514,15 @@
+ nir_def *nir_call_serialized(nir_builder *build, const uint32_t *serialized,
+                              size_t serialized_size_B, nir_def **args);
+ 
++/* MADEIRA kk-serialized-batch: between begin and end, nir_call_serialized on
++ * this thread skips its per-call nir_index_ssa_defs; end re-indexes every
++ * function of the shader once if any call happened. Only wrap code that does
++ * not read nir_def::index or ssa_alloc in between (plain builder lowering).
++ * Nests; one shader per outermost batch.
++ */
++void nir_call_serialized_batch_begin(void);
++void nir_call_serialized_batch_end(nir_shader *shader);
++
+ #ifdef __cplusplus
+ } /* extern "C" */
+ #endif
+diff -ruN a/src/poly/nir/poly_nir_lower_tess.c b/src/poly/nir/poly_nir_lower_tess.c
+--- a/src/poly/nir/poly_nir_lower_tess.c	2026-12-05 03:19:50.913421553 +0000
++++ b/src/poly/nir/poly_nir_lower_tess.c	2026-12-05 03:19:50.928233904 +0000
+@@ -3,6 +3,10 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
+ #include "poly/cl/libpoly.h"
+ #include "poly/geometry.h"
+ #include "poly/nir/poly_nir.h"
+@@ -212,9 +216,28 @@
+ bool
+ poly_nir_lower_tcs(nir_shader *tcs, bool can_ignore_shader_out_barriers)
+ {
+-   return nir_shader_intrinsics_pass(
++   /* MADEIRA kk-serialized-batch: every libpoly helper used by lower_tcs goes
++    * through nir_call_serialized, which re-indexes the whole function after
++    * each call. Do that once after the pass instead. Default on,
++    * MADEIRA_KK_SERIALIZED_BATCH=0 is the off switch (old behaviour). */
++   static int batch = -1;
++   if (batch < 0) {
++      const char *e = getenv("MADEIRA_KK_SERIALIZED_BATCH");
++      batch = !(e && !strcmp(e, "0"));
++      fprintf(stderr, "[kk-serialized-batch] rev=1 %s\n", batch ? "on" : "off");
++   }
++
++   if (batch)
++      nir_call_serialized_batch_begin();
++
++   bool progress = nir_shader_intrinsics_pass(
+       tcs, lower_tcs, nir_metadata_control_flow,
+       (void *)(uintptr_t)can_ignore_shader_out_barriers);
++
++   if (batch)
++      nir_call_serialized_batch_end(tcs);
++
++   return progress;
+ }
+ 
+ static nir_def *

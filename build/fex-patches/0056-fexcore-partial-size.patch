@@ -1,0 +1,42 @@
+diff -ru a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp	2026-11-21 08:13:39.239807253 +0000
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp	2026-11-21 08:13:46.565850944 +0000
+@@ -14,6 +14,8 @@
+ 
+ #include <array>
+ #include <algorithm>
++#include <atomic>
++#include <cstdlib>
+ #include <cstring>
+ #include <FEXCore/Config/Config.h>
+ #include <FEXCore/Core/X86Enums.h>
+@@ -1124,6 +1126,29 @@
+     // A decode error can be caused by substituting zero for an inaccessible
+     // instruction byte, so the instruction fetch fault takes priority.
+     if (HitNonExecutableRange) {
++#ifdef FEX_IOS_HOST
++      /* madeira-bcd partial-size (env MADEIRA_FEX_PARTIAL_SIZE = 0 turns it off). Idea from FEX-Emu/FEX issue #6141
++       * ("[Overwatch]: hang ~2 min after launch", MIT; our own code): InstSize is only set when decoding finishes,
++       * so when the zero FEX substitutes for an unreadable byte makes the decoder bail out early, InstSize is still
++       * 0 although InstructionSize bytes WERE read from executable memory. That returned NOEXEC_INST, i.e. a fault
++       * at the readable instruction start, and a decrypt-on-fault handler (Blizzard's loader) sees nothing to
++       * unlock there and resumes into the same fault forever. Hardware reports the first unreadable byte: treat
++       * it as a partial decode of the bytes actually read. */
++      static int PartialSizeMode = -1;   /* plain int: word-sized global, matching the iOS relocation guards */
++      if (PartialSizeMode < 0) {
++        const char* Opt = getenv("MADEIRA_FEX_PARTIAL_SIZE");
++        PartialSizeMode = (Opt && Opt[0] == '0') ? 0 : 1;
++      }
++      if (PartialSizeMode && !DecodeInst->InstSize && InstructionSize > 0 && InstructionSize < MAX_INST_SIZE) {
++        DecodeInst->InstSize = InstructionSize;
++        static std::atomic<uint32_t> PartialSizeCount {0};
++        const uint32_t N = PartialSizeCount.fetch_add(1, std::memory_order_relaxed) + 1;
++        if (N <= 16) {
++          LogMan::Msg::EFmt("[partial-size] #{} pc {:#x}: decode stopped after {} readable bytes -> partial fault at {:#x} "
++                            "rev=partial-size", N, PC, InstructionSize, PC + InstructionSize);
++        }
++      }
++#endif
+       return DecodeInst->InstSize ? DecodedBlockStatus::PARTIAL_DECODE_INST : DecodedBlockStatus::NOEXEC_INST;
+     }
+ 

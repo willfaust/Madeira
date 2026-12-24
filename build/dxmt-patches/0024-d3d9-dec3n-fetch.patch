@@ -1,0 +1,77 @@
+diff --git a/src/airconv/air_operations.cpp b/src/airconv/air_operations.cpp
+index 7af90ce..3e4e74d 100644
+--- a/src/airconv/air_operations.cpp
++++ b/src/airconv/air_operations.cpp
+@@ -1,4 +1,5 @@
+ #include "air_operations.hpp"
++#include <cstdlib>
+ 
+ namespace dxmt::air {
+ 
+@@ -219,6 +220,52 @@ AIRBuilderResult unpack_fvec4_from_addr(
+   co_return ret;
+ };
+ 
++/* d3d9-dec3n-fetch (Dec 21 2026): Direct3D 9's DEC3N (10-10-10-2 signed normalized,
++ * expanding to (x/511, y/511, z/511, 1)) arrives here as Metal's Int1010102Normalized
++ * (d3d9_device.cpp), and UDEC3 (10-10-10-2 unsigned, NOT normalized, (x, y, z, 1)) as the
++ * dxmt-private DXSO_ATTR_FORMAT_UDEC3. Metal has no unpack builtin for either, so
++ * unpack_fvec4_from_addr stopped on assert(0 && "unused") (TrackMania Nations Forever, 221
++ * iPhone17,2: "Assertion failed: (0 && 'unused'), function unpack_fvec4_from_addr, file
++ * air_operations.cpp, line 172.") and UDEC3 fell through to assert(value). Both are now
++ * shifted out of the raw 32-bit word in the shader. DXMT_D3D9_DEC3N_FETCH=1: this path (off by default; on in TrackMania Nations Forever's own config). */
++static bool dec3n_fetch_on() {
++  static int on = -1;
++  if (on < 0) {
++    const char *e = getenv("DXMT_D3D9_DEC3N_FETCH");
++    on = (e && e[0] == '1');
++  }
++  return on;
++}
++
++AIRBuilderResult unpack_1010102_xyz1(pvalue base_addr, pvalue byte_offset, bool is_signed) {
++  auto ctx = co_yield get_context();
++  auto &types = ctx.types;
++  auto &builder = ctx.builder;
++
++  pvalue word = co_yield load_from_device_buffer(types._int, base_addr, byte_offset, 0, 4);
++  pvalue out = llvm::PoisonValue::get(types._float4);
++  for (int lane = 0; lane < 3; lane++) {
++    pvalue v;
++    if (is_signed) {
++      /* bring the lane's 10 bits to the top, then arithmetic-shift back: sign-extended */
++      v = builder.CreateShl(word, builder.getInt32(22 - 10 * lane));
++      v = builder.CreateAShr(v, builder.getInt32(22));
++      v = builder.CreateSIToFP(v, types._float);
++      v = builder.CreateFMul(v, co_yield get_float(1.0f / 511.0f));
++      /* -512 maps to -1 too (D3D clamps the extra negative value) */
++      pvalue m1 = co_yield get_float(-1.0f);
++      v = builder.CreateSelect(builder.CreateFCmpOLT(v, m1), m1, v);
++    } else {
++      v = builder.CreateLShr(word, builder.getInt32(10 * lane));
++      v = builder.CreateAnd(v, builder.getInt32(0x3ff));
++      v = builder.CreateUIToFP(v, types._float);
++    }
++    out = builder.CreateInsertElement(out, v, (int)lane);
++  }
++  out = builder.CreateInsertElement(out, co_yield get_float(1.0f), (int)3);
++  co_return out;
++}
++
+ AIRBuilderResult pull_vec4_from_addr_checked(
+   MTLAttributeFormat format, pvalue base_addr, pvalue byte_offset
+ ) {
+@@ -228,6 +275,13 @@ AIRBuilderResult pull_vec4_from_addr_checked(
+ 
+   pvalue value = nullptr;
+ 
++  if (dec3n_fetch_on()) {
++    if (format == MTLAttributeFormat::Int1010102Normalized)
++      co_return co_yield unpack_1010102_xyz1(base_addr, byte_offset, true);
++    if ((uint32_t)format == 0x1000u /* DXSO_ATTR_FORMAT_UDEC3, airconv_public.h */)
++      co_return co_yield unpack_1010102_xyz1(base_addr, byte_offset, false);
++  }
++
+   switch (format) {
+   case MTLAttributeFormat::Char:
+     value = co_yield load_from_device_buffer(

@@ -2,7 +2,7 @@
 # Generate gnutls_symtab_ios.c — the static name->address table backing
 # ios_gnutls_dlsym (see ios_gnutls_shim.h).
 #
-# Symbol set = every name Wine's three GnuTLS unixlibs resolve at
+# Symbol set = every name Wine's two GnuTLS unixlibs resolve at
 # runtime (LOAD_FUNCPTR/LOAD_FUNCPTR_OPT macros + direct quoted dlsym
 # calls), intersected with what libgnutls.a actually defines. Optional
 # symbols missing from our GnuTLS build simply don't get an entry;
@@ -39,11 +39,16 @@ fi
 echo "  gnutls symtab: using $GNUTLS_LIB"
 OUT="$BUILD_DIR/gnutls_symtab_ios.c"
 
+# ml-erE366: Wine 11.22 removed dlls/bcrypt/gnutls.c (bcrypt is SymCrypt, PE only),
+# so it is no longer listed. A missing source now stops the run: set -e alone does
+# not catch grep's error inside the pipelines below, and the table would shrink.
 SOURCES=(
-    "$WINE_SRC/dlls/bcrypt/gnutls.c"
     "$WINE_SRC/dlls/secur32/schannel_gnutls.c"
     "$WINE_SRC/dlls/crypt32/unixlib.c"
 )
+for src in "${SOURCES[@]}"; do
+    [ -f "$src" ] || { echo "ERROR: gnutls symtab source missing: $src" >&2; exit 1; }
+done
 
 # 1. Names Wine wants: LOAD_FUNCPTR(name) / LOAD_FUNCPTR_OPT(name) /
 #    dlsym(handle, "name")

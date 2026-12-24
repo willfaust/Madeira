@@ -1,0 +1,316 @@
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index 11d10ff..f953d75 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -644,6 +644,280 @@ static void madeira_gpu_meter_attach(id<MTLCommandBuffer> cmdbuf) {
+   }];
+ }
+ 
++/* madeira pass-time trace (rev=pass-time-1). Off unless the game's config sets
++ * env.MADEIRA_PASS_TIME_TRACE = 1. A.A.U. Black Site spends 35-44 ms of GPU
++ * time a frame ([gpu-perf], Dec 12 log) and no line says which passes, or
++ * whether vertex or pixel work, take it. With the switch on, every render pass
++ * gets four GPU timestamps (vertex start/end, fragment start/end) and every
++ * compute pass two, through a Metal counter sample buffer at stage
++ * boundaries. When a command buffer completes its samples are read back and
++ * summed; about every 3 s one summary line and the 8 costliest pass shapes are
++ * printed. Vertex and fragment work of a pass overlap on Apple GPUs, so their
++ * sum can be more than the pass's wall time. Command buffers that go through
++ * the remote path (wmtr) are not traced. Changes no rendering state. */
++#define MADEIRA_PT_SLOTS 4096u
++#define MADEIRA_PT_TOP 64u
++struct madeira_pt_meta {
++  uint8_t kind; /* 1 render, 2 compute */
++  uint8_t ncolor;
++  uint8_t depth;
++  uint8_t c0_load, c0_store, d_load, d_store, pad;
++  uint32_t w, h;
++  uint32_t c0_fmt, d_fmt;
++};
++struct madeira_pt_agg {
++  struct madeira_pt_meta m;
++  uint32_t n;
++  uint64_t vtx, frag; /* GPU ticks */
++};
++static struct madeira_pt_meta g_pt_meta[MADEIRA_PT_SLOTS];
++static struct madeira_pt_agg g_pt_top[MADEIRA_PT_TOP];
++static id<MTLCounterSampleBuffer> g_pt_samples;
++static id<MTLDevice> g_pt_device;
++static os_unfair_lock g_pt_lock = OS_UNFAIR_LOCK_INIT;     /* slots */
++static os_unfair_lock g_pt_agg_lock = OS_UNFAIR_LOCK_INIT; /* sums */
++static uint32_t g_pt_next;
++static _Atomic int g_pt_state = -1; /* -1 not decided, 0 off, 1 on */
++static char g_pt_key;
++static uint32_t g_pt_render_n, g_pt_compute_n, g_pt_unsampled, g_pt_other_n;
++static uint64_t g_pt_vtx, g_pt_frag, g_pt_comp, g_pt_other_ticks;
++static uint64_t g_pt_win_mach;
++static MTLTimestamp g_pt_win_gpu;
++
++static uint64_t madeira_pt_mach_ns(uint64_t t) {
++  static mach_timebase_info_data_t tb;
++  if (!tb.denom) mach_timebase_info(&tb);
++  return t * tb.numer / tb.denom;
++}
++
++static int madeira_pt_on(id<MTLDevice> dev) {
++  int st = atomic_load_explicit(&g_pt_state, memory_order_acquire);
++  if (st >= 0) return st;
++  os_unfair_lock_lock(&g_pt_lock);
++  st = atomic_load_explicit(&g_pt_state, memory_order_relaxed);
++  if (st < 0) {
++    const char *e = getenv("MADEIRA_PASS_TIME_TRACE");
++    st = 0;
++    if (e && *e && strcmp(e, "0") != 0 && dev && !wmtr_enabled()) {
++      if (![dev supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) {
++        fprintf(stderr, "[pass-time] rev=pass-time-1 this GPU cannot take timestamps at stage boundaries; trace off\n");
++      } else {
++        id<MTLCounterSet> timestamps = nil;
++        for (id<MTLCounterSet> set in dev.counterSets)
++          if ([set.name isEqualToString:MTLCommonCounterSetTimestamp]) timestamps = set;
++        if (!timestamps) {
++          fprintf(stderr, "[pass-time] rev=pass-time-1 no timestamp counter set; trace off\n");
++        } else {
++          MTLCounterSampleBufferDescriptor *d = [[MTLCounterSampleBufferDescriptor alloc] init];
++          d.counterSet = timestamps;
++          d.storageMode = MTLStorageModeShared;
++          d.sampleCount = MADEIRA_PT_SLOTS * 4;
++          NSError *err = nil;
++          g_pt_samples = [dev newCounterSampleBufferWithDescriptor:d error:&err];
++          [d release];
++          if (g_pt_samples) {
++            MTLTimestamp cpu;
++            g_pt_device = [dev retain];
++            [dev sampleTimestamps:&cpu gpuTimestamp:&g_pt_win_gpu];
++            g_pt_win_mach = mach_absolute_time();
++            st = 1;
++            fprintf(stderr, "[pass-time] rev=pass-time-1 on: GPU time per render and compute pass, a summary about every 3 s "
++                            "(env.MADEIRA_PASS_TIME_TRACE = 0 turns it off)\n");
++          } else {
++            fprintf(stderr, "[pass-time] rev=pass-time-1 could not make a counter sample buffer (%s); trace off\n",
++                    err ? err.localizedDescription.UTF8String : "no error given");
++          }
++        }
++      }
++    }
++    atomic_store_explicit(&g_pt_state, st, memory_order_release);
++  }
++  os_unfair_lock_unlock(&g_pt_lock);
++  return st;
++}
++
++/* Reserve a slot (4 samples) and remember it on the command buffer. */
++static uint32_t madeira_pt_slot(id<MTLCommandBuffer> cb, const struct madeira_pt_meta *meta) {
++  os_unfair_lock_lock(&g_pt_lock);
++  uint32_t slot = g_pt_next++ % MADEIRA_PT_SLOTS;
++  g_pt_meta[slot] = *meta;
++  os_unfair_lock_unlock(&g_pt_lock);
++  NSMutableData *slots = objc_getAssociatedObject(cb, &g_pt_key);
++  if (!slots) {
++    slots = [[NSMutableData alloc] init];
++    objc_setAssociatedObject(cb, &g_pt_key, slots, OBJC_ASSOCIATION_RETAIN);
++    [slots release];
++  }
++  [slots appendBytes:&slot length:sizeof slot];
++  return slot;
++}
++
++static void madeira_pt_attach_render(id<MTLCommandBuffer> cb, MTLRenderPassDescriptor *descriptor,
++                                     const struct WMTRenderPassInfo *info) {
++  if (!madeira_pt_on(cb.device)) return;
++  struct madeira_pt_meta m;
++  memset(&m, 0, sizeof m);
++  m.kind = 1;
++  m.c0_load = m.c0_store = m.d_load = m.d_store = 255;
++  for (unsigned i = 0; i < 8; i++) {
++    if (!info->colors[i].texture) continue;
++    if (!m.ncolor) {
++      id<MTLTexture> t = (id<MTLTexture>)info->colors[i].texture;
++      m.c0_fmt = (uint32_t)t.pixelFormat;
++      m.w = (uint32_t)(t.width >> info->colors[i].level);
++      m.h = (uint32_t)(t.height >> info->colors[i].level);
++      m.c0_load = info->colors[i].load_action;
++      m.c0_store = info->colors[i].store_action;
++    }
++    m.ncolor++;
++  }
++  if (info->depth.texture) {
++    id<MTLTexture> t = (id<MTLTexture>)info->depth.texture;
++    m.depth = 1;
++    m.d_fmt = (uint32_t)t.pixelFormat;
++    m.d_load = info->depth.load_action;
++    m.d_store = info->depth.store_action;
++    if (!m.w) {
++      m.w = (uint32_t)(t.width >> info->depth.level);
++      m.h = (uint32_t)(t.height >> info->depth.level);
++    }
++  }
++  if (!m.w) { m.w = info->render_target_width; m.h = info->render_target_height; }
++  uint32_t slot = madeira_pt_slot(cb, &m);
++  MTLRenderPassSampleBufferAttachmentDescriptor *a = descriptor.sampleBufferAttachments[0];
++  a.sampleBuffer = g_pt_samples;
++  a.startOfVertexSampleIndex = slot * 4;
++  a.endOfVertexSampleIndex = slot * 4 + 1;
++  a.startOfFragmentSampleIndex = slot * 4 + 2;
++  a.endOfFragmentSampleIndex = slot * 4 + 3;
++}
++
++/* Returns a compute encoder with timestamps, or nil when the trace is off. */
++static id<MTLComputeCommandEncoder> madeira_pt_compute_encoder(id<MTLCommandBuffer> cb, MTLDispatchType type) {
++  if (!madeira_pt_on(cb.device)) return nil;
++  struct madeira_pt_meta m;
++  memset(&m, 0, sizeof m);
++  m.kind = 2;
++  m.c0_load = m.c0_store = m.d_load = m.d_store = 255;
++  uint32_t slot = madeira_pt_slot(cb, &m);
++  MTLComputePassDescriptor *d = [[MTLComputePassDescriptor alloc] init];
++  d.dispatchType = type;
++  MTLComputePassSampleBufferAttachmentDescriptor *a = d.sampleBufferAttachments[0];
++  a.sampleBuffer = g_pt_samples;
++  a.startOfEncoderSampleIndex = slot * 4;
++  a.endOfEncoderSampleIndex = slot * 4 + 1;
++  id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDescriptor:d];
++  [d release];
++  return enc;
++}
++
++static int madeira_pt_ts_ok(MTLTimestamp a, MTLTimestamp b) {
++  return a && b && a != MTLCounterErrorValue && b != MTLCounterErrorValue && b >= a;
++}
++
++static const char *madeira_pt_act(uint8_t v, int store) {
++  if (v == 255) return "-";
++  if (store) return v == 0 ? "dontcare" : v == 1 ? "store" : v == 2 ? "resolve" : "other";
++  return v == 0 ? "dontcare" : v == 1 ? "load" : v == 2 ? "clear" : "other";
++}
++
++static int madeira_pt_cmp(const void *a, const void *b) {
++  const struct madeira_pt_agg *x = a, *y = b;
++  uint64_t tx = x->vtx + x->frag, ty = y->vtx + y->frag;
++  return tx < ty ? 1 : tx > ty ? -1 : 0;
++}
++
++/* Called with g_pt_agg_lock held. */
++static void madeira_pt_report_locked(void) {
++  uint64_t now = mach_absolute_time();
++  uint64_t wall_ns = madeira_pt_mach_ns(now - g_pt_win_mach);
++  if (wall_ns < 3000000000ull) return;
++  MTLTimestamp cpu, gpu;
++  [g_pt_device sampleTimestamps:&cpu gpuTimestamp:&gpu];
++  double ns_per_tick = (gpu > g_pt_win_gpu) ? (double)wall_ns / (double)(gpu - g_pt_win_gpu) : 1.0;
++  double secs = wall_ns / 1e9;
++  double ms_s = ns_per_tick / 1e6 / secs; /* ticks -> ms per second */
++  fprintf(stderr,
++          "[pass-time] rev=pass-time-1 %.1f s: render passes %.0f/s, vertex %.1f ms/s, fragment %.1f ms/s | compute passes "
++          "%.0f/s, %.1f ms/s | unsampled %u, shapes not listed %u (%.1f ms/s) | 1 GPU tick = %.3f ns\n",
++          secs, g_pt_render_n / secs, g_pt_vtx * ms_s, g_pt_frag * ms_s, g_pt_compute_n / secs, g_pt_comp * ms_s,
++          g_pt_unsampled, g_pt_other_n, g_pt_other_ticks * ms_s, ns_per_tick);
++  qsort(g_pt_top, MADEIRA_PT_TOP, sizeof g_pt_top[0], madeira_pt_cmp);
++  for (unsigned i = 0; i < 8 && g_pt_top[i].n; i++) {
++    const struct madeira_pt_agg *t = &g_pt_top[i];
++    double per = ns_per_tick / 1e6 / t->n;
++    if (t->m.kind == 2) {
++      fprintf(stderr, "[pass-time] top %u) compute: %.0f/s, %.3f ms per pass, %.1f ms/s\n", i + 1, t->n / secs,
++              t->vtx * per, (t->vtx + t->frag) * ms_s);
++      continue;
++    }
++    fprintf(stderr,
++            "[pass-time] top %u) render %ux%u, %u colour (fmt %u, load %s, store %s), depth %s (fmt %u, load %s, store %s): "
++            "%.0f/s, vertex %.3f ms + fragment %.3f ms per pass, %.1f ms/s\n",
++            i + 1, t->m.w, t->m.h, t->m.ncolor, t->m.c0_fmt, madeira_pt_act(t->m.c0_load, 0),
++            madeira_pt_act(t->m.c0_store, 1), t->m.depth ? "yes" : "no", t->m.d_fmt, madeira_pt_act(t->m.d_load, 0),
++            madeira_pt_act(t->m.d_store, 1), t->n / secs, t->vtx * per, t->frag * per, (t->vtx + t->frag) * ms_s);
++  }
++  memset(g_pt_top, 0, sizeof g_pt_top);
++  g_pt_render_n = g_pt_compute_n = g_pt_unsampled = g_pt_other_n = 0;
++  g_pt_vtx = g_pt_frag = g_pt_comp = g_pt_other_ticks = 0;
++  g_pt_win_mach = now;
++  g_pt_win_gpu = gpu;
++}
++
++static void madeira_pt_add_locked(const struct madeira_pt_meta *m, uint64_t vtx, uint64_t frag) {
++  for (unsigned i = 0; i < MADEIRA_PT_TOP; i++) {
++    struct madeira_pt_agg *t = &g_pt_top[i];
++    if (t->n && memcmp(&t->m, m, sizeof *m)) continue;
++    if (!t->n) t->m = *m;
++    t->n++;
++    t->vtx += vtx;
++    t->frag += frag;
++    return;
++  }
++  g_pt_other_n++;
++  g_pt_other_ticks += vtx + frag;
++}
++
++static void madeira_pt_commit(id<MTLCommandBuffer> cb) {
++  if (atomic_load_explicit(&g_pt_state, memory_order_acquire) != 1) return;
++  NSMutableData *slots = objc_getAssociatedObject(cb, &g_pt_key);
++  if (!slots || !slots.length) return;
++  NSData *copy = [slots copy];
++  objc_setAssociatedObject(cb, &g_pt_key, nil, OBJC_ASSOCIATION_RETAIN);
++  [cb addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
++    (void)buffer;
++    const uint32_t *ids = copy.bytes;
++    size_t count = copy.length / sizeof(uint32_t);
++    os_unfair_lock_lock(&g_pt_agg_lock);
++    for (size_t i = 0; i < count; i++) {
++      uint32_t slot = ids[i];
++      struct madeira_pt_meta m = g_pt_meta[slot];
++      NSData *res = [g_pt_samples resolveCounterRange:NSMakeRange(slot * 4, m.kind == 2 ? 2 : 4)];
++      if (!res || res.length < (m.kind == 2 ? 2 : 4) * sizeof(MTLCounterResultTimestamp)) { g_pt_unsampled++; continue; }
++      const MTLCounterResultTimestamp *ts = res.bytes;
++      if (m.kind == 2) {
++        if (!madeira_pt_ts_ok(ts[0].timestamp, ts[1].timestamp)) { g_pt_unsampled++; continue; }
++        uint64_t c = ts[1].timestamp - ts[0].timestamp;
++        g_pt_compute_n++;
++        g_pt_comp += c;
++        madeira_pt_add_locked(&m, c, 0);
++        continue;
++      }
++      uint64_t v = madeira_pt_ts_ok(ts[0].timestamp, ts[1].timestamp) ? ts[1].timestamp - ts[0].timestamp : 0;
++      uint64_t f = madeira_pt_ts_ok(ts[2].timestamp, ts[3].timestamp) ? ts[3].timestamp - ts[2].timestamp : 0;
++      if (!v && !f) { g_pt_unsampled++; continue; }
++      g_pt_render_n++;
++      g_pt_vtx += v;
++      g_pt_frag += f;
++      madeira_pt_add_locked(&m, v, f);
++    }
++    madeira_pt_report_locked();
++    os_unfair_lock_unlock(&g_pt_agg_lock);
++  }];
++  [copy release];
++}
++
+ static NTSTATUS
+ _MTLCommandBuffer_commit(void *obj) {
+   struct unixcall_generic_obj_noret *params = obj;
+@@ -668,6 +942,7 @@ _MTLCommandBuffer_commit(void *obj) {
+   }
+   if (atomic_load_explicit(&g_madeira_gpu_meter, memory_order_relaxed))
+     madeira_gpu_meter_attach((id<MTLCommandBuffer>)params->handle);
++  madeira_pt_commit((id<MTLCommandBuffer>)params->handle); /* pass-time-1: no-op unless MADEIRA_PASS_TIME_TRACE */
+   [(id<MTLCommandBuffer>)params->handle commit];
+   return STATUS_SUCCESS;
+ }
+@@ -1996,8 +2271,12 @@ _MTLCommandBuffer_computeCommandEncoder(void *obj) {
+     if (!params->ret) fprintf(stderr, "[wmt-remote] host refused a compute encoder\n");
+     return STATUS_SUCCESS;
+   }
+-  params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle
+-      computeCommandEncoderWithDispatchType:params->arg ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
++  /* pass-time-1: with MADEIRA_PASS_TIME_TRACE the encoder carries timestamps */
++  params->ret = (obj_handle_t)madeira_pt_compute_encoder((id<MTLCommandBuffer>)params->handle,
++      params->arg ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial);
++  if (!params->ret)
++    params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle
++        computeCommandEncoderWithDispatchType:params->arg ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
+   if (params->ret && madeira_frame_hooks_on()) ios_frame_pass(2, 0, 0, 0);
+   return STATUS_SUCCESS;
+ }
+@@ -2102,6 +2381,7 @@ _MTLCommandBuffer_renderCommandEncoder(void *obj) {
+     descriptor.tileHeight = info->tile_height;
+   }
+ 
++  madeira_pt_attach_render((id<MTLCommandBuffer>)params->handle, descriptor, info); /* pass-time-1: no-op unless MADEIRA_PASS_TIME_TRACE */
+   params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle renderCommandEncoderWithDescriptor:descriptor];
+ 
+   /* Count realized native passes, including clears and the final present.

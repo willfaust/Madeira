@@ -1,0 +1,141 @@
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index f40f078..a59e769 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -384,6 +384,13 @@ wsi_DestroySurfaceKHR(VkInstance _instance,
+    }
+ #endif
+ 
++#ifdef VK_USE_PLATFORM_METAL_EXT
++   if (surface->platform == VK_ICD_WSI_PLATFORM_METAL) {
++      wsi_metal_surface_destroy(surface, _instance, pAllocator);
++      return;
++   }
++#endif
++
+    vk_free2(&instance->alloc, pAllocator, surface);
+ }
+ 
+diff --git a/src/vulkan/wsi/wsi_common_metal.c b/src/vulkan/wsi/wsi_common_metal.c
+index aacd90a..ade6ed2 100644
+--- a/src/vulkan/wsi/wsi_common_metal.c
++++ b/src/vulkan/wsi/wsi_common_metal.c
+@@ -20,6 +20,7 @@
+ 
+ #include <assert.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <stdatomic.h>
+ 
+ /* Bounded tracing of presents: what reaches the screen and what waits for
+@@ -1136,6 +1137,24 @@ wsi_metal_finish_wsi(struct wsi_device *wsi_device,
+    vk_free(alloc, wsi);
+ }
+ 
++/* [kk-metal-layer-uaf] Mesa MR 45767: Vulkan does not require the app to
++ * keep the CAMetalLayer alive while the surface exists; without a retain the
++ * WSI can use a freed layer. MADEIRA_KK_METAL_LAYER_UAF=1 retains it at
++ * surface creation and releases it at surface destruction. Read once per
++ * process, so create and destroy always agree. Default off = stock. */
++static bool
++wsi_metal_layer_uaf_on(void)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("MADEIRA_KK_METAL_LAYER_UAF");
++      on = e && e[0] == '1' && !e[1];
++      if (on)
++         fprintf(stderr, "[kk-metal-layer-uaf] on\n");
++   }
++   return on;
++}
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ wsi_CreateMetalSurfaceEXT(
+    VkInstance _instance,
+@@ -1152,7 +1171,11 @@ wsi_CreateMetalSurfaceEXT(
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
+    surface->base.platform = VK_ICD_WSI_PLATFORM_METAL;
+-   surface->pLayer = pCreateInfo->pLayer;
++   /* [kk-metal-layer-uaf] MR 45767: keep the CAMetalLayer alive for the
++    * surface's lifetime; released in wsi_metal_surface_destroy(). */
++   surface->pLayer = wsi_metal_layer_uaf_on()
++      ? wsi_metal_retain_nsobj((CAMetalLayer *)pCreateInfo->pLayer)
++      : pCreateInfo->pLayer;
+    assert(surface->pLayer);
+ 
+    *pSurface = VkIcdSurfaceBase_to_handle(&surface->base);
+@@ -1234,3 +1257,14 @@ wsi_metal_configure_image(const struct wsi_swapchain *chain,
+ 
+    return VK_SUCCESS;
+ }
++
++void
++wsi_metal_surface_destroy(VkIcdSurfaceBase *icd_surface, VkInstance _instance,
++                          const VkAllocationCallbacks *pAllocator)
++{
++   VK_FROM_HANDLE(vk_instance, instance, _instance);
++   VkIcdSurfaceMetal *surface = container_of(icd_surface, VkIcdSurfaceMetal, base);
++   if (wsi_metal_layer_uaf_on())
++      wsi_metal_release_nsobj((CAMetalLayer *)surface->pLayer);
++   vk_free2(&instance->alloc, pAllocator, icd_surface);
++}
+diff --git a/src/vulkan/wsi/wsi_common_metal_layer.h b/src/vulkan/wsi/wsi_common_metal_layer.h
+index 35364ea..e09909c 100644
+--- a/src/vulkan/wsi/wsi_common_metal_layer.h
++++ b/src/vulkan/wsi/wsi_common_metal_layer.h
+@@ -43,6 +43,12 @@ wsi_metal_layer_acquire_drawable(const CAMetalLayer *metal_layer);
+ void
+ wsi_metal_release_drawable(CAMetalDrawable *drawable_ptr);
+ 
++void *
++wsi_metal_retain_nsobj(void *nsobj);
++
++void
++wsi_metal_release_nsobj(void *nsobj);
++
+ void
+ wsi_metal_layer_add_presented_handler(CAMetalDrawable *drawable_ptr,
+                                       void (*presented_handler)(void *, uint64_t),
+diff --git a/src/vulkan/wsi/wsi_common_metal_layer.m b/src/vulkan/wsi/wsi_common_metal_layer.m
+index 6a64afa..fdda5b4 100644
+--- a/src/vulkan/wsi/wsi_common_metal_layer.m
++++ b/src/vulkan/wsi/wsi_common_metal_layer.m
+@@ -333,6 +333,21 @@ wsi_metal_release_drawable(CAMetalDrawable *drawable_ptr)
+    [(id<CAMetalDrawable>)drawable_ptr release];
+ }
+ 
++/* [kk-metal-layer-uaf] Mesa MR 45767 */
++void *
++wsi_metal_retain_nsobj(void *nsobj)
++{
++   NSObject *obj = (NSObject *)nsobj;
++   return [obj retain];
++}
++
++void
++wsi_metal_release_nsobj(void *nsobj)
++{
++   NSObject *obj = (NSObject *)nsobj;
++   [obj release];
++}
++
+ void
+ wsi_metal_layer_add_presented_handler(CAMetalDrawable *drawable_ptr,
+                                       void (*presented_handler)(void *, uint64_t),
+diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
+index 3d2cd7d..4a91632 100644
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -356,6 +356,10 @@ void
+ wsi_win32_surface_destroy(VkIcdSurfaceBase *icd_surface, VkInstance _instance,
+                           const VkAllocationCallbacks *pAllocator);
+ 
++void
++wsi_metal_surface_destroy(VkIcdSurfaceBase *icd_surface, VkInstance _instance,
++                          const VkAllocationCallbacks *pAllocator);
++
+ VkResult
+ wsi_swapchain_init(const struct wsi_device *wsi,
+                    struct wsi_swapchain *chain,

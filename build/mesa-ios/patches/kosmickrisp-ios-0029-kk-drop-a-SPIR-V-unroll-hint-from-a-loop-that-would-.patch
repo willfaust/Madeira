@@ -1,0 +1,141 @@
+From 6dfac91c22b2ce3774abc34efa6baecea0dc056f Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Sat, 28 Nov 2026 04:51:22 +0000
+Subject: [PATCH] kk: drop a SPIR-V unroll hint from a loop that would unroll
+ too large
+
+A SPIR-V unroll hint makes nir_opt_loop_unroll unroll a loop whatever its
+size. Above KK_UNROLL_HINT_COST_LIMIT (NIR cost times trip count) the hint is
+dropped and Metal's compiler gets a loop, so MTLCompilerService on iOS is not
+killed at its memory limit. MESA_KK_DEBUG=unroll_hints keeps every hint and
+keys the compiled shaders apart.
+
+Ported by hand from Playport patches/mesa/0060 (the original applied with
+fuzz 3 and put its hunks in the wrong places). Playport's evidence is RDR2.
+---
+ src/kosmickrisp/vulkan/kk_debug.c  |  1 +
+ src/kosmickrisp/vulkan/kk_debug.h  |  3 ++
+ src/kosmickrisp/vulkan/kk_shader.c | 67 ++++++++++++++++++++++++++++++
+ 3 files changed, 71 insertions(+)
+
+diff --git a/src/kosmickrisp/vulkan/kk_debug.c b/src/kosmickrisp/vulkan/kk_debug.c
+index 1805d66..e5094b7 100644
+--- a/src/kosmickrisp/vulkan/kk_debug.c
++++ b/src/kosmickrisp/vulkan/kk_debug.c
+@@ -11,6 +11,7 @@ const struct debug_named_value debug_flags[] = {
+    {"nir", KK_DEBUG_NIR},
+    {"msl", KK_DEBUG_MSL},
+    {"force_robustness", KK_DEBUG_FORCE_ROBUSTNESS},
++   {"unroll_hints", KK_DEBUG_UNROLL_HINTS},
+    {NULL, 0},
+ };
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_debug.h b/src/kosmickrisp/vulkan/kk_debug.h
+index f454804..06b730b 100644
+--- a/src/kosmickrisp/vulkan/kk_debug.h
++++ b/src/kosmickrisp/vulkan/kk_debug.h
+@@ -12,6 +12,9 @@ enum kk_debug {
+    KK_DEBUG_MSL = 1ull << 1,
+    /* Forces robustness for all shaders */
+    KK_DEBUG_FORCE_ROBUSTNESS = 1ull << 2,
++   /* Unroll every loop with a SPIR-V unroll hint, as upstream does, however
++    * large it grows (kk_drop_costly_unroll_hints) */
++   KK_DEBUG_UNROLL_HINTS = 1ull << 3,
+ };
+ 
+ extern enum kk_debug kk_mesa_debug_flags;
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 56980e1..4abb20f 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -348,6 +348,11 @@ kk_hash_graphics_state(struct vk_physical_device *device,
+    enum kk_feature_key feature_key = kk_make_feature_key(enabled_features);
+    _mesa_blake3_update(&blake3_ctx, &feature_key, sizeof(feature_key));
+ 
++   if (KK_DEBUG(UNROLL_HINTS)) {
++      const char unroll_hints[] = "kk-debug-unroll-hints";
++      _mesa_blake3_update(&blake3_ctx, unroll_hints, sizeof(unroll_hints));
++   }
++
+    _mesa_blake3_final(&blake3_ctx, blake3_out);
+ }
+ 
+@@ -1279,6 +1284,67 @@ kk_compile_nir_shader(struct kk_device *dev, nir_shader *nir,
+    return VK_SUCCESS;
+ }
+ 
++/* A SPIR-V unroll hint (LoopControl Unroll, HLSL's [unroll]) makes
++ * nir_opt_loop_unroll unroll a loop whatever its size. A loop whose trip count
++ * has a bound but which may break earlier unrolls into one if nested in the
++ * last for each iteration: Red Dead Redemption 2's 64-iteration lighting loops
++ * became fragment shaders of 6 MB of MSL that MTLCompilerService on iOS could
++ * not compile under its 150 MB memory limit (PLA-364). Above this cost, the
++ * loop's NIR instruction cost times its trip count, the hint is dropped and
++ * the loop is left to Metal's compiler, as a loop without a hint is. The
++ * largest hinted loop below the limit in that game's pipelines costs 1,460. */
++#define KK_UNROLL_HINT_COST_LIMIT 4096u
++
++static void
++kk_drop_costly_unroll_hints_in_list(struct exec_list *list)
++{
++   foreach_list_typed(nir_cf_node, node, node, list) {
++      switch (node->type) {
++      case nir_cf_node_if: {
++         nir_if *nif = nir_cf_node_as_if(node);
++         kk_drop_costly_unroll_hints_in_list(&nif->then_list);
++         kk_drop_costly_unroll_hints_in_list(&nif->else_list);
++         break;
++      }
++      case nir_cf_node_loop: {
++         nir_loop *loop = nir_cf_node_as_loop(node);
++         kk_drop_costly_unroll_hints_in_list(&loop->body);
++         if (loop->control != nir_loop_control_unroll || loop->info == NULL)
++            break;
++         const uint64_t trip_count = loop->info->max_trip_count
++                                        ? loop->info->max_trip_count
++                                        : loop->info->guessed_trip_count;
++         if ((uint64_t)loop->info->instr_cost * trip_count >
++             KK_UNROLL_HINT_COST_LIMIT)
++            loop->control = nir_loop_control_none;
++         break;
++      }
++      default:
++         break;
++      }
++   }
++}
++
++/* Drops the unroll hint of each loop that would unroll past
++ * KK_UNROLL_HINT_COST_LIMIT, unless MESA_KK_DEBUG=unroll_hints. Geometry
++ * shaders keep theirs: poly counts their vertices at compile time from
++ * unrolled loops. */
++static void
++kk_drop_costly_unroll_hints(nir_shader *nir)
++{
++   if (KK_DEBUG(UNROLL_HINTS) || nir->info.stage == MESA_SHADER_GEOMETRY)
++      return;
++
++   nir_foreach_function_impl(impl, nir) {
++      /* The analysis nir_opt_loop_unroll requires next, with its arguments,
++       * so that it is not made twice. */
++      nir_metadata_require(impl, nir_metadata_loop_analysis,
++                           nir->options->force_indirect_unrolling,
++                           (int)nir->options->force_indirect_unrolling_sampler);
++      kk_drop_costly_unroll_hints_in_list(&impl->body);
++   }
++}
++
+ static void
+ nir_opts(nir_shader *nir, void *data)
+ {
+@@ -1309,6 +1375,7 @@ nir_opts(nir_shader *nir, void *data)
+       NIR_PASS(progress, nir, nir_opt_constant_folding);
+ 
+       NIR_PASS(progress, nir, nir_opt_undef);
++      kk_drop_costly_unroll_hints(nir);
+       NIR_PASS(progress, nir, nir_opt_loop_unroll);
+    } while (progress);
+ }
+-- 
+2.43.0
+

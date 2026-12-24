@@ -1,0 +1,28 @@
+diff --git a/src/launch.c b/src/launch.c
+index 04fd0d02..aff4abf7 100644
+--- a/src/launch.c
++++ b/src/launch.c
+@@ -242,6 +242,15 @@ static bool view_mirror_wanted(void)
+     wchar_t text[4] = {0};
+     return GetEnvironmentVariableW(L"MADEIRA_DOCK_STEAM_VIEWS", text, 4) == 1 && text[0] == L'1';
+ }
++/* dock-steam-views-log (Madeira, 2026-12-22), log only: whether HKCU has a Software\Wow6432Node key. Some launchers create it, and from then on
++ * steam_api (32- and 64-bit) looks for ActiveProcess under it, in every game, until the key goes away. Opens the key; never creates or writes it. */
++static bool view_split(void)
++{
++    HKEY node = NULL;
++    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Wow6432Node", 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &node) != ERROR_SUCCESS) return false;
++    RegCloseKey(node);
++    return true;
++}
+ /* The calls of steam_api64.dll (SteamAPI_GetSteamInstallPath's key read and SteamAPI_IsSteamRunning): bit 1 RegOpenKeyExW(HKCU, ActiveProcess, 0, 0x20219) ok,
+  * 2 SteamClientDll64 read (REG_SZ, not empty), 4 pid read, 8 pid is host_pid, 16 OpenProcess(0x400, pid) ok, 32 the process is still active. 63: the game finds Steam. */
+ static int32_t dock_steamapi_probe(DWORD host_pid)
+@@ -824,6 +833,7 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+         goto done;
+     }
+     o->event("launch-client-discovery-published", 1);
++    if (view_split()) o->event("launch-view-split", dock_views_on ? 1 : 0);   /* 1: the mirror below runs; 0: it is off, the game may find no Steam */
+     if (dock_readback_on) o->event("launch-discovery-readback", dock_readback(values));
+     if (dock_probe_on) {   /* dock-steam-views: what the game would see before the mirror, the mirror, and what it sees after it */
+         LSTATUS view_error = ERROR_SUCCESS;

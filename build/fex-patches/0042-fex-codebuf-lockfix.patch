@@ -1,0 +1,280 @@
+From e041eb7348a037eed119a2faca118b66fc5fefb5 Mon Sep 17 00:00:00 2001
+From: camhawk <noreply@example.invalid>
+Date: Sun, 13 Dec 2026 16:08:11 -0700
+Subject: [PATCH 2/3] fex-codebuf-lockfix: port nxrlki FEX 0002 (CodeBufferList
+ AB-BA deadlock), MADEIRA_FEX_CODEBUF_LOCKFIX default off (rebased on 203)
+
+---
+ FEXCore/Source/Interface/Context/Context.h    |  4 +-
+ FEXCore/Source/Interface/Core/Core.cpp        | 44 +++++++++++++++----
+ .../Core/SharedCodeBufferManager.cpp          |  8 ++++
+ Source/Windows/ARM64EC/Module.cpp             | 15 +++++++
+ Source/Windows/Common/InvalidationTracker.cpp | 36 +++++++++++++++
+ Source/Windows/WOW64/Module.cpp               |  8 ++++
+ 6 files changed, 105 insertions(+), 10 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
+index 7e069de62..68a485699 100644
+--- a/FEXCore/Source/Interface/Context/Context.h
++++ b/FEXCore/Source/Interface/Context/Context.h
+@@ -14,6 +14,7 @@
+ #include <FEXCore/IR/IR.h>
+ #include <FEXCore/Utils/CompilerDefs.h>
+ #include <FEXCore/Utils/SignalScopeGuards.h>
++#include <FEXCore/fextl/list.h>
+ #include <FEXCore/fextl/memory.h>
+ #include <FEXCore/fextl/set.h>
+ #include <FEXCore/fextl/string.h>
+@@ -563,6 +564,7 @@ private:
+   std::atomic<uint64_t> MonoBackpatcherBlock;
+ 
+   std::mutex CodeBufferListLock;
+-  fextl::vector<std::weak_ptr<CPU::CodeBuffer>> CodeBufferList;
++  // List (never vector) with splice outside lock so OnCodeBufferAllocated/invalidation never call rpmalloc under CodeBufferListLock.
++  fextl::list<std::weak_ptr<CPU::CodeBuffer>> CodeBufferList;
+ };
+ } // namespace FEXCore::Context
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index df14ef995..294d90aa1 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -181,6 +181,10 @@ uint32_t FEX_MadeiraVmetaLoadFence = 0;
+ extern "C" void IosMaybeSweepCodeBuffers(FEXCore::Core::InternalThreadState* CallerThread);
+ #endif
+ 
++// MADEIRA fex-codebuf-lockfix: set by the Windows front ends at process init (MADEIRA_FEX_CODEBUF_LOCKFIX=1).
++extern "C" bool madeira_fex_codebuf_lockfix;
++bool madeira_fex_codebuf_lockfix = false;
++
+ namespace FEXCore::Context {
+ ContextImpl::ContextImpl(const FEXCore::HostFeatures& Features)
+   : HostFeatures {Features}
+@@ -737,14 +741,28 @@ void ContextImpl::LockBeforeFork(FEXCore::Core::InternalThreadState* Thread) {
+ }
+ #endif
+ 
++// MADEIRA fex-codebuf-lockfix (port of nxrlki's FEX patch 0002, fork awaneku/Madeira branch fix/ci-media-jit-pool,
++// MIT like FEX). Off unless the front end sets it from MADEIRA_FEX_CODEBUF_LOCKFIX=1 at process init; off = the old
++// behaviour (list nodes allocated and freed under CodeBufferListLock, the replaced code buffer dropped under LatestMutex,
++// Wine memory notifications for FEX's own arena and JIT pool handled like any other range).
++// (madeira_fex_codebuf_lockfix is defined at the top of this file.)
++
+ void ContextImpl::OnCodeBufferAllocated(const fextl::shared_ptr<CPU::CodeBuffer>& Buffer) {
+   if (Config.GlobalJITNaming()) {
+     Symbols.RegisterJITSpace(Buffer->GetBufferBase(), Buffer->TotalAllocationSize());
+   }
+ 
+-  {
++  if (!madeira_fex_codebuf_lockfix) {
+     std::scoped_lock lk {CodeBufferListLock};
+     CodeBufferList.emplace_back(Buffer);
++    return;
++  }
++  // Pre-allocate the list node outside CodeBufferListLock so lock hold never enters rpmalloc/VirtualAlloc/NotifyMemory*.
++  fextl::list<std::weak_ptr<CPU::CodeBuffer>> Node;
++  Node.emplace_back(Buffer);
++  {
++    std::scoped_lock lk {CodeBufferListLock};
++    CodeBufferList.splice(CodeBufferList.end(), Node);
+   }
+ }
+ 
+@@ -3250,14 +3268,22 @@ void ContextImpl::InvalidateCodeBuffersCodeRange(uint64_t Start, uint64_t Length
+   FEXCORE_PROFILE_SCOPED("InvalidateCodeBuffersCodeRange");
+ 
+   LOGMAN_THROW_A_FMT(CodeInvalidationMutex.try_lock() == false, "CodeInvalidationMutex needs to be unique_locked here");
+-  std::scoped_lock lk {CodeBufferListLock};
+-  auto it = CodeBufferList.begin();
+-  while (it != CodeBufferList.end()) {
+-    if (auto Strong = it->lock()) {
+-      Strong->LookupCache->InvalidateRange(Start, Length);
+-      it++;
+-    } else {
+-      it = CodeBufferList.erase(it);
++  fextl::list<std::weak_ptr<CPU::CodeBuffer>> Expired;
++  {
++    std::scoped_lock lk {CodeBufferListLock};
++    auto it = CodeBufferList.begin();
++    while (it != CodeBufferList.end()) {
++      if (auto Strong = it->lock()) {
++        Strong->LookupCache->InvalidateRange(Start, Length);
++        ++it;
++      } else {
++        if (madeira_fex_codebuf_lockfix) {
++          auto dead = it++;
++          Expired.splice(Expired.end(), CodeBufferList, dead);
++        } else {
++          it = CodeBufferList.erase(it);
++        }
++      }
+     }
+   }
+ }
+diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+index f96ca11fb..55f137c71 100644
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+@@ -18,6 +18,9 @@
+ #include <FEXCore/Utils/PrctlUtils.h>
+ #endif
+ 
++// MADEIRA fex-codebuf-lockfix: defined in Core.cpp.
++extern "C" bool madeira_fex_codebuf_lockfix;
++
+ namespace FEXCore::CPU {
+ static constexpr size_t INITIAL_CODE_SIZE = 1024 * 1024 * 16;
+ // iOS-Madeira ml437/ml1052: the JIT pool grants what it can afford and refuses the rest, and the
+@@ -178,12 +181,17 @@ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::AllocateNew(size_t Size)
+     static std::atomic<int> GenLogCount {0};
+     long PrevUseCount = 0;
+     size_t PrevSize = 0;
++    fextl::shared_ptr<CodeBuffer> OldLatest;
+     {
+       std::scoped_lock lk {LatestMutex};
+       if (Latest) {
+         PrevUseCount = Latest.use_count();
+         PrevSize = Latest->TotalAllocationSize();
+       }
++      OldLatest = std::move(Latest);
++      if (!madeira_fex_codebuf_lockfix) {
++        OldLatest.reset();  // MADEIRA fex-codebuf-lockfix off: dropped under LatestMutex, as before
++      }
+       Latest = Buffer;
+     }
+     const uint64_t Gen = IosCodeBufferGenCounter.fetch_add(1, std::memory_order_release) + 1;
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index e5714a44e..c5df0d676 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -159,6 +159,9 @@ static uint32_t IosEcExitLean = 0;
+  * bitmap there. (Kept out of this file's data: another word here shifted a neighbour into a misaligned
+  * adrp/ldr pair at link time.) */
+ extern "C" uint32_t IosRetToJit;
++extern "C" uintptr_t ios_fex_jit_pool_rx;
++extern "C" uintptr_t ios_fex_jit_pool_end;
++extern "C" bool madeira_fex_codebuf_lockfix;  // FEXCore Core.cpp, fex-codebuf-lockfix
+ #endif // FEX_IOS_HOST
+ 
+ namespace Exception {
+@@ -2063,11 +2066,23 @@ NTSTATUS ProcessInit() {
+    * an uninitialized FEXBridge pool (the guest's real pool is owned by
+    * StikJITHelper, not FEXBridge) and always came back null. Fail LOUD if
+    * the vars are missing — a wrong/zero offset corrupts the JIT pool. */
++  {
++    // MADEIRA fex-codebuf-lockfix (nxrlki FEX 0002 port): default off, MADEIRA_FEX_CODEBUF_LOCKFIX=1 turns it on.
++    const char* LockFixOpt = getenv("MADEIRA_FEX_CODEBUF_LOCKFIX");
++    madeira_fex_codebuf_lockfix = LockFixOpt && strcmp(LockFixOpt, "1") == 0;
++    LogMan::Msg::IFmt("FEX: fex-codebuf-lockfix-v1 enabled={}", madeira_fex_codebuf_lockfix);
++  }
+   {
+     const char *rw_env = getenv("WINE_IOS_JIT_RW");
+     const char *rx_env = getenv("WINE_IOS_JIT_RX");
++    const char *size_env = getenv("WINE_IOS_JIT_SIZE");
+     uint64_t rw = rw_env ? strtoull(rw_env, nullptr, 16) : 0;
+     uint64_t rx = rx_env ? strtoull(rx_env, nullptr, 16) : 0;
++    uint64_t pool_size = size_env ? strtoull(size_env, nullptr, 16) : 0;
++    if (madeira_fex_codebuf_lockfix && rx && pool_size) {
++      ios_fex_jit_pool_rx = static_cast<uintptr_t>(rx);
++      ios_fex_jit_pool_end = static_cast<uintptr_t>(rx + pool_size);
++    }
+     int64_t off = (rw && rx) ? (int64_t)(rw - rx) : 0;
+     HANDLE stderr_h = NtCurrentTeb()->ProcessEnvironmentBlock->ProcessParameters
+         ? reinterpret_cast<HANDLE>(reinterpret_cast<RTL_USER_PROCESS_PARAMETERS64*>(
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index 825c7fcf4..c67ec10e1 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -25,6 +25,10 @@ extern "C" uint64_t FEX_MadeiraIRCapTarget;
+  * namespace FEX::Windows would mangle it as FEX::Windows::ios_fex_mono_arm. */
+ #ifdef FEX_IOS_HOST
+ extern "C" void ios_fex_mono_arm(uint64_t Base, uint64_t End);
++extern "C" uintptr_t ios_fex_band_base;
++extern "C" uintptr_t ios_fex_band_end;
++extern "C" uintptr_t ios_fex_jit_pool_rx;
++extern "C" uintptr_t ios_fex_jit_pool_end;
+ #endif
+ #if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
+ extern "C" int IosSubfloorEnum(int Index, uint64_t* Low, uint64_t* Real, uint64_t* Size);  // ml1207, IosJitAlias.cpp
+@@ -107,7 +111,29 @@ static bool ProtIsWritable(ULONG Prot) {
+   return (Prot & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
+ }
+ 
++#ifdef FEX_IOS_HOST
++// FEX's own host arena and dual-mapped JIT RX pool never hold guest x86-64 code;
++// skipping Wine memory notifications on them prevents recursive/AB-BA lock cycles.
++extern "C" bool madeira_fex_codebuf_lockfix;  // FEXCore Core.cpp, fex-codebuf-lockfix
++static bool IsFexInternalRange(uint64_t Address, uint64_t Size) {
++  if (!madeira_fex_codebuf_lockfix || !Address) {
++    return false;
++  }
++  auto ContainedIn = [Address, Size](uintptr_t Base, uintptr_t End) {
++    return Base != 0 && End > Base && Address >= Base && Address < End &&
++           (Size == 0 || Size <= static_cast<uint64_t>(End) - Address);
++  };
++  return ContainedIn(ios_fex_band_base, ios_fex_band_end) ||
++         ContainedIn(ios_fex_jit_pool_rx, ios_fex_jit_pool_end);
++}
++#endif
++
+ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, uint64_t Size, ULONG Prot) {
++#ifdef FEX_IOS_HOST
++  if (IsFexInternalRange(Address, Size)) {
++    return;
++  }
++#endif
+   if (IntervalsLock.HeldByThisThread()) {
+     // FEX's own heap, changed while this thread holds IntervalsLock: see OwnedSharedMutex.
+     NestedNotificationSkips.fetch_add(1, std::memory_order_relaxed);
+@@ -528,6 +554,11 @@ void ReportInvalidationFilter() {
+ } // namespace
+ 
+ InvalidationTracker::InvalidateContainingSectionResult InvalidationTracker::InvalidateContainingSection(uint64_t Address, bool Free) {
++#ifdef FEX_IOS_HOST
++  if (IsFexInternalRange(Address, 0)) {
++    return {Address, 0};
++  }
++#endif
+   if (IntervalsLock.HeldByThisThread()) {
+     // FEX's own heap, changed while this thread holds IntervalsLock: see OwnedSharedMutex.
+     NestedNotificationSkips.fetch_add(1, std::memory_order_relaxed);
+@@ -593,6 +624,11 @@ InvalidationTracker::InvalidateContainingSectionResult InvalidationTracker::Inva
+ }
+ 
+ void InvalidationTracker::InvalidateAlignedInterval(uint64_t Address, uint64_t Size, bool Free, bool NoFilter) {
++#ifdef FEX_IOS_HOST
++  if (IsFexInternalRange(Address, Size)) {
++    return;
++  }
++#endif
+   if (IntervalsLock.HeldByThisThread()) {
+     // FEX's own heap, changed while this thread holds IntervalsLock: see OwnedSharedMutex.
+     NestedNotificationSkips.fetch_add(1, std::memory_order_relaxed);
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index f06acff12..584ef7a58 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -81,6 +81,8 @@ using FEX::Windows::WOW64::CurrentTEB;
+  * libFEXCore_Base.a and xtajit64.dll's copy, so it needs its own storage for the RX->RW alias
+  * distance used by every JIT code write. Set in BTCpuProcessInit before InitCore(), because the
+  * dispatcher's emit path reads it through the JIT class constructor. */
++extern "C" bool madeira_fex_codebuf_lockfix;  // FEXCore Core.cpp, fex-codebuf-lockfix
++
+ namespace FEXCore::DualMap {
+ int64_t WriteOffset = 0;
+ } // namespace FEXCore::DualMap
+@@ -1469,6 +1471,12 @@ void BTCpuProcessInit() {
+    * source of truth for the pool layout. A zero offset is fatal: it would send every JIT write to
+    * the executable mapping, which iOS will not make writable. */
+   {
++    {
++      // MADEIRA fex-codebuf-lockfix (nxrlki FEX 0002 port): default off, MADEIRA_FEX_CODEBUF_LOCKFIX=1 turns it on.
++      const char* LockFixOpt = getenv("MADEIRA_FEX_CODEBUF_LOCKFIX");
++      madeira_fex_codebuf_lockfix = LockFixOpt && strcmp(LockFixOpt, "1") == 0;
++      LogMan::Msg::IFmt("FEX: fex-codebuf-lockfix-v1 enabled={}", madeira_fex_codebuf_lockfix);
++    }
+     const char* rw_env = getenv("WINE_IOS_JIT_RW");
+     const char* rx_env = getenv("WINE_IOS_JIT_RX");
+     const char* size_env = getenv("WINE_IOS_JIT_SIZE");
+-- 
+2.53.0
+

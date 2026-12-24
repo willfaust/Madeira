@@ -1,0 +1,37 @@
+Madeira 0.2.181: the apply-all changes to madeira-dock (fix/build-0.2.181 bee6ae0e), kept as the top of the stack
+so apply.sh can tell the patches below are applied.
+
+diff --git a/src/launch.c b/src/launch.c
+index d674cd70a12a1ed30ed13522be9a1c2c810ef8ef..5c4a1a90f4d52914d8c1e0e0a501b8b6b42b49f3 100644
+--- a/src/launch.c
++++ b/src/launch.c
+@@ -311,7 +311,9 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+         }
+     }
+     if (!matched) {
+-        /* Path text only (a game folder, no account data), so the next report shows the mismatch. */
++        /* Path text only (a game folder, no account data), so the next report shows the mismatch.
++         * The last query may have filled the whole buffer without a NUL (the memchr check above): end it. */
++        actual_utf8[sizeof(actual_utf8) - 1] = 0;
+         fprintf(stderr, "[dock] install-dir mismatch: steam=%s expected=%ls\n", actual_utf8, expected);
+         o->event("launch-install-directory-mismatch", 1);
+         return 41;
+diff --git a/tools/check.sh b/tools/check.sh
+index 83203ad5312f4a30f2821665148075d9461d216a..7435c6386c593cdca73ce43a6bc7a8c52e94de51 100644
+--- a/tools/check.sh
++++ b/tools/check.sh
+@@ -13,8 +13,13 @@ fi
+ [[ -n "$compiler" ]] || { echo "No clang found; set HOST_CC to a clang with ASan/UBSan" >&2; exit 1; }
+ output=.build/tests
+ mkdir -p "$output"
++# ml-erE378: glibc hides strnlen (POSIX 2008) under plain -std=c11, so
++# friends_format.c failed this check on a Linux/WSL build host. _DEFAULT_SOURCE
++# only adds declarations; macOS and the mingw PE build are unchanged.
++feature=()
++[[ "$(uname -s)" == Linux ]] && feature=(-D_DEFAULT_SOURCE)
+ for test in probe validation auth client_layout friends_format; do
+-    "$compiler" -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
++    "$compiler" -std=c11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined ${feature[@]+"${feature[@]}"} \
+         -Isrc "src/$test.c" "tests/test-$test.c" -o "$output/test-$test"
+     "$output/test-$test"
+ done

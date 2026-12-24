@@ -127,6 +127,13 @@ for d in src/d3d11/d3d11.dll src/d3d10/d3d10core.dll src/dxgi/dxgi.dll; do
     if [ -n "$odd" ]; then
         echo "WARNING: x18 instructions the load-time patcher may not rewrite:"
         echo "$odd" | head -20
+        # ml-erE292: such a DLL would run with iOS's x18 and crash at random, so do
+        # not leave it installed. DXVK_ALLOW_X18=1 keeps the old warn-only result.
+        if [ "${DXVK_ALLOW_X18:-0}" != 1 ]; then
+            rm -f "$out"
+            echo "error: $(basename "$out") removed from $DEST (set DXVK_ALLOW_X18=1 to keep it)" >&2
+            exit 1
+        fi
     fi
 done
 

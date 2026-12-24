@@ -1,0 +1,134 @@
+From b509c9f3ac7e95f1d8acb1d7db59af9a1ad9d3c6 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Sat, 28 Nov 2026 04:10:56 +0000
+Subject: [PATCH] kk: drop sampling of an undefined image before descriptor
+ lowering
+
+SPIR-V allows OpUndef of an image or sampler type, and a compiler can
+leave one in code that never runs: Red Dead Redemption 2's Vulkan
+renderer samples an undefined image with a defined sampler in over 150 of
+its pipelines. spirv_to_nir makes the texture a deref cast of an undef.
+The runtime's descriptor heap lowering, which vk_pipeline.c runs on
+every pipeline, takes any deref that is not a set/binding variable for
+a descriptor heap pointer and rewrites it to texture_heap_offset 0,
+even with no heap mapping. KosmicKrisp's lower_tex then finds a sampler
+deref without a texture deref and aborts (assert(!sampler)); in a
+release build the instruction reaches MSL unlowered.
+
+Drop such instructions first in kk_preprocess_nir, before anything
+looks for their descriptor: a texture instruction whose texture or
+sampler deref is a cast of an undef gets an undefined result. In
+Vulkan's SPIR-V that is the only image or sampler that is not a
+variable's (none goes through OpPhi or OpSelect, and none is a null
+constant), so shaders whose textures all come from descriptors are
+untouched.
+
+Fixing the runtime pass alone (its cast path only for casts rooted in
+a heap variable) leaves the cast of an undef for the passes after it:
+nir_vk_lower_ycbcr_tex then dereferences the missing variable. Mesa
+main (335d5698) has neither change. Storage image loads from an
+undefined image still crash, in nir_shader_gather_info, before any
+KosmicKrisp code; no captured title does that.
+
+Class: upstream-bug
+Evidence: docs/evidence/2026-10-17-rdr2-vulkan-needs.md
+Offered-upstream: no
+
+Ported from Playport patches/mesa/0037-kk-drop-sampling-of-an-undefined-image-before-descri.patch (GPL-3.0-or-later, Mesa is MIT) onto Mesa 26.3.1 + Madeira KK patches; exact.
+---
+ .../vulkan/kk_nir_lower_descriptors.c         | 49 +++++++++++++++++++
+ src/kosmickrisp/vulkan/kk_shader.c            |  4 ++
+ src/kosmickrisp/vulkan/kk_shader.h            |  2 +
+ 3 files changed, 55 insertions(+)
+
+diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c b/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
+index 050206a..afc3991 100644
+--- a/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
++++ b/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
+@@ -468,6 +468,55 @@ try_lower_intrin(nir_builder *b, nir_intrinsic_instr *intrin,
+    }
+ }
+ 
++/* Whether a texture or sampler deref is SPIR-V's OpUndef: a cast of an undef,
++ * not a chain from a descriptor variable. In Vulkan's SPIR-V an image or
++ * sampler has no other origin (none goes through OpPhi or OpSelect, none is a
++ * null constant). */
++static bool
++deref_is_undef(nir_deref_instr *deref)
++{
++   while (deref->deref_type != nir_deref_type_var) {
++      if (deref->deref_type == nir_deref_type_cast &&
++          nir_def_instr_type(deref->parent.ssa) == nir_instr_type_undef)
++         return true;
++      deref = nir_deref_instr_parent(deref);
++      if (deref == NULL)
++         return false;
++   }
++   return false;
++}
++
++static bool
++remove_undef_texture(nir_builder *b, nir_tex_instr *tex, UNUSED void *data)
++{
++   for (unsigned i = 0; i < tex->num_srcs; i++) {
++      if (tex->src[i].src_type != nir_tex_src_texture_deref &&
++          tex->src[i].src_type != nir_tex_src_sampler_deref)
++         continue;
++      nir_deref_instr *deref = nir_src_as_deref(tex->src[i].src);
++      if (deref != NULL && deref_is_undef(deref)) {
++         b->cursor = nir_before_instr(&tex->instr);
++         nir_def_replace(&tex->def, nir_undef(b, tex->def.num_components,
++                                              tex->def.bit_size));
++         return true;
++      }
++   }
++   return false;
++}
++
++/* Sampling or querying an undefined image, or with an undefined sampler,
++ * gives an undefined result: the instruction goes, before anything looks for
++ * its descriptor. Left in, the runtime's descriptor heap lowering takes the
++ * undefined image for a heap pointer at offset 0, and lower_tex then aborts
++ * on the sampler deref beside it.
++ */
++bool
++kk_nir_remove_undef_textures(nir_shader *nir)
++{
++   return nir_shader_tex_pass(nir, remove_undef_texture,
++                              nir_metadata_control_flow, NULL);
++}
++
+ static bool
+ lower_tex(nir_builder *b, nir_tex_instr *tex,
+           const struct lower_descriptors_ctx *ctx)
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 91cc482..f7dbb1c 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -198,6 +198,10 @@ static void
+ kk_preprocess_nir(UNUSED struct vk_physical_device *vk_pdev, nir_shader *nir,
+                   UNUSED const struct vk_pipeline_robustness_state *rs)
+ {
++   /* First, before the runtime lowers descriptor heaps (vk_pipeline.c,
++    * vk_shader.c) or anything reads a texture's descriptor. */
++   NIR_PASS(_, nir, kk_nir_remove_undef_textures);
++
+    /* Gather info before preprocess_nir but after some general lowering, so
+     * inputs_read and system_values_read are accurately set.
+     */
+diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
+index dc5e060..017b18e 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.h
++++ b/src/kosmickrisp/vulkan/kk_shader.h
+@@ -159,6 +159,8 @@ kk_nir_lower_descriptors(nir_shader *nir,
+                          uint32_t set_layout_count,
+                          struct vk_descriptor_set_layout *const *set_layouts);
+ 
++bool kk_nir_remove_undef_textures(nir_shader *nir);
++
+ /* KK_WORKAROUND_18 */
+ bool kk_nir_add_device_barrier_workaround(nir_shader *nir);
+ 
+-- 
+2.43.0
+

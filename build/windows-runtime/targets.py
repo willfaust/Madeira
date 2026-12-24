@@ -28,18 +28,24 @@ def targets(arch, names=None):
     if names is None:
         required = json.loads((ROOT / 'tools/build/runtime-components.json').read_text())['windows']['required']
         names = {p.name for p in farm.iterdir()} | {
-            Path(p).name for p in required if p.startswith(f'{arch}-windows/')}
+            Path(p).name for p in required if p.startswith(f'{arch}-windows/')} | {
+            Path(p).name for f in (ROOT / 'build/windows-runtime').glob('shipped-names.txt')
+            for p in f.read_text().split('\n')
+            if p.startswith(f'{arch}-windows/')}
     for dest in sorted(farm / name for name in names):
         name = dest.name.lower()
         dxmt = DXMT if arch == 'arm64ec' else {'d3d11.dll', 'dxgi.dll', 'winemetal.dll'}
         if name in dxmt | CUSTOM or (arch == 'arm64ec' and name in {'d3d12.dll', 'd3d12core.dll'}):
             continue
-        source = 'd3d9.dll' if name == 'd3d9-wined3d.dll' else name
+        # farm files installed under another name than their Wine module's (build-modules.sh)
+        source = {'d3d9-wined3d.dll': 'd3d9.dll', 'dbgcore-optin.dll': 'dbgcore.dll'}.get(name, name)
         if source not in modules:
             if dest.suffix.lower() in {'.exe', '.tlb'} or name.startswith('.'):
                 continue  # versioned test programs and type libraries
             raise ValueError(f'No source owner for {dest.relative_to(ROOT)}')
         directory, category, module = modules[source]
+        if category == 'programs' and arch == 'arm64ec':
+            continue  # tracked, or built by build.sh; build-modules.sh takes DLLs only
         result.append((f'{category}/{directory}/{arch}-windows/{module}', dest.name, directory))
     if not result:
         raise ValueError(f'No Wine targets selected for {arch}')

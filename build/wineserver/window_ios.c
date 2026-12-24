@@ -19,6 +19,9 @@
  */
 
 #include "config.h"
+#ifdef WINE_IOS
+#include "../madeira_cfg.h"   /* ios_claim_input_desktop; before the server headers (as fd_ios.c), which poison strncpy */
+#endif
 
 #include <assert.h>
 #include <stdarg.h>
@@ -35,6 +38,8 @@
 #include "process.h"
 #include "user.h"
 #include "unicode.h"
+
+static const struct ratio no_dpi;
 
 /* a window property */
 struct property
@@ -74,9 +79,6 @@ struct window
     struct region   *update_region;   /* update region (relative to window rect) */
     unsigned int     style;           /* window style */
     unsigned int     ex_style;        /* window extended style */
-    lparam_t         id;              /* window id */
-    mod_handle_t     instance;        /* creator instance */
-    unsigned int     is_unicode : 1;  /* ANSI or unicode */
     unsigned int     is_linked : 1;   /* is it linked into the parent z-order list? */
     unsigned int     is_layered : 1;  /* has layered info been set? */
     unsigned int     is_orphan : 1;   /* is window orphaned */
@@ -84,45 +86,26 @@ struct window
     unsigned int     color_key;       /* color key for a layered window */
     unsigned int     alpha;           /* alpha value for a layered window */
     unsigned int     layered_flags;   /* flags for a layered window */
-    unsigned int     monitor_dpi;     /* DPI of the window monitor */
-    lparam_t         user_data;       /* user-specific data */
     WCHAR           *text;            /* window caption text */
     data_size_t      text_len;        /* length of window caption */
     unsigned int     paint_flags;     /* various painting flags */
     int              prop_inuse;      /* number of in-use window properties */
     int              prop_alloc;      /* number of allocated window properties */
     struct property *properties;      /* window properties array */
-    int              nb_extra_bytes;  /* number of extra bytes */
-    char            *extra_bytes;     /* extra bytes storage */
     window_shm_t    *shared;          /* window in session shared memory */
 };
+
+C_ASSERT( sizeof(window_shm_t) == offsetof(window_shm_t, extra[0]) );
 
 static void window_dump( struct object *obj, int verbose );
 static void window_destroy( struct object *obj );
 
 static const struct object_ops window_ops =
 {
-    sizeof(struct window),    /* size */
-    &no_type,                 /* type */
-    window_dump,              /* dump */
-    no_add_queue,             /* add_queue */
-    NULL,                     /* remove_queue */
-    NULL,                     /* signaled */
-    NULL,                     /* satisfied */
-    no_signal,                /* signal */
-    no_get_fd,                /* get_fd */
-    default_get_sync,         /* get_sync */
-    default_map_access,       /* map_access */
-    default_get_sd,           /* get_sd */
-    default_set_sd,           /* set_sd */
-    no_get_full_name,         /* get_full_name */
-    no_lookup_name,           /* lookup_name */
-    no_link_name,             /* link_name */
-    NULL,                     /* unlink_name */
-    no_open_file,             /* open_file */
-    no_kernel_obj_list,       /* get_kernel_obj_list */
-    no_close_handle,          /* close_handle */
-    window_destroy            /* destroy */
+    .size    = sizeof(struct window),
+    .type    = &no_type,
+    .dump    = window_dump,
+    .destroy = window_destroy,
 };
 
 /* flags that can be set by the client */
@@ -177,12 +160,6 @@ static void window_destroy( struct object *obj )
     if (win->class) release_class( win->class );
     free( win->text );
 
-    if (win->nb_extra_bytes)
-    {
-        memset( win->extra_bytes, 0x55, win->nb_extra_bytes );
-        free( win->extra_bytes );
-    }
-
     if (win->shared) free_shared_object( win->shared );
 }
 
@@ -198,6 +175,12 @@ static inline struct window *get_window( user_handle_t handle )
 static inline int is_desktop_window( const struct window *win )
 {
     return !win->parent;  /* only desktop windows have no parent */
+}
+
+/* check if window is a toplevel or desktop window */
+static bool is_toplevel( const struct window *win )
+{
+    return !win->parent || is_desktop_window( win->parent );
 }
 
 /* check if window is orphaned */
@@ -329,16 +312,18 @@ static void map_point_raw_to_virt( struct desktop *desktop, int *x, int *y )
 }
 
 /* get the per-monitor DPI for a window */
-static unsigned int get_monitor_dpi( struct window *win )
+static struct ratio get_monitor_dpi( struct window *win )
 {
-    while (win->parent && !is_desktop_window( win->parent )) win = win->parent;
-    return win->monitor_dpi;
+    while (!is_toplevel( win )) win = win->parent;
+    return win->shared->dpi;
 }
 
-static unsigned int get_window_dpi( struct window *win )
+static struct ratio get_window_dpi( struct window *win )
 {
+    struct ratio dpi = {1, 1};
     if (NTUSER_DPI_CONTEXT_IS_MONITOR_AWARE( win->shared->dpi_context )) return get_monitor_dpi( win );
-    return NTUSER_DPI_CONTEXT_GET_DPI( win->shared->dpi_context );
+    dpi.num = NTUSER_DPI_CONTEXT_GET_DPI( win->shared->dpi_context );
+    return dpi;
 }
 
 /* link a window at the right place in the siblings list */
@@ -400,6 +385,32 @@ static int link_window( struct window *win, struct window *previous )
     return old_prev != win->entry.prev;
 }
 
+static void set_window_monitor_dpi( struct window *win )
+{
+    struct monitor_info *info;
+
+    if (!(info = get_monitor_from_rect( win->desktop->winstation, &win->window_rect, 0 ))) return;
+
+    SHARED_WRITE_BEGIN( win->shared, window_shm_t )
+    {
+        shared->dpi     = info->dpi;
+        shared->raw_dpi = info->raw_dpi;
+    }
+    SHARED_WRITE_END;
+}
+
+/* attach or detach the parent window thread input if necessary */
+static void attach_parent_thread( struct window *win, bool attach )
+{
+    struct thread *thread = win->thread, *parent;
+
+    if (is_toplevel( win ) || !(parent = win->parent->thread) || parent == thread) return;
+
+    /* if parent belongs to a different thread and the window isn't top-level, attach / detach the two threads */
+    if (attach) attach_thread_input( thread->queue, parent->queue );
+    else detach_thread_input( thread->queue, parent->queue, win->desktop );
+}
+
 /* change the parent of a window (or unlink the window if the new parent is NULL) */
 static int set_parent_window( struct window *win, struct window *parent )
 {
@@ -417,23 +428,19 @@ static int set_parent_window( struct window *win, struct window *parent )
 
     if (parent)
     {
+        attach_parent_thread( win, false );
         if (win->parent) release_object( win->parent );
         win->parent = (struct window *)grab_object( parent );
+        attach_parent_thread( win, true );
         link_window( win, WINPTR_TOP );
 
-        if (!is_desktop_window( parent ))
+        if (is_desktop_window( parent )) set_window_monitor_dpi( win );
+        else SHARED_WRITE_BEGIN( win->shared, window_shm_t )
         {
-            SHARED_WRITE_BEGIN( win->shared, window_shm_t )
-            {
-                shared->dpi_context = parent->shared->dpi_context;
-            }
-            SHARED_WRITE_END;
+            shared->dpi         = parent->shared->dpi;
+            shared->raw_dpi     = parent->shared->raw_dpi;
         }
-
-        /* if parent belongs to a different thread and the window isn't */
-        /* top-level, attach the two threads */
-        if (parent->thread && parent->thread != win->thread && !is_desktop_window(parent))
-            attach_thread_input( win->thread, parent->thread );
+        SHARED_WRITE_END;
 
         if (win->paint_flags & (PAINT_HAS_PIXEL_FORMAT | PAINT_PIXEL_FORMAT_CHILD))
             update_pixel_format_flags( win );
@@ -612,23 +619,83 @@ void post_desktop_message( struct desktop *desktop, unsigned int message,
     if (win && win->thread) post_message( win->handle, message, wparam, lparam );
 }
 
+#ifdef WINE_IOS
+/* iOS: a new desktop window takes hardware input only when no other desktop
+ * already has it.  Every desktop window used to make its own desktop the input
+ * desktop, so a helper or service process that opens a second desktop later
+ * (CS2: a process started by services.exe) took every mouse button away from
+ * the game: the clicks hit the helper's desktop window, which has no thread,
+ * and were dropped.  The first desktop with a desktop window keeps the input;
+ * a child that shares it (GTA V's launcher stub) is unchanged.
+ * MADEIRA_KEEP_INPUT_DESKTOP=0 brings back the old behaviour. */
+static void ios_claim_input_desktop( struct desktop *desktop )
+{
+    static int keep = 1, log = -1;
+    static timeout_t keep_checked_at;
+    struct winstation *visible;
+    struct desktop *input;
+
+    if (!desktop->winstation) return;
+    /* Read again when more than a second old (as ios_ctx_fp_enabled): this server runs again
+     * for the next session in the same app run, and Just Cause 2's own list sets
+     * env.MADEIRA_KEEP_INPUT_DESKTOP = 0 for its session only, so a value kept from the game
+     * before would ignore it. madeira_cfg_get reads the game's own lines ($MADEIRA_CFG_GAME). */
+    if (!keep_checked_at || monotonic_time - keep_checked_at >= TICKS_PER_SEC)
+    {
+        char buf[16];
+        const char *env = madeira_cfg_get( "env.MADEIRA_KEEP_INPUT_DESKTOP", buf, sizeof(buf) )
+                          ? buf : getenv( "MADEIRA_KEEP_INPUT_DESKTOP" );
+        keep = !(env && env[0] == '0' && !env[1]);
+        keep_checked_at = monotonic_time ? monotonic_time : 1;
+    }
+    if (log < 0)
+    {
+        char lbuf[16];
+        const char *lenv = madeira_cfg_get( "env.MADEIRA_INPUT_DESKTOP_LOG", lbuf, sizeof(lbuf) )
+                           ? lbuf : getenv( "MADEIRA_INPUT_DESKTOP_LOG" );
+        log = lenv && lenv[0] == '1' && !lenv[1];
+    }
+    if (log)
+    {
+        struct desktop *cur = (visible = get_visible_winstation()) ? visible->input_desktop : NULL;
+        fprintf( stderr, "[input-desktop-log] claim: new desktop %p (winstation %p, top window %08x); "
+                 "visible winstation %p input desktop %p (top window %08x); keep=%d\n",
+                 desktop, desktop->winstation, desktop->top_window ? desktop->top_window->handle : 0,
+                 visible, cur, cur && cur->top_window ? cur->top_window->handle : 0, keep );
+    }
+    if (keep && (visible = get_visible_winstation()) &&
+        (input = visible->input_desktop) && input != desktop && input->top_window)
+    {
+        fprintf( stderr, "[input-desktop] kept input on desktop %p (top window %08x); "
+                 "new desktop %p does not take it\n", input,
+                 input->top_window->handle, desktop );
+        return;
+    }
+    desktop->winstation->flags |= 1 /* WSF_VISIBLE */;
+    desktop->winstation->input_desktop = desktop;
+}
+#endif
+
 /* create a new window structure (note: the window is not linked in the window tree) */
 static struct window *create_window( struct window *parent, struct window *owner, atom_t atom,
-                                     mod_handle_t class_instance, mod_handle_t instance )
+                                     mod_handle_t class_instance, bool ansi, unsigned int dpi_context,
+                                     struct ratio dpi, struct ratio raw_dpi )
 {
-    int extra_bytes;
+    data_size_t extra_size, private_size;
     struct window *win = NULL;
     struct desktop *desktop;
     struct window_class *class;
     struct obj_locator class_locator;
+    unsigned int fnid;
 
     if (!(desktop = get_thread_desktop( current, DESKTOP_CREATEWINDOW ))) return NULL;
 
-    if (!(class = grab_class( current->process, atom, class_instance, &extra_bytes, &class_locator )))
+    if (!(class = grab_class( current->process, atom, class_instance, &class_locator )))
     {
         release_object( desktop );
         return NULL;
     }
+    fnid = get_class_fnid( class, &extra_size, &private_size );
 
     if (!parent)  /* null parent is only allowed for desktop or HWND_MESSAGE top window */
     {
@@ -644,7 +711,8 @@ static struct window *create_window( struct window *parent, struct window *owner
              * via get_desktop_window(force=1). Auto-create one here so
              * apps' first CreateWindowEx works. Mirrors the force=1 path
              * in DECL_HANDLER(get_desktop_window). */
-            if ((desktop->top_window = create_window( NULL, NULL, DESKTOP_ATOM, 0, 0 )))
+            if ((desktop->top_window = create_window( NULL, NULL, DESKTOP_ATOM, 0, false,
+                                                      NTUSER_DPI_PER_MONITOR_AWARE, dpi, raw_dpi )))
             {
                 detach_window_thread( desktop->top_window );
                 desktop->top_window->style = WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
@@ -655,11 +723,7 @@ static struct window *create_window( struct window *parent, struct window *owner
                  * synthesized touch events from winios.drv. Wine normally
                  * only flags WinSta0 visible, but is_service_process()=TRUE
                  * on iOS routes us into a non-WinSta0 default. */
-                if (desktop->winstation)
-                {
-                    desktop->winstation->flags |= 1 /* WSF_VISIBLE */;
-                    desktop->winstation->input_desktop = desktop;
-                }
+                ios_claim_input_desktop( desktop );
                 /* iOS: monitors_get_union_rect returns (0,0,0,0) since we
                  * never report a monitor. That makes cursor.clip degenerate
                  * and update_desktop_cursor_pos clips every (x,y) to (0,0),
@@ -705,55 +769,46 @@ static struct window *create_window( struct window *parent, struct window *owner
     win->update_region  = NULL;
     win->style          = 0;
     win->ex_style       = 0;
-    win->id             = 0;
-    win->instance       = instance;
-    win->is_unicode     = 1;
     win->is_linked      = 0;
     win->is_layered     = 0;
     win->is_orphan      = 0;
     win->set_foreground = 0;
-    win->monitor_dpi    = USER_DEFAULT_SCREEN_DPI;
-    win->user_data      = 0;
     win->text           = NULL;
     win->text_len       = 0;
     win->paint_flags    = 0;
     win->prop_inuse     = 0;
     win->prop_alloc     = 0;
     win->properties     = NULL;
-    win->nb_extra_bytes = 0;
-    win->extra_bytes    = NULL;
     win->shared         = NULL;
     win->window_rect = win->visible_rect = win->surface_rect = win->client_rect = empty_rect;
     list_init( &win->children );
     list_init( &win->unlinked );
 
-    if (!(win->shared = alloc_shared_object( sizeof(*win->shared) ))) goto failed;
+    if (!(win->shared = alloc_shared_object( offsetof(window_shm_t, extra[extra_size]) ))) goto failed;
     SHARED_WRITE_BEGIN( win->shared, window_shm_t )
     {
-        shared->class       = class_locator;
-        shared->dpi_context = NTUSER_DPI_PER_MONITOR_AWARE;
+        shared->class           = class_locator;
+        shared->dpi_context     = is_toplevel( win ) ? dpi_context : parent->shared->dpi_context;
+        shared->fnid            = fnid;
+        shared->private_size    = private_size;
+        shared->dpi             = dpi;
+        shared->raw_dpi         = raw_dpi;
+        shared->extra_size      = extra_size;
+        memset( (void *)&shared->info, 0, sizeof(shared->info) );
+        memset( (void *)shared->extra, 0, extra_size );
+        shared->info.wndproc    = get_class_wndproc( win->class, &ansi );
+        shared->ansi            = ansi;
     }
     SHARED_WRITE_END;
 
-    if (extra_bytes)
-    {
-        if (!(win->extra_bytes = mem_alloc( extra_bytes ))) goto failed;
-        memset( win->extra_bytes, 0, extra_bytes );
-        win->nb_extra_bytes = extra_bytes;
-    }
     if (!(win->handle = alloc_user_handle( win, win->shared, NTUSER_OBJ_WINDOW ))) goto failed;
     win->last_active = win->handle;
 
-    /* if parent belongs to a different thread and the window isn't */
-    /* top-level, attach the two threads */
-    if (parent && parent->thread && parent->thread != current && !is_desktop_window(parent))
-    {
-        if (!attach_thread_input( current, parent->thread )) goto failed;
-    }
-    else  /* otherwise just make sure that the thread has a message queue */
-    {
-        if (!current->queue && !init_thread_queue( current )) goto failed;
-    }
+    /* make sure that the thread has a message queue */
+    if (!current->queue && !init_thread_queue( current )) goto failed;
+
+    /* attach the parent thread if necessary */
+    attach_parent_thread( win, true );
 
     /* put it on parent unlinked list */
     if (parent) list_add_head( &parent->unlinked, &win->entry );
@@ -871,30 +926,30 @@ static inline void inc_window_paint_count( struct window *win, int incr )
 }
 
 /* map a point between different DPI scaling levels */
-static void map_dpi_point( struct window *win, int *x, int *y, unsigned int from, unsigned int to )
+static void map_dpi_point( struct window *win, int *x, int *y, struct ratio from, struct ratio to )
 {
-    if (!from) from = get_monitor_dpi( win );
-    if (!to) to = get_monitor_dpi( win );
-    if (from == to) return;
+    if (!from.num) from = get_monitor_dpi( win );
+    if (!to.num) to = get_monitor_dpi( win );
+    if (from.num == to.num) return;
     *x = scale_dpi( *x, from, to );
     *y = scale_dpi( *y, from, to );
 }
 
 /* map a window rectangle between different DPI scaling levels */
-static void map_dpi_rect( struct window *win, struct rectangle *rect, unsigned int from, unsigned int to )
+static void map_dpi_rect( struct window *win, struct rectangle *rect, struct ratio from, struct ratio to )
 {
-    if (!from) from = get_monitor_dpi( win );
-    if (!to) to = get_monitor_dpi( win );
-    if (from == to) return;
+    if (!from.num) from = get_monitor_dpi( win );
+    if (!to.num) to = get_monitor_dpi( win );
+    if (from.num == to.num) return;
     scale_dpi_rect( rect, from, to );
 }
 
 /* map a region between different DPI scaling levels */
-static void map_dpi_region( struct window *win, struct region *region, unsigned int from, unsigned int to )
+static void map_dpi_region( struct window *win, struct region *region, struct ratio from, struct ratio to )
 {
-    if (!from) from = get_monitor_dpi( win );
-    if (!to) to = get_monitor_dpi( win );
-    if (from == to) return;
+    if (!from.num) from = get_monitor_dpi( win );
+    if (!to.num) to = get_monitor_dpi( win );
+    if (from.num == to.num) return;
     scale_region( region, from, to );
 }
 
@@ -909,7 +964,7 @@ static inline void client_to_screen( struct window *win, int *x, int *y )
 }
 
 /* convert coordinates from screen to client coords and dpi */
-static void screen_to_client( struct window *win, int *x, int *y, unsigned int dpi )
+static void screen_to_client( struct window *win, int *x, int *y, struct ratio dpi )
 {
     int offset_x = 0, offset_y = 0;
 
@@ -965,7 +1020,7 @@ static int is_parent_composited( struct window *win )
 }
 
 /* check if point is inside the window, and map to window dpi */
-static int is_point_in_window( struct window *win, int *x, int *y, unsigned int dpi )
+static int is_point_in_window( struct window *win, int *x, int *y, struct ratio dpi )
 {
     if (!(win->style & WS_VISIBLE)) return 0; /* not visible */
     if ((win->style & (WS_POPUP|WS_CHILD|WS_DISABLED)) == (WS_CHILD|WS_DISABLED))
@@ -1094,10 +1149,67 @@ user_handle_t shallow_window_from_point( struct desktop *desktop, int x, int y )
     {
         int x_child = x, y_child = y;
 
-        if (!is_point_in_window( ptr, &x_child, &y_child, 0 )) continue;  /* skip it */
+        if (!is_point_in_window( ptr, &x_child, &y_child, no_dpi )) continue;  /* skip it */
         return ptr->handle;
     }
     return desktop->top_window->handle;
+}
+
+/* [tap-route]: env.MADEIRA_TAP_ROUTE = 0 turns this off (default on).
+ *
+ * Measured on 0.2.83 (BO3 "Safe mode" message box, hwnd 0x10060, vis={535,250,873,397}):
+ * three trackpad clicks at (732,372), inside the box, were all routed to the desktop
+ * ("[srv-input] btn msg=0x201 at (732,372) hit win=00010020"), so the box never got
+ * them and Yes / No could not be pressed. Why the hit test missed is not proven yet.
+ *
+ * Called for every mouse BUTTON message; does nothing unless the hit was the desktop
+ * (no top-level window held the point). It logs the point before and after map_point_raw_to_virt and every visible
+ * top-level window (first 8 such misses, up to 12 windows each), then, unless switched
+ * off, returns the top-most visible, enabled, non-transparent top-level window whose
+ * visible rect holds the mapped (virtual) point. 0 = keep the desktop. Off switch read
+ * from the game's config first (madeira_cfg_get), then the environment, once. */
+user_handle_t ios_tap_route_fallback( struct desktop *desktop, user_handle_t hit, user_handle_t addressed, int x, int y )
+{
+    static int mode = -1;
+    static unsigned logs;
+    struct window *ptr, *pick = NULL;
+    int vx = x, vy = y, n = 0, dolog;
+
+    if (mode < 0)
+    {
+#ifdef WINE_IOS
+        char buf[16];
+        const char *e = madeira_cfg_get( "env.MADEIRA_TAP_ROUTE", buf, sizeof(buf) )
+                        ? buf : getenv( "MADEIRA_TAP_ROUTE" );
+#else
+        const char *e = getenv( "MADEIRA_TAP_ROUTE" );
+#endif
+        mode = !(e && e[0] == '0');
+    }
+    if (!desktop || !desktop->top_window || hit != desktop->top_window->handle) return 0;
+    map_point_raw_to_virt( desktop, &vx, &vy );
+    dolog = logs++ < 8;
+    if (dolog)
+        fprintf( stderr, "[tap-route] desktop hit: raw (%d,%d) -> virt (%d,%d) msg->win=%08x%s\n",
+                 x, y, vx, vy, addressed, mode ? "" : " (MADEIRA_TAP_ROUTE=0: log only)" );
+    LIST_FOR_EACH_ENTRY( ptr, &desktop->top_window->children, struct window, entry )
+    {
+        const struct rectangle *r = &ptr->visible_rect;
+        int in_raw = point_in_rect( r, x, y ), in_virt = point_in_rect( r, vx, vy );
+        int usable = (ptr->style & WS_VISIBLE) && !(ptr->style & WS_DISABLED) &&
+                     (ptr->ex_style & (WS_EX_LAYERED|WS_EX_TRANSPARENT)) != (WS_EX_LAYERED|WS_EX_TRANSPARENT);
+
+        if (!(ptr->style & WS_VISIBLE)) continue;
+        if (dolog && n++ < 12)
+            fprintf( stderr, "[tap-route]   win=%08x style=%08x ex=%08x vis={%d,%d,%d,%d} region=%d in_raw=%d in_virt=%d\n",
+                     ptr->handle, ptr->style, ptr->ex_style, r->left, r->top, r->right, r->bottom,
+                     ptr->win_region != NULL, in_raw, in_virt );
+        if (!pick && usable && in_virt) pick = ptr;   /* rects are virtual; in_raw is logged only */
+    }
+    if (dolog)
+        fprintf( stderr, "[tap-route] %s %08x\n", pick && mode ? "routed to" : "no route,",
+                 pick ? pick->handle : 0 );
+    return (pick && mode) ? pick->handle : 0;
 }
 
 /* return thread of top-most window containing point (in absolute raw coords) */
@@ -1109,14 +1221,14 @@ struct thread *window_thread_from_point( user_handle_t scope, int x, int y )
 
     map_point_raw_to_virt( win->desktop, &x, &y );
 
-    screen_to_client( win, &x, &y, 0 );
+    screen_to_client( win, &x, &y, no_dpi );
     win = child_window_from_point( win, x, y );
     if (!win->thread) return NULL;
     return (struct thread *)grab_object( win->thread );
 }
 
 /* return list of all windows containing point (in absolute coords) */
-static int all_windows_from_point( struct window *top, int x, int y, unsigned int dpi,
+static int all_windows_from_point( struct window *top, int x, int y, struct ratio dpi,
                                    struct user_handle_array *array )
 {
     if (!is_desktop_window( top ) && !is_desktop_window( top->parent ))
@@ -1950,7 +2062,7 @@ static struct region *expose_window( struct window *win, const struct rectangle 
         }
     }
 
-    if (win->parent && !is_desktop_window( win->parent ))
+    if (!is_toplevel( win ))
     {
         /* make it relative to the old window pos for subtracting */
         offset_region( new_vis_rgn, win->window_rect.left - old_window_rect->left,
@@ -2001,6 +2113,9 @@ static void set_window_pos( struct window *win, struct window *previous,
     if (!(swp_flags & SWP_NOZORDER) && win->parent) zorder_changed |= link_window( win, previous );
     if (swp_flags & SWP_SHOWWINDOW) win->style |= WS_VISIBLE;
     else if (swp_flags & SWP_HIDEWINDOW) win->style &= ~WS_VISIBLE;
+
+    /* update window monitor dpi for toplevel windows */
+    if (is_toplevel( win )) set_window_monitor_dpi( win );
 
     /* keep children at the same position relative to top right corner when the parent is mirrored */
     if (win->ex_style & WS_EX_LAYOUTRTL)
@@ -2168,6 +2283,13 @@ static void set_window_region( struct window *win, struct region *region, int re
     clear_error();  /* we ignore out of memory errors since the region has been set */
 }
 
+/* check if DPI awareness contexts are compatible */
+static bool is_dpi_awareness_compatible( struct window *win, struct window *other )
+{
+    unsigned int awareness = NTUSER_DPI_CONTEXT_GET_AWARENESS( win->shared->dpi_context );
+    return awareness == NTUSER_DPI_CONTEXT_GET_AWARENESS( other->shared->dpi_context );
+}
+
 
 /* destroy a window */
 void free_window_handle( struct window *win )
@@ -2200,7 +2322,7 @@ void free_window_handle( struct window *win )
         else
             send_notify_message( child->handle, WM_WINE_DESTROYWINDOW, 0, 0 );
     }
-    LIST_FOR_EACH_ENTRY_SAFE( child, next, &win->children, struct window, entry )
+    LIST_FOR_EACH_ENTRY_SAFE( child, next, &win->unlinked, struct window, entry )
     {
         if (!child->handle) continue;
         if (!win->thread || !child->thread || win->thread == child->thread)
@@ -2260,7 +2382,6 @@ DECL_HANDLER(create_window)
     struct window *win, *parent = NULL, *owner = NULL;
     struct unicode_str cls_name = get_req_unicode_str();
     struct atom_table *table = get_user_atom_table();
-    unsigned int dpi_context;
     atom_t atom = req->atom;
 
     reply->handle = 0;
@@ -2289,20 +2410,20 @@ DECL_HANDLER(create_window)
                 owner = owner->parent;
     }
 
-    if (!atom) atom = find_atom( table, &cls_name );
+    if (!atom) atom = find_atom( table, cls_name );
 
-    if (!(win = create_window( parent, owner, atom, req->class_instance, req->instance ))) return;
-
-    if (parent && !is_desktop_window( parent ))
-        dpi_context = parent->shared->dpi_context;
-    else if (!parent || !NTUSER_DPI_CONTEXT_IS_MONITOR_AWARE( req->dpi_context ))
-        dpi_context = req->dpi_context;
-    else
-        dpi_context = win->shared->dpi_context;
+    if (!(win = create_window( parent, owner, atom, req->class_instance, !!req->ansi,
+                               req->dpi_context, req->dpi, req->raw_dpi )))
+        return;
 
     SHARED_WRITE_BEGIN( win->shared, window_shm_t )
     {
-        shared->dpi_context = dpi_context;
+        shared->info.instance   = req->instance;
+        if (parent && !is_desktop_window( parent ))
+        {
+            shared->dpi         = parent->shared->dpi;
+            shared->raw_dpi     = parent->shared->raw_dpi;
+        }
     }
     SHARED_WRITE_END;
 
@@ -2312,8 +2433,33 @@ DECL_HANDLER(create_window)
     reply->handle      = win->handle;
     reply->parent      = win->parent ? win->parent->handle : 0;
     reply->owner       = win->owner;
-    reply->extra       = win->nb_extra_bytes;
     reply->class_ptr   = get_class_client_ptr( win->class );
+}
+
+
+/* Set the window builtin class FNID */
+DECL_HANDLER(set_window_fnid)
+{
+    data_size_t extra_size, private_size;
+    struct obj_locator class_locator;
+    struct window_class *class;
+    struct window *win;
+    unsigned int fnid;
+
+    if (!(win = get_window( req->handle ))) return;
+    if (is_desktop_window( win ) && win->thread != current) return set_error( STATUS_ACCESS_DENIED );
+
+    if (!(class = grab_class( current->process, req->atom, 0, &class_locator ))) return;
+    fnid = get_class_fnid( class, &extra_size, &private_size );
+
+    if (win->shared->fnid && win->shared->fnid != fnid) set_error( STATUS_INVALID_PARAMETER );
+    else SHARED_WRITE_BEGIN( win->shared, window_shm_t )
+    {
+        shared->fnid            = fnid;
+        shared->private_size    = private_size;
+    }
+    SHARED_WRITE_END;
+    release_class( class );
 }
 
 
@@ -2324,6 +2470,10 @@ DECL_HANDLER(set_parent)
 
     if (!(win = get_window( req->handle ))) return;
     if (req->parent && !(parent = get_window( req->parent ))) return;
+
+    /* reparenting to a window with a different DPI awareness isn't allowed */
+    if (parent && !is_desktop_window( parent ) && !is_dpi_awareness_compatible( win, parent ))
+        return set_error( STATUS_INVALID_STATE_TRANSITION );
 
     if (is_desktop_window(win) || is_orphan_window( win ) || (parent && is_orphan_window( parent )))
     {
@@ -2357,13 +2507,18 @@ DECL_HANDLER(destroy_window)
 /* retrieve the desktop window for the current thread */
 DECL_HANDLER(get_desktop_window)
 {
+    static const struct monitor_info default_info = { .dpi = { USER_DEFAULT_SCREEN_DPI, 1 }, .raw_dpi = { USER_DEFAULT_SCREEN_DPI, 1 } };
+    static const struct rectangle desktop_rect = { 0, 0, 1, 1 };
+    const struct monitor_info *info = NULL;
+
     struct desktop *desktop = get_thread_desktop( current, 0 );
 
     if (!desktop) return;
 
     if (!desktop->top_window && req->force)  /* create it */
     {
-        if ((desktop->top_window = create_window( NULL, NULL, DESKTOP_ATOM, 0, 0 )))
+        if (!(info = get_monitor_from_rect( desktop->winstation, &desktop_rect, false ))) info = &default_info;
+        if ((desktop->top_window = create_window( NULL, NULL, DESKTOP_ATOM, 0, false, NTUSER_DPI_PER_MONITOR_AWARE, info->dpi, info->raw_dpi )))
         {
             detach_window_thread( desktop->top_window );
             desktop->top_window->style  = WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
@@ -2371,11 +2526,7 @@ DECL_HANDLER(get_desktop_window)
             /* See companion patch in create_window: ensure winstation is
              * marked visible + has an input desktop so hardware-input
              * dispatch can deliver winios.drv-synthesized touches. */
-            if (desktop->winstation)
-            {
-                desktop->winstation->flags |= 1 /* WSF_VISIBLE */;
-                desktop->winstation->input_desktop = desktop;
-            }
+            ios_claim_input_desktop( desktop );
             /* Initialize cursor.clip to screen size — monitors_get_union_rect
              * returns (0,0,0,0) on iOS so update_desktop_cursor_pos clips
              * every (x,y) to (0,0) by default. Hardcode 1024x768 to match
@@ -2400,8 +2551,10 @@ DECL_HANDLER(get_desktop_window)
         static const WCHAR messageW[] = {'M','e','s','s','a','g','e'};
         static const struct unicode_str name = { messageW, sizeof(messageW) };
         struct atom_table *table = get_user_atom_table();
-        atom_t atom = add_atom( table, &name );
-        if (atom && (desktop->msg_window = create_window( NULL, NULL, atom, 0, 0 )))
+        atom_t atom = add_atom( table, name );
+
+        if (!info && !(info = get_monitor_from_rect( desktop->winstation, &desktop_rect, false ))) info = &default_info;
+        if (atom && (desktop->msg_window = create_window( NULL, NULL, atom, 0, false, NTUSER_DPI_PER_MONITOR_AWARE, info->dpi, info->raw_dpi )))
         {
             detach_window_thread( desktop->msg_window );
             desktop->msg_window->style = WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
@@ -2451,25 +2604,14 @@ DECL_HANDLER(get_window_info)
     if (!(win = get_window( req->handle ))) return;
 
     reply->last_active = win->handle;
-    reply->is_unicode  = win->is_unicode;
     if (get_user_object( win->last_active, NTUSER_OBJ_WINDOW )) reply->last_active = win->last_active;
 
     switch (req->offset)
     {
     case GWL_STYLE:       reply->info = win->style;  break;
     case GWL_EXSTYLE:     reply->info = win->ex_style;  break;
-    case GWLP_ID:         reply->info = win->id;  break;
-    case GWLP_HINSTANCE:  reply->info = win->instance;  break;
-    case GWLP_WNDPROC:    reply->info = win->is_unicode;  break;
-    case GWLP_USERDATA:   reply->info = win->user_data;  break;
     default:
-        if (req->size > sizeof(reply->info) || req->offset < 0 ||
-            req->offset > win->nb_extra_bytes - (int)req->size)
-        {
-            set_win32_error( ERROR_INVALID_INDEX );
-            break;
-        }
-        memcpy( &reply->info, win->extra_bytes + req->offset, req->size );
+        if (req->size) set_win32_error( ERROR_INVALID_INDEX );
         break;
     }
 }
@@ -2483,7 +2625,6 @@ DECL_HANDLER(init_window_info)
     if (!(win = get_window( req->handle ))) return;
     win->style = req->style;
     win->ex_style = req->ex_style;
-    win->is_unicode = req->is_unicode;
 
     /* changing window style triggers a non-client paint */
     win->paint_flags |= PAINT_NONCLIENT;
@@ -2494,6 +2635,7 @@ DECL_HANDLER(init_window_info)
 DECL_HANDLER(set_window_info)
 {
     struct window *win;
+    bool ansi;
 
     if (!(win = get_window( req->handle ))) return;
     if (is_desktop_window( win ) && win->thread != current)
@@ -2502,46 +2644,55 @@ DECL_HANDLER(set_window_info)
         return;
     }
 
-    switch (req->offset)
+    SHARED_WRITE_BEGIN( win->shared, window_shm_t )
     {
-    case GWL_STYLE:
-        reply->old_info = win->style;
-        win->style = req->new_info;
-        fix_window_ex_style( win );
-        /* changing window style triggers a non-client paint */
-        win->paint_flags |= PAINT_NONCLIENT;
-        break;
-    case GWL_EXSTYLE:
-        reply->old_info = win->ex_style;
-        set_window_ex_style( win, req->new_info );
-        break;
-    case GWLP_ID:
-        reply->old_info = win->id;
-        win->id = req->new_info;
-        break;
-    case GWLP_HINSTANCE:
-        reply->old_info = win->instance;
-        win->instance = req->new_info;
-        break;
-    case GWLP_WNDPROC:
-        reply->old_info = win->is_unicode;
-        win->is_unicode = req->new_info;
-        break;
-    case GWLP_USERDATA:
-        reply->old_info = win->user_data;
-        win->user_data = req->new_info;
-        break;
-    default:
-        if (req->size > sizeof(req->new_info) || req->offset < 0 ||
-            req->offset > win->nb_extra_bytes - (int)req->size)
+        switch (req->offset)
         {
-            set_win32_error( ERROR_INVALID_INDEX );
+        case GWL_STYLE:
+            reply->old_info = win->style;
+            win->style = req->new_info;
+            fix_window_ex_style( win );
+            /* changing window style triggers a non-client paint */
+            win->paint_flags |= PAINT_NONCLIENT;
+            break;
+        case GWL_EXSTYLE:
+            reply->old_info = win->ex_style;
+            set_window_ex_style( win, req->new_info );
+            break;
+        case GWLP_ID:
+            reply->old_info = shared->info.id;
+            shared->info.id = req->new_info;
+            break;
+        case GWLP_HINSTANCE:
+            reply->old_info = shared->info.instance;
+            shared->info.instance = req->new_info;
+            break;
+        case GWLP_WNDPROC:
+            reply->old_info = shared->info.wndproc;
+            reply->old_ansi = shared->ansi;
+            if (req->new_info) shared->info.wndproc = req->new_info;
+            else shared->info.wndproc = get_class_wndproc( win->class, &ansi );
+            shared->ansi = req->new_ansi; /* class ansi is actually ignored */
+            break;
+        case GWLP_USERDATA:
+            reply->old_info = shared->info.user_data;
+            if (req->size > sizeof(WORD)) shared->info.user_data = req->new_info;
+            else shared->info.user_data = MAKELONG(req->new_info, shared->info.user_data >> 16);
+            break;
+        default:
+            if (req->size > sizeof(req->new_info) || req->offset < 0 ||
+                req->offset > shared->extra_size - (int)req->size ||
+                (!req->internal && req->offset < shared->private_size))
+            {
+                set_win32_error( ERROR_INVALID_INDEX );
+                break;
+            }
+            memcpy( &reply->old_info, (char *)shared->extra + req->offset, req->size );
+            memcpy( (char *)shared->extra + req->offset, &req->new_info, req->size );
             break;
         }
-        memcpy( &reply->old_info, win->extra_bytes + req->offset, req->size );
-        memcpy( win->extra_bytes + req->offset, &req->new_info, req->size );
-        break;
     }
+    SHARED_WRITE_END;
 }
 
 
@@ -2619,7 +2770,7 @@ DECL_HANDLER(get_class_windows)
     user_handle_t *data;
     unsigned int count = 0, max_count = get_reply_max_size() / sizeof(*data);
 
-    if (!atom && cls_name.len && !(atom = find_atom( table, &cls_name ))) return;
+    if (!atom && cls_name.len && !(atom = find_atom( table, cls_name ))) return;
     if (req->parent && !(parent = get_window( req->parent ))) return;
 
     if (req->child)
@@ -2789,7 +2940,6 @@ DECL_HANDLER(set_window_pos)
     win->paint_flags = (win->paint_flags & ~PAINT_CLIENT_FLAGS) | (req->paint_flags & PAINT_CLIENT_FLAGS);
     if (win->paint_flags & PAINT_HAS_PIXEL_FORMAT) update_pixel_format_flags( win );
 
-    win->monitor_dpi = req->monitor_dpi;
     old_style = win->style;
     old_window = win->window_rect;
     old_client = win->client_rect;
@@ -2818,29 +2968,41 @@ DECL_HANDLER(get_window_rectangles)
 
     reply->window  = win->window_rect;
     reply->client  = win->client_rect;
+    reply->visible  = win->visible_rect;
 
     switch (req->relative)
     {
     case COORDS_CLIENT:
         offset_rect( &reply->window, -win->client_rect.left, -win->client_rect.top );
         offset_rect( &reply->client, -win->client_rect.left, -win->client_rect.top );
-        if (win->ex_style & WS_EX_LAYOUTRTL) mirror_rect( &win->client_rect, &reply->window );
+        offset_rect( &reply->visible, -win->client_rect.left, -win->client_rect.top );
+        if (win->ex_style & WS_EX_LAYOUTRTL)
+        {
+            mirror_rect( &win->client_rect, &reply->window );
+            mirror_rect( &win->client_rect, &reply->visible );
+        }
         break;
     case COORDS_WINDOW:
         offset_rect( &reply->window, -win->window_rect.left, -win->window_rect.top );
         offset_rect( &reply->client, -win->window_rect.left, -win->window_rect.top );
-        if (win->ex_style & WS_EX_LAYOUTRTL) mirror_rect( &win->window_rect, &reply->client );
+        if (win->ex_style & WS_EX_LAYOUTRTL)
+        {
+            mirror_rect( &win->window_rect, &reply->client );
+            mirror_rect( &win->window_rect, &reply->visible );
+        }
         break;
     case COORDS_PARENT:
         if (win->parent && win->parent->ex_style & WS_EX_LAYOUTRTL)
         {
             mirror_rect( &win->parent->client_rect, &reply->window );
             mirror_rect( &win->parent->client_rect, &reply->client );
+            mirror_rect( &win->parent->client_rect, &reply->visible );
         }
         break;
     case COORDS_SCREEN:
         client_to_screen_rect( win->parent, &reply->window );
         client_to_screen_rect( win->parent, &reply->client );
+        client_to_screen_rect( win->parent, &reply->visible );
         break;
     default:
         set_error( STATUS_INVALID_PARAMETER );
@@ -2848,6 +3010,7 @@ DECL_HANDLER(get_window_rectangles)
     }
     map_dpi_rect( win, &reply->window, get_window_dpi( win ), req->dpi );
     map_dpi_rect( win, &reply->client, get_window_dpi( win ), req->dpi );
+    map_dpi_rect( win, &reply->visible, get_window_dpi( win ), req->dpi );
 }
 
 
@@ -3088,12 +3251,17 @@ DECL_HANDLER(get_update_region)
 
 
 /* update the z order of a window so that a given rectangle is fully visible */
-DECL_HANDLER(update_window_zorder)
+void set_window_rect_visible( user_handle_t window, struct rectangle rect )
 {
-    struct rectangle tmp, rect = req->rect;
-    struct window *ptr, *win = get_window( req->window );
+    struct window *ptr, *win;
+    struct rectangle tmp;
 
-    if (!win || !win->parent || !is_visible( win )) return;  /* nothing to do */
+    if (!(win = get_window( window )) || !win->parent || !is_visible( win )) return;  /* nothing to do */
+
+    map_point_raw_to_virt( win->desktop, &rect.left, &rect.top );
+    map_point_raw_to_virt( win->desktop, &rect.right, &rect.bottom );
+    rect.right = max( rect.left + 1, rect.right );
+    rect.bottom = max( rect.top + 1, rect.bottom );
 
     LIST_FOR_EACH_ENTRY( ptr, &win->parent->children, struct window, entry )
     {
@@ -3120,6 +3288,10 @@ DECL_HANDLER(update_window_zorder)
     }
 }
 
+DECL_HANDLER(update_window_zorder)
+{
+    set_window_rect_visible( req->window, req->rect );
+}
 
 /* mark parts of a window as needing a redraw */
 DECL_HANDLER(redraw_window)
@@ -3166,7 +3338,7 @@ DECL_HANDLER(set_window_property)
 
     if (name.len)
     {
-        atom_t atom = add_atom( table, &name );
+        atom_t atom = add_atom( table, name );
         if (atom)
         {
             set_property( win, atom, req->data, PROP_TYPE_STRING );
@@ -3186,7 +3358,7 @@ DECL_HANDLER(remove_window_property)
 
     if (win)
     {
-        atom_t atom = name.len ? find_atom( table, &name ) : req->atom;
+        atom_t atom = name.len ? find_atom( table, name ) : req->atom;
         if (atom) reply->data = remove_property( win, atom );
     }
 }
@@ -3201,7 +3373,7 @@ DECL_HANDLER(get_window_property)
 
     if (win)
     {
-        atom_t atom = name.len ? find_atom( table, &name ) : req->atom;
+        atom_t atom = name.len ? find_atom( table, name ) : req->atom;
         if (atom) reply->data = get_property( win, atom );
     }
 }

@@ -1,0 +1,40 @@
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index 1db8b21..a8726f8 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -1302,7 +1302,10 @@ public:
+       const uint64_t GPRMask = ((1ull << (AFIndex - GPR0Index + 1)) - 1) << GPR0Index;
+       const uint64_t FPRMask = ((1ull << (FPR15Index - FPR0Index + 1)) - 1) << FPR0Index;
+ 
+-      Mask &= (GPRMask | FPRMask);
++      // fex-flush-direction: DF too, so a fault handler that rebuilds the guest state in the middle of a block sees it
++      const uint64_t DFMask = MadeiraFlushDirection() ? 1ull << DFIndex : 0;
++
++      Mask &= (GPRMask | FPRMask | DFMask);
+       Bits &= Mask;
+     }
+ 
+@@ -2932,6 +2935,23 @@ private:
+     return On;
+   }
+ 
++  // fex-flush-direction (from FEX-Emu/FEX PR 6250, Utkarsh Dalal, https://github.com/FEX-Emu/FEX/pull/6250, MIT; also
++  // GameNative/FEX PR 21; Madeira: opt-in). The flush before each instruction left the direction flag in the register
++  // cache until the end of the block. The inline self-modifying-code handler rebuilds the guest state from the context,
++  // so a STD earlier in the block was lost and a backward REP STOS into its own code page ran forwards.
++  // env MADEIRA_FEX_FLUSH_DIRECTION = 1 turns it on. Affects code generation: read once per process.
++  static bool MadeiraFlushDirection() {
++    static const bool On = [] {
++      const char* E = getenv("MADEIRA_FEX_FLUSH_DIRECTION");
++      const bool V = E && E[0] == '1' && E[1] == '\0';
++      if (V) {
++        LogMan::Msg::EFmt("[flush-direction] on (MADEIRA_FEX_FLUSH_DIRECTION=1)");
++      }
++      return V;
++    }();
++    return On;
++  }
++
+   Ref Pop(IR::OpSize Size, Ref SP_RMW) {
+     Ref Value = _AllocateGPR(false);
+     _Pop(Size, SP_RMW, Value);

@@ -1,0 +1,60 @@
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index 8714d9fe..f53a34f1 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -368,7 +368,41 @@ std::optional<FEX::Windows::CPUFeatures> CPUFeatures;
+ std::optional<FEX::Windows::OvercommitTracker> OvercommitTracker;
+ std::optional<FEX::Windows::ImageTracker> ImageTracker;
+ 
+-std::mutex ThreadCreationMutex;
++// fex-wow-recursive-tcm (ported from BCD 0.1.1023 tools/patch-fex-ios-wow-recursive-tcm.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in).
++// wow64.dll's NtProtectVirtualMemory thunk holds this lock from BTCpuNotifyMemoryProtect(FALSE) to (TRUE) while the unix call stores the
++// old protection through the 32-bit program's own pointer. A library that passes a pointer into an SMC-armed page makes the store fault,
++// and the exception path takes this lock again on the same thread. A std::mutex waits for itself for ever; with
++// MADEIRA_FEX_WOW_TCM_RECURSIVE=1 this one lets its owner in again. Unset: it behaves as the std::mutex it wraps. Zero-state (constinit).
++static bool IosTcmRecursiveOn = false;
++class RecursiveThreadCreationMutex {
++public:
++  void lock() {
++    const auto Self = reinterpret_cast<uintptr_t>(CurrentTEB());
++    if (IosTcmRecursiveOn && Self && Owner.load(std::memory_order_relaxed) == Self) {
++      ++Depth;
++      return;
++    }
++    M.lock();
++    Owner.store(Self, std::memory_order_relaxed);
++    Depth = 1;
++  }
++
++  void unlock() {
++    if (Depth > 1) {
++      --Depth;
++      return;
++    }
++    Depth = 0;
++    Owner.store(0, std::memory_order_relaxed);
++    M.unlock();
++  }
++
++private:
++  std::mutex M;
++  std::atomic<uintptr_t> Owner {0};
++  uint32_t Depth {0};
++};
++constinit RecursiveThreadCreationMutex ThreadCreationMutex;
+ // Map of TIDs to their FEX thread state, `ThreadCreationMutex` must be locked when accessing
+ std::unordered_map<DWORD, FEXCore::Core::InternalThreadState*> Threads;
+ 
+@@ -1253,6 +1287,12 @@ static const char* IosOrderedProfileReason(const fextl::string& ExePath, std::st
+ 
+ void BTCpuProcessInit() {
+   FEX::Windows::InitCRTProcess();
++#ifdef FEX_IOS_HOST
++  {
++    const char* E = getenv("MADEIRA_FEX_WOW_TCM_RECURSIVE"); // madeira [fex-wow-recursive-tcm]
++    IosTcmRecursiveOn = E && E[0] == '1';
++  }
++#endif
+ 
+ #ifdef FEX_IOS_HOST
+   /* MADEIRA: import the TEB TSD slot offset before anything reads a TEB. A missing or zero export

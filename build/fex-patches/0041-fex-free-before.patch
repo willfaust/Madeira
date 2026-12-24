@@ -1,0 +1,215 @@
+From e9802b797fe9f66fa8877b0898cdb0ec21331be0 Mon Sep 17 00:00:00 2001
+From: camhawk <noreply@example.invalid>
+Date: Sun, 13 Dec 2026 16:05:59 -0700
+Subject: [PATCH 1/3] fex-free-before: port MetalSharp FEX 0146 (stop tracking
+ freed memory before the free), MADEIRA_FEX_FREE_BEFORE default off (rebased
+ on 203)
+
+---
+ Source/Windows/ARM64EC/Module.cpp             |  19 +++
+ Source/Windows/Common/InvalidationTracker.cpp | 112 ++++++++++++++++++
+ Source/Windows/Common/InvalidationTracker.h   |  14 +++
+ 3 files changed, 145 insertions(+)
+
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index c9f135057..e5714a44e 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1730,6 +1730,9 @@ extern "C" const uint64_t IosGuestBranchTraceLayout[3] = {
+ };
+ #endif
+ 
++// MADEIRA fex-free-before: set once in ProcessInit from MADEIRA_FEX_FREE_BEFORE (default off).
++static bool IosFreeBefore = false;
++
+ NTSTATUS ProcessInit() {
+   /* iOS-Madeira: DualMap::WriteOffset (RX→RW alias distance) is set below,
+    * after InitCRTProcess() populates the environment, and BEFORE InitCore().
+@@ -2134,6 +2137,12 @@ NTSTATUS ProcessInit() {
+   }
+ #endif
+   InvalidationTracker.emplace(*CTX, Threads);
++  {
++    // MADEIRA fex-free-before (MetalSharp FEX 0146 port). Default off; MADEIRA_FEX_FREE_BEFORE=1 turns it on.
++    const char* FreeBeforeOpt = getenv("MADEIRA_FEX_FREE_BEFORE");
++    IosFreeBefore = FreeBeforeOpt && strcmp(FreeBeforeOpt, "1") == 0;
++    LogMan::Msg::IFmt("FEX: fex-free-before-v1 enabled={}", IosFreeBefore);
++  }
+   {
+     // MADEIRA: hot SMC pages (InvalidationTracker::EnableHotSMCPages). MADEIRA_SMC_HOT_PAGE: unset = 64 write
+     // faults within a second, 0 = off (every write to a code page invalidates it), N = threshold.
+@@ -2693,6 +2702,16 @@ void NotifyMemoryFree(void* Address, SIZE_T Size, ULONG FreeType, BOOL After, NT
+     return;
+   }
+ 
++  // MADEIRA fex-free-before (MetalSharp FEX 0146 port): MADEIRA_FEX_FREE_BEFORE=1 drops the range before the
++  // system call and restores it if the free fails; unset or 0 keeps the old late removal below.
++  if (IosFreeBefore) {
++    if (!After) {
++      InvalidationTracker->BeginFree(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size));
++    } else {
++      InvalidationTracker->EndFree(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), Status == STATUS_SUCCESS);
++    }
++    return;
++  }
+   if (After) {
+     if (!Status) {
+       InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), true);
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index 41da443e6..825c7fcf4 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -666,6 +666,118 @@ void InvalidationTracker::InvalidateAlignedInterval(uint64_t Address, uint64_t S
+   }
+ }
+ 
++// MADEIRA fex-free-before: port of MetalSharp FEX patch 0146 "ARM64EC: stop tracking freed memory before
++// the system call" (MIT, Avery Felts, metalsharp/MetalSharp-Wine patches/fex). Adapted to our tracker: no
++// InlineSMC list, hot SMC pages forgotten like the Free path of InvalidateAlignedInterval, nested
++// notifications (IntervalsLock held by this thread) skipped as everywhere else in this file, and
++// CodeInvalidationMutex never taken while IntervalsLock is held (our lock order).
++void InvalidationTracker::BeginFree(uint64_t Address, uint64_t Size) {
++  if (IntervalsLock.HeldByThisThread()) {
++    // FEX's own heap, changed while this thread holds IntervalsLock: see OwnedSharedMutex.
++    NestedNotificationSkips.fetch_add(1, std::memory_order_relaxed);
++    return;
++  }
++  if (InsideOwnInvalidation()) {
++    // Rebase on 203: FEX's own memory freed while this thread invalidates (see InvalidatingThread), skipped
++    // like InvalidateAlignedInterval does. EndFree then finds no entry and also returns early (same check).
++    OwnInvalidationSkips.fetch_add(1, std::memory_order_relaxed);
++    return;
++  }
++  auto Base = Address & FEXCore::Utils::FEX_PAGE_MASK;
++  auto End = (Address + Size + FEXCore::Utils::FEX_PAGE_SIZE - 1) & FEXCore::Utils::FEX_PAGE_MASK;
++
++  if (!Size) {
++    // The whole allocation (MEM_RELEASE with size 0). Anything but its base address makes the system call fail.
++    End = Base;
++    MEMORY_BASIC_INFORMATION Info;
++    while (Base && !NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(End), MemoryBasicInformation, &Info, sizeof(Info), nullptr) &&
++           Info.State != MEM_FREE && reinterpret_cast<uint64_t>(Info.AllocationBase) == Base) {
++      End = reinterpret_cast<uint64_t>(Info.BaseAddress) + Info.RegionSize;
++    }
++  }
++
++  const FEXCore::IntervalList<uint64_t>::Interval Range {Base, End};
++  FreeingRange Freeing;
++  bool Tracked = false;
++  {
++    std::unique_lock Lock(IntervalsLock);
++    if (Base < End && (XIntervals.Intersect(Range) || RWXIntervals.Intersect(Range))) {
++      Tracked = true;
++      const auto Take = [&](auto& List, FreeingRange::Intervals& Taken) {
++        for (const auto& Interval : List) {
++          const auto Start = std::max(Interval.Offset, Range.Offset);
++          const auto Stop = std::min(Interval.End, Range.End);
++          if (Start < Stop) {
++            Taken.push_back({Start, Stop});
++          }
++        }
++        List.Remove(Range);
++      };
++      Take(XIntervals, Freeing.X);
++      Take(RWXIntervals, Freeing.RWX);
++      ForgetHotSMCPages(Base, End);
++    }
++  }
++  if (Tracked) {
++    // Not under IntervalsLock (lock order). A block compiled from the range in between is NoExec and dropped here.
++    InvalidateIntervalInternal(Base, End - Base);
++    static std::atomic<uint32_t> BeginFreeCount;
++    const auto N = BeginFreeCount.fetch_add(1) + 1;
++    if (N <= 16 || !(N & 1023)) {
++      LogMan::Msg::EFmt("[fex-free-before] #{} untracked {:#x}-{:#x} before the free ({} x, {} rwx intervals)", N, Base, End,
++                        Freeing.X.size(), Freeing.RWX.size());
++    }
++  }
++
++  // Last, as invalidation can free memory of its own.
++  std::unique_lock Lock(IntervalsLock);
++  FreeingRanges.insert_or_assign(GetCurrentThreadId(), std::move(Freeing));
++}
++
++void InvalidationTracker::EndFree(uint64_t Address, uint64_t Size, bool Success) {
++  if (IntervalsLock.HeldByThisThread()) {
++    NestedNotificationSkips.fetch_add(1, std::memory_order_relaxed);
++    return;
++  }
++  if (InsideOwnInvalidation()) {
++    OwnInvalidationSkips.fetch_add(1, std::memory_order_relaxed);
++    return;
++  }
++  FreeingRange Freeing;
++  bool Begun = false;
++  {
++    std::unique_lock Lock(IntervalsLock);
++    if (auto It = FreeingRanges.find(GetCurrentThreadId()); It != FreeingRanges.end()) {
++      Freeing = std::move(It->second);
++      FreeingRanges.erase(It);
++      Begun = true;
++    }
++    if (Begun && !Success) {
++      for (const auto& Interval : Freeing.X) {
++        XIntervals.Insert(Interval);
++      }
++      for (const auto& Interval : Freeing.RWX) {
++        RWXIntervals.Insert(Interval);
++      }
++    }
++  }
++
++  if (!Begun) {
++    // BeginFree was skipped (nested) or never ran for this call: the old behaviour.
++    if (Success) {
++      InvalidateAlignedInterval(Address, Size, true);
++    }
++  } else if (!Success) {
++    // Drop the NoExec blocks compiled while the range wasn't tracked.
++    for (const auto& Interval : Freeing.X) {
++      InvalidateIntervalInternal(Interval.Offset, Interval.End - Interval.Offset);
++    }
++    for (const auto& Interval : Freeing.RWX) {
++      InvalidateIntervalInternal(Interval.Offset, Interval.End - Interval.Offset);
++    }
++  }
++}
++
+ void InvalidationTracker::ReprotectRWXIntervals(uint64_t Address, uint64_t Size) {
+   ProtectRWXIntervalsInternal(Address, Size, false);
+ }
+diff --git a/Source/Windows/Common/InvalidationTracker.h b/Source/Windows/Common/InvalidationTracker.h
+index 75842998f..4814e585d 100644
+--- a/Source/Windows/Common/InvalidationTracker.h
++++ b/Source/Windows/Common/InvalidationTracker.h
+@@ -54,6 +54,13 @@ public:
+   // NoFilter (madeira [jit-inval]): FEX's own JIT asked for this removal (a block found its code
+   // changed), so the "no code here" filter must not skip it.
+   void InvalidateAlignedInterval(uint64_t Address, uint64_t Size, bool Free, bool NoFilter = false);
++  // MADEIRA fex-free-before (MetalSharp FEX 0146 port, MIT, credit Avery Felts / metalsharp). Called around
++  // NtFreeVirtualMemory on ARM64EC, where frees are not serialised with other threads. The range stops being
++  // tracked BEFORE the system call: once it returns, another thread may already have the same addresses
++  // allocated, executable and tracked, and a late removal would drop its intervals (its code then faults on
++  // execute). EndFree tracks the range again if the free failed. Only used with MADEIRA_FEX_FREE_BEFORE=1.
++  void BeginFree(uint64_t Address, uint64_t Size);
++  void EndFree(uint64_t Address, uint64_t Size, bool Success);
+   void ReprotectRWXIntervals(uint64_t Address, uint64_t Size);
+   // MADEIRA: if HotPage is given, it is set when the fault hit an already hot page (see EnableHotSMCPages),
+   // which is unprotected again but not invalidated.
+@@ -165,6 +172,13 @@ private:
+   bool DEPDisabled {false};                             // Protected by IntervalsLock
+   FEXCore::IntervalList<uint64_t> DEPPromotedIntervals; // Protected by IntervalsLock
+ 
++  // MADEIRA fex-free-before: what BeginFree stopped tracking, by the freeing thread. Protected by IntervalsLock
++  struct FreeingRange {
++    using Intervals = std::vector<FEXCore::IntervalList<uint64_t>::Interval>;
++    Intervals X, RWX;
++  };
++  std::unordered_map<DWORD, FreeingRange> FreeingRanges;
++
+   struct SectionView {
+     uint64_t Base;
+     uint64_t Size;
+-- 
+2.53.0
+

@@ -1,0 +1,43 @@
+--- a/src/launch.c
++++ b/src/launch.c
+@@ -310,6 +310,40 @@
+             if (attempt) o->event("launch-install-directory-attempts", attempt + 1);
+         }
+     }
++    /* dock-install-dir-samefile: Valve's client can answer with another spelling of
++     * the same folder (a symlinked library such as C:\External\<drive>\SteamLibrary
++     * resolved to its target). Only when the text differs: open both folders and
++     * accept when they are the same file (volume + index). Never accepts a different
++     * folder; MADEIRA_DOCK_INSTALL_DIR_SAMEFILE=0 restores the text-only check.
++     * Lengths and the first differing character are logged (numbers only). */
++    if (!matched && length && length < 32768) {
++        wchar_t same_value[4] = {0};
++        bool same_off = GetEnvironmentVariableW(L"MADEIRA_DOCK_INSTALL_DIR_SAMEFILE", same_value, 4) == 1 && same_value[0] == L'0';
++        size_t common = 0;
++        while (normalized[common] && expected[common] &&
++               towlower(normalized[common]) == towlower(expected[common])) common++;
++        o->event("launch-install-directory-actual-len", (int32_t)wcslen(normalized));
++        o->event("launch-install-directory-expected-len", (int32_t)wcslen(expected));
++        o->event("launch-install-directory-common-prefix", (int32_t)common);
++        if (!same_off && normalized[0]) {
++            HANDLE a = CreateFileW(normalized, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
++                                   OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
++            HANDLE b = CreateFileW(expected, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
++                                   OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
++            BY_HANDLE_FILE_INFORMATION ia, ib;
++            bool opened = a != INVALID_HANDLE_VALUE && b != INVALID_HANDLE_VALUE;
++            o->event("launch-install-directory-samefile-open", opened ? 1 : 0);
++            if (opened && GetFileInformationByHandle(a, &ia) && GetFileInformationByHandle(b, &ib) &&
++                ia.dwVolumeSerialNumber == ib.dwVolumeSerialNumber &&
++                ia.nFileIndexHigh == ib.nFileIndexHigh && ia.nFileIndexLow == ib.nFileIndexLow &&
++                (ia.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && (ib.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
++                matched = true;
++                o->event("launch-install-directory-samefile", 1);
++            }
++            if (a != INVALID_HANDLE_VALUE) CloseHandle(a);
++            if (b != INVALID_HANDLE_VALUE) CloseHandle(b);
++        }
++    }
+     if (!matched) {
+         /* Path text only (a game folder, no account data), so the next report shows the mismatch.
+          * The last query may have filled the whole buffer without a NUL (the memchr check above): end it. */

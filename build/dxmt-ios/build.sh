@@ -18,6 +18,13 @@ OBJ_DIR="$BUILD_DIR/obj"
 OUT_LIB="$BUILD_DIR/libdxmt_unix.a"
 
 mkdir -p "$OBJ_DIR"
+# ml-er1: the archives take every obj/*.o, so a full build starts from an empty
+# obj/ (no object of a removed source, or of the D3D12 service when it is not
+# built, is archived again). MADEIRA_ONLY=<name> recompiles one object on top
+# of the previous build's objects, so it keeps them.
+if [ -z "${MADEIRA_ONLY:-}" ]; then
+    rm -f "$OBJ_DIR"/*.o "$OBJ_DIR"/*.err
+fi
 
 COMMON_FLAGS="-arch arm64 -isysroot $SDK -miphoneos-version-min=18.0 -fblocks -O2"
 INCLUDES="-I$DXMT_ROOT/include -I$DXMT_ROOT/libs -I$DXMT_SRC/winemetal -I$DXMT_SRC/airconv"
@@ -218,13 +225,19 @@ for cpp in airconv_context.cpp air_type.cpp air_signature.cpp air_operations.cpp
            dxbc_converter.cpp dxbc_converter_gs.cpp dxbc_converter_ts.cpp \
            dxbc_converter_basicblock.cpp dxbc_converter_cfg.cpp \
            dxbc_instructions.cpp dxbc_signature.cpp metallib_writer.cpp \
+           dxbc_binding_sm50.cpp dxbc_binding_rootsig.cpp \
+           dxil_converter.cpp dxil_metadata.cpp dxil_metadata_reader.cpp \
            dxso_compile.cpp ffp_compile.cpp; do
     name=$(basename "$cpp" .cpp)
     compile_cxx "$DXMT_SRC/airconv/$cpp" "$name"
 done
 compile_cxx "$DXMT_SRC/airconv/nt/air_builder.cpp" air_builder
 compile_cxx "$DXMT_SRC/airconv/nt/dxbc_converter_base.cpp" dxbc_converter_base
+compile_cxx "$DXMT_SRC/airconv/nt/dxbc_io_helper.cpp" dxbc_io_helper
+compile_cxx "$DXMT_SRC/airconv/nt/dxil_converter_base.cpp" dxil_converter_base
+compile_cxx "$DXMT_SRC/airconv/nt/air_vertex_puller.cpp" air_vertex_puller
 compile_cxx "$DXMT_SRC/airconv/transforms/lower_16bit_texread.cpp" lower_16bit_texread
+compile_cxx "$DXMT_SRC/airconv/transforms/simdgroup_implicit_membarrier.cpp" simdgroup_implicit_membarrier
 
 echo "=== DXBCParser (uses exceptions — override) ==="
 for cpp in BlobContainer.cpp DXBCUtils.cpp ShaderBinary.cpp; do
@@ -286,7 +299,7 @@ echo "=== MADEIRA: dxmt_madeira_native -- util ==="
 # it selects std::atomic wait/notify, which is already __ulock_wait -- but the
 # selection is a runtime branch so that both halves compile the same code, and
 # a runtime branch still needs the object.
-for cpp in util_env.cpp util_string.cpp util_bloom.cpp util_futex.cpp thread.cpp \
+for cpp in util_env.cpp util_string.cpp util_bloom.cpp util_futex.cpp util_md5.cpp thread.cpp \
            com/com_guid.cpp com/com_private_data.cpp config/config.cpp log/log.cpp \
            sha1/sha1_util.cpp \
            wsi_monitor_headless.cpp wsi_window_madeira.cpp wsi_platform_madeira.cpp; do
@@ -312,7 +325,8 @@ for cpp in dxmt_format.cpp dxmt_names.cpp dxmt_command_queue.cpp dxmt_command.cp
            dxmt_texture.cpp dxmt_context.cpp dxmt_dynamic.cpp dxmt_staging.cpp \
            dxmt_hud_state.cpp dxmt_allocation.cpp dxmt_presenter.cpp dxmt_sampler.cpp \
            dxmt_resource_initializer.cpp dxmt_mem_census.cpp dxmt_bcn.cpp \
-           dxmt_shader_cache.cpp; do
+           dxmt_shader_cache.cpp dxmt_scaler.cpp dxmt_subresource.cpp \
+           dxmt_deptrack.cpp dxmt_counter.cpp dxmt_fence.cpp dxmt_keyed_mutex.cpp; do
     name=$(basename "$cpp" .cpp)
     compile_madeira_cxx "$DXMT_SRC/dxmt/$cpp" "$name"
 done
@@ -339,22 +353,44 @@ echo ""
 echo "Results: $SUCCEEDED succeeded, $FAILED failed"
 if [ -n "$FAILED_FILES" ]; then
     echo "Failed:$FAILED_FILES"
-    echo "See .err files in $OBJ_DIR/"
+    for name in $FAILED_FILES; do
+        echo "=== $name compiler diagnostics ===" >&2
+        cat "$OBJ_DIR/$name.err" >&2
+    done
     exit 1
 fi
 
 echo ""
 echo "=== Archiving libdxmt_unix.a ==="
+# ml-er1: `ar rcs` into an existing archive keeps members it is not given; a
+# fresh archive does not. The old member list drives the in-place path below.
+OLD_MEMBERS=""
+if [ -f "$OUT_LIB" ]; then OLD_MEMBERS=$(xcrun -sdk iphoneos ar t "$OUT_LIB" | grep '\.o$' || true); fi
+rm -f "$OUT_LIB"
 xcrun -sdk iphoneos ar rcs "$OUT_LIB" "$OBJ_DIR"/*.o
 echo "Built: $OUT_LIB ($(wc -c < "$OUT_LIB" | tr -d ' ') bytes)"
 
 # The app links libdxmt_combined.a (this unix side merged with the LLVM archives
 # airconv needs), NOT libdxmt_unix.a. Refreshing only the latter is how a change
 # here reaches nothing: the app would keep linking the previous objects and the
-# build would look clean. Replace our members in place and re-index.
+# build would look clean.
+# ml-er1: when the LLVM archives are here, build it fresh every time (as for a
+# first build), so no old member survives. Without them, update it in place as
+# before, but first delete our members that this build no longer has.
 COMBINED="$BUILD_DIR/libdxmt_combined.a"
-if [ -f "$COMBINED" ]; then
-    echo "=== Refreshing libdxmt_combined.a ==="
+LLVM_ARCHIVES=("$LLVM_BUILD"/lib/libLLVM*.a)
+if [ -f "$COMBINED" ] && [ -f "${LLVM_ARCHIVES[0]}" ]; then
+    echo "=== Rebuilding libdxmt_combined.a ==="
+    rm -f "$COMBINED"
+    xcrun -sdk iphoneos libtool -static -o "$COMBINED" "$OUT_LIB" "${LLVM_ARCHIVES[@]}"
+    echo "Rebuilt: $COMBINED ($(wc -c < "$COMBINED" | tr -d ' ') bytes)"
+    APP_COPY="$REPO_ROOT/app/Madeira/libdxmt_combined.a"
+    if [ -f "$APP_COPY" ]; then cp "$COMBINED" "$APP_COPY"; echo "Staged: $APP_COPY"; fi
+elif [ -f "$COMBINED" ]; then
+    echo "=== Refreshing libdxmt_combined.a (no LLVM archives here) ==="
+    for m in $OLD_MEMBERS; do
+        [ -f "$OBJ_DIR/$m" ] || xcrun -sdk iphoneos ar d "$COMBINED" "$m" 2>/dev/null || true
+    done
     xcrun -sdk iphoneos ar r "$COMBINED" "$OBJ_DIR"/*.o
     xcrun -sdk iphoneos ranlib "$COMBINED"
     echo "Refreshed: $COMBINED ($(wc -c < "$COMBINED" | tr -d ' ') bytes)"
@@ -362,7 +398,6 @@ if [ -f "$COMBINED" ]; then
     if [ -f "$APP_COPY" ]; then cp "$COMBINED" "$APP_COPY"; echo "Staged: $APP_COPY"; fi
 else
     echo "=== Creating libdxmt_combined.a ==="
-    LLVM_ARCHIVES=("$LLVM_BUILD"/lib/libLLVM*.a)
     [ -f "${LLVM_ARCHIVES[0]}" ] || { echo "ERROR: build the iOS LLVM libraries first"; exit 1; }
     xcrun -sdk iphoneos libtool -static -o "$COMBINED" "$OUT_LIB" "${LLVM_ARCHIVES[@]}"
     cp "$COMBINED" "$REPO_ROOT/app/Madeira/libdxmt_combined.a"

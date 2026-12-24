@@ -1,0 +1,40 @@
+diff --git a/src/d3d9/d3d9_interface.cpp b/src/d3d9/d3d9_interface.cpp
+index 52c183f..4f9d7ff 100644
+--- a/src/d3d9/d3d9_interface.cpp
++++ b/src/d3d9/d3d9_interface.cpp
+@@ -794,6 +794,18 @@ namespace {
+ // (wined3d utils.c); apps fall back to D24X8 / D16. D32F_LOCKABLE stays: it
+ // is the only float depth format, used as a plain depth buffer (the unlikely
+ // lock path is the separate lockable-depth feature).
++// d3d9-support-df-formats: read once from DXMT_CONFIG.
++bool
++supportDFFormats() {
++  static const bool on = [] {
++    bool v = Config::getInstance().getOption<bool>("d3d9.supportDFFormats", true);
++    if (!v)
++      Logger::info("[d3d9-support-df-formats] DF24 / DF16 are not advertised (d3d9.supportDFFormats = False)");
++    return v;
++  }();
++  return on;
++}
++
+ bool
+ isDSFormat(D3DFORMAT f) {
+   switch (f) {
+@@ -813,9 +825,15 @@ isDSFormat(D3DFORMAT f) {
+   // with no wined3d support at all (they come from d9vk / DXVK), so this set
+   // advertises INTZ on the wined3d precedent and DF16 / DF24 on the d9vk one.
+   case D3DFMT_INTZ:
++    return true;
++  // d3d9-support-df-formats: d3d9.supportDFFormats = False hides the two ATI
++  // FOURCCs, the option DXVK has under the same name (its d3d9_options.cpp;
++  // DXVK also hides them whenever the adapter reports NVIDIA, d3d9_adapter.cpp).
++  // A title that picks its shadow path from these probes then takes the
++  // hardware-PCF (D24X8 / D24S8 texture) path. Default True = no change.
+   case D3DFMT_DF24:
+   case D3DFMT_DF16:
+-    return true;
++    return supportDFFormats();
+   default:
+     return false;
+   }

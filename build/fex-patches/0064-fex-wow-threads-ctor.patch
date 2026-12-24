@@ -1,0 +1,35 @@
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index b6628bf3..dc35f159 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -59,6 +59,7 @@ $end_info$
+ #include <mutex>
+ #include <utility>
+ #include <unordered_map>
++#include <new> // fex-wow-threads-ctor (placement new for the thread map)
+ #include <ntstatus.h>
+ #include <windef.h>
+ #include <winternl.h>
+@@ -1824,6 +1825,22 @@ void BTCpuThreadInit() {
+   }
+ #endif
+ 
++#ifdef FEX_IOS_HOST
++  /* fex-wow-threads-ctor (ported from BCD 0.1.1023 tools/patch-fex-ios-wow-threads-ctor.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in; the start-up report line was dropped).
++   * A thread map that still has no initial state (max_load_factor 0: its static initialiser did not take effect, as BCD saw on
++   * iOS 18) would throw inside emplace below, and the throw ends the process. The line is always logged for such a map; the map
++   * is constructed here only with MADEIRA_FEX_WOW_THREADS_CTOR=1. A map that was initialised never gets here. */
++  if (Threads.max_load_factor() <= 0.0f) {
++    const char* CtorOpt = getenv("MADEIRA_FEX_WOW_THREADS_CTOR");
++    const bool CtorOn = CtorOpt && CtorOpt[0] == '1';
++    LogMan::Msg::EFmt("[wow64-ctor] Threads@{} max_load_factor={} bucket_count={} size={}: the static initialiser had no effect; {}",
++                      static_cast<void*>(&Threads), Threads.max_load_factor(), Threads.bucket_count(), Threads.size(),
++                      CtorOn ? "constructing the thread map now" : "left as it is (MADEIRA_FEX_WOW_THREADS_CTOR is not 1)");
++    if (CtorOn) {
++      ::new (static_cast<void*>(&Threads)) std::unordered_map<DWORD, FEXCore::Core::InternalThreadState*>();
++    }
++  }
++#endif
+   auto ThreadTID = GetCurrentThreadId();
+   Threads.emplace(ThreadTID, Thread);
+   if (StatAllocHandler) {

@@ -1,0 +1,182 @@
+diff --git a/src/launch.c b/src/launch.c
+--- a/src/launch.c
++++ b/src/launch.c
+@@ -10,6 +10,7 @@
+ #include "scm.h"
+ #include "validation.h"
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <wchar.h>
+ 
+@@ -269,6 +270,116 @@
+     o->event(key, found);
+ }
+ 
++/* dock-wait-library: <library>\steamapps from <library>\steamapps\common\<folder>. */
++static bool steamapps_of(const wchar_t *expected, wchar_t *out)
++{
++    wcsncpy(out, expected, 32767);
++    out[32767] = 0;
++    for (int i = 0; i < 2; i++) {
++        wchar_t *slash = wcsrchr(out, L'\\');
++        if (!slash) return false;
++        *slash = 0;
++    }
++    return true;
++}
++
++/* dock-wait-library: Valve's client writes `Loaded N apps from install folder
++ * "<steamapps>\appmanifest_*.acf".` to logs\content_log.txt when it has read a
++ * library. N from this client session's line for `steamapps`, or -1 if there is
++ * none yet. A session starts at its "Loaded Steam library folders configuration"
++ * line. Read-only; the last 64 KB. */
++static int32_t library_loaded_count(const wchar_t *client, const wchar_t *steamapps)
++{
++    static wchar_t path[32768];
++    static char text[65537], folder[4096];
++    if (swprintf(path, 32768, L"%ls\\logs\\content_log.txt", client) < 0) return -1;
++    if (!WideCharToMultiByte(CP_UTF8, 0, steamapps, -1, folder, sizeof folder - 32, NULL, NULL)) return -1;
++    strcat(folder, "\\appmanifest_*.acf");
++    FILE *file = _wfopen(path, L"rb");
++    if (!file) return -1;
++    if (fseek(file, -65536L, SEEK_END)) fseek(file, 0, SEEK_SET);
++    size_t size = fread(text, 1, 65536, file);
++    fclose(file);
++    text[size] = 0;
++    char *session = NULL;
++    for (char *at = text; (at = strstr(at, "Loaded Steam library folders configuration")); at++) session = at;
++    if (!session) return -1;
++    int32_t count = -1;
++    for (char *line = session; line && *line;) {
++        char *next = strchr(line, '\n');
++        if (next) *next++ = 0;
++        char *loaded = strstr(line, "] Loaded ");
++        char *quote = strstr(line, "apps from install folder \"");
++        if (loaded && quote && !_strnicmp(quote + 26, folder, strlen(folder))) count = (int32_t)atoi(loaded + 9);
++        line = next;
++    }
++    return count;
++}
++
++/* Result 41 only, log only: how many of the library's app records this process can
++ * list and read, and whether the client's libraryfolders.vdf puts the app there. */
++static void report_library_records(const struct sh_observer *o, const wchar_t *client,
++                                   const wchar_t *steamapps, uint32_t appid)
++{
++    static wchar_t path[32768];
++    static char data[65536];
++    int32_t listed = 0, readable = 0, unopened = 0, first_error = 0;
++    WIN32_FIND_DATAW found;
++    if (swprintf(path, 32768, L"%ls\\appmanifest_*.acf", steamapps) < 0) return;
++    HANDLE search = FindFirstFileW(path, &found);
++    if (search != INVALID_HANDLE_VALUE) {
++        do {
++            listed++;
++            if (swprintf(path, 32768, L"%ls\\%ls", steamapps, found.cFileName) < 0) continue;
++            HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                                      NULL, OPEN_EXISTING, 0, NULL);
++            if (file == INVALID_HANDLE_VALUE) {
++                unopened++;
++                if (!first_error) first_error = (int32_t)GetLastError();
++                continue;
++            }
++            DWORD got = 0;
++            if (ReadFile(file, data, sizeof data, &got, NULL)) {
++                while (got && (data[got - 1] == '\r' || data[got - 1] == '\n' || data[got - 1] == ' ' || data[got - 1] == '\t')) got--;
++                if (got && data[got - 1] == '}') readable++;
++            }
++            CloseHandle(file);
++        } while (listed < 1024 && FindNextFileW(search, &found));
++        FindClose(search);
++    }
++    o->event("launch-library-records-listed", listed);
++    o->event("launch-library-records-readable", readable);
++    o->event("launch-library-records-unopened", unopened);
++    if (first_error) o->event("launch-library-records-open-error", first_error);
++
++    /* "apps" comes before "path" in a library's block; 2 = under this library, 1 = under another. */
++    static char line[2048], want[4096], tag[32], doubled[8192];
++    if (!client[0] || swprintf(path, 32768, L"%ls\\config\\libraryfolders.vdf", client) < 0) return;
++    if (!WideCharToMultiByte(CP_UTF8, 0, steamapps, -1, want, sizeof want, NULL, NULL)) return;
++    char *tail = strrchr(want, '\\');
++    if (tail) *tail = 0;
++    size_t n = 0;
++    for (char *c = want; *c && n + 3 < sizeof doubled; c++) { doubled[n++] = *c; if (*c == '\\') doubled[n++] = '\\'; }
++    doubled[n++] = '"';
++    doubled[n] = 0;
++    snprintf(tag, sizeof tag, "\"%u\"", (unsigned)appid);
++    FILE *file = _wfopen(path, L"rb");
++    if (!file) return;
++    int32_t listed_under = 0;
++    bool pending = false;
++    while (fgets(line, sizeof line, file)) {
++        char *at = line + strspn(line, " \t");
++        if (!strncmp(at, tag, strlen(tag))) pending = true;
++        else if (!strncmp(at, "\"path\"", 6) && pending) {
++            char *value = strstr(at + 6, "\"");
++            listed_under = value && !_strnicmp(value + 1, doubled, strlen(doubled)) ? 2 : listed_under ? listed_under : 1;
++            pending = false;
++        }
++    }
++    fclose(file);
++    o->event("launch-library-lists-app", listed_under);
++}
++
+ /* Result 41 only: what both folders are, which libraries the client's files list
+  * and where this app's manifest is. Log only; the result does not change. */
+ static void report_install_mismatch(const struct sh_observer *o, uint32_t appid,
+@@ -296,6 +407,7 @@
+     }
+     if (swprintf(path, 32768, L"%ls\\appmanifest_%u.acf", steamapps, (unsigned)appid) >= 0)
+         o->event("launch-install-manifest-in-expected", GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES);
++    report_library_records(o, length && length < 32768 ? client : L"", steamapps, appid);
+ }
+ 
+ int sh_launch(HMODULE module, void *engine, void *client_user,
+@@ -404,6 +516,45 @@
+             }
+             if (a != INVALID_HANDLE_VALUE) CloseHandle(a);
+             if (b != INVALID_HANDLE_VALUE) CloseHandle(b);
++        }
++    }
++    /* dock-wait-library: Valve's client names a folder that does not exist while the
++     * game's folder and its record do: it has not (yet) got the library that holds the
++     * game (content_log.txt on the iPad: drive libraries load up to 30 s after sign-in).
++     * Keep asking for up to 60 s; stop 5 s after the client says it loaded that library.
++     * Never accepts another folder. On only with MADEIRA_DOCK_WAIT_LIBRARY=1 (internal
++     * test builds set it); 0 turns it off. */
++    if (!matched) {
++        static wchar_t steamapps[32768], record[32768], client_dir[32768];
++        wchar_t library_value[4] = {0};
++        bool library_wait = GetEnvironmentVariableW(L"MADEIRA_DOCK_WAIT_LIBRARY", library_value, 4) == 1 && library_value[0] == L'1';
++        DWORD client_length = GetEnvironmentVariableW(L"MADEIRA_STEAM_HOST_CLIENT_DIR", client_dir, 32768);
++        if (library_wait && client_length && client_length < 32768 && steamapps_of(expected, steamapps) &&
++            swprintf(record, 32768, L"%ls\\appmanifest_%u.acf", steamapps, (unsigned)appid) >= 0 &&
++            GetFileAttributesW(record) != INVALID_FILE_ATTRIBUTES &&
++            GetFileAttributesW(expected) != INVALID_FILE_ATTRIBUTES &&
++            (!normalized[0] || GetFileAttributesW(normalized) == INVALID_FILE_ATTRIBUTES)) {
++            o->event("launch-library-wait", 1);
++            uint64_t start = o->now_ms(), loaded_at = 0;
++            int32_t count = -1, logged = 0;
++            while (!matched && o->now_ms() - start < 60000) {
++                o->sleep_ms(500);
++                int32_t got = ((install_dir_fn)(*(void ***)manager)[5])(manager, appid, actual_utf8, sizeof(actual_utf8));
++                if (got > 0 && got < (int32_t)sizeof(actual_utf8) && memchr(actual_utf8, 0, sizeof(actual_utf8)) &&
++                    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, actual_utf8, -1, actual, 32768)) {
++                    length = GetFullPathNameW(actual, 32768, normalized, NULL);
++                    matched = length && length < 32768 && !_wcsicmp(normalized, expected);
++                }
++                int32_t seconds = (int32_t)((o->now_ms() - start) / 1000);
++                if (matched) { o->event("launch-library-wait-ready", seconds); break; }
++                if (count < 0) {
++                    count = library_loaded_count(client_dir, steamapps);
++                    if (count >= 0) { o->event("launch-library-loaded-apps", count); loaded_at = o->now_ms(); }
++                } else if (o->now_ms() - loaded_at >= 5000) break;
++                if (seconds / 10 > logged) { logged = seconds / 10; o->event("launch-library-wait-seconds", seconds); }
++            }
++            if (!matched) o->event(count < 0 ? "external-library-not-loaded" : "external-library-loaded-without-app",
++                                   count < 0 ? 1 : count);
+         }
+     }
+     if (!matched) {

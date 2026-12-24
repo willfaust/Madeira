@@ -1,0 +1,38 @@
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index dc35f159..8714d9fe 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -1766,11 +1766,32 @@ void BTCpuProcessTerm(HANDLE Handle, BOOL After, ULONG Status) {
+   }
+ }
+ 
++#ifdef FEX_IOS_HOST
++// fex-thread-init-nomem (ported from BCD 0.1.1023 tools/patch-fex-ios-thread-init-nomem.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in).
++// Not declared by FEX's winternl.h; ntdll exports it (Source/Windows/Defs/ntdll.def)
++extern "C" NTSTATUS WINAPI NtTerminateThread(HANDLE, LONG);
++#endif
+ void BTCpuThreadInit() {
+   static constexpr size_t DefaultWow64CS {4};
+-  std::scoped_lock Lock(ThreadCreationMutex);
++  std::unique_lock Lock(ThreadCreationMutex); // fex-thread-init-nomem: released before a thread without a state ends
+   FEX::Windows::InitCRTThread();
+   auto* Thread = CTX->CreateThread();
++#ifdef FEX_IOS_HOST
++  /* fex-thread-init-nomem: CreateThread returns NULL when the emulator's window has no room for another thread state. The
++   * lines below used it at once and the NULL read ended the whole process. With MADEIRA_FEX_THREAD_INIT_NOMEM=1 this thread
++   * ends alone instead; the lock is released first, since the thread never returns from NtTerminateThread. */
++  static const bool IosThreadInitNoMemOn = [] {
++    const char* E = getenv("MADEIRA_FEX_THREAD_INIT_NOMEM");
++    return E && E[0] == '1';
++  }();
++  if (!Thread && IosThreadInitNoMemOn) {
++    LogMan::Msg::EFmt("[wow64-tls] tid={:#x} CreateThread returned null: no room for another thread state; this thread ends "
++                      "with STATUS_NO_MEMORY", GetCurrentThreadId());
++    Lock.unlock();
++    NtTerminateThread(NtCurrentThread(), STATUS_NO_MEMORY);
++    return;
++  }
++#endif
+ 
+   // Default segment setup.
+   auto Frame = Thread->CurrentFrame;

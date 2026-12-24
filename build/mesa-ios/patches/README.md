@@ -30,23 +30,38 @@ licence (MIT).
 - `kosmickrisp-ios-0003-export-get-proc-addr-on-apple.patch`: on Apple platforms the driver also
   exports `vkGetInstanceProcAddr` and `vkGetDeviceProcAddr`. An app can then `dlopen` it and use it
   as its libvulkan without a Vulkan loader, the same way it uses MoltenVK.
-- `kosmickrisp-ios-0004-metal4-drawable-sync.patch`: a Metal 4 queue must wait for a
-  `CAMetalLayer` drawable (`waitForDrawable:`) before it commits work that writes it, and the
-  layer's `residencySet` must be on the queue so the drawable texture is resident. KosmicKrisp
-  only signalled and presented the drawable, so on iOS the copy into the drawable was lost and the
-  window stayed black while the game ran. The queue now adds each layer's residency set once (up to
-  eight, retained) and waits for the drawable before the commit. `MADEIRA_KK_DRAWABLE_SYNC=0`
-  turns this off.
-- `kosmickrisp-ios-0005-release-presented-drawables.patch`: a command buffer retained its drawable
-  when the WSI encoded the present, and the submit dropped the pointer without releasing it. A
-  `CAMetalLayer` reuses a drawable only after every reference is gone, so after a few frames
-  `nextDrawable` blocked for a second at a time and the swapchain stalled. The submit now releases
-  the drawable after presenting it, and re-recording or destroying an unsubmitted command buffer
-  releases it too. The commit feedback handler is also added once at queue creation instead of on
-  every submit, where it piled up on the shared commit options (`MADEIRA_KK_FEEDBACK_ONCE=0`
-  restores the per-submit add).
-- `kosmickrisp-ios-0006-present-probe.patch`: diagnostics. On presents 1-3, 10, 30, 120, 600 and
-  3000 the queue reads back the last copy's source texture and the drawable through a Metal 3
-  queue that waits on a shared event, and logs pixel statistics as `[kk-present]`; the first probe
-  of each layer also logs its state. `nextDrawable` time-outs are logged as `[kk-wsi]`.
-  `MADEIRA_KK_PRESENT_PROBE=0` turns the readback off.
+- Mesa 26.3.1 (0.2.97): upstream KosmicKrisp now waits for and releases drawables itself, so the
+  old 0004 (drawable sync), 0005 (release drawables) and 0006 (present probe) are gone, with their
+  switches `MADEIRA_KK_DRAWABLE_SYNC`, `MADEIRA_KK_FEEDBACK_ONCE` and `MADEIRA_KK_PRESENT_PROBE`.
+  The 26.2.4 driver stays in the app as `gl/libvulkan_kosmickrisp-26.2.4.dylib`; a game's own
+  config can go back to it with `vulkan = gl/libvulkan_kosmickrisp-26.2.4.dylib`.
+- `kosmickrisp-ios-0004-timestamp-heap-split.patch`: the old 0007 rebased onto 26.3.1's query code
+  (timestamp counter heaps split at 4096 entries). `MADEIRA_KK_TS_HEAP_SPLIT=0` turns it off.
+- `kosmickrisp-ios-0005-wsi-layer-residency-on-ios.patch`: upstream adds the `CAMetalLayer`
+  residency set only on macOS 26; this enables the same code on iOS 26.
+  `MADEIRA_KK_LAYER_RESIDENCY=0` turns it off.
+- `kosmickrisp-ios-0006-no-mach-vm-header-on-ios.patch`: a build fix. The iOS SDK refuses
+  `<mach/mach_vm.h>`, which 26.3.1's `kk_bo.c` includes; on iOS the same calls go through
+  `vm_remap`, `vm_map` and `vm_deallocate` from `<mach/vm_map.h>`.
+- `kosmickrisp-ios-0007-disk-shader-cache.patch` (0.2.98): KosmicKrisp creates Mesa's disk shader
+  cache, the way Asahi's driver does (upstream frees it but never creates it). On iOS it defaults
+  `MESA_SHADER_CACHE_DIR` to `$HOME/Library/Caches` and the cap to 4G, only when unset, and logs
+  one `[kk-disk-cache]` line. Needs `-Dshader-cache=enabled` (build-kosmickrisp.sh).
+  `MADEIRA_KK_DISK_CACHE=0` turns it off. Metal still compiles the pipelines each run.
+- Build (0.2.98, kk-linkedit-align): build-kosmickrisp.sh no longer runs `install_name_tool` or
+  `strip` on the driver (LLVM 21's tools wrote the LINKEDIT string table 4 bytes off 8-byte
+  alignment and dyld refused 0.2.97's driver); `check-linkedit-align.py` fails the build on such a
+  file. Build-only, no runtime switch; fallback per game is
+  `vulkan = gl/libvulkan_kosmickrisp-26.2.4.dylib`.
+- `0010-zink-moltenvk-int-vertex-attribs.patch`: Metal refuses a pipeline whose vertex shader reads an int or uint input from a float, normalized or scaled vertex format ("Cannot convert attribute from MTLAttributeFormatFloat to int1"), and Zink then skips those draws (Vintage Story). On MoltenVK, such attributes get the same-size SINT/UINT format. `MADEIRA_ZINK_INT_ATTRIBS=0` turns this off, and `=1` turns it on for other drivers.
+- `0011-zink-unsync-upload-switch.patch`: `MADEIRA_ZINK_UNSYNC_UPLOAD=0` uploads new textures through Zink's driver thread instead of the application's thread. The two threads can otherwise pass each other's fence and record an upload into a batch that is already closed, which leaves the texture with another texture's pixels. Default: stock behaviour.
+- `kosmickrisp-ios-0008-compile-timing-probe.patch` (0.2.99, kk-compile-timing): log only. Times
+  `kk_compile_shaders` (new pipelines) and `kk_deserialize_shader` (cache hits), the share spent in
+  Metal's library/pipeline calls, and how many pipelines are built at once; at most one
+  `[kk-compile]` line every 10 s while pipelines are made. Touches only `kk_shader.c`.
+  `MADEIRA_KK_COMPILE_TIMING=0` turns it off.
+- `kosmickrisp-ios-0009-metal-archive.patch` (0.2.100, kk-metal-archive): opt-in. With
+  `MADEIRA_KK_METAL_ARCHIVE=1` each compiling thread captures Apple's compiled pipelines (Metal 4
+  pipeline data set serializer) into `$MESA_SHADER_CACHE_DIR/kk-metal-archive/*.mtl4a` and later runs
+  pass them as lookup archives; `[kk-archive]` lines. Unset or anything but 1: as upstream.
+  Touches only `bridge/mtl_compiler.m`.

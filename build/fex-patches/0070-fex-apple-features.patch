@@ -1,0 +1,23 @@
+diff --git a/Source/Windows/Common/CPUFeatures.cpp b/Source/Windows/Common/CPUFeatures.cpp
+index f808d2d0..2b91da21 100644
+--- a/Source/Windows/Common/CPUFeatures.cpp
++++ b/Source/Windows/Common/CPUFeatures.cpp
+@@ -155,6 +155,18 @@ FEXCore::HostFeatures CPUFeatures::FetchHostFeatures(bool IsWine, FEXCore::HostF
+ 
+     HostFeatures.SupportsTSOImm9 = Has("LRCPC2", '1') && !(Override & FEXCore::Config::HostFeatures::DISABLELRCPC2);
+     HostFeatures.SupportsAFP = (Override & FEXCore::Config::HostFeatures::ENABLEAFP) && !Has("AFP", '0');
++    // fex-apple-features (ported from BCD 0.1.1023 tools/patch-fex-ios-apple-features.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only,
++    // see LICENSE-BCD.md; modified for Madeira 2026-12-21: log text). Opt-in Apple-core features confirmed by the app's sysctl probe.
++    {
++      const char* AppleOpt = getenv("MADEIRA_FEX_APPLE_FEATURES");
++      if (AppleOpt && AppleOpt[0] == '1' && !AppleOpt[1]) {
++        HostFeatures.SupportsCSSC = Has("CSSC", '1');
++        HostFeatures.SupportsFRINTTS = Has("FRINTTS", '1');
++        HostFeatures.SupportsRPRES = Has("RPRES", '1');
++        LogMan::Msg::IFmt("FEX: apple-features CSSC={} FRINTTS={} RPRES={} (MADEIRA_FEX_APPLE_FEATURES=1)",
++                          HostFeatures.SupportsCSSC, HostFeatures.SupportsFRINTTS, HostFeatures.SupportsRPRES);
++      }
++    }
+     LogMan::Msg::IFmt("FEX: ml1231 iOS ARM64EC host features: LRCPC2={} AFP={} (probe {})", HostFeatures.SupportsTSOImm9,
+                       HostFeatures.SupportsAFP, Probe ? Probe : "none");
+   }

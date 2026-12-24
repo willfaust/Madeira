@@ -1,0 +1,53 @@
+diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -18,6 +18,8 @@
+ #include <FEXCore/HLE/SyscallHandler.h>
+ #include <FEXCore/Utils/MathUtils.h>
+ 
++#include <cstdlib>
++
+ namespace FEXCore::CPU {
+ 
+ DEF_OP(CallbackReturn) {
+@@ -518,9 +520,28 @@
+   PendingTargetLabel = JumpTarget(Op->FalseBlock);
+ }
+ 
++// MADEIRA fex-jit-exit-stack-reset: the Syscall and ThreadRemoveCodeEntry ops jump out of the block
++// and never come back, but left the block's spill slots on the host stack, so every such exit leaked
++// that much stack (ThreadRemoveCodeEntry is the exit taken by self-modifying code). Taken from FEX-Emu
++// PR #6121, commit dbbda7b2b (Ryan Houdek, MIT). Upstream's third hunk (the CPUID op) is not taken:
++// on our base CPUID still returns into the block. The switch is ours.
++// OFF by default: MADEIRA_FEX_JIT_EXIT_STACK_RESET=1 turns it on. Read once, at the first translation.
++static bool MadeiraJitExitStackReset() {
++  static const bool Enabled = [] {
++    const char* Env = getenv("MADEIRA_FEX_JIT_EXIT_STACK_RESET");
++    return Env && Env[0] == '1' && Env[1] == '\0';
++  }();
++  return Enabled;
++}
++
+ DEF_OP(Syscall) {
+   SpillStaticRegs(TMP1);
+ 
++  // Not coming back.
++  if (MadeiraJitExitStackReset()) {
++    ResetStack();
++  }
++
+   // Jump to the syscall dispatch handler. We won't return after this.
+   ldr(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadDispatchSyscallHandler));
+   br(TMP1);
+@@ -614,6 +635,11 @@
+ 
+   SpillStaticRegs(TMP1);
+ 
++  // Not coming back.
++  if (MadeiraJitExitStackReset()) {
++    ResetStack();
++  }
++
+   // Store the new RIP to go to.
+   str(GetReg(Op->NewRIP).X(), STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
+ 

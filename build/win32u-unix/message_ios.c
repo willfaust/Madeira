@@ -38,6 +38,36 @@
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(msg);
+
+/* madeira [crashmailer-exit-probe] rev=crashmailer-exit-probe-2 (env MADEIRA_EC_EXIT_PROBE = 0 or
+ * MADEIRA_EC_CRASHMAILER_DUMP = 0 turns it off). LOG ONLY: who asks the program to quit. PostQuitMessage,
+ * WM_QUIT posted to a thread or window, and WM_DESTROY (sent by DestroyWindow), at most 32 lines each. */
+static BOOL ios_xp_win_on(void)
+{
+    static int mode;   /* 0 not read, 1 off, 2 on */
+    if (!mode)
+    {
+        const char *a = getenv( "MADEIRA_EC_EXIT_PROBE" ), *b = getenv( "MADEIRA_EC_CRASHMAILER_DUMP" );
+        mode = ((a && a[0] == '0' && !a[1]) || (b && b[0] == '0' && !b[1])) ? 1 : 2;
+    }
+    return mode == 2;
+}
+
+static void ios_xp_win_log( LONG *count, const char *what, HWND hwnd, UINT msg, WPARAM wparam, DWORD dest )
+{
+    LONG n;
+    DWORD last;
+    HWND parent = 0;
+    if (!ios_xp_win_on() || (n = InterlockedIncrement( count )) > 32) return;
+    last = RtlGetLastWin32Error();   /* get_parent sets ERROR_INVALID_WINDOW_HANDLE for a bad hwnd */
+    if (hwnd) parent = get_parent( hwnd );
+    RtlSetLastWin32Error( last );
+    ERR( "[crashmailer-exit-probe] #%d %s hwnd=%p parent=%p msg=%04x wparam=%lx dest_tid=%04x from tid=%04x\n",
+         (int)n, what, hwnd, parent, msg, (unsigned long)wparam, (unsigned int)dest,
+         (unsigned int)GetCurrentThreadId() );
+}
+static LONG ios_xp_quit_n, ios_xp_wmquit_n, ios_xp_destroy_n;
+
 WINE_DECLARE_DEBUG_CHANNEL(key);
 WINE_DECLARE_DEBUG_CHANNEL(relay);
 
@@ -67,6 +97,8 @@ static const struct _KUSER_SHARED_DATA *get_user_shared_data(void)
 #else
 static const struct _KUSER_SHARED_DATA *user_shared_data = (struct _KUSER_SHARED_DATA *)0x7ffe0000;
 #endif
+
+static const struct ratio no_dpi;
 
 static LONG atomic_load_long( const volatile LONG *ptr )
 {
@@ -455,7 +487,7 @@ static BOOL init_win_proc_params( struct win_proc_params *params, HWND hwnd, UIN
 static BOOL init_window_call_params( struct win_proc_params *params, HWND hwnd, UINT msg, WPARAM wParam,
                                      LPARAM lParam, BOOL ansi, enum wm_char_mapping mapping )
 {
-    BOOL is_dialog;
+    BOOL is_dialog, is_ansi;
     WND *win;
 
     user_check_not_lock();
@@ -463,8 +495,8 @@ static BOOL init_window_call_params( struct win_proc_params *params, HWND hwnd, 
     if (!is_current_thread_window( hwnd )) return FALSE;
     if (!(win = get_win_ptr( hwnd ))) return FALSE;
     if (win == WND_OTHER_PROCESS || win == WND_DESKTOP) return FALSE;
-    params->func = win->winproc;
-    params->ansi_dst = !(win->flags & WIN_ISUNICODE);
+    params->func = get_window_wndproc_handle( hwnd, &is_ansi );
+    params->ansi_dst = is_ansi;
     is_dialog = win->dlgInfo != NULL;
     release_win_ptr( win );
 
@@ -473,7 +505,9 @@ static BOOL init_window_call_params( struct win_proc_params *params, HWND hwnd, 
      * Log func + resolved procW for the first few calls per process. */
     {
         static int wp_cnt;
-        if (getenv("MADEIRA_DESKTOP") && wp_cnt++ < 30)
+        static int desk = -1;   /* read once (as upstream PR 675, GDemay): this runs for every window message. "0" = Directly, which every library start exports */
+        if (desk < 0) { const char *d = getenv("MADEIRA_DESKTOP"); desk = d && d[0] == '1'; }
+        if (desk && wp_cnt++ < 30)
         {
             struct win_proc_params tmp = { .func = params->func, .ansi = ansi };
             get_winproc_params( &tmp, TRUE );
@@ -496,16 +530,16 @@ static BOOL init_window_call_params( struct win_proc_params *params, HWND hwnd, 
 static LRESULT dispatch_win_proc_params( struct win_proc_params *params, size_t size,
                                          void **client_ret, size_t *client_ret_size )
 {
-    struct ntuser_thread_info *thread_info = NtUserGetThreadInfo();
+    struct user_thread_info *thread_info = get_user_thread_info();
     LRESULT result = 0;
     void *ret_ptr;
     ULONG ret_len;
     NTSTATUS status;
 
-    if (thread_info->recursion_count > MAX_WINPROC_RECURSION) return 0;
-    thread_info->recursion_count++;
+    if (thread_info->msg_call_depth > MAX_WINPROC_RECURSION) return 0;
+    thread_info->msg_call_depth++;
     status = KeUserModeCallback( NtUserCallWinProc, params, size, &ret_ptr, &ret_len );
-    thread_info->recursion_count--;
+    thread_info->msg_call_depth--;
 
     if (status) return result;
 
@@ -2130,6 +2164,15 @@ static void copy_user_result( void *buffer, size_t size, LRESULT result, UINT me
 }
 
 /***********************************************************************
+ *           get_send_message_flags
+ */
+UINT get_send_message_flags(void)
+{
+    struct user_thread_info *thread_info = get_user_thread_info();
+    return thread_info->receive_info ? thread_info->receive_info->flags : ISMEX_NOSEND;
+}
+
+/***********************************************************************
  *           reply_message
  *
  * Send a reply to a sent message.
@@ -2145,8 +2188,6 @@ static void reply_message( struct received_message_info *info, LRESULT result, M
 
     memset( &data, 0, sizeof(data) );
     info->flags |= ISMEX_REPLIED;
-    if (info == get_user_thread_info()->receive_info)
-        NtUserGetThreadInfo()->receive_flags = info->flags;
 
     if (info->type == MSG_OTHER_PROCESS && !replied)
     {
@@ -2199,7 +2240,6 @@ static BOOL reply_winproc_result( LRESULT result, HWND hwnd, UINT message, WPARA
     reply_message( info, result, &msg );
 
     thread_info->receive_info = info->prev;
-    thread_info->client_info.receive_flags = info->prev ? info->prev->flags : ISMEX_NOSEND;
     return TRUE;
 }
 
@@ -2263,17 +2303,21 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
         RECT window_rect;
         HWND foreground;
 
-        if (!user_driver->pGetWindowStateUpdates( hwnd, &state_cmd, &swp_flags, &window_rect, &foreground )) return 0;
+        if (!user_driver->pGetWindowStateUpdates( hwnd, &state_cmd, &swp_flags, &window_rect, &foreground )) goto unlock;
         window_rect = map_rect_raw_to_virt( window_rect, get_thread_dpi() );
 
         if (foreground) set_foreground_window( foreground, FALSE, TRUE );
-        switch (state_cmd)
+        switch (LOWORD(state_cmd))
         {
         case SC_RESTORE:
-            NtUserSetInternalWindowPos( hwnd, SW_SHOW, &window_rect, NULL );
+            if (HIWORD(state_cmd)) NtUserSetActiveWindow( hwnd );
+
+            /* make the win32 window restore to the current host window config */
+            set_window_normal_placement( hwnd, window_rect );
+
             /* fallthrough */
         default:
-            send_message( hwnd, WM_SYSCOMMAND, state_cmd, 0 );
+            send_message( hwnd, WM_SYSCOMMAND, LOWORD(state_cmd), 0 );
             break;
         case 0:
             if (!swp_flags) break;
@@ -2282,11 +2326,19 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
             break;
         }
 
+    unlock:
+        user_driver->pGetWindowStateUpdates( hwnd, NULL, NULL, NULL, NULL ); /* unlock the host state */
         return 0;
     }
     case WM_WINE_UPDATEWINDOWSTATE:
         update_window_state( hwnd );
         return 0;
+    case WM_WINE_SWAPCHAIN_CREATE:
+        return create_opengl_swapchain( hwnd, (HWND)wparam );
+    case WM_WINE_SWAPCHAIN_PRESENT:
+        return present_opengl_swapchain( hwnd, wparam, lparam );
+    case WM_WINE_SWAPCHAIN_DESTROY:
+        return destroy_opengl_swapchain( hwnd, wparam );
     case WM_WINE_SETPIXELFORMAT:
         set_window_pixel_format( hwnd, wparam, lparam );
         return 0;
@@ -2362,6 +2414,8 @@ static LRESULT call_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
                                  enum message_type type, BOOL same_thread,
                                  enum wm_char_mapping mapping, BOOL ansi_dst )
 {
+    struct user_thread_info *thread_info = get_user_thread_info();
+    INPUT_MESSAGE_SOURCE prev_source;
     struct win_proc_params p, *params = &p;
     BOOL ansi = ansi_dst && type == MSG_ASCII;
     size_t packed_size = 0, offset = sizeof(*params), reply_size;
@@ -2376,6 +2430,10 @@ static LRESULT call_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         return handle_internal_message( hwnd, msg, wparam, lparam );
 
     if (!is_current_thread_window( hwnd )) return 0;
+    if (!thread_info->client_info) return 0;
+
+    prev_source = thread_info->client_info->msg_source;
+    thread_info->client_info->msg_source = msg_source_unavailable;
 
     packed_size = user_message_size( hwnd, msg, wparam, lparam, type == MSG_OTHER_PROCESS, ansi, &reply_size );
 
@@ -2390,13 +2448,13 @@ static LRESULT call_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     if (packed_size)
     {
         offset = (offset + 15) & ~15;
-        if (!(params = malloc( offset + packed_size ))) return 0;
+        if (!(params = malloc( offset + packed_size ))) goto done;
     }
 
     if (!init_window_call_params( params, hwnd, msg, wparam, lparam, ansi_dst, mapping ))
     {
         if (params != &p) free( params );
-        return 0;
+        goto done;
     }
 
     if (type == MSG_OTHER_PROCESS) params->ansi = FALSE;
@@ -2418,6 +2476,8 @@ static LRESULT call_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     cwpret.hwnd    = hwnd;
     call_message_hooks( WH_CALLWNDPROCRET, HC_ACTION, same_thread, (LPARAM)&cwpret, sizeof(cwpret),
                         packed_size, ansi );
+ done:
+    thread_info->client_info->msg_source = prev_source;
     return result;
 }
 
@@ -2490,17 +2550,6 @@ static void send_parent_notify( HWND hwnd, WORD event, WORD idChild, POINT pt )
         send_message( hwnd, WM_PARENTNOTIFY,
                       MAKEWPARAM( event, idChild ), MAKELPARAM( pt.x, pt.y ) );
     }
-}
-
-/***********************************************************************
- *          process_pointer_message
- *
- * returns TRUE if the contents of 'msg' should be passed to the application
- */
-static BOOL process_pointer_message( MSG *msg, UINT hw_id, const struct hardware_msg_data *msg_data )
-{
-    msg->pt = point_phys_to_win_dpi( msg->hwnd, msg->pt );
-    return TRUE;
 }
 
 /***********************************************************************
@@ -2728,7 +2777,21 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
             break;
         }
 
-        if (message) send_message( msg->hwnd, message, MAKELONG( 1, flags ), MAKELONG( msg->pt.x, msg->pt.y ) );
+        if (message)
+        {
+            MSG pointer_msg =
+            {
+                .message = message,
+                .lParam = MAKELONG( msg->pt.x, msg->pt.y ),
+                .wParam = MAKELONG( 1, flags ),
+                .hwnd = msg->hwnd,
+                .time = msg->time,
+                .pt = msg->pt,
+            };
+
+            update_pointer_from_msg( PT_MOUSE, &pointer_msg );
+            send_message( msg->hwnd, message, pointer_msg.wParam, pointer_msg.lParam );
+        }
     }
 
     /* FIXME: is this really the right place for this hook? */
@@ -2907,13 +2970,16 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
 static BOOL process_hardware_message( MSG *msg, UINT hw_id, const struct hardware_msg_data *msg_data,
                                       HWND hwnd_filter, UINT first, UINT last, BOOL remove )
 {
-    struct ntuser_thread_info *thread_info = NtUserGetThreadInfo();
+    struct user_thread_info *thread_info = get_user_thread_info();
+    INPUT_MESSAGE_SOURCE prev_source;
     RECT rect = {msg->pt.x, msg->pt.y, msg->pt.x, msg->pt.y};
     UINT context;
     BOOL ret = FALSE;
 
-    thread_info->msg_source.deviceType = msg_data->source.device;
-    thread_info->msg_source.originId   = msg_data->source.origin;
+    if (!thread_info->client_info) return FALSE;
+    prev_source = thread_info->client_info->msg_source;
+    thread_info->client_info->msg_source.deviceType = msg_data->source.device;
+    thread_info->client_info->msg_source.originId   = msg_data->source.origin;
 
     /* hardware messages are always in raw physical coords */
     context = set_thread_dpi_awareness_context( NTUSER_DPI_PER_MONITOR_AWARE );
@@ -2922,7 +2988,23 @@ static BOOL process_hardware_message( MSG *msg, UINT hw_id, const struct hardwar
     msg->pt.y = rect.top;
 
     if (msg->message == WM_INPUT || msg->message == WM_INPUT_DEVICE_CHANGE)
+    {
+        /* rawinput-probe: log what a raw MOUSE packet carries (first 60 per process).
+         * Off: MADEIRA_RAWINPUT_PROBE=0. Reporting only; nothing is changed. */
+        static int probe_count, probe_state;
+        if (msg->message == WM_INPUT && msg_data->rawinput.type == 0 /* RIM_TYPEMOUSE */ && probe_count < 60)
+        {
+            if (!probe_state) { const char *e = getenv( "MADEIRA_RAWINPUT_PROBE" ); probe_state = (e && e[0] == '0') ? -1 : 1; }
+            if (probe_state > 0)
+            {
+                const RAWMOUSE *m = (const RAWMOUSE *)(msg_data + 1);
+                probe_count++;
+                fprintf( stderr, "[rawinput-probe] mouse packet #%d usFlags=%#x usButtonFlags=%#x lLastX=%d lLastY=%d wparam=%ld\n",
+                         probe_count, m->usFlags, m->usButtonFlags, (int)m->lLastX, (int)m->lLastY, (long)msg->wParam );
+            }
+        }
         ret = process_rawinput_message( msg, hw_id, msg_data );
+    }
     else if (is_keyboard_message( msg->message ))
         ret = process_keyboard_message( msg, hw_id, hwnd_filter, first, last, remove );
     else if (is_mouse_message( msg->message ))
@@ -2936,6 +3018,7 @@ static BOOL process_hardware_message( MSG *msg, UINT hw_id, const struct hardwar
     else
         ERR( "unknown message type %x\n", msg->message );
     set_thread_dpi_awareness_context( context );
+    if (!ret) thread_info->client_info->msg_source = prev_source;
     return ret;
 }
 
@@ -2987,7 +3070,6 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
     HWND hwnd = filter->hwnd;
     UINT first = filter->first, last = filter->last, flags = filter->flags;
     struct user_thread_info *thread_info = get_user_thread_info();
-    INPUT_MESSAGE_SOURCE prev_source = thread_info->client_info.msg_source;
     HANDLE idle_event = thread_info->idle_event;
     struct received_message_info info;
     unsigned int hw_id = 0;  /* id of previous hardware message */
@@ -3019,7 +3101,6 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
         /* if filter includes QS_RAWINPUT we have to translate hardware messages */
         if (signal_bits & QS_RAWINPUT) signal_bits |= QS_KEY | QS_MOUSEMOVE | QS_MOUSEBUTTON;
 
-        thread_info->client_info.msg_source = prev_source;
         wake_mask = filter->mask & (QS_SENDMESSAGE | QS_SMRESULT);
 
         if (check_queue_bits( wake_mask, filter->mask, wake_mask | signal_bits, filter->mask | clear_bits,
@@ -3153,7 +3234,7 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
                 RECT rect = {info.msg.pt.x, info.msg.pt.y, info.msg.pt.x, info.msg.pt.y};
                 MSLLHOOKSTRUCT hook;
 
-                rect = map_rect_raw_to_virt( rect, 0 );
+                rect = map_rect_raw_to_virt( rect, no_dpi );
                 info.msg.pt.x = rect.left;
                 info.msg.pt.y = rect.top;
 
@@ -3197,9 +3278,9 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
                     continue;  /* ignore it */
                 }
                 *msg = info.msg;
-                thread_info->client_info.message_pos   = MAKELONG( info.msg.pt.x, info.msg.pt.y );
-                thread_info->client_info.message_time  = info.msg.time;
-                thread_info->client_info.message_extra = msg_data->hardware.info;
+                thread_info->message_pos   = MAKELONG( info.msg.pt.x, info.msg.pt.y );
+                thread_info->message_time  = info.msg.time;
+                thread_info->message_extra = msg_data->hardware.info;
                 if (buffer != buffer_init) free( buffer );
                 call_hooks( WH_GETMESSAGE, HC_ACTION, flags & PM_REMOVE, (LPARAM)msg, sizeof(*msg) );
                 return 1;
@@ -3264,11 +3345,12 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
             }
             *msg = info.msg;
             msg->pt = point_phys_to_win_dpi( info.msg.hwnd, info.msg.pt );
-            thread_info->client_info.message_pos   = MAKELONG( msg->pt.x, msg->pt.y );
-            thread_info->client_info.message_time  = info.msg.time;
-            thread_info->client_info.message_extra = 0;
-            thread_info->client_info.msg_source = msg_source_unavailable;
+            thread_info->message_pos   = MAKELONG( msg->pt.x, msg->pt.y );
+            thread_info->message_time  = info.msg.time;
+            thread_info->message_extra = 0;
             if (buffer != buffer_init) free( buffer );
+            if (!thread_info->client_info) return 1;
+            thread_info->client_info->msg_source = msg_source_unavailable;
             call_hooks( WH_GETMESSAGE, HC_ACTION, flags & PM_REMOVE, (LPARAM)msg, sizeof(*msg) );
             return 1;
         }
@@ -3276,8 +3358,6 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
         /* if we get here, we have a sent message; call the window procedure */
         info.prev = thread_info->receive_info;
         thread_info->receive_info = &info;
-        thread_info->client_info.msg_source = msg_source_unavailable;
-        thread_info->client_info.receive_flags = info.flags;
         result = call_window_proc( info.msg.hwnd, info.msg.message, info.msg.wParam,
                                    info.msg.lParam, info.type, FALSE, WMCHAR_MAP_RECVMESSAGE,
                                    info.type == MSG_ASCII );
@@ -3372,6 +3452,29 @@ static BOOL check_internal_bits( UINT mask )
     return signaled;
 }
 
+
+/* Playport-derived fixes (pack pp-unix-fixes, credit: the Playport authors, GPL-3.0-or-later).
+ * env.MADEIRA_PP_OFF = all, or a comma list of fix names, turns them off. */
+static int pp_fix_on_slow( const char *name )
+{
+    const char *e = getenv( "MADEIRA_PP_OFF" ), *p;
+    size_t n = strlen( name );
+
+    if (!e || !*e) return 1;
+    if (!strcmp( e, "all" )) return 0;
+    for (p = e; *p; )
+    {
+        const char *q = strchr( p, ',' );
+        size_t l = q ? (size_t)(q - p) : strlen( p );
+
+        if (l == n && !strncmp( p, name, n )) return 0;
+        if (!q) break;
+        p = q + 1;
+    }
+    return 1;
+}
+#define PP_FIX_ON(name) ({ static int v_ = -1; if (v_ < 0) v_ = pp_fix_on_slow( name ); v_; })
+
 static BOOL process_driver_events( UINT events_mask, UINT wake_mask, UINT changed_mask )
 {
     BOOL drained = FALSE;
@@ -3427,7 +3530,18 @@ static BOOL process_driver_events( UINT events_mask, UINT wake_mask, UINT change
 #endif
         if (!skip_server) SERVER_START_REQ( set_queue_mask )
         {
+#ifdef WINE_IOS
+            /* iOS: pProcessEvents drains winios.drv's ring on any thread and
+             * no queue on iOS has a driver fd (nothing sends set_queue_fd).
+             * The server's set_queue_mask returns early when poll_events is
+             * set and the queue has no fd, without storing the masks below;
+             * a thread that then waits in MsgWaitForMultipleObjects (Wine's
+             * dinput worker) is never woken by a sent message, and its
+             * sender hangs (The Witcher 3 at quit, PLA-344). */
+            req->poll_events = PP_FIX_ON( "queue-mask" ) ? 0 : drained;   /* env.MADEIRA_PP_OFF = queue-mask */
+#else
             req->poll_events = drained;
+#endif
             req->wake_mask = wake_mask;
             req->changed_mask = changed_mask;
             wine_server_call( req );
@@ -3581,11 +3695,11 @@ static DWORD wait_objects( DWORD count, const HANDLE *handles, DWORD timeout,
 static HANDLE normalize_std_handle( HANDLE handle )
 {
     if (handle == (HANDLE)STD_INPUT_HANDLE)
-        return NtCurrentTeb()->Peb->ProcessParameters->hStdInput;
+        return RtlGetCurrentPeb()->ProcessParameters->hStdInput;
     if (handle == (HANDLE)STD_OUTPUT_HANDLE)
-        return NtCurrentTeb()->Peb->ProcessParameters->hStdOutput;
+        return RtlGetCurrentPeb()->ProcessParameters->hStdOutput;
     if (handle == (HANDLE)STD_ERROR_HANDLE)
-        return NtCurrentTeb()->Peb->ProcessParameters->hStdError;
+        return RtlGetCurrentPeb()->ProcessParameters->hStdError;
 
     return handle;
 }
@@ -4023,9 +4137,9 @@ LRESULT send_internal_message_timeout( DWORD dest_pid, DWORD dest_tid,
 }
 
 /***********************************************************************
- *		send_hardware_message
+ *		server_send_hardware_message
  */
-NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARAM lparam )
+NTSTATUS server_send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARAM lparam )
 {
     struct send_message_info info;
     int prev_x, prev_y, new_x, new_y;
@@ -4056,30 +4170,40 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
             req->input.mouse.flags = input->mi.dwFlags;
             req->input.mouse.time  = input->mi.time;
             req->input.mouse.info  = input->mi.dwExtraInfo;
+            if (lparam)
+            {
+                struct raw_mouse *raw = (struct raw_mouse *)lparam;
+                req->input.mouse.raw_count = raw->count;
+                wine_server_add_data( req, raw->data, raw->count * sizeof(*raw->data) );
+            }
             break;
         case INPUT_KEYBOARD:
-            if (input->ki.dwFlags & KEYEVENTF_SCANCODE)
+            req->input.kbd.vkey  = input->ki.wVk;
+            req->input.kbd.scan  = input->ki.wScan;
+            req->input.kbd.flags = input->ki.dwFlags;
+            req->input.kbd.time  = input->ki.time;
+            req->input.kbd.info  = input->ki.dwExtraInfo;
+
+            /* Handle the scancode resolution before sending data to wineserver, as it doesn't
+             * have access to keyboard layout tables and needs the vkey to start hook chain.
+             */
+            if (req->input.kbd.flags & KEYEVENTF_SCANCODE)
             {
-                UINT scan = input->ki.wScan;
+                UINT scan = input->ki.wScan, dummy;
                 /* TODO: Use the keyboard layout of the target hwnd, once
                  * NtUserGetKeyboardLayout supports non-current threads. */
                 HKL layout = NtUserGetKeyboardLayout( 0 );
-                if (flags & SEND_HWMSG_INJECTED)
-                {
-                    scan = scan & 0xff;
-                    if (input->ki.dwFlags & KEYEVENTF_EXTENDEDKEY) scan |= 0xe000;
-                }
-                req->input.kbd.vkey = map_scan_to_kbd_vkey( scan, layout );
-                req->input.kbd.scan = input->ki.wScan & 0xff;
+
+                if (flags & SEND_HWMSG_INJECTED) scan = scan & 0xff;
+                if (req->input.kbd.flags & KEYEVENTF_EXTENDEDKEY) scan |= 0xe000;
+
+                req->input.kbd.vkey = map_scan_to_kbd_vkey( scan, layout, (flags & SEND_HWMSG_INJECTED) ? &dummy : &scan );
+                if (scan & ~0xff) req->input.kbd.flags |= KEYEVENTF_EXTENDEDKEY;
+                else req->input.kbd.flags &= ~KEYEVENTF_EXTENDEDKEY;
+
+                req->input.kbd.scan = scan & 0xff;
+                req->input.kbd.flags &= ~KEYEVENTF_SCANCODE;
             }
-            else
-            {
-                req->input.kbd.vkey = input->ki.wVk;
-                req->input.kbd.scan = input->ki.wScan;
-            }
-            req->input.kbd.flags = input->ki.dwFlags & ~KEYEVENTF_SCANCODE;
-            req->input.kbd.time  = input->ki.time;
-            req->input.kbd.info  = input->ki.dwExtraInfo;
             break;
         case INPUT_HARDWARE:
             req->input.hw.msg    = input->hi.uMsg;
@@ -4126,6 +4250,7 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
  */
 BOOL WINAPI NtUserPostQuitMessage( INT exit_code )
 {
+    ios_xp_win_log( &ios_xp_quit_n, "PostQuitMessage", 0, WM_QUIT, (WPARAM)exit_code, 0 );   /* [crashmailer-exit-probe] */
     SERVER_START_REQ( post_quit_message )
     {
         req->exit_code = exit_code;
@@ -4519,8 +4644,7 @@ static LRESULT call_messageAtoW( winproc_callback_t callback, HWND hwnd, UINT ms
  */
 static BOOL process_message( struct send_message_info *info, DWORD_PTR *res_ptr, BOOL ansi )
 {
-    struct ntuser_thread_info *thread_info = NtUserGetThreadInfo();
-    INPUT_MESSAGE_SOURCE prev_source = thread_info->msg_source;
+    struct user_thread_info *thread_info = get_user_thread_info();
     DWORD dest_pid;
     BOOL ret;
     LRESULT result = 0;
@@ -4532,7 +4656,7 @@ static BOOL process_message( struct send_message_info *info, DWORD_PTR *res_ptr,
 
     if (info->params && info->dest_tid == GetCurrentThreadId() &&
         !is_hooked( WH_CALLWNDPROC ) && !is_hooked( WH_CALLWNDPROCRET ) &&
-        thread_info->recursion_count <= MAX_WINPROC_RECURSION)
+        thread_info->msg_call_depth <= MAX_WINPROC_RECURSION)
     {
         /* if we're called from client side and need just a simple winproc call,
          * just fill dispatch params and let user32 do the rest */
@@ -4540,7 +4664,6 @@ static BOOL process_message( struct send_message_info *info, DWORD_PTR *res_ptr,
                                         ansi, info->wm_char );
     }
 
-    thread_info->msg_source = msg_source_unavailable;
     spy_enter_message( SPY_SENDMESSAGE, info->hwnd, info->msg, info->wparam, info->lparam );
 
     if (info->dest_tid != GetCurrentThreadId() ||
@@ -4567,7 +4690,6 @@ static BOOL process_message( struct send_message_info *info, DWORD_PTR *res_ptr,
     }
 
     spy_exit_message( SPY_RESULT_OK, info->hwnd, info->msg, result, info->wparam, info->lparam );
-    thread_info->msg_source = prev_source;
     if (ret && res_ptr) *res_ptr = result;
     return ret;
 }
@@ -4738,6 +4860,7 @@ LRESULT send_message_timeout( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
 /* see SendMessageW */
 LRESULT send_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
 {
+    if (msg == WM_DESTROY) ios_xp_win_log( &ios_xp_destroy_n, "WM_DESTROY (DestroyWindow)", hwnd, msg, wparam, 0 );
     return send_message_timeout( hwnd, msg, wparam, lparam, SMTO_NORMAL, 0, FALSE );
 }
 
@@ -4797,6 +4920,8 @@ BOOL WINAPI NtUserPostMessage( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
 {
     struct send_message_info info;
 
+    if (msg == WM_QUIT) ios_xp_win_log( &ios_xp_wmquit_n, "PostMessage(WM_QUIT)", hwnd, msg, wparam, 0 );
+
     if (is_pointer_message( msg, wparam ))
     {
         RtlSetLastWin32Error( ERROR_MESSAGE_SYNC_ONLY );
@@ -4831,6 +4956,8 @@ BOOL WINAPI NtUserPostMessage( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
 BOOL WINAPI NtUserPostThreadMessage( DWORD thread, UINT msg, WPARAM wparam, LPARAM lparam )
 {
     struct send_message_info info;
+
+    if (msg == WM_QUIT) ios_xp_win_log( &ios_xp_wmquit_n, "PostThreadMessage(WM_QUIT)", 0, msg, wparam, thread );
 
     if (is_pointer_message( msg, wparam ))
     {
@@ -5006,6 +5133,6 @@ BOOL WINAPI NtUserGetCurrentInputMessageSource( INPUT_MESSAGE_SOURCE *source )
         RtlSetLastWin32Error( ERROR_INVALID_PARAMETER );
         return FALSE;
     }
-    *source = NtUserGetThreadInfo()->msg_source;
+    *source = get_user_thread_info()->client_info->msg_source;
     return TRUE;
 }

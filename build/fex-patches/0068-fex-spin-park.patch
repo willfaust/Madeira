@@ -1,0 +1,82 @@
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 72f8e499..c67ef064 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -1922,6 +1922,59 @@ static void IosMonoTryActivate(ContextImpl* CTX, FEXCore::Core::InternalThreadSt
+ extern "C" unsigned char RtlDllShutdownInProgress(void);
+ extern "C" int32_t NtTerminateProcess(void* ProcessHandle, int32_t ExitStatus);
+ #endif
++// fex-spin-park (ported from BCD 0.1.1023 tools/patch-fex-ios-spin-park.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: no change, it was opt-in). MADEIRA_FEX_PARK_RIP.
++#ifdef FEX_IOS_HOST
++namespace {
++struct SpinParkList {
++  uint64_t Rip[8];
++  int N;
++};
++const SpinParkList& SpinParkAddresses() {
++  static const SpinParkList List = [] {
++    SpinParkList L {};
++    const char* Env = getenv("MADEIRA_FEX_PARK_RIP");
++    while (Env && *Env && L.N < 8) {
++      char* End = nullptr;
++      const uint64_t V = strtoull(Env, &End, 16);
++      if (End == Env) {
++        break;
++      }
++      if (V) {
++        L.Rip[L.N++] = V;
++      }
++      if (*End != ',' && *End != ';') {
++        break;
++      }
++      Env = End + 1;
++    }
++    if (L.N) {
++      LogMan::Msg::EFmt("[spin-park] MADEIRA_FEX_PARK_RIP: {} address(es); threads starting there run in the background "
++                        "state",
++                        L.N);
++    }
++    return L;
++  }();
++  return List;
++}
++void SpinParkSelf(uint64_t GuestRIP) {
++  register uint64_t X0 asm("x0") = 3;      // PRIO_DARWIN_THREAD
++  register uint64_t X1 asm("x1") = 0;      // this thread
++  register uint64_t X2 asm("x2") = 0x1000; // PRIO_DARWIN_BG
++  register uint64_t X16 asm("x16") = 96;   // SYS_setpriority
++  uint64_t Failed;
++  asm volatile("str x18, [sp, #-16]!\n"
++               "svc #0x80\n"
++               "cset %[F], cs\n"
++               "ldr x18, [sp], #16\n"
++               : "+r"(X0), "+r"(X1), "+r"(X2), "+r"(X16), [F] "=r"(Failed)
++               :
++               : "x17", "memory", "cc");
++  LogMan::Msg::EFmt("[spin-park] thread starting at {:#x}: background state {}", GuestRIP,
++                    Failed ? fextl::fmt::format("REFUSED (errno {})", X0) : fextl::string("on"));
++}
++} // namespace
++#endif
++
+ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t MaxInst) {
+ #if defined(FEX_IOS_HOST) && defined(_WIN32)
+   // fex-exit-runaway: read on the first compile of the process, while the C runtime is alive
+@@ -1943,6 +1996,17 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+ 
+   auto Thread = Frame->Thread;
+   FEXCORE_PROFILE_SCOPED("CompileBlock");
++#ifdef FEX_IOS_HOST
++  // fex-spin-park: a thread's first block is compiled (or found) on that thread, through its own lookup cache.
++  if (const auto& Park = SpinParkAddresses(); Park.N) {
++    for (int i = 0; i < Park.N; ++i) {
++      if (Park.Rip[i] == GuestRIP) {
++        SpinParkSelf(GuestRIP);
++        break;
++      }
++    }
++  }
++#endif
+   FEXCORE_PROFILE_ACCUMULATION(Thread, AccumulatedJITTime);
+ 
+ #if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)

@@ -97,7 +97,22 @@ PATCHED_FILES=(
     # lost) that every rebuild silently preserved — the #79 TCP-table
     # forensics were reading three-week-old mystery code. The submodule
     # copy adds the [srv-conn]/[tcp-state]/[tcp-enum] probes.
-    "sock:$WINE_SRC/server/sock.c:sock.o"
+    # [sock-census] (log only, Battle.net freeze): sock_census_ios.c #includes
+    # the submodule's sock.c unchanged and appends one read-only helper, so
+    # sock.o is the same code plus that helper. Same sock.o REPLACEMENTS entry.
+    "sock:sock_census_ios.c:sock.o"
+    # [pipe-census] (log only, Battle.net freeze): the archive's named_pipe.o and
+    # completion.o were checked byte-identical to fresh compiles of the pin
+    # (Nov 14), so building them from the submodule changes nothing but the log.
+    "named_pipe:$WINE_SRC/server/named_pipe.c:named_pipe.o"
+    "completion:$WINE_SRC/server/completion.c:completion.o"
+    # [stored-acl] (Battle.net launcher freeze): Wine Staging server-Stored_ACLs
+    # (bug 33576) keeps file/dir security descriptors in xattr user.wine.sd, so
+    # Battle.net Agent's one-time ACL fix on its install folder survives restarts.
+    # file.c + change.c carry the port; object.c (already listed) gets the
+    # set_sd_from_token_internal helper. Both lists, as for every entry here.
+    "file:$WINE_SRC/server/file.c:file.o"
+    "change:$WINE_SRC/server/change.c:change.o"
     # ml2101: the opt-in HID controller (MADEIRA_PAD_MODE = hid) and Wine's
     # hidparse.sys parser it builds its preparsed data with. New objects, not
     # replacements: both lists, as for every entry here.
@@ -106,28 +121,39 @@ PATCHED_FILES=(
     "storage_device_ios:storage_device_ios.c:storage_device_ios.o"
 )
 
+# ml-er1: the base archive is reused only while it was built from this wine
+# tree: its stamp is a hash of wine/VERSION, the server sources and headers and
+# the protocol header. A missing or different stamp (for example after a Wine
+# update) rebuilds the base from source. The app's copy is never used as a base:
+# nothing records which wine tree it came from.
+BASE_STAMP_FILE="$OBJ_DIR/libwineserver.base-stamp"
+BASE_STAMP=$(cat "$WINE_SRC/VERSION" "$WINE_SRC"/server/*.c "$WINE_SRC"/server/*.h \
+    "$WINE_SRC/include/wine/server_protocol.h" "$BUILD_DIR/config_ios.h" | shasum -a 256 | cut -c1-64)
+if [ -f "$OBJ_DIR/libwineserver.a" ] && [ "$(cat "$BASE_STAMP_FILE" 2>/dev/null)" != "$BASE_STAMP" ]; then
+    echo "=== wineserver base archive is not from this wine tree: rebuilding it ==="
+    rm -f "$OBJ_DIR/libwineserver.a"
+fi
+
 # A clean checkout has no base archive. Compile the unchanged server sources
 # with the same iOS flags; the replacements below supply the patched sources.
 if [ ! -f "$OBJ_DIR/libwineserver.a" ]; then
-    if [ -f "$APP_LIB" ]; then
-        cp "$APP_LIB" "$OBJ_DIR/libwineserver.a"
-    else
-        [ "${1:-all}" = all ] || { echo "ERROR: build all sources first (run without arguments)"; exit 1; }
-        echo "=== Building wineserver base from source ==="
-        BASE_OBJECTS=()
-        while read -r file; do
-            name="${file%.c}"
-            replaced=0
-            for entry in "${PATCHED_FILES[@]}"; do
-                [ "${entry##*:}" != "$name.o" ] || replaced=1
-            done
-            [ "$replaced" = 0 ] || continue
-            compile_one "$WINE_SRC/server/$file" "$name"
-            BASE_OBJECTS+=("$OBJ_DIR/$name.o")
-        done < <(sed -nE 's/^[[:space:]]+([[:alnum:]_]+\.c)[[:space:]\\]*$/\1/p' "$WINE_SRC/server/Makefile.in")
-        [ "${#BASE_OBJECTS[@]}" -gt 0 ] || { echo "ERROR: no Wine server sources found"; exit 1; }
-        ar rcs "$OBJ_DIR/libwineserver.a" "${BASE_OBJECTS[@]}"
-    fi
+    rm -f "$BASE_STAMP_FILE"
+    [ "${1:-all}" = all ] || { echo "ERROR: build all sources first (run without arguments)"; exit 1; }
+    echo "=== Building wineserver base from source ==="
+    BASE_OBJECTS=()
+    while read -r file; do
+        name="${file%.c}"
+        replaced=0
+        for entry in "${PATCHED_FILES[@]}"; do
+            [ "${entry##*:}" != "$name.o" ] || replaced=1
+        done
+        [ "$replaced" = 0 ] || continue
+        compile_one "$WINE_SRC/server/$file" "$name"
+        BASE_OBJECTS+=("$OBJ_DIR/$name.o")
+    done < <(sed -nE 's/^[[:space:]]+([[:alnum:]_]+\.c)[[:space:]\\]*$/\1/p' "$WINE_SRC/server/Makefile.in")
+    [ "${#BASE_OBJECTS[@]}" -gt 0 ] || { echo "ERROR: no Wine server sources found"; exit 1; }
+    ar rcs "$OBJ_DIR/libwineserver.a" "${BASE_OBJECTS[@]}"
+    echo "$BASE_STAMP" > "$BASE_STAMP_FILE"
 fi
 
 echo "=== Building kill wrapper (without kill macro) ==="
@@ -194,6 +220,10 @@ REPLACEMENTS=(
     "winstation.o:winstation.o"
     "thread.o:thread.o"
     "sock.o:sock.o"
+    "named_pipe.o:named_pipe.o"   # [pipe-census]
+    "completion.o:completion.o"   # [pipe-census]
+    "file.o:file.o"               # [stored-acl]
+    "change.o:change.o"           # [stored-acl]
     "object.o:object.o"
     "async.o:async.o"
     # ml805: BOTH lists matter. PATCHED_FILES only compiles; REPLACEMENTS is what
@@ -252,6 +282,8 @@ COLLISIONS=(
     # every process hung in server_init_process() the moment a client
     # connected -- guest ntdll init is exactly when the pointer was stolen.
     user_shared_data
+    # Duplicates (also defined in ntdll-unix server_ios.c)
+    supported_machines_count supported_machines native_machine server_start_time
 )
 RENAME_ARGS=()
 for s in "${COLLISIONS[@]}"; do

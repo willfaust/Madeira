@@ -31,7 +31,7 @@ for arch in arm64ec aarch64; do
     if [ ! -f "$B/build.ninja" ]; then
         SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" meson setup "$B" "$R/dxmt" \
             --cross-file "$X" --native-file "$R/dxmt/build-osx.txt" --buildtype release \
-            -Dwine_build_path="$W" -Dwine_builtin_dll=true -Denable_nvapi=true
+            -Dwine_build_path="$W" -Dwine_builtin_dll=true -Denable_nvapi=true -Dbuild_macos_bridge=false
     fi
     SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" meson compile -C "$B" -j "$JOBS"
     DEST="$R/app/Madeira/$arch-windows"
@@ -52,6 +52,10 @@ bash "$R/build/faultrep/build.sh"
 "$TC/arm64ec-w64-mingw32-clang" -shared -O2 \
     -Wl,--no-insert-timestamp \
     -o "$R/app/Madeira/arm64ec-windows/wineios.drv" "$R/build/wineios-drv/wineios.c"
+# aarch64-vulkan (185): the same stub for aarch64 sessions (a native ARM64 program, e.g. the ARM64 Java).
+"$TC/aarch64-w64-mingw32-clang" -shared -O2 \
+    -Wl,--no-insert-timestamp \
+    -o "$R/app/Madeira/aarch64-windows/wineios.drv" "$R/build/wineios-drv/wineios.c"
 "$TC/x86_64-w64-mingw32-clang" -shared -O2 -nostdlib -fno-stack-protector \
     -Wl,--entry,DllMainCRTStartup,--no-insert-timestamp \
     -o "$R/app/Madeira/arm64ec-windows/tftrace-x64.dll" "$R/build/tftrace/tftrace-x64.c" -lkernel32
@@ -70,4 +74,26 @@ fi
 [ "$(git -C "$LUA" rev-parse HEAD)" = a4c064539ea931274d407e1249b4bb575424a0f4 ] || exit 1
 LUAJIT_SRC="$LUA" bash "$R/build/luajit-x64/build.sh"
 
+# msiexec64-bundle (Dec 2026): Wine's 64-bit msiexec.exe in both 64-bit farms. Wine's msi.dll starts
+# system32\msiexec.exe -Embedding for a 64-bit package's custom actions; without it the server
+# fails (c0000135) and the setup waits forever (S&box's .NET 11 x64 setup, build 212). The loader
+# uses it only with env MADEIRA_MSIEXEC64=1 (build/ntdll-unix/loader_ios.c).
+make -C "$R/wine/build-arm64ec" -j"$JOBS" programs/msiexec/arm64ec-windows/msiexec.exe
+"$TC/arm64ec-w64-mingw32-strip" --strip-debug -o "$R/app/Madeira/arm64ec-windows/msiexec.exe" \
+    "$R/wine/build-arm64ec/programs/msiexec/arm64ec-windows/msiexec.exe"
+make -C "$R/wine/build-arm64ec" -j"$JOBS" programs/wineconsole/arm64ec-windows/wineconsole.exe
+"$TC/arm64ec-w64-mingw32-strip" --strip-debug -o "$R/app/Madeira/arm64ec-windows/wineconsole.exe" \
+    "$R/wine/build-arm64ec/programs/wineconsole/arm64ec-windows/wineconsole.exe"
+make -C "$R/wine/build-arm64ec" -j"$JOBS" programs/chcp.com/arm64ec-windows/chcp.com
+"$TC/arm64ec-w64-mingw32-strip" --strip-debug -o "$R/app/Madeira/arm64ec-windows/chcp.com" \
+    "$R/wine/build-arm64ec/programs/chcp.com/arm64ec-windows/chcp.com"
+make -C "$R/wine/build-macos" -j"$JOBS" programs/msiexec/aarch64-windows/msiexec.exe
+"$TC/aarch64-w64-mingw32-strip" --strip-debug -o "$R/app/Madeira/aarch64-windows/msiexec.exe" \
+    "$R/wine/build-macos/programs/msiexec/aarch64-windows/msiexec.exe"
+
 python3 "$R/build/windows-runtime/targets.py" closure
+
+# The opt-in copies (<name>-optin.dll) and SDL3 for Madeira Dock's 64-bit Steam client.
+bash "$R/build/wine-pe/build-optin-dlls.sh"
+bash "$R/build/sdl3/build.sh"
+python3 "$R/tests/host/check-ntdll-tls-sync.py"

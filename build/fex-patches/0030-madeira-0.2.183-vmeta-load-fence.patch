@@ -1,0 +1,127 @@
+Madeira 0.2.183: step 18 vmeta-load-fence (fix/build-0.2.183 d23f8436), kept as the top of the stack
+so apply.sh can tell the patches below are applied.
+
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 2eb7967d06c744d052e93b1f1f60729dc8060d14..df14ef995cce31500a7285fd78f9f1734aae0b9c 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -167,6 +167,12 @@ uint32_t FEX_MadeiraJitInvalCheck = 0;
+ extern "C" {
+ uint32_t FEX_MadeiraSmcBlock = 0;
+ }
++/* madeira [vmeta-load-fence] (GameNative/FEX 7a7b3cd "fence plain loads before volatile-metadata TSO loads",
++ * Utkarsh Dalal; FEX is MIT): 1 = a metadata-forced TSO load gets a load fence in front when a plain load may precede
++ * it in the same metadata block. Off by default; the ARM64EC frontend sets it from MADEIRA_EC_VMETA_LOAD_FENCE=1. */
++extern "C" {
++uint32_t FEX_MadeiraVmetaLoadFence = 0;
++}
+ 
+ #if defined(FEX_IOS_HOST) && defined(_WIN32)
+ /* iOS-Madeira ml460 (#75): pool-tail sweeper, implemented by the ARM64EC
+@@ -1264,6 +1270,8 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+         }
+       }
+ 
++      Thread->OpDispatcher->ResetMetadataLoadOrder(BlockInForceTSOValidRange);
++
+       // Set the block entry point
+       Thread->OpDispatcher->SetNewBlockIfChanged(Block.Entry);
+ 
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index 6deceea51ece85979c1a5b4c838b2e731545d173..d3be2e19a5eea9d9892ee34c618ae90fcfa55d4d 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -27,6 +27,8 @@
+ #include <utility>
+ #include <xxhash.h>
+ 
++extern "C" uint32_t FEX_MadeiraVmetaLoadFence; // madeira [vmeta-load-fence], Core.cpp
++
+ namespace FEXCore::IR {
+ enum class VectorCompareType {
+   // SSE comparisons.
+@@ -375,6 +377,9 @@ public:
+   ForceTSOMode GetForceTSO() const {
+     return ForceTSO;
+   }
++  void ResetMetadataLoadOrder(bool InMetadataBlock) {
++    MetadataPlainLoadPending = InMetadataBlock;
++  }
+ 
+   void SetDumpIR(bool DumpIR) {
+     ShouldDump = DumpIR;
+@@ -1449,6 +1454,7 @@ private:
+   bool DecodeFailure {false};
+   bool NeedsBlockEnd {false};
+   ForceTSOMode ForceTSO {ForceTSOMode::NoOverride};
++  bool MetadataPlainLoadPending {false};
+   // Used during new op bringup
+   bool ShouldDump {false};
+ 
+@@ -2739,6 +2745,20 @@ private:
+ #endif
+   IROp_IRHeader* CurrentHeader {};
+ 
++  // x86 keeps loads in program order: a metadata-forced TSO load must not let earlier plain loads complete after it.
++  // madeira [vmeta-load-fence]: off unless the ARM64EC frontend turns it on (env MADEIRA_EC_VMETA_LOAD_FENCE=1).
++  void OrderMetadataLoad(bool AtomicTSO) {
++    if (!FEX_MadeiraVmetaLoadFence) {
++      return;
++    }
++    if (!AtomicTSO) {
++      MetadataPlainLoadPending |= ForceTSO == ForceTSOMode::ForceDisabled;
++    } else if (ForceTSO == ForceTSOMode::ForceEnabled && MetadataPlainLoadPending) {
++      _Fence(FenceType::Load);
++      MetadataPlainLoadPending = false;
++    }
++  }
++
+   [[nodiscard]]
+   bool IsTSOEnabled(RegClass Class) const {
+     if (ForceTSO == ForceTSOMode::ForceEnabled) {
+@@ -2768,6 +2788,7 @@ private:
+   }
+ 
+   Ref _LoadMemAutoTSO(RegClass Class, OpSize Size, Ref ssa0, OpSize Align = OpSize::i8Bit) {
++    OrderMetadataLoad(IsTSOEnabled(Class));
+     ssa0 = IosXlate(ssa0);
+     if (IsTSOEnabled(Class)) {
+       return _LoadMemTSO(Class, Size, ssa0, Invalid(), Align, MemOffsetType::SXTX, 1);
+@@ -2784,6 +2805,7 @@ private:
+ 
+   Ref _LoadMemAutoTSO(RegClass Class, OpSize Size, const AddressMode& A, OpSize Align = OpSize::i8Bit) {
+     const bool AtomicTSO = IsTSOEnabled(Class) && !A.NonTSO;
++    OrderMetadataLoad(AtomicTSO);
+     if (IosXl.On) {   // ml1057: the window test needs the EFFECTIVE address, so materialise it
+       Ref EA = IosXlate(LoadEffectiveAddress(this, A, GetGPROpSize(), true));
+       return AtomicTSO ? _LoadMemTSO(Class, Size, EA, Invalid(), Align, MemOffsetType::SXTX, 1)
+@@ -2834,6 +2856,7 @@ private:
+ 
+     // Use ldp if possible, otherwise fallback on two loads.
+     if (!AtomicTSO && !A.Segment && Size >= OpSize::i32Bit && Size <= OpSize::i128Bit) {
++      OrderMetadataLoad(false);
+       const auto B = SelectPairAddressMode(A, Size);
+       return LoadMemPair(Class, Size, B.Base, B.Offset);
+     }
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 0534d5b9bc3f2d2c25a5d96d82b9424d6384155f..19aa2f361798855856d1dbf8e434f7537947705a 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -75,6 +75,7 @@ extern "C" int ios_va_log_len;
+ extern "C" uint32_t FEX_MadeiraSectionViews; // madeira [section-views], Core.cpp
+ extern "C" uint32_t FEX_MadeiraJitInvalCheck; // madeira [jit-inval], Core.cpp
+ extern "C" uint32_t FEX_MadeiraSmcBlock; // madeira [smc-block], Core.cpp
++extern "C" uint32_t FEX_MadeiraVmetaLoadFence; // madeira [vmeta-load-fence], Core.cpp
+ #ifdef FEX_IOS_HOST
+ /* iOS JIT-pool alias resolution. Implemented in IosJitAlias.cpp (separate
+  * TU because ARM64EC class-method access to the static table directly from
+@@ -1925,6 +1926,9 @@ NTSTATUS ProcessInit() {
+     const char* SmcBlock = getenv("MADEIRA_EC_SMC_BLOCK"); // madeira [smc-block], default OFF
+     FEX_MadeiraSmcBlock = (SmcBlock && SmcBlock[0] == '1') ? 1 : 0;
+     LogMan::Msg::EFmt("[smc-block] rev=smc-block-2 xtajit64 {}", FEX_MadeiraSmcBlock ? "on (MADEIRA_EC_SMC_BLOCK=1)" : "off");
++    const char* VmetaFence = getenv("MADEIRA_EC_VMETA_LOAD_FENCE"); // madeira [vmeta-load-fence], default OFF
++    FEX_MadeiraVmetaLoadFence = (VmetaFence && VmetaFence[0] == '1') ? 1 : 0;
++    LogMan::Msg::EFmt("[vmeta-load-fence] rev=vmeta-load-fence-1 xtajit64 {}", FEX_MadeiraVmetaLoadFence ? "on (MADEIRA_EC_VMETA_LOAD_FENCE=1)" : "off");
+     LogMan::Msg::EFmt("[section-views] rev=section-views-1 xtajit64 {}", FEX_MadeiraSectionViews ? "on" : "off (MADEIRA_EC_SECTION_VIEWS=0)");
+     const char* X87Ctx = getenv("MADEIRA_EC_X87_CTX"); // madeira [x87-ctx]
+     if (X87Ctx && X87Ctx[0] == '0') {

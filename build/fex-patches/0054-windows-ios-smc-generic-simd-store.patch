@@ -1,0 +1,25 @@
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1654,7 +1654,21 @@ static bool IosSmcSimdStoreDecline(const ARM64_NT_CONTEXT& Context, uint64_t Fau
+    * `stp q16,q17,[x11],#32` (0xAC814570) into a fresh JIT page printed "Unhandled JIT SIGBUS" once per page
+    * (Planet Crafter 182: 290 lines, every one at a new address, so each write landed on the retry). */
+   const bool StpSimd = (Instr & 0x3C40'0000) == 0x2C00'0000;
+-  if (!StrUimm && !SturQ && !PrePost && !StpSimd) {
++  /* gen-store-1 (R-F1): the rest of the SIMD&FP store forms, so the next form does not need its own patch.
++   * STUR B/H/S/D/Q (unscaled), STR SIMD register-offset, ST1-ST4 multiple + single structure (L = 0).
++   * Decode checked against llvm-objdump on 200k random words (tests/store_decode). Off: env.MADEIRA_GEN_STORE = 0. */
++  const bool SimdLs = (Instr & 0x3E00'0000) == 0x3C00'0000 && (Instr & 0x0100'0000) == 0;
++  const uint32_t SOpc = (Instr >> 22) & 3;
++  const bool SStore = SOpc == 0 || (SOpc == 2 && (Instr >> 30) == 0);
++  const bool SturAny = SimdLs && SStore && (Instr & 0x0020'0000) == 0 && ((Instr >> 10) & 3) == 0;
++  const bool StrRegSimd = SimdLs && SStore && (Instr & 0x0020'0000) != 0 && ((Instr >> 10) & 3) == 2;
++  const bool StSimdStruct = (Instr & 0xBF40'0000) == 0x0C00'0000 || (Instr & 0xBF40'0000) == 0x0D00'0000;
++  static const bool GenStoreOn = [] {
++    const char* E = getenv("MADEIRA_GEN_STORE");
++    return !(E && E[0] == '0');
++  }();
++  const bool GenStore = GenStoreOn && (SturAny || StrRegSimd || StSimdStruct);
++  if (!StrUimm && !SturQ && !PrePost && !StpSimd && !GenStore) {
+     return false;
+   }
+   const uint64_t N = IosSmcSimdDeclineCount.fetch_add(1, std::memory_order_relaxed) + 1;

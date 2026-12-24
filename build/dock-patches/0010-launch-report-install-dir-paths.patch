@@ -1,0 +1,102 @@
+Result 41: report the full actual and expected install folders, the client's libraryfolders.vdf paths and where the app manifest is. Log only.
+
+--- a/src/launch.c
++++ b/src/launch.c
+@@ -236,6 +236,68 @@
+     return 49;
+ }
+ 
++void sh_report_text(const char *key, const char *value); /* main.c */
++
++static void report_path(const char *key, const wchar_t *path)
++{
++    static char text[4096];
++    if (!WideCharToMultiByte(CP_UTF8, 0, path, -1, text, sizeof text, NULL, NULL)) return;
++    for (char *c = text; *c; c++) if (*c == '\r' || *c == '\n') *c = ' ';
++    sh_report_text(key, text);
++}
++
++/* The "path" lines of one of the client's libraryfolders.vdf files, as they are on
++ * disk at the time of a mismatch. Read-only. */
++static void report_client_libraries(const struct sh_observer *o, const wchar_t *client,
++                                    const wchar_t *sub, const char *key)
++{
++    static wchar_t path[32768], wide[2048];
++    static char line[2048];
++    if (swprintf(path, 32768, L"%ls\\%ls\\libraryfolders.vdf", client, sub) < 0) return;
++    FILE *file = _wfopen(path, L"rb");
++    if (!file) { o->event(key, -1); return; }
++    int32_t found = 0;
++    while (found < 16 && fgets(line, sizeof line, file)) {
++        char *at = strstr(line, "\"path\"");
++        if (!at) continue;
++        line[strcspn(line, "\r\n")] = 0;
++        if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, at, -1, wide, 2048)) continue;
++        sh_report_text(key, at);
++        found++;
++    }
++    fclose(file);
++    o->event(key, found);
++}
++
++/* Result 41 only: what both folders are, which libraries the client's files list
++ * and where this app's manifest is. Log only; the result does not change. */
++static void report_install_mismatch(const struct sh_observer *o, uint32_t appid,
++                                    const wchar_t *actual, const wchar_t *expected)
++{
++    report_path("launch-install-directory-actual-path", actual);
++    report_path("launch-install-directory-expected-path", expected);
++    o->event("launch-install-directory-actual-exists", GetFileAttributesW(actual) != INVALID_FILE_ATTRIBUTES);
++    o->event("launch-install-directory-expected-exists", GetFileAttributesW(expected) != INVALID_FILE_ATTRIBUTES);
++
++    static wchar_t client[32768], path[32768], steamapps[32768];
++    DWORD length = GetEnvironmentVariableW(L"MADEIRA_STEAM_HOST_CLIENT_DIR", client, 32768);
++    if (length && length < 32768) {
++        report_client_libraries(o, client, L"config", "launch-client-library-config");
++        report_client_libraries(o, client, L"steamapps", "launch-client-library-steamapps");
++        if (swprintf(path, 32768, L"%ls\\steamapps\\appmanifest_%u.acf", client, (unsigned)appid) >= 0)
++            o->event("launch-install-manifest-in-client", GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES);
++    }
++    /* expected is <library>\steamapps\common\<folder> */
++    wcsncpy(steamapps, expected, 32767);
++    for (int i = 0; i < 2; i++) {
++        wchar_t *slash = wcsrchr(steamapps, L'\\');
++        if (!slash) return;
++        *slash = 0;
++    }
++    if (swprintf(path, 32768, L"%ls\\appmanifest_%u.acf", steamapps, (unsigned)appid) >= 0)
++        o->event("launch-install-manifest-in-expected", GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES);
++}
++
+ int sh_launch(HMODULE module, void *engine, void *client_user,
+               const struct sh_api *api, const struct sh_observer *o,
+               int32_t pipe, int32_t user, uint64_t steamid, uint32_t appid,
+@@ -350,6 +412,7 @@
+         actual_utf8[sizeof(actual_utf8) - 1] = 0;
+         fprintf(stderr, "[dock] install-dir mismatch: steam=%s expected=%ls\n", actual_utf8, expected);
+         o->event("launch-install-directory-mismatch", 1);
++        report_install_mismatch(o, appid, normalized, expected);
+         return 41;
+     }
+     o->event("launch-install-directory-verified", 1);
+--- a/src/main.c
++++ b/src/main.c
+@@ -221,6 +221,18 @@
+     return address;
+ }
+ 
++/* One text line in the same report: folder paths only, no account data. The
++ * caller passes valid UTF-8 without line breaks (the app reads the report as UTF-8). */
++void sh_report_text(const char *key, const char *value)
++{
++    fprintf(stderr, "[steam-host] ml1830 %s=%s\n", key, value);
++    fflush(stderr);
++    if (report) {
++        fprintf(report, "[steam-host] ml1830 %s=%s\n", key, value);
++        fflush(report);
++    }
++}
++
+ static uint64_t now_ms(void) { return GetTickCount64(); }
+ /* Alertable: the host's own overlapped completions (and any user APC) run
+  * during the poll pause instead of waiting for a later blocking wait. */

@@ -1,0 +1,138 @@
+diff --git a/src/dxmt/dxmt_resource_initializer.cpp b/src/dxmt/dxmt_resource_initializer.cpp
+index aa27dbf2..2ad5e160 100644
+--- a/src/dxmt/dxmt_resource_initializer.cpp
++++ b/src/dxmt/dxmt_resource_initializer.cpp
+@@ -848,6 +848,29 @@ ResourceInitializer::flushInternal() {
+   reset();
+   cached_coherent_seq_id = upload_queue_event_.signaledValue();
+   gpu_command_heap_allocator.free_blocks(cached_coherent_seq_id);
++  if (madeiraRingTrim()) {
++    /* The command buffer just committed holds its own reference. */
++    if (zero_buffer_size_ > kMadeiraTrimZeroBuffer) {
++      mem_census_sub(MEMOWN_INIT_UPLOAD, zero_buffer_census_);
++      zero_buffer_census_ = 0;
++      zero_buffer_size_ = 0;
++      zero_buffer_ = nullptr;
++    }
++    if (gpu_command_heap_allocator.total_bytes() > kMadeiraTrimUploadsInFlight) {
++      /* A loading screen decodes faster than the GPU copies. This queue waits for
++       * nothing else, so what is committed on it always completes. */
++      static std::atomic<unsigned> n{0};
++      const unsigned i = ++n;
++      const auto t0 = std::chrono::steady_clock::now();
++      upload_queue_event_.waitUntilSignaledValue(seq_id, 1000);
++      cached_coherent_seq_id = upload_queue_event_.signaledValue();
++      gpu_command_heap_allocator.free_finished_blocks(cached_coherent_seq_id);
++      if (i <= 4 || (i & 255) == 0)
++        WARN("[ring-trim] #", i, " waited ",
++             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count(),
++             " ms for uploads, ", gpu_command_heap_allocator.total_bytes() >> 20, " MB of upload blocks left");
++    }
++  }
+   return seq_id;
+ }
+ 
+@@ -856,6 +879,11 @@ ResourceInitializer::flushToWait() {
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+ 
+   if (idle()) {
++    if (madeiraRingTrim()) {
++      if (cached_coherent_seq_id != current_seq_id_ - 1)
++        cached_coherent_seq_id = upload_queue_event_.signaledValue();
++      gpu_command_heap_allocator.free_finished_blocks(cached_coherent_seq_id);
++    }
+     gpu_command_heap_allocator.free_blocks(cached_coherent_seq_id);
+     if (cached_coherent_seq_id == current_seq_id_ - 1)
+       return 0;
+diff --git a/src/dxmt/dxmt_ring_bump_allocator.hpp b/src/dxmt/dxmt_ring_bump_allocator.hpp
+index 3da6681f..1932b76f 100644
+--- a/src/dxmt/dxmt_ring_bump_allocator.hpp
++++ b/src/dxmt/dxmt_ring_bump_allocator.hpp
+@@ -93,6 +93,35 @@ inline bool ringOversizeReuseEnabled() {
+   return enabled;
+ }
+ 
++/* MADEIRA (dxmt-ring-trim): env.MADEIRA_DXMT_RING_TRIM = 1, default 0 = upstream.
++ *
++ * A ring keeps a block for 300 submissions after its last use, whatever a loading
++ * screen left in it. Player logs held 192-256 MB of finished upload blocks for
++ * minutes (The Long Drive "init-upload live=256MB ... allocs=11 frees=2" on a
++ * 4096 MB limit; Hollow Knight: Silksong peaked at 416 MB) and up to 1973 MB in the
++ * staging ring. With the switch on:
++ *  - a finished block is kept for 32 submissions. A ring that is in use reuses its
++ *    blocks in order well within that, so steady rendering allocates nothing new;
++ *  - the upload ring of the resource initializer frees its finished blocks as soon
++ *    as the queue has nothing left to upload, waits when more than 128 MB of uploads
++ *    are still on their way to the GPU, and gives a zero buffer above 8 MB back.
++ * Only blocks the GPU has finished with are touched, as before. */
++constexpr size_t kMadeiraTrimBlockLifetime = 32;
++constexpr size_t kMadeiraTrimUploadsInFlight = 0x8000000; // 128MB
++constexpr size_t kMadeiraTrimZeroBuffer = 0x800000;       // 8MB
++
++inline bool
++madeiraRingTrim() {
++  static const bool on = [] {
++    const std::string v = env::getEnvVar("MADEIRA_DXMT_RING_TRIM");
++    const bool set = !v.empty() && v != "0";
++    if (set)
++      WARN("[ring-trim] on: finished upload blocks are freed early (off: env.MADEIRA_DXMT_RING_TRIM = 0)");
++    return set;
++  }();
++  return on;
++}
++
+ template <typename Allocator, size_t BlockSize = kStagingBlockSize, class mutex = dxmt::mutex> class RingBumpState {
+ 
+ public:
+@@ -165,6 +194,27 @@ public:
+ 
+   void free_blocks(uint64_t coherent_id);
+ 
++  /* dxmt-ring-trim: free every block whose last use the GPU has finished, except
++   * the newest one, so a game that streams a little every frame keeps reusing it. */
++  void
++  free_finished_blocks(uint64_t coherent_id) {
++    std::lock_guard<mutex> lock(mutex_);
++    while (fifo.size() > 1 && fifo.front().last_used_seq_id <= coherent_id) {
++      if (fifo.front().reusable_oversize) --reusable_oversize_blocks_;
++      fifo.pop();
++    }
++  }
++
++  /* Bytes of all blocks the ring holds. */
++  size_t
++  total_bytes() {
++    std::lock_guard<mutex> lock(mutex_);
++    size_t total = 0;
++    for (auto &a : fifo.items())
++      total += a.total_size;
++    return total;
++  }
++
+   /* DXMT_CMDLIST_KEEP_BLOCK: free_blocks(~0) for a ring whose every pointer is
+    * dead (a recycled command list), except that the first block survives, emptied,
+    * when it has the ring's normal size. MTLD3D11CommandList::Reset used to free a
+@@ -231,7 +281,10 @@ private:
+   void note_single_writer() {}
+ #endif
+ 
+-  std::queue<Allocation> fifo;
++  struct Fifo : std::queue<Allocation> {
++    auto &items() { return this->c; }
++  };
++  Fifo fifo;
+   unsigned reusable_oversize_blocks_ = 0;
+   uint64_t oversize_reuses_ = 0;
+   mutex mutex_;
+@@ -432,8 +485,9 @@ RingBumpState<Allocator, BlockSize, mutex>::free_blocks(uint64_t coherent_id) {
+     auto &front = fifo.front();
+     if (front.last_used_seq_id > coherent_id)
+       break;
+-    auto expired = (coherent_id - front.last_used_seq_id) > kStagingBlockLifetime ||
+-                   front.inc_time_to_live > kStagingBlockLifetime || coherent_id == -1ull;
++    const size_t lifetime = madeiraRingTrim() ? kMadeiraTrimBlockLifetime : kStagingBlockLifetime;
++    auto expired = (coherent_id - front.last_used_seq_id) > lifetime ||
++                   front.inc_time_to_live > lifetime || coherent_id == -1ull;
+     auto adhoc = front.total_size != ring_block_size() && !front.reusable_oversize;
+     if (expired || adhoc) {
+       // can be deallocated

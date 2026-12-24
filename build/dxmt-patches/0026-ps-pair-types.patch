@@ -1,0 +1,167 @@
+diff --git a/src/airconv/dxbc_converter.cpp b/src/airconv/dxbc_converter.cpp
+index 7d827f74..525f043f 100644
+--- a/src/airconv/dxbc_converter.cpp
++++ b/src/airconv/dxbc_converter.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "dxbc_converter.hpp"
+ #include "DXBCParser/BlobContainer.h"
+ #include "DXBCParser/ShaderBinary.h"
+@@ -340,6 +341,7 @@ llvm::Error convert_dxbc_pixel_shader(
+    * the names must match the signature attribute names exactly, and the only way to guarantee that is
+    * to build them with the same code that builds this shader's own. */
+   std::unordered_set<std::string> provided_interpolants;
++  std::unordered_map<std::string, SignatureContext::vs_interpolant_info> provided_interpolant_info;
+   bool have_vertex_interface = false;
+   {
+     SM50_SHADER_PSO_VERTEX_INTERFACE_DATA *vs_iface = nullptr;
+@@ -351,8 +353,15 @@ llvm::Error convert_dxbc_pixel_shader(
+       if (DXBCGetOutputSignature(vs_iface->vertex_bytecode, &vs_out) == S_OK) {
+         const D3D11_SIGNATURE_PARAMETER *vs_params;
+         vs_out.RastSignature()->GetParameters(&vs_params);
+-        for (unsigned i = 0; i < vs_out.RastSignature()->GetNumParameters(); i++)
+-          provided_interpolants.insert(Signature(vs_params[i]).consistentAttributeName());
++        for (unsigned i = 0; i < vs_out.RastSignature()->GetNumParameters(); i++) {
++          Signature vs_sig(vs_params[i]);
++          provided_interpolants.insert(vs_sig.consistentAttributeName());
++          /* ps-pair-types: first writer of a name wins, as the set above. */
++          provided_interpolant_info.emplace(
++            vs_sig.consistentAttributeName(),
++            SignatureContext::vs_interpolant_info{vs_sig.componentType(), (uint32_t)vs_params[i].SystemValue}
++          );
++        }
+         have_vertex_interface = true;
+       }
+     }
+@@ -380,8 +389,17 @@ llvm::Error convert_dxbc_pixel_shader(
+     sig_ctx.disable_depth_output = pso_disable_depth_output;
+     sig_ctx.pull_mode_reg_mask = shader_info->pull_mode_reg_mask;
+     sig_ctx.unorm_output_reg_mask = pso_unorm_output_reg_mask;
+-    if (have_vertex_interface)
++    if (have_vertex_interface) {
+       sig_ctx.provided_interpolants = &provided_interpolants;
++      sig_ctx.provided_interpolant_info = &provided_interpolant_info;
++      /* ps-pair-types: off line env.MADEIRA_PS_PAIR_TYPES = 0 (the default).
++       * The caller keys its shader cache on the same variable. */
++      static const bool pair_types = [] {
++        const char *v = std::getenv("MADEIRA_PS_PAIR_TYPES");
++        return v && v[0] == '1';
++      }();
++      sig_ctx.ps_pair_types = pair_types;
++    }
+     sig_ctx.pso_sample_mask = pso_sample_mask;
+     if (pso_pixel_formats)
+       memcpy(sig_ctx.pixel_formats, pso_pixel_formats, sizeof(sig_ctx.pixel_formats));
+@@ -405,6 +423,22 @@ llvm::Error convert_dxbc_pixel_shader(
+           sig_ctx.ps_inputs_zeroed_names.c_str()
+         );
+     }
++    /* ps-pair-types: every PS input the paired VS writes with another type or
++     * as a system value. Without the fix, Metal rejects this pipeline and every
++     * draw through it is skipped. Logged whether or not the fix is on. */
++    if (have_vertex_interface && sig_ctx.ps_inputs_mismatched) {
++      static unsigned reported_mm;
++      unsigned n = ++reported_mm;
++      if (n <= 24 || (n % 128) == 0)
++        fprintf(
++          stderr,
++          "[airconv] ps-pair-types %s %u of %u PS inputs the paired VS writes "
++          "with another type or as a system value: %s\n",
++          sig_ctx.ps_pair_types ? "FIXED" : "NOT FIXED (env.MADEIRA_PS_PAIR_TYPES = 1 fixes)",
++          sig_ctx.ps_inputs_mismatched, sig_ctx.ps_inputs_seen,
++          sig_ctx.ps_inputs_mismatched_names.c_str()
++        );
++    }
+   }
+   if (pso_sample_mask != 0xffffffff) {
+     auto assigned_index =
+diff --git a/src/airconv/dxbc_converter.hpp b/src/airconv/dxbc_converter.hpp
+index 7f774141..a2d29be1 100644
+--- a/src/airconv/dxbc_converter.hpp
++++ b/src/airconv/dxbc_converter.hpp
+@@ -262,6 +262,22 @@ struct SignatureContext {
+   unsigned ps_inputs_seen = 0;
+   unsigned ps_inputs_zeroed = 0;
+   std::string ps_inputs_zeroed_names;
++  /* ps-pair-types (Dec 21, Pacific Drive): what the paired vertex stage declares
++   * for each interpolant name -- its component type and its D3D system value.
++   * Metal rejects the whole pipeline ("Fragment input(s) `user(reg2_0)`
++   * mismatching vertex shader output type(s) or not written by vertex shader")
++   * when a name the VS DOES write is declared with another type, or when the VS
++   * writes that register as a system value (no user() output exists for it).
++   * Set whenever provided_interpolants is set: the mismatch is always LOGGED.
++   * ps_pair_types (env MADEIRA_PS_PAIR_TYPES=1, default 0) also FIXES it. */
++  struct vs_interpolant_info {
++    RegisterComponentType type;
++    uint32_t system_value;
++  };
++  const std::unordered_map<std::string, vs_interpolant_info> *provided_interpolant_info = nullptr;
++  bool ps_pair_types = false;
++  unsigned ps_inputs_mismatched = 0;
++  std::string ps_inputs_mismatched_names;
+   uint32_t pso_sample_mask;
+   // it is considered optional (as a hint)
+   air::MTLPixelFormat pixel_formats[8];
+diff --git a/src/airconv/dxbc_signature.cpp b/src/airconv/dxbc_signature.cpp
+index 761bf793..78e08d2d 100644
+--- a/src/airconv/dxbc_signature.cpp
++++ b/src/airconv/dxbc_signature.cpp
+@@ -480,9 +480,56 @@ void handle_signature_ps(
+         });
+         return;
+       }
+-      bool pull_mode = bool(ctx.pull_mode_reg_mask & (1 << reg)) && interpolation != air::Interpolation::flat;
++      /* ps-pair-types: the VS writes this name, but does it write it the way
++       * we are about to declare it? */
++      auto use_type = type;
++      auto use_interpolation = interpolation;
++      if (ctx.provided_interpolant_info) {
++        auto it = ctx.provided_interpolant_info->find(name);
++        if (it != ctx.provided_interpolant_info->end()) {
++          auto vs_type = it->second.type;
++          auto vs_sv = it->second.system_value;
++          bool sv = vs_sv != microsoft::D3D10_SB_NAME_UNDEFINED;
++          if (sv || (vs_type != type && vs_type != RegisterComponentType::Unknown)) {
++            ctx.ps_inputs_mismatched++;
++            if (ctx.ps_inputs_mismatched_names.size() < 200) {
++              if (!ctx.ps_inputs_mismatched_names.empty()) ctx.ps_inputs_mismatched_names += ",";
++              ctx.ps_inputs_mismatched_names += name + (sv ? "(vs-sv" + std::to_string(vs_sv) + ")" :
++                "(ps-type" + std::to_string((int)type) + " vs-type" + std::to_string((int)vs_type) + ")");
++            }
++            if (ctx.ps_pair_types) {
++              if (vs_sv == microsoft::D3D10_SB_NAME_RENDER_TARGET_ARRAY_INDEX ||
++                  vs_sv == microsoft::D3D10_SB_NAME_VIEWPORT_ARRAY_INDEX) {
++                /* The VS's value exists in Metal only as the attribute itself. */
++                auto at = vs_sv == microsoft::D3D10_SB_NAME_RENDER_TARGET_ARRAY_INDEX
++                  ? ctx.func_signature.DefineInput(InputRenderTargetArrayIndex{})
++                  : ctx.func_signature.DefineInput(InputViewportArrayIndex{});
++                ctx.prologue.Add([=](IOHelper &io) -> llvm::Error {
++                  return io.InitializeInput(at, reg, mask);
++                });
++                return;
++              }
++              if (sv) {
++                /* Position / clip / cull: no user() output carries it. Zero, as ml1031. */
++                ctx.prologue.Add([=](IOHelper &io) -> llvm::Error {
++                  return io.ZeroInputRegister(reg, mask, type != RegisterComponentType::Float);
++                });
++                return;
++              }
++              /* Another component type: declare it as the VS wrote it. D3D
++               * registers are untyped, so the raw bits land in the register
++               * exactly as D3D passes them. Metal interpolates floats only. */
++              use_type = vs_type;
++              if (vs_type != RegisterComponentType::Float)
++                use_interpolation = air::Interpolation::flat;
++            }
++          }
++        }
++      }
++      bool pull_mode = bool(ctx.pull_mode_reg_mask & (1 << reg)) && use_interpolation != air::Interpolation::flat &&
++                       use_type == type;
+       auto assigned_index = ctx.func_signature.DefineInput(InputFragmentStageIn{
+-        .user = name, .type = to_msl_type(type), .interpolation = interpolation, .pull_mode = pull_mode
++        .user = name, .type = to_msl_type(use_type), .interpolation = use_interpolation, .pull_mode = pull_mode
+       });
+       if (pull_mode) {
+         assert(type == RegisterComponentType::Float && "otherwise the input register contains mixed data type");

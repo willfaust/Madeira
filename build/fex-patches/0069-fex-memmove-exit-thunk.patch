@@ -1,0 +1,27 @@
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 869cf4fd..e159466f 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -2541,6 +2541,22 @@ static void SuspendAllThreadsForTerm() {
+                     Pass + (NotYet == 0), NotYet ? " GAVE UP" : "");
+ }
+ 
++// Build-time off switch: -DMADEIRA_FEX_NO_MEMMOVE_EXIT_THUNK in CMAKE_CXX_FLAGS keeps the old link (no exit thunk).
++#if defined(ARCHITECTURE_arm64ec) && defined(__clang__) && !defined(MADEIRA_FEX_NO_MEMMOVE_EXIT_THUNK)
++// fex-memmove-exit-thunk (ported from BCD 0.1.1023 tools/patch-fex-ios-memmove-exit-thunk.py, Copyright 2026 thebcd69 (BCD),
++// GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: comment only). Clang lowers C++ memmove calls via
++// @llvm.memmove without emitting #memmove$exit_thunk, causing lld-link to patch
++// x10 = ImageBase+0 ("MZ") in #memmove's ARM64EC import stub. Explicit
++// no_builtin calls force Clang to emit the standard $iexit_thunk$cdecl$i8$i8i8i8
++// aliases for memmove, memcpy, and memset with zero runtime overhead.
++__attribute__((used, noinline, no_builtin("memmove", "memcpy", "memset")))
++static void IosAnchorBuiltinExitThunks(void* Dst, const void* Src, int Val, size_t Count) {
++  (void)memmove(Dst, Src, Count);
++  (void)memcpy(Dst, Src, Count);
++  (void)memset(Dst, Val, Count);
++}
++#endif
++
+ void ProcessTerm(HANDLE Handle, BOOL After, NTSTATUS Status) {
+   if (!After) {
+     ProcessTerminating.store(true, std::memory_order_relaxed);

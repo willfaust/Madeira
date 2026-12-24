@@ -1,0 +1,29 @@
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index d67d8fd..aaea14b 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -1184,6 +1184,24 @@ kk_parse_environment_options(struct kk_physical_device *pdev)
+    if (pdev->info.gpu_apple_family >= 10) {
+       settings->disabled_workarounds &= ~BITFIELD64_BIT(2);
+    }
++   /* [kk-m4-loop-guard] Mesa issue 16924: on macOS/iOS 27 the block above
++    * turns KK_WORKAROUND_2 (bounded loops) off for every GPU below family 10,
++    * and the reporter's M4 Max (family 9) GPU-hangs on plain while(true)
++    * loops. MADEIRA_KK_M4_LOOP_GUARD=1 keeps the loop guard on below M5 too.
++    * Default off = stock. The setting is part of the pipeline cache UUID
++    * (kk_physical_device_init_pipeline_cache runs after this), so cached
++    * shaders built without the guard are not reused with it. */
++   if (pdev->info.gpu_apple_family < 10) {
++      static int lg_on = -1;
++      if (lg_on < 0) {
++         const char *lg = getenv("MADEIRA_KK_M4_LOOP_GUARD");
++         lg_on = lg && lg[0] == '1' && !lg[1];
++         if (lg_on)
++            fprintf(stderr, "[kk-m4-loop-guard] on\n");
++      }
++      if (lg_on)
++         settings->disabled_workarounds &= ~BITFIELD64_BIT(2);
++   }
+    if (pdev->info.gpu_apple_family < 10) {
+       settings->disabled_workarounds |= BITFIELD64_BIT(16);
+    }

@@ -1,0 +1,32 @@
+--- a/src/gallium/drivers/zink/zink_context.c	2026-12-22 16:23:11.644293802 +0000
++++ b/src/gallium/drivers/zink/zink_context.c	2026-12-22 16:23:11.687590335 +0000
+@@ -5602,6 +5602,20 @@
+       return &ctx->base;
+    }
+ 
++   /* Madeira: with this option on, a new texture is uploaded on the application's thread, into the current batch's
++    * unsynchronized_cmdbuf, while the driver thread may be ending that same batch. unsync_fence and flush_fence are
++    * each waited on before the other one is reset, so both sides can pass: the copy then lands in a batch that has
++    * already been closed, and the texture keeps the pixels of whatever was in that memory before. MoltenVK always
++    * takes this path: it has VK_EXT_host_image_copy, but check_ici() never lets an image use it.
++    * MADEIRA_ZINK_UNSYNC_UPLOAD=0 uploads through the driver thread instead. Default: as in stock Mesa.
++    */
++   const bool unsync_upload = debug_get_bool_option("MADEIRA_ZINK_UNSYNC_UPLOAD", true);
++   if (!unsync_upload) {
++      static bool logged;
++      if (!p_atomic_xchg(&logged, true))
++         mesa_loge("ZINK: [zink-unsync-upload] textures are uploaded through the driver thread (MADEIRA_ZINK_UNSYNC_UPLOAD=0)");
++   }
++
+    struct threaded_context *tc = (struct threaded_context*)threaded_context_create(&ctx->base, &screen->transfer_pool,
+                                                      zink_context_replace_buffer_storage,
+                                                      &(struct threaded_context_options){
+@@ -5609,7 +5623,7 @@
+                                                         .is_resource_busy = zink_context_is_resource_busy,
+                                                         .driver_calls_flush_notify = !screen->driver_workarounds.track_renderpasses,
+                                                         .unsynchronized_get_device_reset_status = true,
+-                                                        .unsynchronized_texture_subdata = screen->info.have_EXT_host_image_copy,
++                                                        .unsynchronized_texture_subdata = screen->info.have_EXT_host_image_copy && unsync_upload,
+                                                         .parse_renderpass_info = screen->driver_workarounds.track_renderpasses,
+                                                         .dsa_parse = zink_tc_parse_dsa,
+                                                         .fs_parse = zink_tc_parse_fs,

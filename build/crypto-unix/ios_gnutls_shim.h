@@ -1,6 +1,6 @@
 /* ios_gnutls_shim.h — redirect dlopen/dlsym/dlclose to a static symbol
- * table for Wine's GnuTLS-backed unixlibs (bcrypt, secur32/schannel,
- * crypt32).
+ * table for Wine's GnuTLS-backed unixlibs (secur32/schannel, crypt32;
+ * bcrypt has no unixlib since Wine 11.22, ml-erE366).
  *
  * Those files runtime-load libgnutls via dlopen(SONAME_LIBGNUTLS) +
  * dlsym per function. On iOS there is no gnutls dylib — we link
