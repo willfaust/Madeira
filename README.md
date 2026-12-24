@@ -18,6 +18,17 @@ are, unmodified, inside a single iOS app.
 > but performance and compatibility vary from game to game, and things change
 > quickly. Expect rough edges.
 
+<p align="center">
+  <img src="docs/assets/screenshots/tour.webp" alt="Madeira in motion: the library, the stores, the settings, then real gameplay on an iPad" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/assets/screenshots/library.png" alt="Library: your installed games" width="23%">
+  <img src="docs/assets/screenshots/store.png" alt="Store: games you own, ready to install" width="23%">
+  <img src="docs/assets/screenshots/settings.png" alt="Settings: JIT, memory and graphics" width="23%">
+  <img src="docs/assets/screenshots/search.png" alt="Search: games, stores and settings" width="23%">
+</p>
+
 ## How it works
 
 | Layer | What it does |
