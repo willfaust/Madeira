@@ -1,3 +1,7 @@
+/* Portions copyright 2026 thebcd69 (BCD): B4G4R4A4 textures (mad_bgra4_swizzle), from BCD 0.1.1024 (GPL-3.0-only,
+ * additional terms in LICENSE-BCD.md), modified for Madeira on 2026-12-22. */
+/* Portions copyright 2026 thebcd69 (BCD): texture UAV clear ranges (mad_uav_window, mad_uav_rect), from BCD 0.1.1024
+ * (GPL-3.0-only, additional terms in LICENSE-BCD.md), modified for Madeira on 2026-12-22. */
 /* Portions copyright 2026 noralstat: multi-argument ExecuteIndirect from CPU-written records (mad_indirect_expand), from
  * thebcd69/bcd-games pull request #67 (GPL-3.0-only), taken via BCD 0.1.1023 by thebcd69 and modified for Madeira on
  * 2026-12-22. See THIRD-PARTY-NOTICES.md and LICENSE-BCD.md. */
@@ -1523,6 +1527,15 @@ static void mad_untrack(struct mad_device *d, struct mad_resource *r);
 static void mad_format_info(DXGI_FORMAT f, UINT *bytes, UINT *block);
 static UINT64 mad_res_row_bytes(const struct mad_resource *r);
 static int mad_map_texture_format(DXGI_FORMAT f, D3D12_RESOURCE_FLAGS flags, enum WMTPixelFormat *out, int *is_depth);
+/* bgra4-textures: DXGI_FORMAT_B4G4R4A4_UNORM (Judgment). Off unless the game's config says 1. */
+static int mad_bgra4_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        char v[8]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_BGRA4", v, sizeof v);   /* 1: B4G4R4A4 textures can be created and sampled; unset or 0: they are refused, as before */
+        on = (n == 1 && v[0] == '1') ? 1 : 0;
+    }
+    return on;
+}
 static int mad_texinfo_from_desc(const D3D12_RESOURCE_DESC *desc, struct WMTTextureInfo *ti, enum WMTPixelFormat *pf, int *is_depth);   /* ml1145 */
 static int mad_rg32_atomic_allowed(unsigned w, unsigned h);   /* d3d12-rg32-apple9, defined after g_target */
 static int mad_rg32_apple9_on(void);
@@ -1993,7 +2006,7 @@ struct mad_cmd {
         struct { UINT x, y, z; } dispatch;
         struct { struct mad_resource *args; UINT64 off; UINT count; UINT stride; struct mad_resource *cnt; UINT64 cnt_off; } ind;
         struct { struct mad_resource *res; UINT64 off, len; UINT8 byte; obj_handle_t pattern; } fill;   /* ml1151: pattern = exact 32-bit source */
-        struct { struct mad_resource *res; UINT level, sl0, nsl, bpp; obj_handle_t pattern; } filltex;   /* MC_FILL_TEX: mip, slices, texel size */
+        struct { struct mad_resource *res; UINT level, sl0, nsl, bpp; obj_handle_t pattern; UINT left, top, width, height; } filltex;   /* MC_FILL_TEX: mip, slices, texel size */
         struct { float rgba[4]; } blend;
         struct { struct mad_queryheap *heap; UINT type, index, count; struct mad_resource *dst; UINT64 off; } query;   /* ml1088 */
         struct { UINT bp, index, data, n; UINT64 va; } latch;   /* madeira-bcd static-cbv: bind point (0 graphics, 1 compute), parameter, descriptors in cdata */
@@ -6769,6 +6782,24 @@ static obj_handle_t mad_pso_for_strides(struct mad_pso *p, const UINT strides[16
 
 static unsigned g_cap_kinds;   /* ml910: kinds captured since the last flush */
 static unsigned g_k9_n;        /* ml929: K9 captures since the last flush */
+/* black-probe (d3d12-black-probe = 1 in a game's own config): where a picture turns black.
+ * In census frames only: K20 = the draw into the swapchain's back buffer, with every input,
+ * its constants and the output at three points; K21 = the output of each full-screen pass
+ * before it. Each [cap-data] line comes with one [black-probe] verdict line.
+ * Reads only; it changes nothing the game draws. */
+#define MAD_BP_FINAL 20
+#define MAD_BP_PASS  21
+#define MAD_BP_PASSES 40       /* K21 captures per census frame */
+#define MAD_BP_CAP_ROOM 40     /* capture slots K21 leaves free for K20 and the other kinds */
+static int g_black_probe = -1;
+static unsigned g_bp_passes;   /* K21 captures in this census frame */
+static int mad_black_probe(void) {
+    if (g_black_probe < 0) {
+        g_black_probe = mad_cfg_int_pe("d3d12-black-probe", 0) ? 1 : 0;   /* diagnostic: census frames (presents 1600-2800, every 200th) log texels of each full-screen pass, of the last draw's inputs and of the back buffer, with a verdict (NaN, all zero, has a picture); 0 = off */
+        if (g_black_probe) d3d12_log("[black-probe] on: census frames log where the picture turns black (d3d12-black-probe = 0 turns this off)\n");
+    }
+    return g_black_probe;
+}
 static struct mad_resource *mad_resolve_address(struct mad_device *d, UINT64 addr, UINT64 *off);
 /* ml913: name every table entry that is a buffer descriptor pointing at no
  * live resource (host shader validation reported 8132 "Invalid device load ...
@@ -8425,6 +8456,13 @@ static void exec_capture_pp(struct mad_exec *e, unsigned kind) {
                     }
                     snprintf(lab, sizeof lab, "K%u IN p%u[%u] %s %ux%u pf%u s%u l%u", kind, i, k, r->name, r->width, r->height, (unsigned)r->tex_pf, sl, lv);
                     if (exec_capture_texels(e, lab, r, sl, lv)) grabbed++;
+                    if (kind == MAD_BP_FINAL && r->tex_type != WMTTextureType3D && (r->width >> lv) >= 640) {   /* black-probe: two more points of a full-size input */
+                        UINT q;
+                        for (q = 1; q <= 3; q += 2) {
+                            snprintf(lab, sizeof lab, "K%u IN p%u[%u] at %u/4", kind, i, k, q);
+                            exec_capture_region(e, lab, r, sl, lv, (r->width >> lv) * q / 4, (r->height >> lv) * q / 4, 4, 4, 0);
+                        }
+                    }
                 }
             } else if (de->gpu_va) {
                 UINT64 off = 0; struct mad_resource *r = mad_resolve_address(d, de->gpu_va, &off);
@@ -8620,6 +8658,13 @@ static void exec_capture_draw(struct mad_exec *e, const struct mad_cmd *c) {
     if (!kind && e->nrt == 1 && e->rt[0] && !e->depth) {   /* ml918: post-process chain */
         if (e->rt[0]->width == 816) kind = !(g_cap_kinds & (1u << 5)) ? 5 : !(g_cap_kinds & (1u << 6)) ? 6 : !(g_cap_kinds & (1u << 7)) ? 7 : 0;
         else if (e->rt[0]->width == 960 && e->rt[0]->height == 540 && !strcmp(e->pso->vs_name, "ScreenPassVS")) kind = 8;
+        if (mad_black_probe() && c->kind == MC_DRAW && c->u.draw.vcount <= 6) {
+            if (e->rt[0]->name && !strcmp(e->rt[0]->name, "Backbuffer")) kind = MAD_BP_FINAL;
+            else if (!kind && c->u.draw.vcount <= 4 && g_bp_passes < MAD_BP_PASSES && d->ncap + MAD_BP_CAP_ROOM < 96 && d->cap_total < 2000) {
+                g_bp_passes++; e->cap_after = MAD_BP_PASS;   /* exec_draw captures rt[0] once the draw is encoded */
+                return;
+            }
+        }
     }
     if (!kind || d->cap_total >= 2000) return;
     if (g_cap_kinds & (1u << kind)) return;   /* each kind once per fence interval */
@@ -8712,6 +8757,7 @@ static void mad_capture_flush(struct mad_device *d) {
         case 16: { const float *f = (const float *)p; for (j = 0; j < 24; j++) n += snprintf(line + n, sizeof line - n, " %g", f[j]); break; }   /* ml930: 96 bytes, covers offset 72 */
         default: if (d->cap[i].kind >= 100) {
             UINT pf = d->cap[i].kind - 100, bpp = mad_pf_bytes(pf), t, nt = d->cap[i].nt ? d->cap[i].nt : (d->cap[i].len >= 16 * bpp ? 4 : 1);
+            UINT bp_nan = 0, bp_inf = 0, bp_lit = 0;   /* black-probe: texels whose colour is NaN / infinite / not zero */
             for (t = 0; t < nt; t++) {
                 const unsigned char *q = d->cap[i].nt ? p + t * bpp : p + (t * 4 + t) * bpp;   /* sequential, or texels (0,0) (1,1) (2,2) (3,3) */
                 float c[4] = { 0, 0, 0, 0 };
@@ -8737,7 +8783,13 @@ static void mad_capture_flush(struct mad_device *d) {
                 default: break;
                 }
                 n += snprintf(line + n, sizeof line - n, " (%.4g %.4g %.4g %.4g)", c[0], c[1], c[2], c[3]);
+                if (c[0] != c[0] || c[1] != c[1] || c[2] != c[2]) bp_nan++;
+                else if (fabsf(c[0]) > 3.4e38f || fabsf(c[1]) > 3.4e38f || fabsf(c[2]) > 3.4e38f) bp_inf++;
+                else if (c[0] != 0 || c[1] != 0 || c[2] != 0) bp_lit++;
             }
+            if (g_black_probe > 0 && (!strncmp(d->cap[i].label, "K20 ", 4) || !strncmp(d->cap[i].label, "K21 ", 4)))
+                d3d12_log("[black-probe] %s: %s (%u texels: %u NaN, %u infinite, %u with colour)\n", d->cap[i].label,
+                          bp_nan ? "NaN" : bp_inf ? "INFINITE" : bp_lit ? "has a picture" : "ALL ZERO", nt, bp_nan, bp_inf, bp_lit);
             break; }
         case 15: { const float *f = (const float *)p; const UINT *u = (const UINT *)p;
                    for (j = 0; j < 16; j++) n += snprintf(line + n, sizeof line - n, " %g", f[j]);
@@ -9568,6 +9620,16 @@ tess_go:
     }
     if (e->cap_after) {   /* ml918: the output of this draw, before anything else touches it */
         char lab[160]; unsigned kk = e->cap_after; e->cap_after = 0;
+        if (e->rt[0] && (kk == MAD_BP_FINAL || kk == MAD_BP_PASS)) {   /* black-probe: the view's own mip and slice */
+            struct mad_resource *r = e->rt[0]; UINT lv = e->rtp[0].level, sl = e->rtp[0].slice, q;
+            snprintf(lab, sizeof lab, "K%u OUT ps='%s' %ux%u pf%u l%u s%u centre", kk, e->pso->ps_name, r->width, r->height, (unsigned)r->tex_pf, lv, sl);
+            if (!exec_capture_texels(e, lab, r, sl, lv)) d3d12_log("[black-probe] not captured: %s\n", lab);
+            for (q = 1; kk == MAD_BP_FINAL && q <= 3; q += 2) {
+                snprintf(lab, sizeof lab, "K%u OUT ps='%s' at %u/4", kk, e->pso->ps_name, q);
+                exec_capture_region(e, lab, r, sl, lv, (r->width >> lv) * q / 4, (r->height >> lv) * q / 4, 4, 4, 0);
+            }
+            return;
+        }
         if (e->rt[0]) { snprintf(lab, sizeof lab, "K%u OUT rt0 %s %ux%u pf%u", kk, e->rt[0]->name, e->rt[0]->width, e->rt[0]->height, (unsigned)e->rt[0]->tex_pf);
                         exec_capture_texels(e, lab, e->rt[0], 0, 0); }
     }
@@ -9906,17 +9968,30 @@ static void exec_copy(struct mad_exec *e, const struct mad_cmd *c) {
     case MC_FILL_TEX: {   /* texture UAV clear, copied from a pattern buffer in row bands */
         const struct mad_resource *r = c->u.filltex.res;
         struct wmtcmd_blit_copy_from_buffer_to_texture k;
-        UINT w, h, d, row, band, s, z, y, nsl, is3d;
+        UINT w, h, d, row, band, s, z, y, nsl, is3d, first_z = 0, nz = 1;
         if (!r || !r->texture || !c->u.filltex.pattern) { MAD_SKIP(e); return; }
+        if (c->u.filltex.level >= r->tex_mips || c->u.filltex.level >= 32) { MAD_SKIP(e); return; }
         mad_mip_dims(r, c->u.filltex.level, &w, &h, &d);
+        if (c->u.filltex.width) {   /* uav-clear-ranges: one rectangle */
+            if (c->u.filltex.left >= w || c->u.filltex.width > w - c->u.filltex.left ||
+                c->u.filltex.top >= h || c->u.filltex.height > h - c->u.filltex.top) { MAD_SKIP(e); return; }
+            w = c->u.filltex.width; h = c->u.filltex.height;
+        }
         row = w * c->u.filltex.bpp;
-        if (!row || row > MAD_FILLPAT_BYTES || c->u.filltex.level >= r->tex_mips) { MAD_SKIP(e); return; }
+        if (!row || row > MAD_FILLPAT_BYTES) { MAD_SKIP(e); return; }
         band = MAD_FILLPAT_BYTES / row;
         is3d = r->tex_type == WMTTextureType3D;
-        nsl = is3d ? 1 : r->tex_layers > c->u.filltex.sl0 ? r->tex_layers - c->u.filltex.sl0 : 0;
-        if (c->u.filltex.nsl < nsl) nsl = c->u.filltex.nsl;
+        if (is3d) {   /* a volume: sl0 and nsl are depth slices (0 and all, unless uav-clear-ranges recorded a window) */
+            nsl = 1;
+            first_z = c->u.filltex.sl0;
+            nz = first_z < d ? d - first_z : 0;
+            if (c->u.filltex.nsl < nz) nz = c->u.filltex.nsl;
+        } else {
+            nsl = r->tex_layers > c->u.filltex.sl0 ? r->tex_layers - c->u.filltex.sl0 : 0;
+            if (c->u.filltex.nsl < nsl) nsl = c->u.filltex.nsl;
+        }
         for (s = 0; s < nsl; s++)
-            for (z = 0; z < (is3d ? d : 1); z++)
+            for (z = 0; z < nz; z++)
                 for (y = 0; y < h; y += band) {
                     UINT n = h - y < band ? h - y : band;
                     memset(&k, 0, sizeof k);
@@ -9925,7 +10000,7 @@ static void exec_copy(struct mad_exec *e, const struct mad_cmd *c) {
                     k.bytes_per_row = row; k.bytes_per_image = row * n;
                     k.size.width = w; k.size.height = n; k.size.depth = 1;
                     k.dst = r->texture; k.slice = is3d ? 0 : c->u.filltex.sl0 + s; k.level = c->u.filltex.level;
-                    k.origin.x = 0; k.origin.y = y; k.origin.z = is3d ? z : 0;
+                    k.origin.x = c->u.filltex.left; k.origin.y = c->u.filltex.top + y; k.origin.z = first_z + z;
                     MTLBlitCommandEncoder_encodeCommands(e->benc, (const struct wmtcmd_base *)&k);
                 }
         return;
@@ -12878,6 +12953,7 @@ static void mad_format_info(DXGI_FORMAT f, UINT *bytes, UINT *block) {
         (f >= DXGI_FORMAT_BC5_TYPELESS && f <= DXGI_FORMAT_BC5_SNORM) ||
         (f >= DXGI_FORMAT_BC6H_TYPELESS && f <= DXGI_FORMAT_BC7_UNORM_SRGB)) { *bytes = 16; *block = 4; return; }
     if (f == DXGI_FORMAT_B5G6R5_UNORM || f == DXGI_FORMAT_B5G5R5A1_UNORM) { *bytes = 2; return; }
+    if (f == DXGI_FORMAT_B4G4R4A4_UNORM && mad_bgra4_on()) { *bytes = 2; return; }
     if (f >= DXGI_FORMAT_B8G8R8A8_UNORM && f <= DXGI_FORMAT_B8G8R8X8_UNORM_SRGB) { *bytes = 4; return; }
     if (f == DXGI_FORMAT_UNKNOWN) { *bytes = 1; return; }
     {
@@ -14054,7 +14130,8 @@ static UINT64 mad_texture_view_id(struct mad_device *d, struct mad_resource *r, 
     struct WMTTextureSwizzleChannels sw;
     static unsigned said, said_fail;
     if (!r->texture) return 0;
-    if (!swz) swz = MAD_SWZ_IDENTITY;
+    /* All four channels may explicitly select zero in a packed BGRA4 SRV. */
+    if (!swz && r->tex_pf != WMTPixelFormatABGR4Unorm) swz = MAD_SWZ_IDENTITY;
     if (!pf || (r->is_depth && pf != WMTPixelFormatX32_Stencil8)) pf = r->tex_pf;   /* depth textures keep their format: sampled as depth; ml1101: unless a stencil view */
     if (nlvl == 0 || nlvl == ~0u || lvl0 + nlvl > r->tex_mips) nlvl = r->tex_mips > lvl0 ? r->tex_mips - lvl0 : 1;
     if (nsl == 0 || nsl == ~0u || sl0 + nsl > r->tex_layers) nsl = r->tex_layers > sl0 ? r->tex_layers - sl0 : 1;
@@ -14582,11 +14659,137 @@ static void mad_ffc_poll(void) {
     mad_ffc_release(rel, nrel);
 }
 
+/* BCD: UAV clear windows. A 3D mip is one array layer, with a separate
+ * depth. Two UAVs can have exactly the same Metal view and different W
+ * ranges. Do not encode a range in the converter's 24 shader-visible bytes
+ * or infer it from whichever view was created last. Keep only partial W
+ * ranges by CPU handle. The table has no resource or descriptor pointers
+ * to dereference. Only a command owns the snapshot used at execution. */
+static int mad_uav_ranges_on(void) {
+    static int on = -1;
+    int value = __atomic_load_n(&on, __ATOMIC_ACQUIRE);
+    if (value < 0) {
+        char v[8]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_UAV_CLEAR_RANGES", v, sizeof v);   /* 1: texture UAV clears honor depth slices and rectangles; unset or 0: the whole mip is cleared, as before */
+        value = (n == 1 && v[0] == '1') ? 1 : 0;
+        if (value) d3d12_log("[uav-clear] ranges on (MADEIRA_D3D12_UAV_CLEAR_RANGES)\n");
+        __atomic_store_n(&on, value, __ATOMIC_RELEASE);
+    }
+    return value;
+}
+
+/* uav-window-test:start */
+struct mad_uav_window {
+    uintptr_t slot;
+    UINT64 id;
+    UINT serial, level, first, count;
+    DXGI_FORMAT fmt;
+};
+/* 0: whole mip, 1: partial mip, -1: invalid. Avoid first+count overflow. */
+static int mad_uav_w_range(UINT depth, UINT first, UINT count, UINT *length) {
+    *length = 0;
+    if (!count || first >= depth) return -1;
+    if (count == ~0u) count = depth - first;
+    if (count > depth - first) return -1;
+    *length = count;
+    return first || count != depth;
+}
+static struct mad_uav_window *g_uw;
+static unsigned g_uw_n, g_uw_cap;
+static int g_uw_live;
+static SRWLOCK g_uw_lock = SRWLOCK_INIT;
+
+static unsigned mad_uw_find(uintptr_t slot) {
+    unsigned left = 0, right = g_uw_n;
+    while (left < right) {
+        unsigned mid = left + (right - left) / 2;
+        if (g_uw[mid].slot < slot) left = mid + 1;
+        else right = mid;
+    }
+    return left;
+}
+static int mad_uw_get(uintptr_t slot, UINT64 id, UINT serial, struct mad_uav_window *out) {
+    unsigned i;
+    int found = 0;
+    if (!__atomic_load_n(&g_uw_live, __ATOMIC_ACQUIRE)) return 0;
+    AcquireSRWLockShared(&g_uw_lock);
+    i = mad_uw_find(slot);
+    if (i < g_uw_n && g_uw[i].slot == slot && g_uw[i].id == id && g_uw[i].serial == serial) {
+        *out = g_uw[i];
+        found = 1;
+    }
+    ReleaseSRWLockShared(&g_uw_lock);
+    return found;
+}
+/* Replace [dst,dst+n) by one record, by a copy of a descriptor range,
+ * or by nothing on an overwrite or heap release. Stage the source past
+ * both ranges before moving anything, including for overlapping copies.
+ * Allocation failure must not turn a narrow clear into a full one.
+ * Return false only for a destination which could not be described. */
+static int mad_uw_replace(uintptr_t dst, UINT n, uintptr_t src, const struct mad_uav_window *one) {
+    const size_t bytes = (size_t)n * sizeof(struct mad_descriptor);
+    unsigned a, b, i, from = 0, count = one != NULL, next, scratch;
+    int ok = 1;
+    if (!dst || !n || dst == src) return 1;
+    if (!one && !__atomic_load_n(&g_uw_live, __ATOMIC_ACQUIRE)) return 1;
+    if (dst > UINTPTR_MAX - bytes || src > UINTPTR_MAX - bytes) return 0;
+    AcquireSRWLockExclusive(&g_uw_lock);
+    a = mad_uw_find(dst);
+    b = mad_uw_find(dst + bytes);
+    if (src) {
+        from = mad_uw_find(src);
+        count = mad_uw_find(src + bytes) - from;
+    }
+    if (!count && a == b) goto out;
+    next = g_uw_n - (b - a) + count;
+    scratch = next > g_uw_n ? next : g_uw_n;
+    if (count && ((UINT64)scratch + count > 0x3fffffffu ||
+                  !mad_grow((void **)&g_uw, &g_uw_cap, scratch + count, sizeof(*g_uw)))) {
+        ok = 0;
+        goto out;
+    }
+    if (one) g_uw[scratch] = *one;
+    else for (i = 0; i < count; i++) {
+        g_uw[scratch + i] = g_uw[from + i];
+        g_uw[scratch + i].slot = dst + (g_uw[from + i].slot - src);
+    }
+    memmove(g_uw + a + count, g_uw + b, (g_uw_n - b) * sizeof(*g_uw));
+    if (count) memcpy(g_uw + a, g_uw + scratch, count * sizeof(*g_uw));
+    g_uw_n = next;
+    __atomic_store_n(&g_uw_live, next != 0, __ATOMIC_RELEASE);
+out:
+    ReleaseSRWLockExclusive(&g_uw_lock);
+    return ok;
+}
+static void mad_uw_overwrite(uintptr_t slot, UINT n) {
+    if (__atomic_load_n(&g_uw_live, __ATOMIC_ACQUIRE)) mad_uw_replace(slot, n, 0, NULL);
+}
+static int mad_uw_copy(uintptr_t dst, uintptr_t src, UINT n, D3D12_DESCRIPTOR_HEAP_TYPE type) {
+    if (type != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV || !__atomic_load_n(&g_uw_live, __ATOMIC_ACQUIRE)) return 1;
+    return mad_uw_replace(dst, n, src, NULL);
+}
+/* uav-window-test:end */
+
+/* uav-rect-test:start */
+static int mad_uav_rect(const D3D12_RECT *r, UINT w, UINT h, UINT *left, UINT *top, UINT *width, UINT *height) {
+    UINT x1, y1;
+    if (r->right <= 0 || r->bottom <= 0) return 0;
+    *left = r->left > 0 ? (UINT)r->left : 0;
+    *top = r->top > 0 ? (UINT)r->top : 0;
+    x1 = (UINT)r->right < w ? (UINT)r->right : w;
+    y1 = (UINT)r->bottom < h ? (UINT)r->bottom : h;
+    if (x1 <= *left || y1 <= *top) return 0;
+    *width = x1 - *left;
+    *height = y1 - *top;
+    return 1;
+}
+/* uav-rect-test:end */
+
 static void STDMETHODCALLTYPE device_CreateConstantBufferView(ID3D12Device *This,
         const D3D12_CONSTANT_BUFFER_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h) {
     struct mad_descriptor *e = (struct mad_descriptor *)h.ptr;
     if (!e) return;
     if (g_sd_state > 0) mad_dg_write(e, 1, "CreateConstantBufferView");   /* madeira-bcd: desc-guard */
+    mad_uw_overwrite(h.ptr, 1);
     if (!desc || !desc->BufferLocation) {   /* a null view: defined to read as zeros (ml1049) */
         struct mad_device *nd = (struct mad_device *)This;
         memset(e, 0, sizeof *e);
@@ -14639,6 +14842,7 @@ static void STDMETHODCALLTYPE device_CreateUnorderedAccessView(ID3D12Device *Thi
     static int said_counter, said_kind;
     if (!e) return;
     if (g_sd_state > 0) mad_dg_write(e, 1, "CreateUnorderedAccessView");   /* madeira-bcd: desc-guard */
+    mad_uw_overwrite(h.ptr, 1);
     if (!r) { memset(e, 0, sizeof *e); return; }                                /* a null view */
     if (counter && !said_counter++)
         d3d12_log("[madeira-d3d12] CreateUnorderedAccessView: counter resources are bound\n");
@@ -14698,6 +14902,7 @@ static void STDMETHODCALLTYPE device_CreateUnorderedAccessView(ID3D12Device *Thi
     mad_view_list_add((struct mad_device *)This, 1, r);
     if (r->texture) {
         UINT64 view_id = r->gpu_resource_id;
+        struct mad_uav_window window = {0};
         UINT clr_level = 0, clr_sl0 = 0, clr_nsl = ~0u;   /* for texture UAV clears (mad_uavtex) */
         DXGI_FORMAT clr_fmt = (desc && desc->Format != DXGI_FORMAT_UNKNOWN) ? desc->Format : r->desc.Format;
         if (desc) {   /* ml913: one mip, the named slices, the named dimension */
@@ -14709,21 +14914,26 @@ static void STDMETHODCALLTYPE device_CreateUnorderedAccessView(ID3D12Device *Thi
             case D3D12_UAV_DIMENSION_TEXTURE2DARRAY: want = WMTTextureType2DArray; lvl0 = desc->Texture2DArray.MipSlice; sl0 = desc->Texture2DArray.FirstArraySlice; nsl = desc->Texture2DArray.ArraySize; break;
             case D3D12_UAV_DIMENSION_TEXTURE3D:
                 want = WMTTextureType3D; lvl0 = desc->Texture3D.MipSlice;
-                /* ml935 probe: a D3D12 UAV on a 3D texture can address a WINDOW
-                 * of depth slices, and the shader's z is relative to it. We
-                 * ignore FirstWSlice/WSize (the RTV path honours them), and
-                 * Metal cannot express a depth window in a texture view at all
-                 * -- only array layers. If UE's distance-field brick uploader
-                 * uses a non-zero window, every brick lands at the wrong depth,
-                 * which would leave the atlas looking unpopulated. Say whether
-                 * it actually happens before building machinery for it. */
+                /* Array length is always one on a volume. Report the mip's
+                 * real depth and tell a full explicit WSize from a partial
+                 * window. Shader addressing remains unchanged. */
                 {
-                    static unsigned said;
-                    if ((desc->Texture3D.FirstWSlice || (desc->Texture3D.WSize && desc->Texture3D.WSize != ~0u))
-                        && said++ < 16)
-                        d3d12_log("[uav3d] %s %ux%ux%u: FirstWSlice=%u WSize=%u mip=%u <- DEPTH WINDOW IGNORED\n",
-                                  r->name ? r->name : "?", r->width, r->height, r->tex_layers,
-                                  desc->Texture3D.FirstWSlice, desc->Texture3D.WSize, lvl0);
+                    static volatile LONG full, partial;
+                    UINT d = 0, length;
+                    UINT first = desc->Texture3D.FirstWSlice, requested = desc->Texture3D.WSize;
+                    int range;
+                    if (r->tex_type == WMTTextureType3D && r->tex_depth && lvl0 < r->tex_mips && lvl0 < 32) {
+                        d = r->tex_depth >> lvl0;
+                        if (!d) d = 1;
+                    }
+                    range = mad_uav_w_range(d, first, requested, &length);
+                    if ((range || requested != ~0u) &&
+                        InterlockedIncrement(range ? &partial : &full) <= 16)
+                        d3d12_log("[uav3d] r#%u %ux%u depth=%u mip=%u FirstWSlice=%u WSize=%u (%s, clear ranges=%d)\n",
+                                  r->serial, r->width, r->height, d, lvl0, first, requested,
+                                  range < 0 ? "invalid" : range ? "partial, shader sees full depth" : "full",
+                                  mad_uav_ranges_on());
+                    if (range > 0 && mad_uav_ranges_on()) { window.first = first; window.count = length; }
                 }
                 break;
             default: break;
@@ -14746,6 +14956,12 @@ static void STDMETHODCALLTYPE device_CreateUnorderedAccessView(ID3D12Device *Thi
             }
             clr_level = lvl0; clr_sl0 = sl0; clr_nsl = nsl;
         }
+        if (window.count && view_id) {
+            window.slot = h.ptr; window.id = view_id; window.serial = r->serial;
+            window.level = clr_level; window.fmt = clr_fmt;
+            if (!mad_uw_replace(h.ptr, 1, 0, &window))
+                d3d12_log("[uav3d] out of memory recording a depth window; a clear through it covers the whole depth\n");
+        }
         mad_uavtex_put(view_id, r, clr_level, clr_sl0, clr_nsl, clr_fmt);
         e->gpu_va = 0; e->texture_view_id = view_id; e->metadata = 0;
         return;
@@ -14761,6 +14977,7 @@ static void STDMETHODCALLTYPE device_CopyDescriptorsSimple(ID3D12Device *This, U
     (void)This;
     if (!n || !dst.ptr || !src.ptr) return;
     if (g_sd_state > 0) mad_dg_write((const void *)dst.ptr, n, "CopyDescriptorsSimple");   /* madeira-bcd: desc-guard */
+    mad_uw_copy(dst.ptr, src.ptr, n, type);
     memmove((void *)dst.ptr, (const void *)src.ptr, (size_t)n * mad_descriptor_stride(type));
 }
 
@@ -14777,9 +14994,11 @@ static void STDMETHODCALLTYPE device_CopyDescriptors(ID3D12Device *This,
         UINT take = (dlen - dpos < slen - spos) ? dlen - dpos : slen - spos;
         if (take && dsts[di].ptr && srcs[si].ptr && g_sd_state > 0)   /* madeira-bcd: desc-guard */
             mad_dg_write((const char *)dsts[di].ptr + (size_t)dpos * stride, take, "CopyDescriptors");
-        if (take && dsts[di].ptr && srcs[si].ptr)
-            memmove((char *)dsts[di].ptr + (size_t)dpos * stride,
-                    (const char *)srcs[si].ptr + (size_t)spos * stride, (size_t)take * stride);
+        if (take && dsts[di].ptr && srcs[si].ptr) {
+            uintptr_t to = dsts[di].ptr + (size_t)dpos * stride, from = srcs[si].ptr + (size_t)spos * stride;
+            mad_uw_copy(to, from, take, type);
+            memmove((void *)to, (const void *)from, (size_t)take * stride);
+        }
         dpos += take; spos += take;
         if (dpos >= dlen) { di++; dpos = 0; }
         if (spos >= slen) { si++; spos = 0; }
@@ -15592,6 +15811,14 @@ static int mad_map_texture_format(DXGI_FORMAT f, D3D12_RESOURCE_FLAGS flags,
     case DXGI_FORMAT_BC6H_SF16: *out = WMTPixelFormatBC6H_RGBFloat; return 1;
     case DXGI_FORMAT_BC7_TYPELESS: case DXGI_FORMAT_BC7_UNORM: *out = WMTPixelFormatBC7_RGBAUnorm; return 1;
     case DXGI_FORMAT_BC7_UNORM_SRGB: *out = WMTPixelFormatBC7_RGBAUnorm_sRGB; return 1;
+    /* The packed 16-bit pixels are copied as they are; only shader reads get the component mapping
+     * (mad_bgra4_swizzle). Never a render target or UAV. Switch off: refused by the default case. */
+    case DXGI_FORMAT_B4G4R4A4_UNORM:
+        if (mad_bgra4_on() && !(flags & ~D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS)) {
+            *out = WMTPixelFormatABGR4Unorm;
+            return 1;
+        }
+        /* fall through */
     default: {
         static DXGI_FORMAT seen[16]; static unsigned n; unsigned i;
         for (i = 0; i < n; i++) if (seen[i] == f) return 0;
@@ -15697,6 +15924,9 @@ static void mad_placed_fallback(const struct mad_memheap *h, const D3D12_RESOURC
  * plans its heap with is the size the placement really takes. */
 static int mad_texinfo_from_desc(const D3D12_RESOURCE_DESC *desc, struct WMTTextureInfo *ti, enum WMTPixelFormat *pf, int *is_depth) {
     UINT layers = desc->DepthOrArraySize ? desc->DepthOrArraySize : 1;
+    if (desc->Format == DXGI_FORMAT_B4G4R4A4_UNORM && mad_bgra4_on() &&
+        (desc->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc->SampleDesc.Count != 1 || desc->SampleDesc.Quality))
+        return 0;
     if (!mad_map_texture_format(desc->Format, desc->Flags, pf, is_depth)) return 0;
     memset(ti, 0, sizeof *ti);
     ti->pixel_format = *pf;
@@ -15856,6 +16086,11 @@ static HRESULT mad_create_resource_ex(struct mad_device *d, D3D12_HEAP_TYPE heap
         if (!r->hp_used && !r->placed_heap) mad_resident(d, r->texture);   /* ml1145: a placed one is resident through its heap */
         r->width = ti.width; r->height = ti.height;
         r->gpu_resource_id = ti.gpu_resource_id;
+        if (desc->Format == DXGI_FORMAT_B4G4R4A4_UNORM) {
+            static LONG bgra4_seen;
+            if (InterlockedIncrement(&bgra4_seen) <= 4)
+                d3d12_log("[bgra4] packed texture %ux%u, %u levels, GBAR on read (MADEIRA_D3D12_BGRA4)\n", ti.width, ti.height, ti.mipmap_level_count);
+        }
         r->tex_type = ti.type; r->tex_pf = pf; r->tex_mips = ti.mipmap_level_count;   /* ml913 */
         r->tex_layers = ti.type == WMTTextureType3D ? 1 : ti.array_length;
         r->tex_depth = ti.type == WMTTextureType3D ? ti.depth : 1;   /* ml924 */
@@ -16202,6 +16437,7 @@ static ULONG STDMETHODCALLTYPE heap_Release(ID3D12DescriptorHeap *T) {
         /* The Metal buffer of a shader-visible heap is deliberately kept: a
          * command buffer already submitted may still read it. CPU-only
          * storage has no such reader. */
+        if (h->type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) mad_uw_overwrite((uintptr_t)h->cpu, h->count);
         free(h->slots);
         if (!h->buffer) free(h->cpu);
         free(h);
@@ -17217,6 +17453,20 @@ static UINT STDMETHODCALLTYPE device_GetDescriptorHandleIncrementSize(ID3D12Devi
     return mad_descriptor_stride(type);
 }
 
+/* BCD 2026-12-20. Metal ABGR4 reads a DXGI 0xARGB texel as A,R,G,B.
+ * Compose the view mapping with G,B,A,R rather than rotating the output.
+ * 0 and 1 select constants. 2..5 are Metal red through alpha. Store the
+ * resulting swizzle in the ordinary view cache, including clamped views. */
+static UINT mad_bgra4_swizzle(UINT swz) {
+    UINT result = 0;
+    for (UINT shift = 0; shift < 32; shift += 8) {
+        UINT channel = (swz >> shift) & 255;
+        if (channel >= 2 && channel <= 5) channel = channel == 5 ? 2 : channel + 1;
+        result |= channel << shift;
+    }
+    return result;
+}
+
 /* A texture descriptor. The encoding is the converter's
  * IRDescriptorTableSetTexture: the resource id in the second word, the min LOD
  * clamp in the low half of the third. */
@@ -17227,6 +17477,7 @@ static void STDMETHODCALLTYPE device_CreateShaderResourceView(ID3D12Device *This
     struct mad_descriptor *e = (struct mad_descriptor *)h.ptr;
     if (!e) return;
     if (g_sd_state > 0) mad_dg_write(e, 1, "CreateShaderResourceView");   /* madeira-bcd: desc-guard */
+    mad_uw_overwrite(h.ptr, 1);
     if (!r) { memset(e, 0, sizeof *e); return; }                                /* a null view */
     if (r->buffer) {
         UINT64 stride = 4, first = 0, num = r->size / 4;
@@ -17293,6 +17544,8 @@ static void STDMETHODCALLTYPE device_CreateShaderResourceView(ID3D12Device *This
                 if (stencil_view) v = sel == 1 ? 2 : (sel == 3 || sel == 5) ? 1 : 0;   /* G <- Metal's R; the rest 0, A = 1 */
                 swz |= v << (8 * c);
             }
+            if (r->tex_pf == WMTPixelFormatABGR4Unorm && (!pf || pf == r->tex_pf))
+                swz = mad_bgra4_swizzle(m ? swz : MAD_SWZ_IDENTITY);
             view_id = mad_texture_view_id((struct mad_device *)This, r, want, lvl0, nlvl, sl0, nsl, pf, swz);
             pf_used = pf; swz_used = swz;   /* ml1089 */
         }
@@ -17331,6 +17584,10 @@ static void STDMETHODCALLTYPE device_CreateShaderResourceView(ID3D12Device *This
             }
             min_lod = 0.0f;   /* absorbed by the view */
         }
+    } else if (r->tex_pf == WMTPixelFormatABGR4Unorm) {
+        /* A null description also asks for the default channels. */
+        view_id = mad_texture_view_id((struct mad_device *)This, r, r->tex_type, 0, r->tex_mips, 0, r->tex_layers,
+                                     r->tex_pf, mad_bgra4_swizzle(MAD_SWZ_IDENTITY));
     }
     memcpy(&lod_bits, &min_lod, sizeof lod_bits);
     e->gpu_va = 0;
@@ -21003,11 +21260,19 @@ static UINT mad_pack_clear(DXGI_FORMAT fmt, const UINT32 v[4], int is_float, uns
     }
     return nch * bits / 8;
 }
-static void mad_record_uav_tex_clear(struct mad_list *l, UINT64 view_id, struct mad_resource *res, const UINT32 v[4], int is_float, const char *what) {
+static void mad_record_uav_tex_clear(struct mad_list *l, uintptr_t slot, UINT64 view_id, struct mad_resource *res,
+                                     const UINT32 v[4], int is_float, const char *what, UINT nrect, const D3D12_RECT *rects) {
     static unsigned said_miss, said_fmt, said_ok;
     struct mad_uavtex u; unsigned char px[16]; UINT bpp, rbytes = 0, rblock = 0; UINT32 pat, w[4], per[4];
     obj_handle_t pattern; struct mad_cmd *c;
-    {
+    struct mad_uav_window window;
+    UINT nw = 0, nh = 0, depth = 0, index;
+    int partial = res && res->texture && res->tex_type == WMTTextureType3D && mad_uw_get(slot, view_id, res->serial, &window);
+    if (partial) {   /* uav-clear-ranges: this descriptor names some depth slices of the mip */
+        memset(&u, 0, sizeof u);
+        u.res = res; u.id = view_id; u.level = window.level; u.fmt = window.fmt;
+        u.sl0 = window.first; u.nsl = window.count;
+    } else {
         /* A view we did not record, or one recorded for another resource
          * (its id reused after a free, or an alias): the application names
          * the resource, so clear that, with the recorded view's sub-range
@@ -21033,6 +21298,16 @@ static void mad_record_uav_tex_clear(struct mad_list *l, UINT64 view_id, struct 
             d3d12_log("[madeira-d3d12] %s: view %s; clearing the named resource '%s' %ux%u (mip %u, format %u)\n",
                       what, why, u.res->name ? u.res->name : "?", u.res->width, u.res->height, u.level, (unsigned)u.fmt);
     }
+    if (u.res->tex_type == WMTTextureType3D && !partial) { u.sl0 = 0; u.nsl = ~0u; }   /* array slices are not depth slices */
+    if (!rects || !mad_uav_ranges_on()) nrect = 0;   /* off: the rectangles are ignored, as before */
+    if (partial || nrect) {
+        static volatile LONG said_range;
+        if (u.level >= u.res->tex_mips || u.level >= 32) return;
+        mad_mip_dims(u.res, u.level, &nw, &nh, &depth);
+        if (InterlockedIncrement(&said_range) <= 16)
+            d3d12_log("[uav-clear] r#%u mip=%u depth=%u slices=%u+%d rects=%u\n", u.res->serial, u.level, depth, u.sl0,
+                      u.nsl == ~0u ? -1 : (int)u.nsl, nrect);
+    }
     bpp = u.res->samples > 1 ? 0 : mad_pack_clear(u.fmt, v, is_float, px);
     if (bpp) mad_format_info(u.res->desc.Format, &rbytes, &rblock);
     if (bpp && rblock == 1 && rbytes && rbytes != bpp) bpp = 0;   /* the view must cover whole texels */
@@ -21053,16 +21328,23 @@ static void mad_record_uav_tex_clear(struct mad_list *l, UINT64 view_id, struct 
     }
     pattern = mad_fill_pattern16(l->device, per);
     if (!pattern) return;
-    c = mad_list_push(l, MC_FILL_TEX);
-    if (!c) return;
-    c->u.filltex.res = u.res; c->u.filltex.level = u.level; c->u.filltex.sl0 = u.sl0; c->u.filltex.nsl = u.nsl;
-    c->u.filltex.bpp = bpp; c->u.filltex.pattern = pattern;
+    /* By value: neither execution nor ExecuteBundle may read the caller's heap or rectangles later. */
+    for (index = 0; index < (nrect ? nrect : 1); index++) {
+        UINT left = 0, top = 0, width = 0, height = 0;
+        if (nrect && !mad_uav_rect(rects + index, nw, nh, &left, &top, &width, &height)) continue;
+        c = mad_list_push(l, MC_FILL_TEX);
+        if (!c) return;
+        c->u.filltex.res = u.res; c->u.filltex.level = u.level; c->u.filltex.sl0 = u.sl0; c->u.filltex.nsl = u.nsl;
+        c->u.filltex.left = left; c->u.filltex.top = top; c->u.filltex.width = width; c->u.filltex.height = height;
+        c->u.filltex.bpp = bpp; c->u.filltex.pattern = pattern;
+    }
     if (said_ok++ < 8)
         d3d12_log("[madeira-d3d12] %s on texture '%s' %ux%u mip %u slices %u+%d, format %u -> texel %#x x%u bytes\n",
                   what, u.res->name ? u.res->name : "?", u.res->width, u.res->height, u.level, u.sl0,
                   u.nsl == ~0u ? -1 : (int)u.nsl, (unsigned)u.fmt, pat, bpp);
 }
-static void mad_record_uav_clear(ID3D12GraphicsCommandList *This, D3D12_CPU_DESCRIPTOR_HANDLE cpu, ID3D12Resource *res, const UINT32 v[4], int is_float, const char *what) {
+static void mad_record_uav_clear(ID3D12GraphicsCommandList *This, D3D12_CPU_DESCRIPTOR_HANDLE cpu, ID3D12Resource *res,
+                                 const UINT32 v[4], int is_float, const char *what, UINT n, const D3D12_RECT *rects) {
     struct mad_list *l = (struct mad_list *)This;
     struct mad_descriptor *e = (struct mad_descriptor *)cpu.ptr;
     struct mad_resource *r; UINT64 off = 0; UINT64 len;
@@ -21070,7 +21352,7 @@ static void mad_record_uav_clear(ID3D12GraphicsCommandList *This, D3D12_CPU_DESC
     static unsigned said_tex, said_approx;
     if (!e || !l) return;
     if (!e->gpu_va) {   /* a texture view */
-        if (e->texture_view_id) mad_record_uav_tex_clear(l, e->texture_view_id, (struct mad_resource *)res, v, is_float, what);
+        if (e->texture_view_id) mad_record_uav_tex_clear(l, cpu.ptr, e->texture_view_id, (struct mad_resource *)res, v, is_float, what, n, rects);
         else if (said_tex++ < 2) d3d12_log("[madeira-d3d12] %s on a null view; skipped\n", what);
         return;
     }
@@ -21108,16 +21390,16 @@ static void mad_record_uav_clear(ID3D12GraphicsCommandList *This, D3D12_CPU_DESC
 static void STDMETHODCALLTYPE list_ClearUnorderedAccessViewUint(ID3D12GraphicsCommandList *This,
         D3D12_GPU_DESCRIPTOR_HANDLE gpu, D3D12_CPU_DESCRIPTOR_HANDLE cpu, ID3D12Resource *res,
         const UINT values[4], UINT n, const D3D12_RECT *rects) {
-    (void)gpu; (void)n; (void)rects;
-    mad_record_uav_clear(This, cpu, res, values, 0, "ClearUnorderedAccessViewUint");
+    (void)gpu;
+    mad_record_uav_clear(This, cpu, res, values, 0, "ClearUnorderedAccessViewUint", n, rects);
 }
 static void STDMETHODCALLTYPE list_ClearUnorderedAccessViewFloat(ID3D12GraphicsCommandList *This,
         D3D12_GPU_DESCRIPTOR_HANDLE gpu, D3D12_CPU_DESCRIPTOR_HANDLE cpu, ID3D12Resource *res,
         const FLOAT values[4], UINT n, const D3D12_RECT *rects) {
     UINT32 u[4]; int i;
-    (void)gpu; (void)n; (void)rects;
+    (void)gpu;
     for (i = 0; i < 4; i++) memcpy(&u[i], &values[i], 4);
-    mad_record_uav_clear(This, cpu, res, u, 1, "ClearUnorderedAccessViewFloat");
+    mad_record_uav_clear(This, cpu, res, u, 1, "ClearUnorderedAccessViewFloat", n, rects);
 }
 static void STDMETHODCALLTYPE list_OMSetBlendFactor(ID3D12GraphicsCommandList *This, const FLOAT f[4]) {
     struct mad_cmd *c = mad_list_push((struct mad_list *)This, MC_BLEND_FACTOR);
@@ -23520,6 +23802,7 @@ static void mad_present_run(struct mad_swapchain *s, UINT idx) {
     if (g_scbv_on > 0 && s->presents % 300 == 0) mad_scbv_report(s->presents);   /* madeira-bcd static-cbv */   /* madeira-bcd vis-trace */
     g_census_on = !g_quiet_log && (s->presents >= 1500 && s->presents < 3000 && (s->presents % 200) == 0);   /* ml899; madeira-bcd quiet-log: off */
     if (g_capture_on) g_census_on = 1;   /* ml1098 */
+    g_bp_passes = 0;   /* black-probe: per census frame */
     if (mad_skin_on()) mad_skin_present(s->presents);   /* madeira-bcd skin-check */
     if (g_view_census > 0 && (s->presents % 1800) == 0) mad_vc_report();   /* madeira-bcd view-census */
     if ((!g_quiet_log && g_list_seq >= 12000 && g_list_seq < 12400) || g_census_on)
