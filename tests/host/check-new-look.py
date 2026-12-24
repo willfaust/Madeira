@@ -157,7 +157,7 @@ check('if new == lookTab { lookReselect(new) } else { lookTab = new }' in librar
       and 'if !path.wrappedValue.isEmpty { path.wrappedValue = NavigationPath(); return }' in library and 'lookTop[item, default: 0] += 1' in library,
       'tapping the open tab goes back to its first page, then to the top')
 for store, section in [('steam', 'SteamGamesSection('), ('epic', 'EpicGamesSection('), ('gog', 'GOGGamesSection('),
-                       ('itch', 'ItchGamesSection('), ('ea', 'EAGamesSection(')]:
+                       ('itch', 'ItchGamesSection('), ('ea', 'EAGamesSection('), ('amazon', 'AmazonGamesSection(')]:
     check(f'case .{store}: {section}' in look, f'the {store} page is the store\'s own section')
 check('FluxPageLayer(name: "store", embedded: embedded, back: { dismiss() })' in look and '"sp-back"' not in look
       and 'content.padLayer(name, back: back, page: true)' in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'app/Madeira/FluxScreens.swift')).read(),
@@ -167,7 +167,7 @@ check('if let pad, PadHighlight.enabled { buttonStyle(PadCardStyle(id: pad, grid
       and '.padItem(id, cornerRadius: grid ? 16 : 12, press: configuration.trigger)' in pad,
       "the highlight reaches a store's game cards (A = a tap)")
 check('.padItem("signin:steam", cornerRadius: 16, press: signIn)' in steamgames, 'and the sign-in cards')
-for f, store in [('SteamGames', 'steam'), ('EpicGames', 'epic'), ('GOGGames', 'gog'), ('ItchGames', 'itch'), ('EAGames', 'ea')]:
+for f, store in [('SteamGames', 'steam'), ('EpicGames', 'epic'), ('GOGGames', 'gog'), ('ItchGames', 'itch'), ('EAGames', 'ea'), ('AmazonGames', 'amazon')]:
     check(f'.padItem("{store}-not-installed"' in (app / f'{f}.swift').read_text(encoding='utf-8'), f'and {store}\'s Not installed')
 check('store-icon-\\(store.rawValue).png' in look and 'kCGImageSourceThumbnailMaxPixelSize: 1024' in look
       and 'width: 256, height: 256' in look, "a store's own icon: the middle square of any picture, 256 x 256, in madeira-art")
@@ -186,7 +186,8 @@ for store, pause, resume, remove in [
         ('epic', 'EpicLibrary.shared.pause(row.key)', 'EpicLibrary.shared.install(row.key)', 'EpicLibrary.shared.cancel(row.key)'),
         ('gog', 'GOGLibrary.shared.pause(row.key)', 'GOGLibrary.shared.install(row.key)', 'GOGLibrary.shared.cancel(row.key)'),
         ('itch', 'ItchLibrary.shared.pause(id)', 'ItchLibrary.shared.install(id)', 'ItchLibrary.shared.cancel(id)'),
-        ('ea', 'EALibrary.shared.pause(row.key)', 'EALibrary.shared.install(row.key)', 'EALibrary.shared.cancel(row.key)')]:
+        ('ea', 'EALibrary.shared.pause(row.key)', 'EALibrary.shared.install(row.key)', 'EALibrary.shared.cancel(row.key)'),
+        ('amazon', 'AmazonLibrary.shared.pause(row.key)', 'AmazonLibrary.shared.install(row.key)', 'AmazonLibrary.shared.cancel(row.key)')]:
     check(pause in dl and resume in dl and remove in dl, f'Downloads: Pause, Resume and Remove call {store}\'s own')
 check('L("Try Again")' in dl and 'L("Resume")' in dl and 'L("Pause")' in dl, 'Downloads: Try Again after a failure, Resume when paused, else Pause')
 check('downloads.confirm = row' in dl and 'Button(L("Remove"), role: .destructive) { downloads.remove(row) }' in dl
@@ -254,7 +255,7 @@ check('LabeledContent(L("JIT"), value: L("On")).id("set-status")' in settings_li
 check('LabeledContent(L("Version")) { Text(BuildStamp.text).textSelection(.enabled) }' in settings_list,
       'Settings ends with the version, in text you can copy')
 srch = look[look.index('@MainActor enum NewLookSearch'):look.index('// MARK: - Settings')]
-for rules in ['SteamGamesRules.items(', 'EpicGamesRules.items(', 'GOGGamesRules.items(', 'ItchGamesRules.items(', 'EAGamesRules.items(']:
+for rules in ['SteamGamesRules.items(', 'EpicGamesRules.items(', 'GOGGamesRules.items(', 'ItchGamesRules.items(', 'EAGamesRules.items(', 'AmazonGamesRules.items(']:
     check(rules in srch, f'Search: {rules[:-7]} games you have not installed')
 check('where item.installed == nil && item.owned != nil' in srch, 'Search: only owned games that are not installed')
 check('L("Installed")' in srch and 'L("In your stores")' in srch and 'L("Stores")' in srch and 'L("Settings")' in srch,
@@ -352,11 +353,11 @@ check(look.count('.padItem(id, cornerRadius: 12, inset: -6') >= 1 and library.co
 check('content.glassEffect(.regular, in: Capsule())' in look and 'accessibilityReduceTransparency' in look
       and '.listStyle(.insetGrouped)' in look and '.listStyle(.insetGrouped)' in library,
       "glass only on what floats (the controller's hints; the bars are Apple's own); the pages are Apple's grouped lists")
-check('("Games", [.displayGraphics, .memory, .pointer, .controllers, .runtimes])' in pages and 'static let newLookGroups' not in pages,
+check('("Games", [.compatibility, .displayGraphics, .memory, .pointer, .controllers, .runtimes])' in pages and 'static let newLookGroups' not in pages,
       'Settings: short groups, games first (one list of groups, no second copy)')
 check('Section {\n                    nowRow(now)' in look.replace('\r', '') or 'nowRow(now)' in look, 'Downloads: the running one first, under Now')
 check('static func steps(_ row: NewLookDownloads.Row) -> [NewLookStep]' in look and 'NewLookStepTile(step: $0, plain: true)' in look
-      and look.count('phase: d.progress.phase.rawValue') == 6, "Downloads: the running one shows its store's real steps")  # one per store's download rows; Xbox added the sixth
+      and look.count('phase: d.progress.phase.rawValue') == 7, "Downloads: the running one shows its store's real steps")  # one per store's download rows; Xbox added the sixth, Amazon the seventh
 check('var blurb: String' in library and 'NewLookLinkRow(id: "gp-page-\\(item)", title: L(item.title), note: item.blurb, value: summary(item),' in library,
       'game page: a line under each row saying what it does')
 check('struct NewLookBanner' in look and 'let banner = picked.isEmpty ? all.first.flatMap { $0.played != nil ? $0 : nil } : nil' in look
@@ -431,7 +432,7 @@ check('let fold = part == .all' in steam_src
       and steam_src.index('Text("Not installed").font(.headline)') < steam_src.index('NewLookInstalledHeader(id: "steam-installed"')
       and '@AppStorage("madeiraNewLookSteamShowInstalled") private var showInstalled = false' in steam_src,
       'Steam store page: downloading, then Not installed, then Installed (closed at first)')
-for name, var, key in [('EpicGames', 'epic', 'Epic'), ('GOGGames', 'gog', 'GOG'), ('ItchGames', 'itch', 'Itch'), ('EAGames', 'ea', 'EA')]:
+for name, var, key in [('EpicGames', 'epic', 'Epic'), ('GOGGames', 'gog', 'GOG'), ('ItchGames', 'itch', 'Itch'), ('EAGames', 'ea', 'EA'), ('AmazonGames', 'amazon', 'Amazon')]:
     src = (app / (name + '.swift')).read_text(encoding='utf-8')
     check(f'let top = mine.filter {{ {var}.downloads[$0.id] != nil }}' in src
           and f'let folded = mine.filter {{ {var}.downloads[$0.id] == nil }}' in src

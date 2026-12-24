@@ -751,6 +751,7 @@ check('if (winios_desktop_mode())       winios_user_driver.pSetCursor           
       'pSetCursor: compositor in the desktop session, direct-mode report otherwise')
 check('winios_user_driver.pSetCursorPos = winios_drv_set_cursor_pos;' in driver
       and re.search(r'static BOOL winios_drv_set_cursor_pos\( INT x, INT y \)\s*\{\s*'
+                    r'__atomic_fetch_add\( &ios_in_warp, 1, __ATOMIC_RELAXED \);\s*'
                     r'if \(!winios_direct_cursor_on\(\)\) return TRUE;\s*'
                     r'if \(winios_direct_cursor_warp\) winios_direct_cursor_warp\( x, y \);\s*'
                     r'else winios_direct_cursor_pos\( x, y \);\s*return TRUE;\s*\}',

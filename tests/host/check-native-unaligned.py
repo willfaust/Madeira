@@ -58,6 +58,7 @@ static int ios_ld_setvec(ucontext_t *ctx, int rt, uintptr_t a, int bytes) { memc
 struct mach_header_64 { uint32_t magic; };
 static struct mach_header_64 fake_header;
 static const void *_dyld_get_image_header(unsigned i) { (void)i; return &fake_header; }
+#define __dso_handle fake_header   /* livecontainer-jit: the header of the image this code is in */
 static uint8_t *getsegmentdata(const struct mach_header_64 *mh, const char *name, unsigned long *size)
 { (void)name; *size = 0x1000000; return (uint8_t *)mh; }
 static uint64_t ios_app_text_lo, ios_app_text_hi;

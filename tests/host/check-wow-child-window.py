@@ -37,7 +37,7 @@ assert 'own_logged++ < 16' in fn
 assert 'memset( &slot->owner, 0, sizeof(slot->owner) )' in fn
 assert fn.index('slot = NULL;') < fn.index('for (i = 0; i < IOS_WOW_MAX_WINDOWS; i++)')
 # the existing window-count loop still hands out the first free registry entry
-assert 'else if (!slot) slot = &ios_wow_windows[i];' in fn
+assert 'else if (!slot && i < window_max) slot = &ios_wow_windows[i];' in fn
 # the owner is only ever read by ios_wow_slot_current
 assert len(re.findall(r'pthread_equal\( ios_wow_windows\[i\]\.owner', src)) == 1
 

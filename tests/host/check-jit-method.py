@@ -103,8 +103,14 @@ require("targetPID: targetPID" in helper_enable
         and "script: .customBase64(scriptBase64)" in helper_enable
         and "forceScript: true" in helper_enable,
         "the helper attaches to Madeira and forces its custom script")
-require('getenv("LC_HOME_PATH")' in host,
-        "built-in JIT is disabled under LiveContainer")
+# livecontainer-jit: refused there unless LiveContainer really hands over the helper; a normal
+# installation (no LC_HOME_PATH) never reaches the lookup.
+require('static let inside = getenv("LC_HOME_PATH") != nil' in host
+        and "if MadeiraLCHelper.inside, MadeiraLCHelper.state != .ready {" in host
+        and "guard inside else { return .off }" in host,
+        "built-in JIT under LiveContainer needs its Helper Process Support")
+require("MadeiraLCHelper.inside && MadeiraLCHelper.enabled { return true }" in stik,
+        "StikDebug is offered under LiveContainer, where canOpenURL cannot see it")
 
 # Packaging: both targets share Codable messages; only the helper links the
 # device-only StikJIT framework; the script and helper are embedded in the app.

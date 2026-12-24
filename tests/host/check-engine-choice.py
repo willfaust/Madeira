@@ -47,6 +47,7 @@ func L(_ s: String) -> String { s }
 struct Record { var requiresOwnershipToken = false }
 @MainActor final class EpicLibrary { static let shared = EpicLibrary(); var installed: [String: Record] = ["Sugar": Record(), "Token": Record(requiresOwnershipToken: true), "Fine": Record()] }
 @MainActor final class EALibrary { static let shared = EALibrary(); var installed: [String: Record] = ["ea1": Record()]; nonisolated static func safeName(_ s: String) -> String { s } }
+enum AmazonInstall { static func tag(_ id: String) -> String { id } }
 nonisolated(unsafe) var smallMap = false, noEac = false
 enum ObeliskLinuxSession {
     static let bundledInThisBuild = true
@@ -55,7 +56,7 @@ enum ObeliskLinuxSession {
 }
 struct LibraryEntry {
     var id = UUID(), title = "Game", relativePath = "Games/X/x.exe", bits = 64
-    var steamAppID: Int?, epicAppName: String?, gogProductID: String?, itchGameID: Int?, eaOfferID: String?
+    var steamAppID: Int?, epicAppName: String?, gogProductID: String?, itchGameID: Int?, eaOfferID: String?, amazonProductID: String?
     var hasEasyAntiCheatFiles = false
 FIELDS
 CUSTOM
@@ -107,6 +108,8 @@ MainActor.assumeIsolated {
     ok(o.wineLinuxBlocked == nil && o.wineLinuxPrefixKey == "gog-77" && o.wineLinuxCustomFolderAndProgram! == ("GOG Games/Foo", "bin/foo.exe"), "GOG: offered, its own folder")
     var i = LibraryEntry(); i.itchGameID = 5; i.relativePath = "itch/Bar/bar.exe"
     ok(i.wineLinuxPrefixKey == "itch-5" && i.wineLinuxCustomFolderAndProgram! == ("itch/Bar", "bar.exe"), "itch.io: offered, its own folder")
+    var z = LibraryEntry(); z.amazonProductID = "abc"; z.relativePath = "Amazon/Foo_1/Bin/foo.exe"
+    ok(z.wineLinuxBlocked == nil && z.wineLinuxPrefixKey == "amazon-abc" && z.wineLinuxCustomFolderAndProgram! == ("Amazon/Foo_1", "Bin/foo.exe"), "Amazon: offered, its own folder")
 }
 exit(bad == 0 ? 0 : 1)
 '''

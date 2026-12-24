@@ -126,8 +126,12 @@ for path in ['SteamOwnedLibrary.swift', 'SteamGames.swift', 'SteamInstall.swift'
             uses = [line.strip() for line in text.splitlines() if 'UserDefaults' in line]
             require(uses == [
                 'private var targets: [Int: String] = (UserDefaults.standard.dictionary(forKey: "steam-install-targets") as? [String: String] ?? [:])',
-                'UserDefaults.standard.set(Dictionary(uniqueKeysWithValues: targets.map { (String($0.key), $0.value) }), forKey: Self.targetsKey)'],
-                'UserDefaults holds only install destinations, never sign-in tokens')
+                'UserDefaults.standard.set(Dictionary(uniqueKeysWithValues: targets.map { (String($0.key), $0.value) }), forKey: Self.targetsKey)',
+                # (store-download-safe) App numbers whose folder held files before the download: Cancel keeps those.
+                'StoreDownloadSafe.on && (UserDefaults.standard.array(forKey: Self.foundKey) as? [Int] ?? []).contains(appID)',
+                'var ids = Set(UserDefaults.standard.array(forKey: Self.foundKey) as? [Int] ?? [])',
+                'UserDefaults.standard.set(ids.sorted(), forKey: Self.foundKey)'],
+                'UserDefaults holds only install destinations and app numbers, never sign-in tokens')
             continue
         require(word not in text, f'{path}: no {word} (sign-in tokens stay in SteamSignIn)')
 require('SteamSignIn.credentialsForDock()' in sources['SwiftSteam/Core/SteamSession.swift'],

@@ -17,6 +17,7 @@ main = r'''
 import Foundation
 
 var failures = 0
+enum SteamSignIn { static func flag(_ name: String, default fallback: Bool) -> Bool { fallback } }
 func check(_ ok: Bool, _ label: String) {
     print((ok ? "PASS: " : "FAIL: ") + label)
     if !ok { failures += 1 }

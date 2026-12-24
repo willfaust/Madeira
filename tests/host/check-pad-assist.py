@@ -13,6 +13,10 @@ import tempfile
 root = Path(__file__).resolve().parents[2]
 source = (root / 'app/Madeira/PadAssist.swift').read_text()
 pure = source.split('// MARK: - Pure pad assist', 1)[1].split('// MARK: - Sensors', 1)[0]
+macros = (root / 'app/Madeira/PadMacros.swift').read_text()
+pure += macros.split('// MARK: - Pure pad macros', 1)[1].split('// MARK: - Settings rows', 1)[0]
+gamepad = (root / 'app/Madeira/GamepadInput.swift').read_text()
+assert 'if !PadMacroRows.enabled { settings?.macros = [] }' in gamepad and 'macroPlayer.apply(macros, raw: raw, to: &pad' in gamepad
 tests = r'''
 func near(_ a: Double, _ b: Double, _ tolerance: Double = 1e-6) -> Bool { abs(a - b) <= tolerance }
 let ms: UInt64 = 1_000_000
@@ -136,10 +140,45 @@ both.gyro = false
 out = pad
 applyPadAssist(&out, settings: both, rates: (turn: 75, pitch: 0), turbo: &state, now: t0 + 80 * ms)
 assert(out.rx == 0)
-print("PASS: settings decoding, gyro stick mapping and axis frames, turbo timing, gyro mouse")
+
+// Macros (PadMacros.swift).
+var ms1 = try! decoder.decode(PadAssistSettings.self, from: Data(#"{"macros":[{"button":"rb","steps":"a, a, lb+b, -, bogus, x"},{"button":"rb","steps":"y"},{"button":"lt","mode":"hold","steps":"l3"}],"macroStep":50}"#.utf8))
+assert(!ms1.isOff && ms1.macros.count == 3)
+assert(try! decoder.decode(PadAssistSettings.self, from: JSONEncoder().encode(ms1)) == ms1)
+var lone = PadAssistSettings(); lone.macros = [PadAssistSettings.MacroSlot()]; assert(lone.isOff)
+let live = PadMacro.live(ms1)
+assert(live.count == 2 && live[0].trigger == .rb && live[0].mode == .once && live[1].trigger == .lt && live[1].mode == .hold)
+assert(PadMacro.text(live[0].steps) == "a, a, lb+b, -, x" && live[0].total == 500)
+assert(PadMacro.parse(String(repeating: "a,", count: 40)).count == 12)
+var player = PadMacroPlayer()
+func play(_ raw: AssistPad, _ t: UInt64) -> AssistPad { var out = raw; player.apply(live, raw: raw, to: &out, now: 1000 + t); return out }
+assert(play(AssistPad(), 0) == AssistPad())
+var held = AssistPad(buttons: 0x0200 | 0x0010, rx: 900)              // RB (macro) and Menu (not)
+assert(play(held, 10) == AssistPad(buttons: 0x1010, rx: 900))      // A down; RB hidden; the rest untouched
+assert(play(held, 70).buttons == 0x0010)                           // between presses
+assert(play(held, 115).buttons == 0x1010)                          // second A
+let away = AssistPad()
+assert(play(away, 215).buttons == 0x2100)                          // the button is let go: the run goes on, LB+B together
+assert(play(away, 315).buttons == 0)                               // the pause
+assert(play(away, 415).buttons == 0x4000)                          // X
+assert(play(away, 511).buttons == 0)                               // over
+assert(play(away, 600).buttons == 0)
+let lt = AssistPad(lt: 200)
+assert(play(lt, 700) == AssistPad(buttons: 0x0040))                // hold: L3 stays down, LT hidden
+assert(play(away, 800).buttons == 0x0040)
+assert(play(lt, 900).buttons == 0 && play(away, 950).buttons == 0) // pressed again: up
+let looped = [PadMacro(trigger: .a, mode: .repeating, steps: [[.b]], stepMillis: 50)]
+player.reset()
+var seen: [UInt16] = []
+for t in stride(from: UInt64(0), to: 200, by: 50) { var out = AssistPad(buttons: 0x1000); player.apply(looped, raw: out, to: &out, now: 5000 + t); seen.append(out.buttons) }
+assert(seen == [0x2000, 0, 0x2000, 0])
+print("PASS: settings decoding, gyro stick mapping and axis frames, turbo timing, gyro mouse, macros")
 '''
 with tempfile.TemporaryDirectory(prefix='madeira-pad-assist-') as tmp:
     src, exe = Path(tmp) / 'main.swift', Path(tmp) / 'check'
-    src.write_text('import Foundation\n' + pure + tests)
+    stubs = '''enum MadeiraConfig { static func flag(_ name: String, fallback: Bool = true) -> Bool { fallback } }
+final class LogStore: @unchecked Sendable { static let shared = LogStore(); func log(_ text: String) {} }
+'''
+    src.write_text('import Foundation\n' + stubs + pure + tests)
     subprocess.run([os.environ.get('SWIFTC', 'swiftc'), str(src), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

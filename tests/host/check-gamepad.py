@@ -36,6 +36,8 @@ static DWORD fake_owner_pid, fake_self_pid = 0x24;
 static HWND NtUserGetForegroundWindow(void) { return fake_foreground; }
 static DWORD get_window_thread(HWND hwnd, DWORD *pid) { if (!hwnd) return 0; if (pid) *pid = fake_owner_pid; return 0x30; }
 #define GetCurrentProcessId() fake_self_pid
+/* report-trace: the input counters the log line adds up. */
+static unsigned int ios_in_pad_reads, ios_in_pad_pid;
 /* ml2181 (this fork): the state line's focus evidence reads the GUI thread info; faked empty. */
 typedef struct { DWORD cbSize, flags; HWND hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
                  struct { long left, top, right, bottom; } rcCaret; } GUITHREADINFO;

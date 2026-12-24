@@ -134,6 +134,7 @@ enum MadeiraDock {
 }
 enum SteamRuntimeFiles { static let relativeRoot = "Program Files (x86)/Steam" }
 enum ExternalDrives { static var steamLibraries: [String] { [] } }
+enum AmazonInstall { static func tag(_ id: String) -> String { id } }   // amazon-games-store: its own test is check-amazon-store.py
 enum ExternalSteamLibraries {
     static func add(paths: [String], to existing: Data?) throws -> Data {
         fatalError("Big Picture library writes are not part of this harness")
@@ -158,6 +159,8 @@ struct TouchControl: Codable, Equatable { var nx = 0.5 }
 enum ControlAction: Codable, Equatable, Hashable { case none }   // LibraryEntry.controllerBinds
 enum GamepadInput { static let keyboardMouseAvailable = true }   // LibraryEntry's per-game DirectInput choice
 struct GestureZone: Codable, Identifiable, Equatable { var id = UUID() }   // LibraryEntry.zones (GestureZones.swift)
+enum ScreenEffects { static func atLaunch(_ gameLines: [String: String]) {} }   // screen-fx: its own test is check-screen-effects.py
+enum VideoFrames { static var running = 0; static func atLaunch(_ gameLines: [String: String]) {} }   // video-frames: its own test is check-video-frames.py
 enum GraphicsPresets { static func atLaunch(entry: LibraryEntry) {} }   // graphics-presets: its own test is check-graphics-presets.py
 enum LibraryError: LocalizedError { case message(String) }
 func env(_ name: String) -> String? { getenv(name).map { String(cString: $0) } }
@@ -279,6 +282,12 @@ game.config = "fence-chain = 6"; game.applyEnvironment()
 expect(MadeiraConfig.game == "fence-chain = 6", "the game's own config is applied at launch")
 game.config = nil; game.applyEnvironment()
 expect(MadeiraConfig.game == nil, "a game without its own config clears the previous one")
+game.screenEffects = "crisp"
+expect(game.gameConfigText == "screen-fx = crisp", "screen effects are the game's screen-fx line")
+game.screenEffects = nil
+game.videoFrames = 3
+expect(game.gameConfigText == "video-frames = 3", "Smooth motion is the game's video-frames line")
+game.videoFrames = nil
 game.metalFXUpscale = 1.5; game.config = "metalfx-upscale = 2"; game.applyEnvironment()
 expect(MadeiraConfig.game == "metalfx-upscale = 1.5\nmetalfx-upscale = 2", "MetalFX upscaling comes first, so the game's own line wins")
 game.metalFXUpscale = nil; game.config = nil

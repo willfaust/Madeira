@@ -24,8 +24,8 @@ a = src.index("  static void IosWalkFrameRecords(")
 walk = src[a:src.index("\n  }\n", a) + 5]
 caller = src[src.index("  static void IosFrameReturnAddresses("):]
 caller = caller[:caller.index("\n  }\n")]
-check("the lock's walk goes through the bounded one only with env MADEIRA_FEXLOCK_WALK_BOUND = 1 (off line: unset = unbounded as before)",
-      "IosWalkFrameRecords(Fp, IosWalkBoundOn() ? IosStackEnd(Fp) : ~0ull, Ra);" in caller and 'getenv("MADEIRA_FEXLOCK_WALK_BOUND")' in src and "E[0] == '1' && !E[1]" in src)
+check("the lock's walk goes through the bounded one unless env MADEIRA_FEXLOCK_WALK_BOUND = 0 (off line: unbounded as before)",
+      "IosWalkFrameRecords(Fp, IosWalkBoundOn() ? IosStackEnd(Fp) : ~0ull, Ra);" in caller and 'getenv("MADEIRA_FEXLOCK_WALK_BOUND")' in src and "return !(E && E[0] == '0' && !E[1]);" in src)
 cxx = os.environ.get("CXX") or shutil.which("c++") or shutil.which("clang++") or shutil.which("g++")
 if not cxx:
     print("SKIP: no C++ compiler for the behaviour part")

@@ -61,7 +61,8 @@ model = model[:model.index('\n    }\n') + 6]
 check('GameProfile(windowsPath: windowsPath).text' in model and 'madeira.cfg' not in core + archive + view,
       "the BepInEx line goes into this game's own config, never madeira.cfg")
 for name in ('ModsCore.swift', 'ModsArchive.swift', 'ModsView.swift'):
-    check(sum(name in line for line in project.splitlines()) == 4, f'{name} is in the Xcode project (file, build file, group, sources)')
+    # whole file name only: AspectModsView.swift must not count as ModsView.swift
+    check(len(re.findall(r'(?<![A-Za-z0-9_])' + re.escape(name), project)) and sum(bool(re.search(r'(?<![A-Za-z0-9_])' + re.escape(name), line)) for line in project.splitlines()) == 4, f'{name} is in the Xcode project (file, build file, group, sources)')
 
 # 2. What a mod may not touch, checked before anything is written.
 check(all(f'"{p}"' in core for p in ('steam_api', 'steamclient', 'tier0_s', 'vstdlib_s', 'gameoverlayrenderer')),

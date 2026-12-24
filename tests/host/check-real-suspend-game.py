@@ -69,9 +69,15 @@ struct LibraryEntry {
     var desktop: Bool? = nil
     static func hostURL(ofWindowsPath path: String) -> URL? { URL(fileURLWithPath: path) }
 }
+enum GameMover { static let keepsSettings = true }
+enum GameIniFiles { static let listKey = "ini" }
+struct GameProfile { var windowsPath: String; var url: URL? { nil } }
 enum MadeiraConfig {
     static var setting: String? = nil
     static func get(_ key: String) -> String? { setting }
+    static var gameSetting: String? = nil
+    static func gameValue(_ key: String) -> String? { gameSetting }
+    static func flag(_ name: String, fallback: Bool = true) -> Bool { fallback }
 }
 '''
 swift += block(prefs, 'enum LibraryPrefs {').replace('UserDefaults.standard', 'defaults')
@@ -98,6 +104,8 @@ MadeiraConfig.setting = " \n"
 precondition(BCDLaunch.realSuspend(game)?.value == "1")
 try FileManager.default.removeItem(at: assembly)
 precondition(BCDLaunch.realSuspend(game) == nil)
+MadeiraConfig.gameSetting = "1"
+precondition(BCDLaunch.realSuspend(game)?.value == "1", "the game's own config line")
 print("PASS actual suspension precedence, per-game storage and IL2CPP folder detection")
 '''
 native = '#include <stdlib.h>\n#include <stdio.h>\n#include <assert.h>\n'

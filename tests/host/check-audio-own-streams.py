@@ -39,6 +39,7 @@ static void *cur; static int detached, stops;
 void *ios_jit_current_peb(void) { return cur; }
 static void ios_dev_detach(struct ios_stream *s) { (void)s; detached++; }
 static void ios_dev_stop_if_idle(void) { stops++; }
+static void madeira_midi_process_ended(void *peb) { (void)peb; }   /* check-midi-out.py */
 ''' + func("static int ios_audio_own_streams_on(void)") + func("static void ios_end_streams(void *peb") + \
     func("void ios_audio_process_ended(void *peb)") + func("static NTSTATUS ios_process_detach(void *args)") + r'''
 static struct ios_stream *add(int slot, long peb) { struct ios_stream *s = calloc(1, sizeof *s); s->owner = (void *)peb; s->valid = s->started = 1; return g_streams[slot] = s; }
