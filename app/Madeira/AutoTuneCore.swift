@@ -164,6 +164,56 @@ enum AutoTuneCore {
 
     static let builtIn: Loaded = rules(from: Data(builtInJSON.utf8))
 
+    // MARK: Trying fixes one after another (auto-fix-try, Dec 24)
+
+    /// (auto-fix-try) Settings Madeira never tries by itself, even when a log line asks for them; the Fix this game tap
+    /// and Get Help still can. They replace something the player may have chosen (launch arguments, DLL overrides, the
+    /// graphics engine), take storage, change what the phone reports, or only write more log. Lower case.
+    static let neverTry: Set<String> = [
+        "env.madeira_child_args", "env.winedlloverrides", "env.wine_d3d_config", "env._java_options",
+        "dxmt", "d3d9", "d3d11", "vulkan", "gl-backend", "env.madeira_gl_backend", "engine",
+        "swap-mb", "swap-mode", "swap-min-mb", "swap-images", "env.madeira_swap_min_kb",
+        "totalphys", "vram-mb", "background-run", "env.madeira_epic_program",
+        "env.madeira_guest_log", "env.madeira_guest_log_limit", "env.madeira_mem_breakdown", "env.madeira_valloc_log_all",
+    ]
+    /// ...and every switch that starts with one of these: the app itself, signing, JIT, the kill list, Get Help.
+    static let neverTryPrefixes = ["env.madeira_frontend", "env.madeira_signing", "env.madeira_get_help", "env.madeira_new_look",
+                                   "env.madeira_killlist", "env.madeira_jit", "env.madeira_shared_configs", "env.madeira_auto_",
+                                   "env.madeira_env_", "env.madeira_cfg_"]
+
+    /// Whether Madeira may try this rule without a tap: a proven fix always; with auto-fix-try (`tryOn`) also a fix
+    /// whose log line is proven, unless one of its settings is on the never list.
+    static func mayTryItself(_ rule: Rule, tryOn: Bool) -> Bool {
+        if !rule.tapOnly { return true }
+        guard tryOn else { return false }
+        return !rule.lines.contains { line in
+            let key = line.key.lowercased()
+            return neverTry.contains(key) || neverTryPrefixes.contains { key.hasPrefix($0) }
+        }
+    }
+
+    /// Likeliest first: device-proven fixes, then the rules that ask for more log lines (a closer match), then table order.
+    static func likeliestFirst(_ rules: [Rule]) -> [Rule] {
+        rules.enumerated().sorted { a, b in
+            if a.element.tapOnly != b.element.tapOnly { return !a.element.tapOnly }
+            if a.element.all.count != b.element.all.count { return a.element.all.count > b.element.all.count }
+            return a.offset < b.offset
+        }.map(\.element)
+    }
+
+    /// How far a run got: whether a window showed, and for how long the game ran.
+    struct Reach: Codable, Equatable {
+        var seconds: Double
+        var windowShown: Bool
+
+        /// Further than `before`: a window where there was none, or with the same window state at least 30 s and half as long again.
+        func further(than before: Reach) -> Bool {
+            if windowShown != before.windowShown { return windowShown }
+            return seconds >= before.seconds + 30 && seconds >= before.seconds * 1.5
+        }
+        var words: String { "\(Int(seconds)) s, \(windowShown ? "window shown" : "no window")" }
+    }
+
     // MARK: Get Help's log rules (auto-fix-log-rules, Dec 18)
 
     /// (auto-fix-log-rules) Get Help's table, as it was when this build was made. Copied in by
@@ -171,11 +221,9 @@ enum AutoTuneCore {
     // BEGIN log-rules.json
     static let logRulesJSON = ##"""
 {
- "_note": "Log line -> fix rules (Dec 16 2026, thread 'Make Get Help turn on fixes from log lines'). HAND-MADE, not generated. One table, two readers: the Get Help server (get-help-server/out/log-rules.json is a copy; test/log-rules-test.mjs fails if they differ) and later the in-app auto-fix (same shape as fix auto-fix-rules-candidates: id/when/all/none/lines/reason/evidence). A rule fires when EVERY 'all' regex and NO 'none' regex matches the report text. Lines go only into that game's own config. 'proof': 'fix' = the fix was device-tested against this exact line; 'line' = the line is proven to be the wall but the fix is untested there (Get Help offers it with Apply/Undo; the app must never auto-apply these). min_build: first build that reads the switch; null = in no build yet (rule stays off, Get Help only says a fix is waiting). Patterns were checked against the failing log AND the fixed log (Madeira's hint lines often quote the fix line, see the Dec 11 lesson).",
  "rules": [
   {
    "id": "msiexec64-missing",
-   "fix": "msiexec64-bundle",
    "proof": "line",
    "when": [
     "crashed",
@@ -199,15 +247,12 @@ enum AutoTuneCore {
    ],
    "min_build": 213,
    "say": "A 64-bit installer this game runs (for example .NET) hung because Madeira was missing the 64-bit Windows installer program. Apply the fix below, then start the game again.",
-   "say_waiting": "A 64-bit installer this game runs (for example .NET) hung because Madeira is missing the 64-bit Windows installer program. A fix is written and waiting for a Madeira build; this game can't finish that install until then.",
-   "reason": "x64 MSI installers start system32\\msiexec.exe, which our bundle only has as 32-bit, so the install waits forever.",
    "evidence": [
-    "a player log,4.txt (s&box, 0.2.212, iPhone19,4, a Get Help report): line 186 'wine: failed to start L\"C:\\\\windows\\\\system32\\\\msiexec.exe\": c0000135' and line 21 'msiexec.exe ended itself with Windows error 0xC0000135', then '[dock-installers] still running 1/1 program=dotnetruntime1100 after 601 s'. Fix untested."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "dotnet-gc-region",
-   "fix": "goals-gc-region",
    "proof": "fix",
    "when": [
     "crashed"
@@ -232,14 +277,12 @@ enum AutoTuneCore {
    ],
    "min_build": 0,
    "say": "The game's .NET runtime tried to reserve more memory space than iOS allows. The two lines below make it ask for less.",
-   "reason": "The game's .NET runtime tried to reserve more memory space than iOS allows.",
    "evidence": [
-    "Slay the Spire 2 device-tested Nov 7 with both lines (Sentry GET-HELP-LOGS-56); GOALS GET-HELP-LOGS-14T same line. Not for Baldur's Gate 3's launcher (different reserve). Full notes: fix auto-fix-rules-candidates/rules-candidates.json"
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "dotnet-wxe-assert",
-   "fix": "auto-fix-rules-candidates",
    "proof": "fix",
    "when": [
     "crashed"
@@ -256,14 +299,12 @@ enum AutoTuneCore {
    ],
    "min_build": 0,
    "say": "The game's .NET runtime stopped on an internal check a few seconds after start. The line below turns off the .NET mode that trips it.",
-   "reason": "The game's .NET runtime stopped on an internal check a few seconds after start.",
    "evidence": [
-    "Emuera pair in uploads/hearth/880de4fb-d82f-4de4-82b0-c999e3beedea: run with the assert stopped at 4 s; run with the line stayed up 578 s (a drawn window not proven)."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "unity-mono-swap-loop",
-   "fix": "lse-swp-fex",
    "proof": "fix",
    "when": [
     "killed",
@@ -284,14 +325,12 @@ enum AutoTuneCore {
    ],
    "min_build": 0,
    "say": "The game was stuck repeating the same memory swap hundreds of thousands of times, so it loaded very slowly. The line below stops that loop.",
-   "reason": "Same-value swap loop on unprotected code pages.",
    "evidence": [
-    "The Escapists 2: before uploads/hearth/66b68bff (same-value-unprotected=8386660, 10 s frozen), after uploads/hearth/640c1b1b with SMC_HOT_PAGE=0 (0, fps median 60). =4 does not help (9133e5fa)."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "unity-video-0xc00d36bb",
-   "fix": "silksong-wg64-list",
    "proof": "line",
    "when": [
     "stuck",
@@ -322,14 +361,12 @@ enum AutoTuneCore {
    ],
    "min_build": 181,
    "say": "The game couldn't play one of its videos (Windows video error 0xc00d36bb), which can leave a black screen. The same lines fixed this in Silksong and Planet Crafter; try them for this game.",
-   "reason": "Unity video playback fails in our media stack; the 64-bit decoder path fixes it.",
    "evidence": [
-    "Silksong 0.2.183 iPad: '0xc00d36bb' then black; with the 3 lines, opening scene at 60 FPS and 0 error lines (silksong-cult-videolines-183-2026-11-30.zip). Same 3 lines are Planet Crafter's recommendation in 181. Same error line in A.A.U. Black Site (uploads/hearth/a0559fa8, 205), Hollow Knight (e0d7443b), Library of Ruina, White Knuckle: untested there (reports/fix-reuse-2026-12-15/REPORT.md)."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "d3d12-dual-source-blend",
-   "fix": "d3d12-dxil-dual-source",
    "proof": "line",
    "when": [
     "crashed",
@@ -347,14 +384,12 @@ enum AutoTuneCore {
    ],
    "min_build": 205,
    "say": "A DirectX 12 shader failed to build on Metal because it uses dual-source blending. The line below turns on our fix for that.",
-   "reason": "Metal refuses the shader without dual-source output index(1).",
    "evidence": [
-    "Written for RuneScape Dragonwilds and The Complex (same madeira-d3d12 line). Lunar Eclipse has the same line (sentry/since-nov22-2026-11-24/all/d63edd04acd1432ea79870aa92d5a8d1/report.txt): untested there."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "dsound-div-zero",
-   "fix": "dsound-listener-lock",
    "proof": "line",
    "when": [
     "crashed"
@@ -376,14 +411,12 @@ enum AutoTuneCore {
    ],
    "min_build": 205,
    "say": "The game's sound mixer crashed on a divide by zero (a sound buffer with a broken format). The two lines below turn on our sound-mixer fixes for that.",
-   "reason": "Wine's dsound mixer divides by the sound buffer's block size, which was 0.",
    "evidence": [
-    "Fallout: New Vegas, 0.2.212 iPhone18,1 and 0.2.215 iPad15,4 (a player log, 215_Fallout-New-Vegas_2026-12-18_a7d6cbd7.txt, _05d67673, _3ada359d): '[crash-report] 32-bit guest, exception 0xc0000094 at 0x7b06ebc8 (DSOUND.dll+0xebc8)'. 215's i386 dsound.dll at 0x1000ebc8 = 'div DWORD PTR [esp+0x34]' (istride = pwfx->nBlockAlign) in mixer.c get_samples looping branch; 0.2.181 runs hit the same divide at DSOUND+0xeac5. LISTENER_LOCK = 1 alone did NOT stop it (a7d6cbd7 and 05d67673 ran with it). Dec 20 daily run, 0.2.221 iPhone18,1 with both lines (daily/2026-12-20/a player log): 8 '[dsound-guard] skip buffer 45E2EF40: pwfx 02C78F60 tag 0 ch 0 rate 0 align 0 bits 0 buflen 47654 freq 32000 state 1 flags 0x302b0' lines (format fields change between lines = the format memory was freed and reused while the buffer was still playing), no c0000094, 180 s, Quit with exit code 0. One run. Both switch names are in 215's dsound.dll (strings checked Dec 18)."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "dsound-null-call",
-   "fix": "dsound-free-quarantine",
    "proof": "line",
    "when": [
     "crashed"
@@ -409,17 +442,14 @@ enum AutoTuneCore {
      "plain": "Keeps a released sound's memory from being reused while the game still uses it."
     }
    ],
-   "min_build": null,
+   "min_build": 226,
    "say": "The game's sound mixer crashed on a sound whose memory had already been freed. The lines below turn on our sound-mixer fixes for that.",
-   "say_waiting": "The game's sound mixer crashed on a sound whose memory had already been freed. A fix is written and waiting for a Madeira build.",
-   "reason": "A released DirectSound buffer was still being mixed; its function pointer was NULL.",
    "evidence": [
-    "Fallout: New Vegas, 0.2.221 iPhone18,1, Get Help report d2c4d4ca (daily/2026-12-20/gethelp/2026-12-20/): '[crash-report] 32-bit guest, exception 0xc0000005 at 0x00000000, thread 0x160, process FalloutNV.exe' with '(scan) 0x7ae1ebe9 (DSOUND.dll+0xebe9)' and buflen 0000ba26 on the stack, with LISTENER_LOCK + ZERO_ALIGN_GUARD on. Patterns hit only this report of 591 Get Help reports (212-221). Fix untested."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "pvz-fusion-jit-pool-full",
-   "fix": "game-pool-512",
    "proof": "line",
    "when": [
     "crashed",
@@ -439,14 +469,12 @@ enum AutoTuneCore {
    ],
    "min_build": 212,
    "say": "The game ran out of room for its translated code while starting and closed. Apply the fix below, then start the game again.",
-   "reason": "PvZ Fusion (MelonLoader) filled a 256 MB JIT pool (player madeira.cfg pool = 256); code allocation failed and the game ended 0xC000012D. The game's own pool line wins over madeira.cfg (MadeiraConfig.gameValue(\"pool\"), already in 212: its log line says 'via madeira.cfg pool' vs 'the game's settings'). 512, not the 896 default, because the reports come from 3.8 GB iPhone12,1.",
    "evidence": [
-    "a player log (PvZ Fusion 4.0.5.2 MelonLoader, 0.2.212, iPhone12,1 3851 MB, Get Help report): line 28 'JIT pool: 256 MB, peak use 256 MB of 256 MB', line 95 'JIT pool overridden to 256MB via madeira.cfg pool', 'E 24 [code-buffer] rev=ml364 EXEC ALLOC FAILED even at 0x100000 - JIT pool exhausted; forcing honest fault at 0xdead', line 252 '[exit-report] status=0xc000012d'. Fix untested on device."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "zomboid-memory-no-swap",
-   "fix": "zomboid-swap-v4",
    "proof": "line",
    "when": [
     "crashed",
@@ -470,15 +498,12 @@ enum AutoTuneCore {
    ],
    "min_build": 0,
    "say": "Project Zomboid used up the iPhone's memory while the world was loading, so iOS closed Madeira. The two lines below let Madeira move part of the game's memory into a file. Apply them, then load the world again.",
-   "reason": "World load climbs to the iOS memory limit with no swap file in use (swap file 0 MB).",
    "evidence": [
-    "a player log (212, player iPhone18,1): '[05:16:49.660] [INFO] [app] iOS memory warning #1: 6555 MB in use, 1636 MB left before iOS ends Madeira | mem-split: donor 0/0 MB (0 guarded), swap file 0 MB, JIT pool 352/717 MB', log ends 05:17:38; next start '[last-run] Madeira closed while Project Zomboid was running ... (it never got back to the library)'.",
-    "a player log (202, the maintainer's iPhone): same warning line x8 with 'swap file 0 MB', last fpMB=8179, log ends. Same lines cut A.A.U.'s footprint from 8190 to ~5.9 GB (aau-black-site.notes.md). Untested on Zomboid."
+    "2 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "metal-rg32-ulong-atomics",
-   "fix": "d3d12-rg32-atomic-apple9",
    "proof": "line",
    "when": [
     "crashed",
@@ -505,15 +530,12 @@ enum AutoTuneCore {
    ],
    "min_build": 216,
    "say": "The game crashed when iOS's graphics system refused a texture it asked for: this iPhone's graphics chip doesn't have a feature Madeira asked for. Apply the fix below, then start the game again.",
-   "say_waiting": "The game crashed when iOS's graphics system refused a texture it asked for: this iPhone's graphics chip doesn't have a feature Madeira asked for. A fix is written and waiting for a Madeira build.",
-   "reason": "madeira_d3d12 gives RG32Uint UAV textures 64-bit atomic usage on every GPU; A15/A16 (Apple8, not Mac) have no 64-bit texture atomics and Metal aborts at texture creation.",
    "evidence": [
-    "a player log (212, player iPhone14,3 = A15, Get Help): L225 '-[MTLTextureDescriptorInternal validateWithDevice:]:1421: failed assertion `Texture Descriptor Validation', then on the same thread 'Exception: Code: 80000101' and 'NtRaiseException Unhandled exception code c0000005 flags 0 addr 0x30', '[child-end] factorygamesteam-win64-shipping.exe status=0xc0000005 lived=153.50s'. The reason line after the assertion is cut from the report, so the ulong-atomics reason is a lead (MoltenVK issue 2414 has the same abort), not proven. Fix untested."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "vex-opcode-avx-off",
-   "fix": "avx-switch",
    "proof": "line",
    "when": [
     "crashed"
@@ -534,14 +556,12 @@ enum AutoTuneCore {
    ],
    "min_build": 0,
    "say": "The program stopped on an AVX instruction, which Madeira leaves off unless a game asks for it. The line below turns AVX on for this game. Apply it, then start the game again.",
-   "reason": "A 64-bit program hit a VEX-encoded (AVX) instruction with AVX off: c000001d with c4/c5 at the faulting RIP.",
    "evidence": [
-    "a player log (215, iPad16,8): '[illegal-x64] c000001d state.rip=12c7c3673 bytes(-16..+31, rip is 17th)=56 41 55 41 54 56 57 55 53 48 81 ec 48 0b 00 00 c5 f8 29 b4 24 30 0b 00 00' (c5 f8 29 = vmovaps), '[game-cfg] env.MADEIRA_EC_HOOK_TRACE=0 ... oversize-reserve=1' (no AVX). Same in 9ef3eb07. Pattern checked on all 212/215 reports: 2 hits, both these; Denuvo service (8b at RIP) and Mirror's Edge (RIP 0) do not match. AVX line untested on this game (Call of Duty's own anti-cheat may still stop it)."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "jit-pool-cfg-too-small",
-   "fix": "pool-setting",
    "proof": "line",
    "when": [
     "crashed"
@@ -562,14 +582,12 @@ enum AutoTuneCore {
    ],
    "min_build": 0,
    "say": "Madeira's main settings file makes the code memory much smaller than normal, and this game ran out of it while loading its files. The line below gives this game the normal size. Apply it, then start the game again.",
-   "reason": "A 'pool = 256..499' line in madeira.cfg shrank the JIT pool; the game's DLL copies then exhausted it.",
    "evidence": [
-    "a player log (212, iPhone12,1): 'JIT pool overridden to 256MB via madeira.cfg pool', '[jit-pool] EXHAUSTED (image 0x71efc00000+0x240000): want=0x248000 bump=0xd784000/0x10000000 tail_resv=0x2008000 freelist=0 — FAILING the load (x18)', then USER32/VERSION/... 'failed (error c0000017)' and RiseOfEros.exe 0xC0000135. Same in 5 more Rise of Eros logs. Pattern checked on all 212/215 reports: 6 hits, all Rise of Eros. Untested whether 896 fits that player's iPhone 11 (4 GB)."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "bo3-kernelbase-null-call",
-   "fix": "bo3-recommended-list",
    "proof": "fix",
    "when": [
     "crashed"
@@ -588,18 +606,26 @@ enum AutoTuneCore {
      "key": "env.MADEIRA_KB_STUBS",
      "value": "1",
      "plain": "Shows Black Ops III the full list of Windows system functions it walks at start."
+    },
+    {
+     "key": "arena-mb",
+     "value": "4096",
+     "plain": "Keeps Madeira's own reserved memory range smaller, so the game's very large memory pools have room."
+    },
+    {
+     "key": "env.MADEIRA_JUMBO_FIT_GB",
+     "value": "4",
+     "plain": "Gives each of Black Ops III's 18 GB memory pools 4 GB of address space, so all of them fit."
     }
    ],
    "min_build": 209,
    "say": "Black Ops III closed during its start-up check: it looked for a Windows system function in a list that was in a different order than on Windows, found nothing and crashed. Apply the fix below (Black Ops III's recommended lines), then start the game again.",
-   "reason": "BO3's start-up check walks the first loaded module's exports (kernelbase in ARM64EC, 1435 names), matches none, and calls the NULL result (call r10 at blackops3.exe+0x212d849). LDR_WINDOWS_ORDER (Windows module order) and KB_STUBS (full export list) got the owner's runs past it since 0.2.84.",
    "evidence": [
-    "a player log (BO3, 0.2.215, iPad14,5 7517 MB, player Get Help report, config only EC_HOOK_TRACE + auto-tune NOCOPY + pool-split): '[fatal-probe]   sp+000: CALL blackops3.exe+0x212d84c', 'Rdi=000000000000059B', 'Rax=C5109281492F21F2', '00fc:err:seh:NtRaiseException Unhandled exception code c0000005 flags 0 addr 0x0', '[child-end] blackops3.exe status=0xc0000005 lived=19.30s'. Same call r10=0 at blackops3.exe+0x212d849 with rdi=0x59b and rax=0xc5109281492f21f2 as the Nov 20 0.2.54 [null-call] log (fix bo3-kernelbase-stubs/README.md). Fixed-run check: a player log and a player log (both with LDR_WINDOWS_ORDER=1 + KB_STUBS=1) have 0 lines with 212d84c or Rdi=...59B and reach frames / the ~30-50 s self-quit."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "bo3-exe-pool-copy-full",
-   "fix": "bo3-recommended-list",
    "proof": "fix",
    "when": [
     "crashed",
@@ -629,18 +655,59 @@ enum AutoTuneCore {
      "key": "env.MADEIRA_KB_STUBS",
      "value": "1",
      "plain": "Shows Black Ops III the full list of Windows system functions it walks at start."
+    },
+    {
+     "key": "arena-mb",
+     "value": "4096",
+     "plain": "Keeps Madeira's own reserved memory range smaller, so the game's very large memory pools have room."
+    },
+    {
+     "key": "env.MADEIRA_JUMBO_FIT_GB",
+     "value": "4",
+     "plain": "Gives each of Black Ops III's 18 GB memory pools 4 GB of address space, so all of them fit."
     }
    ],
    "min_build": 209,
    "say": "Black Ops III's program file is very large (471 MB) and there was no single free space big enough to copy it into Madeira's translated-code memory, so it could not start. Apply the fix below (Black Ops III's recommended lines), then start the game again.",
-   "reason": "blackops3.exe is 0x1d75bc00 bytes; a split JIT pool (A+B around the main stack) has no contiguous run that size once helpers used part of A. NOCOPY runs it at its PE address; the next run on the same iPad had no EXHAUSTED. LDR_WINDOWS_ORDER + KB_STUBS are added because that next run then hit the kernelbase null call.",
    "evidence": [
-    "a player log (BO3, 0.2.215, iPad14,5, player Get Help report): '[jit-pool] EXHAUSTED (image 0x7059470000+0x1d75bc00): want=0x1d760000 bump=0xfb8c000/0x374cc000 tail_resv=0x300c000 freelist=20', 'wine: failed to start L\"C:\\\\Program Files (x86)\\\\Steam\\\\steamapps\\\\common\\\\Call of Duty Black Ops III\\\\blackops3.exe\": c0000017' (split pool A 544 MB + B 320 MB; helpers had used 251 MB of A, so no 471 MB run was left). Next run on the same iPad with NOCOPY + pool-split: '[x64-image] ...blackops3.exe 0x7057000000+0x1d75c000 mapped without a pool copy', no EXHAUSTED (then the null call above, which LDR_WINDOWS_ORDER + KB_STUBS cover)."
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "bo3-mem-mappage",
+   "proof": "fix",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "blackops3\\.exe",
+    "text=\"Mem_Internal_MapPage failed\""
+   ],
+   "none": [
+    "\\[jumbo-fit\\] \\d+ MB reserve-only request given"
+   ],
+   "lines": [
+    {
+     "key": "arena-mb",
+     "value": "4096",
+     "plain": "Keeps Madeira's own reserved memory range smaller, so the game's very large memory pools have room."
+    },
+    {
+     "key": "env.MADEIRA_JUMBO_FIT_GB",
+     "value": "4",
+     "plain": "Gives each of Black Ops III's 18 GB memory pools 4 GB of address space, so all of them fit."
+    }
+   ],
+   "min_build": 209,
+   "say": "Black Ops III showed its own \"Mem_Internal_MapPage failed\" error: it asks for several 18 GB memory pools and there was no address space left for the last one. Apply the fix below (from Black Ops III's recommended lines), then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "short-map-wow-slot",
-   "fix": "short-map-wow-slot",
    "proof": "line",
    "when": [
     "crashed",
@@ -654,24 +721,15 @@ enum AutoTuneCore {
    "none": [
     "\\[short-map-wow\\] placeholder reserved"
    ],
-   "lines": [
-    {
-     "key": "env.MADEIRA_SHORT_MAP_WOW_SLOT",
-     "value": "1",
-     "plain": "Keeps a block of memory space free for this game's 32-bit program, which this device's smaller memory map otherwise leaves no room for."
-    }
-   ],
-   "min_build": 216,
-   "say": "This game's 32-bit program could not start because this device's memory map is smaller than usual and Madeira's own code memory sat in the only place it fits. Apply the fix below, then start the game again.",
-   "say_waiting": "This game's 32-bit program could not start because this device's memory map is smaller than usual and Madeira's own code memory sits in the only place it fits. A fix is written and waiting for a Madeira build; until then this game can't start on this device.",
-   "reason": "On a 454 GB address map (ends 0x7180000000) the JIT pool's RW alias takes the only 4 GB slot a 32-bit guest window can use, and the free-VA rule refuses a window anyway.",
+   "lines": [],
+   "min_build": 0,
+   "say": "This start needs a 32-bit program, and that can't run while Memory+ is off: iOS then gives Madeira a smaller memory map with no usable place for one. Turning Memory+ on gives the full map. A fix for the smaller map is also written for a newer Madeira build.",
    "evidence": [
-    "a player log (Isaac, 215, iPhone18,1): 'address-map=[0x104acc000,0x7180000000) 454GB', 'JIT pool: RX=0x148000000, RW=0x7000000000, size=890MB', '[wow-window] SHORT MAP: the map ends at 0x7180000000, no slot fits above the floor', \"[Wine child] BOOT FAILED at stage 'guest-window-reserve': guest window reserve returned 0xc0000017\", Dock code 45. Same in 215 FEZ (iPad8,9) and 4 Peeping Dorm Manager logs (iPhone17,3, 'main-process reserve FAILED 0xc0000017'). Patterns match exactly these 6 of the 149 Dec 18 212/215 Get Help logs. Fix untested."
+    "3 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "d3d12-wavesize",
-   "fix": "d3d12-wavesize",
    "proof": "line",
    "when": [
     "crashed",
@@ -693,15 +751,12 @@ enum AutoTuneCore {
    ],
    "min_build": 216,
    "say": "Some of this game's graphics shaders could not be converted for the iPhone/iPad GPU because they ask for a specific GPU wave size. Apply the fix below, then start the game again. If the screen stays black, send a new report.",
-   "say_waiting": "Some of this game's graphics shaders could not be converted for the iPhone/iPad GPU because they ask for a specific GPU wave size. A fix is written and waiting for a Madeira build.",
-   "reason": "Apple's Metal Shader Converter refuses a DXIL shader with a [WaveSize] attribute (IRErrorCodeUnsupportedWaveSize = 6 in metal_irconverter.h); the pipeline is never made. Apple GPUs run 32-wide, so the fix drops a WaveSize that allows 32 and converts again. Whether the refused shaders cause the black screen is NOT proven.",
    "evidence": [
-    "discord/scan-2026-12-18/files/tekken8_carbinae_TEKKEN_8_log.txt and a player log (TEKKEN 8, 212, iPad16,3, black screen): '[madeira-d3d12] CS conversion failed: compile/link failed (dxil backend, code 6); 64004 bytes, head 44584243 02b63057 c63d11f6 9c38858f (x4)'. Code 6 = IRErrorCodeUnsupportedWaveSize (7th entry of enum IRErrorCode, madeira-d3d12/third_party/metal-shader-converter/include/metal_irconverter/metal_irconverter.h). Pattern matches exactly the 8 TEKKEN 8 reports among the 149 Dec 18 212/215 Get Help logs, no other game. Fix untested."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "witcher3-32gb-reserve-half",
-   "fix": "witcher3-jumbo-half",
    "proof": "line",
    "when": [
     "crashed"
@@ -723,14 +778,12 @@ enum AutoTuneCore {
    ],
    "min_build": 212,
    "say": "The Witcher 3 asks Windows for a 32 GB block of address space at start. It does not fit on this device, the request was refused, and the game crashed because it does not expect a refusal. Apply the fix below, which gives the game half that size, then start the game again. If it still closes, send a new report.",
-   "reason": "witcher3.exe reserves 0x800000000 (32 GB, MEM_RESERVE, PAGE_READONLY) with no address; the guest window's biggest hole is ~7 GB, so it fails with c0000017 and the game writes through the NULL result ~0.2 s later. MADEIRA_JUMBO_HALF (in 212 and 215 source) gives a power-of-two reserve-only request that found no hole half its size at a half-aligned slot below 0x7c00000000; the logs show slot 0x7800000000+16GB CLEAR. Untested on device; a commit past 16 GB would fault. Discord tip 'Witcher 3: 32 GB memory reservation fails on small devices; reserving half works' (INDEX.md line 282).",
    "evidence": [
-    "a player log (212, iPhone18,3, DX11 exe): '[jumbo-limits] NtAllocateVirtualMemory zero_bits=0x0 limit=0x0 hint=0x0 size=0x800000000 type=0x2000 protect=0x2 st=0xc0000017', '[slot#2] 0x7800000000+16GB CLEAR (jumbo reserve failed)', then 'wine: Unhandled page fault on write access to 0000000000000000 at address 000000014179AD70'. Same in _fe8a1d73 (DX12 exe, crash at witcher3.exe+0x1840250). Pattern checked on all 149 Dec 18 212/215 Get Help reports and the 396 automatic reports: the full rule hits only these 2 Witcher 3 logs; the 32 GB jumbo-limits line alone also appears in 3 Yakuza Kiwami 2 (215) logs, left out until that game is checked. Fix untested."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "mcd-startup-code-202",
-   "fix": "mcd-ntdll-guards",
    "proof": "fix",
    "when": [
     "crashed",
@@ -753,14 +806,12 @@ enum AutoTuneCore {
    ],
    "min_build": 212,
    "say": "Minecraft Dungeons crashed right after it started, before its window showed. Apply the fix below (Minecraft Dungeons' start-up guards), then start the game again.",
-   "reason": "Without env.MADEIRA_MCD_FIXES the game raises exception 0x202 at a 0x70xxxxxxxx address and dies unhandled a few seconds in. mcd-ntdll-guards (port of zeolsas's willfaust/Madeira PR #677) guards ntdll token/protect outputs; the mcd_protect_impl code is in 212 (its log line shows in 212 runs with the switch on).",
    "evidence": [
-    "a player log and _40ce9195.txt (0.2.212, iPhone17,2 7621 MB, game config without MCD_FIXES): 'D 100 Exception: Code: 202 Address: 704D412000', '0100:err:seh:NtRaiseException Unhandled exception code b763000 flags 0 addr 0x704d412000'. Same wall in zeo's 203 iPad log games/minecraft-dungeons/logs/2026-12-15-zeo-ipad15-3-b203.txt ('Unhandled exception code 1aa3000 flags 0 addr 0x70479d2000'). Fixed-run check: _03b800c4, _443a0681, _82393945 (same device and build, '[madeira-env] game MADEIRA_MCD_FIXES=1') have 0 lines matching 'Code: 202' or 'addr 0x70' and run on to the next wall (CreateSwapChain fatal / exe+0x76188a null read, exit 3). So proof 'fix' = this line goes away; the game does NOT reach its window yet."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "yakuza-kiwami2-32gb-reserve-half",
-   "fix": "yakuza-kiwami2-jumbo-half",
    "proof": "line",
    "when": [
     "crashed"
@@ -787,16 +838,12 @@ enum AutoTuneCore {
    ],
    "min_build": 212,
    "say": "Yakuza Kiwami 2 asks Windows for a 32 GB block of address space at start. It does not fit on this device, so the request was refused (or only 1 GB of it was real), and the game crashed writing into it. Apply the fix below, which gives the game a real 16 GB block, then start the game again. If it still closes, send a new report.",
-   "reason": "YakuzaKiwami2_R.exe (Steam 3717340) reserves 0x800000000 (32 GB, MEM_RESERVE) with no address. Without oversize-reserve it fails (c0000017) and the game writes to NULL+0xC0000000 (rbx=rdi=0xc0000000) at +0x242a619. With oversize-reserve = 1 + oversize-reserve-min-mb the real part is 1024 MB and the game's commit at exactly +1024 MB fails (0xc0000019), then it writes there at +0x1e2d43a. So the game needs more than 1 GB of the block real. MADEIRA_JUMBO_HALF (in 212 and 215 source, per the Witcher 3 thread) serves a power-of-two reserve-only request with half its size at a half-aligned slot below 0x7c00000000; these logs show slot 0x7800000000+16GB CLEAR. oversize-reserve = 0 so the 1 GB path does not take the request first (order of the two paths in 215 not read; source is on the PC). Untested on device; a commit past 16 GB would fault.",
    "evidence": [
-    "a player log (215, iPhone16,2): '[jumbo#1] ... size=0x800000000 (32768 MB) hint=0x0 -> 0x0 st=0xc0000017', '[slot#2] 0x7800000000+16GB CLEAR (jumbo reserve failed)', then 'wine: Unhandled page fault on write access to 00000000C0000000 at address 000000014242A619'. Same in _74250814 and _77e4e430.",
-    "a player log (215, config has oversize-reserve = 1, oversize-reserve-min-mb = 16384): '[oversize] ml1298 commit 0x7098000000+0x40000 failed (0xc0000019): 1024 MB into the reserve at 0x7058000000, past its real 1024 MB', then 'wine: Unhandled page fault on write access to 0000007098000000 at address 0000000141E2D43A'. Same in _84fc5f9a and _d7357a18.",
-    "Not covered: _66ab6508/_f83d97b9 (one run, 23:08, no reserve failure): c000001d at a JIT address then int3 at YakuzaKiwami2_R.exe+0x1efee30 with rax=0x80004001 (E_NOTIMPL); cause unproven. _cf508d90/_de9e4226 (one run): no crash line in the excerpt."
+    "3 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "wow-image-heal-rwx-refused",
-   "fix": "heal-host-page-prot-off (config only, existing switch ml-erE251)",
    "proof": "line",
    "when": [
     "crashed"
@@ -807,7 +854,7 @@ enum AutoTuneCore {
    ],
    "none": [
     "MADEIRA_HEAL_HOST_PAGE_PROT=0",
-    "^(?:Madeira build|Build): (?:Madeira(?: Nightly)? |v)(?:0\\.2\\.(?:219|2[2-9][0-9])\\b|0\\.3\\.\\d+ \\((?:219|2[2-9][0-9])\\))"
+    "^(?:Madeira build|Build): (?:Madeira(?: Nightly)? |v)(?:0\\.2\\.(?:219|2[2-9][0-9]|[3-9][0-9][0-9])\\b|0\\.[3-9]\\.\\d+ \\((?:219|2[2-9][0-9]|[3-9][0-9][0-9])\\))"
    ],
    "lines": [
     {
@@ -818,14 +865,12 @@ enum AutoTuneCore {
    ],
    "min_build": 212,
    "say": "The game stopped while loading one of its own files at start, because Madeira tried to make a piece of memory writable in a way this device does not allow. Apply the fix below, then start the game again. If it still closes, send a new report.",
-   "reason": "A 32-bit game DLL (FFXIII: bink2w32.dll in DllMain) writes to its own WRITECOPY data page (Wine vprot 0x29, wants prot 3). Its 16 KB host page also holds an exec page (vprot 0x25), so heal-host-prot (ml-erE251, default on) asks mprotect for the union, 7 (RWX); the region's max protection is 3 (no X), so iOS refuses with EACCES (errno 13) and the write becomes c0000005. With env.MADEIRA_HEAL_HOST_PAGE_PROT = 0 the heal asks for the faulting page's own prot 3, which the region allows. The switch is read in the same function that prints the [heal-host-prot] ml-erE251 line, so any build that logs that line (212 does) has the off line. Side effect: the whole 16 KB host page becomes writable, as it was before ml-erE251. Untested on device. (Dec 21: this rule is for builds before 219; builds 219+ get ffxiii-wr-strip-noexec, the code fix for the same log lines.)",
    "evidence": [
-    "a player log (212, iPhone18,3, 32-bit ffxiiiimg.exe): '[heal-host-prot] ml-erE251 wr-strip addr=0x717aa21000 4K-page prot=3 host-page prot=7: using the host-page prot', 'bus_handler [wr-strip] mprotect(0x717aa20000, 7) FAILED errno=13', '[bus-rgn]   region=0x717a9e0000+0x44000 prot=1 max=3', 'loader_init \"bink2w32.dll\" failed to initialize, aborting'. Same in _c5de7a34 (addr 0x717a681000). Pattern checked on all 149 Get Help reports and the 396 automatic reports of Dec 18: hits only these 2 FFXIII logs. Older FFXIII report (Discord Nov 20, build 0.2.0, before ml-erE251) got past this to the game's 'Could not secure sufficient VRAM' box, so this is likely a regression from ml-erE251 (unproven: no 0.2.0 log saved)."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "poppy-main-exe-child-reserve",
-   "fix": "poppy-amelia-demonslayer-pool (config only)",
    "proof": "line",
    "when": [
     "crashed",
@@ -849,14 +894,12 @@ enum AutoTuneCore {
    ],
    "min_build": 215,
    "say": "Poppy Playtime's main program file (79 MB) did not fit in Madeira's translated-code memory by about 7 MB, so it could not start. Apply the fix below, then start the game again.",
-   "reason": "The 79 MB exe copy fails only because of the 8 MB child-boot reserve (halo-pool-child-reserve, env.MADEIRA_POOL_CHILD_RESERVE, default 8 MB). Code (215 source, virtual_ios.c): limit = jit_pool_size - tail_resv - reserve; head place jumps the main-stack hole. From the log: limit 0x37754000-0xb010000 = 0x2c744000, minus 8 MB = 0x2bf44000; bump 0x250bc000 + want 0x4f24000 crosses the hole [0x26000000,0x27754000), so it is placed at 0x27754000 and ends at 0x2c678000: over the limit with the reserve by 0x734000 (7.2 MB), under it without by 0xcc000 (0.8 MB). Thin margin: a launch with more head use can still fail. Poppy has no Chromium child (the reserve exists for Halo's). Unproven on device.",
    "evidence": [
-    "a player log (Poppy Playtime, 0.2.212, iPhone14,3 5639 MB, player Get Help report): '[pool-split] JIT pool = RX [0x148000000,0x16e000000) 608MB + [0x16f754000,0x17f754000) 256MB as one 864MB span; pool offsets [0x26000000,0x27754000) (23MB, the main thread's stack) are never handed out', '[jit-pool] EXHAUSTED (image 0x7093a30000+0x4f20000): want=0x4f24000 bump=0x250bc000/0x37754000 tail_resv=0xb010000 freelist=0 — FAILING the load (was: silent BUS loop) (x2)', '[main-exe] virtual_map_module = 0xc0000017 Machine=0x8664 chars=0x22', '[child-end] poppy_playtime-win64-shipping.exe status=0xc0000017 lived=0.07s'. Same run in a6a7e9a0 and f2089301 (same report sent 3 times). The reserve is in 215: '[pool-child-reserve] 8 MB of the head/tail gap kept for child ntdll boot' (215_LEGOBatmanLotDK-Win64-Shipping_2026-12-18_234f047c.txt). Fix untested on device."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "amelia-nwjs-many-processes",
-   "fix": "poppy-amelia-demonslayer-pool (config only)",
    "proof": "line",
    "when": [
     "crashed",
@@ -880,14 +923,12 @@ enum AutoTuneCore {
    ],
    "min_build": 215,
    "say": "This game runs on NW.js (a built-in web browser) and started Game.exe 10 times; each copy took part of Madeira's translated-code memory until system files could not load. Apply the fix below, then start the game again.",
-   "reason": "Proven: the pool head was full (bump 0x28120000 + want 0x134000 > limit 0x37944000 - tail 0xf020000 - 8 MB child reserve = 0x28124000) in the run where Game.exe started 10 times; the runs with Game.exe 2x peaked at 315 and 517 MB with no EXHAUSTED. Online (CrossOver NW.js guide, rayriffy.com/garden/nwjs-crossover-macos): --in-process-gpu is the fix for NW.js games under Wine. UNPROVEN: that the extra Game.exe were GPU-process restarts (the condensed report has no --type= lines) and that --in-process-gpu cuts them on Madeira.",
    "evidence": [
-    "a player log (0.2.212, iPhone16,2 7655 MB, player report): 'Programs started: ... Game.exe (10x)', '[jit-pool] EXHAUSTED (image 0x71ba7f0000+0x130000): want=0x134000 bump=0x28120000/0x37944000 tail_resv=0xf020000 freelist=1 — FAILING the load (was: silent BUS loop) (x55)', 'Loading library winmm.dll (which is needed by L\"C:\\\\windows\\\\system32\\\\comctl32.dll\") failed (error c0000017)', Game.exe 0xC06D007E / 0xC0000135. Same run in 7a52e184. Runs without it: 4f4478bc (212, Game.exe 2x, peak 315 MB) and 215 0f94085b (Game.exe 2x, peak 517 MB), 0 EXHAUSTED. Fix untested on device."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "demon-slayer-pool-pair-below",
-   "fix": "pool-pair-below-wins",
    "proof": "line",
    "when": [
     "crashed",
@@ -906,8 +947,7 @@ enum AutoTuneCore {
     {
      "key": "pool-split",
      "value": "1",
-     "plain": "Lets translated-code memory use the space on both sides of the main thread's stack.",
-     "min_build": 0
+     "plain": "Lets translated-code memory use the space on both sides of the main thread's stack."
     },
     {
      "key": "pool-pair-below",
@@ -927,15 +967,12 @@ enum AutoTuneCore {
    ],
    "min_build": 216,
    "say": "Madeira's translated-code memory was only about 450-490 MB for this game, so system files stopped loading. Apply the fix below, then start the game again.",
-   "say_waiting": "Madeira's translated-code memory was only about 450-490 MB for this game, so system files stopped loading. A fix is waiting for the next Madeira build.",
-   "reason": "The split pool took two runs above the exe window (160+288 / 192+272 MB) while a 304-336 MB run below the window went unused: pool-pair-below is tried only when no pair above exists (StikJITHelper.swift 215, 'if pairA == nil && pairBelowOn'). pool-pair-below-wins lets the below pair replace a smaller above pair; model (fix pool-pair-below-wins/test) gives 624 / 576 MB, more with pool-mid. pool-pair-below + pool-mid worked on RE Requiem 188 iPhone ('[pool-pair-below] A=0x12e10c000+272MB below the window, B=0x16b814000+320MB above it, total=592MB', games/pages/resident-evil-requiem.notes.md). Untested for this game.",
    "evidence": [
-    "a player log (0.2.215, iPhone18,1 11722 MB, player report): '[pool-split] ml1036 pair above the window: A=0x161000000+192MB B=0x16e0a0000+272MB total=464MB (single best was 304MB at 0x12c118000, below the window, where the pool cannot split; ...', 'ml1036 pair: plugged lower run 0x12c118000+318MB', '[jit-pool] EXHAUSTED (image 0x71e6e60000+0x18bb000): want=0x18c0000 bump=0x18034000/0x1e0a0000 tail_resv=0x400c000 freelist=1 — FAILING the load (x4)', APK-Win64-Shipping.exe 0xFFFFFFFF. a player log 'A=0x161000000+160MB B=0x16db10000+288MB total=448MB (single best was 336MB at 0x12afbc000, below the window ...', 'The JIT pool ran out 53x', dhcpcsvc/secur32/ole32 'failed (error c0000017)', APK-Win64-Shipping.exe 0xC0000005. Fix untested on device."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "exe-window-carve-lego-batman",
-   "fix": "exe-window-carve",
    "proof": "line",
    "when": [
     "crashed",
@@ -955,58 +992,58 @@ enum AutoTuneCore {
     {
      "key": "env.MADEIRA_EXE_WINDOW_CARVE",
      "value": "1",
-     "plain": "Keeps the memory space the game's 388 MB program file must load into, so nothing else takes it first."
+     "plain": "Keep room for the game's big program file"
     }
    ],
-   "min_build": 216,
-   "say": "The game's program file (388 MB) has to load at one fixed address, and something else took part of that space first. Apply the fix below, then close Madeira fully (swipe it away), open it again and start this game first.",
-   "say_waiting": "The game's program file (388 MB) has to load at one fixed address, and something else took part of that space first. A fix is waiting for the next Madeira build. Until then, close Madeira fully (swipe it away), open it again and start this game first.",
-   "reason": "LotDK's exe is 388 MB, relocations stripped (charact 0x23), base 0x140000000. Madeira unmaps its early placeholder above the 128 MB window before widening the window, and a 4 MB malloc region took 0x148000000. exe-window-carve keeps the window's part of the placeholder instead (fix exe-window-carve). Whether the region was taken in the gap or after an earlier launch in the same app run is unproven. Untested on device.",
+   "min_build": 235,
+   "say": "The game's program file (388 MB) has to load at one fixed address, and something else took part of that space first. The line below asks Madeira to keep that room. It is something to try; it has not been tested on a device.",
    "evidence": [
-    "a player log (0.2.215, iPhone17,3): '[exe-window] could NOT widen the window to 400MB (kr=3): something already holds [0x148000000,0x159000000)', '[exe-window] ml-er4: first blocker in [0x148000000,0x159000000): region 0x148000000+4096KB prot=3/7 user_tag=2 share=2', 'ml985: preferred base 0x140000000+0x18389000 REFUSED status=0xc0000018 ... charact=0x23', 'wine: failed to create main module ... status c0000018'."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "bioshock-freed-view-read",
-   "fix": "config-only (FEX option X87REDUCEDPRECISION)",
    "proof": "line",
    "when": [
     "crashed"
    ],
    "all": [
     "Bioshock\\.exe\\+0x3f158d",
-    "access violation: read of 0x06325d88"
+    "0\\.2\\.(?:2(?:09|[1-9]\\d)|[3-9]\\d\\d)|0\\.[3-9]\\.\\d+ \\((?:2[1-9]\\d|[3-9]\\d\\d)\\)"
    ],
    "none": [
-    "FEX_X87REDUCEDPRECISION"
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*FEX_X87REDUCEDPRECISION=0"
    ],
    "lines": [
     {
      "key": "env.FEX_X87REDUCEDPRECISION",
      "value": "0",
-     "plain": "Uses full precision for the game's older floating point maths. It can be slower."
+     "plain": "Uses exact old-style decimal math. Slower."
     }
    ],
-   "min_build": 218,
-   "say": "BioShock reads memory it already gave back and closes before its window shows. The cause isn't known yet. The line below is something to try, not a sure fix. If the game still closes, send a new report.",
-   "reason": "MADEIRA_FREE_DELAY_MS = 5000, offered here before, does not fix it: a 229 iPhone18,1 run with it still crashed before any window, at Bioshock.exe+0x3f1721 (games/pages/bioshock.notes.md). Full x87 precision is a weak guess: Madeira turns reduced precision on for every 32-bit game, stock FEX does not. Untested on BioShock. The -dx9 crash at +0x3f1749 is not covered (cause unproven).",
+   "min_build": 209,
+   "say": "BioShock crashes before its window shows, while it looks up an entry in a table with a wrong number. Why the number is wrong isn't known, and there is no fix yet. The line below is only a weak guess to try: it makes the game's old-style math exact. Take it out if nothing changes. Holding back freed memory was tried before and did not help.",
    "evidence": [
-    "games/bioshock/logs/221_BioShock-2007_iPhone18-1_2026-12-20.txt (221, iPhone18,1, free-origin32 on): '[fault-rgn]   history: view 0x7a06130000+0x411000 protect=0x23 DELETED by tid 00fc 1920 ms ago', '... CREATED by tid 00fc 2661 ms ago', crash '[crash-report] 32-bit guest, exception 0xc0000005 at 0x10cf158d (Bioshock.exe+0x3f158d)' / 'access violation: read of 0x06325d88' (inside that view). Same in a player log (216, DELETED 1904 ms ago) and all 3 no-dx9 212 Get Help reports."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "launcher-exits-child-runs",
-   "fix": "daily-1220-lists (config only, existing switch MADEIRA_WAIT_CHILDREN)",
    "proof": "line",
    "when": [
     "crashed",
     "stuck"
    ],
    "all": [
-    "\\[WineProc\\] the main process exited while \\d+ child process\\(es\\) it started still run \\((?:(?:services|rpcss|conhost|dockhost|steamservice|steam|steamwebhelper|crashpad_handler|unitycrashhandler64|unitycrashhandler32)\\.exe )*(?!(?:services|rpcss|conhost|dockhost|steamservice|steam|steamwebhelper|crashpad_handler|unitycrashhandler64|unitycrashhandler32)\\.exe[ )])[^ )]+\\.exe"
+    "\\[WineProc\\] the main process exited while \\d+ child process\\(es\\) it started still run \\((?:(?:(?:services|rpcss|conhost|dockhost|steamservice|steam|steamwebhelper|crashpad_handler|unitycrashhandler64|unitycrashhandler32)\\.exe )*(?!(?:services|rpcss|conhost|dockhost|steamservice|steam|steamwebhelper|crashpad_handler|unitycrashhandler64|unitycrashhandler32)\\.exe[ )])[^ )]+\\.exe|(?!dockhost\\.exe )(?:(?:services|rpcss|conhost|dockhost|steamservice|steam|steamwebhelper|crashpad_handler|unitycrashhandler64|unitycrashhandler32)\\.exe )*(?!(?:services|rpcss|conhost|dockhost|steamservice|steam|steamwebhelper|crashpad_handler|unitycrashhandler64|unitycrashhandler32)\\.exe[ )])[^)]+?\\.exe)"
    ],
    "none": [
-    "\\[game-cfg\\][^\\n]*MADEIRA_WAIT_CHILDREN=1"
+    "\\[game-cfg\\][^\\n]*MADEIRA_WAIT_CHILDREN=1",
+    "still run \\([^)]*graveyard keeper\\.exe",
+    "still run \\((?:[^)]* )?(?!services\\.exe|conhost\\.exe|rpcss\\.exe|dockhost\\.exe)([^ )]+\\.exe)[^)]*\\)[\\s\\S]*\\[child-end\\] \\1 status=0x0*[1-9a-f]",
+    "\\[child-end\\] (?!services\\.exe|conhost\\.exe|rpcss\\.exe|dockhost\\.exe)([^ \\n]+\\.exe) status=0x0*[1-9a-f][\\s\\S]*still run \\([^)]*\\b\\1[ )]",
+    "still run \\([^)]*\\)[\\s\\S]{0,8000}\\[game-end\\][^\\n]*: (?:Quit game|Stop on the starting screen);",
+    "code=c000001d addr=0*1405CD556"
    ],
    "lines": [
     {
@@ -1017,23 +1054,18 @@ enum AutoTuneCore {
    ],
    "min_build": 0,
    "say": "This game's launcher started the real game program and then closed, and Madeira ended the session with it. The line below keeps the session open while the game program runs. Apply it, then start the game again.",
-   "reason": "Proven per log: '[WineProc] the main process exited while N child process(es) it started still run (<game child>); the session ends with it'. That the game then runs is not device-tested.",
    "evidence": [
-    "daily/2026-12-20/a player log (216, iPhone18,1): '... still run (plutonium-launcher-win32.exe); the session ends with it'",
-    "daily/2026-12-20/logs/A-Simple-Life-with-My-Unobtrusive-Sister_auto-logs_766E88FC.txt (216, iPad17,1): Game.exe starts bin\\nw.exe and exits; '... still run (nw.exe)'",
-    "daily/2026-12-20/a player log (221): '... still run (services.exe dungeons-win64-shipping.exe)'",
-    "Pattern checked on all 249 Dec 20 daily-run logs: 8 hits (the 3 above, Game.exe of the same itch game, RobloxStudioInstaller, Saint Seiya Soldiers' Soul, fut12go x2); the 25 logs whose only children are services/rpcss/conhost/dockhost/steamservice are left out."
+    "6 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "dotnet-wb-patch-assert",
-   "fix": "daily-1220-lists (s&box list v2; config only)",
    "proof": "line",
    "when": [
     "crashed"
    ],
    "all": [
-    "0xf0f0f0f0f0f0f0f0 == \\*\\(UINT64\\*\\)patchLocation"
+    "0xf0f0f0f0f0f0f0f0 == \\*\\(UINT64\\*\\)patchLocation|\\*pLocation == 0xf0f0f0f0"
    ],
    "none": [
     "\\[game-cfg\\][^\\n]*DOTNET_EnableWriteXorExecute=0"
@@ -1047,14 +1079,39 @@ enum AutoTuneCore {
    ],
    "min_build": 0,
    "say": "The game's .NET runtime stopped on an internal check while it set itself up. The line below turns off the .NET mode that trips it. Apply it, then start the game again.",
-   "reason": "Proven wall: 'CLR: Assert failure ... 0xf0f0f0f0f0f0f0f0 == *(UINT64*)patchLocation. File: ...writebarriermanager.cpp:402', c0000602. Same file's other placeholder assert (rule dotnet-wxe-assert) went away with this line; for this assert the line is untested.",
    "evidence": [
-    "daily/2026-12-20/a player log (216, s&box): the assert after the installers pass. Pattern checked on all 249 Dec 20 logs: 1 hit (this one)."
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "olympus-dotnet-failfast",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "Olympus\\.Sharp\\.exe",
+    "code c0000602"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*DOTNET_EnableWriteXorExecute=0"
+   ],
+   "lines": [
+    {
+     "key": "env.DOTNET_EnableWriteXorExecute",
+     "value": "0",
+     "plain": "Turns off a .NET protection mode for its own generated code."
+    }
+   ],
+   "min_build": 0,
+   "say": "The .NET helper inside Olympus stopped on one of .NET's own checks as it started. The line below turns off the .NET mode that trips a check like it in other games. It has not been tested with Olympus.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "cpu-count-override-random-fail",
-   "fix": "cpu-count-random (config only until the build with it is out)",
    "proof": "line",
    "when": [
     "crashed",
@@ -1077,16 +1134,12 @@ enum AutoTuneCore {
    ],
    "min_build": 0,
    "say": "This game has its CPU cores reported set to a number below what the device really has, which makes Windows' random-number call fail, so Steam stops itself (the log has \"Fatal assert; application exiting\"). Open Game details for this game, set CPU cores reported back to Automatic, and start the game again. The line below also fixes it with the setting left as it is.",
-   "reason": "Proven in the source and in 4 Forza Horizon 5 player reports on 212 (fix cpu-count-random README): with a CPU count override below the host core count, RtlGenRandom's query is sized for the override but the host returns data for its own count (STATUS_INFO_LENGTH_MISMATCH), the call returns FALSE and Steam's tier0 asserts at platform.cpp line 1026. Any Steam game can hit it. Fix on by default in rev 2 (queued); the Automatic setting works now.",
    "evidence": [
-    "a player log, defadb52.txt, f8353dd0.txt (0.2.212 Forza Horizon 5 player reports): '\"cpuCount\" : 6' in the game entry and 'OutputDebugStringA: \"src\\\\tier0\\\\platform.cpp (1026) : Fatal assert; application exiting.\"'. The fourth report (cdc585f1) has no cpuCount line and is not matched."
-   ],
-   "say_waiting": "This game has its CPU cores reported set to a number below what the device really has, which makes Windows' random-number call fail, so Steam stops itself (the log has \"Fatal assert; application exiting\"). Open Game details for this game, set CPU cores reported back to Automatic, and start the game again; that works on your Madeira.",
-   "lead_when_held": true
+    "1 log proof(s) on file in the team's rule table"
+   ]
   },
   {
    "id": "servant-lake-unity-vmeta",
-   "fix": "ignore-volatile-metadata (existing per-game switch, [fex-vmeta], in every build since 184)",
    "proof": "line",
    "when": [
     "crashed",
@@ -1110,16 +1163,12 @@ enum AutoTuneCore {
    ],
    "min_build": 0,
    "say": "Servant of the Lake's Unity code runs with a loose memory order on Madeira, and its startup data gets scrambled: you see only the cursor, or it closes after a few seconds. Apply the line below, then start the game again. If it still shows only the cursor or closes, send a new report.",
-   "reason": "UnityPlayer.dll (16580 entries) and GameAssembly.dll (2562) carry PE volatile metadata, so FEX orders only the listed accesses and runs the rest relaxed. Every run on 215 and 221 fails early in IL2CPP code in a different way (RankException, IndexOutOfRangeException 'index + length > size' and 'outside the bounds', read of 0x11, execute of a heap address), then Unity's URP Blitter init throws every frame (cursor only). Different random failures in the same place fit relaxed ordering (precedent: CS2 tier0 CTSQueue, fixed by stripping metadata, our cs2-volatile-metadata). ignore-volatile-metadata = 1 clears the metadata so FEX's TSO covers the whole image. UNTESTED on this game.",
    "evidence": [
-    "a player log (221, iPad16,8, a player): line 12481 'D 100 Loaded volatile metadata for 71EF640000: 16580 entries' (UnityPlayer.dll at 71EF640000, line 12479), line 13879 'D 100 Loaded volatile metadata for 71E9660000: 2562 entries' (GameAssembly.dll, line 13878), line 1980/12399 'FEX: TSO config tso=true halfbar=true', line 17026 '[guest-log] #3 tid=0100 IndexOutOfRangeException: Index was outside the bounds of the array.', line 17045 '[guest-log] #4 tid=0100 Exception: Blitter is already initialized.'",
-    "a player log line 18038 'IndexOutOfRangeException: index + length > size' then line 18086 Blitter.",
-    "a player log c4ef1ac7/d4308b5d 'RankException: Only single dimension arrays are supported here.' then Blitter; 1226905c/5f2f6d26 'page fault on execute access to 0000007081d81280' from GameAssembly.dll+0x5bf49b; auto-crash 4bd122af 'read access to 0000000000000011 at address 00000071EA971FC9'."
+    "3 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "spaceengine-old-opengl-zink",
-   "fix": "wmgl-4-8-1",
    "proof": "fix",
    "when": [
     "crashed",
@@ -1139,15 +1188,12 @@ enum AutoTuneCore {
    ],
    "min_build": 0,
    "say": "SpaceEngine closed itself because Madeira's default OpenGL driver only offers OpenGL 4.1 and the game needs newer. The line below switches it to WineMetalGL (OpenGL 4.6). Apply it and start the game again.",
-   "reason": "The game's own log says its OpenGL version is too old on Zink (4.1 core).",
    "evidence": [
-    "a player log (216, iPad15,7): '[guest-log] #5 tid=00f8 [MT] CRITICAL ERROR: Old OpenGL version (4.1 (Core Profile) Mesa 25.0.7).' then a 'Critical error' box, exit 0.",
-    "Same player, same build, with env.MADEIRA_GL_BACKEND = wmgl (SpaceEngine.exe-2026-12-19_22-33-07.txt): 'wmgl: test context says A16 GPU (WineMetalGL) | 4.6.0 WineMetalGL Core Profile', game log 'Renderer: A16 GPU (WineMetalGL)', no Old OpenGL line, catalogs load."
+    "2 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "spaceengine-memory-trace",
-   "fix": "mem-breakdown",
    "proof": "line",
    "when": [
     "crashed",
@@ -1166,13 +1212,11 @@ enum AutoTuneCore {
     {
      "key": "swap-mb",
      "value": "8192",
-     "min_build": 0,
      "plain": "Lets Madeira move up to 8 GB of the game's memory into a file."
     },
     {
      "key": "swap-mode",
      "value": "2",
-     "min_build": 0,
      "plain": "Puts the game's whole memory blocks into that file, not only the large ones."
     },
     {
@@ -1183,15 +1227,105 @@ enum AutoTuneCore {
    ],
    "min_build": 223,
    "say": "SpaceEngine loads, then runs out of the iPad's memory before the first frame, so iOS closes Madeira. Nobody knows yet what fills that memory. The lines below keep the swap file on and add a recording of what uses the memory. Apply them, start SpaceEngine once, and send the new report with Get Help.",
-   "reason": "With WineMetalGL and swap on, SpaceEngine still reaches the ~4 GB iPad limit before a frame (221, Dec 20, 5 runs); the cause is unknown, the mem-breakdown trace (223+) records it.",
    "evidence": [
-    "a player log (221, iPad15,7, wmgl + swap-mb 8192): '[12:06:18.516] [INFO] [app] iOS memory warning #1: 3313 MB in use, 780 MB left before iOS ends Madeira | mem-split: donor 0/0 MB (0 guarded), swap file 1316 MB', fpMB 3786, log ends 12:06:19.",
-    "a player log '[16:06:33.649] ... iOS memory warning #1: 3384 MB in use, 711 MB left' (ram-reserve-mb 3072, BC_ASTC 255), peak 3941, no frames."
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "spaceengine-memory-limits",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "SpaceEngine",
+    "MADEIRA_GL_BACKEND=wmgl",
+    "MADEIRA_MEM_BREAKDOWN=1",
+    "iOS memory warning #\\d+: \\d+ MB in use, \\d+ MB left before iOS ends Madeira"
+   ],
+   "none": [
+    "WINEMETALGL_TRANSIENT_MB=64"
+   ],
+   "lines": [
+    {
+     "key": "env.WINEMETALGL_TRANSIENT_MB",
+     "value": "64",
+     "plain": "Lets the graphics driver hold less temporary memory for drawing."
+    },
+    {
+     "key": "env.WINEMETALGL_PREWARM",
+     "value": "0",
+     "plain": "Compiles shaders when they are first used instead of all at once."
+    },
+    {
+     "key": "env.WINEMETALGL_PREDICT_PIPELINES",
+     "value": "0",
+     "plain": "Stops the driver building graphics pipelines ahead of time."
+    },
+    {
+     "key": "env.MADEIRA_GUEST_LOG",
+     "value": "all",
+     "plain": "Copies SpaceEngine's own log into the report. Logging only."
+    },
+    {
+     "key": "env.MADEIRA_GUEST_LOG_LIMIT",
+     "value": "3000",
+     "plain": "How many lines of that log to copy. Logging only."
+    }
+   ],
+   "min_build": 231,
+   "say": "SpaceEngine runs out of the iPad's memory while it sets up its first view; graphics grow the most at that point. The steps make the game use less memory and the lines trim the graphics driver. This has not been tried on this game yet, so it may not be enough.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "spaceengine-limits-237",
+   "proof": "fix",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: SpaceEngine\\b",
+    "WINEMETALGL_TRANSIENT_MB ?= ?64",
+    "iOS memory warning #\\d+"
+   ],
+   "none": [
+    "\\[game-cfg-seed\\][^\\n]* set: "
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "SpaceEngine fills all the memory iOS gives it and then stops. Madeira has a memory limit for this game, but it never reached the game: it was written to the wrong settings folder. That is corrected for the build after 0.2.236. It has not been tested on a device yet. Your settings are fine as they are; there is nothing to change until then.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "hlsl-sampler-param-237",
+   "proof": "fix",
+   "when": [
+    "wrong",
+    "crashed"
+   ],
+   "all": [
+    "\\[hlsl-no-compatible\\]\\s+arg \\d+: sampler\\s*$",
+    "\\[hlsl-no-compatible\\]\\s+param \\d+: sampler(1D|2D|3D|CUBE)\\b"
+   ],
+   "none": [
+    "iOS memory warning #\\d+"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "Madeira refused some of this game's shaders, the small programs that draw its picture, so parts of the picture can be missing or wrong. The game writes them in a way that Windows accepts and Madeira did not. That is corrected for the build after 0.2.236. It has not been tested on a device yet. Your settings are fine; there is nothing to change until then.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "ffxiii-wr-strip-noexec",
-   "fix": "wr-strip-noexec (code fix in builds 219+, off unless the game's config turns it on)",
    "proof": "line",
    "when": [
     "crashed"
@@ -1199,7 +1333,7 @@ enum AutoTuneCore {
    "all": [
     "\\[heal-host-prot\\] ml-erE251 wr-strip [^\\n]*4K-page prot=3 host-page prot=7",
     "\\[wr-strip\\] mprotect\\([^)]*, 7\\) FAILED errno=13",
-    "^(?:Madeira build|Build): (?:Madeira(?: Nightly)? |v)(?:0\\.2\\.(?:219|2[2-9][0-9])\\b|0\\.3\\.\\d+ \\((?:219|2[2-9][0-9])\\))"
+    "^(?:Madeira build|Build): (?:Madeira(?: Nightly)? |v)(?:0\\.2\\.(?:219|2[2-9][0-9]|[3-9][0-9][0-9])\\b|0\\.[3-9]\\.\\d+ \\((?:219|2[2-9][0-9]|[3-9][0-9][0-9])\\))"
    ],
    "none": [
     "\\[game-cfg\\][^\\n]*MADEIRA_WR_STRIP_NOEXEC=1",
@@ -1214,16 +1348,12 @@ enum AutoTuneCore {
    ],
    "min_build": 219,
    "say": "The game stopped while loading one of its own files (bink2w32.dll) at start, because Madeira asked this device for memory with a permission it refuses. Apply the line below, then start the game again. It is a test fix, not yet proven on a device. If it still closes, send a new report.",
-   "say_waiting": "The game stopped while loading one of its own files (bink2w32.dll) at start, because Madeira asked this device for memory with a permission it refuses.",
-   "lead_when_held": true,
-   "reason": "The log lines show the failed request: heal-host-prot asks mprotect for 7 (read, write, execute) on a 16 KB host page whose region allows at most 3, iOS answers errno 13, and bink2w32.dll fails to initialize. env.MADEIRA_WR_STRIP_NOEXEC = 1 (fix wr-strip-noexec, in builds 219 and newer, in the public build 224 OFF unless the game's config sets it per builds/224 VERIFIED.md) retries once with read and write when the region's maximum has no execute. Not device-tested; the fix is NOT turned on by itself in any public build. (Dec 21, from the build thread's code read of 224, not yet seen in a log: with MADEIRA_GAME_FIXES_AUTO on, 224 may turn this switch on by itself for FFXIII and log '[game-fixes-auto] for this game ON: ... MADEIRA_WR_STRIP_NOEXEC=1'; then the rule stays quiet so the report goes to the team.)",
    "evidence": [
-    "a player log (216, iPhone19,4, ffxiiiimg.exe): '[heal-host-prot] ml-erE251 wr-strip addr=0x727b2e1000 4K-page prot=3 host-page prot=7', '[wr-strip] mprotect(0x727b2e0000, 7) FAILED errno=13 — falling to AV', 'loader_init \"bink2w32.dll\" failed to initialize, aborting'; a player log (221) has the same mprotect line."
+    "1 log proof(s) on file in the team's rule table"
    ]
   },
   {
    "id": "pacific-drive-dx12-black",
-   "fix": "pacific-drive-dx11 (config only, existing switch MADEIRA_CHILD_ARGS; the game's own -dx11 launch option)",
    "proof": "line",
    "when": [
     "crashed",
@@ -1247,32 +1377,5821 @@ enum AutoTuneCore {
    ],
    "min_build": 0,
    "say": "Pacific Drive started in its DirectX 12 mode, where players report a black screen. Players report it runs in DirectX 11 mode. The line below starts it in that mode, also when you start it from the Desktop entry. Apply it, then start the game again. If the screen stays black, send a new report.",
-   "reason": "Player report (llama, Discord #game-compatibility, Dec 21, 221, iPhone19,3): black screen unless -dx11, 20-25 fps with -dx11. llama's 221 log shows the DX12 run through madeira-d3d12 ('device created: madeira-d3d12') presenting frames, so the cause of the black screen is unproven. The line works through MADEIRA_CHILD_ARGS (ntdll, in 221) and is not device-tested in this form; the same -dx11 typed as Steam's launch option is what the player tested. Builds after 221 add it to Pacific Drive's recommended list (fix pacific-drive-dx11).",
    "evidence": [
-    "games/pacific-drive/a player log (221, iPhone19,3): PenDriverPro.exe starts 'PenDriverPro\\Binaries\\Win64\\PenDriverPro-Win64-Shipping.exe' with no -dx11; '[madeira-d3d12] device created: madeira-d3d12 M2 Dec 19 2026'; same lines in llama-221-iphone19-3-dx12_report_05E3AB65.txt. Discord post https://discord.com/channels/1547691914373898270/1584475862017904730."
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "bioshock-alloc-trace",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "Bioshock\\.exe\\+0x3f1721",
+    "access violation: read of 0x26689cb6"
+   ],
+   "none": [
+    "MADEIRA_VALLOC_LOG_ALL"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_VALLOC_LOG_ALL",
+     "value": "1",
+     "plain": "Logs every block of memory BioShock asks for, so the next report shows where the game expected its data to be."
+    },
+    {
+     "key": "env.MADEIRA_FREE_DELAY_MS",
+     "value": "0",
+     "plain": "Turns the earlier BioShock memory hold back off for this one test run."
+    }
+   ],
+   "min_build": 221,
+   "say": "BioShock got past its first crash with the earlier fix, then crashed at a second spot. Apply the lines below (they only add logging for one run), start the game once, and send the new report. After that, Undo them.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "rocket-league-windows-engine",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Rocket League",
+    "(?:## Wine Linux game log \\(|\\[obelisk-linux\\] play Sugar|\\[obelisk-hello\\])"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "Rocket League is running on the Wine Linux engine, and in every Wine Linux run of this game Madeira has on record the game never drew a picture. Madeira's other engine, Wine iOS (the Windows engine), has run Rocket League with a picture, so switch to it. On devices with 6 GB of memory it can still close for lack of memory, and the team is working on that. This report shows a Wine Linux run, so check the Engine setting first.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steam-launch-update-wait",
+   "proof": "line",
+   "when": [
+    "stuck",
+    "killed"
+   ],
+   "all": [
+    "\\[dock-report\\] launch-update-wait=(17|19|20)\\b"
+   ],
+   "none": [
+    "\\[dock-report\\] launch-update-ready=",
+    "\\[dock-report\\] launch-client-error=0\\b"
+   ],
+   "lines": [],
+   "min_build": 209,
+   "say": "Steam refused to start the game until it is updated, and nothing was downloading while Madeira waited. Update or repair the game from its page in Madeira, then start it again."
+  },
+  {
+   "id": "missing-xpsprint",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "(?:\\[dll-missing\\] rev=\\w+ #\\d+ L\"|Library )[Xx][Pp][Ss][Pp][Rr][Ii][Nn][Tt]\\.[Dd][Ll][Ll]\\b"
+   ],
+   "none": [
+    "\\[optin-dlls\\] xpsprint\\.dll -> "
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_OPTIN_DLLS",
+     "value": "xpsprint",
+     "plain": "Gives the game the Windows file it looked for (xpsprint.dll)."
+    }
+   ],
+   "min_build": 201,
+   "say": "The game needs a Windows file, xpsprint.dll, that Madeira has but does not hand out by itself, so it stopped before its window showed. The line below hands it out. Apply it, then start the game again. What the game does after that has not been tested.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "tekken7-gfesdk",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "TekkenGame-Win64-Shipping\\.exe (?:crashed: exception|ended itself with Windows error) 0x[cC]0000008"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "env.MADEIRA_THREAD_FAULT_ISOLATE",
+     "value": "GfeSDK.dll",
+     "plain": "Ends only the NVIDIA overlay part of the game when it fails, not the whole game."
+    }
+   ],
+   "min_build": 304,
+   "say": "A part of the game made for NVIDIA's GeForce Experience overlay (GfeSDK.dll) failed and took the whole game down. The line below ends only that part. It has not been tested on a device.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "eac-launcher-error-window",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "EACLauncherChildWnd' text=\"EAC Launcher Error Background Window|Easy Anti-Cheat failed to initialize"
+   ],
+   "none": [
+    "Game in this report: Rocket ?League"
+   ],
+   "not_for": [
+    "rocket league"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "This game starts through Easy Anti-Cheat, which Madeira can't run in this build: it showed its own error (\"Easy Anti-Cheat failed to initialize\") and the game closed. No setting fixes this.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "openssl-old-sha",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[fault_rip\\] cnt=\\d+ rip=0x3c "
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "env.OPENSSL_ia32cap",
+     "value": ":0",
+     "plain": "Makes the game's old security library skip a piece of code that is known to crash."
+    }
+   ],
+   "min_build": 0,
+   "say": "Older Unreal games carry a copy of OpenSSL with a known crash on newer processors, and this crash looks like it. The line below is Intel's own way around it. It is likely, not proven, and has not been tested on a device.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "unreal-mfplay-missing",
+   "proof": "line",
+   "when": [
+    "stuck",
+    "crashed"
+   ],
+   "all": [
+    "LogWmfMedia: Failed to load mfplay\\.dll|\\[dll-missing\\] rev=\\w+ #\\d+ L\"mfplay\\.dll\" status=c0000135"
+   ],
+   "none": [
+    "\\[optin-dlls\\] mfplay\\.dll -> "
+   ],
+   "not_for": [
+    "PUKEY"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_OPTIN_DLLS",
+     "value": "mfplay",
+     "plain": "Gives the game the Windows video player file it looked for."
+    },
+    {
+     "key": "env.MADEIRA_WG_64BIT",
+     "value": "1",
+     "plain": "Uses the 64-bit video decoder so the game's videos can play."
+    }
+   ],
+   "min_build": 221,
+   "say": "The game looked for a Windows video player file (mfplay.dll) that Madeira leaves out, so its intro videos and cutscenes can't play. The two lines below turn them on; they work in Minecraft Dungeons. This may not be what stopped the game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "xaudio2-7-missing",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "\\[dll-missing\\] rev=\\w+ #\\d+ L\"C:\\\\+windows\\\\+system32\\\\+xaudio2_7\\.dll\" status=c0000135",
+    "no class object \\{5a508685-a254-4fba-9b82-9a24b00306af\\} could be created"
+   ],
+   "none": [
+    "Symlinked \\d+ Microsoft XAudio2 2\\.7 DLLs"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_XAUDIO2_KEEP_BUILTIN",
+     "value": "1",
+     "plain": "Keeps the sound file (XAudio2 2.7) the game asks for."
+    }
+   ],
+   "min_build": 231,
+   "say": "The game asked for the sound system XAudio2 2.7 and Madeira did not have it in place, so the game has no sound and can crash. The line below keeps it in place.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steam-drm-needs-dock-53",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Steam starts: not used \\(this game starts directly",
+    "exit code 53\\b"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game closed because it is set to start on its own, and it needs Steam running to open (it quit with exit code 53). Start it through Madeira Dock instead.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "jit-pool-own-setting-too-small",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "JIT pool overridden to (?:2[5-9]\\d|[34]\\d\\d)MB via the game's settings",
+    "\\[jit-pool\\] EXHAUSTED|JIT pool ran out \\d+x"
+   ],
+   "lines": [
+    {
+     "key": "pool",
+     "value": "896",
+     "plain": "Gives this game Madeira's normal amount of code memory; its own setting had made it much smaller."
+    }
+   ],
+   "min_build": 0,
+   "say": "This game's own settings make the code memory much smaller than normal, and it ran out while starting. The line below puts the normal size back. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "ow2-shared-section",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "SHARES its section with another view",
+    "\\[jit-copy\\] ml634 #\\d+ PRE-REMAP 0x[0-9a-f]+\\+0x[0-9a-f]+: 0/\\d+ bytes nonzero",
+    "\"Overwatch_loader\\.dll\" failed to initialize"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_SHARED_SECTION_EXEC=1",
+    "\\[game-fixes-auto\\][^\\n]*MADEIRA_SHARED_SECTION_EXEC=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SHARED_SECTION_EXEC",
+     "value": "1",
+     "plain": "Keeps the memory the game's loader shares between two views of one file, so its translated code is not copied empty."
+    },
+    {
+     "key": "env.MADEIRA_NTDLL_DATA_SYNC_RANGE",
+     "value": "1",
+     "plain": "Keeps a Windows system memory range in step while the game starts."
+    },
+    {
+     "key": "env.MADEIRA_FAULT_GUARD_RATE",
+     "value": "1",
+     "plain": "Lets Madeira's crash guard handle repeated memory faults at start instead of stopping at the first."
+    },
+    {
+     "key": "env.FEX_MULTIBLOCK",
+     "value": "0",
+     "plain": "Translates the game's code one block at a time, which let Overwatch get through its start-up in more runs."
+    },
+    {
+     "key": "env.MADEIRA_X64_RWX_PLAIN",
+     "value": "1",
+     "plain": "Lets the game's code memory be plain read-write-execute memory, which got Overwatch to its first game code sooner."
+    }
+   ],
+   "min_build": 201,
+   "say": "The game's own loader stopped during start-up (\"failed to initialize\") right after Madeira copied a shared piece of its memory in empty. These five lines fix that first stop and let the game get further through its start-up. They only get it past the first crash: Overwatch has not reached gameplay on any build yet, so the next log may show a different stop. Apply the lines below, start the game again and send a new report if it stops.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d2r-shared-section",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "SHARES its section with another view",
+    "\\[jit-copy\\] ml634 #\\d+ PRE-REMAP 0x[0-9a-f]+\\+0x[0-9a-f]+: 0/\\d+ bytes nonzero",
+    "\"D2R_loader\\.dll\" failed to initialize"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_SHARED_SECTION_EXEC=1",
+    "\\[game-fixes-auto\\][^\\n]*MADEIRA_SHARED_SECTION_EXEC=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SHARED_SECTION_EXEC",
+     "value": "1",
+     "plain": "Keeps the memory the game's loader shares between two views of one file, so its translated code is not copied empty."
+    },
+    {
+     "key": "env.MADEIRA_NTDLL_DATA_SYNC_RANGE",
+     "value": "1",
+     "plain": "Keeps a Windows system memory range in step while the game starts."
+    },
+    {
+     "key": "env.MADEIRA_FAULT_GUARD_RATE",
+     "value": "1",
+     "plain": "Lets Madeira's crash guard handle repeated memory faults at start instead of stopping at the first."
+    }
+   ],
+   "min_build": 201,
+   "say": "The game's own loader stopped during start-up (\"failed to initialize\") right after Madeira copied a shared piece of its memory in empty. These three lines fix that first stop. This only gets the game past this first crash; Overwatch has not reached gameplay on any build yet, so the next log may show a different stop. Apply the lines below, start the game again and send a new report if it stops.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "unity-heap-blocks-no-room",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck",
+    "killed"
+   ],
+   "all": [
+    "\\[alloc-fail\\] ml814 #\\d+ status=c0000017 hint=0x0 size=0x1ffff000 type=0x2000",
+    "UnityPlayer\\.dll"
+   ],
+   "none": [
+    "-systemallocator",
+    "env\\.MADEIRA_UNITY_SYSTEM_ALLOCATOR ?= ?0"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_UNITY_SYSTEM_ALLOCATOR",
+     "value": "1",
+     "plain": "Starts this Unity game with Unity's own -systemallocator option, so it stops asking for 511 MB blocks of address space your device can't give it."
+    }
+   ],
+   "min_build": 233,
+   "say": "This Unity game asks for memory in 511 MB blocks, and the app has no room left for another one on your device, so the game stops while it starts. The line below makes Unity ask for smaller pieces. On a Steam game the line alone does nothing yet on this build, so also type -systemallocator in the game's Launch arguments (on the game's page). Apply it, then start the game again.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "unity-heaps-block-steam-library",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck",
+    "killed"
+   ],
+   "all": [
+    "\\[bigres\\] tid=[0-9a-f]+ #\\d+ size=0x1ffff000",
+    "\\[va-scan\\] FAILED [^\\n]*size=0x18[0-9a-f]{5} ",
+    "\\[dll-missing\\][^\\n]*steamclient64\\.dll\\\" status=c0000017",
+    "UnityPlayer\\.dll"
+   ],
+   "none": [
+    "-systemallocator",
+    "env\\.MADEIRA_UNITY_SYSTEM_ALLOCATOR ?= ?0",
+    "no JIT-pool copy for executable section"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_UNITY_SYSTEM_ALLOCATOR",
+     "value": "1",
+     "plain": "Starts this Unity game with Unity's own -systemallocator option, so it stops asking for 511 MB blocks of address space your device can't give it."
+    }
+   ],
+   "min_build": 233,
+   "say": "This Unity game fills the app's address space with its own memory blocks, so Steam's library can't load and the game starts without Steam. The line below makes Unity ask for smaller pieces. On a Steam game the line alone does nothing yet on this build, so also type -systemallocator in the game's Launch arguments (on the game's page). Apply it, then start the game again.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "graveyard-keeper-epic-window",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "(?:EOSBootstrapper|eosbootstrapper)\\.exe",
+    "(?:Graveyard Keeper|graveyard keeper)\\.exe",
+    "\\[child-desktop\\] [^\\n]*retry 0xc0000008 -> top_window=0|CreateWindow failed with error 5|still run \\([^)]*graveyard keeper\\.exe"
+   ],
+   "none": [
+    "MADEIRA_EPIC_PROGRAM"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_EPIC_PROGRAM",
+     "value": "Graveyard Keeper.exe",
+     "plain": "Starts the game itself instead of Epic's small starter program, so it can open its window."
+    }
+   ],
+   "min_build": 218,
+   "say": "Epic's small starter program opens Graveyard Keeper and then closes, and the game can't open its window that way. The line below starts the game itself. Apply it, then start the game again. If it stops later while loading, send a new report.",
+   "evidence": [
+    "3 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "gta-640x480-video-mode",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck",
+    "killed"
+   ],
+   "all": [
+    "\\[win-name\\][^\\n]*text=\"Cannot find 640x480 video mode\""
+   ],
+   "none": [
+    "\\[vmode\\] vmode-depths rev=\\d+"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_VMODE_DEPTHS",
+     "value": "1",
+     "plain": "Lists every screen size at 16-bit and 8-bit colour too, as Windows does, for old games that look for those modes."
+    }
+   ],
+   "min_build": 231,
+   "say": "The game showed its own error box, \"Cannot find 640x480 video mode\", and did not start. Madeira lists screen modes at 32-bit colour only; this line adds the 16-bit and 8-bit modes old games look for. It is new and not yet confirmed on this game, so send a new report if the box still shows.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "sdl-pad-generic",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[pad-auto\\] picked generic HID: [Ss][Dd][Ll][23]\\.[Dd][Ll][Ll] in the game folder",
+    "\\[touch-xinput\\] connected=1"
+   ],
+   "none": [
+    "^(?:Madeira build|Build): (?:Madeira(?: Nightly)? |v)(?:0\\.2\\.(?:23[1-9]|2[4-9][0-9]|[3-9][0-9][0-9])\\b|0\\.[3-9]\\.\\d+ \\((?:23[1-9]|2[4-9][0-9]|[3-9][0-9][0-9])\\))",
+    "\\[game-cfg\\][^\\n]*MADEIRA_PAD_MODE=",
+    "\\[game-cfg\\][^\\n]*SDL_JOYSTICK_RAWINPUT=0"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_PAD_MODE",
+     "value": "xinput",
+     "plain": "Gives this game an Xbox controller, which it can read."
+    },
+    {
+     "key": "env.SDL_JOYSTICK_RAWINPUT",
+     "value": "0",
+     "plain": "Stops the game's controller library from using its own raw reading, so the Xbox controller is the one it sees."
+    }
+   ],
+   "min_build": 0,
+   "say": "This game was given a controller type it can't read. These two lines give it an Xbox controller. Try them, then start the game again; they have not been tested on this game yet, so send a new report if the controls still do not work.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "beamng-webview-forgotten-code",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: BeamNG",
+    "Exception: Code: C0000005 Address: (7[0-9A-F]{9}) AV EXEC of \\1"
+   ],
+   "none": [
+    "MADEIRA_LAZY_PLACEHOLDERS ?= ?0(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_LAZY_PLACEHOLDERS",
+     "value": "0",
+     "plain": "Keeps the game's built-in web pages and its scripts in separate memory."
+    }
+   ],
+   "min_build": 0,
+   "say": "BeamNG.drive stopped because Madeira lost track of some of the game's own script code. In two full logs this came from the game's built-in web pages, which show its menus. The line below should keep the two apart. It has not been tested on a device for this game yet.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "sts2-iphone-opengl",
+   "proof": "fix",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Slay the Spire 2",
+    "Device: iPhone",
+    "\\[madeira-d3d12\\]"
+   ],
+   "none": [
+    "rendering-driver",
+    "MADEIRA_CHILD_ARGS="
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_CHILD_ARGS",
+     "value": "SlayTheSpire2.exe --rendering-driver opengl3",
+     "plain": "Starts the game with OpenGL graphics instead of Direct3D 12."
+    }
+   ],
+   "min_build": 209,
+   "say": "On an iPhone, Slay the Spire 2 used up memory or stopped soon after it started drawing with Direct3D 12. The same iPhone model played it with OpenGL graphics for up to 7 minutes at a time. The line below starts the game with OpenGL. On other iPhone models it has not been tried.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "sleeping-dogs-6gb",
+   "proof": "fix",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "Game in this report: Sleeping Dogs: Definitive Edition",
+    "Device: (?:iPhone1[1-5],\\d|iPad1[12],\\d|iPad13,(?:1|2|18|19),|iPad14,[12],|iPad15,[78],)",
+    "iOS memory warning #\\d+: \\d+ MB in use, \\d+ MB left before iOS ends Madeira"
+   ],
+   "none": [
+    "mipClampBC=[1-9]"
+   ],
+   "lines": [
+    {
+     "key": "swap-mb",
+     "value": "8192",
+     "plain": "Lets Madeira move up to 8 GB of the game's memory into a file."
+    },
+    {
+     "key": "swap-mode",
+     "value": "2",
+     "plain": "Puts the game's whole memory blocks into that file, not only the large ones."
+    },
+    {
+     "key": "dxmt",
+     "value": "d3d11.mipClampBC=1",
+     "plain": "Leaves out the largest size of the game's textures, so they take about a quarter of the memory. Slightly less sharp."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game used up the device's memory, so iOS closed Madeira. This device's graphics chip can't read the game's compressed textures, so Madeira unpacks them to 4 to 8 times their size. With the lines below, the same iPhone model played it for 11 minutes without being closed.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "old-gpu-compressed-textures",
+   "proof": "fix",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "Device: (?:iPhone1[1-5],\\d|iPad1[12],\\d|iPad13,(?:1|2|18|19),|iPad14,[12],|iPad15,[78],)",
+    "iOS memory warning #\\d+: \\d+ MB in use, \\d+ MB left before iOS ends Madeira",
+    "d3d11_buffer:CreateBuffer live="
+   ],
+   "none": [
+    "MADEIRA_DXMT_BC_ASTC=",
+    "mipClampBC=[1-9]",
+    "Game in this report: Sleeping Dogs",
+    "SpaceEngine",
+    "Game in this report: Rocket ?League",
+    "\\[game-end\\][^\\n]*Windows error 0xC0000005"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DXMT_BC_ASTC",
+     "value": "1",
+     "plain": "Keeps the game's compressed textures small on this device's graphics chip. Loading takes longer."
+    }
+   ],
+   "min_build": 232,
+   "say": "The game used up the device's memory, so iOS closed Madeira. This device's graphics chip can't read the compressed textures PC games use, so Madeira unpacks them to 4 to 8 times their size. The line below stores them in a small form the chip can read. In one long run of another game (Slime Rancher, iPhone 12 Pro Max) that made 933 MB out of 3734 MB. It has not been tried with this game, and loading takes longer.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "memory-kill-no-swap",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "iOS memory warning #\\d+: \\d+ MB in use, \\d+ MB left before iOS ends Madeira \\| mem-split: donor \\d+/\\d+ MB \\(\\d+ guarded\\), swap file 0 MB"
+   ],
+   "none": [
+    "Game in this report: Project Zomboid",
+    "SpaceEngine",
+    "game config \\d+ line\\(s\\): [^|]*\\bswap-mb\\b",
+    "\\[game-end\\][^\\n]*Windows error 0xC0000005"
+   ],
+   "lines": [
+    {
+     "key": "swap-mb",
+     "value": "8192",
+     "plain": "Lets Madeira move up to 8 GB of the game's memory into a file on the device's storage, so iOS doesn't close it."
+    },
+    {
+     "key": "swap-mode",
+     "value": "2",
+     "plain": "Puts the game's whole memory blocks into that file, not only the large ones."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game used up the device's memory, so iOS closed Madeira. Madeira's swap file was not in use. The two lines below let Madeira move part of the game's memory into a file. Apply them, then start the game again.",
+   "evidence": [
+    "3 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "memory-kill-swap-on-trace",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "iOS memory warning #\\d+: \\d+ MB in use, \\d+ MB left before iOS ends Madeira \\| mem-split: donor \\d+/\\d+ MB \\(\\d+ guarded\\), swap file [1-9]\\d* MB"
+   ],
+   "none": [
+    "\\[mem-bd\\]",
+    "MADEIRA_MEM_BREAKDOWN=1",
+    "SpaceEngine",
+    "\\[game-end\\][^\\n]*Windows error 0xC0000005"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_MEM_BREAKDOWN",
+     "value": "1",
+     "plain": "Records what is filling the memory (graphics or game data) in the log, so the next fix can target it. Logging only."
+    }
+   ],
+   "min_build": 229,
+   "say": "The game used up the device's memory even with Madeira's swap file on, so iOS closed Madeira. The log does not say yet what the rest of the memory is. The line below records it. Apply it, play until the game closes again, and send the new report with Get Help.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "small-phone-pool-512",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "iOS memory warning #\\d+: (?:1[5-9]\\d\\d|20\\d\\d) MB in use, [1-4]\\d\\d MB left before iOS ends Madeira \\| mem-split: donor \\d+/\\d+ MB \\(\\d+ guarded\\), swap file \\d+ MB, JIT pool (?:\\d\\d?|1\\d\\d|2[0-4]\\d)/8[4-9]\\d MB"
+   ],
+   "none": [
+    "\\[jit-pool\\] EXHAUSTED",
+    "JIT pool ran out \\d+x",
+    "MB used, ran out \\d+x",
+    "during: (?:Big Picture|Desktop|Steam)",
+    "JIT pool overridden to \\d+MB"
+   ],
+   "lines": [
+    {
+     "key": "pool",
+     "value": "512",
+     "plain": "Sets aside 512 MB for translated code instead of 896 MB. The whole amount counts against this phone's memory limit even when the game uses little of it."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game came close to this phone's memory limit, where iOS closes Madeira. Madeira had set aside about 896 MB for translated code and the game used under a third of it. The line below sets aside 512 MB instead, which leaves the game up to 384 MB more. Apply it, then start the game again.",
+   "evidence": [
+    "3 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "sod2-cef-arial-font",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "UnrealCEFSubProcess\\.exe",
+    "libcef\\.dll\\+0x2212d4f"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_ARIAL_FONT=1",
+    "MADEIRA_ARIAL_FONT ?= ?1",
+    "\\[fonts\\][^\\n]*\\b(?:[6-9]|\\d\\d) families"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_ARIAL_FONT",
+     "value": "1",
+     "plain": "Adds the Arial font files to Madeira's Windows fonts folder, which the game's sign-in window looks for."
+    }
+   ],
+   "min_build": 198,
+   "say": "The game's sign-in window crashed because it looks for the Arial font and Madeira's Windows folder has none. The line below adds it. Apply it, then start the game again. This fixes that crash only; it has not been confirmed on a device yet, and it does not get past Microsoft's \"are you a robot\" check, so the sign-in may still not finish.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "mcd2-cef-pools-refused",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Dungeons-Win64-Shipping\\.exe",
+    "\\[jumbo#\\d+\\][^\\n]*size=0x(?:800000000|bffff0000) [^\\n]*st=0xc00000(?:17|18)",
+    "Exception: Code: 80000003 Address: [0-9A-Fa-f]+"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_SC_PA_POOLS=2",
+    "\\[sc-cef\\] layout 2"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SC_PA_POOLS",
+     "value": "2",
+     "plain": "Gives the game's built-in browser a smaller layout for its big memory pools, so they fit in the address space this device has."
+    },
+    {
+     "key": "env.MADEIRA_CEF_PA_EXES",
+     "value": "Dungeons-Win64-Shipping.exe",
+     "plain": "Tells Madeira that this program is the one running the game's built-in browser."
+    }
+   ],
+   "min_build": 229,
+   "say": "The game's built-in browser asked for several 32 GB memory blocks, got none, and stopped itself. These two lines give it a smaller layout. Try them, then start the game again and send the new report with Get Help. They have not been tested on a device yet, so this may not be the only problem.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "pool-child-reserve-refused",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[pool-child-reserve\\] 0x[0-9a-f]+ bytes not bumped: only the child-boot reserve is left",
+    "\\[jit-pool\\] EXHAUSTED \\(image",
+    "Kimetsu|Hinokami|Dawn of Defiance|Dawn-of-Defiance|DawnOfDefiance"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_POOL_CHILD_RESERVE=0",
+    "\\[pool-reserve-lend\\]"
+   ],
+   "not_for": [
+    "state of decay",
+    "halo",
+    "poppy"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_POOL_CHILD_RESERVE",
+     "value": "0",
+     "plain": "Lets the game's own files use the last few MB of translated-code memory that are normally kept back for helper programs."
+    }
+   ],
+   "min_build": 215,
+   "say": "Madeira refused to load some of the game's own files because the last 8 MB of translated-code memory is kept back for helper programs, and the files still fitted. The line below stops keeping that back. Try it, then start the game again. It removes this refusal; it is not confirmed that the game then runs.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "pragmata-null-lookup",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "PRAGMATA\\.exe",
+    "Address: 144FD3863|unimplemented: ID3D12PipelineState::GetCachedBlob"
+   ],
+   "none": [
+    "d3d12-binding-tier=3"
+   ],
+   "lines": [
+    {
+     "key": "d3d12-pso-cached-blob",
+     "value": "1",
+     "plain": "Answers a graphics question the game asks while preparing its shaders."
+    },
+    {
+     "key": "d3d12-binding-tier",
+     "value": "3",
+     "plain": "Reports the graphics features this kind of game expects."
+    },
+    {
+     "key": "d3d12-fl-12-1",
+     "value": "1",
+     "plain": "Reports the graphics level this kind of game expects."
+    },
+    {
+     "key": "d3d12-tile-based",
+     "value": "0",
+     "plain": "Describes the graphics chip the way a PC card is described."
+    },
+    {
+     "key": "d3d12-tiled-resources",
+     "value": "1",
+     "plain": "Reports support for a texture feature the game looks for."
+    },
+    {
+     "key": "d3d12-typed-uav-load",
+     "value": "1",
+     "plain": "Reports support for a texture-reading feature the game looks for."
+    }
+   ],
+   "min_build": 215,
+   "say": "PRAGMATA stopped by itself while setting up its graphics. The lines below fixed the same crash in Resident Evil Requiem, which uses the same engine; they are not yet tried on PRAGMATA. Apply them, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "nwjs-chromium-lean",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "--type=(?:cra|gpu|ren|uti)|nw\\.dll",
+    "\\[jit-pool\\] EXHAUSTED"
+   ],
+   "none": [
+    "MADEIRA_CHROMIUM_LEAN=1",
+    "steamwebhelper",
+    "EpicWebHelper",
+    "Battle\\.net\\.exe"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_CHROMIUM_LEAN",
+     "value": "1",
+     "plain": "Starts this game with fewer helper programs, so they don't fill translated-code memory."
+    },
+    {
+     "key": "env.MADEIRA_X64_IMAGE_NOCOPY",
+     "value": "1",
+     "plain": "Runs the game's large files in place instead of copying them into translated-code memory."
+    },
+    {
+     "key": "pool-split",
+     "value": "1",
+     "plain": "Lets translated-code memory use the space on both sides of the main thread's stack."
+    }
+   ],
+   "min_build": 232,
+   "say": "This game is built on a web browser that starts many helper programs, and together they filled Madeira's translated-code memory. Apply the fix below, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "fixed-base-address-taken",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "failed to create main module[^\\n]*status c0000018",
+    "ml1034: could NOT reserve the executable window|\\[exe-window\\] could NOT widen the window|\\[win-occupants\\] at image load: 0x14[0-9a-f]{7}\\+"
+   ],
+   "not_for": [
+    "civilization",
+    "persona 4",
+    "lego"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "This game can load at only one place in memory, and that place was taken this time. Closing Madeira and opening it again usually frees it, so try the steps below."
+  },
+  {
+   "id": "alert-lost-wakeup-32bit",
+   "proof": "line",
+   "when": [
+    "stuck",
+    "killed",
+    "crashed"
+   ],
+   "all": [
+    "\\[waiters\\]  tid=[0-9a-f]+ addr=0x[0-9a-f]*[26ae] age=(?:[3-9][0-9]|[0-9]{3,})s INF w0=0000000[1-9a-f]",
+    "game presents \\+0 \\(STALLED"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_ALERT_RECHECK_MS=",
+    "\\[woa-lost\\]"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_ALERT_RECHECK_MS",
+     "value": "200",
+     "plain": "Makes a waiting game thread look again every fifth of a second, so a missed wake-up becomes a short pause instead of a freeze."
+    }
+   ],
+   "min_build": 221,
+   "say": "The picture stopped because one of the game's threads is waiting for a signal that never arrived. The line below makes it check again every fifth of a second. Try it, then start the game again. It has not been tested on this game yet, so send a new report if it still freezes.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "pool-short-topup",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Dome Keeper|Dome-Keeper|Dawn of Defiance|Dawn-of-Defiance|DawnOfDefiance",
+    "\\[pool-split\\] ml1036 pair placed: [^\\n]*?[ ,](?:[1-7][0-9][0-9]|[1-9][0-9]?)MB in all",
+    "\\[jit-pool\\] EXHAUSTED \\(image [^)]*\\): want=0x[0-9a-f]{1,7}\\b"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*\\bpool-mid=",
+    "\\[game-cfg\\][^\\n]*\\bpool-low="
+   ],
+   "lines": [
+    {
+     "key": "pool-mid",
+     "value": "1",
+     "plain": "Lets Madeira use the free memory between its two code-memory regions, which the game's small files were refused for lack of."
+    },
+    {
+     "key": "pool-low",
+     "value": "1",
+     "plain": "Lets Madeira use free memory below the program for a bigger code-memory pool."
+    }
+   ],
+   "min_build": 221,
+   "say": "Madeira's translated-code memory for this game came out smaller than usual and ran out while the game was loading its own files. The two lines below let it use free memory it had left over. Try them, then start the game again. They have not been tested on a device, so send a new report if it still stops.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "child-ec-ntdll-fd",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "\\[child-ntdll\\] EC ranges marked for copy",
+    "\\[child-end\\] falloutnvlauncher\\.exe status=0xc00000fd lived=0\\.[0-9]+s"
+   ],
+   "none": [
+    "MADEIRA_EC_WOW_NTDLL=1",
+    "MADEIRA_EPIC_PROGRAM="
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_EC_WOW_NTDLL",
+     "value": "1",
+     "plain": "Lets the game's 32-bit helper program start; it stopped at once."
+    }
+   ],
+   "min_build": 232,
+   "say": "The game's small 32-bit launcher program stopped the moment it started (status 0xC00000FD). The line below lets it start. Try it, then start the game again. It is not tested on a device yet, so this may not be the only problem.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "fnv-epic-launcher-skip",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "Epic Games\\\\FalloutNewVegas",
+    "\\[child-ntdll\\] EC ranges marked for copy",
+    "\\[child-end\\] falloutnvlauncher\\.exe status=0xc00000fd"
+   ],
+   "none": [
+    "MADEIRA_EPIC_PROGRAM="
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_EPIC_PROGRAM",
+     "value": "FalloutNV.exe",
+     "plain": "Starts the game itself instead of its launcher program, which stops at once."
+    }
+   ],
+   "min_build": 218,
+   "say": "The launcher that comes with this Epic copy of Fallout: New Vegas stops the moment it starts, so the game never opens. The line below starts the game itself and skips the launcher. Try it, then start the game again. It is not tested on a device yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steam-api-direct-no-dock",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[steam-start\\] app=[0-9]+ direct",
+    "\\[S_API FAIL\\] SteamAPI_Init\\(\\) failed; (?:create pipe failed|unable to locate a running instance)"
+   ],
+   "none": [
+    "\\[steam-start\\] app=[0-9]+ dock"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game was started on its own, without Steam running, so it could not reach Steam (SteamAPI_Init failed). Starting it through Madeira Dock runs Steam for it."
+  },
+  {
+   "id": "steam-needs-nov-client",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "^(?!\\[guest-log\\])[^\\n]*No SteamUtils011",
+    "session-client-adapter=202601"
+   ],
+   "none": [
+    "session-client-adapter=202611"
+   ],
+   "lines": [],
+   "min_build": 229,
+   "say": "The game needs a newer Steam client than the one Madeira Dock is using (\"No SteamUtils011\"). The steps below switch to the newer one. This gets past that Steam error; it is not a confirmed fix for the game, which may stop at something else next."
+  },
+  {
+   "id": "drg-dbghelp-loop",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "Game in this report: Deep Rock Galactic",
+    "unimplemented function dbghelp\\.dll\\.MiniDumpWriteDump"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*\\bdbgcore=",
+    "\\[WineProc\\] dbgcore = stub"
+   ],
+   "lines": [
+    {
+     "key": "dbgcore",
+     "value": "stub",
+     "plain": "Gives the game a stand-in for the crash-report library it asks for, so a graphics-driver check no longer loops until the game stops."
+    }
+   ],
+   "min_build": 209,
+   "say": "Deep Rock Galactic stopped (code 0xC00000FD) after its graphics add-on asked for a crash-report library that Madeira does not have, about two thousand times. The line below gives it a stand-in. Try it, then start the game again. It has not been tested on a device yet, so send a new report if it still stops.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "drg-small-phone-memory",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "Game in this report: Deep Rock Galactic",
+    "iOS memory warning #[0-9]+: [0-9]+ MB in use, [0-9]+ MB left before iOS ends Madeira",
+    "^Device: [^\\n]*, [0-9]{4} MB RAM"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*\\bswap-mb=",
+    "\\[game-cfg\\][^\\n]*\\bvram-mb="
+   ],
+   "lines": [
+    {
+     "key": "pool",
+     "value": "640",
+     "plain": "Sets aside 640 MB for translated code instead of 896 MB; this game used under half of it."
+    },
+    {
+     "key": "swap-mb",
+     "value": "8192",
+     "plain": "Lets Madeira move up to 8 GB of the game's memory into a file on the device's storage."
+    },
+    {
+     "key": "swap-mode",
+     "value": "2",
+     "plain": "Puts the game's whole memory blocks into that file."
+    },
+    {
+     "key": "swap-images",
+     "value": "1",
+     "plain": "Also puts the game's own program files into that file."
+    },
+    {
+     "key": "vram-mb",
+     "value": "768",
+     "plain": "Tells the game this device has 768 MB of video memory, so it asks for less."
+    },
+    {
+     "key": "env.MADEIRA_SWAP_MIN_KB",
+     "value": "64",
+     "plain": "Lets the file take small 64 KB blocks, which this game uses a lot of."
+    }
+   ],
+   "min_build": 209,
+   "say": "Deep Rock Galactic reached this device's memory limit, where iOS closes Madeira. The lines below make the game ask for less memory and let Madeira move more of it into a file. Apply them, then start the game again. A 6 GB iPhone ran 9.5 minutes with settings close to these; the exact set has not run on a device, so send a new report if it still closes.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "jit-debugger-rx-failed",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "Debugger failed to allocate RX memory \\(attempt 0\\)"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "Madeira could not get its code memory from the debugger, because the app that switched on JIT stopped answering. This usually happens when Play is pressed more than 30 seconds after JIT was switched on from outside Madeira."
+  },
+  {
+   "id": "re4-vkd3d-sparse",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Resident Evil 4",
+    "Failed to get VA for sparse resource",
+    "madeira\\.cfg:[^\\n]*\\bd3d12=vkd3d"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "Direct3D 12 is set to vkd3d-proton, and the game's memory request for it failed (\"Failed to get VA for sparse resource\"). Madeira's own Direct3D 12 is the default for this game. It is not proven that this fixes it."
+  },
+  {
+   "id": "starsector-screen-dc",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "Couldn't get screen DC!"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_CHILD_DESKTOP_CLASS=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_CHILD_DESKTOP_CLASS",
+     "value": "1",
+     "plain": "Gives the game's helper program the same desktop window classes the main program has, so it can open its window."
+    }
+   ],
+   "min_build": 231,
+   "say": "The game's Java program could not get a screen to draw on (\"Couldn't get screen DC\"). The line below gives its helper program a desktop window. Try it, then start the game again. It has not been tested on a device yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "dxvk-no-adapters-d3d11",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "DXVK: No adapters found",
+    "Failed to initialize DXVK",
+    "d3d11 ?= ?dxvk"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 231,
+   "say": "Direct3D 10/11 is set to \"DXVK on Vulkan (experimental)\". In this run DXVK found no graphics adapter (\"DXVK: No adapters found\") and the game stopped within seconds. Setting it back to DXMT, the default, avoids DXVK."
+  },
+  {
+   "id": "darksiders2-d3dcompiler-47",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "Game in this report: Darksiders II(?! *I)",
+    "(?:Unhandled page fault on read access to 0+ at address|page fault on read access to 0+ at address) 0*1401EB937"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "env.MADEIRA_D3DCOMPILER_47",
+     "value": "1",
+     "plain": "Use Microsoft's own shader compiler file instead of Wine's"
+    }
+   ],
+   "min_build": 229,
+   "say": "Darksiders II stopped about 30 seconds in with the same crash address each time. This line is a likely fix, not a proven one: it makes the game use Microsoft's shader compiler file instead of Wine's, which is what fixed a similar Darksiders II crash in Wine. It needs a Microsoft copy of that file on the device, and Madeira's log will say if it found none.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "rimworld-vulkan-moltenvk",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "RimWorld \\(Steam 294100\\)",
+    "Unable to find an entry point named 'vkGetInstanceProcAddr'"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "vulkan",
+     "value": "moltenvk",
+     "plain": "Use MoltenVK for Vulkan"
+    }
+   ],
+   "min_build": 231,
+   "say": "RimWorld stopped because the game looked for a Vulkan function (vkGetInstanceProcAddr) and could not find it. Setting Vulkan to MoltenVK is something to try; it has not been shown to get RimWorld running yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "bo3-loading-crash",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "Black Ops III|blackops3\\.exe",
+    "(?<![1-9A-Fa-f])1412[Cc][Bb]969(?![0-9A-Fa-f])|(?<![1-9A-Fa-f])142[Bb][Cc]4829(?![0-9A-Fa-f])"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 231,
+   "say": "Black Ops III crashed while loading its game data. The cause is not known yet. Damaged game files are one possibility, so repairing them is worth a try."
+  },
+  {
+   "id": "eac-cannot-start",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Failed to initialize Wine helper buffer|exit_process\\(60105\\)|raw_status=0xeac9|exit_code=0xeac9"
+   ],
+   "none": [
+    "Game in this report: Rocket League",
+    "RocketLeague(?:_EAC)?\\.exe"
+   ],
+   "not_for": [
+    "rocket league"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "This game starts through Easy Anti-Cheat, which Madeira can't run in this build, so the game can't start. No setting fixes this. Other ways to start some of these games are being tried, but nothing is promised and none has been tested on a device yet."
+  },
+  {
+   "id": "big-exe-pool-copy",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[jit-pool\\] EXHAUSTED \\(image 0x[0-9a-f]+\\+0x[0-9a-f]+\\): want=0x(?:[89a-f][0-9a-f]{6}|[1-9a-f][0-9a-f]{7})\\b"
+   ],
+   "none": [
+    "\\[game-cfg\\] env[^\\n]*MADEIRA_X64_IMAGE_NOCOPY=1",
+    "(?:[sS][tT][eE][aA][mM][rR][iI][pP]|unpackgames|RE\\.Requiem\\.Deluxe)"
+   ],
+   "not_for": [
+    "black ops"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_X64_IMAGE_NOCOPY",
+     "value": "1",
+     "plain": "Runs the game's large program file in place instead of copying it into translated-code memory."
+    },
+    {
+     "key": "pool-split",
+     "value": "1",
+     "plain": "Lets translated-code memory use the space on both sides of the main thread's stack."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game's program file is very large, and Madeira ran out of room while making its working copy of it. The two lines below run the file in place instead. Apply them, close Madeira fully (swipe it away), open it again, then start the game.",
+   "evidence": [
+    "3 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "big-exe-pool-copy-reopen",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[jit-pool\\] EXHAUSTED \\(image 0x[0-9a-f]+\\+0x[0-9a-f]+\\): want=0x(?:[89a-f][0-9a-f]{6}|[1-9a-f][0-9a-f]{7})\\b",
+    "^env\\.MADEIRA_X64_IMAGE_NOCOPY = 1\\s*$",
+    "^pool-split = 1\\s*$"
+   ],
+   "none": [
+    "\\[game-cfg\\] env[^\\n]*MADEIRA_X64_IMAGE_NOCOPY=1",
+    "(?:[sS][tT][eE][aA][mM][rR][iI][pP]|unpackgames|RE\\.Requiem\\.Deluxe)"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game's program file is very large, and Madeira ran out of room while making its working copy of it. The settings that avoid that copy are in this game's config now, but this run started without them. They work only after Madeira is closed and opened again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "godot-opengl-launch-argument",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Unable to initialize Vulkan video driver|Buckshot Roulette\\.exe[\\s\\S]*\\[wild-exec\\][^\\n]*target=0000000000000000|\\[wild-exec\\][^\\n]*target=0000000000000000[\\s\\S]*Buckshot Roulette\\.exe"
+   ],
+   "none": [
+    "--rendering-driver\\s+opengl3|\\\"arguments\\\" : \\\"[^\\\"\\n]*opengl3"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game stopped because it asked for Vulkan, which is off in Madeira. It can draw with OpenGL instead when it is started with the launch argument below. Two players got Buckshot Roulette running this way.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "vulkan-off-null-call",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "^([0-9a-f]{4}):err:module:load_dll \\[dll-missing\\][^\\n]*L\\\"winevulkan\\.dll\\\" status=c0000135[\\s\\S]{0,20000}?^\\1:err:seh:ios_wild_exec_probe \\[wild-exec\\][^\\n]*target=0000000000000000"
+   ],
+   "none": [
+    "rev=vulkan-off-icd-1",
+    "Buckshot Roulette\\.exe"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_VULKAN_OFF_ICD",
+     "value": "1",
+     "plain": "Tells the game there is no Vulkan driver instead of leaving it to call a function that isn't there."
+    }
+   ],
+   "min_build": 231,
+   "say": "The game looked for Vulkan, which is off in Madeira, and stopped when it called a function that was not there. The line below gives it a proper \"no Vulkan here\" answer, so it can pick another way to draw. It has not been tested on a device yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "ace-attorney-gameassembly-hook",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "L\\\"GameAssembly\\.dll\\\" status=c0000135",
+    "(?:GK12|gk12)\\.exe"
+   ],
+   "none": [
+    "MADEIRA_X64_HOOK_MIRROR=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_X64_HOOK_MIRROR",
+     "value": "1",
+     "plain": "Lets the game's program hand Madeira the main file it keeps packed inside itself."
+    }
+   ],
+   "min_build": 232,
+   "say": "The game keeps its main file (GameAssembly.dll) packed inside its own program, and Madeira could not see it there, so the game stopped at start. The line below is made for this. It has not been tested on a device yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "unity-pause-holds-lock",
+   "proof": "line",
+   "when": [
+    "stuck"
+   ],
+   "all": [
+    "tid=([0-9a-f]+) HOLDS fexlock[^\\n]*susp=1 [\\s\\S]*tid=\\1 HOLDS fexlock[^\\n]*susp=1 "
+   ],
+   "none": [
+    "MADEIRA_SUSPEND_LOCK_SAFE=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SUSPEND_LOCK_SAFE",
+     "value": "1",
+     "plain": "Keeps the game's memory cleanup from pausing a thread while it holds a lock every other thread needs."
+    }
+   ],
+   "min_build": 233,
+   "say": "The game froze when its own memory cleanup paused a thread that was holding a lock the other threads were waiting for. The line below is made for this freeze. It has not been tested on a device yet.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "wow64-services-missing",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "failed to start L\\\"C:\\\\\\\\+windows\\\\\\\\+syswow64\\\\\\\\+services\\.exe\\\": c0000135"
+   ],
+   "none": [
+    "MADEIRA_SCM_WOW64_NATIVE=1",
+    "(?:[sS][tT][eE][aA][mM][rR][iI][pP])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SCM_WOW64_NATIVE",
+     "value": "1",
+     "plain": "Lets a 32-bit game start Windows' service manager."
+    }
+   ],
+   "min_build": 221,
+   "say": "This 32-bit game tried to start Windows' service manager and Madeira looked for it in the wrong folder. The line below starts the right one. This may not be the only thing that stopped the game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "henry-stickmin-air-code",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "HenryStickmin\\.exe",
+    "exception 0xc0000005 at 0x0*267b[0-9a-f]{3}\\b"
+   ],
+   "none": [
+    "MADEIRA_WOW_RWX_PLAIN=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_WOW_RWX_PLAIN",
+     "value": "1",
+     "plain": "Keeps the code this game writes while it runs in one plain place, so it isn't lost when the game adds more."
+    }
+   ],
+   "min_build": 231,
+   "say": "The game stopped inside code it writes for itself while it runs (Adobe AIR). The line below keeps that code in place. A player got the game to start with it.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "self-hook-refused",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Error at hooking API|(?:Steep|Watch_Dogs|Trackmania)\\.exe ended itself with Windows error 0xDEADC0DE"
+   ],
+   "none": [
+    "MADEIRA_SELF_WRITE=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SELF_WRITE",
+     "value": "1",
+     "plain": "Lets the game change its own copy of a Windows file, as it does on a PC."
+    },
+    {
+     "key": "env.MADEIRA_X64_HOOK_ZONE",
+     "value": "1",
+     "plain": "Keeps a free spot in memory next to that file for the game's change."
+    }
+   ],
+   "min_build": 231,
+   "say": "The game stopped itself with its own error 0xDEADC0DE (\"Error at hooking API\"): it could not change its own copy of a Windows file, which works on a PC. The two lines below allow it. They have not been tested on a device yet.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "gta3-x87-precision",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "gta3\\.exe",
+    "[aA]t address:? +0042[aA]703"
+   ],
+   "none": [
+    "FEX_X87REDUCEDPRECISION=0"
+   ],
+   "lines": [
+    {
+     "key": "env.FEX_X87REDUCEDPRECISION",
+     "value": "0",
+     "plain": "Uses exact x87 maths instead of the faster, less exact kind."
+    }
+   ],
+   "min_build": 0,
+   "say": "Grand Theft Auto III stopped at the same spot as in other players' reports. One player got it running with the line below, which makes the game's older style of maths exact. We have not tested it ourselves.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "persona5-avx-off",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "P5R\\.exe|p5r\\.exe",
+    "EXHAUSTED \\(image 0x140000000\\+0x18133000\\)|(?:entry block: |addr=0*)1405CD556"
+   ],
+   "none": [
+    "MADEIRA_FEX_AVX=[12]",
+    "\"avx\" : true",
+    "(?:[sS][tT][eE][aA][mM][rR][iI][pP]|unpackgames)"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEX_AVX",
+     "value": "1",
+     "plain": "Turns on AVX and AVX2, newer processor instructions, for this game."
+    }
+   ],
+   "min_build": 0,
+   "say": "With AVX off, Persona 5 Royal stops a few seconds after it starts. The line below turns AVX on for this game. It has not been tested on a device as a line yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "persona5-dead-thread-buffers",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "P5R\\.exe|p5r\\.exe",
+    "EXEC ALLOC FAILED even at 0x100000 - JIT pool exhausted"
+   ],
+   "none": [
+    "MADEIRA_FEX_DEAD_THREAD_FREE=1",
+    "(?:[sS][tT][eE][aA][mM][rR][iI][pP]|unpackgames)"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEX_DEAD_THREAD_FREE",
+     "value": "1",
+     "plain": "Gives back the translated-code memory of threads the game has ended."
+    }
+   ],
+   "min_build": 232,
+   "say": "Persona 5 Royal ran out of translated-code memory because threads it had ended kept theirs. The line below gives that memory back. It has not been tested on this game yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "jurassic-world-evolution-2-tiled",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "No suitable 3D graphics adapter is available[^\\n]*D3D12_TILED_RESOURCES_TIER: NOT_SUPP|\\[game-end\\][^\\n]*it closed by itself; exit code (?:1|1040045) \\(jwe2\\.exe"
+   ],
+   "none": [
+    "d3d12-tiled-resources=1",
+    "(?:[sS][tT][eE][aA][mM][rR][iI][pP]|unpackgames)"
+   ],
+   "lines": [
+    {
+     "key": "d3d12-tiled-resources",
+     "value": "1",
+     "plain": "Reports support for a texture feature the game asks for, and backs it with full memory."
+    },
+    {
+     "key": "pool-split",
+     "value": "1",
+     "plain": "Lets translated-code memory use the space on both sides of the main thread's stack."
+    },
+    {
+     "key": "env.MADEIRA_X64_IMAGE_NOCOPY",
+     "value": "1",
+     "plain": "Runs the game's large program file in place instead of copying it into translated-code memory."
+    }
+   ],
+   "min_build": 0,
+   "say": "Jurassic World Evolution 2 closed itself after its graphics check: it asks for a texture feature Madeira leaves off. The lines below turn it on. They have not been tested on a device yet. Apply them, close Madeira fully (swipe it away), open it again, then start the game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d12-reserved-resource",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "unimplemented: ID3D12Device\\d*::CreateReservedResource"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*d3d12-tiled-resources=1"
+   ],
+   "lines": [
+    {
+     "key": "d3d12-tiled-resources",
+     "value": "1",
+     "plain": "Turns on the kind of texture memory this game asked for."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game asked Direct3D 12 for a kind of texture memory (reserved resources) that Madeira leaves off unless a game needs it, and stopped with \"Fatal D3D error\". The line below turns it on. One player's Resident Evil 4 got past this stop with it and met a later crash, so it may not be the only problem.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "dead-space-cached-blob",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Dead Space",
+    "unimplemented: ID3D12PipelineState::GetCachedBlob"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*d3d12-pso-cached-blob=1"
+   ],
+   "lines": [
+    {
+     "key": "d3d12-pso-cached-blob",
+     "value": "1",
+     "plain": "Answers the game's request for a saved pipeline, so its error box does not come up."
+    }
+   ],
+   "min_build": 0,
+   "say": "Dead Space asked for a saved copy of a graphics pipeline, Madeira answered \"Not implemented\", and the game stopped at its own DirectX Error box. The line below makes that request succeed. A black screen can still follow; that second problem has no fix yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d12-register-spaces",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "a resource declaration this build does not map \\(sm5/dxbc backend"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*dxbc-register-spaces=1"
+   ],
+   "lines": [
+    {
+     "key": "dxbc-register-spaces",
+     "value": "1",
+     "plain": "Reads shaders that keep their data in numbered register spaces."
+    }
+   ],
+   "min_build": 209,
+   "say": "Madeira's Direct3D 12 could not read how two of the game's shaders name their data, so the game had nothing to draw with and stopped. The line below turns on that way of naming. A player got Dirt Town running with it.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "yakuza-kiwami2-bgra4",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "[Yy]akuza[Kk]iwami2_[Rr]\\.exe",
+    "\\[crash-report\\] rax=0000000080004001",
+    "0d101073"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "env.MADEIRA_D3D12_BGRA4",
+     "value": "1",
+     "plain": "Allows textures in the 16-bit B4G4R4A4 colour format."
+    }
+   ],
+   "min_build": 234,
+   "say": "The game stopped right after Madeira answered \"not implemented\" to it. The numbers left at the crash point to a texture in a 16-bit colour format that Madeira can use only with the line below, new in build 234. It is something to try; it was made for Judgment, from the same studio. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "fft-ivalice-256gb-reserve",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "size=0x4003ffffff type=0x2000[^\\n]*(?:st=0x|status=0x?)?c0000017|status=c0000017 hint=0x0 size=0x4003ffffff"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*fft-arena-patch=1"
+   ],
+   "lines": [
+    {
+     "key": "oversize-reserve",
+     "value": "1",
+     "plain": "Answers a request for far too many memory addresses with a smaller block."
+    },
+    {
+     "key": "fft-arena-patch",
+     "value": "1",
+     "plain": "Makes the game's own memory area fit that smaller block."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game asks Windows for one 256 GB block of memory addresses when it starts. iOS can't give that much, so the game closed itself. The two lines below give it a smaller block and tell the game so. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "chromium-room-sudoku-mansion",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Sudoku Mansion",
+    "\\[brp-contain\\] likely cause: \\d+ large|\\[jumbo#\\d+\\][^\\n]*size=0x(?:800000000|200000000) [^\\n]*st=0xc00000(?:17|18)"
+   ],
+   "none": [
+    "\\[sc-cef\\] layout 2",
+    "address-map=\\[0x[0-9a-f]+,0x[1-9a-f][0-9a-f]{8}\\)"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SC_PA_POOLS",
+     "value": "2",
+     "plain": "Keeps room for the browser engine's large memory blocks."
+    },
+    {
+     "key": "env.MADEIRA_CEF_PA_EXES",
+     "value": "Sudoku Mansion.exe",
+     "plain": "Names the program that runs the browser engine."
+    },
+    {
+     "key": "env.MADEIRA_X64_IMAGE_NOCOPY",
+     "value": "1",
+     "plain": "Runs program files in place, which leaves more room."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game is built on the Chromium browser engine. It asked for a very large block of memory addresses, was refused, and stopped itself. The lines below keep room for that block. They work for BeamNG.drive, which stops the same way. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "chromium-room-faceminer",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: FACEMINER",
+    "\\[brp-contain\\] likely cause: \\d+ large|\\[jumbo#\\d+\\][^\\n]*size=0x(?:800000000|200000000) [^\\n]*st=0xc00000(?:17|18)"
+   ],
+   "none": [
+    "\\[sc-cef\\] layout 2",
+    "address-map=\\[0x[0-9a-f]+,0x[1-9a-f][0-9a-f]{8}\\)"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SC_PA_POOLS",
+     "value": "2",
+     "plain": "Keeps room for the browser engine's large memory blocks."
+    },
+    {
+     "key": "env.MADEIRA_CEF_PA_EXES",
+     "value": "FACEMINER.exe",
+     "plain": "Names the program that runs the browser engine."
+    },
+    {
+     "key": "env.MADEIRA_X64_IMAGE_NOCOPY",
+     "value": "1",
+     "plain": "Runs program files in place, which leaves more room."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game is built on the Chromium browser engine. It asked for a very large block of memory addresses, was refused, and stopped itself. The lines below keep room for that block. They work for BeamNG.drive, which stops the same way. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "chromium-room-doom-eternal-launcher",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "idTechLauncher\\.exe crashed: exception 0x80000003",
+    "\\[brp-contain\\] likely cause: \\d+ large|\\[jumbo#\\d+\\][^\\n]*size=0x(?:800000000|200000000) [^\\n]*st=0xc00000(?:17|18)"
+   ],
+   "none": [
+    "\\[sc-cef\\] layout 2",
+    "address-map=\\[0x[0-9a-f]+,0x[1-9a-f][0-9a-f]{8}\\)"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SC_PA_POOLS",
+     "value": "2",
+     "plain": "Keeps room for the browser engine's large memory blocks."
+    },
+    {
+     "key": "env.MADEIRA_CEF_PA_EXES",
+     "value": "idTechLauncher.exe",
+     "plain": "Names the program that runs the browser engine."
+    },
+    {
+     "key": "env.MADEIRA_X64_IMAGE_NOCOPY",
+     "value": "1",
+     "plain": "Runs program files in place, which leaves more room."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game is built on the Chromium browser engine. It asked for a very large block of memory addresses, was refused, and stopped itself. The lines below keep room for that block. They work for BeamNG.drive, which stops the same way. It has not been tested on a device for this game. What stopped is the game's launcher, not DOOM Eternal itself.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "map-17gb-chromium",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "address-map=\\[0x[0-9a-f]+,0x458000000\\) 17GB",
+    "\\[jumbo#\\d+\\][^\\n]*size=0x(?:200000000|800000000) [^\\n]*st=0xc00000(?:17|18)"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "This copy of Madeira gets only 17 GB of memory addresses from iOS, and the game asked for a single block of 8 GB or more that can't fit in it. No setting changes that. It depends on how Madeira was signed: the signing profile needs the \"Extended Virtual Addressing\" entitlement.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "memory-plus-off",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "address-map=\\[0x[0-9a-f]+,0x71[0-9a-f]{8}\\)"
+   ],
+   "none": [
+    "increased-memory(?:-limit)?(?:=1|: true)",
+    "guest-window-reserve|main-process reserve FAILED"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "Memory+ is off in this copy of Madeira, so iOS gives it about half the usual memory and a smaller memory map (454 GB of addresses instead of 512 GB). Many games stop because of that, and no game setting makes up for it. Turning Memory+ on is the first thing to try.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "jit-pool-512-main-settings",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "JIT pool overridden to (?:5\\d\\d|6\\d\\d)MB via madeira\\.cfg pool",
+    "\\[jit-pool\\] EXHAUSTED|JIT pool ran out \\d+x|JIT pool exhausted"
+   ],
+   "none": [
+    "JIT pool overridden to \\d+MB via the game's settings",
+    "iOS memory warning #\\d+",
+    "available=(?:[12]?\\d{3})MB"
+   ],
+   "not_for": [
+    "rockstar",
+    "red dead",
+    "grand theft",
+    "max payne",
+    "noire"
+   ],
+   "lines": [
+    {
+     "key": "pool",
+     "value": "896",
+     "plain": "Gives this game Madeira's normal amount of code memory."
+    }
+   ],
+   "min_build": 0,
+   "say": "Madeira's main settings file holds a pool line that makes the code memory smaller than normal, and this game ran out of it. The line below gives this game the normal size. Apply it, close Madeira fully, open it again, then start the game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "config-line-semicolon",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "^(?:env\\.)?[A-Za-z][A-Za-z0-9_.-]+ ?= ?[0-9]+;\\s*$"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "At least one line in this game's settings ends with a semicolon. Madeira reads the semicolon as part of the value, so a setting like \"= 1;\" does not turn on.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "installers-used-code-memory",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: ELDEN RING",
+    "JIT pool ran out \\d+x",
+    "vcredist|VC_redist"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "One-time Visual C++ installers ran in the same session as the game and used part of Madeira's code memory, which then ran out. They are done now, so a fresh start has more room.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "avx-crash-report-bytes",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "illegal instruction|c000001d|C000001D",
+    "\\[crash-report\\] code 0x[^\\n]*\\| (?:c5[0-9a-f]{2}|c4[0-9a-f]{2}|62f[0-9a-f])"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_FEX_AVX=[12]",
+    "\\[illegal-x64\\] c000001d state\\.rip="
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEX_AVX",
+     "value": "1",
+     "plain": "Turns on AVX and AVX2, the processor instructions this program stopped on."
+    }
+   ],
+   "min_build": 0,
+   "say": "The program stopped on an AVX instruction, which Madeira leaves off unless a game asks for it. The line below turns AVX on for this game. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "mf-reader-0xc00d36bb",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[mf-reader\\] byte stream -> media source \\(source resolver\\) failed hr 0xc00d36bb"
+   ],
+   "none": [
+    "\\[madeira-env\\] game MADEIRA_WG_64BIT=1\\s*$",
+    "\\[game-cfg\\][^\\n]*MADEIRA_WG_64BIT=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_WG_64BIT",
+     "value": "1",
+     "plain": "Uses the 64-bit video decoder so the game's videos can play."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game could not open one of its videos (Windows video error 0xc00d36bb). A 64-bit game gets Madeira's video decoder only with the line below. It fixed the same error in other games; it has not been tested with this one.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "layer-pixel-format-refused",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "CAMetalLayerInvalid|reason: 'invalid pixel format \\d+'"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "env.DXMT_LAYER_FORMAT_SAFE",
+     "value": "1",
+     "plain": "Never hands iOS a screen format it refuses."
+    }
+   ],
+   "min_build": 229,
+   "say": "The game asked for a 16-bit colour picture that iOS can't put on the screen, and iOS closed the whole app for it. The line below shows such a picture in a normal colour format instead. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "dxmt-texture-refused-older-chip",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Slime Rancher 2",
+    "failed assertion `Texture Descriptor Validation",
+    "\\\"loadedDirectX\\\" : \\\"[^\\\"]*DX11"
+   ],
+   "none": [
+    "has (?:width|height|depth) of zero"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DXMT_RG32_APPLE9",
+     "value": "1",
+     "plain": "Stops asking older graphics chips for a texture feature they don't have."
+    }
+   ],
+   "min_build": 0,
+   "say": "iOS's graphics system refused a texture the game asked for and closed the game. The report doesn't show which part was refused. The line below avoids one known cause on A16 and older chips, so it is something to try. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "dxvk-no-dxgi-factory",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "D3D11CreateDevice: Failed to create a DXGI factory|d3d11: failed to create factory",
+    "d3d11 ?= ?dxvk"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "Direct3D 10/11 is set to \"DXVK on Vulkan (experimental)\", and in this run DXVK could not start, so the game had no graphics. Setting it back to DXMT, the default, avoids DXVK.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "dxvk-failed-init",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Failed to initialize DXVK",
+    "d3d11 ?= ?dxvk"
+   ],
+   "none": [
+    "DXVK: No adapters found",
+    "D3D11CreateDevice: Failed to create a DXGI factory",
+    "d3d11: failed to create factory",
+    "fps median"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "Direct3D 10/11 is set to \"DXVK on Vulkan (experimental)\", and in this run DXVK could not start (\"Failed to initialize DXVK\"). Setting it back to DXMT, the default, avoids DXVK. The report doesn't show whether anything else stopped the game too.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "crash-bandicoot-mode-list",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "CrashBandicootNSaneTril(?:ogy(?:\\.exe)?)?\\+0x2fef7a"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*DXMT_WSI_MODE_TABLE=1"
+   ],
+   "lines": [
+    {
+     "key": "env.DXMT_WSI_MONITOR_IDENTITY",
+     "value": "1",
+     "plain": "Tells the game which monitor it is on, as Windows does."
+    },
+    {
+     "key": "env.DXMT_WSI_MODE_TABLE",
+     "value": "1",
+     "plain": "Gives the game the same list of screen modes Windows has."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game stops at the same place every time, while it reads a list that is empty. The numbers look like screen sizes, so the two lines below give it the full Windows list of screen modes. That is a guess from the crash, so try it and send a new report if it stops the same way.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "sonic-allstars-screen-modes",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "ASN_App_PcDx9_Final\\.exe",
+    "at address 0*444442"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_EXTENDED_MODES=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_EXTENDED_MODES",
+     "value": "1",
+     "plain": "Lists larger screen sizes such as 1920x1080 to the game."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game stops 1 to 2 seconds in, while it looks through the list of screen sizes. The line below makes Madeira list the larger sizes too. It is something to try, not a proven fix.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "rimworld-vulkan-direct",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: RimWorld",
+    "Unable to find an entry point named 'vkGetInstanceProcAddr'"
+   ],
+   "none": [
+    "RimWorld \\(Steam 294100\\)"
+   ],
+   "lines": [
+    {
+     "key": "vulkan",
+     "value": "moltenvk",
+     "plain": "Use MoltenVK for Vulkan"
+    }
+   ],
+   "min_build": 0,
+   "say": "RimWorld stopped because the game looked for a Vulkan function (vkGetInstanceProcAddr) and could not find it. Setting Vulkan to MoltenVK is something to try; it has not been shown to get RimWorld running yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "old-blood-compat-context",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "WolfOldBlood_x64\\.exe",
+    "ZINK: vkCreateGraphicsPipelines failed|MESA: error: ZINK"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MESA_GL_VERSION_OVERRIDE=4"
+   ],
+   "lines": [
+    {
+     "key": "env.MESA_GL_VERSION_OVERRIDE",
+     "value": "4.1COMPAT",
+     "plain": "Gives the game the older OpenGL functions it looks for."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game jumped to an empty address about 3 seconds in, probably an old OpenGL function it never got. On Linux this game needs a compatibility setting for that, and the line below is the same setting. It is something to try. Close Madeira fully and open it again after applying it.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "old-unity-mono-write-storm",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[fault-class\\][^\\n]*emulated stores so far",
+    "Game in this report: (?:Cuphead|Cities: Skylines)"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_X64_RWX_PLAIN="
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_X64_RWX_PLAIN",
+     "value": "1",
+     "plain": "Lets the game write to its script memory directly."
+    }
+   ],
+   "min_build": 0,
+   "say": "Madeira had to catch millions of the game's memory writes one by one, which makes it crawl or look frozen. That happens with games on an older Unity version. The line below stops the catching. It has not been tested on a device for this game. If the game locks up at once with it, take it out again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "cities-skylines-skip-launcher",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "exec: \\\"msiexec\\\": executable file not found in %PATH%",
+    "Game in this report: Cities: Skylines"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "What stopped is the Paradox launcher, not the game: its installer looks for a Windows program it can't find. Another player got into the game by starting it without the launcher.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "core-keeper-monohacks",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Core Keeper",
+    "code=c0000005|0xC0000005|FFFF7001|ffff7001"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*FEX_MONOHACKS=0"
+   ],
+   "lines": [
+    {
+     "key": "env.FEX_MONOHACKS",
+     "value": "0",
+     "plain": "Turns off a speed shortcut for Unity's script engine."
+    }
+   ],
+   "min_build": 0,
+   "say": "Core Keeper crashes in a different place almost every time, so the cause isn't known yet. The line below turns off a shortcut for Unity's script engine that could mix up old and new code. It is a test, not a proven fix: try a few starts with it, and take it out if nothing changes.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "unity-mono-dispatch-gap",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: (?:PixPhys|Subnautica \\(|Subnautica$|Graveyard Keeper)",
+    "mono-2\\.0-bdwgc\\.dll",
+    "c0000005|c00000fd|C0000005|C00000FD"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_EMU_DISPATCH_GAP=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_EMU_DISPATCH_GAP",
+     "value": "1",
+     "plain": "Closes a gap that can upset Unity's script engine while threads are paused."
+    }
+   ],
+   "min_build": 231,
+   "say": "The game's Unity script engine crashed on memory that was already wrong; the report doesn't show what damaged it. The line below closes a small gap in how threads are paused and is already on for four similar games. It is something to try, not a proven fix.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "spam-unity-vmeta",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: SPAM",
+    "Blitter is already initialized"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "ignore-volatile-metadata",
+     "value": "1",
+     "plain": "Keeps the game's memory reads and writes in the order a PC uses."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game keeps running, but its graphics set-up failed at the start, which leaves the screen without a picture. The line below makes the game's memory order match a PC more closely. Another game with the same sign uses it. It is something to try.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "bioshock-spare-range-off",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "i386 image [^\\n]*window=0x0 reserve=0xc0000017",
+    "MADEIRA_WOW_SPILL_CEF ?= ?0\\s*$|\\[game-cfg\\][^\\n]*MADEIRA_WOW_SPILL_CEF=0"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "env.MADEIRA_WOW_SPILL_CEF",
+     "value": "1",
+     "plain": "Lets the game use the spare memory range when the usual ones are taken."
+    }
+   ],
+   "min_build": 0,
+   "say": "This 32-bit game needs a free 4 GB range of memory addresses. The usual ranges were taken, and a line in its settings (env.MADEIRA_WOW_SPILL_CEF = 0) forbids the spare one. The line below allows it again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "yakuza-kiwami-startup-holds-address",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "YakuzaKiwami_R\\.exe\\\", status c0000018"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*END_PARENT_IN_WAIT=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_EXE_WINDOW_END_PARENT_IN_WAIT",
+     "value": "1",
+     "plain": "Closes the game's starter program so the game can use its place in memory."
+    }
+   ],
+   "min_build": 223,
+   "say": "The game can load at only one place in memory, and its starter program (startup.exe) was still sitting there. The line below closes the starter in time. It is in Madeira's own list for this game. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "forza5-near-exec-alloc",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "ForzaHorizon5\\.exe",
+    "status=c0000018 hint=0x14[0-9a-f]{7} size=0x1001000 "
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*NEAR_ALLOC=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_EXE_WINDOW_NEAR_ALLOC",
+     "value": "1",
+     "plain": "Gives the game the memory next to its own program when it asks for it."
+    }
+   ],
+   "min_build": 232,
+   "say": "The game asked hundreds of times for memory next to its own program and was refused, because Madeira keeps that place for another use. The line below hands it over. It is something to try: the report doesn't prove that this is what crashed the game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "upc-self-hook",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "(?:upc|RidersRepublic|MonsterHunterRise)\\.exe ended itself with Windows error 0xDEADC0DE"
+   ],
+   "none": [
+    "MADEIRA_SELF_WRITE=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SELF_WRITE",
+     "value": "1",
+     "plain": "Lets the game change its own copy of a Windows file, as it does on a PC."
+    },
+    {
+     "key": "env.MADEIRA_X64_HOOK_ZONE",
+     "value": "1",
+     "plain": "Keeps a free spot in memory next to that file for the game's change."
+    }
+   ],
+   "min_build": 231,
+   "say": "A program this game needs closed itself with its own error 0xDEADC0DE. Programs that do this usually could not change their own copy of a Windows file, which works on a PC. The two lines below allow it. They have not been tested on a device yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "songs-of-syx-java-kept",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "host-ended result=0 starting=1 \\(during: Songs of Syx"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*DOCK_KEEP_ALIVE"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DOCK_KEEP_ALIVE",
+     "value": "SongsOfSyx.exe;javaw.exe;java.exe",
+     "plain": "Keeps the session open while these programs are starting or show a window."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game's starter program closes as soon as it has started Java, and Steam then thought the game was over, so Madeira ended the session while the game was still loading. The line below makes Madeira wait for the Java program. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "tmodloader-kept",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "host-ended result=0 starting=1 \\(during: tModLoader"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*DOCK_KEEP_ALIVE"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DOCK_KEEP_ALIVE",
+     "value": "busybox64.exe;dotnet.exe",
+     "plain": "Keeps the session open while these programs are starting or show a window."
+    }
+   ],
+   "min_build": 209,
+   "say": "tModLoader starts through a script that closes early, and Steam then thought the game was over, so Madeira ended the session while it was still starting. The line below makes Madeira wait for the script's programs. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steamworks-not-initialized-direct",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[steam-start\\] app=[0-9]+ direct|\\(Steam, started directly\\)|SteamAPI_Init\\(\\) failed",
+    "Steamworks is not initialized"
+   ],
+   "none": [
+    "\\[steam-start\\] app=[0-9]+ dock",
+    "\\[S_API FAIL\\]",
+    "through Madeira Dock"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game was started on its own, without Steam running, so it could not reach Steam (SteamAPI_Init failed). Starting it through Madeira Dock runs Steam for it.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "eac-exit-60105",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "start_protected_game\\.exe ended itself with exit code 60105"
+   ],
+   "none": [
+    "Failed to initialize Wine helper buffer|exit_process\\(60105\\)|raw_status=0xeac9|exit_code=0xeac9",
+    "Rocket ?League"
+   ],
+   "not_for": [
+    "rocket league"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "This game starts through Easy Anti-Cheat, which Madeira can't run in this build, so the game can't start. No setting fixes this. Other ways to start some of these games are being tried, but nothing is promised and none has been tested on a device yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "valorant-vanguard",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: VALORANT"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "VALORANT needs Riot Vanguard, a Windows driver that can't run in Madeira, so the game can't start here. No setting changes that.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "smapi-installer-no-console",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "SMAPI\\.Installer",
+    "Cannot read keys when either application does not have a console"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The SMAPI installer is a text-window program that asks you to press keys, and Madeira started it without a text window, so it stopped. You can put SMAPI in place by hand instead. These are the steps from the Stardew Valley forum; they have not been tested on Madeira.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "smapi-no-console",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "System\\.IO\\.IOException: Invalid access",
+    "SMAPI|StardewModdingAPI|Smapi"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*FORCE_CONSOLE=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FORCE_CONSOLE",
+     "value": "1",
+     "plain": "Gives this text-window program a real console."
+    }
+   ],
+   "min_build": 209,
+   "say": "SMAPI is a text-window (console) program, and Madeira started it without one, so one of its first steps was refused and it stopped. The line below asks Madeira to give it a real one. It is something to try and has not been tested. Build 235 and later also carry a fix for this that turns on by itself for SMAPI; it has not been tested on a device either.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "mono-bridge-off-storm",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "^mono-bridge ?= ?0\\s*$",
+    "SBRW\\.Launcher"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The settings hold the line mono-bridge = 0. It switches off help that Madeira gives .NET programs like this launcher, and without it every small write in the launcher is caught one by one. It is not proven that this ended the game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "hello-neighbor-vram-256",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "HelloNeighborReborn-Win64-Shipping\\.exe crashed",
+    "^vram-mb ?= ?256\\s*$"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game crashed while drawing, and its settings hold vram-mb = 256, which allows very little graphics memory. A small limit can make the game's textures fail. Taking the line out is something to try.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "4-elements-bass",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\\"BASS\\.dll\\\" failed to initialize",
+    "Game in this report: 4 Elements"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*WINEDLLOVERRIDES"
+   ],
+   "lines": [
+    {
+     "key": "env.WINEDLLOVERRIDES",
+     "value": "dsdmo=",
+     "plain": "Hides the DirectSound effects file from the game."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game's sound library (BASS.dll) crashes while it loads, so the game never starts. The line below hides a Windows sound-effects file that the library can use; that cured the same failure in another game on a Mac. It is a test, not a proven fix.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "amelia-10gb-wasm",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Amelia and the Erotic Tentacle",
+    "size=0x280000000"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "env.MADEIRA_CHILD_ARGS",
+     "value": "Game.exe --in-process-gpu --disable-features=WebAssemblyTrapHandler",
+     "plain": "Starts the game's browser engine without the 10 GB block."
+    }
+   ],
+   "min_build": 215,
+   "say": "The game asks again and again for a 10 GB block of memory addresses and never gets it, so it stays on the loading screen. The line below makes its browser engine work without that block. It is something to try, not a proven fix.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "slay-the-spire-java",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Slay the Spire \\(",
+    "java\\.lang\\.NullPointerException|EXCEPTION_ACCESS_VIOLATION|NullPointerException"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*_JAVA_OPTIONS",
+    "^env\\._JAVA_OPTIONS"
+   ],
+   "lines": [
+    {
+     "key": "env._JAVA_OPTIONS",
+     "value": "-XX:TieredStopAtLevel=1 -XX:UseAVX=0",
+     "plain": "Makes Java use its simpler compiler and no AVX code."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game's Java program stopped with an error that differs from run to run, which can happen when Java's own compiled code goes wrong here. The line below makes Java use its simpler compiler. It is a test, not a proven fix.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "dock-start-held",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[session-once\\] Dock launch held"
+   ],
+   "none": [
+    "^[^\\n]*\\bended itself with (?:exit code|Windows error)",
+    "  ! [^\\n]*\\.exe crashed"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game did not start this time. Madeira runs one Windows session each time it is opened, and one had already run, so it kept this start for the next time you open it.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "gta5e-no-launcher",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "ERR_NO_LAUNCHER"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game says it was started without the Rockstar Games Launcher. That happens when Steam is told to start the game's own program instead of the one that opens the launcher.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "rockstar-installer-started-alone",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Unable to install prerequisites, please try reinstalling the game",
+    "Rockstar-Games-Launcher\\.exe"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The Rockstar launcher's installer was started on its own, and it could not install what it needs. Started through Steam, Madeira runs that installer the way it expects.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "doom2-wrong-program",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "NoBinarySpecified"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The DOS version's launcher was started without being told which game to run, so it stopped with \"NoBinarySpecified\". Steam's own choice starts the newer version instead.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "doom2016-vulkan-program",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "unimplemented function vulkan-1\\.dll\\.vkCreateInstance",
+    "DOOMx64vk\\.exe"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "gl-backend",
+     "value": "wmgl",
+     "plain": "Runs the game's OpenGL through Madeira's own translator."
+    }
+   ],
+   "min_build": 0,
+   "say": "The Vulkan version of DOOM was started, and Madeira has Vulkan off unless a game asks for it. The OpenGL version is the one Madeira has settings for. Set Steam's own choice and apply the line below. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "doom2016-gl-context",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "wglCreateContextAttribsARB failed",
+    "Game in this report: DOOM(?: \\(|$)"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*gl-backend=wmgl"
+   ],
+   "lines": [
+    {
+     "key": "gl-backend",
+     "value": "wmgl",
+     "plain": "Runs the game's OpenGL through Madeira's own translator."
+    }
+   ],
+   "min_build": 0,
+   "say": "DOOM could not get the kind of OpenGL it needs, so it stopped itself. The line below uses Madeira's other OpenGL translator, and is in Madeira's own list for this game. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "crossworlds-pool-low",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Sonic Racing: CrossWorlds",
+    "EXEC ALLOC FAILED even at 0x100000"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*pool-low=1"
+   ],
+   "lines": [
+    {
+     "key": "pool-low",
+     "value": "1",
+     "plain": "Keeps translated code in a second place, so the main code memory lasts longer."
+    }
+   ],
+   "min_build": 0,
+   "say": "Madeira's code memory filled up, so the game was stopped. The line below puts part of that memory in another place, which leaves more for the game. It is something to try: the report doesn't show how much room that place has.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "diva-pool-topup",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Hatsune Miku: Project DIVA",
+    "EXEC ALLOC FAILED even at 0x100000"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "env.MADEIRA_POOL_TOPUP",
+     "value": "1",
+     "plain": "Fill up Madeira's code memory when it comes out short"
+    }
+   ],
+   "min_build": 235,
+   "say": "Madeira's code memory came out small, because the game's program file takes up much of the room, and then it filled up. The line below asks Madeira to fill it up. It is something to try; it has not been tested on a device.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "3dmark-pool-low",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: 3DMark\\b",
+    "JIT pool ran out \\d+x|failed \\(error c0000017\\)"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "pool-low",
+     "value": "1",
+     "plain": "Keeps translated code in a second place, so the main code memory lasts longer."
+    },
+    {
+     "key": "env.MADEIRA_POOL_LOW_IMAGES",
+     "value": "1",
+     "plain": "Lets Windows files use that second place too."
+    },
+    {
+     "key": "env.MADEIRA_POOL_RECYCLE_IMAGES",
+     "value": "1",
+     "plain": "Reuses the memory of programs that have closed."
+    }
+   ],
+   "min_build": 209,
+   "say": "3DMark starts about 16 programs side by side, and each one uses some of Madeira's code memory until it is full. The lines below keep part of it elsewhere and reuse what closed programs leave behind. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "riders-pool-big-max",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Riders Republic",
+    "RidersRepublic\\.exe\\\"\\) failed \\(error c0000017\\)"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*POOL_BIG_MAX"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_POOL_BIG_MAX",
+     "value": "3",
+     "plain": "Limits how many big pieces of code memory can exist at once."
+    }
+   ],
+   "min_build": 209,
+   "say": "Madeira's code memory was full after Ubisoft Connect had started, so the game could not load some of its files. The line below limits how much big code pieces may take. The same player's next run had it and loaded every file.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "palworld-copy-again",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Palworld",
+    "Palworld-Win64-Shipping\\.exe",
+    "READ of 0x4: NOTHING THERE"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "env.MADEIRA_X64_IMAGE_NOCOPY",
+     "value": "0",
+     "plain": "Turns the memory-saving setting off for this game."
+    },
+    {
+     "key": "pool-low",
+     "value": "1",
+     "plain": "Keeps translated code in a second place, so the memory still fits."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game reads an empty address and closes at the same place each time. The cause is not known. Both runs had a memory-saving setting on, so the lines below turn it off and save the memory another way. It is a test.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "loader-read-past-pool-gap",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "READ of 0x70[0-9a-f]{2}000000: no Wine view but host-mapped[^\\n]*\\[in the JIT pool RW alias\\]",
+    "0\\.2\\.(?:[01]\\d\\d|2[0-2]\\d|23[0-2])\\b"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "Madeira itself read past the end of a file while loading the game. Madeira 0.2.233 and newer check for that. Whether it cures this game has not been tested.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "unity-512mb-dock",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "hint=0x0 size=0x1ffff000 type=0x2000",
+    "0\\.2\\.(?:[01]\\d\\d|2[0-2]\\d|23[0-2])\\b"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "Unity asked for a 512 MB block of memory addresses and there was no room for it. Madeira 0.2.233 and newer start such games another way, through Madeira Dock too. It has not been tested on this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "dock-steam-client-unknown",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "host-ended result=30",
+    "0\\.2\\.(?:[01]\\d\\d|2[0-2]\\d)\\b"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "Madeira Dock did not start, because this version of Madeira does not know the Steam version you have. Newer versions of Madeira know newer Steam versions.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "prism-only-exe",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\\"Qt6Core\\.dll\\\" status=c0000135",
+    "prismlauncher"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "Prism Launcher can't find its own files (Qt6Core.dll and others). They come in the launcher's own download, next to prismlauncher.exe.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steam-missing-executable",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "launch-client-error=28"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "Steam would not start the game because it could not find the game's program file. The download is most likely incomplete.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "gta4-dxvk-mod",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: GTAIV|Grand Theft Auto IV",
+    "\\\"winevulkan\\.dll\\\" status=c0000135"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game's folder holds a graphics mod (DXVK, as d3d9.dll) that needs Vulkan. Madeira has no Vulkan for 32-bit games like this one, so the mod crashes.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steam-api-file-fails",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\\"steam_api64\\.dll\\\" failed to initialize"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game's own Steam file (steam_api64.dll) failed while it was loading, before the game began.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "cry-of-fear-dock",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Cry of Fear",
+    "Failed to initalize authentication interface"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "Cry of Fear needs Steam running, and it was started on its own.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "smapi-in-place-of-game",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "BadImageFormatException: Could not load file or assembly '[^\\n]*StardewModdingAPI\\.exe"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The mod loader (SMAPI) is not set up right: the program named Stardew Valley.exe tries to load SMAPI as one of its files, and .NET refuses.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "yunyun-chromium-room",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "AA-Launcher\\.exe",
+    "\\[brp-contain\\]"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SC_PA_POOLS",
+     "value": "2",
+     "plain": "Prepares blocks of memory addresses for the launcher."
+    },
+    {
+     "key": "env.MADEIRA_CEF_PA_EXES",
+     "value": "AA-Launcher.exe",
+     "plain": "Names the program that gets those blocks."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game's launcher is a web browser inside, and it stops when it can't get a very large block of memory addresses. The lines below prepare smaller blocks for it. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "mcd2-flush-lock",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Minecraft Dungeons II",
+    "\\[fexlock\\] STUCK read-wait"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*FLUSH_SELFSHARED=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEX_FLUSH_SELFSHARED",
+     "value": "1",
+     "plain": "Skips a clean-up step that can leave the game waiting for itself."
+    }
+   ],
+   "min_build": 229,
+   "say": "Two parts of the game wait for each other, so it stands still. The line below skips one step that can cause such a wait. The report doesn't prove that this is the one, so it is something to try.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "katamari-gc-registers",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Once Upon A KATAMARI",
+    "write to 0x0f60"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*CTX_CPU_AREA=2"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_CTX_CPU_AREA",
+     "value": "2",
+     "plain": "Gives the game's memory clean-up more exact information."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game crashed on memory that was already wrong, and the report doesn't show what damaged it. The line below gives the game's memory clean-up better information about paused threads. It is something to try, not a proven fix.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steam-offline-first-time",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "network=down request=1 account-saved=0|what it has saved does not list this game"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "Steam could not start this game offline, because it has nothing saved for it yet. Steam saves that the first time the game is started while you are online.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "rise-of-eros-denuvo-ac",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "denuvo-anti-cheat-crash-report\\.exe"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game's anti-cheat (Denuvo Anti-Cheat) reports an error and closes the game. Madeira doesn't get around anti-cheat, so no setting fixes this.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "stellar-blade-restart",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Stellar Blade",
+    "JIT pool ran out \\d+x"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "pool-split",
+     "value": "1",
+     "plain": "Uses two pieces of code memory instead of one."
+    },
+    {
+     "key": "env.MADEIRA_X64_IMAGE_NOCOPY",
+     "value": "1",
+     "plain": "Saves code memory by not copying the game's files."
+    }
+   ],
+   "min_build": 209,
+   "say": "Madeira's code memory ran out. The two lines below save some of it. Apply them, close Madeira fully, open it again, then start the game. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steam-api-direct-start",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Steam starts: not used \\(this game starts directly, not through Madeira Dock\\)",
+    "\\[S_API FAIL\\] SteamAPI_Init\\(\\) failed; (?:create pipe failed|unable to locate a running instance)"
+   ],
+   "none": [
+    "\\[steam-start\\] app=[0-9]+ "
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game was started on its own, without Steam running, so it could not reach Steam (SteamAPI_Init failed). Starting it through Madeira Dock runs Steam for it.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "spelunky2-address-past-end",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Spelunky 2",
+    "status=c0000018 hint=0x[1-7][0-9a-f]{10} size=0x2000000 "
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "env.MADEIRA_VA_HINT_PAST_END",
+     "value": "1",
+     "plain": "Picks another place when the game asks for an address iOS doesn't have."
+    }
+   ],
+   "min_build": 235,
+   "say": "Spelunky 2 asks for memory at addresses iOS can't give, is refused, and asks again without end, so it hangs. The line below lets Madeira pick another place for it.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "msfs-guard-page",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Microsoft Flight Simulator",
+    "code=80000001 addr="
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "env.MADEIRA_GUARD_4K",
+     "value": "1",
+     "plain": "Protects only the small piece of memory the game asked for."
+    }
+   ],
+   "min_build": 235,
+   "say": "The game protects one small piece of memory, and Madeira wrongly protected its neighbours too, so the game stopped on its own data. The line below protects only the piece the game asked for.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "cyberpunk-pool-came-short",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Cyberpunk 2077",
+    "The JIT pool [^\\n]*got \\d+ MB instead of \\d+ MB",
+    "The JIT pool ran out \\d+x"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "iOS gave Madeira less code memory than it asked for in this start, and the game ran out of it. The amount differs from start to start.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "capcom-arcade-2gb-block",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Capcom Arcade Stadium",
+    "\\[jumbo#\\d+\\][^\\n]*size=0x7d000017 [^\\n]*st=0xc0000017"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game asked for one 2 GB block of memory addresses and there was no free piece that large, so it crashed.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "chromium-room-hoyoplay",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "HYP\\.exe ended itself with exit code 2147483651",
+    "\\[brp-contain\\] likely cause: \\d+ large|\\[jumbo#\\d+\\][^\\n]*size=0x(?:800000000|200000000) [^\\n]*st=0xc00000(?:17|18)"
+   ],
+   "none": [
+    "\\[sc-cef\\] layout 2",
+    "address-map=\\[0x[0-9a-f]+,0x[1-9a-f][0-9a-f]{8}\\)"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SC_PA_POOLS",
+     "value": "2",
+     "plain": "Keeps room for the browser engine's large memory blocks."
+    },
+    {
+     "key": "env.MADEIRA_CEF_PA_EXES",
+     "value": "HYP.exe",
+     "plain": "Names the program that runs the browser engine."
+    },
+    {
+     "key": "env.MADEIRA_X64_IMAGE_NOCOPY",
+     "value": "1",
+     "plain": "Runs program files in place, which leaves more room."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game is built on the Chromium browser engine. It asked for a very large block of memory addresses, was refused, and stopped itself. The lines below keep room for that block. They work for BeamNG.drive, which stops the same way. It has not been tested on a device for this game. What stopped is the HoYoPlay launcher, not a game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "xbox-exe-still-locked",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Subnautica 2",
+    "load_main_exe = 0xc000007b Machine=0x0 chars=0x0"
+   ],
+   "none": [
+    "0\\.2\\.(?:23[4-9]|2[4-9]\\d|[3-9]\\d\\d)|0\\.[3-9]\\.\\d+ \\((?:23[4-9]|2[4-9]\\d|[3-9]\\d\\d)\\)"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "Madeira could not read the game's program file. In Xbox copies that file stays locked until the licence is checked, and Madeira does that before the start only from version 0.2.234.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "fallout-nv-epic-program",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "FalloutNVLauncher\\.exe",
+    "EpicGamesLauncher\\.exe"
+   ],
+   "none": [
+    "MADEIRA_EPIC_PROGRAM"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_EPIC_PROGRAM",
+     "value": "FalloutNV.exe",
+     "plain": "Starts the game itself instead of its launcher."
+    }
+   ],
+   "min_build": 218,
+   "say": "Epic's copy of Fallout: New Vegas opens the game's own launcher first, and that launcher stops. The line below starts the game itself instead. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "grip-movies-freeze",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: GRIP",
+    "What the player saw: It froze",
+    "0\\.2\\.(?:23[1-9]|2[4-9]\\d|[3-9]\\d\\d)|0\\.[3-9]\\.\\d+ \\((?:23[1-9]|2[4-9]\\d|[3-9]\\d\\d)\\)"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_OPTIN_DLLS=0"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_OPTIN_DLLS",
+     "value": "0",
+     "plain": "Turns the Windows movie player files off for this game."
+    },
+    {
+     "key": "env.MADEIRA_WG_64BIT",
+     "value": "0",
+     "plain": "Turns the 64-bit movie decoder off for this game."
+    }
+   ],
+   "min_build": 209,
+   "say": "GRIP can stop drawing a few seconds in. Since build 231 Madeira turns on Windows movie playback for this game, and the one run that ended normally was without it. That is two runs, not proof. The two lines below turn movie playback off again as a test: the intro movies may not show. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "roblox-studio-ram-refused",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "insufficient RAM memory to install Studio"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*totalphys=8192"
+   ],
+   "lines": [
+    {
+     "key": "totalphys",
+     "value": "8192",
+     "plain": "Tells the program the device has 8 GB of memory."
+    }
+   ],
+   "min_build": 209,
+   "say": "Roblox Studio's installer refused because Madeira told it the device has too little memory. The line below tells it 8 GB. It changes the number only, not the memory there is, so Studio can still run out later. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "sbox-dotnet-failfast",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: s&box",
+    "code c0000602"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*DOTNET_EnableWriteXorExecute=0"
+   ],
+   "lines": [
+    {
+     "key": "env.DOTNET_EnableWriteXorExecute",
+     "value": "0",
+     "plain": "Turns off a .NET protection mode for its own generated code."
+    }
+   ],
+   "min_build": 0,
+   "say": "The .NET runtime inside s&box stopped itself about a second after it started. The report doesn't say which check failed. The line below turns off a .NET mode that stopped another s&box run on Madeira. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "sbox-avx",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: s&box",
+    "code[ =]c000001d|support avx instructions"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_FEX_AVX=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEX_AVX",
+     "value": "1",
+     "plain": "Shows the game a processor with AVX and AVX2."
+    }
+   ],
+   "min_build": 209,
+   "say": "s&box can stop when the processor it sees has no AVX. The line below turns AVX on. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "sbox-vulkan-missing",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Borealis\\.Vulkan couldn't start"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*vulkan=kosmickrisp"
+   ],
+   "lines": [
+    {
+     "key": "vulkan",
+     "value": "kosmickrisp",
+     "plain": "Gives the game a Vulkan driver."
+    }
+   ],
+   "min_build": 209,
+   "say": "s&box draws only with Vulkan, and it could not start it. The line below gives it a Vulkan driver. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "ff13-video-memory",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: FINAL FANTASY XIII",
+    "Could not secure sufficient VRAM"
+   ],
+   "none": [
+    "VideoMemorySize=4096"
+   ],
+   "lines": [
+    {
+     "key": "env.WINE_D3D_CONFIG",
+     "value": "renderer=no3d,VideoMemorySize=4096",
+     "plain": "Reports 4096 MB of video memory to the game's check."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game asked how much video memory there is and got too small a number. The line below reports 4096 MB. It changes the number only. Players of this game on another iOS app use the same number. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "fm27-game-plugin",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Football Manager 27",
+    "game_plugin\\.dll",
+    "Unhandled exception code c0000005",
+    "0\\.2\\.(?:233 Xbox|23[4-9]|2[4-9]\\d|[3-9]\\d\\d)|0\\.[3-9]\\.\\d+ \\((?:23[4-9]|2[4-9]\\d|[3-9]\\d\\d)\\)"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_FWTABLE_TOUCH=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_ZERO_MITIGATION_POLICY",
+     "value": "1",
+     "plain": "Answers the game's question about Windows security settings with none set."
+    },
+    {
+     "key": "env.MADEIRA_FWTABLE_TOUCH",
+     "value": "1",
+     "plain": "Checks the game's buffer first when it asks for firmware tables."
+    }
+   ],
+   "min_build": 212,
+   "say": "Football Manager 27 used memory it may not and crashed. The cause isn't known. The two lines below change how Madeira answers two questions the game may ask Windows. The first is already in Madeira's own list for this game, the second is a guess. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "mcd2-freeze-32gb-pool",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: (?:Minecraft Dungeons II|Dungeons-Win64-Shipping)",
+    "\\[alloc-fail\\][^\\n]*status=c0000017[^\\n]*size=0xbffff0000",
+    "\\[game-cfg\\]|\\[madeira-env\\]|\\[int3-guest\\]"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_SC_PA_POOLS ?= ?2(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_CEF_PA_EXES",
+     "value": "Dungeons-Win64-Shipping.exe",
+     "plain": "Tells Madeira which program runs the built-in browser."
+    },
+    {
+     "key": "env.MADEIRA_SC2_PA32_ALIGN16",
+     "value": "1",
+     "plain": "Lets the smaller memory pool sit in a gap that would otherwise not fit."
+    },
+    {
+     "key": "env.MADEIRA_SC_PA_POOLS",
+     "value": "2",
+     "plain": "Gives the game's built-in browser a smaller layout for its big memory pools."
+    }
+   ],
+   "min_build": 232,
+   "say": "The game's built-in browser asked for a 48 GB block of memory, got none and stood still. Madeira's own list for this game has the three lines below, and this run didn't have them all. In another run the same request went through with them. They have not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "mcd2-xbox-near-memory",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: [^\\n]*\\(Dungeons-WinGDK-Shipping\\.exe\\)",
+    "\\[alloc-fail\\][^\\n]*hint=0x1[0-9a-f]{8} [^\\n]*protect=0x40",
+    "AV EXEC of 70[0-9A-F]{8}(?![0-9A-F])"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_EXE_WINDOW_NEAR_ALLOC ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_EXE_WINDOW_NEAR_ALLOC",
+     "value": "1",
+     "plain": "Gives the game the memory next to its own program that it asks for."
+    }
+   ],
+   "min_build": 232,
+   "say": "The game asked for memory right next to its own program, was refused every time, and then jumped to a wrong address. The line below gives it that memory. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "emulator-lock-note-past-stack",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Exception: Code: C0000005 Address: [0-9A-F]+58E8 AV READ of [0-9A-F]+000\\b"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_FEXLOCK_WALK_BOUND ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEXLOCK_WALK_BOUND",
+     "value": "1",
+     "plain": "Stops one of Madeira's own notes from reading past the end of the game's stack."
+    }
+   ],
+   "min_build": 232,
+   "say": "Madeira itself crashed the game: a note it keeps read past the end of the game's stack. The line below stops that. Start the game again with it.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "ymir-server-no-room",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Ymir",
+    "Loading library \\S+ \\(which is needed by[^\\n]*Ymir\\.exe[^\\n]*\\(error c0000017\\)"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*pool\\-low ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "pool-low",
+     "value": "1",
+     "plain": "Keeps translated code in a second place, so the main code memory lasts longer."
+    }
+   ],
+   "min_build": 0,
+   "say": "Ymir starts a second copy of itself as its local server, and Madeira's code memory was full by then, so that copy could not start. The line below makes more room. Close Madeira completely and open it again after adding it. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "en-garde-code-memory",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: En Garde!"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*pool\\-low ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_X64_IMAGE_NOCOPY",
+     "value": "1",
+     "plain": "Leaves plain game files out of Madeira's code memory."
+    },
+    {
+     "key": "pool-low",
+     "value": "1",
+     "plain": "Keeps translated code in a second place, so the main code memory lasts longer."
+    }
+   ],
+   "min_build": 209,
+   "say": "This game ran very slowly in the reports we have, with little of Madeira's code memory left. The two lines below make more room there. They are something to try; the cause isn't proven. They have not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "portal2-view-spins",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Portal 2"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "If the view spins or jumps to one side when you tap, it is likely the touch pad's pointer mode. This is something to try; the log doesn't show the cause.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "air-ten-frames",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: AIR ",
+    "\\[gpu-perf\\][^\\n]*\\((?:8|9|10|11)\\.\\d fps\\)"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_PROMOTE_KICK ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_PROMOTE_KICK",
+     "value": "1",
+     "plain": "Asks the screen for its full speed while the game draws."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game was shown about ten times a second while the graphics chip had almost nothing to do. That fits a screen that went to its slowest speed. The line below asks for full speed. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "fallout-nv-video-card",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Fallout: New Vegas",
+    "at address 00B57AA9|FalloutNV\\.exe\\+0x757aa9"
+   ],
+   "none": [
+    "customDeviceId=0292"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "Fallout: New Vegas crashed at a place that is known from its video card check. Showing it an older NVIDIA card got one iPhone past this.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "graveyard-keeper-unity-blocks",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Graveyard Keeper",
+    "\\[dll-missing\\][^\\n]*status=c0000017"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_UNITY_SYSTEM_ALLOCATOR ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_UNITY_SYSTEM_ALLOCATOR",
+     "value": "1",
+     "plain": "Has Unity ask for memory in small pieces."
+    }
+   ],
+   "min_build": 229,
+   "say": "The game's Unity engine had reserved so many big blocks that there was no room left to load a Windows file. The line below has it ask for small pieces. That it also stops the crash isn't proven. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "mlp-movie-part",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: My Little Pony: Magic Princess",
+    "init_gstreamer_proc Failed to pin module"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_WG_64BIT ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_WG_64BIT",
+     "value": "1",
+     "plain": "Uses Madeira's video part for 64-bit games."
+    }
+   ],
+   "min_build": 209,
+   "say": "The part that plays the game's movies could not start. The line below uses Madeira's own one instead. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "dark-souls-remastered-image",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: DARK SOULS™?:? ?™?:? REMASTERED"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_X64_IMAGE_NOCOPY ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_X64_IMAGE_NOCOPY",
+     "value": "1",
+     "plain": "Leaves plain game files out of Madeira's code memory."
+    }
+   ],
+   "min_build": 209,
+   "say": "Why the game stops isn't known. The line below leaves its program file out of Madeira's code memory. Another player's run with it drew at full speed for minutes, and the runs without it never drew. It is something to try.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "yakuza5-avx",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Yakuza 5 Remastered",
+    "\\[win-name\\][^\\n]*Fatal error|exited with code|process exit"
+   ],
+   "none": [
+    "\"?avx\"?\"? ?: ?true",
+    "\\[\\+\\d{2,}s\\][^\\n]*game shown",
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_FEX_AVX ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEX_AVX",
+     "value": "1",
+     "plain": "Tells the game that the processor has AVX."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game closed about a second after it started. It needs a processor with AVX, and this run didn't show it one. The line below does. The same player got further with it, but the game may stop at something else next.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d12-dxbc-slots",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "ml1147 DXBC geometry: [1-9]\\d* mesh pipelines, [1-9]"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_D3D12_DXBC_SLOTS ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_D3D12_DXBC_SLOTS",
+     "value": "1",
+     "plain": "Hands the game's older shaders their data in the right place."
+    }
+   ],
+   "min_build": 223,
+   "say": "This game uses an older kind of shader with Direct3D 12, and Madeira hands those shaders their data in the wrong place. The game runs and plays sound, but the picture stays black or has parts missing. The line below corrects that. In every log we have of such games the first pictures these shaders draw came out empty. The line itself has not been tested on a device yet.",
+   "evidence": [
+    "3 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d12-dxbc-slots-games",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[madeira-d3d12\\]",
+    "Game in this report: (?:Dead Space\\b(?![^\\n]*200[89])|Pacific Drive|Hi-Fi RUSH|Kena: Bridge of Spirits|Shin Megami Tensei V|Sonic Racing: CrossWorlds|Ghost of Tsushima|re7\\b|RESIDENT EVIL 7|ELDEN RING|Marvel[^\\n]{0,2}s Spider-Man Remastered)"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_D3D12_DXBC_SLOTS ?= ?1(?![0-9])",
+    "ml1147 DXBC geometry: [1-9]\\d* mesh pipelines, [1-9]"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_D3D12_DXBC_SLOTS",
+     "value": "1",
+     "plain": "Hands the game's older shaders their data in the right place."
+    }
+   ],
+   "min_build": 223,
+   "say": "This game uses an older kind of shader with Direct3D 12, and Madeira hands those shaders their data in the wrong place. The game runs and plays sound, but the picture stays black or has parts missing. The line below corrects that. In every log we have of such games the first pictures these shaders draw came out empty. The line itself has not been tested on a device yet.",
+   "evidence": [
+    "3 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d12-dxbc-draw-236",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "(?:Madeira build|Build): [^\\n]*(?:0\\.2\\.(?:23[6-9]|2[4-9]\\d|[3-9]\\d\\d)\\b|0\\.[3-9]\\.\\d+ \\((?:23[6-9]|2[4-9]\\d|[3-9]\\d\\d)\\))",
+    "ml1147 DXBC geometry: [1-9]\\d* mesh pipelines, [1-9]|Game in this report: (?:Dead Space\\b(?![^\\n]*200[89])|Pacific Drive|Hi-Fi RUSH|Kena: Bridge of Spirits|Shin Megami Tensei V|Sonic Racing: CrossWorlds|Ghost of Tsushima|re7\\b|RESIDENT EVIL 7|ELDEN RING|Marvel[^\\n]{0,2}s Spider-Man Remastered)"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_D3D12_ROOT_BUF_LEN ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_D3D12_ROOT_BUF_LEN",
+     "value": "1",
+     "plain": "Runs draws that were skipped because a buffer's length wasn't known."
+    },
+    {
+     "key": "env.MADEIRA_D3D12_PLAIN_CUBE",
+     "value": "1",
+     "plain": "Gives those shaders the right kind of reflection and sky picture."
+    }
+   ],
+   "min_build": 236,
+   "say": "Two more repairs for the same older shaders go with it: one runs draws that were skipped, the other fixes reflections and sky. They are off by default and have not been tested on a device yet.",
+   "evidence": [
+    "3 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "scott-pilgrim-ubisoft",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Scott Pilgrim vs",
+    "\\[wow-window\\] slot 1 [^\\n]*exited\\)|NtTerminateProcess\\+0x3988"
+   ],
+   "none": [
+    "\\[jit-pool\\] EXHAUSTED \\(image",
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_SELF_WRITE ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SELF_WRITE",
+     "value": "1",
+     "plain": "Lets a program change its own copy of a Windows file, as it does on a PC."
+    }
+   ],
+   "min_build": 229,
+   "say": "The game handed over to Ubisoft Connect, and Ubisoft Connect closed itself before it could start the game. It usually does that when it can't change its own copy of a Windows file. The line below allows it. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "shinobi-pause-lock",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: SHINOBI: Art of Vengeance",
+    "sync-census\\][^\\n]*thread alerts: \\d wakes/s"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_SUSPEND_LOCK_SAFE ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SUSPEND_LOCK_SAFE",
+     "value": "1",
+     "plain": "Lets a thread finish with a lock before it is paused."
+    }
+   ],
+   "min_build": 233,
+   "say": "The game's threads were all waiting. In other Unity games with this picture a thread had been paused while it held a lock. The line below avoids that. It is something to try; the cause isn't proven. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "subnautica-pause",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Subnautica \\(Subnautica\\.exe\\)",
+    "Unhandled exception code c0000005"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_SUSPEND_LOCK_SAFE ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_REAL_SUSPEND",
+     "value": "1",
+     "plain": "Really stops a paused thread, as on a PC."
+    },
+    {
+     "key": "env.MADEIRA_SUSPEND_LOCK_SAFE",
+     "value": "1",
+     "plain": "Lets a thread finish with a lock before it is paused."
+    }
+   ],
+   "min_build": 233,
+   "say": "The game used an address that makes no sense. In Unity games that can come from the memory clean-up looking at threads that still run. The two lines below stop those threads properly. They are something to try and have not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "tmodloader-dotnet-internal",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: tModLoader",
+    "internal error in the \\.NET Runtime"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_X64_RWX_PLAIN ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_X64_RWX_PLAIN",
+     "value": "1",
+     "plain": "Keeps code that .NET writes in ordinary memory."
+    }
+   ],
+   "min_build": 209,
+   "say": "The .NET part of the game stopped with an internal error of its own. The line below changes where the code it writes is kept. It is something to try; the cause isn't proven. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "fear-the-spotlight-mono",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Fear the Spotlight"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_WOW_RWX_PLAIN ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_WOW_RWX_PLAIN",
+     "value": "1",
+     "plain": "Keeps code that Unity's Mono writes in ordinary memory."
+    }
+   ],
+   "min_build": 209,
+   "say": "Why the game stops isn't known. It is a 32-bit Unity game, and some of those stand still for minutes because every piece of code Unity writes has to be handled by hand. The line below avoids that. It is something to try. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "universe-sandbox-vulkan",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Universe Sandbox",
+    "Kernel 'SkinningDense1ComputeKernel' not found"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*vulkan ?= ?moltenvk(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "vulkan",
+     "value": "moltenvk",
+     "plain": "Uses the other Vulkan driver."
+    }
+   ],
+   "min_build": 209,
+   "say": "One of the game's graphics programs could not be made. The line below switches to the other Vulkan driver, which has what the report shows as refused. It is something to try. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "fortune-seller-background",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Fortune Seller",
+    "Unhandled exception code c0000005 flags 0 addr 0x61007400610044"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*background\\-run ?= ?0(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "background-run",
+     "value": "0",
+     "plain": "Pauses the game when you leave Madeira."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game crashed after Madeira had been in the background for a while. The line below pauses the game when you leave Madeira. It is a test: if the crash stays away, running in the background is the reason. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "trust-your-gut-mono",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Trust Your Gut",
+    "\\[wild-exec\\][^\\n]*target=0000000000000000"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*FEX_MONOHACKS ?= ?0(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.FEX_MONOHACKS",
+     "value": "0",
+     "plain": "Turns off a shortcut for Unity's Mono code."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game jumped to an empty address. A shortcut Madeira uses for Unity's Mono code is known to run old code sometimes. The line below turns it off. It is something to try. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "farming19-epic-program",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Farming Simulator 19",
+    "child exited with code 1\\b"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_EPIC_PROGRAM ?= ?x64/FarmingSimulator2019Game\\.exe(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_EPIC_PROGRAM",
+     "value": "x64/FarmingSimulator2019Game.exe",
+     "plain": "Starts the 64-bit game program at once."
+    }
+   ],
+   "min_build": 218,
+   "say": "The game's small start program closed and the game itself never came up. The line below starts the game program directly, with the same Epic sign-in. If it then says that files are missing, send a new report. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "re5-console-load",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Resident [Ee]vil 5 ",
+    "\\[srv-req\\][^\\n]*req140="
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game was still starting and very slow: its launcher kept Madeira busy. Starting the game without the launcher takes that away. That it is enough isn't proven.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "dirt-town-start-arguments",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Dirt Town Demo",
+    "launch-user-arguments-bytes=[1-9]"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_D3D12_DXBC_SLOTS ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "dxbc-register-spaces",
+     "value": "1",
+     "plain": "Lets shaders through that name their data in a newer way."
+    },
+    {
+     "key": "env.MADEIRA_D3D12_DXBC_SLOTS",
+     "value": "1",
+     "plain": "Hands the game's older shaders their data in the right place."
+    }
+   ],
+   "min_build": 223,
+   "say": "This start had extra launch arguments, and the game may not know them. Clear the launch arguments in Game details, then try the two lines below, which help with its shaders. They are something to try and have not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "sonic-shadow-generations-avx",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: SONIC X SHADOW GENERATIONS",
+    "process exit exit_code=ffffffff"
+   ],
+   "none": [
+    "\"avx\"? ?: ?true",
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_FEX_AVX ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEX_AVX",
+     "value": "1",
+     "plain": "Tells the game that the processor has AVX."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game closed itself with its own error (-1) and the log doesn't say why. The line below shows it a processor with AVX, which it may ask for. It is something to try. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "rocket-league-swap-pieces",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Rocket League",
+    "\\[swap\\] ml1257 decommit [^\\n]*\\((?:4096|8192|16384) holes\\)"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*swap\\-min\\-mb ?= ?8(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "swap-min-mb",
+     "value": "8",
+     "plain": "Only moves blocks of 8 MB and more to storage."
+    }
+   ],
+   "min_build": 0,
+   "say": "Loading was slowed down a lot: the game takes and gives back one small piece of memory thousands of times, and each time Madeira's swap file has to follow. The line below keeps small pieces out of the swap file. That it also stops the freeze isn't proven. It has not been tested on a device for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "heavy-rain-demo-controller",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Heavy Rain Demo"
+   ],
+   "none": [
+    "exit(?:ed with)? code[ =](?:0x35|53)\\b"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "This demo may not know the kind of controller Madeira shows it. Other players use keyboard and mouse. It is something to try; the log doesn't show the cause.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "amelia-code-33",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Amelia and the Erotic Tentacle Trap Dungeon",
+    "child exited with code 33\\b"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game closed itself with its code 33. Its built-in browser does that once when it thinks its saved data comes from a newer version, and it puts the old data back first. So a second start may just work.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d9-gpu-page-fault",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Device error at frame \\d+:[^\\n]*ErrorPageFault",
+    "\\\"graphicsAPI\\\" : \\\"D3D9\\\"",
+    "^Device: [^\\n]*iPhone1[1-4],"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*d3d9=wined3d"
+   ],
+   "lines": [
+    {
+     "key": "d3d9",
+     "value": "wined3d",
+     "plain": "Draws Direct3D 9 games through Wine's own translator instead of DXMT."
+    },
+    {
+     "key": "gl-backend",
+     "value": "zink",
+     "plain": "The OpenGL translator that setting needs."
+    }
+   ],
+   "min_build": 0,
+   "say": "The phone's graphics chip hit an error while drawing this game, and iOS then ignored every frame after it, so the picture stopped. The two lines below draw the game another way. Skyrim got past the same error with them on the same kind of phone. Not tested with other games, and it may run slower.",
+   "evidence": [
+    "3 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "wined3d-wmgl-gpu-page-fault",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[game-cfg\\][^\\n]*d3d9=wined3d[^\\n]*gl-backend=wmgl",
+    "winemetalgl:err: command buffer \\d+ failed: GPU page fault"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "gl-backend",
+     "value": "zink",
+     "plain": "Runs OpenGL through Zink instead of WineMetalGL."
+    }
+   ],
+   "min_build": 0,
+   "say": "WineMetalGL hit a graphics chip error while drawing this game, and iOS then ignored every frame after it, so the picture stopped. The line below uses the other OpenGL translator. Skyrim ran with it on the same phone without this error in a 60 second log.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "xplane12-vulkan",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "X-Plane failed to initialize Vulkan"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "X-Plane 12 closed itself because it needs more from Vulkan than Madeira has. That is the program's own message, \"X-Plane failed to initialize Vulkan and can't run\". Both of Madeira's Vulkan choices were tried in the reports we have and gave the same message, so there is no setting to change for now.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "dotnet32-icu-data",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "OPGG\\.exe ended itself with exit code 3\\b"
+   ],
+   "none": [
+    "DOTNET_SYSTEM_GLOBALIZATION_USENLS"
+   ],
+   "lines": [
+    {
+     "key": "env.DOTNET_SYSTEM_GLOBALIZATION_USENLS",
+     "value": "1",
+     "plain": "Lets the mod loader's .NET use Windows' own language data."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game's mod loader is a 32-bit .NET program, and .NET closes itself when a language data file is missing. Madeira doesn't include that file yet. The line below makes .NET use other data instead and keeps the mods. It has not been tested on a device. The proper fix is written for a coming build.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "still-drawing",
+   "proof": "line",
+   "when": [
+    "stuck"
+   ],
+   "all": [
+    "so far [^\\n]*, [0-2] s frozen mid-play[^\\n]*fps median (?:[2-9]\\d|\\d{3})(?![\\s\\S]*so far )"
+   ],
+   "none": [
+    "iOS memory warning #",
+    "Device error at frame",
+    "COMMAND BUFFER ENDED IN ERROR",
+    "failed: GPU page fault",
+    "  ! ",
+    "ended itself with exit code"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "The report shows the game still drawing frames at 20 per second or more, with almost no freezing, when it was made. So there is no crash or freeze in it to fix. If the picture was black, the controls did nothing or something else was wrong, we need that in words.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "jit-early-pool-late-request",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "(?:Madeira build|Build): [^\\n]*(?:0\\.2\\.(?:23[6-9]|2[4-9]\\d|[3-9]\\d\\d)\\b|0\\.[3-9]\\.\\d+ \\((?:23[6-9]|2[4-9]\\d|[3-9]\\d\\d)\\))",
+    "^Device: [^\\n]*, (?:[7-9]\\d{3}|[1-9]\\d{4,}) MB RAM",
+    "\\[jit-attach\\] pool request: debugger (?:4[6-9]|[5-9]\\d|\\d{3,}) s after it was first seen[\\s\\S]*(?:Debugger failed to allocate RX memory \\(attempt 0\\)|\\[jit-lost-debugger\\][^\\n]*left without answering)"
+   ],
+   "none": [
+    "Requesting JIT with Built-in StikJIT",
+    "MADEIRA_JIT_EARLY_POOL"
+   ],
+   "lines": [],
+   "min_build": 236,
+   "say": "JIT was switched on more than 45 seconds before Play, and Madeira's request for JIT memory got no answer. Pressing Play within 20 seconds of switching JIT on avoids most of these. Madeira 236 also has a switch that may help; it has not been run on a device yet."
+  },
+  {
+   "id": "gog-cloud-spelling-236",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck",
+    "wrong"
+   ],
+   "all": [
+    "(?:Madeira build|Build): [^\\n]*(?:0\\.2\\.236\\b|0\\.3\\.\\d+ \\(236\\))",
+    "\\[gog-cloud\\] app=\\d+ downloaded files=\\d+ backed-up=[1-9]"
+   ],
+   "none": [
+    "\\[gog-cloud\\] setting on=0"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "GOG cloud saves have a fault in this build: when a save folder is spelled differently on GOG and on this device (for example Profile and profile), an old cloud save can be written over a newer one on the device. We have switched GOG cloud saves off for this build until the next nightly; it takes effect the next time Madeira starts, and saves on your device stay. Madeira keeps a copy of every save it replaced. This log shows a GOG save download that replaced files."
+  },
+  {
+   "id": "d3d12-indirect-draws",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "ExecuteIndirect: signature with \\d+ argument descs is not implemented"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*MADEIRA_D3D12_INDIRECT_EXPAND ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_D3D12_INDIRECT_EXPAND",
+     "value": "1",
+     "plain": "Draws the parts of the picture that Madeira leaves out in this game."
+    }
+   ],
+   "min_build": 232,
+   "say": "Madeira left out some of this game's draw calls, because the game uses a Direct3D 12 way of drawing Madeira did not have, so parts of the picture can be missing. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d12-shader-pair-types",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[airconv\\] ps-pair-types NOT FIXED"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*MADEIRA_PS_PAIR_TYPES ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_PS_PAIR_TYPES",
+     "value": "1",
+     "plain": "Lets shaders that hand over numbers in another form work together, so what they draw appears."
+    }
+   ],
+   "min_build": 226,
+   "say": "Two of this game's shaders did not fit together on this device, so everything they draw is missing. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d9-shader-pair",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Fragment input\\(s\\) `user\\((?:TEXCOORD|COLOR)\\d+\\)[^\\n]*mismatching vertex shader output type"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*MADEIRA_D3D9_VARYINGS ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_D3D9_VARYINGS",
+     "value": "1",
+     "plain": "Draws objects whose shaders leave a value out, instead of skipping them."
+    }
+   ],
+   "min_build": 304,
+   "say": "This older Direct3D 9 game has shaders that leave a value out. Windows reads it as zero; Madeira skipped the object, so it is missing from the picture. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d9-packed-vertex",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "function unpack_fvec4_from_addr, file air_operations\\.cpp"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*DXMT_D3D9_DEC3N_FETCH ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.DXMT_D3D9_DEC3N_FETCH",
+     "value": "1",
+     "plain": "Reads a packed kind of 3D model data that Madeira stopped on."
+    }
+   ],
+   "min_build": 223,
+   "say": "The game stopped because its 3D models use a packed kind of number that Madeira's Direct3D 9 could not read. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "syscall-answer-page",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "prepare_exception_arm64ec \\[rtcs\\] post: code=00000202 addr=0*70[0-9A-Fa-f]{6,}"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*MADEIRA_SYSCALL_OUT_GUARD ?= ?1(?![0-9])",
+    "game MADEIRA_MCD_FIXES=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SYSCALL_OUT_GUARD",
+     "value": "1",
+     "plain": "Lets Windows calls write their answer into memory that also holds the game's code."
+    }
+   ],
+   "min_build": 236,
+   "say": "The game stopped because a Windows call could not write its answer into memory that also holds the game's own code. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "windows-dispatcher-queue",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "Error initializing dispatcher queue"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*MADEIRA_DISPATCHER_QUEUE ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DISPATCHER_QUEUE",
+     "value": "1",
+     "plain": "Adds a Windows part that this game's start-up asks for."
+    }
+   ],
+   "min_build": 235,
+   "say": "The game closed itself during start-up because it could not start a Windows part called the dispatcher queue. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d12-whole-number-blend",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "Blending is enabled for render target \\d+; however, the pixelformat"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-cfg)\\][^\\n]*d3d12-int-rt-noblend ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "d3d12-int-rt-noblend",
+     "value": "1",
+     "plain": "Ignores a blend setting that Windows ignores too, but that stops the game here."
+    }
+   ],
+   "min_build": 205,
+   "say": "The game stopped because it asks for blending on a kind of picture that can't be blended. Windows ignores that; iOS stops the game. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d12-missing-menus",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "geometry pipeline: missing library \\(stage-in 0 vertex 1 geometry 1 fragment 1\\)"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*MADEIRA_GS_EMPTY_STAGEIN ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_GS_EMPTY_STAGEIN",
+     "value": "1",
+     "plain": "Draws menus and on-screen text that Madeira leaves out in this game."
+    }
+   ],
+   "min_build": 204,
+   "say": "Madeira could not build some of the shaders this game draws its menus and on-screen text with, so those parts are missing. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "gpu-stop-empty-pipeline",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[nil-pso-skip\\] nil (?:render|compute) PSO",
+    "COMMAND BUFFER ENDED IN ERROR|IOGPUCommandQueueErrorDomain|kIOGPUCommandBufferCallbackError"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*MADEIRA_DXMT_NIL_PSO_SKIP ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DXMT_NIL_PSO_SKIP",
+     "value": "1",
+     "plain": "Skips drawing with a shader that failed to build, which can hang the graphics chip."
+    }
+   ],
+   "min_build": 234,
+   "say": "The graphics chip stopped, and one of the game's shaders had failed to build just before. Drawing with such a shader can hang the chip. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d12-newer-fence",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "\\[madeira-d3d12\\] Fence QueryInterface refused: \\{433685fe-"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*MADEIRA_D3D12_FENCE1 ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_D3D12_FENCE1",
+     "value": "1",
+     "plain": "Answers a Direct3D 12 question the way Windows does."
+    }
+   ],
+   "min_build": 235,
+   "say": "The game asked Direct3D 12 for a newer kind of fence and Madeira said no. Some games stop when that happens. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "windows-empty-answer",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "exception 0xc0000005 at 0x[0-9a-f]+ \\((?:mfplat|mscoree)\\.dll\\+",
+    "\\[crash-report\\] access violation: write to 0x0+(?![0-9a-f])"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*MADEIRA_WINE_NULL_ARGS ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_WINE_NULL_ARGS",
+     "value": "1",
+     "plain": "Accepts an empty answer box in three Windows calls, as Windows does."
+    }
+   ],
+   "min_build": 235,
+   "say": "The game crashed inside a Windows part, while that part wrote an answer the game did not ask for. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "fex-interrupt-answer",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "Unknown interrupt: 0x[0-9A-Fa-f]+",
+    "exception 0xc000001d|status=0xc000001d|exception code c000001d"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*MADEIRA_FEX_INT_AV ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEX_INT_AV",
+     "value": "1",
+     "plain": "Gives the game the same answer Windows gives for an unknown interrupt."
+    }
+   ],
+   "min_build": 235,
+   "say": "The game used a processor call that Windows answers with one error and Madeira answered with another, and then it stopped on that error. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "big-buffers-fill-32bit",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "\\[mem-census\\]\\s+buffers by size: .*>16M [1-9]\\d{3,}MB",
+    "\\[alloc-fail\\] ml814 #\\d+ status=c0000017",
+    "\\[wow-census\\]|32-bit guest"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*MADEIRA_DXMT_DYN_KEEP_MB ?="
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DXMT_DYN_KEEP_MB",
+     "value": "256",
+     "plain": "Keeps fewer old copies of the game's largest graphics buffers, so a 32-bit game has room left."
+    }
+   ],
+   "min_build": 217,
+   "say": "This 32-bit game ran out of room: old copies of its largest graphics buffers took more than 1 GB of the 4 GB it has. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "picture-in-small-strip",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "\\[tiny-win\\][^\\n]*env\\.MADEIRA_TINY_WINDOW_FIX = 1 would size it to the screen"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*MADEIRA_TINY_WINDOW_FIX ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_TINY_WINDOW_FIX",
+     "value": "1",
+     "plain": "Sizes the game's window to the screen."
+    }
+   ],
+   "min_build": 223,
+   "say": "The game draws a full picture into a tiny window, so you see only a small strip of it. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d12-draw-bundles",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "type 1 is not implemented \\(bundles: off"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*MADEIRA_D3D12_BUNDLES ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_D3D12_BUNDLES",
+     "value": "1",
+     "plain": "Adds Direct3D 12 draw bundles, which this game uses."
+    }
+   ],
+   "min_build": 236,
+   "say": "The game uses a Direct3D 12 feature called bundles, and this build of Madeira has it switched off. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "missing-language-table",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "\\[nls-missing\\] code page \\d+ has no table"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*MADEIRA_NLS_EXTRA ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_NLS_EXTRA",
+     "value": "1",
+     "plain": "Adds the extra language tables, so text in older encodings can be read."
+    }
+   ],
+   "min_build": 216,
+   "say": "The game asked for a language table that Madeira does not carry by default, and could not read text without it. The line below turns on Madeira's repair for this. It has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "swap-punch-stall",
+   "proof": "fix",
+   "when": [
+    "stuck",
+    "wrong"
+   ],
+   "all": [
+    "F_PUNCHHOLE \\(decommit\\) off=\\d+ len=\\d+ took \\d+ ms \\((?:(?:[3-9]|\\d\\d+) slow|\\d+ slow, max \\d+ ms\\) \\(x(?:[3-9]|\\d\\d+)\\))",
+    "swap-mode ?= ?2\\b",
+    "(?:Madeira build|Build): [^\\n]*(?:0\\.2\\.(?:23[4-9]|2[4-9]\\d|[3-9]\\d\\d)\\b|0\\.[3-9]\\.\\d+ \\((?:23[4-9]|2[4-9]\\d|[3-9]\\d\\d)\\))"
+   ],
+   "none": [
+    "\\[swap-late\\] on",
+    "\\[swap-zero\\]",
+    "iOS memory warning #\\d+",
+    "Game in this report: Rocket League"
+   ],
+   "not_for": [
+    "Dawn of Defiance"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SWAP_LATE",
+     "value": "1",
+     "plain": "Keeps the game's memory in RAM and uses storage only when memory runs low."
+    }
+   ],
+   "min_build": 235,
+   "say": "The game's swap file made it wait: several times in this run everything stopped for a tenth of a second or more while iOS cleared a small piece of that file. The line below keeps the game's memory in RAM and uses the swap file only when memory runs low. It has not been tested on a device for this game yet; if the game closes by itself with it, take the line out again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "opengl-lost-calls-236",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "wrong"
+   ],
+   "all": [
+    "\\[syscall-fault-ret\\] #\\d+ code=c0000005 addr=0x1238 pc=\\S+ \\((?:ext_gl|gl_gl)\\w+",
+    "(?:Madeira build|Build): [^\\n]*(?:0\\.2\\.(?:1\\d\\d|2[0-2]\\d|23[0-5])\\b|0\\.3\\.\\d+ \\(23[3-5]\\))"
+   ],
+   "none": [
+    "iOS memory warning #\\d+"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "Some of the drawing calls this game made got lost inside Madeira, because iOS cleared a value while the call was being made. A game can crash or draw wrong from that; Buckshot Roulette crashed right after losing one. Madeira 0.2.236 and newer notice it and repeat the call. It has not been tested on a device yet. There is nothing to change in your settings.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "pukey-48gb-update",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck",
+    "killed"
+   ],
+   "all": [
+    "\\[jumbo-limits\\][^\\n]*size=0xc00000000 [^\\n]*st=0xc0000017",
+    "PUKEY_GODDESS_SHOT_TRICK"
+   ],
+   "none": [
+    "\\[pukey-va\\] Binned3 at rva",
+    "(?:Madeira build|Build): [^\\n]*(?:0\\.2\\.(?:23[4-9]|2[4-9]\\d|[3-9]\\d\\d)\\b|0\\.[3-9]\\.\\d+ \\((?:23[4-9]|2[4-9]\\d|[3-9]\\d\\d)\\))"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game asks Windows for one 48 GB block of memory addresses at start, and your Madeira could not give it one, so nothing was drawn. Madeira 0.2.234 and newer make the game ask for less by themselves. There is nothing to change in your settings. It has not been tested on a device yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "ue5-48gb-reserve-hold",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck",
+    "killed"
+   ],
+   "all": [
+    "\\[jumbo-limits\\][^\\n]*size=0xc00000000 [^\\n]*st=0xc0000017",
+    "\\[va-scan\\] FAILED window=0x[0-9a-f]+\\.\\.0x8000000000 size=0xc00000000"
+   ],
+   "none": [
+    "\\[jumbo-hold\\] rev=jumbo-first",
+    "PUKEY_GODDESS_SHOT_TRICK"
+   ],
+   "lines": [
+    {
+     "key": "jumbo-mb",
+     "value": "49152",
+     "plain": "Keeps one 48 GB block of memory addresses free for the game."
+    },
+    {
+     "key": "jumbo-first",
+     "value": "1",
+     "plain": "Sets that block aside before Madeira takes its own memory range."
+    },
+    {
+     "key": "arena-mb",
+     "value": "4096",
+     "plain": "Makes Madeira's own memory range smaller, so both fit."
+    }
+   ],
+   "min_build": 216,
+   "say": "The game's engine (Unreal Engine 5) asks Windows for one 48 GB block of memory addresses at start. Madeira could not give it one, and the game never drew a picture after that. The lines below set that block aside before anything else uses the space. They have not been tested on a device for this game. If it still stays black, send a new report.",
+   "evidence": [
+    "3 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steam-too-many-open-files",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck",
+    "killed",
+    "wrong"
+   ],
+   "all": [
+    "TranslateWinErrorToFileIOError: unhandled error 4\\.",
+    "\\[io-stuck\\] ---- users=5\\d\\d\\d "
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "Steam was downloading a Workshop item made of thousands of small files and ran out of open files, so its downloads kept failing. That this also ended the game isn't proven. A fix that leaves room for more open files is written for a coming Madeira build.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "matben-dbgcore-233",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck",
+    "killed"
+   ],
+   "all": [
+    "^Game in this report: [^\\n]*MATBEN",
+    "dbgcore\\.(?:dll\\.)?MiniDumpWriteDump|\\[stack-ovf\\]|code=c00000fd",
+    "(?:Madeira build|Build): [^\\n]*0\\.2\\.(?:1\\d\\d|2[0-2]\\d|23[0-2])\\b"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game tried to write its own error report with a Windows file Madeira didn't give it (dbgcore.dll), again and again, until its memory for that ran out. Madeira 0.2.233 and newer give it that file by themselves. That the game then goes on is not proven yet. There is nothing to change in your settings.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "p5r-busy-dead-thread",
+   "proof": "line",
+   "when": [
+    "stuck",
+    "crashed",
+    "killed",
+    "slow"
+   ],
+   "all": [
+    "^Game in this report: [^\\n]*P5R\\.exe",
+    "\\[fex-stats\\][^\\n]*real_compile=\\+\\d{6}",
+    "game presents \\+0 \\(STALLED"
+   ],
+   "none": [
+    "MADEIRA_TERMINATE_BUSY=1"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game ends one of its own threads, but that thread keeps running inside Madeira. It holds on to the memory for translated code, so the same code is translated again and again and the picture stops for 10 to 40 seconds. A fix for this is written for a coming Madeira build. There is no setting for it today.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "msvcp-calls-itself",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck",
+    "killed"
+   ],
+   "all": [
+    "\\[wild-exec\\][^\\n]*\\(in system DLL MSVCP140\\.dll \\+0x0 "
+   ],
+   "none": [
+    "\\[app-dll-shadow\\] [^\\n]*vcruntime140\\.dll"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_APP_DLL_SHADOW",
+     "value": "vcruntime140.dll",
+     "plain": "Uses Madeira's own copy of one Microsoft file (vcruntime140.dll) instead of the one in the game's folder."
+    }
+   ],
+   "min_build": 221,
+   "say": "The game brings one of Microsoft's two C++ files and Madeira supplies the other. The two can't call each other, so the game closed about a second after it started. The line below makes both come from Madeira. The same line got Crysis 3 Remastered running; it has not been tried in this game yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "finished-uploads-kept",
+   "proof": "line",
+   "when": [
+    "killed",
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "^Game in this report: (?:Denshattack|The Wolf Among Us Remastered|Euro Truck Simulator 2)",
+    "iOS memory warning #\\d"
+   ],
+   "none": [
+    "MADEIRA_DXMT_RING_TRIM=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DXMT_RING_TRIM",
+     "value": "1",
+     "plain": "Frees picture data as soon as the graphics chip has taken its copy."
+    }
+   ],
+   "min_build": 232,
+   "say": "The game filled the memory iOS gives Madeira. In this game's earlier logs, 0.8 to 2.6 GB of that was picture data that had already been copied to the graphics chip and was still being kept. The line below frees it early. It has not been tried in this game yet, and loading can take a little longer with it.",
+   "evidence": [
+    "3 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "java-no-room-236",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck",
+    "killed"
+   ],
+   "all": [
+    "\\\\jvm\\.dll\\\" status=c0000017",
+    "(?:Madeira build|Build): [^\\n]*(?:0\\.2\\.(?:1\\d\\d|2[0-2]\\d|23[0-5])\\b|0\\.3\\.\\d+ \\(23[3-5]\\))"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game runs on Java, and Madeira found no free addresses for Java's main file (jvm.dll), so the game closed at once. Madeira 0.2.236 also looks in a part of the address space that older builds left out for such files. That this is enough for this game has not been tested.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steam-api-file-missing",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck",
+    "killed"
+   ],
+   "all": [
+    "\\[dll-missing\\][^\\n]*L\\\"steam_api64\\.dll\\\" status=c0000135",
+    "0[xX][Cc]06[Dd]007[Ee]|code c06d007e"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game looked for its own Steam file, steam_api64.dll, did not find it and closed. That file comes with the game, so the download is most likely incomplete.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "re9-ipad-screen-loop",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "^Game in this report: [^\\n]*\\(re9(?:demo)?\\.exe\\)",
+    "\\\"resolution\\\" : \\\"(?:640x480|800x600|10\\d\\dx[6-9]\\d\\d|11\\d\\dx[7-9]\\d\\d|1280x(?:7[3-9]\\d|[89]\\d\\d|1\\d{3})|14\\d\\dx(?:9\\d\\d|1\\d{3})|16\\d\\dx1\\d{3}|1920x1[1-4]\\d\\d|20\\d\\dx1[2-5]\\d\\d)\\\"",
+    "game presents \\+0 \\(STALLED (?:[2-9]\\d|\\d{3,})\\.\\d s|detach-wait: presents=0 running=1 elapsed=(?:[3-9]\\d|\\d{3,})s"
+   ],
+   "none": [
+    "game presents \\+[1-9]",
+    "detach-wait: presents=[1-9]",
+    "GPU fault",
+    "\\[game-end\\][^\\n]*Windows error 0xC",
+    "(?:[sS][tT][eE][aA][mM][rR][iI][pP]|unpackgames|RE\\.Requiem\\.Deluxe)"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game started but never drew a picture. In two iPad reports like this one it was asking for the screen's size over and over without end. It gets past that point on iPhones, where the screen is wider, so a wider picture is worth a try on the iPad. Nobody has tried this yet, so it may not help.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "start-window-off-screen",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck",
+    "killed"
+   ],
+   "all": [
+    "\\[win-pos\\] #\\d+ [^\\n]*vis=\\{32767,32767,[^\\n]*visible=1",
+    "class='#32770' text=\\\"[^\\\"\\n]* Configuration\\\""
+   ],
+   "none": [
+    "\\[dlg-onscreen\\][^\\n]*moved to"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game did not freeze. It opened its own start window (the one with resolution and \"Play!\") at a place outside the screen, and it waits there for you to press Play. No setting moves that window in this build, so nothing on your side is wrong.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "linux-steam-closed-at-once",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck",
+    "killed"
+   ],
+   "all": [
+    "\\[linux-steam\\] sysv-semaphores=1",
+    "\\[linux-game\\] Steam: no answer; the game was not started"
+   ],
+   "none": [
+    "\\[linux-steam\\] check-failed"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "This game starts through Steam for Linux inside Madeira, and Steam closed after about a second, before it could sign in. The black screen is part of the same fault. The fix is written and queued for a coming build. No setting gets past it, and nothing on your side is wrong.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "xbox-hades2-bug-reporter",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck",
+    "killed"
+   ],
+   "all": [
+    "Target exe: C:\\\\XboxGames\\\\Hades II\\\\F10\\.exe"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "Madeira started the wrong program. F10.exe is Hades II's bug reporter (the small form you saw), not the game. That is Madeira's mistake when it installed the game, not yours, and the fix is queued.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "witch-trials-ordering",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "manosaba\\.exe",
+    "\\[crash-report\\] 64-bit guest, exception 0xc0000005 at \\S+ \\(GameAssembly\\.dll\\+0x"
+   ],
+   "none": [
+    "\\[fex-vmeta\\][^\\n]*cleared"
+   ],
+   "lines": [
+    {
+     "key": "ignore-volatile-metadata",
+     "value": "1",
+     "plain": "Madeira keeps the game's threads in stricter step (a little slower)."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game closed while loading because one of its threads read a value that another thread had not filled in yet. The line below makes Madeira keep them in stricter order. It fits what the log shows, but it has not been tested with this game.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "engine-picked-not-automatic",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "^Engine in this run: (Wine Linux|Wine iOS), picked by the player\\. Automatic uses (?!\\1)"
+   ],
+   "none": [
+    "^Engine in this run: Wine Linux, .*Easy Anti-Cheat files: yes"
+   ],
+   "not_for": [
+    "rocket league"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "This run was on an engine you picked yourself, not the one Automatic uses for this game, and that may be why it didn't work. If you didn't mean to do that, set Engine back to Automatic. Your log was sent to the team anyway, in case you meant to try this.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "engine-picked-anticheat",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "^Engine in this run: Wine Linux, picked by the player\\. Automatic uses Wine iOS .*Easy Anti-Cheat files: yes"
+   ],
+   "not_for": [
+    "rocket league"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "This run was on Wine Linux, which you picked yourself. Automatic uses Wine iOS for this game. The game has Easy Anti-Cheat, which Wine iOS can't run, so going back to Automatic may not get it in either. Your log was sent to the team anyway, in case you meant to try this.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
    ]
   }
- ],
- "not_ruled": {
-  "_note": "Build 212's 15 new switches (Dec 16): none has a log line that proves a game needs it, so none is a rule. Re-check when a log shows the symptom.",
-  "env.MADEIRA_MCD_FIXES": "Minecraft Dungeons only, by game name; no log line recorded.",
-  "env.MADEIRA_FWTABLE_TOUCH": "experimental (BO3/OW2/RE Requiem anti-tamper); no proving line.",
-  "env.MADEIRA_EC_STALE_NOEXEC": "experimental OW2; README says it may do nothing.",
-  "env.MADEIRA_FEX_UNITY_PLAYER": "README second pass: likely changes nothing (PR #6150); no proving line.",
-  "env.MADEIRA_FEX_JIT_EXIT_STACK_RESET": "upstream port, cause unproven, fix prints no line.",
-  "env.MADEIRA_FEX_MMX_PUNPCKL_M32": "upstream port, no Madeira log shows the fault.",
-  "env.MADEIRA_FEX_ZEN2_OPS": "CANDIDATE: would fire on an illegal-instruction stop at opcode 0F 01 FC/FA/FB (CLZERO/MONITORX/MWAITX), but no log of ours shows one, so the pattern is untested.",
-  "env.MADEIRA_FEX_RPM_THREAD_LOCK": "upstream gives no log line; cause unproven.",
-  "env.MADEIRA_SECTION_DEFER_PROT": "no game or line ties a crash to it.",
-  "env.MADEIRA_STEAM_UPDATE_HOLD": "madeira.cfg (global) switch, not a per-game line.",
-  "env.MADEIRA_RECORD_READBACK": "log only.",
-  "env.MADEIRA_MACHINE_QUERY_LOG": "log only.",
-  "env.MADEIRA_GAMEDIR_DLL_LOG": "log only.",
-  "env.MADEIRA_KEY_BAR": "app feature, not a fix.",
-  "env.MADEIRA_WILL_IT_RUN": "app feature, not a fix.",
-  "mcd-list-v2 (env.MADEIRA_OPTIN_DLLS = mfplay, MADEIRA_WG_64BIT = 1, MADEIRA_X64_IMAGE_NOCOPY = 1 for Minecraft Dungeons)": "Not a rule: Dungeons 212 runs with MCD_FIXES = 1 log 'L\"mfplay.dll\" status=c0000135' then 'D3DRHI->GetFactory()->CreateSwapChain(...) failed' (03b800c4, 443a0681), but no line proves mfplay causes the swap-chain fatal. The lines go in the game's recommended list v2 instead (fix mcd-list-v2, from PR #677's tested list).",
-  "bioshock-3f1749-dx9": "BioShock -dx9 crash at Bioshock.exe+0x3f1749 (read 0xca63cf50, esi=c69fe000): cause unproven, no rule (Dec 20)."
- }
+ ]
 }
 """##
     // END log-rules.json
@@ -1359,6 +7278,8 @@ enum AutoTuneCore {
         private let patterns: [String]
         private let compiled: [NSRegularExpression]
         private(set) var hit: Set<String> = []
+        /// (auto-fix-try) The first line that matched each pattern, shortened, for the log line that says why.
+        private(set) var sample: [String: String] = [:]
         private(set) var lines = 0
 
         init(rules: [Rule]) {
@@ -1375,9 +7296,15 @@ enum AutoTuneCore {
             let s = String(line)
             let range = NSRange(s.startIndex..., in: s)
             for (i, rx) in compiled.enumerated() where !hit.contains(patterns[i]) {
-                if rx.firstMatch(in: s, options: [], range: range) != nil { hit.insert(patterns[i]) }
+                if rx.firstMatch(in: s, options: [], range: range) != nil {
+                    hit.insert(patterns[i])
+                    sample[patterns[i]] = String(s.prefix(160))
+                }
             }
         }
+
+        /// (auto-fix-try) The log line that shows the rule's sign (its last pattern: the most telling one is written last or alone).
+        func line(for rule: Rule) -> String? { rule.all.reversed().compactMap { sample[$0] }.first }
 
         /// Every `all` line seen and no `none` line.
         func shows(_ rule: Rule) -> Bool {
@@ -1443,8 +7370,10 @@ enum AutoTuneCore {
     /// set already, by the player or by Get Help.
     /// (auto-fix-log-rules) Also skipped: a rule for a game whose `title` holds a `notFor` word, and a rule whose
     /// every line (key and value) was in a rule this game tried already (two tables can hold the same fix).
+    /// (auto-fix-try) And a rule whose every line is on already without a config line (`alreadyOn`: the game's own fixes).
     static func pick(_ rules: [Rule], scan: Scan, ending: Ending, build: String,
-                     config: [String: String], getHelpKeys: Set<String>, tried: Set<String>, title: String = "") -> Rule? {
+                     config: [String: String], getHelpKeys: Set<String>, tried: Set<String>, title: String = "",
+                     alreadyOn: (String, String) -> Bool = { _, _ in false }) -> Rule? {
         let triedLines = Set(rules.filter { tried.contains($0.id) }.flatMap { $0.lines.map { $0.key + "=" + $0.value } })
         let game = title.lowercased()
         return rules.first { rule in
@@ -1453,6 +7382,7 @@ enum AutoTuneCore {
                 && !rule.lines.contains { config[$0.key] != nil || getHelpKeys.contains($0.key) }
                 && !(rule.notFor ?? []).contains { !$0.isEmpty && game.contains($0.lowercased()) }
                 && !rule.lines.allSatisfy { triedLines.contains($0.key + "=" + $0.value) }
+                && !rule.lines.allSatisfy { alreadyOn($0.key, $0.value) }
         }
     }
 
@@ -1474,19 +7404,26 @@ enum AutoTuneCore {
         var seen: String?
         /// (auto-fix-keep-further) Rules that came out and were written back once (AutoTune.retryOnce): never twice.
         var retried: [String] = []
+        /// (auto-fix-try) How far the last failed run got; the trial that follows is measured against it.
+        var last: Reach?
 
         struct Trial: Codable, Equatable {
             var rule: String
             var appliedAt: Date
             /// Runs since Apply too short to judge.
             var unclear: Int = 0
+            /// (auto-fix-try) How far the game got before this fix; nil when not known.
+            var before: Reach?
 
-            init(rule: String, appliedAt: Date, unclear: Int = 0) { self.rule = rule; self.appliedAt = appliedAt; self.unclear = unclear }
+            init(rule: String, appliedAt: Date, unclear: Int = 0, before: Reach? = nil) {
+                self.rule = rule; self.appliedAt = appliedAt; self.unclear = unclear; self.before = before
+            }
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 rule = try c.decode(String.self, forKey: .rule)
                 appliedAt = try c.decode(Date.self, forKey: .appliedAt)
                 unclear = try c.decodeIfPresent(Int.self, forKey: .unclear) ?? 0
+                before = try? c.decodeIfPresent(Reach.self, forKey: .before)
             }
         }
 
@@ -1501,6 +7438,7 @@ enum AutoTuneCore {
             kept = (try? c.decodeIfPresent([String].self, forKey: .kept)) ?? []
             seen = try? c.decodeIfPresent(String.self, forKey: .seen)
             retried = (try? c.decodeIfPresent([String].self, forKey: .retried)) ?? []
+            last = try? c.decodeIfPresent(Reach.self, forKey: .last)
         }
     }
 
@@ -1525,12 +7463,16 @@ enum AutoTuneCore {
     /// them out, the old wall came back at the next start, and the lines were never written again
     /// (SONIC X SHADOW GENERATIONS, build 221: 126 s and a window with the lines, 6 s and no window ever after).
     /// Without a window, or with no log read, nothing changes. Off (the default argument): as before.
+    /// (auto-fix-try) `byReach`: for any rule, a run that stopped by itself keeps the lines when the rule's sign is gone
+    /// and the game got further than before the fix (`Reach.further`). It never keeps them after Madeira itself closed.
     static func verdict(_ trial: State.Trial, rule: Rule?, ending: Ending, seconds: Double, windowShown: Bool, scan: Scan?,
-                        keepFurther: Bool = false) -> Verdict {
+                        keepFurther: Bool = false, byReach: Bool = false) -> Verdict {
         guard let rule else { return .takeOut("the rule is not in this build's table any more") }
         switch ending {
         case .crashed:
             if keepFurther, rule.auto == true, windowShown, let scan, !scan.showsSign(rule) { return .keep }
+            if byReach, let before = trial.before, let scan, !scan.showsSign(rule),
+               Reach(seconds: seconds, windowShown: windowShown).further(than: before) { return .keep }
             return .takeOut("the game still stopped by itself")
         case .killed: return .takeOut("Madeira closed again while the game ran")
         case .played: break

@@ -124,7 +124,7 @@ enum GetHelpFiles {
         try? handle.seek(toOffset: start)
         guard let data = try? handle.readToEnd(), !data.isEmpty else { return nil }
         var text = String(decoding: data, as: UTF8.self)
-        if start > 0, let nl = text.firstIndex(of: "\n") { text = String(text[text.index(after: nl)...]) }
+        if start > 0, let nl = text.firstIndex(where: \.isNewline) { text = String(text[text.index(after: nl)...]) }
         return text
     }
 

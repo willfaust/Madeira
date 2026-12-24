@@ -400,7 +400,10 @@ final class ObeliskLinuxSession: ObservableObject {
             text: { scalar, vk, shift in DispatchQueue.main.async {
                 guard let scalar = UnicodeScalar(scalar) else { return }
                 self.typeText(code: Self.macKey(vk) ?? 0xff, shift: shift != 0, text: String(scalar))
-            } }, cancel: { DispatchQueue.main.async { self.releaseKeys() } })
+            } }, cancel: {
+                // (hunt2-linux-keys) Text goes out at once here, so none waits; letting go of every key dropped the ones still held.
+                if !Hunt2LinuxKeys.on { DispatchQueue.main.async { self.releaseKeys() } }
+            })
         GamepadInput.shared.setLinuxOutput { slot, state in
             loaded.hostState(slot, Int32(state?.connected ?? 0), state?.buttons ?? 0,
                              state?.left_trigger ?? 0, state?.right_trigger ?? 0,
@@ -429,10 +432,15 @@ final class ObeliskLinuxSession: ObservableObject {
         let codes: [Int32: UInt32] = [8:0x33,9:0x30,13:0x24,27:0x35,32:0x31,
             0x10:0x38,0xa0:0x38,0xa1:0x3c,0x11:0x3b,0xa2:0x3b,0xa3:0x3e,
             0x12:0x3a,0xa4:0x3a,0xa5:0x3d,0x5b:0x37,0x5c:0x36,
-            0x25:0x7b,0x26:0x7e,0x27:0x7c,0x28:0x7d,0x2e:0x75,0x24:0x73,0x23:0x77,
+            0x25:0x7b,0x26:0x7e,0x27:0x7c,0x28:0x7d,0x2d:0x72,0x2e:0x75,0x24:0x73,0x23:0x77,
             0x21:0x74,0x22:0x79,0xba:0x29,0xbb:0x18,0xbc:0x2b,0xbd:0x1b,
             0xbe:0x2f,0xbf:0x2c,0xc0:0x32,0xdb:0x21,0xdc:0x2a,0xdd:0x1e,0xde:0x27]
-        return codes[vk]
+        if let code = codes[vk] { return code }
+        // (hunt2-linux-keys) The keys the table lacked, through the map the Linux desktop's own keyboard uses.
+        let usages: [Int32: Int] = [0x14:0x39,0x2c:0x46,0x91:0x47,0x13:0x48,0x90:0x53,0x6f:0x54,0x6a:0x55,0x6d:0x56,0x6b:0x57,
+            0x61:0x59,0x62:0x5a,0x63:0x5b,0x64:0x5c,0x65:0x5d,0x66:0x5e,0x67:0x5f,0x68:0x60,0x69:0x61,0x60:0x62,0x6e:0x63,0xe2:0x64]
+        guard Hunt2LinuxKeys.on, let usage = usages[vk] else { return nil }
+        return ObeliskKeyMap.key(forHIDUsage: usage)
     }
     private func routePointer(_ x: Int32, _ y: Int32, _ flags: UInt32, _ data: UInt32) {
         if flags & 0x8000 != 0 { linuxPointer = CGPoint(x: Int(x), y: Int(y)) }
@@ -1171,12 +1179,18 @@ extension ObeliskLinuxSession {
 
     private var currentGameKey: String? { gameKey }
 
-    /// Deletes any guest arguments file left behind (it can hold a one-use Epic code).
+    /// Deletes the files made for one start that the guest did not take: on every end of a session and once when the app
+    /// opens (MadeiraApp). env.MADEIRA_LINUX_START_TIDY = 0: the arguments and the Steam file only, at the end of a session.
+    static let startFiles = [".obelisk-args", ".obelisk-steam-auth", ".obelisk-steam", ".obelisk-env", ".obelisk-ea.reg", ".obelisk-ea-license"]
     static func removeGameArguments() {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: linuxSupport.appendingPathComponent("games").path) else { return }
+        let files = MadeiraConfig.flag("MADEIRA_LINUX_START_TIDY") ? startFiles : Array(startFiles.prefix(2))
         for name in names {
-            unlink(gameHome(name).appendingPathComponent(".obelisk-args").path)
-            unlink(gameHome(name).appendingPathComponent(".obelisk-steam-auth").path)
+            for file in files {
+                let path = gameHome(name).appendingPathComponent(file).path
+                // unlink takes a file or a link; only the licence folder is left for removeItem.
+                if unlink(path) != 0, errno != ENOENT { try? FileManager.default.removeItem(atPath: path) }
+            }
         }
     }
 
@@ -1422,6 +1436,7 @@ struct ObeliskLinuxSettingsSection: View {
                     .font(.caption).foregroundStyle(.secondary)
                 if installed {
                     Button("Remove the runtime", role: .destructive) { confirmRemove = true }
+                        .storeAsk(confirmRemove) { confirmRemove = false }
                 }
             }
             NavigationLink("Diagnostics") { ObeliskLinuxDiagnosticsView() }
@@ -1511,6 +1526,7 @@ struct LinuxPrefixResetRow: View {
     var body: some View {
         Group {
             Button("Reset Linux prefix", role: .destructive) { confirm = true }
+                .storeAsk(confirm) { confirm = false }
                 .disabled(session.running || !FileManager.default.fileExists(atPath: ObeliskLinuxSession.gameHome(key).appendingPathComponent("prefix").path))
             if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
         }
@@ -1532,7 +1548,7 @@ extension LibraryEntry {
     /// env.MADEIRA_LINUX_STEAM = 0.
     static let wineLinuxSteamApps: Set<Int> = ObeliskLinuxSteam.enabled ? Set(ObeliskLinuxSteam.games.keys) : []
 
-    static func engineName(_ engine: String) -> String { engine == "linux" ? "Wine Linux" : "Wine iOS" }
+    static func engineName(_ engine: String) -> String { GameEngines.name(engine) ?? (engine == "linux" ? "Wine Linux" : "Wine iOS") }   // (engine-switch)
 
     /// The engine Automatic starts this game on, on this device and with this game's config.
     var automaticEngine: String {
@@ -1548,6 +1564,7 @@ extension LibraryEntry {
 
     /// Why Wine Linux cannot start this game, or nil. The Engine rows show it instead of a choice that would do nothing.
     @MainActor var wineLinuxBlocked: String? {
+        if xboxNeedsWineIOS { return L("Xbox games start only on Wine iOS, where Madeira gets their licence from Xbox.") }
         if let appID = steamAppID, !Self.wineLinuxSteamApps.contains(appID) {
             return L("Steam games start through Madeira Dock, which runs only on Wine iOS, so Wine Linux can't start this game yet.")
         }
@@ -1598,28 +1615,45 @@ struct EngineChoiceRows: View {
     @State private var antiCheat = false
 
     private var choice: Binding<String> {
-        Binding(get: { entry.pickedEngine ?? "auto" }, set: { new in
-            guard new != (entry.pickedEngine ?? "auto") else { return }
+        Binding(get: { entry.shownEngineChoice }, set: { new in   // (engine-switch) a stored engine this build lacks shows as Automatic
+            guard new != entry.shownEngineChoice else { return }
             entry.pickEngine(new)
             LogStore.shared.log("[engine-choice] \(entry.title): set to \(new == "auto" ? "Automatic" : LibraryEntry.engineName(new)); Automatic uses \(LibraryEntry.engineName(entry.automaticEngine))")
         })
     }
 
     var body: some View {
-        let auto = entry.automaticEngine
+        let auto = GameEngines.automatic?.info.id ?? entry.automaticEngine
         let automatic = L("Automatic") + " (" + LibraryEntry.engineName(auto) + ")"
-        if let why = entry.wineLinuxBlocked, entry.pickedEngine != "linux" {
+        // (engine-switch) the engines that registered themselves; none in a build without one, and then
+        // every row below is as it was.
+        let extras = GameEngines.all.map(\.info)
+        let linux = ObeliskLinuxSession.bundledInThisBuild
+        let linuxWhy = linux ? entry.wineLinuxBlocked : nil
+        // Wine Linux is offered where it can start the game (or is already this game's pick).
+        let linuxOffered = linux && (linuxWhy == nil || entry.pickedEngine == "linux")
+        if extras.isEmpty, let why = linuxWhy, entry.pickedEngine != "linux" {
             LabeledContent("Engine") { Text(verbatim: LibraryEntry.engineName(entry.effectiveEngine == "linux" ? auto : entry.effectiveEngine)) }
             note(why)
         } else {
             Picker("Engine", selection: choice) {
                 Text(verbatim: automatic).tag("auto")
-                Text(verbatim: "Wine iOS").tag("ios")
-                Text(verbatim: "Wine Linux").tag("linux")
+                if GameEngines.wineIOSInThisBuild { Text(verbatim: "Wine iOS").tag("ios") }
+                if linuxOffered { Text(verbatim: "Wine Linux").tag("linux") }
+                ForEach(extras, id: \.id) { Text(verbatim: $0.name).tag($0.id) }
             }
-            .padPicker(padID, choice, ["auto", "ios", "linux"])
+            .padPicker(padID, choice, ["auto"] + (GameEngines.wineIOSInThisBuild ? ["ios"] : []) + (linuxOffered ? ["linux"] : []) + extras.map(\.id))
             .onAppear { antiCheat = entry.hasEasyAntiCheatFiles }
-            if let why = entry.wineLinuxBlocked {
+            if let outside = entry.outsideEngine {
+                // (engine-switch) this game starts on a registered engine: its own notes, none of Wine Linux's.
+                if let why = OutsideEngineSession.blocked(entry, engine: outside) { note(why) }
+                if !outside.info.note.isEmpty { note(outside.info.note) }
+                if !outside.info.needsJIT { note(L("This engine does not need JIT.")) }
+                if outside.info.ownPrefix { note(L("The game gets its own Windows folders on this engine, so settings and saves from another engine are not there.")) }
+                if outside.info.restartToSwitch { note(L("Madeira has to restart before switching engines.")) }
+            } else if !linux {
+                note(L("Madeira picks the engine that suits this game. Choose one yourself only to try something."))
+            } else if let why = linuxWhy {
                 note(why)
             } else if entry.pickedEngine == nil {
                 note(L("Madeira picks the engine that suits this game. Choose one yourself only to try something."))
@@ -1633,11 +1667,11 @@ struct EngineChoiceRows: View {
             if entry.pickedEngine == nil, auto == "ios", antiCheat {
                 note(L("Easy Anti-Cheat files were found in this game's folder. Only Wine Linux can run them; it is experimental."))
             }
-            if entry.runsOnWineLinux {
+            if entry.runsOnWineLinux, entry.outsideEngine == nil {
                 note(L("Wine Linux is made for 64-bit DirectX 11 and 12 games. The game gets its own Linux prefix, so settings and saves from Wine iOS are not there. Start options are not used."))
                 LinuxPrefixResetRow(key: entry.wineLinuxPrefixKey)
             }
-            note(L("Madeira has to restart before switching engines."))
+            if entry.outsideEngine == nil, linux { note(L("Madeira has to restart before switching engines.")) }
         }
     }
     private func note(_ text: String) -> some View {

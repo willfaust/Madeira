@@ -28,6 +28,12 @@ enum VideoFrames {
         return false
     }()
 
+    /// (hunt-screen-effects) A game's own setting, else madeira.cfg's; and what to keep for a choice: "Off" needs a line of
+    /// its own (0) where madeira.cfg turns it on for every game. env.MADEIRA_HUNT_SCREEN_EFFECTS = 0: as before.
+    static func shown(_ own: Int?) -> Int { own ?? appWide }
+    static func kept(_ choice: Int) -> Int? { choice > 0 ? choice : appWide > 0 ? 0 : nil }
+    private static var appWide: Int { MadeiraConfig.flag("MADEIRA_HUNT_SCREEN_EFFECTS") ? pictures(MadeiraConfig.get(key)) : 0 }
+
     /// What the running game uses. The panel is held at its maximum while it is not 0 (ProMotionIntent.maxHz).
     private(set) static var running = 0
 

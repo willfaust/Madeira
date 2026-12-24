@@ -158,7 +158,8 @@ struct GOGSheets: ViewModifier {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { open(entry) }
                 }
             }
-            .sheet(isPresented: $sheets.gogSignIn) { GOGSignInView() }
+            .sheet(isPresented: $sheets.gogSignIn) { GOGSignInView().storePadSheet() }
+            .storeAsk(gog.error != nil) { gog.error = nil }
             .alert("GOG", isPresented: Binding(get: { gog.error != nil }, set: { if !$0 { gog.error = nil } })) {
                 Button("OK", role: .cancel) { gog.error = nil }
             } message: { Text(gog.error ?? "") }
@@ -375,6 +376,7 @@ struct GOGGameSheet: View {
                         Section("Download") {
                             GOGDownloadStatus(download: download)
                             Button("Cancel download", role: .destructive) { confirmCancel = true }
+                                .storeAsk(confirmCancel) { confirmCancel = false }
                             if case .failed = download.state {
                                 Text("Finished files are kept. Try again to continue where it stopped.")
                                     .font(.caption).foregroundStyle(.secondary)
@@ -503,6 +505,7 @@ struct GOGEntrySection: View {
     /// The game was uninstalled: the page closes without saving.
     var uninstalled: () -> Void
     @ObservedObject private var gog = GOGLibrary.shared
+    @ObservedObject private var cloud = GOGCloud.shared
     @State private var confirmUninstall = false
     /// The programs the game can start with (GOGLibrary.programChoices), read when the page opens.
     @State private var programs: [GOGLibrary.ProgramChoice] = []
@@ -555,8 +558,10 @@ struct GOGEntrySection: View {
             }
             LabeledContent("Product ID", value: id)
             if record != nil, download == nil {
-                Button("Uninstall", role: .destructive) { confirmUninstall = true }
-                    .padRow("gog-uninstall") { confirmUninstall = true }
+                // Not while saves sync: the uninstall would be refused (GOGLibrary.uninstall).
+                Button("Uninstall", role: .destructive) { confirmUninstall = true }.disabled(cloud.isBusy)
+                    .storeAsk(confirmUninstall) { confirmUninstall = false }
+                    .padRow("gog-uninstall", when: !cloud.isBusy) { confirmUninstall = true }
             }
         } header: {
             Text("GOG")
@@ -574,7 +579,7 @@ struct GOGEntrySection: View {
                             isPresented: $confirmUninstall, titleVisibility: .visible) {
             Button("Uninstall", role: .destructive) {
                 gog.uninstall(id)
-                uninstalled()
+                if gog.installed[id] == nil { uninstalled() }
             }
         }
     }
@@ -610,6 +615,7 @@ struct GOGSettingsSection: View {
                 LabeledContent("Signed in as", value: gog.accountName ?? "GOG account")
                 GOGCloudSettingRows()
                 Button("Sign out of GOG", role: .destructive) { confirmSignOut = true }
+                    .storeAsk(confirmSignOut) { confirmSignOut = false }
                     .padRow("gog-sign-out") { confirmSignOut = true }
             } else {
                 Button { open(.gogSignIn) } label: { Label("Sign in to GOG", systemImage: "person.crop.circle.badge.plus") }
@@ -674,6 +680,7 @@ struct GOGSignInView: View {
                     }
                 }
             }
+            .storeAsk(pasting) { pasting = false }
             .alert("Sign in with an address", isPresented: $pasting) {
                 TextField("https://embed.gog.com/on_login_success?…", text: $pasted).autocorrectionDisabled().textInputAutocapitalization(.never)
                 Button("Sign in") { submit(pasted) }
@@ -681,6 +688,7 @@ struct GOGSignInView: View {
             } message: {
                 Text("Open the login page in Safari and sign in. GOG then opens a page whose address starts with embed.gog.com/on_login_success. Copy that whole address and paste it here.")
             }
+            .storeAsk(failure != nil) { failure = nil }
             .alert("GOG", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                 Button("OK", role: .cancel) { failure = nil; reload += 1 }
             } message: { Text(failure ?? "") }

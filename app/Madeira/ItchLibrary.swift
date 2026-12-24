@@ -451,6 +451,28 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
     }
 }
 
+/// (itch-download-safe) itch.io and Game Jolt downloads that are paused, continued and cancelled. Off: env.MADEIRA_ITCH_DOWNLOAD_SAFE = 0.
+enum ItchDownloadSafe {
+    static var on: Bool { SteamSignIn.flag("MADEIRA_ITCH_DOWNLOAD_SAFE", default: true) }
+
+    /// The bytes of a download that are on this device already: the whole archive, or the part a pause kept.
+    static func fetched(_ archive: URL, resumeFile: URL) -> Int64 {
+        guard on else { return 0 }
+        func size(_ url: URL) -> Int64 { ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0 }
+        let whole = size(archive)
+        if whole > 0 { return whole }
+        let tag = try? String(contentsOf: resumeFile.appendingPathExtension("tag"), encoding: .utf8)
+        return tag?.hasPrefix(archive.lastPathComponent + "\n") == true ? size(resumeFile) : 0
+    }
+
+    /// Whether the archive can stay until the archive inside it is unpacked too (a pause then does not download it again):
+    /// only with the room that deleting it first would leave.
+    static func canWait(_ archive: URL) -> Bool {
+        guard on, let free = ItchLibrary.freeSpace(at: URL.documentsDirectory) else { return false }
+        return free >= 2 * fetched(archive, resumeFile: archive)
+    }
+}
+
 @MainActor final class ItchLibrary: ObservableObject {
     static let shared = ItchLibrary()
 
@@ -485,6 +507,10 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
     private var inSession = false
     private var resumeAfterSession = Set<Int>()
     private var resumeAfterBackground = Set<Int>()
+    /// (itch-download-safe) Asked for again while its pause had not finished: it goes on once the old run has ended.
+    private var restart = Set<Int>()
+    /// Whose cached and added games these are (accountKey), also while itch.io cannot be asked for the name.
+    private var account: String?
     private var started = false
     private var timer: Timer?
     private var grace: UIBackgroundTaskIdentifier = .invalid
@@ -570,39 +596,46 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
             let name = await api.accountName()
             signedIn = await api.signedIn
             accountName = name
-            if let name { loadCache(account: name); loadAdded(account: name) }
+            account = name.map(Self.accountKey)
+            // Offline: the cached list is this account's (signing out deletes it).
+            if ItchDownloadSafe.on, name == nil, signedIn { account = Self.readCache()?.account }
+            if let account { loadCache(account: account); loadAdded(account: account) }
             ItchLog.event("[itch-library] start signed-in=\(signedIn ? 1 : 0) cached=\(owned.count) installed=\(installed.count)")
-            if signedIn, Date().timeIntervalSince(libraryUpdated ?? .distantPast) > 6 * 3600 {
+            if signedIn, !(-60...6 * 3600).contains(Date().timeIntervalSince(libraryUpdated ?? .distantPast))   /* (store-clock-ahead) a date ahead counts as old */ {
                 await refreshLibrary(interactive: false)
             }
         }
     }
 
+    private static func readCache() -> Cache? {
+        guard let data = try? Data(contentsOf: cacheURL), data.count <= 32 << 20,
+              let cache = try? JSONDecoder().decode(Cache.self, from: data), cache.version == 1 else { return nil }
+        return cache
+    }
+
     private func loadCache(account: String) {
-        guard let data = try? Data(contentsOf: Self.cacheURL), data.count <= 32 << 20,
-              let cache = try? JSONDecoder().decode(Cache.self, from: data), cache.version == 1,
-              cache.account == Self.accountKey(account) else { return }
+        guard let cache = Self.readCache(), cache.account == account else { return }
         owned = cache.games; libraryUpdated = cache.updated
     }
 
     private func writeCache() {
-        guard let updated = libraryUpdated, let accountName else { return }
+        guard let updated = libraryUpdated, let account else { return }
         try? FileManager.default.createDirectory(at: Self.support, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(Cache(version: 1, updated: updated, account: Self.accountKey(accountName), games: owned))
+        try? JSONEncoder().encode(Cache(version: 1, updated: updated, account: account, games: owned))
             .write(to: Self.cacheURL, options: .atomic)
     }
 
     private func loadAdded(account: String) {
         guard let data = try? Data(contentsOf: Self.addedURL), data.count <= 8 << 20,
-              let list = try? JSONDecoder().decode(Added.self, from: data), list.account == Self.accountKey(account) else { added = []; return }
+              let list = try? JSONDecoder().decode(Added.self, from: data), list.account == account else { added = []; return }
         added = list.games
         owned = Self.merge(owned, added)
     }
 
     private func writeAdded() {
-        guard let accountName else { return }
+        guard let account else { return }
         try? FileManager.default.createDirectory(at: Self.support, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(Added(account: Self.accountKey(accountName), games: added)).write(to: Self.addedURL, options: .atomic)
+        try? JSONEncoder().encode(Added(account: account, games: added)).write(to: Self.addedURL, options: .atomic)
     }
 
     /// Lists in order of precedence; a game keeps its first appearance (an owned key first).
@@ -633,8 +666,9 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
         let name = try await api.signIn(key: key)
         signedIn = true
         accountName = name
+        account = Self.accountKey(name)
         owned = []; libraryUpdated = nil; choices = [:]
-        loadAdded(account: name)
+        loadAdded(account: Self.accountKey(name))
         ItchLog.event("[itch-library] signed in")
         await refreshLibrary(interactive: true)
     }
@@ -645,7 +679,7 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
         for id in Array(downloads.keys) { pause(id) }
         Task { await api.signOut() }
         try? FileManager.default.removeItem(at: Self.cacheURL)
-        signedIn = false; accountName = nil; owned = []; added = []; libraryUpdated = nil; choices = [:]
+        signedIn = false; accountName = nil; account = nil; owned = []; added = []; libraryUpdated = nil; choices = [:]
         ItchLog.event("[itch-library] signed out")
     }
 
@@ -669,6 +703,11 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
             var collected: [ItchOwnedGame] = []
             do { collected = try await api.collectionGames() } catch {
                 handle(error, context: "collections", report: false)
+            }
+            // Madeira started without a connection: the name, and with it the games added here, come now.
+            if ItchDownloadSafe.on, accountName == nil, let name = await api.accountName() {
+                accountName = name
+                if account == nil { account = Self.accountKey(name); loadAdded(account: Self.accountKey(name)) }
             }
             owned = Self.merge(bought, collected, added)
             libraryUpdated = Date()
@@ -710,16 +749,19 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
     }
 
     /// Looks up the upload Madeira would install (the download sheet, the update check).
-    func loadChoice(_ id: Int, force: Bool = false) async {
-        guard signedIn, force || choices[id] == nil, let game = self.game(id) else { return }
+    /// Returns why itch.io could not be asked.
+    @discardableResult func loadChoice(_ id: Int, force: Bool = false) async -> Error? {
+        guard signedIn, force || choices[id] == nil, let game = self.game(id) else { return nil }
         do {
             let uploads = try await api.uploads(game: id, downloadKey: game.downloadKeyID)
             if let upload = ItchFormat.choose(uploads) { choices[id] = .upload(upload) }
             else { choices[id] = .unavailable(ItchAPIError.noWindowsUpload.localizedDescription) }
+            return nil
         } catch {
             let reason = (error as? ItchAPIError)?.reason ?? (error as? URLError).map { "url-\($0.code.rawValue)" } ?? "error"
             ItchLog.event("[itch-library] uploads id=\(id) failed reason=\(reason)")
             if error is ItchAPIError { choices[id] = .unavailable(error.localizedDescription) }
+            return error
         }
     }
 
@@ -737,8 +779,16 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
     private func enqueue(_ id: Int, kind: Download.Kind) {
         guard Self.enabled else { return }
         guard signedIn else { error = "Sign in to itch.io to download games."; return }
+        if ItchDownloadSafe.on, let current = active, current.id == id, current.task.isCancelled {
+            restart.insert(id); downloads[id] = Download(kind: kind, state: .queued)
+            return
+        }
         if active?.id == id || queue.contains(id) { return }
-        if inSession { resumeAfterSession.insert(id); downloads[id] = Download(kind: kind, state: .paused); return }
+        if inSession {
+            resumeAfterSession.insert(id); downloads[id] = Download(kind: kind, state: .paused)
+            if ItchDownloadSafe.on { startTimer() }
+            return
+        }
         var item = downloads[id] ?? Download(kind: kind, state: .queued)
         item.state = .queued
         downloads[id] = item
@@ -754,7 +804,7 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
             queue.remove(at: index)
             downloads[id]?.state = .paused
         }
-        resumeAfterSession.remove(id)
+        resumeAfterSession.remove(id); resumeAfterBackground.remove(id); restart.remove(id)
     }
 
     /// Stops a download and deletes what it fetched; an installed game stays as it is.
@@ -799,11 +849,12 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
 
     private func run(_ id: Int) async {
         let kind = downloads[id]?.kind ?? .install
+        var made: URL?   // the folder of a first install, when it was not there before
         do {
             guard let game = self.game(id) else { throw ItchAPIError.invalid("unknown-game") }
             downloads[id]?.progress = ItchDownloadProgress(phase: .preparing)
-            await loadChoice(id, force: true)
-            guard case .upload(let upload)? = choices[id] else { throw ItchAPIError.noWindowsUpload }
+            let unanswered = await loadChoice(id, force: true)
+            guard case .upload(let upload)? = choices[id] else { throw (ItchDownloadSafe.on ? unanswered : nil) ?? ItchAPIError.noWindowsUpload }
             let name = upload.filename.lowercased()
             let isZip = name.hasSuffix(".zip") || name.hasSuffix(".7z"), isExe = name.hasSuffix(".exe") || name.hasSuffix(".msi")
             // A butler build's download is a .zip of the build whatever the upload's name.
@@ -818,13 +869,13 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
             let folder = record?.folder ?? (taken ? plain + " (\(id))" : plain)
             let target = Self.drive.appendingPathComponent(folder, isDirectory: true)
             try FileManager.default.createDirectory(at: Self.downloadsFolder, withIntermediateDirectories: true)
+            let archive = Self.archiveURL(id, upload: upload)
             if let free = Self.freeSpace(at: URL.documentsDirectory), upload.size > 0 {
-                // The archive, and about as much again unpacked.
-                let needed = upload.size * (isExe ? 1 : 3) - free
+                // The archive, and about as much again unpacked; less what an earlier try fetched.
+                let needed = upload.size * (isExe ? 1 : 3) - min(upload.size, ItchDownloadSafe.fetched(archive, resumeFile: Self.resumeURL(id))) - free
                 if needed > 0 { throw ItchInstallError.diskSpace(needed: needed) }
             }
             ItchLog.event("[itch-download] start id=\(id) kind=\(kind.rawValue) upload=\(upload.id) build=\(upload.buildID) bytes=\(upload.size)")
-            let archive = Self.archiveURL(id, upload: upload)
             Self.removeArchives(id, except: archive.lastPathComponent)
             if !FileManager.default.fileExists(atPath: archive.path) {
                 let request = try await api.downloadRequest(upload: upload.id, downloadKey: game.downloadKeyID)
@@ -847,6 +898,7 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
             downloads[id]?.progress = ItchDownloadProgress(phase: .unpacking)
             let title = game.title
             let wasSetup = record?.setup != nil
+            if ItchDownloadSafe.on, record == nil, !FileManager.default.fileExists(atPath: target.path) { made = target }
             let oldDate = record?.installedAt, oldProgram = record?.launchExe
             defer { if keep { ItchKeep.undo(target) } }   // (store-update-keep) nothing is there once finish() ran
             let unpacking = Task.detached(priority: .userInitiated) { () throws -> Int64 in
@@ -859,11 +911,13 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
                     }
                 }
                 if var bytes = try ItchArchive.unpackAny(archive, to: target, keepOld: keep, progress: report) {
-                    try? fm.removeItem(at: archive)
                     // A download that only holds the game's real archive (a .7z beside a
                     // README, as some itch.io builds are): unpack that too.
-                    if ItchProgram.find(in: target, title: title) == nil, ItchSetup.installer(in: target) == nil {
+                    let nested = ItchProgram.find(in: target, title: title) == nil && ItchSetup.installer(in: target) == nil
+                    if !nested || !ItchDownloadSafe.canWait(archive) { try? fm.removeItem(at: archive) }
+                    if nested {
                         let inner = try ItchArchive.unpackInner(in: target, progress: report)
+                        try? fm.removeItem(at: archive)
                         if inner.rar { throw ItchInstallError.innerRar }
                         if inner.unpacked > 0 || inner.removed > 0 {
                             ItchLog.event("[itch-download] inner-archive id=\(id) bytes=\(inner.unpacked)")
@@ -931,6 +985,7 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
             ItchLog.event("[itch-download] done id=\(id) bytes=\(installBytes)")
         } catch {
             if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                if let made { try? FileManager.default.removeItem(at: made) }   // half a game: the next try unpacks all of it
                 if downloads[id] != nil { downloads[id]?.state = .paused }
                 ItchLog.event("[itch-download] paused id=\(id)")
             } else {
@@ -943,6 +998,7 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
             }
         }
         active = nil
+        if restart.remove(id) != nil, let item = downloads[id] { enqueue(id, kind: item.kind) }
         pump()
     }
 
@@ -996,7 +1052,7 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
         guard running != inSession else { return }
         inSession = running
         if running {
-            if let current = active { resumeAfterSession.insert(current.id); current.task.cancel() }
+            if let current = active, goesOn(current) { resumeAfterSession.insert(current.id); current.task.cancel() }
             for id in queue { resumeAfterSession.insert(id); downloads[id]?.state = .paused }
             queue.removeAll()
         } else {
@@ -1006,6 +1062,11 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
             // Only what is still waiting: one that finished while the game started is not downloaded again.
             for id in resume where downloads[id] != nil { enqueue(id, kind: downloads[id]?.kind ?? .install) }
         }
+    }
+
+    /// Whether the running download goes on later: not one that the player just paused and that is still stopping.
+    private func goesOn(_ current: (id: Int, task: Task<Void, Never>)) -> Bool {
+        !ItchDownloadSafe.on || !current.task.isCancelled || restart.contains(current.id)
     }
 
     var sessionRunning: Bool {
@@ -1042,7 +1103,7 @@ final class ItchRangeTransfer: NSObject, URLSessionDataDelegate, @unchecked Send
     }
 
     private func pauseForBackground() {
-        if let current = active { resumeAfterBackground.insert(current.id); current.task.cancel() }
+        if let current = active, goesOn(current) { resumeAfterBackground.insert(current.id); current.task.cancel() }
         for id in queue { resumeAfterBackground.insert(id); downloads[id]?.state = .paused }
         queue.removeAll()
         ItchLog.event("[itch-download] paused for the background count=\(resumeAfterBackground.count)")

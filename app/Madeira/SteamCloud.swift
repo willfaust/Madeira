@@ -324,7 +324,7 @@ enum ProfileUnification {
     }
 
     /// The account name Wine uses (ntdll's set_home_dir): $USER, else the passwd name.
-    private static func unixUser() -> String? {
+    static func unixUser() -> String? {   // (hunt-save-restore) SaveBackup.restore asks too
         var name = getenv("USER").map { String(cString: $0) } ?? ""
         if name.isEmpty, let entry = getpwuid(getuid()) { name = String(cString: entry.pointee.pw_name) }
         if let slash = name.lastIndex(where: { $0 == "/" || $0 == "\\" }) { name = String(name[name.index(after: slash)...]) }

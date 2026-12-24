@@ -108,6 +108,18 @@ import SwiftUI
         if GameJoltLibrary.shared.installed.values.contains(where: { $0.programPath == entry.relativePath }) { return true }
         return false
     }
+    /// (move-safe) The install folders that the stores keep a note of: a program added by hand never takes one along.
+    static var storeFolders: [String] {
+        guard MadeiraConfig.flag("MADEIRA_MOVE_STORE_GUARD") else { return [] }
+        var folders = EpicLibrary.shared.installed.values.map(\.folder)
+        folders += GOGLibrary.shared.installed.values.map(\.folder)
+        folders += EALibrary.shared.installed.values.map(\.folder)
+        folders += AmazonLibrary.shared.installed.values.map(\.folder)
+        folders += ItchLibrary.shared.installed.values.map(\.folder)
+        folders += GameJoltLibrary.shared.installed.values.map(\.folder)
+        folders += XboxLibrary.shared.installed.values.map(\.folder)
+        return folders
+    }
 
     /// `env.MADEIRA_BATCH_MOVE_FULL_LIST = 0` brings back the old list (library entries only).
     static var fullList: Bool { MadeiraConfig.flag("MADEIRA_BATCH_MOVE_FULL_LIST") }
@@ -151,6 +163,7 @@ import SwiftUI
 
     /// The games to list for `target`, and what was left out and why.
     func listing(to target: String) -> (list: [Candidate], counts: Counts) {
+        let stores = GameMover.safe ? Self.storeFolders : []
         guard Self.fullList else { return (legacyCandidates(to: target), Counts()) }
         let steam = SteamOwnedLibrary.shared
         let targetLibrary = ExternalDrives.shared.steamTargets.first { $0.name == target }?.library
@@ -181,7 +194,7 @@ import SwiftUI
         for entry in entries where entry.desktop != true && entry.steamAppID == nil {
             let place = GameMover.place(entry.relativePath)
             if place == target { counts.onTarget += 1; continue }
-            guard !Self.storeManaged(entry) else { continue }
+            guard !Self.storeManaged(entry), !GameMover.safe || GameMover.ownFolder(entry, stores: stores) != nil else { continue }
             counts.other += 1
             result.append(Candidate(id: entry.id, title: entry.title, appID: nil, place: place))
         }
@@ -203,6 +216,7 @@ import SwiftUI
     private func legacyCandidates(to target: String) -> [Candidate] {
         let steam = SteamOwnedLibrary.shared
         let installed = Dictionary(SteamGamesModel.shared.games.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let stores = GameMover.safe ? Self.storeFolders : []
         var result: [Candidate] = []
         for entry in LibraryModel.shared.entries where entry.desktop != true {
             let place = GameMover.place(entry.relativePath)
@@ -212,7 +226,7 @@ import SwiftUI
                       steam.downloads[appID] == nil else { continue }
                 result.append(Candidate(id: entry.id, title: entry.title, appID: appID, place: GameMover.place(game.library)))
             } else {
-                guard !Self.storeManaged(entry) else { continue }
+                guard !Self.storeManaged(entry), !GameMover.safe || GameMover.ownFolder(entry, stores: stores) != nil else { continue }
                 result.append(Candidate(id: entry.id, title: entry.title, appID: nil, place: place))
             }
         }

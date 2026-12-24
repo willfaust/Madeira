@@ -99,6 +99,8 @@ struct EAInstalledGame: Codable, Sendable {
     private static func journalURL(_ id: String) -> URL {
         support.appendingPathComponent("ea-downloads", isDirectory: true).appendingPathComponent(safeName(id) + ".journal")
     }
+    /// (ea-download-safe) There while an update, or a repair to a newer build, replaces files: which of the two it is.
+    private static func mixedURL(_ id: String) -> URL { journalURL(id).deletingPathExtension().appendingPathExtension("mixed") }
     /// A file or folder name made from EA's text: no separators, no dots at the ends.
     nonisolated static func safeName(_ text: String) -> String {
         let banned = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
@@ -259,7 +261,9 @@ struct EAInstalledGame: Codable, Sendable {
     }
 
     func updateAvailable(_ id: String) -> Bool {
-        guard let record = installed[id], let latest = latestBuild[id] else { return false }
+        guard let record = installed[id] else { return false }
+        if updateUnfinished(id) { return true }
+        guard let latest = latestBuild[id] else { return false }
         return latest != record.buildID
     }
 
@@ -268,10 +272,18 @@ struct EAInstalledGame: Codable, Sendable {
         FileManager.default.fileExists(atPath: Self.journalURL(id).path)
     }
 
+    /// An installed game's update stopped after it replaced files, also after Cancel or when Madeira was closed: its folder holds two builds.
+    func updateUnfinished(_ id: String) -> Bool {
+        EADownloadSafe.on && installed[id] != nil && hasPartialDownload(id) && FileManager.default.fileExists(atPath: Self.mixedURL(id).path)
+    }
+
     // MARK: Downloads
 
     /// Install or update; for a paused or failed download, goes on with what it was (a repair stays a repair).
-    func install(_ id: String) { enqueue(id, kind: (StoreDownloadSafe.on ? downloads[id]?.kind : nil) ?? (installed[id] == nil ? .install : .update)) }
+    func install(_ id: String) {
+        let repair = updateUnfinished(id) && (try? String(contentsOf: Self.mixedURL(id), encoding: .utf8)) == Download.Kind.repair.rawValue
+        enqueue(id, kind: (StoreDownloadSafe.on ? downloads[id]?.kind : nil) ?? (installed[id] == nil ? .install : repair ? .repair : .update))
+    }
     func repair(_ id: String) { enqueue(id, kind: .repair) }
 
     private func enqueue(_ id: String, kind: Download.Kind) {
@@ -333,6 +345,7 @@ struct EAInstalledGame: Codable, Sendable {
         }
         try? FileManager.default.removeItem(at: Self.filesURL(id))
         try? FileManager.default.removeItem(at: Self.journalURL(id))
+        try? FileManager.default.removeItem(at: Self.mixedURL(id))
         try? FileManager.default.removeItem(at: Self.journalURL(id).deletingPathExtension().appendingPathExtension("folder"))
         installed[id] = nil
         writeInstalled()
@@ -373,6 +386,9 @@ struct EAInstalledGame: Codable, Sendable {
             if !StoreDownloadSafe.on || !FileManager.default.fileExists(atPath: Self.drive.appendingPathComponent(folder, isDirectory: true).path) {
                 try? folder.write(to: Self.journalURL(id).deletingPathExtension().appendingPathExtension("folder"), atomically: true, encoding: .utf8)
             }
+            if EADownloadSafe.on, let record, record.buildID != build.buildID, !FileManager.default.fileExists(atPath: Self.mixedURL(id).path) {
+                try? kind.rawValue.write(to: Self.mixedURL(id), atomically: true, encoding: .utf8)
+            }
             let previousData = try? Data(contentsOf: Self.filesURL(id))
             let previous = previousData.flatMap { try? JSONDecoder().decode([EAZipEntry].self, from: $0) }
             EALog.event("[ea-download] start id=\(id) kind=\(kind.rawValue) build=\(build.buildID) files=\(archive.files.count) bytes=\(archive.compressedBytes)")
@@ -392,6 +408,7 @@ struct EAInstalledGame: Codable, Sendable {
                 registryKey: launch.registryKey, registryValue: launch.registryValue)
             if finished.contentID.isEmpty { EALog.event("[ea-download] id=\(id): no content id (licence requests will not work)") }
             installed[id] = finished
+            try? FileManager.default.removeItem(at: Self.mixedURL(id))
             latestBuild[id] = build.buildID
             writeInstalled()
             downloads[id] = nil
@@ -558,15 +575,20 @@ struct EAInstalledGame: Codable, Sendable {
         guard running != inSession else { return }
         inSession = running
         if running {
-            if let current = active { resumeAfterSession.insert(current.id); current.task.cancel() }
+            if let current = active, goesOn(current) { resumeAfterSession.insert(current.id); current.task.cancel() }
             for id in queue { resumeAfterSession.insert(id); downloads[id]?.state = .paused }
             queue.removeAll()
             if !resumeAfterSession.isEmpty { EALog.event("[ea-download] paused for a game session count=\(resumeAfterSession.count)") }
         } else {
             let resume = resumeAfterSession.sorted()
             resumeAfterSession.removeAll()
-            for id in resume { enqueue(id, kind: downloads[id]?.kind ?? .install) }
+            for id in resume where !EADownloadSafe.on || downloads[id] != nil { enqueue(id, kind: downloads[id]?.kind ?? .install) }
         }
+    }
+
+    /// Whether the running download goes on later: not one that the player just paused or cancelled and that is still stopping.
+    private func goesOn(_ current: (id: String, task: Task<Void, Never>)) -> Bool {
+        !EADownloadSafe.on || !current.task.isCancelled || restart[current.id] != nil
     }
 
     var sessionRunning: Bool {
@@ -603,7 +625,7 @@ struct EAInstalledGame: Codable, Sendable {
     }
 
     private func pauseForBackground() {
-        if let current = active { resumeAfterBackground.insert(current.id); current.task.cancel() }
+        if let current = active, goesOn(current) { resumeAfterBackground.insert(current.id); current.task.cancel() }
         for id in queue { resumeAfterBackground.insert(id); downloads[id]?.state = .paused }
         queue.removeAll()
         EALog.event("[ea-download] paused for the background count=\(resumeAfterBackground.count)")
@@ -612,6 +634,6 @@ struct EAInstalledGame: Codable, Sendable {
     private func resumeFromBackground() {
         let ids = resumeAfterBackground.sorted()
         resumeAfterBackground.removeAll()
-        for id in ids { enqueue(id, kind: downloads[id]?.kind ?? .install) }
+        for id in ids where !EADownloadSafe.on || downloads[id] != nil { enqueue(id, kind: downloads[id]?.kind ?? .install) }
     }
 }

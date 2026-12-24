@@ -208,6 +208,19 @@ final class MadeiraDockModel: ObservableObject {
         }
     }
 
+    /// (hunt-launch-end) The session got no JIT memory and never ran: its watch ends, the app's own Steam connection
+    /// comes back, and what startDock set for that session alone does not reach the next game of this app run.
+    func startFailed() {
+        watch?.cancel(); watch = nil
+        status = "The Dock session did not start. See the log."
+        MadeiraDock.cleanup()
+        for name in ["MADEIRA_DOCK_INSTALLS_SESSION", "MADEIRA_DOCK_GAME_SCM", "MADEIRA_MADSYNC_SESSION", "MADEIRA_FASTSYNC",
+                     "MADEIRA_WOW_HOLD_WINDOWS", "MADEIRA_WOW_HOLD_FOR", "MADEIRA_SWAP_X64_TITLE", "MADEIRA_GDI_SHARED_SECTION",
+                     "MADEIRA_BEPINEX_DIRS", "MADEIRA_JIT_IMAGE_RETIRE", "MADEIRA_IMAGE_MAP_GUARD"]
+            + DockInstallers.sharedLauncherSessionNames { unsetenv(name) }
+        SteamOwnedLibrary.shared.dockEnded()
+    }
+
     /// Follows the host's report until it records a result, or the session ends
     /// without one, then removes any unconsumed sign-in transfer.
     func watchReport() {
@@ -221,6 +234,7 @@ final class MadeiraDockModel: ObservableObject {
             var idle = 0, started = false, offered = false, hostWaited = 0, hostLate = false
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if HuntLaunchEnd.on, Task.isCancelled { return }   // (hunt-launch-end) a newer start took over: the sign-in transfer is that start's now
                 let report = MadeiraDock.pollReport()
                 DockOffline.observe(report.fields)
                 // The game's one-time installs run before the host writes its first field.
@@ -292,6 +306,8 @@ final class MadeiraDockModel: ObservableObject {
                     break
                 }
             }
+            // (hunt-launch-end) A newer start took over: the sign-in transfer is that start's now.
+            if HuntLaunchEnd.on, Task.isCancelled { return }
             MadeiraDock.cleanup()
             // The host is done with the sign-in: the app's own Steam connection may come
             // back once no session runs (SteamOwnedLibrary).

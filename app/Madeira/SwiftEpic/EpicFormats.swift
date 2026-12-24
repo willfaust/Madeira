@@ -148,6 +148,8 @@ enum EpicCodec {
         defer { try? handle.close() }
         var sha = Insecure.SHA1()
         while true {
+            // A pause or a cancel does not wait for the rest of a file of many gigabytes.
+            try Task.checkCancellation()
             let count: Int = try autoreleasepool {
                 let block = try handle.read(upToCount: 4 << 20) ?? Data()
                 sha.update(data: block)
@@ -157,6 +159,24 @@ enum EpicCodec {
             progress(count)
         }
         return Data(sha.finalize())
+    }
+
+    /// Adds the first `bytes` bytes of a file to a hash that goes on with what is written after them.
+    static func sha1(startOf url: URL, bytes: Int64, into sha: inout Insecure.SHA1) throws {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var left = bytes
+        while left > 0 {
+            try Task.checkCancellation()
+            let wanted = Int(min(left, 4 << 20))
+            let count: Int = try autoreleasepool {
+                let block = try handle.read(upToCount: wanted) ?? Data()
+                sha.update(data: block)
+                return block.count
+            }
+            guard count > 0 else { throw EpicFormatError.truncated }
+            left -= Int64(count)
+        }
     }
 
     static func open(_ ciphertext: Data, key: Data, nonce: Data, tag: Data, what: String) throws -> Data {

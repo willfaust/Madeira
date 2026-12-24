@@ -439,7 +439,7 @@ enum LogTrail {
         if let why = fields["closed-by-player"], let game = fields["game"] {
             let end = "\(game) (started \(fields["started"] ?? "?")) ended normally: the player closed Madeira with \(why)"
             LogStore.shared.log("[last-run] " + end)
-            if LogOutbox.everyRun { LogOutbox.sendRun(kind: "run-logs-killed", title: game, windowsPath: fields["path"] ?? "", runOnly: true) }
+            if LogOutbox.everyRun { LogOutbox.sendRun(kind: "run-logs-killed", title: game, windowsPath: fields["path"] ?? "", runOnly: true, atLaunch: true) }
             LogRuns.previousRun(end)
             RunLedger.unknownEnd(game: game, words: end)
             return
@@ -454,7 +454,7 @@ enum LogTrail {
         LogStore.shared.log(words, level: .error)
         // (get-help) Not after the background: iOS ending it there, or a swipe, is no game problem.
         if fields["background"] == nil, let game = fields["game"] {
-            GetHelpCenter.stopped(title: game, windowsPath: fields["path"], why: "Madeira closed while it ran",
+            GetHelpCenter.stopped(title: game, windowsPath: fields["path"], why: "Madeira closed while it ran", atLaunch: true,
                                   cause: poolStall ? StikJITHelper.poolStallMessage : GetHelp.stoppedSmart
                                     ? String(format: L("Madeira closed while %@ was running: the app crashed or iOS ended it to free memory. Get Help looks at the log and tells you what to try."), game)
                                     : nil)
@@ -462,7 +462,7 @@ enum LogTrail {
             if !poolStall { AutoTune.lastRunKilled(title: game, windowsPath: fields["path"], fields: fields) }   // (auto-tune)
         } else if let game = fields["game"], LogOutbox.everyRun {
             // (log-every-run) iOS ended it in the background, or it was swiped away: no crash offer, but its log goes up.
-            LogOutbox.sendRun(kind: "run-logs-killed", title: game, windowsPath: fields["path"] ?? "", runOnly: true)
+            LogOutbox.sendRun(kind: "run-logs-killed", title: game, windowsPath: fields["path"] ?? "", runOnly: true, atLaunch: true)
         }
         LogRuns.previousRun(String(words.dropFirst("[last-run] ".count)))
         FlightRecorder.lastRunDied()   // (flight-recorder)
@@ -472,6 +472,11 @@ enum LogTrail {
     /// Play in the library (ContentView.launchLibraryEntry): the clock starts.
     static func play(_ entry: LibraryEntry) {
         guard enabled else { return }
+        // (hunt-help-run) the last game's end is still waiting for Wine: it is written now, before this Play takes its place.
+        lock.lock(); let ending = session.title != nil && session.backAt != nil; lock.unlock()
+        if ending, LogRuns.huntHelpRun {
+            finished(wineDone: wine_process_is_running() == 0 && wineserver_is_running() == 0, nextPlay: true)
+        }
         lock.lock()
         session.title = entry.title; session.windowsPath = entry.windowsPath; session.started = Date(); session.steps = [("play", 0)]
         session.reason = nil; session.exitDetail = nil; session.lastError = nil; session.crash = nil
@@ -513,8 +518,8 @@ enum LogTrail {
             LogRuns.start(title: entry.title, store: dock ? "Madeira Dock" : "", windowsPath: entry.windowsPath, settings: RunLedger.settingsText(entry))
             LogRuns.began(title: entry.title)
         }
-        if ObeliskLinuxSession.bundledInThisBuild, entry.desktop != true {   // (engine-choice) read by HelpReport for the report's Engine line
-            LogStore.shared.log("[engine-choice] engine in this run: \(entry.engineWords(scan: true))")
+        if ObeliskLinuxSession.bundledInThisBuild || GameEngines.any, entry.desktop != true {   // (engine-choice) read by HelpReport for the report's Engine line
+            LogStore.shared.log("[engine-choice] engine in this run: \(entry.outsideEngineWords ?? entry.engineWords(scan: true))")   // (engine-switch)
         }
         step("session")
         let config = GameProfile(windowsPath: entry.windowsPath).values
@@ -570,7 +575,8 @@ enum LogTrail {
         guard enabled else { return }
         lock.lock()
         guard session.title != nil, session.backAt == nil else { lock.unlock(); return }
-        session.backAt = Date()
+        let back = Date()
+        session.backAt = back
         lock.unlock()
         Session.clearMarker()   // back in the library: whatever happens next is no crash in a game
         step("library")
@@ -579,12 +585,15 @@ enum LogTrail {
             let done = wine_process_is_running() == 0 && wineserver_is_running() == 0
             guard done || Date().timeIntervalSince(since) > 90 else { return }
             timer.invalidate()
+            // (hunt-help-run) another Play took this session's place: its end is written already (play)
+            lock.lock(); let replaced = session.backAt != back; lock.unlock()
+            if replaced, LogRuns.huntHelpRun { return }
             if done { step("wine ended") }
             finished(wineDone: done)
         }
     }
 
-    private static func finished(wineDone: Bool) {
+    private static func finished(wineDone: Bool, nextPlay: Bool = false) {
         lock.lock()
         guard let title = session.title else { lock.unlock(); return }
         let reason = session.reason, crash = session.crash, dock = session.dockResult, error = session.lastError
@@ -607,7 +616,7 @@ enum LogTrail {
         var line = "[game-end] \(title): \(why); \(code)"
         if let dock { line += "; Madeira Dock result \(dock)" }
         if let crash { line += "; Wine: \(crash)" }
-        if !wineDone { line += "; Wine still running 90 s after the library came back" }
+        if !wineDone { line += nextPlay ? "; Wine still running at the next Play" : "; Wine still running 90 s after the library came back" }
         let pool = JITPoolMeter.current
         line += " | memory \(Memory.footprintMB) MB now, peak \(Memory.peakMB) MB, \(newWarnings) iOS memory warning(s)"
         if let mb = pool.sizeMB { line += " | JIT pool \(mb) MB, \(pool.used >> 20) MB used" + (pool.exhausted > 0 ? ", ran out \(pool.exhausted)x" : "") }
@@ -615,14 +624,17 @@ enum LogTrail {
         if let error { line += " | last error: \(error)" }
         // (quit-not-error) The player's own Quit game with exit code 0 is a normal end too. It was
         // logged as an error, so every normal quit sent an "errors" report.
-        let normalEnd = (why == "it closed by itself" || (why == "Quit game" && wineDone)) && code.hasPrefix("exit code 0")
+        let normalEnd = (why == "it closed by itself" || (why == "Quit game" && (wineDone || nextPlay))) && code.hasPrefix("exit code 0")
         LogStore.shared.log(line, level: normalEnd ? .info : .error)
         // (get-help) The game stopped by itself: a Windows error, an exit code other than 0, or no
         // window at all. Not when the player quit or stopped it (reason).
         // (stopped-smart) GetHelpCenter.verdict: also quiet for helper programs, installers and a game's own exit.
         let verdict = GetHelpCenter.verdict(reason: reason, code: code, why: why, windowShown: shown != nil,
                                             seconds: total, wineCrash: crash != nil, title: title)
-        if verdict.crashed {
+        if nextPlay, verdict.crashed {
+            // (hunt-help-run) its log still goes up; no question about it over the game being started
+            if LogOutbox.autoSend { LogOutbox.sendRun(kind: "auto-logs", title: title, windowsPath: windowsPath ?? "") }
+        } else if verdict.crashed {
             GetHelpCenter.stopped(title: title, windowsPath: windowsPath, why: "\(why); \(code)", cause: verdict.words)
         } else if LogOutbox.everyRun {
             // (log-every-run) runs that did not crash go up too (a crash already sent its "auto-logs").
@@ -630,11 +642,11 @@ enum LogTrail {
         }
         // (fix-check) A run since Get Help's Apply: ask whether the fix worked (GetHelpView.swift).
         let stoppedByItself = verdict.crashed
-        GetHelpCenter.gameFinished(windowsPath: windowsPath, started: Date().addingTimeInterval(-total), seconds: total,
-                                   ended: stoppedByItself ? "crash" : (reason != nil ? "quit" : "normal"))
+        if !nextPlay { GetHelpCenter.gameFinished(windowsPath: windowsPath, started: Date().addingTimeInterval(-total), seconds: total,
+                                   ended: stoppedByItself ? "crash" : (reason != nil ? "quit" : "normal")) }
         // (rate-after-run) Only a clean run: no Windows error or exit code other than 0 (even if the player pressed Stop), a window showed, no Wine crash.
         let badEnd = code.hasPrefix("Windows error") || (code.hasPrefix("exit code ") && !code.hasPrefix("exit code 0"))
-        if !badEnd, crash == nil, shown != nil { GetHelpCenter.ratePrompt(title: title, windowsPath: windowsPath, seconds: total) }
+        if !badEnd, crash == nil, shown != nil, !nextPlay { GetHelpCenter.ratePrompt(title: title, windowsPath: windowsPath, seconds: total) }
         // (badge-after-stop) The game page's pill: "Stopped last time" until a run that went well.
         RunBadge.lastRun(windowsPath: windowsPath, stopped: stoppedByItself ? true : (!badEnd && crash == nil && shown != nil ? false : nil))
         // (auto-tune) Read this run's log: judge a fix being tried, or get an offer ready after a crash.
@@ -846,6 +858,8 @@ extension View {
 enum LogRuns {
     static let enabled = LogTrail.enabled && MadeiraConfig.flag("MADEIRA_LOG_SUMMARY")
     static let headerBytes = 4096
+    /// (hunt-help-run) Each run keeps its own end and its own log lines. Off: env.MADEIRA_HUNT_HELP_RUN = 0.
+    static let huntHelpRun = MadeiraConfig.flag("MADEIRA_HUNT_HELP_RUN")
     static let firstLine = "=== Madeira log summary: what happened, then the full log below ==="
     static let lastLine = "=== end of summary ==="
 
@@ -1025,6 +1039,17 @@ enum LogRuns {
                      maxBytes: maxBytes, tailLines: tailLines, wineErrors: wineErrors)
     }
 
+    /// (hunt-help-run) A Play held before its session has no [run-end]: it ends where the next run starts.
+    /// `end` for a run that reached Wine first, or with no other run in it.
+    static func heldEnd(_ lines: [Substring], from start: Int, to end: Int) -> Int {
+        guard huntHelpRun, start < end else { return end }
+        for i in (start + 1)...end {
+            if lines[i].contains("Running full Wine sequence") || lines[i].contains("[WineProc] Target exe: ") { return end }
+            if lines[i].contains("[run-start] #") { return i - 1 }
+        }
+        return end
+    }
+
     /// The cutting itself, on the log's lines (host-tested in Python: check-log-trail.py mirrors it).
     static func slice(_ lines: [Substring], game: String?, maxBytes: Int, tailLines: Int, wineErrors: Int) -> String? {
         // The summary block: the file's first lines up to its last line.
@@ -1046,6 +1071,7 @@ enum LogRuns {
         let endMarker = "[run-end] #\(number)"
         var endIndex = lines.count - 1
         for i in startIndex..<lines.count where lines[i].contains(endMarker) { endIndex = i; break }
+        endIndex = heldEnd(lines, from: startIndex, to: endIndex)
         let run = lines[startIndex...endIndex]
         let tailStart = max(startIndex, endIndex - tailLines + 1)
         var out: [Substring] = header
@@ -1121,7 +1147,7 @@ enum RunLedger {
         return ["\(e.bits)-bit", "controller \(e.controllerMode ?? "game's own")", "display \(e.resolution) \(e.display ?? "fit")",
                 "launch \(e.launchMode ?? "direct")", "fps mode \(e.fpsMode)",
                 // (engine-choice) which engine, and who chose it
-                "engine \(LibraryEntry.engineName(e.runsOnWineLinux ? "linux" : "ios")) \(e.pickedEngine == nil ? "automatic" : "picked")"].joined(separator: " \u{B7} ")
+                "engine \(e.outsideEngine?.info.name ?? LibraryEntry.engineName(e.runsOnWineLinux ? "linux" : "ios")) \(e.pickedEngine == nil ? "automatic" : "picked")"].joined(separator: " \u{B7} ")
     }
 
     static func field(_ s: String) -> String {
@@ -1291,7 +1317,8 @@ enum RunLedger {
         guard let newest, Date().timeIntervalSince(when(newest)) < 2 * 3600,
               let data = try? Data(contentsOf: newest, options: .mappedIfSafe), !data.isEmpty else { return "" }
         let cut = data.count > cap
-        let text = String(decoding: data.suffix(cap), as: UTF8.self).components(separatedBy: .newlines)
+        // A cut start drops its half line, as the other logs do (hunt2-report-files).
+        let text = String(decoding: data.suffix(cap), as: UTF8.self).components(separatedBy: .newlines).dropFirst(cut ? 1 : 0)
             .filter { !$0.uppercased().contains("AUTH_" + "PASSWORD") }.joined(separator: "\n")
         var header = "\n\n## Wine Linux game log (" + newest.lastPathComponent
         if cut { header += ", start cut to \(cap / 1024) KB" }

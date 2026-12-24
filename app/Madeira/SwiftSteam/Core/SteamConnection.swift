@@ -52,7 +52,7 @@ actor SteamConnection {
     private var webSocketTask: URLSessionWebSocketTask?
     private var urlSession: URLSession?
     private let wsDelegate = SteamWebSocketDelegate()
-    private let serverList = CMServerList()
+    private let serverList = CMServerList(keepsList: SteamSignIn.flag("MADEIRA_STEAM_CM_LIST_CACHE", default: true))
     private var currentEndpoint: String?
     private var activeConnect: UUID?
     private var messageHandler: ((Data) -> Void)?

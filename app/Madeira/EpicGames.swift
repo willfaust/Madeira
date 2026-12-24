@@ -159,7 +159,8 @@ struct EpicSheets: ViewModifier {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { open(entry) }
                 }
             }
-            .sheet(isPresented: $sheets.epicSignIn) { EpicSignInView() }
+            .sheet(isPresented: $sheets.epicSignIn) { EpicSignInView().storePadSheet() }
+            .storeAsk(epic.error != nil) { epic.error = nil }
             .alert("Epic Games", isPresented: Binding(get: { epic.error != nil }, set: { if !$0 { epic.error = nil } })) {
                 Button("OK", role: .cancel) { epic.error = nil }
             } message: { Text(epic.error ?? "") }
@@ -372,6 +373,7 @@ struct EpicGameSheet: View {
                         Section("Download") {
                             EpicDownloadStatus(download: download)
                             Button("Cancel download", role: .destructive) { confirmCancel = true }
+                                .storeAsk(confirmCancel) { confirmCancel = false }
                             if case .failed = download.state {
                                 Text("Finished files are kept. Try again to continue where it stopped.")
                                     .font(.caption).foregroundStyle(.secondary)
@@ -554,6 +556,7 @@ struct EpicEntrySection: View {
             LabeledContent("App name", value: app)
             if record != nil, download == nil {
                 Button("Uninstall", role: .destructive) { confirmUninstall = true }
+                    .storeAsk(confirmUninstall) { confirmUninstall = false }
                     .padRow("epic-uninstall", when: !cloud.isBusy) { confirmUninstall = true }
                     .disabled(cloud.isBusy)
             }
@@ -585,6 +588,7 @@ struct EpicSettingsSection: View {
                 LabeledContent("Signed in as", value: epic.accountName ?? "Epic Games account")
                 EpicCloudSettingRows()
                 Button("Sign out of Epic Games", role: .destructive) { confirmSignOut = true }
+                    .storeAsk(confirmSignOut) { confirmSignOut = false }
                     .padRow("epic-sign-out") { confirmSignOut = true }
             } else {
                 Button { open(.epicSignIn) } label: { Label("Sign in to Epic Games", systemImage: "person.crop.circle.badge.plus") }
@@ -648,6 +652,7 @@ struct EpicSignInView: View {
                     }
                 }
             }
+            .storeAsk(pasting) { pasting = false }
             .alert("Sign in with a code", isPresented: $pasting) {
                 TextField("authorizationCode", text: $pasted).autocorrectionDisabled().textInputAutocapitalization(.never)
                 Button("Sign in") { submit(pasted) }
@@ -655,6 +660,7 @@ struct EpicSignInView: View {
             } message: {
                 Text("Open the login page in Safari and sign in. Epic then shows a short text with \"authorizationCode\". Copy the whole text, or only the code, and paste it here.")
             }
+            .storeAsk(failure != nil) { failure = nil }
             .alert("Epic Games", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                 Button("OK", role: .cancel) { failure = nil; reload += 1 }
             } message: { Text(failure ?? "") }

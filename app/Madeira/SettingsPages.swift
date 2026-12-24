@@ -396,7 +396,10 @@ struct SettingsCreditsSection: View {
         Section {
             MadeiraCredit(name: "Will Faust", handle: "willfaust", role: "Created Madeira")
             MadeiraCredit(name: "Nick", handle: "125hz", role: "32-bit game support, the game library and Madeira Dock")
-            MadeiraCredit(name: "camhawk", handle: "camhoc", role: "Maintains Madeira: the nightly builds, testing and fixes that got many games running, plus Get Help, Battle.net and mod support")
+            MadeiraCredit(name: "camhawk", handle: "camhoc", role: "Leads Madeira's development: every release and nightly build, game fixes, testing, Get Help, the stores and mod support")
+            // (credits-page-2) No link: BCD's GitHub account is gone.
+            MadeiraCredit(name: "BCD", role: "Game fixes, engine work and per-game settings from the BCD project")
+            MadeiraCredit(name: "BOR1NG", handle: "aaf2tbz", role: "OpenGL, Vulkan and OpenCL on Metal, plus Wine and FEX fixes (experimental projects)")
             MadeiraCredit(name: "Jfishin", handle: "Jfishin", role: "The original native Steam sign-in, library and downloads")
             MadeiraCredit(name: "Jesse", handle: "JesseLovelace", role: "Steam Cloud saves, faster game launches, and fixes that let more games run")
             MadeiraCredit(name: "Dan Perks", handle: "danperks", role: "In-app JIT without StikDebug, and pairing without a computer")

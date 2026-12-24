@@ -26,6 +26,11 @@ struct EADownloadProgress: Equatable, Sendable {
     var fraction: Double { totalBytes > 0 ? min(1, Double(doneBytes) / Double(totalBytes)) : 0 }
 }
 
+/// (ea-download-safe) Off: env.MADEIRA_EA_DOWNLOAD_SAFE = 0.
+enum EADownloadSafe {
+    static var on: Bool { MadeiraConfig.flag("MADEIRA_EA_DOWNLOAD_SAFE", fallback: true) }
+}
+
 enum EADownloadError: LocalizedError {
     case diskSpace(needed: Int64)
     case file(String)
@@ -230,22 +235,38 @@ final class EAMeter: @unchecked Sendable {
 final class EAJournal {
     private let url: URL
     private var done: Set<String> = []
+    /// The build's file last written under each name: an update can stop, and go on with another build.
+    private var latest: [String: String] = [:]
     private let lock = NSLock()
     private static func key(_ entry: EAZipEntry) -> String { String(entry.crc32, radix: 16) + "\t" + String(entry.uncompressedSize) + "\t" + entry.name }
 
     init(url: URL) {
         self.url = url
         if let text = try? String(contentsOf: url, encoding: .utf8) {
-            done = Set(text.split(separator: "\n").map(String.init).filter { !$0.isEmpty })
+            let lines = text.split(separator: "\n").map(String.init)
+            done = Set(lines)
+            for line in lines { latest[Self.name(line)] = line }
         }
     }
 
-    func contains(_ entry: EAZipEntry) -> Bool { lock.lock(); defer { lock.unlock() }; return done.contains(Self.key(entry)) }
+    private static func name(_ key: String) -> String { String(key.split(separator: "\t", maxSplits: 2).last ?? "") }
+
+    func contains(_ entry: EAZipEntry) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return EADownloadSafe.on ? latest[entry.name] == Self.key(entry) : done.contains(Self.key(entry))
+    }
+
+    /// A stopped update to another build wrote this file, so what the installed build says about it no longer holds.
+    func replacedByAnother(_ entry: EAZipEntry) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return EADownloadSafe.on && latest[entry.name].map { $0 != Self.key(entry) } ?? false
+    }
 
     func record(_ entry: EAZipEntry) {
         lock.lock(); defer { lock.unlock() }
         let key = Self.key(entry)
-        guard done.insert(key).inserted else { return }
+        guard done.insert(key).inserted || EADownloadSafe.on && latest[entry.name] != key else { return }
+        latest[entry.name] = key
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let handle = try? FileHandle(forWritingTo: url) {
             _ = try? handle.seekToEnd(); try? handle.write(contentsOf: Data((key + "\n").utf8)); try? handle.close()
@@ -294,7 +315,7 @@ final class EADownloader: @unchecked Sendable {
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
             if !verifyAll, journal.contains(entry), size == entry.uncompressedSize { kept += 1; continue }
             if !verifyAll, let old = previousByName[entry.name], old.crc32 == entry.crc32, old.uncompressedSize == entry.uncompressedSize,
-               size == entry.uncompressedSize { kept += 1; continue }
+               size == entry.uncompressedSize, !journal.replacedByAnother(entry) { kept += 1; continue }
             // Local test build: a first install (no previous list) also checks files already in
             // the folder (a copy brought by cable) and keeps the ones whose CRC matches.
             if verifyAll || (previous == nil && MadeiraConfig.flag("MADEIRA_EA_VERIFY_EXISTING", fallback: true)), size == entry.uncompressedSize { toVerify.append(entry); verifyBytes += entry.uncompressedSize; continue }

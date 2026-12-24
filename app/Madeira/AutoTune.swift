@@ -66,6 +66,12 @@ enum AutoTune {
         return true
     }
 
+    /// (auto-fix-try) env.MADEIRA_AUTO_FIX_TRY = 0: one offer at a time in table order, kept only after 60 s of play, as before.
+    /// On: likeliest fix first, kept when the game got further than before it, and the next one is ready as soon as one is
+    /// taken out. With env.MADEIRA_AUTO_FIX_SELF (on by default) it also tries, by itself, fixes whose log line is proven but which were not
+    /// tested on a device, except AutoTuneCore.neverTry.
+    static let tryOn = MadeiraConfig.flag("MADEIRA_AUTO_FIX_TRY", fallback: true)
+
     private static let queue = DispatchQueue(label: "madeira.auto-tune", qos: .utility)
     /// "<offset> <start time>" in one value, so a reader never pairs one run's offset with another's time.
     private static let markKey = "autoTune.runMark"
@@ -110,7 +116,7 @@ enum AutoTune {
         let logRules = AutoTuneCore.logRules(from: Data(AutoTuneCore.logRulesJSON.utf8), taken: Set(loaded.rules.map(\.id)))
         for why in logRules.refused { LogStore.shared.log("[auto-fix] log rule left out: \(why)") }
         LogStore.shared.log("[auto-fix] \(logRules.rules.count) Get Help log rules loaded (\(logRules.rules.filter(\.tapOnly).count) only by the Fix this game tap)")
-        return loaded.rules + logRules.rules
+        return loaded.rules + (tryOn ? AutoTuneCore.likeliestFirst(logRules.rules) : logRules.rules)
     }()
 
     // MARK: Hooks (LogTrail)
@@ -160,9 +166,13 @@ enum AutoTune {
             LogStore.shared.log("[auto-tune] \(title): the last run's place in the log is not known; not read")
             return
         }
-        judge(title: title, windowsPath: windowsPath, started: Date(timeIntervalSince1970: at), seconds: 0, windowShown: false,
-              ending: .killed, log: url, offset: offset, getHelpBusy: GetHelp.fixChecks[windowsPath] != nil,
-              runProcess: fields["auto-tune-proc"].flatMap(Double.init).map { Date(timeIntervalSince1970: $0) })
+        let busy = GetHelp.fixChecks[windowsPath] != nil
+        // (launch-logs) reads that log, so not before the library is on screen
+        LaunchLogs.whenShown {
+            judge(title: title, windowsPath: windowsPath, started: Date(timeIntervalSince1970: at), seconds: 0, windowShown: false,
+                  ending: .killed, log: url, offset: offset, getHelpBusy: busy,
+                  runProcess: fields["auto-tune-proc"].flatMap(Double.init).map { Date(timeIntervalSince1970: $0) })
+        }
     }
 
     private static func judge(title: String, windowsPath: String, started: Date, seconds: Double, windowShown: Bool,
@@ -182,6 +192,8 @@ enum AutoTune {
                 var s = state(windowsPath)
                 let record = GetHelp.record(windowsPath)
                 var tookOut = false   // (auto-fix-self) this run's verdict took a tried fix out again
+                var failedFrom: AutoTuneCore.Reach?   // (auto-fix-try) how far the game got before the fix that was just taken out
+                let reach = AutoTuneCore.Reach(seconds: seconds, windowShown: windowShown)
                 // 0. The player took the lines out (Undo, Reset, by hand in the record): nothing to judge.
                 if let trial = s.trial, !(record.map { GetHelpCore.blocks(of: $0).contains { $0.source == GetHelpCore.Source.autoTune(trial.rule).tag } } ?? false) {
                     s.tried.append(trial.rule); s.trial = nil
@@ -197,10 +209,13 @@ enum AutoTune {
                     let rule = rules.first { $0.id == trial.rule }
                     let further = keepFurther(windowsPath)
                     switch AutoTuneCore.verdict(trial, rule: rule, ending: ending, seconds: seconds, windowShown: windowShown, scan: scan,
-                                                keepFurther: further) {
+                                                keepFurther: further, byReach: tryOn) {
                     case .keep:
                         s.kept.append(trial.rule); s.trial = nil
-                        if ending == .crashed {
+                        if ending == .crashed, let before = trial.before, rule?.auto != true {
+                            // (auto-fix-try)
+                            LogStore.shared.log("[auto-fix-try] kept \(trial.rule) for \(title): the game got further (before: \(before.words); now: \(reach.words)) and the rule's log lines are gone; this stop is another problem (env.MADEIRA_AUTO_FIX_TRY = 0 turns this off)")
+                        } else if ending == .crashed {
                             // (auto-fix-keep-further) Only the new verdict keeps a rule after a run that stopped by itself.
                             LogStore.shared.log("[auto-tune] rev=keep-further-1 kept \(trial.rule) for \(title): the game stopped by itself after \(Int(seconds)) s, but a window showed and the rule's log lines are gone, so this stop is another problem (env.MADEIRA_AUTO_FIX_KEEP_FURTHER = 0 turns this off)")
                         } else {
@@ -208,6 +223,7 @@ enum AutoTune {
                         }
                     case .takeOut(let why):
                         GetHelp.undoAutoTune(windowsPath: windowsPath, title: title, rule: trial.rule)
+                        failedFrom = trial.before   // (auto-fix-try)
                         s.tried.append(trial.rule); s.trial = nil
                         tookOut = true; clearSelfNote(windowsPath)   // (auto-fix-self) the card must not name a fix that is out
                         LogStore.shared.log("[auto-tune] took \(trial.rule) out for \(title): \(why)")
@@ -220,21 +236,30 @@ enum AutoTune {
                 // An older offer does not outlive a good run or Get Help's own check (the card must not show it then).
                 if s.offer != nil, ending == .played || busy { s.offer = nil; s.offerAt = nil }
                 if ending == .played { s.seen = nil }
+                if tryOn, s.trial == nil, ending == .crashed {   // (auto-fix-try) .killed: how long it ran is not known
+                    // After a fix that did not help, the better of the runs with and without it: one that hurt must not lower the bar.
+                    if tookOut, let before = failedFrom, !reach.further(than: before) { s.last = before } else { s.last = reach }
+                }
+                else if ending != .crashed, s.trial == nil { s.last = nil }
                 if s.trial == nil, ending != .played, let scan {
                     let helpKeys = record.map { r in
                         GetHelpCore.keys(GetHelpCore.blocks(of: r).filter { !GetHelpCore.Source(tag: $0.source).isAutoTune }.flatMap(\.added))
                     } ?? []
                     let config = GameProfile(windowsPath: windowsPath).values
+                    // (auto-fix-try) A switch this process already has at that value (the game's own fixes, TestDefaults) is no fix to try.
+                    let alreadyOn: (String, String) -> Bool = { key, value in
+                        tryOn && key.hasPrefix("env.") && getenv(String(key.dropFirst(4))).map { String(cString: $0) } == value
+                    }
                     if busy {
                         LogStore.shared.log("[auto-tune] \(title): Get Help is checking a fix of its own; no offer")
                     } else if let rule = AutoTuneCore.pick(rules, scan: scan, ending: ending, build: BuildStamp.text, config: config,
-                                                           getHelpKeys: helpKeys, tried: Set(s.tried), title: title),
-                              needTwice, s.seen != rule.id, s.offer != rule.id {
+                                                           getHelpKeys: helpKeys, tried: Set(s.tried), title: title, alreadyOn: alreadyOn),
+                              needTwice, !(tryOn && tookOut), s.seen != rule.id, s.offer != rule.id {
                         // (auto-fix) First time this run fits the rule: remember it, offer only if the next failed run fits it too.
                         s.seen = rule.id
                         LogStore.shared.log("[auto-fix] \(title): \(rule.id) fits this run; waiting for a second run that fails the same way")
                     } else if let rule = AutoTuneCore.pick(rules, scan: scan, ending: ending, build: BuildStamp.text, config: config,
-                                                           getHelpKeys: helpKeys, tried: Set(s.tried), title: title) {
+                                                           getHelpKeys: helpKeys, tried: Set(s.tried), title: title, alreadyOn: alreadyOn) {
                         s.seen = nil
                         s.offer = rule.id; s.offerAt = Date()
                         LogStore.shared.log("[auto-tune] offer ready for \(title): \(rule.id) (\(rule.reason)) would add "
@@ -245,10 +270,14 @@ enum AutoTune {
                         // Fixes page, keeps the old way (the player taps Fix this game).
                         // At most selfTries fixes that did not stay per game; after that only the Fix this game tap applies one.
                         // (auto-fix-log-rules) Only a rule whose fix is proven; any other waits for the tap.
-                        if rule.tapOnly {
-                            LogStore.shared.log("[auto-fix] \(title): \(rule.id) is not device-proven; only the Fix this game tap applies it")
+                        if tryOn, let line = scan.line(for: rule) {
+                            LogStore.shared.log("[auto-fix-try] \(title): why \(rule.id): this run's log has \"\(line)\"")
                         }
-                        if selfApplies(windowsPath), s.tried.count < selfTries, !rule.tapOnly {
+                        let byItself = AutoTuneCore.mayTryItself(rule, tryOn: tryOn)
+                        if !byItself {
+                            LogStore.shared.log("[auto-fix] \(title): \(rule.id) is not tried by itself; only the Fix this game tap applies it")
+                        }
+                        if selfApplies(windowsPath), s.tried.count < selfTries, byItself {
                             save(s, windowsPath)
                             if tryNextStart(windowsPath: windowsPath, title: title) {
                                 s = state(windowsPath)
@@ -295,7 +324,7 @@ enum AutoTune {
         s.offer = nil; s.offerAt = nil
         switch GetHelp.apply(lines, windowsPath: windowsPath, title: title, source: .autoTune(rule.id)) {
         case .added:
-            s.trial = .init(rule: rule.id, appliedAt: Date())
+            s.trial = .init(rule: rule.id, appliedAt: Date(), before: s.last)
             LogStore.shared.log("[auto-tune] trying \(rule.id) for \(title) at the next start")
         case .already, .failed, .removed:
             s.tried.append(rule.id)
@@ -329,10 +358,10 @@ enum AutoTune {
 
     // MARK: Fixes by itself (auto-fix-self)
 
-    /// (auto-fix-self) Global switch, default OFF in build 201 (the maintainer's call): with env.MADEIRA_AUTO_FIX_SELF = 1 a fix
+    /// (auto-fix-self) Global switch, default ON from build 237 (the maintainer's call, Dec 23; off in 201 to 236): a fix
     /// Madeira knows is applied by itself after the second failed run like it (needTwice), instead of waiting for a
-    /// tap. Off: tap only, as before.
-    static let selfOn = MadeiraConfig.flag("MADEIRA_AUTO_FIX_SELF", fallback: false)
+    /// tap. env.MADEIRA_AUTO_FIX_SELF = 0: tap only, as before.
+    static let selfOn = MadeiraConfig.flag("MADEIRA_AUTO_FIX_SELF", fallback: true)
     /// (auto-fix-self) How many fixes that did not stay Madeira applies by itself for one game before it stops trying.
     static let selfTries = 3
     private static func selfOffKey(_ windowsPath: String) -> String { "autoFixSelf.off." + windowsPath.lowercased() }

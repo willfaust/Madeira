@@ -289,8 +289,7 @@ struct GameSetup {
     var safeConfig: (text: String, dropped: Int) {
         guard Self.showAll else { return (config, 0) }
         var kept: [String] = [], dropped = 0
-        for raw in config.split(separator: "\n", omittingEmptySubsequences: false) {
-            let raw = raw.hasSuffix("\r") ? raw.dropLast() : raw[...]   // CRLF text
+        for raw in config.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {   // (hunt2-config-lines)
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { kept.append(String(raw)); continue }
             if let eq = line.firstIndex(of: "="), Self.plainKey(line[..<eq].trimmingCharacters(in: .whitespaces)),
@@ -311,7 +310,8 @@ struct GameSetup {
 
     /// The config lines a setup writes, comments left out, for the apply sheet to show.
     var configLines: [String] {
-        config.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        // (hunt2-config-lines)
+        config.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" }).map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && !$0.hasPrefix("#") }
     }
 

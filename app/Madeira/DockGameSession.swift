@@ -52,7 +52,7 @@ enum DockGameSession {
     /// (`dword:00000010` own process or `00000020` shared) and an `"ImagePath"` string
     /// (`"..."`, or `str(2):"..."` for REG_EXPAND_SZ), backslashes doubled. Wine's own
     /// services have images under the Windows folder or relative to it; those never count.
-    static func foreignAutoStartServices(systemReg text: String) -> [ForeignService] {
+    static func foreignAutoStartServices(systemReg text: String, sets: [String] = ["CurrentControlSet"]) -> [ForeignService] {
         var found: [ForeignService] = []
         var name: String?
         var start: UInt32?, type: UInt32?
@@ -66,7 +66,7 @@ enum DockGameSession {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("[") {
                 flush()
-                name = serviceName(section: line)
+                name = serviceName(section: line, sets: sets)
                 continue
             }
             guard name != nil, line.hasPrefix("\"") else { continue }
@@ -84,14 +84,16 @@ enum DockGameSession {
 
     /// `[System\\CurrentControlSet\\Services\\Foo] 1700000000` → "Foo"; nil for any other section
     /// (a service's sub-key, such as `...\\Foo\\Parameters`, has another backslash).
-    static func serviceName(section line: String) -> String? {
+    static func serviceName(section line: String, sets: [String] = ["CurrentControlSet"]) -> String? {
         guard let close = line.firstIndex(of: "]") else { return nil }
         let path = String(line[line.index(after: line.startIndex)..<close])
-        let prefix = "System\\\\CurrentControlSet\\\\Services\\\\"
-        guard path.count > prefix.count, path.prefix(prefix.count).lowercased() == prefix.lowercased() else { return nil }
-        let name = String(path.dropFirst(prefix.count))
-        guard !name.isEmpty, !name.contains("\\") else { return nil }
-        return name
+        for set in sets {
+            let prefix = "System\\\\\(set)\\\\Services\\\\"
+            guard path.count > prefix.count, path.prefix(prefix.count).lowercased() == prefix.lowercased() else { continue }
+            let name = String(path.dropFirst(prefix.count))
+            return name.isEmpty || name.contains("\\") ? nil : name
+        }
+        return nil
     }
 
     /// `"Key"=value` → (Key, value); the key is quoted, the value is the rest of the line.
@@ -180,13 +182,23 @@ enum DockGameSession {
         }
     }
 
+    /// Wine keeps CurrentControlSet as a link to ControlSet001 and writes the services below that name, so the list read
+    /// with the first name alone is always empty. Off by default, because a game with such a service then really gets the
+    /// service manager and leaves madsync: env.MADEIRA_DOCK_SERVICE_LIST = 1 reads both names.
+    static func controlSets(gameConfig: String?) -> [String] {
+        let key = "env.MADEIRA_DOCK_SERVICE_LIST"
+        let value = gameConfig.flatMap { MadeiraConfig.parse($0)[key] } ?? MadeiraConfig.get(key)
+            ?? getenv("MADEIRA_DOCK_SERVICE_LIST").map { String(cString: $0) }   // 1: also below ControlSet001, where Wine writes the services
+        return value?.trimmingCharacters(in: .whitespaces) == "1" ? ["ControlSet001", "CurrentControlSet"] : ["CurrentControlSet"]
+    }
+
     /// Reads the prefix's system.reg only when the mode needs it. `thirdPartyInstalls` is the
     /// count of the game's recorded non-Microsoft install-script programs (DockInstallers).
     static func decide(prefix: URL, gameConfig: String?, thirdPartyInstalls: Int = 0) -> Decision {
         let mode = configuredMode(gameConfig: gameConfig)
         guard mode == .auto else { return Decision(mode: mode, services: []) }
         let text = (try? String(contentsOf: prefix.appendingPathComponent("system.reg"), encoding: .utf8)) ?? ""
-        return Decision(mode: mode, services: foreignAutoStartServices(systemReg: text), installs: max(0, thirdPartyInstalls))
+        return Decision(mode: mode, services: foreignAutoStartServices(systemReg: text, sets: controlSets(gameConfig: gameConfig)), installs: max(0, thirdPartyInstalls))
     }
 
     /// Whether an install-script record's registry key (under its hive, Wine spelling with

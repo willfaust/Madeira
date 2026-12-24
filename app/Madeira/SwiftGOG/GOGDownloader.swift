@@ -27,6 +27,11 @@ struct GOGDownloadProgress: Equatable, Sendable {
     var fraction: Double { totalBytes > 0 ? min(1, Double(doneBytes) / Double(totalBytes)) : 0 }
 }
 
+/// (gog-download-safe) Off: env.MADEIRA_GOG_DOWNLOAD_SAFE = 0.
+enum GOGDownloadSafe {
+    static var on: Bool { SteamSignIn.flag("MADEIRA_GOG_DOWNLOAD_SAFE", default: true) }
+}
+
 enum GOGDownloadError: LocalizedError {
     case diskSpace(needed: Int64)
     case chunk(String)
@@ -294,12 +299,14 @@ final class GOGDownloader: @unchecked Sendable {
         var toVerify: [(Planned, URL)] = []
         for item in all {
             let url = paths.existing(item.parts)
+            // The same in the installed build and in this one, unless a stopped update to a build between them replaced it.
+            let same = unchanged[item.file.path.lowercased()] == item.file.checksum && !journal.replacedByAnother(item.file)
             // A file the new build did not change stays as it is, whatever its size: the game or the
             // player may have written to it (settings, saves kept in the game's folder).
-            if StoreDownloadSafe.on, !verifyAll, url != nil, unchanged[item.file.path.lowercased()] == item.file.checksum { result.filesKept += 1; continue }
+            if StoreDownloadSafe.on, !verifyAll, url != nil, same { result.filesKept += 1; continue }
             let size = url.flatMap { (try? fm.attributesOfItem(atPath: $0.path)[.size] as? NSNumber)?.int64Value }
             guard let url, size == item.file.size else { needed.append(item); continue }
-            if !verifyAll && (journal.contains(item.file) || unchanged[item.file.path.lowercased()] == item.file.checksum) {
+            if !verifyAll && (journal.contains(item.file) || same) {
                 result.filesKept += 1
             } else {
                 toVerify.append((item, url))
@@ -361,7 +368,6 @@ final class GOGDownloader: @unchecked Sendable {
             return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
         }
 
-        if !needed.isEmpty { journal.markReplacing(repair: verifyAll) }
         var position = 0
         for item in needed {
             try Task.checkCancellation()
@@ -385,6 +391,8 @@ final class GOGDownloader: @unchecked Sendable {
                    md5.finalize().map({ String(format: "%02x", $0) }).joined() != expected {
                     throw GOGFormatError.checksum("file")
                 }
+                // Only from here on does the folder hold files of two builds: an update stopped earlier changed nothing.
+                journal.markReplacing(repair: verifyAll)
                 if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
                 try fm.moveItem(at: temp, to: target)
             } catch {
@@ -452,8 +460,9 @@ final class GOGDownloader: @unchecked Sendable {
                 let (data, response) = try await http.data(from: url)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 if (status == 401 || status == 403 || status == 410) && !renewed {
-                    renewed = true
+                    if !GOGDownloadSafe.on { renewed = true }
                     endpoints = try await links.renew(product, stale: endpoints)
+                    renewed = true   // only now: a renewal the connection lost is asked for again
                     lastReason = "http \(status)"
                     continue
                 }
@@ -482,6 +491,7 @@ final class GOGDownloader: @unchecked Sendable {
 final class GOGJournal {
     private let url: URL
     private var done = Set<String>()
+    private var others = Set<String>()
     private var handle: FileHandle?
     private static func key(_ file: GOGFile) -> String { file.checksum + "\t" + file.path }
 
@@ -492,10 +502,17 @@ final class GOGJournal {
         let header = "madeira-gog-journal 1 " + build.replacingOccurrences(of: "\n", with: " ")
         var lines = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").components(separatedBy: "\n")
         if lines.first != header {
-            lines = [header] + lines.filter { $0.hasPrefix(GOGJournal.replacing) }
+            // What an update to another build wrote is on disk now: those files are no longer the installed build's.
+            let written = GOGDownloadSafe.on ? lines.dropFirst().compactMap { line -> String? in
+                if line.hasPrefix(GOGJournal.another) { return line }
+                guard !line.hasPrefix("#"), let tab = line.firstIndex(of: "\t") else { return nil }
+                return GOGJournal.another + line[line.index(after: tab)...]
+            } : []
+            lines = [header] + lines.filter { $0.hasPrefix(GOGJournal.replacing) } + written
             try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
         }
         done = Set(lines.dropFirst().filter { !$0.isEmpty })
+        others = Set(done.filter { $0.hasPrefix(GOGJournal.another) }.map { $0.dropFirst(GOGJournal.another.count).lowercased() })
         handle = try FileHandle(forWritingTo: url)
         try handle?.seekToEnd()
     }
@@ -509,6 +526,10 @@ final class GOGJournal {
         try? handle?.write(contentsOf: Data((key + "\n").utf8))
     }
 
+    private static let another = "#another "
+    /// A stopped update to another build wrote this file, so what the installed build says about it no longer holds.
+    func replacedByAnother(_ file: GOGFile) -> Bool { others.contains(file.path.lowercased()) }
+
     private static let replacing = "#replacing "
     /// From here on the folder can hold files of two builds, until `finish`.
     func markReplacing(repair: Bool) {
@@ -521,6 +542,13 @@ final class GOGJournal {
         guard let text = try? String(contentsOf: url, encoding: .utf8),
               let line = text.components(separatedBy: "\n").last(where: { $0.hasPrefix(Self.replacing) }) else { return nil }
         return line == Self.replacing + "repair"
+    }
+
+    /// Whether what the journal at `url` wrote over the installed build came from another one. A stopped repair of the same
+    /// build leaves only that build's files.
+    static func holdsTwoBuilds(at url: URL, installed: String) -> Bool {
+        guard interruptedRepair(at: url) != nil, let text = try? String(contentsOf: url, encoding: .utf8) else { return false }
+        return !text.hasPrefix("madeira-gog-journal 1 " + installed + "#") || text.contains("\n" + another)
     }
 
     /// The install is complete: the journal is no longer needed.

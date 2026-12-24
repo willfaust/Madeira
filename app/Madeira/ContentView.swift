@@ -282,6 +282,7 @@ final class MetalBackedView: UIView {
     /// and DXMT may not have published the new drawable size yet. A burst of
     /// triggers collapses into one trailing re-apply.
     static func refreshDisplayMode(reason: String = "refresh") {
+        if Hunt2SessionScreen.on { MainActor.assumeIsolated { ExternalDisplay.layOut() } }   // (hunt2-session-screen) the TV's picture first
         keyboardTarget?.applyDisplayMode(reason: reason)
         pendingSettle?.cancel()
         let item = DispatchWorkItem { keyboardTarget?.applyDisplayMode(reason: "settle:\(reason)") }
@@ -849,6 +850,26 @@ final class MetalBackedView: UIView {
     private var directRelLast: CGPoint = .zero
     /// The one finger driving a relative camera; decided at touch-down so a mode change mid-touch cannot strand a button.
     private weak var directRelTouch: UITouch?
+    /// (hunt-game-fingers) The one finger a direct game's touch follows, and the others down with it, which do nothing until they lift.
+    private weak var directOwner: UITouch?
+    private var directExtra: Set<ObjectIdentifier> = []
+    private func directBegan(_ touches: Set<UITouch>) -> UITouch? {
+        guard HuntGameFingers.on else { return touches.first }
+        for t in touches { directExtra.remove(ObjectIdentifier(t)) }
+        if directOwner == nil || directOwner?.phase == .ended || directOwner?.phase == .cancelled { directOwner = touches.first }
+        else { for t in touches { directExtra.insert(ObjectIdentifier(t)) }; return nil }
+        for t in touches where t !== directOwner { directExtra.insert(ObjectIdentifier(t)) }
+        return directOwner
+    }
+    private func directTouch(_ touches: Set<UITouch>, lifted: Bool = false) -> UITouch? {
+        guard HuntGameFingers.on else { return touches.first }
+        let own = touches.first { !directExtra.contains(ObjectIdentifier($0)) }
+        if lifted {
+            for t in touches { directExtra.remove(ObjectIdentifier(t)) }
+            if own != nil { directOwner = nil }
+        }
+        return own
+    }
     private var directRelLogged = false
     private func directRelativeMove(_ t: UITouch) {
         let p = t.location(in: self)
@@ -933,7 +954,7 @@ final class MetalBackedView: UIView {
         guard let touches = tmgFilter(touches, .began) else { return }
         if touchPointerMode { touchModeBegan(touches); return }
         guard desktopMode else {
-            guard let t = touches.first else { return }
+            guard let t = directBegan(touches) else { return }   // (hunt-game-fingers)
             if directRelTouch != nil { return }   // a second finger never steals the camera
             if directRelativeTouch() { directRelTouch = t; directRelLast = t.location(in: self); relCarryX = 0; relCarryY = 0; return }
             let (x, y) = mapTouch(t)
@@ -1001,7 +1022,7 @@ final class MetalBackedView: UIView {
         if touchPointerMode { touchModeMoved(touches, event); return }
         guard desktopMode else {
             if let d = directRelTouch { if touches.contains(d) { directRelativeMove(d) }; return }
-            guard let t = touches.first else { return }
+            guard let t = directTouch(touches) else { return }   // (hunt-game-fingers)
             let (x, y) = mapTouch(t)
             if dragPremoveDown != nil { dragPremoveLast = (x, y); return }   // drag-premove: sent after the press
             postSurfaceTouchMove(x, y)
@@ -1085,7 +1106,7 @@ final class MetalBackedView: UIView {
         guard let touches = tmgFilter(touches, .ended) else { return }
         if touchPointerMode { touchModeEnded(touches, event); return }
         guard desktopMode else {
-            guard let t = touches.first else { return }
+            guard let t = directTouch(touches, lifted: true) else { return }   // (hunt-game-fingers)
             if let d = directRelTouch { if touches.contains(d) { directRelTouch = nil; relCarryX = 0; relCarryY = 0 }; return }
             let (x, y) = mapTouch(t)
             if dragPremoveDown != nil {
@@ -1137,7 +1158,7 @@ final class MetalBackedView: UIView {
         guard let touches = tmgFilter(touches, .cancelled) else { return }
         if touchPointerMode { touchModeCancelled(touches); return }
         guard desktopMode else {
-            guard let t = touches.first else { return }
+            guard let t = directTouch(touches, lifted: true) else { return }   // (hunt-game-fingers)
             if let d = directRelTouch { if touches.contains(d) { directRelTouch = nil; relCarryX = 0; relCarryY = 0 }; return }
             let (x, y) = mapTouch(t)
             if dragPremoveDown != nil {
@@ -1184,6 +1205,7 @@ struct HoldKeyView: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in
+                        if HuntGameFingers.on, UIApplication.shared.applicationState != .active { return }
                         if !isDown {
                             isDown = true
                             SessionInput.key(vk, 1)
@@ -1194,6 +1216,15 @@ struct HoldKeyView: View {
                         SessionInput.key(vk, 0)
                     }
             )
+            .onDisappear { letGo() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in letGo() }
+    }
+
+    /// (hunt-game-fingers) The key's view went, or the app is being left, with the finger still down: no onEnded comes.
+    private func letGo() {
+        guard HuntGameFingers.on, isDown else { return }
+        isDown = false
+        SessionInput.key(vk, 0)
     }
 }
 
@@ -1209,6 +1240,7 @@ final class JoystickPadState: ObservableObject {
     @Published var held = false
     @Published var dir: Int = -1
     @Published var center: CGPoint = .zero      // window coordinates
+    var owner: UUID?                            // (hunt-game-fingers) the stick button on screen
     /// ml641: driven by the pointer panel. The pad is NOT a sibling of the key
     /// row — it lives in its own UIWindow one level up (that is the whole point
     /// of this class), so the row's .transition(.opacity) cannot reach it and it
@@ -1400,6 +1432,7 @@ struct JoystickKeyView: View {
     @State private var dir: Int = -1        // -1 = centred, else 0=up then clockwise
     @State private var center: CGPoint = .zero
     @State private var hosted = false       // overlay window up: it draws the face
+    @State private var id = UUID()
 
     private let deadzone: CGFloat = 14      // pt of travel before a direction registers
 
@@ -1457,6 +1490,7 @@ struct JoystickKeyView: View {
                         center = CGPoint(x: geo.frame(in: .global).midX,
                                          y: geo.frame(in: .global).midY)
                         JoystickPadState.shared.center = center
+                        JoystickPadState.shared.owner = id
                         if let scene = UIApplication.shared.phoneScenes
                             .compactMap({ $0 as? UIWindowScene }).first {
                             JoystickPadHost.attach(to: scene)
@@ -1473,6 +1507,7 @@ struct JoystickKeyView: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { g in
+                        if HuntGameFingers.on, UIApplication.shared.applicationState != .active { return }
                         if !held {
                             held = true
                             if let scene = UIApplication.shared.phoneScenes
@@ -1494,6 +1529,20 @@ struct JoystickKeyView: View {
                         }
                     }
             )
+            .onDisappear {
+                letGo()
+                // The ring is drawn in a window of its own, which would keep it over the game or the library.
+                if HuntGameFingers.on, JoystickPadState.shared.owner == id { JoystickPadState.shared.center = .zero }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in letGo() }
+    }
+
+    /// (hunt-game-fingers) As HoldKeyView.letGo: the arrows go up when no onEnded comes.
+    private func letGo() {
+        guard HuntGameFingers.on, held else { return }
+        apply(-1)
+        held = false
+        JoystickPadState.shared.held = false
     }
 }
 
@@ -1762,6 +1811,7 @@ struct ContentView: View {
                     var changed = entry
                     // (engine-choice) back to Automatic where that is Wine iOS, else the player's own pick
                     changed.pickEngine(changed.defaultEngine == "ios" ? "auto" : "ios")
+                    if GamePageSave.on { library.changedOutsidePage(changed.id) }   // (hunt2-page-save)
                     library.save(changed)
                     Task { @MainActor in launchLibraryEntry(changed) }
                 }
@@ -2925,6 +2975,8 @@ struct ContentView: View {
                 if let coordinatorError = failure as? JITCoordinator.CoordinatorError,
                    case .setupRequired = coordinatorError {
                     jitStatus = .unknown
+                    // (hunt-launch-end) The JIT setup sheet is up: Play's starting screen, a window above it, goes.
+                    if HuntLaunchEnd.on { library.preparing = nil }
                     return
                 }
                 jitStatus = .unavailable
@@ -3087,10 +3139,11 @@ struct ContentView: View {
         let key = exe.lowercased()
         if let entry = library.entries.first(where: { $0.desktop != true && $0.windowsPath.lowercased() == key }) {
             // The same check as Play on the game's page (LibraryDetail.start).
-            if StartStopClean.on, entry.steamAppID.map({ SteamOwnedLibrary.shared.downloads[$0] != nil }) == true
-                || entry.epicAppName.map({ EpicLibrary.shared.downloads[$0] != nil }) == true
-                || entry.gogProductID.map({ GOGLibrary.shared.downloads[$0] != nil }) == true
-                || entry.eaOfferID.map({ EALibrary.shared.downloads[$0] != nil }) == true
+            if StartStopClean.on, entry.steamAppID.map({ SteamOwnedLibrary.shared.downloads[$0] != nil
+                || Hunt2HeldStart.on && StoreDownloadSafe.on && SteamOwnedLibrary.shared.hasPartialDownload($0) }) == true   // (hunt2-held-start)
+                || entry.epicAppName.map({ EpicLibrary.shared.downloads[$0] != nil || EpicLibrary.shared.updateUnfinished($0) }) == true
+                || entry.gogProductID.map({ GOGLibrary.shared.downloads[$0] != nil || GOGLibrary.shared.updateUnfinished($0) }) == true
+                || entry.eaOfferID.map({ EALibrary.shared.downloads[$0] != nil || EALibrary.shared.updateUnfinished($0) }) == true
                 || entry.amazonProductID.map({ AmazonLibrary.shared.downloads[$0] != nil }) == true
                 || entry.itchGameID.map({ ItchLibrary.shared.downloads[$0] != nil }) == true {
                 LogStore.shared.log("[shortcut] \(exe) has an unfinished download: not started", level: .error)
@@ -3128,6 +3181,11 @@ struct ContentView: View {
     /// developer interface's buttons.
     /// `again`: the same Play going on after the Steam install check (no second "play" step).
     private func launchLibraryEntry(_ entry: LibraryEntry, again: Bool = false) {
+        guard !GameMover.shared.isMoving(entry) else {
+            LogStore.shared.log("[move] \(entry.title) not started: its files are being moved")
+            library.error = L("This game is being moved. Play it when the move has finished.")
+            return
+        }
         guard !ObeliskLinuxSession.shared.requiresRestart else {
             library.restartNotice = "Restart Madeira before switching from Linux to Wine iOS."
             return
@@ -3161,6 +3219,19 @@ struct ContentView: View {
         var entry = entry
         let isNew = !library.entries.contains { $0.id == entry.id }
         if GameRecommendations.prepare(&entry, new: isNew) { library.save(entry) }
+        // (engine-switch) a game set to an engine that registered itself (a jitless engine) starts there.
+        // JIT is asked for only if that engine says it needs it. No engine registered: never taken.
+        if let outside = entry.outsideEngine {
+            if outside.info.needsJIT {
+                guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { launchLibraryEntry(entry, again: true) }) else { return }
+            }
+            if let problem = OutsideEngineSession.shared.start(entry, on: outside) {
+                library.preparing = nil
+                library.error = problem + (entry.pickedEngine == outside.info.id ? " " + L("Set Engine back to Automatic in this game's page, Advanced › Launch.") : "")
+                logStore.log("[engine-switch] \(entry.title): not started on \(outside.info.id): \(problem)", level: .error)
+            }
+            return
+        }
         // (linux-auto-windows) a game set to Wine Linux on a device or config Wine Linux cannot serve is
         // set to Wine iOS, and the player is told why before it starts (ObeliskLinuxSession.windowsEngineReason).
         if entry.runsOnWineLinux, let why = ObeliskLinuxSession.windowsEngineReason(for: entry) {
@@ -3186,7 +3257,7 @@ struct ContentView: View {
                 library.preparing = nil   // the starting screen would cover the question
                 linuxRuntimeNeeded = entry; return
             }
-            guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { startWineLinuxEntry(entry) }) else { return }
+            guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { startWineLinuxEntry(asStored(entry)) }) else { return }   // (hunt2-held-start)
             startWineLinuxEntry(entry)
             return
         }
@@ -3289,12 +3360,13 @@ struct ContentView: View {
             }
             // madeira-bcd: the game's own options (AVX, NVIDIA, Wine's C++ runtime, its
             // config file) -- this path never reached BCDLaunch, so a Steam game ran without them.
+            ModInstaller.restoreConfigLines(entry)   // (hunt-mods-files) before the config is read
             BCDLaunch.applyLibrary(entry)
             startDock(game, compactPool: MadeiraDockModel.shared.compactPool, profile: entry)
             return
         }
         if let appID = entry.steamAppID {
-            guard cloudClear(appID, name: entry.title, retry: { launchLibraryEntry(entry) }) else { return }
+            guard cloudClear(appID, name: entry.title, retry: { launchLibraryEntry(asStored(entry)) }) else { return }   // (hunt2-held-start)
             guard entry.steamProgram?.isEmpty == false else {
                 library.error = "Choose the program to start in Game details › Steam › Program."; return
             }
@@ -3318,9 +3390,23 @@ struct ContentView: View {
         let signInFirst = StartStopClean.on && JITNetworkShortcut.shared.enabled && JITNetworkShortcut.shared.cellularOnly
             && (entry.epicAppName != nil || entry.eaOfferID != nil || entry.xboxProductID != nil)
         if !signInFirst {
-            guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { startLibraryEntry(entry) }) else { return }
+            guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { startLibraryEntry(asStored(entry)) }) else { return }   // (hunt2-held-start)
         }
         startLibraryEntry(entry)
+    }
+
+    /// (hunt2-held-start) A Play that waited (JIT, Steam Cloud) starts the game as it is set now: its page can be used meanwhile.
+    private func asStored(_ entry: LibraryEntry) -> LibraryEntry {
+        guard Hunt2HeldStart.on else { return entry }
+        return library.entries.first { $0.id == entry.id } ?? entry
+    }
+    /// The same for a Madeira Dock start, whose own options were set before it waited.
+    private func asStoredForDock(_ profile: LibraryEntry?) -> LibraryEntry? {
+        guard Hunt2HeldStart.on, let profile else { return profile }
+        let entry = asStored(profile)
+        ModInstaller.restoreConfigLines(entry)
+        BCDLaunch.applyLibrary(entry)
+        return entry
     }
 
     /// ADR-0036: an Epic game under Wine Linux. Its install folder is mounted read-only in the
@@ -3465,6 +3551,12 @@ struct ContentView: View {
             library.error = "Wait for GOG cloud save sync to finish before starting a game."
             return
         }
+        // A move may have begun while the start waited for JIT or a drive.
+        guard !GameMover.shared.isMoving(entry) else {
+            LogStore.shared.log("[move] \(entry.title) not started: its files are being moved")
+            library.error = L("This game is being moved. Play it when the move has finished.")
+            return
+        }
         // [fixed-base-check] Before any store sign-in is asked for this start.
         if !epicReady, !eaReady, let program = StikJITHelper.fixedBaseProgram(at: LibraryModel.drive.appendingPathComponent(entry.relativePath)),
            library.holdForFixedBase(entry, programs: [program], dock: false) { return }
@@ -3510,7 +3602,8 @@ struct ContentView: View {
             return
         }
         guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: {
-            startLibraryEntry(entry, epicReady: true, eaReady: true, xboxReady: true)
+            // JIT can take longer than an unlocked Xbox game stays unlocked without a session (2 minutes).
+            startLibraryEntry(asStored(entry), epicReady: true, eaReady: true, xboxReady: XboxLibrary.shared.isUnlocked(entry))
         }) else { return }
         // ml2021: Big Picture's batch exists only once written; the preflight checks the file.
         if entry.bigPicture == true, !LibraryEntry.writeBigPictureBatch() {
@@ -3560,6 +3653,7 @@ struct ContentView: View {
         }
         entry.configureLaunch()
         // madeira-bcd: the game's own options (LibraryBCD.swift).
+        ModInstaller.restoreConfigLines(entry)   // (hunt-mods-files) before the config is read
         BCDLaunch.applyLibrary(entry)
         exportBCDDesktopProfile(entry)
         // This run's log under the program's name too (Documents/logs). A Steam game started
@@ -3689,6 +3783,8 @@ struct ContentView: View {
         DispatchQueue.global(qos: .userInitiated).async {
             // A library entry's launch profile (executable, arguments, x87
             // precision, frame limit).
+            // short-map-fex-arena: StikJITHelper.takeShortMapWowHold reads this before the JIT pool is made.
+            if profile?.bits == 32 { setenv("MADEIRA_LAUNCH_32BIT", "1", 1) } else { unsetenv("MADEIRA_LAUNCH_32BIT") }
             if let profile {
                 profile.applyEnvironment()
                 // madeira-bcd: applyEnvironment sets or unsets AVX and "Report an NVIDIA
@@ -4302,6 +4398,7 @@ struct ContentView: View {
                     || reason == StikJITHelper.earlyPoolMessage
                 DispatchQueue.main.async {
                     LibraryModel.shared.launchFailed(reason, offerJIT: offerJIT)
+                    if HuntLaunchEnd.on, dockLaunch.dock { MadeiraDockModel.shared.startFailed() }   // (hunt-launch-end)
                     // No game: put back the Cellular Data and VPN that the Madeira JIT shortcut changed.
                     JITNetworkShortcut.shared.restoreIfNeeded {}
                 }
@@ -4491,7 +4588,7 @@ struct ContentView: View {
         }
         let inLibrary = library.enabled
         guard jitReadyForLaunch(inLibrary: inLibrary, entry: profile?.id,
-                                then: { startDock(game, compactPool: compactPool, profile: profile) }) else { return }
+                                then: { startDock(game, compactPool: compactPool, profile: asStoredForDock(profile)) }) else { return }   // (hunt2-held-start)
         // steam-multi-account (env.MADEIRA_STEAM_MULTI_ACCOUNT = 1): a game only another saved
         // account owns starts as that account; it becomes the signed-in one before Steam Cloud's
         // check and the sign-in handoff below. No-op when the switch is off.
@@ -4501,7 +4598,7 @@ struct ContentView: View {
             MadeiraDockModel.shared.status = problem
             return
         }
-        guard cloudClear(game.id, name: game.name, retry: { startDock(game, compactPool: compactPool, profile: profile) }) else { return }
+        guard cloudClear(game.id, name: game.name, retry: { startDock(game, compactPool: compactPool, profile: asStoredForDock(profile)) }) else { return }   // (hunt2-held-start)
         // First, so a start stopped from the starting screen, whose game may still be
         // closing, says to restart Madeira.
         if inLibrary, LibraryModel.sessionsThisRun > 0, MadeiraConfig.flag("MADEIRA_ONE_SESSION_PER_RUN") {
@@ -4517,6 +4614,7 @@ struct ContentView: View {
         func fail(_ error: Error) {
             MadeiraDock.cleanup()
             SteamOwnedLibrary.shared.dockEnded()
+            if HuntLaunchEnd.on { StikJITHelper.exeWindowAutoMB = 0 }   // (hunt-launch-end) measured for this game only
             MadeiraDockModel.shared.status = error.localizedDescription
             logStore.log("[madeira-dock] not started: \(error.localizedDescription)", level: .error)
             if inLibrary { library.error = error.localizedDescription }
@@ -4743,8 +4841,12 @@ struct ContentView: View {
             let seedEntry: String = profile?.gameConfigText ?? ""
             let seedFile: String = profile.map { GameProfile(windowsPath: $0.windowsPath).text } ?? ""
             RegistrySeed.apply(configText: seedEntry + "\n" + seedFile, prefix: MadeiraDock.prefix, app: game.id)
+            // (dx-natives-from-game) Microsoft's d3dx DLLs out of the game's own DirectX folder; nothing unless its config names one.
+            DXNativesFromGame.prepare(game: MadeiraDock.drive.appendingPathComponent(game.library + "/common/" + game.installDir, isDirectory: true),
+                                      gameConfig: seedFile, label: "app=\(game.id)")
             // madeira-game-cfg-seed: values in the game's own .cfg file; nothing unless the game's config sets env.MADEIRA_GAME_CFG_SEED.
             GameCfgSeed.write(folder: MadeiraDock.drive.appendingPathComponent(game.library + "/common/" + game.installDir, isDirectory: true),
+                              user: SteamCloudPaths.userFolder(drive: MadeiraDock.prefix.appendingPathComponent("drive_c", isDirectory: true))?.url,
                               gameConfig: seedFile, label: "app=\(game.id)")
             if DockInstallers.installsOnly {
                 // No host runs in this session: nothing will take the sign-in transfer.
@@ -5473,7 +5575,7 @@ final class TouchControlsModel: ObservableObject {
     @Published var controls: [TouchControl] = [] { didSet { save() } }
     @Published var visible = true               { didSet { save() } }
     @Published var snapToGrid = false
-    @Published var hapticsEnabled = true        { didSet { save() } }
+    @Published var hapticsEnabled = true        { didSet { save(); saveHaptics() } }
     @Published var editing = false {            // transient, never persisted
         didSet {
             // ml1970: an ended edit is written back to the custom layout it came from.
@@ -5539,6 +5641,17 @@ final class TouchControlsModel: ObservableObject {
         guard let d = try? JSONEncoder().encode(Saved(controls: controls, visible: visible, layout: layoutID, haptics: hapticsEnabled))
         else { return }
         try? d.write(to: Self.url, options: .atomic)
+    }
+    /// (hunt-touch-feel) While save() holds back a game's layout, the haptics choice alone, which no game has of its own.
+    private func saveHaptics() {
+        guard !loading, HuntTouchFeel.on, Self.holdsGameLayout || offlineEdit else { return }
+        var s = Saved(controls: [], visible: true)
+        if let d = try? Data(contentsOf: Self.url) {
+            guard let old = try? JSONDecoder().decode(Saved.self, from: d) else { return }
+            s = old
+        }
+        s.haptics = hapticsEnabled
+        if let d = try? JSONEncoder().encode(s) { try? d.write(to: Self.url, options: .atomic) }
     }
 
     /// ml1990: touch controls will feed player 1 this session (visible
@@ -5691,6 +5804,7 @@ struct TouchControlsOverlay: View {
     @ObservedObject private var library = LibraryModel.shared
     @ObservedObject private var zones = GestureZonesModel.shared
     @State private var pinchBase: Double?
+    @GestureState private var pinching = false   // (hunt-game-fingers)
 
     var body: some View {
         GeometryReader { geo in
@@ -5741,6 +5855,8 @@ struct TouchControlsOverlay: View {
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
             .contentShape(Rectangle())
             .gesture(scalePinch, including: m.editing ? .all : .subviews)
+            // (hunt-game-fingers) A cancelled pinch has no onEnded; its @GestureState goes back all the same.
+            .onChange(of: pinching) { _, on in if !on, HuntGameFingers.on { pinchBase = nil; zones.pinch(nil) } }
             .onAppear { applyDefaultLayout(geo); configureGamepad(landscape: landscape) }
             .onChange(of: geo.size) { _, _ in applyDefaultLayout(geo); configureGamepad(landscape: landscape) }
             .onChange(of: m.controls) { _, _ in configureGamepad(landscape: landscape) }
@@ -5917,6 +6033,7 @@ struct TouchControlsOverlay: View {
     /// nothing rather than guessing which one you meant.
     private var scalePinch: some Gesture {
         MagnificationGesture()
+            .updating($pinching) { _, on, _ in on = true }
             .onChanged { v in
                 if m.editing, zones.selected != nil { zones.pinch(Double(v)); return }
                 guard m.editing, let i = m.index(of: m.selected), m.controls[i].locked != true else { return }
@@ -6040,6 +6157,7 @@ struct TouchControlButton: View {
     @AppStorage(TouchControlStyle.key) private var style = "glass"
     @State private var isDown = false
     @State private var dragBase: CGPoint?
+    @State private var dragStart: CGPoint?   // (hunt-game-fingers)
     @State private var stickDir: Int = -1
     @State private var padVector = CGSize.zero
     /// When the current press went down, and the action whose release is being
@@ -6337,6 +6455,7 @@ struct TouchControlButton: View {
             if let action = control.action.padName, !m.editing {
                 TouchPadSurface(control: control.id, action: action,
                                 latch: Self.padLatchEnabled && control.latch == true,
+                                screen: screen,   // (hunt-touch-feel)
                                 longDelay: longDelay) { vector, down in
                     padVector = vector; isDown = down
                 }
@@ -6380,6 +6499,8 @@ struct TouchControlButton: View {
                     if m.editing {
                         m.selected = control.id
                         guard control.locked != true, let i = m.index(of: control.id) else { return }
+                        // (hunt-game-fingers) A cancelled drag has no onEnded: a drag from another point starts anew.
+                        if HuntGameFingers.on, dragStart != v.startLocation { dragStart = v.startLocation; dragBase = nil }
                         if dragBase == nil { dragBase = CGPoint(x: control.nx, y: control.ny) }
                         let b = dragBase ?? .zero
                         m.controls[i].nx = min(max(b.x + Double(v.translation.width  / screen.width),  0.03), 0.97)
@@ -6401,7 +6522,7 @@ struct TouchControlButton: View {
                     }
                 }
                 .onEnded { _ in
-                    dragBase = nil
+                    dragBase = nil; dragStart = nil
                     if m.editing {
                         guard let i = m.index(of: control.id) else { return }
                         if m.snapToGrid {
@@ -6453,8 +6574,9 @@ struct TouchControlButton: View {
     private func applyStick(_ next: Int, _ q: [Int32]) {
         guard next != stickDir else { return }
         let old = Set(stickKeys(stickDir, q)), new = Set(stickKeys(next, q))
-        for vk in old.subtracting(new) { SessionInput.key(vk, 0) }
-        for vk in new.subtracting(old) { SessionInput.key(vk, 1) }
+        let owner = control.id.uuidString   // (hunt2-shared-holds)
+        for vk in old.subtracting(new) { SharedHolds.key(vk, false, by: owner) }
+        for vk in new.subtracting(old) { SharedHolds.key(vk, true, by: owner) }
         if stickDir == -1, next != -1, TouchControlsModel.shared.hapticsEnabled {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
@@ -6517,15 +6639,16 @@ struct TouchControlButton: View {
     }
 
     private func send(_ action: ControlAction, down: Bool) {
+        let owner = control.id.uuidString   // (hunt2-shared-holds)
         switch action {
         case .key(let vk):
-            SessionInput.key(vk, down ? 1 : 0)
+            SharedHolds.key(vk, down, by: owner)
         case .mouseLeft:
-            SessionInput.pointer(0, 0, MouseTuning.current.swapped(down ? 0x0002 : 0x0004), 0)   // LEFTDOWN / LEFTUP
+            SharedHolds.button(MouseTuning.current.swapped(down ? 0x0002 : 0x0004), down, by: owner)   // LEFTDOWN / LEFTUP
         case .mouseRight:
-            SessionInput.pointer(0, 0, MouseTuning.current.swapped(down ? 0x0008 : 0x0010), 0)   // RIGHTDOWN / RIGHTUP
+            SharedHolds.button(MouseTuning.current.swapped(down ? 0x0008 : 0x0010), down, by: owner)   // RIGHTDOWN / RIGHTUP
         case .mouseMiddle:
-            SessionInput.pointer(0, 0, down ? 0x0020 : 0x0040, 0)   // MIDDLEDOWN / MIDDLEUP
+            SharedHolds.button(down ? 0x0020 : 0x0040, down, by: owner)   // MIDDLEDOWN / MIDDLEUP
         case .scrollUp, .scrollDown:
             if down { SessionInput.pointer(0, 0, 0x0800, action.wheelDelta) }   // one WHEEL notch
         default:
@@ -7178,6 +7301,11 @@ struct MappingPanel: View {
     private func mouseSettings(_ game: LibraryEntry) -> some View {
         func store(_ change: (inout LibraryEntry) -> Void) {
             guard var e = library.activeEntry else { return }
+            // (hunt2-page-save) The stored entry has what was chosen in this session (Screen effects, Smooth motion, Aspect); this copy does not.
+            if GamePageSave.on, var stored = library.entries.first(where: { $0.id == e.id }) {
+                change(&stored); library.save(stored); change(&e); library.activeEntry = e
+                return
+            }
             change(&e)
             // A Dock start from Settings is no library entry: saving it would add one.
             if !GamePageCurrent.on || library.entries.contains(where: { $0.id == e.id }) { library.save(e) }

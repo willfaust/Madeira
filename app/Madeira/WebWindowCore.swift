@@ -289,6 +289,26 @@ struct WebPlace: Equatable {
         guard n.count == 4, n[2] >= 0, n[3] >= 0 else { return nil }
         return CGRect(x: n[0], y: n[1], width: n[2], height: n[3])
     }
+    /// (hunt-desktop-windows) The same area as `rects`, in pieces that do not overlap: an even-odd mask fills an area that
+    /// two windows cover (a dialog and its open list) again.
+    static func disjoint(_ rects: [CGRect]) -> [CGRect] {
+        var out: [CGRect] = []
+        for r in rects {
+            var parts = [r]
+            for o in out {
+                parts = parts.flatMap { (p: CGRect) -> [CGRect] in
+                    let x0 = max(p.minX, o.minX), x1 = min(p.maxX, o.maxX), y0 = max(p.minY, o.minY), y1 = min(p.maxY, o.maxY)
+                    guard x0 < x1, y0 < y1 else { return [p] }
+                    return [CGRect(x: p.minX, y: p.minY, width: p.width, height: y0 - p.minY),
+                            CGRect(x: p.minX, y: y1, width: p.width, height: p.maxY - y1),
+                            CGRect(x: p.minX, y: y0, width: x0 - p.minX, height: y1 - y0),
+                            CGRect(x: x1, y: y0, width: p.maxX - x1, height: y1 - y0)].filter { $0.width > 0 && $0.height > 0 }
+                }
+            }
+            out += parts
+        }
+        return out
+    }
     /// `r` (guest pixels) in points, where the guest's `screen` rectangle is shown in `area`.
     static func points(_ r: CGRect, screen: CGRect, area: CGRect) -> CGRect {
         guard screen.width > 0, screen.height > 0 else { return .zero }

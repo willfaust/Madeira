@@ -53120,6 +53120,326 @@
           }
         }
       }
+    },
+    "This entry starts a batch file, which only Wine iOS runs.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieser Eintrag startet eine Batchdatei, die nur Wine iOS ausführt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta entrada inicia un archivo por lotes, que solo ejecuta Wine iOS."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 항목은 배치 파일을 시작하며, 배치 파일은 Wine iOS에서만 실행됩니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta entrada inicia um arquivo em lote, que só o Wine iOS executa."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта запись запускает пакетный файл, а его выполняет только Wine iOS."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此条目启动的是批处理文件，只有 Wine iOS 能运行。"
+          }
+        }
+      }
+    },
+    "This is a 32-bit game, and this engine runs 64-bit games only.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dies ist ein 32-Bit-Spiel, und diese Engine führt nur 64-Bit-Spiele aus."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este es un juego de 32 bits y este motor solo ejecuta juegos de 64 bits."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 게임은 32비트이며, 이 엔진은 64비트 게임만 실행합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este é um jogo de 32 bits, e este motor só executa jogos de 64 bits."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это 32-битная игра, а этот движок запускает только 64-битные игры."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是 32 位游戏，而此引擎只能运行 64 位游戏。"
+          }
+        }
+      }
+    },
+    "This is a 64-bit game, and this engine runs 32-bit games only.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dies ist ein 64-Bit-Spiel, und diese Engine führt nur 32-Bit-Spiele aus."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este es un juego de 64 bits y este motor solo ejecuta juegos de 32 bits."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 게임은 64비트이며, 이 엔진은 32비트 게임만 실행합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este é um jogo de 64 bits, e este motor só executa jogos de 32 bits."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это 64-битная игра, а этот движок запускает только 32-битные игры."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是 64 位游戏，而此引擎只能运行 32 位游戏。"
+          }
+        }
+      }
+    },
+    "Another game is still running.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein anderes Spiel läuft noch."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otro juego sigue en ejecución."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 게임이 아직 실행 중입니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Outro jogo ainda está em execução."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Другая игра ещё запущена."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另一个游戏仍在运行。"
+          }
+        }
+      }
+    },
+    "The game's program is not where the library has it. Refresh the library and try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Programm des Spiels ist nicht dort, wo die Bibliothek es erwartet. Aktualisiere die Bibliothek und versuche es erneut."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El programa del juego no está donde lo tiene la biblioteca. Actualiza la biblioteca e inténtalo de nuevo."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "게임 프로그램이 라이브러리에 기록된 위치에 없습니다. 라이브러리를 새로 고친 후 다시 시도하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O programa do jogo não está onde a biblioteca o registrou. Atualize a biblioteca e tente de novo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Программа игры находится не там, где её ожидает библиотека. Обновите библиотеку и попробуйте снова."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "游戏程序不在资料库记录的位置。请刷新资料库后重试。"
+          }
+        }
+      }
+    },
+    "Close requested. Waiting for the game…": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schließen angefordert. Warte auf das Spiel …"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cierre solicitado. Esperando al juego…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "종료를 요청했습니다. 게임을 기다리는 중…"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fechamento solicitado. Aguardando o jogo…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запрошено закрытие. Ожидание игры…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已请求关闭。正在等待游戏…"
+          }
+        }
+      }
+    },
+    "This engine does not need JIT.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diese Engine benötigt kein JIT."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este motor no necesita JIT."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 엔진은 JIT가 필요하지 않습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este motor não precisa de JIT."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этому движку не нужен JIT."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此引擎不需要 JIT。"
+          }
+        }
+      }
+    },
+    "The game gets its own Windows folders on this engine, so settings and saves from another engine are not there.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Spiel erhält auf dieser Engine eigene Windows-Ordner, daher sind Einstellungen und Spielstände einer anderen Engine dort nicht vorhanden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En este motor el juego tiene sus propias carpetas de Windows, así que los ajustes y partidas guardadas de otro motor no están ahí."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 엔진에서는 게임이 자체 Windows 폴더를 사용하므로 다른 엔진의 설정과 저장 데이터는 없습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neste motor o jogo tem suas próprias pastas do Windows, então as configurações e os saves de outro motor não estão lá."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На этом движке у игры свои папки Windows, поэтому настроек и сохранений с другого движка там нет."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此引擎上游戏使用自己的 Windows 文件夹，因此其他引擎的设置和存档不在其中。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

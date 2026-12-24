@@ -494,7 +494,10 @@ struct NewLookHints: View {
             ? "\(min(99, Int(Double(done) / Double(total) * 100)))%"
             : (list.contains(where: { $0.failed }) ? "!" : nil)
         let ids = list.map(\.id) + list.map(\.state)
-        if ids != rows.map(\.id) + rows.map(\.state) || list.map(\.done) != rows.map(\.done) { rows = list }
+        // (hunt-page-state) A new step, size or name counts too: a download can start its next step with the same bytes done.
+        let stepped = HuntPageState.on && (list.map(\.phase) != rows.map(\.phase) || list.map(\.total) != rows.map(\.total)
+                                           || list.map(\.title) != rows.map(\.title))
+        if stepped || ids != rows.map(\.id) + rows.map(\.state) || list.map(\.done) != rows.map(\.done) { rows = list }
         if badge != self.badge { self.badge = badge }
         // A pressed Pause or Resume the store has caught up with (or gave up on) shows the store's state.
         for (id, paused) in flipped {
@@ -709,6 +712,7 @@ struct NewLookDownloadsPage: View {
         .alert(L("Downloads"), isPresented: Binding(get: { downloads.problem != nil }, set: { if !$0 { downloads.problem = nil } })) {
             Button(L("OK"), role: .cancel) { downloads.problem = nil }
         } message: { Text(downloads.problem ?? "") }
+        .background { NewLookPopupLayer(shown: HuntPadPopups.on && downloads.problem != nil) { downloads.problem = nil } }   // (hunt-pad-popups)
     }
 
     /// The page as one list (the console look off, an upright iPhone, or nothing downloading).
@@ -1346,6 +1350,10 @@ struct NewLookOverlays: ViewModifier {
             .alert(L("Store Icon Not Changed"), isPresented: Binding(get: { icons.error != nil }, set: { if !$0 { icons.error = nil } })) {
                 Button(L("OK"), role: .cancel) { icons.error = nil }
             } message: { Text(icons.error ?? "") }
+            // (hunt-pad-popups) The pickers and the error: nothing behind them acts.
+            .background { NewLookPopupLayer(shown: HuntPadPopups.on && (icons.photos || icons.files || icons.error != nil)) {
+                icons.photos = false; icons.files = false; icons.error = nil
+            } }
     }
 }
 
@@ -1484,6 +1492,8 @@ struct NewLookLibraryPage: View {
     @AppStorage(NewLook.zoomHapticsKey) private var zoomHaptics = true
     /// The pinch in progress: the grid follows the fingers live.
     @State private var pinch: CGFloat?
+    /// (hunt-page-state) Set while the fingers pinch, and reset by SwiftUI however the pinch ends.
+    @GestureState private var pinching = false
     /// When a pinch ended: lifting the fingers must not open the cover under them.
     @State private var pinchEnded = Date.distantPast
     /// "Loading your games…" has shown for a while: Try Again shows under it.
@@ -1637,6 +1647,7 @@ struct NewLookLibraryPage: View {
         .animation(UIAccessibility.isReduceMotionEnabled ? nil : .spring(response: 0.3, dampingFraction: 0.86), value: columns)
         .sensoryFeedback(.selection, trigger: columns) { _, _ in pinch != nil && zoomHaptics }
         .simultaneousGesture(MagnifyGesture(minimumScaleDelta: 0.02)
+            .updating($pinching) { _, now, _ in now = true }
             .onChanged { value in pinch = value.magnification }
             .onEnded { value in
                 let stored = min(NewLook.coverRange.upperBound, max(NewLook.coverRange.lowerBound, coverWidth * Double(value.magnification)))
@@ -1645,6 +1656,10 @@ struct NewLookLibraryPage: View {
                 coverWidth = stored
                 LogStore.shared.log("[new-look] cover size \(Int(stored)) (\(columns) across)")
             })
+        // (hunt-page-state) iOS took the fingers (going Home, a call): onEnded never comes, and the covers would not open.
+        .onChange(of: pinching) { _, now in
+            if HuntPageState.on, !now, pinch != nil { pinch = nil; pinchEnded = Date() }
+        }
         return VStack(alignment: .leading, spacing: 12) {
             if select.selecting { LibrarySelectBar(games: games) }
             styled
@@ -1811,10 +1826,11 @@ struct LibrarySelectHost: ViewModifier {
             .alert(L("Delete"), isPresented: Binding(get: { resultText != nil }, set: { if !$0 { resultText = nil } })) {
                 Button(L("OK"), role: .cancel) { resultText = nil }
             } message: { Text(resultText ?? "") }
+            .background { NewLookPopupLayer(shown: HuntPadPopups.on && resultText != nil) { resultText = nil } }   // (hunt-pad-popups)
             .sheet(isPresented: $select.confirming, onDismiss: {
                 // Cancelled or swiped away (a started removal has cleared the list and is running).
                 if !storage.running { if !storage.pending.isEmpty { storage.pending = [] }; select.askedHere = false; select.restoreAlsoFiles() }
-            }) { StorageConfirmSheet() }
+            }) { StorageConfirmSheet().huntPadSheet() }   // (hunt-pad-popups)
     }
 }
 extension View {
@@ -2368,6 +2384,7 @@ struct NewLookSettingsList: View {
             }
             Button(L("Cancel"), role: .cancel) {}
         }
+        .background { NewLookPopupLayer(shown: HuntPadPopups.on && iconStore != nil) { iconStore = nil } }   // (hunt-pad-popups)
         .task {
             memory = EntitlementStatus.check().increasedMemory
             free = (try? LibraryModel.documents.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
@@ -3180,10 +3197,11 @@ struct StockStoreListPage: View {
                 }
             }
         }
-        .sheet(isPresented: $showWorkshop) { SteamWorkshopHub() }
+        .sheet(isPresented: $showWorkshop) { SteamWorkshopHub().huntPadSheet() }   // (hunt-pad-popups)
         .alert(L("Add a Free Game"), isPresented: Binding(get: { freeResult != nil }, set: { if !$0 { freeResult = nil } })) {
             Button(L("OK"), role: .cancel) { freeResult = nil }
         } message: { Text(freeResult ?? "") }
+        .background { NewLookPopupLayer(shown: HuntPadPopups.on && freeResult != nil) { freeResult = nil } }   // (hunt-pad-popups)
         // The stores read their lists when the tab shows and when Madeira comes back.
         .onAppear { NewLookLibraryPage.load() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { NewLookLibraryPage.load() } }

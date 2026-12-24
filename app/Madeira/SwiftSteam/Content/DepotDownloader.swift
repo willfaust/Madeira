@@ -67,6 +67,10 @@ struct SteamDownloadProgress: Equatable, Sendable {
 final class DepotDownloader {
     private let session: SteamCMSession
     private var depotKeys: [UInt32: Data] = [:]
+    /// (steam-library-complete) The account `depotKeys` came to: another account asks Steam itself, so a depot it does
+    /// not own is left out instead of failing at its manifest. Set by the owner from its switch.
+    private var keyAccount: UInt64 = 0
+    var renewsDepotKeys = true
     /// "depot|host" -> "?auth=…" fragment and when to ask again. The
     /// downloader lives for the app run: a token is reused only until Steam's
     /// expiry, and a failed request only briefly, so Try again asks afresh.
@@ -77,6 +81,10 @@ final class DepotDownloader {
     /// Whether a content server leaves the chunk rotation only after repeated
     /// failures (ContentHostHealth). Set by the owner from its switch.
     var rotatesContentServers = true
+    /// (steam-net-drop) A chunk waits up to two minutes for a lost network to return instead of
+    /// failing the download after four seconds. Set by the owner from its switch.
+    var waitsForNetwork = true
+    private var offlineWaits: Int { waitsForNetwork ? 60 : 0 }
 
     private nonisolated static let http: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -301,7 +309,7 @@ final class DepotDownloader {
             let work = work[index]
             let paths = prepared.paths[index]
             // A PC answers many requests on one connection at once.
-            let maximum = peer?.usable == true ? 16 : maxConcurrentChunks, attempts = attemptsPerChunk
+            let maximum = peer?.usable == true ? 16 : maxConcurrentChunks, attempts = attemptsPerChunk, waits = offlineWaits
             try await withThrowingTaskGroup(of: (UInt64, UInt64, Bool).self) { group in
                 var next = 0
                 func enqueue() {
@@ -310,7 +318,7 @@ final class DepotDownloader {
                     let chunk = plan.manifest.files[item.file].chunks[item.chunk]
                     let path = paths[item.file]
                     group.addTask(priority: .userInitiated) {
-                        try await Self.fetchChunk(chunk, plan: plan, peer: peer, path: path, attempts: attempts, seed: item.file &+ item.chunk)
+                        try await Self.fetchChunk(chunk, plan: plan, peer: peer, path: path, attempts: attempts, seed: item.file &+ item.chunk, offlineWaits: waits)
                         return (item.key, UInt64(chunk.compressedSize), false)
                     }
                 }
@@ -746,7 +754,7 @@ final class DepotDownloader {
     // MARK: - Chunks
 
     private nonisolated static func fetchChunk(_ chunk: DepotManifest.ChunkEntry, plan: DepotPlan, peer: SteamPeerChunkSource? = nil,
-                                               path: String, attempts: Int, seed: Int) async throws {
+                                               path: String, attempts: Int, seed: Int, offlineWaits: Int = 60) async throws {
         if let peer, peer.serves(plan.depotID) {
             do {
                 try await fetchChunkFromPeer(chunk, plan: plan, peer: peer, path: path)
@@ -762,11 +770,12 @@ final class DepotDownloader {
             }
         }
         var lastError: Error = SteamError.chunkDownloadFailed("No content server responded.")
-        for attempt in 0..<max(1, attempts) {
+        var attempt = 0, offline = 0
+        while attempt < max(1, attempts) {
             try Task.checkCancellation()
             // Healthy servers first, starting from a per-chunk offset.
             let order = plan.health.order(plan.hosts, seed: seed)
-            let host = order[attempt % order.count]
+            let host = order[(attempt + offline) % order.count]
             let url = "\(host)/depot/\(plan.depotID)/chunk/\(chunk.shaHex)\(plan.auth[host] ?? "")"
             let data: Data
             do {
@@ -780,9 +789,19 @@ final class DepotDownloader {
             } catch {
                 if Task.isCancelled { throw CancellationError() }
                 lastError = error
+                // Without a network every request fails at once: that uses up no attempt.
+                if offline < offlineWaits, let code = (error as? URLError)?.code,
+                   [.notConnectedToInternet, .dataNotAllowed, .cannotFindHost, .dnsLookupFailed].contains(code) {
+                    if offline == 0 { SteamLog.trace("chunk waits for the network: \(failureReason(error))") }
+                    if code == .cannotFindHost || code == .dnsLookupFailed { plan.health.recordFailure(host, reason: failureReason(error)) }
+                    offline += 1
+                    try await Task.sleep(nanoseconds: 2_000_000_000)
+                    continue
+                }
                 plan.health.recordFailure(host, reason: failureReason(error))
-                SteamLog.trace("chunk attempt \(attempt + 1) failed: \(failureReason(error))")
-                if attempt + 1 < attempts { try await Task.sleep(nanoseconds: UInt64(attempt + 1) * 400_000_000) }
+                attempt += 1
+                SteamLog.trace("chunk attempt \(attempt) failed: \(failureReason(error))")
+                if attempt < attempts { try await Task.sleep(nanoseconds: UInt64(attempt) * 400_000_000) }
                 continue
             }
             // A verified chunk proves the CDN worked. Local I/O failures must
@@ -1208,6 +1227,10 @@ final class DepotDownloader {
     }
 
     private func depotKey(depotID: UInt32, appID: UInt32) async throws -> Data {
+        if renewsDepotKeys, session.steamID != 0, session.steamID != keyAccount {
+            depotKeys.removeAll()
+            keyAccount = session.steamID
+        }
         if let cached = depotKeys[depotID] { return cached }
         try await session.ensureConnected()
 
@@ -1562,11 +1585,12 @@ extension URL {
 extension DepotDownloader {
     /// Downloads one Steam Workshop item stored as content (its
     /// `hcontent_file`): Valve's client keeps an app's Workshop items in the
-    /// app's own depot (depot ID = app ID), each item one manifest of it. The
+    /// app's own depot (depot ID = app ID) unless the app names another one
+    /// (`workshopDepot`), each item one manifest of it. The
     /// files go into `folder` (steamapps/workshop/content/<app>/<item>), with
     /// the same journal, check and chunk path as a game. Returns the item's
     /// size on disk. SteamWorkshop.swift writes the install record.
-    func installWorkshopItem(appID: UInt32, itemID: UInt64, manifestGID: UInt64, into folder: URL,
+    func installWorkshopItem(appID: UInt32, workshopDepot: UInt32? = nil, itemID: UInt64, manifestGID: UInt64, into folder: URL,
                              journalDir: URL,
                              progress report: @escaping (SteamDownloadProgress) -> Void) async throws -> UInt64 {
         var state = SteamDownloadProgress()
@@ -1576,11 +1600,12 @@ extension DepotDownloader {
         let hosts: [String]
         if let provider = contentHosts { hosts = try await provider(appID) } else { hosts = try await contentServers(appID: appID) }
         guard !hosts.isEmpty else { throw SteamError.chunkDownloadFailed("No content servers are available.") }
-        let key = try await depotKey(depotID: appID, appID: appID)
-        let manifest = try await fetchManifest(depotID: appID, appID: appID, manifestGID: manifestGID, key: key, hosts: hosts)
+        let depotID = workshopDepot ?? appID
+        let key = try await depotKey(depotID: depotID, appID: appID)
+        let manifest = try await fetchManifest(depotID: depotID, appID: appID, manifestGID: manifestGID, key: key, hosts: hosts)
         let pool = Array(hosts.prefix(hostPoolSize))
-        let auth = await cdnAuthFragments(depotID: appID, appID: appID, hosts: pool)
-        let plan = DepotPlan(depotID: appID, manifestGID: manifestGID, key: key, manifest: manifest, hosts: pool, auth: auth,
+        let auth = await cdnAuthFragments(depotID: depotID, appID: appID, hosts: pool)
+        let plan = DepotPlan(depotID: depotID, manifestGID: manifestGID, key: key, manifest: manifest, hosts: pool, auth: auth,
                              declaredSize: manifest.totalUncompressedSize, health: ContentHostHealth(rotates: rotatesContentServers), installURL: folder)
         let prepared = try await Task.detached(priority: .userInitiated) {
             try Self.prepare(plans: [plan], journalDir: journalDir)
@@ -1589,7 +1614,7 @@ extension DepotDownloader {
         state.doneBytes = prepared.doneBytes
         state.phase = .downloading
         report(state)
-        SteamLog.event("[steam-workshop] download begin app=\(appID) item=\(itemID) files=\(prepared.fileCount) bytes=\(prepared.totalUncompressed)")
+        SteamLog.event("[steam-workshop] download begin app=\(appID) depot=\(depotID) item=\(itemID) files=\(prepared.fileCount) bytes=\(prepared.totalUncompressed)")
         if let free = folder.freeSpace, UInt64(free) < prepared.remainingUncompressed {
             throw SteamError.insufficientDiskSpace(needed: prepared.remainingUncompressed, available: UInt64(free))
         }
@@ -1598,7 +1623,7 @@ extension DepotDownloader {
         try await checkExisting(plans: [plan], prepared: prepared, work: &work, state: &state, report: report)
         let journal = try JournalWriter(url: prepared.journals[0])
         defer { journal.close() }
-        let items = work[0], paths = prepared.paths[0], attempts = attemptsPerChunk
+        let items = work[0], paths = prepared.paths[0], attempts = attemptsPerChunk, waits = offlineWaits
         let started = Date(), resumedBytes = state.doneBytes
         var lastReport = Date.distantPast
         try await withThrowingTaskGroup(of: (UInt64, UInt64).self) { group in
@@ -1609,7 +1634,7 @@ extension DepotDownloader {
                 let chunk = plan.manifest.files[item.file].chunks[item.chunk]
                 let path = paths[item.file]
                 group.addTask {
-                    try await Self.fetchChunk(chunk, plan: plan, path: path, attempts: attempts, seed: item.file &+ item.chunk)
+                    try await Self.fetchChunk(chunk, plan: plan, path: path, attempts: attempts, seed: item.file &+ item.chunk, offlineWaits: waits)
                     return (item.key, UInt64(chunk.compressedSize))
                 }
             }

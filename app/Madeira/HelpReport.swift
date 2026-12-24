@@ -167,6 +167,7 @@ enum HelpReport {
             s = s[s.index(after: close)...].drop { $0 == " " }
         }
         let text = String(s)
+        if LogWords.on, let out = LogWords.withoutNumbers(text, mark: 0x23) { return out }
         return numbers.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "#")
     }
 
@@ -176,6 +177,12 @@ enum HelpReport {
     static func clipped(_ line: String, to width: Int) -> String {
         line.count > width ? String(PrivacyScrub.line(line).prefix(width)) : line
     }
+
+    /// (launch-logs) Everything `read` looks for, found in one walk over a line.
+    private static let words = LogWords(Array(Set([engineMark.lowercased(), "[crash-report]"] + keptKinds.map(\.tag) + noiseTags + ruleTags
+                                                  + endMarkers + keyTags)).sorted(), ignoringCase: true)
+    private static let keptSet = words.set(keptKinds.map(\.tag)), noiseSet = words.set(noiseTags), ruleSet = words.set(ruleTags),
+                       endSet = words.set(endMarkers), keySet = words.set(keyTags)
 
     /// One pass over the log: key lines, the tail and LogSummary's facts.
     static func read(_ url: URL) -> LogPart {
@@ -193,17 +200,27 @@ enum HelpReport {
         var reader = LogSummary.Reader()
         var entries: [(text: String, count: Int)] = []
         var index: [String: Int] = [:]
-        var ring: [String] = []
+        var ring: [(text: String, whole: Bool)] = []
         ring.reserveCapacity(tailCount)
         var ringStart = 0
-        var atExit: [String]?
+        var atExit: [(text: String, whole: Bool)]?
         let harmless = LogSummary.harmlessDLLs
+
+        // (launch-logs) The last lines are kept as read and cut at the end: most of them never make it into the tail.
+        func last(_ line: String) -> (text: String, whole: Bool) { LogWords.on && line.utf8.count < 4096 ? (line, true) : (clipped(line), false) }
+        func keepLast(_ line: String) {
+            if ring.count < tailCount { ring.append(last(line)) } else { ring[ringStart] = last(line); ringStart = (ringStart + 1) % tailCount }
+        }
 
         LogLines.forEach(in: url) { line in
             part.lines += 1
             reader.feed(line)
+            let found = LogWords.on ? words.find(line) : nil
+            if let found, found.isEmpty { keepLast(line); return }
+            func holds(_ set: LogWords.Found) -> Bool { found?.any(set) ?? true }
             if let mark = line.range(of: engineMark) { part.engine = String(line[mark.upperBound...]); return }
             let lower = line.lowercased()
+            func has(_ set: LogWords.Found, _ tags: [String]) -> Bool { found?.any(set) ?? tags.contains { lower.contains($0) } }
             if keepCrash, lower.contains("[crash-report]") {
                 if part.crash.count < maxCrashLines, crashBytes < maxCrashBytes {
                     let text = clipped(line, to: 300)
@@ -215,12 +232,12 @@ enum HelpReport {
                 part.keyFound += 1
                 return
             }
-            if keepLines, let i = keptKind(lower) {
+            if keepLines, holds(keptSet), let i = keptKind(lower) {
                 if lower.contains("[hang]") { sawHang = true }
                 // A sleeping thread says nothing in a running game, and everything in a hang.
                 let idle = !sawHang && lower.contains("[thread-sample]") && lower.contains(" cpu=0% ")
                 if !idle, !lower.contains("[winios-gl] perf hwnd") {
-                    let text = line.count > keptWidth ? String(line.prefix(keptWidth)) + " ..." : line
+                    let text = clipped(line, to: keptWidth) + (line.count > keptWidth ? " ..." : "")   // (hunt2-report-files)
                     keptSeen[i] += 1
                     if keptHead[i].count < keptKinds[i].head {
                         keptHead[i].append(text)
@@ -230,23 +247,23 @@ enum HelpReport {
                     }
                 }
             }
-            if noiseTags.contains(where: { lower.contains($0) }) { part.noise += 1; return }
-            if keepRules, ruleBytes < maxRuleBytes,
+            if has(noiseSet, noiseTags) { part.noise += 1; return }
+            if keepRules, holds(ruleSet), ruleBytes < maxRuleBytes,
                let tag = ruleTags.first(where: { lower.contains($0) && ruleSeen[$0, default: 0] < rulePerTag }) {
                 ruleSeen[tag, default: 0] += 1
-                let text = String(line.prefix(ruleWidth))
+                let text = clipped(line, to: ruleWidth)   // (hunt2-report-files)
                 if ruleBytes + text.utf8.count < maxRuleBytes {
                     part.rules.append(text)
                     ruleBytes += text.utf8.count + 1
                 }
             }
 
-            if ring.count < tailCount { ring.append(clipped(line)) } else { ring[ringStart] = clipped(line); ringStart = (ringStart + 1) % tailCount }
-            if endMarkers.contains(where: { lower.contains($0) }) {
+            keepLast(line)
+            if has(endSet, endMarkers) {
                 atExit = Array(ring[ringStart...] + ring[..<ringStart])
             }
 
-            guard keyTags.contains(where: { lower.contains($0) }) else { return }
+            guard has(keySet, keyTags) else { return }
             if lower.contains("[dll-missing]"), harmless.contains(where: { lower.contains($0) }) { return }
             part.keyFound += 1
             let key = normalized(line)
@@ -289,7 +306,7 @@ enum HelpReport {
         if dropped > 0 { key.insert("... \(dropped) more key lines left out here ...", at: keptFromStart + 1) }
         part.key = key
 
-        var tail = atExit ?? Array(ring[ringStart...] + ring[..<ringStart])
+        var tail = (atExit ?? Array(ring[ringStart...] + ring[..<ringStart])).map { $0.whole ? clipped($0.text) : $0.text }
         var tailBytes = tail.reduce(0) { $0 + $1.utf8.count + 1 }
         while tailBytes > maxTailBytes, !tail.isEmpty { tailBytes -= tail.removeFirst().utf8.count + 1 }
         part.tail = tail
@@ -306,7 +323,7 @@ enum HelpReport {
 
     /// madeira.cfg without comments and blank lines.
     static func settingLines(_ cfg: String) -> String {
-        let lines = cfg.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        let lines = cfg.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" }).map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && !$0.hasPrefix("#") && !$0.hasPrefix(";") }
         return lines.isEmpty ? "(no settings: all defaults)" : lines.joined(separator: "\n")
     }

@@ -89,6 +89,17 @@ enum BCDLaunch {
         applyVCRTArm64(entry)
         if entry.desktop == true {
             applyExtras(avx: false, wineVCRT: false, nvidia: false, profile: nil)
+            // (hunt-game-start) Its page has the same switches. ContentView.reassertBCDSwitches sets the others again and
+            // exportBCDDesktopProfile its settings file; these two were set nowhere.
+            if MadeiraConfig.flag("MADEIRA_HUNT_GAME_START") {
+                let path = entry.windowsPath
+                if GPUCards.card(LibraryPrefs.gpuCard(path)) == nil, LibraryPrefs.olderNvidia(path) {
+                    // The NVIDIA switch's own id goes along: the reassert adds it only while nothing is set.
+                    let options = (LibraryPrefs.nvidia(path) ? ["dxgi.customDeviceId=2544"] : []) + D3D9Identity.olderNvidia.options
+                    setenv("MADEIRA_DXMT_EXTRA", options.joined(separator: ";"), 1)
+                }
+                applyJapanese(LibraryPrefs.japanese(path))
+            }
             return
         }
         let path = entry.windowsPath
@@ -125,7 +136,7 @@ enum BCDLaunch {
     /// real suspension can deadlock a game that suspends a thread holding a lock
     /// Madeira's own code needs, so it stays off for everything else.
     static func realSuspend(_ entry: LibraryEntry?) -> (value: String, source: String)? {
-        if let entry, entry.desktop != true, let on = LibraryPrefs.realSuspend(entry.windowsPath) {
+        if let entry, entry.desktop != true || MadeiraConfig.flag("MADEIRA_HUNT_GAME_START"), let on = LibraryPrefs.realSuspend(entry.windowsPath) {   // (hunt-game-start) the Desktop's page has the switch too
             return (on ? "1" : "0", "this game's switch")
         }
         // (app-odds-236) Persona 3 Reload's and Graveyard Keeper's lists write the plain key into the game's own config.

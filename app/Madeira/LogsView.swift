@@ -94,7 +94,7 @@ enum LogFiles {
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64) ?? 0
         var ring: [String] = []
         LogLines.forEach(in: url, fromByte: size > 512 * 1024 ? size - 512 * 1024 : 0) { line in
-            ring.append(line.count > 400 ? String(line.prefix(400)) + " ..." : line)
+            ring.append(line.count > 400 ? HelpReport.clipped(line, to: 400) + " ..." : line)   // (hunt2-report-files)
             if ring.count > lines { ring.removeFirst(ring.count - lines) }
         }
         return ring.map(PrivacyScrub.line)

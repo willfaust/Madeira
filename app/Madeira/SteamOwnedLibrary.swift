@@ -354,15 +354,27 @@ final class SteamOwnedLibrary: ObservableObject {
     private var resumeAfterSession = Set<Int>()
     /// Downloads paused because iOS ended Madeira's background time.
     private var resumeAfterBackgroundIDs = Set<Int>()
+    /// (steam-queue-return) Downloads asked for again while their stopped run was still ending: it starts them when it has ended.
+    private var restartWhenEnded = Set<Int>()
+    /// `env.MADEIRA_STEAM_QUEUE_RETURN = 0`: a download asked for while its last run still ends stays paused, one that was
+    /// stopped by hand can start again later by itself, and a session whose saves were sent with Upload saves
+    /// never ends for downloads and the library, as before.
+    static var queueReturn: Bool { MadeiraConfig.flag("MADEIRA_STEAM_QUEUE_RETURN") }
 
     private let session = SteamSession()
     /// The app's connection is closed while a game session (or Madeira Dock) holds the account.
     private lazy var gate = SteamConnectionGate(close: { [session] in await session.suspend() },
                                                 reopen: { [session] in session.resume() })
-    private lazy var fetcher = SteamLibraryFetcher(session: session)
+    private lazy var fetcher: SteamLibraryFetcher = {
+        let fetcher = SteamLibraryFetcher(session: session)
+        fetcher.renewsOwnedDepots = SteamSession.completeLibrary
+        return fetcher
+    }()
     private lazy var downloader: DepotDownloader = {
         let downloader = DepotDownloader(session: session)
         downloader.rotatesContentServers = Self.cdnRotationEnabled
+        downloader.renewsDepotKeys = SteamSession.completeLibrary
+        downloader.waitsForNetwork = SteamSignIn.flag("MADEIRA_STEAM_NET_DROP", default: true)
         return downloader
     }()
     private var started = false
@@ -464,7 +476,7 @@ final class SteamOwnedLibrary: ObservableObject {
     }
 
     private func refreshIfStale() {
-        if Date().timeIntervalSince(libraryUpdated ?? .distantPast) > 6 * 3600 {
+        if !(-60...6 * 3600).contains(Date().timeIntervalSince(libraryUpdated ?? .distantPast))   /* (store-clock-ahead) a date ahead counts as old */ {
             refreshAfterForeground()
         } else {
             Task { await refreshPlaytime() }   // playtime changes more often than the library
@@ -477,7 +489,7 @@ final class SteamOwnedLibrary: ObservableObject {
     func refreshAfterForeground() {
         guard Self.enabled, signedIn, !refreshing, !inSession else { return }
         let now = Date()
-        guard now.timeIntervalSince(libraryUpdated ?? .distantPast) > 6 * 3600,
+        guard !(-60...6 * 3600).contains(now.timeIntervalSince(libraryUpdated ?? .distantPast))   /* (store-clock-ahead) a date ahead counts as old */,
               now.timeIntervalSince(lastLibraryRefreshAttempt ?? .distantPast) >= 60 else { return }
         lastLibraryRefreshAttempt = now
         Task { await refreshLibrary(interactive: false) }
@@ -846,8 +858,21 @@ final class SteamOwnedLibrary: ObservableObject {
                               progress: @escaping (SteamDownloadProgress) -> Void) async throws -> UInt64 {
         guard workshopReady else { throw SteamError.disconnected }
         try await session.ensureConnected()
-        return try await downloader.installWorkshopItem(appID: appID, itemID: itemID, manifestGID: manifestGID,
+        let depot = await workshopDepot(appID)
+        try Task.checkCancellation()
+        return try await downloader.installWorkshopItem(appID: appID, workshopDepot: depot, itemID: itemID, manifestGID: manifestGID,
                                                         into: folder, journalDir: journalDir, progress: progress)
+    }
+
+    /// (steam-workshop-depot) The depot a game keeps its Workshop items in when that is not its own number.
+    /// `env.MADEIRA_STEAM_WORKSHOP_DEPOT = 0`: always the game's own number, as before.
+    private var workshopDepots: [UInt32: UInt32?] = [:]
+    private func workshopDepot(_ appID: UInt32) async -> UInt32? {
+        guard SteamSignIn.flag("MADEIRA_STEAM_WORKSHOP_DEPOT", default: true) else { return nil }
+        if let known = workshopDepots[appID] { return known }
+        guard let info = try? await fetcher.fetchAppInfo(appID: appID) else { return nil }
+        workshopDepots[appID] = .some(info.workshopDepot)
+        return info.workshopDepot
     }
 
     // MARK: Steam Cloud (docs/STEAM_CLOUD.md)
@@ -1028,6 +1053,9 @@ final class SteamOwnedLibrary: ObservableObject {
     /// `env.MADEIRA_STEAM_CLOUD_DEDUPE = 0`: a save whose content Steam already stores stops the
     /// whole upload ("Steam did not accept a save file"), as before.
     static var cloudDedupe: Bool { MadeiraConfig.flag("MADEIRA_STEAM_CLOUD_DEDUPE") }
+    /// (steam-cloud-problem) `env.MADEIRA_STEAM_CLOUD_PROBLEM = 0`: an upload that works hides that a download in the same
+    /// sync stopped, so Play starts on the older save without asking, as before.
+    static var cloudProblemKept: Bool { MadeiraConfig.flag("MADEIRA_STEAM_CLOUD_PROBLEM") }
     /// Whether cloud work stopped because a game session took the account's connection.
     private var cloudCutOff: Bool { Self.cloudResume && cloudBlocked }
 
@@ -1178,8 +1206,13 @@ final class SteamOwnedLibrary: ObservableObject {
         defer { cloudBusy.remove(appID) }
         guard let plan = await checkCloud(appID), Self.cloudAutomatic else { return }
         var changed = false
+        if Self.cloudProblemKept { cloud[appID]?.problem = nil }   // of an earlier sync: a transfer that stops again says so again
         if !plan.download.isEmpty { changed = await download(appID, plan.download) || changed }
+        let stopped = cloud[appID]?.problem
         if !plan.upload.isEmpty, !inSession { changed = await upload(appID, plan.upload) || changed }
+        // The upload starts with no problem: a download that stopped before it still counts, or Play would
+        // start the game on the old save without a word.
+        if Self.cloudProblemKept, let stopped, cloud[appID]?.problem == nil { cloud[appID]?.problem = stopped }
         if changed { await checkCloud(appID) }
     }
 
@@ -1407,7 +1440,7 @@ final class SteamOwnedLibrary: ObservableObject {
         }
         if let problem = state.problem { return .unchecked(problem) }
         if !state.conflicts.isEmpty { return .conflict(state.conflicts.count) }
-        if Date().timeIntervalSince(state.checked ?? .distantPast) > Self.cloudFresh { return .stale }
+        if !(-60...Self.cloudFresh).contains(Date().timeIntervalSince(state.checked ?? .distantPast))   /* (store-clock-ahead) */ { return .stale }
         return nil
     }
 
@@ -1533,7 +1566,10 @@ final class SteamOwnedLibrary: ObservableObject {
         if running {
             inSession = true
             if let current = active {
-                resumeAfterSession.insert(current.id)
+                // One the player just paused or cancelled is only ending: it does not come back after the game.
+                if !Self.queueReturn || !current.task.isCancelled || restartWhenEnded.remove(current.id) != nil {
+                    resumeAfterSession.insert(current.id)
+                }
                 current.task.cancel()
             }
             for id in queue { resumeAfterSession.insert(id); downloads[id]?.state = .paused }
@@ -1543,8 +1579,15 @@ final class SteamOwnedLibrary: ObservableObject {
             SteamLog.event("[steam-depot] paused for a game session count=\(resumeAfterSession.count)")
         } else {
             // Madeira Dock may still hold the account (dockEnded() releases it).
-            guard gate.reopen(sessionRunning: false) else { return }
+            // After Upload saves (uploadForQuit) the connection is open already; the session is over all the same.
+            if !(Self.queueReturn && cloudTakeover && gate.open && !gate.heldForDock) {
+                guard gate.reopen(sessionRunning: false) else { return }
+            }
             inSession = false
+            if Self.queueReturn, cloudTakeover {
+                cloudTakeover = false
+                if case .working = cloudQuit {} else { cloudQuit = nil }
+            }
             let resume = resumeAfterSession.sorted()
             resumeAfterSession.removeAll()
             for id in resume { install(id) }
@@ -1604,7 +1647,12 @@ final class SteamOwnedLibrary: ObservableObject {
     /// when Madeira is active again (SteamDownloadBackground). Finished
     /// chunks are journaled, so nothing is lost.
     func pauseForBackground() {
-        if let current = active { resumeAfterBackgroundIDs.insert(current.id); current.task.cancel() }
+        if let current = active {
+            if !Self.queueReturn || !current.task.isCancelled || restartWhenEnded.remove(current.id) != nil {
+                resumeAfterBackgroundIDs.insert(current.id)
+            }
+            current.task.cancel()
+        }
         for id in queue { resumeAfterBackgroundIDs.insert(id); downloads[id]?.state = .paused }
         queue.removeAll()
         SteamLog.event("[steam-depot] paused for the background count=\(resumeAfterBackgroundIDs.count)")
@@ -1705,7 +1753,11 @@ final class SteamOwnedLibrary: ObservableObject {
         guard Self.enabled else { return }
         guard !deleting.contains(appID), !retargeting.contains(appID), GameMover.shared.moving == nil else { error = "Wait for the file operation to finish."; return }
         guard signedIn else { error = "Sign in to Steam to download games."; return }
-        if active?.id == appID || queue.contains(appID) { return }
+        if let current = active, current.id == appID {
+            if Self.queueReturn, current.task.isCancelled { restartWhenEnded.insert(appID) }
+            return
+        }
+        if queue.contains(appID) { return }
         // steam-multi-account: a game of another saved account downloads as that account.
         if let problem = useOwner(of: appID) { error = problem; return }
         if refusedForRecord(appID) { return }
@@ -1818,6 +1870,7 @@ final class SteamOwnedLibrary: ObservableObject {
             downloads[appID]?.state = .paused
         }
         resumeAfterSession.remove(appID)
+        if Self.queueReturn { resumeAfterBackgroundIDs.remove(appID); restartWhenEnded.remove(appID) }
     }
 
     /// Stops a download. A first-time install also loses its partial files;
@@ -1845,11 +1898,17 @@ final class SteamOwnedLibrary: ObservableObject {
                     return
                 }
                 try SteamInstallFiles.delete(appID: appID, folderName: game.folderName, steamApps: apps,
-                                                    keepShared: SteamSignIn.flag("MADEIRA_STEAM_SHARED_FOLDER", default: true))
+                                                    keepShared: SteamSignIn.flag("MADEIRA_STEAM_SHARED_FOLDER", default: true),
+                                                    libraries: Self.recordLibraries())
                 setTarget(appID, nil)
                 SteamLog.event("[steam-depot] cancelled app=\(appID) partial-files-removed=1")
             } catch { self.error = "The partial install was kept: " + error.localizedDescription }
         }
+    }
+
+    /// Every Steam library that is connected now, for the records of games that share depots (steam-owner-record).
+    private static func recordLibraries() -> [URL] {
+        MadeiraDock.steamLibraries(drive: drive).map { drive.appendingPathComponent($0, isDirectory: true) }
     }
 
     /// Checks an installed game's files against the current Steam build and
@@ -1885,9 +1944,11 @@ final class SteamOwnedLibrary: ObservableObject {
             await running?.value
             do {
                 let apps = try ExternalDrives.nativeURL(game.library, write: true)
+                let libraries = Self.recordLibraries()
                 try await Task.detached(priority: .utility) {
                     try SteamInstallFiles.delete(appID: game.id, folderName: game.installDir, steamApps: apps,
-                                                        keepShared: SteamSignIn.flag("MADEIRA_STEAM_SHARED_FOLDER", default: true))
+                                                        keepShared: SteamSignIn.flag("MADEIRA_STEAM_SHARED_FOLDER", default: true),
+                                                        libraries: libraries)
                 }.value
                 LibraryModel.shared.removeSteam(appID: game.id)
                 DockInstallers.setRunsNext(game.id, true, prefix: MadeiraDock.prefix)
@@ -2044,6 +2105,7 @@ final class SteamOwnedLibrary: ObservableObject {
         active = nil
         SteamDownloadBackground.shared.downloadEnded(appID: appID, name: game(appID)?.name ?? "Steam game",
                                                      outcome: outcome, queueEmpty: queue.isEmpty)
+        if restartWhenEnded.remove(appID) != nil, downloads[appID]?.state == .paused { install(appID) }
         pump()
     }
 

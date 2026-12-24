@@ -51,7 +51,12 @@ final class LogOutbox: NSObject, ObservableObject, URLSessionDataDelegate {
     private let lock = NSLock()
     private let fileLock = NSLock()
     private var inFlight = Set<String>()
-    private var answers = [Int: Data]()
+    private var answers = [String: Data]()
+    /// (hunt-log-upload) One upload at a time per log, also after a restart, and each answer goes to its own log.
+    /// Off: env.MADEIRA_HUNT_LOG_UPLOAD = 0.
+    static let huntLogUpload = MadeiraConfig.flag("MADEIRA_HUNT_LOG_UPLOAD", fallback: true)
+    /// Until iOS has said which uploads an earlier Madeira left running (start).
+    private var asking = false
     private let monitor = NWPathMonitor()
     private var timer: Timer?
     private lazy var session: URLSession = {
@@ -78,6 +83,13 @@ final class LogOutbox: NSObject, ObservableObject, URLSessionDataDelegate {
     static let maxDisk: UInt64 = 2 * 1024 * 1024 * 1024
     static let backoff: [TimeInterval] = [30, 120, 600, 3600, 21600]
 
+    /// A next try further away than the longest wait was written while the clock was ahead: it is due now (hunt2-clock).
+    /// Off: env.MADEIRA_HUNT2_CLOCK = 0.
+    private static func due(_ item: Item) -> Bool {
+        let wait = item.nextTry.timeIntervalSinceNow
+        return wait <= 0 || (wait > backoff.last! + 60 && MadeiraConfig.flag("MADEIRA_HUNT2_CLOCK"))
+    }
+
     static var folder: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let f = base.appendingPathComponent("log-outbox", isDirectory: true)
@@ -88,6 +100,7 @@ final class LogOutbox: NSObject, ObservableObject, URLSessionDataDelegate {
     /// Call once at launch (after LogTrail.install()).
     func start() {
         guard Self.enabled else { LogStore.shared.log("[log-outbox] off (env.MADEIRA_LOG_OUTBOX = 0)"); return }
+        lock.lock(); asking = Self.huntLogUpload; lock.unlock()
         monitor.pathUpdateHandler = { [weak self] path in if path.status == .satisfied { self?.kick() } }
         monitor.start(queue: DispatchQueue(label: "madeira.log-outbox.path"))
         DispatchQueue.main.async {
@@ -101,7 +114,19 @@ final class LogOutbox: NSObject, ObservableObject, URLSessionDataDelegate {
             }
         }
         _ = session  // reattaches to uploads a closed Madeira left running
-        kick()
+        guard Self.huntLogUpload else { kick(); return }
+        // (hunt-log-upload) One that is on its way goes on and is not started a second time; one that has sent nothing
+        // yet ends here (without its id, so its end changes nothing) and kick() starts it afresh.
+        session.getAllTasks { [self] tasks in
+            lock.lock()
+            for t in tasks where t.state == .running || t.state == .suspended {
+                guard let id = t.taskDescription, !inFlight.contains(id) else { continue }
+                if t.countOfBytesSent > 0 { inFlight.insert(id) } else { t.taskDescription = nil; t.cancel() }
+            }
+            asking = false
+            lock.unlock()
+            kick()
+        }
     }
 
     // MARK: Adding a log
@@ -141,7 +166,9 @@ final class LogOutbox: NSObject, ObservableObject, URLSessionDataDelegate {
             trimDisk()
             let items = all().sorted { $0.created < $1.created }
             DispatchQueue.main.async { self.waiting = items.count }
-            for item in items where item.nextTry <= Date() {
+            lock.lock(); let wait = asking; lock.unlock()
+            if wait { return }   // (hunt-log-upload) start() kicks again
+            for item in items where Self.due(item) {
                 lock.lock(); let fresh = inFlight.insert(item.id).inserted; lock.unlock()
                 guard fresh else { continue }
                 if Self.guardFiles { sendIfThere(item.id) } else { send(item) }
@@ -167,7 +194,7 @@ final class LogOutbox: NSObject, ObservableObject, URLSessionDataDelegate {
         fileLock.lock(); defer { fileLock.unlock() }
         let json = Self.folder.appendingPathComponent(id + ".json")
         guard let item = (try? Data(contentsOf: json)).flatMap({ try? JSONDecoder().decode(Item.self, from: $0) }),
-              item.nextTry <= Date() else { release(id); return }
+              Self.due(item) else { release(id); return }
         guard let body = try? FileHandle(forReadingFrom: Self.folder.appendingPathComponent(item.file)) else {
             try? FileManager.default.removeItem(at: json)
             release(id)
@@ -202,13 +229,18 @@ final class LogOutbox: NSObject, ObservableObject, URLSessionDataDelegate {
         task.resume()
     }
 
+    /// (hunt-log-upload) A task's number is its own only within its session, and there are two sessions.
+    private static func answerKey(_ s: URLSession, _ task: URLSessionTask) -> String {
+        (huntLogUpload ? "\(ObjectIdentifier(s).hashValue)-" : "") + "\(task.taskIdentifier)"
+    }
+
     func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        lock.lock(); answers[dataTask.taskIdentifier, default: Data()].append(data); lock.unlock()
+        lock.lock(); answers[Self.answerKey(s, dataTask), default: Data()].append(data); lock.unlock()
     }
 
     func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let id = task.taskDescription else { return }
-        lock.lock(); let body = answers.removeValue(forKey: task.taskIdentifier) ?? Data(); lock.unlock()
+        lock.lock(); let body = answers.removeValue(forKey: Self.answerKey(s, task)) ?? Data(); lock.unlock()
         let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
         let ok = error == nil && status == 200
             && ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["ok"] as? Bool == true
@@ -293,14 +325,21 @@ extension LogOutbox {
     /// The same scrubbed zip Get Help sends, queued. title "": the last log with a game in it.
     /// `runOnly` (log-every-run): this run's log (sure-noise repeats cut, see log-noise-cut) and the end of madeira-log.txt only,
     /// not the earlier run, so one upload per run carries no copy of another.
-    static func sendRun(kind: String, title: String, windowsPath: String, runOnly: Bool = false, done: (@Sendable (URL?) -> Void)? = nil) {
+    static func sendRun(kind: String, title: String, windowsPath: String, runOnly: Bool = false, atLaunch: Bool = false, done: (@Sendable (URL?) -> Void)? = nil) {
         let device = ClaudeHelp.deviceLine() + "\nMadeira " + BuildStamp.text
         let job = BackgroundTime.begin("log-outbox \(kind)")
-        DispatchQueue.global(qos: .utility).async {
-            let report = GetHelp.report(game: nil, title: title.isEmpty ? nil : title, device: device)
-            let zip = GetHelpUpload.make(title: title, windowsPath: windowsPath, report: report, gameText: nil, device: device, runOnly: runOnly)
+        // (launch-logs) `atLaunch`: a run of the session before, sent once the library is on screen. Its log is kept until
+        // then (KeptLogs): if Madeira closes first, the next start sends it.
+        let kept = atLaunch ? KeptLogs.keep(kind: kind, title: title, windowsPath: windowsPath, runOnly: runOnly, device: device) : nil
+        let start: (@escaping () -> Void) -> Void = atLaunch ? LaunchLogs.run : { DispatchQueue.global(qos: .utility).async(execute: $0) }
+        start {
+            if let kept, !KeptLogs.begin(kept) { DispatchQueue.main.async { BackgroundTime.end(job) }; return }
+            // The kept log holds this very run, also when the game was started again since.
+            let run = kept.flatMap { ClaudeHelp.logFor(title: title, in: $0.folder) }
+            let report = GetHelp.report(game: nil, title: title.isEmpty ? nil : title, device: device, run: run)
+            let zip = GetHelpUpload.make(title: title, windowsPath: windowsPath, report: report, gameText: nil, device: device, runOnly: runOnly, keptRun: run)
             if let zip {
-                shared.enqueue(kind: kind, fileAt: zip, game: title)
+                if shared.enqueue(kind: kind, fileAt: zip, game: title, id: kept?.id ?? UUID().uuidString) != nil { KeptLogs.done(kept) }
                 if runOnly { try? FileManager.default.removeItem(at: zip) }   // the outbox keeps its own copy
             } else {
                 LogStore.shared.log("[log-outbox] \(kind) for \(title.isEmpty ? "the last game" : title): no zip made", level: .error)
@@ -311,34 +350,172 @@ extension LogOutbox {
 
     /// (log-every-run) The whole app log of the last Madeira session (madeira-log.prev.txt), scrubbed and zipped,
     /// once per start. Sessions with no game in them count too.
-    static func sendAppLog(_ log: URL, ended: Date) {
+    /// `kept` (launch-logs): the same log, held for the next start in case Madeira closes before this is done.
+    static func sendAppLog(_ log: URL, ended: Date, kept: KeptLogs.Note? = nil) {
         guard everyRun else { return }
         let job = BackgroundTime.begin("log-outbox app-log")
-        DispatchQueue.global(qos: .utility).async {
+        LaunchLogs.run {
             defer { DispatchQueue.main.async { BackgroundTime.end(job) } }
-            let url = LogFiles.shareFolder.appendingPathComponent("app-log-\(UUID().uuidString).zip")
-            var cap = GetHelpUpload.firstLogCap
-            for _ in 0..<6 {
-                try? FileManager.default.removeItem(at: url)
-                do {
-                    let zip = try LogZip(url: url)
-                    try zip.add(name: "device.txt", data: Data((ClaudeHelp.deviceLine() + "\nMadeira " + BuildStamp.text
-                        + "\nsession log ended " + ISO8601DateFormatter().string(from: ended) + "\n").utf8))
-                    // (log-noise-cut) same repeat cut as Get Help (off: env.MADEIRA_UPLOAD_SLIM = 0), last 2 MB whole.
-                    let slim = GetHelpUpload.slimLogs ? LogSlim() : nil
-                    try zip.add(name: "madeira-log.txt", data: GetHelpUpload.scrubbedTail(log, cap: cap, slim: slim,
-                                                                                         keepTail: GetHelpUpload.slimTailBytes))
-                    try zip.finish()
-                } catch {
-                    LogStore.shared.log("[log-outbox] app-log zip failed: \(error)", level: .error)
-                    try? FileManager.default.removeItem(at: url); return
-                }
-                let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? Int.max
-                if size <= maxBody { break }
-                cap /= 2
+            if let kept, !KeptLogs.begin(kept) { return }
+            zipAppLog(kept?.log ?? log, ended: ended, device: ClaudeHelp.deviceLine() + "\nMadeira " + BuildStamp.text, kept: kept)
+        }
+    }
+
+    /// (launch-logs) What an earlier start kept and did not get to send, newest first, after this start's own.
+    static func sendKept() {
+        LaunchLogs.run {
+            for note in KeptLogs.left() {
+                // Asked again for each: Send crash reports can go off meanwhile (CrashReports.stop deletes them all).
+                guard autoSend else { return }
+                guard note.kind == "auto-logs" || everyRun else { KeptLogs.done(note); continue }   // env.MADEIRA_LOG_EVERY_RUN = 0 since
+                guard KeptLogs.begin(note) else { continue }
+                LogStore.shared.log("[log-outbox] \(note.kind) \(note.id.prefix(8)): Madeira closed before it was sent, sending it now")
+                if note.kind == "app-log" { zipAppLog(note.log, ended: note.ended, device: note.device, kept: note); continue }
+                guard let run = ClaudeHelp.logFor(title: note.title, in: note.folder) else { KeptLogs.done(note); continue }
+                let report = GetHelp.report(game: nil, title: note.title, device: note.device, run: run)
+                guard let zip = GetHelpUpload.make(title: note.title, windowsPath: note.windowsPath, report: report, gameText: nil,
+                                                   device: note.device, runOnly: true, keptRun: run, late: true) else { continue }
+                if shared.enqueue(kind: note.kind, fileAt: zip, game: note.title, id: note.id) != nil { KeptLogs.done(note) }
+                try? FileManager.default.removeItem(at: zip)
             }
-            shared.enqueue(kind: "app-log", fileAt: url, game: "")
+        }
+    }
+
+    private static func zipAppLog(_ log: URL, ended: Date, device: String, kept: KeptLogs.Note?) {
+        let url = LogFiles.shareFolder.appendingPathComponent("app-log-\(UUID().uuidString).zip")
+        var cap = GetHelpUpload.firstLogCap
+        for _ in 0..<6 {
             try? FileManager.default.removeItem(at: url)
+            do {
+                let zip = try LogZip(url: url)
+                try zip.add(name: "device.txt", data: Data((device
+                    + "\nsession log ended " + ISO8601DateFormatter().string(from: ended) + "\n").utf8))
+                // (log-noise-cut) same repeat cut as Get Help (off: env.MADEIRA_UPLOAD_SLIM = 0), last 2 MB whole.
+                let slim = GetHelpUpload.slimLogs ? LogSlim() : nil
+                try zip.add(name: "madeira-log.txt", data: GetHelpUpload.scrubbedTail(log, cap: cap, slim: slim,
+                                                                                     keepTail: GetHelpUpload.slimTailBytes))
+                try zip.finish()
+            } catch {
+                LogStore.shared.log("[log-outbox] app-log zip failed: \(error)", level: .error)
+                try? FileManager.default.removeItem(at: url); return
+            }
+            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? Int.max
+            if size <= maxBody { break }
+            cap /= 2
+        }
+        if shared.enqueue(kind: "app-log", fileAt: url, game: "", id: kept?.id ?? UUID().uuidString) != nil { KeptLogs.done(kept) }
+        try? FileManager.default.removeItem(at: url)
+    }
+}
+
+/// (launch-logs) The logs of the session before that still have to be made into a zip. The zips wait for the library, and
+/// the next start moves madeira-log.prev.txt away, so a player who opens Madeira and closes it again within seconds would
+/// lose the log of the game that just crashed. Each upload to come gets its own folder in Application
+/// Support/unsent-logs: a hard link to that log (no copy, nothing read) and a small note. The folder goes when the outbox
+/// has the zip; whatever is left is sent at the next start, under the same id (the server
+/// files a log by day and id).
+/// Kept only while the log would be sent (Send crash reports on; turned off: all deleted), the newest `limit` game runs
+/// and the newest `limit` app logs, at most `maxDisk` together. Off with env.MADEIRA_LAUNCH_LOGS = 0.
+enum KeptLogs {
+    struct Note: Codable {
+        var id: String
+        var kind: String
+        var title: String
+        var windowsPath: String
+        var runOnly: Bool
+        var device: String
+        var ended: Date
+        var created: Date
+        var tries: Int
+        var folder: URL { KeptLogs.home.appendingPathComponent(id, isDirectory: true) }
+        var log: URL { folder.appendingPathComponent(KeptLogs.logName) }
+    }
+    static let limit = 5
+    static let maxTries = 5
+    static let maxDisk: UInt64 = 512 * 1024 * 1024
+    static let logName = "madeira-log.prev.txt"   // ClaudeHelp.gameRunLog looks for this name
+    private static let lock = NSLock()
+    private static var mine = Set<String>()       // kept by this start: its own jobs send them
+
+    static var home: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("unsent-logs", isDirectory: true)
+    }
+
+    static func keep(kind: String, title: String = "", windowsPath: String = "", runOnly: Bool = true, device: String) -> Note? {
+        guard LogWords.on, LogOutbox.autoSend, let docs = ClaudeHelp.documents else { return nil }
+        let fm = FileManager.default, source = docs.appendingPathComponent(logName)
+        guard let ended = (try? fm.attributesOfItem(atPath: source.path))?[.modificationDate] as? Date else { return nil }
+        let note = Note(id: UUID().uuidString, kind: kind, title: title, windowsPath: windowsPath, runOnly: runOnly, device: device,
+                        ended: ended, created: Date(), tries: 0)
+        do {
+            try fm.createDirectory(at: note.folder, withIntermediateDirectories: true)
+            try fm.linkItem(at: source, to: note.log)
+            try save(note)
+        } catch {
+            try? fm.removeItem(at: note.folder)
+            LogStore.shared.log("[log-outbox] could not keep \(kind) for later: \(error.localizedDescription)", level: .error)
+            return nil
+        }
+        lock.lock(); mine.insert(note.id); lock.unlock()
+        trim()
+        return note
+    }
+
+    /// Counted before the work, so a log that ends Madeira each time is not tried for ever. false: it is gone.
+    static func begin(_ note: Note) -> Bool {
+        guard var now = read(note.folder) else { return false }
+        now.tries += 1
+        guard now.tries <= maxTries else {
+            LogStore.shared.log("[log-outbox] \(note.kind) \(note.id.prefix(8)): no zip after \(maxTries) tries, dropped", level: .error)
+            done(note); return false
+        }
+        return (try? save(now)) != nil
+    }
+
+    static func done(_ note: Note?) { if let note { try? FileManager.default.removeItem(at: note.folder) } }
+
+    /// Send crash reports went off: nothing kept stays.
+    static func dropAll() { try? FileManager.default.removeItem(at: home) }
+
+    /// What an earlier start kept, newest first.
+    static func left() -> [Note] {
+        lock.lock(); let own = mine; lock.unlock()
+        return all().filter { !own.contains($0.id) }
+    }
+
+    private static func save(_ note: Note) throws {
+        try JSONEncoder().encode(note).write(to: note.folder.appendingPathComponent("note.json"), options: .atomic)
+    }
+    private static func read(_ folder: URL) -> Note? {
+        (try? Data(contentsOf: folder.appendingPathComponent("note.json"))).flatMap { try? JSONDecoder().decode(Note.self, from: $0) }
+    }
+    private static func all() -> [Note] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: home.path)) ?? []
+        return names.compactMap { name in
+            let folder = home.appendingPathComponent(name, isDirectory: true)
+            if let note = read(folder), note.id == name { return note }
+            try? FileManager.default.removeItem(at: folder)   // Madeira ended while it was made
+            return nil
+        }.sorted { $0.created > $1.created }
+    }
+
+    /// Runs and app logs are counted apart: a few short starts with no game must not push out the run that crashed.
+    /// Over the disk limit the oldest app logs go first, then the oldest runs; this start's own stay.
+    private static func trim() {
+        lock.lock(); let own = mine; lock.unlock()
+        let notes = all(), apps = notes.filter { $0.kind == "app-log" }, runs = notes.filter { $0.kind != "app-log" }
+        var out = Array(apps.dropFirst(limit)) + Array(runs.dropFirst(limit))
+        var total: UInt64 = 0, seen = Set<UInt64>()
+        for note in runs.prefix(limit) + apps.prefix(limit) {
+            let a = try? FileManager.default.attributesOfItem(atPath: note.log.path)
+            // Two notes of one start are one file on disk.
+            guard seen.insert((a?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0).inserted else { continue }
+            total += (a?[.size] as? NSNumber)?.uint64Value ?? 0
+            if total > maxDisk, !own.contains(note.id) { out.append(note) }
+        }
+        for note in out {
+            done(note)
+            LogStore.shared.log("[log-outbox] \(note.kind) \(note.id.prefix(8)): too many unsent logs kept, the oldest dropped", level: .error)
         }
     }
 }

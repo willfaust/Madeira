@@ -43,7 +43,8 @@ enum LibraryKeyBar {
 
     static func hide() {
         guard window != nil else { return }
-        for code in held { winios_post_key(code, 0) }
+        // (hunt-session-keys) Through SessionInput, as the touch controls and the keyboard.
+        for code in held { HuntSessionKeys.post(code, 0) }
         held.removeAll()
         window?.isHidden = true
         window = nil
@@ -67,13 +68,13 @@ enum LibraryKeyBar {
             button.widthAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
             button.addAction(UIAction { [weak button] _ in
                 if DesktopKeys.modifiers.contains(code) {
-                    if held.contains(code) { held.remove(code); winios_post_key(code, 0) }
-                    else { held.insert(code); winios_post_key(code, 1) }
+                    if held.contains(code) { held.remove(code); HuntSessionKeys.post(code, 0) }
+                    else { held.insert(code); HuntSessionKeys.post(code, 1) }
                     button?.isSelected = held.contains(code)
                 } else if let chord = DesktopKeys.chord(code) {
-                    for (key, down) in DesktopKeys.chordEvents(chord, held: held) { winios_post_key(key, Int32(down)) }
+                    for (key, down) in DesktopKeys.chordEvents(chord, held: held) { HuntSessionKeys.post(key, Int32(down)) }
                 } else {
-                    winios_post_key(code, 1); winios_post_key(code, 0)
+                    HuntSessionKeys.post(code, 1); HuntSessionKeys.post(code, 0)
                 }
             }, for: .touchUpInside)
             row.addArrangedSubview(button)

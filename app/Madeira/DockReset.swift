@@ -100,6 +100,10 @@ enum DockReset {
     static let runtimeMarkers = "microsoft\\visualstudio\\14.0\\vc\\runtimes"
     static let installerUserData = "software\\microsoft\\windows\\currentversion\\installer\\userdata\\s-1-5-18\\"
     static let services = "system\\currentcontrolset\\services\\"
+    /// (hunt-dock-client) Where the prefix's system.reg really holds them: CurrentControlSet is a link to ControlSet001.
+    static let linkedServices = "system\\controlset001\\services\\"
+    /// Set by DockInstallers from its switch (this file stays Foundation-only).
+    nonisolated(unsafe) static var linkedServicesToo = true
 
     /// The Windows Installer form of a {GUID} product code: each of the first three groups
     /// reversed, the last eight bytes with their two hex digits swapped; uppercase. nil when
@@ -380,7 +384,7 @@ enum DockReset {
                     roots.insert(root + child)
                 }
             }
-            if section.path.hasPrefix(services) {
+            for services in linkedServicesToo ? [services, linkedServices] : [services] where section.path.hasPrefix(services) {
                 let child = String(section.path.dropFirst(services.count))
                 let image = (reg.string("ImagePath", in: section.range) ?? "").lowercased()
                 if !child.isEmpty, !child.contains("\\"),

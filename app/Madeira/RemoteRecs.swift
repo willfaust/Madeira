@@ -115,6 +115,7 @@ enum RemoteRecs {
             r.resolution = base.resolution; r.display = base.display; r.launchMode = base.launchMode
             r.startServices = base.startServices; r.steamDirectProgram = base.steamDirectProgram; r.smallRAMConfig = base.smallRAMConfig
             r.smallRAMWasForAllIn = base.smallRAMWasForAllIn
+            r.phoneConfig = base.phoneConfig; r.phoneProgramArguments = base.phoneProgramArguments   // (phone-list-lines)
         }
         if let v = e.avx { r.avx = v }
         if let v = e.nvidia { r.nvidia = v }
@@ -207,7 +208,7 @@ enum RemoteRecs {
         guard enabled, !SharedConfigs.publicKey.isEmpty, GetHelp.enabled, let key = GetHelp.key else { return }
         let last = UserDefaults.standard.double(forKey: "remote-recs-checked")
         let now = Date().timeIntervalSince1970
-        guard now - last >= refreshEvery else { return }
+        guard now - last >= refreshEvery || (last - now >= refreshEvery && MadeiraConfig.flag("MADEIRA_HUNT2_CLOCK")) else { return }      // (hunt2-clock) also after the clock was ahead and is right again. Off: env.MADEIRA_HUNT2_CLOCK = 0
         UserDefaults.standard.set(now, forKey: "remote-recs-checked")
         var request = URLRequest(url: GetHelpCore.server.appendingPathComponent("shared/recs"), timeoutInterval: 20)
         request.setValue(key, forHTTPHeaderField: "x-madeira-key")

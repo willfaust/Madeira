@@ -58,12 +58,16 @@ class SteamLibraryFetcher {
     /// Depot IDs included in the account's licenses, from the same package
     /// info the library uses (`depotids`). The installer consults it only when
     /// Steam refuses a depot key, to leave out a depot the account does not
-    /// own (another edition, extra content). Cached per session.
+    /// own (another edition, extra content). Cached for the licenses it was read from.
     private var ownedDepotCache: Set<UInt32>?
+    private var ownedDepotPackages: [UInt32] = []
+    /// (steam-library-complete) Another account or a new license reads the depots again. Set by the owner from its switch.
+    var renewsOwnedDepots = true
     func ownedDepotIDs() async throws -> Set<UInt32> {
-        if let cached = ownedDepotCache { return cached }
+        if !renewsOwnedDepots, let cached = ownedDepotCache { return cached }
         try await session.ensureConnected()
         let packageIDs = try await fetchLicenseList()
+        if let cached = ownedDepotCache, packageIDs == ownedDepotPackages { return cached }
         let tokens = try await fetchPICSAccessTokens(packageIDs: packageIDs)
         var depots = Set<UInt32>()
         for start in stride(from: 0, to: packageIDs.count, by: 50) {
@@ -79,6 +83,7 @@ class SteamLibraryFetcher {
             }
         }
         ownedDepotCache = depots
+        ownedDepotPackages = packageIDs
         return depots
     }
 
@@ -263,8 +268,13 @@ class SteamLibraryFetcher {
         }
         SteamLog.event("[steam-branch] private-depots app=\(appID) eresult=\(result) bytes=\(section.count)")
         guard result == 1, section.count <= 4 << 20 else { return [:] }
+        if Self.readsPrivateText, VDFParser.isTextVDF(section) { return VDFParser.parseTextVDF(from: section) }
         return VDFParser.parseBinaryVDF(from: section)
     }
+
+    /// (steam-private-beta) Steam sends a private branch's depots as text KeyValues, like an app's info.
+    /// `env.MADEIRA_STEAM_PRIVATE_BETA_TEXT = 0`: they are read as binary only, as before.
+    nonisolated static var readsPrivateText: Bool { MadeiraConfig.flag("MADEIRA_STEAM_PRIVATE_BETA_TEXT") }
 
     /// Points install info at a branch: `branch` when PICS lists it, else public.
     /// A password-protected branch first takes its manifests from Steam with the
@@ -416,6 +426,11 @@ enum VDFParser {
     private static let typeString: UInt8 = 0x01
     private static let typeInt32: UInt8 = 0x02
     private static let typeEnd: UInt8 = 0x08
+
+    /// Text KeyValues begin with a quoted name; binary ones with a type byte (0-8).
+    static func isTextVDF(_ data: Data) -> Bool {
+        data.first { ![0x20, 0x09, 0x0A, 0x0D].contains($0) } == 0x22
+    }
 
     /// Parse a binary KeyValues blob (a private branch's depot section) into
     /// the nested dictionary `parseTextVDF` returns: numbers become their

@@ -1247,8 +1247,8 @@ static int madeira_msm_marker_path(char *out, size_t cap)
 
 static int madeira_msm_guard_on(void)
 {
-    const char *k = getenv("MADEIRA_MSM_CRASH_GUARD");
-    return !(k && (!strcmp(k, "0") || !strcmp(k, "off") || !strcmp(k, "no")));
+    char k[16];   /* not getenv: main() asks before any line of the file is a variable */
+    return !(madeira_cfg_get("env.MADEIRA_MSM_CRASH_GUARD", k, sizeof k) && (!strcmp(k, "0") || !strcmp(k, "off") || !strcmp(k, "no")));
 }
 
 int madeira_main_stack_move_wanted(void)

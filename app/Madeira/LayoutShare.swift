@@ -268,6 +268,11 @@ enum CommunityLayouts {
 
 // MARK: Views
 
+/// (hunt-layout-undo) Undo also gives the game its saved layout back. Off: env.MADEIRA_HUNT_LAYOUT_UNDO = 0.
+enum HuntLayoutUndo {
+    nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_HUNT_LAYOUT_UNDO") }
+}
+
 extension ControlLayout {
     static let contentType = UTType(filenameExtension: fileExtension, conformingTo: .json) ?? .json
 
@@ -282,7 +287,9 @@ extension ControlLayout {
     /// old ones are kept for Undo.
     func apply(to entry: inout LibraryEntry) throws {
         let target = try JSONSerialization.jsonObject(with: JSONEncoder().encode(entry)) as? [String: Any] ?? [:]
-        let before = try JSONSerialization.data(withJSONObject: Self.pick(target))
+        var old = Self.pick(target)
+        if HuntLayoutUndo.on { old["controlLayout"] = entry.controlLayout ?? "" }   // (hunt-layout-undo) "" = none
+        let before = try JSONSerialization.data(withJSONObject: old)
         var updated = try JSONDecoder().decode(LibraryEntry.self, from: JSONSerialization.data(withJSONObject: Self.merge(fields, into: target)))
         if updated.controls != nil { updated.controlLayout = nil }   // a saved layout of this device's would take the edits
         try updated.validate()
@@ -298,6 +305,8 @@ extension ControlLayout {
         let target = try JSONSerialization.jsonObject(with: JSONEncoder().encode(entry)) as? [String: Any] ?? [:]
         var updated = try JSONDecoder().decode(LibraryEntry.self, from: JSONSerialization.data(withJSONObject: merge(old, into: target)))
         updated.controlLayout = entry.controlLayout
+        // (hunt-layout-undo) apply let go of the saved layout the game used; its controls come back with it.
+        if HuntLayoutUndo.on, let link = old["controlLayout"] as? String { updated.controlLayout = link.isEmpty ? nil : link }
         try updated.validate()
         CommunityLayouts.setUndoData(nil, entry.windowsPath)
         CommunityLayouts.setPendingVote(nil, entry.windowsPath)

@@ -117,7 +117,11 @@ enum SteamInstallFiles {
     /// resume journal and the records of the apps that own its shared depots
     /// (those describe the same folder). Only paths strictly inside
     /// `steamApps/common` are removed.
-    nonisolated static func delete(appID: Int, folderName: String, steamApps: URL, keepShared: Bool = true) throws {
+    /// (steam-owner-record) An owner record stays while another installed game lends depots from that owner
+    /// (`libraries`: the Steam libraries to look in besides this one), and while the owner is a game with depots of
+    /// its own. Off: env.MADEIRA_STEAM_OWNER_RECORD = 0.
+    nonisolated static func delete(appID: Int, folderName: String, steamApps: URL, keepShared: Bool = true,
+                                   libraries: [URL] = []) throws {
         guard appID > 0, appID <= Int(UInt32.max), folderName == safeFolderName(folderName) else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
@@ -147,6 +151,7 @@ enum SteamInstallFiles {
         let journal = try target("downloading/\(appID)")
         let recordURL = try target("appmanifest_\(appID).acf")
         var shared: [URL] = []
+        var trimmed: [(url: URL, depots: Set<String>)] = []
         if let state = record(appID: appID, steamApps: root) {
             for (_, owner) in (state["SharedDepots"]?.fields ?? [:]).sorted(by: { $0.key < $1.key }).prefix(64) {
                 guard let ownerID = owner.string.flatMap({ Int($0) }), ownerID > 0, ownerID != appID else { continue }
@@ -155,6 +160,17 @@ enum SteamInstallFiles {
                       let dir = ownerState["installdir"]?.string else { continue }
                 let mine = Set((state["SharedDepots"]?.fields ?? [:]).filter { $0.value.string == owner.string }.map { $0.key })
                 let held = Set((ownerState["InstalledDepots"]?.fields ?? [:]).keys)
+                if keepsOwnerRecords {
+                    guard !shared.contains(ownerURL), !trimmed.contains(where: { $0.url == ownerURL }) else { continue }
+                    let others = lentDepots(owner: ownerID, except: appID, libraries: [root] + libraries)
+                    // Depots nobody lends: the owner is installed as a game itself (Half-Life beside its expansions).
+                    guard held.isSubset(of: mine.union(others)) else { continue }
+                    if others.isEmpty { shared.append(ownerURL) }
+                    else if held.isSubset(of: mine) || dir.caseInsensitiveCompare(folderName) == .orderedSame {
+                        trimmed.append((ownerURL, mine.subtracting(others)))
+                    }
+                    continue
+                }
                 guard dir.caseInsensitiveCompare(folderName) == .orderedSame || held.isSubset(of: mine) else { continue }
                 shared.append(ownerURL)
             }
@@ -179,6 +195,52 @@ enum SteamInstallFiles {
             do { try fm.removeItem(at: url) }
             catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError { }
         }
+        // What only this game lent leaves the owner's record: with it, the owner would count as an installed game.
+        for owner in trimmed { dropDepots(owner.depots, from: owner.url) }
+    }
+
+    nonisolated static var keepsOwnerRecords: Bool { SteamSignIn.flag("MADEIRA_STEAM_OWNER_RECORD", default: true) }
+
+    /// The depots that installed games other than `except` lend from the owner app, by their `SharedDepots`.
+    nonisolated private static func lentDepots(owner: Int, except appID: Int, libraries: [URL]) -> Set<String> {
+        var lent = Set<String>()
+        for library in Set(libraries.map { $0.resolvingSymlinksInPath().standardizedFileURL }) {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: library.path)) ?? [] {
+                guard name.hasPrefix("appmanifest_"), name.hasSuffix(".acf"),
+                      let other = Int(name.dropFirst("appmanifest_".count).dropLast(4)), other != appID, other != owner,
+                      let state = record(appID: other, steamApps: library) else { continue }
+                for (depot, from) in state["SharedDepots"]?.fields ?? [:] where from.string == String(owner) { lent.insert(depot) }
+            }
+        }
+        return lent
+    }
+
+    /// Takes depots out of a record's `InstalledDepots`, leaving every other line as it is. A record that
+    /// is not in the layout Valve's client and Madeira write is left alone.
+    nonisolated private static func dropDepots(_ depots: Set<String>, from url: URL) {
+        guard !depots.isEmpty, let data = try? Data(contentsOf: url), data.count <= 1 << 20,
+              let text = String(data: data, encoding: .utf8) else { return }
+        func fields(_ text: String) -> Set<String>? {
+            guard var parser = try? SteamKeyValues(Data(text.utf8)), let root = try? parser.read(),
+                  let state = root["AppState"] else { return nil }
+            return Set((state["InstalledDepots"]?.fields ?? [:]).keys)
+        }
+        var kept: [String] = [], depth = 0, inside = false, skipping = false
+        for line in text.components(separatedBy: "\n") {
+            let word = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if depth == 1, word.lowercased() == "\"installeddepots\"" { inside = true }
+            if inside, depth == 2, word.hasPrefix("\""), depots.contains(word.trimmingCharacters(in: CharacterSet(charactersIn: "\""))) { skipping = true }
+            if !skipping { kept.append(line) }
+            if word == "{" { depth += 1 }
+            if word == "}" {
+                depth -= 1
+                if depth == 2 { skipping = false }
+                if depth == 1 { inside = false }
+            }
+        }
+        let result = kept.joined(separator: "\n")
+        guard let before = fields(text), let after = fields(result), after == before.subtracting(depots) else { return }
+        try? result.write(to: url, atomically: true, encoding: .utf8)
     }
 
     /// Validates a manifest path and folds directory spelling to the first

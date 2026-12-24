@@ -7299,7 +7299,7 @@ spacebourne	<winLocalAppData>/ASPv3/Saved/Config/WindowsNoEditor
 spacebourne 2	<winLocalAppData>/SB2/Saved/Config/WindowsNoEditor/*.ini
 spacechem	<winLocalAppData>/Zachtronics Industries/SpaceChem
 spaceempiresv|space empires v	<base>/data
-spaceengine	<base>/config
+spaceengine	<winDocuments>/Cosmographic/SpaceEngine/config	<base>/config
 spaceengineers|space engineers	<winAppData>/SpaceEngineers/SpaceEngineers.cfg
 spacefarmers|space farmers	<home>/AppData/LocalLow/Bumpkin Brothers/Space Farmers/usersettings.xml
 spaceforce rogue universe hd|spaceforce: rogue universe	<base>/System/Config.cfg

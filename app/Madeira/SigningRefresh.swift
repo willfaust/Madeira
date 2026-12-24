@@ -631,7 +631,8 @@ struct DeveloperPortal {
         guard account != nil, let days = daysLeft, !working else { return }
         // A refresh that failed is not tried again for six hours; one that could not
         // start (no LocalDevVPN) costs nothing and is.
-        let rested = Date().timeIntervalSince1970 - UserDefaults.standard.double(forKey: Self.attemptedKey) > 6 * 3600
+        let since = Date().timeIntervalSince1970 - UserDefaults.standard.double(forKey: Self.attemptedKey)
+        let rested = since > 6 * 3600 || (-since > 6 * 3600 && MadeiraConfig.flag("MADEIRA_HUNT2_CLOCK"))      // (hunt2-clock) also after the clock was ahead and is right again. Off: env.MADEIRA_HUNT2_CLOCK = 0
         if days <= Self.automaticDays, !signInRefused, rested, refresh(automatic: true) { return }
         offerIfDue()
     }

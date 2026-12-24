@@ -24,12 +24,22 @@ final class LogSlim {
     private var droppedTotal = 0
     private var skipEnd: String?
     private var skipped = 0
+    private var skipReachedWine = false
+    private static let heldRuns = MadeiraConfig.flag("MADEIRA_HUNT_HELP_RUN")
 
     init(skipStarts: Set<String> = []) { self.skipStarts = skipStarts }
 
     /// The lines to write for one raw log line (none, the line, or a note).
     func take(_ line: String) -> [String] {
         if let end = skipEnd {
+            // (hunt-help-run) A held Play has no [run-end]: the next run's lines are not part of it.
+            if Self.heldRuns {
+                if line.contains("Running full Wine sequence") || line.contains("[WineProc] Target exe: ") { skipReachedWine = true }
+                if !skipReachedWine, line.contains("[run-start] #") {
+                    skipEnd = nil
+                    return [Self.skipNote(skipped)] + take(line)
+                }
+            }
             skipped += 1
             guard line.contains(end) else { return [] }
             skipEnd = nil
@@ -37,7 +47,7 @@ final class LogSlim {
         }
         if skipStarts.contains(line), let r = line.range(of: "[run-start] #") {
             let number = line[r.upperBound...].prefix { $0.isNumber }
-            if !number.isEmpty { skipEnd = "[run-end] #\(number)"; skipped = 1; return [] }
+            if !number.isEmpty { skipEnd = "[run-end] #\(number)"; skipped = 1; skipReachedWine = false; return [] }
         }
         if Self.keeps(line) { return [line] }
         let shape = Self.shape(line)
@@ -69,7 +79,11 @@ final class LogSlim {
     /// Madeira's own lines that tell what happened: always kept.
     static let keptTags = [" [ERR] ", " [WARN] ", "[run-start]", "[run-end]", "[game-start]", "[game-end]", "[step]",
                            "[last-run]", "[get-help]", "[app]", "[frontend]", "[WineProc]", "[time]", "[log-repeat]"]
-    static func keeps(_ line: String) -> Bool { keptTags.contains { line.contains($0) } }
+    private static let keptWords = LogWords(keptTags)
+    static func keeps(_ line: String) -> Bool {
+        if LogWords.on, let found = keptWords.find(line) { return !found.isEmpty }
+        return keptTags.contains { line.contains($0) }
+    }
 
     private static let numbers = try! NSRegularExpression(
         pattern: #"0x[0-9A-Fa-f]+|\b(?=[0-9A-Fa-f]*[0-9])[0-9A-Fa-f]{4,}\b|[0-9]+"#)
@@ -77,6 +91,15 @@ final class LogSlim {
 
     /// The line without its time and with every number as N: lines with the same shape are repeats.
     static func shape(_ line: String) -> String {
+        if LogWords.on {
+            // The clock, "[22:02:40.902] ", as below.
+            let clock = LogWords.bytes(of: line) { b -> Int in
+                guard b.first == 0x5B, let close = b.firstIndex(of: 0x5D), close > 1, close + 1 < b.count, b[close + 1] == 0x20,
+                      b[1..<close].allSatisfy({ ($0 >= 0x30 && $0 <= 0x3A) || $0 == 0x2E }) else { return 0 }
+                return close + 2
+            }
+            if let clock, let out = LogWords.withoutNumbers(line, from: clock, mark: 0x4E) { return out }
+        }
         var s = line
         let all = NSRange(s.startIndex..., in: s)
         if let m = clock.firstMatch(in: s, range: all), let r = Range(m.range, in: s) { s.removeSubrange(r) }

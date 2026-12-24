@@ -112,16 +112,17 @@ enum GetHelp {
     /// `shown` (get-help-auto): what Madeira showed the player (a launch error's words), first.
     /// `title` (game-log-pick): only that game's last run is read; with no run of it in any
     /// log, the report says there is no log (and `foundRun` tells the sheet).
-    static func report(game: String?, title: String?, device: String, shown: String? = nil) -> String {
-        reportAndRun(game: game, title: title, device: device, shown: shown).text
+    /// `run` (launch-logs): the game's run, when the caller already has it.
+    static func report(game: String?, title: String?, device: String, shown: String? = nil, run: URL? = nil) -> String {
+        reportAndRun(game: game, title: title, device: device, shown: shown, run: run).text
     }
 
     /// `linuxLog` (help-linux-log rev 2): also the end of the Wine Linux game log, for the report the server gets.
     static func reportAndRun(game: String?, title: String?, device: String, shown: String? = nil,
-                             linuxLog: Bool = false) -> (text: String, foundRun: Bool) {
+                             linuxLog: Bool = false, run: URL? = nil) -> (text: String, foundRun: Bool) {
         let fm = FileManager.default
         guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return ("", false) }
-        let log = ClaudeHelp.logFor(title: title, in: docs).map(HelpReport.read)
+        let log = (run ?? ClaudeHelp.logFor(title: title, in: docs)).map(HelpReport.read)
         let cfg = MadeiraConfig.readText(docs.appendingPathComponent(MadeiraConfig.fileName))  // [cfg-lossy-help] upstream PR 629
         var text = HelpReport.text(build: BuildStamp.text, device: device, log: log, game: game, cfg: cfg, title: title)
         if let shown, !shown.isEmpty {
@@ -152,10 +153,12 @@ enum GetHelp {
     /// game's folder and its last run. Read on the main thread (the library), cheap.
     static func places(for entry: LibraryEntry?, title: String, hasRun: Bool) -> GetHelpFiles.Places {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        let drive = LibraryModel.drive
         return GetHelpFiles.Places(
             steamRoot: MadeiraDock.clientRoot,
-            gameFolder: entry.flatMap { GetHelpFiles.gameFolder(drive: LibraryModel.drive, relativePath: $0.relativePath,
-                                                                ownFolder: MadeiraConfig.flag("MADEIRA_GET_HELP_OWN_FOLDER")) },
+            gameFolder: entry.flatMap { GetHelpFiles.gameFolder(drive: drive, relativePath: $0.relativePath,
+                                                                ownFolder: MadeiraConfig.flag("MADEIRA_GET_HELP_OWN_FOLDER")) }
+                .flatMap { GetHelpUpload.gameOnly($0, drive: drive) ? $0 : nil },
             runLog: { docs.flatMap { ClaudeHelp.gameRunLog(title: title, in: $0) } },
             hasRun: hasRun)
     }
@@ -648,10 +651,10 @@ struct PlainDetails: View {
 
     /// From LogTrail: a game ended by itself (`why` says how), or Madeira closed while it ran.
     /// `cause`: the plain sentence for the alert (nil: the old fixed text).
-    nonisolated static func stopped(title: String, windowsPath: String?, why: String, cause: String? = nil) {
+    nonisolated static func stopped(title: String, windowsPath: String?, why: String, atLaunch: Bool = false, cause: String? = nil) {
         // (log-outbox) its logs go to the team without a tap (Send crash reports off: not sent).
         if LogOutbox.autoSend, !(offerChecks && isInstaller(windowsPath)) {
-            LogOutbox.sendRun(kind: "auto-logs", title: title, windowsPath: windowsPath ?? "")
+            LogOutbox.sendRun(kind: "auto-logs", title: title, windowsPath: windowsPath ?? "", atLaunch: atLaunch)
         }
         guard GetHelp.enabled, GetHelp.offers else { return }
         if offerChecks, isInstaller(windowsPath) {
@@ -1506,15 +1509,17 @@ enum GetHelpUpload {
     }
 
     /// The zip, under maxZip: tries with less of each log until it fits. nil if it can't be written.
+    /// (launch-logs) `keptRun`: the run, when the caller already has it. `late`: it is from an earlier start of Madeira,
+    /// so madeira-log.txt (another session by now) stays out.
     static func make(title: String, windowsPath: String, report: String, gameText: String?, device: String,
-                     stillRunning: Bool = false, runOnly: Bool = false) -> URL? {
+                     stillRunning: Bool = false, runOnly: Bool = false, keptRun: URL? = nil, late: Bool = false) -> URL? {
         guard let docs = ClaudeHelp.documents else { return nil }
-        let run = ClaudeHelp.logFor(title: title, in: docs)
+        let run = keptRun ?? ClaudeHelp.logFor(title: title, in: docs)
         // (get-help-earlier-run) this game's run before this one, to compare with.
         // (log-every-run) runOnly: not the earlier run (it went up when it ended).
         let earlier = runOnly ? nil : ClaudeHelp.earlierRunLog(title: title, current: run, in: docs)
         let logs: [(String, URL?)] = [("game-run.txt", run), ("earlier-run.txt", earlier),
-                                       ("madeira-log.txt", docs.appendingPathComponent("madeira-log.txt"))]
+                                       ("madeira-log.txt", late ? nil : docs.appendingPathComponent("madeira-log.txt"))]
         var texts: [(String, String)] = [("report.txt", report), ("device.txt", device)]
         if let gameText { texts.append(("game-config.txt", PrivacyScrub.text(gameText))) }
         // [cfg-lossy-help] upstream PR 629: lossy, so a non-UTF-8 byte does not leave madeira.cfg out of the help files
@@ -1615,9 +1620,13 @@ enum GetHelpUpload {
     /// 1949 Stardew Valley lines). The parent is taken only when the path is a file.
     /// Switch: env.MADEIRA_GET_HELP_OWN_FOLDER = 0 (the old behaviour: always the parent).
     static func fileList(_ windowsPath: String) -> String {
-        guard let exe = LibraryEntry.hostURL(ofWindowsPath: windowsPath) else { return "(no game folder: \(windowsPath))" }
+        guard let exe = LibraryEntry.hostURL(ofWindowsPath: windowsPath) else { return "(no game folder: \(PrivacyScrub.text(windowsPath)))" }
         let folder = listFolder(of: exe, ownFolder: MadeiraConfig.flag("MADEIRA_GET_HELP_OWN_FOLDER"))
         var lines = ["# \(PrivacyScrub.text(windowsPath)) - files in its folder (bytes, path)"]
+        guard gameOnly(folder, drive: LibraryEntry.hostDrive) else {
+            let size = (try? FileManager.default.attributesOfItem(atPath: exe.path))?[.size] as? Int ?? 0
+            return lines[0] + "\n\(size)  \(PrivacyScrub.text(exe.lastPathComponent))\n(a folder of many programs: only this one is listed)\n"
+        }
         let keys: [URLResourceKey] = [.fileSizeKey, .isDirectoryKey]
         guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys) else {
             return lines[0] + "\n(the folder can't be read)"
@@ -1632,6 +1641,25 @@ enum GetHelpUpload {
             if lines.count > maxFiles { lines.append("(more files left out)"); break }
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// Whether `folder` (under `drive`) is one game's own: not a drive's top, Program Files, Desktop and the like (hunt2-report-files).
+    /// env.MADEIRA_HUNT2_REPORT_FILES = 0: every folder counts as the game's, as before.
+    static func gameOnly(_ folder: URL, drive: URL) -> Bool {
+        guard MadeiraConfig.flag("MADEIRA_HUNT2_REPORT_FILES"), folder.path.hasPrefix(drive.path) else { return true }
+        return !holdsMore(String(folder.path.dropFirst(drive.path.count)))
+    }
+
+    /// A folder (under drive_c) that holds more than one game or the player's own files. A program in Windows' own folders counts as before.
+    nonisolated static func holdsMore(_ folder: String) -> Bool {
+        var parts = folder.lowercased().split(separator: "/").map(String.init)
+        if parts.first == "external" { parts = Array(parts.dropFirst(2)) }
+        if GameOwnLogs.sharedFolders.contains(parts.joined(separator: "/")) { return true }
+        if parts.last == "steamapps" || parts.suffix(2) == ["steamapps", "common"] || parts == ["steamlibrary"] { return true }
+        // users/<name>, users/<name>/Desktop, users/<name>/AppData/Local, .../Local/Programs.
+        guard parts.first == "users" else { return false }
+        if parts.count > 2, parts[2] == "appdata" { return parts.count <= 4 || (parts.count == 5 && parts[4] == "programs") }
+        return parts.count <= 3
     }
 
     /// (get-help-own-folder) The folder fileList walks: `path` itself when it is a folder (a
@@ -2023,6 +2051,7 @@ struct GetHelpSheet: View {
             greyButton(L("Set Engine to Automatic"), "arrow.uturn.backward") {
                 guard var changed = entry else { return }
                 changed.pickEngine("auto")
+                if GamePageSave.on { model.changedOutsidePage(changed.id) }   // (hunt2-page-save) the game page under this sheet shows it, and does not save the old one back
                 model.save(changed)
                 engineBack = true
                 LogStore.shared.log("[engine-choice] \(changed.title): set to Automatic from Get Help")
@@ -2403,7 +2432,7 @@ struct GetHelpSheet: View {
                 if windowsPath.isEmpty || (applied != nil && applied != .failed) || apply(lines, program) != .failed { next() }
             case .last, .noFix: if target.live { close() } else { playAgain() }
             }
-        case .failed: if GetHelp.key != nil { send() } else { close() }
+        case .failed: if GetHelp.key != nil, !(noRun && LogRuns.huntHelpRun) { send() } else { close() }   // (hunt-help-run) the same choice as on screen
         case .sending: break
         }
     }

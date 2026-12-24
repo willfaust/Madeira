@@ -493,6 +493,20 @@ extension SteamRuntimeFiles {
     static var choiceEnabled: Bool { MadeiraConfig.flag("MADEIRA_DOCK_CLIENT_CHOICE", fallback: true) }
     static var selected: Build { chosen(choice: choiceEnabled) }
 
+    /// (hunt-dock-client) A change of client that Madeira was closed in the middle of leaves the saved achievements in the
+    /// newest set-aside folder that has them; copied back when the Steam folder has none.
+    static func bringBackStats(root: URL) {
+        let fm = FileManager.default, home = root.appendingPathComponent("appcache/stats")
+        guard HuntDockClient.on, !fm.fileExists(atPath: home.path) else { return }
+        let asides = ((try? fm.contentsOfDirectory(atPath: root.path)) ?? []).filter { $0.hasPrefix(".madeira-client-bak-") }.sorted()
+        guard let aside = asides.last(where: { fm.fileExists(atPath: root.appendingPathComponent($0 + "/appcache/stats").path) }) else { return }
+        do {
+            try fm.createDirectory(at: home.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.copyItem(at: root.appendingPathComponent(aside + "/appcache/stats"), to: home)
+            SteamLog.event("[dock-client] the saved achievements are back from \(aside)")
+        } catch { SteamLog.event("[dock-client] the saved achievements could not be copied back; they stay in \(aside)") }
+    }
+
     /// The SHA-256 of a file read in 1 MB pieces; nil when it cannot be read.
     static func sha256(ofFile url: URL) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
@@ -651,6 +665,8 @@ actor SteamRuntimeInstaller {
     func prepare(prefix: URL, progress: @Sendable (String) async -> Void) async throws {
         guard !reseeding else { throw SteamRuntimeFiles.Failure.activeSession }
         try await prepareFiles(prefix: prefix, progress: progress)
+        // (hunt-dock-client) After a change of client that never finished, this download does.
+        SteamRuntimeFiles.bringBackStats(root: prefix.appendingPathComponent("drive_c").appendingPathComponent(SteamRuntimeFiles.relativeRoot))
     }
 
     private func prepareFiles(prefix: URL, progress: @Sendable (String) async -> Void) async throws {

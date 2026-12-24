@@ -188,21 +188,37 @@ enum JITPoolFit {
         return .fit(mb: want, headMB: head, tailMB: tail, runs: long.count)
     }
 
+    /// A head or tail figure without a split pool's holes: ntdll counts from the pool's two ends, so both
+    /// include a hole (nobody's memory) once an image or a code buffer lies past it.
+    static func headBytes(_ s: JITPoolMeter.State, _ used: UInt64) -> UInt64 {
+        used - min(used, inHoles(s, 0, used))
+    }
+    static func tailBytes(_ s: JITPoolMeter.State, _ tail: UInt64) -> UInt64 {
+        let span = s.total > 0 ? s.total : UInt64(s.sizeMB ?? 0) << 20
+        return tail - min(tail, inHoles(s, span - min(tail, span), span))
+    }
+    private static func inHoles(_ s: JITPoolMeter.State, _ lo: UInt64, _ hi: UInt64) -> UInt64 {
+        s.holes.reduce(UInt64(0)) { sum, hole in
+            let a = max(hole.start, lo), b = min(hole.end, hi)
+            return sum + (b > a ? b - a : 0)
+        }
+    }
+
     /// True when a fitted run's pool was too small: it ran out, refused FEX a buffer size, or passed 90 % full.
     static func ranShort(_ s: JITPoolMeter.State) -> Bool {
         if s.exhausted > 0 || s.refused > 0 { return true }
         let gap = s.holes.reduce(UInt64(0)) { $0 + ($1.end - $1.start) }
         let span = s.total > 0 ? s.total : UInt64(s.sizeMB ?? 0) << 20
         let room = span - min(gap, span)
-        return room > 0 && (s.used + s.tail) >= room / 10 * 9
+        return room > 0 && (headBytes(s, s.used) + tailBytes(s, s.tail)) >= room / 10 * 9
     }
 
     /// `history` with the running session's figures written into its last run. Pure.
     static func updated(_ history: History, _ s: JITPoolMeter.State, seconds: Int) -> History {
         var h = history
         guard var run = h.runs.popLast() else { return h }
-        run.headMB = max(run.headMB, Int(min(s.headPeak >> 20, 1 << 20)))
-        run.tailMB = max(run.tailMB, Int(min(s.tailPeak >> 20, 1 << 20)))
+        run.headMB = max(run.headMB, Int(min(headBytes(s, s.headPeak) >> 20, 1 << 20)))
+        run.tailMB = max(run.tailMB, Int(min(tailBytes(s, s.tailPeak) >> 20, 1 << 20)))
         if let size = s.sizeMB { run.poolMB = size }
         run.seconds = max(run.seconds, seconds)
         if run.fitted, !run.short, ranShort(s) { run.short = true; h.shortRuns += 1 }

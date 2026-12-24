@@ -40,6 +40,8 @@ enum CrashReports {
     private static let subscriber = CrashReportsSubscriber()
     private static var subscribed = false
     private static var scanned = false
+    private static var appLogAsked = false
+    private static var keptAppLog: KeptLogs.Note?
     private static let started = Date()
     /// This copy of Madeira and this device, read once on the main thread.
     private static var info = CrashReportsCore.Details(kind: "", appVersion: "", build: "", bundle: "", device: "", os: "")
@@ -54,8 +56,14 @@ enum CrashReports {
 
     /// From the app's first appearance (MadeiraApp), after LogTrail.install().
     @MainActor static func start() {
+        if !on { KeptLogs.dropAll() }   // (launch-logs) turned off just before Madeira closed
         guard on, GetHelp.key != nil, !subscribed else { return }
         subscribed = true
+        // (launch-logs) The app log goes up after the scan below; held until then, once per start.
+        if !appLogAsked {
+            appLogAsked = true
+            if LogOutbox.everyRun { keptAppLog = KeptLogs.keep(kind: "app-log", device: ClaudeHelp.deviceLine() + "\nMadeira " + BuildStamp.text) }
+        }
         _ = started
         info.appVersion = BuildStamp.text
         info.playerID = GetHelp.playerID ?? ""
@@ -67,10 +75,15 @@ enum CrashReports {
         // Reports iOS handed over while nothing was listening (an earlier copy of Madeira).
         let past = MXMetricManager.shared.pastDiagnosticPayloads
         // A few seconds in, so the start of Madeira is not slowed by reading a log.
-        queue.asyncAfter(deadline: .now() + 4) {
-            resendPending()
-            if !scanned { scanPreviousRun() }
-            handle(past)
+        // (launch-logs) And not while the main thread still builds the first screen.
+        LaunchLogs.whenShown {
+            queue.asyncAfter(deadline: .now() + 4) {
+                if LogOutbox.huntLogUpload, !on { return }   // (hunt-log-upload) switched off again since
+                resendPending()
+                if !scanned { scanPreviousRun() }
+                handle(past)
+                LogOutbox.sendKept()   // (launch-logs) then what an earlier start did not get to send
+            }
         }
     }
 
@@ -80,11 +93,12 @@ enum CrashReports {
         subscribed = false
         MXMetricManager.shared.remove(subscriber)
         queue.async { try? FileManager.default.removeItem(at: folder) }
+        KeptLogs.dropAll()
         LogOutbox.shared.kick()   // (outbox-switch-off) drops what waits in the outbox too
     }
 
     fileprivate static func received(_ payloads: [MXDiagnosticPayload]) {
-        queue.async { handle(payloads) }
+        LaunchLogs.whenShown { queue.async { handle(payloads) } }
     }
 
     // MARK: iOS's reports
@@ -202,7 +216,7 @@ enum CrashReports {
             let log = LogStore.shared.logURL
             let size = ((try? FileManager.default.attributesOfItem(atPath: log.path))?[.size] as? NSNumber)?.uint64Value ?? 0
             let window: UInt64 = 2 << 20
-            var scanner = CrashReportsCore.Scanner()
+            var scanner = CrashReportsCore.Scanner(); scanner.clean = PrivacyScrub.line
             LogLines.forEach(in: log, fromByte: size > window ? size - window : 0) { scanner.see($0) }
             return (scanner.tail.map { PrivacyScrub.line($0) }, "from this run, up to the report")
         }
@@ -233,8 +247,8 @@ enum CrashReports {
         try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let target = folder.appendingPathComponent("tail-\(Int(ended.timeIntervalSince1970)).txt")
         // The same run again (nothing was played in between): it was read at an earlier start.
-        guard !fm.fileExists(atPath: target.path) else { return }
-        var scanner = CrashReportsCore.Scanner()
+        guard !fm.fileExists(atPath: target.path) else { KeptLogs.done(keptAppLog); return }
+        var scanner = CrashReportsCore.Scanner(); scanner.clean = PrivacyScrub.line
         LogLines.forEach(in: previous) { scanner.see($0) }
         let tail = scanner.tail.map { PrivacyScrub.line($0) }
         try? tail.joined(separator: "\n").write(to: target, atomically: true, encoding: .utf8)
@@ -246,7 +260,7 @@ enum CrashReports {
         let record = UserDefaults.standard.dictionary(forKey: sentKey) as? [String: String] ?? [:]
         // (log-every-run) The whole session log goes up once per start, and with it on, the same error is sent
         // every session, not once a day (the once-a-day rule stays when env.MADEIRA_LOG_EVERY_RUN = 0).
-        LogOutbox.sendAppLog(previous, ended: ended)
+        LogOutbox.sendAppLog(previous, ended: ended, kept: keptAppLog)
         let picked = LogOutbox.everyRun
             ? (send: Array(errors.prefix(CrashReportsCore.maxErrors)), sent: record)
             : CrashReportsCore.fresh(errors, sent: record, today: String(stamp(Date()).prefix(10)))

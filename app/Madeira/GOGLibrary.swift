@@ -97,6 +97,15 @@ struct GOGInstalledGame: Codable, Sendable {
     private var inSession = false
     private var resumeAfterSession = Set<String>()
     private var resumeAfterBackground = Set<String>()
+    // (gog-download-safe)
+    /// Asked for again while its pause had not finished: it goes on once the old run has ended.
+    private var restart: [String: Download.Kind] = [:]
+    /// Going on by itself, once a cloud save check has ended.
+    private var afterSync = Set<String>()
+    /// A cancelled first install that is still stopping: it must not finish, its files are about to go.
+    private var discarding = Set<String>()
+    /// Uninstalled games whose files are still being deleted.
+    private var removing: [String: Task<Void, Never>] = [:]
     private var started = false
     private var timer: Timer?
     /// In the background a download keeps going while Madeira keeps running
@@ -174,7 +183,7 @@ struct GOGInstalledGame: Codable, Sendable {
             if let account { loadCache(account: account.id) }
             GOGLog.event("[gog-library] start signed-in=\(signedIn ? 1 : 0) cached=\(owned.count) installed=\(installed.count)")
             if signedIn { GOGCloud.shared.startupCheck() }
-            if signedIn, Date().timeIntervalSince(libraryUpdated ?? .distantPast) > 6 * 3600 {
+            if signedIn, !(-60...6 * 3600).contains(Date().timeIntervalSince(libraryUpdated ?? .distantPast))   /* (store-clock-ahead) a date ahead counts as old */ {
                 await refreshLibrary(interactive: false)
             }
         }
@@ -325,7 +334,9 @@ struct GOGInstalledGame: Codable, Sendable {
     }
 
     func updateAvailable(_ id: String) -> Bool {
-        guard let record = installed[id], let latest = latestBuild[id], !latest.isEmpty else { return false }
+        guard let record = installed[id] else { return false }
+        if updateUnfinished(id) { return true }
+        guard let latest = latestBuild[id], !latest.isEmpty else { return false }
         return latest != record.buildID
     }
 
@@ -333,17 +344,38 @@ struct GOGInstalledGame: Codable, Sendable {
         FileManager.default.fileExists(atPath: Self.journalURL(id).path)
     }
 
+    /// An installed game's update stopped while it replaced files, also after Cancel: its folder holds files of two builds.
+    func updateUnfinished(_ id: String) -> Bool {
+        guard GOGDownloadSafe.on, let record = installed[id] else { return false }
+        return GOGJournal.holdsTwoBuilds(at: Self.journalURL(id), installed: id + "#" + record.buildID)
+    }
+
     // MARK: Downloads
 
-    func install(_ id: String) { enqueue(id, kind: installed[id] == nil ? .install : .update) }
+    func install(_ id: String) {
+        let repair = updateUnfinished(id) && GOGJournal.interruptedRepair(at: Self.journalURL(id)) == true
+        enqueue(id, kind: installed[id] == nil ? .install : repair ? .repair : .update)
+    }
     func repair(_ id: String) { enqueue(id, kind: .repair) }
 
     private func enqueue(_ id: String, kind: Download.Kind) {
         guard Self.enabled else { return }
         guard signedIn else { error = "Sign in to GOG to download games."; return }
         guard !GOGCloud.shared.isBusy else { error = "Wait for GOG save sync to finish, then try again."; return }
+        if GOGDownloadSafe.on, let current = active, current.id == id, current.task.isCancelled {
+            let kind = downloads[id]?.kind ?? kind
+            restart[id] = kind
+            downloads[id] = Download(kind: kind, state: .queued)
+            return
+        }
         if active?.id == id || queue.contains(id) { return }
-        if inSession { resumeAfterSession.insert(id); downloads[id] = Download(kind: kind, state: .paused); return }
+        if inSession {
+            resumeAfterSession.insert(id)
+            // A paused repair stays one: an update would take damaged files as they are.
+            downloads[id] = Download(kind: (GOGDownloadSafe.on ? downloads[id]?.kind : nil) ?? kind, state: .paused)
+            if GOGDownloadSafe.on { startTimer() }
+            return
+        }
         var item = downloads[id] ?? Download(kind: kind, state: .queued)
         item.state = .queued
         downloads[id] = item
@@ -360,6 +392,16 @@ struct GOGInstalledGame: Codable, Sendable {
             downloads[id]?.state = .paused
         }
         resumeAfterSession.remove(id)
+        resumeAfterBackground.remove(id); afterSync.remove(id); restart[id] = nil
+    }
+
+    /// Downloads that go on by themselves: the game session or the time in the background is over.
+    private func goOn(_ ids: [String]) {
+        for id in ids {
+            guard GOGDownloadSafe.on else { enqueue(id, kind: downloads[id]?.kind ?? .install); continue }
+            guard let item = downloads[id] else { continue }   // finished or cancelled meanwhile
+            if GOGCloud.shared.isBusy { afterSync.insert(id); startTimer() } else { enqueue(id, kind: item.kind) }
+        }
     }
 
     /// Stops a download. A first install also loses its partial files; an update
@@ -370,9 +412,11 @@ struct GOGInstalledGame: Codable, Sendable {
         pause(id)
         downloads[id] = nil
         guard firstInstall else { return }
+        if GOGDownloadSafe.on, running != nil { discarding.insert(id) }
         let folderFile = Self.journalURL(id).deletingPathExtension().appendingPathExtension("folder")
         Task {
             await running?.value
+            discarding.remove(id)
             // The folder the download chose, recorded when it started.
             if let folder = try? String(contentsOf: folderFile, encoding: .utf8), !folder.isEmpty,
                folder.hasPrefix(Self.installRoot + "/") {
@@ -386,14 +430,18 @@ struct GOGInstalledGame: Codable, Sendable {
 
     /// Deletes the game's files and its library entry (its per-game settings).
     func uninstall(_ id: String) {
-        guard let record = installed[id], !inSession, !GOGCloud.shared.isBusy else { return }
+        guard let record = installed[id] else { return }
+        guard !inSession, !GOGCloud.shared.isBusy else {
+            if GOGDownloadSafe.on { error = inSession ? "Close the running game, then uninstall this one." : "Wait for GOG save sync to finish, then try again." }
+            return
+        }
         pause(id); downloads[id] = nil
         installed[id] = nil
         writeInstalled()
         LibraryModel.shared.removeGOG(productID: id)
         let folder = Self.drive.appendingPathComponent(record.folder, isDirectory: true)
         let files = Self.filesURL(id), journal = Self.journalURL(id)
-        Task.detached(priority: .utility) {
+        removing[id] = Task.detached(priority: .utility) {
             try? FileManager.default.removeItem(at: folder)
             try? FileManager.default.removeItem(at: files)
             try? FileManager.default.removeItem(at: journal)
@@ -422,6 +470,8 @@ struct GOGInstalledGame: Codable, Sendable {
                 downloads[id]?.progress.step = text
                 GOGLog.event("[gog-download] prepare id=\(id) step=\"\(text)\"")
             }
+            // Installed again at once: the old files are deleted first, not the new ones with them.
+            if GOGDownloadSafe.on, let old = removing.removeValue(forKey: id) { await old.value }
             step("Finding the newest build")
             let build = try await api.latestBuild(id)
             step("Getting the build's details")
@@ -465,6 +515,7 @@ struct GOGInstalledGame: Codable, Sendable {
             try? FileManager.default.createDirectory(at: Self.filesURL(id).deletingLastPathComponent(), withIntermediateDirectories: true)
             try? JSONEncoder().encode(files).write(to: Self.filesURL(id), options: .atomic)
             let setup = try await installRedistributables(id, manifest: manifest, folder: folder, repair: kind == .repair, step: step)
+            if discarding.contains(id) { throw CancellationError() }
             try? FileManager.default.removeItem(at: Self.journalURL(id).deletingPathExtension().appendingPathExtension("folder"))
             let root = Self.drive.appendingPathComponent(folder, isDirectory: true)
             var task = try Self.playTask(folder: root, product: id)
@@ -495,6 +546,7 @@ struct GOGInstalledGame: Codable, Sendable {
             }
         }
         active = nil
+        if restart.removeValue(forKey: id) != nil { goOn([id]) }
         pump()
     }
 
@@ -736,15 +788,22 @@ struct GOGInstalledGame: Codable, Sendable {
         guard running != inSession else { return }
         inSession = running
         if running {
-            if let current = active { resumeAfterSession.insert(current.id); current.task.cancel() }
+            for id in afterSync { resumeAfterSession.insert(id) }
+            afterSync.removeAll()
+            if let current = active, goesOn(current) { resumeAfterSession.insert(current.id); current.task.cancel() }
             for id in queue { resumeAfterSession.insert(id); downloads[id]?.state = .paused }
             queue.removeAll()
             if !resumeAfterSession.isEmpty { GOGLog.event("[gog-download] paused for a game session count=\(resumeAfterSession.count)") }
         } else {
             let resume = resumeAfterSession.sorted()
             resumeAfterSession.removeAll()
-            for id in resume { enqueue(id, kind: downloads[id]?.kind ?? .install) }
+            goOn(resume)
         }
+    }
+
+    /// Whether the running download goes on later: not one that the player just paused or cancelled and that is still stopping.
+    private func goesOn(_ current: (id: String, task: Task<Void, Never>)) -> Bool {
+        !GOGDownloadSafe.on || downloads[current.id] != nil && !current.task.isCancelled
     }
 
     var sessionRunning: Bool {
@@ -759,7 +818,12 @@ struct GOGInstalledGame: Codable, Sendable {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.reconcileSession()
-                if !self.hasActiveDownload, self.resumeAfterSession.isEmpty { self.timer?.invalidate(); self.timer = nil }
+                if !self.afterSync.isEmpty, !GOGCloud.shared.isBusy {
+                    let ids = self.afterSync.sorted()
+                    self.afterSync.removeAll()
+                    self.goOn(ids)
+                }
+                if !self.hasActiveDownload, self.resumeAfterSession.isEmpty, self.afterSync.isEmpty { self.timer?.invalidate(); self.timer = nil }
             }
         }
     }
@@ -784,7 +848,7 @@ struct GOGInstalledGame: Codable, Sendable {
     /// iOS ended Madeira's background time: downloads pause cleanly (finished files
     /// are journaled) and continue when Madeira is active.
     private func pauseForBackground() {
-        if let current = active { resumeAfterBackground.insert(current.id); current.task.cancel() }
+        if let current = active, goesOn(current) { resumeAfterBackground.insert(current.id); current.task.cancel() }
         for id in queue { resumeAfterBackground.insert(id); downloads[id]?.state = .paused }
         queue.removeAll()
         GOGLog.event("[gog-download] paused for the background count=\(resumeAfterBackground.count)")
@@ -793,6 +857,6 @@ struct GOGInstalledGame: Codable, Sendable {
     private func resumeFromBackground() {
         let ids = resumeAfterBackground.sorted()
         resumeAfterBackground.removeAll()
-        for id in ids { enqueue(id, kind: downloads[id]?.kind ?? .install) }
+        goOn(ids)
     }
 }

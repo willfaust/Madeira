@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		A100F006 /* LinuxSwap.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F006 /* LinuxSwap.swift */; };
+		A100E5C1 /* GameEngines.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200E5C1 /* GameEngines.swift */; };
 		A100F0F1 /* LinuxRuntimeInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F0F1 /* LinuxRuntimeInstaller.swift */; };
 		A100F005 /* LinuxLaunchProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F005 /* LinuxLaunchProgress.swift */; };
 		A100F004 /* SessionInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F004 /* SessionInput.swift */; };
@@ -371,6 +372,7 @@
 
 /* Begin PBXFileReference section */
 		A200F006 /* LinuxSwap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinuxSwap.swift; sourceTree = "<group>"; };
+		A200E5C1 /* GameEngines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameEngines.swift; sourceTree = "<group>"; };
 		A200F0F1 /* LinuxRuntimeInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinuxRuntimeInstaller.swift; sourceTree = "<group>"; };
 		A200F005 /* LinuxLaunchProgress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinuxLaunchProgress.swift; sourceTree = "<group>"; };
 		A200F004 /* SessionInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionInput.swift; sourceTree = "<group>"; };
@@ -862,6 +864,7 @@
 				A2009C8B /* ControllersSettings.swift */,
 				A200F001 /* ObeliskLinux.swift */,
 				A200F006 /* LinuxSwap.swift */,
+				A200E5C1 /* GameEngines.swift */,
 				A200F0F1 /* LinuxRuntimeInstaller.swift */,
 				A200F005 /* LinuxLaunchProgress.swift */,
 				A200F004 /* SessionInput.swift */,
@@ -1442,6 +1445,7 @@
 				A1009C8B /* ControllersSettings.swift in Sources */,
 				A100F001 /* ObeliskLinux.swift in Sources */,
 				A100F006 /* LinuxSwap.swift in Sources */,
+				A100E5C1 /* GameEngines.swift in Sources */,
 				A100F0F1 /* LinuxRuntimeInstaller.swift in Sources */,
 				A100F005 /* LinuxLaunchProgress.swift in Sources */,
 				A100F004 /* SessionInput.swift in Sources */,
@@ -1713,7 +1717,7 @@
 				CODE_SIGN_ENTITLEMENTS = Madeira/Madeira.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 236;
+				CURRENT_PROJECT_VERSION = 304;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -1745,7 +1749,7 @@
 					"$(SRCROOT)/../FEX/build-ios/External/SoftFloat-3e",
 					"$(SRCROOT)/Madeira",
 				);
-				MARKETING_VERSION = 0.3.3;
+				MARKETING_VERSION = 0.3.4;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -1765,7 +1769,7 @@
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = ("$(inherited)", "$(MADEIRA_VULKAN_LDFLAGS)");
 				CODE_SIGN_ENTITLEMENTS = Madeira/Madeira.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 236;
+				CURRENT_PROJECT_VERSION = 304;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -1797,7 +1801,7 @@
 					"$(SRCROOT)/../FEX/build-ios/External/SoftFloat-3e",
 					"$(SRCROOT)/Madeira",
 				);
-				MARKETING_VERSION = 0.3.3;
+				MARKETING_VERSION = 0.3.4;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -1815,7 +1819,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 236;
+				CURRENT_PROJECT_VERSION = 304;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/Frameworks/StikJIT.xcframework/ios-arm64";
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1825,7 +1829,7 @@
 					"$(inherited)",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.3;
+				MARKETING_VERSION = 0.3.4;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"-framework",
@@ -1846,7 +1850,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 236;
+				CURRENT_PROJECT_VERSION = 304;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/Frameworks/StikJIT.xcframework/ios-arm64";
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1856,7 +1860,7 @@
 					"$(inherited)",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.3;
+				MARKETING_VERSION = 0.3.4;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"-framework",

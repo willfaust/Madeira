@@ -193,12 +193,22 @@ final class LibraryCoverCache {
         for key in keys { if let job = loading[key], job.lane == .ahead, job.cancelable { cancel(job) } }
     }
 
+    /// (hunt-cover-land) How many views on screen show each cover: a card and the page opened over it ask for the same one,
+    /// and the card going away must not take back what the page waits for.
+    private var watching: [String: Int] = [:]
+    func watch(_ key: String?, insteadOf old: String?) {
+        guard key != old else { return }
+        if let key { watching[key, default: 0] += 1 }
+        if let old, let count = watching[old] { watching[old] = count > 1 ? count - 1 : nil }
+    }
+
     /// A SwiftUI card scrolled away before its cover landed (LibraryCachedArtwork): its request stops holding a place ahead
     /// of the cards now on screen. A view's requests are high priority and were never dropped, so a fast scroll through a big
     /// library queued every card it passed, the cards it stopped on waited behind them, and the backlog of decodes and
     /// downloads made the page lag (the maintainer, Wave 7). A load already decoding, or one a zoom asked to reconsider, finishes.
     /// (cover-withdraw)
     func withdraw(_ source: Source) {
+        if CoverLand.on, watching[source.key] != nil { return }   // (hunt-cover-land) another view still waits for it
         guard let job = loading[source.key], job.lane == .demand, !job.reconsider, !job.decodingDownload,
               !(job.op?.isExecuting ?? false) else { return }
         job.demanded = false
@@ -671,6 +681,11 @@ extension LibraryCoverCache.Source {
     }
 }
 
+/// (hunt-cover-land) A cover that arrives is drawn by every card that waits for it. Off: env.MADEIRA_HUNT_COVER_LAND = 0.
+enum CoverLand {
+    static let on = MadeiraConfig.flag("MADEIRA_HUNT_COVER_LAND")
+}
+
 // MARK: - SwiftUI cards
 
 /// A cover for the SwiftUI cards (the list layouts, the original grid, and the GOG, itch.io, Epic Games and EA sections, which
@@ -686,6 +701,8 @@ struct LibraryCachedArtwork: View {
     @Environment(\.displayScale) private var scale
     @State private var image: UIImage?
     @State private var shownKey: String?
+    /// (hunt-cover-land) The key counted in LibraryCoverCache.watching while this card is on screen ("": on screen without a cover).
+    @State private var watched: String?
 
     static let enabled = MadeiraConfig.flag("MADEIRA_LIBRARY_COVER_CACHE")
 
@@ -702,14 +719,22 @@ struct LibraryCachedArtwork: View {
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height).clipped()
-            .onAppear { refresh(pixels) }
+            .onAppear { watch(source?.key ?? ""); refresh(pixels) }
             // Off screen before its cover landed: the request gives way to the cards now on screen (cover-withdraw).
-            .onDisappear { if let source, shownKey != source.variant { LibraryCoverCache.shared.withdraw(source) } }
+            .onDisappear { watch(nil); if let source, shownKey != source.variant { LibraryCoverCache.shared.withdraw(source) } }
             .onChange(of: pixels) { _, now in refresh(now) }
-            .onChange(of: source?.variant) { _, _ in refresh(pixels) }
-            .onReceive(LibraryCoverCache.shared.updates) { key in if key == source?.variant { refresh(pixels) } }
+            .onChange(of: source?.variant) { _, _ in if watched != nil { watch(source?.key ?? "") }; refresh(pixels) }
+            .onReceive(LibraryCoverCache.shared.updates) { key in if lands(key) { refresh(pixels) } }
         }
         .accessibilityHidden(true)
+    }
+
+    /// (hunt-cover-land) A landed cover is announced by its game's key, which is not the variant of a not-downloaded game's card.
+    private func lands(_ key: String) -> Bool { key == source?.variant || CoverLand.on && key == source?.key }
+
+    private func watch(_ key: String?) {
+        LibraryCoverCache.shared.watch(key, insteadOf: watched)
+        watched = key
     }
 
     private func refresh(_ pixels: Int) {

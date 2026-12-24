@@ -1,8 +1,53 @@
 import Foundation
 import SwiftUI
 
+/// (launch-logs) What Madeira does at its start with the log of the session before: summarize it, look for a fix, and
+/// make the zips the team gets. None of it is needed to show the library, and iOS ends an app whose first screen takes
+/// 20 s, so it waits until the library is on screen and the main thread is free, then runs one job at a time, at the
+/// lowest priority. A tap on Get Help or Share Logs does not wait for it.
+/// Off: env.MADEIRA_LAUNCH_LOGS = 0 (at once, side by side, and every line read the old way: LogWords, LogSummary.swift).
+enum LaunchLogs {
+    private static let queue = DispatchQueue(label: "madeira.launch-logs", qos: .background)
+    private static let lock = NSLock()
+    private static var waiting: [() -> Void]? = []   // nil: the library is on screen
+    private static var asked = false
+
+    /// Runs `work` once the library is on screen; at once when it is.
+    static func whenShown(_ work: @escaping () -> Void) {
+        lock.lock()
+        if LogWords.on, waiting != nil {
+            waiting?.append(work)
+            let first = !asked; asked = true
+            lock.unlock()
+            // iOS started Madeira with no screen (a finished upload): there is no library to wait for.
+            if first { DispatchQueue.main.async { if UIApplication.shared.applicationState == .background { open() } } }
+            return
+        }
+        lock.unlock()
+        work()
+    }
+
+    /// The same, one job after the other at the lowest priority.
+    static func run(_ work: @escaping () -> Void) {
+        guard LogWords.on else { DispatchQueue.global(qos: .utility).async(execute: work); return }
+        whenShown { queue.async(execute: work) }
+    }
+
+    /// The library appeared (MadeiraApp): two seconds after the main thread is next free, the waiting jobs start.
+    static func libraryShown() {
+        DispatchQueue.main.async { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { open() } }
+    }
+
+    private static func open() {
+        lock.lock(); let jobs = waiting ?? []; waiting = nil; lock.unlock()
+        jobs.forEach { $0() }
+    }
+}
+
 final class LogStore: ObservableObject {
     static let shared = LogStore()
+    /// (hunt-log-files) Log times every reader understands, and a cleared log that keeps working. Off: env.MADEIRA_HUNT_LOG_FILES = 0.
+    static let huntLogFiles = MadeiraConfig.flag("MADEIRA_HUNT_LOG_FILES")
 
     /// One row per unique signature — semantically identical events bucket here.
     @Published var entries: [LogEntry] = []
@@ -10,6 +55,8 @@ final class LogStore: ObservableObject {
     private let logFileURL: URL
     private let dateFormatter: DateFormatter = {
         let f = DateFormatter()
+        // (hunt-log-files) the player's 24-Hour Time setting rewrites "HH" without this (Apple QA1480)
+        if LogStore.huntLogFiles { f.locale = Locale(identifier: "en_US_POSIX") }
         f.dateFormat = "HH:mm:ss.SSS"
         return f
     }()
@@ -93,7 +140,14 @@ final class LogStore: ObservableObject {
         // no madeira-summary.txt; summarize it now. A launch without a session
         // leaves the last summary in place (LogSummary.write).
         if FileManager.default.fileExists(atPath: prevLogURL.path) {
-            LogSummary.writeLater(from: prevLogURL, source: "madeira-log.prev.txt (the previous run)")
+            // (launch-logs) Not again when it was summarized up to its last byte before Madeira closed.
+            let read = LogSummary.wasRead(prevLogURL)
+            LaunchLogs.run {
+                if read, LogWords.on { return }
+                if LogSummary.write(from: prevLogURL, source: "madeira-log.prev.txt (the previous run)") {
+                    fputs("[log-summary] wrote \(LogSummary.fileName) from the previous run\n", stderr)
+                }
+            }
         }
         // Madeira swiped away from the app switcher ends without returning to the
         // library: summarize the session so far whenever Madeira goes to the background.
@@ -180,6 +234,7 @@ final class LogStore: ObservableObject {
         let dir = logFileURL.deletingLastPathComponent().appendingPathComponent("logs")
         try? fm.createDirectory(atPath: dir.path, withIntermediateDirectories: true, attributes: nil)
         let stamp = DateFormatter()
+        if Self.huntLogFiles { stamp.locale = Locale(identifier: "en_US_POSIX") }   // (hunt-log-files) as GameOwnLogs.lastLaunch reads it
         stamp.dateFormat = "yyyy-MM-dd_HH-mm-ss"
         let safe = program.map { "/\\:*?\"<>|".contains($0) ? "_" : $0 }
         let url = dir.appendingPathComponent(String(safe) + "-" + stamp.string(from: Date()) + ".txt")
@@ -440,6 +495,11 @@ final class LogStore: ObservableObject {
         pendingUpdates.removeAll()
         stateLock.unlock()
         entries.removeAll()
+        let viaStderr = Self.huntLogFiles && Self.stderrIsFile(logFileURL.path)
+        // (hunt-log-files) the new file has its own inode: Wine's stderr follows it, as at Wine's start (WineProcessBridge.m)
+        defer {
+            if viaStderr, case let fd = open(logFileURL.path, O_WRONLY | O_APPEND), fd >= 0 { dup2(fd, STDERR_FILENO); close(fd) }
+        }
         try? LogRuns.initialHeader().write(to: logFileURL, atomically: true, encoding: .utf8)   // madeira-log-summary: the block at the top
     }
 
