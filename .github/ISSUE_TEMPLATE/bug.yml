@@ -1,0 +1,42 @@
+name: Bug report
+description: A game or the app doesn't work
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check the newest version first: https://github.com/willfaust/Madeira/releases
+        Fastest help: open the game's page in Madeira and tap Get Help.
+  - type: input
+    id: version
+    attributes:
+      label: Madeira version
+      placeholder: "0.3.5"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and iOS version
+      placeholder: "iPhone 16 Pro, iOS 27.1"
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game and store
+      description: Leave empty if it's about the app itself.
+      placeholder: "Portal 2, Steam"
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you did, what you saw, and whether it worked in an older version.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: In Madeira, go to Settings > Logs > Share Logs, then drag the file in here.
+    validations:
+      required: true
