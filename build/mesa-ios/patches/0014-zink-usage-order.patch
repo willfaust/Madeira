@@ -1,0 +1,51 @@
+[zink-usage-order] zink: the check for unfinished GPU work no longer races the submit thread
+From Mesa 5c3c8e94c0c (Mike Blumenkrantz, MR 45147), MIT, with a switch.
+
+diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
+index 4000b5cbb4d..324f8bc7b95 100644
+--- a/src/gallium/drivers/zink/zink_batch.c
++++ b/src/gallium/drivers/zink/zink_batch.c
+@@ -631,8 +631,8 @@ submit_queue(void *data, void *gdata, int thread_index)
+    int num_si = ZINK_SUBMIT_MAX;
+    while (!bs->fence.batch_id)
+       bs->fence.batch_id = (uint32_t)p_atomic_inc_return(&screen->curr_batch);
+-   bs->usage.usage = bs->fence.batch_id;
+-   bs->usage.unflushed = false;
++   p_atomic_set(&bs->usage.usage, bs->fence.batch_id);
++   p_atomic_set(&bs->usage.unflushed, false);
+ 
+    uint64_t batch_id = bs->fence.batch_id;
+    /* first submit is just for acquire waits since they have a separate array */
+diff --git a/src/gallium/drivers/zink/zink_batch.h b/src/gallium/drivers/zink/zink_batch.h
+index afa8c185fac..9c5d103a476 100644
+--- a/src/gallium/drivers/zink/zink_batch.h
++++ b/src/gallium/drivers/zink/zink_batch.h
+@@ -83,7 +83,7 @@ debug_describe_zink_batch_state(char *buf, const struct zink_batch_state *ptr);
+ static ALWAYS_INLINE bool
+ zink_batch_usage_is_unflushed(const struct zink_batch_usage *u)
+ {
+-   return u && u->unflushed;
++   return u && p_atomic_read(&u->unflushed);
+ }
+ 
+ static ALWAYS_INLINE void
+@@ -107,7 +107,18 @@ zink_batch_usage_matches(const struct zink_batch_usage *u, const struct zink_bat
+ static ALWAYS_INLINE bool
+ zink_batch_usage_exists(const struct zink_batch_usage *u)
+ {
+-   return u && (u->usage || u->unflushed);
++   /* submit_queue() on the driver thread stores usage first and clears unflushed
++    * second. Read the other way round: a reader that saw usage before and
++    * unflushed after that would find neither and not wait for the GPU.
++    * MADEIRA_ZINK_USAGE_ORDER=0: read usage first, as Mesa 25.0 does. */
++   static int unflushed_first = -1;
++   if (unflushed_first < 0) {
++      const char *e = getenv("MADEIRA_ZINK_USAGE_ORDER");
++      unflushed_first = !(e && !strcmp(e, "0"));
++   }
++   if (!unflushed_first)
++      return u && (u->usage || u->unflushed);
++   return u && (p_atomic_read(&u->unflushed) || p_atomic_read(&u->usage));
+ }
+ 
+ bool

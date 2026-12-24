@@ -1,0 +1,32 @@
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index 12938b7..57d02f7 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -143,7 +143,8 @@ typedef int NTSTATUS;
+ /* Madeira, from dttdrv/dxmt 9779897c3d: a call that makes an object returns it
+  * retained and drains what Metal autoreleased while making it. The Wine thread
+  * that calls in has no autorelease pool, so all of that leaked until the
+- * thread ended. MADEIRA_DXMT_CREATE_DRAIN=0 turns the pool off. */
++ * thread ended. The vertex descriptor of a D3D12 pipeline is freed with it.
++ * MADEIRA_DXMT_CREATE_DRAIN=0 turns the pool off. */
+ static int
+ madeira_create_drain(void) {
+   static int on = -1;
+@@ -2591,7 +2592,7 @@ CREATES(_MTLDevice_newRenderPipelineState)(void *obj) {
+ }
+ 
+ static NTSTATUS
+-_MTLDevice_newRenderPipelineStateVD(void *obj) {
++CREATES(_MTLDevice_newRenderPipelineStateVD)(void *obj) {
+   struct unixcall_mtldevice_newrenderpso_vd *params = obj;
+   const struct WMTVertexDescriptorInfo *vdi = params->vd.ptr;
+   if (wmtr_enabled()) {
+@@ -2665,6 +2666,8 @@ _MTLDevice_newRenderPipelineStateVD(void *obj) {
+       }
+     }
+     descriptor.vertexDescriptor = vdesc;
++    if (madeira_create_drain())
++      [vdesc release];   /* madeira [vd-leak]: the property copies it; ours was never freed */
+   }
+ 
+   descriptor.vertexFunction = (id<MTLFunction>)info->vertex_function;

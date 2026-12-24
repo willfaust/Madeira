@@ -1,0 +1,45 @@
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 74b5dcc..3c5789e 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -986,9 +986,20 @@ public:
+     ClearRenderTargetView(static_cast<D3D11RenderTargetView *>(pRenderTargetView), ColorRGBA);
+   }
+ 
++  /* madeira [null-view-clear]: a clear of a null view does nothing, as ClearRenderTargetView above; it was read through.
++   * env.MADEIRA_DXMT_NULL_VIEW_CLEAR = 0: as before. */
++  static bool
++  NullViewClearSkip() {
++    static const bool on = env::getEnvVar("MADEIRA_DXMT_NULL_VIEW_CLEAR") != "0";
++    return on;
++  }
++
+   void
+   STDMETHODCALLTYPE
+   ClearUnorderedAccessViewUint(ID3D11UnorderedAccessView *pUnorderedAccessView, const UINT Values[4]) override {
++    if (!pUnorderedAccessView && NullViewClearSkip())
++      return;
++
+     std::lock_guard<mutex_t> lock(mutex);
+ 
+     ClearUnorderedAccessViewUint(static_cast<D3D11UnorderedAccessView *>(pUnorderedAccessView), Values);
+@@ -1059,6 +1070,9 @@ public:
+   void
+   STDMETHODCALLTYPE
+   ClearUnorderedAccessViewFloat(ID3D11UnorderedAccessView *pUnorderedAccessView, const FLOAT Values[4]) override {
++    if (!pUnorderedAccessView && NullViewClearSkip())
++      return;
++
+     std::lock_guard<mutex_t> lock(mutex);
+ 
+     ClearUnorderedAccessViewFloat(static_cast<D3D11UnorderedAccessView *>(pUnorderedAccessView), Values);
+@@ -1116,6 +1130,9 @@ public:
+   STDMETHODCALLTYPE
+   ClearDepthStencilView(ID3D11DepthStencilView *pDepthStencilView, UINT ClearFlags, FLOAT Depth, UINT8 Stencil)
+       override {
++    if (!pDepthStencilView && NullViewClearSkip())
++      return;
++
+     std::lock_guard<mutex_t> lock(mutex);
+ 
+     ClearDepthStencilView(static_cast<D3D11DepthStencilView*>(pDepthStencilView), ClearFlags, Depth, Stencil);

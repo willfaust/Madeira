@@ -1,0 +1,36 @@
+diff --git a/src/d3d11/d3d11_pipeline.hpp b/src/d3d11/d3d11_pipeline.hpp
+index 1a9c4f4..4a501e8 100644
+--- a/src/d3d11/d3d11_pipeline.hpp
++++ b/src/d3d11/d3d11_pipeline.hpp
+@@ -5,6 +5,7 @@
+ #include "d3d11_input_layout.hpp"
+ #include "d3d11_shader.hpp"
+ #include "d3d11_state_object.hpp"
++#include "util_env.hpp"
+ #include "util_hash.hpp"
+ 
+ struct MTL_GRAPHICS_PIPELINE_DESC {
+@@ -46,6 +47,15 @@ struct MTL_COMPILED_TESSELLATION_MESH_PIPELINE {
+   uint32_t ThreadsPerPatch;
+ };
+ 
++/* madeira [so-pipeline-key]: the vertex function of a stream-output pipeline is compiled for one declaration, so two
++ * declarations with the same vertex shader and input layout are two pipelines. env.MADEIRA_DXMT_SO_PIPELINE_KEY = 0: the
++ * first one made is used for all, as before. */
++inline bool
++MadeiraSOPipelineKey() {
++  static const bool on = dxmt::env::getEnvVar("MADEIRA_DXMT_SO_PIPELINE_KEY") != "0";
++  return on;
++}
++
+ namespace std {
+ template <> struct hash<MTL_GRAPHICS_PIPELINE_DESC> {
+   size_t operator()(const MTL_GRAPHICS_PIPELINE_DESC &v) const noexcept {
+@@ -126,6 +136,7 @@ template <> struct equal_to<MTL_GRAPHICS_PIPELINE_DESC> {
+            (x.DomainShader == y.DomainShader) && 
+            (x.GeometryShader == y.GeometryShader) &&
+            (x.InputLayout == y.InputLayout) &&
++           (x.SOLayout == y.SOLayout || !MadeiraSOPipelineKey()) &&
+            (x.DepthStencilFormat == y.DepthStencilFormat) &&
+            (x.TopologyClass == y.TopologyClass) &&
+            (x.RasterizationEnabled == y.RasterizationEnabled) &&

@@ -1,0 +1,144 @@
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index e4f23b53..cb6cf3b7 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -3166,6 +3166,13 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+     return 0;
+   }
+ 
++#ifdef FEX_IOS_HOST
++  if (!IosUnpublished)
++#endif
++  {
++    Thread->FrontendDecoder->TrapPagesBeforeDecoding(); // MADEIRA fex-early-trap
++  }
++
+   std::optional<ExecutableFileSectionInfo> Region = SyscallHandler->LookupExecutableFileSection(Thread, GuestRIP);
+   std::optional<DiskCache::CodeHitData> Hit;
+   std::optional<uint64_t> DiskCacheGuestCodeKey;
+@@ -3184,7 +3191,8 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+       auto LoadedCode = Thread->CPUBackend->LoadCachedCode(Hit->HostCode);
+       if (LoadedCode.BlockBegin) {
+         for (auto& CodePage : Hit->GuestPages) {
+-          if (Thread->LookupCache->AddBlockExecutableRange(Thread, Hit->EntryPointRIPs, CodePage, FEXCore::Utils::FEX_PAGE_SIZE)) {
++          if (Thread->LookupCache->AddBlockExecutableRange(Thread, Hit->EntryPointRIPs, CodePage, FEXCore::Utils::FEX_PAGE_SIZE) &&
++              !Thread->FrontendDecoder->TrappedBeforeDecoding(CodePage)) {
+             SyscallHandler->MarkGuestExecutableRange(Thread, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
+           }
+         }
+@@ -3325,7 +3333,8 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+     CodePages.reserve(BlockInfo->CodePages.size());
+     CodePages.insert(CodePages.end(), BlockInfo->CodePages.begin(), BlockInfo->CodePages.end());
+     for (auto CodePage : BlockInfo->CodePages) {
+-      if (Thread->LookupCache->AddBlockExecutableRange(Thread, BlockInfo->EntryPoints, CodePage, FEXCore::Utils::FEX_PAGE_SIZE)) {
++      if (Thread->LookupCache->AddBlockExecutableRange(Thread, BlockInfo->EntryPoints, CodePage, FEXCore::Utils::FEX_PAGE_SIZE) &&
++          !Thread->FrontendDecoder->TrappedBeforeDecoding(CodePage)) {
+         SyscallHandler->MarkGuestExecutableRange(Thread, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
+       }
+     }
+diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+index 771f3712..5ea3813a 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -1786,12 +1786,12 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
+ 
+       if (OpMinPage != CurrentCodePage) {
+         CurrentCodePage = OpMinPage;
+-        BlockInfo.CodePages.insert(CurrentCodePage);
++        AddCodePage(CurrentCodePage);
+       }
+ 
+       if (OpMaxPage != CurrentCodePage) {
+         CurrentCodePage = OpMaxPage;
+-        BlockInfo.CodePages.insert(CurrentCodePage);
++        AddCodePage(CurrentCodePage);
+       }
+ 
+       LastFieldReadSize = 0;
+@@ -1933,6 +1933,29 @@ void Decoder::DecodeLoop(const uint8_t* _InstStream, uint64_t GuestSizePause) {
+   }
+ }
+ 
++// MADEIRA fex-early-trap: the write trap was set after a block had been decoded and compiled. A write another thread made
++// in between raised no fault, so nothing threw the block away and the old code ran from then on. Set before the first
++// byte is read, the trap makes that writer wait for this compile and then drop its block.
++// Off: MADEIRA_FEX_EARLY_TRAP=0. Read once per process.
++void Decoder::TrapPagesBeforeDecoding() {
++  static const bool Enabled = [] {
++    const char* Env = getenv("MADEIRA_FEX_EARLY_TRAP");
++    return !(Env && Env[0] == '0' && Env[1] == '\0');
++  }();
++  if (Enabled) {
++    EarlyTrap = true;
++    AddCodePage(CurrentCodePage);
++  }
++}
++
++void Decoder::AddCodePage(uint64_t Page) {
++  BlockInfo.CodePages.insert(Page);
++  if (EarlyTrap && !EarlyTrapPages.contains(Page) && !Thread->LookupCache->PageHasCode(Page)) {
++    CTX->SyscallHandler->MarkGuestExecutableRange(Thread, Page, FEXCore::Utils::FEX_PAGE_SIZE);
++    EarlyTrapPages.insert(Page);
++  }
++}
++
+ bool Decoder::SetupDecodeInstructionsAtEntry(FEXCore::Core::InternalThreadState* Thread, uint64_t PC, uint64_t MaxInst) {
+   FEXCORE_PROFILE_SCOPED("DecodeInstructions");
+   BlockInfo.TotalInstructionCount = 0;
+@@ -1985,6 +2008,8 @@ bool Decoder::SetupDecodeInstructionsAtEntry(FEXCore::Core::InternalThreadState*
+   CurrentCodePage = PC & FEXCore::Utils::FEX_PAGE_MASK;
+ 
+   BlockInfo.CodePages = {CurrentCodePage};
++  EarlyTrap = false;
++  EarlyTrapPages.clear();
+ 
+   EntryBlock = true;
+   FinalInstruction = false;
+diff --git a/FEXCore/Source/Interface/Core/Frontend.h b/FEXCore/Source/Interface/Core/Frontend.h
+index 8ad3a06e..f3b03d89 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.h
++++ b/FEXCore/Source/Interface/Core/Frontend.h
+@@ -94,6 +94,13 @@ public:
+     ExecutableRangeBase = ExecutableRangeEnd = 0;
+   }
+ 
++  // MADEIRA fex-early-trap: from here on this compile sets the write trap of a page before it reads code from it.
++  // Only for a compile that is published and holds the code invalidation mutex.
++  void TrapPagesBeforeDecoding();
++  bool TrappedBeforeDecoding(uint64_t Page) const {
++    return EarlyTrapPages.contains(Page);
++  }
++
+ private:
+   // To pass any information from instruction prefixes
+   // down into the actual instruction handling machinery.
+@@ -231,6 +238,11 @@ private:
+   uint64_t NextBlockStartAddress {~0ULL};
+ 
+   DecodedBlockInformation BlockInfo;
++
++  // MADEIRA fex-early-trap
++  void AddCodePage(uint64_t Page);
++  bool EarlyTrap {};
++  fextl::set<uint64_t> EarlyTrapPages;
+   fextl::set<uint64_t> CurrentBlockTargets;
+   fextl::set<uint64_t> BlocksToDecode;
+   fextl::set<uint64_t> VisitedBlocks;
+diff --git a/FEXCore/Source/Interface/Core/LookupCache.h b/FEXCore/Source/Interface/Core/LookupCache.h
+index 50d84252..4946f576 100644
+--- a/FEXCore/Source/Interface/Core/LookupCache.h
++++ b/FEXCore/Source/Interface/Core/LookupCache.h
+@@ -378,6 +378,13 @@ public:
+     return Shared->AddBlockExecutableRange(Addresses, Start, Length, lk);
+   }
+ 
++  // MADEIRA fex-early-trap: whether a published block already covers this page, which then has its write trap
++  bool PageHasCode(uint64_t Page) {
++    auto lk = Shared->AcquireReadLock();
++    auto It = Shared->CodePages.find(Page >> 12);
++    return It != Shared->CodePages.end() && !It->second.empty();
++  }
++
+   // Adds to Guest -> Host code mapping
+   void AddBlockMapping(FEXCore::Core::InternalThreadState* Thread, uint64_t Address, std::span<const uint64_t> CodePages, void* HostCode) {
+     std::optional<FEXCore::SHMStats::AccumulationBlock<uint64_t>> LockTime(

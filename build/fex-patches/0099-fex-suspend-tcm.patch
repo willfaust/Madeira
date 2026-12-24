@@ -1,0 +1,63 @@
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index a42a08b6..abb7d2d5 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -376,6 +376,16 @@ std::optional<FEX::Windows::ImageTracker> ImageTracker;
+ // and the exception path takes this lock again on the same thread. A std::mutex waits for itself for ever; with
+ // MADEIRA_FEX_WOW_TCM_RECURSIVE=1 this one lets its owner in again. Unset: it behaves as the std::mutex it wraps. Zero-state (constinit).
+ static bool IosTcmRecursiveOn = false;
++// MADEIRA fex-suspend-tcm: with env.MADEIRA_SUSPEND_LOCK_SAFE = 1 the wineserver does not pause a thread that holds or queues for one of
++// FEX's locks, which it reads from a count in the thread's TEB (WritePriorityMutex.h, IosCountWriter; mach_ios.c, ios_suspend_probe).
++// ThreadCreationMutex was not counted, and a 32-bit thread holds it over a whole memory call: paused there, every other thread's
++// next memory call waits for ever. Same fault as FEX issue 6216, repaired upstream another way (74270a77e), which needs FEX's newer
++// suspend code. env.MADEIRA_FEX_SUSPEND_TCM = 1 turns the count on; unset or 0: off.
++static bool IosTcmCountOn = false;
++static void IosTcmCount(uintptr_t Teb, int64_t Delta) {
++  auto* Count = reinterpret_cast<volatile uint64_t*>(Teb + 0x16b8); // Instrumentation[0]
++  *Count = *Count + Delta;
++}
+ class RecursiveThreadCreationMutex {
+ public:
+   void lock() {
+@@ -384,7 +394,12 @@ public:
+       ++Depth;
+       return;
+     }
++    const uintptr_t Count = IosTcmCountOn ? Self : 0;
++    if (Count) {
++      IosTcmCount(Count, 1); // before the wait: a queued thread that is paused would be handed the lock
++    }
+     M.lock();
++    CountedTeb = Count;
+     Owner.store(Self, std::memory_order_relaxed);
+     Depth = 1;
+   }
+@@ -396,13 +411,19 @@ public:
+     }
+     Depth = 0;
+     Owner.store(0, std::memory_order_relaxed);
++    const uintptr_t Count = CountedTeb;
++    CountedTeb = 0;
+     M.unlock();
++    if (Count) {
++      IosTcmCount(Count, -1);
++    }
+   }
+ 
+ private:
+   std::mutex M;
+   std::atomic<uintptr_t> Owner {0};
+   uint32_t Depth {0};
++  uintptr_t CountedTeb {0}; // fex-suspend-tcm: the holder's TEB when it was counted, else 0
+ };
+ constinit RecursiveThreadCreationMutex ThreadCreationMutex;
+ // Map of TIDs to their FEX thread state, `ThreadCreationMutex` must be locked when accessing
+@@ -1298,6 +1319,8 @@ void BTCpuProcessInit() {
+   {
+     const char* E = getenv("MADEIRA_FEX_WOW_TCM_RECURSIVE"); // madeira [fex-wow-recursive-tcm]
+     IosTcmRecursiveOn = E && E[0] == '1';
++    const char* C = getenv("MADEIRA_FEX_SUSPEND_TCM"); // madeira [fex-suspend-tcm]
++    IosTcmCountOn = C && C[0] == '1';
+     const char* W = getenv("MADEIRA_FEX_IOSB_WOW"); // madeira [fex-iosb-wow]
+     MadeiraIosbWow = W && W[0] == '1';
+   }

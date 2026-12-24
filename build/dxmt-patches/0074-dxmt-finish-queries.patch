@@ -1,0 +1,18 @@
+diff --git a/src/d3d11/d3d11_context_def.cpp b/src/d3d11/d3d11_context_def.cpp
+index 74bce50..1113238 100644
+--- a/src/d3d11/d3d11_context_def.cpp
++++ b/src/d3d11/d3d11_context_def.cpp
+@@ -435,6 +435,13 @@ public:
+     ctx_state.current_cmdlist->promote_flush = promote_flush;
+     promote_flush = false;
+ 
++    // madeira [finish-queries]: End() takes the query out of the map, so the loop below went on from an entry that was gone.
++    // env.MADEIRA_DXMT_FINISH_QUERIES = 0: as before.
++    static const bool finish_queries = env::getEnvVar("MADEIRA_DXMT_FINISH_QUERIES") != "0";
++    while (finish_queries && !ctx_state.building_visibility_queries.empty()) {
++      Com<MTLD3D11OcclusionQuery> query = ctx_state.building_visibility_queries.begin()->second.first;
++      End(query.ptr());
++    }
+     for (const auto &[_, building_query] : ctx_state.building_visibility_queries) {
+       End(building_query.first.ptr());
+     }

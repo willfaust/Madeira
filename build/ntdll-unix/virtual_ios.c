@@ -2101,6 +2101,7 @@ static void ios_soft_report( const char *why )
 }
 
 static void ios_bigres_note( void *base, size_t size );   /* defined below */
+static int ios_place_quiet(void);   /* defined below */
 
 static int ios_safe_read64( uint64_t addr, uint64_t *out );
 static void ios_jumbo_census( void *hint, size_t size, void *result, unsigned st )
@@ -2108,6 +2109,7 @@ static void ios_jumbo_census( void *hint, size_t size, void *result, unsigned st
     /* ml131: report the 512MB-reservation census alongside every jumbo call —
      * the warmer-tick schedule fired only at cycle 1, before Steam had made any
      * of them, so the one number that matters never appeared. */
+    if (st && ios_place_quiet()) { ios_jumbo_fail++; ios_jumbo_seq++; return; }   /* [place-keep] */
     ios_bigres_report( st ? "jumbo fail" : "jumbo ok" );
     unsigned long long now = ios_now_ms();
     unsigned long long gap = ios_jumbo_last_ms ? now - ios_jumbo_last_ms : 0;
@@ -3401,6 +3403,18 @@ void ios_pool_child_boot_set( int on )
 
 /* The head limit a request may bump to: a child's ntdll stage gets the whole gap,
  * everything else stops `reserve` short of it. Never 0 (0 means "freelist only"). */
+/* env.MADEIRA_MEM_SMALL_REPAIRS = 0 turns off the repairs that ask for it (memory-small-repairs) */
+static int ios_mem_small_repairs(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_MEM_SMALL_REPAIRS" );
+        on = !(e && e[0] == '0' && !e[1]);
+    }
+    return on;
+}
+
 static size_t ios_pool_child_limit( size_t pool_limit )
 {
     size_t r;
@@ -4156,6 +4170,8 @@ static size_t ios_pool_low_image_range( size_t alloc_size )
             ios_pool_ledger[ios_pool_ledger_count].off = off;
             ios_pool_ledger[ios_pool_ledger_count].size = alloc_size;
             ios_pool_ledger[ios_pool_ledger_count].peb = peb;
+            /* the slot still held the tag of the record that was here before: a reload of that image took this range as its own */
+            ios_pool_ledger[ios_pool_ledger_count].tag = 0;
             ios_pool_ledger_count++;
             ios_pool_last_alloc_reused = 0;
         }
@@ -4942,6 +4958,10 @@ static int ios_pool_tail_for_head( size_t want, const char *who )
         tail_now = ios_jit_tail_reserved;
         if (ios_jit_hole_end <= ios_jit_hole_off && tail_now <= ios_jit_pool_size_global &&
             off == ios_jit_pool_size_global - tail_now && size <= tail_now &&
+            /* the bump cursor stops short of the child-boot reserve; if the request would still not fit there, the freelist
+             * below hands the same carve out whole */
+            (jit_pool_offset + want <= ios_pool_child_limit( ios_jit_pool_size_global - tail_now + size ) ||
+             !ios_mem_small_repairs()) &&
             __sync_bool_compare_and_swap( &ios_jit_tail_reserved, tail_now, tail_now - size ))
         {
             ios_tail_carves[best] = ios_tail_carves[--ios_tail_carve_n];   /* lowest carve of an unsplit pool */
@@ -5174,7 +5194,17 @@ static volatile int32_t ios_jit_next_slot = 0;  /* Next slot to allocate */
 int ios_jit_alloc_trampoline_slot(void)
 {
     int slot = __sync_fetch_and_add(&ios_jit_next_slot, 1);
-    if (slot >= IOS_JIT_MAX_SLOTS) return 0;  /* fallback to slot 0 */
+    if (slot >= IOS_JIT_MAX_SLOTS)
+    {
+        /* Slot 0 is the first thread's. A late thread that wrote its TEB there gave every thread that returned through
+         * slot 0 the TEB of the newest one, and x18 != 0 is not repaired. Without a slot the handlers set the pc only;
+         * x18 is then 0, as after any context switch, and is repaired on use.
+         * env.MADEIRA_TEB_SLOT_NONE = 0: slot 0, as before. */
+        const char *e = getenv( "MADEIRA_TEB_SLOT_NONE" );
+        if (slot == IOS_JIT_MAX_SLOTS)
+            dprintf( 2, "[teb-slot] thread %d of this session: all slots are used\n", slot + 1 );
+        return e && e[0] == '0' ? 0 : -1;
+    }
 
     /* Write trampoline code to this slot's RW view */
     if (ios_jit_rw_base_global)
@@ -6564,11 +6594,14 @@ static void ios_jit_anon_alias_release( const void *base, size_t size )
             struct ios_jit_anon_alias *e = &ios_jit_anon_aliases[slot[p]];
             uintptr_t delta = keep_lo[p] - old.user_va;
 
-            e->user_va_end = keep_hi[p];
+            /* the end last, as in ios_jit_anon_alias_add: with the end set and the start still 0, a lock-free reader took this
+             * entry for every address below the end */
             e->jit_rw_alias = old.jit_rw_alias + delta;
             e->jit_rx_alias = old.jit_rx_alias ? old.jit_rx_alias + delta : 0;
             __sync_synchronize();
             e->user_va = keep_lo[p];
+            __sync_synchronize();
+            e->user_va_end = keep_hi[p];
             ios_mono_alias_publish( keep_lo[p], e->jit_rw_alias, keep_hi[p] - keep_lo[p] );
         }
         ios_jit_anon_aliases[i].user_va_end = 0;
@@ -9605,6 +9638,49 @@ static inline void ios_af_set( int stage, int err, const void *addr, size_t size
 ULONG_PTR ios_fex_arena_base_unix = 0;
 ULONG_PTR ios_fex_arena_end_unix = 0;
 
+/* madeira [short-map-fex-arena] (env MADEIRA_SHORT_MAP_FEX_ARENA = 0 turns it off).
+ *
+ * On a 454 GB map the held 32-bit slot leaves room for a 512 to 1536 MB arena
+ * only (short-map-slot-arena). Nothing could use it: the PE side refused every
+ * arena under 1 GB, and the WoW64 emulator asks for [0x7c00000000, 0x7fffffffff],
+ * which is above this map's end. Both emulators then died with "NO BAND". */
+#define IOS_FEX_ARENA_MIN       0x40000000ull   /* the PE side's own minimum before this fix */
+#define IOS_FEX_ARENA_MIN_SHORT 0x20000000ull   /* the smallest size ios_short_map_arena_size gives */
+
+static int ios_short_map_fex_arena_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv( "MADEIRA_SHORT_MAP_FEX_ARENA" ); on = !(e && e[0] == '0'); }
+    return on;
+}
+
+/* short-map-fex-arena-pure-begin */
+/* 1 when [base, end) lies wholly below the WoW64 emulator's own band: that band
+ * is then unreachable or not ours, and the arena is the only host memory it can
+ * use. Never true on a 512 GB map, whose arena is inside [0x7c00000000, ..). */
+static int ios_fex_arena_is_short( unsigned long long base, unsigned long long end )
+{
+    return base && end > base && end <= 0x7c00000000ull;
+}
+
+static unsigned long long ios_fex_arena_min_size( int on, unsigned long long base, unsigned long long end )
+{
+    return on && ios_fex_arena_is_short( base, end ) ? IOS_FEX_ARENA_MIN_SHORT : IOS_FEX_ARENA_MIN;
+}
+/* short-map-fex-arena-pure-end */
+
+/* NtQueryInformationProcess( ProcessWineIosFexArena ), for the WoW64 emulator. */
+void ios_fex_arena_for_wow( ULONG_PTR *range )
+{
+    int on = ios_short_map_fex_arena_on() && ios_fex_arena_is_short( ios_fex_arena_base_unix, ios_fex_arena_end_unix );
+
+    range[0] = on ? ios_fex_arena_base_unix : 0;
+    range[1] = on ? ios_fex_arena_end_unix : 0;
+    dprintf( 2, "[short-map-fex-arena] rev=1 32-bit emulator asks for the arena: [0x%lx,0x%lx)%s\n",
+             (unsigned long)range[0], (unsigned long)range[1],
+             on ? " (MADEIRA_SHORT_MAP_FEX_ARENA=0 reverts)" : " none given" );
+}
+
 /* ml800: hand the arena to the PE side on request.
  *
  * This is the authoritative answer: these globals live in ntdll-unix, of which
@@ -9616,6 +9692,7 @@ NTSTATUS unixcall_ios_get_fex_arena( void *args )
     if (!p) return STATUS_INVALID_PARAMETER;
     p->base = (ULONG64)ios_fex_arena_base_unix;
     p->end  = (ULONG64)ios_fex_arena_end_unix;
+    p->min_size = ios_fex_arena_min_size( ios_short_map_fex_arena_on(), p->base, p->end );
     return STATUS_SUCCESS;
 }
 
@@ -10892,12 +10969,104 @@ static int ios_place_release_is_fresh( const void *start, size_t size )
     return 0;
 }
 
+/* [place-keep] env.MADEIRA_PLACE_PROOF_KEEP = 1 (off by default, for BeamNG.drive).
+ *
+ * BeamNG.drive's allocator is mimalloc 3.2. For every page it cannot take from
+ * an arena it first asks for a new one: 1 GB (2 GB after eight), the same plus
+ * 64 KB, then 128 MB twice. It keeps no memory of a refusal. Once the map is
+ * full each ask ended in the walk above, because the program frees something
+ * between two asks and any release voids the proof. iPad log 7ACAEBE4 (0.2.216):
+ * "[jumbo#6921] +323ms ... size=0x80000000 ... nrip=0x73f8268770" (mimalloc.dll)
+ * beside "NO GAP FITS ... 191966 regions ... walk 210 ms", 6888 refused asks,
+ * the main thread at 100% and "game presents +0" for the last 20 minutes.
+ *
+ * A release can only open a gap where it happened. So measure that gap and keep
+ * the proof, raised to it when it is the larger one. The proof then lives 8 s,
+ * not 2: a wrong refusal can only come from memory the system itself gave back. */
+#define IOS_PLACE_KEEP_NS (8000ull * 1000 * 1000)
+static int ios_place_keep_on( void )
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        /* 1: a release measures the gap it opened instead of voiding the proof that the map is full (off by default). */
+        const char *e = getenv( "MADEIRA_PLACE_PROOF_KEEP" );
+        on = e && e[0] == '1';
+        if (on) dprintf( 2, "[place-keep] on: a release no longer forgets that the address space is full\n" );
+    }
+    return on;
+}
+
+/* A refused ask writes about 20 lines; past 256 of them only every 256th does. */
+static int ios_place_quiet( void )
+{
+    return ios_place_proof_skips > 256 && ios_place_proof_skips % 256 && ios_place_keep_on();
+}
+
+/* An upper bound of the gap around [start, start + size) after its release, or
+ * ~0 when it was not found in a few steps. virtual_mutex held. */
+static unsigned long long ios_place_gap_around( mach_vm_address_t start, mach_vm_size_t size )
+{
+    mach_vm_address_t end = start + size, next, prev = 0;
+    mach_vm_size_t back;
+    int found = 0, steps = 0;
+
+    {
+        vm_region_submap_info_data_64_t info;
+        mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+        mach_vm_size_t rsize = 0;
+        natural_t depth = 0;
+
+        next = end;
+        if (mach_vm_region_recurse( mach_task_self(), &next, &rsize, &depth,
+                                    (vm_region_recurse_info_t)&info, &cnt ) != KERN_SUCCESS)
+            return ~0ull;
+        if (next < end) next = end;
+    }
+    /* The kernel only looks upward: step back until something is mapped below. */
+    for (back = 0x10000; !found && back < start && back <= (64ull << 30); back <<= 2)
+    {
+        mach_vm_address_t a = start - back;
+
+        while (a < start)
+        {
+            vm_region_submap_info_data_64_t info;
+            mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+            mach_vm_size_t rsize = 0;
+            natural_t depth = 0;
+
+            if (++steps > 256) return ~0ull;
+            if (mach_vm_region_recurse( mach_task_self(), &a, &rsize, &depth,
+                                        (vm_region_recurse_info_t)&info, &cnt ) != KERN_SUCCESS || a >= start)
+                break;
+            a += rsize;
+            prev = a < start ? a : start;
+            found = 1;
+        }
+    }
+    return found ? next - prev : ~0ull;
+}
+
+/* unmap_area released [start, start + size) and bumped the epoch from `before`:
+ * keep the proof when the gap this left is known. virtual_mutex held. */
+static void ios_place_keep_proof( const void *start, size_t size, unsigned long before )
+{
+    unsigned long long gap;
+
+    if (!ios_place_proof_ns || ios_place_proof_epoch != before || !ios_place_keep_on() ||
+        __atomic_load_n( &ios_va_release_epoch, __ATOMIC_RELAXED ) != before + 1 ||
+        ios_place_now_ns() - ios_place_proof_ns >= IOS_PLACE_KEEP_NS) return;
+    if ((gap = ios_place_gap_around( (uintptr_t)start, size )) == ~0ull) return;
+    if (gap > ios_place_proof_gap) ios_place_proof_gap = gap;
+    ios_place_proof_epoch = before + 1;
+}
+
 /* Does a walk that ended with no gap of `largest` or more still hold for `size`? */
 static int ios_place_proven_full( size_t size, uint64_t now )
 {
     return ios_place_proof_enabled() && ios_place_proof_ns &&
            (unsigned long long)size > ios_place_proof_gap &&
-           now - ios_place_proof_ns < IOS_PLACE_PROOF_NS &&
+           now - ios_place_proof_ns < (ios_place_keep_on() ? IOS_PLACE_KEEP_NS : IOS_PLACE_PROOF_NS) &&
            ios_place_proof_epoch == __atomic_load_n( &ios_va_release_epoch, __ATOMIC_RELAXED );
 }
 
@@ -10928,9 +11097,9 @@ static void *ios_ml1027_place( size_t size, int prot )
     if (ios_place_proven_full( size, t0 ))
     {
         unsigned long n = ++ios_place_proof_skips;
-        if (n <= 8 || !(n % 64))
+        if (n <= 8 || !(n % (ios_place_keep_on() ? 1024 : 64)))
             dprintf( 2, "[mmap-place] #%lu size=0x%lx refused without a walk: the walk %llu ms ago "
-                        "found no gap above %llu MB and nothing was released since "
+                        "found no gap above %llu MB and no release since opened a larger one "
                         "(MADEIRA_PLACE_PROOF=0 walks every time)\n",
                      n, (unsigned long)size, (unsigned long long)((t0 - ios_place_proof_ns) / 1000000),
                      ios_place_proof_gap >> 20 );
@@ -11385,6 +11554,9 @@ static void mmap_add_reserved_area( void *addr, SIZE_T size )
         area_end = (char *)area->base + area->size;
 
         if (area->base > end) break;
+        /* reserved-list-lock: a special area that begins where the new range ends comes after it in the list, or
+         * mmap_is_in_reserved_area stops at it and never sees the new range */
+        if (area->base == end && (area->fex_only || area->thin_only || area->fixed_only)) break;
         /* ml799: never merge a generic range into the FEX arena. Adjacency is
          * enough for the merge below to swallow it, and the type would vanish
          * with no diagnostic -- after which generic placement could allocate
@@ -11884,6 +12056,8 @@ int ios_exe_win_handoff_waits_on( void *peb )
  * default: in a GTA session it would move GTA5_Enhanced.exe to its
  * preferred base and SocialClubHelper.exe out of the window. */
 static __thread int ios_exe_win_resource_request;
+/* the window's occupant is such a view: no process owns it, so its end is never announced and nobody waits for it */
+static int ios_exe_win_img_resource;
 
 static int ios_fixed_base_guard(void)
 {
@@ -12090,6 +12264,7 @@ void ios_exe_win_commit_claim( void *base, size_t size, int mapped )
         ios_exe_win_img_size = size;
         ios_exe_win_img_peb  = NULL;             /* published by ios_exe_win_note_owner */
         ios_exe_win_img_dead = 0;
+        ios_exe_win_img_resource = ios_exe_win_resource_request && ios_mem_small_repairs();
         gen = ++ios_exe_win_generation;
         ios_exewin_st = IOS_EXEWIN_OWNED;
     }
@@ -12201,7 +12376,7 @@ static void ios_exe_win_wait_for_handoff( const struct pe_image_info *info )
         gen   = ios_exe_win_generation;
         pthread_mutex_unlock( &ios_exewin_lock );
 
-        busy = (st == IOS_EXEWIN_OWNED && owner != me) || st == IOS_EXEWIN_RETIRING ||
+        busy = (st == IOS_EXEWIN_OWNED && owner != me && (owner || !ios_exe_win_img_resource)) || st == IOS_EXEWIN_RETIRING ||
                st == IOS_EXEWIN_HELD_NOT_READY || st == IOS_EXEWIN_CLAIMING;
         if (!busy) break;
         if (owner) ios_exewin_waiter_owner = owner;
@@ -12490,6 +12665,23 @@ static struct ios_wow_window ios_wow_windows[IOS_WOW_MAX_WINDOWS];
 static unsigned ios_wow_window_count;
 static pthread_mutex_t ios_wow_mutex = PTHREAD_MUTEX_INITIALIZER;
 
+/* reserved-list-lock: every other user of reserved_areas holds virtual_mutex. A new window was added without it, and an
+ * addition that joins two areas frees one of them, possibly under a thread that walks the list for an allocation. Taken
+ * inside ios_wow_mutex, as everywhere; the mutex is recursive, so virtual_init may come here too. */
+static void ios_wow_add_reserved( void *addr, SIZE_T size )
+{
+    sigset_t sigset;
+
+    if (!ios_mem_small_repairs())   /* env.MADEIRA_MEM_SMALL_REPAIRS = 0: as before */
+    {
+        mmap_add_reserved_area( addr, size );
+        return;
+    }
+    server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+    mmap_add_reserved_area( addr, size );
+    server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+}
+
 /* Set once the session can have a 32-bit process; see the LAZY note above. */
 static int ios_wow_armed;
 
@@ -12526,7 +12718,9 @@ struct ios_wow_placeholder
     unsigned  adopted;       /* a pseudo-process has taken this slot over */
     unsigned  for_game;      /* held at session start for the game's folder (ios_wow_hold_for) */
 };
-static struct ios_wow_placeholder ios_wow_placeholders[IOS_WOW_MAX_PLACEHOLDERS];
+/* room for every window: a window that was not held in advance comes back here when its program ends. With 8 entries the ninth
+ * and tenth were forgotten while their 4 GB stayed mapped, so no later program could use them. */
+static struct ios_wow_placeholder ios_wow_placeholders[IOS_WOW_MAX_WINDOWS];
 static unsigned ios_wow_placeholder_count;
 
 /* MADEIRA_WOW_HOLD_FOR: the Windows folder (lower case, backslashes, trailing
@@ -13535,7 +13729,7 @@ static int ios_wow_window_try_separate_guard( ULONG_PTR base, ULONG_PTR guard )
         }
         return 0;
     }
-    mmap_add_reserved_area( (void *)base, IOS_WOW_WINDOW_SIZE + guard );
+    ios_wow_add_reserved( (void *)base, IOS_WOW_WINDOW_SIZE + guard );
     dprintf( 2, "[wow-window] B=%p: reserved 4GB + own guard page in separate mappings (+0x%llx)\n",
              (void *)base, (unsigned long long)guard );
     return 1;
@@ -13603,7 +13797,7 @@ static int ios_wow_window_try( ULONG_PTR base, unsigned *guard_owned )
             dprintf( 2, "[wow-window] B=%p REJECTED: the 4GB range is not free (%s)\n", (void *)base, what );
             return 0;
         }
-        mmap_add_reserved_area( (void *)base, IOS_WOW_WINDOW_SIZE );
+        ios_wow_add_reserved( (void *)base, IOS_WOW_WINDOW_SIZE );
         dprintf( 2, "[wow-window] B=%p: reserved exactly 4GB; the overrun guard is the window's top page "
                     "(MADEIRA_WOW_GUARD_INSIDE=0 reserves a page above it instead)\n", (void *)base );
         return 1;
@@ -13614,7 +13808,7 @@ static int ios_wow_window_try( ULONG_PTR base, unsigned *guard_owned )
         anon_mmap_tryfixed( (void *)base, IOS_WOW_WINDOW_SIZE + guard,
                             PROT_NONE, MAP_NORESERVE ) != MAP_FAILED)
     {
-        mmap_add_reserved_area( (void *)base, IOS_WOW_WINDOW_SIZE + guard );
+        ios_wow_add_reserved( (void *)base, IOS_WOW_WINDOW_SIZE + guard );
         *guard_owned = 1;
         dprintf( 2, "[wow-window] B=%p: reserved 4GB + own guard page (+0x%llx)\n",
                  (void *)base, (unsigned long long)guard );
@@ -13649,7 +13843,7 @@ static int ios_wow_window_try( ULONG_PTR base, unsigned *guard_owned )
                  (void *)base, what );
         return 0;
     }
-    mmap_add_reserved_area( (void *)base, IOS_WOW_WINDOW_SIZE );
+    ios_wow_add_reserved( (void *)base, IOS_WOW_WINDOW_SIZE );
     dprintf( 2, "[wow-window] B=%p: reserved exactly 4GB; guard BORROWED from the "
                 "pre-existing PROT_NONE region at %p\n",
              (void *)base, (void *)(base + IOS_WOW_WINDOW_SIZE) );
@@ -13758,7 +13952,7 @@ static ULONG_PTR ios_wow_carve_holdback_slots(void)
                  (void *)cand, strerror(errno) );
             continue;
         }
-        mmap_add_reserved_area( (void *)cand, IOS_WOW_WINDOW_SIZE );
+        ios_wow_add_reserved( (void *)cand, IOS_WOW_WINDOW_SIZE );
         ios_wow_placeholders[ios_wow_placeholder_count].base        = cand;
         ios_wow_placeholders[ios_wow_placeholder_count].guard_owned = 0;
         ios_wow_placeholders[ios_wow_placeholder_count].adopted     = 0;
@@ -13811,7 +14005,7 @@ static ULONG_PTR ios_wow_extend_holdback_tail( unsigned *guard_owned )
                  (void *)held_end, (unsigned long long)(end - held_end + guard), errno );
         return 0;
     }
-    mmap_add_reserved_area( (void *)base, IOS_WOW_WINDOW_SIZE );
+    ios_wow_add_reserved( (void *)base, IOS_WOW_WINDOW_SIZE );
     ph = &ios_wow_placeholders[ios_wow_placeholder_count++];
     ph->base = base;
     ph->guard_owned = 1;
@@ -14049,7 +14243,7 @@ static int ios_wow_short_map_hold_take( unsigned want )
                  (void *)base, strerror( errno ) );
         return 0;
     }
-    mmap_add_reserved_area( (void *)base, IOS_WOW_WINDOW_SIZE );
+    ios_wow_add_reserved( (void *)base, IOS_WOW_WINDOW_SIZE );
     ios_wow_placeholders[ios_wow_placeholder_count].base        = base;
     ios_wow_placeholders[ios_wow_placeholder_count].guard_owned = 0;   /* the guard is the window's top page */
     ios_wow_placeholders[ios_wow_placeholder_count].adopted     = 0;
@@ -14262,7 +14456,7 @@ static void ios_wow_reclaim_dead_windows(void)
                 /* no placeholder: keep the PROT_NONE reservation as one, so the
                  * slot is not handed back to the kernel (the teardown replaced
                  * it in place and it is still a Wine reserved area) */
-                if (ios_wow_placeholder_count < IOS_WOW_MAX_PLACEHOLDERS)
+                if (ios_wow_placeholder_count < IOS_WOW_MAX_WINDOWS)
                 {
                     ph = &ios_wow_placeholders[ios_wow_placeholder_count++];
                     ph->base = base;
@@ -16993,9 +17187,13 @@ static void unmap_area( void *start, size_t size )
 {
     struct reserved_area *area;
     void *end;
+    const void *rel_start = start;   /* [place-keep] */
+    size_t rel_size;
+    unsigned long rel_epoch = __atomic_load_n( &ios_va_release_epoch, __ATOMIC_RELAXED );
 
     assert( !((UINT_PTR)start & host_page_mask) );
     size = ROUND_SIZE( 0, size, host_page_mask );
+    rel_size = size;
     if (!ios_place_release_is_fresh( start, size )) ios_va_release_note();
 
     ios_jit_range_tripwire( "unmap_area", start, size, -1, __builtin_return_address(0) );
@@ -17020,6 +17218,7 @@ static void unmap_area( void *start, size_t size )
         if (area_end >= end)
         {
             anon_mmap_fixed( start, (char *)end - (char *)start, PROT_NONE, MAP_NORESERVE );
+            ios_place_keep_proof( rel_start, rel_size, rel_epoch );
             return;
         }
         anon_mmap_fixed( start, (char *)area_end - (char *)start, PROT_NONE, MAP_NORESERVE );
@@ -17027,6 +17226,7 @@ static void unmap_area( void *start, size_t size )
     }
     ios_pool_va_warn( "munmap", start, (char *)end - (char *)start );
     munmap( start, (char *)end - (char *)start );
+    ios_place_keep_proof( rel_start, rel_size, rel_epoch );
 }
 
 
@@ -20376,6 +20576,10 @@ static int ios_sc_brp_layout;      /* the arena was moved for it at boot */
 
 enum { IOS_SC2_NONE, IOS_SC2_E, IOS_SC2_L, IOS_SC2_J2, IOS_SC2_J2L, IOS_SC2_OILPAN, IOS_SC2_REFUSE,
        IOS_SC2_TRUSTED };   /* [sc2-trusted-hold]: past the boot loop's E..OILPAN, held by ios_sc2_trusted_boot_hold */
+/* sc2-pa32-second-pool: what the grant of an older Chromium's second 16 GB pool records as asked. 64 KB short of 16 GB,
+ * so that it is never taken for a metadata region (IOS_SC2_MD_ASK is 16 GB too, in the same slots). */
+#define IOS_SC2_PA32_HALF       0x400000000ULL
+#define IOS_SC2_PA32_SECOND_ASK 0x3ffff0000ULL
 /* grant kinds beyond the slots */
 enum { IOS_SC_K_V1 = 8, IOS_SC_K_CAGE, IOS_SC_K_OTHER };
 
@@ -22539,6 +22743,24 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
             (unix_prot & PROT_READ)  ? 'r' : '-',
             (unix_prot & PROT_WRITE) ? 'w' : '-',
             (unix_prot & PROT_EXEC)  ? 'x' : '-');
+    /* alias-keep-exec (env.MADEIRA_ALIAS_KEEP_EXEC = 1, default off): a page that belongs to a live JIT-pool
+     * alias stays read+execute when the program asks for PAGE_READWRITE, and its stores go to the pool through
+     * the store emulator. The branch below made the page private with VM_PROT_COPY the second time a program
+     * toggled it: what the kernel then wrote (ReadFile into the block) landed in the pool and the program read
+     * the old bytes. Every store into such a page now costs a fault, so it is only for games that need it. */
+    if ((unix_prot & PROT_WRITE) && !(unix_prot & PROT_EXEC))
+    {
+        extern int ios_jit_anon_alias_find_cover( void *, size_t, void **, void ** );
+        static int keep = -1;
+        if (keep < 0)
+        {
+            const char *e = getenv( "MADEIRA_ALIAS_KEEP_EXEC" );
+            keep = e && e[0] == '1' && !e[1];
+        }
+        if (keep && ios_jit_anon_alias_find_cover( base, size, NULL, NULL ) &&
+            !mprotect( base, size, PROT_READ | PROT_EXEC )) return 0;
+    }
+
     if ((unix_prot & PROT_WRITE) && !(unix_prot & PROT_EXEC))
     {
         /* ml391 (task #60): try WITHOUT VM_PROT_COPY first.  COPY forcibly
@@ -26570,8 +26792,9 @@ static NTSTATUS map_view_ex( struct file_view **view_ret, void *base, size_t siz
                 if (errno == ENOMEM && ios_sc2_meta_lend( view_size )) continue;   /* [sc2-meta-lend]: 4 GB more, ask again */
                 ios_af_set( 3, errno, NULL, view_size );
                 status = (errno == ENOMEM) ? STATUS_NO_MEMORY : STATUS_INVALID_PARAMETER;
-                ERR( "anon mmap error %s, size %p, unix_prot %#x\n",
-                     strerror(errno), (void *)view_size, unix_prot );
+                if (!ios_place_quiet())   /* [place-keep] */
+                    ERR( "anon mmap error %s, size %p, unix_prot %#x\n",
+                         strerror(errno), (void *)view_size, unix_prot );
                 return status;
             }
             TRACE( "got mem with anon mmap %p-%p\n", ptr, (char *)ptr + size );
@@ -28519,6 +28742,7 @@ static int ios_swap_late_note( char *base, size_t size )
  * a source page that is not readable (uncommitted inside a reservation extent,
  * or a guard page) is made readable for the copy. Without a copy buffer or a
  * fresh anonymous mapping the range stays file-backed instead of losing its data. */
+static int ios_swap_copy_back_remap( char *oa, size_t olen );   /* swap-release-remap, after the core */
 static void ios_swap_release_range( void *base, size_t size, int copy_back )
 {
     char *lo = (char *)base, *hi = (char *)base + size;
@@ -28544,19 +28768,23 @@ static void ios_swap_release_range( void *base, size_t size, int copy_back )
             size_t olen = ob - oa;
             if (copy_back)
             {
-                void *tmp = malloc( olen );
+                void *tmp = NULL;
                 char *pg;
-                if (!tmp)
+                int moved;
+
+                for (pg = oa; pg < ob; pg += host_page_mask + 1)
+                    if (!(get_unix_prot( get_host_page_vprot( pg ) ) & PROT_READ)) { mprotect( oa, olen, PROT_READ ); break; }
+                moved = ios_swap_copy_back_remap( oa, olen );
+                if (!moved && !(tmp = malloc( olen )))
                 {
                     static int said;
+                    mprotect_range( oa, olen, 0, 0 );
                     if (said++ < 8) dprintf( 2, "[swap] copy-back of %p+0x%zx: no buffer, range stays file-backed\n", oa, olen );
                     i++;
                     continue;
                 }
-                for (pg = oa; pg < ob; pg += host_page_mask + 1)
-                    if (!(get_unix_prot( get_host_page_vprot( pg ) ) & PROT_READ)) { mprotect( oa, olen, PROT_READ ); break; }
-                memcpy( tmp, oa, olen );
-                if (anon_mmap_fixed( oa, olen, PROT_READ | PROT_WRITE, 0 ) == MAP_FAILED)
+                if (!moved) memcpy( tmp, oa, olen );
+                if (!moved && anon_mmap_fixed( oa, olen, PROT_READ | PROT_WRITE, 0 ) == MAP_FAILED)
                 {
                     static int said;
                     if (said++ < 8) dprintf( 2, "[swap] copy-back of %p+0x%zx: anonymous map failed errno=%d, range stays file-backed\n", oa, olen, errno );
@@ -28565,7 +28793,7 @@ static void ios_swap_release_range( void *base, size_t size, int copy_back )
                     i++;
                     continue;
                 }
-                memcpy( oa, tmp, olen );
+                if (!moved) memcpy( oa, tmp, olen );
                 free( tmp );
                 mprotect_range( oa, olen, 0, 0 );
                 ios_swap_unbacks++;
@@ -28880,6 +29108,39 @@ static int ios_swap_image_map( char *va, size_t len, uint64_t off )
     return 1;
 }
 /* swap-tier core end */
+
+/* swap-release-remap: the copy back of ios_swap_release_range put fresh zero pages at the live address and
+ * filled them afterwards, so another thread of the game that read the block meanwhile got zeros. Fill the
+ * copy first, then swap it in with one kernel call. A store another thread makes between the copy and the
+ * swap is still lost, as before. env.MADEIRA_SWAP_RELEASE_REMAP = 0: the old way. 0 = the caller does it. */
+static int ios_swap_copy_back_remap( char *oa, size_t olen )
+{
+    static int on = -1;
+    vm_address_t dst = (vm_address_t)oa;
+    vm_prot_t cur, max;
+    kern_return_t kr;
+    void *tmp;
+
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_SWAP_RELEASE_REMAP" );
+        on = !(e && e[0] == '0' && !e[1]);
+    }
+    if (!on) return 0;
+    tmp = mmap( NULL, olen, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0 );
+    if (tmp == MAP_FAILED) return 0;
+    memcpy( tmp, oa, olen );
+    kr = vm_remap( mach_task_self(), &dst, olen, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
+                   mach_task_self(), (vm_address_t)tmp, FALSE, &cur, &max, VM_INHERIT_COPY );
+    munmap( tmp, olen );
+    if (kr != KERN_SUCCESS)
+    {
+        static int said;
+        if (said++ < 8) dprintf( 2, "[swap] copy-back of %p+0x%zx: remap refused kr=%d, zero pages first\n", oa, olen, kr );
+        return 0;
+    }
+    return 1;
+}
 
 /* swap-heat: env.MADEIRA_SWAP_HEAT = 1 (census) or 2 (census and
  * filter), opt-in. Horizon Forbidden West on build 531 (2026-10-14) paged in
@@ -29884,6 +30145,16 @@ static NTSTATUS remove_pages_from_view( struct file_view *view, char *base, size
 }
 
 
+/* The two frees below map over memory of a view that stays. As delete_view and decommit_pages do, they must drop the swap
+ * extents of the range: a program that frees with MEM_PRESERVE_PLACEHOLDER and commits again otherwise took a new piece
+ * of the swap file each round, until none was left. env.MADEIRA_SWAP_FREE_ALL = 0: as before. */
+static void ios_swap_release_freed( void *base, size_t size )
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv( "MADEIRA_SWAP_FREE_ALL" ); on = !(e && e[0] == '0'); }
+    if (on) ios_swap_release_range( base, size, 0 );
+}
+
 /***********************************************************************
  *           free_pages_preserve_placeholder
  *
@@ -29917,6 +30188,7 @@ static NTSTATUS free_pages_preserve_placeholder( struct file_view *view, char *b
     view->protect = VPROT_PLACEHOLDER | VPROT_FREE_PLACEHOLDER;
     set_page_vprot( view->base, view->size, 0 );
     ios_jit_anon_alias_release( view->base, ROUND_SIZE( 0, view->size, host_page_mask ) );
+    ios_swap_release_freed( view->base, ROUND_SIZE( 0, view->size, host_page_mask ) );
     anon_mmap_fixed( view->base, ROUND_SIZE( 0, view->size, host_page_mask ), PROT_NONE, 0 );
     return STATUS_SUCCESS;
 }
@@ -29969,6 +30241,8 @@ static NTSTATUS free_pages( struct file_view *view, char *base, size_t size )
         if (view->protect & VPROT_ARM64EC) clear_arm64ec_range( base, size );
         if (host_base < host_end)
             ios_jit_anon_alias_release( host_base, ROUND_SIZE( 0, host_end, host_page_mask ) - (UINT_PTR)host_base );
+        if (host_base < host_end)
+            ios_swap_release_freed( host_base, ROUND_SIZE( 0, host_end, host_page_mask ) - (UINT_PTR)host_base );
         if (host_base < host_end) unmap_area( host_base, host_end - host_base );
     }
     return status;
@@ -34800,6 +35074,13 @@ static SIZE_T ios_thread_stack_floor(void)
     return 8 * 1024 * 1024;
 }
 
+static int ios_wow_stack_asked(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv( "MADEIRA_WOW_STACK_ASKED" ); on = e && e[0] == '1'; }
+    return on;
+}
+
 /***********************************************************************
  *           virtual_alloc_thread_stack
  */
@@ -34837,7 +35118,9 @@ NTSTATUS virtual_alloc_thread_stack( INITIAL_TEB *stack, ULONG_PTR limit_low, UL
      * lazy, so untouched reserve pages never count against the 4096MB jetsam
      * footprint. If 8MB ALSO overflows, the [stack-ovf] three-window stack
      * fingerprint names the recursion cycle — chase that, not more size. */
-    if (guard_page && size < 8 * 1024 * 1024)
+    /* A 32-bit program: its native frames are on the separate 64-bit stack, and 8 MB per thread is a lot of its 2 GB (64
+     * threads: 512 MB). Off by default: env.MADEIRA_WOW_STACK_ASKED = 1 gives the 32-bit stack the size asked for. */
+    if (guard_page && size < 8 * 1024 * 1024 && !(limit_high && ios_wow_base() && ios_wow_stack_asked()))
     {
         /* madeira-bcd: MADEIRA_SMALL_STACK_EXES — see ios_thread_stack_floor */
         SIZE_T min_size = ios_thread_stack_floor();
@@ -35340,6 +35623,31 @@ struct thread_stack_info
     BOOL   is_wow;
 };
 
+/* The 32-bit TEB holds guest addresses (host address minus the base of the program's window), ptr is a host address.
+ * Compared as they were, the guard page of a 32-bit stack never belonged to a stack: the program got
+ * STATUS_GUARD_PAGE_VIOLATION instead of STATUS_STACK_OVERFLOW.
+ * env.MADEIRA_WOW_STACK_OVERFLOW = 0: as before. Also called on the Mach exception thread, see
+ * is_inside_thread_stack_teb. */
+static int ios_wow_stack_overflow_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv( "MADEIRA_WOW_STACK_OVERFLOW" ); on = !(e && e[0] == '0'); }
+    return on;
+}
+
+static BOOL ios_wow_thread_stack( WOW_TEB *wow_teb, void *ptr, struct thread_stack_info *stack )
+{
+    const struct ios_wow_window *w = ios_wow_stack_overflow_on() ? ios_wow_live_slot_for_addr( wow_teb ) : NULL;
+    ULONG_PTR base = w ? w->base : 0;
+
+    stack->start = (void *)(base + wow_teb->DeallocationStack);
+    stack->limit = (void *)(base + wow_teb->Tib.StackLimit);
+    stack->end   = (void *)(base + wow_teb->Tib.StackBase);
+    stack->guaranteed = max( wow_teb->GuaranteedStackBytes, max( page_size * (is_win64 ? 2 : 1), host_page_size ));
+    stack->is_wow = TRUE;
+    return ((char *)ptr > (char *)stack->start && (char *)ptr <= (char *)stack->end);
+}
+
 /***********************************************************************
  *           is_inside_thread_stack
  */
@@ -35358,12 +35666,7 @@ static BOOL is_inside_thread_stack( struct thread_data *data, void *ptr, struct 
     if ((char *)ptr > stack->start && (char *)ptr <= stack->end) return TRUE;
 
     if (!(wow_teb = get_wow_teb( teb ))) return FALSE;
-    stack->start = ULongToPtr( wow_teb->DeallocationStack );
-    stack->limit = ULongToPtr( wow_teb->Tib.StackLimit );
-    stack->end   = ULongToPtr( wow_teb->Tib.StackBase );
-    stack->guaranteed = max( wow_teb->GuaranteedStackBytes, min_guaranteed );
-    stack->is_wow = TRUE;
-    return ((char *)ptr > stack->start && (char *)ptr <= stack->end);
+    return ios_wow_thread_stack( wow_teb, ptr, stack );
 }
 
 
@@ -35791,13 +36094,16 @@ void *virtual_setup_exception( struct thread_data *data, void *stack_ptr, size_t
 static BOOL is_inside_thread_stack_teb( void *ptr, struct thread_stack_info *stack, TEB *teb )
 {
     size_t min_guaranteed = max( page_size * (is_win64 ? 2 : 1), host_page_size );
+    WOW_TEB *wow_teb;
 
     stack->start = teb->DeallocationStack;
     stack->limit = teb->Tib.StackLimit;
     stack->end   = teb->Tib.StackBase;
     stack->guaranteed = max( teb->GuaranteedStackBytes, min_guaranteed );
     stack->is_wow = FALSE;
-    return ((char *)ptr > stack->start && (char *)ptr <= stack->end);
+    if ((char *)ptr > stack->start && (char *)ptr <= stack->end) return TRUE;
+    if (!ios_wow_stack_overflow_on() || !(wow_teb = get_wow_teb( teb ))) return FALSE;
+    return ios_wow_thread_stack( wow_teb, ptr, stack );
 }
 
 static NTSTATUS grow_thread_stack_teb( char *page, struct thread_stack_info *stack_info, TEB *teb )
@@ -35818,7 +36124,8 @@ static NTSTATUS grow_thread_stack_teb( char *page, struct thread_stack_info *sta
         mprotect_range( page, stack_info->guaranteed, 0, 0 );
         ret = STATUS_STACK_OVERFLOW;
     }
-    teb->Tib.StackLimit = page;
+    if (stack_info->is_wow) get_wow_teb( teb )->Tib.StackLimit = PtrToUlong( page );
+    else teb->Tib.StackLimit = page;
     return ret;
 }
 
@@ -36999,7 +37306,7 @@ static int ios_thin_new_arena(void)
                  (unsigned long)(ios_thin_head >> 20), (unsigned long)(IOS_THIN_MAX_SIZE >> 20) );
         return 1;
     }
-    dprintf( 2, "[thin] no room for another arena (%u in use): reserving normally\n", ios_thin_arena_n );
+    if (!ios_place_quiet()) dprintf( 2, "[thin] no room for another arena (%u in use): reserving normally\n", ios_thin_arena_n );
     return 0;
 }
 
@@ -37812,7 +38119,7 @@ void ios_tls38_poll( const char *where )
  * match that shape, 7 of them in the game process. Kill switch:
  * MADEIRA_NO_LOW_ALLOC=1.
  */
-#define IOS_LOWALLOC_MAX   48   /* ml1100: was 16; images take slots too */
+#define IOS_LOWALLOC_MAX   256  /* was 48: Slay the Spire 2 (.NET) maps 76 such images and 28 were refused; ml1100: was 16 */
 #define IOS_LOWALLOC_BASE  0x30000000ull   /* fresh + reserved; clear of the */
 #define IOS_LOWALLOC_LIMIT 0x38000000ull   /* image windows, and < 2 GB      */
 #define IOS_LOWALLOC_GRAN  0x10000ull      /* Windows allocation granularity */
@@ -38300,6 +38607,26 @@ static void ios_lowalloc_note_qualifying_image( unsigned long long pref_base, in
     pthread_mutex_unlock( &ios_lowalloc_lock );
 }
 
+/* A pseudo-process has ended: its low names go with it. Nothing else retires those of DLLs that were still loaded, so they
+ * filled the table for every later program of the session. */
+void ios_lowalloc_release_owner( void *peb );
+void ios_lowalloc_release_owner( void *peb )
+{
+    int i;
+
+    if (!peb || !ios_mem_small_repairs()) return;
+    pthread_mutex_lock( &ios_lowalloc_lock );
+    for (i = 0; i < ios_lowalloc_count; i++)
+        if (ios_lowalloc[i].owner_peb == peb) ios_lowalloc[i].active = 0;
+    for (i = 0; i < ios_lowalloc_qual_count; i++)
+        if (ios_lowalloc_qual_peb[i] == peb)
+        {
+            ios_lowalloc_qual_peb[i] = ios_lowalloc_qual_peb[--ios_lowalloc_qual_count];
+            break;
+        }
+    pthread_mutex_unlock( &ios_lowalloc_lock );
+}
+
 static int ios_lowalloc_process_qualifies(void)
 {
     void *peb = ios_jit_current_peb();
@@ -38435,9 +38762,9 @@ static void ios_cef_big_grant_drop( void *base )
  * to hold again once a grant's own view at `base` is gone. */
 static int ios_sc_grant_release( void *base, SIZE_T *size, int *rehold, void **real )
 {
-    uint64_t b = (uint64_t)(ULONG_PTR)base, oil_view = 0;
+    uint64_t b = (uint64_t)(ULONG_PTR)base, oil_view = 0, second = 0, asked = 0;
     void *peb;
-    int i;
+    int i, second_kind = 0;
 
     *rehold = 0;
     if (!ios_sc_grant_n) return 0;
@@ -38467,13 +38794,31 @@ static int ios_sc_grant_release( void *base, SIZE_T *size, int *rehold, void **r
                 if (pass == 0 ? ios_sc_grants[i].view != b : (ios_sc_grants[i].report != b || ios_sc_grants[i].view == b))
                     continue;
                 *rehold = ios_sc_grants[i].kind;
+                asked = ios_sc_grants[i].asked;
                 if (pass == 1 && real) *real = (void *)(ULONG_PTR)ios_sc_grants[i].view;
                 if (ios_sc_grants[i].dead) ios_sc_grant_dead_n--;
                 ios_sc_grants[i] = ios_sc_grants[--ios_sc_grant_n];
                 break;
             }
+        /* sc2-pa32-second-pool: the second pool's own view goes with its 32 GB block */
+        if (asked == 2 * IOS_SC2_PA32_HALF)
+            for (i = 0; i < ios_sc_grant_n; i++)
+                if (ios_sc_grants[i].asked == IOS_SC2_PA32_SECOND_ASK && ios_sc_grants[i].view == b + IOS_SC2_PA32_HALF
+                    && ios_sc_grants[i].peb == peb && !ios_sc_grants[i].dead)
+                {
+                    second = ios_sc_grants[i].view;
+                    second_kind = ios_sc_grants[i].kind;
+                    ios_sc_grants[i] = ios_sc_grants[--ios_sc_grant_n];
+                    break;
+                }
     }
     pthread_mutex_unlock( &ios_sc_grant_lock );
+    if (second)
+    {
+        void *v = (void *)(ULONG_PTR)second;
+        SIZE_T s = 0;
+        if (!NtFreeVirtualMemory( NtCurrentProcess(), &v, &s, MEM_RELEASE )) ios_sc_rehold( second_kind );
+    }
     if (!oil_view) return 0;
     {
         void *v = (void *)(ULONG_PTR)oil_view;
@@ -38568,6 +38913,59 @@ static uint64_t ios_sc2_pa32_hint( uint64_t size, uint64_t hint, int on, int bot
     return hint ? hint : 0x800000000ULL;   /* 0 would read as "no hint" */
 }
 
+/* sc2-pa32-second-pool (Minecraft Dungeons II, 0.2.235 log): that 32 GB block is TWO 16 GB pools, and an older Chromium
+ * commits at the start of the second one straight away: "Dungeons-Win64-Shipping.exe commit 0x7c00000000+0x200000 is in
+ * chrome_elf.dll's PartitionAlloc pools's given-but-unreserved", c0000019, then its int3. Only the first pool's 4 GB were
+ * real. The slot 16 GB above each block (Oilpan's above chrome_elf.dll's, the metadata slot above libcef.dll's) is held,
+ * so nothing else can use it: make it the real start of the second pool. Only with env.MADEIRA_SC2_PA32_ALIGN16 = 1;
+ * env.MADEIRA_SC2_PA32_SECOND = 0 turns this part off. */
+static int ios_sc2_pa32_second_on(void)
+{
+    static int cached = -1;
+    if (cached < 0)
+    {
+        const char *e = getenv( "MADEIRA_SC2_PA32_SECOND" );
+        cached = ios_sc2_pa32_align16_on() && !(e && e[0] == '0' && !e[1]);
+    }
+    return cached;
+}
+
+/* The held slot that starts where the second pool of the 32 GB block in slot k does, or NONE. */
+static int ios_sc2_pa32_second_slot( int k, uint64_t size, unsigned held )
+{
+    int i;
+    if (size != 2 * IOS_SC2_PA32_HALF || (k != IOS_SC2_E && k != IOS_SC2_L)) return IOS_SC2_NONE;
+    for (i = IOS_SC2_E; i <= IOS_SC2_OILPAN; i++)
+        if ((held & (1u << i)) && ios_sc2_slots[i].base == ios_sc2_slots[k].base + IOS_SC2_PA32_HALF) return i;
+    return IOS_SC2_NONE;
+}
+
+/* Reserve it for the process that was just given slot k. A failure leaves the block as it was before this fix. */
+static void ios_sc2_pa32_second_pool( int k, uint64_t size, ULONG type, ULONG protect, void *peb )
+{
+    int k2 = ios_sc2_pa32_second_on() ? ios_sc2_pa32_second_slot( k, size, ios_sc2_held ) : IOS_SC2_NONE;
+    uint64_t base;
+    void *p;
+    SIZE_T s;
+    NTSTATUS st;
+
+    if (k2 == IOS_SC2_NONE) return;
+    base = ios_sc2_slots[k2].base;
+    p = (void *)(ULONG_PTR)base;
+    s = ios_sc2_slots[k2].size;
+    ios_sc2_unhold( k2 );
+    st = allocate_virtual_memory( &p, &s, type, protect, 0, 0, 0, 0 );
+    if (!st && (uint64_t)(ULONG_PTR)p == base) ios_sc_grant_add( base, base, s, IOS_SC2_PA32_SECOND_ASK, k2, peb );
+    else
+    {
+        if (!st) { SIZE_T fs = 0; NtFreeVirtualMemory( NtCurrentProcess(), &p, &fs, MEM_RELEASE ); st = STATUS_NO_MEMORY; }
+        ios_sc2_hold( k2 );
+    }
+    dprintf( 2, "[sc-cef] layout 2: second 16 GB pool of that block: [0x%llx,0x%llx) %s (st=0x%x, "
+                "env.MADEIRA_SC2_PA32_SECOND = 0 turns this off)\n", (unsigned long long)base,
+             (unsigned long long)(base + ios_sc2_slots[k2].size), st ? "could not be reserved" : "reserved", (unsigned)st );
+}
+
 /* Layout 2: serve a CEF host's (SocialClubHelper.exe or env.MADEIRA_CEF_PA_EXES) jumbo request from its slot. Returns 0
  * when the request is not one of the layout's (the generic path takes it), 1
  * with *st (and *pick / *sz on success) when it was decided here. */
@@ -38632,6 +39030,7 @@ static int ios_sc2_route( void *hint, SIZE_T size, ULONG type, ULONG protect, vo
     dprintf( 2, "[sc-cef] layout 2: %s for %s: 0x%llx (0x%lx asked), [0x%llx,0x%llx) reserved\n",
              ios_sc2_slots[k].what, ios_sc_host_name( hn, sizeof(hn) ), (unsigned long long)report, (unsigned long)size,
              (unsigned long long)base, (unsigned long long)(base + ios_sc2_slots[k].size) );
+    ios_sc2_pa32_second_pool( k, size, type, protect, peb );
     return 1;
 }
 
@@ -38712,6 +39111,7 @@ static int ios_sc2_commit_class( uint64_t a, uint64_t size, const struct ios_sc2
             return a + size > g[i].view + g[i].real - 0x20000000ULL ? IOS_SC2_C_NEAR : IOS_SC2_C_OK;
         }
         if (g[i].kind != IOS_SC2_J2 && g[i].kind != IOS_SC2_J2L) return IOS_SC2_C_OK;
+        if (g[i].asked == IOS_SC2_PA32_SECOND_ASK) return IOS_SC2_C_OK;   /* a second pool, not metadata */
         /* a metadata page: one 4 KB commit per new super page */
         in = rel & (IOS_SC2_SUPER_PAGE - 1);
         *off = rel - in;
@@ -39801,7 +40201,8 @@ NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR z
             if (st)
             {
                 static int probed;
-                dprintf(2, "[jumbo] kernel-pick reserve failed (0x%x) for size=0x%lx — top window is full\n",
+                if (!ios_place_quiet())   /* [place-keep] */
+                    dprintf(2, "[jumbo] kernel-pick reserve failed (0x%x) for size=0x%lx — top window is full\n",
                         (unsigned)st, (unsigned long)*size_ptr);
                 /* ml997: serve it from the boot holdback HERE. rdr65 proved this
                  * is the branch that runs -- it printed the line above and then
@@ -44150,6 +44551,9 @@ static int ios_query_first_blocked( char *lo, char *hi, char **bs, char **be )
         char *s = area->base, *e = s + area->size;
 
         if (e <= cur) continue;
+        /* the translator's arena: an allocation at an address in it is always refused (ios_arena_guard_refuses), so it is
+         * not free to the program */
+        if (area->fex_only && ios_arena_guard_enabled() && ios_mem_small_repairs()) continue;
         if (s >= hi) break;
         if (s > cur) { *bs = cur; *be = s; return 1; }
         cur = e;

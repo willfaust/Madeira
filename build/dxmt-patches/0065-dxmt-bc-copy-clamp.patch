@@ -1,0 +1,22 @@
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 8c9801d..ccc7faf 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -529,6 +529,17 @@ public:
+     SrcBox.bottom = std::min(SrcBox.bottom, Src.Height);
+     SrcBox.back = std::min(SrcBox.back, Src.Depth);
+ 
++    /* madeira [bc-copy-clamp]: Direct3D measures a block-compressed copy in whole 4x4 blocks, so a box may reach past the edge
++     * of a level that is not a multiple of 4 (a 4x4 block into the 2x2 or 1x1 level). Metal wants the texels that exist.
++     * env.MADEIRA_DXMT_BC_COPY_CLAMP = 0: such a copy is dropped, as before. */
++    static const bool bc_copy_clamp = env::getEnvVar("MADEIRA_DXMT_BC_COPY_CLAMP") != "0";
++    if (bc_copy_clamp && (DstFormat.Flag & MTL_DXGI_FORMAT_BC) && (SrcFormat.Flag & MTL_DXGI_FORMAT_BC)) {
++      if (DstX + SrcBox.right - SrcBox.left <= align(Dst.Width, 4u))
++        SrcBox.right = std::min(SrcBox.right, SrcBox.left + Dst.Width - DstX);
++      if (DstY + SrcBox.bottom - SrcBox.top <= align(Dst.Height, 4u))
++        SrcBox.bottom = std::min(SrcBox.bottom, SrcBox.top + Dst.Height - DstY);
++    }
++
+     if ((DstFormat.Flag & MTL_DXGI_FORMAT_BC) == (SrcFormat.Flag & MTL_DXGI_FORMAT_BC)) {
+       // Discard, if the copy overflow
+       if ((DstX + SrcBox.right - SrcBox.left) > Dst.Width)

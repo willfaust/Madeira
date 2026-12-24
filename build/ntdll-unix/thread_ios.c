@@ -3099,6 +3099,8 @@ NTSTATUS WINAPI NtAlertThread( HANDLE handle )
 extern int ios_thread_registry_count(void);
 extern uintptr_t ios_thread_registry_teb(int i);
 extern thread_t ios_thread_registry_mach(int i);
+extern int ios_terminate_busy_on(void);
+extern void ios_terminate_busy_thread( unsigned int tid );
 
 /* ml559 helpers for [xterm-where]: resolve a wine thread HANDLE to the Mach
  * thread we registered for it. The registry is keyed by mach_thread and stores
@@ -3109,10 +3111,9 @@ static BOOL ios_terminate_is_self( HANDLE handle )
     return handle == GetCurrentThread() || handle == 0;
 }
 
-static thread_t ios_mach_thread_for_handle( HANDLE handle )
+static DWORD ios_tid_for_handle( HANDLE handle )
 {
     DWORD tid = 0;
-    int i, count;
 
     SERVER_START_REQ( get_thread_info )
     {
@@ -3121,6 +3122,14 @@ static thread_t ios_mach_thread_for_handle( HANDLE handle )
         if (!wine_server_call( req )) tid = reply->tid;
     }
     SERVER_END_REQ;
+    return tid;
+}
+
+static thread_t ios_mach_thread_for_handle( HANDLE handle )
+{
+    DWORD tid = ios_tid_for_handle( handle );
+    int i, count;
+
     if (!tid) return 0;
 
     count = ios_thread_registry_count();
@@ -3213,6 +3222,12 @@ NTSTATUS WINAPI NtTerminateThread( HANDLE handle, LONG exit_code )
     {
         server_select( NULL, 0, SELECT_INTERRUPTIBLE, 0, NULL, NULL );
         exit_thread( exit_code );
+    }
+    /* [terminate-busy] signal_arm64_ios.c: a thread that never makes a system call ends too, as on Windows */
+    if (!ret && ios_terminate_busy_on())
+    {
+        DWORD tid = ios_tid_for_handle( handle );
+        if (tid) ios_terminate_busy_thread( tid );
     }
     return ret;
 }

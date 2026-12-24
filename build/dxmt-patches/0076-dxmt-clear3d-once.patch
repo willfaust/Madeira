@@ -1,0 +1,41 @@
+diff --git a/src/dxmt/dxmt_command_clear.hpp b/src/dxmt/dxmt_command_clear.hpp
+index 87e8174..388880e 100644
+--- a/src/dxmt/dxmt_command_clear.hpp
++++ b/src/dxmt/dxmt_command_clear.hpp
+@@ -21,9 +21,18 @@
+ #include "dxmt_command_constants.hpp"
+ #include "dxmt_command_context.hpp"
+ #include "dxmt_format.hpp"
++#include "util_env.hpp"
+ 
+ namespace dxmt {
+ 
++/* madeira [clear3d-once]: the 3D clear kernels write every depth slice from one thread, but were also dispatched
++ * once per slice, so a volume was cleared as many times as it is deep. On by default; 0: as before. */
++inline bool
++MadeiraClear3DOnce() {
++  static const bool on = env::getEnvVar("MADEIRA_DXMT_CLEAR3D_ONCE") != "0";
++  return on;
++}
++
+ template <typename Context> class ClearUAV {
+ public:
+   ClearUAV(WMT::Device device, Context &ctx) : device_(device), ctx_(ctx) {
+@@ -59,7 +68,7 @@ public:
+       break;
+     case WMTTextureType3D:
+       is_3d = true;
+-      dispatch_depth_ = texture->depth(view);
++      dispatch_depth_ = MadeiraClear3DOnce() ? 1 : texture->depth(view);
+       break;
+     case WMTTextureTypeCube:
+     case WMTTextureTypeCubeArray:
+@@ -105,7 +114,7 @@ public:
+       break;
+     case WMTTextureType3D:
+       is_3d = true;
+-      dispatch_depth_ = texture->depth(view);
++      dispatch_depth_ = MadeiraClear3DOnce() ? 1 : texture->depth(view);
+       break;
+     case WMTTextureTypeCube:
+     case WMTTextureTypeCubeArray:

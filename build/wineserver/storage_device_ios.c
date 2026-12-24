@@ -81,7 +81,8 @@ static const struct fd_ops storage_fd_ops =
 static void storage_device_dump( struct object *obj, int verbose )
 {
     struct storage_device *device = (struct storage_device *)obj;
-    fprintf( stderr, "Virtual prefix disk, %llu bytes\n", (unsigned long long)device->disk.bytes );
+    fprintf( stderr, "Virtual prefix %s, %llu bytes\n", device->disk.volume ? "volume" : "disk",
+             (unsigned long long)device->disk.bytes );
 }
 static void storage_file_dump( struct object *obj, int verbose )
 {
@@ -116,8 +117,8 @@ static struct object *storage_device_open( struct object *obj, unsigned int acce
      * ntdll then uses server_ioctl_file, like Wine's normal driver devices. */
     allow_fd_caching( file->fd );
     if (device->opens++ < 32)
-        fprintf( stderr, "[storage-device] v1 open #%u pid=%04x access=%#x options=%#x\n",
-                 device->opens, current ? current->process->id : 0, access, options );
+        fprintf( stderr, "[storage-device] v1 %sopen #%u pid=%04x access=%#x options=%#x\n",
+                 device->disk.volume ? "C: " : "", device->opens, current ? current->process->id : 0, access, options );
     return &file->obj;
 }
 static void storage_file_destroy( struct object *obj )
@@ -144,8 +145,8 @@ static void storage_ioctl( struct fd *fd, ioctl_code_t code, struct async *async
     status = madeira_disk_ioctl( &device->disk, code, get_req_data(), get_req_data_size(),
                                  out, out_size, &written );
     if (device->ioctls++ < 64)
-        fprintf( stderr, "[storage-device] v1 ioctl #%u pid=%04x code=%#x input=%u output=%u "
-                 "status=%#x bytes=%zu\n", device->ioctls, current ? current->process->id : 0,
+        fprintf( stderr, "[storage-device] v1 %sioctl #%u pid=%04x code=%#x input=%u output=%u "
+                 "status=%#x bytes=%zu\n", device->disk.volume ? "C: " : "", device->ioctls, current ? current->process->id : 0,
                  code, get_req_data_size(), get_reply_max_size(), status, written );
     if (status) set_error( status );
     else if (written) set_reply_data( out, written );
@@ -159,8 +160,46 @@ static void storage_name( const char *ascii, WCHAR *buffer, struct unicode_str *
     name->len = i * sizeof(WCHAR);
 }
 
+/* volume-c-device: server_ios.c (ios_create_drive_symlinks) publishes \??\C: as a link to
+ * \Device\HarddiskVolume3, as mountmgr does, but nothing created that device: opening \\.\C:
+ * ended in STATUS_OBJECT_PATH_NOT_FOUND. Overwatch opens it on its main thread 65-104 ms before
+ * it starts its watcher (0.2.201-0.2.205 logs, "L"\??\C:"" status=c000003a). Metadata only,
+ * like PhysicalDrive0: no read, no write. File paths (C:\...) never come here.
+ * env.MADEIRA_VOLUME_C_DEVICE = 1 turns it on; unset or 0: as before. */
+static int storage_volume_enabled(void)
+{
+    char optb[16];
+    const char *opt = madeira_cfg_get( "env.MADEIRA_VOLUME_C_DEVICE", optb, sizeof(optb) ) ? optb
+                      : getenv( "MADEIRA_VOLUME_C_DEVICE" );
+    return opt && !strcmp( opt, "1" );
+}
+static void storage_volume_init( uint64_t bytes )
+{
+    struct storage_device *device;
+    struct unicode_str name;
+    WCHAR nameW[48];
+
+    storage_name( "\\Device\\HarddiskVolume3", nameW, &name );   /* 'c' - 'a' + 1, as in server_ios.c */
+    {
+        struct object_params params = { .ops = &storage_device_ops, .name = name,
+                                        .attr = OBJ_PERMANENT | OBJ_CASE_INSENSITIVE };
+        device = create_named_object( &params );
+    }
+    if (!device)
+    {
+        fprintf( stderr, "[storage-device] volume-c-device-1 cannot create HarddiskVolume3: %#x\n", get_error() );
+        return;
+    }
+    device->disk.bytes = bytes;
+    device->disk.volume = device->disk.flash = 1;
+    device->opens = device->ioctls = 0;
+    fprintf( stderr, "[storage-device] volume-c-device-1 C: volume ready, metadata only\n" );
+    release_object( device );
+}
+
 void madeira_storage_device_init( void )
 {
+    const int volume = storage_volume_enabled();
     struct storage_device *device;
     struct unicode_str name;
     struct object *link;
@@ -188,6 +227,8 @@ void madeira_storage_device_init( void )
         return;
     }
     device->disk.bytes = bytes;
+    device->disk.volume = 0;
+    device->disk.flash = volume;
     device->opens = device->ioctls = 0;
     storage_name( "\\??\\PhysicalDrive0", nameW, &name );
     link = create_obj_symlink( NULL, name, OBJ_PERMANENT | OBJ_CASE_INSENSITIVE, &device->obj, NULL );
@@ -196,4 +237,5 @@ void madeira_storage_device_init( void )
     fprintf( stderr, "[storage-device] v1 prefix disk bytes=%llu bus=virtual serial=unavailable "
              "metadata-only PhysicalDrive0=%s\n", (unsigned long long)bytes, link ? "ready" : "failed" );
     release_object( device );
+    if (volume) storage_volume_init( bytes );
 }

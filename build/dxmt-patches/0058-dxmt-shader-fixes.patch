@@ -1,0 +1,404 @@
+diff --git a/src/airconv/dxbc_converter_cfg.cpp b/src/airconv/dxbc_converter_cfg.cpp
+index 360e325..1a09857 100644
+--- a/src/airconv/dxbc_converter_cfg.cpp
++++ b/src/airconv/dxbc_converter_cfg.cpp
+@@ -315,9 +315,11 @@ read_control_flow(
+       auto if_true = fresh_bb("if_true");
+       auto after_callc = fresh_bb("after_callc");
+       bb_current->target = BasicBlockConditionalBranch{readCondition(Inst, 0, phase), if_true, after_callc};
+-      call_targets.push_back({bb_current, &std::get<BasicBlockCall>(bb_current->target)});
+       auto func_id = Inst.m_Operands[1].m_Index[0].m_RegIndex;
+       if_true->target = BasicBlockCall{func_id, after_callc};
++      /* madeira [shader-fixes]: the call is if_true's; bb_current ends in the branch, and asking it for a call threw
++       * std::bad_variant_access, which ended the game. */
++      call_targets.push_back({if_true, &std::get<BasicBlockCall>(if_true->target)});
+       bb_current = after_callc;
+       break;
+     }
+diff --git a/src/airconv/dxbc_instructions.cpp b/src/airconv/dxbc_instructions.cpp
+index 35543bc..b461b2f 100644
+--- a/src/airconv/dxbc_instructions.cpp
++++ b/src/airconv/dxbc_instructions.cpp
+@@ -188,10 +188,11 @@ auto readSrcOperandSwizzle(const microsoft::D3D10ShaderBinary::COperandBase &O
+       .w = (uint8_t)O.m_ComponentName,
+     };
+   }
+-  case D3D10_SB_OPERAND_4_COMPONENT_MASK_MODE: {
++  default: {
++    /* madeira [shader-fixes]: a source operand with a mask (ENB for Skyrim SE has them) fell off the end of this function,
++     * which is undefined behaviour. As upstream DXMT 4cab557 (pull request 272). Not switched: there was no result to keep. */
+     DXASSERT_DXBC(false && "can not read swizzle from mask");
+-    // DXASSERT_DXBC(O.m_WriteMask >> 4 == 0b1111);
+-    // return swizzle_identity;
++    return swizzle_identity;
+   }
+   }
+ }
+diff --git a/src/airconv/dxbc_signature.cpp b/src/airconv/dxbc_signature.cpp
+index 5ed4162..7b315dd 100644
+--- a/src/airconv/dxbc_signature.cpp
++++ b/src/airconv/dxbc_signature.cpp
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include "dxbc_converter.hpp"
++#include "madeira_shader_fixes.hpp"
+ #include <cstdio>
+ #include <cstdlib>
+ #include <format>
+@@ -183,6 +184,11 @@ void handle_signature_vs(
+     unsigned reg = Inst.m_Operands[0].m_Index[0].m_RegIndex;
+     auto mask = Inst.m_Operands[0].m_WriteMask >> 4;
+     auto siv = Inst.m_OutputDeclSIV.Name;
++    /* madeira [shader-fixes]: two of these can share a register (o1.xy and o1.zw), so the name goes by the semantic's index, as
++     * upstream DXMT 60a9acb; by register, both were called the same and Metal refused the function. */
++    auto clip_index = madeira_shader_fixes()
++                        ? findOutputElement([=](Signature sig) { return sig.reg() == reg && (sig.mask() & mask) != 0; }).semanticIndex()
++                        : reg;
+     switch (siv) {
+     case D3D10_SB_NAME_CLIP_DISTANCE: {
+       for (unsigned i = 0; i < 4; i++) {
+@@ -193,7 +199,7 @@ void handle_signature_vs(
+         }
+       }
+       uint32_t assigned_index = func_signature.DefineOutput(OutputVertex{
+-        .user = std::format("SV_ClipDistance{}", reg),
++        .user = std::format("SV_ClipDistance{}", clip_index),
+         .type = msl_float4,
+       });
+       signature_handlers.push_back([=](SignatureContext &ctx) {
+@@ -215,7 +221,7 @@ void handle_signature_vs(
+         }
+       }
+       uint32_t assigned_index = func_signature.DefineOutput(OutputVertex{
+-        .user = std::format("SV_CullDistance{}", reg),
++        .user = std::format("SV_CullDistance{}", clip_index),
+         .type = msl_float4,
+       });
+       signature_handlers.push_back([=](SignatureContext &ctx) {
+@@ -380,6 +386,11 @@ void handle_signature_ps(
+     unsigned reg = Inst.m_Operands[0].m_Index[0].m_RegIndex;
+     auto mask = Inst.m_Operands[0].m_WriteMask >> 4;
+     auto siv = Inst.m_InputPSDeclSIV.Name;
++    /* madeira [shader-fixes]: two of these can share a register (o1.xy and o1.zw), so the name goes by the semantic's index, as
++     * upstream DXMT 60a9acb; by register, both were called the same and Metal refused the function. */
++    auto clip_index = madeira_shader_fixes()
++                        ? findInputElement([=](Signature sig) { return sig.reg() == reg && (sig.mask() & mask) != 0; }).semanticIndex()
++                        : reg;
+     auto interpolation =
+       to_air_interpolation(Inst.m_InputPSDeclSIV.InterpolationMode);
+     uint32_t assigned_index;
+@@ -406,7 +417,7 @@ void handle_signature_ps(
+       break;
+     case D3D10_SB_NAME_CLIP_DISTANCE:
+       assigned_index = func_signature.DefineInput(InputFragmentStageIn{
+-        .user = std::format("SV_ClipDistance{}", reg),
++        .user = std::format("SV_ClipDistance{}", clip_index),
+         .type = msl_float4,
+         .interpolation = interpolation,
+         .pull_mode = false
+@@ -414,7 +425,7 @@ void handle_signature_ps(
+       break;
+     case D3D10_SB_NAME_CULL_DISTANCE:
+       assigned_index = func_signature.DefineInput(InputFragmentStageIn{
+-        .user = std::format("SV_CullDistance{}", reg),
++        .user = std::format("SV_CullDistance{}", clip_index),
+         .type = msl_float4,
+         .interpolation = interpolation,
+         .pull_mode = false
+@@ -945,6 +956,11 @@ void handle_signature_ds(
+     unsigned reg = Inst.m_Operands[0].m_Index[0].m_RegIndex;
+     auto mask = Inst.m_Operands[0].m_WriteMask >> 4;
+     auto siv = Inst.m_OutputDeclSIV.Name;
++    /* madeira [shader-fixes]: two of these can share a register (o1.xy and o1.zw), so the name goes by the semantic's index, as
++     * upstream DXMT 60a9acb; by register, both were called the same and Metal refused the function. */
++    auto clip_index = madeira_shader_fixes()
++                        ? findOutputElement([=](Signature sig) { return sig.reg() == reg && (sig.mask() & mask) != 0; }).semanticIndex()
++                        : reg;
+     switch (siv) {
+     case D3D10_SB_NAME_CLIP_DISTANCE: {
+       for (unsigned i = 0; i < 4; i++) {
+@@ -956,7 +972,7 @@ void handle_signature_ds(
+       }
+       auto const mesh_vertex_data_index = num_mesh_vertex_data++;
+       func_signature.DefineMeshVertexOutput(OutputMeshData{
+-        .user = std::format("SV_ClipDistance{}", reg),
++        .user = std::format("SV_ClipDistance{}", clip_index),
+         .type = msl_float4,
+         .index = mesh_vertex_data_index
+       });
+@@ -976,7 +992,7 @@ void handle_signature_ds(
+       }
+       auto const mesh_vertex_data_index = num_mesh_vertex_data++;
+       func_signature.DefineMeshVertexOutput(OutputMeshData{
+-        .user = std::format("SV_CullDistance{}", reg),
++        .user = std::format("SV_CullDistance{}", clip_index),
+         .type = msl_float4,
+         .index = mesh_vertex_data_index
+       });
+@@ -1216,6 +1232,11 @@ handle_signature_gs(
+     unsigned reg = Inst.m_Operands[0].m_Index[0].m_RegIndex;
+     auto mask = Inst.m_Operands[0].m_WriteMask >> 4;
+     auto siv = Inst.m_OutputDeclSIV.Name;
++    /* madeira [shader-fixes]: two of these can share a register (o1.xy and o1.zw), so the name goes by the semantic's index, as
++     * upstream DXMT 60a9acb; by register, both were called the same and Metal refused the function. */
++    auto clip_index = madeira_shader_fixes()
++                        ? findOutputElement([=](Signature sig) { return sig.reg() == reg && (sig.mask() & mask) != 0; }).semanticIndex()
++                        : reg;
+     switch (siv) {
+     case D3D10_SB_NAME_CLIP_DISTANCE: {
+       for (unsigned i = 0; i < 4; i++) {
+@@ -1225,7 +1246,7 @@ handle_signature_gs(
+       }
+       auto const mesh_vertex_data_index = num_mesh_vertex_data++;
+       func_signature.DefineMeshVertexOutput(OutputMeshData{
+-        .user = std::format("SV_ClipDistance{}", reg),
++        .user = std::format("SV_ClipDistance{}", clip_index),
+         .type = msl_float4,
+         .index = mesh_vertex_data_index
+       });
+@@ -1243,7 +1264,7 @@ handle_signature_gs(
+       }
+       auto const mesh_vertex_data_index = num_mesh_vertex_data++;
+       func_signature.DefineMeshVertexOutput(OutputMeshData{
+-        .user = std::format("SV_CullDistance{}", reg),
++        .user = std::format("SV_CullDistance{}", clip_index),
+         .type = msl_float4,
+         .index = mesh_vertex_data_index
+       });
+diff --git a/src/airconv/madeira_shader_fixes.hpp b/src/airconv/madeira_shader_fixes.hpp
+new file mode 100644
+index 0000000..ad4825d
+--- /dev/null
++++ b/src/airconv/madeira_shader_fixes.hpp
+@@ -0,0 +1,18 @@
++#pragma once
++#include <cstdlib>
++
++namespace dxmt {
++
++/* madeira [shader-fixes]: repairs in the Direct3D 10/11 shader translator that change the shaders it makes.
++ * MADEIRA_DXMT_SHADER_FIXES=0 turns them off. dxmt_shader_cache.cpp (Direct3D 11) and madeira_ir_unix.mm (Direct3D 12 with DXBC
++ * shaders) keep the two kinds of shader apart. Each place that asks says what it repairs. */
++inline bool
++madeira_shader_fixes() {
++  static const bool on = [] {
++    const char *value = std::getenv("MADEIRA_DXMT_SHADER_FIXES");
++    return !(value && value[0] == '0' && !value[1]);
++  }();
++  return on;
++}
++
++} // namespace dxmt
+diff --git a/src/airconv/nt/dxbc_converter_base.cpp b/src/airconv/nt/dxbc_converter_base.cpp
+index 9d97983..7b9f860 100644
+--- a/src/airconv/nt/dxbc_converter_base.cpp
++++ b/src/airconv/nt/dxbc_converter_base.cpp
+@@ -687,6 +687,22 @@ Converter::StoreOperandHull(const DstOperandIndexableOutput &DstOp, llvm::Value
+ 
+   auto Handle = res.output.ptr_int4;
+   auto TyHandle = GetArrayType(Handle);
++  /* madeira [shader-fixes]: the output is an array of control points, each an array of registers, as the plain store above has it.
++   * One flat index named another control point (or none), and the whole control point's type was stored through. */
++  if (madeira_shader_fixes()) {
++    auto RegId = LoadOperandIndex(DstOp.regindex);
++    if ((DstOp._.mask & kMaskAll) == kMaskAll) {
++      auto Ptr = ir.CreateInBoundsGEP(TyHandle, Handle, {ir.getInt32(0), res.thread_id_in_patch, RegId});
++      ir.CreateStore(VectorSplat(4, ValueInt), Ptr);
++      return;
++    }
++    for (auto [DstComp, SrcComp] : EnumerateComponents(DstOp._.mask)) {
++      auto Ptr =
++          ir.CreateInBoundsGEP(TyHandle, Handle, {ir.getInt32(0), res.thread_id_in_patch, RegId, ir.getInt32(DstComp)});
++      ir.CreateStore(ExtractElement(ValueInt, SrcComp), Ptr);
++    }
++    return;
++  }
+   auto Index = ir.CreateAdd(
+       ir.CreateMul(res.thread_id_in_patch, ir.getInt32(res.output_element_count)), LoadOperandIndex(DstOp.regindex)
+   );
+@@ -1280,6 +1296,22 @@ Converter::operator()(const InstIntegerBinaryOpWithTwoDst &bin) {
+     break;
+   }
+   case IntegerBinaryOpWithTwoDst::UDiv:
++    /* madeira [shader-fixes]: D3D defines x / 0 and x % 0 as all ones. LLVM calls the division itself undefined and drops the
++     * check that follows it, so divide by something else there. */
++    if (madeira_shader_fixes()) {
++      auto DivideOrOnes = [&](llvm::Value *Num, llvm::Value *Den, bool Rem) {
++        auto Zero = ir.CreateIsNull(Den);
++        auto Safe = ir.CreateSelect(Zero, ConstantInt::get(Den->getType(), 1), Den);
++        return ir.CreateSelect(
++            Zero, ConstantInt::getAllOnesValue(Den->getType()), Rem ? ir.CreateURem(Num, Safe) : ir.CreateUDiv(Num, Safe)
++        );
++      };
++      if (!IsNull(bin.dst_hi))
++        StoreOperand(bin.dst_hi, DivideOrOnes(Src0Hi, Src1Hi, false));
++      if (!IsNull(bin.dst_low))
++        StoreOperand(bin.dst_low, DivideOrOnes(Src0Lo, Src1Lo, true));
++      break;
++    }
+     if (!IsNull(bin.dst_hi))
+       StoreOperand(
+           bin.dst_hi,
+@@ -1570,10 +1602,15 @@ Converter::operator()(const InstStoreUAVTyped &store) {
+     return;
+   llvm::Value *Address = nullptr;
+   llvm::Value *ArrayIndex = nullptr;
++  llvm::Value *OOB = nullptr;
+ 
+   switch (Tex->Logical) {
+   case Texture::texture_buffer:
+     Address = LoadOperand(store.src_address, kMaskComponentX);
++    /* madeira [shader-fixes]: a store past the end of the view is dropped, as loads past it read 0 (upstream DXMT a49a0c8);
++     * it wrote into whatever follows the view in its buffer. */
++    if (madeira_shader_fixes())
++      OOB = ir.CreateICmpUGE(Address, DecodeTextureBufferElement(Tex->Metadata));
+     Address = ir.CreateAdd(Address, DecodeTextureBufferOffset(Tex->Metadata));
+     break;
+   case Texture::texture1d:
+@@ -1601,6 +1638,9 @@ Converter::operator()(const InstStoreUAVTyped &store) {
+ 
+   auto Value = LoadOperand(store.src, kMaskAll);
+ 
++  if (OOB)
++    Address = ir.CreateSelect(OOB, llvm::ConstantInt::getAllOnesValue(Address->getType()), Address);
++
+   llvm::Value *NoLOD = nullptr;
+   llvm::Value *InBounds = TextureAccessInBounds(air, ir, *Tex, Address, ArrayIndex, NoLOD);
+   llvm::BasicBlock *Done = nullptr;
+@@ -2480,6 +2520,31 @@ Converter::LoadAtomicOpAddress(const AtomicBufferResourceHandle &Handle, const S
+   return ir.CreateLShr(Address1D, 2);
+ }
+ 
++/* madeira [shader-fixes]: an atomic on a raw or structured UAV outside the view does nothing and returns 0 in D3D. It had no check,
++ * unlike the loads and stores of the same views, and changed memory of other resources in the buffer (or beyond it). */
++llvm::Value *
++Converter::AtomicInBounds(
++    const AtomicBufferResourceHandle &Handle, llvm::Value *Index, const std::function<llvm::Value *()> &Atomic
++) {
++  if (!Handle.Metadata || !madeira_shader_fixes())
++    return Atomic();
++  auto Fn = ir.GetInsertBlock()->getParent();
++  auto Entry = ir.GetInsertBlock();
++  auto InBounds = llvm::BasicBlock::Create(air.getContext(), "atomic_in_bounds", Fn);
++  auto Done = llvm::BasicBlock::Create(air.getContext(), "atomic_done", Fn);
++  ir.CreateCondBr(
++      ir.CreateICmpULT(Index, ir.CreateLShr(DecodeRawBufferByteLength(Handle.Metadata), 2)), InBounds, Done
++  );
++  ir.SetInsertPoint(InBounds);
++  auto Value = Atomic();
++  ir.CreateBr(Done);
++  ir.SetInsertPoint(Done);
++  auto Result = ir.CreatePHI(Value->getType(), 2);
++  Result->addIncoming(llvm::Constant::getNullValue(Value->getType()), Entry);
++  Result->addIncoming(Value, InBounds);
++  return Result;
++}
++
+ void
+ Converter::operator()(const InstAtomicBinOp &atomic) {
+   using namespace llvm;
+@@ -2522,7 +2587,10 @@ Converter::operator()(const InstAtomicBinOp &atomic) {
+   if (Buf) {
+     auto IntPtrOffset = LoadAtomicOpAddress(Buf.getValue(), atomic.dst_address);
+     auto Ptr = ir.CreateGEP(ir.getInt32Ty(), Buf->Pointer, {IntPtrOffset});
+-    auto Value = air.CreateAtomicRMW(Op, Ptr, LoadOperand(atomic.src, kMaskComponentX));
++    auto Src = LoadOperand(atomic.src, kMaskComponentX);
++    auto Value = AtomicInBounds(Buf.getValue(), IntPtrOffset, [&]() -> llvm::Value * {
++      return air.CreateAtomicRMW(Op, Ptr, Src);
++    });
+     StoreOperand(atomic.dst_original, Value);
+     return;
+   }
+@@ -2581,11 +2649,14 @@ Converter::operator()(const InstAtomicImmCmpExchange &atomic) {
+   if (Buf) {
+     auto IntPtrOffset = LoadAtomicOpAddress(Buf.getValue(), atomic.dst_address);
+     auto Ptr = ir.CreateGEP(ir.getInt32Ty(), Buf->Pointer, {IntPtrOffset});
+-    auto Value = ir.CreateAtomicCmpXchg(
+-        Ptr, LoadOperand(atomic.src0, kMaskComponentX), LoadOperand(atomic.src1, kMaskComponentX), {},
+-        AtomicOrdering::Monotonic, AtomicOrdering::Monotonic
+-    );
+-    StoreOperand(atomic.dst, ir.CreateExtractValue(Value, 0));
++    auto Cmp = LoadOperand(atomic.src0, kMaskComponentX);
++    auto New = LoadOperand(atomic.src1, kMaskComponentX);
++    auto Value = AtomicInBounds(Buf.getValue(), IntPtrOffset, [&]() -> llvm::Value * {
++      return ir.CreateExtractValue(
++          ir.CreateAtomicCmpXchg(Ptr, Cmp, New, {}, AtomicOrdering::Monotonic, AtomicOrdering::Monotonic), 0
++      );
++    });
++    StoreOperand(atomic.dst, Value);
+     return;
+   }
+ 
+@@ -2594,10 +2665,13 @@ Converter::operator()(const InstAtomicImmCmpExchange &atomic) {
+   if (Tex) {
+     llvm::Value *Address = nullptr;
+     llvm::Value *ArrayIndex = nullptr;
++    llvm::Value *OOB = nullptr;
+ 
+     switch (Tex->Logical) {
+     case Texture::texture_buffer:
+       Address = LoadOperand(atomic.dst_address, kMaskComponentX);
++      if (madeira_shader_fixes()) // as InstAtomicBinOp
++        OOB = ir.CreateICmpUGE(Address, DecodeTextureBufferElement(Tex->Metadata));
+       Address = ir.CreateAdd(Address, DecodeTextureBufferOffset(Tex->Metadata));
+       break;
+     case Texture::texture1d:
+@@ -2622,6 +2696,8 @@ Converter::operator()(const InstAtomicImmCmpExchange &atomic) {
+     default:
+       return;
+     }
++    if (OOB)
++      Address = ir.CreateSelect(OOB, llvm::ConstantInt::getAllOnesValue(Address->getType()), Address);
+     auto [Value, Flag_DISCARDED] = air.CreateAtomicCmpXchg(
+         Tex->Texture, Tex->Handle, Address, LoadOperand(atomic.src0, kMaskAll), LoadOperand(atomic.src1, kMaskAll),
+         ArrayIndex
+diff --git a/src/airconv/nt/dxbc_converter_base.hpp b/src/airconv/nt/dxbc_converter_base.hpp
+index 1979314..ed5b5a4 100644
+--- a/src/airconv/nt/dxbc_converter_base.hpp
++++ b/src/airconv/nt/dxbc_converter_base.hpp
+@@ -17,6 +17,8 @@
+  */
+ 
+ #pragma once
++#include "../madeira_shader_fixes.hpp"
++#include <functional>
+ #include "llvm/ADT/Optional.h"
+ #include "llvm/IR/Constants.h"
+ #include "llvm/IR/FMF.h"
+@@ -419,6 +421,10 @@ public:
+       case 0b10:
+       case 0b100:
+       case 0b1000:
++        /* madeira [shader-fixes]: Value holds only the components of CombinedMask, close together, so component y of a value read
++         * with .yz is its element 0, not 1 (udiv, imul and the like with two different single-component results). */
++        if (madeira_shader_fixes())
++          return ir.CreateExtractElement(Value, __builtin_popcount(CombinedMask & (Mask - 1)));
+         return ir.CreateExtractElement(Value, __builtin_ctz(Mask));
+       default:
+         break;
+@@ -497,6 +503,10 @@ public:
+   void
+   DomainGeneratePrimitives(llvm::Value *WorkloadIndex, llvm::Value *DataPtr, TessellatorOutputPrimitive Primitive);
+ 
++  llvm::Value *AtomicInBounds(
++      const AtomicBufferResourceHandle &Handle, llvm::Value *Index, const std::function<llvm::Value *()> &Atomic
++  );
++
+   llvm::Value * CreateGEPInt32WithBoundCheck(BufferResourceHandle &Buffer, llvm::Value* Index);
+ 
+   llvm::Value * CreateGEPInt32WithBoundCheck(AtomicBufferResourceHandle &Buffer, llvm::Value* Index);
+diff --git a/src/dxmt/dxmt_shader_cache.cpp b/src/dxmt/dxmt_shader_cache.cpp
+index 82f652a..d350751 100644
+--- a/src/dxmt/dxmt_shader_cache.cpp
++++ b/src/dxmt/dxmt_shader_cache.cpp
+@@ -63,7 +63,8 @@ ShaderCache::ShaderCache(WMTMetalVersion metal_version) {
+   /* madeira ml1382: shaders built with DXMT_PRECISE_MINMAX=0 (fast min/max) get their own file */
+   path += str::format("shaders_", (unsigned int)metal_version,
+                       env::getEnvVar("DXMT_PRECISE_MINMAX") == "0" ? "_fastminmax" : "",
+-                      env::getEnvVar("MADEIRA_DXMT_TESS_LIMITS") == "1" ? "_tess2" : "", ".db");
++                      env::getEnvVar("MADEIRA_DXMT_TESS_LIMITS") == "1" ? "_tess2" : "",
++                      env::getEnvVar("MADEIRA_DXMT_SHADER_FIXES") == "0" ? "" : "_fix1", ".db");
+   scache_writer_ = WMT::CacheWriter::alloc_init(path.c_str(), kDXMTShaderCacheVersion);
+   scache_reader_ = WMT::CacheReader::alloc_init(path.c_str(), kDXMTShaderCacheVersion);
+ }

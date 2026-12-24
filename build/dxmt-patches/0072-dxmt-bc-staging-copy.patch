@@ -1,0 +1,62 @@
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 2531213..74b5dcc 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -4434,6 +4434,15 @@ public:
+ 
+ #pragma region CopyResource
+ 
++  /* madeira [bc-staging-copy]: a STAGING texture in a block-compressed format holds rows of 4x4 blocks, so a place in it is
++   * counted in blocks. A copy into one at another place than 0,0 landed four times too far, past the end of the memory, and
++   * a copy between two was not done. env.MADEIRA_DXMT_BC_STAGING_COPY = 0: as before. */
++  static uint32_t
++  BCStagingBlock(const MTL_DXGI_FORMAT_DESC &format) {
++    static const bool on = env::getEnvVar("MADEIRA_DXMT_BC_STAGING_COPY") != "0";
++    return on && (format.Flag & MTL_DXGI_FORMAT_BC) ? 4 : 1;
++  }
++
+   void
+   CopyBuffer(
+       ID3D11Buffer *pDstResource, uint32_t DstSubresource, uint32_t DstX, uint32_t DstY, uint32_t DstZ,
+@@ -4644,21 +4653,22 @@ public:
+                 cmd = std::move(cmd)](ArgumentEncodingContext &enc) {
+           auto [src, src_sub_offset] = enc.access(src_->buffer(), 0, src_->length, ResourceAccess::Read);
+           auto [dst, dst_sub_offset] = enc.access(dst_->buffer(), 0, dst_->length, ResourceAccess::Write);
+-          if (cmd.SrcFormat.Flag & MTL_DXGI_FORMAT_BC) {
++          const uint32_t block = BCStagingBlock(cmd.SrcFormat);
++          if (cmd.SrcFormat.Flag & MTL_DXGI_FORMAT_BC && block == 1) {
+             ERR("copy between staging BC texture");
+             return;
+           }
+           for (unsigned offset_z = 0; offset_z < cmd.SrcSize.depth; offset_z++) {
+-            for (unsigned offset_y = 0; offset_y < cmd.SrcSize.height; offset_y++) {
++            for (unsigned offset_y = 0; offset_y < (cmd.SrcSize.height + block - 1) / block; offset_y++) {
+               auto src_offset = (cmd.SrcOrigin.z + offset_z) * src_->bytesPerImage +
+-                                (cmd.SrcOrigin.y + offset_y) * src_->bytesPerRow +
+-                                cmd.SrcOrigin.x * cmd.SrcFormat.BytesPerTexel;
++                                (cmd.SrcOrigin.y / block + offset_y) * src_->bytesPerRow +
++                                cmd.SrcOrigin.x / block * cmd.SrcFormat.BytesPerTexel;
+               auto dst_offset = (cmd.DstOrigin.z + offset_z) * dst_->bytesPerImage +
+-                                (cmd.DstOrigin.y + offset_y) * dst_->bytesPerRow +
+-                                cmd.DstOrigin.x * cmd.DstFormat.BytesPerTexel;
++                                (cmd.DstOrigin.y / block + offset_y) * dst_->bytesPerRow +
++                                cmd.DstOrigin.x / block * cmd.DstFormat.BytesPerTexel;
+               auto &cmdcp = enc.encodeBlitCommand<wmtcmd_blit_copy_from_buffer_to_buffer>();
+               cmdcp.type = WMTBlitCommandCopyFromBufferToBuffer;
+-              cmdcp.copy_length = cmd.SrcSize.width * cmd.DstFormat.BytesPerTexel;
++              cmdcp.copy_length = (cmd.SrcSize.width + block - 1) / block * cmd.DstFormat.BytesPerTexel;
+               cmdcp.src = src->buffer();
+               cmdcp.src_offset = src_sub_offset + src_offset;
+               cmdcp.dst = dst->buffer();
+@@ -4691,8 +4701,9 @@ public:
+               cmd = std::move(cmd)](ArgumentEncodingContext &enc) {
+           auto src = enc.access(src_, cmd.Src.MipLevel, cmd.Src.ArraySlice, ResourceAccess::Read);
+           auto [dst, dst_offset] = enc.access(dst_->buffer(), 0, dst_->length, ResourceAccess::Write);
+-          auto offset = cmd.DstOrigin.z * dst_->bytesPerImage + cmd.DstOrigin.y * dst_->bytesPerRow +
+-                        cmd.DstOrigin.x * cmd.DstFormat.BytesPerTexel;
++          const uint32_t block = BCStagingBlock(cmd.DstFormat);
++          auto offset = cmd.DstOrigin.z * dst_->bytesPerImage + cmd.DstOrigin.y / block * dst_->bytesPerRow +
++                        cmd.DstOrigin.x / block * cmd.DstFormat.BytesPerTexel;
+           auto &cmd_cpbuf = enc.encodeBlitCommand<wmtcmd_blit_copy_from_texture_to_buffer>();
+           cmd_cpbuf.type = WMTBlitCommandCopyFromTextureToBuffer;
+           cmd_cpbuf.src = src;

@@ -1,0 +1,38 @@
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index 4edc8b8e..58af1bab 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -133,6 +133,18 @@ static bool IsFexInternalRange(uint64_t Address, uint64_t Size) {
+ }
+ #endif
+ 
++// MADEIRA fex-trap-sibling: iOS pages are 16 KB. When a program makes one 4 KB page writable, ntdll makes the whole 16 KB page
++// writable, and with it goes the write trap of translated code in the other three. That code stayed in the cache, so a later
++// change to it was never seen. Drop the translations of the whole host page; they are made again, with the trap, when run.
++// Off: MADEIRA_FEX_TRAP_SIBLING=0. Read once per process. Off iOS the trap page is 4 KB and nothing changes.
++static bool MadeiraTrapSibling() {
++  static const bool Enabled = [] {
++    const char* Env = getenv("MADEIRA_FEX_TRAP_SIBLING");
++    return !(Env && Env[0] == '0' && Env[1] == '\0');
++  }();
++  return Enabled;
++}
++
+ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, uint64_t Size, ULONG Prot) {
+ #ifdef FEX_IOS_HOST
+   if (IsFexInternalRange(Address, Size)) {
+@@ -230,8 +242,13 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
+   }();
+ 
+   if (NeedsInvalidate) {
++    uint64_t InvBase = AlignedBase, InvEnd = AlignedBase + AlignedSize;
++    if (ProtIsWritable(Prot) && MadeiraTrapSibling()) {
++      InvBase &= MADEIRA_TRAP_PAGE_MASK;
++      InvEnd = (InvEnd + MADEIRA_TRAP_PAGE_SIZE - 1) & MADEIRA_TRAP_PAGE_MASK;
++    }
+     // IntervalsLock cannot be held during invalidation
+-    InvalidateIntervalInternal(AlignedBase, AlignedSize);
++    InvalidateIntervalInternal(InvBase, InvEnd - InvBase);
+   }
+ }
+ 

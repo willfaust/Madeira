@@ -1,0 +1,164 @@
+[kk-real-formats] kk: report BC textures and 32-bit float filtering only when the GPU has them
+From Mesa a00c384e826 and c8e19d003f4 (Aitor Camacho, MR 45854), MIT, reworked; depth formats left as they were.
+
+diff --git a/src/kosmickrisp/bridge/mtl_device.h b/src/kosmickrisp/bridge/mtl_device.h
+index 26365c14d7f..8107908d3aa 100644
+--- a/src/kosmickrisp/bridge/mtl_device.h
++++ b/src/kosmickrisp/bridge/mtl_device.h
+@@ -36,6 +36,8 @@ uint64_t mtl_device_max_buffer_length(mtl_device *dev);
+ uint64_t mtl_device_recommended_max_working_set_size(mtl_device *dev);
+ uint64_t mtl_device_current_allocated_size(mtl_device *dev);
+ uint32_t mtl_device_max_argument_buffer_sampler_count(mtl_device *dev);
++bool mtl_device_supports_bc_texture_compression(mtl_device *dev);
++bool mtl_device_supports_32_bit_float_filtering(mtl_device *dev);
+ 
+ /* Timestamp query */
+ uint64_t mtl_device_get_gpu_timestamp(mtl_device *dev);
+diff --git a/src/kosmickrisp/bridge/mtl_device.m b/src/kosmickrisp/bridge/mtl_device.m
+index 753cda3615e..b02191c5aea 100644
+--- a/src/kosmickrisp/bridge/mtl_device.m
++++ b/src/kosmickrisp/bridge/mtl_device.m
+@@ -179,6 +179,24 @@ mtl_device_max_argument_buffer_sampler_count(mtl_device *dev)
+    }
+ }
+ 
++bool
++mtl_device_supports_bc_texture_compression(mtl_device *dev)
++{
++   @autoreleasepool {
++      id<MTLDevice> device = (id<MTLDevice>)dev;
++      return device.supportsBCTextureCompression;
++   }
++}
++
++bool
++mtl_device_supports_32_bit_float_filtering(mtl_device *dev)
++{
++   @autoreleasepool {
++      id<MTLDevice> device = (id<MTLDevice>)dev;
++      return device.supports32BitFloatFiltering;
++   }
++}
++
+ /* Timestamp query */
+ uint64_t
+ mtl_device_get_gpu_timestamp(mtl_device *dev)
+diff --git a/src/kosmickrisp/bridge/stubs/mtl_device.c b/src/kosmickrisp/bridge/stubs/mtl_device.c
+index 68faa46ff50..c0c415204cd 100644
+--- a/src/kosmickrisp/bridge/stubs/mtl_device.c
++++ b/src/kosmickrisp/bridge/stubs/mtl_device.c
+@@ -89,6 +89,18 @@ mtl_device_max_argument_buffer_sampler_count(mtl_device *dev)
+    return 0u;
+ }
+ 
++bool
++mtl_device_supports_bc_texture_compression(mtl_device *dev)
++{
++   return false;
++}
++
++bool
++mtl_device_supports_32_bit_float_filtering(mtl_device *dev)
++{
++   return false;
++}
++
+ /* Timestamp query */
+ uint64_t
+ mtl_device_get_gpu_timestamp(mtl_device *dev)
+diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
+index de27a6d6e28..963e95e8199 100644
+--- a/src/kosmickrisp/vulkan/kk_image.c
++++ b/src/kosmickrisp/vulkan/kk_image.c
+@@ -21,6 +21,26 @@
+ #include "vk_format.h"
+ #include "wsi_common_private.h"
+ 
++/* [kk-real-formats] The GPU's own answer, not every GPU has these: no A chip
++ * before the A17 Pro samples BC textures, and few filter 32-bit floats. */
++static bool
++kk_gpu_has_format(const struct kk_physical_device *pdev, VkFormat vk_format)
++{
++   return pdev->info.supports_bc_texture_compression ||
++          vk_format < VK_FORMAT_BC1_RGB_UNORM_BLOCK ||
++          vk_format > VK_FORMAT_BC7_SRGB_BLOCK;
++}
++
++static bool
++kk_gpu_filters_format(const struct kk_physical_device *pdev, VkFormat vk_format)
++{
++   /* Depth keeps its bit: games filter it with a comparison, which works. */
++   return pdev->info.supports_32_bit_float_filtering ||
++          (vk_format != VK_FORMAT_R32_SFLOAT &&
++           vk_format != VK_FORMAT_R32G32_SFLOAT &&
++           vk_format != VK_FORMAT_R32G32B32A32_SFLOAT);
++}
++
+ static VkFormatFeatureFlags2
+ kk_get_image_plane_format_features(struct kk_physical_device *pdev,
+                                    VkFormat vk_format, VkImageTiling tiling,
+@@ -28,6 +48,9 @@ kk_get_image_plane_format_features(struct kk_physical_device *pdev,
+ {
+    VkFormatFeatureFlags2 features = 0;
+ 
++   if (!kk_gpu_has_format(pdev, vk_format))
++      return 0;
++
+    /* Metal does not support linear tiling for compressed formats */
+    if (tiling == VK_IMAGE_TILING_LINEAR && vk_format_is_compressed(vk_format))
+       return 0;
+@@ -48,7 +71,7 @@ kk_get_image_plane_format_features(struct kk_physical_device *pdev,
+    features |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT;
+    features |= VK_FORMAT_FEATURE_2_BLIT_SRC_BIT;
+ 
+-   if (va_format->filter) {
++   if (va_format->filter && kk_gpu_filters_format(pdev, vk_format)) {
+       features |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+       if (pdev->vk.supported_extensions.EXT_sampler_filter_minmax)
+          features |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_MINMAX_BIT;
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index f8867cefd11..b1e952dcc7a 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -263,7 +263,7 @@ kk_get_device_features(
+       .shaderUniformBufferArrayDynamicIndexing = true,
+       .tessellationShader = true,
+       .textureCompressionASTC_LDR = true,
+-      .textureCompressionBC = true,
++      .textureCompressionBC = pdev->info.supports_bc_texture_compression,
+       .textureCompressionETC2 = true,
+       .vertexPipelineStoresAndAtomics = true,
+ 
+@@ -1102,6 +1102,19 @@ get_metal_limits(struct kk_physical_device *pdev)
+       mtl_device_max_buffer_length(pdev->mtl_dev_handle);
+    pdev->info.max_sampler_count =
+       mtl_device_max_argument_buffer_sampler_count(pdev->mtl_dev_handle);
++
++   /* MADEIRA_KK_REAL_FORMATS=0: say every GPU has them, as Mesa 26.3 does. */
++   const char *real_formats = getenv("MADEIRA_KK_REAL_FORMATS");
++   const bool claim_all = real_formats && !strcmp(real_formats, "0");
++   pdev->info.supports_bc_texture_compression =
++      claim_all ||
++      mtl_device_supports_bc_texture_compression(pdev->mtl_dev_handle);
++   pdev->info.supports_32_bit_float_filtering =
++      claim_all ||
++      mtl_device_supports_32_bit_float_filtering(pdev->mtl_dev_handle);
++   if (!pdev->info.supports_bc_texture_compression)
++      fprintf(stderr, "[kk-real-formats] this GPU has no BC textures\n");
++
+    pdev->info.gpu_apple_family =
+       mtl_device_get_gpu_apple_family(pdev->mtl_dev_handle);
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.h b/src/kosmickrisp/vulkan/kk_physical_device.h
+index e0dabc574f1..82ee4640415 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.h
++++ b/src/kosmickrisp/vulkan/kk_physical_device.h
+@@ -46,6 +46,8 @@ struct kk_device_info {
+    uint32_t rendering_tile_width;
+    uint32_t rendering_tile_height;
+    VkSampleCountFlags supported_sample_counts;
++   bool supports_bc_texture_compression;
++   bool supports_32_bit_float_filtering;
+ };
+ 
+ struct kk_env_settings {

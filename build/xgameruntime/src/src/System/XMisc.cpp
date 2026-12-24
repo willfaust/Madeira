@@ -119,3 +119,45 @@ IXErrorImpl *x_error_impl = &x_error_impl_instance;
 
 static XGameInviteImpl x_game_invite_impl_instance;
 IXGameInviteImpl2 *x_game_invite_impl = &x_game_invite_impl_instance;
+
+class XGameProtocolImpl : public IXGameProtocolImpl
+{
+public:
+    HRESULT WINAPI QueryInterface( REFIID iid, void **out ) noexcept override
+    {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if ( iid == __uuidof( IUnknown ) ||
+             iid == __uuidof( IInspectable ) ||
+             iid == __uuidof( IAgileObject ) ||
+             iid == __uuidof( IXGameProtocolImpl ) )
+        {
+            AddRef();
+            *out = static_cast<IXGameProtocolImpl *>(this);
+            return S_OK;
+        }
+        FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( &iid ) );
+        return E_NOINTERFACE;
+    }
+
+    ULONG WINAPI AddRef() noexcept override { return static_cast<ULONG>(++ref); }
+    ULONG WINAPI Release() noexcept override { return static_cast<ULONG>(--ref); }
+
+    HRESULT WINAPI XGameProtocolRegisterForActivation( XTaskQueueHandle queue, void *context, XGameProtocolActivationCallback *callback, XTaskQueueRegistrationToken *token ) override
+    {
+        if (token) token->token = nextToken++;
+        return S_OK;
+    }
+
+    BOOLEAN WINAPI XGameProtocolUnregisterForActivation( XTaskQueueRegistrationToken token, BOOLEAN wait ) override
+    {
+        return TRUE;
+    }
+
+private:
+    std::atomic<LONG> ref{ 1 };
+    std::atomic<uint64_t> nextToken{ 1 };
+};
+
+static XGameProtocolImpl x_game_protocol_impl_instance;
+IXGameProtocolImpl *x_game_protocol_impl = &x_game_protocol_impl_instance;

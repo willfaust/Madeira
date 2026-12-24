@@ -1,0 +1,42 @@
+diff --git a/src/d3d11/d3d11_pipeline_cache.cpp b/src/d3d11/d3d11_pipeline_cache.cpp
+index 77dcc70..f057283 100644
+--- a/src/d3d11/d3d11_pipeline_cache.cpp
++++ b/src/d3d11/d3d11_pipeline_cache.cpp
+@@ -8,6 +8,7 @@
+ #include "log/log.hpp"
+ #include "config/config.hpp"   /* ml1222: d3d11.keepShaderIR */
+ #include "sha1/sha1_util.hpp"
++#include "util_env.hpp"
+ #include "../d3d10/d3d10_shader.hpp"
+ #if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+ #include <cstring>
+@@ -62,6 +63,7 @@ madeira_parse_cb_sizes(const void *pBytecode, uint32_t BytecodeLength, uint16_t
+ #endif
+ #include "../d3d10/d3d10_input_layout.hpp"
+ #include <cstring>
++#include <mutex>
+ #include <shared_mutex>
+ #include <atomic>
+ #include <vector>
+@@ -131,6 +133,7 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+     uint16_t cb_vec4_[14] = {}; /* madeira-bcd: short constant buffers */
+ #endif
+     std::unordered_map<ShaderVariant, std::unique_ptr<CompiledShader>> variants;
++    dxmt::mutex variants_mutex_; /* madeira [variant-lock] */
+     /* ml1222: the shader object SM50Initialize returns (SM50ShaderInternal)
+      * lives in the host heap and, like this object, for the device's
+      * lifetime: shaders_ never evicts. airconv no longer keeps its parsed
+@@ -211,6 +214,13 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+       return arguments_info_buffer + reflection_.NumConstantBuffers;
+     };
+     virtual CompiledShader *get_shader(ShaderVariant variant) {
++      /* madeira [variant-lock]: the four pipeline maps have a lock each, and one shader can be asked for under two of them
++       * at once (a pixel shader drawn with and without a geometry shader on two deferred contexts).
++       * env.MADEIRA_DXMT_VARIANT_LOCK = 0: no lock here, as before. */
++      static const bool variant_lock = env::getEnvVar("MADEIRA_DXMT_VARIANT_LOCK") != "0";
++      std::unique_lock<dxmt::mutex> lock(variants_mutex_, std::defer_lock);
++      if (variant_lock)
++        lock.lock();
+       auto c = variants.insert({variant, nullptr});
+       if (c.second) {
+         c.first->second = std::visit(

@@ -249,6 +249,14 @@ void winios_drv_post_key(unsigned short vk, unsigned int flags)
         const char *e = getenv( "MADEIRA_NAV_KEYS_E0" );
         nav_e0 = !(e && e[0] == '0');
     }
+    /* Pause is E1 1D 45 on the wire: the layout answers 0xe11d, and what is left of that below is E0 1D, right Ctrl.
+     * Windows gives 0x45 without the extended bit, as Wine's map_scan_to_kbd_vkey does for real keys.
+     * env.MADEIRA_PAUSE_SCAN = 0: as before. */
+    if (vk == VK_PAUSE)
+    {
+        const char *e = getenv( "MADEIRA_PAUSE_SCAN" );
+        if (!(e && e[0] == '0')) scan = 0x45;
+    }
     flags |= winios_key_extended_flag( vk, scan, nav_e0 );
 
     input.type           = INPUT_KEYBOARD;
@@ -606,6 +614,9 @@ extern void winios_window_visibility( HWND hwnd, int visible ) __attribute__((we
 extern void winios_window_geometry( HWND hwnd, int x, int y, int w, int h,
                                     int cx, int cy, int cw, int ch ) __attribute__((weak));
 extern void winios_window_lineage( HWND hwnd, HWND root, int depth ) __attribute__((weak));
+/* desktop-zorder: every window of the desktop, back to front */
+extern void winios_window_order( const void *const *hwnds, unsigned int count,
+                                 unsigned long long seq ) __attribute__((weak));
 extern void winios_cursor_set( unsigned int id, int w, int h, int hot_x, int hot_y,
                                const void *bgra ) __attribute__((weak));
 extern void winios_cursor_show( int show ) __attribute__((weak));
@@ -1607,6 +1618,90 @@ static void winios_drv_refresh_children( HWND hwnd, BOOL geometry )
     free( children );
 }
 
+/* desktop-zorder (MADEIRA_DESKTOP_ZORDER=1, off by default): the compositor
+ * stacks the desktop's window layers in the order they were made, so a window
+ * Wine brings to the front (a menu that is shown again, a dialog, the window
+ * that was tapped) stays painted under every layer made after it, while it
+ * already gets the input. Hand the compositor Wine's own order. */
+static int winios_zorder_enabled(void)
+{
+    static int enabled = -1;
+
+    if (enabled < 0)
+    {
+        const char *e = getenv( "MADEIRA_DESKTOP_ZORDER" );  /* 1: the desktop's window layers follow Wine's window order (off by default) */
+        enabled = winios_window_order && e && e[0] == '1' && !e[1];
+    }
+    return enabled;
+}
+
+/* desktop-zorder-paint: begin (tests/host/check-desktop-zorder.py runs this part)
+ * The server lists siblings front to back, each window followed by its own
+ * children; parent[i] is the index of list[i]'s parent, or -1. A window is
+ * painted before its children and after the siblings behind it. */
+static void winios_paint_order( const int *parent, unsigned int count, unsigned int *size,
+                                unsigned int *end, unsigned int *pos )
+{
+    unsigned int i, last = count;
+
+    for (i = 0; i < count; i++) size[i] = 1;
+    for (i = count; i-- > 0; ) if (parent[i] >= 0) size[parent[i]] += size[i];
+    for (i = 0; i < count; i++)
+    {
+        unsigned int *top = parent[i] >= 0 ? &end[parent[i]] : &last;
+        end[i] = *top;                /* above everything of its own family */
+        *top = pos[i] = *top - size[i];
+    }
+}
+/* desktop-zorder-paint: end */
+
+static void winios_drv_note_order(void)
+{
+    static unsigned long long order_seq;
+    /* Taken before the query: the list with the highest number has every
+     * change that was made before it, so the compositor drops the others. */
+    unsigned long long seq = __atomic_add_fetch( &order_seq, 1, __ATOMIC_SEQ_CST );
+    HWND desktop = get_desktop_window(), *list;
+    ULONG capacity = 256, count, i;
+    const void **order;
+    unsigned int *work;
+    NTSTATUS status;
+    int *parent;
+
+    for (;;)
+    {
+        if (!(list = malloc( capacity * sizeof(*list) ))) return;
+        status = NtUserBuildHwndList( 0, desktop, TRUE, TRUE, 0, capacity, list, &count );
+        if (!status) break;
+        free( list );
+        if (status != STATUS_BUFFER_TOO_SMALL || count <= capacity) return;
+        capacity = count;
+    }
+    if (count > 1 && --count <= 8192)   /* without the HWND_BOTTOM sentinel */
+    {
+        order = malloc( count * sizeof(*order) );
+        work = malloc( count * 3 * sizeof(*work) );
+        parent = malloc( count * sizeof(*parent) );
+        if (order && work && parent)
+        {
+            for (i = 0; i < count; i++)
+            {
+                HWND win = NtUserGetAncestor( list[i], GA_PARENT );
+                int p = (int)i - 1;
+                while (p >= 0 && list[p] != win) p = parent[p];
+                parent[i] = p;
+            }
+            winios_paint_order( parent, count, work, work + count, work + 2 * count );
+            for (i = 0; i < count; i++) order[work[2 * count + i]] = list[i];
+            winios_window_order( order, count, seq );
+        }
+        free( order );
+        free( work );
+        free( parent );
+    }
+    free( list );
+}
+
 /* pWindowPosChanged wrapper: dereference window_rects HERE (Winios.m
  * cannot include wine headers) and forward plain ints for the layer
  * frame; chain to the Winios.m hook afterwards. */
@@ -1665,6 +1760,9 @@ static void winios_drv_window_pos_changed( HWND hwnd, HWND insert_after, HWND ow
      * share one. Skip empty rects (the 1x1 IME/message windows) so the
      * signal is not buried. */
     if (winios_desktop_mode()) winios_drv_note_lineage_tree( hwnd, swp_flags );
+    if ((!(swp_flags & SWP_NOZORDER) || (swp_flags & SWP_SHOWWINDOW)) && winios_desktop_mode() &&
+        winios_zorder_enabled())
+        winios_drv_note_order();
     if (!IsRectEmpty( &new_rects->visible ))
     {
         static unsigned pos_n;

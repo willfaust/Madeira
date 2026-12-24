@@ -182,6 +182,12 @@ fail:
 
 static NTSTATUS process_detach( void *args )
 {
+    /* The handle is one for all Windows programs of the session. The one that unloads crypt32.dll must not take it from
+     * the others: their PFX import and export answered STATUS_DLL_NOT_FOUND until another program loaded crypt32.
+     * env.MADEIRA_CRYPT32_KEEP = 0: as before. */
+    const char *e = getenv( "MADEIRA_CRYPT32_KEEP" );
+    if (!(e && e[0] == '0')) return STATUS_SUCCESS;
+
     if (libgnutls_handle)
     {
         if (TRACE_ON( crypt ))

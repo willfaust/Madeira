@@ -1,0 +1,59 @@
+diff --git a/src/dxmt/dxmt_presenter.hpp b/src/dxmt/dxmt_presenter.hpp
+index 4138e11..4f03715 100644
+--- a/src/dxmt/dxmt_presenter.hpp
++++ b/src/dxmt/dxmt_presenter.hpp
+@@ -2,7 +2,9 @@
+ #include "Metal.hpp"
+ #include "dxmt_command.hpp"
+ #include "rc/util_rc.hpp"
++#include "rc/util_rc_ptr.hpp"
+ #include "util_cpu_fence.hpp"
++#include "util_env.hpp"
+ #include "winemetal.h"
+ #include <atomic>
+ 
+@@ -23,8 +25,25 @@ struct DXMTGammaRamp {
+   uint64_t version;
+ };
+ 
++/* dxmt-presenter-free. RcObject only counts: nothing deletes it when the count reaches 0, so every swapchain left its
++ * Presenter behind (gamma table, its texture and the present pipelines). A present that is still waiting holds its own
++ * reference (PresentState), so the last one out frees it.
++ * env.MADEIRA_DXMT_PRESENTER_FREE = 1 turns it on; otherwise as before (never freed). */
++inline bool
++MadeiraPresenterFree() {
++  static const bool on = env::getEnvVar("MADEIRA_DXMT_PRESENTER_FREE") == "1";
++  return on;
++}
++
+ class Presenter : public RcObject {
+ public:
++  uint32_t decRef() {
++    const uint32_t left = RcObject::decRef();
++    if (left == 0 && MadeiraPresenterFree())
++      delete this;
++    return left;
++  }
++
+   Presenter(
+       WMT::Device device, WMT::MetalLayer layer, InternalCommandLibrary &lib, float scale_factor, uint8_t sample_count
+   );
+@@ -45,7 +64,7 @@ public:
+   public:
+     DXMTPresentMetadata metadata;
+     uint64_t frame_id;
+-    Presenter *presenter;
++    Rc<Presenter> presenter;
+     PresentState(DXMTPresentMetadata metadata, uint64_t frame_id, Presenter *presenter) :
+         metadata(metadata),
+         frame_id(frame_id),
+@@ -54,8 +73,7 @@ public:
+     PresentState(PresentState &&move)  {
+       metadata = move.metadata;
+       frame_id = move.frame_id;
+-      presenter = move.presenter;
+-      move.presenter = nullptr;
++      presenter = std::move(move.presenter);
+     };
+     ~PresentState() {
+       if (presenter) {

@@ -1,0 +1,35 @@
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index 58af1bab..c978f578 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -350,13 +350,18 @@ void InvalidationTracker::HandleImageMap(std::string_view Name, uint64_t Address
+   auto* SectionsBegin = IMAGE_FIRST_SECTION(Nt);
+   auto* SectionsEnd = SectionsBegin + Nt->FileHeader.NumberOfSections;
+   uint64_t LastExecutableSectionEnd = 0;
++  // MADEIRA fex-raw-section: old linkers leave VirtualSize 0; Windows and ntdll then map SizeOfRawData bytes, which were
++  // taken as no code at all. Off: MADEIRA_FEX_SMALL_REPAIRS=0.
++  const char* SmallRepairs = getenv("MADEIRA_FEX_SMALL_REPAIRS");
++  const bool RawSize = !(SmallRepairs && SmallRepairs[0] == '0' && SmallRepairs[1] == '\0');
+ 
+   for (auto* Section = SectionsBegin; Section != SectionsEnd; Section++) {
+     if (Section->Characteristics & IMAGE_SCN_MEM_EXECUTE) {
+       std::unique_lock Lock(IntervalsLock);
+ 
+       uint64_t SectionBase = Address + Section->VirtualAddress;
+-      uint64_t SectionEnd = SectionBase + Section->Misc.VirtualSize;
++      const uint32_t SectionSize = Section->Misc.VirtualSize || !RawSize ? Section->Misc.VirtualSize : Section->SizeOfRawData;
++      uint64_t SectionEnd = SectionBase + SectionSize;
+       XIntervals.Insert({SectionBase, SectionEnd});
+       /* iOS-Madeira ml200: FEX reports NOEXEC for libcef code addresses even though the
+        * ntdll side proves the map notification arrives and nothing ever removes the
+@@ -368,8 +373,8 @@ void InvalidationTracker::HandleImageMap(std::string_view Name, uint64_t Address
+                         SectionBase, SectionEnd);
+       LastExecutableSectionEnd = std::max(LastExecutableSectionEnd, SectionEnd);
+       if (Section->Characteristics & IMAGE_SCN_MEM_WRITE) {
+-        LogMan::Msg::DFmt("Add image SMC interval: {:X} - {:X}", SectionBase, SectionBase + Section->Misc.VirtualSize);
+-        RWXIntervals.Insert({SectionBase, SectionBase + Section->Misc.VirtualSize});
++        LogMan::Msg::DFmt("Add image SMC interval: {:X} - {:X}", SectionBase, SectionEnd);
++        RWXIntervals.Insert({SectionBase, SectionEnd});
+       }
+     }
+   }

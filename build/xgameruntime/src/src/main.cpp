@@ -130,6 +130,10 @@ HRESULT WINAPI QueryApiImpl( REFCLSID clsid, REFIID iid, void **out )
     {
         return x_game_invite_impl->QueryInterface( iid, out );
     }
+    if ( IsEqualGUID( clsid, CLSID_XGameProtocolImpl ) )
+    {
+        return x_game_protocol_impl->QueryInterface( iid, out );
+    }
     if ( IsEqualGUID( clsid, CLSID_XSystemImpl ) )
     {
         return x_system_impl->QueryInterface( iid, out );

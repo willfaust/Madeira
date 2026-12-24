@@ -2270,8 +2270,13 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
         return set_window_style_bits( hwnd, wparam, lparam );
     case WM_WINE_SETACTIVEWINDOW:
     {
+        static int own = -1;
         HWND prev;
 
+        /* From Wine 7f5ecb95 (Marc-Aurel Zent): the message is late when any window of this thread has the front again, not
+         * only this one. env.MADEIRA_FOREGROUND_RETURN = 0: as before. */
+        if (own < 0) { const char *e = getenv( "MADEIRA_FOREGROUND_RETURN" ); own = !(e && e[0] == '0'); }
+        if (!wparam && own && get_window_thread( NtUserGetForegroundWindow(), NULL ) == GetCurrentThreadId()) return 0;
         if (!wparam && NtUserGetForegroundWindow() == hwnd) return 0;
         if (!set_active_window( (HWND)wparam, &prev, FALSE, TRUE, lparam )) return 0;
         return (LRESULT)prev;

@@ -212,7 +212,6 @@ skate2-pc	skate. 2 PC port	incomplete	Madeira does not read: d3d12-fence-flags
 skyrim-2011	The Elder Scrolls V: Skyrim (2011)	untried	BCD's notes: Not tried
 skyrim-special-edition	The Elder Scrolls V: Skyrim Special Edition	incomplete	Madeira does not read: env.MADEIRA_SPAWN_SWAP
 sleeping-dogs-2012	Sleeping Dogs	empty	no line beyond the standard list's after traces were dropped
-sleeping-dogs-definitive-edition	Sleeping Dogs: Definitive Edition	incomplete	Madeira does not read: env.MADEIRA_DOCK_INSTALL_SKIP
 slime-rancher-2	Slime Rancher 2	untried	BCD's notes: not tested
 slow-roads	Slow Roads	untried	BCD's notes: not tried
 smite-2	SMITE 2	incomplete	Madeira does not read: d3d12-device9
@@ -227,7 +226,7 @@ sword-and-fairy-3	Sword and Fairy 3 (PAL3.exe)	untried	BCD's notes: Not tried
 tales-of-zestiria	Tales of Zestiria	empty	no line beyond the standard list's after traces were dropped
 team-fortress-2	Team Fortress 2	untried	BCD's notes: Not tried
 tears-of-metal	Tears of Metal	untried	BCD's notes: Not tried
-tekken-7	TEKKEN 7	incomplete	Madeira does not read: env.MADEIRA_THREAD_FAULT_ISOLATE, env.MADEIRA_WER
+tekken-7	TEKKEN 7	incomplete	Madeira does not read: env.MADEIRA_WER
 the-binding-of-isaac-rebirth	The Binding of Isaac: Rebirth	incomplete	Madeira does not read: env.MADEIRA_WOW_ALLOC_INSIDE, env.MADEIRA_WOW_JUMBO_INSIDE
 the-darkside-detective-2	The Darkside Detective: A Fumble in the Dark	untried	BCD's notes: Not tried
 the-elder-scrolls-iv-oblivion	The Elder Scrolls IV: Oblivion	incomplete	Madeira does not read: env.MADEIRA_DOCK_SCRIPT_REGISTRY, env.MADEIRA_WIN_TEXT

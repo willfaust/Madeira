@@ -411,7 +411,9 @@ struct ios_stream {
      * the channel mask at create_stream; this is the 5.1 (and 7.1, quad and
      * mono) downmix. Read-only once the stream is published to the mixer. */
     float mix_gain[12][2];   /* ml1227: up to 7.1.4 */
+    float full_gain[12][2];  /* audio-volume: mix_gain at volume 1.0 */
     BYTE *ring;
+    _Atomic int in_mix;          /* audio-reset-race: the RT callback is mixing this stream */
     _Atomic uint64_t write_pos;  /* frames produced by the game (monotonic) */
     _Atomic uint64_t play_pos;   /* frames consumed by the RT callback */
     UINT32 rate_frac;            /* audio-mix-rate: play position below one frame, in 1/dev_rate; RT callback only */
@@ -828,6 +830,14 @@ static void ios_mix_rate_init(void)
     atomic_store_explicit(&g_mix_rate_on, !(e && e[0] == '0' && !e[1]), memory_order_relaxed);
 }
 
+/* Windows accepts 8-bit (unsigned) and packed 24-bit PCM, and so does is_format_supported here, so winmm never asks its
+ * converter: such a client was accepted and stayed silent. env.MADEIRA_AUDIO_PCM_ALL = 0: as before. */
+static int ios_audio_pcm_all_on(void)
+{
+    const char *e = getenv("MADEIRA_AUDIO_PCM_ALL");
+    return !(e && e[0] == '0' && !e[1]);
+}
+
 /* channel c of one ring frame as float */
 static inline float ios_ring_sample(const struct ios_stream *s, const BYTE *fr, UINT32 c)
 {
@@ -838,6 +848,11 @@ static inline float ios_ring_sample(const struct ios_stream *s, const BYTE *fr, 
         int16_t i16;
         memcpy(&i16, fr + (size_t)c * 2, 2);
         v = (float)i16 * (1.0f / 32768.0f);
+    } else if (s->sample_bits == 8) {   /* unsigned, 0x80 is silence */
+        v = ((float)fr[c] - 128.0f) * (1.0f / 128.0f);
+    } else if (s->sample_bits == 24) {
+        const BYTE *b = fr + (size_t)c * 3;
+        v = (float)(int32_t)((uint32_t)b[0] << 8 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 24) * (1.0f / 2147483648.0f);
     } else {   /* 32-bit signed integer */
         int32_t i32;
         memcpy(&i32, fr + (size_t)c * 4, 4);
@@ -845,6 +860,8 @@ static inline float ios_ring_sample(const struct ios_stream *s, const BYTE *fr, 
     }
     return v;
 }
+
+static inline int ios_silent_byte(const struct ios_stream *s) { return !s->is_float && s->sample_bits == 8 ? 0x80 : 0; }
 
 /* Core Audio real-time thread. Ring + atomics ONLY — no Wine calls, no
  * locks, no allocation, no logging. Underrun = silence (WASAPI-correct:
@@ -975,7 +992,12 @@ static OSStatus ios_audio_render_cb(void *refcon, AudioUnitRenderActionFlags *fl
     }
     for (i = 0; i < IOS_MAX_STREAMS; i++) {
         struct ios_stream *s = atomic_load_explicit(&g_mix[i], memory_order_acquire);
-        if (s) ios_mix_stream(s, out, nframes, dev_ch, dev_rate);
+        if (s) {
+            atomic_store_explicit(&s->in_mix, 1, memory_order_relaxed);
+            atomic_thread_fence(memory_order_seq_cst);   /* before `started` is read: see ios_reset */
+            ios_mix_stream(s, out, nframes, dev_ch, dev_rate);
+            atomic_store_explicit(&s->in_mix, 0, memory_order_release);
+        }
     }
     madeira_midi_render(out, nframes, dev_ch);   /* returns at once when no program has MIDI open */
     {   /* MADEIRA_AUDIO_GAIN: the game's volume (100%: this is one comparison) */
@@ -1094,6 +1116,7 @@ static int ios_dev_attach(struct ios_stream *s, const struct WAVEFORMATEX_stub *
            ? (int)(s->frame_bytes / s->channels) * 8 : 0;
     s->sample_bits = bits;
     s->mixable = (s->is_float && bits == 32) || (!s->is_float && (bits == 16 || bits == 32));
+    if (!s->is_float && (bits == 8 || bits == 24)) s->mixable = ios_audio_pcm_all_on();
     if (!s->mixable) {
         fprintf(stderr, "[ios_audio] ml1026 UNMIXABLE format rate=%u ch=%u fb=%u float=%d "
                         "bits=%d -- this client stays silent (add a converter)\n",
@@ -1742,6 +1765,7 @@ static NTSTATUS ios_create_stream(void *args) {
                           : (s->channels * IOS_AUDIO_BITS) / 8;
     s->channel_mask = ios_fmt_channel_mask(p->fmt);
     ios_build_mix_gains(s, s->channel_mask);
+    memcpy(s->full_gain, s->mix_gain, sizeof(s->full_gain));
     /* Ring capacity: the requested buffer duration (100ns units), floor
      * 100ms so a slow FEX-translated mixer has slack. */
     dur_frames = (uint64_t)(p->duration > 0 ? p->duration : 0) * s->sample_rate / 10000000ull;
@@ -1860,6 +1884,19 @@ static NTSTATUS ios_reset(void *args) {
     struct stream_handle_params *p = args;
     struct ios_stream *s = stream_from_handle(p->stream);
     if (!s) { p->result = AUDCLNT_E_NOT_INITIALIZED; return STATUS_SUCCESS; }
+    /* A mix pass that began before Stop ends with play_pos = its own start + what it used. After the zeros below that put
+     * play_pos past write_pos for good: old sound in a loop, and a buffer that always looked full. So wait for the pass
+     * (microseconds). And a running stream is not reset: Windows answers AUDCLNT_E_NOT_STOPPED and plays on.
+     * env.MADEIRA_AUDIO_RESET_WAIT = 0: as before. */
+    {
+        const char *e = getenv("MADEIRA_AUDIO_RESET_WAIT");
+        if (!(e && e[0] == '0')) {
+            int n;
+            if (s->started) { p->result = (HRESULT)0x88890005L; return STATUS_SUCCESS; }   /* AUDCLNT_E_NOT_STOPPED */
+            atomic_thread_fence(memory_order_seq_cst);
+            for (n = 0; n < 1000 && atomic_load_explicit(&s->in_mix, memory_order_acquire); n++) usleep(20);
+        }
+    }
     s->started = 0;
     s->accumulated_frames = 0;
     s->start_mach = 0;
@@ -2132,7 +2169,7 @@ static NTSTATUS ios_get_render_buffer(void *args) {
      * the source level climbed from mean|x| 0.01 to 5 (peaks 36) and the game
      * played only crackle. */
     if (p->frames && s->render_scratch)
-        memset(s->render_scratch, 0, (size_t)p->frames * s->frame_bytes);
+        memset(s->render_scratch, ios_silent_byte(s), (size_t)p->frames * s->frame_bytes);
     if (p->data) *p->data = s->render_scratch;
     p->result = S_OK;
     return STATUS_SUCCESS;
@@ -2150,7 +2187,7 @@ static NTSTATUS ios_release_render_buffer(void *args) {
         UINT32 i = 0;
         if (n > s->pending_frames) n = s->pending_frames;
         if (p->flags & 0x2 /* AUDCLNT_BUFFERFLAGS_SILENT */)
-            memset(s->render_scratch, 0, (size_t)n * fb);
+            memset(s->render_scratch, ios_silent_byte(s), (size_t)n * fb);
         while (i < n) {
             UINT32 idx = (UINT32)((wr + i) % cap);
             UINT32 chunk = cap - idx;
@@ -2174,15 +2211,13 @@ static NTSTATUS ios_release_render_buffer(void *args) {
                     /* every channel the mixer reads, not just the first two:
                      * a 5.1 client can carry signal only in its centre */
                     for (c2 = 0; c2 < s->channels && c2 < 12; c2++) {
-                        float v = s->is_float ? ((const float *)fr)[c2]
-                                : s->sample_bits == 16 ? ((const int16_t *)fr)[c2] * (1.0f / 32768.0f)
-                                : ((const int32_t *)fr)[c2] * (1.0f / 2147483648.0f);
+                        float v = ios_ring_sample(s, fr, c2);
                         float a = v < 0 ? -v : v;
                         st[slot].sum_abs += a; if (a > st[slot].peak) st[slot].peak = a; if (a >= 0.99f) st[slot].clip++;
                         st[slot].frames++;
                     }
                 }
-                if (time(NULL) - st[slot].last >= 10 && st[slot].frames && !s->is_float) {   /* ml1067: what do the bytes look like */
+                if (time(NULL) - st[slot].last >= 10 && st[slot].frames && !s->is_float && (size_t)n * fb >= 24) {   /* ml1067: what do the bytes look like */
                     const uint16_t *w = (const uint16_t *)s->render_scratch;
                     fprintf(stderr, "[ios_audio] ml1067 slot=%d first 12 words of the last buffer (%u frames asked): "
                             "%04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x\n", slot, n,
@@ -2409,13 +2444,34 @@ static NTSTATUS ios_get_position(void *args) {
         else
             *p->pos = elapsed_frames(s);
     }
-    if (p->qpctime) *p->qpctime = mach_to_ns(mach_absolute_time()) / 100; /* 100ns ticks */
+    if (p->qpctime) {   /* 100ns ticks */
+        /* QueryPerformanceCounter counts on while the phone sleeps (ntdll/unix/sync.c monotonic_counter),
+         * mach_absolute_time does not: after a night the two were hours apart until the phone was started again.
+         * env.MADEIRA_AUDIO_QPC = 0: as before. */
+        const char *e = getenv("MADEIRA_AUDIO_QPC");
+        *p->qpctime = mach_to_ns(e && e[0] == '0' ? mach_absolute_time() : mach_continuous_time()) / 100;
+    }
     p->result = S_OK;
     return STATUS_SUCCESS;
 }
 
+/* mmdevapi leaves session volume, mute and channel volume to the driver (client.c set_stream_volumes, called when the
+ * client starts and at each change). The mixer reads mix_gain once per frame and channel, so each value is stored in one
+ * piece. env.MADEIRA_AUDIO_VOLUME = 0: they are dropped, as before. */
 static NTSTATUS ios_set_volumes(void *args) {
-    (void)args;
+    struct set_volumes_params *p = args;
+    struct ios_stream *s = stream_from_handle(p->stream);
+    const char *e = getenv("MADEIRA_AUDIO_VOLUME");
+    UINT32 c, i;
+    if (!s || !p->volumes || !p->session_volumes || (e && e[0] == '0' && !e[1])) return STATUS_SUCCESS;
+    for (c = 0; c < s->channels && c < 12; c++) {
+        float vol = p->master_volume * p->volumes[c] * p->session_volumes[c];
+        if (!(vol >= 0.0f && vol <= 1.0f)) vol = vol > 1.0f ? 1.0f : 0.0f;
+        for (i = 0; i < 2; i++) {
+            float g = s->full_gain[c][i] * vol;
+            __atomic_store(&s->mix_gain[c][i], &g, __ATOMIC_RELAXED);
+        }
+    }
     return STATUS_SUCCESS;
 }
 

@@ -168,13 +168,35 @@ async fn xbox_auth_post<B: Serialize>(
         .map_err(|_| format!("Couldn't reach Xbox. Check the connection and refresh. [xbox-auth] rp={rp} stage={stage} net"))?;
     let status = resp.status();
     if !status.is_success() {
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("none")
+            .to_string();
+        let body_bytes = resp.bytes().await.unwrap_or_default();
         // Xbox puts the reason in the JSON body as XErr (no account data in it).
-        let xerr = resp
-            .json::<serde_json::Value>()
-            .await
+        let xerr = serde_json::from_slice::<serde_json::Value>(&body_bytes)
             .ok()
             .and_then(|v| v.get("XErr").and_then(|x| x.as_u64()));
         let code = xerr.map(|x| x.to_string()).unwrap_or_else(|| "none".into());
+        if xerr.is_none() && status.as_u16() == 400 {
+            let raw_preview: String = String::from_utf8_lossy(&body_bytes)
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .take(200)
+                .collect();
+            let preview = if raw_preview.trim().is_empty() {
+                "<empty>".to_string()
+            } else {
+                raw_preview.trim().to_string()
+            };
+            eprintln!("[xbox-auth] rp={rp} stage={stage} http=400 xerr=none ct={content_type} body={preview}");
+            let text = "Xbox sign-in isn't answering right now. Try again in a bit.";
+            return Err(format!(
+                "{text} [xbox-auth] rp={rp} stage={stage} http=400 xerr=none ct={content_type} body={preview}"
+            ));
+        }
         let text = match (xerr, status.as_u16()) {
             (Some(x), _) => xerr_player_text(x),
             (None, 401) | (None, 403) => "Xbox refused the sign-in. Sign out of Xbox in Madeira and sign in again.",
@@ -278,14 +300,35 @@ fn ensure_device(st: &XodusState) -> Result<(), String> {
     use futures_util::FutureExt as _;
     static LOCK: Mutex<()> = Mutex::new(());
     let _one_at_a_time = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    st.rt
-        .block_on(
-            std::panic::AssertUnwindSafe(xodus::tokens::device::ensure_device_credentials(
-                &st.client, &st.tokens,
-            ))
-            .catch_unwind(),
-        )
-        .map_err(|_| "Could not reach Xbox to set up this device. Check your connection and try again.".to_string())
+    let ensure = |tokens: &TokenManager| {
+        st.rt
+            .block_on(
+                std::panic::AssertUnwindSafe(xodus::tokens::device::ensure_device_credentials(
+                    &st.client, tokens,
+                ))
+                .catch_unwind(),
+            )
+            .map_err(|_| "Could not reach Xbox to set up this device. Check your connection and try again.".to_string())
+    };
+    // (xbox-launch-safe) Xodus gets this device's sign-in only when there is none, so one that has run out
+    // stayed and Xbox refused everything until a sign-out. A new one is fetched aside, with the device's own
+    // licence, and takes the old one's place once it is here. Off: env.MADEIRA_XBOX_LAUNCH_SAFE = 0
+    // (XboxLibrary hands it on).
+    if std::env::var("MADEIRA_XBOX_LAUNCH_SAFE").map_or(true, |v| v != "0")
+        && let Ok(Token::Legacy(old)) = st.tokens.get_device_sts_token()
+        && chrono::DateTime::parse_from_rfc3339(&old.lifetime.expires)
+            .is_ok_and(|t| t < chrono::Utc::now() + chrono::Duration::hours(12))
+        && let Ok(device) = st.tokens.get_device_license()
+    {
+        let fresh = TokenManager::with_memory();
+        if fresh.save_device_license(&device).is_ok()
+            && ensure(&fresh).is_ok()
+            && let Ok(token) = fresh.get_device_sts_token()
+        {
+            let _ = st.tokens.save_device_token(xodus::tokens::PASSPORT_STS.to_string(), token);
+        }
+    }
+    ensure(&st.tokens)
 }
 
 /// Runs Xodus code for an `extern "C"` function. Xodus panics on an answer it does not know, and a
@@ -344,6 +387,11 @@ pub extern "C" fn madeira_xodus_init(
     runtime_dir: *const c_char,
     error: *mut *mut c_char,
 ) -> i32 {
+    // xbox-init-background: the app now runs this off the main thread at launch, and a sign-in or
+    // Play tapped meanwhile may call it again from the main thread. One caller at a time; a later
+    // caller waits here, then sees the state the first one made and returns 0.
+    static INIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _init_guard = INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(home) = cstr_opt(home_dir) {
         // SAFETY: called once during app startup before spawning worker threads.
         unsafe { std::env::set_var("HOME", home) };
@@ -640,7 +688,11 @@ pub extern "C" fn madeira_xodus_exchange_da_token(
             };
             for tok in issued_tokens {
                 let address = tok.applies_to.endpoint_reference.address.clone();
-                let converted: Token = tok.into();
+                // Xodus panics on a kind of token that it does not know.
+                let Ok(converted) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Token::from(tok))) else {
+                    set_err(error, "Xbox sent an answer that Madeira doesn't understand. Try to sign in again.");
+                    return -1;
+                };
                 let key = if let Token::Legacy(ref legacy) = converted {
                     legacy.key_name.clone().unwrap_or(address)
                 } else {
@@ -690,6 +742,13 @@ struct LibraryResponseJson {
     /// Optional token refusals ([xbox-auth] codes) for the app log; the list still loads.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     notices: Vec<String>,
+    /// (xbox-library-whole) A part of the list could not be fetched just now: games may be missing.
+    incomplete: bool,
+}
+
+/// No connection, too many requests or a server error: the same request can work later. A refusal is not that.
+fn passing_failure(answer: &reqwest::Result<reqwest::Response>) -> bool {
+    answer.as_ref().map_or(true, |r| r.status().as_u16() == 429 || r.status().is_server_error())
 }
 
 #[derive(Serialize)]
@@ -715,6 +774,11 @@ struct CollectionsResponse {
 struct CollectionItem {
     product_id: Option<String>,
     product_type: Option<String>,
+    status: Option<String>,
+    sharing_source: Option<String>,
+    is_trial: Option<bool>,
+    end_date: Option<String>,
+    satisfied_by_product_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -757,7 +821,7 @@ pub extern "C" fn madeira_xodus_fetch_library(
         }
     };
 
-    let result: Result<LibraryResponseJson, String> = st.rt.block_on(async {
+    let result: Result<LibraryResponseJson, String> = guarded(st, async {
         let (live_auth_header, live_claims) = xsts_safe(
             &st.client,
             dev_token.clone(),
@@ -778,41 +842,42 @@ pub extern "C" fn madeira_xodus_fetch_library(
             }
         }
 
-        // Optional: without it the library falls back to the inventory list only.
+        if live_auth_header.is_empty() {
+            return Err("Xbox sign-in token is empty. Sign out of Xbox in Madeira and sign in again. [xbox-auth] rp=http://xboxlive.com stage=xsts empty".to_string());
+        }
+
+        // Optional: collections/licensing uses http://licensing.xboxlive.com (http://mp.microsoft.com is rejected by XSTS with HTTP 400).
         let mut notices: Vec<String> = Vec::new();
-        let mp_auth_header = xsts_safe(
+        let mut incomplete = false;
+        let mp_auth_header = match xsts_safe(
             &st.client,
             dev_token.clone(),
             user_token.clone(),
-            // xbox-mp-rp-slash: Microsoft documents the Purchase/Collections relying party WITH the
-            // trailing slash; without it every 235 log shows "stage=xsts http=400 xerr=none".
-            // Off: env.MADEIRA_XBOX_MP_RP_SLASH = 0 (XboxLibrary hands it on) asks without the slash again.
-            if std::env::var("MADEIRA_XBOX_MP_RP_SLASH").map_or(true, |v| v != "0") {
-                "http://mp.microsoft.com/"
-            } else {
-                "http://mp.microsoft.com"
-            },
+            "http://licensing.xboxlive.com",
         )
         .await
-        .map(|(h, _)| h)
-        .map_err(|e| notices.push(e));
-        // Nightly 1 used licensing.xboxlive.com for the same collections calls; try it if mp is refused.
-        let mp_auth_header = match mp_auth_header {
-            Ok(h) if !h.is_empty() => h,
-            _ => match xsts_safe(
-                &st.client,
-                dev_token.clone(),
-                user_token.clone(),
-                "http://licensing.xboxlive.com",
-            )
-            .await
-            {
+        {
+            Ok((h, _)) if !h.is_empty() => h,
+            Ok(_) => String::new(),
+            Err(e) => {
+                notices.push(e);
+                String::new()
+            }
+        };
+        // xbox-mp-rp-slash (236) kept as the fallback: if licensing.xboxlive.com is refused, ask for
+        // "http://mp.microsoft.com/" (documented for Purchase). Off: env.MADEIRA_XBOX_MP_RP_SLASH = 0 = no fallback.
+        let mp_auth_header = if mp_auth_header.is_empty()
+            && std::env::var("MADEIRA_XBOX_MP_RP_SLASH").map_or(true, |v| v != "0")
+        {
+            match xsts_safe(&st.client, dev_token.clone(), user_token.clone(), "http://mp.microsoft.com/").await {
                 Ok((h, _)) => h,
                 Err(e) => {
                     notices.push(e);
                     String::new()
                 }
-            },
+            }
+        } else {
+            mp_auth_header
         };
 
         let mut owned_ids = HashSet::<String>::new();
@@ -822,6 +887,9 @@ pub extern "C" fn madeira_xodus_fetch_library(
         let mut license_sources_ok = false;
 
         let match_gp_sub = |pid: &str| -> Option<(&'static str, bool)> {
+            if pid.eq_ignore_ascii_case("CFQ7TTC10QFD") {
+                return Some(("Xbox Game Pass", true));
+            }
             xodus::models::xbox::subscriptions::GAMEPASS_SUBS
                 .iter()
                 .find(|sub| sub.id.eq_ignore_ascii_case(pid))
@@ -830,6 +898,62 @@ pub extern "C" fn madeira_xodus_fetch_library(
                     let pc_eligible = !sub.id.eq_ignore_ascii_case("CFQ7TTC0K6L8");
                     (sub.name, pc_eligible)
                 })
+        };
+
+        #[derive(Clone)]
+        struct EntitlementRow {
+            parent: Option<String>,
+            is_pass: bool,
+        }
+
+        let mut entitlement_rows: HashMap<String, EntitlementRow> = HashMap::new();
+        let mut rejected_entitlements: HashSet<String> = HashSet::new();
+        let now_utc = chrono::Utc::now();
+
+        let mut record_collection_item = |item: CollectionItem| {
+            let Some(pid) = item.product_id.map(|s| s.to_ascii_uppercase()) else {
+                return;
+            };
+            if pid.is_empty() {
+                return;
+            }
+            let is_pass = item
+                .product_type
+                .as_deref()
+                .map(|t| t.eq_ignore_ascii_case("Pass"))
+                .unwrap_or(false);
+            let status_ok = item
+                .status
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case("Active"))
+                .unwrap_or(true);
+            let sharing_ok = item
+                .sharing_source
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case("None"))
+                .unwrap_or(true);
+            let trial_ok = item.is_trial.map(|t| !t).unwrap_or(true);
+            let date_ok = item
+                .end_date
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&chrono::Utc) > now_utc)
+                .unwrap_or(item.end_date.is_none());
+
+            let active = status_ok && sharing_ok && trial_ok && date_ok;
+            let parent = item
+                .satisfied_by_product_id
+                .map(|s| s.to_ascii_uppercase())
+                .filter(|s| s.len() == 12 && s.bytes().all(|b| b.is_ascii_alphanumeric()));
+
+            if !active {
+                entitlement_rows.remove(&pid);
+                rejected_entitlements.insert(pid);
+                return;
+            }
+            if !rejected_entitlements.contains(&pid) {
+                entitlement_rows.entry(pid).or_insert(EntitlementRow { parent, is_pass });
+            }
         };
 
         let mut record_pid = |pid: String, is_sub_hint: bool| {
@@ -851,58 +975,105 @@ pub extern "C" fn madeira_xodus_fetch_library(
             }
         };
 
-        // 1a. Xbox Inventory API (owned games & active subscriptions; requires http://xboxlive.com XSTS)
-        for item_type in ["Game", "Subscription"] {
-            let is_sub = item_type == "Subscription";
-            let mut cont_token: Option<String> = None;
-            for _page in 0..20 {
-                let mut url = format!(
-                    "https://inventory.xboxlive.com/users/me/inventory?itemType={item_type}&availability=Available&pageSize=200"
-                );
-                if let Some(tok) = &cont_token {
-                    url.push_str("&continuationToken=");
-                    for b in tok.bytes() {
-                        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') {
-                            url.push(b as char);
-                        } else {
-                            url.push_str(&format!("%{:02X}", b));
-                        }
-                    }
-                }
-                let Ok(resp) = st
-                    .client
-                    .get(&url)
-                    .header("Authorization", &live_auth_header)
-                    .header("x-xbl-contract-version", "4")
-                    .send()
-                    .await
-                else {
-                    break;
-                };
+        // 1a. Xbox PC App / PCGAFD MyGames (replaces legacy inventory.xboxlive.com;
+        // requires Authorization: t=<MSA compact token> and x-ms-authorization-social: XBL3.0 ...).
+        let pcgafd_auth_header: Option<String> = {
+            let client_c = st.client.clone();
+            let dev_c = dev_token.clone();
+            let usr_c = user_token.clone();
+            let username_c = st
+                .tokens
+                .get_user()
+                .map(|u| u.username)
+                .unwrap_or_else(|_| "USERNAME".to_string());
+            let scope = format!(
+                "scope=service::www.microsoft.com::mbi_ssl&uaid={}&clientid={LICENSING_HOSTING_APP}",
+                Uuid::new_v4().to_string().to_uppercase()
+            );
+            match tokio::spawn(async move {
+                xodus::api::live::exchange_user_token(
+                    &client_c,
+                    usr_c,
+                    username_c,
+                    dev_c,
+                    None,
+                    Some("Silent".to_string()),
+                    LICENSING_HOSTING_APP,
+                    &[(scope, Some(soap::PolicyReference::token_broker()))],
+                )
+                .await
+            })
+            .await
+            {
+                Ok(Ok(ExchangeUserTokenOutcome::Issued(
+                    soap::BodyContent::RequestSecurityTokenResponseCollection(mut col),
+                ))) if !col.security_tokens.is_empty() => match Token::from(col.security_tokens.remove(0)) {
+                    Token::Compact(c) => Some(format!("t={c}")),
+                    Token::DelegatedCompact(c) => Some(format!("d={c}")),
+                    Token::Legacy(_) => None,
+                },
+                Ok(Ok(ExchangeUserTokenOutcome::Issued(
+                    soap::BodyContent::RequestSecurityTokenResponse(tok),
+                ))) => match Token::from(*tok) {
+                    Token::Compact(c) => Some(format!("t={c}")),
+                    Token::DelegatedCompact(c) => Some(format!("d={c}")),
+                    Token::Legacy(_) => None,
+                },
+                _ => None,
+            }
+        };
+
+        if let Some(auth_t) = pcgafd_auth_header {
+            let url = format!(
+                "https://beige.xboxservices.com/pcgafd/mygames?market={mkt}&language=en-US&appVersion=2605.1001.14.0"
+            );
+            let answer = st
+                .client
+                .get(&url)
+                .header("Authorization", &auth_t)
+                .header("x-ms-authorization-social", &live_auth_header)
+                .send()
+                .await;
+            incomplete |= passing_failure(&answer);
+            if let Ok(resp) = answer {
                 let status = resp.status();
-                if !status.is_success() {
-                    eprintln!("[xbox-library] inventory({item_type}) HTTP {status}");
-                    break;
-                }
-                license_sources_ok = true;
-                let Ok(json) = resp.json::<serde_json::Value>().await else {
-                    break;
-                };
-                if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
-                    for item in items {
-                        if let Some(pid) = item.get("productId").and_then(|v| v.as_str()) {
-                            record_pid(pid.to_string(), is_sub);
+                if status.is_success() {
+                    license_sources_ok = true;
+                    if let Ok(json) = resp.json::<serde_json::Value>().await {
+                        let arrays: Vec<&Vec<serde_json::Value>> = if let Some(arr) = json.as_array() {
+                            vec![arr]
+                        } else {
+                            ["items", "games", "products", "data", "gameSummaries", "titles"]
+                                .iter()
+                                .filter_map(|k| json.get(*k).and_then(|v| v.as_array()))
+                                .collect()
+                        };
+                        for arr in arrays {
+                            for item in arr {
+                                let is_pass = item
+                                    .get("productType")
+                                    .or_else(|| item.get("ProductType"))
+                                    .and_then(|v| v.as_str())
+                                    .map(|t| t.eq_ignore_ascii_case("Pass"))
+                                    .unwrap_or(false);
+                                if let Some(pid) = item
+                                    .get("productId")
+                                    .or_else(|| item.get("ProductId"))
+                                    .or_else(|| item.get("bigId"))
+                                    .or_else(|| item.get("storeId"))
+                                    .or_else(|| item.get("id"))
+                                    .and_then(|v| v.as_str())
+                                {
+                                    record_pid(pid.to_string(), is_pass);
+                                } else if let Some(pid) = item.as_str() {
+                                    record_pid(pid.to_string(), false);
+                                }
+                            }
                         }
                     }
-                }
-                cont_token = json
-                    .get("pagingInfo")
-                    .and_then(|p| p.get("continuationToken"))
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string());
-                if cont_token.is_none() {
-                    break;
+                } else {
+                    eprintln!("[xbox-library] pcgafd/mygames HTTP {status}");
+                    notices.push(format!("[xbox-library] pcgafd/mygames HTTP {}", status.as_u16()));
                 }
             }
         }
@@ -920,20 +1091,22 @@ pub extern "C" fn madeira_xodus_fetch_library(
                 if let Some(tok) = &cont_token {
                     body["continuationToken"] = serde_json::Value::String(tok.clone());
                 }
-                let Ok(resp) = st
+                let answer = st
                     .client
                     .post("https://collections.mp.microsoft.com/v8.0/collections/publisherQuery")
                     .header("Authorization", &mp_auth_header)
                     .header("Content-Type", "application/json")
                     .json(&body)
                     .send()
-                    .await
-                else {
+                    .await;
+                incomplete |= passing_failure(&answer);
+                let Ok(resp) = answer else {
                     break;
                 };
                 let status = resp.status();
                 if !status.is_success() {
                     eprintln!("[xbox-library] collections v8 publisherQuery HTTP {status}");
+                    notices.push(format!("[xbox-library] collections-v8 HTTP {}", status.as_u16()));
                     break;
                 }
                 license_sources_ok = true;
@@ -941,14 +1114,7 @@ pub extern "C" fn madeira_xodus_fetch_library(
                     break;
                 };
                 for item in parsed.items {
-                    if let Some(pid) = item.product_id {
-                        let is_pass = item
-                            .product_type
-                            .as_deref()
-                            .map(|t| t.eq_ignore_ascii_case("Pass"))
-                            .unwrap_or(false);
-                        record_pid(pid, is_pass);
-                    }
+                    record_collection_item(item);
                 }
                 cont_token = parsed.continuation_token.filter(|s| !s.is_empty());
                 if cont_token.is_none() {
@@ -959,31 +1125,26 @@ pub extern "C" fn madeira_xodus_fetch_library(
 
         // 1c. Collections v7.0 b2bLicense fallback (requires http://mp.microsoft.com XSTS)
         if !mp_auth_header.is_empty() {
-            if let Ok(resp) = st
+            let answer = st
                 .client
                 .post("https://collections.mp.microsoft.com/v7.0/collections/b2bLicense")
                 .header("Authorization", &mp_auth_header)
                 .header("Content-Type", "application/json")
                 .body(r#"{"validityType":"Valid","productTypes":["Game","Pass","Application"]}"#)
                 .send()
-                .await
-            {
+                .await;
+            incomplete |= passing_failure(&answer);
+            if let Ok(resp) = answer {
                 if resp.status().is_success() {
                     license_sources_ok = true;
                     if let Ok(parsed) = resp.json::<CollectionsResponse>().await {
                         for item in parsed.items {
-                            if let Some(pid) = item.product_id {
-                                let is_pass = item
-                                    .product_type
-                                    .as_deref()
-                                    .map(|t| t.eq_ignore_ascii_case("Pass"))
-                                    .unwrap_or(false);
-                                record_pid(pid, is_pass);
-                            }
+                            record_collection_item(item);
                         }
                     }
                 } else {
                     eprintln!("[xbox-library] collections v7 b2bLicense HTTP {}", resp.status());
+                    notices.push(format!("[xbox-library] collections-v7 HTTP {}", resp.status().as_u16()));
                 }
             }
         }
@@ -1027,6 +1188,61 @@ pub extern "C" fn madeira_xodus_fetch_library(
                     }
                 } else {
                     eprintln!("[xbox-library] titlehub HTTP {status}");
+                    notices.push(format!("[xbox-library] titlehub HTTP {}", status.as_u16()));
+                }
+            }
+        }
+
+        // Walk satisfiedByProductId parent chains (Nexus Entitlements::access model)
+        let row_ids: Vec<String> = entitlement_rows.keys().cloned().collect();
+        for pid in row_ids {
+            let mut current = pid.as_str();
+            let mut visited = HashSet::new();
+            let mut via_subscription = false;
+            let mut resolved = false;
+            for depth in 0..16 {
+                if rejected_entitlements.contains(current) || !visited.insert(current) {
+                    break;
+                }
+                if let Some((name, pc_eligible)) = match_gp_sub(current) {
+                    via_subscription = true;
+                    if subscription_name.is_none() || pc_eligible {
+                        subscription_name = Some(name.to_string());
+                    }
+                    if pc_eligible {
+                        has_pc_gamepass = true;
+                    }
+                }
+                let Some(row) = entitlement_rows.get(current) else {
+                    if depth > 0 && via_subscription {
+                        resolved = true;
+                    }
+                    break;
+                };
+                if row.is_pass {
+                    via_subscription = true;
+                    if subscription_name.is_none() {
+                        subscription_name = Some("Xbox Game Pass".to_string());
+                    }
+                    has_pc_gamepass = true;
+                }
+                match row.parent.as_deref() {
+                    Some(parent) => current = parent,
+                    None if depth == 0 && (match_gp_sub(current).is_some() || row.is_pass) => break,
+                    None => {
+                        resolved = true;
+                        break;
+                    }
+                }
+            }
+            if resolved {
+                if via_subscription {
+                    if !owned_ids.contains(&pid) {
+                        gp_ids.insert(pid);
+                    }
+                } else {
+                    gp_ids.remove(&pid);
+                    owned_ids.insert(pid);
                 }
             }
         }
@@ -1036,7 +1252,9 @@ pub extern "C" fn madeira_xodus_fetch_library(
             let sigl_url = format!(
                 "https://catalog.gamepass.com/sigls/v2?id=fdd9e2a7-0fee-49f6-ad69-4354098401ff&language=en-US&market={mkt}"
             );
-            if let Ok(resp) = st.client.get(&sigl_url).send().await {
+            let answer = st.client.get(&sigl_url).send().await;
+            incomplete |= passing_failure(&answer);
+            if let Ok(resp) = answer {
                 if resp.status().is_success() {
                     if let Ok(entries) = resp.json::<Vec<SiglEntry>>().await {
                         for entry in entries {
@@ -1056,147 +1274,286 @@ pub extern "C" fn madeira_xodus_fetch_library(
             all_ids.push((id, true));
         }
 
-        let mut out = Vec::new();
-        let chunks: Vec<Vec<(String, bool)>> = all_ids.chunks(20).map(|c| c.to_vec()).collect();
-        let mut fetches = stream::iter(chunks.into_iter().map(|chunk| {
-            let client = st.client.clone();
-            let mkt = mkt.clone();
-            async move {
-                let big_ids: Vec<&str> = chunk.iter().map(|(id, _)| id.as_str()).collect();
-                let gp_map: HashMap<&str, bool> =
-                    chunk.iter().map(|(id, gp)| (id.as_str(), *gp)).collect();
-                let url = format!(
-                    "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={}&market={mkt}&languages=en,neutral",
-                    big_ids.join(",")
-                );
-                let Ok(resp) = client.get(&url).send().await else {
-                    return Vec::new();
-                };
-                let Ok(json) = resp.json::<serde_json::Value>().await else {
-                    return Vec::new();
-                };
-                let Some(products) = json.get("Products").and_then(|v| v.as_array()) else {
-                    return Vec::new();
-                };
-                let mut chunk_out = Vec::new();
-                for prod in products {
-                    let Some(pid) = prod.get("ProductId").and_then(|v| v.as_str()) else {
-                        continue;
-                    };
-                    let is_gp = *gp_map.get(pid).unwrap_or(&false);
-                    // Only include Games (skip add-ons/consumables/subscriptions that aren't playable games)
-                    let kind = prod
-                        .get("ProductKind")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Game");
-                    if !kind.eq_ignore_ascii_case("Game") {
-                        continue;
+        let mut seen_ids: HashSet<String> = all_ids
+            .iter()
+            .map(|(id, _)| id.to_ascii_uppercase())
+            .collect();
+
+        async fn fetch_catalog_chunk(
+            client: reqwest::Client,
+            mkt: String,
+            chunk: Vec<(String, bool)>,
+        ) -> (Vec<LibraryItemJson>, Vec<String>, bool) {
+            let big_ids: Vec<&str> = chunk.iter().map(|(id, _)| id.as_str()).collect();
+            let gp_map: HashMap<&str, bool> =
+                chunk.iter().map(|(id, gp)| (id.as_str(), *gp)).collect();
+            let url = format!(
+                "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={}&market={mkt}&languages=en,neutral",
+                big_ids.join(",")
+            );
+            // One request is 20 games: it is tried three times before they are left out.
+            let mut json = None;
+            for attempt in 1..=3u64 {
+                let answer = client.get(&url).send().await;
+                let again = passing_failure(&answer);
+                if !again && let Ok(resp) = answer {
+                    let refused = resp.status().is_client_error();
+                    let body = resp.bytes().await.unwrap_or_default();
+                    json = serde_json::from_slice::<serde_json::Value>(&body).ok();
+                    if refused && json.is_none() {
+                        return (Vec::new(), Vec::new(), false);
                     }
-                    // For owned items, verify there is a PC/Windows package if platform metadata is present
-                    if !is_gp {
-                        let mut saw_any_platform = false;
-                        let mut has_windows = false;
-                        if let Some(skus) = prod
-                            .get("DisplaySkuAvailabilities")
-                            .and_then(|v| v.as_array())
-                        {
-                            for sku in skus {
-                                if let Some(pkgs) = sku
-                                    .get("Sku")
-                                    .and_then(|s| s.get("Properties"))
-                                    .and_then(|p| p.get("Packages"))
-                                    .and_then(|p| p.as_array())
-                                {
-                                    for pkg in pkgs {
-                                        if let Some(plats) = pkg
-                                            .get("PlatformDependencies")
-                                            .and_then(|p| p.as_array())
+                    if json.is_some() {
+                        break;
+                    }
+                }
+                if std::env::var("MADEIRA_XBOX_LIBRARY_WHOLE").is_ok_and(|v| v == "0") {
+                    break; // env.MADEIRA_XBOX_LIBRARY_WHOLE = 0 (XboxLibrary hands it on)
+                }
+                if attempt < 3 {
+                    tokio::time::sleep(std::time::Duration::from_secs(attempt)).await;
+                }
+            }
+            let Some(json) = json else {
+                return (Vec::new(), Vec::new(), true);
+            };
+            let Some(products) = json.get("Products").and_then(|v| v.as_array()) else {
+                return (Vec::new(), Vec::new(), false);
+            };
+            let mut chunk_out = Vec::new();
+            let mut bundle_children = Vec::new();
+
+            for prod in products {
+                let Some(pid) = prod.get("ProductId").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let is_gp = *gp_map.get(pid).unwrap_or(&false);
+
+                // Collect child BigIds from non-trial/demo/preorder BundledSkus on owned items
+                if !is_gp {
+                    if let Some(skus) = prod
+                        .get("DisplaySkuAvailabilities")
+                        .and_then(|v| v.as_array())
+                    {
+                        for sku in skus {
+                            let sku_obj = sku.get("Sku");
+                            let props = sku_obj.and_then(|s| s.get("Properties"));
+                            let sku_type = sku_obj
+                                .and_then(|s| s.get("SkuType"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let is_trial_or_preorder = sku_type.eq_ignore_ascii_case("trial")
+                                || sku_type.eq_ignore_ascii_case("demo")
+                                || props.is_some_and(|p| {
+                                    ["IsTrial", "IsDemo", "IsPreOrder"]
+                                        .iter()
+                                        .any(|k| p.get(*k).and_then(|v| v.as_bool()) == Some(true))
+                                });
+                            if is_trial_or_preorder {
+                                continue;
+                            }
+                            if let Some(bundled) = props
+                                .and_then(|p| p.get("BundledSkus"))
+                                .and_then(|v| v.as_array())
+                            {
+                                for entry in bundled {
+                                    if let Some(child_id) =
+                                        entry.get("BigId").and_then(|v| v.as_str())
+                                    {
+                                        let upper = child_id.to_ascii_uppercase();
+                                        if upper.len() == 12
+                                            && upper.bytes().all(|b| b.is_ascii_alphanumeric())
                                         {
-                                            for plat in plats {
-                                                if let Some(pname) = plat
-                                                    .get("PlatformName")
-                                                    .and_then(|v| v.as_str())
-                                                {
-                                                    saw_any_platform = true;
-                                                    if pname.starts_with("Windows.") {
-                                                        has_windows = true;
-                                                    }
-                                                }
-                                            }
+                                            bundle_children.push(upper);
                                         }
                                     }
                                 }
                             }
                         }
-                        if saw_any_platform && !has_windows {
-                            continue;
-                        }
                     }
-                    let localized = prod
-                        .get("LocalizedProperties")
-                        .and_then(|v| v.as_array())
-                        .and_then(|a| a.first());
-                    let title = localized
-                        .and_then(|l| l.get("ProductTitle"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(pid)
-                        .to_string();
+                }
 
-                    let mut cover: Option<String> = None;
-                    let mut wide: Option<String> = None;
-                    if let Some(images) = localized
-                        .and_then(|l| l.get("Images"))
+                // Only include Games (or Bundles that have a direct PC package); skip add-ons/consumables/subscriptions
+                let kind = prod
+                    .get("ProductKind")
+                    .or_else(|| prod.get("ProductType"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Game");
+                if !kind.eq_ignore_ascii_case("Game") && !kind.eq_ignore_ascii_case("Bundle") {
+                    continue;
+                }
+
+                // Verify there is a real Windows.Desktop + MSIXVC + x64 package (Nexus has_direct_pc_package)
+                {
+                    let mut saw_any_package = false;
+                    let mut has_pc_msixvc = false;
+                    if let Some(skus) = prod
+                        .get("DisplaySkuAvailabilities")
                         .and_then(|v| v.as_array())
                     {
-                        for img in images {
-                            let purpose = img
-                                .get("ImagePurpose")
+                        for sku in skus {
+                            let sku_obj = sku.get("Sku");
+                            let props = sku_obj.and_then(|s| s.get("Properties"));
+                            let sku_type = sku_obj
+                                .and_then(|s| s.get("SkuType"))
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("");
-                            let Some(uri) = img.get("Uri").and_then(|v| v.as_str()) else {
+                            let is_trial_or_preorder = sku_type.eq_ignore_ascii_case("trial")
+                                || sku_type.eq_ignore_ascii_case("demo")
+                                || props.is_some_and(|p| {
+                                    ["IsTrial", "IsDemo", "IsPreOrder"]
+                                        .iter()
+                                        .any(|k| p.get(*k).and_then(|v| v.as_bool()) == Some(true))
+                                });
+                            if is_trial_or_preorder {
                                 continue;
-                            };
-                            let full_uri = if uri.starts_with("//") {
-                                format!("https:{uri}")
-                            } else {
-                                uri.to_string()
-                            };
-                            if cover.is_none()
-                                && (purpose == "BoxArt" || purpose == "Poster" || purpose == "Tile")
-                            {
-                                cover = Some(full_uri.clone());
                             }
-                            if wide.is_none()
-                                && (purpose == "SuperHeroArt"
-                                    || purpose == "BrandedKeyArt"
-                                    || purpose == "TitledHeroArt")
+                            if let Some(pkgs) = props
+                                .and_then(|p| p.get("Packages"))
+                                .and_then(|p| p.as_array())
                             {
-                                wide = Some(full_uri);
+                                for pkg in pkgs {
+                                    saw_any_package = true;
+                                    let is_msixvc = pkg
+                                        .get("PackageFormat")
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.eq_ignore_ascii_case("MSIXVC"))
+                                        .unwrap_or(false);
+                                    let has_content_id = pkg
+                                        .get("ContentId")
+                                        .and_then(|v| v.as_str())
+                                        .map(|id| {
+                                            id.len() == 36
+                                                && id != "00000000-0000-0000-0000-000000000000"
+                                        })
+                                        .unwrap_or(false);
+                                    let arch_ok = pkg
+                                        .get("Architectures")
+                                        .and_then(|a| a.as_array())
+                                        .map(|a| a.iter().any(|x| x.as_str() == Some("x64")))
+                                        .unwrap_or(false);
+                                    let desktop_ok = pkg
+                                        .get("PlatformDependencies")
+                                        .and_then(|p| p.as_array())
+                                        .map(|plats| {
+                                            plats.iter().any(|plat| {
+                                                plat.get("PlatformName").and_then(|v| v.as_str())
+                                                    == Some("Windows.Desktop")
+                                            })
+                                        })
+                                        .unwrap_or(false);
+                                    if is_msixvc && has_content_id && arch_ok && desktop_ok {
+                                        has_pc_msixvc = true;
+                                    }
+                                }
                             }
                         }
                     }
-
-                    chunk_out.push(LibraryItemJson {
-                        product_id: pid.to_string(),
-                        title,
-                        cover,
-                        wide,
-                        is_game_pass: is_gp,
-                    });
+                    if (!is_gp && saw_any_package && !has_pc_msixvc)
+                        || (kind.eq_ignore_ascii_case("Bundle") && !has_pc_msixvc)
+                    {
+                        continue;
+                    }
                 }
-                chunk_out
+
+                let localized = prod
+                    .get("LocalizedProperties")
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first());
+                let title = localized
+                    .and_then(|l| l.get("ProductTitle"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pid)
+                    .to_string();
+
+                let mut cover: Option<String> = None;
+                let mut wide: Option<String> = None;
+                if let Some(images) = localized
+                    .and_then(|l| l.get("Images"))
+                    .and_then(|v| v.as_array())
+                {
+                    for img in images {
+                        let purpose = img
+                            .get("ImagePurpose")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let Some(uri) = img.get("Uri").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let full_uri = if uri.starts_with("//") {
+                            format!("https:{uri}")
+                        } else {
+                            uri.to_string()
+                        };
+                        if cover.is_none()
+                            && (purpose == "BoxArt" || purpose == "Poster" || purpose == "Tile")
+                        {
+                            cover = Some(full_uri.clone());
+                        }
+                        if wide.is_none()
+                            && (purpose == "SuperHeroArt"
+                                || purpose == "BrandedKeyArt"
+                                || purpose == "TitledHeroArt")
+                        {
+                            wide = Some(full_uri);
+                        }
+                    }
+                }
+
+                chunk_out.push(LibraryItemJson {
+                    product_id: pid.to_string(),
+                    title,
+                    cover,
+                    wide,
+                    is_game_pass: is_gp,
+                });
             }
-        }))
+            (chunk_out, bundle_children, false)
+        }
+
+        let mut out = Vec::new();
+        let mut pending_bundle_children: Vec<(String, bool)> = Vec::new();
+        let chunks: Vec<Vec<(String, bool)>> = all_ids.chunks(20).map(|c| c.to_vec()).collect();
+        let mut fetches = stream::iter(
+            chunks
+                .into_iter()
+                .map(|chunk| fetch_catalog_chunk(st.client.clone(), mkt.clone(), chunk)),
+        )
         .buffer_unordered(8);
 
-        while let Some(mut items) = fetches.next().await {
+        while let Some((mut items, children, failed)) = fetches.next().await {
+            incomplete |= failed;
             out.append(&mut items);
+            for child in children {
+                if seen_ids.insert(child.clone()) {
+                    pending_bundle_children.push((child, false));
+                }
+            }
+        }
+
+        // One-hop bundle expansion for owned bundles/editions
+        if !pending_bundle_children.is_empty() {
+            let child_chunks: Vec<Vec<(String, bool)>> = pending_bundle_children
+                .chunks(20)
+                .map(|c| c.to_vec())
+                .collect();
+            let mut child_fetches = stream::iter(
+                child_chunks
+                    .into_iter()
+                    .map(|chunk| fetch_catalog_chunk(st.client.clone(), mkt.clone(), chunk)),
+            )
+            .buffer_unordered(8);
+            while let Some((mut items, _, failed)) = child_fetches.next().await {
+                incomplete |= failed;
+                out.append(&mut items);
+            }
         }
 
         Ok(LibraryResponseJson {
             subscription: subscription_name,
             items: out,
             notices,
+            incomplete,
         })
     });
 
@@ -1390,7 +1747,123 @@ struct InstallManifestJson {
     install_bytes: u64,
 }
 
+/// (xbox-downloads) Off: env.MADEIRA_XBOX_DOWNLOAD_SAFE = 0 (XboxLibrary hands it on).
+fn download_safe() -> bool {
+    std::env::var("MADEIRA_XBOX_DOWNLOAD_SAFE").map_or(true, |v| v != "0")
+}
+
+/// A file that is being written. Xodus tries a failed write again every 30 seconds without end, and what
+/// tokio could not write before that is lost. So the first error is reported here, and the write then never
+/// comes back: `or_write_error` drops it.
+struct ReportingFile {
+    file: tokio::fs::File,
+    errors: tokio::sync::mpsc::UnboundedSender<std::io::Error>,
+}
+
+impl tokio::io::AsyncWrite for ReportingFile {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match std::pin::Pin::new(&mut self.file).poll_write(cx, buf) {
+            std::task::Poll::Ready(Err(e)) if download_safe() => {
+                let _ = self.errors.send(e);
+                std::task::Poll::Pending
+            }
+            other => other,
+        }
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.file).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.file).poll_shutdown(cx)
+    }
+}
+
+fn write_error_text(e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::StorageFull {
+        "Not enough free space on this device. Free some up, then try again.".to_string()
+    } else {
+        format!("Could not write the game's files: {e}")
+    }
+}
+
+/// `work`, or the first error of a `ReportingFile` it writes to.
+async fn or_write_error<T>(
+    work: impl Future<Output = T>,
+    mut errors: tokio::sync::mpsc::UnboundedReceiver<std::io::Error>,
+) -> Result<T, String> {
+    tokio::select! {
+        done = work => Ok(done),
+        Some(e) = errors.recv() => Err(write_error_text(&e)),
+    }
+}
+
+/// How `rel` is spelled in the install folder: Windows doesn't mind upper and lower case, iOS does.
+fn on_disk(root: &Path, rel: &str) -> Option<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut parts = rel.split('/').filter(|p| !p.is_empty() && *p != ".").peekable();
+    while let Some(part) = parts.next() {
+        let last = parts.peek().is_none();
+        let dir = found.iter().fold(root.to_path_buf(), |d, p| d.join(p));
+        let names: Vec<String> = std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .map(|n| match n.strip_suffix(LOCKED_SUFFIX) {
+                Some(plain) if last => plain.to_string(),
+                _ => n,
+            })
+            .collect();
+        let name = names
+            .iter()
+            .find(|n| *n == part)
+            .or_else(|| names.iter().find(|n| n.eq_ignore_ascii_case(part)))?;
+        found.push(name.clone());
+    }
+    (!found.is_empty()).then(|| found.join("/"))
+}
+
+/// (xbox-program-pick) The first program of the game's own config that is there. Packages spell the config
+/// "MicrosoftGame.Config", and it may be UTF-16.
+fn config_program(root: &Path) -> Option<String> {
+    let bytes = std::fs::read(root.join(on_disk(root, "MicrosoftGame.config")?)).ok()?;
+    let utf16 = |unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| unit([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&units)
+    };
+    let xml = match bytes.get(..2) {
+        Some([0xFF, 0xFE]) => utf16(u16::from_le_bytes),
+        Some([0xFE, 0xFF]) => utf16(u16::from_be_bytes),
+        _ => String::from_utf8_lossy(&bytes).into_owned(),
+    };
+    xml.split("<Executable")
+        .skip(1)
+        .filter(|tag| tag.starts_with(char::is_whitespace))
+        .filter_map(|tag| {
+            let tag = tag.split('>').next()?;
+            let (at, _) = tag.match_indices("Name").find(|(i, _)| tag[..*i].ends_with(char::is_whitespace))?;
+            let value = tag[at + 4..].trim_start().strip_prefix('=')?.trim_start();
+            let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            value[1..].split(quote).next()
+        })
+        .find_map(|name| on_disk(root, &name.replace('\\', "/")))
+}
+
 fn find_launch_exe(root: &Path) -> Option<String> {
+    // Off: env.MADEIRA_XBOX_PROGRAM_PICK = 0 (XboxLibrary hands it on).
+    let careful = std::env::var("MADEIRA_XBOX_PROGRAM_PICK").map_or(true, |v| v != "0");
+    if careful && let Some(exe) = config_program(root) {
+        return Some(exe);
+    }
     let config_path = root.join("MicrosoftGame.config");
     if let Ok(xml) = std::fs::read_to_string(&config_path) {
         if let Some(pos) = xml.find("Executable") {
@@ -1411,6 +1884,10 @@ fn find_launch_exe(root: &Path) -> Option<String> {
                 continue;
             };
             let plain = name.strip_suffix(LOCKED_SUFFIX).unwrap_or(name);
+            // Windows' own starter, in every package: it does not start the game here.
+            if careful && plain.eq_ignore_ascii_case("gamelaunchhelper.exe") {
+                continue;
+            }
             if Path::new(plain).extension().and_then(|e| e.to_str()).eq_some_ignore_ascii_case("exe") {
                 return Some(plain.to_string());
             }
@@ -1587,6 +2064,10 @@ pub extern "C" fn madeira_xodus_prepare_launch(
             return -1;
         }
     };
+    if let Err(e) = ensure_device(st) {
+        set_err(error, e);
+        return -1;
+    }
 
     let res: Result<usize, String> = guarded(st, async {
         let mut header = tokio::fs::File::open(dir.join(HEADER_CACHE))
@@ -1625,20 +2106,22 @@ pub extern "C" fn madeira_xodus_prepare_launch(
             let mut input = tokio::fs::File::open(&locked)
                 .await
                 .map_err(|e| format!("Locked file {} is missing: {e}; reinstall the game", file.path))?;
-            let mut output = OpenOptions::new()
+            let (errors, write_errors) = tokio::sync::mpsc::unbounded_channel();
+            let plain_file = OpenOptions::new()
                 .create(true)
                 .write(true)
                 .truncate(true)
                 .open(&plain)
                 .await
                 .map_err(|e| format!("Failed to create {}: {e}", file.path))?;
-            xvd.mount_mem_fd(&mut input, &mut output, &seg, key, |_, _| {})
-                .await
+            let mut output = ReportingFile { file: plain_file, errors };
+            or_write_error(xvd.mount_mem_fd(&mut input, &mut output, &seg, key, |_, _| {}), write_errors)
+                .await?
                 .map_err(|e| format!("Failed to decrypt {}: {e}", file.path))?;
             output
                 .flush()
                 .await
-                .map_err(|e| format!("Failed to write {}: {e}", file.path))?;
+                .map_err(|e| write_error_text(&e))?;
             if file.path.to_ascii_lowercase().ends_with(".exe") {
                 use std::io::Read as _;
                 let mut magic = [0u8; 2];
@@ -1722,6 +2205,10 @@ pub extern "C" fn madeira_xodus_install_game(
         return -1;
     };
     let mkt = cstr_opt(market).unwrap_or_else(|| "US".to_string());
+    if let Err(e) = ensure_device(st) {
+        set_err(error, e);
+        return -1;
+    }
     let ctx_usize = context as usize;
     let cancel_usize = cancel_flag as usize;
 
@@ -1740,7 +2227,7 @@ pub extern "C" fn madeira_xodus_install_game(
         unsafe { std::ptr::read_volatile(cancel_usize as *const i32) != 0 }
     };
 
-    let res: Result<InstallManifestJson, String> = guarded(st, async {
+    let install = async {
         report(0, 0, "Resolving Xbox package...");
         let content_id = resolve_content_id(&st.client, &pid, &mkt).await?;
         let pkg = fetch_package_details(&st.client, &st.tokens, &content_id).await?;
@@ -1828,8 +2315,7 @@ pub extern "C" fn madeira_xodus_install_game(
         // offers the same package.
         let partial_path = out_path.join(".xodus-partial");
         let partial_id = format!("{} {total_stream_len}", file.relative_url);
-        // Off: env.MADEIRA_XBOX_DOWNLOAD_SAFE = 0 (XboxLibrary hands it on).
-        let resuming = std::env::var("MADEIRA_XBOX_DOWNLOAD_SAFE").map_or(true, |v| v != "0")
+        let resuming = download_safe()
             && std::fs::read_to_string(&partial_path).is_ok_and(|s| s == partial_id);
         if !resuming {
             std::fs::write(&partial_path, &partial_id)
@@ -1867,9 +2353,15 @@ pub extern "C" fn madeira_xodus_install_game(
                     // xbox-launch-unlock: a keep_encrypted file is stored locked as "<name>.xodusenc".
                     let plain_file = out_path.join(package_rel_path(&name));
                     let whole_file = if seg.keep_encrypted { locked_path(&plain_file) } else { plain_file };
+                    // A locked file is stored in whole pages.
+                    let stored_length = if seg.keep_encrypted && download_safe() {
+                        seg.length.next_multiple_of(4096)
+                    } else {
+                        seg.length
+                    };
                     if resuming
                         && std::fs::metadata(&whole_file).is_ok_and(|m| {
-                            m.is_file() && m.len() == seg.length && started.is_some() && m.modified().ok() >= started
+                            m.is_file() && m.len() == stored_length && started.is_some() && m.modified().ok() >= started
                         })
                     {
                         let current = done_bytes.fetch_add(seg.length, Ordering::Relaxed) + seg.length;
@@ -1891,13 +2383,15 @@ pub extern "C" fn madeira_xodus_install_game(
                             let _ = std::fs::remove_file(&target_file);
                             return Err("Download cancelled".to_string());
                         }
-                        let mut fout = OpenOptions::new()
+                        let part_file = OpenOptions::new()
                             .create(true)
                             .write(true)
                             .truncate(true)
                             .open(&target_file)
                             .await
                             .map_err(|e| format!("Failed to open {name}: {e}"))?;
+                        let (errors, write_errors) = tokio::sync::mpsc::unbounded_channel();
+                        let mut fout = ReportingFile { file: part_file, errors };
                         let cb = |pos: u64, _| {
                             if pos > max_pos_reported {
                                 let delta = pos - max_pos_reported;
@@ -1906,14 +2400,12 @@ pub extern "C" fn madeira_xodus_install_game(
                                 report(current, total_bytes, "Downloading & extracting...");
                             }
                         };
-                        match remote_xvd_ref
-                            .download_file_http(&client, &url, &mut fout, &seg, *full_key, cb)
-                            .await
-                        {
+                        let download = remote_xvd_ref.download_file_http(&client, &url, &mut fout, &seg, *full_key, cb);
+                        match or_write_error(download, write_errors).await? {
                             Ok(_) => {
                                 fout.flush()
                                     .await
-                                    .map_err(|e| format!("Failed to flush {name}: {e}"))?;
+                                    .map_err(|e| write_error_text(&e))?;
                                 std::fs::rename(&target_file, &whole_file)
                                     .map_err(|e| format!("Failed to finish {name}: {e}"))?;
                                 last_err = None;
@@ -1955,7 +2447,6 @@ pub extern "C" fn madeira_xodus_install_game(
 
         let _ = std::fs::remove_file(&final_path);
         let _ = std::fs::rename(&cache_path, &final_path);
-        let _ = std::fs::remove_file(&partial_path);
 
         // xbox-launch-unlock: what launch has to unlock (madeira_xodus_prepare_launch).
         let _ = std::fs::remove_file(out_path.join(UNLOCKED_MARKER));
@@ -1973,6 +2464,8 @@ pub extern "C" fn madeira_xodus_install_game(
             std::fs::write(out_path.join(SIDECAR_NAME), bytes)
                 .map_err(|e| format!("Failed to write {SIDECAR_NAME}: {e}"))?;
         }
+        // Last: until here a failure (the sidecar, on a full disk) goes on with the files that are there.
+        let _ = std::fs::remove_file(&partial_path);
 
         let launch_exe = find_launch_exe(out_path).unwrap_or_else(|| "gamelaunchhelper.exe".to_string());
         let launch_rel = package_rel_path(&launch_exe);
@@ -2026,6 +2519,17 @@ pub extern "C" fn madeira_xodus_install_game(
             launch_exe,
             install_bytes: total_bytes,
         })
+    };
+    // Pause and Cancel also stop the part before the download: the package's header alone can be large.
+    let res: Result<InstallManifestJson, String> = guarded(st, async {
+        tokio::select! {
+            done = install => done,
+            _ = async {
+                while !(is_cancelled() && download_safe()) {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+            } => Err("Download cancelled".to_string()),
+        }
     });
 
     match res {
@@ -2158,15 +2662,20 @@ async fn handle_xml_message(
                 ExchangeUserTokenOutcome::Issued(
                     soap::BodyContent::RequestSecurityTokenResponseCollection(mut collection),
                 ) => {
-                    if let Some(sts) = collection.security_tokens.pop() {
-                        let address = sts.applies_to.endpoint_reference.address.clone();
-                        let sts: Token = sts.into();
-                        let address = if let Token::Legacy(legacy) = &sts {
-                            legacy.key_name.clone().unwrap_or(address)
-                        } else {
-                            address
-                        };
-                        let _ = tokens.save_user_token(address, sts);
+                    if collection.security_tokens.len() > 1 {
+                        if let Some(sts) = collection.security_tokens.pop() {
+                            let address = sts.applies_to.endpoint_reference.address.clone();
+                            let sts: Token = sts.into();
+                            let address = if let Token::Legacy(legacy) = &sts {
+                                legacy.key_name.clone().unwrap_or(address)
+                            } else {
+                                address
+                            };
+                            let _ = tokens.save_user_token(address, sts);
+                        }
+                    }
+                    if collection.security_tokens.is_empty() {
+                        return Ok(vec![]);
                     }
                     let token = collection.security_tokens.remove(0);
                     let expiry = chrono::DateTime::parse_from_rfc3339(&token.lifetime.expires)?;
@@ -2193,9 +2702,9 @@ async fn handle_xml_message(
 
 fn relying_party_for_url(url: &str) -> &'static str {
     let lower = url.to_ascii_lowercase();
-    if lower.contains("licensing.xboxlive.com") {
+    if lower.contains("licensing.xboxlive.com") || lower.contains("mp.microsoft.com") {
         "http://licensing.xboxlive.com"
-    } else if lower.contains("mp.microsoft.com") || lower.contains("playfabapi.com") {
+    } else if lower.contains("playfabapi.com") {
         "http://xboxlive.com"
     } else {
         "http://xboxlive.com"
@@ -2471,17 +2980,27 @@ async fn handle_tcp_bridge(
                                 "https://titlestorage.xboxlive.com/connectedstorage/users/xuid({xuid})/scids/{scid}"
                             );
                             let mut conflict = false;
-                            if let Ok(lresp) = client
+                            // (xbox-saves-safe) Without Xbox's list nobody knows whether a newer save is
+                            // there, so nothing is replaced; 404 = no saves yet. Off:
+                            // env.MADEIRA_XBOX_SAVES_SAFE = 0 (XboxLibrary hands it on).
+                            let saves_safe = std::env::var("MADEIRA_XBOX_SAVES_SAFE").map_or(true, |v| v != "0");
+                            let mut listed = false;
+                            let list = client
                                 .get(&list_url)
                                 .header("Authorization", &hdr)
                                 .header("x-xbl-contract-version", "107")
                                 .header("Accept", "application/json, */*")
                                 .send()
-                                .await
+                                .await;
+                            if let Ok(r) = &list {
+                                listed = r.status() == reqwest::StatusCode::NOT_FOUND;
+                            }
+                            if let Ok(lresp) = list
                                 && lresp.status().is_success()
                             {
                                 let lval: serde_json::Value =
                                     lresp.json().await.unwrap_or(serde_json::Value::Null);
+                                listed = !lval.is_null();
                                 if let Some(arr) = lval.get("blobs").and_then(|v| v.as_array()) {
                                     for item in arr {
                                         if item.get("fileName").and_then(|v| v.as_str())
@@ -2504,6 +3023,8 @@ async fn handle_tcp_bridge(
                             }
                             if conflict {
                                 "ERR conflict\n".to_string()
+                            } else if saves_safe && !listed {
+                                "ERR list failed\n".to_string()
                             } else {
                                 // 2. Best-effort lock acquisition
                                 let lock_id = Uuid::new_v4().to_string();
@@ -2578,7 +3099,12 @@ async fn handle_tcp_bridge(
                                     let manifest_url = format!(
                                         "https://titlestorage.xboxlive.com/connectedstorage/users/xuid({xuid})/scids/{scid}/{enc_c}"
                                     );
-                                    let now_iso = chrono::Utc::now()
+                                    // The save's own time, not the end of the upload: a save the game wrote
+                                    // meanwhile would look older than this one and never go up.
+                                    let now = chrono::Utc::now();
+                                    let now_iso = chrono::DateTime::from_timestamp(local_ts, 0)
+                                        .filter(|t| saves_safe && local_ts > 0 && *t < now)
+                                        .unwrap_or(now)
                                         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
                                     let body = serde_json::json!({
                                         "atoms": atoms_map,
