@@ -132,6 +132,37 @@ stream gets a worker at its first request:
 Each such stream logs `decoding ahead on a thread of its own` once.
 `MADEIRA_WG_VIDEO_AHEAD=0` decodes on the requesting thread again.
 
+**The video renderer on DXMT.** A Media Foundation movie reaches the EVR
+through Wine's sample copier and the EVR mixer, both on Direct3D 9 surfaces
+that Wine's DXVA2 creates. Three of Wine's choices only worked on wined3d,
+which is lenient where native d3d9 and DXMT are not. The wine submodule has a
+fix for each. The first two change what every game on this path gets, so they
+are off until a game's config turns them on:
+- **A black picture.** `CreateSurface` made every surface an offscreen plain
+  surface. The mixer's targets are the size of the video window (Senren
+  Banka: 1920x1080 into 2360x1328), and `StretchRect` does not stretch into a
+  surface that is not a render target, so the mixer left only its black
+  background. With `env.MADEIRA_DXVA2_RENDER_TARGET = 1`,
+  `DXVA2_VideoProcessorRenderTarget` surfaces are lockable render targets, and
+  a scaled blit is filtered (`D3DTEXF_LINEAR`). The log says so once.
+- **A GPU wait per frame.** The copier's `ContiguousCopyFrom` locked its
+  target without flags, so DXMT read the surface back first and waited for
+  the GPU: 9 to 12 ms per frame (`[d9-drain] ... avg-us=9300`), on the
+  session thread that also feeds the audio. With
+  `env.MADEIRA_MF_DISCARD_COPY = 1` it locks with `D3DLOCK_DISCARD`, since it
+  overwrites every byte.
+- **A renderer dropped without a word.** When the EVR's sample allocator
+  could not be initialized, the session lost the renderer's output node and
+  every node after it, still reported that playback started, and never asked
+  for a sample. It now keeps the node and logs the failure
+  (`env.MADEIRA_MF_KEEP_NODE = 0` turns that off).
+
+The EVR takes NV12, the default native format, but DXMT's d3d9 has no NV12
+surface for its allocator (`MADEIRA_MF_SYSMEM_FALLBACK` covers Direct3D 11
+only). A 32-bit game that plays its movie through a media session and the EVR
+therefore needs `env.MADEIRA_WG_VIDEO_FORMAT = rgb32` as well. Senren Banka
+needs all three lines.
+
 The PE half of winegstreamer is Wine's but for `wm_reader.c` (above). Wine's configure
 disables the module when GStreamer is missing, so a PE build tree has to be
 configured with `--enable-winegstreamer` (`build/wine-pe/build-ntdll.sh` does
@@ -153,6 +184,7 @@ Environment variables (`env.NAME = value` in `madeira.cfg`):
 | `MADEIRA_WG_WMV_TRANSFORM` | on | `0`: every video `wg_transform` but H.264's is refused at create again, so the WMVideo Decoder DMO/MFT cannot be created, as before. Read once per process. WMA is unaffected. |
 | `MADEIRA_WG_COMPRESSED` | on | `0`: a compressed-output parser refuses an ASF, as before: the WM reader's compressed samples are not available (see above). |
 | `MADEIRA_WG_VIDEO_AHEAD` | on | `0`: video is decoded on the thread that asks for it, as before; a Media Foundation movie's audio then waits behind each picture (see above). |
+| `MADEIRA_DXVA2_RENDER_TARGET` | `0` | `1`: DXVA2's video processor targets are render targets and a scaled blit is filtered, for a movie that plays as a black window with sound (see above). |
 | `MADEIRA_WG_VIDEO_FORMAT` | `nv12` | Native format a video stream reports: `nv12`, `i420`, `yv12`, `yuy2`, `rgb32`, `argb32` or `abgr32`. |
 | `MADEIRA_WMA_SEARCH` | on | `0`: keep the WMA v1/v2 decoder at the bit rate and flags it opened with; no search over other candidates when a bit-reservoir stream fails. A packet that fails is concealed with silence of its length and the next one is decoded as usual. (An xWMA stream still opens at the rate libavformat's xWMA table normalises to.) |
 | `MADEIRA_WMA_DUMP` | off | Set: write each WMA decoder's input to `wma-dump-<n>.bin` in the Documents folder, for reproducing a decode failure on a host. |
@@ -200,6 +232,12 @@ was ever asked for.
   the wow64 thunks, WMA through the same entries, and
   `MADEIRA_WG_WMV_TRANSFORM=0`. WMV3/WVC1/WMVA are covered by codec-id
   plumbing only.
+- `tests/host/check-mf-video-render.py`: source checks on the path a Media
+  Foundation movie takes to the screen: DXMT's StretchRect rule and its
+  discard lock; Wine's DXVA2 render targets and filtered scaling; mfplat's
+  discard copy; the allocators that ask for
+  `DXVA2_VideoProcessorRenderTarget`; and the one-thread work queue that makes
+  decode-ahead necessary.
 - `tests/host/check-wma-decoder.py` (Linux or macOS, needs a configured
   Wine tree for the generated headers): compiles the production
   `winegstreamer_unixlib_ios.c` under ASan/UBSan against a host FFmpeg built
