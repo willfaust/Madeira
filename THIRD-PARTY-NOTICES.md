@@ -30,6 +30,9 @@ dependency license texts are in `LICENSES/`. See "Why GPL-3.0-or-later" below.
 | **liblzma** | Public domain / 0BSD | System library | Linked dynamically from the iOS SDK (`liblzma.tbd`) for Steam's LZMA content chunks; nothing is bundled. |
 | **Madeira Dock (`madeira-dock`, built into `arm64ec-windows/dockhost.exe`)** | original work, Copyright 2026 125hz | GPL-3.0-or-later + Converter Exception | Headless host for Valve's Steam client, a separate Windows program started in the Wine session. Built from the submodule by `build/madeira-dock/build.sh`; not committed as a binary. Its statically linked LLVM/MinGW-w64 runtime notices ship in `dock-notices.txt`. Valve's client files are downloaded by the user from Valve and are not covered by Madeira's licence. See `docs/MADEIRA_DOCK.md`. |
 | **Mesa** 25.0.7 (OSMesa, Zink, softpipe) | MIT (+ permissive, see `docs/license.rst`) | Patched (`build/mesa-ios/patches`). Separate dylib `gl/libOSMesa.dylib`, desktop OpenGL backend. |
+| **Hadron**'s KosmicKrisp shader-key fixes, by David Andrews (Broyojo, <https://github.com/Broyojo/hadron>, Mesa patches 0087 to 0089), and by Sercan Firat (Mesa merge request 47559), modified for Madeira | MIT (Mesa's) | `build/mesa-ios/patches/kosmickrisp-ios-0043-full-keys.patch`, off unless `env.MADEIRA_KK_FULL_KEYS = 1`. |
+| **Protium**'s Red Dead Redemption 2 barrier fix for KosmicKrisp, by Ethan Hurst (<https://github.com/0xLeathery/protium>, bd03f7b), modified for Madeira | MIT (Mesa's) | `build/mesa-ios/patches/kosmickrisp-ios-0044-device-barriers.patch`, on for Red Dead Redemption 2 only. |
+| Mesa merge request 47632 by Sercan Firat, based on **Mach9** (Alexander Theißen) and Hadron, modified for Madeira | MIT (Mesa's) | `build/mesa-ios/patches/kosmickrisp-ios-0045-tess-indirect.patch`, on for Enshrouded only. |
 | **MoltenVK** 1.4.2 | Apache-2.0 | Unmodified. Separate dylib `gl/libMoltenVK.dylib`; contains SPIRV-Cross, SPIRV-Tools (Apache-2.0) and cereal (BSD-3-Clause). |
 | **WineMetalGL** 4.9.1 | **LGPL-3.0-or-later**; its release carries the licences of the third-party code in the project: SPIRV-Cross (Apache-2.0), glslang (its own set of permissive licences), a tessellator (MIT), an x87 helper (MIT) and Wine (LGPL-2.1-or-later) | Unmodified. Separate dylib `gl/libwinemetalgl.dylib`, the optional `wmgl` desktop OpenGL backend, loaded with dlopen. The official release's iOS package, pinned by SHA-256 in `build/winemetalgl-ios/fetch.sh`, which copies its licence texts to `licenses/WineMetalGL-*`. Source: https://github.com/metalsharp/WineMetalGL, tag `winemetalgl-4.9.1`. |
 | **vkd3d-proton** `750061ae2b` (with dxil-spirv and dxbc-spirv) | **LGPL-2.1-or-later**; dxil-spirv MIT (Hans-Kristian Arntzen for Valve), dxbc-spirv MIT (Philip Rebohle) | Three patches (`build/vkd3d-proton/patches`, from NutsEmu, LGPL-2.1-or-later, origin and dates in each header). Separate ARM64EC DLLs `vulkan/arm64ec-windows/d3d12.dll` and `d3d12core.dll`, built by `build/vkd3d-proton/build.sh` (corresponding source: upstream at that commit + the patches); used only with madeira.cfg `d3d12 = vkd3d`. Licence texts copied by the script into `app/Madeira/licenses/`. |
@@ -194,6 +197,7 @@ and MetalSharp's FEX patches, written by **BOR1NG (Avery Felts, <https://github.
 | partial-copy (`env.MADEIRA_SRV_PARTIAL_COPY = 0`) | MetalSharp-Wine 9df1933a57 (LGPL-2.1) | `build/wineserver/mach_ios.c` |
 | pop-rsp-fault (`env.MADEIRA_FEX_POP_RSP_FAULT = 0`) | FEX patch 0003 (MIT) | `build/fex-patches/0012-fexcore-pop-rsp-fault.patch` |
 | x87-flags (`env.MADEIRA_FEX_X87_FLAGS = 0`) | FEX patch 0006 (MIT) | `build/fex-patches/0013-fexcore-x87-flags.patch` |
+| fex-int-av (opt-in `env.MADEIRA_FEX_INT_AV = 1`), by **Sean LaPlante** | FEX-Emu PR 6247 (MIT) | `build/fex-patches/0080-fex-int-av.patch` |
 | x87-ctx (`env.MADEIRA_EC_X87_CTX = 0`) | FEX patch 0033 (MIT) | `build/fex-patches/0014-windows-ios-x87-ctx.patch` |
 | df-ctx (`env.MADEIRA_EC_DF_CTX = 0`) | FEX patch 0004 (MIT) | `build/fex-patches/0015-windows-ios-df-ctx.patch`, `wine/dlls/ntdll/signal_arm64ec.c`, `unwind.h` |
 | kuser-rebase (`env.MADEIRA_FEX_KUSER_REBASE = 0`) | FEX patch 0001 (MIT) | `build/fex-patches/0017-fexcore-kuser-rebase.patch` |
@@ -215,6 +219,9 @@ fences on video-support devices, and fence events. The change is `src/d3d11` and
 `build/dxmt-patches/0040-dxmt-state-skip.patch` ports six more Direct3D 11 commits by **BOR1NG** (Avery Felts,
 <https://github.com/aaf2tbz>) from <https://github.com/aaf2tbz/mullion>, also LGPL-2.1-or-later: 145cb76e, 79f6b6e1,
 cb7ecf22, 952ac851, 0b7b613f and 75d828aa. Off by default: `env.MADEIRA_DXMT_STATE_SKIP = 1` turns it on.
+
+`build/dxmt-patches/0042-dxmt-replay-slots.patch` ports Mullion 999f30a by dttdrv (LGPL-2.1-or-later). Off by default:
+`env.MADEIRA_DXMT_REPLAY_SLOTS = 1` turns it on.
 
 ## Code from BCD (thebcd69/bcd-games)
 
@@ -330,7 +337,29 @@ Swap chain creation failures (build/dxmt-patches/0038-dxmt-swap-init-fail.patch,
 
 B4G4R4A4 textures (madeira-d3d12/src/pe/madeira_d3d12.c `mad_bgra4_swizzle`, env.MADEIRA_D3D12_BGRA4) are by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-22; additional terms are in LICENSE-BCD.md.
 
+Typed buffer clears (madeira-d3d12/src/pe/madeira_d3d12.c `mad_record_typed_buf_clear`, env.MADEIRA_D3D12_TYPED_BUF_CLEAR) are by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+NVIDIA calls without a GPU handle (build/dxmt-patches/0047-nvapi-null-gpu.patch, env.MADEIRA_NVAPI_NULL_GPU and env.MADEIRA_NVAPI_DEVICE_ID) are by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+Geometry shader inputs that carry the render target or viewport index (build/dxmt-patches/0048-gs-input-siv.patch, env.MADEIRA_GS_INPUT_SIV) are by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+The inverse daylight saving test in wine/dlls/ntdll/unix/system.c (get_timezone_info, env.MADEIRA_TZ_INVERSE_DST) is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+Reserve views past the end of a file (build/ntdll-unix/virtual_ios.c `ios_section_view_grow`, build/wineserver/mapping_ios.c map_view, env.MADEIRA_SECTION_VIEW_GROW, and tests/host/check-section-view-grow.py) are by Dragooon (willfaust/Madeira pull request #632, GPL-3.0-or-later), taken via BCD 0.1.1024 by thebcd69 (GPL-3.0-only) and modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+The ID3D12Fence1 answer (madeira-d3d12/src/pe/madeira_d3d12.c fence_QI and g_fence_vtbl1, env.MADEIRA_D3D12_FENCE1) is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+The launcher-wait rule (build/madeira_wait_children.h and its use in app/Madeira/WineProcessBridge.m, env.MADEIRA_WAIT_SYSTEM_END) is by thebcd69 (BCD, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+D3DXCreateVolumeTextureFromResourceExA/W in wine/dlls/d3dx9_36/texture.c (env.MADEIRA_D3DX9_VOLUME_RESOURCE) are by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+The type test in the HLSL expression vectorizer (wine/libs/vkd3d/libs/vkd3d-shader/hlsl_codegen.c is_same_vectorizable_expr, env.MADEIRA_HLSL_VECTOR_TYPES) is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
+The span test in the image sync (build/ntdll-unix/virtual_ios.c ios_jit_pe_span, env.MADEIRA_IAT_SYNC_SPAN) and tests/host/check-iat-sync-span.py are by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
+
 Texture UAV clear ranges (madeira-d3d12/src/pe/madeira_d3d12.c `mad_uav_window` and `mad_uav_rect`, env.MADEIRA_D3D12_UAV_CLEAR_RANGES) are by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-22; additional terms are in LICENSE-BCD.md.
+
+The import anchor in wine/dlls/msvcp90/exception.c (msvcp_exit_thunk_anchor) follows build/wine12/ec_crt.py by thebcd69 (BCD 0.1.1024, GPL-3.0-only), written again for Madeira on 2026-12-23; additional terms are in LICENSE-BCD.md.
 
 The Zink renderer check in build/win32u-unix/opengl_ios.c (is_zink, read before the context is freed) is by thebcd69 (BCD 0.1.1024, GPL-3.0-only), modified for Madeira on 2026-12-22; additional terms are in LICENSE-BCD.md.
 
@@ -465,3 +494,25 @@ The Frame generation gates in `dxmt/src/winemetal/unix/winemetal_unix.c` (the dr
 slow-game limits) follow patches 0135 to 0138 of Porthole (https://github.com/tylerkaska112/Porthole, commit 99ec315),
 Copyright 2026 The Porthole authors, licensed GPL-3.0-or-later like Madeira itself. The credit is also in the source
 comment, and the code was modified for Madeira. Frame generation stays off unless a game's own setting turns it on (`env.MADEIRA_FRAMEGEN`).
+
+## FEX: a work buffer that cannot be allocated
+
+The check in `FEX/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h` and its callers (`[fex-pool-null]`) is adapted from BCD 0.1.1024
+(`tools/patch-fex-ios-pool-alloc-null.py`), Copyright 2026 thebcd69, GPL-3.0-only with the section 7 terms in its LICENSE-BCD.md,
+and was modified for Madeira. FEX itself stays MIT.
+
+## Code from FineWine (LGPL-2.1-or-later)
+
+The MEM_RESET change (build/ntdll-unix/virtual_ios.c `ios_mem_reset_reuse`, env.MADEIRA_MEM_RESET_REUSE) is based on "ntdll: reclaim anonymous MEM_RESET pages on macOS" by Hernan Florez Burgos, patches/runtime/0168 of FineWine (https://github.com/stoicswe/FineWine, commit b863458), LGPL-2.1-or-later, modified for Madeira on 2026-12-23.
+
+## Code from FineWine and Siliconium (DXMT, LGPL-2.1-or-later)
+
+The larger-than-depth render target rule (build/dxmt-patches/0043-dxmt-rt-over-depth.patch, env.MADEIRA_D3D11_RT_OVER_DEPTH) is adapted from FineWine patches/dxmt/0013 (https://github.com/stoicswe/FineWine), itself adapted from Siliconium (https://github.com/sirdankdabs/siliconium), LGPL-2.1-or-later, modified for Madeira on 2026-12-23.
+
+## Code from protium (DXMT, LGPL-2.1-or-later)
+
+The order in which a Direct3D 11 device stops its compile threads (build/dxmt-patches/0044-dxmt-compile-join.patch, env.MADEIRA_D3D11_COMPILE_JOIN) follows macos/patches/dxmt/0009 of protium (https://github.com/0xLeathery/protium), LGPL-2.1-or-later, modified for Madeira on 2026-12-23.
+
+## Code from EmuPC (GPL-3.0)
+
+Reading the status bar's height outside view updates (app/Madeira/Library.swift, LibraryHUD, env.MADEIRA_HUD_BAR_LATE) is adapted from EmuPC (https://github.com/yabdelsa2862-lab/EmuPC, commit aca7175b), itself based on Madeira, GPL-3.0, modified for Madeira on 2026-12-23.

@@ -23,6 +23,10 @@ ditto "$framework" "$app/Frameworks/ObeliskCore.framework"
 ditto "$guest" "$app/obelisk-guestfiles"
 # An IPA re-signed on a device (SideStore, KravaSigner) loses symlinks; Wine never starts (bouza, PR #1 on madeira-linux).
 [[ "${MADEIRA_OBELISK_KEEP_SYMLINKS:-0}" == 1 ]] || python3 "$(dirname "$0")/flatten-symlinks.py" "$app/obelisk-guestfiles"
+# (linux-steam-start) The small Linux program that runs Valve's own client beside a Steam game.
+steam_guest="$(cd "$(dirname "$0")" && pwd)/steam-guest/madeira-steam-guest"
+[[ -s "$steam_guest" ]] || { echo "error: tools/obelisk/steam-guest/madeira-steam-guest is missing"; exit 1; }
+ditto "$steam_guest" "$app/obelisk-guestfiles/madeira-steam-guest"
 # Optional: the game route's renderer (Neptune -> DXMT native, ADR-0036). Without it, only the probes run.
 if [[ -n "$dxmt" ]]; then
     [[ -s "$dxmt/DXMTNative" ]] || { echo "error: MADEIRA_OBELISK_DXMT_FRAMEWORK must name DXMTNative.framework"; exit 1; }

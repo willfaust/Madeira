@@ -273,6 +273,14 @@ stay XInput. Wine's xinput only adopts WINEXINPUT devices, never this one.
 one pad). In XInput mode there is no HID device at all: no device object, no
 registry entry.
 
+`env.MADEIRA_PAD_MODE = xinput-hid`: player 1 stays an XInput pad and Windows also lists
+the HID device an Xbox pad has there (`\\?\HID#VID_045E&PID_028E&IG_00#...`, "Controller
+(XBOX 360 For Windows)", the generic pad's reports). Unity's older input lists the raw
+input HID devices first and asks XInput only for one whose path holds `IG_`, so in plain
+XInput mode it finds no pad. DirectInput lists that device as well, as on Windows. The
+player light of player 1 is left alone in this mode, as in HID mode. Race The Sun and
+INSIDE get it from their recommended settings; `xinput` turns it off.
+
 With the per-game **Controller** choice (Game details and the Session menu,
 above), HID mode is the madeira.cfg setting the picker builds on, for every
 game:
@@ -391,7 +399,7 @@ user sees are opt-in (only `1` enables); the others are on unless set to `0`:
 | `MADEIRA_TOUCH_KEY_MIN_HOLD_MS` | 60 | The shortest press (ms, 0 to 500) an on-screen key or mouse button sends, so a game that reads key state once a frame sees a quick tap; `0`: release the moment the finger lifts. A game's own config can set it |
 | `MADEIRA_CONTROLS_XBOX_DEFAULT` | **off** | `1`: a user with no controls file gets the built-in once |
 | `MADEIRA_PAD_EARLY_SLOT` | **off** | `1`: player 1 is reserved at session start (see above) |
-| `MADEIRA_PAD_MODE` | XInput | `hid` / `dualsense` / `generic`: player 1 as a HID controller (see above) |
+| `MADEIRA_PAD_MODE` | XInput | `hid` / `dualsense` / `generic`: player 1 as a HID controller; `xinput-hid`: XInput plus its HID device (see above) |
 | `MADEIRA_HIDPAD_XINPUT` | **off** | `1`: in HID mode, player 1 stays an XInput pad as well |
 | `MADEIRA_PAD_OUTPUT` | on | `0`: no rumble/trigger/lightbar output to the pad; `hid` / `xinput`: only that half |
 | `MADEIRA_XINPUT_BATTERY` | on | `0`: XInput reports an unknown battery and no wireless flag (ml2170) |
