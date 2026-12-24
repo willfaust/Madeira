@@ -160,9 +160,9 @@ new file mode 100644
 +#pragma clang diagnostic ignored "-Winline-asm"
 +#endif
 +extern "C" {
-+// Positions inside Read, not functions.
-+extern const char FEXGuestCodeReadBegin[] __attribute__((visibility("hidden")));
-+extern const char FEXGuestCodeReadFault[] __attribute__((visibility("hidden")));
++// Positions inside Read, not functions. __asm__ gives the exact label (Apple targets add a leading underscore to C names).
++extern const char FEXGuestCodeReadBegin[] __asm__("FEXGuestCodeReadBegin") __attribute__((visibility("hidden")));
++extern const char FEXGuestCodeReadFault[] __asm__("FEXGuestCodeReadFault") __attribute__((visibility("hidden")));
 +}
 +
 +// No stack use and x30 untouched throughout, so that HandleFault only has to move the PC.
