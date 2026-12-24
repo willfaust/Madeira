@@ -15,7 +15,7 @@ Statically linked into the main executable (`Madeira` / `Madeira.debug.dylib`):
 | FEXCore and helpers (`FEX/build-ios/*.a`), including the rpmalloc fork under FEX/External | MIT (rpmalloc: 0BSD) | GPL-3.0-or-later + additional permission (Will Faust commits; Ryan Houdek rpmalloc commits stay 0BSD) | statically linked |
 | DXMT unix side + airconv (`libdxmt_combined.a`) | MIT | GPL-3.0-or-later + additional permission | statically linked |
 | LLVM (inside `libdxmt_combined.a`) | Apache-2.0 with LLVM exception | none | statically linked |
-| gnutls 3.8.9, nettle 3.10.1, hogweed 3.10.1, gmp 6.3.0 | LGPL-2.1+ / dual LGPL-3+ or GPL-2+ / dual LGPL-3+ or GPL-2+ | none; Madeira elects LGPL-3.0-or-later for the dual-licensed three | statically linked; LGPL obligations apply; sources tracked in build/gnutls-ios/src |
+| gnutls 3.8.13, nettle 3.10.2, hogweed 3.10.2, gmp 6.3.0 | LGPL-2.1+ / dual LGPL-3+ or GPL-2+ / dual LGPL-3+ or GPL-2+ | none; Madeira elects LGPL-3.0-or-later for the dual-licensed three | statically linked; LGPL obligations apply; sources tracked in build/gnutls-ios/src |
 | FFmpeg 7.1.5 (libavformat, libavcodec, libavutil, libswresample) | LGPL-2.1-or-later (built `--disable-gpl --disable-nonfree --disable-version3`) | none | statically linked, winegstreamer's unix side only; LGPL obligations apply; the unmodified release tarball is tracked in `build/ffmpeg/src` with its SHA-256 and built by `build/ffmpeg/build.sh` |
 | Madeira app (Swift/ObjC), native D3D12 runtime (`madeira_d3d12.dll`, PE) | GPL-3.0-or-later + additional permission | author-owned | |
 | Steam sign-in, owned library and downloads (`app/Madeira/SwiftSteam/`) | derived from Jfishin's Madeira Steam client | GPL-3.0-or-later + additional permission, Copyright 2026 Jfishin, 125hz | Jfishin's permission: Madeira Discord server, 2026-09-22 ("do whatever you want with it"), seen by Will Faust in that server; he also confirmed that he wrote the depot downloader himself; per-file audit in `docs/STEAM_SIGNIN.md` and `docs/STEAM_LIBRARY.md` |
@@ -31,6 +31,7 @@ plugins):
 | Apple system frameworks (Metal, Foundation, UIKit, VideoToolbox, CoreMedia, CoreVideo, AudioToolbox, ...) | Apple OS components | GPL-3 "System Library" |
 | `gl/libOSMesa.dylib`: Mesa 25.0.7 OSMesa + Zink + softpipe (desktop OpenGL backend) | MIT and other permissive licences (`licenses/Mesa-license.rst`) | built by `build/mesa-ios/build.sh`; Madeira's patches to Mesa (`build/mesa-ios/patches`) are offered under MIT |
 | `gl/libMoltenVK.dylib`: MoltenVK 1.4.2, containing SPIRV-Cross, SPIRV-Tools, cereal | Apache-2.0 (cereal BSD-3-Clause); texts in `licenses/` | built by `build/moltenvk-ios/build.sh`, unmodified; Apache-2.0 is compatible with GPL-3.0 |
+| `gl/libwinemetalgl.dylib`: WineMetalGL 4.9.1 (optional `wmgl` desktop OpenGL backend) | LGPL-3.0-or-later; texts in `licenses/WineMetalGL-*` | the official release's iOS package, unmodified, fetched and hash-checked by `build/winemetalgl-ios/fetch.sh`; a separate library loaded with dlopen, which a user can replace; LGPL-3.0 is compatible with GPL-3.0 |
 | PE DLLs in `arm64ec-windows/` (Wine builtins, FEX `libarm64ecfex.dll`, `d3d12.dll`, `winemetal.dll`) | as their sources above | separate files in the bundle; `opengl32.dll` is built with `patches/wine-opengl-winios.patch` applied |
 | `compat/love/lua51.dll`: LuaJIT 2.1 (x86-64 PE) | MIT (`licenses/LuaJIT-MIT.txt`) | unmodified, built by `build/luajit-x64/build.sh`; loaded in place of an incompatible x64 `lua51.dll` (game files are not modified) |
 | `arm64ec-windows/dockhost.exe` (Madeira Dock, when built) | GPL-3.0-or-later + additional permission, Copyright 2026 125hz; statically linked LLVM/MinGW-w64 runtime under their own notices | separate program run inside Wine; built from the `madeira-dock` submodule by `build/madeira-dock/build.sh`, which also writes `dock-notices.txt` beside it; not committed as a binary |
@@ -77,7 +78,7 @@ plugins):
 - Confirm every downstream Wine patch is author-owned (git authorship is
   evidence, not proof); note any patch adapted from third-party code.
 - DONE 2026-09-16: election recorded in `app/Madeira/licenses/THIRD-PARTY-NOTICES.txt`:
-  GnuTLS 3.8.9 LGPL-2.1-or-later; Nettle/Hogweed 3.10.1 and GMP 6.3.0 taken
+  GnuTLS LGPL-2.1-or-later; Nettle/Hogweed and GMP taken
   under LGPL-3.0-or-later. Their source tarballs and SHA-256 sums are
   tracked in `build/gnutls-ios/src`. The licence texts ship in the bundle.
 - Steam sign-in: Jfishin's permission is a chat message, not a written

@@ -50,6 +50,24 @@ The token requested is a Steam *client* token
 (`k_EAuthTokenPlatformType_SteamClient`, persistent session), which is what
 Valve's client accepts for its own sign-in.
 
+## Several accounts (off by default)
+
+`env.MADEIRA_STEAM_MULTI_ACCOUNT = 1` in madeira.cfg (steam-multi-account, camhawk).
+Settings › Steam then shows **Other accounts**: Add another account (the normal
+sign-in, Steam Guard included), Switch, and swipe to Remove. One account is
+signed in at a time, as before; the others' sign-ins are kept in one more
+Keychain item (`madeira.steam.tokens` / `steam_tokens.saved`, this device only,
+while unlocked). Signing out of the signed-in account signs the next saved one in.
+
+The library lists every account's games: each account's last list is kept in
+Application Support/Madeira/steam-accounts/<SHA-256 of the name>.json (no names
+on disk). Starting or downloading a game only another account owns makes that
+account the signed-in one first (SteamOwnedLibrary.useOwner), so Madeira Dock's
+sign-in handoff, Steam Cloud and the depot keys all belong to the owner.
+Downloads that are running pause on a switch; Resume switches back. A game two
+accounts own shares one install; its saves stay per account (userdata/<account>).
+Log tag: [steam-account] (counts only).
+
 ## Storage and privacy
 
 - Keychain only: one generic-password item, service `madeira.steam.tokens`,

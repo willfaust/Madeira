@@ -25,6 +25,10 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
   fi
 fi
 
+# Madeira's own FEX changes (build/fex-patches/README.md), as build/fex-arm64ec/build.sh does: a
+# fresh FEX checkout (CI) has none of them (ml-erE282).
+bash "$ROOT/build/fex-patches/apply.sh"
+
 # Options mirror build/fex-ios/build.sh. Do not define FEX_IOS_HOST here: in
 # this FEX fork it selects the code for FEX running as a Windows PE under Wine
 # on iOS (xtajit.dll, xtajit64.dll), which calls Win32 APIs and symbols that

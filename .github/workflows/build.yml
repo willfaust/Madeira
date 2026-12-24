@@ -17,6 +17,15 @@ concurrency:
 # Native libraries and runtime components have separate source/SDK caches.
 # xcode-27: the ntdll unix side uses iOS 27 SDK fields (rusage_info_v6.ri_page_wait_time_mach).
 
+# ml-erE368: FEX pins rpmalloc at f7f3e0b, which no willfaust/rpmalloc branch contains. Every git
+# call in every job (actions/checkout's submodule fetch too) fetches it from the copy kept on
+# camhoc/Madeira branch fix/rpmalloc-madeira-0.2.180; the pinned SHA is unchanged.
+# Off switch: repository variable MADEIRA_RPMALLOC_MIRROR = 0 (see tools/build/rpmalloc-mirror.sh).
+env:
+  GIT_CONFIG_COUNT: ${{ vars.MADEIRA_RPMALLOC_MIRROR == '0' && '0' || '1' }}
+  GIT_CONFIG_KEY_0: url.https://github.com/camhoc/Madeira.git.insteadOf
+  GIT_CONFIG_VALUE_0: https://github.com/willfaust/rpmalloc.git
+
 jobs:
   plan:
     runs-on: xcode-27
@@ -32,10 +41,15 @@ jobs:
           python3 tests/host/check-build-inputs.py
           python3 tests/host/check-ci-component-keys.py
           python3 tests/host/check-ffmpeg-source-reuse.py
+          cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -pthread -I madeira-d3d12/src madeira-d3d12/tests/native/dxil_cache_test.c -o "$RUNNER_TEMP/dxil-cache-test"
+          "$RUNNER_TEMP/dxil-cache-test"
           python3 tests/host/check-ci-llvm-cache.py
           python3 tests/host/check-clean-bootstrap.py
           python3 tests/host/check-app-link-inputs.py
           python3 tests/host/check-runtime-components.py
+          python3 tests/host/check-wow-routes.py
+          python3 tests/host/check-bcd-recommendations.py
+          python3 tests/host/check-dxmt-d9-vb-range.py
       - name: Check touch control layouts and editor
         run: python3 tests/host/check-control-presets.py
       - name: Check Steam connection recovery
@@ -135,7 +149,7 @@ jobs:
       - id: sdk
         run: bash tools/build/ci-input-key.sh
       - id: key
-        run: echo "key=fex-ios-$(git rev-parse HEAD:FEX)-${{ hashFiles('tools/build/build-fex-ios.sh', 'build/fex-ios/build.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=fex-ios-$(git rev-parse HEAD:FEX)-${{ hashFiles('tools/build/build-fex-ios.sh', 'build/fex-ios/build.sh', 'build/fex-patches/**') }}" >> "$GITHUB_OUTPUT"
       - id: cache
         uses: actions/cache@v4
         with:
@@ -175,7 +189,7 @@ jobs:
       - id: sdk
         run: bash tools/build/ci-input-key.sh
       - id: key
-        run: echo "key=i386-windows-$(git rev-parse HEAD:wine)-$(git rev-parse HEAD:dxmt)-${{ hashFiles('build/wine-i386/**', 'build/dxmt-patches/**', 'tools/build/setup-llvm-mingw.sh', 'tools/build/build-shader-headers.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=i386-windows-$(git rev-parse HEAD:wine)-$(git rev-parse HEAD:dxmt)-${{ hashFiles('build/wine-i386/**', 'third-party/cnc-ddraw/**', 'third-party/d3d8to9/**', 'build/dxmt-patches/**', 'tools/build/setup-llvm-mingw.sh', 'tools/build/build-shader-headers.sh') }}" >> "$GITHUB_OUTPUT"
       - id: cache
         uses: actions/cache@v4
         with:

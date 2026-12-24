@@ -29,6 +29,12 @@ cd Madeira
 ./tools/build-ipa.sh
 ```
 
+The rpmalloc commit that FEX pins is fetched from a copy kept on
+`camhoc/Madeira` (branch `fix/rpmalloc-madeira-0.2.180`), because no branch of
+`willfaust/rpmalloc` contains it. `tools/build-ipa.sh` sets this up. If you run
+`git clone --recurse-submodules` yourself and the rpmalloc fetch fails, run
+`. tools/build/rpmalloc-mirror.sh` and then `git submodule update --init --recursive`.
+
 The output is:
 
 ```text
