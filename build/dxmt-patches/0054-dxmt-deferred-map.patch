@@ -1,0 +1,33 @@
+diff --git a/src/d3d11/d3d11_context_def.cpp b/src/d3d11/d3d11_context_def.cpp
+index c7a6a60..74bce50 100644
+--- a/src/d3d11/d3d11_context_def.cpp
++++ b/src/d3d11/d3d11_context_def.cpp
+@@ -1,3 +1,4 @@
++#include "util_env.hpp"
+ #include "d3d11_device.hpp"
+ #include "d3d11_private.h"
+ #include "d3d11_context_impl.cpp"
+@@ -7,6 +8,14 @@
+ 
+ namespace dxmt {
+ 
++/* dxmt-deferred-map. The storage a deferred Map(DISCARD) of a linear texture took is the texture's newest one when its
++ * command list has run: it may not be handed out again while it is. env.MADEIRA_DXMT_DEFERRED_LATEST = 0: as before. */
++static bool
++deferredLatest() {
++  static const bool on = env::getEnvVar("MADEIRA_DXMT_DEFERRED_LATEST") != "0";
++  return on;
++}
++
+ struct DynamicBufferAllocation {
+   BufferAllocation * allocation;
+   uint32_t allocation_id;
+@@ -219,7 +228,7 @@ public:
+           ret->second = {new_allocation.ptr(), id};
+         }
+         // collect allocated buffers and recycle them when the command list is released
+-        ctx_state.current_cmdlist->used_dynamic_lineartextures.push_back({dynamic, new_allocation, false});
++        ctx_state.current_cmdlist->used_dynamic_lineartextures.push_back({dynamic, new_allocation, deferredLatest()});
+         EmitST([allocation = new_allocation, texture = Rc(dynamic->texture)](ArgumentEncodingContext &enc) mutable {
+           auto _ = texture->rename(forward_rc(allocation));
+         });

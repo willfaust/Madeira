@@ -93,3 +93,9 @@ patches onto it (or drop a patch the new pin already covers).
 
 0085 fex-restart-safe (off by default; on env.MADEIRA_FEX_RESTART_SAFE = 1; after MetalSharp FEX patch 0144 by Avery Felts, MIT; source: fix fex-setjump-returns-twice/README.md)
 0086 fex-threadlist-lock (off by default; Madeira's own; source: fix fex-threadlist-lock/README.md)
+0087 fex-smc-16k (off by default; Madeira's own; source: fix fex-smc-16k/README.md)
+0088 fex-link-recheck (off by default; Madeira's own; source: fix fex-link-recheck/README.md)
+0089 fex-cache-rebase (on; off env.MADEIRA_FEX_CACHE_NO_REBASE = 0; only matters with env.FEX_DISKCACHE = 1; source: fix fex-cache-rebase/README.md)
+0095 getctx-x18 (only reached with env.MADEIRA_GETCTX_X18 = 1; Madeira's own, after a lead by Claude Duet; source: fix getctx-x18/README.md)
+0096 smc-plain-store (part of the smc-store-fastpath and off with it; Madeira's own, after a lead by Claude Duet; source: fix fex-kuser-inline/README.md)
+0097 kuser-inline (off by default, env.MADEIRA_FEX_KUSER_INLINE = 1; Madeira's own, after a lead by Claude Duet; source: fix fex-kuser-inline/README.md)

@@ -68,12 +68,12 @@ index 2a2040e..186f34a 100644
 +    return 0;
 +  }
 +
-+  /* MADEIRA [fexlock-walk-bound] off line: the bound applies only with env MADEIRA_FEXLOCK_WALK_BOUND = 1 (opt-in; unset or 0: the walk
-+   * is unbounded as before). Teardown's own list turns it on. */
++  /* MADEIRA [fexlock-walk-bound] on by default: Injustice 2 (219) and Servant of the Lake (209) died at start in the same walk
++   * (xtajit64.dll+0x158e8). env MADEIRA_FEXLOCK_WALK_BOUND = 0 brings the unbounded walk back. */
 +  static bool IosWalkBoundOn() {
 +    static const bool On = [] {
 +      const char* E = getenv("MADEIRA_FEXLOCK_WALK_BOUND");
-+      return E && E[0] == '1' && !E[1];
++      return !(E && E[0] == '0' && !E[1]);
 +    }();
 +    return On;
 +  }
@@ -81,7 +81,7 @@ index 2a2040e..186f34a 100644
 +  static void IosFrameReturnAddresses(uint64_t (&Ra)[4]) {
 +#ifdef ARCHITECTURE_arm64
 +    const uint64_t Fp = reinterpret_cast<uint64_t>(__builtin_frame_address(0));
-+    IosWalkFrameRecords(Fp, IosWalkBoundOn() ? IosStackEnd(Fp) : ~0ull, Ra);   // unset: End is unbounded, as before
++    IosWalkFrameRecords(Fp, IosWalkBoundOn() ? IosStackEnd(Fp) : ~0ull, Ra);   // 0: End is unbounded, as before
  #endif
    }
  

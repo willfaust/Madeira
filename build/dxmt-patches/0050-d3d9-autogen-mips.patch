@@ -1,0 +1,49 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index aa01e73..e956959 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -3039,6 +3039,14 @@ MTLD3D9Device::GetGammaRamp(UINT iSwapChain, D3DGAMMARAMP *pRamp) {
+   }
+   m_implicitSwapChain->GetGammaRampForChain(pRamp);
+ }
++
++/* d3d9-autogen-mips. env.MADEIRA_D3D9_AUTOGEN_FULL = 0: a texture made with D3DUSAGE_AUTOGENMIPMAP and Levels 1 has
++ * one level, as before. */
++static bool
++autogenFullChain() {
++  static const bool on = env::getEnvVar("MADEIRA_D3D9_AUTOGEN_FULL") != "0";
++  return on;
++}
+ HRESULT STDMETHODCALLTYPE
+ MTLD3D9Device::CreateTexture(
+     UINT Width, UINT Height, UINT Levels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, IDirect3DTexture9 **ppTexture,
+@@ -3174,6 +3182,14 @@ MTLD3D9Device::CreateTexture(
+   uint32_t app_levels = real_levels;
+   if (Usage & D3DUSAGE_AUTOGENMIPMAP) {
+     app_levels = 1;
++    // Levels 1 asks for the generated chain just as 0 does (wined3d and DXVK
++    // both replace the count). Metal cannot generate mips for a depth or a block-
++    // compressed texture: CheckDeviceFormat said D3DOK_NOAUTOGEN, so one level.
++    // (Without BC support the storage is a plain colour format, which works.)
++    const bool compressed = (IsCompressedFormat(Format) || Is3DcFormat(Format)) && bcTexturesSupported();
++    const bool can_generate = !compressed && !IsDepthStencilFormat(Format);
++    if (autogenFullChain())
++      metal_levels = can_generate ? d3d9_full_mip_levels(Width, Height, 1) : 1;
+   }
+ 
+   // Packed-YUV SCRATCH texture: no Metal format, so there is no backing
+@@ -3515,6 +3531,14 @@ MTLD3D9Device::CreateCubeTexture(
+   uint32_t app_levels = real_levels;
+   if (Usage & D3DUSAGE_AUTOGENMIPMAP) {
+     app_levels = 1;
++    // Levels 1 asks for the generated chain just as 0 does (wined3d and DXVK
++    // both replace the count). Metal cannot generate mips for a depth or a block-
++    // compressed texture: CheckDeviceFormat said D3DOK_NOAUTOGEN, so one level.
++    // (Without BC support the storage is a plain colour format, which works.)
++    const bool compressed = (IsCompressedFormat(Format) || Is3DcFormat(Format)) && bcTexturesSupported();
++    const bool can_generate = !compressed && !IsDepthStencilFormat(Format);
++    if (autogenFullChain())
++      metal_levels = can_generate ? d3d9_full_mip_levels(EdgeLength, EdgeLength, 1) : 1;
+   }
+ 
+   // Packed-YUV SCRATCH cube: no Metal format, so mirror-only (null

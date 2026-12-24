@@ -1,0 +1,77 @@
+diff --git a/src/d3d9shim/d3d9shim_object.c b/src/d3d9shim/d3d9shim_object.c
+index 9451831..3f47081 100644
+--- a/src/d3d9shim/d3d9shim_object.c
++++ b/src/d3d9shim/d3d9shim_object.c
+@@ -42,6 +42,20 @@
+  * per-kind tables
+  * ------------------------------------------------------------------------ */
+ 
++/* d3d9-native-refs: count a device's references and those of its children the way the NFS World profile does, for
++ * every program. env.MADEIRA_D3D9_NATIVE_REFS = 0: only with that profile, as before. */
++static int native_refs(void)
++{
++    static LONG on = -1;
++
++    if (on < 0) {
++        char value[8];
++        DWORD len = GetEnvironmentVariableA("MADEIRA_D3D9_NATIVE_REFS", value, sizeof(value));
++        InterlockedExchange(&on, !(len == 1 && value[0] == '0'));
++    }
++    return on || d3d9shim_nfsw_profile();
++}
++
+ static const struct {
+     const void *const *vtbl;
+     unsigned int       release_op;
+@@ -440,7 +454,7 @@ obj_release_locked(struct d3d9shim_object *obj)
+             struct d3d9shim_object *dev = device_field(obj);
+ 
+             if (dev && dev != obj) {
+-                if (d3d9shim_nfsw_profile())
++                if (native_refs())
+                     release_last = dev;
+                 else
+                     obj_release_locked(dev);
+@@ -537,7 +551,7 @@ obj_destroy(struct d3d9shim_impl *impl)
+             drop_child(&impl->o.swapchain.back_buffers[i]);
+     }
+     if (obj->kind == D3D9SHIM_KIND_DEVICE) {
+-        if (d3d9shim_nfsw_profile()) {
++        if (native_refs()) {
+             /* Break the swapchain/back-buffer cycle before releasing it. */
+             d3d9shim_device_invalidate_children(&impl->o.device);
+         } else {
+@@ -560,7 +574,7 @@ obj_destroy(struct d3d9shim_impl *impl)
+             struct d3d9shim_object *parent = impl->o.device.d3d9;
+ 
+             impl->o.device.d3d9 = NULL;
+-            if (d3d9shim_nfsw_profile())
++            if (native_refs())
+                 obj->parent = NULL; /* The public drop can free the interface. */
+             obj_release_locked(parent);
+         }
+@@ -684,7 +698,7 @@ create_wrapper(unsigned int kind, uint64_t handle)
+         impl->o.hdr.type_value = type_value;
+     /* The allocator set the initial public count before we knew the
+      * device. Apply the same 0 -> 1 edge as a subsequent acquisition. */
+-    if ((flags & D3D9SHIM_F_DEVICE_CHILD) && d3d9shim_nfsw_profile()) {
++    if ((flags & D3D9SHIM_F_DEVICE_CHILD) && native_refs()) {
+         impl->o.hdr.refcount = 0;
+         obj_addref_locked(&impl->o.hdr);
+     }
+@@ -904,13 +918,13 @@ adopt_child(struct d3d9shim_object *container, unsigned int kind,
+             impl->o.volume.container = container;
+         /* obj_destroy drops one non-device container pin per wrapper,
+          * even when a render target and back buffer alias each other. */
+-        if (d3d9shim_nfsw_profile() && !(extra_flags & D3D9SHIM_F_SUBRESOURCE)
++        if (native_refs() && !(extra_flags & D3D9SHIM_F_SUBRESOURCE)
+             && container->kind != D3D9SHIM_KIND_DEVICE
+             && container->kind != D3D9SHIM_KIND_D3D9)
+             d3d9shim_obj_addref_private(container);
+     }
+     d3d9shim_obj_addref_private(child);
+-    if (!d3d9shim_nfsw_profile() && !(D3D9SHIM_IMPL(child)->flags & D3D9SHIM_F_SUBRESOURCE))
++    if (!native_refs() && !(D3D9SHIM_IMPL(child)->flags & D3D9SHIM_F_SUBRESOURCE))
+         d3d9shim_obj_addref_private(container);
+     return child;
+ }

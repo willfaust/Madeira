@@ -1,0 +1,70 @@
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index 9165e8a..80482e8 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -4348,7 +4348,20 @@ void OpDispatchBuilder::CreateJumpBlocks(const fextl::vector<FEXCore::Frontend::
+ #if defined(FEX_IOS_HOST) && defined(_WIN32)
+ }  // namespace FEXCore::IR
+ extern "C" int IosSubfloorWindowForCode(uint64_t Rip, uint64_t* Low, uint64_t* Size, uint64_t* Real);
++extern "C" uint64_t IosSubfloorToReal(uint64_t Addr);
+ namespace FEXCore::IR {
++/* madeira [kuser-inline] (env MADEIRA_FEX_KUSER_INLINE = 1 turns it on). kuser-rebase only sees reads of 0x7ffe0000 whose
++ * address is written in the instruction. Copy protection keeps it in a register, so every such read is a Mach exception
++ * (6 million in one start of SHINOBI). With this on every load tests its address in line, as ml1057 does for low images. */
++static bool MadeiraKuserInline() {
++  static const bool On = [] {
++    const char* E = getenv("MADEIRA_FEX_KUSER_INLINE");
++    const bool V = E && E[0] == '1' && E[1] == '\0';
++    if (V) LogMan::Msg::EFmt("[kuser-inline] on: loads test for the shared system data page in line");
++    return V;
++  }();
++  return On;
++}
+ #endif
+ void OpDispatchBuilder::BeginFunction(uint64_t RIP, const fextl::vector<FEXCore::Frontend::Decoder::DecodedBlocks>* Blocks,
+                                       uint32_t NumInstructions, bool _Is64BitMode, bool MonoBackpatcherBlock) {
+@@ -4365,7 +4378,13 @@ void OpDispatchBuilder::BeginFunction(uint64_t RIP, const fextl::vector<FEXCore:
+       NoRebase = !(Env && Env[0] == '0');
+     }
+     if (!(NoRebase && CTX->RequiresRelocatableConstants()) && IosSubfloorWindowForCode(RIP, &Low, &Sz, &Real) && Sz && Sz < (1ull << 40)) {
+-      IosXl.On = true; IosXl.Low = Low; IosXl.Size = Sz; IosXl.Delta = Real - Low;
++      IosXl.On = true; IosXl.LoadsOnly = false; IosXl.Low = Low; IosXl.Size = Sz; IosXl.Delta = Real - Low;
++    } else if (_Is64BitMode && MadeiraKuserInline() && !CTX->RequiresRelocatableConstants()) {
++      Low = 0x7ffe0000ull;
++      Real = IosSubfloorToReal(Low);
++      if (Real != Low) {
++        IosXl.On = IosXl.LoadsOnly = true; IosXl.Low = Low; IosXl.Size = 0x1000; IosXl.Delta = Real - Low;
++      }
+     }
+   }
+ #endif
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index a425874..1863129 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -2735,6 +2735,7 @@ private:
+    * fault into the old emulation, so partial coverage is slower, never wrong. */
+   struct {
+     bool On {false};
++    bool LoadsOnly {false};   // [kuser-inline]: a write there must still fail at the guest's own address
+     uint64_t Low {0}, Size {0}, Delta {0};
+   } IosXl;
+   Ref IosXlate(Ref EA) {
+@@ -2781,7 +2782,7 @@ private:
+   }
+ 
+   Ref _StoreMemAutoTSO(RegClass Class, OpSize Size, Ref Addr, Ref Value, OpSize Align = OpSize::i8Bit) {
+-    Addr = IosXlate(Addr);
++    if (!IosXl.LoadsOnly) Addr = IosXlate(Addr);
+     if (IsTSOEnabled(Class)) {
+       return _StoreMemTSO(Class, Size, Value, Addr, Invalid(), Align, MemOffsetType::SXTX, 1);
+     } else {
+@@ -2883,7 +2884,7 @@ private:
+ 
+   Ref _StoreMemAutoTSO(RegClass Class, OpSize Size, const AddressMode& A, Ref Value, OpSize Align = OpSize::i8Bit) {
+     const bool AtomicTSO = IsTSOEnabled(Class) && !A.NonTSO;
+-    if (IosXl.On) {   // ml1057
++    if (IosXl.On && !IosXl.LoadsOnly) {   // ml1057
+       Ref EA = IosXlate(LoadEffectiveAddress(this, A, GetGPROpSize(), true));
+       return AtomicTSO ? _StoreMemTSO(Class, Size, Value, EA, Invalid(), Align, MemOffsetType::SXTX, 1)
+                        : _StoreMem(Class, Size, Value, EA, Invalid(), Align, MemOffsetType::SXTX, 1);

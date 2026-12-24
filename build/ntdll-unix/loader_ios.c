@@ -3758,6 +3758,15 @@ static void start_main_thread(void)
         ios_jumbo_holdback_init();
     }
 
+#ifdef WINE_IOS
+    /* The session's own program needs its entry too: without one its threads read
+     * main_image_info, which holds another program's image while a child boots.
+     * env.MADEIRA_SESSION_IMAGE_INFO = 0: no entry, as before. */
+    {
+        const char *e = getenv( "MADEIRA_SESSION_IMAGE_INFO" );
+        if (!(e && e[0] == '0')) ios_register_proc_ident( teb->Peb, &main_image_info );
+    }
+#endif
     WINE_IOS_LOG("load_ntdll...");
     load_ntdll();
     WINE_IOS_LOG("load_wow64_ntdll...");
@@ -4025,10 +4034,24 @@ static pthread_key_t ios_child_boot_key;
 static int ios_child_boot_key_ok;
 static __thread int ios_child_boot_held;
 
+/* main_image_info holds a booting child's image from load_main_exe() until
+ * wine_ios_child_main() puts the session's back. A child that ends in between
+ * (its image could not be mapped) never gets there, so whoever drops the boot
+ * lock puts it back. The session's own copy is in the registry (start_main_thread);
+ * without one this does nothing. */
+static void ios_session_image_info_restore( void )
+{
+    extern void *ios_session_peb_get( void );   /* virtual_ios.c */
+    const SECTION_IMAGE_INFORMATION *info = ios_image_info_for_peb( ios_session_peb_get() );
+
+    if (info != &main_image_info) main_image_info = *info;
+}
+
 static void ios_child_boot_key_dtor( void *held )
 {
     if (!held) return;
     dprintf( STDERR_FILENO, "[Wine child] ml1213: a booting child exited holding the boot lock; released\n" );
+    ios_session_image_info_restore();
     pthread_mutex_unlock( &ios_child_boot_mutex );
 }
 
@@ -4042,6 +4065,7 @@ void ios_child_boot_unlock( void )
 {
     if (!ios_child_boot_held) return;
     ios_child_boot_held = 0;
+    ios_session_image_info_restore();
     if (ios_child_boot_key_ok) pthread_setspecific( ios_child_boot_key, NULL );
     pthread_mutex_unlock( &ios_child_boot_mutex );
 }

@@ -1,0 +1,62 @@
+From: Madeira <madeira@localhost>
+Subject: [PATCH] zink: a skipped draw leaves no wrong state behind
+
+---
+diff --git a/src/gallium/drivers/zink/zink_draw.cpp b/src/gallium/drivers/zink/zink_draw.cpp
+index 0892b66..0b05e21 100644
+--- a/src/gallium/drivers/zink/zink_draw.cpp
++++ b/src/gallium/drivers/zink/zink_draw.cpp
+@@ -286,6 +286,10 @@ update_gfx_pipeline(struct zink_context *ctx, struct zink_batch_state *bs, enum
+          warned = true;
+          mesa_loge("ZINK: no pipeline for a draw and no VK_EXT_shader_object; skipping such draws");
+       }
++      /* The topology of this draw was never set on the command buffer: make
++       * the next draw set its own, even when it has the same mode. */
++      if (madeira_zink_skip_state())
++         ctx->gfx_pipeline_state.gfx_prim_mode = MESA_PRIM_COUNT;
+       *no_pipeline = true;
+       return false;
+    }
+diff --git a/src/gallium/drivers/zink/zink_program_state.hpp b/src/gallium/drivers/zink/zink_program_state.hpp
+index 55d6691..553b265 100644
+--- a/src/gallium/drivers/zink/zink_program_state.hpp
++++ b/src/gallium/drivers/zink/zink_program_state.hpp
+@@ -35,6 +35,18 @@
+ #include "zink_program.h"
+ #include "zink_screen.h"
+ 
++/* MADEIRA_ZINK_SKIP_STATE=0: a skipped draw leaves its hash and topology behind, as before */
++static inline bool
++madeira_zink_skip_state(void)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("MADEIRA_ZINK_SKIP_STATE");
++      on = !(e && e[0] == '0');
++   }
++   return on;
++}
++
+ /* runtime-optimized pipeline state hashing */
+ template <zink_dynamic_state DYNAMIC_STATE>
+ static uint32_t
+@@ -119,7 +131,9 @@ zink_get_gfx_pipeline(struct zink_context *ctx,
+ 
+    /* recalc the base pipeline state hash */
+    if (state->dirty) {
+-      if (state->pipeline) //avoid on first hash
++      /* Madeira: not only with a pipeline: it is NULL after one that failed to
++       * build, and the old hash would stay in final_hash (0 the first time) */
++      if (state->pipeline || madeira_zink_skip_state())
+          state->final_hash ^= state->hash;
+       state->hash = hash_gfx_pipeline_state<DYNAMIC_STATE>(state, screen);
+       state->final_hash ^= state->hash;
+@@ -135,7 +149,7 @@ zink_get_gfx_pipeline(struct zink_context *ctx,
+    }
+    /* recalc vertex state if missing optimal extensions */
+    if (DYNAMIC_STATE != ZINK_DYNAMIC_VERTEX_INPUT2 && DYNAMIC_STATE != ZINK_DYNAMIC_VERTEX_INPUT && ctx->vertex_state_changed) {
+-      if (state->pipeline)
++      if (state->pipeline || madeira_zink_skip_state())
+          state->final_hash ^= state->vertex_hash;
+       /* even if dynamic stride is available, it may not be usable with the current pipeline */
+       if (DYNAMIC_STATE != ZINK_NO_DYNAMIC_STATE)

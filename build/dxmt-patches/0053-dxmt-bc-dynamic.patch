@@ -1,0 +1,158 @@
+diff --git a/src/d3d11/d3d11_context_def.cpp b/src/d3d11/d3d11_context_def.cpp
+index ec324ab..c7a6a60 100644
+--- a/src/d3d11/d3d11_context_def.cpp
++++ b/src/d3d11/d3d11_context_def.cpp
+@@ -279,8 +279,15 @@ public:
+       return;
+     if (auto dynamic = GetDynamicTexture(pResource, Subresource, &row_pitch, &depth_pitch)) {
+       BlitObject texture(device, pResource);
+-      UpdateTexture(TextureUpdateCommand(texture, Subresource, nullptr),
+-                    dynamic->buffer, row_pitch, depth_pitch);
++      auto mapped = ctx_state.current_dynamic_buffer_allocations.find(dynamic.ptr());
++      if (BcStoredPlain(texture.FormatDescription) && mapped != ctx_state.current_dynamic_buffer_allocations.end())
++        /* the overload that decodes the blocks */
++        UpdateTexture(TextureUpdateCommand(texture, Subresource, nullptr),
++                      static_cast<const void *>(mapped->second.allocation->mappedMemory(mapped->second.suballocation)),
++                      row_pitch, depth_pitch, 0);
++      else
++        UpdateTexture(TextureUpdateCommand(texture, Subresource, nullptr),
++                      dynamic->buffer, row_pitch, depth_pitch);
+     }
+   }
+ 
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+index 50ea3a8..61bd1eb 100644
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -418,8 +418,12 @@ public:
+     };
+     if (auto dynamic = GetDynamicTexture(pResource, Subresource, &row_pitch, &depth_pitch)) {
+       BlitObject texture(device, pResource);
+-      UpdateTexture(TextureUpdateCommand(texture, Subresource, nullptr),
+-                    dynamic->buffer, row_pitch, depth_pitch);
++      if (BcStoredPlain(texture.FormatDescription))   /* the overload that decodes the blocks */
++        UpdateTexture(TextureUpdateCommand(texture, Subresource, nullptr),
++                      static_cast<const void *>(dynamic->immediateMappedMemory()), row_pitch, depth_pitch, 0);
++      else
++        UpdateTexture(TextureUpdateCommand(texture, Subresource, nullptr),
++                      dynamic->buffer, row_pitch, depth_pitch);
+     }
+     if (GetDynamicLinearTexture(pResource, &row_pitch, &depth_pitch)) {
+       std::atomic_thread_fence(std::memory_order_release);
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index d98dfd5..953d3bc 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -4571,6 +4571,24 @@ public:
+       ERR("[bc-astc] copy skipped #", i, ": ", what, " (off: env.MADEIRA_DXMT_BC_ASTC = 0)");
+   }
+ 
++  /* On a GPU without BC these textures are RGBA8/RG8/R8 (remap_unsupported_bc), so a
++   * copy to or from a buffer that is laid out in BC blocks touches up to four times
++   * the bytes the buffer has. The row pitch check in winemetal only catches BC1 and
++   * BC6H: a block row of the others is as long as a texel row. There are no BC bytes
++   * to copy, so say so and skip, as for ASTC storage. */
++  bool
++  BcStoredPlain(const MTL_DXGI_FORMAT_DESC &format) {
++    return bcPlainFix() && (format.Flag & MTL_DXGI_FORMAT_BC) && !device->GetMTLDevice().supportsBCTextureCompression();
++  }
++
++  static void
++  BcCopySkipped(const char *what) {
++    static std::atomic<uint32_t> n{0};
++    const uint32_t i = n.fetch_add(1, std::memory_order_relaxed) + 1;
++    if (i <= 4 || (i & 1023) == 0)
++      ERR("[bc-plain] copy skipped #", i, ": ", what);
++  }
++
+   void
+   CopyTextureBitcast(TextureCopyCommand &&cmd) {
+     if (auto staging_dst = GetStagingResource(cmd.pDst, cmd.DstSubresource)) {
+@@ -4608,6 +4626,8 @@ public:
+       } else if (auto src = GetTexture(cmd.pSrc)) {
+         if (src->astcStorage())
+           return AstcCopySkipped("readback");
++        if (BcStoredPlain(cmd.SrcFormat))
++          return BcCopySkipped("readback");
+         if (cmd.DstFormat.Flag & MTL_DXGI_FORMAT_EMULATED_LINEAR_DEPTH_STENCIL) {
+           InvalidateCurrentPass(true);
+           UseCopyDestination(staging_dst);
+@@ -4836,6 +4856,8 @@ public:
+       } else if (auto src = GetTexture(cmd.pSrc)) {
+         if (src->astcStorage())
+           return AstcCopySkipped("BC blocks read as another format");
++        if (BcStoredPlain(cmd.SrcFormat))
++          return BcCopySkipped("BC blocks read as another format");
+         // on-device copy
+         SwitchToBlitEncoder(CommandBufferState::BlitEncoderActive);
+         EmitOP([dst_ = std::move(dst), src_ = std::move(src), cmd = std::move(cmd)](ArgumentEncodingContext &enc) {
+@@ -4889,6 +4911,8 @@ public:
+       } else if (auto src = GetTexture(cmd.pSrc)) {
+         if (dst->astcStorage())
+           return AstcCopySkipped("BC blocks written by the GPU");
++        if (BcStoredPlain(cmd.DstFormat))
++          return BcCopySkipped("BC blocks written by the GPU");
+         // on-device copy
+         SwitchToBlitEncoder(CommandBufferState::BlitEncoderActive);
+         EmitOP([dst_ = std::move(dst), src_ = std::move(src), cmd = std::move(cmd)](ArgumentEncodingContext &enc) {
+diff --git a/src/d3d11/d3d11_texture_dynamic.cpp b/src/d3d11/d3d11_texture_dynamic.cpp
+index d6721b4..8599565 100644
+--- a/src/d3d11/d3d11_texture_dynamic.cpp
++++ b/src/d3d11/d3d11_texture_dynamic.cpp
+@@ -7,6 +7,7 @@
+ #include "dxmt_texture.hpp"
+ #include "d3d11_resource.hpp"
+ #include "d3d11_enumerable.hpp"
++#include "dxmt_device.hpp"
+ 
+ namespace dxmt {
+ 
+@@ -153,7 +154,21 @@ HRESULT CreateDynamicTextureInternal(MTLD3D11Device *pDevice,
+   flags.set(TextureAllocationFlag::ShaderReadonly);
+   if (pInitialData) {
+     auto default_allocation = texture->allocate(flags);
+-    InitializeTextureData(pDevice, default_allocation->texture(), finalDesc, pInitialData);
++    MTL_DXGI_FORMAT_DESC format_desc = {};
++    MTLQueryDXGIFormat(pDevice->GetMTLDevice(), finalDesc.Format, format_desc);
++    if (bcPlainFix() && (format_desc.Flag & MTL_DXGI_FORMAT_BC) && !pDevice->GetMTLDevice().supportsBCTextureCompression()) {
++      /* stored as RGBA8/RG8/R8: decode the blocks, as for a default texture */
++      auto &initializer = pDevice->GetDXMTDevice().queue().initializer;
++      for (auto &sub : EnumerateSubresources(finalDesc)) {
++        auto &data = pInitialData[sub.SubresourceId];
++        initializer.initWithData(
++            texture.ptr(), default_allocation.ptr(), sub.ArraySlice, sub.MipLevel, data.pSysMem, data.SysMemPitch,
++            data.SysMemSlicePitch, format_desc.Flag
++        );
++      }
++    } else {
++      InitializeTextureData(pDevice, default_allocation->texture(), finalDesc, pInitialData);
++    }
+     texture->rename(std::move(default_allocation));
+     *ppTexture =
+         reinterpret_cast<typename tag::COM_IMPL *>(
+diff --git a/src/dxmt/dxmt_format.hpp b/src/dxmt/dxmt_format.hpp
+index 7f65c76..8fa574c 100644
+--- a/src/dxmt/dxmt_format.hpp
++++ b/src/dxmt/dxmt_format.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "util_env.hpp"
+ #include "Metal.hpp"
+ #include <map>
+ 
+@@ -59,6 +60,14 @@ bool IsBlockCompressionFormat(WMTPixelFormat format);
+ 
+ uint32_t DepthStencilPlanarFlags(WMTPixelFormat format);
+ 
++/* dxmt-bc-dynamic. env.MADEIRA_DXMT_BC_PLAIN = 0: on a GPU without BC, dynamic BC textures and buffer copies of BC
++ * textures take the raw blocks as texels, as before. */
++inline bool
++bcPlainFix() {
++  static const bool on = env::getEnvVar("MADEIRA_DXMT_BC_PLAIN") != "0";
++  return on;
++}
++
+ enum MTL_DXGI_FORMAT_FLAG {
+   MTL_DXGI_FORMAT_TYPELESS = 1,
+   MTL_DXGI_FORMAT_BC = 2,

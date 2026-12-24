@@ -24,6 +24,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -139,14 +141,32 @@ static int64_t FileMtimeUnixSecs( const fs::path &p )
     return std::chrono::duration_cast<std::chrono::seconds>( sctp.time_since_epoch() ).count();
 }
 
+// Saves go up to Xbox only after every cloud save came down in this session:
+// otherwise a fresh local save would replace the one from the player's PC.
+static std::mutex g_syncedMutex;
+static std::set<std::string> g_syncedScids;
+
+// (xbox-saves) env.MADEIRA_XBOX_CLOUD_SAVES = 0: saves stay on this device, nothing goes down or up.
+static bool CloudSavesOn()
+{
+    char buf[8] = {};
+    return !(GetEnvironmentVariableA( "MADEIRA_XBOX_CLOUD_SAVES", buf, sizeof( buf ) ) == 1 && buf[0] == '0');
+}
+
+static bool CloudSavesCameDown( const std::string &scid )
+{
+    std::lock_guard<std::mutex> lock( g_syncedMutex );
+    return g_syncedScids.count( scid ) != 0;
+}
+
 static void SyncCloudSavesFromXbox( XGameSaveProvider *p )
 {
-    if (!p || p->scid.empty() || !MadeiraIsXboxSignedIn()) return;
-    std::string reply;
+    if (!p || p->scid.empty() || !MadeiraIsXboxSignedIn() || !CloudSavesOn()) return;
+    std::string reply; // what follows "OK " (MadeiraQueryXodusIpc)
     if (!MadeiraQueryXodusIpc( "GSAVE_LIST " + p->scid, reply )) return;
-    if (reply.rfind( "OK", 0 ) != 0) return;
 
-    size_t pos = 2;
+    bool complete = true;
+    size_t pos = 0;
     while (pos < reply.size())
     {
         while (pos < reply.size() && (reply[pos] == ' ' || reply[pos] == '\t')) ++pos;
@@ -189,14 +209,24 @@ static void SyncCloudSavesFromXbox( XGameSaveProvider *p )
         }
 
         std::string blobReply;
-        if (!MadeiraQueryXodusIpc( "GSAVE_GET " + p->scid + " " + b64Atom, blobReply )) continue;
-        if (blobReply.rfind( "OK ", 0 ) != 0) continue;
+        if (!MadeiraQueryXodusIpc( "GSAVE_GET " + p->scid + " " + b64Atom, blobReply ))
+        {
+            complete = false;
+            continue;
+        }
         std::vector<UINT8> data;
-        Base64Decode( blobReply.substr( 3 ), data );
+        Base64Decode( blobReply, data );
         fs::create_directories( localPath.parent_path(), ec );
         std::ofstream out( localPath, std::ios::binary | std::ios::trunc );
         if (out && !data.empty())
             out.write( reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()) );
+        out.close();
+        if (!out) complete = false;
+    }
+    if (complete)
+    {
+        std::lock_guard<std::mutex> lock( g_syncedMutex );
+        g_syncedScids.insert( p->scid );
     }
 }
 
@@ -403,6 +433,7 @@ public:
         {
             if (!entry.is_directory( ec )) continue;
             std::string name = entry.path().filename().string();
+            if (name == ".madeira_backup") continue;
             if (containerNamePrefix && *containerNamePrefix && name.rfind( containerNamePrefix, 0 ) != 0) continue;
             XGameSaveContainerInfo info{};
             info.name = name.c_str();
@@ -651,12 +682,18 @@ public:
         updateContext->writes.clear();
         updateContext->deletes.clear();
 
-        if (!updateContext->container->scid.empty() && MadeiraIsXboxSignedIn())
+        if (!updateContext->container->scid.empty() && MadeiraIsXboxSignedIn() && CloudSavesCameDown( updateContext->container->scid ))
         {
             std::string b64Container = Base64Encode(
                 reinterpret_cast<const UINT8 *>(updateContext->container->name.data()),
                 updateContext->container->name.size() );
+            // Writing into an existing file does not change its folder's time: take the newest file's.
             int64_t localTs = FileMtimeUnixSecs( updateContext->container->dir );
+            for (auto &entry : fs::directory_iterator( updateContext->container->dir, ec ))
+            {
+                int64_t fileTs = entry.is_regular_file( ec ) ? FileMtimeUnixSecs( entry.path() ) : 0;
+                if (fileTs > localTs) localTs = fileTs;
+            }
             std::string cmd = "GSAVE_SYNC_CONTAINER " + updateContext->container->scid + " " +
                 b64Container + " " + std::to_string( localTs );
             for (auto &entry : fs::directory_iterator( updateContext->container->dir, ec ))

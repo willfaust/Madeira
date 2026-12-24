@@ -1138,6 +1138,18 @@ static int ios_getctx_safe_window(void)
     return on;
 }
 
+/* madeira [getctx-x18], opt-in: env.MADEIRA_GETCTX_X18 = 1 (read once); ntdll reads the same switch */
+static int ios_getctx_x18(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_GETCTX_X18" );
+        on = e && e[0] == '1' && !e[1];
+    }
+    return on;
+}
+
 static void ios_log_ctx_frame( int n_sub, struct thread *thread, uint64_t mach_pc, uint64_t sp,
                                uint64_t frame, uint64_t fpc, uint64_t fsp )
 {
@@ -1173,7 +1185,7 @@ int ios_fill_thread_context( struct thread *thread,
     kern_return_t kr;
     int have_native = 0;
     /* ml-erE206: -1 = read inside the window (old order) */
-    int safe, fp_on = -1, frame_on = -1, keep_on = -1, log_sub = 0, log_ctx = 0;
+    int safe, x18_on, fp_on = -1, frame_on = -1, keep_on = -1, log_sub = 0, log_ctx = 0;
     uint64_t sub_pc = 0, sub_sp = 0, sub_frame = 0, sub_fpc = 0, sub_fsp = 0;
 
     if (thread->unix_pid == -1 || thread->unix_tid == (unsigned int)-1) return 0;
@@ -1181,6 +1193,7 @@ int ios_fill_thread_context( struct thread *thread,
                                  MACH_MSG_TYPE_COPY_SEND, &port, &type ))
         return 0;
 
+    x18_on = ios_getctx_x18();   /* before the suspend: the first call reads the environment */
     safe = ios_getctx_safe_window();
     if (safe)   /* ml-erE206: the same calls, in the same order, before the suspend */
     {
@@ -1204,6 +1217,13 @@ int ios_fill_thread_context( struct thread *thread,
         for (i = 0; i < 29; i++) if (i != 18) IOS_CTX_X( native, i ) = arm.__x[i];
         native->integer.arm64_regs.x19[10] = arm.__fp;
         native->integer.arm64_regs.x19[11] = arm.__lr;
+        /* madeira [getctx-x18]: the target's TEB, which ntdll's [getctx-guest] rebuild starts from. x18 itself is
+         * skipped above, so the rebuild saw 0 and always refused. */
+        if (x18_on)
+        {
+            native->tls.arm64_x18 = thread->teb;
+            native->flags |= SERVER_CTX_TLS;
+        }
         have_native = 1;
     }
 
@@ -1428,6 +1448,49 @@ int ios_fill_thread_context( struct thread *thread,
     if (log_ctx) ios_log_srv_getctx( log_ctx, thread, native, wow, have_native );
 
     return have_native;
+}
+
+/* madeira [report-trace] (log only, per game): env.MADEIRA_REPORT_TRACE = 1; unset or 0: off */
+static int ios_report_trace_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv( "MADEIRA_REPORT_TRACE" ); on = e && e[0] == '1'; }
+    return on;
+}
+
+/* madeira [ctx-sp] log only. What GetThreadContext is about to answer for a 64-bit thread, next to a fresh look at it.
+ * stale: the answer is an older snapshot; lost: bytes of live stack below the answered stack pointer, which a garbage
+ * collector will not scan; outside: the answer is not in the thread's stack at all. The first 40, then every 256th. */
+void ios_ctx_sp_trace( struct thread *thread, const struct context_data *said )
+{
+    static unsigned int asked, stale, outside, bad, worst;
+    struct context_data now;
+    uint64_t base = 0, limit = 0, sp = said->ctl.arm64_regs.sp, rsp, lost = 0;
+    char line[240];
+    int out, n;
+
+    if (!ios_report_trace_on()) return;
+    memset( &now, 0, sizeof(now) );
+    now.machine = said->machine;
+    if (!thread->teb || !ios_fill_thread_context( thread, &now, NULL )) return;
+    if (!ios_safe_read( (uint64_t)thread->teb + 0x08, &base, 8 ) ||
+        !ios_safe_read( (uint64_t)thread->teb + 0x10, &limit, 8 )) return;
+    asked++;
+    rsp = now.ctl.arm64_regs.sp;
+    if (rsp < limit || rsp >= base) rsp = IOS_CTX_X( &now, 23 );   /* translated code: the guest RSP is x23 */
+    out = sp < limit || sp >= base;
+    if (!out && rsp >= limit && rsp < sp) lost = sp - rsp;
+    if (!out && !lost) return;
+    if (out) outside++;
+    else stale++;
+    if (lost > worst) worst = lost;
+    if (++bad > 40 && bad % 256) return;
+    /* no stdio: with real suspension a held thread may own its lock */
+    n = snprintf( line, sizeof(line), "[ctx-sp] #%u tid=%04x by=%04x answer=%llx now=%llx stack=%llx-%llx outside=%d lost=%llu | "
+                  "asked=%u outside=%u stale=%u worst=%u real=%d\n", bad, thread->id, current ? current->id : 0,
+                  (unsigned long long)sp, (unsigned long long)rsp, (unsigned long long)limit, (unsigned long long)base,
+                  out, (unsigned long long)lost, asked, outside, stale, worst, ios_real_suspend_enabled() );
+    if (n > 0) write( 2, line, min( n, (int)sizeof(line) - 1 ));
 }
 #endif  /* WINE_IOS */
 

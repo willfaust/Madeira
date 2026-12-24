@@ -1,0 +1,249 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index d5aac89..aa01e73 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -1695,9 +1695,11 @@ MTLD3D9Device::readbackSurfaceMirrors(MTLD3D9Surface *const *surfaces, size_t co
+       const auto offset = span.offset + copy.offset;
+       const auto mip = surface->mipLevel(), slice = surface->arraySlice();
+       const auto pitch = copy.pitch, rows = copy.rows;
+-      chunk->emitcc([texture = std::move(texture), src, dst, offset, mip, slice, pitch, rows,
++      chunk->emitcc([access = surface->dxmtTexture(), texture = std::move(texture), src, dst, offset, mip, slice, pitch, rows,
+                      width = desc.Width, height = desc.Height](ArgumentEncodingContext &ctx) mutable {
+         ctx.startBlitPass();
++        if (access != nullptr && d3d9CopyFences())
++          ctx.access<PipelineStage::Compute>(access, mip, slice, ResourceAccess::Read);
+         auto &cmd = ctx.encodeBlitCommand<wmtcmd_blit_copy_from_texture_to_buffer>();
+         cmd.type = WMTBlitCommandCopyFromTextureToBuffer;
+         cmd.src = src;
+@@ -4970,6 +4972,10 @@ MTLD3D9Device::GetRenderTargetData(IDirect3DSurface9 *pRenderTarget, IDirect3DSu
+   obj_handle_t src_texture_handle = src->metalTexture().handle;
+   obj_handle_t dst_buffer_handle = dst->metalBuffer().handle;
+   uint32_t src_mip = src->mipLevel();
++  uint32_t src_slice = src->arraySlice();
++  /* The copy has to tell the encoder what it reads, or no fence makes it wait
++   * for the draws into this target (the textures are untracked). */
++  Rc<dxmt::Texture> src_access = src->dxmtTexture();
+   uint32_t dst_pitch = dst->pitch();
+   uint32_t width = sd.Width;
+   uint32_t height = sd.Height;
+@@ -4993,14 +4999,16 @@ MTLD3D9Device::GetRenderTargetData(IDirect3DSurface9 *pRenderTarget, IDirect3DSu
+     }
+     WMT::Reference<WMT::Buffer> dst_buf_retain(dst->metalBuffer());
+     auto *chunk = m_dxmtQueue->CurrentChunk();
+-    chunk->emitcc([src_tex_retain = std::move(src_tex_retain), dst_buf_retain = std::move(dst_buf_retain),
++    chunk->emitcc([src_access, src_slice, src_tex_retain = std::move(src_tex_retain), dst_buf_retain = std::move(dst_buf_retain),
+                    src_texture_handle, dst_buffer_handle, src_mip, dst_pitch, width, height, row_count, event_handle,
+                    signal_seq](ArgumentEncodingContext &ctx) mutable {
+       ctx.startBlitPass();
++      if (src_access != nullptr && d3d9CopyFences())
++        ctx.access<PipelineStage::Compute>(src_access, src_mip, src_slice, ResourceAccess::Read);
+       auto &cmd = ctx.encodeBlitCommand<wmtcmd_blit_copy_from_texture_to_buffer>();
+       cmd.type = WMTBlitCommandCopyFromTextureToBuffer;
+       cmd.src = src_texture_handle;
+-      cmd.slice = 0;
++      cmd.slice = src_slice;
+       cmd.level = src_mip;
+       cmd.origin = WMTOrigin{0, 0, 0};
+       cmd.size = WMTSize{width, height, 1};
+@@ -5143,14 +5151,16 @@ MTLD3D9Device::GetRenderTargetData(IDirect3DSurface9 *pRenderTarget, IDirect3DSu
+           const obj_handle_t staging_handle = st.buffer.handle;
+           const uint64_t slot_offset = static_cast<uint64_t>(slot) * kLateSlotStride;
+           auto *late_chunk = m_dxmtQueue->CurrentChunk();
+-          late_chunk->emitcc([src_tex_retain = std::move(src_tex_retain), src_texture_handle, staging_handle,
++          late_chunk->emitcc([src_access, src_slice, src_tex_retain = std::move(src_tex_retain), src_texture_handle, staging_handle,
+                               slot_offset, dst_pitch, width, height, row_count, src_mip, event_handle,
+                               late_signal](ArgumentEncodingContext &ctx) mutable {
+             ctx.startBlitPass();
++            if (src_access != nullptr && d3d9CopyFences())
++              ctx.access<PipelineStage::Compute>(src_access, src_mip, src_slice, ResourceAccess::Read);
+             auto &cmd = ctx.encodeBlitCommand<wmtcmd_blit_copy_from_texture_to_buffer>();
+             cmd.type = WMTBlitCommandCopyFromTextureToBuffer;
+             cmd.src = src_texture_handle;
+-            cmd.slice = 0;
++            cmd.slice = src_slice;
+             cmd.level = src_mip;
+             cmd.origin = WMTOrigin{0, 0, 0};
+             cmd.size = WMTSize{width, height, 1};
+@@ -5184,14 +5194,16 @@ MTLD3D9Device::GetRenderTargetData(IDirect3DSurface9 *pRenderTarget, IDirect3DSu
+   obj_handle_t ring_buffer_handle = span.handle;
+ 
+   auto *chunk = m_dxmtQueue->CurrentChunk();
+-  chunk->emitcc([src_tex_retain = std::move(src_tex_retain), src_texture_handle, ring_buffer_handle, block_offset,
++  chunk->emitcc([src_access, src_slice, src_tex_retain = std::move(src_tex_retain), src_texture_handle, ring_buffer_handle, block_offset,
+                  dst_pitch, width, height, row_count, src_mip, event_handle,
+                  signal_seq](ArgumentEncodingContext &ctx) mutable {
+     ctx.startBlitPass();
++    if (src_access != nullptr && d3d9CopyFences())
++      ctx.access<PipelineStage::Compute>(src_access, src_mip, src_slice, ResourceAccess::Read);
+     auto &cmd = ctx.encodeBlitCommand<wmtcmd_blit_copy_from_texture_to_buffer>();
+     cmd.type = WMTBlitCommandCopyFromTextureToBuffer;
+     cmd.src = src_texture_handle;
+-    cmd.slice = 0;
++    cmd.slice = src_slice;
+     cmd.level = src_mip;
+     cmd.origin = WMTOrigin{0, 0, 0};
+     cmd.size = WMTSize{width, height, 1};
+@@ -5328,13 +5340,14 @@ MTLD3D9Device::frontBufferReadback(MTLD3D9SwapChain *chain, IDirect3DSurface9 *p
+   obj_handle_t src_texture_handle = src_tex_retain.handle;
+   obj_handle_t ring_buffer_handle = span.handle;
+   uint32_t src_mip = msaa_resolve != nullptr || front_canvas != nullptr ? 0 : front->mipLevel();
++  Rc<dxmt::Texture> src_access = msaa_resolve != nullptr ? msaa_resolve : front_canvas != nullptr ? front_canvas : front->dxmtTexture();
+   Rc<dxmt::Texture> resolve_src = msaa_resolve != nullptr ? front->dxmtTexture() : nullptr;
+ 
+   uint64_t signal_seq = m_currentCmdSeq;
+   obj_handle_t event_handle = m_completionEvent.handle;
+ 
+   auto *chunk = m_dxmtQueue->CurrentChunk();
+-  chunk->emitcc([src_tex_retain = std::move(src_tex_retain), src_texture_handle, ring_buffer_handle, block_offset,
++  chunk->emitcc([src_access = std::move(src_access), src_tex_retain = std::move(src_tex_retain), src_texture_handle, ring_buffer_handle, block_offset,
+                  src_pitch, src_w, src_h, src_mip, event_handle, signal_seq, resolve_src = std::move(resolve_src),
+                  resolve_dst = std::move(msaa_resolve)](ArgumentEncodingContext &ctx) mutable {
+     if (resolve_src != nullptr)
+@@ -5343,6 +5356,8 @@ MTLD3D9Device::frontBufferReadback(MTLD3D9SwapChain *chain, IDirect3DSurface9 *p
+           WMTScissorRect{0, 0, src_w, src_h}, WMTOrigin{0, 0, 0}, WMTSize{src_w, src_h, 1}
+       );
+     ctx.startBlitPass();
++    if (src_access != nullptr && d3d9CopyFences())
++      ctx.access<PipelineStage::Compute>(src_access, src_mip, 0u, ResourceAccess::Read);
+     auto &cmd = ctx.encodeBlitCommand<wmtcmd_blit_copy_from_texture_to_buffer>();
+     cmd.type = WMTBlitCommandCopyFromTextureToBuffer;
+     cmd.src = src_texture_handle;
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 0470065..cac0e7f 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -1349,6 +1349,9 @@ ArgumentEncodingContext::resolveDepthTexture(
+   auto encoder_info = allocate<ResolveEncoderData>();
+   encoder_info->type = EncoderType::Resolve;
+   encoder_info->id = nextEncoderId();
++  encoder_info->fence_wait = {};
++  if (d3d9CopyFences())
++    encoder_info->fence_update = {encoder_info->id};
+   encoder_current = encoder_info;
+ 
+   encoder_info->src = access(src, src_view, ResourceAccess::Read);
+@@ -1378,6 +1381,9 @@ ArgumentEncodingContext::stretchBlit(
+   auto encoder_info = allocate<StretchBlitEncoderData>();
+   encoder_info->type = EncoderType::StretchBlit;
+   encoder_info->id = nextEncoderId();
++  encoder_info->fence_wait = {};
++  if (d3d9CopyFences())
++    encoder_info->fence_update = {encoder_info->id};
+   encoder_current = encoder_info;
+ 
+   encoder_info->src = access(src, src_view, ResourceAccess::Read);
+@@ -2212,6 +2218,8 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+ 
+         auto encoder = cmdbuf.renderCommandEncoder(info);
+         encoder.setLabel(WMT::String::string("DepthResolvePass", WMTUTF8StringEncoding));
++        if (d3d9CopyFences())
++          data->fence_wait.forEach([&](auto id) { encoder.waitForFence(fence_pool_[id], WMTRenderStageFragment); });
+         struct ResolveMetadata {
+           uint32_t src_origin[2];
+           uint32_t dst_origin[2];
+@@ -2232,6 +2240,7 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+              double(metadata.size[1]), 0.0, 1.0}
+         );
+         encoder.drawPrimitives(WMTPrimitiveTypeTriangle, 0, 3);
++        data->fence_update.forEach([&](auto id) { encoder.updateFence(fence_pool_[id], WMTRenderStageFragment); });
+         encoder.endEncoding();
+         data->~ResolveEncoderData();
+         break;
+@@ -2264,6 +2273,8 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+ 
+         auto encoder = cmdbuf.renderCommandEncoder(info);
+         encoder.setLabel(WMT::String::string("ShaderResolvePass", WMTUTF8StringEncoding));
++        if (d3d9CopyFences())
++          data->fence_wait.forEach([&](auto id) { encoder.waitForFence(fence_pool_[id], WMTRenderStageFragment); });
+         struct ResolveMetadata {
+           uint32_t src_origin[2];
+           uint32_t dst_origin[2];
+@@ -2283,6 +2294,7 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+              double(metadata.size[1]), 0.0, 1.0}
+         );
+         encoder.drawPrimitives(WMTPrimitiveTypeTriangle, 0, 3);
++        data->fence_update.forEach([&](auto id) { encoder.updateFence(fence_pool_[id], WMTRenderStageFragment); });
+         encoder.endEncoding();
+         data->~ResolveEncoderData();
+         break;
+@@ -2332,6 +2344,8 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+ 
+         auto encoder = cmdbuf.renderCommandEncoder(info);
+         encoder.setLabel(WMT::String::string("StretchBlitPass", WMTUTF8StringEncoding));
++        if (d3d9CopyFences())
++          data->fence_wait.forEach([&](auto id) { encoder.waitForFence(fence_pool_[id], WMTRenderStageFragment); });
+         if (data->pso && data->sampler) {
+           struct {
+             float src_uv_origin[2];
+@@ -2351,6 +2365,7 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+           );
+           encoder.drawPrimitives(WMTPrimitiveTypeTriangle, 0, 3);
+         }
++        data->fence_update.forEach([&](auto id) { encoder.updateFence(fence_pool_[id], WMTRenderStageFragment); });
+         encoder.endEncoding();
+       }
+       data->~StretchBlitEncoderData();
+@@ -2998,9 +3013,36 @@ ArgumentEncodingContext::isClearStencilSignatureMatched(ClearEncoderData *clear,
+   return &render->stencil;
+ }
+ 
++/* env.MADEIRA_D3D9_PART_RESOLVE = 0: a shader resolve is always folded into the draw pass, as before. */
++static bool
++partResolveCheck() {
++  static const bool on = env::getEnvVar("MADEIRA_D3D9_PART_RESOLVE") != "0";
++  return on;
++}
++
+ ArgumentEncodingContext::ResolveSignatureMatchResult
+ ArgumentEncodingContext::isResolveSignatureMatched(RenderEncoderData *render, ResolveEncoderData *resolve) {
+   ResolveSignatureMatchResult ret{};
++  /* A shader resolve (pso set, Direct3D 9 only) can be a part of the source, go
++   * to another place or into another format. Metal's own resolve can do none of
++   * that: it always resolves the whole attachment, 1:1 and in one format. */
++  if (resolve->is_depth && partResolveCheck())
++    return ret;
++  if (resolve->pso && partResolveCheck()) {
++    auto &src = resolve->src->allocation->descriptor;
++    auto &dst = resolve->dst->allocation->descriptor;
++    const auto src_key = resolve->src->key, dst_key = resolve->dst->key;
++    const uint64_t w = src->width(src_key), h = src->height(src_key);
++    if (src->pixelFormat(src_key) != dst->pixelFormat(dst_key) || dst->width(dst_key) != w || dst->height(dst_key) != h)
++      return ret;
++    if (resolve->src_rect && (resolve->src_rect->x || resolve->src_rect->y))
++      return ret;
++    if (resolve->dst_origin.x || resolve->dst_origin.y)
++      return ret;
++    if ((resolve->resolve_size.width && resolve->resolve_size.width != w) ||
++        (resolve->resolve_size.height && resolve->resolve_size.height != h))
++      return ret;
++  }
+   for (unsigned i = 0; i < render->render_target_count; i++) {
+     auto &color = render->colors[i];
+     if (!color.attachment)
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index a49ee32..4d94c46 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -19,6 +19,7 @@
+ #pragma once
+ 
+ #include <cstring>   /* ml1251: std::memset in encodeBlitCommand */
++#include "util_env.hpp"
+ #include "Metal.hpp"
+ #include "dxmt_buffer.hpp"
+ #if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+@@ -371,6 +372,14 @@ struct AllocatedTempBufferSlice {
+   uint64_t gpu_address;
+ };
+ 
++/* d3d9-copy-order. env.MADEIRA_D3D9_COPY_FENCE = 0: a Direct3D 9 read-back, stretch or resolve does not wait for
++ * the draws before it, as before. */
++inline bool
++d3d9CopyFences() {
++  static const bool on = env::getEnvVar("MADEIRA_D3D9_COPY_FENCE") != "0";
++  return on;
++}
++
+ class ArgumentEncodingContext {
+   friend struct SimpleCommandContext<ArgumentEncodingContext>;
+ private:

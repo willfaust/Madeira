@@ -450,9 +450,11 @@ static void ios_exit_release_slots( void *peb )
     extern int ios_slot_reuse_on(void);
     extern void ios_proc_ident_release_exit( void *peb_id );
     extern void ios_default_keyed_event_release( void *peb );
+    extern void ios_client_procs_release( void *peb ) __attribute__((weak));   /* win32u-unix/class_ios.c */
     if (!peb || !ios_slot_reuse_on()) return;
     ios_proc_ident_release_exit( peb );
     ios_default_keyed_event_release( peb );
+    if (ios_client_procs_release) ios_client_procs_release( peb );
 }
 
 struct ios_storm_end { void *peb; int status; };
@@ -2014,6 +2016,22 @@ static void ios_guest_rip_profile( int gen )
             n = snprintf( line, sizeof(line), "[cpu-split] ml1123 image top (PE address/256):" );
             for (i = 0; i < nib && i < 14 && n < (int)sizeof(line) - 40; i++)
                 n += snprintf( line + n, sizeof(line) - n, " %#llx=%u", (unsigned long long)ib[i].key, ib[i].n );
+            wine_log_write( "%s", line );
+            /* [cpu-split-dll] (log only): the same top addresses with their DLL, so a report names the code without
+             * the full log's module list. The name is the one in the image's export directory. */
+            n = snprintf( line, sizeof(line), "[cpu-split] image top by DLL:" );
+            for (i = 0; i < nib && i < 8 && n < (int)sizeof(line) - 80; i++) {
+                extern unsigned long long ios_jit_module_base_for_va( unsigned long long va, unsigned long long *size_out );
+                unsigned long long msz = 0, mb = ios_jit_module_base_for_va( ib[i].key, &msz );
+                uint32_t lfa = 0, exp = 0, nm = 0; char dll[33] = "?";
+                if (mb && ios_ts_read( mb + 0x3c, &lfa, 4 ) && lfa < 0x1000 && ios_ts_read( mb + lfa + 0x88, &exp, 4 )
+                    && exp && exp < msz && ios_ts_read( mb + exp + 0x0c, &nm, 4 ) && nm && nm < msz)
+                {
+                    if (!ios_ts_read( mb + nm, dll, 32 )) strcpy( dll, "?" );
+                    dll[32] = 0;
+                }
+                n += snprintf( line + n, sizeof(line) - n, " %s+%#llx=%u", dll, mb ? (unsigned long long)ib[i].key - mb : 0ull, ib[i].n );
+            }
             wine_log_write( "%s", line );
             n = snprintf( line, sizeof(line), "[cpu-split] ml1123 native top:" );
             for (i = 0; i < nnb && i < 10 && n < (int)sizeof(line) - 120; i++) {
@@ -4191,6 +4209,27 @@ static int ios_ldst_ea( uint32_t insn, const arm_thread_state64_t *st, uint64_t 
 int ios_store_split_crossing( uint32_t insn, arm_thread_state64_t *st, const arm_neon_state64_t *neon,
                               uintptr_t rx, uintptr_t rw, size_t sz, uintptr_t *blocked );   /* ml1289, signal_arm64_ios.c */
 
+/* [vm-fault-stuck]: the one Mach exception thread has waited 3 s or more for virtual_mutex
+ * (ios_vm_fault_lock, virtual_ios.c). Whoever holds the mutex is then stopped for good, usually at a
+ * fault of its own that only that same thread could serve, and every program freezes. One line per
+ * wait, at most 4. LOG ONLY. */
+static void ios_vm_fault_stuck_check( void )
+{
+    extern volatile unsigned long long ios_vm_fault_wait_since_ns, ios_vm_fault_wait_addr;
+    extern volatile unsigned int ios_vm_fault_wait_tid;
+    static unsigned long long said;
+    static unsigned logs;
+    unsigned long long t = __atomic_load_n( &ios_vm_fault_wait_since_ns, __ATOMIC_ACQUIRE );
+    unsigned long long now = clock_gettime_nsec_np( CLOCK_UPTIME_RAW );
+
+    if (!t || t == said || now < t + 3000000000ull || logs >= 4) return;
+    said = t;
+    logs++;
+    dprintf( 2, "[vm-fault-stuck] the fault at 0x%llx of tid=%04x has waited %llu ms for virtual_mutex: "
+             "no page fault of any program is served any more\n", ios_vm_fault_wait_addr,
+             ios_vm_fault_wait_tid, (now - t) / 1000000 );
+}
+
 static void ios_stuck_store_check( void )
 {
     extern void *ios_jit_rx_base_global, *ios_jit_rw_base_global;
@@ -4211,6 +4250,7 @@ static void ios_stuck_store_check( void )
         wine_log_write( "[stuck-store] ml-erE172 slots=%u%s", ios_stuck_nslots,
                         ios_stuck_nslots == ML1288_SLOTS ? "" : " (MADEIRA_STUCK_SLOTS_BIG=0)" );
     }
+    ios_vm_fault_stuck_check();
     if (task_threads( mach_task_self(), &tl, &tc ) != KERN_SUCCESS) return;
     for (k = 0; k < tc; k++)
     {
@@ -4550,6 +4590,22 @@ void server_leave_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigse
 
 
 #ifdef WINE_IOS
+/* shared-lock-abort: may the locks that every program shares (directory reads, raw input, clipboard, displays,
+ * window station session) be held in such a section, so that a killed thread releases them before it exits?
+ * env.MADEIRA_SHARED_LOCK_ABORT = 0: no, as before; unset or 1: yes. */
+int ios_shared_lock_abort_on(void)
+{
+    static int on = -1;
+    int value = __atomic_load_n( &on, __ATOMIC_RELAXED );
+    if (value < 0)
+    {
+        const char *e = getenv( "MADEIRA_SHARED_LOCK_ABORT" );
+        value = !(e && e[0] == '0');
+        __atomic_store_n( &on, value, __ATOMIC_RELAXED );
+    }
+    return value;
+}
+
 /* The same section for a mutex that ntdll does not own (win32u's user lock). */
 void ios_server_section_enter(void)
 {

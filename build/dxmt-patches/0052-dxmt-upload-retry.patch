@@ -1,0 +1,170 @@
+diff --git a/src/dxmt/dxmt_resource_initializer.cpp b/src/dxmt/dxmt_resource_initializer.cpp
+index d6982bd..31cc9e3 100644
+--- a/src/dxmt/dxmt_resource_initializer.cpp
++++ b/src/dxmt/dxmt_resource_initializer.cpp
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include <memory>
++#include "util_env.hpp"
+ #include "Metal.hpp"
+ #include "dxmt_resource_initializer.hpp"
+ #include "util_state_skip.hpp"   /* state-skip */
+@@ -37,6 +38,19 @@
+ 
+ namespace dxmt {
+ 
++/* The macros below flush and `continue` when something is full: that has to run
++ * the block again, so it is a loop, not a do/while(0) (which `continue` leaves,
++ * dropping the upload). Three tries: one after a flush, one more after the zero
++ * buffer was let go; a buffer that cannot be made at all must not loop forever. */
++#define INIT_RETRY for (unsigned attempt = 0; attempt < initAttempts(); attempt++)
++
++/* env.MADEIRA_DXMT_INIT_RETRY = 0: one try, as before. */
++static unsigned
++initAttempts() {
++  static const unsigned attempts = env::getEnvVar("MADEIRA_DXMT_INIT_RETRY") != "0" ? 3 : 1;
++  return attempts;
++}
++
+ #define ALLOC_BLIT(type, cmd)                                                                                          \
+   type *cmd = nullptr;                                                                                                 \
+   if (!allocateBlit(&cmd)) {                                                                                           \
+@@ -95,7 +109,7 @@ uint64_t
+ ResourceInitializer::initWithZero(BufferAllocation *buffer, uint64_t offset, uint64_t length) {
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+ 
+-  do {
++  INIT_RETRY {
+     RETAIN(buffer);
+     ALLOC_BLIT(wmtcmd_blit_fillbuffer, fill);
+     fill->type = WMTBlitCommandFillBuffer;
+@@ -103,8 +117,8 @@ ResourceInitializer::initWithZero(BufferAllocation *buffer, uint64_t offset, uin
+     fill->offset = offset;
+     fill->length = length;
+     fill->value = 0;
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+@@ -117,7 +131,7 @@ ResourceInitializer::initDepthStencilWithZero(
+   auto height_sub = std::max(1u, texture->height() >> level);
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+-  do {
++  INIT_RETRY {
+     RETAIN(allocation);
+     ALLOC_CLEAR(info);
+ 
+@@ -140,8 +154,8 @@ ResourceInitializer::initDepthStencilWithZero(
+       info->stencil.slice = slice;
+       info->stencil.level = level;
+     }
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+@@ -154,7 +168,7 @@ ResourceInitializer::initRenderTargetWithZero(
+   auto height_sub = std::max(1u, texture->height() >> level);
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+-  do {
++  INIT_RETRY {
+     RETAIN(allocation);
+     ALLOC_CLEAR(info);
+ 
+@@ -167,8 +181,8 @@ ResourceInitializer::initRenderTargetWithZero(
+     info->colors[0].store_action = WMTStoreActionStore;
+     info->colors[0].slice = slice;
+     info->colors[0].level = level;
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+@@ -239,7 +253,7 @@ ResourceInitializer::initWithZero(
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+ 
+-  do {
++  INIT_RETRY {
+     ALLOC_ZERO(zero, total_bytes_needed);
+     RETAIN(allocation);
+     ALLOC_BLIT(wmtcmd_blit_copy_from_buffer_to_texture, copy);
+@@ -254,8 +268,8 @@ ResourceInitializer::initWithZero(
+     copy->slice = slice;
+     copy->level = level;
+     copy->origin = {0, 0, 0};
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+@@ -727,12 +741,11 @@ ResourceInitializer::initWithData(
+   size_t total_bytes_needed = bytes_per_image_needed * depth_sub;
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+-  /* ml1243: flush BEFORE the block, not through ALLOC_GPU's failure path --
+-   * `continue` in a do/while(0) leaves the loop, so that path drops the upload. */
++  /* ml1243: flush BEFORE the block, not through ALLOC_GPU's failure path. */
+   if (upload_bytes_since_flush_ &&
+       upload_bytes_since_flush_ + total_bytes_needed > kResourceInitializerFlushThreshold)
+     flushInternal();
+-  do {
++  INIT_RETRY {
+     RETAIN(allocation);
+     ALLOC_BLIT(wmtcmd_blit_copy_from_buffer_to_texture, copy);
+     ALLOC_GPU(temp, total_bytes_needed);
+@@ -763,8 +776,8 @@ ResourceInitializer::initWithData(
+     copy->slice = slice;
+     copy->level = level;
+     copy->origin = {0, 0, 0};
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+@@ -784,7 +797,7 @@ ResourceInitializer::initDepthStencilWithData(
+   size_t stencil_bytes_per_image = stencil_bytes_per_row * height_sub;
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+-  do {
++  INIT_RETRY {
+     RETAIN(allocation);
+     ALLOC_BLIT(wmtcmd_blit_copy_from_buffer_to_texture_withblitoption, depth_copy);
+     ALLOC_BLIT(wmtcmd_blit_copy_from_buffer_to_texture_withblitoption, stencil_copy);
+@@ -861,8 +874,8 @@ ResourceInitializer::initDepthStencilWithData(
+     stencil_copy->level = level;
+     stencil_copy->origin = {0, 0, 0};
+     stencil_copy->options = WMTBlitOptionStencilFromDepthStencil;
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+diff --git a/src/dxmt/dxmt_resource_initializer.hpp b/src/dxmt/dxmt_resource_initializer.hpp
+index 630f855..ee19d2a 100644
+--- a/src/dxmt/dxmt_resource_initializer.hpp
++++ b/src/dxmt/dxmt_resource_initializer.hpp
+@@ -120,6 +120,7 @@ private:
+       blit_cmd_tail->next.set(ptr);
+       blit_cmd_tail = ptr;
+       ptr->next.set(nullptr);
++      ptr->type = WMTBlitCommandNop; /* linked before the caller fills it in */
+       *p = (T *)ptr;
+       return true;
+     }

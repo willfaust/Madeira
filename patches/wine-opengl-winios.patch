@@ -40,7 +40,7 @@ index d2ec942dd..f59e8d474 100644
  VER_FILEDESCRIPTION_STR = "Wine OpenGL Client"
  VER_PRODUCTVERSION      = 5,1,2600,2082
 diff --git a/dlls/opengl32/make_opengl b/dlls/opengl32/make_opengl
-index aae6f1e8b..8b41e1708 100755
+index aae6f1e8b..fb628b1e0 100755
 --- a/dlls/opengl32/make_opengl
 +++ b/dlls/opengl32/make_opengl
 @@ -317,6 +317,122 @@ my %pointer_array_count =
@@ -166,7 +166,7 @@ index aae6f1e8b..8b41e1708 100755
  my %pointer_is_offset =
      (
       "glGetPointerv" => "params",
-@@ -462,7 +578,15 @@ sub generate_unix_thunk($$$$)
+@@ -462,7 +578,19 @@ sub generate_unix_thunk($$$$)
                      $arg_type =~ s/^const //;
                  }
                  $vars .= "    $arg_type$pname;\n";
@@ -176,6 +176,10 @@ index aae6f1e8b..8b41e1708 100755
 +                    $wow64_buffer_seen{"$name:$pname"} = 1;
 +                    $input_conv .= "    $pname = copy_wow64_buffer_ptr32s( teb, $binding, params->$pname, params->$pointer_array_count{$_} );\n";
 +                }
++                elsif ($arg_type =~ /(sizei|int)ptr/)
++                {
++                    $input_conv .= "    $pname = copy_wow64_sizes( params->$pname, params->$pointer_array_count{$_} );\n";
++                }
 +                else
 +                {
 +                    $input_conv .= "    $pname = copy_wow64_ptr32s( params->$pname, params->$pointer_array_count{$_} );\n";
@@ -183,7 +187,7 @@ index aae6f1e8b..8b41e1708 100755
                  $output_conv .= "    free( $pname );\n";
                  $call_args .= " $pname,";
              }
-@@ -470,7 +594,7 @@ sub generate_unix_thunk($$$$)
+@@ -470,7 +598,7 @@ sub generate_unix_thunk($$$$)
              {
                  $arg_type =~ s/\*$//;
                  $vars .= "    $arg_type$pname\_arg;\n";
@@ -192,7 +196,7 @@ index aae6f1e8b..8b41e1708 100755
                  $call_args .= " &$pname\_arg,";
              }
              elsif ($arg_type =~ /(sizei|int)ptr/)
-@@ -479,15 +603,20 @@ sub generate_unix_thunk($$$$)
+@@ -479,15 +607,20 @@ sub generate_unix_thunk($$$$)
              }
              elsif ($arg_type =~ /GLsync/)
              {
@@ -216,7 +220,7 @@ index aae6f1e8b..8b41e1708 100755
          if (!is_void_func($func))
          {
              my $ret_type = get_arg_type( $func->[0] );
-@@ -554,7 +683,7 @@ sub generate_unix_thunk($$$$)
+@@ -554,7 +687,7 @@ sub generate_unix_thunk($$$$)
      if ($use_dc || $use_pbuffer || $use_context)
      {
          my $param = "params->" . get_arg_name( ${$func->[1]}[0] );
@@ -225,7 +229,7 @@ index aae6f1e8b..8b41e1708 100755
          if (!$wrapper)
          {
              $ret .= "    const struct opengl_funcs *funcs = ";
-@@ -2185,3 +2314,16 @@ foreach (sort keys %norm_functions)
+@@ -2185,3 +2318,16 @@ foreach (sort keys %norm_functions)
  }
  print OUT "};\n";
  close OUT;
@@ -243,10 +247,10 @@ index aae6f1e8b..8b41e1708 100755
 +    }
 +}
 diff --git a/dlls/opengl32/unix_private.h b/dlls/opengl32/unix_private.h
-index a5b82cc24..04c1911a8 100644
+index adb9ea57b..a0e44876f 100644
 --- a/dlls/opengl32/unix_private.h
 +++ b/dlls/opengl32/unix_private.h
-@@ -65,19 +65,66 @@ static inline GLsync get_unix_sync( GLsync sync )
+@@ -65,19 +65,80 @@ static inline GLsync get_unix_sync( GLsync sync )
  
  #ifdef _WIN64
  
@@ -266,6 +270,21 @@ index a5b82cc24..04c1911a8 100644
  }
  
 -static inline TEB *get_teb64( ULONG teb32 )
++/* An array of GLintptr / GLsizeiptr is 32-bit numbers on the guest side, not pointers.
++ * env.MADEIRA_GL_OFFSETS = 0: treated as pointers, as before. */
++static inline void *copy_wow64_sizes( UINT_PTR address, ULONG count )
+ {
+-    TEB32 *teb32_ptr = ULongToPtr( teb32 );
++    const char *e = getenv( "MADEIRA_GL_OFFSETS" );
++    ULONG *values = ios_wow_host_ptr( address );
++    UINT_PTR *tmp;
++
++    if (e && e[0] == '0') return copy_wow64_ptr32s( address, count );
++    if (!values || !(tmp = calloc( count, sizeof(*tmp) ))) return NULL;
++    while (count--) tmp[count] = values[count];
++    return tmp;
++}
++
 +/* A pointer parameter that is an offset into the buffer bound at `binding` when
 + * there is one, and a pointer to guest memory otherwise. Guest memory never lies
 + * in the first 64 KB, so smaller values are offsets (or NULL) without asking. */
@@ -307,8 +326,7 @@ index a5b82cc24..04c1911a8 100644
 +#define get_teb64( teb32 ) get_teb64_from( (teb32), __func__ )
 +
 +static inline TEB *get_teb64_from( ULONG teb32, const char *caller )
- {
--    TEB32 *teb32_ptr = ULongToPtr( teb32 );
++{
 +#ifdef WINE_IOS
 +    if (&madeira_gl_wow64_calls) __atomic_fetch_add( &madeira_gl_wow64_calls, 1, __ATOMIC_RELAXED );
 +    if (madeira_gl_count_call) madeira_gl_count_call( caller );
@@ -318,7 +336,7 @@ index a5b82cc24..04c1911a8 100644
  }
  
 diff --git a/dlls/opengl32/unix_thunks.c b/dlls/opengl32/unix_thunks.c
-index 0ff25c660..cb80706df 100644
+index 0ff25c660..19f2ccfc8 100644
 --- a/dlls/opengl32/unix_thunks.c
 +++ b/dlls/opengl32/unix_thunks.c
 @@ -31045,7 +31045,7 @@ static NTSTATUS wow64_wgl_wglDeleteContext( void *args )
@@ -1779,11 +1797,15 @@ index 0ff25c660..cb80706df 100644
      return STATUS_SUCCESS;
  }
  
-@@ -37140,7 +37140,7 @@ static NTSTATUS wow64_ext_glBindBuffersRange( void *args )
+@@ -37138,9 +37138,9 @@ static NTSTATUS wow64_ext_glBindBuffersRange( void *args )
+     GLsizeiptr *sizes;
+     const struct opengl_funcs *funcs = teb->glTable;
      if (!funcs->p_glBindBuffersRange) return STATUS_NOT_IMPLEMENTED;
-     offsets = copy_wow64_ptr32s( params->offsets, params->count );
-     sizes = copy_wow64_ptr32s( params->sizes, params->count );
+-    offsets = copy_wow64_ptr32s( params->offsets, params->count );
+-    sizes = copy_wow64_ptr32s( params->sizes, params->count );
 -    funcs->p_glBindBuffersRange( params->target, params->first, params->count, ULongToPtr(params->buffers), offsets, sizes );
++    offsets = copy_wow64_sizes( params->offsets, params->count );
++    sizes = copy_wow64_sizes( params->sizes, params->count );
 +    funcs->p_glBindBuffersRange( params->target, params->first, params->count, ios_wow_host_ptr(params->buffers), offsets, sizes );
      free( offsets );
      free( sizes );
@@ -1842,11 +1864,13 @@ index 0ff25c660..cb80706df 100644
      return STATUS_SUCCESS;
  }
  
-@@ -37653,7 +37653,7 @@ static NTSTATUS wow64_ext_glBindVertexBuffers( void *args )
+@@ -37652,8 +37652,8 @@ static NTSTATUS wow64_ext_glBindVertexBuffers( void *args )
+     GLintptr *offsets;
      const struct opengl_funcs *funcs = teb->glTable;
      if (!funcs->p_glBindVertexBuffers) return STATUS_NOT_IMPLEMENTED;
-     offsets = copy_wow64_ptr32s( params->offsets, params->count );
+-    offsets = copy_wow64_ptr32s( params->offsets, params->count );
 -    funcs->p_glBindVertexBuffers( params->first, params->count, ULongToPtr(params->buffers), offsets, ULongToPtr(params->strides) );
++    offsets = copy_wow64_sizes( params->offsets, params->count );
 +    funcs->p_glBindVertexBuffers( params->first, params->count, ios_wow_host_ptr(params->buffers), offsets, ios_wow_host_ptr(params->strides) );
      free( offsets );
      return STATUS_SUCCESS;
@@ -13053,11 +13077,13 @@ index 0ff25c660..cb80706df 100644
      return STATUS_SUCCESS;
  }
  
-@@ -75698,7 +75698,7 @@ static NTSTATUS wow64_ext_glVertexArrayVertexBuffers( void *args )
+@@ -75697,8 +75697,8 @@ static NTSTATUS wow64_ext_glVertexArrayVertexBuffers( void *args )
+     GLintptr *offsets;
      const struct opengl_funcs *funcs = teb->glTable;
      if (!funcs->p_glVertexArrayVertexBuffers) return STATUS_NOT_IMPLEMENTED;
-     offsets = copy_wow64_ptr32s( params->offsets, params->count );
+-    offsets = copy_wow64_ptr32s( params->offsets, params->count );
 -    funcs->p_glVertexArrayVertexBuffers( params->vaobj, params->first, params->count, ULongToPtr(params->buffers), offsets, ULongToPtr(params->strides) );
++    offsets = copy_wow64_sizes( params->offsets, params->count );
 +    funcs->p_glVertexArrayVertexBuffers( params->vaobj, params->first, params->count, ios_wow_host_ptr(params->buffers), offsets, ios_wow_host_ptr(params->strides) );
      free( offsets );
      return STATUS_SUCCESS;
@@ -15028,10 +15054,27 @@ index 0ff25c660..cb80706df 100644
  }
  
 diff --git a/dlls/opengl32/unix_wgl.c b/dlls/opengl32/unix_wgl.c
-index 26136a0dd..b50ff5ea1 100644
+index 26136a0dd..e8e677690 100644
 --- a/dlls/opengl32/unix_wgl.c
 +++ b/dlls/opengl32/unix_wgl.c
-@@ -495,6 +495,22 @@ static void init_client_context( TEB *teb, struct opengl_client_context *client,
+@@ -65,6 +65,7 @@ struct buffer
+     void *vm_ptr;
+     SIZE_T vm_size;
+     BOOL pinned;
++    HANDLE owner;           /* id of the Windows process whose buffer this is */
+ 
+     /* members of Vulkan-backed buffer storages */
+     struct vk_device *vk_device;
+@@ -150,6 +151,8 @@ static struct
+     struct vk_device *vk_device;
+ } buffers = { .map = { compare_buffer_name } };
+ 
++static pthread_mutex_t wgl_lock = PTHREAD_MUTEX_INITIALIZER;
++
+ static void free_buffer( const struct opengl_funcs *funcs, struct buffer *buffer )
+ {
+     if (buffer->vk_memory)
+@@ -495,6 +498,22 @@ static void init_client_context( TEB *teb, struct opengl_client_context *client,
      }
  
      TRACE( "context %p attributes %s version %s\n", client, debugstr_opengl_context_attrs( &client->attrs ), client->version_str );
@@ -15054,8 +15097,49 @@ index 26136a0dd..b50ff5ea1 100644
  
      for (i = MIN_GL_EXTENSION; i <= MAX_GL_EXTENSION; i++) if (client->extensions[i]) client->extension_array[count++] = i;
      if (client->extensions[WGL_EXT_extensions_string]) client->extension_array[count++] = WGL_EXT_extensions_string;
-@@ -1255,7 +1271,7 @@ static pthread_mutex_t wgl_lock = PTHREAD_MUTEX_INITIALIZER;
+@@ -1214,6 +1233,36 @@ NTSTATUS process_detach( void *args )
+     struct buffer *buffer;
+     void *next;
  
++#ifdef WINE_IOS
++    /* Every Windows process shares this library and it is never unloaded: free only
++     * the calling process's buffers, and leave a tree (and Vulkan objects) the
++     * other processes, and a later load of opengl32.dll, can go on using.
++     * env.MADEIRA_GL_BUFFER_OWNER = 0: all of them, as before. */
++    const char *owner_env = getenv( "MADEIRA_GL_BUFFER_OWNER" );
++    if (!(owner_env && owner_env[0] == '0'))
++    {
++        pthread_mutex_lock( &wgl_lock );
++        do
++        {
++            next = NULL;
++            RB_FOR_EACH_ENTRY( buffer, &buffers.map, struct buffer, entry )
++            {
++                if (buffer->owner != NtCurrentTeb()->ClientId.UniqueProcess) continue;
++                next = buffer;
++                break;
++            }
++            if ((buffer = next))
++            {
++                WARN( "Leaked buffer %p\n", buffer );
++                rb_remove( &buffers.map, &buffer->entry );
++                free_buffer( NULL, buffer );
++            }
++        } while (next);
++        pthread_mutex_unlock( &wgl_lock );
++        return STATUS_SUCCESS;
++    }
++#endif
++
+     RB_FOR_EACH_ENTRY_DESTRUCTOR( buffer, next, &buffers.map, struct buffer, entry )
+     {
+         WARN( "Leaked buffer %p\n", buffer );
+@@ -1251,11 +1300,9 @@ NTSTATUS get_pixel_formats( void *args )
+ 
+ #ifdef _WIN64
+ 
+-static pthread_mutex_t wgl_lock = PTHREAD_MUTEX_INITIALIZER;
+-
  NTSTATUS return_wow64_string( const void *str, PTR32 *wow64_str )
  {
 -    struct opengl_wow64_str *ret = CONTAINING_RECORD( UlongToPtr( *wow64_str ), struct opengl_wow64_str, ptr );
@@ -15063,7 +15147,15 @@ index 26136a0dd..b50ff5ea1 100644
      SIZE_T max = ret->len;
  
      if (!str)
-@@ -1602,6 +1618,58 @@ static void *map_buffer_client_pointer( TEB *teb, GLenum target, GLuint name, GL
+@@ -1430,6 +1477,7 @@ static struct buffer *create_buffer_storage( TEB *teb, GLenum target, GLuint nam
+ 
+     if (!(buffer = calloc( 1, sizeof(*buffer) ))) return NULL;
+     buffer->name = buffer_name;
++    buffer->owner = NtCurrentTeb()->ClientId.UniqueProcess;
+     buffer->size = size;
+     buffer->vk_device = vk_device;
+ 
+@@ -1602,6 +1650,58 @@ static void *map_buffer_client_pointer( TEB *teb, GLenum target, GLuint name, GL
      return ptr;
  }
  
@@ -15122,7 +15214,7 @@ index 26136a0dd..b50ff5ea1 100644
  static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, GLuint name, GLintptr offset,
                                 size_t length, GLbitfield access, void *ptr )
  {
-@@ -1640,6 +1708,7 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
+@@ -1640,6 +1740,7 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
          }
          assert( buffer->host_ptr == buffer->vm_ptr );
          buffer->map_ptr = (char *)buffer->vm_ptr + offset;
@@ -15130,7 +15222,7 @@ index 26136a0dd..b50ff5ea1 100644
          TRACE( "returning vk mapping %p\n", buffer->map_ptr );
          return buffer->map_ptr;
      }
-@@ -1647,11 +1716,16 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
+@@ -1647,11 +1748,16 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
      if (buffer && buffer->pinned)
      {
          buffer->map_ptr = (char *)buffer->vm_ptr + offset;
@@ -15148,7 +15240,15 @@ index 26136a0dd..b50ff5ea1 100644
  
      if (!buffer)
      {
-@@ -1671,8 +1745,9 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
+@@ -1663,6 +1769,7 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
+ 
+         if (!(buffer = calloc( 1, sizeof(*buffer) ))) return NULL;
+         buffer->name = name ? name : get_target_name( teb, target );
++        buffer->owner = NtCurrentTeb()->ClientId.UniqueProcess;
+         buffer->size = size;
+         previous = set_named_buffer_storage( teb, buffer->name, buffer );
+         assert( !previous );
+@@ -1671,8 +1778,9 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
  
      buffer->host_ptr = ptr;
      if (!offset && !length) length = buffer->size;
@@ -15159,7 +15259,7 @@ index 26136a0dd..b50ff5ea1 100644
          buffer->map_ptr = ptr;
          TRACE( "returning %p\n", buffer->map_ptr );
          return buffer->map_ptr;
-@@ -1680,6 +1755,8 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
+@@ -1680,6 +1788,8 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
  
      if (access & GL_MAP_PERSISTENT_BIT)
      {
@@ -15168,7 +15268,7 @@ index 26136a0dd..b50ff5ea1 100644
          FIXME( "GL_MAP_PERSISTENT_BIT not supported!\n" );
          goto unmap;
      }
-@@ -2032,7 +2109,7 @@ NTSTATUS wow64_get_pixel_formats( void *args )
+@@ -2032,7 +2142,7 @@ NTSTATUS wow64_get_pixel_formats( void *args )
      {
          .teb = get_teb64(params32->teb),
          .hdc = ULongToPtr(params32->hdc),
@@ -15178,10 +15278,10 @@ index 26136a0dd..b50ff5ea1 100644
      };
      NTSTATUS status;
 diff --git a/dlls/opengl32/wgl.c b/dlls/opengl32/wgl.c
-index 63aa6d3db..53fc55653 100644
+index 7bf9a8534..d79426d7e 100644
 --- a/dlls/opengl32/wgl.c
 +++ b/dlls/opengl32/wgl.c
-@@ -2353,6 +2353,12 @@ PROC WINAPI wglGetProcAddress( LPCSTR name )
+@@ -2374,6 +2374,12 @@ PROC WINAPI wglGetProcAddress( LPCSTR name )
          LeaveCriticalSection( &wgl_cs );
      }
  
@@ -15194,7 +15294,7 @@ index 63aa6d3db..53fc55653 100644
      if (func->major && ctx->base.attrs.major > func->major) return func->func;
      if (func->major && ctx->base.attrs.major == func->major && ctx->base.attrs.minor >= func->minor) return func->func;
  
-@@ -3142,14 +3148,57 @@ const GLubyte * WINAPI glGetStringi( GLenum name, GLuint index )
+@@ -3164,14 +3170,57 @@ const GLubyte * WINAPI glGetStringi( GLenum name, GLuint index )
      return args.ret;
  }
  
@@ -15254,6 +15354,52 @@ index 63aa6d3db..53fc55653 100644
      if (client->extensions[WGL_EXT_extensions_string]) extensions[count++] = WGL_EXT_extensions_string;
      if (client->extensions[WGL_EXT_swap_control]) extensions[count++] = WGL_EXT_swap_control;
  
+@@ -3297,6 +3346,32 @@ static NTSTATUS WINAPI call_gl_debug_message_callback( void *args, ULONG size )
+     return STATUS_SUCCESS;
+ }
+ 
++/* Madeira: all Windows programs run in one iOS process and share one root context, so
++ * what an ending program leaves behind (textures, buffers, contexts) is freed by nobody
++ * else. Not while another thread still has a context: it may be inside the driver. */
++static void delete_process_contexts(void)
++{
++    char env[4];
++    UINT i;
++
++    /* env.MADEIRA_GL_EXIT_CONTEXTS = 1 turns it on; unset or 0: they stay, as before */
++    if (GetEnvironmentVariableA( "MADEIRA_GL_EXIT_CONTEXTS", env, sizeof(env) ) != 1 || env[0] != '1') return;
++    if (!TryAcquireSRWLockExclusive( &contexts.lock )) return;  /* held by a killed thread */
++    ReleaseSRWLockExclusive( &contexts.lock );
++
++    for (i = 0; i < contexts.count; i++)
++    {
++        struct handle_entry *ptr = contexts.handles + i;
++        if (LOWORD( ptr->handle ) == 0xffff) continue;
++        if (ptr->context->current_tid && ptr->context->current_tid != GetCurrentThreadId()) return;
++    }
++    for (i = 0; i < contexts.count; i++)
++    {
++        struct handle_entry *ptr = contexts.handles + i;
++        if (LOWORD( ptr->handle ) != 0xffff) wglDeleteContext( UlongToHandle( ptr->handle ) );
++    }
++}
++
+ /***********************************************************************
+  *           OpenGL initialisation routine
+  */
+@@ -3330,7 +3405,11 @@ BOOL WINAPI DllMain( HINSTANCE hinst, DWORD reason, LPVOID reserved )
+         break;
+ 
+     case DLL_PROCESS_DETACH:
+-        if (reserved) break;
++        if (reserved)
++        {
++            delete_process_contexts();
++            break;
++        }
+         UNIX_CALL( process_detach, NULL );
+         /* fallthrough */
+     case DLL_THREAD_DETACH:
 diff --git a/dlls/win32u/opengl.c b/dlls/win32u/opengl.c
 index 53f1cdc2f..4f328d312 100644
 --- a/dlls/win32u/opengl.c

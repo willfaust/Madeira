@@ -1,0 +1,20 @@
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index 5138cfe..9165e8a 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -4357,7 +4357,14 @@ void OpDispatchBuilder::BeginFunction(uint64_t RIP, const fextl::vector<FEXCore:
+   {
+     uint64_t Low = 0, Sz = 0, Real = 0;
+     IosXl.On = false;
+-    if (IosSubfloorWindowForCode(RIP, &Low, &Sz, &Real) && Sz && Sz < (1ull << 40)) {
++    // madeira [fex-cache-rebase]: a saved block (disk cache) may run in a later launch, where the image is mapped
++    // somewhere else: Real can't be baked in. env.MADEIRA_FEX_CACHE_NO_REBASE = 0: baked in, as before.
++    static int NoRebase = -1;
++    if (NoRebase < 0) {
++      const char* Env = getenv("MADEIRA_FEX_CACHE_NO_REBASE");
++      NoRebase = !(Env && Env[0] == '0');
++    }
++    if (!(NoRebase && CTX->RequiresRelocatableConstants()) && IosSubfloorWindowForCode(RIP, &Low, &Sz, &Real) && Sz && Sz < (1ull << 40)) {
+       IosXl.On = true; IosXl.Low = Low; IosXl.Size = Sz; IosXl.Delta = Real - Low;
+     }
+   }

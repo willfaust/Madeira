@@ -5305,6 +5305,11 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
         /* madeira [read-record] (env.MADEIRA_READ_RECORD = 1, per game; log only): file.c */
         extern void ios_read_record_dump( unsigned int exit_code );
         ios_read_record_dump( exit_code );
+        if (exit_code)
+        {
+            extern void ios_last_files_dump( unsigned int exit_code );   /* [last-files] file.c */
+            ios_last_files_dump( exit_code );
+        }
     }
     {
         static int term_log_count = 0;
@@ -5317,7 +5322,11 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
          * early helper exits cannot use up the slots before the game's own exit. */
         const char *tt_cap = getenv( "MADEIRA_TERM_TRACE" );
         const int tt_on = tt_cap && tt_cap[0] == '1';
-        if (term_log_count < 3 || ((exit_code != 0 || tt_on) && term_log_count < 24)) {
+        /* At most 3 of the 24 per thread: a program that faults again and again while it ends (Scott Pilgrim: 22 lines from
+         * one thread) used them all up, and the end of upc.exe after it was never written. */
+        static __thread int term_by_thread;
+        if (term_by_thread++ >= 3) ;
+        else if (term_log_count < 3 || ((exit_code != 0 || tt_on) && term_log_count < 24)) {
             term_log_count++;
             extern volatile uint64_t g_wine_dispatcher_count;
             extern volatile uint64_t g_wine_unix_call_count;
@@ -5325,6 +5334,22 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
                 handle, (unsigned int)exit_code,
                 (unsigned long long)g_wine_dispatcher_count,
                 (unsigned long long)g_wine_unix_call_count);
+            /* [exit-args] (with MADEIRA_REPORT_TRACE = 1 only) what the program was started with, for one that ends itself with an error code
+             * (a refused argument is a common reason). Sign-in values are hidden (madeira_redact.h). */
+            const char *report_trace = getenv( "MADEIRA_REPORT_TRACE" );
+            if (report_trace && report_trace[0] == '1' && exit_code && (handle == NtCurrentProcess() || !handle))
+            {
+                PEB *args_peb = NtCurrentTeb()->Peb;
+                RTL_USER_PROCESS_PARAMETERS *args = args_peb ? args_peb->ProcessParameters : NULL;
+                const WCHAR *cl = args ? args->CommandLine.Buffer : NULL;
+                unsigned int i = 0, len = cl ? args->CommandLine.Length / sizeof(WCHAR) : 0;
+                BOOL quoted = FALSE;
+
+                for (; i < len && (quoted || (cl[i] != ' ' && cl[i] != '\t')); i++) if (cl[i] == '"') quoted = !quoted;
+                while (i < len && (cl[i] == ' ' || cl[i] == '\t')) i++;
+                ERR( "[exit-args] failed with exit code %#x, was started with %s\n", (unsigned int)exit_code,
+                     i < len ? madeira_debugstr_cmdline_wn( cl + i, len - i ) : "no arguments" );
+            }
             /* task #24: Thumper's settings page deliberately calls
              * ExitProcess(-1) from a fresh thread with no preceding
              * exception — the deciding code is invisible. Dump the calling
@@ -5417,6 +5442,8 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
                         extern unsigned long long ios_jit_module_base_for_va(unsigned long long va, unsigned long long *size_out);
                         static uint64_t stack_buf[512];
                         int cand;
+                        char chain[150] = "";   /* [exit-callers] */
+                        size_t chain_len = 0;
                         for (cand = -1; cand < 16 && hits == 0; cand++)
                         {
                             uint64_t try_sp = (cand < 0) ? rsp : gregs[cand];
@@ -5464,21 +5491,29 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
                                 if (kind[0] == ' ' && hits >= 8) continue;   /* keep the log honest but bounded */
                                 /* name via export directory of the map view */
                                 {
-                                    const unsigned char *mb = (const unsigned char *)(uintptr_t)mbase;
+                                    /* Checked reads only (as in ios_unwind_dump): the table keeps a DLL that was
+                                     * unloaded, and a plain read of its header faulted here. The fault made
+                                     * NtTerminateProcess RETURN, so the program went on after its own exit
+                                     * (Scott Pilgrim, 24 times, until the line cap switched this dump off). */
                                     const char *mname = "?";
+                                    unsigned char mz[2];
                                     unsigned int e_lf, exp_rva, name_rva;
-                                    if (mb[0] == 'M' && mb[1] == 'Z' &&
-                                        (e_lf = *(const unsigned int *)(mb + 0x3c)) < 0x1000 &&
-                                        (exp_rva = *(const unsigned int *)(mb + e_lf + 0x88)) &&
-                                        exp_rva < msz &&
-                                        (name_rva = *(const unsigned int *)(mb + exp_rva + 0x0c)) &&
-                                        name_rva < msz)
-                                        mname = (const char *)(mb + name_rva);
-                                    else if (mb[0] == 'M' && mb[1] == 'Z')
+                                    static char nb[33];
+                                    if (ios_unw_read( mbase, mz, 2 ) && mz[0] == 'M' && mz[1] == 'Z')
+                                    {
                                         mname = "(exe)";
+                                        if (ios_unw_rd32( mbase + 0x3c, &e_lf ) && e_lf < 0x1000 &&
+                                            ios_unw_rd32( mbase + e_lf + 0x88, &exp_rva ) && exp_rva && exp_rva < msz &&
+                                            ios_unw_rd32( mbase + exp_rva + 0x0c, &name_rva ) && name_rva && name_rva < msz &&
+                                            ios_unw_read( mbase + name_rva, nb, sizeof(nb) - 1 ))
+                                        { nb[sizeof(nb) - 1] = 0; mname = nb; }
+                                    }
                                     dprintf(2, "[term-stack] ml660 sp+%03x: %s %llx  %.32s+0x%llx\n",
                                             wi * 8, kind, (unsigned long long)v, mname,
                                             (unsigned long long)(v - mbase));
+                                    if (kind[0] == 'C' && chain_len + 48 < sizeof(chain))
+                                        chain_len += snprintf( chain + chain_len, sizeof(chain) - chain_len, " %.24s+0x%llx",
+                                                               mname, (unsigned long long)(v - mbase) );
                                 }
                                 hits++;
                             }
@@ -5487,6 +5522,11 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
                                         cand < 0 ? "cpuarea-rsp" : "greg", (unsigned long long)try_sp, nw, hits);
                         }
                         if (!hits) dprintf(2, "[term-stack] no readable stack candidate produced hits\n");
+                        /* one line that Get Help keeps (its key word is "failed"): who asked for the end */
+                        if (exit_code && (handle == NtCurrentProcess() || !handle))
+                            dprintf( 2, "[exit-callers] tid=%04x failed with exit code 0x%x, called from:%s\n",
+                                     (unsigned int)GetCurrentThreadId(), (unsigned int)exit_code,
+                                     chain_len ? chain : " no module" );
                     }
                 }
                 else dprintf(2, "[term-stack] no FEX state on this thread (cpuarea=%p)\n", (void *)cpuarea);

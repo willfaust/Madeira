@@ -1328,6 +1328,10 @@ static DECLSPEC_NORETURN void pthread_exit_wrapper( int status )
             ios_thread_died( (unsigned)(ULONG_PTR)NtCurrentTeb()->ClientId.UniqueThread );
         }
         {
+            extern void ios_alert_waiter_thread_exit( void *tid );   /* sync.c */
+            ios_alert_waiter_thread_exit( NtCurrentTeb()->ClientId.UniqueThread );
+        }
+        {
             extern void ios_thread_qos_exit( unsigned tid );   /* MADEIRA_THREAD_QOS */
             ios_thread_qos_exit( (unsigned)(ULONG_PTR)NtCurrentTeb()->ClientId.UniqueThread );
         }
@@ -4200,7 +4204,7 @@ ULONG WINAPI NtGetCurrentProcessorNumber(void)
     {
         size_t cpu_id;
         pthread_cpu_number_np( &cpu_id );
-        return cpu_id;
+        return cpu_id % ios_described_cpu_count();   /* below the count the program is told (ml1122) */
     }
 #endif
 #if defined(__APPLE__) && (defined(__x86_64__) || defined(__i386__))

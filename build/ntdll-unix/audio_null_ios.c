@@ -41,6 +41,7 @@
 #include <unistd.h>
 #include <time.h>
 #include <AudioToolbox/AudioToolbox.h>
+#include "midi_out_ios.h"   /* MIDI music: midi_out_ios.c makes it, ios_audio_render_cb mixes it */
 #include "audio_clock_guard.h"   /* Upstream Madeira #655 (TimmyTurner51), via BCD 0.1.1009 (thebcd69): ring/clock arithmetic, host-tested */
 
 /* madeira fix-marker: bcd-audio-clock-guard-1
@@ -520,6 +521,7 @@ static pthread_mutex_t g_dev_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_bg_keepalive;
 static int g_bg_halt;
 static _Atomic int g_bg_mute;
+static int g_midi_client;     /* a program has the MIDI output open: the endpoint runs for it as for a started client; under g_dev_lock */
 /* Published to the RT callback. Written with release, read with acquire. */
 static _Atomic(struct ios_stream *) g_mix[IOS_MAX_STREAMS];
 
@@ -975,6 +977,7 @@ static OSStatus ios_audio_render_cb(void *refcon, AudioUnitRenderActionFlags *fl
         struct ios_stream *s = atomic_load_explicit(&g_mix[i], memory_order_acquire);
         if (s) ios_mix_stream(s, out, nframes, dev_ch, dev_rate);
     }
+    madeira_midi_render(out, nframes, dev_ch);   /* returns at once when no program has MIDI open */
     {   /* MADEIRA_AUDIO_GAIN: the game's volume (100%: this is one comparison) */
         int gain = atomic_load_explicit(&g_gain_permille, memory_order_relaxed);
         if (gain != 1000) ios_apply_gain(out, total, gain);
@@ -1136,28 +1139,34 @@ static int ios_dev_attach(struct ios_stream *s, const struct WAVEFORMATEX_stub *
  * endpoint never advances the epoch. The endpoint itself is deliberately NOT
  * disposed: keeping it for the process lifetime is what removes the
  * create/release/create churn that trapped caulk. */
+static int ios_dev_quiesce(void)   /* 0: timed out */
+{
+    int spins = 0;
+    uint64_t e0;
+
+    if (!g_dev.running) return 1;
+    e0 = atomic_load_explicit(&g_dev.cb_epoch, memory_order_acquire);
+    while (atomic_load_explicit(&g_dev.cb_epoch, memory_order_acquire) - e0 < 2) {
+        if (++spins > 500) {
+            fprintf(stderr, "[ios_audio] ml1026 detach quiesce TIMED OUT after %d ms "
+                            "(endpoint running=%d) -- proceeding\n", spins, g_dev.running);
+            return 0;
+        }
+        usleep(1000);
+    }
+    return 1;
+}
+
 static void ios_dev_detach(struct ios_stream *s)
 {
-    int i, spins = 0;
-    int cleared = 0;
-    uint64_t e0;
+    int i, cleared = 0;
 
     for (i = 0; i < IOS_MAX_STREAMS; i++)
         if (atomic_load_explicit(&g_mix[i], memory_order_relaxed) == s) {
             atomic_store_explicit(&g_mix[i], NULL, memory_order_release);
             cleared = 1;
         }
-    if (!cleared || !g_dev.running) return;
-
-    e0 = atomic_load_explicit(&g_dev.cb_epoch, memory_order_acquire);
-    while (atomic_load_explicit(&g_dev.cb_epoch, memory_order_acquire) - e0 < 2) {
-        if (++spins > 500) {
-            fprintf(stderr, "[ios_audio] ml1026 detach quiesce TIMED OUT after %d ms "
-                            "(endpoint running=%d) -- proceeding\n", spins, g_dev.running);
-            break;
-        }
-        usleep(1000);
-    }
+    if (cleared) ios_dev_quiesce();
 }
 
 /* MADEIRA_AUDIO_RESUME (opt-in, off by default). iOS stops the
@@ -1214,9 +1223,10 @@ static void ios_dev_start(void)
 
 static void ios_dev_stop_if_idle(void)
 {
-    int i, any = 0;
+    int i, any;
 
     pthread_mutex_lock(&g_dev_lock);
+    any = g_midi_client;
     for (i = 0; i < IOS_MAX_STREAMS; i++) {
         struct ios_stream *m = atomic_load_explicit(&g_mix[i], memory_order_relaxed);
         if (m && m->started) { any = 1; break; }
@@ -1228,6 +1238,39 @@ static void ios_dev_stop_if_idle(void)
     pthread_mutex_unlock(&g_dev_lock);
 }
 
+/* The endpoint for MIDI (midi_out_ios.c). It is made at the driver's own mix format when no client made it yet, and
+ * a failure is not remembered, so the game's own first client tries again (as in madeira_audio_background). */
+uint32_t madeira_audio_midi_begin(void)
+{
+    uint32_t rate;
+
+    pthread_mutex_lock(&g_dev_lock);
+    if (!g_dev.au) {
+        struct ios_stream fmt;
+        int failed_before = g_dev.failed;
+        memset(&fmt, 0, sizeof(fmt));
+        fmt.sample_rate = IOS_AUDIO_SAMPLE_RATE;
+        fmt.channels = IOS_AUDIO_CHANNELS;
+        if (ios_dev_create_locked(&fmt) && !failed_before) g_dev.failed = 0;
+    }
+    rate = g_dev.au ? g_dev.rate : 0;
+    g_midi_client = rate != 0;
+    pthread_mutex_unlock(&g_dev_lock);
+    if (rate) ios_dev_start();
+    return rate;
+}
+
+int madeira_audio_midi_end(void)
+{
+    int out = ios_dev_quiesce();
+
+    pthread_mutex_lock(&g_dev_lock);
+    g_midi_client = 0;
+    pthread_mutex_unlock(&g_dev_lock);
+    ios_dev_stop_if_idle();
+    return out;
+}
+
 /* Madeira in the background: see g_bg_keepalive. Called by the app on the main
  * thread (BackgroundRun.swift), also when no Wine session runs (a download):
  * the endpoint needs only the app's AVAudioSession. With keepalive and no
@@ -1235,10 +1278,11 @@ static void ios_dev_stop_if_idle(void)
  * endpoint is running afterwards. */
 int madeira_audio_background(int keepalive, int mute, int halt)
 {
-    int i, any = 0, running;
+    int i, any, running;
 
     atomic_store_explicit(&g_bg_mute, mute ? 1 : 0, memory_order_relaxed);
     pthread_mutex_lock(&g_dev_lock);
+    any = g_midi_client;
     g_bg_keepalive = keepalive && !halt;
     g_bg_halt = halt ? 1 : 0;
     for (i = 0; i < IOS_MAX_STREAMS; i++) {
@@ -1420,6 +1464,7 @@ int madeira_audio_session_event(int what)
             fprintf(stderr, "[ios_audio] MADEIRA_AUDIO_RESUME: media services reset; the endpoint "
                             "could not be built again -- null-mode\n");
     }
+    any = g_midi_client;
     for (i = 0; i < IOS_MAX_STREAMS; i++) {
         struct ios_stream *m = atomic_load_explicit(&g_mix[i], memory_order_relaxed);
         if (m && m->started) { any = 1; break; }
@@ -1443,7 +1488,7 @@ int madeira_audio_session_event(int what)
             g_dev.running = 0;
             ios_dev_suspend_locked();
         }
-        any = 0;   /* a client may have stopped while the lock was free */
+        any = g_midi_client;   /* a client may have stopped while the lock was free */
         for (i = 0; i < IOS_MAX_STREAMS; i++) {
             struct ios_stream *m = atomic_load_explicit(&g_mix[i], memory_order_relaxed);
             if (m && m->started) { any = 1; break; }
@@ -1553,6 +1598,7 @@ static void ios_end_streams(void *peb, int all, const char *why)
  * streams would hold their slots, and the endpoint, until Madeira closes. */
 void ios_audio_process_ended(void *peb)
 {
+    madeira_midi_process_ended(peb);
     if (peb && ios_audio_own_streams_on()) ios_end_streams(peb, 0, "ended");
 }
 
@@ -2440,96 +2486,55 @@ static NTSTATUS ios_get_prop_value(void *args) {
  * garbage guest RIP, and the program it belonged to never left "starting".
  *
  * So each entry point now answers for itself:
- *   midi_init        -> DRV_FAILURE, so DRV_LOAD fails and the thread is
- *                       never created (winmm then reports no MIDI devices,
- *                       which is the truth; waveOut does not come through
- *                       here -- mmdevapi exports no wodMessage).
- *   midi_notify_wait -> quit = TRUE, so even a thread that does exist leaves
- *                       its loop on the first turn instead of spinning.
- *   mid/mod/aux msg  -> MMSYSERR_NOTSUPPORTED and send_notify = FALSE.
+ *   midi_init        -> DRV_SUCCESS when MIDI is on and a sound bank exists
+ *                       (madeira_midi_available), else DRV_FAILURE: DRV_LOAD
+ *                       fails and winmm reports no MIDI devices, as before
+ *                       MIDI music existed here.
+ *   midi_notify_wait -> quit = TRUE. midi_out_ios.c hands every notification
+ *                       back with the message that caused it, so there is
+ *                       nothing to wait for and the thread ends at once
+ *                       (DRV_FREE then finds it finished).
+ *   midi_release     -> the calling program's MIDI handles close.
+ *   mod message      -> midi_out_ios.c, one output device.
+ *   mid/aux message  -> zero devices.
  */
-#define IOS_DRV_FAILURE           0   /* mmsystem.h DRV_FAILURE */
-#define IOS_MMSYSERR_NOTSUPPORTED 8   /* mmsystem.h MMSYSERR_NOTSUPPORTED */
+#define IOS_DRV_FAILURE 0   /* mmsystem.h DRV_FAILURE */
+#define IOS_DRV_SUCCESS 1   /* mmsystem.h DRV_SUCCESS */
 
 struct ios_midi_init_params { UINT *err; };
 struct ios_midi_notify_wait_params { BOOL *quit; void *notify; };
-struct ios_midi_message_params {
-    UINT dev_id;
-    UINT msg;
-    UINT_PTR user;
-    UINT_PTR param_1;
-    UINT_PTR param_2;
-    UINT *err;
-    void *notify;
-};
-struct ios_aux_message_params {
-    UINT dev_id;
-    UINT msg;
-    UINT_PTR user;
-    UINT_PTR param_1;
-    UINT_PTR param_2;
-    UINT *err;
-};
-
-/* notify_context's first field is `BOOL send_notify` at offset 0 in both the
- * 64-bit and the 32-bit layout, so clearing it needs no other knowledge of
- * the struct and the same helper serves both tables. */
-static void ios_midi_clear_notify(void *notify)
-{
-    if (notify) *(BOOL *)notify = 0;
-}
 
 static NTSTATUS ios_midi_stub(void *args) {
-    /* midi_get_driver and midi_release: nothing to report, nothing to free. */
+    /* midi_get_driver: no other driver plays MIDI */
     (void)args;
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS ios_midi_init(void *args) {
     struct ios_midi_init_params *p = args;
-    static int said;
-    if (p && p->err) *p->err = IOS_DRV_FAILURE;
-    if (!said++)
-        fprintf(stderr, "[audio] midi_init -> DRV_FAILURE (no MIDI backend on this "
-                        "port; mmdevapi will not start its notify thread)\n");
+    if (p && p->err) *p->err = madeira_midi_available() ? IOS_DRV_SUCCESS : IOS_DRV_FAILURE;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS ios_midi_release(void *args) {
+    (void)args;
+    madeira_midi_process_ended(ios_jit_current_peb());
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS ios_midi_notify_wait(void *args) {
     struct ios_midi_notify_wait_params *p = args;
-    static int said;
     if (p) {
         if (p->quit) *p->quit = 1;
-        ios_midi_clear_notify(p->notify);
+        /* notify_context's first field is `BOOL send_notify` in both widths */
+        if (p->notify) *(BOOL *)p->notify = 0;
     }
-    if (!said++)
-        fprintf(stderr, "[audio] midi_notify_wait -> quit=TRUE (there is nothing to "
-                        "wait for; returning without this is a busy loop)\n");
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS ios_midi_message(void *args) {
-    struct ios_midi_message_params *p = args;
-    static unsigned said;
-    if (p) {
-        if (p->err) *p->err = IOS_MMSYSERR_NOTSUPPORTED;
-        ios_midi_clear_notify(p->notify);
-    }
-    if (said++ < 8)
-        fprintf(stderr, "[audio] midi message msg=%u -> MMSYSERR_NOTSUPPORTED\n",
-                p ? p->msg : 0);
-    return STATUS_SUCCESS;
-}
-
-static NTSTATUS ios_aux_message(void *args) {
-    struct ios_aux_message_params *p = args;
-    static unsigned said;
-    if (p && p->err) *p->err = IOS_MMSYSERR_NOTSUPPORTED;
-    if (said++ < 8)
-        fprintf(stderr, "[audio] aux message msg=%u -> MMSYSERR_NOTSUPPORTED\n",
-                p ? p->msg : 0);
-    return STATUS_SUCCESS;
-}
+static NTSTATUS ios_midi_out_message(void *args) { madeira_midi_out_message(args, 1); return STATUS_SUCCESS; }
+static NTSTATUS ios_midi_in_message(void *args) { madeira_midi_none_message(args, 1, 1); return STATUS_SUCCESS; }
+static NTSTATUS ios_aux_message(void *args) { madeira_midi_none_message(args, 1, 0); return STATUS_SUCCESS; }
 
 /* Table indexed by enum unix_funcs in mmdevapi's unixlib.h (37 entries).
  * Order MUST match the enum exactly. */
@@ -2566,9 +2571,9 @@ const void *audio_null_ios_unix_call_funcs[] = {
     ios_get_prop_value,                /* get_prop_value */
     ios_midi_stub,                     /* midi_get_driver */
     ios_midi_init,                     /* midi_init */
-    ios_midi_stub,                     /* midi_release   (args == NULL) */
-    ios_midi_message,                  /* midi_out_message */
-    ios_midi_message,                  /* midi_in_message */
+    ios_midi_release,                  /* midi_release   (args == NULL) */
+    ios_midi_out_message,              /* midi_out_message */
+    ios_midi_in_message,               /* midi_in_message */
     ios_midi_notify_wait,              /* midi_notify_wait */
     ios_aux_message,                   /* aux_message */
     ios_timer_loop,                    /* MADEIRA_UNIX_TIMER_LOOP (== funcs_count), Madeira only */
@@ -2597,49 +2602,9 @@ static NTSTATUS ios_wow64_midi_notify_wait(void *args)
     return ios_midi_notify_wait(&params);
 }
 
-static NTSTATUS ios_wow64_midi_message(void *args)
-{
-    struct {
-        UINT dev_id;
-        UINT msg;
-        PTR32 user;
-        PTR32 param_1;
-        PTR32 param_2;
-        PTR32 err;
-        PTR32 notify;
-    } *params32 = args;
-    struct ios_midi_message_params params = {
-        .dev_id = params32->dev_id,
-        .msg = params32->msg,
-        .user = params32->user,
-        .param_1 = params32->param_1,
-        .param_2 = params32->param_2,
-        .err = ios_wow_host_ptr(params32->err),
-        .notify = ios_wow_host_ptr(params32->notify),
-    };
-    return ios_midi_message(&params);
-}
-
-static NTSTATUS ios_wow64_aux_message(void *args)
-{
-    struct {
-        UINT dev_id;
-        UINT msg;
-        PTR32 user;
-        PTR32 param_1;
-        PTR32 param_2;
-        PTR32 err;
-    } *params32 = args;
-    struct ios_aux_message_params params = {
-        .dev_id = params32->dev_id,
-        .msg = params32->msg,
-        .user = params32->user,
-        .param_1 = params32->param_1,
-        .param_2 = params32->param_2,
-        .err = ios_wow_host_ptr(params32->err),
-    };
-    return ios_aux_message(&params);
-}
+static NTSTATUS ios_wow64_midi_out_message(void *args) { madeira_midi_out_message(args, 0); return STATUS_SUCCESS; }
+static NTSTATUS ios_wow64_midi_in_message(void *args) { madeira_midi_none_message(args, 0, 1); return STATUS_SUCCESS; }
+static NTSTATUS ios_wow64_aux_message(void *args) { madeira_midi_none_message(args, 0, 0); return STATUS_SUCCESS; }
 
 /* ================= the 32-bit (WoW64) table =================
  *
@@ -3088,9 +3053,9 @@ const void *audio_null_ios_unix_call_wow64_funcs[] = {
     ios_wow64_get_prop_value,          /* get_prop_value */
     ios_midi_stub,                     /* midi_get_driver (ignores args) */
     ios_wow64_midi_init,               /* midi_init */
-    ios_midi_stub,                     /* midi_release    (args == NULL) */
-    ios_wow64_midi_message,            /* midi_out_message */
-    ios_wow64_midi_message,            /* midi_in_message */
+    ios_midi_release,                  /* midi_release    (args == NULL) */
+    ios_wow64_midi_out_message,        /* midi_out_message */
+    ios_wow64_midi_in_message,         /* midi_in_message */
     ios_wow64_midi_notify_wait,        /* midi_notify_wait */
     ios_wow64_aux_message,             /* aux_message */
     ios_timer_loop,                    /* MADEIRA_UNIX_TIMER_LOOP (== funcs_count), Madeira only;

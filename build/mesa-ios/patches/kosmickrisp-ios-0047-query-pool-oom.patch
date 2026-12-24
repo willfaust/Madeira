@@ -1,0 +1,32 @@
+From: Madeira <madeira@localhost>
+Subject: [PATCH] kk: a query pool that gets no memory returns the error instead of crashing
+
+---
+diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
+index a419300..10ef514 100644
+--- a/src/kosmickrisp/vulkan/kk_query_pool.c
++++ b/src/kosmickrisp/vulkan/kk_query_pool.c
+@@ -267,7 +267,12 @@ kk_DestroyQueryPool(VkDevice device, VkQueryPool queryPool,
+    if (!pool)
+       return;
+ 
+-   if (kk_pool_is_oq(pool)) {
++   /* pool->bo is NULL when kk_CreateQueryPool got no memory for it.
++    * MADEIRA_KK_QUERY_OOM=0: it is used all the same, as before. */
++   const char *e = pool->bo ? NULL : getenv("MADEIRA_KK_QUERY_OOM");
++   const bool has_bo = pool->bo || (e && !strcmp(e, "0"));
++
++   if (kk_pool_is_oq(pool) && has_bo) {
+       uint16_t *remap_index = kk_pool_index_ptr(pool);
+       for (unsigned i = 0; i < pool->oq.queries; ++i) {
+          kk_query_table_remove(dev, &dev->occlusion_queries, remap_index[i]);
+@@ -278,7 +283,8 @@ kk_DestroyQueryPool(VkDevice device, VkQueryPool queryPool,
+       free(pool->ts.heaps);
+    }
+ 
+-   kk_destroy_bo(dev, pool->bo);
++   if (has_bo)
++      kk_destroy_bo(dev, pool->bo);
+ 
+    vk_query_pool_destroy(&dev->vk, pAllocator, &pool->vk);
+ }

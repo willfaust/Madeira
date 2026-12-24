@@ -30,9 +30,11 @@
  *              the WAVEFORMATEX (AAC-LC).
  *   audio out: 16-bit PCM or 32-bit float, interleaved.
  *
- * Input is never refused (push always succeeds): video_decoder.c notes that
- * Black Ops III ignores the ProcessInput/ProcessOutput return values and
- * expects its input to be queued.
+ * Input is queued up to the depth the PE side asks for (attrs.input_queue_length:
+ * video_decoder.c notes that Black Ops III ignores the ProcessInput/ProcessOutput
+ * return values and expects its input to be queued). With
+ * MADEIRA_WG_AVC_REFUSE=1 it is then refused with MF_E_NOTACCEPTING as Windows and
+ * wg_transform.c do; without it input is always taken, and the oldest picture is dropped.
  *
  * Off switch: MADEIRA_WG_AVC_TRANSFORM=0 restores the refusal (H.264/AAC
  * transforms fail to create, exactly as before).
@@ -91,7 +93,7 @@ struct avc_transform
     struct avc_picture ready[AVC_MAX_READY];     /* presentation order, FIFO */
     UINT32 ready_head, ready_count;
     UINT32 reorder_depth;
-    BOOL size_reported;         /* the stream-change for the real size was returned */
+    UINT32 seen_width, seen_height;   /* size of the last picture looked at: a new one is a stream change */
     INT64 cur_pts, cur_duration;
     UINT32 pushes, pictures, dropped, decode_errors, no_params;
 
@@ -224,12 +226,68 @@ static BOOL avc_store( BYTE **dst, UINT32 *dst_size, const BYTE *src, UINT32 siz
     return TRUE;
 }
 
+/* env.MADEIRA_WG_AVC_SIZE = 0: only the first size of a film is reported and a changed picture parameter set is added, as before */
+static int avc_size_changes_on(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_WG_AVC_SIZE" );
+        on = !(e && e[0] == '0');
+    }
+    return on;
+}
+
+/* env.MADEIRA_WG_AAC_TIME = 0: sound times count on from the first sample whatever the film does, as before */
+static int avc_aac_time_on(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_WG_AAC_TIME" );
+        on = !(e && e[0] == '0');
+    }
+    return on;
+}
+
+/* env.MADEIRA_WG_AVC_REFUSE = 1: a full decoder refuses input, as Windows does; unset or 0: input is always taken, as before */
+static int avc_refuse_on(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_WG_AVC_REFUSE" );
+        on = e && e[0] == '1';
+    }
+    return on;
+}
+
+/* pic_parameter_set_id: the first ue(v) after the NAL header (0-255) */
+static UINT avc_pps_id( const BYTE *nal, UINT32 size )
+{
+    UINT32 bits = 0, zeros = 0, i;
+
+    for (i = 1; i < 5; i++) bits = bits << 8 | (i < size ? nal[i] : 0);
+    while (zeros < 8 && !(bits & (0x80000000u >> zeros))) zeros++;
+    return (bits << zeros >> (31 - zeros)) - 1;
+}
+
 static void avc_note_pps( struct avc_transform *t, const BYTE *nal, UINT32 size )
 {
     UINT32 i;
 
     for (i = 0; i < t->pps_count; i++)
         if (t->pps_size[i] == size && !memcmp( t->pps[i], nal, size )) return;
+    /* a PPS replaces the one with the same id (H.264 7.4.1.2.1) */
+    for (i = 0; i < t->pps_count && avc_size_changes_on(); i++)
+        if (avc_pps_id( t->pps[i], t->pps_size[i] ) == avc_pps_id( nal, size ))
+        {
+            free( t->pps[i] );
+            t->pps_count--;
+            memmove( t->pps + i, t->pps + i + 1, sizeof(t->pps[0]) * (t->pps_count - i) );
+            memmove( t->pps_size + i, t->pps_size + i + 1, sizeof(t->pps_size[0]) * (t->pps_count - i) );
+            break;
+        }
     if (t->pps_count == AVC_MAX_PPS)
     {
         /* keep the newest: drop the oldest */
@@ -247,7 +305,7 @@ static void avc_note_pps( struct avc_transform *t, const BYTE *nal, UINT32 size 
 /* avcC: version 1, profile, compat, level, 0xff (4-byte lengths), 0xe1 (one SPS), SPS, nPPS, PPS... */
 static BYTE *avc_build_avcc( const struct avc_transform *t, UINT32 *size )
 {
-    UINT32 n = 7 + t->sps_size + 1, i, pos = 0;
+    UINT32 n = 8 + t->sps_size + 1, i, pos = 0;   /* 6 header bytes, u16 SPS length, SPS, PPS count */
     BYTE *p;
 
     for (i = 0; i < t->pps_count; i++) n += 2 + t->pps_size[i];
@@ -577,10 +635,12 @@ static NTSTATUS avc_video_read( struct avc_transform *t, struct wg_sample *sampl
         return STATUS_SUCCESS;
     }
 
-    if (!t->size_reported && (planes.width != width || planes.height != height))
+    if ((avc_size_changes_on() ? planes.width != t->seen_width || planes.height != t->seen_height : !t->seen_width)
+        && (planes.width != width || planes.height != height))
     {
         t->vb->unmap( pic->frame );
-        t->size_reported = TRUE;
+        t->seen_width = planes.width;
+        t->seen_height = planes.height;
         if (t->attrs.allow_format_change)
         {
             out->videoInfo.dwWidth = planes.width;
@@ -607,7 +667,8 @@ static NTSTATUS avc_video_read( struct avc_transform *t, struct wg_sample *sampl
         }
         if (t->vb->map( pic->frame, &planes )) return STATUS_INTERNAL_ERROR;
     }
-    t->size_reported = TRUE;
+    t->seen_width = planes.width;
+    t->seen_height = planes.height;
 
     stride = sample->stride ? (UINT32)abs( sample->stride ) : (pix == AVC_PIX_YUY2 ? width * 2 : width);
     need = avc_out_size( pix, stride, width, height );
@@ -965,11 +1026,27 @@ static NTSTATUS avc_transform_destroy( struct avc_transform *t )
     return STATUS_SUCCESS;
 }
 
+/* As wg_transform.c: refuse input once attrs.input_queue_length + 1 buffers (16 for the H.264
+ * decoder, 1 for AAC) wait for ProcessOutput, so that nothing accepted is dropped.  The lock is held. */
+static BOOL avc_accepts_input( const struct avc_transform *t )
+{
+    if (!avc_refuse_on()) return TRUE;
+    if (t->kind == AVC_KIND_VIDEO)
+        return t->ready_count < min( t->attrs.input_queue_length + 1, AVC_MAX_READY / 2 );
+    return t->pcm_len == t->pcm_pos;
+}
+
 static NTSTATUS avc_transform_push( struct avc_transform *t, struct wg_sample *sample, const void *data,
                                     HRESULT *result )
 {
     if (sample->size && !data) return STATUS_INVALID_PARAMETER;
     pthread_mutex_lock( &t->lock );
+    if (!avc_accepts_input( t ))
+    {
+        pthread_mutex_unlock( &t->lock );
+        *result = MF_E_NOTACCEPTING;
+        return STATUS_SUCCESS;
+    }
     t->pushes++;
     if (t->kind == AVC_KIND_VIDEO)
     {
@@ -982,9 +1059,13 @@ static NTSTATUS avc_transform_push( struct avc_transform *t, struct wg_sample *s
     }
     else
     {
-        if (!t->have_pts && (sample->flags & WG_SAMPLE_FLAG_HAS_PTS))
+        if (sample->flags & WG_SAMPLE_FLAG_HAS_PTS)
         {
-            t->pts = sample->pts;
+            /* count on from the first sample, but follow a jump (a seek or a loop): aac_decoder.c's
+             * ProcessMessage passes no flush on.  200 ms: the converter may run a packet or two behind. */
+            INT64 diff = sample->pts - t->pts;
+            if (!t->have_pts || (avc_aac_time_on() && t->pcm_len == t->pcm_pos && (diff > 2000000 || diff < -2000000)))
+                t->pts = sample->pts;
             t->have_pts = TRUE;
         }
         if (sample->flags & WG_SAMPLE_FLAG_DISCONTINUITY) t->discontinuity = TRUE;
@@ -1062,8 +1143,9 @@ static NTSTATUS avc_transform_set_output_type( struct avc_transform *t, const st
 
 static NTSTATUS avc_transform_get_status( struct avc_transform *t, UINT32 *accepts_input )
 {
-    (void)t;
-    *accepts_input = TRUE;  /* input is always queued (see the header) */
+    pthread_mutex_lock( &t->lock );
+    *accepts_input = avc_accepts_input( t );
+    pthread_mutex_unlock( &t->lock );
     return STATUS_SUCCESS;
 }
 

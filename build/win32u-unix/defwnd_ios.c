@@ -694,6 +694,9 @@ static BOOL on_bottom_border( int hit )
  *
  * Perform SC_MOVE and SC_SIZE commands.
  */
+extern int winios_move_loop_wake_enter( int *saved );   /* driver_ios.c, move-loop-wake */
+extern void winios_move_loop_wake_leave( int saved );
+
 static void sys_command_size_move( HWND hwnd, WPARAM wparam )
 {
     DWORD msg_pos = NtUserGetMessagePos();
@@ -708,6 +711,7 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
     HWND parent;
     HDC hdc;
     MSG msg;
+    int wake_saved;
 
     if (is_zoomed( hwnd ) || !is_window_visible( hwnd )) return;
 
@@ -802,7 +806,8 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
 
     send_message( hwnd, WM_ENTERSIZEMOVE, 0, 0 );
     set_capture_window( hwnd, GUI_INMOVESIZE, NULL );
-    fprintf( stderr, "[winios-move] loop start (captured)\n" );
+    fprintf( stderr, "[winios-move] loop start (captured%s)\n",
+             winios_move_loop_wake_enter( &wake_saved ) ? "; its waits drain the input ring" : "" );   /* move-loop-wake */
 
     for (;;)
     {
@@ -925,6 +930,7 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
 
     fprintf( stderr, "[winios-move] exit moved=%d last_msg=0x%x\n",
              moved, (unsigned)msg.message );
+    winios_move_loop_wake_leave( wake_saved );   /* move-loop-wake */
     set_capture_window( 0, GUI_INMOVESIZE, NULL );
     NtUserReleaseDC( parent, hdc );
     if (parent) map_window_points( 0, parent, (POINT *)&sizing_rect, 2, get_thread_dpi() );

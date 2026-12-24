@@ -1,0 +1,16 @@
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 96fd2c6..4e1dc7b 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1939,6 +1939,11 @@ static bool IosSmcStoreFastPath(FEXCore::Core::InternalThreadState* Thread, ARM6
+   if ((Instr & IosStrImmMask) == IosStrImmInst) {
+     return true;  // no handler family matches: it declines, Pc unchanged
+   }
++  // STR/STRB/STRH Rt, [Xn], #simm9 and [Xn, #simm9]! (rep stos/movs: strb w13, [x11], #1 = 0x3800156D) and STP/STNP Wt/Xt:
++  // no handler family matches these either. They only took the backpatch lock and printed "Unhandled JIT SIGBUS".
++  if ((Instr & 0x3FE0'0400) == 0x3800'0400 || (Instr & 0x3E40'0000) == 0x2800'0000) {
++    return true;
++  }
+   // Plain SIMD stores (all have V=1, L=0; never atomic/exclusive): decline without entering HandleUnalignedAccess/BP lock.
+   // MADEIRA fex-smc-crosspage part 2 (nxrlki FEX 0003): only with MADEIRA_FEX_SMC_SIMD_FASTPATH=1.
+   if (IosSmcSimdFastPath && ((Instr & 0x3F40'0000u) == 0x3D00'0000u ||  // SIMD STR Bt/Ht/St/Dt/Qt, [Xn, #uimm12]
