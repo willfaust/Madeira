@@ -32,7 +32,7 @@ lib = (ROOT / 'app/Madeira/Library.swift').read_text(encoding='utf-8')
 cfg = body(lib, 'func configureLaunch() {')
 check('unsetenv("MADEIRA_NO_STEAM_IDENTITY")' in cfg.split('if steamAppID != nil')[0],
       'every launch clears the flag before anything returns')
-check('if epicAppName != nil, MadeiraConfig.get("env.MADEIRA_STORE_STEAM_IDENTITY") != "1" {\n            setenv("MADEIRA_NO_STEAM_IDENTITY", "1", 1)' in cfg,
+check('if epicAppName != nil, startSwitch("MADEIRA_STORE_STEAM_IDENTITY") != "1" {\n            setenv("MADEIRA_NO_STEAM_IDENTITY", "1", 1)' in cfg,
       'an Epic entry sets it unless env.MADEIRA_STORE_STEAM_IDENTITY = 1')
 
 bridge = (ROOT / 'app/Madeira/WineProcessBridge.m').read_text(encoding='utf-8')

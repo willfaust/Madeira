@@ -35,7 +35,7 @@ final class GamepadInput: @unchecked Sendable {
         }
     }
 
-    /// Publish player 1 before the game looks (MADEIRA_PAD_EARLY_SLOT=1; default OFF).
+    /// Publish player 1 before the game looks (MADEIRA_PAD_EARLY_SLOT; default ON for a paired pad, see below).
     ///
     /// Some input layers enumerate XInput once at startup and only rescan on a
     /// device-arrival broadcast, which this port does not deliver. Touch slot 0
@@ -48,13 +48,42 @@ final class GamepadInput: @unchecked Sendable {
     /// so player 1 then shows as connected for the whole session even while no
     /// controller is in use. That is why it is opt-in: without the switch,
     /// slot 0 connects only when a real source appears, as before.
+    ///
+    /// early-pad-default (Nov 19): with the switch UNSET, a controller that is
+    /// already paired when the game starts reserves slot 0 too (touch alone
+    /// still needs the switch). A paired pad is about to be used, so "player 1
+    /// connected from the start" is the truth, and games that scan once
+    /// (Sonic Generations: "first state query index=0: not connected", the pad
+    /// connected ~20 s later) then see it. env.MADEIRA_PAD_EARLY_SLOT = 0 turns
+    /// it off; = 1 keeps the old opt-in (touch or paired). Skipped when player 1
+    /// left XInput for a HID pad this session (hid/dualsense/generic, pad-auto).
     @MainActor func reserveSessionSlot(touchControls: Bool) {
-        guard Self.enabled, Self.optIn("MADEIRA_PAD_EARLY_SLOT") else { return }
-        let touch = touchControls && Self.touchEnabled
-        let paired = !GCController.controllers().isEmpty
+        guard Self.enabled else { return }
+        let setting = MadeiraConfig.gameValue("env.MADEIRA_PAD_EARLY_SLOT")
+            ?? MadeiraConfig.get("env.MADEIRA_PAD_EARLY_SLOT")
+            ?? ProcessInfo.processInfo.environment["MADEIRA_PAD_EARLY_SLOT"]
+        if setting == "0" { return }
+        let optedIn = setting == "1"
+        // sdl-pad-xinput: an SDL game looks for pads at start; touch controls count as one from then on.
+        let sdlTouch = Self.sessionIsSDLOnXInput
+        let touch = (optedIn || sdlTouch) && touchControls && Self.touchEnabled
+        let paired = GCController.controllers().contains { $0.extendedGamepad != nil }
         guard touch || paired else { return }
-        queue.async { [self] in touchState.reserved = true; sample() }
-        LogStore.shared.log("[xinput] ml1990 slot=0 reserved for the session touch=\(touch ? 1 : 0) paired=\(paired ? 1 : 0)")
+        let why = optedIn ? "switch" : paired ? "paired-default" : "sdl-touch"
+        queue.async { [self] in
+            // A HID session took player 1 off XInput: a reserved XInput slot would be a second pad.
+            if !optedIn, hidActive, !hidKeepsXInput {
+                LogStore.shared.log("[xinput] ml1990 slot=0 not reserved: player 1 is a HID pad this session")
+                return
+            }
+            // Keyboard-and-mouse mode keeps the pad off XInput; a reserved slot would show a pad at rest.
+            if !optedIn, keyboardMouse != nil {
+                LogStore.shared.log("[xinput] ml1990 slot=0 not reserved: controller is in keyboard-and-mouse mode")
+                return
+            }
+            touchState.reserved = true; sample()
+            LogStore.shared.log("[xinput] ml1990 slot=0 reserved for the session touch=\(touch ? 1 : 0) paired=\(paired ? 1 : 0) why=\(why) (env.MADEIRA_PAD_EARLY_SLOT = 0 turns this off)")
+        }
     }
 
     /// ml2100: how player 1 reaches Windows, `env.MADEIRA_PAD_MODE` from
@@ -72,7 +101,106 @@ final class GamepadInput: @unchecked Sendable {
         if let v = MadeiraConfig.gameValue(padModeKey) { return (v.lowercased(), "game") }
         if let v = MadeiraConfig.get(padModeKey), !v.isEmpty { return (v.lowercased(), "cfg") }
         if let v = ProcessInfo.processInfo.environment["MADEIRA_PAD_MODE"], !v.isEmpty { return (v.lowercased(), "env") }
-        return ("xinput", "default")
+        // Nothing chosen: automatic (padAuto), unless env.MADEIRA_PAD_AUTO = 0 keeps XInput.
+        return (padAutoEnabled() ? "auto" : "xinput", "default")
+    }
+
+    /// pad-auto: env.MADEIRA_PAD_AUTO = 0 (the game's own line, madeira.cfg or the process
+    /// environment) turns the automatic Controller API off: nothing chosen is then XInput, as before.
+    static func padAutoEnabled() -> Bool {
+        for v in [MadeiraConfig.gameValue("env.MADEIRA_PAD_AUTO"), MadeiraConfig.get("env.MADEIRA_PAD_AUTO"),
+                  ProcessInfo.processInfo.environment["MADEIRA_PAD_AUTO"]] {
+            if let v, !v.isEmpty { return !["0", "off", "false", "no"].contains(v.lowercased()) }
+        }
+        return true
+    }
+
+    /// sdl-pad-xinput: env.MADEIRA_PAD_AUTO_SDL_HID = 1 (the game's own line, madeira.cfg or the process
+    /// environment) gives a game with SDL2.dll / SDL3.dll the generic HID gamepad again, as before.
+    static func padAutoSDLHID() -> Bool {
+        (MadeiraConfig.gameValue("env.MADEIRA_PAD_AUTO_SDL_HID")
+            ?? MadeiraConfig.get("env.MADEIRA_PAD_AUTO_SDL_HID")
+            ?? ProcessInfo.processInfo.environment["MADEIRA_PAD_AUTO_SDL_HID"]) == "1"
+    }
+
+    /// sdl-pad-xinput: this session's automatic choice was XInput for an SDL game; reserveSessionSlot then
+    /// also reserves slot 0 for touch controls, so SDL's first scan finds the pad. Main actor only.
+    @MainActor private static var sessionIsSDLOnXInput = false
+
+    /// pad-auto: the install folder of the game this session starts (a library entry's folder, never
+    /// a folder that holds several games); set by ContentView before beginPadSession, nil when none.
+    static var sessionGameFolder: URL?
+
+    /// pad-auto: the folder of a library entry's launch, the way [exe-window-auto] finds it.
+    static func gameFolder(relativePath: String, startsDirectly: Bool, drive: URL) -> URL? {
+        let parts = relativePath.split(separator: "/").map(String.init)
+        let rel = (!startsDirectly && (parts.last?.lowercased().hasSuffix(".exe") ?? false))
+            ? parts.dropLast().joined(separator: "/") : relativePath
+        let top = (rel.split(separator: "/").last.map(String.init) ?? "").lowercased()
+        if rel.isEmpty || ["common", "steamapps", "steam", "program files", "program files (x86)", "games", "windows", "system32", "syswow64"].contains(top) { return nil }
+        return drive.appendingPathComponent(rel, isDirectory: true)
+    }
+
+    /// pad-auto: whether a game folder wants player 1 as a generic HID gamepad, and why (for the log).
+    /// A leading "!" means XInput, with the reason after it; nil: nothing found, XInput.
+    /// Godot 4 gets the generic HID gamepad: a .pck next to the program, or the pack appended to an .exe,
+    /// whose pack format version is 2 or more (Godot 3: 1). It wins over every other file.
+    /// SDL2.dll / SDL3.dll (case-insensitive, up to three folders down) means XInput: SDL's GameController
+    /// API only takes a pad it has a mapping for. It has one for every XInput pad and none for the generic
+    /// HID gamepad (1209:4D47), so such a game saw no controller (Stardew Valley, build 216). The whole folder
+    /// is read before deciding, so the order the files are listed in doesn't matter. `sdlHID` (padAutoSDLHID)
+    /// is the old choice: generic HID, except next to FNA.dll or MonoGame.Framework.dll.
+    static func autoPadReason(folder: URL, sdlHID: Bool = false) -> String? {
+        let fm = FileManager.default
+        var godot: String?
+        var sdl: String?
+        var seen = 0
+        var denied: String?
+        func scan(_ dir: URL, _ depth: Int) {
+            guard godot == nil, depth <= 3, seen < 4000,
+                  let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
+            for name in names {
+                seen += 1
+                if seen > 4000 { return }
+                let lower = name.lowercased()
+                if lower == "fna.dll" || lower == "monogame.framework.dll" { denied = name }
+                let url = dir.appendingPathComponent(name)
+                if lower == "sdl2.dll" || lower == "sdl3.dll" { sdl = "\(name) in the game folder"; continue }
+                if depth == 0, lower.hasSuffix(".pck"), godotPackVersion(url, appended: false).map({ $0 >= 2 }) == true {
+                    godot = "Godot 4 game (\(name))"; return
+                }
+                if depth == 0, lower.hasSuffix(".exe"), godotPackVersion(url, appended: true).map({ $0 >= 2 }) == true {
+                    godot = "Godot 4 game (\(name) with its pack inside)"; return
+                }
+                var isDir: ObjCBool = false
+                if depth < 3, fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue { scan(url, depth + 1) }
+                if godot != nil { return }
+            }
+        }
+        scan(folder, 0)
+        if let godot { return godot }
+        guard let sdl else { return nil }
+        if let denied { return "!\(sdl) with \(denied): FNA/MonoGame games keep XInput" }
+        return sdlHID ? sdl : "!\(sdl): SDL has a mapping for an XInput pad and none for the generic one (env.MADEIRA_PAD_AUTO_SDL_HID = 1 goes back)"
+    }
+
+    /// The Godot pack format version of a .pck file, or of the pack appended to an executable (its last
+    /// 12 bytes: the pack size, then "GDPC"); nil when it is not a Godot pack.
+    static func godotPackVersion(_ url: URL, appended: Bool) -> UInt32? {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? h.close() }
+        func u32(_ d: Data, _ at: Int) -> UInt32 { (0..<4).reduce(0) { $0 | UInt32(d[d.startIndex + at + $1]) << (8 * UInt32($1)) } }
+        var start: UInt64 = 0
+        if appended {
+            guard let size = try? h.seekToEnd(), size > 12, (try? h.seek(toOffset: size - 12)) != nil,
+                  let tail = try? h.read(upToCount: 12), tail.count == 12, u32(tail, 8) == 0x4350_4447 else { return nil }
+            let packSize = (0..<8).reduce(UInt64(0)) { $0 | UInt64(tail[tail.startIndex + $1]) << (8 * UInt64($1)) }
+            guard packSize > 0, packSize <= size - 12 else { return nil }
+            start = size - 12 - packSize
+        }
+        guard (try? h.seek(toOffset: start)) != nil, let head = try? h.read(upToCount: 8), head.count == 8,
+              u32(head, 0) == 0x4350_4447 else { return nil }
+        return u32(head, 4)
     }
 
     /// ml2106: what of a game's controller output reaches the physical pad
@@ -99,8 +227,30 @@ final class GamepadInput: @unchecked Sendable {
     /// the first Wine process read MADEIRA_HIDPAD to create the device and its
     /// registry entries. In XInput mode it only unsets that and logs.
     @MainActor func beginPadSession() {
-        let mode = Self.configuredPadMode()
+        Self.sessionIsSDLOnXInput = false
+        if ObeliskLinuxSession.shared.isGameSession {
+            queue.async { [self] in hidActive = false; hidKeepsXInput = false }
+            beginPadOutput(xinput: false, hid: false, value: "linux")
+            return
+        }
+        var mode = Self.configuredPadMode()
         let output = Self.configuredPadOutput()
+        // pad-auto: nothing chosen (or "auto"): a Godot 4 game gets a generic HID gamepad, every other
+        // game (SDL ones too since sdl-pad-xinput) XInput. The game's own line, an explicit
+        // xinput and env.MADEIRA_PAD_AUTO = 0 never reach here as "auto".
+        if mode.value == "auto" {
+            let folder = Self.sessionGameFolder
+            let reason = folder.flatMap { Self.autoPadReason(folder: $0, sdlHID: Self.padAutoSDLHID()) }
+            if let why = reason, !why.hasPrefix("!") {
+                LogStore.shared.log("[pad-auto] picked generic HID: \(why) (env.MADEIRA_PAD_MODE = xinput or env.MADEIRA_PAD_AUTO = 0 keeps XInput)")
+                mode = ("generic", "auto")
+            } else {
+                let denyWhy = reason.map { String($0.dropFirst()) }
+                Self.sessionIsSDLOnXInput = reason != nil && !Self.padAutoSDLHID()
+                LogStore.shared.log("[pad-auto] picked XInput: \(folder == nil ? "no single game folder for this launch" : denyWhy ?? "no SDL2.dll/SDL3.dll and not a Godot 4 game") (env.MADEIRA_PAD_AUTO = 0 turns this off)")
+                mode = ("xinput", "auto")
+            }
+        }
         unsetenv("MADEIRA_HIDPAD"); unsetenv("MADEIRA_HIDPAD_NAME")
         // An earlier session in this app run may have taken player 1 off XInput.
         queue.async { [self] in hidActive = false; hidKeepsXInput = false }
@@ -156,18 +306,71 @@ final class GamepadInput: @unchecked Sendable {
         (MadeiraConfig.get("env.\(name)") ?? ProcessInfo.processInfo.environment[name]) != "0"
     }
 
+    /// nintendo-position (Nov 21): XInput by position for Nintendo pads (Switch Pro,
+    /// Joy-Con). env.MADEIRA_PAD_NINTENDO_POSITION = 0 keeps Apple's label mapping.
+    static let nintendoPositionOn: Bool = flag("MADEIRA_PAD_NINTENDO_POSITION")
+    /// Answer per productCategory string, kept on `queue` (sample() is the only caller).
+    private static var nintendoByCategory = [String: Bool]()
+    /// pad-face-swap (Nov 26): env.MADEIRA_PAD_FACE_SWAP = 1 swaps A/B and X/Y for
+    /// EVERY pad (a pad whose A/B come out flipped, e.g. GameSir X5 Lite); = 0 never
+    /// swaps (even Switch Pro). Unset or anything else: the automatic rule below.
+    private static let faceSwapForce: Bool? = {
+        switch MadeiraConfig.get("env.MADEIRA_PAD_FACE_SWAP") ?? ProcessInfo.processInfo.environment["MADEIRA_PAD_FACE_SWAP"] {
+        case "1": LogStore.shared.log("[xinput] face-swap forced ON (env.MADEIRA_PAD_FACE_SWAP = 1)"); return true
+        case "0": LogStore.shared.log("[xinput] face-swap forced OFF (env.MADEIRA_PAD_FACE_SWAP = 0)"); return false
+        default: return nil
+        }
+    }()
+    static func nintendoPosition(_ controller: GCController?) -> Bool {
+        if let force = faceSwapForce { return force } // pad-face-swap override wins
+        guard nintendoPositionOn, let category = controller?.productCategory else { return false }
+        if let known = nintendoByCategory[category] { return known }
+        // Switch Pro (and third-party pads in Switch mode) and the Joy-Con pair only:
+        // a single Joy-Con is held sideways and is left on Apple's mapping until tested.
+        let c = category.lowercased()
+        let nintendo = c.contains("switch pro") || c.contains("joy-con (l/r)")
+        nintendoByCategory[category] = nintendo
+        if nintendo {
+            LogStore.shared.log("[xinput] nintendo-position pad=\(category): A/B and X/Y sent by position (env.MADEIRA_PAD_NINTENDO_POSITION = 0 keeps labels)")
+        }
+        return nintendo
+    }
+    /// XInput A 0x1000 <-> B 0x2000, X 0x4000 <-> Y 0x8000.
+    static func swapFaceButtons(_ b: UInt16) -> UInt16 {
+        let rest = b & ~UInt16(0xF000)
+        return rest | ((b & 0x1000) << 1) | ((b & 0x2000) >> 1) | ((b & 0x4000) << 1) | ((b & 0x8000) >> 1)
+    }
+
     /// The same sources, for behaviour that is off by default: only "1" enables.
     static func optIn(_ name: String) -> Bool {
         (MadeiraConfig.get("env.\(name)") ?? ProcessInfo.processInfo.environment[name]) == "1"
     }
 
-    @MainActor func touch(owner: UUID, control: UUID, value: GamepadSample?) {
+    /// touch-pad-min-hold: seconds a tap on a touch controller button lasts at least
+    /// (env.MADEIRA_TOUCH_PAD_MIN_HOLD_MS; 0 = off). Read per tap, so a game's own line counts.
+    static var touchMinimumHold: Double {
+        TouchPadAction.minimumHold(MadeiraConfig.gameValue("env.MADEIRA_TOUCH_PAD_MIN_HOLD_MS")
+            ?? MadeiraConfig.get("env.MADEIRA_TOUCH_PAD_MIN_HOLD_MS")
+            ?? ProcessInfo.processInfo.environment["MADEIRA_TOUCH_PAD_MIN_HOLD_MS"])
+    }
+
+    /// `after`: seconds to wait before applying it (a quick tap's release). Every press has its own
+    /// owner, so a late release never lets go of a newer press; clearing the holds makes it a no-op.
+    @MainActor func touch(owner: UUID, control: UUID, value: GamepadSample?, after: Double = 0) {
         guard Self.touchEnabled else { return }
-        queue.async { [self] in
-            guard active || value == nil else { return }
-            touchState.update(owner: owner, control: control, value: value)
-            sample()
+        // Everything without a wait keeps the queue's plain order: a release never overtakes a press.
+        if after > 0 {
+            queue.asyncAfter(deadline: .now() + after) { [self] in applyTouch(owner, control, value) }
+        } else {
+            queue.async { [self] in applyTouch(owner, control, value) }
         }
+    }
+
+    /// On `queue`.
+    private func applyTouch(_ owner: UUID, _ control: UUID, _ value: GamepadSample?) {
+        guard active || value == nil else { return }
+        touchState.update(owner: owner, control: control, value: value)
+        sample()
     }
 
     /// Keyboard-and-mouse mode (PadKeyboardMouse): nil keeps XInput. Set on the
@@ -338,6 +541,14 @@ final class GamepadInput: @unchecked Sendable {
     /// reporting buttons with its axes frozen at rest (device log 107: buttons and
     /// triggers reached the game, the sticks never left zero).
     static let profileCheck: Bool = flag("MADEIRA_XINPUT_PROFILE_CHECK")  // 0: a slot keeps the profile its controller had when it joined
+    /// ml2200 (pad-active-sync): the poll's own "app is active" flag (`active`) is set at start from
+    /// applicationState and then only by the resign/become-active notifications. A start while the app is
+    /// still inactive, with the become-active notification already gone, leaves it false for good: every
+    /// pad read is then zero, in the menus and in the game, while the pad shows as connected (Matrix,
+    /// 0.2.100 and 0.2.101, iPad17,1, iPadOS 27.2: pad connected, no press ever reached Madeira; UNPROVEN
+    /// as his cause). Each refresh (connect, disconnect, the 2 s check) now reads applicationState again
+    /// and fixes a flag that is wrong, with a log line. env.MADEIRA_XINPUT_ACTIVE_SYNC = 0: as before.
+    static let activeSync: Bool = flag("MADEIRA_XINPUT_ACTIVE_SYNC")
     /// ml2190: the first 8 times each slot's sticks leave rest, with GameController's raw values.
     private static var stickDiagLeft = [8, 8, 8, 8]
     private static var stickDiagLive = [false, false, false, false]
@@ -388,10 +599,30 @@ final class GamepadInput: @unchecked Sendable {
         }
     }
 
+    /// ml2200: see activeSync. The queue owns `active`; the check and the fix both run there.
+    @MainActor private func syncActive(_ why: String) {
+        guard Self.activeSync else { return }
+        let appActive = UIApplication.shared.applicationState == .active
+        queue.async { [self] in
+            guard active != appActive else { return }
+            active = appActive
+            madeira_pad_output_set_active(appActive ? 1 : 0)   // rumble and triggers follow, as setActive does
+            LogStore.shared.log("[xinput] ml2200 the app is \(appActive ? "active" : "not active") but the pad poll had it \(appActive ? "off" : "on"): synced (\(why); env.MADEIRA_XINPUT_ACTIVE_SYNC = 0 turns this off)")
+            if !appActive {
+                touchState.clear()
+                if keyboardMouse != nil { PadKeyboardMouse.shared.releaseAll("inactive") }
+            }
+            updateTimer()
+            sample()
+        }
+    }
+
     @MainActor private func refreshControllers() {
+        syncActive("refresh")
         // Capture the live profile on main. Re-fetching extendedGamepad on the
         // polling queue yielded stale axes on devices tested in the fork.
         if controllerGyro { PadAssistSensors.setControllerGyro(true) }
+        let lightsOn = ControllersTab.playerLightsOn
         let live = GCController.controllers().compactMap { controller -> (GCController, GCExtendedGamepad)? in
             guard let profile = controller.extendedGamepad else { return nil }
             controller.handlerQueue = queue
@@ -448,7 +679,7 @@ final class GamepadInput: @unchecked Sendable {
                     controllers[j] = nil; profiles[j] = nil; joinedAt[j] = 0
                     winios_gamepad_set_vibration(Int32(j), 0, 0)
                     winios_gamepad_set_vibration(0, 0, 0)
-                    winios_gamepad_set_state(Int32(j), nil)
+                    publish(Int32(j), nil)
                     clearBattery(j)
                     batteryNextRead[0] = 0
                     LogStore.shared.log("[xinput] ml2172 slot=\(j) moved to slot 0: player 1 reconnected as a new controller")
@@ -457,6 +688,7 @@ final class GamepadInput: @unchecked Sendable {
             // ml2106: the pad in each slot is where that slot's rumble plays
             // (and slot 0's the DualSense output); unchanged slots are no-ops.
             for i in controllers.indices { madeira_pad_output_set_slot(Int32(i), controllers[i]) }
+            applyPlayerLights(lightsOn)   // controllers-tab: off unless env.MADEIRA_CONTROLLERS_TAB = 1
             updateTimer()
             sample()
         }
@@ -505,6 +737,20 @@ final class GamepadInput: @unchecked Sendable {
         return UInt8((max(0, min(1, value)) * 255).rounded())
     }
 
+    private var linuxOutput: ((Int32, winios_gamepad?) -> Void)?
+    @MainActor func setLinuxOutput(_ output: ((Int32, winios_gamepad?) -> Void)?) {
+        queue.async { [self] in
+            if output == nil, let old = linuxOutput { for i in 0..<4 { old(Int32(i), nil) } }
+            linuxOutput = output
+            if output != nil { hidActive = false; hidKeepsXInput = false }
+            sample()
+        }
+    }
+    private func publish(_ slot: Int32, _ state: UnsafePointer<winios_gamepad>?) {
+        if let linuxOutput { linuxOutput(slot, state?.pointee) }
+        else { winios_gamepad_set_state(slot, state) }
+    }
+
     private func sample() {
         for i in profiles.indices {
             let pad = profiles[i]
@@ -519,9 +765,9 @@ final class GamepadInput: @unchecked Sendable {
                 // No controller for the game: gyro aim can still move the mouse
                 // (with nothing to hold, only "Always" does).
                 if i == 0, active, let assist, gyroMouse(physical: false, touch: false) {
-                    gyroToMouse(assist, held: assist.when == .always)
+                    gyroToMouse(assist, held: GyroAim.heldWithoutPad(assist.when))
                 }
-                winios_gamepad_set_state(Int32(i), nil)
+                publish(Int32(i), nil)
                 clearBattery(i)
                 if hid { winios_hidpad_set_state(nil) }
                 continue
@@ -548,6 +794,11 @@ final class GamepadInput: @unchecked Sendable {
                     (pad.buttonB, 0x2000), (pad.buttonX, 0x4000), (pad.buttonY, 0x8000)
                 ]
                 for (button, mask) in buttons where button?.isPressed == true { state.buttons |= mask }
+                // nintendo-position: Apple names a Nintendo pad's face buttons by their
+                // label (buttonA = the right "A"), Windows games expect XInput A at the
+                // bottom. Swap A/B and X/Y for the game; Madeira's menus keep labels.
+                let labelButtons = state.buttons
+                if Self.nintendoPosition(pad.controller) { state.buttons = Self.swapFaceButtons(state.buttons) }
                 state.left_trigger = Self.trigger(pad.leftTrigger.value)
                 state.right_trigger = Self.trigger(pad.rightTrigger.value)
                 state.lx = Self.axis(pad.leftThumbstick.xAxis.value)
@@ -570,7 +821,8 @@ final class GamepadInput: @unchecked Sendable {
                 // sees a connected pad at rest.
                 if i == 0 {
                     let library = LibraryController.shared
-                    library.sample(buttons: state.buttons, lx: state.lx, ly: state.ly)
+                    library.sample(buttons: labelButtons, lx: state.lx, ly: state.ly, lt: state.left_trigger, rt: state.right_trigger,
+                                   name: pad.controller?.vendorName)
                     if library.ownsInput {
                         state = winios_gamepad()
                         state.connected = 1
@@ -589,7 +841,7 @@ final class GamepadInput: @unchecked Sendable {
                                                      bindings: kbm, focused: HardwareInput.shared.baseFocused)
                         hidLive = nil
                         guard touchConnected else {
-                            winios_gamepad_set_state(Int32(i), nil)
+                            publish(Int32(i), nil)
                             if hid { winios_hidpad_set_state(nil) }
                             continue
                         }
@@ -615,7 +867,7 @@ final class GamepadInput: @unchecked Sendable {
                 // One controller, one API: player 1 is not also an XInput pad,
                 // as a DualSense on Windows is not (MADEIRA_HIDPAD_XINPUT=1 keeps both).
                 if !hidKeepsXInput {
-                    winios_gamepad_set_state(Int32(i), nil)
+                    publish(Int32(i), nil)
                     continue
                 }
             }
@@ -635,7 +887,7 @@ final class GamepadInput: @unchecked Sendable {
                 }
             }
             publishBattery(i, pad: pad)
-            winios_gamepad_set_state(Int32(i), &state)
+            publish(Int32(i), &state)
         }
     }
 
@@ -725,3 +977,69 @@ enum GamepadEventClaim {
         }
     }
 }
+
+// controllers-tab (Dec 17 2026): what Settings › Controllers reads and changes.
+// Everything here runs on `queue`, which owns the slots; results come back on main.
+// With env.MADEIRA_CONTROLLERS_TAB unset, nothing calls these and
+// applyPlayerLights is given false, so it does nothing.
+extension GamepadInput {
+    /// The controller in each XInput slot 0-3, delivered on main.
+    func slotControllers(_ done: @escaping @MainActor ([GCController?]) -> Void) {
+        queue.async { [self] in
+            let list = controllers
+            DispatchQueue.main.async { MainActor.assumeIsolated { done(list) } }
+        }
+    }
+
+    /// Swaps two slots (either may be empty): the game sees player a's pad as
+    /// player b and the other way round, from the next sample on. Lasts until
+    /// a pad disconnects (refreshControllers keeps the slots it finds).
+    @MainActor func swapSlots(_ a: Int, _ b: Int, done: @escaping @MainActor ([GCController?]) -> Void) {
+        let lightsOn = ControllersTab.playerLightsOn
+        queue.async { [self] in
+            guard a != b, controllers.indices.contains(a), controllers.indices.contains(b) else {
+                let list = controllers
+                DispatchQueue.main.async { MainActor.assumeIsolated { done(list) } }
+                return
+            }
+            controllers.swapAt(a, b); profiles.swapAt(a, b); joinedAt.swapAt(a, b)
+            for i in [a, b] {
+                // Each slot starts still on its new pad: no carried-over motors,
+                // presses or battery; sample() republishes what is held now.
+                winios_gamepad_set_vibration(Int32(i), 0, 0)
+                winios_gamepad_set_state(Int32(i), nil)
+                clearBattery(i)
+                batteryNextRead[i] = 0
+                madeira_pad_output_set_slot(Int32(i), controllers[i])
+            }
+            LogStore.shared.log("[controllers-tab] swapped slot=\(a) and slot=\(b)")
+            applyPlayerLights(lightsOn)
+            updateTimer()
+            sample()
+            let list = controllers
+            DispatchQueue.main.async { MainActor.assumeIsolated { done(list) } }
+        }
+    }
+
+    /// The Player lights toggle changed.
+    @MainActor func applyPlayerLightsNow() {
+        let on = ControllersTab.playerLightsOn
+        queue.async { [self] in applyPlayerLights(on, force: true) }
+    }
+
+    /// Queue-owned. Each pad shows its slot as its player number. Slot 0 is
+    /// left to PadOutput while the HID controller is on (the game's own
+    /// player LEDs go there). Off: only a forced call (the toggle) clears them.
+    fileprivate func applyPlayerLights(_ on: Bool, force: Bool = false) {
+        guard on || force else { return }
+        let wanted: [(GCController, GCControllerPlayerIndex)] = controllers.indices.compactMap { i in
+            guard let c = controllers[i], !(i == 0 && hidActive) else { return nil }
+            return (c, on ? GCControllerPlayerIndex(rawValue: i) ?? .indexUnset : .indexUnset)
+        }
+        guard !wanted.isEmpty else { return }
+        DispatchQueue.main.async {
+            for (c, index) in wanted where c.playerIndex != index { c.playerIndex = index }
+        }
+    }
+}
+

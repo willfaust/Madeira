@@ -1,0 +1,209 @@
+From 2975da5d415172f2476e398b37cc78eaf00499cb Mon Sep 17 00:00:00 2001
+From: camhawk <noreply@example.invalid>
+Date: Sun, 13 Dec 2026 16:09:17 -0700
+Subject: [PATCH 3/3] fex-smc-crosspage: port nxrlki FEX 0003 (cross-page SMC
+ store livelock + SIMD store fast path), MADEIRA_FEX_SMC_CROSSPAGE /
+ MADEIRA_FEX_SMC_SIMD_FASTPATH default off (rebased on 203)
+
+---
+ Source/Windows/ARM64EC/Module.cpp             | 15 +++
+ Source/Windows/Common/InvalidationTracker.cpp | 98 +++++++++++++++++++
+ Source/Windows/WOW64/Module.cpp               |  5 +
+ 3 files changed, 118 insertions(+)
+
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index c5df0d676..0a5e77cae 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -162,6 +162,7 @@ extern "C" uint32_t IosRetToJit;
+ extern "C" uintptr_t ios_fex_jit_pool_rx;
+ extern "C" uintptr_t ios_fex_jit_pool_end;
+ extern "C" bool madeira_fex_codebuf_lockfix;  // FEXCore Core.cpp, fex-codebuf-lockfix
++extern "C" bool madeira_fex_smc_crosspage;    // InvalidationTracker.cpp, fex-smc-crosspage
+ #endif // FEX_IOS_HOST
+ 
+ namespace Exception {
+@@ -1687,6 +1688,7 @@ static bool IosSmcSimdStoreDecline(const ARM64_NT_CONTEXT& Context, uint64_t Fau
+  * FEXCore's (Arm64.cpp: LDSTUNSCALED_MASK/STUR_INST, LDSTREGISTER_MASK/
+  * STR_INST, DMB); the build overlay refuses a changed handler. */
+ static bool IosSmcFastPath = true;
++static bool IosSmcSimdFastPath = false;  // fex-smc-crosspage part 2, MADEIRA_FEX_SMC_SIMD_FASTPATH=1
+ 
+ static bool IosSmcStoreFastPath(FEXCore::Core::InternalThreadState* Thread, ARM64_NT_CONTEXT& Context) {
+   if (!IosSmcFastPath) {
+@@ -1701,6 +1703,13 @@ static bool IosSmcStoreFastPath(FEXCore::Core::InternalThreadState* Thread, ARM6
+   if ((Instr & IosStrImmMask) == IosStrImmInst) {
+     return true;  // no handler family matches: it declines, Pc unchanged
+   }
++  // Plain SIMD stores (all have V=1, L=0; never atomic/exclusive): decline without entering HandleUnalignedAccess/BP lock.
++  // MADEIRA fex-smc-crosspage part 2 (nxrlki FEX 0003): only with MADEIRA_FEX_SMC_SIMD_FASTPATH=1.
++  if (IosSmcSimdFastPath && ((Instr & 0x3F40'0000u) == 0x3D00'0000u ||  // SIMD STR Bt/Ht/St/Dt/Qt, [Xn, #uimm12]
++      (Instr & 0x3F40'0C00u) == 0x3C00'0000u ||  // SIMD STUR Bt/Ht/St/Dt/Qt, [Xn, #simm9]
++      (Instr & 0x3E40'0000u) == 0x2C00'0000u)) {  // SIMD STNP/STP St/Dt/Qt
++    return true;
++  }
+   if ((Instr & IosSturMask) != IosSturInst && (Instr & IosStrRegMask) != IosStrRegInst) {
+     return false;  // an atomic or anything else: unchanged path
+   }
+@@ -2141,6 +2150,12 @@ NTSTATUS ProcessInit() {
+     const char* SmcFastOpt = getenv("MADEIRA_FEX_SMC_FASTPATH");
+     IosSmcFastPath = !(SmcFastOpt && strcmp(SmcFastOpt, "0") == 0);
+     LogMan::Msg::IFmt("FEX: smc-store-fastpath-v1 madeira-cmp enabled={}", IosSmcFastPath);
++    // MADEIRA fex-smc-crosspage (nxrlki FEX 0003 port), both parts default off.
++    const char* CrossOpt = getenv("MADEIRA_FEX_SMC_CROSSPAGE");
++    madeira_fex_smc_crosspage = CrossOpt && strcmp(CrossOpt, "1") == 0;
++    const char* SimdOpt = getenv("MADEIRA_FEX_SMC_SIMD_FASTPATH");
++    IosSmcSimdFastPath = SimdOpt && strcmp(SimdOpt, "1") == 0;
++    LogMan::Msg::IFmt("FEX: fex-smc-crosspage-v1 crosspage={} simd-fastpath={}", madeira_fex_smc_crosspage, IosSmcSimdFastPath);
+     /* madeira [smc-simd-decline] ml-erE389: MADEIRA_FEX_SMC_SIMD_DECLINE=0 sends SIMD stores to HandleUnalignedAccess again. */
+     const char* SmcSimdOpt = getenv("MADEIRA_FEX_SMC_SIMD_DECLINE");
+     IosSmcSimdDecline = !(SmcSimdOpt && strcmp(SmcSimdOpt, "0") == 0);
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index c67ec10e1..f736faf54 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -115,6 +115,9 @@ static bool ProtIsWritable(ULONG Prot) {
+ // FEX's own host arena and dual-mapped JIT RX pool never hold guest x86-64 code;
+ // skipping Wine memory notifications on them prevents recursive/AB-BA lock cycles.
+ extern "C" bool madeira_fex_codebuf_lockfix;  // FEXCore Core.cpp, fex-codebuf-lockfix
++// MADEIRA fex-smc-crosspage: set by the front ends at process init from MADEIRA_FEX_SMC_CROSSPAGE (default off).
++extern "C" bool madeira_fex_smc_crosspage;
++bool madeira_fex_smc_crosspage = false;
+ static bool IsFexInternalRange(uint64_t Address, uint64_t Size) {
+   if (!madeira_fex_codebuf_lockfix || !Address) {
+     return false;
+@@ -820,6 +823,100 @@ void InvalidationTracker::ReprotectRWXIntervals(uint64_t Address, uint64_t Size)
+ 
+ bool InvalidationTracker::HandleRWXAccessViolation(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPc, uint64_t FaultAddress,
+                                                    bool* HotPage) {
++#ifdef FEX_IOS_HOST
++  // MADEIRA fex-smc-crosspage (port of nxrlki FEX 0003 part 1, fork awaneku/Madeira fix/ci-media-jit-pool, MIT).
++  // Off unless MADEIRA_FEX_SMC_CROSSPAGE=1 (set in the front end); off = the old single-page path below.
++  if (madeira_fex_smc_crosspage) {
++  // MADEIRA: multi-byte / SIMD stores (STP/STNP Q = 32B, ST4 = 64B) near the end of a writable
++  // 4KB/16KB page can straddle into a write-trapped sibling page while reporting FAR in the lower
++  // page. Check both FaultAddress and the next 4KB page when a store of up to 64 bytes can cross.
++  static constexpr uint64_t MADEIRA_MAX_STORE_SPAN = 64;
++  uint64_t TrapPages[2] {};
++  unsigned NumTrapPages = 0;
++  {
++    std::shared_lock Lock(IntervalsLock);
++    if (RWXIntervals.Query(FaultAddress).Enclosed) {
++      TrapPages[NumTrapPages++] = FaultAddress & MADEIRA_TRAP_PAGE_MASK;
++    }
++    const uint64_t OffsetIn4K = FaultAddress & (FEXCore::Utils::FEX_PAGE_SIZE - 1);
++    if (OffsetIn4K + MADEIRA_MAX_STORE_SPAN > FEXCore::Utils::FEX_PAGE_SIZE &&
++        FaultAddress <= std::numeric_limits<uint64_t>::max() - FEXCore::Utils::FEX_PAGE_SIZE) {
++      const uint64_t Next4K = (FaultAddress & FEXCore::Utils::FEX_PAGE_MASK) + FEXCore::Utils::FEX_PAGE_SIZE;
++      if (RWXIntervals.Query(Next4K).Enclosed) {
++        const uint64_t NextTrap = Next4K & MADEIRA_TRAP_PAGE_MASK;
++        if (NumTrapPages == 0 || TrapPages[0] != NextTrap) {
++          TrapPages[NumTrapPages++] = NextTrap;
++        }
++      }
++    }
++  }
++
++  if (!NumTrapPages) {
++    return false;
++  }
++
++  auto UntrapHostPage = [&](uint64_t TrapPage) {
++    // MADEIRA 16K traps: every RWX 4 KB page of the host page, each with its own untrap protection.
++    for (uint64_t Page = TrapPage; Page < TrapPage + MADEIRA_TRAP_PAGE_SIZE; Page += FEXCore::Utils::FEX_PAGE_SIZE) {
++      ULONG PageUntrapProt = 0;
++      {
++        std::shared_lock Lock(IntervalsLock);
++        if (!RWXIntervals.Query(Page).Enclosed) {
++          continue;
++        }
++        PageUntrapProt = GetUntrapProt(Page);
++      }
++      ULONG TmpProt;
++      void* TmpAddress = reinterpret_cast<void*>(Page);
++      SIZE_T TmpSize = FEXCore::Utils::FEX_PAGE_SIZE;
++      NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddress, &TmpSize, PageUntrapProt, &TmpProt);
++    }
++  };
++
++  bool AllHot = true;
++  for (unsigned i = 0; i < NumTrapPages; ++i) {
++    const uint64_t TrapPage = TrapPages[i];
++    if (IsHotSMCPage(TrapPage)) {
++      // MADEIRA: blocks from a hot page check their own code, so a write there only needs the page
++      // writable again (a write the host cannot complete on its own still arrives here).
++      UntrapHostPage(TrapPage);
++      continue;
++    }
++
++    AllHot = false;
++    // MADEIRA: a page that turns hot here is invalidated below as usual, once: from then on nothing
++    // compiled from it relies on the write trap.
++    if (CountSMCWriteFault(TrapPage)) {
++      static std::atomic<uint32_t> HotLogCount {0};
++      if (HotLogCount.fetch_add(1, std::memory_order_relaxed) < 16) {
++        LogMan::Msg::EFmt("[smc-hot] page {:#x} took {} write faults within a second: no longer write-protected, its blocks "
++                          "validate their code per instruction (MADEIRA_SMC_HOT_PAGE=0 disables)",
++                          TrapPage, HotPageThreshold);
++      }
++    }
++    // IntervalsLock cannot be held during invalidation
++    {
++      const bool Locked = LockCodeInvalidationUnlessHeld("write-fault", TrapPage);
++
++      InvalidateIntervalInternalLocked(TrapPage, MADEIRA_TRAP_PAGE_SIZE);
++
++      // Invalidate, then unprotect the faulting page with the compilation lock held to ensure that any racing invalidations are not dropped.
++      UntrapHostPage(TrapPage);
++      if (Locked) {
++        CTX.GetCodeInvalidationMutex().unlock();
++      }
++    }
++  }
++
++  if (HotPage) {
++    *HotPage = AllHot;
++  }
++  if (!AllHot) {
++    DetectMonoBackpatcherBlock(Thread, HostPc);
++  }
++  return true;
++  }
++#endif
+   const auto [NeedsInvalidate, UntrapProt] = [&](uint64_t Address) -> std::pair<bool, ULONG> {
+     std::shared_lock Lock(IntervalsLock);
+     if (!RWXIntervals.Query(Address).Enclosed) {
+@@ -883,6 +980,7 @@ bool InvalidationTracker::HandleRWXAccessViolation(FEXCore::Core::InternalThread
+     return true;
+   }
+   return false;
++
+ }
+ 
+ bool InvalidationTracker::BeginUntrackedWriteLocked(uint64_t Address, uint64_t Size) {
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index 584ef7a58..37d4d77cf 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -82,6 +82,7 @@ using FEX::Windows::WOW64::CurrentTEB;
+  * distance used by every JIT code write. Set in BTCpuProcessInit before InitCore(), because the
+  * dispatcher's emit path reads it through the JIT class constructor. */
+ extern "C" bool madeira_fex_codebuf_lockfix;  // FEXCore Core.cpp, fex-codebuf-lockfix
++extern "C" bool madeira_fex_smc_crosspage;    // InvalidationTracker.cpp, fex-smc-crosspage
+ 
+ namespace FEXCore::DualMap {
+ int64_t WriteOffset = 0;
+@@ -1476,6 +1477,10 @@ void BTCpuProcessInit() {
+       const char* LockFixOpt = getenv("MADEIRA_FEX_CODEBUF_LOCKFIX");
+       madeira_fex_codebuf_lockfix = LockFixOpt && strcmp(LockFixOpt, "1") == 0;
+       LogMan::Msg::IFmt("FEX: fex-codebuf-lockfix-v1 enabled={}", madeira_fex_codebuf_lockfix);
++      // MADEIRA fex-smc-crosspage (nxrlki FEX 0003 port, part 1 only on WOW64): default off.
++      const char* CrossOpt = getenv("MADEIRA_FEX_SMC_CROSSPAGE");
++      madeira_fex_smc_crosspage = CrossOpt && strcmp(CrossOpt, "1") == 0;
++      LogMan::Msg::IFmt("FEX: fex-smc-crosspage-v1 crosspage={}", madeira_fex_smc_crosspage);
+     }
+     const char* rw_env = getenv("WINE_IOS_JIT_RW");
+     const char* rx_env = getenv("WINE_IOS_JIT_RX");
+-- 
+2.53.0
+

@@ -1,0 +1,113 @@
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index f5af59f3..869cf4fd 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1927,6 +1927,8 @@ static bool IosFreeBefore = false;
+ static bool IosEcTeardownCtx = false;
+ // fex-threadterm-clear-area (ported from BCD 0.1.1023 tools/patch-fex-ios-threadterm-clear-area.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in). env.MADEIRA_FEX_THREADTERM_CLEAR_AREA = 1 turns it on; unset or 0: off.
+ static bool IosThreadTermClearArea = false;
++// fex-flush-selfshared (ported from BCD 0.1.1023 tools/patch-fex-ios-flush-selfshared.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in). env.MADEIRA_FEX_FLUSH_SELFSHARED = 1 turns it on; unset or 0: off.
++static bool IosFlushSelfShared = false;
+ NTSTATUS ProcessInit() {
+   /* iOS-Madeira: DualMap::WriteOffset (RX→RW alias distance) is set below,
+    * after InitCRTProcess() populates the environment, and BEFORE InitCore().
+@@ -1967,6 +1969,10 @@ NTSTATUS ProcessInit() {
+       const char* E = getenv("MADEIRA_FEX_THREADTERM_CLEAR_AREA"); // madeira [fex-threadterm-clear-area]
+       IosThreadTermClearArea = E && E[0] == '1';
+     }
++    {
++      const char* E = getenv("MADEIRA_FEX_FLUSH_SELFSHARED"); // madeira [fex-flush-selfshared]
++      IosFlushSelfShared = E && E[0] == '1';
++    }
+     const char* StaleNoExec = getenv("MADEIRA_EC_STALE_NOEXEC"); // madeira [stale-noexec]
+     if (StaleNoExec && StaleNoExec[0] == '1') {
+       Exception::IosStaleNoExec = 1;
+@@ -3249,6 +3255,37 @@ static bool IosFlushUnderOwnLock() {
+   return true;
+ }
+ 
++// fex-flush-selfshared (credit above ProcessInit):
++// CompileCode / IOSFlushOneInstr call NtFlushInstructionCache on FEX's own JIT
++// pool while CompileBlock holds CodeInvalidationMutex SHARED. If a nested guest
++// fault/SEH cleared CPUArea->InSyscallCallback, Wine's NtFlushInstructionCache
++// re-enters BTCpu64FlushInstructionCache and takes CodeInvalidationMutex
++// EXCLUSIVELY on the same thread (guaranteed self-deadlock, w=00010001). Every
++// normal guest flush runs with TEB+0x16f0 == 0 and TEB+0x16d0 == 0.
++static bool IosFlushSelfHoldsCodeLock() {
++  if (!IosFlushSelfShared || !CTX) {
++    return false;
++  }
++  uint64_t Teb = 0;
++  __asm__ volatile("mov %0, x18" : "=r"(Teb));
++  const uint64_t Stamp = CTX->GetCodeInvalidationMutex().IosStampAddress();
++  auto SelfHeld = [Stamp](uint64_t T) {
++    if (!T) {
++      return false;
++    }
++    const bool SharedSelf = *reinterpret_cast<const uint32_t*>(T + 0x16f0) != 0 &&
++                            *reinterpret_cast<const uint64_t*>(T + 0x16f8) == Stamp;
++    const bool UnpubSelf = *reinterpret_cast<const uint64_t*>(T + 0x16d0) != 0;
++    return SharedSelf || UnpubSelf;
++  };
++#ifdef FEX_IOS_HOST
++  const uint64_t TebTsd = reinterpret_cast<uint64_t>(IOSLoadTEB());
++#else
++  const uint64_t TebTsd = 0;
++#endif
++  return SelfHeld(Teb) || (TebTsd != Teb && SelfHeld(TebTsd));
++}
++
+ void FlushInstructionCacheHeavy(const void* Address, SIZE_T Size) {
+   if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !GetCPUArea().ThreadState()) {
+     return;
+@@ -3257,6 +3294,16 @@ void FlushInstructionCacheHeavy(const void* Address, SIZE_T Size) {
+     return;
+   }
+ 
++  if (IosFlushSelfHoldsCodeLock()) {   // fex-flush-selfshared
++    static std::atomic<uint32_t> Skips {0};
++    const auto N = ++Skips;
++    if (N <= 16) {
++      LogMan::Msg::EFmt("[flush-selfshared] #{} addr={} size={:#x}: thread already holds CodeInvalidationMutex shared -- skipping self-deadlocking re-entry",
++                        N, Address, static_cast<uint64_t>(Size));
++    }
++    return;
++  }
++
+   std::scoped_lock Lock(ThreadCreationMutex);
+   InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
+ }
+@@ -3269,6 +3316,16 @@ void BTCpu64FlushInstructionCache(const void* Address, SIZE_T Size) {
+     return;
+   }
+ 
++  if (IosFlushSelfHoldsCodeLock()) {   // fex-flush-selfshared
++    static std::atomic<uint32_t> Skips {0};
++    const auto N = ++Skips;
++    if (N <= 16) {
++      LogMan::Msg::EFmt("[flush-selfshared] #{} addr={} size={:#x}: thread already holds CodeInvalidationMutex shared -- skipping self-deadlocking re-entry",
++                        N, Address, static_cast<uint64_t>(Size));
++    }
++    return;
++  }
++
+   std::scoped_lock Lock(ThreadCreationMutex);
+   InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
+ }
+@@ -3278,6 +3335,16 @@ void BTCpu64NotifyMemoryDirty(void* Address, SIZE_T Size) {
+     return;
+   }
+ 
++  if (IosFlushSelfHoldsCodeLock()) {   // fex-flush-selfshared
++    static std::atomic<uint32_t> Skips {0};
++    const auto N = ++Skips;
++    if (N <= 16) {
++      LogMan::Msg::EFmt("[flush-selfshared] #{} addr={} size={:#x}: thread already holds CodeInvalidationMutex shared -- skipping self-deadlocking re-entry",
++                        N, Address, static_cast<uint64_t>(Size));
++    }
++    return;
++  }
++
+   std::scoped_lock Lock(ThreadCreationMutex);
+   InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
+ }

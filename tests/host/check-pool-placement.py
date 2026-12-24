@@ -37,6 +37,7 @@ helpers = ''.join(function(sig) for sig in (
     'static int ios_pool_low_take(',
     'static int ios_pool_best_fit(',
     'static int ios_pool_keep_big(',
+    'static __thread int ios_pool_under_vmutex;',   # pool-grace-no-sleep-locked: + ios_pool_grace_steps
 ))
 allocator = function('static size_t ios_pool_alloc_range_ex(')
 tagged = function('static size_t ios_pool_alloc_range_tagged(')
@@ -71,6 +72,7 @@ struct ios_pool_free { size_t off, size; time_t freed_at; int advised; uint64_t 
 struct ios_pool_alloc { size_t off, size; void *peb; uint64_t tag; };
 static struct ios_pool_free ios_pool_freelist[IOS_POOL_FREE_MAX];
 static struct ios_pool_alloc ios_pool_ledger[IOS_POOL_LEDGER_MAX];
+static size_t ios_pool_full_lost;   /* ml-erE020 */
 static int ios_pool_free_count, ios_pool_ledger_count, ios_pool_last_alloc_reused;
 static __thread int ios_pool_last_same_image;
 static size_t jit_pool_offset, ios_jit_hole_off_eff, ios_jit_hole_end_eff;

@@ -1,0 +1,200 @@
+key	default	class	risk	on_value	reason	where_read	test_build
+dbgcore	OFF	fix	ON-safe	stub	stub dbgcore.dll in x64 sessions; MiniDumpWriteDump fails cleanly (DR. MATBEN)	app/Madeira/WineProcessBridge.m:1460	via env.MADEIRA_DBGCORE = stub (same switch, per game)
+env.MADEIRA_AUTO_FIX_BUTTON	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/GetHelpView.swift:511
+env.MADEIRA_AUTO_FIX_LEARN	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/GetHelpView.swift:735
+env.MADEIRA_AUTO_FIX_TWICE	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/AutoTune.swift:24
+env.MADEIRA_BADGE_AFTER_STOP	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/RunStatus.swift:40
+env.MADEIRA_COPY_SETTINGS_REAL	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/Library.swift:3953
+env.MADEIRA_DBGCORE	OFF	pairing		stub	same switch as dbgcore (cfg key wins); set dbgcore = stub instead	app/Madeira/WineProcessBridge.m:1461	ON=stub for steam:2907670 only (per game)
+env.MADEIRA_DELPHI_X87	ON				cfg value != "0": on unless 0 (catalog kind text, but a switch)	app/Madeira/Library.swift:979
+env.MADEIRA_DOCK_EAC_ENTRY	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/MadeiraApp.swift:32
+env.MADEIRA_EXTERNAL_LAUNCH_ASYNC	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/ExternalDrives.swift:156
+env.MADEIRA_FIND_STEAM_KEEP_NAME	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/Library.swift:3978
+env.MADEIRA_GET_HELP_FROZE_ROW	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/GetHelpView.swift:56
+env.MADEIRA_GET_HELP_REMOVE	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/GetHelpView.swift:53
+env.MADEIRA_GET_HELP_TIDY	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/GetHelpView.swift:456
+env.MADEIRA_INSTALL_CHECK	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/ContentView.swift:3005
+env.MADEIRA_JIT_POOL_AUTO_RECORD	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/LibraryBCD.swift:358
+env.MADEIRA_LIBRARY_SCROLL_SHADOW	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/NewLook.swift:1818
+env.MADEIRA_LIBRARY_SELECT	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/NewLook.swift:1591
+env.MADEIRA_MEM_SPLIT	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/LogTrail.swift:95
+env.MADEIRA_METAL_GATE_SKIP_SYSTEM	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/BackgroundRun.swift:108
+env.MADEIRA_QUIT_FORCE_EXIT	ON				cfg value != "0": on unless 0 (catalog kind text, but a switch)	app/Madeira/Library.swift:2424
+env.MADEIRA_REACHED_GAMEPLAY	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/SavesAndShortcuts.swift:231
+env.MADEIRA_REMOTE_RUN_STATUS	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/RemoteRunStatus.swift:25
+env.MADEIRA_SHARED_SETUP_SHOW_ALL	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/GameSetupShare.swift:250
+env.MADEIRA_SIGNING_WARNING	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/SigningRefresh.swift:504
+env.MADEIRA_STOPPED_OFFER_CHECKS	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/GetHelpView.swift:635
+env.MADEIRA_STOPPED_SMART	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/GetHelpView.swift:50
+env.MADEIRA_STORAGE_FILES_LINK	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/StorageManager.swift:39
+env.MADEIRA_STORAGE_TRASH_ROWS	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/StorageManager.swift:43
+env.MADEIRA_STORES_DESKTOP_BUTTON	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/NewLook.swift:2904
+env.MADEIRA_STRIP_LAUNCHER_NOCOPY	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/GameRecommendationsApply.swift:120
+env.MADEIRA_THIS_DEVICE_NAME	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/ExternalDrives.swift:489
+env.MADEIRA_UNITY_VDCFG	ON				cfg value != "0": on unless 0 (catalog kind text, but a switch)	app/Madeira/Library.swift:1007
+env.MADEIRA_VERSION_IN_SETTINGS	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/VersionLine.swift:17
+env.MADEIRA_PP_OFF	VALUE				list of fixes to turn OFF ("all" or names); never set in test builds	build/ntdll-unix/signal_arm64_ios.c:50 (+virtual_ios.c:136, audio_null_ios.c:48, message_ios.c:3458, fd_ios.c:3715, mmdevapi/client.c:1173)
+d3d12-dual-source-fix	ON				mad_cfg_int_pe(...,1)	madeira-d3d12/src/pe/madeira_d3d12.c:19194
+env.MADEIRA_D3D12_BARRIER_IN_PASS_LOG	ON				(n==1 && s[0]=='0') ? 0 : 1	madeira-d3d12/src/pe/madeira_d3d12.c:2608
+env.MADEIRA_D3D12_CHILD_DEVREF	ON				(n==1 && s[0]=='0') ? 0 : 1	madeira-d3d12/src/pe/madeira_d3d12.c:1648
+env.MADEIRA_D3D12_DEV_LEAK_ON_HANG	ON				(n==1 && s[0]=='0') ? 0 : 1	madeira-d3d12/src/pe/madeira_d3d12.c:12519
+env.MADEIRA_D3D12_DROP_LOG	ON				(n==1 && s[0]=='0') ? 0 : 1	madeira-d3d12/src/pe/madeira_d3d12.c:651
+env.MADEIRA_D3D12_INDIRECT_BOUNDS	ON				(n==1 && s[0]=='0') ? 0 : 1	madeira-d3d12/src/pe/madeira_d3d12.c:21067
+env.MADEIRA_D3D12_LAZY_FAIL_LOG	ON				(n==1 && s[0]=='0') ? 0 : 1	madeira-d3d12/src/pe/madeira_d3d12.c:6421
+env.MADEIRA_D3D12_MIP0_VIEW_NULL	ON				(n==1 && s[0]=='0') ? 0 : 1	madeira-d3d12/src/pe/madeira_d3d12.c:13931
+env.MADEIRA_D3D12_RENDER_PASS	ON				(n==1 && s[0]=='0') ? 0 : 1	madeira-d3d12/src/pe/madeira_d3d12.c:21299
+env.MADEIRA_D3D12_RS10_VOLATILE	ON				(n==1 && s[0]=='0') ? 0 : 1	madeira-d3d12/src/pe/madeira_d3d12.c:23938
+env.MADEIRA_D3D12_RS_HEAP_FLAGS	ON				(n==1 && s[0]=='0') ? 0 : 1	madeira-d3d12/src/pe/madeira_d3d12.c:16199
+env.MADEIRA_D3D12_RTV_FORMAT	ON				(n==1 && s[0]=='0') ? 0 : 1	madeira-d3d12/src/pe/madeira_d3d12.c:16959
+env.MADEIRA_D3D12_SAMPLER_CACHE_GROW	ON				(n==1 && s[0]=='0') ? 0 : 1	madeira-d3d12/src/pe/madeira_d3d12.c:17252
+env.MADEIRA_D3D12_SCISSOR_PASS_CLAMP	ON				(n==1 && s[0]=='0') ? 0 : 1	madeira-d3d12/src/pe/madeira_d3d12.c:8840
+pso-dual-src-fallback	ON				mad_cfg_int_pe(...,1)	madeira-d3d12/src/pe/madeira_d3d12.c:6437
+residency-noop	ON				mad_cfg_int_pe(...,1)	madeira-d3d12/src/pe/madeira_d3d12.c:21803
+env.DXMT_D11_TEX_TRACE	OFF	diag	ON-safe	1	logs first 400 D3D11 texture updates, then stops	dxmt/src/d3d11/d3d11_context_impl.cpp:1437	ON=1 for exe:t6sp.exe exe:t6mp.exe exe:t6zm.exe steam:202970 steam:202990 steam:212910 only (per game)
+env.MADEIRA_D9_SUBRECT_LAST_ROW	ON				on unless "0" (old behaviour)	dxmt/src/d3d9/d3d9_device.cpp:74
+env.MADEIRA_D9_TEXMEM_FULL	ON				on unless "0" (old behaviour)	dxmt/src/d3d9/d3d9_device.cpp:1900
+env.MADEIRA_DXGI_USAGE	ON				on unless "0" (old behaviour)	dxmt/src/d3d11/d3d11_resource.hpp:300
+env.MADEIRA_DXMT_BG_NONFATAL	ON				on unless "0" (old behaviour)	dxmt/src/dxmt/dxmt_command_queue.cpp:211
+env.MADEIRA_DXMT_CREATE_DRAIN	ON				on unless "0" (old behaviour)	dxmt/src/winemetal/unix/winemetal_unix.c:151
+env.MADEIRA_DXMT_ENQUEUE_SETEVENT	ON				on unless "0" (old behaviour)	dxmt/src/d3d11/d3d11_device.cpp:1526
+env.MADEIRA_DXMT_KEEP_CLEAR	ON				on unless "0" (old behaviour)	dxmt/src/dxmt/dxmt_context.cpp:1780
+env.MADEIRA_DXMT_LISTENER_SAFE	ON				on unless "0" (old behaviour)	dxmt/src/winemetal/unix/winemetal_unix.c:6194
+env.MADEIRA_DXMT_MAP_NULL_FAIL	ON				on unless "0" (old behaviour)	dxmt/src/d3d11/d3d11_context_imm.cpp:197
+env.MADEIRA_DXMT_PRESENT_PSO_CHECK	ON				on unless "0" (old behaviour)	dxmt/src/dxmt/dxmt_presenter.cpp:22
+env.MADEIRA_DXMT_SO_QUERY	ON				on unless "0" (old behaviour)	dxmt/src/d3d11/d3d11_device.cpp:1196
+env.MADEIRA_PSO_ARCHIVE_PROMPT	ON				on unless "0" (old behaviour)	dxmt/src/winemetal/unix/winemetal_unix.c:1531
+env.MADEIRA_UPLOAD_SKIP_LOG	ON				on unless "0" (old behaviour)	dxmt/src/winemetal/unix/winemetal_unix.c:1187
+env.MADEIRA_BOOT_THREAD_END	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/thread_ios.c:2268
+env.MADEIRA_EC_KEEP_JIT_REGS	OFF	fix	ON-risky	1	rewrites x13/x14/x23/x24/x28 on every EC context restore; unproven here	build/ntdll-unix/signal_arm64_ios.c:9380	ON=1 for exe:ForzaHorizon6.exe steam:2483190 only (per game)
+env.MADEIRA_FAULT_SAFE_READS	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/signal_arm64_ios.c:2823
+env.MADEIRA_HEAL_HOST_PAGE_PROT	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/signal_arm64_ios.c:16334
+env.MADEIRA_KCB_TABLE_FIX	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/signal_arm64_ios.c:11749
+env.MADEIRA_ODS_SAFE_READ	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/signal_arm64_ios.c:10221
+env.MADEIRA_SEGV_LOOP_ADDR	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/signal_arm64_ios.c:367
+env.MADEIRA_SPLIT_STORE_TRAP	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/signal_arm64_ios.c:2411
+env.MADEIRA_STP_SD_EMUL	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/signal_arm64_ios.c:929
+env.MADEIRA_THREAD_COUNT_PER_PROC	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/thread_ios.c:108
+env.MADEIRA_ALIAS_REPLACE_ORDER	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/virtual_ios.c:5839
+env.MADEIRA_BIG_MAP	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/StikJITHelper.swift:14
+env.MADEIRA_DONOR_UNZEROED_DROP	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/virtual_ios.c:26037
+env.MADEIRA_HEAL_ESCALATE_LOCK	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/virtual_ios.c:6687
+env.MADEIRA_IAT_SYNC_SLOT_CHECK	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/virtual_ios.c:6418
+env.MADEIRA_JIT_ALIAS_RELEASE	OFF	bypass		1	turns back on a release known to SIGBUS-loop Unity Mono games (0.2.183 off)	build/ntdll-unix/virtual_ios.c:6075	never: rule-15 bypass (re-enables a release that SIGBUS-loops Unity Mono games)
+env.MADEIRA_POOL_CHILD_RESERVE	VALUE				MB, default 8 (reserve already on)	build/ntdll-unix/virtual_ios.c:3137
+env.MADEIRA_POOL_FULL_KEEP	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/virtual_ios.c:621
+env.MADEIRA_POOL_GRACE_SKIP_LOCKED	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/virtual_ios.c:3175
+env.MADEIRA_POOL_IMG_TOP	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/virtual_ios.c:3934
+env.MADEIRA_RELOC_BOUNDS	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/virtual_ios.c:6167
+env.MADEIRA_RWX_FAIL_HONEST	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/virtual_ios.c:4083
+env.MADEIRA_STALE_IMAGE_GIVE_BACK	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/virtual_ios.c:17074
+env.MADEIRA_WOW_PLACEHOLDER_KEEP	OFF	fix	ON-risky	1	keeps a 32-bit window under band pressure; tuned for Steam Big Picture only	build/ntdll-unix/virtual_ios.c:16891	off: rule 3 (the Steam Big Picture list sets it itself)
+oversize-pool-real-mb	VALUE				MB, default 1024	build/ntdll-unix/virtual_ios.c:28800
+oversize-reserve-min-mb	VALUE				MB threshold, 0 = 33 GB rule; 1024-65536	build/ntdll-unix/virtual_ios.c:28785
+oversize-reserve-top	OFF	fix	ON-risky	1	moves every oversize reserve to top of address space; changes memory layout	build/ntdll-unix/virtual_ios.c:35965	off: plain madeira.cfg key read in C at image load, before the app can set anything; moves every oversize reserve (memory layout). Needs a C-side test default (madeira_cfg.h) if wanted
+env.MADEIRA_CLOUD_PATTERN_FIX	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/SteamCloud.swift:488
+env.MADEIRA_DOCK_CLIENT_RESEED	OFF	pref		1	only shows a "Repair Steam client" button in Dock view	app/Madeira/MadeiraDockView.swift:226	off: preference (only shows a Repair Steam client button); the maintainer may turn it on
+env.MADEIRA_DOCK_OFFLINE_CELLULAR_WAIT	ON				SteamSignIn.flag default true: on unless 0	app/Madeira/MadeiraDock.swift:609
+env.MADEIRA_DUAL_NETWORK_LOG	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/SwiftSteam/Content/DualNetworkDownload.swift:32
+env.MADEIRA_FREE_GAME_SHEET	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/SteamGames.swift:517
+env.MADEIRA_ONBOARDING_TRANSLATE	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/Onboarding.swift:323
+env.MADEIRA_STEAM_LAYOUT_IMPORT	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/SteamLayoutImport.swift:12
+env.MADEIRA_CHILD_FAIL_EXIT	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/process_ios.c:979
+env.MADEIRA_LOADER_FATAL_EXIT	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/loader_ios.c:169
+env.MADEIRA_LOG_LONG_LINES	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/server_ios.c:74
+env.MADEIRA_RESPAWN_BUSYBOX	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/process_ios.c:832
+env.MADEIRA_SLOT_REUSE	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/server_ios.c:5557
+env.MADEIRA_STUCK_OWN_LOOP	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/server_ios.c:8089
+env.MADEIRA_STUCK_SLOTS_BIG	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/server_ios.c:4149
+env.MADEIRA_TS_CODE_BYTES	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/server_ios.c:1267
+env.MADEIRA_XP_PE_SAFE	ON				!(e && e[0]=='0'): on unless 0	build/ntdll-unix/server_ios.c:2110
+env.MADEIRA_HTTP_LOG	ON				!(e && e[0]=='0'): on unless 0	wine/dlls/winhttp/request.c:2948
+env.MADEIRA_MINIDUMP_GATE	ON				!(e && e[0]=='0'): on unless 0	wine/dlls/dbghelp/minidump.c:1025
+env.MADEIRA_NDR_PROBE	OFF	diag	ON-safe	1	noisy: up to 90 false "BAD" lines/process; turned off for that, skip	wine/dlls/rpcrt4/ndr_stubless.c:490	off: noisy, up to 90 false "BAD" lines per process (turned off for that before)
+env.MADEIRA_GETCTX_SAFE_WINDOW	ON				!(e && e[0]=='0'): on unless 0	build/wineserver/mach_ios.c:956
+env.MADEIRA_SRV_QUEUES_ALL	ON				!(e && e[0]=='0'): on unless 0	build/wineserver/queue_ios.c:4373
+env.MADEIRA_ATOMIC_BYTE	ON				!(e && e[0]=='0'): on unless 0	FEX/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp:1547
+env.MADEIRA_EC_MONO_TEB_TSD	ON				1 or unset = TSD slot; "0" = old x18 read	FEX/Source/Windows/ARM64EC/Module.cpp:2028
+env.MADEIRA_EC_SMC_BLOCK	OFF	fix	ON-risky	1	per-block SMC CRC misses code rewriting itself inside a block	FEX/Source/Windows/ARM64EC/Module.cpp:2015	ON=1 for exe:ForzaHorizon6.exe steam:2483190 only (per game)
+env.MADEIRA_EC_TERM_KEEP	ON				on unless 0 (also off when MADEIRA_REAL_SUSPEND=1)	FEX/Source/Windows/ARM64EC/Module.cpp:3964
+env.MADEIRA_EC_VMETA_LOAD_FENCE	OFF	fix	ON-safe	1	load fence before volatile-metadata TSO loads; small slowdown only	FEX/Source/Windows/ARM64EC/Module.cpp:2018	ON=1 for exe:cs2.exe steam:730 only (per game)
+env.MADEIRA_FEX_CALLRET_LOG_ONCE	ON				!(e && e[0]=='0'): on unless 0	FEX/Source/Windows/Common/CallRetStack.h:224
+env.MADEIRA_FEX_DECODE_PAST_CALL	OFF	bypass		1	=1 restores old decode-past-calls behaviour	FEX/FEXCore/Source/Interface/Core/IosMultiblock.h:21	never: bypass (=1 restores the old decode behaviour)
+env.MADEIRA_FEX_L1_NULL_GUARD	ON				!(e && e[0]=='0'): on unless 0	FEX/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp:46
+env.MADEIRA_FEX_SMC_SIMD_DECLINE	ON				!(e && e[0]=='0'): on unless 0	FEX/Source/Windows/ARM64EC/Module.cpp:2211
+env.MADEIRA_FEX_SPLIT_ATOMIC	ON				!(e && e[0]=='0'): on unless 0	FEX/FEXCore/Source/Interface/Core/JIT/JITClass.h:259
+env.MADEIRA_FEX_TF_SYSCALL_L1	ON				!(e && e[0]=='0'): on unless 0	FEX/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp:57
+env.MADEIRA_WOW_DR_HOST_ADDR	ON				!(e && e[0]=='0'): on unless 0	FEX/Source/Windows/WOW64/Module.cpp:583
+env.MADEIRA_WOW_HOT_SMC_CHECK	ON				!(e && e[0]=='0'): on unless 0	FEX/Source/Windows/WOW64/Module.cpp:1496
+env.MADEIRA_WOW_JIT_INVAL	OFF	fix	ON-risky	1	changes 32-bit code invalidation; "default off for first test"	FEX/Source/Windows/WOW64/Module.cpp:1535	off: rule 3 (risky, no named game: engine review item)
+env.MADEIRA_RELOC_IMAGEBASE	ON				on unless value "0"	wine/dlls/ntdll/loader.c:2896
+env.MADEIRA_NEEDLE_SCAN	OFF	diag	ON-safe	1	log only; rereads first 16 MB+ exe once (BO3 check), slower start	wine/dlls/ntdll/unix/file.c:7572	ON=1 for exe:BlackOps3.exe steam:311210 only (per game)
+env.MADEIRA_GAME_PAGE_FIX	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/Library.swift:7564
+env.MADEIRA_STOPPED_FIX	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/GetHelpView.swift:511
+env.MADEIRA_LOW_MEM_PILL	ON				SteamSignIn.flag default true: on unless 0	app/Madeira/FPSOverlay.swift:504
+env.MADEIRA_EA_ANTICHEAT_WARNING	ON				SteamSignIn.flag default true: on unless 0	app/Madeira/EAGames.swift:34
+env.MADEIRA_EA_STEAM_LINKED	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/EALibrary.swift:130
+env.MADEIRA_EA_VERIFY_EXISTING	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/SwiftEA/EADownloader.swift:300
+env.MADEIRA_EA_STEAM_SOURCE	OFF	fix	ON-risky	1	Steam-bought EA games launch with STEAM source; no gain on NFS Heat	app/Madeira/EALibrary.swift:506	ON=1 for steam:1222680 only (per game)
+env.MADEIRA_EAC_LINUX_SUGGEST	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/Library.swift:474
+env.MADEIRA_REC_ROCKET_LEAGUE	ON				SteamSignIn.flag default true: on unless 0	app/Madeira/GameRecommendations.swift:1165
+env.MADEIRA_STEAM_PIN_CLIENT	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/ContentView.swift:3327
+env.MADEIRA_JIT_HELP	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/JITSetup.swift:823
+env.MADEIRA_GAMEJOLT	ON				SteamSignIn.flag default true: on unless 0	app/Madeira/GameJoltLibrary.swift:31
+env.MADEIRA_GRAPHICS_PRESETS	ON				cfg value != "0": on unless 0 (catalog kind text, but a switch)	app/Madeira/GraphicsPresets.swift:18
+env.MADEIRA_GAME_ONLY_PROBES	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/LibraryBCD.swift:467
+env.MADEIRA_JIT_POOL_AUTO_LAUNCHER	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/LibraryBCD.swift:350
+env.MADEIRA_ALLOW_ARM64_ENTRIES	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/Library.swift:1901
+env.MADEIRA_DOCK_GAME_ALIVE_GRACE	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/Library.swift:2231
+env.MADEIRA_DOCK_INSTALL_DIR_SAMEFILE	ON				!(e && e[0]=='0'): on unless 0	build/dock-patches/0009-launch-accept-same-folder-install-dir.patch:15
+env.MADEIRA_EMULATE_MRS	OFF	fix	OFF-everywhere	1	batch 3 (202): opt-in since 202; Project Zomboid native Java only	build/ntdll-unix/signal_arm64_ios.c ios_emulate_mrs	OFF in every build; the game's own config (env.MADEIRA_EMULATE_MRS = 1)
+env.MADEIRA_GEN_STORE	ON				!(e && e[0]=='0'): on unless 0	FEX/Source/Windows/ARM64EC/Module.cpp:1738 (+signal_arm64_ios.c:6681)
+env.MADEIRA_CS2_VOLATILE_STRIP	ON				on unless "0"; only acts on cs2.exe	wine/dlls/ntdll/signal_arm64ec.c:3006
+env.MADEIRA_FAULT_ADDR_LOG	OFF	diag	ON-safe	1	log only, capped 200 lines/process	build/ntdll-unix/signal_arm64_ios.c:10341	OFF in every build since 202 (no test-default row); Project Zomboid's own config (= 1)
+env.MADEIRA_APC_KEEP_INPROC	OFF	fix	ON-risky	1	Explorer desktop start hung with kept APCs; kept opt-in	wine/server/thread.c:1832	OFF in every build since 202 (no test-default row); EA installer's own config (= 1)
+env.MADEIRA_FFS_WALK_TRACE	OFF	diag	ON-safe	1	log only on read AVs; capped 2048 scans/process	wine/dlls/ntdll/loader.c:6040	ON=1 for exe:Overwatch.exe exe:Overwatch_loader.exe steam:2357570 only (per game)
+env.MADEIRA_X64_API_BODIES	OFF	fix	OFF-everywhere	1	patches VirtualProtect thunk in every x64 game; broke 194 at 3 s as a default	wine/dlls/ntdll/x64_api_bodies.c	OFF in every build, never a global or test default; Overwatch 2's own config only
+env.MADEIRA_GUEST_REGMEM	OFF	diag	ON-safe	1	log only, first 2 faults in a PE image, reads only (rev 2)	build/ntdll-unix/signal_arm64_ios.c ios_guest_regmem	ON=1 for exe:re9.exe steam:3764200 only (per game)
+env.MADEIRA_FEX_EXEC_TRACK	OFF	fix	ON-risky	1	resumes execute AVs instead of raising; unproven, alters anti-tamper flow	FEX/Source/Windows/ARM64EC/Module.cpp:1380 (+Frontend.cpp:37)	ON=1 for exe:BlackOps3.exe steam:311210 only (per game)
+env.FEX_DISKCACHE	OFF	fix	ON-risky	1	translated code kept on storage (aot-diskcache rev 4); a new engine or program version starts a fresh file	FEX/FEXCore/Source/Interface/Core/DiskCache.h:245 (FEX config DiskCache, default false)	ON=1 for exe:re9.exe steam:3764200 only (per game)
+env.MADEIRA_D3D12_NEW_OPTIONS	OFF	fix	ON-safe	1	features 48/49/53 return S_OK "not supported" like Windows instead of E_INVALIDARG	madeira-d3d12/src/pe/madeira_d3d12.c:12427	ON=1 for exe:re9.exe steam:3764200 only (per game)
+env.MADEIRA_INT2D_LOG	OFF	diag	ON-safe	1	batch 3 (202): opt-in since 202; log only	wine/dlls/ntdll/signal_arm64ec.c ios_i2d_log	ON=1 for exe:BlackOps3.exe steam:311210 only (per game)
+env.MADEIRA_KK_SHAPE_PROBE	OFF	diag	ON-safe	1	log only, one KosmicKrisp compile summary every 10 s	build/mesa-ios/patches/kosmickrisp-ios-0034-shape-probe.patch:60	OFF in every build since 202 (no test-default row); Detroit's own config (= 1)
+env.MADEIRA_VULKAN_AARCH64	ON				!(e && e[0]=='0'): on unless 0	app/Madeira/WineProcessBridge.m:1648
+env.MADEIRA_RAW_ABS_DELTA	OFF	fix	ON-risky	1	Batman hack; camera jumps on each tap in mouse-look games; needs TRACKPAD_CLICK_SYNC	app/Madeira/ContentView.swift:771	off: Batman-only input hack; camera jumps on every tap in mouse-look games; belongs in Batman's recommended list. the maintainer to decide
+env.MADEIRA_GNUTLS_NO_CHACHA20	OFF	fix	ON-safe	1	drops ChaCha20 from TLS offer, servers pick AES-GCM like Windows	wine/dlls/secur32/schannel_gnutls.c:446	OFF in every build since 202 (no test-default row); GTA V Enhanced's own config (= 1)
+env.MADEIRA_POINTER_PREMOVE	ON				cfg value != "0": on unless 0 (catalog kind text, but a switch)	app/Madeira/ContentView.swift:500
+env.MADEIRA_QUEUE_KEEP_UPS	ON				!(e && e[0]=='0'): on unless 0	app/Madeira/Winios/Winios.m:939
+env.MADEIRA_FEX_REPNE_BSF	ON				!(e && e[0]=='0'): on unless 0	FEX/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp:4017
+env.MADEIRA_FEX_PARTIAL_SIZE	ON				!(e && e[0]=='0'): on unless 0	FEX/FEXCore/Source/Interface/Core/Frontend.cpp:1150
+env.MADEIRA_EXTERNAL_STAT_VALIDATE	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/ExternalDrives.swift:128
+d3d11-package	VALUE				per-game imported DXVK package name	app/Madeira/WineProcessBridge.m:1690
+d3d12-package	VALUE				per-game imported vkd3d-proton package name	app/Madeira/WineProcessBridge.m:1667
+env.MADEIRA_WCP_IMPORT	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/WCPProfile.swift:28
+env.MADEIRA_GL_TRAP_MISSING	OFF	diag	ON-safe	1	log only; one line per refused wglGetProcAddress, can be chatty in GL games	wine/dlls/opengl32/wgl.c:2342	OFF in every build since 202 (no test-default row); DOOM 2016's own config (= 1)
+pool-addr-probe	OFF	diag	ON-risky	1	test-only JIT/debugger probe before detach; meant for one launch (1 or 2)	app/Madeira/StikJITHelper.swift:1919	off: one-launch JIT/debugger test probe (plain madeira.cfg key)
+pool-b-hold	ON				madeira_cfg_bool(...,1); off only in global madeira.cfg	app/Madeira/JITAllocator.c:1159
+pool-pair-below	OFF	pairing	ON-risky	1	needs pool-split; changes JIT pool layout, unproven on device	app/Madeira/StikJITHelper.swift:630	off: pairing, needs pool-split; plain madeira.cfg key read at image load (no env path yet)
+env.MADEIRA_CEF_REAP_BIG	OFF	fix	OFF-everywhere	1	batch 3 (202): opt-in since 202; State of Decay 2 only	build/ntdll-unix/virtual_ios.c ios_cef_reap_big_on	OFF in every build; the game's own config (env.MADEIRA_CEF_REAP_BIG = 1)
+env.MADEIRA_SC2_TRUSTED_HOLD	OFF	fix	OFF-everywhere	1	GTA V Enhanced only	build/ntdll-unix/virtual_ios.c ios_sc2_trusted_boot_hold	OFF in every build; the game's own config (env.MADEIRA_SC2_TRUSTED_HOLD = 1)
+env.MADEIRA_CEF_REAP_GRACE_MS	VALUE				ms, default 2000	build/ntdll-unix/virtual_ios.c:17337
+env.MADEIRA_IMAGE_PATCH_TRACE	OFF	diag	ON-safe	3	image-patch-wide v1+v2 trace (steps 81, 85); log only, 160 lines	build/ntdll-unix/virtual_ios.c ios_trace_image_patch	ON=3 for exe:RobloxStudioBeta.exe only (per game)
+env.MADEIRA_KK_METAL_ARCHIVE	OFF	fix	ON-risky	1	KosmicKrisp keeps Apple's compiled shaders between runs (Detroit opt-in); kk-bg-compile needs it	build/mesa-ios/patches/kosmickrisp-ios-0009-metal-archive.patch	ON=1 for exe:DetroitBecomeHuman.exe steam:1222140 only (per game)
+env.FEX_DISKCACHEMAXFILESIZE	VALUE	pairing		536870912	aot-diskcache: 512 MB cap	FEX config	ON=536870912 for exe:re9.exe steam:3764200 only (per game)
+gl-backend wmgl	?	pc			PC adds its catalog key to TEST_DEFAULTS in gen-config-catalog.py		per-game choice (gl-backend = wmgl), not a flag
+env.MADEIRA_TLS_ALERT_TRACE	OFF	diag	OFF-everywhere	1	log only, a line per TLS alert record (no payload)	wine/dlls/ntdll/unix/socket.c ios_sock_tl	OFF in every build since 202; a game's own config
+env.MADEIRA_WATCH	OFF	fix	ON-safe	1	safe		ON=1 every game (log only / inert)
+env.MADEIRA_LOG_OUTBOX	OFF	fix	ON-safe	1	safe		ON=1 every game (log only / inert)
+env.MADEIRA_ILLEGAL_OWNER	OFF	diag	ON-safe	1	safe		ON=1 for exe:RobloxStudioBeta.exe only (per game)
+env.MADEIRA_GL_PICKER	ON				MadeiraConfig.flag fallback true: on unless 0 (UI only: OpenGL picker in Settings)	app/Madeira/Library.swift:5034	
+env.MADEIRA_GETCTX_NULL	ON				PE env read: on unless 0	wine/dlls/ntdll/signal_arm64ec.c:2667	
+env.MADEIRA_VA_OCCUPANT_TRACE	OFF	diag	ON-safe	1	safe		ON=1 for exe:BeamNG.drive.x64.exe steam:284160 only (per game)
+env.MADEIRA_KK_BG_COMPILE	OFF	fix	ON-risky	1	risky: compiles pipelines on background threads; needs MADEIRA_KK_METAL_ARCHIVE		ON=1 for exe:DetroitBecomeHuman.exe steam:1222140 only (per game)
+env.MADEIRA_VK_GPU_CARD	OFF	fix	ON-risky	1	risky: the game is told it runs on another graphics card		ON=1 for exe:DetroitBecomeHuman.exe steam:1222140 only (per game)
+env.MADEIRA_EC_NATIVE_NOWRITE	OFF	fix	ON-risky	1	risky: refuses execute+write on native ARM64EC pages, so x64 hook libraries fail to hook		OFF in every build since 202 (no test-default row); Hades II's own config (= 1)
+env.MADEIRA_IMAGE_TAIL_PAGE	OFF	fix	ON-safe	1	safe		OFF in every build since 202 (no test-default row); A.A.U. Black Site's own config (= 1)
+env.MADEIRA_WINSXS_X64_COMCTL	OFF	fix	ON-safe	1	batch 3 (202): 1 also seeds the 64-bit Common-Controls 6.0 entry in a native ARM64 (Steam) session; no line = x64 targets only, as 184	app/Madeira/WineProcessBridge.m madeira_seed_winsxs_arm64_comctl	ON=1 for exe:re9.exe steam:3764200 exe:hoi4.exe steam:394360 only (per game)
+env.MADEIRA_UCRT_ATTACH_ORDER	OFF	fix	ON-risky	1	batch 3 (202) step 96: hides ucrtbase LDR_PROCESS_ATTACHED during the program import walk (mimalloc-redirect)	wine/dlls/ntdll/loader.c madeira_ucrt_attach_order_hide	ON=1 for exe:RobloxStudioBeta.exe only (per game)
+env.MADEIRA_SC2_ARENA_TOP_MB	OFF	fix	ON-risky	8192	batch 3 (202) step 116: FEX arena = top N MB of layout 2, rest to the game	build/ntdll-unix/virtual_ios.c ios_sc2_arena_top_bytes	ON=8192 for exe:BeamNG.drive.x64.exe steam:284160 only (per game)
+env.MADEIRA_BAND_CENSUS	OFF	diag	ON-safe	1	log only (band census), beside step 116	build/ntdll-unix/virtual_ios.c ios_band_census	ON=1 for exe:BeamNG.drive.x64.exe steam:284160 only (per game)
+env.MADEIRA_WNDPROC_TRACE	OFF	diag	ON-safe	1	batch 3 (202) step 108: log only, first 600 get_winproc results per process	build/win32u-unix/class_ios.c ios_wndproc_trace	ON=1 for exe:BlackOps3.exe steam:311210 only (per game)
+env.MADEIRA_DRAW_COST_TRACE	OFF	diag	ON-safe	1	log only; off by default, one cached bool per hook	dxmt/src/dxmt/dxmt_draw_cost.hpp (build/dxmt-patches/0001)	ON=1 for steam:3607440 only (per game)

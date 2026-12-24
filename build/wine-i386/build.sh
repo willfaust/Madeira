@@ -154,7 +154,7 @@ EOF
     if [ ! -f build-pe-i386/build.ninja ]; then
         SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" \
         meson setup --cross-file "$X" --native-file build-osx.txt --buildtype release \
-            -Dwine_build_path="$B" -Dwine_builtin_dll=true build-pe-i386
+            -Dwine_build_path="$B" -Dwine_builtin_dll=true -Dbuild_macos_bridge=false build-pe-i386
     fi
     SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" meson compile -C build-pe-i386
     for m in d3d11/d3d11.dll dxgi/dxgi.dll d3d10/d3d10core.dll winemetal/winemetal.dll; do
@@ -165,7 +165,31 @@ EOF
     "$STRIP" -o "$DEST/d3d9.dll" build-pe-i386/src/d3d9shim/d3d9shim.dll
     "$STRIP" -o "$DEST/d3d9shim.dll" build-pe-i386/src/d3d9shim/d3d9shim.dll
     "$STRIP" -o "$DEST/d3d9-emulated.dll" build-pe-i386/src/d3d9/d3d9.dll
+    # ml-erE152: the shipped d3d9-emulated.dll is stripped, so a crash offset
+    # (d3d9-emulated.dll+0x...) could only be read by hand-disassembly. Keep the
+    # unstripped DLL and a sorted symbol list beside the build, NOT in the app
+    # farm/IPA. Addresses in the list are ImageBase + RVA (ImageBase is line 1).
+    SYM="$B/symbols"
+    mkdir -p "$SYM"
+    cp build-pe-i386/src/d3d9/d3d9.dll "$SYM/d3d9-emulated.unstripped.dll"
+    if { "$OBJDUMP" -p "$SYM/d3d9-emulated.unstripped.dll" | sed -n '/^ImageBase/p' &&
+         "$TC/llvm-nm" -n "$SYM/d3d9-emulated.unstripped.dll"; } > "$SYM/d3d9-emulated.sym.txt"; then
+        echo "== ml-erE152 kept $SYM/d3d9-emulated.unstripped.dll and d3d9-emulated.sym.txt (store with the nightly, not in the IPA) =="
+    else
+        echo "WARNING: ml-erE152 could not write $SYM/d3d9-emulated.sym.txt (the unstripped DLL is still kept)" >&2
+    fi
     echo "== installed DXMT i386 d3d11/dxgi/d3d10core/winemetal and d3d9 (shim + emulated) =="
+fi
+
+# --------------------------------------------- Direct3D 8 and DirectDraw routes
+# From BCD (thebcd69/bcd-games, round 602), ported 2026-12-22: crosire's d3d8to9 and FunkyFr3sh's cnc-ddraw
+# (third-party/), built for i686 and installed as d3d8to9.dll and cnc-ddraw.dll NEXT TO Wine's d3d8.dll and
+# ddraw.dll, which stay the default. A game gets them only with env.MADEIRA_D3D8 = d3d9 / env.MADEIRA_DDRAW = cnc
+# (WineProcessBridge.m, madeira_link_wow_routes). A failure leaves the farm as it was (the scripts warn and exit 1).
+# MADEIRA_WOW_ROUTES=0 skips both.
+if [ $# -eq 0 ] && [ "${MADEIRA_WOW_ROUTES:-1}" != 0 ]; then
+    MINGW="$TC" SHIP_DIR="$DEST" "$R/build/wine-i386/build-d3d8to9.sh" || true
+    MINGW="$TC" SHIP_DIR="$DEST" "$R/build/wine-i386/build-cnc-ddraw.sh" || true
 fi
 
 # ----------------------------------------------------------- import closure

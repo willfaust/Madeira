@@ -1,0 +1,37 @@
+From: Madeira <madeira@localhost>
+Subject: [PATCH] kk: tell the app how long the GPU worked on each commit (gpu-meter-vk)
+
+KosmicKrisp commits to a Metal 4 queue, which neither winemetal's GPU meter nor the app's wrapped
+-[MTLCommandBuffer commit] sees, so the overlay's GPU field and the session summary read n/a for its games.
+The commit feedback already carries the GPU start and end times; pass them to the app's madeira_vk_gpu_interval
+(Winios/MetalBackgroundGate.m, weak here). Off: env.MADEIRA_GPU_METER_VK = 0 in the app.
+---
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -42,9 +42,26 @@
+    util_dynarray_append(&queue->free_cmd_buffers, &cmd->vk);
+ }
+ 
++/* Madeira (gpu-meter-vk): how long the GPU worked on each commit, for the
++ * app's GPU load figure (overlay, session summary). Looked up in the app like
++ * madeira_vk_frame_presented (wsi_common_metal_layer.m) and weak: without it
++ * nothing is reported. The app drops it unless someone reads the figure. */
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#if TARGET_OS_IPHONE
++#define KK_MADEIRA_GPU_INTERVAL 1
++extern void madeira_vk_gpu_interval(double start, double end)
++   __attribute__((weak_import));
++#endif
++#endif
++
+ static void
+ check_device_lost(struct kk_device *dev, struct mtl_feedback_data *data)
+ {
++#ifdef KK_MADEIRA_GPU_INTERVAL
++   if (madeira_vk_gpu_interval)
++      madeira_vk_gpu_interval(data->gpu_start, data->gpu_end);
++#endif
+    static unsigned traced;
+    if (traced < 40 || data->error != MTL_COMMAND_QUEUE_ERROR_NONE) {
+       traced++;

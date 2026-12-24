@@ -1,0 +1,37 @@
+diff --git a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+index b55bb297..32cca0ec 100644
+--- a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
++++ b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+@@ -420,6 +420,7 @@ static uint64_t IosAtomicWritableAlias(uint64_t Addr, uint64_t Size = 16) {
+    * forwarded because they are WINE-prefixed). Read once. */
+   static uint64_t RxBase = 0;
+   static uint64_t RxSize = 0;
++  static uint64_t HoleOff[2] = {0, 0}, HoleEnd[2] = {0, 0};   // pool-pair-below: WINE_IOS_JIT_HOLE / HOLE2 "<off>:<end>" (hex pool offsets)
+   static bool Probed = false;
+   if (!Probed) {
+     Probed = true;
+@@ -427,9 +428,23 @@ static uint64_t IosAtomicWritableAlias(uint64_t Addr, uint64_t Size = 16) {
+     const char* SzEnv = getenv("WINE_IOS_JIT_SIZE");
+     RxBase = RxEnv ? strtoull(RxEnv, nullptr, 16) : 0;
+     RxSize = SzEnv ? strtoull(SzEnv, nullptr, 16) : 0;
++    const char* HoleNames[2] = {"WINE_IOS_JIT_HOLE", "WINE_IOS_JIT_HOLE2"};
++    for (int h = 0; h < 2; ++h) {
++      const char* Env = getenv(HoleNames[h]);
++      char* Colon = nullptr;
++      if (Env) {
++        HoleOff[h] = strtoull(Env, &Colon, 16);
++        HoleEnd[h] = (Colon && *Colon == ':') ? strtoull(Colon + 1, nullptr, 16) : 0;
++        if (HoleEnd[h] <= HoleOff[h]) { HoleOff[h] = HoleEnd[h] = 0; }
++      }
++    }
+   }
++  /* pool-pair-below: with the exe window inside the pool's hole an address in [RxBase, RxBase + RxSize) may be a
++   * plain image address, not pool memory: the hole part is not the pool. */
++  const uint64_t PoolOff = Addr - RxBase;
++  const bool InHole = RxBase && Addr >= RxBase && ((PoolOff - HoleOff[0] < HoleEnd[0] - HoleOff[0]) || (PoolOff - HoleOff[1] < HoleEnd[1] - HoleOff[1]));
+   /* ml656: not the fixed pool -> try the anonymous alias table before giving up. */
+-  if (!RxBase || !RxSize || Addr < RxBase || Addr >= RxBase + RxSize) {
++  if (!RxBase || !RxSize || Addr < RxBase || Addr >= RxBase + RxSize || InHole) {
+     const uint64_t Rw = IosMonoResolveRW(Addr, Size ? Size : 16);
+     if (Rw) {
+       static unsigned n;

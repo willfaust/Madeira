@@ -1,0 +1,509 @@
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+index 253e575..44313eb 100644
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -163,6 +163,11 @@ public:
+       case D3D11_MAP_READ_WRITE:
+         return E_INVALIDARG;
+       case D3D11_MAP_WRITE_DISCARD: {
++        if (unlikely(DrawCostTraceOn())) {   /* aau-draw-cost-trace */
++          const bool cb = bind_flag & D3D11_BIND_CONSTANT_BUFFER;
++          (cb ? g_draw_cost.cb_map_discard : g_draw_cost.buf_map_discard).fetch_add(1, std::memory_order_relaxed);
++          (cb ? g_draw_cost.cb_map_bytes : g_draw_cost.buf_map_bytes).fetch_add(buffer_length, std::memory_order_relaxed);
++        }
+         if (bind_flag & D3D11_BIND_VERTEX_BUFFER) {
+           state_.InputAssembler.VertexBuffers.set_dirty();
+         }
+@@ -183,6 +188,11 @@ public:
+         break;
+       }
+       case D3D11_MAP_WRITE_NO_OVERWRITE: {
++        if (unlikely(DrawCostTraceOn())) {   /* aau-draw-cost-trace */
++          const bool cb = bind_flag & D3D11_BIND_CONSTANT_BUFFER;
++          (cb ? g_draw_cost.cb_map_nooverwrite : g_draw_cost.buf_map_nooverwrite).fetch_add(1, std::memory_order_relaxed);
++          (cb ? g_draw_cost.cb_map_bytes : g_draw_cost.buf_map_bytes).fetch_add(buffer_length, std::memory_order_relaxed);
++        }
+         pMappedResource->pData = dynamic->immediateMappedMemory();
+         pMappedResource->RowPitch = buffer_length;
+         pMappedResource->DepthPitch = buffer_length;
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 7a02dbe..1c69f42 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -39,6 +39,7 @@
+ #include "d3d11_query.hpp"
+ #include "dxmt_buffer.hpp"
+ #include "dxmt_context.hpp"
++#include "dxmt_draw_cost.hpp"   /* aau-draw-cost-trace */
+ #include "dxmt_format.hpp"
+ #include "dxmt_ring_bump_allocator.hpp"
+ #include "dxmt_staging.hpp"
+@@ -1428,6 +1429,18 @@ public:
+       ID3D11Resource *pDstResource, UINT DstSubresource, const D3D11_BOX *pDstBox, const void *pSrcData,
+       UINT SrcRowPitch, UINT SrcDepthPitch, UINT CopyFlags
+   ) override {
++    if (unlikely(DrawCostTraceOn()) && pDstResource) {   /* aau-draw-cost-trace */
++      D3D11_RESOURCE_DIMENSION dc_dim;
++      pDstResource->GetType(&dc_dim);
++      if (dc_dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
++        D3D11_BUFFER_DESC dc_desc;
++        static_cast<ID3D11Buffer *>(pDstResource)->GetDesc(&dc_desc);
++        const uint64_t dc_bytes = pDstBox ? uint64_t(pDstBox->right - pDstBox->left) : uint64_t(dc_desc.ByteWidth);
++        const bool cb = dc_desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER;
++        (cb ? g_draw_cost.cb_update : g_draw_cost.buf_update).fetch_add(1, std::memory_order_relaxed);
++        (cb ? g_draw_cost.cb_update_bytes : g_draw_cost.buf_update_bytes).fetch_add(dc_bytes, std::memory_order_relaxed);
++      }
++    }
+     BCCensusRecordOp(BCCensusFormatOf(pDstResource), 0);  /* ml653 */
+     BCStreamReport();  /* ml744 */
+     /* Madeira diagnostic (log only, off by default): DXMT_D11_TEX_TRACE=1. First 400 texture
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index b1150ed..7ba8bf6 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -34,9 +34,349 @@
+ #include "util_madeira_switch.hpp"
+ #include <algorithm>
+ #include <atomic>
++#include <chrono>    /* aau-draw-cost-trace */
++#include <cstdio>    /* aau-draw-cost-trace */
++#include "dxmt_draw_cost.hpp"   /* aau-draw-cost-trace */
+ 
+ namespace dxmt {
+ 
++/* fix: aau-draw-cost-trace (trace, log only; off unless MADEIRA_DRAW_COST_TRACE=1).
++ * See dxmt_draw_cost.hpp. Everything below runs on the encode thread only:
++ * the frame census is taken from the encoder lists flushCommands is about to
++ * hand to Metal (after DXMT's own encoder merging), so it counts exactly what
++ * Metal is asked to do. One pair of [draw-cost] lines per 64 frames. */
++namespace {
++
++enum DcK : unsigned {
++  DcRender, DcRenderEmpty, DcCompute, DcBlit, DcClear, DcResolve, DcOtherEnc, DcFlush,
++  DcDraw, DcDrawIndexed, DcDrawIndirect, DcDrawMesh, DcDrawGS, DcDrawTS,
++  DcPSO, DcDSSO, DcRaster, DcBufBind, DcBufOffset, DcTexBind, DcSampler, DcSetBytes, DcUseRes,
++  DcBarrier, DcFenceWait, DcFenceUpdate, DcViewScissor, DcBlendStencil, DcOtherCmd,
++  DcCDispatch, DcCPSO, DcCBuf, DcCTex, DcCBarrier, DcCUseRes, DcBlitCmd,
++  DcArgbufBytes, DcCBTable, DcSRVTable,
++  DcCount
++};
++
++struct DcPass {
++  uint32_t draws, pso, binds, use_res, barriers;
++  uint32_t width, height;
++  uint8_t rts, color_load, color_store;
++  bool depth;
++};
++
++constexpr unsigned kDcTop = 5;
++constexpr uint64_t kDcWindow = 64;
++
++struct DcFrame {
++  uint64_t v[DcCount] = {};
++  DcPass top[kDcTop] = {};
++  unsigned ntop = 0;
++};
++
++struct DcState {
++  uint64_t frame = ~0ull;
++  DcFrame cur;
++  DcFrame sum;
++  DcFrame worst;
++  uint64_t frames = 0;
++  double prepare_ms = 0, flush_ms = 0;
++  uint64_t cmdbufs = 0, syncs = 0, merged = 0;
++  std::chrono::steady_clock::time_point window_start{};
++};
++
++DcState g_dc;
++
++void
++DcAddPass(DcFrame &f, const DcPass &p) {
++  unsigned at = f.ntop;
++  while (at > 0 && f.top[at - 1].draws < p.draws)
++    at--;
++  if (at >= kDcTop)
++    return;
++  unsigned last = f.ntop < kDcTop ? f.ntop : kDcTop - 1;
++  for (unsigned i = last; i > at; i--)
++    f.top[i] = f.top[i - 1];
++  f.top[at] = p;
++  if (f.ntop < kDcTop)
++    f.ntop++;
++}
++
++void
++DcCountRender(DcFrame &f, RenderEncoderData *data) {
++  DcPass p = {};
++  for (auto *c = (wmtcmd_base *)data->cmd_head.next.get(); c; c = (wmtcmd_base *)c->next.get()) {
++    switch ((WMTRenderCommandType)c->type) {
++    case WMTRenderCommandNop:
++      break;
++    case WMTRenderCommandDraw:
++      f.v[DcDraw]++, p.draws++;
++      break;
++    case WMTRenderCommandDrawIndexed:
++      f.v[DcDraw]++, f.v[DcDrawIndexed]++, p.draws++;
++      break;
++    case WMTRenderCommandDrawIndirect:
++    case WMTRenderCommandDrawIndexedIndirect:
++      f.v[DcDraw]++, f.v[DcDrawIndirect]++, p.draws++;
++      break;
++    case WMTRenderCommandDrawMeshThreadgroups:
++    case WMTRenderCommandDrawMeshThreadgroupsIndirect:
++      f.v[DcDraw]++, f.v[DcDrawMesh]++, p.draws++;
++      break;
++    case WMTRenderCommandDXMTGeometryDraw:
++    case WMTRenderCommandDXMTGeometryDrawIndexed:
++    case WMTRenderCommandDXMTGeometryDrawIndirect:
++    case WMTRenderCommandDXMTGeometryDrawIndexedIndirect:
++      f.v[DcDraw]++, f.v[DcDrawGS]++, p.draws++;
++      break;
++    case WMTRenderCommandDXMTTessellationMeshDraw:
++    case WMTRenderCommandDXMTTessellationMeshDrawIndexed:
++    case WMTRenderCommandDXMTTessellationMeshDrawIndirect:
++    case WMTRenderCommandDXMTTessellationMeshDrawIndexedIndirect:
++      f.v[DcDraw]++, f.v[DcDrawTS]++, p.draws++;
++      break;
++    case WMTRenderCommandSetPSO:
++      f.v[DcPSO]++, p.pso++;
++      break;
++    case WMTRenderCommandSetDSSO:
++    case WMTRenderCommandSetDepthStencilState:
++      f.v[DcDSSO]++;
++      break;
++    case WMTRenderCommandSetRasterizerState:
++      f.v[DcRaster]++;
++      break;
++    case WMTRenderCommandSetVertexBuffer:
++    case WMTRenderCommandSetFragmentBuffer:
++    case WMTRenderCommandSetMeshBuffer:
++    case WMTRenderCommandSetObjectBuffer:
++      f.v[DcBufBind]++, p.binds++;
++      break;
++    case WMTRenderCommandSetVertexBufferOffset:
++    case WMTRenderCommandSetFragmentBufferOffset:
++    case WMTRenderCommandSetMeshBufferOffset:
++    case WMTRenderCommandSetObjectBufferOffset:
++      f.v[DcBufOffset]++, p.binds++;
++      break;
++    case WMTRenderCommandSetFragmentTexture:
++    case WMTRenderCommandSetVertexTexture:
++      f.v[DcTexBind]++, p.binds++;
++      break;
++    case WMTRenderCommandSetFragmentSamplerState:
++    case WMTRenderCommandSetVertexSamplerState:
++      f.v[DcSampler]++;
++      break;
++    case WMTRenderCommandSetFragmentBytes:
++      f.v[DcSetBytes]++;
++      break;
++    case WMTRenderCommandUseResource:
++      f.v[DcUseRes]++, p.use_res++;
++      break;
++    case WMTRenderCommandMemoryBarrier:
++      f.v[DcBarrier]++, p.barriers++;
++      break;
++    case WMTRenderCommandWaitForFence:
++      f.v[DcFenceWait]++;
++      break;
++    case WMTRenderCommandUpdateFence:
++      f.v[DcFenceUpdate]++;
++      break;
++    case WMTRenderCommandSetViewports:
++    case WMTRenderCommandSetScissorRects:
++    case WMTRenderCommandSetViewport:
++    case WMTRenderCommandSetScissorRect:
++      f.v[DcViewScissor]++;
++      break;
++    case WMTRenderCommandSetBlendFactorAndStencilRef:
++    case WMTRenderCommandSetBlendFactor:
++    case WMTRenderCommandSetStencilRef:
++      f.v[DcBlendStencil]++;
++      break;
++    default:
++      f.v[DcOtherCmd]++;
++      break;
++    }
++  }
++  f.v[DcRender]++;
++  if (!p.draws)
++    f.v[DcRenderEmpty]++;
++  p.width = data->render_target_width;
++  p.height = data->render_target_height;
++  p.rts = data->render_target_count;
++  p.depth = data->depth.attachment ? true : false;
++  p.color_load = data->colors[0].attachment ? (uint8_t)data->colors[0].load_action : 0xff;
++  p.color_store = data->colors[0].attachment ? (uint8_t)data->colors[0].store_action : 0xff;
++  DcAddPass(f, p);
++}
++
++void
++DcCountCompute(DcFrame &f, ComputeEncoderData *data) {
++  f.v[DcCompute]++;
++  for (auto *c = (wmtcmd_base *)data->cmd_head.next.get(); c; c = (wmtcmd_base *)c->next.get()) {
++    switch ((WMTComputeCommandType)c->type) {
++    case WMTComputeCommandDispatch:
++    case WMTComputeCommandDispatchIndirect:
++    case WMTComputeCommandDispatchThreads:
++      f.v[DcCDispatch]++;
++      break;
++    case WMTComputeCommandSetPSO:
++      f.v[DcCPSO]++;
++      break;
++    case WMTComputeCommandSetBuffer:
++    case WMTComputeCommandSetBufferOffset:
++    case WMTComputeCommandSetBytes:
++      f.v[DcCBuf]++;
++      break;
++    case WMTComputeCommandSetTexture:
++      f.v[DcCTex]++;
++      break;
++    case WMTComputeCommandMemoryBarrier:
++      f.v[DcCBarrier]++;
++      break;
++    case WMTComputeCommandUseResource:
++      f.v[DcCUseRes]++;
++      break;
++    default:
++      break;
++    }
++  }
++}
++
++void
++DcCountBlit(DcFrame &f, BlitEncoderData *data) {
++  f.v[DcBlit]++;
++  for (auto *c = (wmtcmd_base *)data->cmd_head.next.get(); c; c = (wmtcmd_base *)c->next.get())
++    if (c->type != WMTBlitCommandNop)
++      f.v[DcBlitCmd]++;
++}
++
++void
++DcCountEncoder(DcFrame &f, EncoderData *e) {
++  switch (e->type) {
++  case EncoderType::Null:
++    break;
++  case EncoderType::Render:
++    DcCountRender(f, static_cast<RenderEncoderData *>(e));
++    break;
++  case EncoderType::Compute:
++    DcCountCompute(f, static_cast<ComputeEncoderData *>(e));
++    break;
++  case EncoderType::Blit:
++    DcCountBlit(f, static_cast<BlitEncoderData *>(e));
++    break;
++  case EncoderType::Clear:
++    f.v[DcClear]++;
++    break;
++  case EncoderType::Resolve:
++    f.v[DcResolve]++;
++    break;
++  default:
++    f.v[DcOtherEnc]++;
++    break;
++  }
++}
++
++void
++DcPrint(DcState &s) {
++  const double n = double(s.frames);
++  const uint64_t *v = s.sum.v;
++  auto pf = [&](unsigned k) { return double(v[k]) / n; };
++  const double draws = double(v[DcDraw]);
++  auto pd = [&](unsigned k) { return draws > 0 ? double(v[k]) / draws : 0.0; };
++  const double wall_ms =
++      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s.window_start).count();
++  const double real_passes = double(v[DcRender] - v[DcRenderEmpty]);
++  char line[2048];
++  snprintf(
++      line, sizeof(line),
++      "[draw-cost] rev=draw-cost-1 %.0f frames in %.0f ms (%.1f fps) | passes/frame: render %.1f (no draws %.1f), "
++      "compute %.1f, blit %.1f, clear %.1f, resolve %.1f, other %.1f; flushes %.1f | draws/frame %.0f (indexed %.0f, "
++      "indirect %.0f, mesh %.0f, GS %.0f, tess %.0f; worst frame %llu), draws per drawing pass %.1f | Metal cmds/frame: "
++      "PSO %.0f, depth-stencil %.0f, raster %.0f, buffer binds %.0f, buffer offset binds %.0f, texture binds %.0f, "
++      "samplers %.0f, setBytes %.0f, useResource %.0f, barriers %.1f, fence wait %.1f update %.1f, viewport+scissor %.0f, "
++      "blend/stencil ref %.0f, other %.0f | per draw: PSO %.2f, binds %.2f, useResource %.2f, barriers %.3f | "
++      "compute/frame: dispatch %.1f, PSO %.1f, buffers %.1f, textures %.1f, barriers %.1f, useResource %.1f | "
++      "blit cmds/frame %.1f | argument buffers %.0f KB/frame, CB tables encoded %.0f/frame, SRV tables encoded %.0f/frame | "
++      "game uploads/frame: CB Map discard %.0f, no-overwrite %.0f, %.0f KB; other dynamic Map discard %.0f, "
++      "no-overwrite %.0f, %.0f KB; UpdateSubresource CB %.0f (%.0f KB), other buffers %.0f (%.0f KB) | "
++      "encode thread ms/frame: prepare %.2f, flush %.2f; cmdbufs/frame %.2f, syncs/frame %.2f, passes merged/frame %.1f",
++      n, wall_ms, wall_ms > 0 ? n * 1000.0 / wall_ms : 0.0, pf(DcRender), pf(DcRenderEmpty), pf(DcCompute), pf(DcBlit),
++      pf(DcClear), pf(DcResolve), pf(DcOtherEnc), pf(DcFlush), pf(DcDraw), pf(DcDrawIndexed), pf(DcDrawIndirect),
++      pf(DcDrawMesh), pf(DcDrawGS), pf(DcDrawTS), (unsigned long long)s.worst.v[DcDraw],
++      real_passes > 0 ? draws / real_passes : 0.0, pf(DcPSO), pf(DcDSSO), pf(DcRaster), pf(DcBufBind), pf(DcBufOffset),
++      pf(DcTexBind), pf(DcSampler), pf(DcSetBytes), pf(DcUseRes), pf(DcBarrier), pf(DcFenceWait), pf(DcFenceUpdate),
++      pf(DcViewScissor), pf(DcBlendStencil), pf(DcOtherCmd), pd(DcPSO),
++      pd(DcBufBind) + pd(DcBufOffset) + pd(DcTexBind), pd(DcUseRes), pd(DcBarrier), pf(DcCDispatch), pf(DcCPSO),
++      pf(DcCBuf), pf(DcCTex), pf(DcCBarrier), pf(DcCUseRes), pf(DcBlitCmd), pf(DcArgbufBytes) / 1024.0, pf(DcCBTable),
++      pf(DcSRVTable), double(g_draw_cost.cb_map_discard.exchange(0)) / n,
++      double(g_draw_cost.cb_map_nooverwrite.exchange(0)) / n, double(g_draw_cost.cb_map_bytes.exchange(0)) / n / 1024.0,
++      double(g_draw_cost.buf_map_discard.exchange(0)) / n, double(g_draw_cost.buf_map_nooverwrite.exchange(0)) / n,
++      double(g_draw_cost.buf_map_bytes.exchange(0)) / n / 1024.0, double(g_draw_cost.cb_update.exchange(0)) / n,
++      double(g_draw_cost.cb_update_bytes.exchange(0)) / n / 1024.0, double(g_draw_cost.buf_update.exchange(0)) / n,
++      double(g_draw_cost.buf_update_bytes.exchange(0)) / n / 1024.0, s.prepare_ms / n, s.flush_ms / n,
++      double(s.cmdbufs) / n, double(s.syncs) / n, double(s.merged) / n
++  );
++  ERR(line);
++
++  /* The busiest render passes of the frame with the most draws in this window.
++   * load/store are Metal's: load 0 dontcare 1 load 2 clear, store 0 dontcare
++   * 1 store (2+ resolve variants); 255 = no colour target 0. */
++  int at = snprintf(
++      line, sizeof(line), "[draw-cost] top passes of the worst frame (%llu draws, %llu render passes):",
++      (unsigned long long)s.worst.v[DcDraw], (unsigned long long)s.worst.v[DcRender]
++  );
++  for (unsigned i = 0; i < s.worst.ntop && at > 0 && at < (int)sizeof(line); i++) {
++    const DcPass &p = s.worst.top[i];
++    at += snprintf(
++        line + at, sizeof(line) - at, " %u) %u draws, %u PSO, %u binds, %u useResource, %u barriers, %ux%u, %u RT%s, c0 load %u store %u;",
++        i + 1, p.draws, p.pso, p.binds, p.use_res, p.barriers, p.width, p.height, (unsigned)p.rts,
++        p.depth ? " +depth" : "", (unsigned)p.color_load, (unsigned)p.color_store
++    );
++  }
++  ERR(line);
++}
++
++void
++DcEndFrame(DcState &s, CommandQueue &queue) {
++  if (s.frame == ~0ull)
++    return;
++  const FrameStatistics &st = queue.statistics.at(s.frame);
++  s.prepare_ms += std::chrono::duration<double, std::milli>(st.encode_prepare_interval).count();
++  s.flush_ms += std::chrono::duration<double, std::milli>(st.encode_flush_interval).count();
++  s.cmdbufs += st.command_buffer_count;
++  s.syncs += st.sync_count;
++  s.merged += st.render_pass_optimized + st.clear_pass_optimized + st.resolve_pass_optimized;
++  for (unsigned k = 0; k < DcCount; k++)
++    s.sum.v[k] += s.cur.v[k];
++  if (!s.frames || s.cur.v[DcDraw] > s.worst.v[DcDraw])
++    s.worst = s.cur;
++  s.frames++;
++  s.cur = DcFrame{};
++  if (s.frames >= kDcWindow) {
++    DcPrint(s);
++    s.sum = DcFrame{};
++    s.worst = DcFrame{};
++    s.frames = 0;
++    s.prepare_ms = s.flush_ms = 0;
++    s.cmdbufs = s.syncs = s.merged = 0;
++    s.window_start = std::chrono::steady_clock::now();
++  }
++}
++
++DcFrame &
++DcCur(uint64_t frame_id, CommandQueue &queue) {
++  if (frame_id != g_dc.frame) {
++    if (g_dc.frame == ~0ull) {
++      g_dc.window_start = std::chrono::steady_clock::now();
++      ERR("[draw-cost] rev=draw-cost-1 on (MADEIRA_DRAW_COST_TRACE=1): two [draw-cost] lines per ", kDcWindow,
++          " frames; env.MADEIRA_DRAW_COST_TRACE = 0 turns it off");
++    }
++    DcEndFrame(g_dc, queue);
++    g_dc.frame = frame_id;
++  }
++  return g_dc.cur;
++}
++
++} // namespace
++
+ ArgumentEncodingContext::ArgumentEncodingContext(CommandQueue &queue, WMT::Device device, InternalCommandLibrary &lib) :
+     device_(device),
+     queue_(queue),
+@@ -266,6 +606,8 @@ ArgumentEncodingContext::encodeConstantBuffers(const MTL_SHADER_REFLECTION *refl
+ #else
+ ArgumentEncodingContext::encodeConstantBuffers(const MTL_SHADER_REFLECTION *reflection, const MTL_SM50_SHADER_ARGUMENT * constant_buffers, uint64_t offset) {
+ #endif
++  if (unlikely(DrawCostTraceOn()))   /* aau-draw-cost-trace */
++    DcCur(frame_id_, queue_).v[DcCBTable]++;
+   uint64_t *encoded_buffer = getMappedArgumentBuffer<uint64_t, stage == PipelineStage::Compute>(offset);
+ 
+   for (unsigned i = 0; i < reflection->NumConstantBuffers; i++) {
+@@ -388,6 +730,8 @@ void
+ ArgumentEncodingContext::encodeShaderResources(
+     const MTL_SHADER_REFLECTION *reflection, const MTL_SM50_SHADER_ARGUMENT *arguments, uint64_t offset
+ ) {
++  if (unlikely(DrawCostTraceOn()))   /* aau-draw-cost-trace */
++    DcCur(frame_id_, queue_).v[DcSRVTable]++;
+   auto BindingCount = reflection->NumArguments;
+   uint64_t *encoded_buffer = getMappedArgumentBuffer<uint64_t, stage == PipelineStage::Compute>(offset);
+ 
+@@ -870,6 +1214,8 @@ ArgumentEncodingContext::startRenderPass(
+   encoder_current = encoder_info;
+ 
+   currentFrameStatistics().render_pass_count++;
++  if (unlikely(DrawCostTraceOn()))   /* aau-draw-cost-trace */
++    DcCur(frame_id_, queue_).v[DcArgbufBytes] += encoder_argbuf_size;
+ 
+   vro_state_.beginEncoder();
+ 
+@@ -899,6 +1245,8 @@ ArgumentEncodingContext::startComputePass(uint64_t encoder_argbuf_size) {
+   encoder_current = encoder_info;
+ 
+   currentFrameStatistics().compute_pass_count++;
++  if (unlikely(DrawCostTraceOn()))   /* aau-draw-cost-trace */
++    DcCur(frame_id_, queue_).v[DcArgbufBytes] += encoder_argbuf_size;
+ 
+   return encoder_info;
+ }
+@@ -1134,6 +1482,13 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+     }
+   }
+ 
++  if (unlikely(DrawCostTraceOn())) {   /* aau-draw-cost-trace: census after encoder merging */
++    DcFrame &f = DcCur(frame_id_, queue_);
++    f.v[DcFlush]++;
++    for (unsigned k = 0; k < encoder_count; k++)
++      DcCountEncoder(f, encoders[k]);
++  }
++
+   QueryReadbacks readbacks{};
+ 
+   if (auto count = vro_state_.reset()) {
+diff --git a/src/dxmt/dxmt_draw_cost.hpp b/src/dxmt/dxmt_draw_cost.hpp
+new file mode 100644
+index 0000000..1f7de80
+--- /dev/null
++++ b/src/dxmt/dxmt_draw_cost.hpp
+@@ -0,0 +1,40 @@
++#pragma once
++
++/* fix: aau-draw-cost-trace (kind: trace, log only)
++ *
++ * [draw-cost] per-frame command census. Written for A.A.U. Black Site
++ * (Unity 2022.3 HDRP, D3D11): tree scenes run 2,300-2,900 draws per frame at
++ * about 30 us of GPU per draw on an iPad M4, at any resolution, so the cost is
++ * per draw, not per pixel. This trace counts what each frame hands to Metal
++ * (passes, PSO changes, binds, barriers, draws per pass) and what the game
++ * uploads (dynamic constant-buffer Maps, buffer UpdateSubresource) so a log
++ * reader can see where the per-draw work goes.
++ *
++ * OFF unless env MADEIRA_DRAW_COST_TRACE=1 (set only in that game's own
++ * config). Off, every hook is one predictable branch on a cached bool and
++ * nothing is counted or printed. Changes no rendering state either way.
++ */
++
++#include <atomic>
++#include <cstdint>
++#include "util_env.hpp"
++
++namespace dxmt {
++
++inline bool
++DrawCostTraceOn() {
++  static const bool on = env::getEnvVar("MADEIRA_DRAW_COST_TRACE") == "1";
++  return on;
++}
++
++/* Bumped on the game thread (immediate context); taken by the encode thread
++ * when it prints a [draw-cost] line. */
++struct DrawCostGameCounters {
++  std::atomic<uint64_t> cb_map_discard{0}, cb_map_nooverwrite{0}, cb_map_bytes{0};
++  std::atomic<uint64_t> buf_map_discard{0}, buf_map_nooverwrite{0}, buf_map_bytes{0};
++  std::atomic<uint64_t> cb_update{0}, cb_update_bytes{0}, buf_update{0}, buf_update_bytes{0};
++};
++
++inline DrawCostGameCounters g_draw_cost;
++
++} // namespace dxmt

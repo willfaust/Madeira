@@ -46,7 +46,7 @@ cases = {
     'rust': ('build/rppairing-ios/src/lib.rs', {'rppairing', 'ipa'}),
     'shaders': ('tools/build/build-shader-headers.sh', {'i386', 'dxmt', 'ipa'}),
     'converter': ('madeira-d3d12/src/unix/madeira_ir_unix.mm', {'dxmt', 'ipa'}),
-    'crypto-source': ('build/gnutls-ios/src/gnutls-3.8.9.tar.xz', {'gnutls', 'ipa'}),
+    'crypto-source': ('build/gnutls-ios/src/gnutls-3.8.13.tar.xz', {'gnutls', 'ipa'}),
     'font-wrapper': ('tools/build/build-freetype-ios.sh', {'freetype', 'ipa'}),
     'rust-lock': ('build/rppairing-ios/Cargo.lock', {'rppairing', 'ipa'}),
     'rust-notices': ('build/rppairing-ios/notices.py', {'rppairing', 'ipa'}),
@@ -54,6 +54,7 @@ cases = {
     'cargo-config': ('.cargo/config.toml', {'rppairing', 'ipa'}),
     'rust-toolchain': ('rust-toolchain.toml', {'rppairing', 'ipa'}),
     'fex-inner-recipe': ('build/fex-ios/build.sh', {'fex', 'ipa'}),
+    'fex-patches': ('build/fex-patches/0001-windows-ios-smc-traps-per-16k-host-page.patch', {'fex', 'ipa'}),
     'docs': ('BUILDING.md', {'ipa'}),
     'workflow': ('.github/workflows/build.yml', {'ipa'}),
 }

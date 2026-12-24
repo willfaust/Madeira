@@ -18,6 +18,12 @@ a thread without a desktop gets nothing) and checks:
     request per call;
   - MADEIRA_CHILD_DESKTOP=0 and a not-yet-initialised session keep the old
     behaviour.
+The registration is the real register_builtin / register_desktop_class(_child)
+from class_ios.c over a model of create_class, with the atoms the session
+cached in the shared builtin_classes[]: register_desktop_class() alone then
+registers nothing in a child (the bug child-desktop-class fixes), so a child
+gets the window only when MADEIRA_CHILD_DESKTOP_CLASS says so (1, or unset for
+an Unreal *-Shipping.exe or a listed game).
 Needs python3 and a C compiler (AddressSanitizer/UBSan when available).
 """
 from pathlib import Path
@@ -42,6 +48,8 @@ init_user = function(cls, 'static void init_user(void)')
 assert init_user.index('winstation_init();') < init_user.index('register_desktop_class();') \
     < init_user.index('ios_win32u_session_peb'), 'the session PEB must be published last'
 
+reg = function(cls, 'static void register_builtin( enum ntuser_client_procs proc )') \
+    + function(cls, 'void register_desktop_class(void)') + function(cls, 'void register_desktop_class_child(void)')
 gdw = function(win, 'HWND get_desktop_window(void)')
 # Drop the upstream explorer block (#if 0 ... #endif): it is compiled out anyway.
 gdw = re.sub(r'#if 0  /\* upstream explorer.exe launch path.*?#endif  /\* upstream explorer.exe launch path \*/\n',
@@ -58,28 +66,62 @@ code = r'''
 typedef int BOOL; typedef unsigned int UINT, DWORD; typedef void *HDESK, *HWND;
 #define TRUE 1
 #define FALSE 0
+#define STATUS_INVALID_HANDLE 0xc0000008
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define UlongToHandle(x) ((void *)(unsigned long)(x))
 #define HandleToULong(h) ((DWORD)(unsigned long)(h))
 #define ERR_(ch) err_print
 static void err_print( const char *fmt, ... )
 { va_list ap; va_start( ap, fmt ); vfprintf( stderr, fmt, ap ); va_end( ap ); }
-struct ntuser_thread_info { UINT top_window, msg_window; };
+struct user_thread_info { HWND top_window, msg_window; };
+#define wine_server_ptr_handle(x) UlongToHandle(x)
 struct teb { struct { void *UniqueProcess; } ClientId; void *Peb; };
+typedef unsigned short WCHAR, USHORT, ATOM;
+typedef struct { USHORT Length, MaximumLength; WCHAR *Buffer; } UNICODE_STRING;
+typedef struct { struct { UNICODE_STRING ImagePathName; } *ProcessParameters; } PEB;
 
 /* ---- the world: two "processes" sharing one desktop object ---- */
 static struct teb cur_teb; static DWORD cur_tid;
-static struct ntuser_thread_info thread_infos[8]; static int cur_thread;
+static struct user_thread_info thread_infos[8]; static int cur_thread;
 static int thread_desktop[8];            /* desktop object id of each thread (0 = none) */
 static int class_registered[0x100];      /* desktop class per pid */
 static int desktop_top[4], desktop_msg[4];
 static int requests, registrations, winstation_inits, set_desktop_calls, server_refuses;
 static struct teb *NtCurrentTeb(void) { return &cur_teb; }
-static struct ntuser_thread_info *NtUserGetThreadInfo(void) { return &thread_infos[cur_thread]; }
+static struct user_thread_info *get_user_thread_info(void) { return &thread_infos[cur_thread]; }
 static DWORD GetCurrentThreadId(void) { return cur_tid; }
 static BOOL is_service_process(void) { return TRUE; }
 static HDESK NtUserGetThreadDesktop( DWORD tid ) { (void)tid; return (HDESK)(long)thread_desktop[cur_thread]; }
-static void register_desktop_class(void) { registrations++; class_registered[HandleToULong( cur_teb.ClientId.UniqueProcess )] = 1; }
+static WCHAR image[128]; static PEB cur_peb; static __typeof__(*cur_peb.ProcessParameters) cur_params;
+static PEB *RtlGetCurrentPeb(void) { return &cur_peb; }
+static void set_image( const char *name )
+{
+    int i; for (i = 0; name[i]; i++) image[i] = name[i];
+    cur_params.ImagePathName.Buffer = image; cur_params.ImagePathName.Length = i * 2;   /* no terminator promised */
+    image[i] = '!'; cur_peb.ProcessParameters = &cur_params;
+}
+/* class_ios.c's table after init_user: both atoms cached, shared by every process */
+enum ntuser_client_procs { NTUSER_WNDPROC_DESKTOP, NTUSER_WNDPROC_MESSAGE };
+static struct builtin_class_descr { const char *name; UINT style, extra; unsigned long cursor; void *brush; ATOM atom; }
+    builtin_classes[] = { { .name = "#32769", .atom = 32769 }, { .name = "Message", .atom = 0xc001 } };
+static __thread int ios_builtin_force;
+static void *user32_module;
+typedef struct { UINT cbSize, style; int cbWndExtra; void *hInstance, *hbrBackground, *hCursor, *lpfnWndProc; } WNDCLASSEXW;
+#define MAKE_WNDPROC(p) ((void *)(long)(p))
+#define MAKE_FNID(p) ((p) + 1)
+#define LoadImageW(...) NULL
+#define NtUserDestroyCursor(...) ((void)0)
+#define asciiz_to_unicode(d, n) ((void)(d), (void)(n))
+#define RtlInitUnicodeString(n, w) ((void)(n), (void)(w))
+static ATOM NtUserRegisterClassExWOW( WNDCLASSEXW *c, void *n, void *v, void *m, DWORD fnid, DWORD f, void *w )
+{
+    int pid = HandleToULong( cur_teb.ClientId.UniqueProcess );
+    if (fnid != MAKE_FNID( NTUSER_WNDPROC_DESKTOP )) return 0;     /* Message: a refused duplicate */
+    registrations++;
+    if (class_registered[pid]) return 0;
+    class_registered[pid] = 1;
+    return 32769;
+}
 static void winstation_init(void) { winstation_inits++; if (!thread_desktop[cur_thread]) thread_desktop[cur_thread] = 1; }
 static void register_builtin_classes(void) { }
 static struct { void (*pSetDesktopWindow)(HWND); } driver, *user_driver = &driver;
@@ -106,9 +148,12 @@ static unsigned int wine_server_call( void *req )
 }
 void *ios_win32u_session_peb;
 '''
+code += reg
 start = win.index('#ifdef WINE_IOS\n/* The process whose thread ran init_user')
 end = win.index('HWND get_desktop_window(void)')
 code += win[start:end].replace('extern void *ios_win32u_session_peb;', '')
+# the reopen helper is defined after get_desktop_window; not under test here
+code += 'static HDESK ios_child_desktop_reopen( char *why, size_t n ) { return 0; }\n'
 code += gdw
 code += r'''
 static void become( int pid, void *peb, int thread, DWORD tid )
@@ -117,6 +162,7 @@ static void become( int pid, void *peb, int thread, DWORD tid )
 int main( int argc, char **argv )
 {
     const int on = argc > 1 && !strcmp( argv[1], "on" );
+    set_image( argc > 2 ? argv[2] : "C:\\\\Game\\\\Binaries\\\\Win64\\\\MotorSlice-Win64-Shipping.exe" );
     void *session = (void *)0x71ffff0000, *child = (void *)0x10592c000;
     driver.pSetDesktopWindow = set_desktop;
     thread_desktop[0] = thread_desktop[1] = thread_desktop[2] = 1;   /* inherited desktop object 1 */
@@ -132,13 +178,20 @@ int main( int argc, char **argv )
     /* GTA: the launcher never opened a window, the game child asks. */
     requests = 0; thread_infos[1].top_window = 0;
     HWND h = get_desktop_window();
-    if (!on)
+    if (!on && strcmp( argv[1], "noclass" ))
     {
         assert( !h && requests == 1 && !registrations && !winstation_inits );
         puts( "PASS (MADEIRA_CHILD_DESKTOP=0): the child keeps no desktop window, as before" );
         return 0;
     }
-    assert( h == (HWND)0x10020 && thread_infos[1].msg_window == 0x10022 );
+    if (argc > 1 && !strcmp( argv[1], "noclass" ))
+    {
+        assert( !h && requests == 2 && !registrations && !winstation_inits && builtin_classes[0].atom == 32769 );
+        puts( "PASS (class off): the retry fails, as in every log" );
+        return 0;
+    }
+    assert( builtin_classes[0].atom == 32769 && !ios_builtin_force );
+    assert( h == (HWND)0x10020 && thread_infos[1].msg_window == (HWND)0x10022 );
     assert( requests == 2 && registrations == 1 && !winstation_inits && set_desktop_calls == 1 );
 
     /* A second thread of the same child: the window exists now, no more work. */
@@ -184,6 +237,19 @@ with tempfile.TemporaryDirectory(prefix='madeira-child-desktop-') as directory:
     else:
         subprocess.run(flags, check=True)
         print('built without sanitizers')
+    for value, image, mode in [
+            (None, r'C:\g\ProjectAether-Win64-Shipping.exe', 'on'), (None, r'C:\g\GAME-WinGDK-shipping.EXE', 'on'),
+            (None, r'Z:\x\Graveyard Keeper.exe', 'on'), (None, 'fifa.exe', 'on'), ('1', r'C:\g\other.exe', 'on'),
+            (None, r'C:\g\other.exe', 'noclass'), (None, '-Shipping.exe', 'noclass'), (None, r'C:\g-shipping.exe\a.exe', 'noclass'),
+            (None, 'x' * 100 + r'\\' + 'y' * 20, 'noclass'), (None, '', 'noclass'), ('0', 'a-Shipping.exe', 'noclass')]:
+        env = {k: v for k, v in os.environ.items() if not k.startswith('MADEIRA_')}
+        if value is not None:
+            env['MADEIRA_CHILD_DESKTOP_CLASS'] = value
+        result = subprocess.run([str(executable), mode, image], env=env, capture_output=True, text=True)
+        assert result.returncode == 0, (value, image, result.stdout + result.stderr)
+        if mode == 'noclass':
+            assert 'desktop class not registered' in result.stderr, result.stderr
+        print(f'MADEIRA_CHILD_DESKTOP_CLASS={value!r} {image[:40]}: {mode}')
     for value, mode in [(None, 'on'), ('1', 'on'), ('', 'on'), ('0', 'off')]:
         env = dict(os.environ)
         env.pop('MADEIRA_CHILD_DESKTOP', None)

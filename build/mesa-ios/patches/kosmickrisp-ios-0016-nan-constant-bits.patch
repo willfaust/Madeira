@@ -1,0 +1,34 @@
+From 989972c500c0d34002592597cf3fc81317a1f152 Mon Sep 17 00:00:00 2001
+From: Nicolas Gonzalez <Gonic0@users.noreply.gitlab.freedesktop.org>
+Date: Sat, 28 Nov 2026 17:30:31 +0000
+Subject: [PATCH 2/2] kk: Preserve NaN constant bit patterns in MSL
+
+Ported from Mesa MR !46688 (Gonic0, Nicolas Gonzalez, MIT, unmerged as of
+2026-11-28). NaN float constants were printed as the canonical NAN literal,
+so a 0xffffffff sentinel used as raw bits reached the shader changed.
+---
+ src/kosmickrisp/compiler/msl_type_inference.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/kosmickrisp/compiler/msl_type_inference.c b/src/kosmickrisp/compiler/msl_type_inference.c
+index 12e46d5..0333ec1 100644
+--- a/src/kosmickrisp/compiler/msl_type_inference.c
++++ b/src/kosmickrisp/compiler/msl_type_inference.c
+@@ -763,7 +763,13 @@ emit_src_component(struct nir_to_msl_ctx *ctx, nir_src *src, unsigned comp)
+       } else if (v == -INFINITY) {
+          P(ctx, "(-INFINITY");
+       } else if (isnan(v)) {
+-         P(ctx, "(NAN");
++         if (src->ssa->bit_size == 16) {
++            P(ctx, "(as_type<half>(ushort(%" PRIu64 "u))",
++              nir_src_comp_as_uint(*src, comp));
++         } else {
++            P(ctx, "(as_type<float>(%" PRIu64 "u)",
++              nir_src_comp_as_uint(*src, comp));
++         }
+       } else {
+          /* Building the types explicitly is required since the MSL compiler is
+           * too dumb to understand that "max(as_type<int>(t53), -2147483648)" is
+-- 
+2.43.0
+

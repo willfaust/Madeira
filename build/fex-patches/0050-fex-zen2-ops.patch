@@ -1,0 +1,97 @@
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -29,6 +29,7 @@
+ #include <array>
+ #include <cstdint>
+ #include <cstdlib>
++#include <cstdlib>
+ #include <atomic> // madeira [kuser-rebase]
+ 
+ namespace FEXCore::IR {
+@@ -5401,8 +5402,44 @@
+   }
+ }
+ 
++// iOS-Madeira (upstream-fex-zen2-ops; port of willfaust/FEX 1d6c4de, Will Faust, MIT): opt-in
++// with env.MADEIRA_FEX_ZEN2_OPS = 1 in the game's own config. Off (the default), the three
++// opcodes below raise the illegal-instruction exception they raised before.
++static bool MadeiraZen2Ops() {
++  static int Mode = -1; /* plain int: word-sized global, matching the iOS relocation guards */
++  if (Mode < 0) {
++    const char* Opt = getenv("MADEIRA_FEX_ZEN2_OPS");
++    Mode = (Opt && Opt[0] == '1') ? 1 : 0;
++  }
++  return Mode == 1;
++}
++
++// iOS-Madeira: MONITORX (0F 01 FA) / MWAITX (0F 01 FB), AMD's user-mode monitor/wait, which a
++// Zen 2 console-style title spins on in its wait loops whatever CPUID says. Without them every
++// pass of such a loop raised an illegal instruction for the host to emulate.
++// MONITORX only arms a monitor, so a NOP is exact; MWAITX may return at any time (a write to
++// the range, an interrupt, its timer), so a yield is a valid wake-up, as PAUSE does. Neither
++// touches flags.
++void OpDispatchBuilder::MonitorXOp(OpcodeArgs) {
++  if (!MadeiraZen2Ops()) {
++    InvalidOp(Op);
++    return;
++  }
++}
++
++void OpDispatchBuilder::MWaitXOp(OpcodeArgs) {
++  if (!MadeiraZen2Ops()) {
++    InvalidOp(Op);
++    return;
++  }
++  _Yield();
++}
++
+ void OpDispatchBuilder::CLZeroOp(OpcodeArgs) {
+-  if (!CTX->HostFeatures.SupportsCLZERO) {
++  // iOS-Madeira: with the switch on, no UnimplementedOp without host CLZERO. The CacheLineZero
++  // op already walks the 64-byte line with zero stores when the host cannot DC ZVA it
++  // (JIT/MemoryOps.cpp). HostFeatures.SupportsCLZERO and CPUID are left as they were.
++  if (!CTX->HostFeatures.SupportsCLZERO && !MadeiraZen2Ops()) {
+     UnimplementedOp(Op);
+     return;
+   }
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -900,6 +900,8 @@
+   void UMonitorOrCLRSSBSY(OpcodeArgs);
+   void UMWaitOp(OpcodeArgs);
+   void CLZeroOp(OpcodeArgs);
++  void MonitorXOp(OpcodeArgs);
++  void MWaitXOp(OpcodeArgs);
+   void RDTSCPOp(OpcodeArgs);
+   void RDPIDOp(OpcodeArgs);
+ 
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryModRMTables.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryModRMTables.h
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryModRMTables.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryModRMTables.h
+@@ -17,6 +17,8 @@
+ 
+   // REG /7
+   {((3 << 3) | 1), 1, &OpDispatchBuilder::RDTSCPOp},
++  {((3 << 3) | 2), 1, &OpDispatchBuilder::MonitorXOp},
++  {((3 << 3) | 3), 1, &OpDispatchBuilder::MWaitXOp},
+   {((3 << 3) | 4), 1, &OpDispatchBuilder::CLZeroOp},
+ };
+ 
+diff --git a/FEXCore/Source/Interface/Core/X86Tables/SecondaryModRMTables.cpp b/FEXCore/Source/Interface/Core/X86Tables/SecondaryModRMTables.cpp
+--- a/FEXCore/Source/Interface/Core/X86Tables/SecondaryModRMTables.cpp
++++ b/FEXCore/Source/Interface/Core/X86Tables/SecondaryModRMTables.cpp
+@@ -61,8 +61,10 @@
+     // REG /7
+     {((3 << 3) | 0), 1, X86InstInfo{"", TYPE_ARCH_DISPATCHER, FLAGS_NONE, 0, { .Indirect = ModRM_ArchSelect_LUT[ENTRY_3_0] }}},
+     {((3 << 3) | 1), 1, X86InstInfo{"RDTSCP",   TYPE_INST,    FLAGS_NONE, 0}},
+-    {((3 << 3) | 2), 1, X86InstInfo{"MONITORX", TYPE_PRIV,    FLAGS_NONE, 0}},
+-    {((3 << 3) | 3), 1, X86InstInfo{"MWAITX",   TYPE_PRIV,    FLAGS_NONE, 0}},
++    // iOS-Madeira: user-mode instructions on AMD; decoded so MonitorXOp/MWaitXOp can run them
++    // when env.MADEIRA_FEX_ZEN2_OPS = 1 (they raise the invalid-opcode exception otherwise)
++    {((3 << 3) | 2), 1, X86InstInfo{"MONITORX", TYPE_INST,    FLAGS_NONE, 0}},
++    {((3 << 3) | 3), 1, X86InstInfo{"MWAITX",   TYPE_INST,    FLAGS_NONE, 0}},
+     {((3 << 3) | 4), 1, X86InstInfo{"CLZERO",   TYPE_INST,    GenFlagsSameSize(SIZE_64BITDEF) | FLAGS_DEBUG_MEM_ACCESS, 0}},
+     {((3 << 3) | 5), 1, X86InstInfo{"",         TYPE_INVALID, FLAGS_NONE, 0}},
+     {((3 << 3) | 6), 1, X86InstInfo{"",         TYPE_INVALID, FLAGS_NONE, 0}},

@@ -1,11 +1,13 @@
 /* LGPL-2.1-or-later: part of the Wine unix side (see docs/LICENSING.md). */
 /*
- * winios OpenGL driver. Two backends, chosen at init by MADEIRA_GL_BACKEND
+ * winios OpenGL driver. Three backends, chosen at init by MADEIRA_GL_BACKEND
  * (set by WineProcessBridge.m from madeira.cfg `gl-backend`):
  *   zink - desktop OpenGL 3.3-4.x through Mesa OSMesa + Zink on MoltenVK
  *          (see the "zink backend" section below)
+ *   wmgl - desktop OpenGL through WineMetalGL, OpenGL on Metal directly
+ *          (see the "wmgl backend" section below); only when asked for
  *   gles - WGL on top of Apple's OpenGL ES 3.0 (EAGL), described here;
- *          also the fallback when Zink cannot start.
+ *          also the fallback when Zink or WineMetalGL cannot start.
  *
  * iOS has no desktop OpenGL. What it has is OpenGL ES 3.0 through EAGL, which is
  * deprecated but still ships (iOS 27 SDK) and is what LOVE, SDL and most GLES
@@ -160,11 +162,14 @@ static BOOL ios_describe_pixel_format( int format, struct wgl_pixel_format *fmt 
     return TRUE;
 }
 
-static const char *ios_init_wgl_extensions( struct opengl_funcs *funcs )
+static void ios_init_extensions( struct opengl_funcs *funcs, BOOLEAN extensions[GL_EXTENSION_COUNT] )
 {
     /* SDL only creates an OpenGL ES context through WGL when these are listed
-     * (otherwise it goes looking for ANGLE's libEGL.dll). */
-    return "WGL_EXT_create_context_es2_profile WGL_EXT_create_context_es_profile";
+     * (otherwise it goes looking for ANGLE's libEGL.dll). win32u accepts the
+     * ES profile bit only while these are set (WINE_IOS block in its
+     * win32u_context_create). */
+    extensions[WGL_EXT_create_context_es2_profile] = TRUE;
+    extensions[WGL_EXT_create_context_es_profile] = TRUE;
 }
 
 /* ---- entry points ----------------------------------------------------- */
@@ -251,44 +256,47 @@ static void *ios_get_proc_address( const char *name )
 
 /* ---- contexts --------------------------------------------------------- */
 
-static BOOL ios_context_create( int format, void *share, const int *attribs, void **context )
+/* Wine 11.22: win32u owns the context object and every context is created
+ * shared with one of its root contexts; the EAGLContext is host_context. */
+static struct opengl_context *ios_context_create( const struct opengl_context_attrs *attrs, struct opengl_context *share )
 {
-    int major = 0, minor = 0, profile = 0, got = 0;
+    void *host_share = share ? share->host_context : NULL;
+    struct opengl_context *context;
+    int got = 0;
 
-    for (; attribs && attribs[0]; attribs += 2)
+    if (!(context = calloc( 1, sizeof(*context) ))) return NULL;
+    if (!(context->host_context = madeira_gl_context_create( host_share, &got )))
     {
-        switch (attribs[0])
-        {
-        case WGL_CONTEXT_MAJOR_VERSION_ARB: major = attribs[1]; break;
-        case WGL_CONTEXT_MINOR_VERSION_ARB: minor = attribs[1]; break;
-        case WGL_CONTEXT_PROFILE_MASK_ARB: profile = attribs[1]; break;
-        }
-    }
-
-    if (!(*context = madeira_gl_context_create( share, &got )))
-    {
-        ERR( "[winios-gl] EAGLContext creation failed (format %d, share %p)\n", format, share );
-        return FALSE;
+        ERR( "[winios-gl] EAGLContext creation failed (format %d, share %p)\n", attrs->format, host_share );
+        free( context );
+        return NULL;
     }
 
     ERR( "[winios-gl] context %p: OpenGL ES %d.0 for a %s %d.%d request (format %d, share %p)\n",
-         *context, got, (profile & WGL_CONTEXT_ES2_PROFILE_BIT_EXT) ? "GLES" :
-         (profile & WGL_CONTEXT_CORE_PROFILE_BIT_ARB) ? "desktop core" : "desktop",
-         major, minor, format, share );
-    return TRUE;
+         context->host_context, got, (attrs->profile & WGL_CONTEXT_CORE_PROFILE_BIT_ARB) ? "desktop core" : "desktop",
+         attrs->major, attrs->minor, attrs->format, host_share );
+    return context;
 }
 
-static BOOL ios_context_destroy( void *context )
+static BOOL ios_context_destroy( struct opengl_context *context )
 {
     TRACE( "context %p\n", context );
-    madeira_gl_context_release( context );
+    /* win32u also hands back the empty placeholder it makes when creation failed */
+    if (context->host_context) madeira_gl_context_release( context->host_context );
+    free( context );
     return TRUE;
 }
 
-static BOOL ios_make_current( struct opengl_drawable *draw, struct opengl_drawable *read, void *context )
+static BOOL ios_context_activate( struct opengl_context *context, struct opengl_drawable *draw, struct opengl_drawable *read )
 {
-    TRACE( "draw %s, read %s, context %p\n", debugstr_opengl_drawable( draw ), debugstr_opengl_drawable( read ), context );
-    return madeira_gl_make_current( context );
+    TRACE( "context %p, draw %s, read %s\n", context, debugstr_opengl_drawable( draw ), debugstr_opengl_drawable( read ) );
+    if (!context->host_context) return FALSE;
+    return madeira_gl_make_current( context->host_context );
+}
+
+static BOOL ios_cleanup_thread(void)
+{
+    return madeira_gl_make_current( NULL );
 }
 
 /* ---- window drawables ------------------------------------------------- */
@@ -356,7 +364,16 @@ static void surface_delete_objects( struct ios_surface *surface )
     surface->fbo_context = NULL;
 }
 
-/* Called with `context` current (or NULL while the old one is still current). */
+/* The EAGLContext current on this thread, as win32u tracks it. */
+static void *current_host_context(void)
+{
+    struct opengl_context *context = NtCurrentTeb()->glReserved2;
+    return context ? context->host_context : NULL;
+}
+
+/* Called with `context` current. Wine 11.22 has no set_context callback any
+ * more: win32u flushes the drawable with GL_FLUSH_ACTIVATE once its context
+ * is current, and tells us nothing when it is unset (see ios_surface_destroy). */
 static void ios_surface_set_context( struct opengl_drawable *base, void *context )
 {
     struct ios_surface *surface = impl_from_drawable( base );
@@ -367,12 +384,7 @@ static void ios_surface_set_context( struct opengl_drawable *base, void *context
 
     TRACE( "%s, context %p\n", debugstr_opengl_drawable( base ), context );
 
-    if (!context)
-    {
-        /* win32u unsets drawables while their context is still current. */
-        surface_delete_objects( surface );
-        return;
-    }
+    if (!context) return;
     if (surface->fbo_context == context && base->draw_fbo) return;
     if (surface->fbo_context)
     {
@@ -432,7 +444,8 @@ static void ios_surface_flush( struct opengl_drawable *base, UINT flags )
 
     TRACE( "%s, flags %#x\n", debugstr_opengl_drawable( base ), flags );
 
-    if ((flags & GL_FLUSH_UPDATED) && base->draw_fbo)
+    if (flags & GL_FLUSH_ACTIVATE) ios_surface_set_context( base, current_host_context() );
+    if ((flags & GL_FLUSH_UPDATED) && base->draw_fbo && surface->fbo_context == current_host_context())
     {
         surface_client_size( surface, &width, &height );
         if (width != surface->width || height != surface->height) surface_storage( surface, width, height );
@@ -451,30 +464,34 @@ static void ios_surface_destroy( struct opengl_drawable *base )
 {
     struct ios_surface *surface = impl_from_drawable( base );
     TRACE( "%s\n", debugstr_opengl_drawable( base ) );
-    /* The GL objects went with set_context( NULL ); only the presenter is left. */
+    /* The framebuffer belongs to one EAGLContext. Delete it only while that
+     * context is the current one; from any other context the same names mean
+     * other objects, so leave them to die with their context. */
+    if (surface->fbo_context && surface->fbo_context == current_host_context())
+        surface_delete_objects( surface );
+    else if (surface->fbo_context)
+        WARN( "[winios-gl] %s destroyed outside its context %p, leaving its framebuffer\n",
+              debugstr_opengl_drawable( base ), surface->fbo_context );
     if (surface->present_state) madeira_gl_present_release( surface->present_state );
 }
 
 static const struct opengl_drawable_funcs ios_surface_funcs =
 {
+    .size = sizeof(struct ios_surface),
     .destroy = ios_surface_destroy,
     .flush = ios_surface_flush,
     .swap = ios_surface_swap,
-    .set_context = ios_surface_set_context,
 };
 
-static BOOL ios_surface_create( HWND hwnd, int format, struct opengl_drawable **drawable )
+static BOOL ios_surface_create( struct client_surface *client, int format, struct opengl_drawable **drawable )
 {
-    struct client_surface *client;
+    HWND hwnd = client->hwnd;
     struct ios_surface *surface;
 
     TRACE( "hwnd %p, format %d\n", hwnd, format );
 
     if (!format_from_index( format )) return FALSE;
-    if (!(client = nulldrv_client_surface_create( hwnd ))) return FALSE;
-    surface = opengl_drawable_create( sizeof(*surface), &ios_surface_funcs, format, client );
-    client_surface_release( client );
-    if (!surface) return FALSE;
+    if (!(surface = opengl_drawable_create( &ios_surface_funcs, format, client, NULL ))) return FALSE;
 
     /* One colour attachment backs every buffer name; see the file comment. */
     for (UINT i = 0; i < ARRAY_SIZE(surface->base.buffer_map); i++)
@@ -493,21 +510,11 @@ static BOOL ios_surface_create( HWND hwnd, int format, struct opengl_drawable **
 
 /* ---- pbuffers (not supported) ------------------------------------------ */
 
-static BOOL ios_pbuffer_create( HDC hdc, int format, BOOL largest, GLenum texture_format, GLenum texture_target,
-                                GLint max_level, GLsizei *width, GLsizei *height, struct opengl_drawable **drawable )
+static BOOL ios_pbuffer_create( HDC hdc, int format, SIZE size, BOOL largest, GLenum texture_format, GLenum texture_target,
+                                GLint max_level, struct opengl_drawable **drawable )
 {
-    FIXME( "[winios-gl] pbuffers are not supported (hdc %p, format %d, %dx%d)\n", hdc, format, *width, *height );
+    FIXME( "[winios-gl] pbuffers are not supported (hdc %p, format %d, %dx%d)\n", hdc, format, (int)size.cx, (int)size.cy );
     return FALSE;
-}
-
-static BOOL ios_pbuffer_updated( HDC hdc, struct opengl_drawable *drawable, GLenum cube_face, GLint mipmap_level )
-{
-    return GL_TRUE;
-}
-
-static UINT ios_pbuffer_bind( HDC hdc, struct opengl_drawable *drawable, GLenum buffer )
-{
-    return -1; /* default implementation */
 }
 
 static const struct opengl_driver_funcs ios_driver_funcs =
@@ -515,14 +522,13 @@ static const struct opengl_driver_funcs ios_driver_funcs =
     .p_get_proc_address = ios_get_proc_address,
     .p_init_pixel_formats = ios_init_pixel_formats,
     .p_describe_pixel_format = ios_describe_pixel_format,
-    .p_init_wgl_extensions = ios_init_wgl_extensions,
+    .p_init_extensions = ios_init_extensions,
     .p_surface_create = ios_surface_create,
     .p_context_create = ios_context_create,
     .p_context_destroy = ios_context_destroy,
-    .p_make_current = ios_make_current,
+    .p_context_activate = ios_context_activate,
     .p_pbuffer_create = ios_pbuffer_create,
-    .p_pbuffer_updated = ios_pbuffer_updated,
-    .p_pbuffer_bind = ios_pbuffer_bind,
+    .p_cleanup_thread = ios_cleanup_thread,
 };
 
 /* ======================================================================
@@ -846,6 +852,8 @@ struct zink_surface
     int   height;
 };
 
+static const struct opengl_drawable_funcs zink_surface_funcs;
+
 /* the drawable bound to this thread's current OSMesa context */
 static __thread struct zink_surface *zink_current;
 
@@ -859,9 +867,9 @@ static HWND drawable_hwnd( struct opengl_drawable *drawable )
     return drawable->client ? drawable->client->hwnd : 0;
 }
 
-static const char *zink_init_wgl_extensions( struct opengl_funcs *funcs )
+static void zink_init_extensions( struct opengl_funcs *funcs, BOOLEAN extensions[GL_EXTENSION_COUNT] )
 {
-    return "";   /* desktop OpenGL only: no ES profiles */
+    /* desktop OpenGL only: no ES profiles */
 }
 
 static void *zink_get_proc_address( const char *name )
@@ -869,33 +877,21 @@ static void *zink_get_proc_address( const char *name )
     return pOSMesaGetProcAddress( name );
 }
 
-static BOOL zink_context_create( int format, void *share, const int *attribs, void **context )
+static struct opengl_context *zink_context_create( const struct opengl_context_attrs *attrs, struct opengl_context *share )
 {
-    const struct ios_format *f = format_from_index( format );
-    int major = 0, minor = 0, profile = 0, a[20], n = 0;
+    const struct ios_format *f = format_from_index( attrs->format );
+    void *host_share = share ? share->host_context : NULL;
+    int major = max( attrs->major, 0 ), minor = max( attrs->minor, 0 ), a[20], n = 0;
+    struct opengl_context *context;
 
     perf_count( &perf_wgl_calls );
-    for (; attribs && attribs[0]; attribs += 2)
-    {
-        switch (attribs[0])
-        {
-        case WGL_CONTEXT_MAJOR_VERSION_ARB: major = attribs[1]; break;
-        case WGL_CONTEXT_MINOR_VERSION_ARB: minor = attribs[1]; break;
-        case WGL_CONTEXT_PROFILE_MASK_ARB: profile = attribs[1]; break;
-        }
-    }
-    if (profile & WGL_CONTEXT_ES2_PROFILE_BIT_EXT)
-    {
-        ERR( "[winios-gl] zink: OpenGL ES %d.%d requested, only desktop OpenGL is available\n", major, minor );
-        return FALSE;
-    }
 
     a[n++] = OSMESA_FORMAT;       a[n++] = OSMESA_BGRA;
     a[n++] = OSMESA_DEPTH_BITS;   a[n++] = f ? f->depth : 24;
     a[n++] = OSMESA_STENCIL_BITS; a[n++] = f ? f->stencil : 8;
     a[n++] = OSMESA_ACCUM_BITS;   a[n++] = 0;
     a[n++] = OSMESA_PROFILE;
-    a[n++] = (profile & WGL_CONTEXT_CORE_PROFILE_BIT_ARB) ? OSMESA_CORE_PROFILE : OSMESA_COMPAT_PROFILE;
+    a[n++] = (attrs->profile & WGL_CONTEXT_CORE_PROFILE_BIT_ARB) ? OSMESA_CORE_PROFILE : OSMESA_COMPAT_PROFILE;
     if (major)
     {
         a[n++] = OSMESA_CONTEXT_MAJOR_VERSION; a[n++] = major;
@@ -903,21 +899,25 @@ static BOOL zink_context_create( int format, void *share, const int *attribs, vo
     }
     a[n] = 0;
 
-    if (!(*context = pOSMesaCreateContextAttribs( a, share )))
+    if (!(context = calloc( 1, sizeof(*context) ))) return NULL;
+    if (!(context->host_context = pOSMesaCreateContextAttribs( a, host_share )))
     {
         ERR( "[winios-gl] zink: no context for a %s %d.%d request (format %d)\n",
-             (profile & WGL_CONTEXT_CORE_PROFILE_BIT_ARB) ? "core" : "compatibility", major, minor, format );
-        return FALSE;
+             (attrs->profile & WGL_CONTEXT_CORE_PROFILE_BIT_ARB) ? "core" : "compatibility", major, minor, attrs->format );
+        free( context );
+        return NULL;
     }
-    ERR( "[winios-gl] zink: context %p for a %s %d.%d request (format %d, share %p)\n", *context,
-         (profile & WGL_CONTEXT_CORE_PROFILE_BIT_ARB) ? "core" : "compatibility", major, minor, format, share );
-    return TRUE;
+    ERR( "[winios-gl] zink: context %p for a %s %d.%d request (format %d, share %p)\n", context->host_context,
+         (attrs->profile & WGL_CONTEXT_CORE_PROFILE_BIT_ARB) ? "core" : "compatibility", major, minor,
+         attrs->format, host_share );
+    return context;
 }
 
-static BOOL zink_context_destroy( void *context )
+static BOOL zink_context_destroy( struct opengl_context *context )
 {
     perf_count( &perf_wgl_calls );
-    pOSMesaDestroyContext( context );
+    if (context->host_context) pOSMesaDestroyContext( context->host_context );
+    free( context );
     return TRUE;
 }
 
@@ -943,21 +943,33 @@ static BOOL zink_bind( struct zink_surface *surface, void *context )
     return zink_attach( surface, context, buffer, row );
 }
 
-static BOOL zink_make_current( struct opengl_drawable *draw, struct opengl_drawable *read, void *context )
+/* Wine 11.22 makes contexts current without a drawable (its own root and
+ * per-thread contexts, and wglMakeCurrent( NULL, NULL ) which now switches to
+ * the thread's internal context). OSMesa needs some buffer, so those get a
+ * tiny per-thread one that nothing presents. */
+static BOOL zink_context_activate( struct opengl_context *context, struct opengl_drawable *draw, struct opengl_drawable *read )
 {
-    TRACE( "draw %s, read %s, context %p\n", debugstr_opengl_drawable( draw ), debugstr_opengl_drawable( read ), context );
+    static __thread unsigned int zink_no_buffer[4 * 4];
+
+    TRACE( "context %p, draw %s, read %s\n", context, debugstr_opengl_drawable( draw ), debugstr_opengl_drawable( read ) );
 
     perf_count( &perf_wgl_calls );
     perf_count( &perf_make_current );
-    if (!context)
+    if (!context->host_context) return FALSE;
+    if (!draw || draw->funcs != &zink_surface_funcs)
     {
         zink_current = NULL;
-        return pOSMesaMakeCurrent( NULL, NULL, 0, 0, 0 );
+        return pOSMesaMakeCurrent( context->host_context, zink_no_buffer, GL_UNSIGNED_BYTE, 4, 4 );
     }
-    if (!draw) return FALSE;
     perf_maybe_log( drawable_hwnd( draw ) );
     /* OSMesa has no separate read surface; reads come from the draw buffer. */
-    return zink_bind( zink_from_drawable( draw ), context );
+    return zink_bind( zink_from_drawable( draw ), context->host_context );
+}
+
+static BOOL zink_cleanup_thread(void)
+{
+    zink_current = NULL;
+    return pOSMesaMakeCurrent( NULL, NULL, 0, 0, 0 );
 }
 
 static BOOL zink_present( struct zink_surface *surface )
@@ -1019,22 +1031,20 @@ static void zink_surface_destroy( struct opengl_drawable *base )
 
 static const struct opengl_drawable_funcs zink_surface_funcs =
 {
+    .size = sizeof(struct zink_surface),
     .destroy = zink_surface_destroy,
     .flush = zink_surface_flush,
     .swap = zink_surface_swap,
 };
 
-static BOOL zink_surface_create( HWND hwnd, int format, struct opengl_drawable **drawable )
+static BOOL zink_surface_create( struct client_surface *client, int format, struct opengl_drawable **drawable )
 {
-    struct client_surface *client;
+    HWND hwnd = client->hwnd;
     struct zink_surface *surface;
 
     perf_count( &perf_wgl_calls );
     if (!format_from_index( format )) return FALSE;
-    if (!(client = nulldrv_client_surface_create( hwnd ))) return FALSE;
-    surface = opengl_drawable_create( sizeof(*surface), &zink_surface_funcs, format, client );
-    client_surface_release( client );
-    if (!surface) return FALSE;
+    if (!(surface = opengl_drawable_create( &zink_surface_funcs, format, client, NULL ))) return FALSE;
 
     /* Single-buffered OSMesa visual: back buffers are the front buffer. */
     surface->base.buffer_map[GL_BACK_LEFT - GL_FRONT_LEFT] = GL_FRONT_LEFT;
@@ -1054,14 +1064,17 @@ static const struct opengl_driver_funcs zink_driver_funcs =
     .p_get_proc_address = zink_get_proc_address,
     .p_init_pixel_formats = ios_init_pixel_formats,
     .p_describe_pixel_format = ios_describe_pixel_format,
-    .p_init_wgl_extensions = zink_init_wgl_extensions,
+    .p_init_extensions = zink_init_extensions,
     .p_surface_create = zink_surface_create,
     .p_context_create = zink_context_create,
     .p_context_destroy = zink_context_destroy,
-    .p_make_current = zink_make_current,
+    .p_context_activate = zink_context_activate,
     .p_pbuffer_create = ios_pbuffer_create,
-    .p_pbuffer_updated = ios_pbuffer_updated,
-    .p_pbuffer_bind = ios_pbuffer_bind,
+    .p_cleanup_thread = zink_cleanup_thread,
+    /* compatibility contexts share only among themselves, core likewise */
+    .broken_sharing = TRUE,
+    /* depth/stencil sizes are fixed when the OSMesa context is created */
+    .context_format = TRUE,
 };
 
 /* ---- shader disk cache (zink backend), ml1342 ---------------------------
@@ -1232,10 +1245,19 @@ static BOOL zink_init(void)
         if ((!madeira_cfg_get( "gl-vulkan", want, sizeof(want) ) || !want[0]) &&
             (env = getenv( "MADEIRA_GL_VULKAN" )) && *env)   /* Vulkan driver for Zink when madeira.cfg gl-vulkan is unset: moltenvk (default), kosmickrisp, or a .dylib name/path */
             snprintf( want, sizeof(want), "%s", env );
-        if (!want[0] || !strcasecmp( want, "moltenvk" ))
+        if (!want[0] && (env = getenv( "MADEIRA_VULKAN_LIBRARY" )) && strstr( env, "libvulkan_metalvulkan.dylib" ))
+            /* metalvulkan-ios: the session's winevulkan uses MetalVulkan's MoltenVK, so Zink does too.
+             * Stock MoltenVK and MetalVulkan's define the same Objective-C class (MVKBlockObserver)
+             * and categories on Metal classes; both in one process would mix their methods. */
+            snprintf( path, sizeof(path), "%s", env );
+        else if (!want[0] || !strcasecmp( want, "moltenvk" ))
             snprintf( path, sizeof(path), "%s/libMoltenVK.dylib", dir );
         else if (!strcasecmp( want, "kosmickrisp" ))
             snprintf( path, sizeof(path), "%s/libvulkan_kosmickrisp.dylib", dir );
+        else if (!strcasecmp( want, "metalvulkan" ))   /* metalvulkan-ios: BOR1NG's MetalVulkan 14.0 MoltenVK; missing file -> MoltenVK below */
+            snprintf( path, sizeof(path), "%s/%s", dir,
+                      (getenv( "MADEIRA_METALVULKAN" ) && getenv( "MADEIRA_METALVULKAN" )[0] == '0')   /* 0 = gl-vulkan = metalvulkan uses stock MoltenVK */
+                      ? "libMoltenVK.dylib" : "libvulkan_metalvulkan.dylib" );
         else if (want[0] == '/')
             snprintf( path, sizeof(path), "%s", want );
         else
@@ -1346,6 +1368,524 @@ static BOOL zink_init(void)
     return TRUE;
 }
 
+/* ======================================================================
+ * "wmgl" backend: desktop OpenGL through WineMetalGL.
+ *
+ * WineMetalGL implements OpenGL (4.6 core and compatibility) on Metal
+ * directly, with no Vulkan layer between. Its core, libwinemetalgl.dylib,
+ * ships in the bundle's gl/ folder (build/winemetalgl-ios/fetch.sh takes it
+ * from a WineMetalGL release) and is driven through the C interface of its
+ * include/winemetalgl/driver.h, of which the declarations used are repeated
+ * below. See docs/WINEMETALGL.md.
+ *
+ * It is used the way the zink backend uses OSMesa, and with the same
+ * presenter: a window drawable draws into a WineMetalGL pbuffer of the
+ * client size, and a present finishes the frame and reads it back
+ * (glReadPixels, BGRA, bottom row first) into the locked IOSurface slot of
+ * madeira_zink_target_*. WineMetalGL's pbuffers are single-buffered, so the
+ * buffer map is the zink backend's and the frame is read from GL_FRONT.
+ * Its own window surfaces, which present to a CAMetalLayer without the
+ * read-back, are not used yet.
+ */
+
+#define WMGL_DRIVER_ABI_VERSION 1
+
+struct wmgl_pixel_format
+{
+    int draw_to_window;
+    int draw_to_pbuffer;
+    int double_buffer;
+    int stereo;
+    int color_bits;
+    int red_bits, green_bits, blue_bits, alpha_bits;
+    int red_shift, green_shift, blue_shift, alpha_shift;
+    int depth_bits;
+    int stencil_bits;
+    int accum_bits;
+    int aux_buffers;
+    int sample_buffers;
+    int samples;
+    int srgb_capable;
+    int float_components;
+    int max_pbuffer_width, max_pbuffer_height, max_pbuffer_pixels;
+};
+
+static void *wmgl_handle;
+static int (*pwmgl_initialize)( unsigned int abi_version );
+static unsigned int (*pwmgl_get_pixel_formats)( struct wmgl_pixel_format *formats, unsigned int max, unsigned int *onscreen );
+static void *(*pwmgl_surface_create_pbuffer)( int format, int width, int height );
+static void (*pwmgl_surface_destroy)( void *surface );
+static void *(*pwmgl_context_create)( int format, void *share, const int *attribs, int *error );
+static void (*pwmgl_context_destroy)( void *context );
+static int (*pwmgl_make_current)( void *context, void *draw, void *read );
+static void *(*pwmgl_get_proc_address)( const char *name );
+
+static void (*pw_glFinish)( void );
+static const GLubyte *(*pw_glGetString)( GLenum );
+static void (*pw_glGetIntegerv)( GLenum, GLint * );
+static void (*pw_glPixelStorei)( GLenum, GLint );
+static void (*pw_glBindFramebuffer)( GLenum, GLuint );
+static void (*pw_glBindBuffer)( GLenum, GLuint );
+static void (*pw_glReadBuffer)( GLenum );
+static void (*pw_glReadPixels)( GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void * );
+
+/* WineMetalGL's pixel format (1-based) for each of ios_formats, 0: none */
+static int wmgl_formats[ARRAY_SIZE(ios_formats)];
+
+struct wmgl_drawable
+{
+    struct opengl_drawable base;
+    void *target;        /* WiniosGL.m IOSurface ring + presenter */
+    void *pbuffer;       /* WineMetalGL surface the frame is drawn into */
+    void *buffer;        /* locked IOSurface slot the next frame is read into */
+    int   row_pixels;    /* its row pitch */
+    int   width;
+    int   height;
+};
+
+static const struct opengl_drawable_funcs wmgl_surface_funcs;
+
+/* the context and drawable current on this thread */
+static __thread void *wmgl_current_context;
+static __thread struct wmgl_drawable *wmgl_current;
+
+static struct wmgl_drawable *wmgl_from_drawable( struct opengl_drawable *base )
+{
+    return CONTAINING_RECORD( base, struct wmgl_drawable, base );
+}
+
+static void wmgl_init_extensions( struct opengl_funcs *funcs, BOOLEAN extensions[GL_EXTENSION_COUNT] )
+{
+    /* desktop OpenGL only: no ES profiles */
+}
+
+static void *wmgl_get_proc_address( const char *name )
+{
+    return pwmgl_get_proc_address( name );
+}
+
+/* 186 port (laptop): Wine's newer driver interface hands the WGL attributes over as
+ * struct opengl_context_attrs; WineMetalGL still takes a WGL_CONTEXT_* list, rebuilt here. */
+static struct opengl_context *wmgl_context_create( const struct opengl_context_attrs *attrs, struct opengl_context *share )
+{
+    int format = attrs->format, major = max( attrs->major, 0 ), minor = max( attrs->minor, 0 ), error = 0, a[16], n = 0;
+    void *host_share = share ? share->host_context : NULL;
+    struct opengl_context *context;
+
+    perf_count( &perf_wgl_calls );
+    /* The read-back of a present uses desktop OpenGL state. */
+    if (attrs->profile & WGL_CONTEXT_ES2_PROFILE_BIT_EXT)
+    {
+        ERR( "[winios-gl] wmgl: OpenGL ES %d.%d requested, only desktop OpenGL is available\n", major, minor );
+        return NULL;
+    }
+    if (!format_from_index( format ) || !wmgl_formats[format - 1])
+    {
+        ERR( "[winios-gl] wmgl: no WineMetalGL pixel format for format %d\n", format );
+        return NULL;
+    }
+    if (major)
+    {
+        a[n++] = WGL_CONTEXT_MAJOR_VERSION_ARB; a[n++] = major;
+        a[n++] = WGL_CONTEXT_MINOR_VERSION_ARB; a[n++] = minor;
+    }
+    if (attrs->profile) { a[n++] = WGL_CONTEXT_PROFILE_MASK_ARB; a[n++] = attrs->profile; }
+    if (attrs->flags) { a[n++] = WGL_CONTEXT_FLAGS_ARB; a[n++] = attrs->flags; }
+    if (attrs->no_error) { a[n++] = WGL_CONTEXT_OPENGL_NO_ERROR_ARB; a[n++] = 1; }
+    a[n] = 0;
+
+    if (!(context = calloc( 1, sizeof(*context) ))) return NULL;
+    if (!(context->host_context = pwmgl_context_create( wmgl_formats[format - 1], host_share, a, &error )))
+    {
+        ERR( "[winios-gl] wmgl: no context for a %s %d.%d request (format %d, error %d)\n",
+             (attrs->profile & WGL_CONTEXT_CORE_PROFILE_BIT_ARB) ? "core" : "compatibility", major, minor, format, error );
+        free( context );
+        return NULL;
+    }
+    ERR( "[winios-gl] wmgl: context %p for a %s %d.%d request (format %d, share %p)\n", context->host_context,
+         (attrs->profile & WGL_CONTEXT_CORE_PROFILE_BIT_ARB) ? "core" : "compatibility", major, minor, format, host_share );
+    return context;
+}
+
+static BOOL wmgl_context_destroy( struct opengl_context *context )
+{
+    perf_count( &perf_wgl_calls );
+    if (context->host_context)
+    {
+        if (wmgl_current_context == context->host_context)
+        {
+            pwmgl_make_current( NULL, NULL, NULL );
+            wmgl_current_context = NULL;
+            wmgl_current = NULL;
+        }
+        pwmgl_context_destroy( context->host_context );
+    }
+    free( context );
+    return TRUE;
+}
+
+/* Make `context` current on `surface`, with a pbuffer and an IOSurface slot
+ * of the window's client size. */
+static BOOL wmgl_bind( struct wmgl_drawable *surface, void *context )
+{
+    int width, height, row = 0;
+    void *buffer, *pbuffer;
+
+    drawable_client_size( &surface->base, &width, &height );
+    if (!(buffer = madeira_zink_target_bind( &surface->target, drawable_hwnd( &surface->base ), width, height, &row )))
+        return FALSE;
+    if (!surface->pbuffer || surface->width != width || surface->height != height)
+    {
+        if (!(pbuffer = pwmgl_surface_create_pbuffer( wmgl_formats[surface->base.format - 1], width, height )))
+        {
+            ERR( "[winios-gl] wmgl: no %dx%d pbuffer for drawable %p\n", width, height, surface );
+            return FALSE;
+        }
+        if (!pwmgl_make_current( context, pbuffer, pbuffer ))
+        {
+            pwmgl_surface_destroy( pbuffer );
+            return FALSE;
+        }
+        if (surface->pbuffer) pwmgl_surface_destroy( surface->pbuffer );
+        surface->pbuffer = pbuffer;
+        surface->width = width;
+        surface->height = height;
+    }
+    else if (!pwmgl_make_current( context, surface->pbuffer, surface->pbuffer )) return FALSE;
+    surface->buffer = buffer;
+    surface->row_pixels = row;
+    wmgl_current_context = context;
+    wmgl_current = surface;
+    return TRUE;
+}
+
+/* Wine 11.22 makes contexts current without a drawable (its root and per-thread
+ * contexts, and wglMakeCurrent( NULL, NULL ), which switches to the thread's
+ * internal context); as in the zink backend those get a small per-thread
+ * pbuffer that nothing presents (186 port, laptop). */
+static __thread void *wmgl_no_buffer;
+static __thread int wmgl_no_buffer_format;
+
+static BOOL wmgl_bind_no_buffer( struct opengl_context *context )
+{
+    int format = format_from_index( context->attrs.format ) && wmgl_formats[context->attrs.format - 1]
+                 ? wmgl_formats[context->attrs.format - 1] : wmgl_formats[0];
+
+    if (wmgl_no_buffer && wmgl_no_buffer_format != format)
+    {
+        if (wmgl_current_context) pwmgl_make_current( NULL, NULL, NULL );
+        pwmgl_surface_destroy( wmgl_no_buffer );
+        wmgl_no_buffer = NULL;
+    }
+    if (!wmgl_no_buffer)
+    {
+        if (!(wmgl_no_buffer = pwmgl_surface_create_pbuffer( format, 4, 4 ))) return FALSE;
+        wmgl_no_buffer_format = format;
+    }
+    wmgl_current = NULL;
+    if (!pwmgl_make_current( context->host_context, wmgl_no_buffer, wmgl_no_buffer ))
+    {
+        wmgl_current_context = NULL;
+        return FALSE;
+    }
+    wmgl_current_context = context->host_context;
+    return TRUE;
+}
+
+static BOOL wmgl_context_activate( struct opengl_context *context, struct opengl_drawable *draw, struct opengl_drawable *read )
+{
+    TRACE( "context %p, draw %s, read %s\n", context, debugstr_opengl_drawable( draw ), debugstr_opengl_drawable( read ) );
+
+    perf_count( &perf_wgl_calls );
+    perf_count( &perf_make_current );
+    if (!context || !context->host_context) return FALSE;
+    if (!draw || draw->funcs != &wmgl_surface_funcs) return wmgl_bind_no_buffer( context );
+    perf_maybe_log( drawable_hwnd( draw ) );
+    /* As with the zink backend, reads come from the draw surface. */
+    return wmgl_bind( wmgl_from_drawable( draw ), context->host_context );
+}
+
+static BOOL wmgl_cleanup_thread(void)
+{
+    BOOL ret = pwmgl_make_current( NULL, NULL, NULL );
+
+    wmgl_current_context = NULL;
+    wmgl_current = NULL;
+    if (wmgl_no_buffer)
+    {
+        pwmgl_surface_destroy( wmgl_no_buffer );
+        wmgl_no_buffer = NULL;
+    }
+    return ret;
+}
+
+/* Read the finished frame into the IOSurface slot: BGRA8, bottom row first,
+ * as the present shader expects. The application's read framebuffer, read
+ * buffer, pack buffer and pack state are put back. */
+static void wmgl_read_frame( struct wmgl_drawable *surface )
+{
+    GLint fbo = 0, pbo = 0, row = 0, skip_rows = 0, skip_pixels = 0, align = 4, swap = 0, read = 0;
+
+    pw_glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &fbo );
+    pw_glGetIntegerv( GL_PIXEL_PACK_BUFFER_BINDING, &pbo );
+    pw_glGetIntegerv( GL_PACK_ROW_LENGTH, &row );
+    pw_glGetIntegerv( GL_PACK_SKIP_ROWS, &skip_rows );
+    pw_glGetIntegerv( GL_PACK_SKIP_PIXELS, &skip_pixels );
+    pw_glGetIntegerv( GL_PACK_ALIGNMENT, &align );
+    pw_glGetIntegerv( GL_PACK_SWAP_BYTES, &swap );
+    if (fbo) pw_glBindFramebuffer( GL_READ_FRAMEBUFFER, 0 );
+    pw_glGetIntegerv( GL_READ_BUFFER, &read );
+    if (pbo) pw_glBindBuffer( GL_PIXEL_PACK_BUFFER, 0 );
+    pw_glReadBuffer( GL_FRONT );
+    pw_glPixelStorei( GL_PACK_ROW_LENGTH, surface->row_pixels );
+    pw_glPixelStorei( GL_PACK_SKIP_ROWS, 0 );
+    pw_glPixelStorei( GL_PACK_SKIP_PIXELS, 0 );
+    pw_glPixelStorei( GL_PACK_ALIGNMENT, 4 );
+    pw_glPixelStorei( GL_PACK_SWAP_BYTES, 0 );
+    pw_glReadPixels( 0, 0, surface->width, surface->height, GL_BGRA, GL_UNSIGNED_BYTE, surface->buffer );
+    pw_glPixelStorei( GL_PACK_ROW_LENGTH, row );
+    pw_glPixelStorei( GL_PACK_SKIP_ROWS, skip_rows );
+    pw_glPixelStorei( GL_PACK_SKIP_PIXELS, skip_pixels );
+    pw_glPixelStorei( GL_PACK_ALIGNMENT, align );
+    pw_glPixelStorei( GL_PACK_SWAP_BYTES, swap );
+    pw_glReadBuffer( read );
+    if (pbo) pw_glBindBuffer( GL_PIXEL_PACK_BUFFER, pbo );
+    if (fbo) pw_glBindFramebuffer( GL_READ_FRAMEBUFFER, fbo );
+}
+
+static BOOL wmgl_present( struct wmgl_drawable *surface )
+{
+    uint64_t start;
+    void *next;
+    int row = 0;
+
+    if (!wmgl_current_context || wmgl_current != surface || !surface->buffer) return FALSE;
+    madeira_gl_wait_active();   /* no GPU work while the app is in the background */
+    start = perf_now();
+    if (start) __atomic_store_n( &perf_finish_start, start, __ATOMIC_RELAXED );
+    pw_glFinish();
+    wmgl_read_frame( surface );
+    if (start) __atomic_store_n( &perf_finish_start, 0, __ATOMIC_RELAXED );
+    perf_add_ticks( &perf_finish_ticks, start );
+    start = perf_now();
+    if (!(next = madeira_zink_target_present( &surface->target, drawable_hwnd( &surface->base ), &row )))
+    {
+        surface->buffer = NULL;
+        return FALSE;
+    }
+    surface->buffer = next;
+    surface->row_pixels = row;
+    perf_add_ticks( &perf_present_ticks, start );
+    stall_presented( drawable_hwnd( &surface->base ) );
+    perf_count( &perf_presents );
+    perf_maybe_log( drawable_hwnd( &surface->base ) );
+    return TRUE;
+}
+
+static void wmgl_surface_flush( struct opengl_drawable *base, UINT flags )
+{
+    struct wmgl_drawable *surface = wmgl_from_drawable( base );
+    int width, height;
+
+    TRACE( "%s, flags %#x\n", debugstr_opengl_drawable( base ), flags );
+
+    perf_count( &perf_wgl_calls );
+    if ((flags & GL_FLUSH_UPDATED) && wmgl_current == surface)
+    {
+        drawable_client_size( base, &width, &height );
+        if (width != surface->width || height != surface->height)
+            wmgl_bind( surface, wmgl_current_context );
+    }
+    if (flags & GL_FLUSH_PRESENT) wmgl_present( surface );
+}
+
+static BOOL wmgl_surface_swap( struct opengl_drawable *base )
+{
+    TRACE( "%s\n", debugstr_opengl_drawable( base ) );
+    perf_count( &perf_wgl_calls );
+    return wmgl_present( wmgl_from_drawable( base ) );
+}
+
+static void wmgl_surface_destroy( struct opengl_drawable *base )
+{
+    struct wmgl_drawable *surface = wmgl_from_drawable( base );
+
+    perf_count( &perf_wgl_calls );
+    if (wmgl_current == surface)
+    {
+        /* its pbuffer is this thread's draw surface */
+        pwmgl_make_current( NULL, NULL, NULL );
+        wmgl_current_context = NULL;
+        wmgl_current = NULL;
+    }
+    if (surface->pbuffer) pwmgl_surface_destroy( surface->pbuffer );
+    if (surface->target) madeira_zink_target_release( surface->target );
+}
+
+static const struct opengl_drawable_funcs wmgl_surface_funcs =
+{
+    .size = sizeof(struct wmgl_drawable),
+    .destroy = wmgl_surface_destroy,
+    .flush = wmgl_surface_flush,
+    .swap = wmgl_surface_swap,
+};
+
+static BOOL wmgl_surface_create( struct client_surface *client, int format, struct opengl_drawable **drawable )
+{
+    HWND hwnd = client->hwnd;
+    struct wmgl_drawable *surface;
+
+    perf_count( &perf_wgl_calls );
+    if (!format_from_index( format ) || !wmgl_formats[format - 1]) return FALSE;
+    if (!(surface = opengl_drawable_create( &wmgl_surface_funcs, format, client, NULL ))) return FALSE;
+
+    /* Single-buffered pbuffer: back buffers are the front buffer. */
+    surface->base.buffer_map[GL_BACK_LEFT - GL_FRONT_LEFT] = GL_FRONT_LEFT;
+    surface->base.buffer_map[GL_BACK_RIGHT - GL_FRONT_LEFT] = GL_NONE;
+    surface->base.buffer_map[GL_FRONT_RIGHT - GL_FRONT_LEFT] = GL_NONE;
+    surface->base.buffer_map[GL_BACK - GL_FRONT_LEFT] = GL_FRONT;
+    surface->base.buffer_map[GL_RIGHT - GL_FRONT_LEFT] = GL_NONE;
+    surface->base.buffer_map[GL_FRONT_AND_BACK - GL_FRONT_LEFT] = GL_FRONT;
+
+    ERR( "[winios-gl] wmgl: window drawable %p for hwnd %p format %d\n", surface, hwnd, format );
+    *drawable = &surface->base;
+    return TRUE;
+}
+
+static const struct opengl_driver_funcs wmgl_driver_funcs =
+{
+    .p_get_proc_address = wmgl_get_proc_address,
+    .p_init_pixel_formats = ios_init_pixel_formats,
+    .p_describe_pixel_format = ios_describe_pixel_format,
+    .p_init_extensions = wmgl_init_extensions,
+    .p_surface_create = wmgl_surface_create,
+    .p_context_create = wmgl_context_create,
+    .p_context_destroy = wmgl_context_destroy,
+    .p_context_activate = wmgl_context_activate,
+    .p_pbuffer_create = ios_pbuffer_create,
+    .p_cleanup_thread = wmgl_cleanup_thread,
+    /* a WineMetalGL context is created for one pixel format */
+    .context_format = TRUE,
+};
+
+/* The single-buffered RGBA8 pbuffer format with at least this depth and
+ * stencil and the least beyond them, 1-based; 0 when there is none. */
+static int wmgl_pick_format( const struct wmgl_pixel_format *formats, unsigned int count, int depth, int stencil )
+{
+    int best = 0, best_cost = 0;
+    unsigned int i;
+
+    for (i = 0; i < count; i++)
+    {
+        const struct wmgl_pixel_format *f = &formats[i];
+        int cost;
+
+        if (!f->draw_to_pbuffer || f->double_buffer || f->stereo || f->float_components || f->samples > 1) continue;
+        if (f->red_bits != 8 || f->green_bits != 8 || f->blue_bits != 8 || f->alpha_bits != 8) continue;
+        if (f->depth_bits < depth || f->stencil_bits < stencil) continue;
+        cost = (f->depth_bits - depth) + (f->stencil_bits - stencil) + f->accum_bits + f->aux_buffers + f->srgb_capable;
+        if (!best || cost < best_cost) { best = i + 1; best_cost = cost; }
+    }
+    return best;
+}
+
+/* Load WineMetalGL and prove it draws: a throwaway 3.3 core context on a
+ * small pbuffer must become current and name its renderer. */
+static BOOL wmgl_init(void)
+{
+    static const int attribs[] = { WGL_CONTEXT_MAJOR_VERSION_ARB, 3, WGL_CONTEXT_MINOR_VERSION_ARB, 3,
+                                   WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB, 0 };
+    const char *dir = getenv( "MADEIRA_GL_DIR" );
+    static struct wmgl_pixel_format formats[256];
+    const char *renderer, *version;
+    void *context, *pbuffer;
+    unsigned int count, i;
+    char path[4096];
+    int error = 0;
+
+    if (!dir || !*dir)
+    {
+        ERR( "[winios-gl] wmgl: MADEIRA_GL_DIR is not set\n" );
+        return FALSE;
+    }
+    snprintf( path, sizeof(path), "%s/libwinemetalgl.dylib", dir );
+    /* It is built for iOS 26; dyld refuses it on an older system. */
+    if (!(wmgl_handle = dlopen( path, RTLD_NOW | RTLD_LOCAL )))
+    {
+        ERR( "[winios-gl] wmgl: cannot load %s: %s\n", path, dlerror() );
+        return FALSE;
+    }
+#define LOAD_FUNCPTR( name ) \
+    if (!(p##name = dlsym( wmgl_handle, #name ))) \
+    { \
+        ERR( "[winios-gl] wmgl: %s missing from libwinemetalgl\n", #name ); \
+        return FALSE; \
+    }
+    LOAD_FUNCPTR( wmgl_initialize );
+    LOAD_FUNCPTR( wmgl_get_pixel_formats );
+    LOAD_FUNCPTR( wmgl_surface_create_pbuffer );
+    LOAD_FUNCPTR( wmgl_surface_destroy );
+    LOAD_FUNCPTR( wmgl_context_create );
+    LOAD_FUNCPTR( wmgl_context_destroy );
+    LOAD_FUNCPTR( wmgl_make_current );
+    LOAD_FUNCPTR( wmgl_get_proc_address );
+#undef LOAD_FUNCPTR
+    if (pwmgl_initialize( WMGL_DRIVER_ABI_VERSION ))
+    {
+        ERR( "[winios-gl] wmgl: libwinemetalgl does not start with driver ABI %d\n", WMGL_DRIVER_ABI_VERSION );
+        return FALSE;
+    }
+    count = pwmgl_get_pixel_formats( formats, ARRAY_SIZE(formats), NULL );
+    if (count > ARRAY_SIZE(formats)) count = ARRAY_SIZE(formats);
+    for (i = 0; i < ARRAY_SIZE(ios_formats); i++)
+    {
+        wmgl_formats[i] = wmgl_pick_format( formats, count, ios_formats[i].depth, ios_formats[i].stencil );
+        if (!wmgl_formats[i])
+            ERR( "[winios-gl] wmgl: no pbuffer format with depth %d stencil %d (format %u)\n",
+                 ios_formats[i].depth, ios_formats[i].stencil, i + 1 );
+    }
+    if (!wmgl_formats[0]) return FALSE;
+
+#define LOAD_FUNCPTR( name ) \
+    if (!(pw_##name = pwmgl_get_proc_address( #name ))) \
+    { \
+        ERR( "[winios-gl] wmgl: %s missing from WineMetalGL\n", #name ); \
+        return FALSE; \
+    }
+    LOAD_FUNCPTR( glFinish );
+    LOAD_FUNCPTR( glGetString );
+    LOAD_FUNCPTR( glGetIntegerv );
+    LOAD_FUNCPTR( glPixelStorei );
+    LOAD_FUNCPTR( glBindFramebuffer );
+    LOAD_FUNCPTR( glBindBuffer );
+    LOAD_FUNCPTR( glReadBuffer );
+    LOAD_FUNCPTR( glReadPixels );
+#undef LOAD_FUNCPTR
+
+    if (!(context = pwmgl_context_create( wmgl_formats[0], NULL, attribs, &error )))
+    {
+        ERR( "[winios-gl] wmgl: 3.3 core test context failed (error %d)\n", error );
+        return FALSE;
+    }
+    if (!(pbuffer = pwmgl_surface_create_pbuffer( wmgl_formats[0], 4, 4 )) ||
+        !pwmgl_make_current( context, pbuffer, pbuffer ))
+    {
+        ERR( "[winios-gl] wmgl: test context cannot be made current\n" );
+        if (pbuffer) pwmgl_surface_destroy( pbuffer );
+        pwmgl_context_destroy( context );
+        return FALSE;
+    }
+    renderer = (const char *)pw_glGetString( GL_RENDERER );
+    version = (const char *)pw_glGetString( GL_VERSION );
+    ERR( "[winios-gl] wmgl: test context says %s | %s\n", renderer ? renderer : "(null)", version ? version : "(null)" );
+    pwmgl_make_current( NULL, NULL, NULL );
+    pwmgl_context_destroy( context );
+    pwmgl_surface_destroy( pbuffer );
+    if (!renderer || !version) return FALSE;
+    perf_init();
+    return TRUE;
+}
+
 UINT winios_OpenGLInit( UINT version, const struct opengl_funcs *opengl_funcs,
                         const struct opengl_driver_funcs **driver_funcs )
 {
@@ -1367,6 +1907,17 @@ UINT winios_OpenGLInit( UINT version, const struct opengl_funcs *opengl_funcs,
             return STATUS_SUCCESS;
         }
         ERR( "[winios-gl] zink unavailable, falling back to OpenGL ES\n" );
+    }
+    else if (backend && !strcmp( backend, "wmgl" ))
+    {
+        if (wmgl_init())
+        {
+            ERR( "[winios-gl] desktop OpenGL (wmgl) driver ready (%u pixel formats)\n",
+                 (UINT)ARRAY_SIZE(ios_formats) );
+            *driver_funcs = &wmgl_driver_funcs;
+            return STATUS_SUCCESS;
+        }
+        ERR( "[winios-gl] wmgl unavailable, falling back to OpenGL ES\n" );
     }
 
     if (!(gles_handle = dlopen( OPENGLES_PATH, RTLD_NOW )))

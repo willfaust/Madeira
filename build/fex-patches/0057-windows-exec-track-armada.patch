@@ -1,0 +1,288 @@
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+@@ -146,6 +146,8 @@
+   str(ARMEmitter::XReg::x0, STATE_PTR(CpuStateFrame, ReturningStackLocation));
+ 
+   ARMEmitter::ForwardLabel CompileSingleStep;
++  ARMEmitter::BackwardLabel LoopTopFillSRA {};
++  (void)Bind(&LoopTopFillSRA);
+   AbsoluteLoopTopAddressFillSRA = GetCursorAddress<uint64_t>();
+ 
+   FillStaticRegs();
+@@ -652,8 +654,12 @@
+     if (!CTX->Config.DisableVixlIndirectCalls) [[unlikely]] {
+       GenerateIndirectRuntimeCall<void, void*, void*>(ARMEmitter::Reg::r2);
+     } else {
+-      br(ARMEmitter::Reg::r2);
++      blr(ARMEmitter::Reg::r2);
+     }
++
++    // The frontend only returns if the guest should be resumed from the stored state.
++    mov(ARMEmitter::Size::i32Bit, ENTRY_FILL_SRA_SINGLE_INST_REG, ARMEmitter::Reg::zr);
++    (void)b(&LoopTopFillSRA);
+   }
+ 
+   {
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -30,6 +30,17 @@
+ #include <FEXCore/Debug/InternalThreadState.h>
+ #include <FEXCore/fextl/set.h>
+ 
++#include <cstdlib>
++
++// madeira [exec-track]: see Source/Windows/ARM64EC/Module.cpp. On only with env MADEIRA_FEX_EXEC_TRACK=1.
++static bool MadeiraExecTrackOn() {
++  static const bool On = [] {
++    const char* Env = std::getenv("MADEIRA_FEX_EXEC_TRACK");
++    return Env && Env[0] == '1' && Env[1] == '\0';
++  }();
++  return On;
++}
++
+ namespace FEXCore::Frontend {
+ #include "Interface/Core/VSyscall/VSyscall.inc"
+ 
+@@ -141,7 +152,7 @@
+ uint8_t Decoder::ReadByte() {
+   std::optional<uint8_t> Byte = PeekByte(0);
+   if (!Byte || InstructionSize == MAX_INST_SIZE) {
+-    HitNonExecutableRange = true;
++    SetNonExecutable(InstructionSize);
+     // Pretend we read 0, the main decode loop will see HitNonExecutableRange and rollback the instruction.
+     return 0;
+   }
+@@ -172,7 +183,7 @@
+   auto ReadableSize = CheckRangeExecutable(Address, Size);
+   // MADEIRA fex-code-read-safe (MetalSharp FEX 0150): a page another thread locks meanwhile reads as not executable.
+   if (ReadableSize != Size || !GuestCodeRead::Copy(&Res, &InstStream.AdjustedInstStream[InstructionSize], Size)) {
+-    HitNonExecutableRange = true;
++    SetNonExecutable(InstructionSize + std::abs(ReadableSize));
+     // See PeekByte, this specific case may cause some executable memory to read as 0 but it doesn't matter as the entire instruction will be rolled back anyway.
+     Res = 0;
+   }
+@@ -1151,6 +1162,12 @@
+         }
+       }
+ #endif
++      // Decoding continues with zeroes after the first inaccessible byte, so this can't rely on where it stopped.
++      // madeira [exec-track]: only with MADEIRA_FEX_EXEC_TRACK=1, so the default decode result is unchanged. After
++      // partial-size (above): with the switch on, the exact offset of the first refused byte wins.
++      if (MadeiraExecTrackOn()) {
++        DecodeInst->InstSize = NonExecutableOffset;
++      }
+       return DecodeInst->InstSize ? DecodedBlockStatus::PARTIAL_DECODE_INST : DecodedBlockStatus::NOEXEC_INST;
+     }
+ 
+--- a/FEXCore/Source/Interface/Core/Frontend.h
++++ b/FEXCore/Source/Interface/Core/Frontend.h
+@@ -124,6 +124,12 @@
+   // Size: Returns Size if able to decode all bytes.
+   // Negative: Number of bytes that failed to decode.
+   int32_t CheckRangeExecutable(uint64_t Address, uint64_t Size);
++  void SetNonExecutable(uint8_t Offset) {
++    if (!HitNonExecutableRange) {
++      HitNonExecutableRange = true;
++      NonExecutableOffset = Offset;
++    }
++  }
+ 
+   uint8_t ReadByte();
+   std::optional<uint8_t> PeekByte(uint8_t Offset);
+@@ -178,6 +184,8 @@
+   uint64_t ExecutableRangeEnd {};
+   bool ExecutableRangeWritable {};
+   bool HitNonExecutableRange {};
++  // Offset of the first inaccessible byte from the start of the instruction, if `HitNonExecutableRange`.
++  uint8_t NonExecutableOffset {};
+   bool HitBadRelocation {};
+   uint32_t HitBreakpoint {~0U};
+ 
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -604,6 +604,22 @@
+ }
+ } // namespace
+ 
++class ScopedCallbackDisable {
++private:
++  bool Prev;
++
++public:
++  ScopedCallbackDisable() {
++    const auto CPUArea = GetCPUArea();
++    Prev = CPUArea.Area->InSyscallCallback;
++    CPUArea.Area->InSyscallCallback = true;
++  }
++
++  ~ScopedCallbackDisable() {
++    GetCPUArea().Area->InSyscallCallback = Prev;
++  }
++};
++
+ namespace Exception {
+ static std::optional<FEX::Windows::TSOHandlerConfig> HandlerConfig;
+ static uintptr_t KiUserExceptionDispatcher;
+@@ -1450,12 +1466,66 @@
+   return true;
+ }
+ 
+-[[noreturn]]
++/* madeira [exec-track] (rev exec-track-1). Port of armada-os/armada PR 988, FEX patch 0001 "Windows: Track executable
++ * memory when a guest fetch is refused" (GPL-2.0-or-later; credit and notice in pending-prs/bo3-fex-exec-track/).
++ * Not every mapping or protection change reaches the tracker, so its executable intervals can miss real executable
++ * memory. When the decoder refuses a guest fetch, ask the OS about the exact byte before raising the fault; if the OS
++ * says it is executable, track it and resume. OFF by default: env.MADEIRA_FEX_EXEC_TRACK = 1 turns it on.
++ * Madeira additions: only counts as handled if the tracker now reports the byte executable, and the same address is
++ * retried at most 4 times in a row (the [iOS-noexec] runaway of ml486 must not come back). */
++static bool IosExecTrackEnabled() {
++  static const bool On = [] {
++    const char* Env = std::getenv("MADEIRA_FEX_EXEC_TRACK");
++    const bool V = Env && Env[0] == '1' && Env[1] == '\0';
++    LogMan::Msg::EFmt("[exec-track] rev=exec-track-1 {}", V ? "on (MADEIRA_FEX_EXEC_TRACK=1)" : "off");
++    return V;
++  }();
++  return On;
++}
++
++static bool IosExecTrackTry(uint64_t Address) {
++  static std::atomic<uint64_t> LastAddress {};
++  static std::atomic<uint32_t> Repeat {};
++  static std::atomic<uint32_t> Logged {};
++  uint32_t N;
++  if (LastAddress.load(std::memory_order_relaxed) == Address) {
++    N = Repeat.fetch_add(1, std::memory_order_relaxed) + 1;
++  } else {
++    LastAddress.store(Address, std::memory_order_relaxed);
++    Repeat.store(1, std::memory_order_relaxed);
++    N = 1;
++  }
++  bool Handled = false;
++  if (N <= 4) {
++    // Invalidation can free memory, don't let that call back into the notification handlers.
++    ScopedCallbackDisable guard;
++    std::scoped_lock Lock(ThreadCreationMutex);
++    if (InvalidationTracker && InvalidationTracker->HandleUntrackedExecute(Address)) {
++      Handled = InvalidationTracker->QueryExecutableRange(Address).Size != 0;
++    }
++  }
++  if (Logged.fetch_add(1, std::memory_order_relaxed) < 24) {
++    LogMan::Msg::EFmt("[exec-track] rev=exec-track-1 fetch refused at {:#x}: {} (repeat {})", Address,
++                      Handled ? "OS says executable, now tracked, resuming" : "not executable per OS (or retry limit), fault delivered", N);
++  }
++  return Handled;
++}
++
++// Returns if the guest should be resumed from the current thread state (only with MADEIRA_FEX_EXEC_TRACK=1).
+ static void SynchronousExceptionHandler(FEXCore::Context::Context* CTX, FEXCore::Core::CpuStateFrame* Frame) {
+   // Coming in to this function, the guest state is synchronized and the host thread is in a safe location.
+   auto Thread = Frame->Thread;
+   auto& Fault = Thread->CurrentFrame->SynchronousFaultData;
+ 
++  if (IosExecTrackEnabled()) {
++    if (auto Address = FEX::Windows::GetFetchFaultAddress(Fault, Frame->State.rip)) {
++      if (IosExecTrackTry(*Address)) {
++        Fault.FaultToTopAndGeneratedException = false;
++        return;
++      }
++    }
++  }
++
+   uint64_t FPCR, FPSR;
+   __asm volatile("mrs %[fpcr], fpcr" : [fpcr] "=r"(FPCR));
+   __asm volatile("mrs %[fpsr], fpsr" : [fpsr] "=r"(FPSR));
+@@ -2462,22 +2532,6 @@
+   }
+ }
+ 
+-class ScopedCallbackDisable {
+-private:
+-  bool Prev;
+-
+-public:
+-  ScopedCallbackDisable() {
+-    const auto CPUArea = GetCPUArea();
+-    Prev = CPUArea.Area->InSyscallCallback;
+-    CPUArea.Area->InSyscallCallback = true;
+-  }
+-
+-  ~ScopedCallbackDisable() {
+-    GetCPUArea().Area->InSyscallCallback = Prev;
+-  }
+-};
+-
+ // Returns true if exception dispatch should be halted and the execution context restored to NativeContext
+ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* Exception, CONTEXT* GuestContext, ARM64_NT_CONTEXT* NativeContext) {
+   auto Thread = CPUArea.ThreadState();
+--- a/Source/Windows/Common/Exception.h
++++ b/Source/Windows/Common/Exception.h
+@@ -10,7 +10,25 @@
+ #include <FEXCore/Utils/LogManager.h>
+ #include <FEXCore/Debug/InternalThreadState.h>
+ 
++#include <optional>
++
+ namespace FEX::Windows {
++// madeira [exec-track]: ported from armada-os/armada packages/armada-proton/patches/FEX/0001 (GPL-2.0-or-later), see
++// pending-prs/bo3-fex-exec-track/README.md for credit and licence.
++// If `Fault` is a refused instruction fetch, returns the address of the first byte that couldn't be fetched.
++static inline std::optional<uint64_t>
++GetFetchFaultAddress(const FEXCore::Core::CpuStateFrame::SynchronousFaultDataStruct& Fault, uint64_t Rip) {
++  if (!Fault.FaultToTopAndGeneratedException || Fault.Signal != FEXCore::Core::FAULT_SIGSEGV ||
++      Fault.TrapNo != FEXCore::X86State::X86_TRAPNO_PF) {
++    return std::nullopt;
++  }
++  // An instruction with all of its bytes fetched was rejected for being too long.
++  if (Fault.FaultAddress - Rip >= 15) {
++    return std::nullopt;
++  }
++  return Fault.FaultAddress;
++}
++
+ template<typename TReg>
+ static inline EXCEPTION_RECORD HandleGuestException(FEXCore::Core::CpuStateFrame::SynchronousFaultDataStruct& Fault,
+                                                     const EXCEPTION_RECORD& Src, TReg& Rip, TReg Rax, TReg Cx, BOOL& FirstChance) {
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -235,6 +235,26 @@
+   }
+ }
+ 
++bool InvalidationTracker::HandleUntrackedExecute(uint64_t Address) {
++  MEMORY_BASIC_INFORMATION Info;
++  if (NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(Address), MemoryBasicInformation, &Info, sizeof(Info), nullptr)) {
++    return false;
++  }
++
++  if (Info.State != MEM_COMMIT || (Info.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
++    return false;
++  }
++
++  // DEPDisabled only changes with the caller's lock held.
++  if (!ProtHasExec(Info.Protect) && !(DEPDisabled && ProtIsReadable(Info.Protect))) {
++    return false;
++  }
++
++  // This also drops the block that raised the fault.
++  HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Info.BaseAddress), Info.RegionSize, Info.Protect);
++  return true;
++}
++
+ void InvalidationTracker::HandleProcessExecuteFlagsChange(ULONG Flags) {
+   const bool DisableDEP = (Flags & MEM_EXECUTE_OPTION_ENABLE) != 0;
+ 
+--- a/Source/Windows/Common/InvalidationTracker.h
++++ b/Source/Windows/Common/InvalidationTracker.h
+@@ -44,6 +44,12 @@
+   InvalidationTracker(FEXCore::Context::Context& CTX, const std::unordered_map<DWORD, FEXCore::Core::InternalThreadState*>& Threads);
+ #endif
+   void HandleMemoryProtectionNotification(uint64_t Address, uint64_t Size, ULONG Prot);
++  // Called when fetching guest code from `Address` was refused. Returns true if the OS considers it executable, in which case it
++  // is now tracked and execution should be retried. Not every mapping or protection change is notified, so the tracked intervals
++  // can be missing executable memory.
++  // NOTE: The caller must hold the lock held across memory notifications, and cannot hold the code invalidation mutex.
++  bool HandleUntrackedExecute(uint64_t Address);
++
+   void HandleProcessExecuteFlagsChange(ULONG Flags);
+   void HandleImageMap(std::string_view Name, uint64_t Address);
+   struct InvalidateContainingSectionResult {

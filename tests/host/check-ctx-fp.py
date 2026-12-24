@@ -52,7 +52,9 @@ fill = function(src, "int ios_fill_thread_context(")
 neon = fill.index("thread_get_state( port, ARM_NEON_STATE64")
 assert fill.index("thread_suspend( port )") < fill.index("thread_get_state( port, ARM_THREAD_STATE64") < neon
 assert neon < fill.index("f + IOS_SCF_V") < fill.rindex("thread_resume( port );")
-assert "if (have_native && ios_ctx_fp_enabled())" in fill[:neon]
+# ml-erE206: the switch is read before the suspend (fp_on); MADEIRA_GETCTX_SAFE_WINDOW=0 reads it inside, as before
+assert "if (have_native && (fp_on >= 0 ? fp_on : ios_ctx_fp_enabled()))" in fill[:neon]
+assert "fp_on = ios_ctx_fp_enabled();" in fill[:fill.index("thread_suspend( port )")]
 assert "(native->flags & SERVER_CTX_FLOATING_POINT)" in fill[neon:fill.index("f + IOS_SCF_V")]
 assert "native->flags |= SERVER_CTX_FLOATING_POINT;" in fill
 print("PASS: the vector capture is gated by MADEIRA_CTX_FP, runs while the thread is halted, and the "

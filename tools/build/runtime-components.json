@@ -28,6 +28,8 @@
     "inputs": [
       "tools/build/runtime-components.json",
       "build/windows-runtime/**",
+      "build/sdl3/build.sh",
+      "tests/host/check-ntdll-tls-sync.py",
       "build/wine-pe/**",
       "build/fex-arm64ec/**",
       "build/fex-wow64/**",
@@ -70,6 +72,7 @@
       "aarch64-windows/wow64.dll",
       "aarch64-windows/wow64win.dll",
       "aarch64-windows/xtajit.dll",
+      "aarch64-windows/d3dcompiler_47.dll",
       "vulkan/arm64ec-windows/winevulkan.dll",
       "vulkan/arm64ec-windows/vulkan-1.dll",
       "compat/love/lua51.dll",

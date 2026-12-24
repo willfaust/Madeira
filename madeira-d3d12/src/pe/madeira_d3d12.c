@@ -1,3 +1,6 @@
+/* Portions copyright 2026 noralstat: multi-argument ExecuteIndirect from CPU-written records (mad_indirect_expand), from
+ * thebcd69/bcd-games pull request #67 (GPL-3.0-only), taken via BCD 0.1.1023 by thebcd69 and modified for Madeira on
+ * 2026-12-22. See THIRD-PARTY-NOTICES.md and LICENSE-BCD.md. */
 /* Portions copyright 2026 thebcd69 (BCD): code taken from pull requests willfaust/Madeira#337 to #346 (thebcd69, 2026-10-15) and https://github.com/thebcd69/bcd-games
  * under GPL-3.0-or-later and modified for Madeira in October and November 2026. See THIRD-PARTY-NOTICES.md. */
 /*  madeira-d3d12: M2 native D3D12 ABI slice.
@@ -24,6 +27,7 @@
 #include <d3d12.h>
 #include <dxgi1_5.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -350,6 +354,9 @@ struct mad_copy {
     UINT64 len;
 };
 
+struct mad_smp_cache_ent;
+static SRWLOCK g_smp_cache_lock = SRWLOCK_INIT;
+
 struct mad_device {
     ID3D12Device10Vtbl *vtbl;   /* ml877: full Device10 slot table, Device1..8 answered */
     LONG refs;
@@ -377,6 +384,9 @@ struct mad_device {
     volatile LONG64 aidx_ver;   /* ml1132: odd while a writer changes aidx; lets mad_resolve_address read it lock-free */
     obj_handle_t *samplers;      /* held for the process's life; see CreateSampler */
     unsigned nsamplers, samplers_cap;
+    struct mad_smp_cache_ent *smp_cache;
+    LONG smp_cache_n;
+    unsigned smp_cache_cap;   /* ml-erE068: entries smp_cache holds when it grows (sampler-cache-grow) */
     /* Guards samplers, srv_res and uav_res. D3D12 device methods are
      * free-threaded: Ghost of Tsushima's streaming threads create samplers and
      * views at the same time, and two unlocked reallocs of one array corrupted
@@ -451,6 +461,7 @@ struct mad_device {
     obj_handle_t retire_q[256]; unsigned retire_head, nretire;
     HANDLE retire_wake, retire_thread;
     volatile LONG retire_quit;
+    DWORD fence_tid, retire_tid;   /* ml-erE342: the two workers' thread ids (device_Release must not wait on itself) */
     volatile LONG queue_poisoned; LONG queues_recreated;   /* ml1067: driver is ignoring our submissions */
     /* ml1072: SMALL-TEXTURE SUB-ALLOCATOR. 12-15k sampled textures averaging ~22 KB
      * each were individual driver allocations (page-granular, plus per-allocation
@@ -516,11 +527,16 @@ static volatile LONG64 g_reserved_live_bytes; static volatile LONG g_reserved_li
  * (64 KB each, pooled and never freed), and the frees still waiting for the GPU. */
 static volatile LONG64 g_sa_tex_bytes, g_sa_tex_logical, g_mheap_bytes; static volatile LONG g_sa_tex_n, g_ring_chunks;
 static int mad_upload_swap_on(void);
+static volatile LONG64 g_upsz_bytes[5]; static volatile LONG g_upsz_n[5];   /* upload-swap-mb: sizes left on Metal's storage */
 static volatile LONG64 g_lib_bytes; static volatile LONG g_lib_count;   /* ml1060: metallib bytes handed to newLibrary */
 static int g_lzlib = -1;   /* madeira-bcd pso-lazy-libs, see mad_lzlib_on */
 static volatile LONG g_lzlib_dropped, g_lzlib_kept, g_lzlib_restored, g_lzlib_failed;
 static void mad_acct(struct mad_resource *r, unsigned cat, UINT64 bytes, int sign);
 static void mad_acct_report(void);
+static volatile LONG g_lazy_heaps; static volatile LONG64 g_lazy_heap_bytes;   /* reserved-swap-1, see mad_reserved_swap_on */
+static volatile LONG64 g_tiles_mapped, g_tiles_unmapped;
+static int mad_tiled_on(void);
+static int mad_reserved_swap_on(void);
 static void mad_resident(struct mad_device *d, obj_handle_t h) {
     if (!d || !h || !d->resset) return;
     MTLResidencySet_addAllocation(d->resset, h);
@@ -633,6 +649,21 @@ static void mad_skip_at(LONG line) {
                 InterlockedIncrement(&g_skip_line[i].n); return; }
         }
     }
+}
+/* ml-erE061: refusals that dropped root constants or draws without a word now say
+ * so (first 16 each, then every 1000th, with a count), and "no render encoder" no
+ * longer prints on every draw. env.MADEIRA_D3D12_DROP_LOG = 0: as before. */
+static int mad_drop_log_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        char s[8]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_DROP_LOG", s, sizeof s);   /* 1/unset: count and name dropped root constants/draws, throttle "no render encoder"; 0: as before */
+        v = (n == 1 && s[0] == '0') ? 0 : 1;
+    }
+    return v;
+}
+static int mad_drop_say(volatile LONG *n) {   /* ml-erE061: the count so far when this one should be logged, else 0 */
+    LONG k = InterlockedIncrement(n);
+    return (k <= 16 || k % 1000 == 0) ? (int)k : 0;
 }
 static LONG g_cb_errors, g_cb_retired, g_null_cbv_bound, g_vis_fallback;
 /* ml1109: sync census -- what the game does per frame and how long it waits for us */
@@ -1055,14 +1086,16 @@ static void mad_es_thread_exit(void) {   /* DLL_THREAD_DETACH: the thread's stat
  * screen and the stalls at first draw. QPC ticks, summed over all threads. */
 static volatile LONG64 g_pt_gfx, g_pt_cs, g_pt_conv, g_pt_lib, g_pt_rs, g_pt_realize;
 static volatile LONG g_pn_gfx, g_pn_cs, g_pn_lib, g_pn_rs, g_pn_realize;
+static volatile LONG g_pso_lazy_failed; static int mad_lazy_fail_log_all(void);   /* ml-erE133: defined with mad_pso_realize */
 static void mad_pso_time_report(const char *why) {
-    LARGE_INTEGER f; double ms;
+    LARGE_INTEGER f; double ms; char lzf[64] = "";
     QueryPerformanceFrequency(&f);
     ms = f.QuadPart ? 1000.0 / (double)f.QuadPart : 0.0;
+    if (mad_lazy_fail_log_all()) snprintf(lzf, sizeof lzf, " (%ld FAILED, their draws skipped)", (long)g_pso_lazy_failed);   /* ml-erE133 */
     d3d12_log("[madeira-d3d12] pso time (%s): %ld graphics pipelines %.0f ms, %ld compute %.0f ms; inside them shader conversion+cache "
-              "%.0f ms, %ld new Metal libraries %.0f ms; %ld root signatures %.0f ms; %ld lazy pipelines built at first draw %.0f ms\n",
+              "%.0f ms, %ld new Metal libraries %.0f ms; %ld root signatures %.0f ms; %ld lazy pipelines built at first draw %.0f ms%s\n",
               why, g_pn_gfx, (double)g_pt_gfx * ms, g_pn_cs, (double)g_pt_cs * ms, (double)g_pt_conv * ms, g_pn_lib,
-              (double)g_pt_lib * ms, g_pn_rs, (double)g_pt_rs * ms, g_pn_realize, (double)g_pt_realize * ms);
+              (double)g_pt_lib * ms, g_pn_rs, (double)g_pt_rs * ms, g_pn_realize, (double)g_pt_realize * ms, lzf);
 }
 static LONG g_perf_ecl, g_perf_signals, g_perf_waits, g_perf_polls, g_perf_qwait_sleeps; static LONGLONG g_perf_wait_ticks, g_perf_sig_lat_ticks; static LONG g_perf_sig_lat_n;
 #define MAD_SKIP(e_) (mad_skip_at(__LINE__), (e_)->skipped++)
@@ -1109,9 +1142,17 @@ static void mad_acct_report(void) {
     }
     d3d12_log("[madeira-d3d12] ml1057 live GPU backing (estimated) total=%lldMB:%s\n", (long long)(tot >> 20), line);
     d3d12_log("[madeira-d3d12] ml1154 CPU-visible buffers on file-backed storage: %ld, %lld MB\n", g_upload_swap_n, (long long)(g_upload_swap_bytes >> 20));
+    d3d12_log("[madeira-d3d12] upload-swap-mb: CPU-visible buffers on Metal's storage by size: <1MB=%lldMB/%ld 1-2MB=%lldMB/%ld 2-4MB=%lldMB/%ld 4-8MB=%lldMB/%ld 8MB+=%lldMB/%ld\n",
+              (long long)(g_upsz_bytes[0] >> 20), (long)g_upsz_n[0], (long long)(g_upsz_bytes[1] >> 20), (long)g_upsz_n[1],
+              (long long)(g_upsz_bytes[2] >> 20), (long)g_upsz_n[2], (long long)(g_upsz_bytes[3] >> 20), (long)g_upsz_n[3],
+              (long long)(g_upsz_bytes[4] >> 20), (long)g_upsz_n[4]);
     if (g_defswap_n || g_defswap_bytes)   /* fix: default-buffer-swap (opt-in) */
         d3d12_log("[madeira-d3d12] default-buffer-swap: %ld DEFAULT buffers on file-backed storage, %lld MB (inside the ml1154 count above)\n",
                   (long)g_defswap_n, (long long)(g_defswap_bytes >> 20));
+    if (mad_tiled_on() && mad_reserved_swap_on())   /* reserved-swap-1 */
+        d3d12_log("[d3d12-reserved-swap] reserved %ld resource(s), %lld MB; tiles mapped %lld MB, unmapped %lld MB since the start; heaps without memory %ld, %lld MB; heaps with memory %lld MB\n",
+                  (long)g_reserved_live_n, (long long)(g_reserved_live_bytes >> 20), (long long)(g_tiles_mapped >> 4), (long long)(g_tiles_unmapped >> 4),
+                  (long)g_lazy_heaps, (long long)(g_lazy_heap_bytes >> 20), (long long)(g_mheap_bytes >> 20));
     if (g_defswap_nwired || g_defswap_wire_fail)   /* default-buffer-swap-wire (opt-in) */
         d3d12_log("[madeira-d3d12] default-buffer-swap-wire: %ld of them wired, %lld MB; %ld refused by VirtualLock\n",
                   (long)g_defswap_nwired, (long long)(g_defswap_wired >> 20), (long)g_defswap_wire_fail);
@@ -1151,15 +1192,16 @@ static int mad_smpdesc_get(UINT64 id, struct mad_smpdesc *out) {
     ReleaseSRWLockShared(&g_smpdesc_lock);
     return found;
 }
-static void mad_note_sampler(struct mad_device *d, obj_handle_t smp) {
+static int mad_note_sampler(struct mad_device *d, obj_handle_t smp) {
     int kept = 0;
-    if (!d || !smp) return;
+    if (!d || !smp) return 0;
     AcquireSRWLockExclusive(&d->list_lock);
     if (mad_grow((void **)&d->samplers, &d->samplers_cap, d->nsamplers + 1, sizeof *d->samplers)) {
         d->samplers[d->nsamplers++] = smp; kept = 1;
     }
     ReleaseSRWLockExclusive(&d->list_lock);
     if (!kept) NSObject_release(smp);
+    return kept;
 }
 
 /* ---- resources ----------------------------------------------------------
@@ -1192,6 +1234,7 @@ struct mad_resource {
     int has_stencil;
     UINT samples;
     struct mad_device *owner;
+    int dev_ref;               /* ml-erE342: holds a reference on owner (mad_dev_ref) */
     int borrowed;              /* texture belongs to a drawable; do not release */
     obj_handle_t resolve_tmp;  /* exec_resolve: render-target stand-in when this is a resolve destination without that usage */
     UINT resolve_tmp_w, resolve_tmp_h, resolve_tmp_pf;   /* the stand-in's size and pixel format, to replace it when they change */
@@ -1250,10 +1293,20 @@ static void mad_view_list_del(struct mad_device *d, int uav, struct mad_resource
 }
 
 DEFINE_GUID(IID_IMTLDXGIDevice, 0x6bfa1657, 0x9cb1, 0x471a, 0xa4, 0xfb, 0x7c, 0xac, 0xf8, 0xa8, 0x12, 0x07);
+/* swap-factory: DXMT v0.80's dxgi.dll asks the device for this instead of IMTLDXGIDevice (dxmt/src/dxgi/dxgi_interfaces.h) */
+DEFINE_GUID(IID_IMTLSwapChainFactory, 0x6c030003, 0x460a, 0x4b19, 0x90, 0x9b, 0x38, 0xf9, 0x7d, 0x20, 0x3e, 0x45);
 /* ml1300: not in the toolchain's d3d12.h (it ends at List7); value from Microsoft's DirectX-Headers d3d12.idl */
 DEFINE_GUID(IID_ID3D12GraphicsCommandList8, 0xee936ef9, 0x599d, 0x4d28, 0x93, 0x8e, 0x23, 0xc4, 0xad, 0x05, 0xce, 0x51);
 
-#define MAD_ROOT_PARAM_MAX 32
+/* d3d12-root-params-64: was 32. D3D12 allows 64 root parameters (the 64-DWORD
+ * budget: a table costs 1 DWORD). Cyberpunk 2077 asks for 36 and was refused
+ * ("36 parameters exceeds the 32 this build handles"). Every array indexed by a
+ * root parameter is sized by this macro. What does NOT grow is the per-draw
+ * argument slot: root arguments must end before MAD_ARG_DRAWPARAMS_OFF (512),
+ * so mad_root_layout_fits() refuses a signature whose converter layout
+ * (8 bytes per table/descriptor, 4 per constant, + the static-sampler slot)
+ * would reach the draw parameters. */
+#define MAD_ROOT_PARAM_MAX 64
 #define MAD_ROOT_RANGE_MAX 32        /* ml1009: the OLD fixed cap; now only a log reference */
 #define MAD_ROOT_RANGE_SANE 8192     /* ml1009: refuse-a-corrupt-blob bound, not a capability limit */
 /* The parsed root signature, not the blob. The converter needs the layout at
@@ -1292,6 +1345,7 @@ struct mad_rootsig {
      * MAD_SCBV_MAX_EXT (else 0: the table is not copied) */
     UINT8 scbv_n[MAD_ROOT_PARAM_MAX], scbv_vol[MAD_ROOT_PARAM_MAX];
     UINT16 scbv_off[MAD_ROOT_PARAM_MAX][8], scbv_ext[MAD_ROOT_PARAM_MAX];
+    UINT32 root_flags;   /* ml-erE056: the blob's CBV_SRV_UAV / SAMPLER_HEAP_DIRECTLY_INDEXED bits (0x400 / 0x800), for the converter */
 };
 #define MAD_SCBV_MAX_EXT 64u
 struct mad_pso {
@@ -1396,7 +1450,11 @@ struct mad_air_out {
  * converter's headers, and the three fields are the whole contract. Taken from
  * IRDescriptorTableEntry and its Set* helpers in the converter's runtime
  * header, which is also where the encodings below come from. */
-struct mad_rtvp { UINT16 level, slice, layers, plane; };
+/* ml-erE062: pf = the RTV's Metal format when it differs from the texture's (an sRGB RTV
+ * of a UNORM texture), else 0. It shares level's 16 bits (level 6 bits: D3D12 has at most
+ * 15 mips; pf 10 bits: Metal formats end at 555), so the struct stays 8 bytes and the
+ * RTV/DSV descriptor stride (sizeof(struct mad_rtv)) stays 16. */
+struct mad_rtvp { UINT16 level : 6, pf : 10; UINT16 slice, layers, plane; };
 struct mad_rtv { struct mad_resource *res; struct mad_rtvp p; };
 struct mad_descriptor {
     UINT64 gpu_va;          /* sampler resource id, or a buffer address */
@@ -1440,7 +1498,7 @@ static struct mad_resource *mad_slot_resource(SIZE_T handle) {
 }
 static void mad_view_all(struct mad_resource *r, struct mad_rtvp *p, UINT first, UINT count, int is3d);
 static struct mad_rtvp mad_slot_view(SIZE_T handle) {
-    struct mad_rtvp z = { 0, 0, 1, 0 };
+    struct mad_rtvp z = { 0, 0, 0, 1, 0 };   /* ml-erE062: level, pf, slice, layers, plane */
     return handle ? ((struct mad_rtv *)handle)->p : z;
 }
 
@@ -1466,6 +1524,9 @@ static void mad_format_info(DXGI_FORMAT f, UINT *bytes, UINT *block);
 static UINT64 mad_res_row_bytes(const struct mad_resource *r);
 static int mad_map_texture_format(DXGI_FORMAT f, D3D12_RESOURCE_FLAGS flags, enum WMTPixelFormat *out, int *is_depth);
 static int mad_texinfo_from_desc(const D3D12_RESOURCE_DESC *desc, struct WMTTextureInfo *ti, enum WMTPixelFormat *pf, int *is_depth);   /* ml1145 */
+static int mad_rg32_atomic_allowed(unsigned w, unsigned h);   /* d3d12-rg32-apple9, defined after g_target */
+static int mad_rg32_apple9_on(void);
+static void mad_resolve_target(struct mad_device *d);
 static void mad_alias_desc(const struct mad_resource *r, char *o, size_t cap);   /* madeira-bcd */
 static void mad_res_short(const struct mad_resource *r, char *o, size_t cap);
 struct mad_memheap;
@@ -1473,7 +1534,8 @@ static void mad_pl_del(struct mad_memheap *h, struct mad_resource *r);
 struct mad_device;
 static void mad_mheap_reclaim(struct mad_device *d, int all);   /* ml1148 */
 struct mad_rootsig;
-static UINT mad_root_layout(const struct mad_rootsig *rs, UINT offsets[32]);
+static UINT mad_root_layout(const struct mad_rootsig *rs, UINT offsets[MAD_ROOT_PARAM_MAX]);
+static int mad_root_layout_fits(const struct mad_rootsig *rs, const char *who);
 static int mad_tiled_on(void);   /* d3d12-tiled-resources (opt-in), see TILED RESOURCES */
 
 static HRESULT mad_creation_failure(struct mad_device *d, const char *what) {
@@ -1593,6 +1655,24 @@ static ULONG mad_release(struct mad_obj *o) {
     }
     return (ULONG)r;
 }
+/* ml-erE342: CHILDREN KEEP THE DEVICE ALIVE, as in D3D12 (vkd3d-proton takes the
+ * same reference). Resources, queues and heaps read the device when they are
+ * destroyed (res_Release: view_lock and the view map; queue_Release: live_lock;
+ * memheap_Release: heap_lock), so a game that released the device first sent
+ * them into freed memory. Each now holds one reference, dropped after its own
+ * teardown. env.MADEIRA_D3D12_CHILD_DEVREF = 0 takes none, as before. */
+static int mad_child_devref_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        char e[8]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_CHILD_DEVREF", e, sizeof e);   /* 1/unset: resources, queues and heaps hold a device reference; 0: none, as before */
+        v = (n == 1 && e[0] == '0') ? 0 : 1;
+    }
+    return v;
+}
+static void mad_dev_ref(struct mad_device *d, int *held) {
+    if (d && mad_child_devref_on()) { InterlockedIncrement(&d->refs); *held = 1; }
+}
+static ULONG STDMETHODCALLTYPE device_Release(ID3D12Device *This);
 
 /* ---- fence ---------------------------------------------------------------
  * A completed value plus a list of waiters. The design requires immediate
@@ -1948,7 +2028,10 @@ struct mad_list {
      * chunks. A draw's root arguments must survive until the GPU reads them,
      * so a single buffer rewritten per draw would race the previous draw. */
     volatile LONG inflight;   /* ml1120: submission-worker jobs still holding this list; Reset waits for 0 */
+    UINT64 sub_tick;          /* ml1437: when the worker was handed this list, so a Reset wait can
+                               * say how LATE the replay is rather than only how long it blocked */
     obj_handle_t *rings; void **ring_cpu; UINT64 *ring_gpu; unsigned nrings; unsigned ring_used;
+    unsigned ring_cap;   /* ml-erE060: entries the three arrays above hold */
     struct mad_queue *ring_q; UINT64 ring_batch;   /* ml1061: the batch that last read these chunks */
     /* ml1008: ring_gpu is each chunk's GPU address. The DXBC backend's constant
      * buffers are POINTERS in a table, so root constants consumed as a CBV need a
@@ -1959,6 +2042,10 @@ struct mad_list {
      * the last latch per parameter (its table and cdata offset + 1) */
     struct mad_rootsig *rec_rs[2]; UINT64 rec_tab[2][MAD_ROOT_PARAM_MAX]; struct mad_heap *rec_heap;
     UINT64 lat_va[2][MAD_ROOT_PARAM_MAX]; unsigned lat_data[2][MAD_ROOT_PARAM_MAX];
+    /* ml-erE063: the open render pass (BeginRenderPass): its flags and its colour
+     * resolves, copied, done at EndRenderPass */
+    struct { ID3D12Resource *src, *dst; UINT ssub, dsub; DXGI_FORMAT fmt; } rp_res[16];
+    unsigned rp_nres; UINT rp_flags; int rp_open;
 };
 
 static struct mad_cmd *mad_list_push(struct mad_list *l, enum mad_ck kind) {
@@ -2039,6 +2126,7 @@ static HRESULT STDMETHODCALLTYPE list_Reset(ID3D12GraphicsCommandList *This,
     l->ncdata = 0;
     l->rec_rs[0] = l->rec_rs[1] = NULL; l->rec_heap = NULL;   /* madeira-bcd static-cbv */
     memset(l->rec_tab, 0, sizeof l->rec_tab); memset(l->lat_va, 0, sizeof l->lat_va); memset(l->lat_data, 0, sizeof l->lat_data);
+    l->rp_nres = 0; l->rp_flags = 0; l->rp_open = 0;   /* ml-erE063 */
     mad_list_rings_rewind(l);   /* ml1061: only reuses chunks the GPU has finished with */
     return S_OK;
 }
@@ -2058,6 +2146,7 @@ struct mad_queue {
     UINT64 executed;
     UINT64 rejected;
     struct mad_device *device;
+    int dev_ref;   /* ml-erE342: holds a reference on device (mad_dev_ref) */
     /* Command buffers submitted but not yet known complete. A fence signal must
      * wait for these, otherwise it reports GPU work finished that has only been
      * submitted -- which is the difference between a fence and a counter. */
@@ -2075,6 +2164,7 @@ struct mad_queue {
     struct mad_ringchunk *ring_parked;   /* madeira-bcd ring-share: chunks the open batch reads */
     unsigned nring_parked, ring_parked_cap;
     unsigned open_lists;
+    UINT64 open_cmds;              /* commands encoded into the open buffer, for the slow-buffer report */
     UINT64 batches;
     /* ml1021: SUBMISSION LOCK.
      *
@@ -2132,8 +2222,14 @@ struct mad_queue {
 };
 
 static HRESULT mad_queue_dxgi_tearoff(struct mad_queue *q, void **out);
+static HRESULT mad_queue_swapfactory_tearoff(struct mad_queue *q, void **out);
+static int mad_swapfactory_enabled(void);
 static HRESULT STDMETHODCALLTYPE queue_QI(ID3D12CommandQueue *This, REFIID riid, void **out) {
-    HRESULT hr = mad_qi((struct mad_obj *)This, riid, out, 1);
+    HRESULT hr;
+    /* checked before mad_qi so a working run doesn't log a "refused" line for it */
+    if (out && IsEqualGUID(riid, &IID_IMTLSwapChainFactory) && mad_swapfactory_enabled())
+        return mad_queue_swapfactory_tearoff((struct mad_queue *)This, out);
+    hr = mad_qi((struct mad_obj *)This, riid, out, 1);
     if (hr == E_NOINTERFACE && IsEqualGUID(riid, &IID_IMTLDXGIDevice))
         return mad_queue_dxgi_tearoff((struct mad_queue *)This, out);
     return hr;
@@ -2165,7 +2261,11 @@ static ULONG STDMETHODCALLTYPE queue_Release(ID3D12CommandQueue *This) {
         d3d12_log("[madeira-d3d12] destroyed %s\n", q->name);
         DeleteCriticalSection(&q->submit_lock);   /* ml1021 */
         free(q->ring_parked);   /* madeira-bcd ring-share: emptied by the flush above */
-        free(q);
+        {   /* ml-erE342: the device goes last */
+            int dref = q->dev_ref;
+            free(q);
+            if (dref && d) device_Release((ID3D12Device *)d);
+        }
     }
     return (ULONG)r;
 }
@@ -2209,6 +2309,7 @@ struct mad_exec {
     UINT64 vis_prev;            /* ml1088: the visibility slot the open encoder was last told to count into, ~0 = disabled */
     obj_handle_t enc_vis_buf;   /* ml1088: the slot chunk attached to the open encoder (a pass attribute) */
     unsigned pass_draws;        /* ml1098: draws encoded into the open render pass */
+    UINT8 bip_cls, bip_att;     /* ml-erE058: a barrier left this pass open after draws (class + 1; it names an attachment) */
     /* ml1134: fence-chain = 6 */
     int f6_sync_needed;         /* a ResourceBarrier (or the list start) since the last sync point */
     int f6_list_start;          /* the next sync also waits for the device fence (other queue, earlier batch) */
@@ -2511,6 +2612,44 @@ static void f7_census_barrier(struct mad_exec *e, const struct mad_cmd *c) {
         f7_need(e, c->u.barrier.cls_noref, NULL);
     }
     e->f7_reason |= 1;
+}
+/* ml-erE058 (diagnostic only): a ResourceBarrier between two draws of one render
+ * pass orders nothing, because the pass stays open (barrier-render = 0) and Metal
+ * does not order one encoder's draws against each other's UAV writes. A real fix
+ * needs the pass split at such barriers (MoltenVK restarts the Metal render pass),
+ * which costs a store and a reload of the attachments on a tile-based GPU, so it
+ * is not made here. This marks a non-read-to-read barrier that leaves a pass
+ * with draws open; the next draw names it if it lands in that same pass.
+ * env.MADEIRA_D3D12_BARRIER_IN_PASS_LOG = 0 turns the lines off. */
+static int mad_bip_log_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        char s[8]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_BARRIER_IN_PASS_LOG", s, sizeof s);   /* 1/unset: name barriers that a render pass's later draws ignore; 0: no lines, as before */
+        v = (n == 1 && s[0] == '0') ? 0 : 1;
+    }
+    return v;
+}
+static void exec_bip_mark(struct mad_exec *e, const struct mad_cmd *c) {
+    unsigned k, j, cls = c->u.barrier.cls_noref == BC_NONE ? BC_RAR : c->u.barrier.cls_noref;
+    int att = 0;
+    if (!e->renc || !e->pass_draws || !mad_bip_log_on()) return;
+    for (k = 0; k < c->u.barrier.n && k < 8; k++) {
+        if (c->u.barrier.cls[k] > cls) cls = c->u.barrier.cls[k];
+        for (j = 0; j < e->enc_nrt && j < 8; j++) if (e->enc_rt[j] && e->enc_rt[j] == c->u.barrier.res[k]) att = 1;
+        if (e->enc_depth && e->enc_depth == c->u.barrier.res[k]) att = 1;
+    }
+    if (cls == BC_RAR || cls > BC_ALL) return;   /* reads after reads: nothing to order */
+    if (cls + 1 > e->bip_cls) e->bip_cls = (UINT8)(cls + 1);
+    if (att) e->bip_att = 1;
+}
+static void exec_bip_report(const struct mad_exec *e, unsigned cls, int att) {
+    static const char *const nm[] = { "read-to-read", "after attachment writes", "after copy writes", "after UAV writes", "full" };
+    static volatile LONG n;
+    LONG k = InterlockedIncrement(&n);
+    if (k <= 32 || k % 1000 == 0)
+        d3d12_log("[madeira-d3d12] ml-erE058 ResourceBarrier (%s%s) between draws of one render pass R#%u (%u draws before it): "
+                  "the pass stayed open, so it orders nothing there (%ld so far; madeira.cfg barrier-render = 1 closes the pass)\n",
+                  cls <= BC_ALL ? nm[cls] : "?", att ? ", names an attachment of this pass" : "", e->renc_seq, e->pass_draws, (long)k);
 }
 static void exec_fence_render(struct mad_exec *e, obj_handle_t enc, int update) {
     struct wmtcmd_render_fence_op f;
@@ -3359,6 +3498,30 @@ static long long mad_cfg_int_pe(const char *key, long long dflt) {
     MadeiraCtl(&a);
     return (a.ret && v[0]) ? _strtoi64(v, NULL, 0) : dflt;
 }
+/* d3d12-int-rt-noblend (opt-in, madeira.cfg d3d12-int-rt-noblend = 1): integer
+ * render-target formats, where D3D12 ignores blending and Metal rejects it. */
+static int mad_dxgi_is_int_format(DXGI_FORMAT f) {
+    switch (f) {
+    case DXGI_FORMAT_R32G32B32A32_UINT: case DXGI_FORMAT_R32G32B32A32_SINT:
+    case DXGI_FORMAT_R32G32B32_UINT: case DXGI_FORMAT_R32G32B32_SINT:
+    case DXGI_FORMAT_R16G16B16A16_UINT: case DXGI_FORMAT_R16G16B16A16_SINT:
+    case DXGI_FORMAT_R32G32_UINT: case DXGI_FORMAT_R32G32_SINT:
+    case DXGI_FORMAT_R10G10B10A2_UINT:
+    case DXGI_FORMAT_R8G8B8A8_UINT: case DXGI_FORMAT_R8G8B8A8_SINT:
+    case DXGI_FORMAT_R16G16_UINT: case DXGI_FORMAT_R16G16_SINT:
+    case DXGI_FORMAT_R32_UINT: case DXGI_FORMAT_R32_SINT:
+    case DXGI_FORMAT_R8G8_UINT: case DXGI_FORMAT_R8G8_SINT:
+    case DXGI_FORMAT_R16_UINT: case DXGI_FORMAT_R16_SINT:
+    case DXGI_FORMAT_R8_UINT: case DXGI_FORMAT_R8_SINT:
+        return 1;
+    default: return 0;
+    }
+}
+static int mad_int_rt_noblend_on(void) {
+    static int v = -1;
+    if (v < 0) v = mad_cfg_int_pe("d3d12-int-rt-noblend", 0) ? 1 : 0;   /* default OFF (rule 3); on per game */
+    return v;
+}
 /* madeira-bcd quiet-log (see g_quiet_log): read once, when the device is created. */
 static void mad_quiet_log_init(void) {
     static int done;
@@ -3389,6 +3552,32 @@ static int mad_upload_swap_on(void) {   /* ml1154: madeira.cfg upload-swap (defa
                   d3d12_log("[madeira-d3d12] ml1154 upload-swap = %d (%s)\n", on, on ? "CPU-visible buffers >= 8 MB live on file-backed storage, off the jetsam footprint" : "Metal-owned storage"); }
     return on;
 }
+/* upload-swap-mb: the smallest CPU-visible buffer upload-swap moves to file-backed
+ * storage. 8 was fixed (ml1154) and leaves out engines that pool uploads in smaller
+ * buffers: Clair Obscur held 1785 MB of them with 1048 MB moved, The Parasites 864 MB
+ * with 144 MB (player logs, ml1057 buf-shared against ml1154). Needs the swap tier on,
+ * with swap-min-mb at or below the same size, or the storage counts as before. */
+static UINT64 mad_upload_swap_min(void) {
+    static LONG mb = 0;
+    if (!mb) {
+        LONG v = (LONG)mad_cfg_int_pe("upload-swap-mb", 8);
+        if (v < 1) v = 1;
+        if (v > 1024) v = 1024;
+        if (v != 8) d3d12_log("[madeira-d3d12] upload-swap-mb = %ld: CPU-visible buffers of that size and up live on file-backed storage (default 8)\n", (long)v);
+        mb = v;
+    }
+    return (UINT64)mb << 20;
+}
+/* The CPU-visible buffers left on Metal's own storage, live, by size: under 1 MB, 1-2,
+ * 2-4, 4-8, 8 MB and up. Log only: says what upload-swap-mb would move. */
+static unsigned mad_upsz_class(UINT64 bytes) {
+    return bytes < (1u << 20) ? 0 : bytes < (2u << 20) ? 1 : bytes < (4u << 20) ? 2 : bytes < (8u << 20) ? 3 : 4;
+}
+static void mad_upsz(UINT64 bytes, int sign) {
+    unsigned c = mad_upsz_class(bytes);
+    InterlockedExchangeAdd64(&g_upsz_bytes[c], sign * (LONG64)bytes);
+    InterlockedExchangeAdd(&g_upsz_n[c], sign);
+}
 /* madeira-bcd readback-swap = 0 (opt-in): READBACK buffers stay on Metal-owned
  * storage while upload-swap keeps UPLOAD buffers on the file tier. The GPU
  * writes READBACK memory and the CPU reads it; with the file tier between them
@@ -3398,7 +3587,7 @@ static int mad_readback_swap_on(void) {
     static int on = -1;
     if (on < 0) {
         on = mad_cfg_int_pe("readback-swap", 1) ? 1 : 0;   /* fix attempt: 0 = READBACK buffers on Metal-owned storage, not the file tier (UPLOAD buffers stay there) */
-        if (!on) d3d12_log("[madeira-d3d12] madeira-bcd readback-swap = 0: READBACK buffers on Metal-owned storage, UPLOAD buffers as upload-swap says\n");
+        if (!on) d3d12_log("[madeira-d3d12] madeira-cmp readback-swap = 0: READBACK buffers on Metal-owned storage, UPLOAD buffers as upload-swap says\n");
     }
     return on;
 }
@@ -3565,7 +3754,7 @@ static void mad_dsw_census(void) {
 }
 
 static int mad_rtvp_eq(const struct mad_rtvp *a, const struct mad_rtvp *b) {
-    return a->level == b->level && a->slice == b->slice && a->layers == b->layers && a->plane == b->plane;
+    return a->level == b->level && a->slice == b->slice && a->layers == b->layers && a->plane == b->plane && a->pf == b->pf;   /* ml-erE062: + pf */
 }
 static int exec_pending_index(struct mad_exec *e, struct mad_resource *r, const struct mad_rtvp *v) {
     unsigned i;
@@ -3577,6 +3766,23 @@ static void mad_attach_view(struct WMTColorAttachmentInfo *a, const struct mad_r
     a->level = v->level;
     if (r->tex_type == WMTTextureType3D) { a->slice = 0; a->depth_plane = v->plane; }
     else { a->slice = v->slice; a->depth_plane = 0; }
+}
+/* ml-erE062: the texture a colour attachment draws into. The resource's own, or,
+ * when the RTV named another format (v->pf, see CreateRenderTargetView), a cached
+ * view of the whole texture in that format: the pipeline's colour format comes
+ * from RTVFormats, so the attachment has to match it. All levels and slices stay
+ * in the view, so mad_attach_view's level / slice / plane address it unchanged. */
+static UINT64 mad_texture_view_id(struct mad_device *d, struct mad_resource *r, enum WMTTextureType want,
+                                  UINT lvl0, UINT nlvl, UINT sl0, UINT nsl, enum WMTPixelFormat pf, UINT swz);
+static obj_handle_t mad_rtv_texture(struct mad_device *d, struct mad_resource *r, const struct mad_rtvp *v) {
+    obj_handle_t tex = r->texture; UINT64 id; unsigned k;
+    if (!v->pf || v->pf == (UINT)r->tex_pf || !d) return tex;
+    id = mad_texture_view_id(d, r, r->tex_type, 0, r->tex_mips, 0, r->tex_layers, (enum WMTPixelFormat)v->pf, MAD_SWZ_IDENTITY);
+    if (!id || id == r->gpu_resource_id) return tex;   /* no view: the texture itself, as before */
+    EnterCriticalSection(&d->view_lock);
+    for (k = 0; k < r->nxview; k++) if (r->xview[k].id == id) { tex = r->xview[k].tex; break; }
+    LeaveCriticalSection(&d->view_lock);
+    return tex;
 }
 static void exec_drop_pending(struct mad_exec *e, int i) {
     if (i < 0) return;
@@ -4144,7 +4350,7 @@ static void exec_flush_clear(struct mad_exec *e, int i) {
             rpi.stencil.clear_stencil = e->pend[i].stencil;
         }
     } else {
-        rpi.colors[0].texture = e->pend[i].res->texture;
+        rpi.colors[0].texture = mad_rtv_texture(e->q->device, e->pend[i].res, &e->pend[i].v);   /* ml-erE062 */
         mad_attach_view(&rpi.colors[0], e->pend[i].res, &e->pend[i].v);
         rpi.colors[0].load_action = WMTLoadActionClear; rpi.colors[0].store_action = WMTStoreActionStore;
         rpi.colors[0].clear_color.r = e->pend[i].rgba[0]; rpi.colors[0].clear_color.g = e->pend[i].rgba[1];
@@ -4405,7 +4611,7 @@ static int mad_dxil_dump_wanted(const char *name) {
         if (g_dxil_dump_state < 0) {
             g_dxil_dump[0] = 0;
             mad_cfg_str_pe("dxil-dump", g_dxil_dump, sizeof g_dxil_dump);   /* diagnostic: log the bytecode of pipelines with these entry names */
-            if (g_dxil_dump[0]) d3d12_log("[dxil-dump] madeira-bcd: pipelines with entry %s get every stage's bytecode logged (madeira.cfg dxil-dump)\n", g_dxil_dump);
+            if (g_dxil_dump[0]) d3d12_log("[dxil-dump] madeira-cmp: pipelines with entry %s get every stage's bytecode logged (madeira.cfg dxil-dump)\n", g_dxil_dump);
             g_dxil_dump_state = g_dxil_dump[0] ? 1 : 0;
         }
         ReleaseSRWLockExclusive(&g_dxil_dump_lock);
@@ -4582,7 +4788,12 @@ static int exec_begin_render(struct mad_exec *e) {
     UINT i, w = 0, h = 0;
     unsigned k;
     int attachless = 0;
-    if (exec_same_targets(e)) { InterlockedIncrement(&g_pass_reused); e->rp_from = e->cur + 1; return 1; }
+    unsigned bip = e->bip_cls; int bip_att = e->bip_att;   /* ml-erE058 */
+    e->bip_cls = 0; e->bip_att = 0;
+    if (exec_same_targets(e)) {
+        if (bip) exec_bip_report(e, bip - 1, bip_att);   /* ml-erE058: the next draw is in the same pass as the ones before the barrier */
+        InterlockedIncrement(&g_pass_reused); e->rp_from = e->cur + 1; return 1;
+    }
     if (e->renc) InterlockedIncrement(&g_pass_end_rts);
     e->f7_next_rts = 1;   /* ml1137: the pass being closed hands over to the targets bound now */
     exec_end(e);
@@ -4597,7 +4808,12 @@ static int exec_begin_render(struct mad_exec *e) {
      * comes from the viewport the list has already set. */
     if (!e->nrt && !e->depth) {
         exec_attachless_area(e, &w, &h);
-        if (!w || !h) return 0;
+        if (!w || !h) {
+            static volatile LONG nz; int k;
+            if (mad_drop_log_on() && (k = mad_drop_say(&nz)))   /* ml-erE061 */
+                d3d12_log("[madeira-d3d12] ml-erE061 attachment-less draw skipped: the viewport gives a %ux%u area (%d so far)\n", w, h, k);
+            return 0;
+        }
         attachless = 1;
     }
     /* Pending clears for targets outside this pass go first, on their own.
@@ -4620,7 +4836,7 @@ static int exec_begin_render(struct mad_exec *e) {
         int p;
         if (!r || !r->texture) continue;
         p = exec_pending_index(e, r, &e->rtp[i]);
-        rpi.colors[i].texture = r->texture;
+        rpi.colors[i].texture = mad_rtv_texture(e->q->device, r, &e->rtp[i]);   /* ml-erE062 */
         mad_attach_view(&rpi.colors[i], r, &e->rtp[i]);   /* ml925 */
         if (e->rtp[i].layers > 1 && e->rtp[i].layers > rpi.render_target_array_length) rpi.render_target_array_length = e->rtp[i].layers;
         rpi.colors[i].load_action = p >= 0 ? WMTLoadActionClear : WMTLoadActionLoad;
@@ -4717,7 +4933,12 @@ static int exec_begin_render(struct mad_exec *e) {
      * host's enc# resolves straight to one of these lines. */
     if (attachless && e->renc && g_said_attachless++ < 20000)
         d3d12_log("[attachless] enc#%u %ux%u UAV-only\n", e->renc_seq, w, h);
-    if (!e->renc) { d3d12_log("[madeira-d3d12] no render encoder\n"); return 0; }
+    if (!e->renc) {
+        static volatile LONG nr; int k;
+        if (!mad_drop_log_on()) d3d12_log("[madeira-d3d12] no render encoder\n");
+        else if ((k = mad_drop_say(&nr))) d3d12_log("[madeira-d3d12] no render encoder (%d so far)\n", k);   /* ml-erE061: was one line per draw */
+        return 0;
+    }
     e->enc_nrt = e->nrt; memcpy(e->enc_rt, e->rt, sizeof e->rt); e->enc_depth = e->depth;
     e->pass_draws = 0;   /* ml1098 */
     e->enc_w = w; e->enc_h = h;
@@ -4859,10 +5080,20 @@ static void mad_ring_pool_put(struct mad_device *d, struct mad_list *l) {
 }
 static int mad_list_ring_grow(struct mad_exec *e) {
     struct mad_list *l = e->l; struct mad_ringchunk c;
+    unsigned c0 = l->ring_cap, c1 = c0, c2 = c0;
     if (!mad_ring_chunk_get(e->q->device, &c)) return 0;
-    l->rings = realloc(l->rings, (l->nrings + 1) * sizeof *l->rings);
-    l->ring_cpu = realloc(l->ring_cpu, (l->nrings + 1) * sizeof *l->ring_cpu);
-    l->ring_gpu = realloc(l->ring_gpu, (l->nrings + 1) * sizeof *l->ring_gpu);
+    /* ml-erE060: three unchecked reallocs wrote through NULL (and lost the old
+     * blocks) when one failed. mad_grow keeps the old block on failure and grows
+     * by doubling; the chunk is released, and every caller already handles 0. */
+    if (!mad_grow((void **)&l->rings, &c0, l->nrings + 1, sizeof *l->rings) ||
+        !mad_grow((void **)&l->ring_cpu, &c1, l->nrings + 1, sizeof *l->ring_cpu) ||
+        !mad_grow((void **)&l->ring_gpu, &c2, l->nrings + 1, sizeof *l->ring_gpu)) {
+        static volatile LONG said;
+        if (InterlockedIncrement(&said) <= 8) d3d12_log("[madeira-d3d12] ml-erE060 argument ring: out of memory growing a list's chunk table (%u chunks); handled as when no chunk can be had\n", l->nrings);
+        NSObject_release(c.buf); InterlockedDecrement(&g_ring_chunks);
+        return 0;
+    }
+    l->ring_cap = c0;   /* all three grew from the same capacity to the same one */
     l->rings[l->nrings] = c.buf; l->ring_cpu[l->nrings] = c.cpu; l->ring_gpu[l->nrings] = c.gpu; l->nrings++;
     return 1;
 }
@@ -4931,7 +5162,7 @@ static int mad_scbv_on(void) {
         long long v = mad_cfg_int_pe("static-cbv", 0);   /* fix: a draw's single-descriptor CBV table ranges are read when it is recorded (vkd3d-proton's hoisting); 1 = not VOLATILE ones, 2 = all, 3 = count only */
         g_scbv_on = v >= 1 && v <= 3 ? (int)v : 0;
         if (g_scbv_on)
-            d3d12_log("[static-cbv] madeira-bcd static-cbv = %d: single-descriptor CBV table ranges are latched when a draw or dispatch is recorded; %s\n",
+            d3d12_log("[static-cbv] madeira-cmp static-cbv = %d: single-descriptor CBV table ranges are latched when a draw or dispatch is recorded; %s\n",
                       g_scbv_on, g_scbv_on == 1 ? "the GPU reads a copy of the table with the ranges not marked VOLATILE as recorded"
                                  : g_scbv_on == 2 ? "the GPU reads a copy of the table with all of them as recorded"
                                                   : "only counted (rendering unchanged)");
@@ -5030,10 +5261,10 @@ static const UINT64 *mad_scbv_root(struct mad_exec *e, const struct mad_rootsig 
         return tmp;
     }
     slots = (bytes + MAD_ARG_SLOT_BYTES - 1) / MAD_ARG_SLOT_BYTES;
-    if (slots + 1 > per) return root;
+    if (slots + 1 > per) { if (mad_drop_log_on()) InterlockedExchangeAdd(&g_scbv_skipped, (LONG)nt); return root; }   /* ml-erE061: counted with the other skips */
     if ((l->ring_used % per) + slots + 1 > per) l->ring_used += per - (l->ring_used % per);   /* the copies and the slot in one chunk */
     chunk = l->ring_used / per;
-    if (chunk >= l->nrings && !mad_list_ring_grow(e)) return root;
+    if (chunk >= l->nrings && !mad_list_ring_grow(e)) { if (mad_drop_log_on()) InterlockedExchangeAdd(&g_scbv_skipped, (LONG)nt); return root; }   /* ml-erE061 */
     {
         unsigned slot = l->ring_used % per, used = 0;
         unsigned char *cpu = (unsigned char *)l->ring_cpu[chunk] + (size_t)slot * MAD_ARG_SLOT_BYTES;
@@ -5169,13 +5400,13 @@ static void mad_sync_diag_load(void) {
     g_pso_first = pf ? 1 : 0;
     g_present_min_ms = pm <= 0 ? 0u : pm > 2000 ? 2000u : (UINT)pm;
     if (g_fence_strict || g_upload_guard || g_desc_guard || g_cbv_snap || g_qtrace)
-        d3d12_log("[sync-diag] madeira-bcd DIAGNOSTIC: fence-strict=%d upload-guard=%d (%u bytes a range) desc-guard=%d cbv-snapshot=%u bytes queue-trace=%d\n",
+        d3d12_log("[sync-diag] madeira-cmp DIAGNOSTIC: fence-strict=%d upload-guard=%d (%u bytes a range) desc-guard=%d cbv-snapshot=%u bytes queue-trace=%d\n",
                   g_fence_strict, g_upload_guard, g_ug_bytes, g_desc_guard, g_cbv_snap, g_qtrace);
     if (g_ic_frames)
-        d3d12_log("[ind-count] madeira-bcd DIAGNOSTIC: %d frames from present #%llu; every encoder with indirect commands gets a blit pass after it\n",
+        d3d12_log("[ind-count] madeira-cmp DIAGNOSTIC: %d frames from present #%llu; every encoder with indirect commands gets a blit pass after it\n",
                   g_ic_frames, (unsigned long long)g_ic_from);
     if (g_gpu_sync || g_pso_first || g_present_min_ms)
-        d3d12_log("[sync-diag] madeira-bcd DIAGNOSTIC: gpu-sync=%d pso-first-use=%d present-min-ms=%u\n", g_gpu_sync, g_pso_first, g_present_min_ms);
+        d3d12_log("[sync-diag] madeira-cmp DIAGNOSTIC: gpu-sync=%d pso-first-use=%d present-min-ms=%u\n", g_gpu_sync, g_pso_first, g_present_min_ms);
     MemoryBarrier();
     g_sd_state = (g_fence_strict || g_upload_guard || g_desc_guard || g_cbv_snap || g_qtrace || g_ic_frames ||
                   g_gpu_sync || g_pso_first || g_present_min_ms) ? 1 : 0;
@@ -5738,6 +5969,13 @@ static int exec_arg_slot_for(struct mad_exec *e, const struct mad_rootsig *rs, c
                     UINT n = rs->params[i].num_constants;
                     if (n > 64) n = 64;
                     if (offsets[i] + n * 4 <= MAD_ARG_SLOT_BYTES) memcpy(dst + offsets[i], consts[i], n * 4);
+                    else if (mad_drop_log_on()) {   /* ml-erE061: these constants were dropped with no line */
+                        static volatile LONG nc; int k;
+                        if ((k = mad_drop_say(&nc)))
+                            d3d12_log("[madeira-d3d12] ml-erE061 root constants of parameter %u (%u dwords at byte %u) do not fit the %u-byte argument slot; "
+                                      "dropped for '%s' (%d so far)\n", i, n, offsets[i], MAD_ARG_SLOT_BYTES,
+                                      rs == e->crs ? (e->cpso ? e->cpso->vs_name : "?") : (e->pso ? e->pso->vs_name : "?"), k);
+                    }
                 } else if (offsets[i] + 8 <= MAD_ARG_SLOT_BYTES) {
                     UINT64 v = root[i];
                     if (!v && e->q->device->null_gpu) {
@@ -6207,7 +6445,53 @@ static enum WMTPrimitiveType mad_prim(D3D12_PRIMITIVE_TOPOLOGY t) {
  * logged and its draws are skipped. madeira.cfg pso-lazy = 0 restores eager
  * creation. */
 static volatile LONG g_pso_lazy_built, g_pso_lazy_failed;
+/* pso-dual-src-fallback (Subnautica 2 seafloor, 181 log: "Fragment shader does not write to render target
+ * color(0), index(1) that is required for blending", 2 lazy pipelines FAILED, their draws skipped). D3D12 lets a PSO
+ * name SRC1 blend factors while the pixel shader writes no second output (the factor reads 0); Metal refuses to build
+ * it. When the build fails and a colour attachment uses a Source1 factor, rewrite those factors to the D3D value for
+ * an unwritten SRC1 (0; its INV is 1) and build once more. madeira.cfg pso-dual-src-fallback = 0 turns it off. */
+static int mad_rp_has_src1(const struct WMTRenderPipelineInfo *rp) {
+    unsigned i;
+    for (i = 0; i < 8; i++) {
+        if (!rp->colors[i].blending_enabled) continue;
+        if (rp->colors[i].src_rgb_blend_factor == WMTBlendFactorSource1Color || rp->colors[i].src_rgb_blend_factor == WMTBlendFactorOneMinusSource1Color ||
+            rp->colors[i].dst_rgb_blend_factor == WMTBlendFactorSource1Color || rp->colors[i].dst_rgb_blend_factor == WMTBlendFactorOneMinusSource1Color ||
+            rp->colors[i].src_alpha_blend_factor == WMTBlendFactorSource1Alpha || rp->colors[i].src_alpha_blend_factor == WMTBlendFactorOneMinusSource1Alpha ||
+            rp->colors[i].dst_alpha_blend_factor == WMTBlendFactorSource1Alpha || rp->colors[i].dst_alpha_blend_factor == WMTBlendFactorOneMinusSource1Alpha)
+            return 1;
+    }
+    return 0;
+}
+static enum WMTBlendFactor mad_src1_zero(enum WMTBlendFactor f) {
+    switch (f) {
+    case WMTBlendFactorSource1Color: case WMTBlendFactorSource1Alpha: return WMTBlendFactorZero;
+    case WMTBlendFactorOneMinusSource1Color: case WMTBlendFactorOneMinusSource1Alpha: return WMTBlendFactorOne;
+    default: return f;
+    }
+}
+static void mad_rp_strip_src1(struct WMTRenderPipelineInfo *rp) {
+    unsigned i;
+    for (i = 0; i < 8; i++) {
+        rp->colors[i].src_rgb_blend_factor = mad_src1_zero(rp->colors[i].src_rgb_blend_factor);
+        rp->colors[i].dst_rgb_blend_factor = mad_src1_zero(rp->colors[i].dst_rgb_blend_factor);
+        rp->colors[i].src_alpha_blend_factor = mad_src1_zero(rp->colors[i].src_alpha_blend_factor);
+        rp->colors[i].dst_alpha_blend_factor = mad_src1_zero(rp->colors[i].dst_alpha_blend_factor);
+    }
+}
+static volatile LONG g_pso_src1_fixed;
 static int mad_lzlib_restore(struct mad_pso *p);   /* madeira-bcd pso-lazy-libs */
+/* ml-erE133: a pipeline that fails here fails once (lazy / lazy_cs is cleared),
+ * so its line is already one per pipeline: name every one, not only the first
+ * 8 (Subnautica 2 lost 'Main'/'MainPS' this way and later failures were silent).
+ * env.MADEIRA_D3D12_LAZY_FAIL_LOG = 0 restores the 8-line cap. */
+static int mad_lazy_fail_log_all(void) {
+    static int v = -1;
+    if (v < 0) {
+        char e[8]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_LAZY_FAIL_LOG", e, sizeof e);   /* 1/unset: every failed lazy pipeline is named; 0: the first 8 only, as before */
+        v = (n == 1 && e[0] == '0') ? 0 : 1;
+    }
+    return v;
+}
 static obj_handle_t mad_pso_realize(struct mad_pso *p) {
     if (p->rps || !p->lazy) return p->rps;
     AcquireSRWLockExclusive(&p->rlock);   /* per pipeline: builds of different pipelines run in parallel */
@@ -6219,6 +6503,18 @@ static obj_handle_t mad_pso_realize(struct mad_pso *p) {
                               : MTLDevice_newRenderPipelineState(p->device_handle, &p->rp, &err);
         if (built) { MemoryBarrier(); p->rps = built; }   /* pso-async: draws on other threads read rps without the lock */
         if (err) mad_log_nserror(p->vs_name, err);
+        if (!built && err && mad_cfg_int_pe("pso-dual-src-fallback", 1) && mad_rp_has_src1(&p->rp)) {
+            obj_handle_t err2 = 0;
+            LONG n = InterlockedIncrement(&g_pso_src1_fixed);
+            mad_rp_strip_src1(&p->rp);
+            built = p->has_vd ? MTLDevice_newRenderPipelineStateVD(p->device_handle, &p->rp, &p->vd, &err2)
+                              : MTLDevice_newRenderPipelineState(p->device_handle, &p->rp, &err2);
+            if (n <= 8)
+                d3d12_log("[madeira-d3d12] dual-src-fallback: pipeline (vs '%s', ps '%s', blend '%s') failed with a SRC1 blend factor; "
+                          "rebuilt with SRC1 read as 0 -> %s\n", p->vs_name, p->ps_name, p->blend, built ? "OK" : "still failed");
+            if (err2) mad_log_nserror("dual-src-fallback retry", err2);
+            if (built) { MemoryBarrier(); p->rps = built; }   /* the retry's pipeline is the one draws use */
+        }
         InterlockedExchangeAdd64(&g_pt_realize, mad_qpc() - t0); InterlockedIncrement(&g_pn_realize);
         if (p->rps) {
             LONG n = InterlockedIncrement(&g_pso_lazy_built);
@@ -6227,8 +6523,9 @@ static obj_handle_t mad_pso_realize(struct mad_pso *p) {
         } else {
             LONG n = InterlockedIncrement(&g_pso_lazy_failed);
             p->lazy = 0;   /* draws with it are skipped from now on */
-            if (n <= 8) d3d12_log("[madeira-d3d12] lazy pipeline failed at first draw (vs '%s', ps '%s'); its draws are skipped\n",
-                                  p->vs_name, p->ps_name);
+            if (n <= 8 || mad_lazy_fail_log_all())   /* ml-erE133 */
+                d3d12_log("[madeira-d3d12] lazy pipeline failed at first draw (vs '%s', ps '%s'); its draws are skipped (failed %ld)\n",
+                          p->vs_name, p->ps_name, (long)n);
         }
     }
     ReleaseSRWLockExclusive(&p->rlock);
@@ -6249,7 +6546,8 @@ static obj_handle_t mad_cpso_realize(struct mad_pso *p) {
         if (!p->cps) {
             LONG n = InterlockedIncrement(&g_pso_lazy_failed);
             p->lazy_cs = 0;   /* dispatches with it are skipped from now on */
-            if (n <= 8) d3d12_log("[madeira-d3d12] lazy compute pipeline failed at first dispatch (%s); its dispatches are skipped\n", p->vs_name);
+            if (n <= 8 || mad_lazy_fail_log_all())   /* ml-erE133 */
+                d3d12_log("[madeira-d3d12] lazy compute pipeline failed at first dispatch (%s); its dispatches are skipped (failed %ld)\n", p->vs_name, (long)n);
         } else InterlockedIncrement(&g_pso_lazy_built);
     }
     ReleaseSRWLockExclusive(&p->rlock);
@@ -6808,7 +7106,30 @@ static int mad_air_resolve(struct mad_exec *e, const struct mad_rootsig *rs, con
  * would fetch the wrong stream, so the mask travels with the pipeline.
  * Entry layout is airconv's dxmt_vertex_buffer_entry: { device u8 *base,
  * uint stride, uint length }. */
-#define MAD_AIR_VB_TABLE_INDEX 16u
+/* The DXBC compiler's fixed Metal buffer indices (airconv_public.h,
+ * SM50_BINDING_INDEX_*, renumbered upstream from 16/20/21/27-30 to 0..7).
+ * This file cannot include that header, so the values are restated here and
+ * madeira_ir_unix.mm static_asserts them: binding anywhere else leaves every
+ * DXBC pipeline reading unbound slots (zero vertices, zero constants, black). */
+/* d3d12-dxbc-slots (port of samuaz's step 81, Dec 21 2026): OFF unless the
+ * game's own config has env.MADEIRA_D3D12_DXBC_SLOTS = 1; off binds the old
+ * numbers (16/20/21/27-30) exactly as before this fix. */
+static int mad_dxbc_slots_pe(void) {
+    static int on = -1;
+    if (on < 0) {
+        char v[4]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_DXBC_SLOTS", v, sizeof v);
+        on = (n == 1 && v[0] == '1') ? 1 : 0;
+        if (on) d3d12_log("[madeira-d3d12] d3d12-dxbc-slots: on: DXBC buffers bound at SM50_BINDING_INDEX 0-7 (old 16/20/21/27-30)\n");
+    }
+    return on;
+}
+#define MAD_AIR_BIND_CB        (mad_dxbc_slots_pe() ? 0u : 29u)   /* SM50_BINDING_INDEX_CONSTANT_BUFFER  */
+#define MAD_AIR_BIND_ARG       (mad_dxbc_slots_pe() ? 1u : 30u)   /* SM50_BINDING_INDEX_ARGUMENT_TABLE   */
+#define MAD_AIR_VB_TABLE_INDEX (mad_dxbc_slots_pe() ? 2u : 16u)   /* SM50_BINDING_INDEX_VERTEX_BUFFER    */
+#define MAD_AIR_BIND_IB        (mad_dxbc_slots_pe() ? 3u : 20u)   /* SM50_BINDING_INDEX_INDEX_BUFFER     */
+#define MAD_AIR_BIND_DRAWARGS  (mad_dxbc_slots_pe() ? 4u : 21u)   /* SM50_BINDING_INDEX_DRAW_ARGUMENTS   */
+#define MAD_AIR_BIND_CB2       (mad_dxbc_slots_pe() ? 6u : 27u)   /* SM50_BINDING_INDEX_CONSTANT_BUFFER2 */
+#define MAD_AIR_BIND_ARG2      (mad_dxbc_slots_pe() ? 7u : 28u)   /* SM50_BINDING_INDEX_ARGUMENT_TABLE2  */
 struct mad_air_vb_entry { UINT64 base; UINT32 stride; UINT32 length; };
 
 static int mad_air_build_vb_table_mask(struct mad_exec *e, const struct mad_pso *pso, UINT slot_mask,   /* ml1083: mask of the stage being bound */
@@ -6877,6 +7198,24 @@ static const char *const g_rs_names[RS_N] = {
     "of which argument tables" };   /* RS_TABLES is inside draw/indirect/dispatch */
 static volatile LONG64 g_rs_t[RS_N];
 static volatile LONG g_rs_n[RS_N];
+/* ml1436: per-command spread, not just the mean. A mean of 2.1 us per draw is
+ * either 1567 draws at 2.1 us (architectural: the Metal call itself) or 1560 at
+ * 0.4 us plus 7 at 400 us (a few pathological draws: a pipeline realise, an
+ * arena flush, a fence). Those need opposite fixes, and the sum cannot tell them
+ * apart. Tracks the slowest single command per bucket and how many exceeded a
+ * threshold, so one run answers it without another instrumentation change. */
+#define MAD_RS_SLOW_US 50
+/* ml1437: how stale a submission is when the game resets its list. A wait of
+ * 1.6 ms means the replay is late; the AGE says why it matters. If the list is
+ * only a few hundred us old the game resets immediately after submitting and the
+ * worker never had a chance -- the fix is to drain inline. If it is a whole frame
+ * old the worker is genuinely behind the game's submit rate -- the fix is
+ * throughput or depth. Two numbers, opposite fixes. */
+static volatile LONG64 g_reset_age_ticks;
+static volatile LONG64 g_reset_age_max;
+static volatile LONG g_reset_age_n;
+static volatile LONG64 g_rs_max[RS_N];
+static volatile LONG64 g_rs_over[RS_N];   /* LONG64: InterlockedExchangeAdd64 needs the 64-bit spelling */
 static int g_replay_split = -1;
 static int mad_rs_on(void) {
     if (g_replay_split < 0) {
@@ -6906,19 +7245,72 @@ static inline void mad_rs_step(int b, UINT64 *t0) {
     InterlockedIncrement(&g_rs_n[b]);
     *t0 = t1;
 }
+/* Indirect draw split (diagnostic, with replay-split): where one indirect draw's
+ * CPU time goes in exec_draw. Phases: 0 render pass open, 1 argument tables,
+ * 2 other state, 3 residency + encode. Draws that return early are not counted. */
+static volatile LONG64 g_ids_t[4]; static volatile LONG g_ids_n;
+static void mad_ids_report(double np, double tf) {
+    LONG n = InterlockedExchange(&g_ids_n, 0); int k; double ms[4];
+    for (k = 0; k < 4; k++) ms[k] = 1000.0 * (double)InterlockedExchange64(&g_ids_t[k], 0) / tf / np;
+    if (n) d3d12_log("[perf] indirect draw split per frame (%.0f draws): pass open %.2f ms, tables %.2f ms, state %.2f ms, residency+encode %.2f ms\n",
+                     n / np, ms[0], ms[1], ms[2], ms[3]);
+}
 static void mad_rs_report(double presents) {
     char buf[640];
     double tf = (double)mad_tick_freq(), np = presents > 0 ? presents : 1.0;
-    int pos, b;
+    LONG64 tot[RS_N], mx[RS_N];
+    LONG cnt[RS_N];
+    LONG64 over[RS_N];
+    int pos, b, k;
     if (g_replay_split <= 0) return;
+    /* Take the counters once, so both the cost line and the spike line work from
+     * the same sample (the counters are exchanged to zero here). */
+    for (b = 0; b < RS_N; b++) {
+        tot[b] = InterlockedExchange64(&g_rs_t[b], 0);
+        cnt[b] = InterlockedExchange(&g_rs_n[b], 0);
+        mx[b] = InterlockedExchange64(&g_rs_max[b], 0);
+        over[b] = InterlockedExchange64(&g_rs_over[b], 0);
+    }
     pos = snprintf(buf, sizeof buf, "[perf] replay split per frame:");
     for (b = 0; b < RS_N && pos > 0 && pos < (int)sizeof buf; b++) {
-        LONG64 t = InterlockedExchange64(&g_rs_t[b], 0);
-        LONG n = InterlockedExchange(&g_rs_n[b], 0);
-        if (!n) continue;
-        pos += snprintf(buf + pos, sizeof buf - pos, " %s %.2f ms (%.0f)", g_rs_names[b], 1000.0 * (double)t / tf / np, n / np);
+        if (!cnt[b]) continue;
+        pos += snprintf(buf + pos, sizeof buf - pos, " %s %.2f ms (%.0f)", g_rs_names[b],
+                        1000.0 * (double)tot[b] / tf / np, cnt[b] / np);
     }
     d3d12_log("%s\n", buf);
+    /* ml1436: the spread, on its own line so the line above keeps its shape for
+     * existing readers. A mean of 2.1 us per draw is either every draw at 2.1 us
+     * (architectural: the cost is the Metal call) or a few draws at hundreds of
+     * us (a pipeline realise, an arena flush, a fence) -- opposite fixes, and the
+     * sum cannot tell them apart. Per bucket: the slowest single command, and how
+     * many of its commands exceeded MAD_RS_SLOW_US. Only buckets that actually
+     * crossed the threshold are printed, so a clean run costs one short line. */
+    {
+        double nall = 0.0, oall = 0.0;
+        int any = 0;
+        pos = snprintf(buf, sizeof buf, "[perf] replay spikes per frame (over %d us):", MAD_RS_SLOW_US);
+        for (b = 0; b < RS_N; b++) { nall += cnt[b]; oall += over[b]; }
+        for (k = 0; k < 4; k++) {   /* the four buckets with the worst single command */
+            int best = -1;
+            for (b = 0; b < RS_N; b++) {
+                if (b == RS_TABLES || !cnt[b] || !over[b] || !mx[b]) continue;   /* RS_TABLES nests inside others */
+                if (best < 0 || mx[b] > mx[best]) best = b;
+            }
+            if (best < 0) break;
+            pos += snprintf(buf + pos, sizeof buf - pos, " %s max %.0f us %ld of %ld (%.1f%%)",
+                            g_rs_names[best], 1000.0 * (double)mx[best] / tf,
+                            (long)over[best], (long)cnt[best],
+                            cnt[best] ? 100.0 * (double)over[best] / (double)cnt[best] : 0.0);
+            mx[best] = 0;   /* printed once; the next pass picks the runner-up */
+            any = 1;
+        }
+        if (any) {
+            pos += snprintf(buf + pos, sizeof buf - pos, " | all commands over: %ld of %ld (%.2f%%)",
+                            (long)oall, (long)nall, nall ? 100.0 * oall / nall : 0.0);
+        }
+        if (any) d3d12_log("%s\n", buf);
+    }
+    mad_ids_report(np, tf);
 }
 
 /* ---- madeira-bcd skin-check (diagnostic, opt-in) ------------------------------
@@ -7028,7 +7420,7 @@ static void mad_skin_load(void) {
         g_skin_dump = mad_cfg_int_pe("skin-dump", 0) ? 1 : 0;           /* the first window's first two frames: what the compute skinning read and wrote, whole, as base64 */
         if (g_skin_dump) g_sk_bytes = 24u << 20;
         if (g_skin_trace) g_dxil_dump_big = 1;
-        d3d12_log("[skin-check] madeira-bcd DIAGNOSTIC: windows of %d frames, one every %d presents once a draw reads a "
+        d3d12_log("[skin-check] madeira-cmp DIAGNOSTIC: windows of %d frames, one every %d presents once a draw reads a "
                   "GPU-written vertex buffer; those draws, the dispatches that fed them, %s and the shaders' bytecode are "
                   "logged (madeira.cfg skin-check / skin-check-every / skin-check-capture; 0 = off)\n", n, g_skin_every,
                   g_skin_cap_on ? "32 KB of each such stream" : "no stream copies (skin-check-capture = 0)");
@@ -8409,7 +8801,7 @@ static void mad_skip_ps_load(void) {
         if (g_skip_ps_cycle < 0) g_skip_ps_cycle = 0;
         g_skip_ps_t0 = GetTickCount64();
         if (n)
-            d3d12_log("[skip-ps] madeira-bcd DIAGNOSTIC: %d shader name(s) (first '%s'), %s; their draws are dropped "
+            d3d12_log("[skip-ps] madeira-cmp DIAGNOSTIC: %d shader name(s) (first '%s'), %s; their draws are dropped "
                       "(madeira.cfg skip-ps / skip-ps-cycle; remove both for normal rendering)\n", n, g_skip_ps_tok[0],
                       g_skip_ps_cycle ? "rotating one at a time with a phase of nothing skipped" : "all of them, all the time");
         g_skip_ps_state = n ? 1 : 0;
@@ -8533,6 +8925,16 @@ static struct wmtcmd_base *mad_dd_buf(struct mad_dd *d, struct wmtcmd_render_set
     d->b[st][s->index].buf = s->buffer; d->b[st][s->index].off = s->offset;
     return (struct wmtcmd_base *)s;
 }
+/* ml-erE057: env.MADEIRA_D3D12_SCISSOR_PASS_CLAMP = 0 clamps the scissor to mip 0's size, as before. */
+static int mad_sc_pass_clamp_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        char s[8]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_SCISSOR_PASS_CLAMP", s, sizeof s);   /* 1/unset: clamp to the render pass's own size (the bound mip level); 0: to mip 0 of target 0, as before */
+        v = (n == 1 && s[0] == '0') ? 0 : 1;
+        d3d12_log("[madeira-d3d12] ml-erE057 scissor clamp = %s\n", v ? "render pass size (bound mip level)" : "mip 0 of target 0 (as before)");
+    }
+    return v;
+}
 static void exec_draw(struct mad_exec *e, const struct mad_cmd *c) {
     struct wmtcmd_render_setpso c_pso;
     struct wmtcmd_render_draw_indirect c_di;
@@ -8543,6 +8945,8 @@ static void exec_draw(struct mad_exec *e, const struct mad_cmd *c) {
     struct wmtcmd_render_setbuffer sb[6 + 16 + 2];
     struct wmtcmd_render_setbufferoffset so[6 + 16 + 2];   /* madeira-bcd draw-dedup: sb[k] as an offset-only set */
     struct mad_dd *dd = NULL;                              /* madeira-bcd draw-dedup: what the encoder holds; NULL = send everything */
+    const int ids_on = g_replay_split > 0 && (c->kind == MC_DRAW_INDIRECT || c->kind == MC_DRAW_INDEXED_INDIRECT);   /* indirect draw split */
+    UINT64 ids_t0 = ids_on ? mad_tick() : 0, ids_p[4] = {0, 0, 0, 0};
     struct wmtcmd_render_useresource ur[256];
     struct wmtcmd_render_setdsso c_dss;
     struct wmtcmd_render_setrasterizerstate c_ras;
@@ -8612,6 +9016,7 @@ static void exec_draw(struct mad_exec *e, const struct mad_cmd *c) {
         exec_end(e);
     }
     if (!exec_begin_render(e)) { MAD_SKIP(e); return; }
+    if (ids_on) { UINT64 t = mad_tick(); ids_p[0] = t - ids_t0; ids_t0 = t; }
     if (g_skip_ps_state && mad_skip_ps_match(e->pso)) { MAD_SKIP(e); return; }   /* madeira-bcd: diagnostic, off unless skip-ps is set */
     g_dump_tables = 0;
     if (g_capture_on && g_capture_ps[0] && mad_name_in_list(g_capture_ps, e->pso->ps_name) && g_capture_ps_shots < 8) {   /* ml1106; ml1152: any listed ps, 8 shots; madeira-bcd: exact names (a substring match let ps_SetColor eat the shots meant for ps_SetColor_MultiLight) */
@@ -8693,6 +9098,9 @@ tess_go:
         /* Metal refuses a scissor outside the attachment; clamp to it. */
         UINT tw = e->enc_nrt && e->enc_rt[0] ? e->enc_rt[0]->width : (e->enc_depth ? e->enc_depth->width : 0);
         UINT th = e->enc_nrt && e->enc_rt[0] ? e->enc_rt[0]->height : (e->enc_depth ? e->enc_depth->height : 0);
+        /* ml-erE057: those are mip 0's size; the pass is the bound level's (enc_w/enc_h,
+         * set in exec_begin_render; the viewport area for an attachment-less pass). */
+        if (mad_sc_pass_clamp_on() && e->enc_w && e->enc_h) { tw = e->enc_w; th = e->enc_h; }
         LONG x0 = e->sc.left < 0 ? 0 : e->sc.left, y0 = e->sc.top < 0 ? 0 : e->sc.top;
         LONG x1 = e->sc.right, y1 = e->sc.bottom;
         if (tw && x1 > (LONG)tw) x1 = (LONG)tw;
@@ -8729,7 +9137,7 @@ tess_go:
          * the start index is in ELEMENTS and the index buffer is bound at its
          * view's base, the object function adds the two. */
         if (!exec_ring_take_z(e, 1, 64, &dab, &daboff, &dcpu, &dgpu)) { MAD_SKIP(e); return; }   /* ml1130 */
-        gs_daboff = daboff;   /* ml1147: the geometry draw re-points object buffer 21 at this offset */
+        gs_daboff = daboff;   /* ml1147: the geometry draw re-points object buffer MAD_AIR_BIND_DRAWARGS at this offset */
         if (c->kind == MC_DRAW_INDEXED) {
             dp[0] = c->u.drawi.icount; dp[1] = c->u.drawi.inst ? c->u.drawi.inst : 1; dp[2] = c->u.drawi.start;
             dp[3] = (UINT32)c->u.drawi.base; dp[4] = c->u.drawi.istart;
@@ -8738,8 +9146,8 @@ tess_go:
         }
         memcpy(dcpu, dp, sizeof dp);
         if (vbt)  MAD_SETBUF(WMTRenderCommandSetObjectBuffer, vbt, vbtoff, MAD_AIR_VB_TABLE_INDEX);
-        MAD_SETBUF(WMTRenderCommandSetObjectBuffer, dab, daboff, 21);
-        if (c->kind == MC_DRAW_INDEXED && e->ib && e->ib->buffer) MAD_SETBUF(WMTRenderCommandSetObjectBuffer, e->ib->buffer, e->ib_off, 20);
+        MAD_SETBUF(WMTRenderCommandSetObjectBuffer, dab, daboff, MAD_AIR_BIND_DRAWARGS);
+        if (c->kind == MC_DRAW_INDEXED && e->ib && e->ib->buffer) MAD_SETBUF(WMTRenderCommandSetObjectBuffer, e->ib->buffer, e->ib_off, MAD_AIR_BIND_IB);
         if (vcb)  MAD_SETBUF(WMTRenderCommandSetObjectBuffer, vcb, vcboff, tv->obj[tfmt].vs.cb_bind);
         if (varg) MAD_SETBUF(WMTRenderCommandSetObjectBuffer, varg, vargoff, tv->obj[tfmt].vs.arg_bind);
         if (hcb)  MAD_SETBUF(WMTRenderCommandSetObjectBuffer, hcb, hcboff, tv->obj[tfmt].hs.cb_bind);
@@ -8779,6 +9187,7 @@ tess_go:
         MAD_SETBUF(WMTRenderCommandSetFragmentBuffer, e->smp->buffer, 0, 1);
     }
     }
+    if (ids_on) { UINT64 t = mad_tick(); ids_p[1] = t - ids_t0; ids_t0 = t; }
     /* Vertex buffers ride at kIRVertexBufferBindPoint (6) + slot -- for the
      * DXIL (MSC) backend only. ml1105: the DXBC backend pulls vertices through
      * its table at Metal index 16, and this loop bound D3D slot 10 at 6 + 10 =
@@ -9080,6 +9489,7 @@ tess_go:
      * buffer retains what it is given, so a release after the encode is safe.
      * Read here, after every early return above, so the lock is never left held. */
     int ml1302_held = 0;
+    if (ids_on) { UINT64 t = mad_tick(); ids_p[2] = t - ids_t0; ids_t0 = t; }
     if (!ml1060_skip_lists) {
         struct wmtcmd_base *dl_head = NULL, *dl_tail = NULL;
 #define MAD_USE_DL(h, u) do { if ((h) && nur < 256 && !mad_use_seen(e, e->renc, (h), (UINT32)(u), use_stages)) { \
@@ -9131,6 +9541,11 @@ tess_go:
     if (c_pso.type == WMTRenderCommandSetPSO && !tv && c_pso.pso != e->pso->rps) mad_eb_flush_cur(EBF_VARIANT);
     if (ml1302_held) { mad_eb_flush_cur(EBF_OTHER); ReleaseSRWLockShared(&dev->list_lock); }   /* ml1302: the batch is encoded */
     mad_use_commit(e);   /* this draw's useResource entries reached the encoder */
+    if (ids_on) {
+        int k; ids_p[3] = mad_tick() - ids_t0;
+        for (k = 0; k < 4; k++) InterlockedExchangeAdd64(&g_ids_t[k], (LONG64)ids_p[k]);
+        InterlockedIncrement(&g_ids_n);
+    }
 #undef MAD_APPEND
     e->draws++; e->pass_draws++;   /* ml1098 */
     if (e->nrt && e->rt[0] && e->rtp[0].layers > 1) {   /* ml926: layered draws */
@@ -9232,12 +9647,12 @@ static void mad_vt_load(void) {
     if (g_vt_on >= 0) return;
     g_rbf_on = mad_cfg_int_pe("readback-far", 0) ? 1 : 0;   /* experiment: the CPU-culling depth readback (R32_FLOAT mip >= 1 of a 4+-mip texture, at most 64x64) is filled with 4096 instead of copied: the game culls nothing */
     if (g_rbf_on)
-        d3d12_log("[vis-trace] madeira-bcd readback-far = 1 (EXPERIMENT): depth-pyramid readbacks are filled with 4096, so the game's "
+        d3d12_log("[vis-trace] madeira-cmp readback-far = 1 (EXPERIMENT): depth-pyramid readbacks are filled with 4096, so the game's "
                   "occlusion culling culls nothing\n");
     MemoryBarrier();
     g_vt_on = mad_cfg_int_pe("vis-trace", 0) ? 1 : 0;   /* diagnostic: per present, draws / dispatches / indices, and the depth-pyramid readback the game culls with as the GPU wrote it */
     if (g_vt_on)
-        d3d12_log("[vis-trace] madeira-bcd DIAGNOSTIC vis-trace = 1: one line per present (draws, dispatches, pyramid readbacks)\n");
+        d3d12_log("[vis-trace] madeira-cmp DIAGNOSTIC vis-trace = 1: one line per present (draws, dispatches, pyramid readbacks)\n");
 }
 static void mad_vt_draw(const struct mad_exec *e, const struct mad_cmd *c) {
     UINT64 n;
@@ -9589,7 +10004,7 @@ static void exec_copy(struct mad_exec *e, const struct mad_cmd *c) {
  * and drawn). Every 3 s per pipeline, the first argument record of an
  * indirect draw or dispatch is copied to the CPU-visible ring, and the copy
  * taken 3 s earlier is logged: counts that climb name the pipeline.
- * madeira.cfg ind-probe = 0 turns it off. */
+ * Off by default (ml-er10); madeira.cfg ind-probe = 1 turns it on. */
 static struct { const struct mad_pso *pso; UINT64 off; DWORD t; int kind, pending; } g_iprobe[96];
 static SRWLOCK g_iprobe_lock = SRWLOCK_INIT;
 static void exec_indirect_probe(struct mad_exec *e, const struct mad_cmd *c) {
@@ -9601,7 +10016,7 @@ static void exec_indirect_probe(struct mad_exec *e, const struct mad_cmd *c) {
     DWORD now = GetTickCount();
     unsigned k, slot = ~0u;
     UINT64 off;
-    if (on < 0) on = (int)mad_cfg_int_pe("ind-probe", 1);
+    if (on < 0) on = (int)mad_cfg_int_pe("ind-probe", 0);   /* ml-er10: default off (each probe ends the render pass); ind-probe = 1 turns it on */
     if (!on || !p || (c->u.ind.off & 3) || said >= 1500 || !mad_kernels_ready(d) || !d->k_probe_pso || !d->k_ring_cpu) return;
     AcquireSRWLockExclusive(&g_iprobe_lock);
     for (k = 0; k < sizeof g_iprobe / sizeof g_iprobe[0]; k++) {
@@ -9913,6 +10328,7 @@ static void exec_resolve(struct mad_exec *e, const struct mad_cmd *c) {
     if (dview) NSObject_release(dview);
 }
 
+static volatile LONG g_cs_concurrent = -1;   /* madeira-duo cs-concurrent, see exec_dispatch */
 static void exec_dispatch(struct mad_exec *e, const struct mad_cmd *c) {
     struct wmtcmd_compute_setpso c_pso;
     e->wr_all = 1;   /* ml1116: a dispatch writes through UAVs we do not enumerate here */
@@ -9951,7 +10367,23 @@ static void exec_dispatch(struct mad_exec *e, const struct mad_cmd *c) {
     if (!e->cenc) {
         if (e->renc) InterlockedIncrement(&g_pass_end_dispatch);
         exec_end(e);
-        e->cenc = MTLCommandBuffer_computeCommandEncoder(e->cb, false); if (e->cenc) g_enc_seq++;
+        /* madeira-duo cs-concurrent: D3D12 orders dispatches only at a UAV or
+         * transition barrier, and every barrier here ends the compute encoder
+         * (fence-chain 1..5; f6 keeps it open, so stays serial). Inside one
+         * encoder the dispatches are independent, so a concurrent encoder lets
+         * the GPU overlap them. PoE2 fights issue 2,500-5,300 dispatches a frame
+         * of ~4 threadgroups each in ~35 encoders; serial, each waits for the
+         * last to drain (text14: GPU 72-116 ms a frame). Opt-in:
+         * madeira.cfg cs-concurrent = 1 (default 0 = serial encoders, as before). */
+        LONG cs_concurrent = InterlockedCompareExchange(&g_cs_concurrent, 0, 0);
+        if (cs_concurrent < 0) {
+            LONG configured = mad_cfg_int_pe("cs-concurrent", 0) ? 1 : 0;
+            LONG previous = InterlockedCompareExchange(&g_cs_concurrent, configured, -1);
+            cs_concurrent = previous < 0 ? configured : previous;
+            if (previous < 0 && configured)
+                d3d12_log("[madeira-d3d12] cs-concurrent: compute encoders are concurrent between barriers (madeira.cfg cs-concurrent)\n");
+        }
+        e->cenc = MTLCommandBuffer_computeCommandEncoder(e->cb, cs_concurrent > 0 && e->mode != 6); if (e->cenc) g_enc_seq++;
         e->cenc_pso = e->cpso; e->cenc_seq = g_enc_seq;
         if (g_fault_diag) mad_label(e->cenc, "C#%u %s fn=%llx:%s", g_enc_seq, e->cpso->vs_name,
                                     (unsigned long long)e->cpso->vs_fn, e->cpso->vs_name);
@@ -10264,6 +10696,12 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
     UINT64 rs_t = rs ? mad_tick() : 0;
     LONG64 rs_sum[RS_N] = {0};
     LONG rs_cnt[RS_N] = {0};
+    LONG64 rs_max[RS_N] = {0};   /* ml1436: slowest single command per bucket */
+    LONG64 rs_over[RS_N] = {0};  /* ml1436: commands over MAD_RS_SLOW_US */
+    /* One frequency query per list, not one per command (mad_tick_freq is a
+     * syscall on the guest side and this runs for every command), and only when
+     * the split is on, so the off path still costs nothing. */
+    const LONG64 rs_slow = rs ? (LONG64)(MAD_RS_SLOW_US * mad_tick_freq() / 1000000ull) : 0;
     memset(&e, 0, sizeof e);
     e.fence_needed = 1;   /* ml1111: the first encoder of a list waits for whatever ran before it */
     e.f6_sync_needed = 1; e.f6_list_start = 1;   /* ml1134: and, in mode 6, for the device fence too */
@@ -10353,6 +10791,7 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
                     if (!e.f6_enc_synced) InterlockedIncrement(&g_f6_rclose);   /* costs a store + reload of its attachments */
                     exec_end(&e);
                 }
+                exec_bip_mark(&e, c);   /* ml-erE058: only if the pass is still open */
                 break;
             }
             if (e.mode == 3) {   /* ml1116: only if a transitioned resource was written since the last wait */
@@ -10362,6 +10801,7 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
                 if (hit) e.fence_needed = 1;
             } else e.fence_needed = 1;   /* ml1111 */
             if (e.cenc || e.benc || (g_barrier_render && e.renc)) { if (e.renc) InterlockedIncrement(&g_barrier_renc_closed); exec_end(&e); }
+            exec_bip_mark(&e, c);   /* ml-erE058: only if the pass is still open */
             break;
         case MC_QUERY_BEGIN: exec_query_begin(&e, c); break;     /* ml1088 */
         case MC_QUERY_END: exec_query_end(&e, c); break;
@@ -10403,7 +10843,10 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
         if (rs) {   /* madeira-bcd: replay split, summed per list */
             UINT64 t1 = mad_tick();
             int b = mad_rs_bucket(c->kind);
-            rs_sum[b] += (LONG64)(t1 - rs_t); rs_cnt[b]++;
+            LONG64 dt = (LONG64)(t1 - rs_t);
+            rs_sum[b] += dt; rs_cnt[b]++;
+            if (dt > rs_max[b]) rs_max[b] = dt;   /* ml1436: the slowest single command */
+            if (dt > rs_slow) rs_over[b]++;
             rs_t = t1;
         }
     }
@@ -10415,7 +10858,16 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
         int b;
         rs_sum[RS_LISTEND] += (LONG64)(mad_tick() - rs_t); rs_cnt[RS_LISTEND]++;
         for (b = 0; b < RS_N; b++)
-            if (rs_cnt[b]) { InterlockedExchangeAdd64(&g_rs_t[b], rs_sum[b]); InterlockedExchangeAdd(&g_rs_n[b], rs_cnt[b]); }
+            if (rs_cnt[b]) {
+                LONG64 prev;
+                InterlockedExchangeAdd64(&g_rs_t[b], rs_sum[b]);
+                InterlockedExchangeAdd(&g_rs_n[b], rs_cnt[b]);
+                InterlockedExchangeAdd64(&g_rs_over[b], rs_over[b]);
+                /* publish the max with a CAS loop, so concurrent lists cannot lose it */
+                prev = g_rs_max[b];
+                while (rs_max[b] > prev && InterlockedCompareExchange64(&g_rs_max[b], rs_max[b], prev) != prev)
+                    prev = g_rs_max[b];
+            }
     }
     /* ml1042: a PERIODIC summary. Every per-list line is rate-limited to the first
      * dozen, which is the menu -- so the first run to reach real 3D (black, ~2 FPS)
@@ -10528,6 +10980,7 @@ static void mad_ecl_run(ID3D12CommandQueue *This, UINT count, ID3D12CommandList 
             mad_queue_revive(q->device);   /* ml1067 */
             q->open_cb = mad_batch_cb(q->device->mtl_queue);   /* madeira-bcd: encoder execution status */
             if (!q->open_cb) { d3d12_log("[madeira-d3d12] no command buffer\n"); q->rejected++; continue; }
+            q->open_cmds = 0;   /* this buffer's own command count */
             /* commandBuffer returns an AUTORELEASED object locally and an interned
              * one remotely; holding it across calls means taking our own reference. */
             NSObject_retain(q->open_cb);
@@ -10542,6 +10995,7 @@ static void mad_ecl_run(ID3D12CommandQueue *This, UINT count, ID3D12CommandList 
         if (l) mad_exec_list(q, l, q->open_cb);   /* times itself */
         if (rs) rs_t = mad_tick();
         q->open_lists++;
+        if (l) q->open_cmds += l->ncmds;
         q->executed++;
         if (q->open_lists >= 48) {
             mad_rp_close(q);      /* madeira-bcd rp-carry: nothing is carried into a full batch (mad_rp_next) */
@@ -10617,6 +11071,7 @@ static void STDMETHODCALLTYPE queue_ExecuteCommandLists(ID3D12CommandQueue *This
                 }
                 list_AddRef((ID3D12GraphicsCommandList *)l);
                 InterlockedIncrement(&l->inflight);
+                l->sub_tick = mad_tick();   /* ml1437: handed to the worker now */
                 j->lists[n++] = l;
             }
             j->count = n;
@@ -10670,6 +11125,59 @@ static void mad_cb_log_error(struct mad_device *d, obj_handle_t cb) {
 static volatile int g_fence_early = -1;   /* fence-early (see mad_fence_early_on): -1 = not read yet */
 static volatile LONG g_fe_early, g_fe_inline;   /* fence-early: jobs that advanced early, or the old way */
 static void mad_vis_retire(struct mad_device *d, obj_handle_t cb);
+/* A command buffer that holds the GPU for a long time is its own bug, and the
+ * per-window GPU figures hide it: a window averaged over seconds cannot show
+ * that ONE submission took four of them. Measured in Forza Horizon 6 on iOS, the
+ * worst frame was reported as "gpu done this frame 4181.8ms" with the layer's
+ * own CPU cost at 0.0-0.3ms and only four presents in that whole window.
+ *
+ * Naming that buffer needs what it carried, which is known only where it is
+ * committed, and is wanted only where it retires. A fixed table bridges the two.
+ *
+ * One spin guards both sides rather than a sequence lock. The failure mode here
+ * is not a crash but a plausible report attached to the WRONG buffer, which
+ * would send the investigation to the wrong submission; a host harness with 64
+ * hot handles (tests/host/check-cbmeta-table.py) showed that per-slot sequence
+ * locks get that wrong in three ways -- a shared static return, a consumption
+ * store outside the protocol, and two writers 64 apart colliding so that the
+ * counter is EVEN mid-store. takes only happen for buffers over the threshold,
+ * so contention is nil and the lock costs nothing that matters.
+ */
+struct mad_cbmeta { obj_handle_t cb; unsigned lists; UINT64 cmds; };
+#define MAD_CBMETA_N 64
+static struct mad_cbmeta g_cbmeta[MAD_CBMETA_N];
+static volatile LONG g_cbmeta_i, g_cbmeta_lock;
+static void mad_cbmeta_lock_acq(void) { while (InterlockedCompareExchange(&g_cbmeta_lock, 1, 0)) YieldProcessor(); }
+static void mad_cbmeta_lock_rel(void) { InterlockedExchange(&g_cbmeta_lock, 0); }
+static void mad_cbmeta_put(obj_handle_t cb, unsigned lists, UINT64 cmds) {
+    LONG i;
+    mad_cbmeta_lock_acq();
+    i = InterlockedIncrement(&g_cbmeta_i);
+    g_cbmeta[(unsigned)i & (MAD_CBMETA_N - 1)] = (struct mad_cbmeta){ cb, lists, cmds };
+    mad_cbmeta_lock_rel();
+}
+/* Returns 1 and fills *out with the composition of cb, consuming the entry so a
+ * reused handle cannot report the previous buffer's contents. 0 means unknown,
+ * which the caller reports as such rather than guessing. */
+static int mad_cbmeta_take(obj_handle_t cb, struct mad_cbmeta *out) {
+    unsigned n, newest;
+    if (!cb || !out) return 0;
+    mad_cbmeta_lock_acq();
+    /* 183 review fix: newest first. Handles are ObjC pointers and get reused after retire; only slow buffers are
+     * taken, so a fast buffer's old entry with the same handle can still be in the table. The newest one is this
+     * buffer's. */
+    newest = (unsigned)g_cbmeta_i;
+    for (n = 0; n < MAD_CBMETA_N; n++) {
+        struct mad_cbmeta *m = &g_cbmeta[(newest - n) & (MAD_CBMETA_N - 1)];
+        if (m->cb != cb) continue;
+        *out = *m;
+        m->cb = 0;                          /* consumed: a repeated retire reports unknown */
+        mad_cbmeta_lock_rel();
+        return 1;
+    }
+    mad_cbmeta_lock_rel();
+    return 0;
+}
 /* ml1108: where does the frame go? GPU busy (union of command-buffer GPU
  * intervals), CPU time blocked in retire, presents -- logged every 5 s from
  * Present. Off with madeira.cfg perf-log = 0. */
@@ -10690,6 +11198,19 @@ static void mad_perf_cb(obj_handle_t cb, double wait_s) {
     g_perf_wait_s += wait_s; g_perf_cbs++;
     if (a.ret && t.end > t.start) {
         double s0 = t.start, e0 = t.end;
+        /* 100 ms: longer than any frame this runtime can serve, so a buffer over
+         * it is not slow encoding but a stall the frame figures cannot show. */
+        if (e0 - s0 >= 0.100) {
+            struct mad_cbmeta meta;
+            if (mad_cbmeta_take( cb, &meta ))
+                d3d12_log("[perf] slow command buffer: gpu %.1fms (the GPU held it the whole time), "
+                          "%.1fms waited by the CPU, %u lists, %llu commands\n",
+                          (e0 - s0) * 1000.0, wait_s * 1000.0, meta.lists, (unsigned long long)meta.cmds);
+            else
+                d3d12_log("[perf] slow command buffer: gpu %.1fms (the GPU held it the whole time), "
+                          "%.1fms waited by the CPU, composition unknown\n",
+                          (e0 - s0) * 1000.0, wait_s * 1000.0);
+        }
         g_perf_gpu_sum += e0 - s0;
         if (!g_perf_first_start) g_perf_first_start = s0;
         if (s0 < g_perf_last_end) s0 = g_perf_last_end;
@@ -10748,6 +11269,25 @@ static void mad_perf_present(void) {
                           g_perf_presents ? 1000.0 * g_perf_resetwait_ticks / (double)fq.QuadPart / g_perf_presents : 0.0,
                           g_perf_presents ? (double)g_perf_resetwaits / g_perf_presents : 0.0,
                           g_perf_presents ? 1000.0 * g_perf_waitjob_ticks / (double)fq.QuadPart / g_perf_presents : 0.0);
+            /* ml1437: a separate line, so the ml1120 line keeps its shape for readers.
+             * Read before the counters are cleared below. age = how old the submission
+             * was when the game asked for the list back, so the wait can be read as a
+             * share of it: a high share on a tiny age means the worker never had a
+             * chance (drain inline); a high share on a frame-sized age means it is
+             * behind the submit rate (add throughput or depth). */
+            if (g_replay_split > 0) {
+                LONG an = InterlockedExchange(&g_reset_age_n, 0);
+                LONG64 at = InterlockedExchange64(&g_reset_age_ticks, 0);
+                LONG64 am = InterlockedExchange64(&g_reset_age_max, 0);
+                LONG64 blocked = g_perf_resetwait_ticks;
+                if (an)
+                    d3d12_log("[perf] ml1437 reset latency per frame: %.1f waits, submission age %.2f ms max %.2f ms, blocked %.2f ms %.0f%% of age\n",
+                              g_perf_presents ? (double)an / g_perf_presents : 0.0,
+                              g_perf_presents ? 1000.0 * (double)at / (double)fq.QuadPart / (double)an : 0.0,
+                              1000.0 * (double)am / (double)fq.QuadPart,
+                              g_perf_presents ? 1000.0 * (double)blocked / (double)fq.QuadPart / g_perf_presents : 0.0,
+                              at ? 100.0 * (double)blocked / (double)at : 0.0);
+            }
             g_perf_worker_ticks = g_perf_drain_ticks = g_perf_resetwait_ticks = g_perf_waitjob_ticks = 0; g_perf_jobs = g_perf_resetwaits = 0;
             d3d12_log("[perf] ml1116 encoders per frame: fence waits %.1f, fence updates %.1f, barriers %.1f (fence-chain %d)\n",
                       g_perf_presents ? (double)(cw - lw) / g_perf_presents : 0.0, g_perf_presents ? (double)(cu - lu) / g_perf_presents : 0.0,
@@ -10885,7 +11425,8 @@ static void mad_queue_flush(struct mad_queue *q) {
         if (q->nring_parked) mad_ring_unpark(q, serial);   /* madeira-bcd ring-share */
     }
     q->pending[q->npending++] = q->open_cb;      /* the reference taken at open moves here */
-    q->open_cb = 0; q->open_lists = 0;
+    mad_cbmeta_put(q->open_cb, q->open_lists, (UINT64)q->open_cmds);   /* name a slow buffer later */
+    q->open_cb = 0; q->open_lists = 0; q->open_cmds = 0;
     __atomic_store_n(&q->batches, q->batches + 1, __ATOMIC_RELEASE);   /* madeira-bcd: after batch_serial, for readers without submit_lock (ARM64 reorders stores) */
     if (q->batches <= 3 || (q->batches % 500) == 0)
         d3d12_log("[madeira-d3d12] batch #%llu committed (%llu lists so far)\n",
@@ -10990,7 +11531,7 @@ static int mad_retire_defer(struct mad_device *d, const obj_handle_t *cbs, unsig
     int ok = 0;
     if (!d->retire_thread) {
         if (!d->retire_wake) d->retire_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
-        if (d->retire_wake) d->retire_thread = CreateThread(NULL, 0, mad_retire_worker, d, 0, NULL);
+        if (d->retire_wake) d->retire_thread = CreateThread(NULL, 0, mad_retire_worker, d, 0, &d->retire_tid);   /* ml-erE342: tid */
         if (!d->retire_thread) return 0;
     }
     EnterCriticalSection(&d->fence_lock);
@@ -11090,7 +11631,7 @@ static int mad_signal_async(struct mad_queue *q, ID3D12Fence *fence, UINT64 valu
     EnterCriticalSection(&d->fence_lock);
     if (!d->fence_thread) {
         d->fence_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
-        d->fence_thread = d->fence_wake ? CreateThread(NULL, 0, mad_fence_worker, d, 0, NULL) : NULL;
+        d->fence_thread = d->fence_wake ? CreateThread(NULL, 0, mad_fence_worker, d, 0, &d->fence_tid) : NULL;   /* ml-erE342: tid */
     }
     if (d->fence_thread && mad_grow((void **)&d->fence_jobs, &d->fence_jobs_cap, d->nfence_jobs + 1, sizeof *d->fence_jobs)) {
         job = &d->fence_jobs[d->nfence_jobs++];
@@ -11467,6 +12008,18 @@ static void mad_present_throttle(struct mad_queue *q) {
 }
 static void mad_list_wait_idle(struct mad_list *l) {
     LARGE_INTEGER t0, t1; unsigned spins = 0;
+    /* ml1437: how long ago this list was handed to the worker when the game asked
+     * for it back. See the counters above for why the age, not the wait, decides
+     * the fix: drain-inline and add-throughput solve opposite halves of this. */
+    if (g_replay_split > 0 && l->sub_tick) {
+        UINT64 now = mad_tick(), age = now - l->sub_tick;
+        LONG64 prev;
+        InterlockedExchangeAdd64(&g_reset_age_ticks, (LONG64)age);
+        InterlockedIncrement(&g_reset_age_n);
+        prev = g_reset_age_max;
+        while ((LONG64)age > prev && InterlockedCompareExchange64(&g_reset_age_max, (LONG64)age, prev) != prev)
+            prev = g_reset_age_max;
+    }
     QueryPerformanceCounter(&t0);
     while (l->inflight) {
         if (++spins < 256) YieldProcessor();
@@ -11951,6 +12504,48 @@ static HRESULT STDMETHODCALLTYPE device_CheckFeatureSupport(ID3D12Device *This,
     case D3D12_FEATURE_PROTECTED_RESOURCE_SESSION_TYPE_COUNT: { D3D12_FEATURE_DATA_PROTECTED_RESOURCE_SESSION_TYPE_COUNT *e = data; if (size < sizeof *e) return E_INVALIDARG; e->Count = 0; return S_OK; }
     default: {
         static UINT seen[32]; static unsigned nseen; unsigned i;
+        /* d3d12-new-options (RE Requiem): features 48 (OPTIONS19, 40 bytes), 49
+         * (OPTIONS20, 8 bytes) and 53 (OPTIONS21, 16 bytes) were refused with
+         * E_INVALIDARG. Requiem asks for all three just before it crashes on a hash
+         * map whose bucket array was never allocated (re9.exe+0x53f492e); whether
+         * the refusal is why is unproven. With env.MADEIRA_D3D12_NEW_OPTIONS = 1 in
+         * the game's own config they get S_OK and all zeros, which means "not
+         * supported" for every field (the honest answer, like OPTIONS12-18 above).
+         * Only the exact struct sizes count. Off (unset/0) = refused, as before. */
+        if (data && (((UINT)feature == 48 && size == 40) || ((UINT)feature == 49 && size == 8) ||
+            ((UINT)feature == 53 && size == 16))) {
+            static int on = -1;
+            if (on < 0) {
+                char e[8]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_NEW_OPTIONS", e, sizeof e);
+                on = (n && n < sizeof e && e[0] == '1') ? 1 : 0;
+            }
+            if (on) {
+                static unsigned logged;
+                if (!(logged & (1u << ((UINT)feature - 48)))) {
+                    logged |= 1u << ((UINT)feature - 48);
+                    d3d12_log("[d3d12-new-options] CheckFeatureSupport(feature %u, %u bytes) -> S_OK, not supported "
+                              "(Windows limits; MADEIRA_D3D12_NEW_OPTIONS=1)\n", (unsigned)feature, size);
+                }
+                memset(data, 0, size);
+                /* Review (laptop, step 88): all zero is not what Windows answers for the
+                 * limit fields. The runtime fills them on every driver, and 0 would tell
+                 * a game its heaps can hold nothing. OPTIONS19: sample count 1 with no
+                 * outputs, 2048 samplers (also with static samplers), 1,000,000 views,
+                 * the same limits this file gives shader-visible heaps. OPTIONS21:
+                 * ExecuteIndirectTier = D3D12_EXECUTE_INDIRECT_TIER_1_0 (10); 0 is not
+                 * a valid tier. Every feature BOOL stays 0 = not supported. */
+                if ((UINT)feature == 48) {
+                    UINT *u = data;
+                    u[1] = 1;        /* SupportedSampleCountsWithNoOutputs */
+                    u[6] = 2048;     /* MaxSamplerDescriptorHeapSize */
+                    u[7] = 2048;     /* MaxSamplerDescriptorHeapSizeWithStaticSamplers */
+                    u[8] = 1000000;  /* MaxViewDescriptorHeapSize */
+                } else if ((UINT)feature == 53) {
+                    ((UINT *)data)[1] = 10;  /* ExecuteIndirectTier = TIER_1_0 */
+                }
+                return S_OK;
+            }
+        }
         for (i = 0; i < nseen; i++) if (seen[i] == (UINT)feature) return E_INVALIDARG;
         if (nseen < 32) seen[nseen++] = (UINT)feature;
         d3d12_log("[madeira-d3d12] CheckFeatureSupport(feature %u, %u bytes) refused: not implemented\n",
@@ -11979,12 +12574,12 @@ static HRESULT STDMETHODCALLTYPE device_CheckFeatureSupport_logged(ID3D12Device 
         if (InterlockedIncrement(&fmt_lines) <= 400) {
             if (feature == D3D12_FEATURE_FORMAT_SUPPORT && size >= sizeof(D3D12_FEATURE_DATA_FORMAT_SUPPORT)) {
                 const D3D12_FEATURE_DATA_FORMAT_SUPPORT *f = data;
-                d3d12_log("[d3d12-caps] madeira-bcd FORMAT_SUPPORT format %u -> 0x%08lx support1 0x%08x support2 0x%08x\n",
+                d3d12_log("[d3d12-caps] madeira-cmp FORMAT_SUPPORT format %u -> 0x%08lx support1 0x%08x support2 0x%08x\n",
                           (unsigned)f->Format, (unsigned long)hr, (unsigned)f->Support1, (unsigned)f->Support2);
             } else if (feature == D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS &&
                        size >= sizeof(D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS)) {
                 const D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS *m = data;
-                d3d12_log("[d3d12-caps] madeira-bcd MSAA format %u x%u -> 0x%08lx levels %u\n",
+                d3d12_log("[d3d12-caps] madeira-cmp MSAA format %u x%u -> 0x%08lx levels %u\n",
                           (unsigned)m->Format, (unsigned)m->SampleCount, (unsigned long)hr, (unsigned)m->NumQualityLevels);
             }
         }
@@ -11999,15 +12594,40 @@ static HRESULT STDMETHODCALLTYPE device_CheckFeatureSupport_logged(ID3D12Device 
             hex[2 * i + 1] = digits[((const unsigned char *)data)[i] & 15];
         }
         hex[2 * n] = 0;
-        d3d12_log("[d3d12-caps] madeira-bcd CheckFeatureSupport(feature %u, %u bytes) -> 0x%08lx %s\n",
+        d3d12_log("[d3d12-caps] madeira-cmp CheckFeatureSupport(feature %u, %u bytes) -> 0x%08lx %s\n",
                   (unsigned)feature, size, (unsigned long)hr, hex);
     }
     return hr;
 }
 static ULONG STDMETHODCALLTYPE device_AddRef(ID3D12Device *This) { return mad_addref((struct mad_obj *)This); }
+/* ml-erE343: a worker that did not stop within its 10 s wait still reads the
+ * device (its locks, gpu_event, the job ring). Freeing it then turned a GPU hang
+ * at teardown into a crash in the worker. On a timeout the device is left
+ * allocated (leaked) and the log says so. env.MADEIRA_D3D12_DEV_LEAK_ON_HANG = 0
+ * frees it anyway, as before. */
+static int mad_dev_leak_on_hang(void) {
+    static int v = -1;
+    if (v < 0) {
+        char e[8]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_DEV_LEAK_ON_HANG", e, sizeof e);   /* 1/unset: keep (leak) a device whose worker did not stop; 0: free it anyway, as before */
+        v = (n == 1 && e[0] == '0') ? 0 : 1;
+    }
+    return v;
+}
+/* ml-erE342: the last child can now go on the fence or retire worker (an
+ * occlusion resolve releases its destination there), and teardown waits for
+ * both workers: run it on a thread of its own instead. */
+static DWORD WINAPI mad_dev_release_later(void *arg) { device_Release((ID3D12Device *)arg); return 0; }
 static ULONG STDMETHODCALLTYPE device_Release(ID3D12Device *This) {
     struct mad_device *d = (struct mad_device *)This;
     LONG n = InterlockedDecrement(&d->refs);
+    if (n == 0 && ((d->fence_thread && d->fence_tid == GetCurrentThreadId()) ||
+                   (d->retire_thread && d->retire_tid == GetCurrentThreadId()))) {   /* ml-erE342 */
+        HANDLE t;
+        InterlockedIncrement(&d->refs);   /* the new thread drops it */
+        t = CreateThread(NULL, 0, mad_dev_release_later, d, 0, NULL);
+        if (t) { CloseHandle(t); return 0; }
+        n = InterlockedDecrement(&d->refs);   /* no thread: tear down here, as before */
+    }
     if (n == 0) { mad_pd_purge(This);   /* ml1143 */
         /* ml1064: the fence worker holds a raw pointer to this device (ph-rdr31
          * re-created the device on the way back to the menu and destroyed the old
@@ -12015,14 +12635,23 @@ static ULONG STDMETHODCALLTYPE device_Release(ID3D12Device *This) {
         if (d->fence_thread) {
             InterlockedExchange(&d->fence_quit, 1);
             SetEvent(d->fence_wake);
-            WaitForSingleObject(d->fence_thread, 10000);
+            if (WaitForSingleObject(d->fence_thread, 10000) != WAIT_OBJECT_0 && mad_dev_leak_on_hang()) {   /* ml-erE343 */
+                d3d12_log("[madeira-d3d12] ml-erE343 %s: fence worker still running after 10 s (%u job(s) queued, GPU at %llu, committed %lld); "
+                          "the device is kept, not freed\n", d->name, (unsigned)d->nfence_jobs,
+                          (unsigned long long)mad_gpu_completed(d), (long long)d->gpu_serial_committed);
+                return 0;
+            }
             CloseHandle(d->fence_thread); CloseHandle(d->fence_wake);
             d->fence_thread = NULL;
         }
         if (d->retire_thread) {   /* fence-early: after the fence worker, which feeds it; it drains the ring first */
             InterlockedExchange(&d->retire_quit, 1);
             SetEvent(d->retire_wake);
-            WaitForSingleObject(d->retire_thread, 10000);
+            if (WaitForSingleObject(d->retire_thread, 10000) != WAIT_OBJECT_0 && mad_dev_leak_on_hang()) {   /* ml-erE343 */
+                d3d12_log("[madeira-d3d12] ml-erE343 %s: retire worker still running after 10 s (%u command buffer(s) queued); "
+                          "the device is kept, not freed\n", d->name, (unsigned)d->nretire);
+                return 0;
+            }
             CloseHandle(d->retire_thread); CloseHandle(d->retire_wake);
             d->retire_thread = NULL;
         }
@@ -12051,6 +12680,7 @@ static ULONG STDMETHODCALLTYPE device_Release(ID3D12Device *This) {
         if (d->dsso) NSObject_release(d->dsso);
         if (d->mtl_queue) NSObject_release(d->mtl_queue);
         if (d->mtl_device) NSObject_release(d->mtl_device);
+        free(d->smp_cache);
         DeleteCriticalSection(&d->live_lock);
         DeleteCriticalSection(&d->view_lock); free(d->vmap);
         d3d12_log("[madeira-d3d12] destroyed %s\n", d->name);
@@ -12087,6 +12717,7 @@ static HRESULT STDMETHODCALLTYPE device_CreateCommandQueue(ID3D12Device *This,
                       "races a list being encoded)\n");
     }
     q->device = (struct mad_device *)This;
+    mad_dev_ref(q->device, &q->dev_ref);   /* ml-erE342: dropped by queue_Release */
     {
         struct mad_device *d = (struct mad_device *)This;
         EnterCriticalSection(&d->live_lock);
@@ -12288,6 +12919,31 @@ static const D3D12_RESOURCE_DESC *mad_desc_mips(const D3D12_RESOURCE_DESC *in, D
     return tmp;
 }
 
+/* bc-footprint: a block-compressed footprint is whole blocks. D3D12 answers a
+ * BC texture's footprint Width and Height rounded up to the 4x4 block, so a 2x2
+ * or 1x1 mip reports 4x4, and Unreal checks it ("Footprint.Width %
+ * Format.BlockSizeX == 0", Satisfactory's first BC upload after the logo). The
+ * copy that comes back with that footprint is cut to the level again in
+ * CopyTextureRegion (mad_bc_clip), because Metal refuses a copy that runs past
+ * the level. madeira.cfg / the game's config bc-footprint-align = 0 restores
+ * the texel size. */
+static int g_bc_fp_align = -1;
+static int mad_bc_footprint_align(void) {
+    if (g_bc_fp_align < 0) {
+        g_bc_fp_align = mad_cfg_int_pe("bc-footprint-align", 1) ? 1 : 0;   /* fix: BC footprints in whole 4x4 blocks, as D3D12 reports them (Satisfactory / Unreal "Footprint.Width % Format.BlockSizeX" assert); 0 = the mip's texel size */
+        d3d12_log("[madeira-d3d12] bc-footprint-align = %d (BC footprints %s)\n", g_bc_fp_align,
+                  g_bc_fp_align ? "in whole 4x4 blocks, as D3D12" : "in texels");
+    }
+    return g_bc_fp_align;
+}
+/* A copy into or out of a BC level may name the block-rounded footprint (or a
+ * box out to the block edge); keep only the part inside the level. */
+static void mad_bc_clip(UINT block, UINT mw, UINT mh, UINT x, UINT y, UINT *w, UINT *h) {
+    if (block <= 1) return;
+    if (x < mw && *w > mw - x) *w = mw - x;
+    if (y < mh && *h > mh - y) *h = mh - y;
+}
+
 /* The standard subresource layout: rows padded to 256 bytes, each subresource
  * starting on a 512-byte boundary. Both constants are the API's own. */
 static void STDMETHODCALLTYPE device_GetCopyableFootprints(ID3D12Device *This,
@@ -12319,6 +12975,10 @@ static void STDMETHODCALLTYPE device_GetCopyableFootprints(ID3D12Device *This,
         rows = (h + block - 1) / block;
         pitch = mad_align(rowbytes, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
         offset = mad_align(offset, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+        if (block > 1 && desc->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER && mad_bc_footprint_align()) {
+            w = mad_align(w, block);   /* bc-footprint: whole blocks; rowbytes and rows already are */
+            h = mad_align(h, block);
+        }
         if (layouts) {
             layouts[i].Offset = offset;
             layouts[i].Footprint.Format = desc->Format;
@@ -12346,15 +13006,16 @@ static D3D12_RESOURCE_ALLOCATION_INFO * STDMETHODCALLTYPE device_GetResourceAllo
         struct mad_device *md = (struct mad_device *)This;
         if (d->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
             bytes = d->Width;
-            MTLDevice_heapBufferSizeAndAlign(md->mtl_device, d->Width ? d->Width : 1, WMTResourceStorageModePrivate, &msz, &mal);   /* ml1145 */
+            MadeiraMTLDevice_heapBufferSizeAndAlign(md->mtl_device, d->Width ? d->Width : 1, WMTResourceStorageModePrivate, &msz, &mal);   /* ml1145 */
         } else {
             struct WMTTextureInfo ti; enum WMTPixelFormat pf; int isd;
             UINT subs = (d->MipLevels ? d->MipLevels : 1) *
                         (d->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1 : (d->DepthOrArraySize ? d->DepthOrArraySize : 1));
             device_GetCopyableFootprints(This, d, 0, subs, 0, NULL, NULL, NULL, &bytes);
             if (d->SampleDesc.Count > 1) a = D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT;
+            if (mad_rg32_apple9_on()) mad_resolve_target(md);   /* d3d12-rg32-apple9: Metal validates this descriptor too */
             if (mad_texinfo_from_desc(d, &ti, &pf, &isd) && ((ti.width && ti.height) || !mad_zero_extent_guard()))   /* d3d12-zero-extent-guard: Metal aborts on a zero extent */
-                MTLDevice_heapTextureSizeAndAlign(md->mtl_device, &ti, &msz, &mal);   /* ml1145 */
+                MadeiraMTLDevice_heapTextureSizeAndAlign(md->mtl_device, &ti, &msz, &mal);   /* ml1145 */
         }
         /* ml1145: a placed resource is really placed now, so the application must
          * plan its heap with the size and alignment Metal needs, not the linear
@@ -12551,7 +13212,7 @@ static int mad_typed_uav_atomic(void) {
     static int on = -1;
     if (on < 0) {
         on = mad_cfg_int_pe("typed-uav-atomic", 0) ? 1 : 0;   /* fix attempt: R32 UAV texture-buffer views (RWBuffer<uint>, UAV counters) get ShaderAtomic usage */
-        if (on) d3d12_log("[madeira-d3d12] madeira-bcd typed-uav-atomic = 1: R32 UAV texture-buffer views (RWBuffer<uint>, UAV counters) get ShaderAtomic usage\n");
+        if (on) d3d12_log("[madeira-d3d12] madeira-cmp typed-uav-atomic = 1: R32 UAV texture-buffer views (RWBuffer<uint>, UAV counters) get ShaderAtomic usage\n");
     }
     return on;
 }
@@ -12580,9 +13241,31 @@ static int mad_typed_uav_atomic(void) {
  * documents. Before the first view a probe (mad_texbuf_probe in
  * mad_kernels.metal) reads texture buffers made at +4 and +20 (R32), +2 (R16)
  * and +1 (R8) over the bytes 0, 1, 2, ...; element sizes whose reads come back
- * right start exactly, the others at a 16-byte boundary as with 16. */
+ * right start exactly, the others at a 16-byte boundary as with 16.
+ *
+ * typed-view-exact (madeira.cfg, default 0 in Madeira; upstream PR #664 default 1): the exact start of
+ * typed-view-align = 4 for every typed-view-align value. The converted shaders
+ * do not apply the element offset at all, whatever the boundary: Horizon Zero
+ * Dawn's bone palettes (fixed by 16), Persona 3 Reload's flashing UVs, and
+ * Ghost of Tsushima, where at 16 (its recommended setting) 1579 R8Sint and 61
+ * RGBA16Snorm views over GPU-written DEFAULT memory carry offsets and the
+ * scene flickers; 4 removes the flicker, 256 breaks geometry. typed-view-shadow
+ * copies only UPLOAD views a shader does not write, so it cannot cover those.
+ * So the probe runs before the first view whatever the boundary, and an element
+ * size it passed starts exactly at the view's first element (element offset
+ * 0); the other sizes use the typed-view-align boundary as before. A view
+ * Metal refuses at its exact start is retried at 16, then 64, whatever
+ * typed-view-align says. With typed-uav-atomic (opt-in), Metal refusing
+ * ShaderAtomic at an exact start drops atomic as before rather than moving to
+ * a boundary, which would bring back an offset the shaders ignore. The probe
+ * reads R32, R16 and R8; its R32 result stands for every element size of 4
+ * bytes and more (RGBA16Snorm in Ghost of Tsushima read right at 4). A view
+ * still made with an element offset is logged (8 lines) and counted.
+ * typed-view-exact = 0 is the behaviour before it, for every typed-view-align
+ * value. */
 static int g_tv_align = -1;
-static int g_tv_exact = -1;   /* typed-view-align = 4, the probe's result: -1 not run; bit 0: 4-byte and wider elements, bit 1: 2-byte, bit 2: 1-byte */
+static int g_tv_exact_on = -1;   /* typed-view-exact (see mad_tv_exact_on) */
+static int g_tv_exact = -1;   /* typed-view-align = 4 or typed-view-exact, the probe's result: -1 not run; bit 0: 4-byte and wider elements, bit 1: 2-byte, bit 2: 1-byte */
 static SRWLOCK g_tv_probe_lock = SRWLOCK_INIT;
 static UINT16 g_tv_floor[1024];   /* Metal's minimum per pixel format; 0 = not asked yet */
 static volatile LONG g_tv_said, g_tv_fallback, g_tv_eoff_views, g_tv_exact_views;
@@ -12626,14 +13309,29 @@ static int mad_tv_mode(void) {
         long long v = mad_cfg_int_pe("typed-view-align", 0);   /* fix: texture-buffer views start at their first element (4, probed) or at a 16- or 256-byte boundary, instead of 64 */
         int a = v == 4 || v == 16 || v == 256 ? (int)v : 64;
         if (a == 4)
-            d3d12_log("[typed-view] madeira-bcd typed-view-align = 4: typed-buffer views start exactly at their first element where "
+            d3d12_log("[typed-view] madeira-cmp typed-view-align = 4: typed-buffer views start exactly at their first element where "
                       "a probe shows Metal reads such textures right, else at a 16-byte boundary\n");
         else if (a != 64)
-            d3d12_log("[typed-view] madeira-bcd typed-view-align = %d: typed-buffer views start at a %d-byte boundary, never below "
+            d3d12_log("[typed-view] madeira-cmp typed-view-align = %d: typed-buffer views start at a %d-byte boundary, never below "
                       "Metal's minimum for the format, instead of 64\n", a, a);
         g_tv_align = a;
     }
     return g_tv_align;
+}
+/* typed-view-exact-1 (Dec 18 2026): from upstream Madeira PR #664 by samuaz.
+ * Madeira change: OFF by default (upstream default 1). Per game: typed-view-exact = 1
+ * (madeira.cfg key, in the game's own config).
+ * 1 = exact starts where the probe passed, whatever typed-view-align says. */
+static int mad_tv_exact_on(void) {
+    if (g_tv_exact_on < 0) {
+        int a = mad_tv_mode();
+        int on = mad_cfg_int_pe("typed-view-exact", 0) ? 1 : 0;
+        if (on)
+            d3d12_log("[typed-view] rev=typed-view-exact-1 typed-view-exact = 1: typed-buffer views start exactly at their first element where the probe passed "
+                      "(typed-view-align %d for the rest); typed-view-exact = 0 restores the old behaviour\n", a == 4 ? 16 : a);
+        g_tv_exact_on = on;
+    }
+    return g_tv_exact_on;
 }
 /* typed-view-align = 4: four texture buffers off a 16-byte boundary, read on
  * the GPU once; returns the g_tv_exact bits. A texture Metal refuses is made
@@ -12647,9 +13345,9 @@ static int mad_tv_probe(struct mad_device *d) {
     obj_handle_t fn = 0, pso = 0, err = 0, src = 0, dst = 0, tex[4] = { 0 }, cb = 0, enc = 0, pool;
     const UINT32 *o; int mask = 0, made = 0, ran = 0, i, n = 0;
     char what[96];
-    d3d12_log("[typed-view] typed-view-align = 4: probing texture buffers that start off a 16-byte boundary\n");
+    d3d12_log("[typed-view] typed-view-align = 4 or typed-view-exact: probing texture buffers that start off a 16-byte boundary\n");
     if (!mad_kernels_ready(d) || !d->k_lib || !(fn = MTLLibrary_newFunction(d->k_lib, "mad_texbuf_probe"))) {
-        d3d12_log("[typed-view] probe: no helper kernel in this build; views start at a 16-byte boundary\n");
+        d3d12_log("[typed-view] probe: no helper kernel in this build; views start at the typed-view-align boundary (16 for 4)\n");
         return 0;
     }
     pool = NSAutoreleasePool_alloc_init();
@@ -12702,11 +13400,11 @@ static int mad_tv_probe(struct mad_device *d) {
         if (mask & 1) n += snprintf(what + n, sizeof what - (size_t)n, "4-byte and wider elements");
         if (mask & 2) n += snprintf(what + n, sizeof what - (size_t)n, "%s2-byte", n ? ", " : "");
         if (mask & 4) snprintf(what + n, sizeof what - (size_t)n, "%s1-byte", n ? ", " : "");
-        if (!mask) snprintf(what, sizeof what, "none (a 16-byte boundary, as with typed-view-align = 16)");
+        if (!mask) snprintf(what, sizeof what, "none (the typed-view-align boundary; 16 for 4)");
         d3d12_log("[typed-view] probe %s: R32 at +4 read %08x %08x (right: 07060504 0b0a0908), at +20 %08x (17161514); R16 at +2 %04x "
                   "(0302); R8 at +1 %02x (01); Metal made %d of the 4 textures off the boundary -> exact starts for %s\n",
                   ran ? "ran" : "did NOT run", o[0], o[1], o[2], o[3], o[4], __builtin_popcount((unsigned)made & 15u), what);
-    } else d3d12_log("[typed-view] probe: could not make its pipeline or buffers; views start at a 16-byte boundary\n");
+    } else d3d12_log("[typed-view] probe: could not make its pipeline or buffers; views start at the typed-view-align boundary (16 for 4)\n");
     for (i = 0; i < 4; i++) if (tex[i]) NSObject_release(tex[i]);
     if (cb) NSObject_release(cb);
     if (dst) NSObject_release(dst);
@@ -12722,12 +13420,14 @@ static void mad_tv_probe_once(struct mad_device *d) {
     ReleaseSRWLockExclusive(&g_tv_probe_lock);
 }
 static UINT mad_tv_align(struct mad_device *d, enum WMTPixelFormat pf, UINT bytes) {
-    UINT want, fl;
+    UINT want, fl; int ex;
     want = (UINT)mad_tv_mode();
-    if (want == 4) {   /* exact: the element size itself where the probe passed */
-        if (g_tv_exact > 0 && ((bytes >= 4 && (g_tv_exact & 1)) || (bytes == 2 && (g_tv_exact & 2)) || (bytes == 1 && (g_tv_exact & 4))))
+    ex = mad_tv_exact_on();
+    if (want == 4 || ex) {   /* exact: the element size itself where the probe passed (typed-view-exact: only power-of-two sizes, not typed-view-rgb32's 12) */
+        if (g_tv_exact > 0 && (!ex || !(bytes & (bytes - 1))) &&
+            ((bytes >= 4 && (g_tv_exact & 1)) || (bytes == 2 && (g_tv_exact & 2)) || (bytes == 1 && (g_tv_exact & 4))))
             return bytes >= 16 ? 16 : bytes;
-        want = 16;
+        if (want == 4) want = 16;
     }
     if (want == 64 && g_view_census <= 0) return 64;   /* the default: as before, Metal is not asked */
     if ((UINT)pf >= sizeof g_tv_floor / sizeof g_tv_floor[0]) return 64;
@@ -12761,7 +13461,7 @@ static int mad_vc_on(void) {
     if (g_view_census < 0) {
         g_view_census = mad_cfg_int_pe("view-census", 0) ? 1 : 0;   /* diagnostic: name typed-buffer views that fall back or are cut short, and views past their resource */
         if (g_view_census)
-            d3d12_log("[view-census] madeira-bcd DIAGNOSTIC: typed-buffer views that fall back to plain descriptors or are cut short, "
+            d3d12_log("[view-census] madeira-cmp DIAGNOSTIC: typed-buffer views that fall back to plain descriptors or are cut short, "
                       "and views past the end of their resource, are counted and named (madeira.cfg view-census)\n");
     }
     return g_view_census > 0;
@@ -12815,8 +13515,8 @@ static void mad_vc_report(void) {
         for (pf = 0; pf < sizeof g_tv_eoff_pf / sizeof g_tv_eoff_pf[0] && n < (int)sizeof by - 32; pf++)
             if (g_tv_eoff_pf[pf]) n += snprintf(by + n, sizeof by - (size_t)n, " %u:%ld", pf, (long)g_tv_eoff_pf[pf]);
         d3d12_log("[view-census] typed views made with an element offset (texture started before the view): %ld%s%s; started exactly "
-                  "below a 16-byte boundary: %ld (typed-view-align %d)\n", (long)g_tv_eoff_views, n ? ", by pixel format:" : "", by,
-                  (long)g_tv_exact_views, mad_tv_mode());
+                  "below a 16-byte boundary: %ld (typed-view-align %d, typed-view-exact %d)\n", (long)g_tv_eoff_views,
+                  n ? ", by pixel format:" : "", by, (long)g_tv_exact_views, mad_tv_mode(), mad_tv_exact_on());
     }
     if (g_tvs_on > 0)   /* madeira-bcd typed-view-shadow */
         d3d12_log("[view-census] typed-view-shadow: %ld views read an aligned copy (%u refreshed, %lld KB), %ld copies made at "
@@ -12844,7 +13544,7 @@ static int mad_tvs_on(void) {
     if (g_tvs_on < 0) {
         g_tvs_on = mad_cfg_int_pe("typed-view-shadow", 0) ? 1 : 0;   /* fix: a typed SRV of UPLOAD memory that starts off a 16-byte boundary reads a 16-byte-aligned copy of its bytes, refreshed at every ExecuteCommandLists */
         if (g_tvs_on)
-            d3d12_log("[typed-view] madeira-bcd typed-view-shadow = 1: typed SRVs of UPLOAD memory that start off a 16-byte boundary read an aligned "
+            d3d12_log("[typed-view] madeira-cmp typed-view-shadow = 1: typed SRVs of UPLOAD memory that start off a 16-byte boundary read an aligned "
                       "copy of their bytes, refreshed at every ExecuteCommandLists\n");
     }
     return g_tvs_on;
@@ -13188,7 +13888,7 @@ static int mad_typed_buffer_view(struct mad_device *d, struct mad_resource *r, D
         if (!bytes || block != 1) { if (why) *why = 4; return 0; }
     }
     byte_off = first * bytes;
-    if (mad_tv_mode() == 4) mad_tv_probe_once(d);   /* madeira-bcd typed-view-align = 4: before the first view, outside the lock */
+    if (mad_tv_exact_on() || mad_tv_mode() == 4) mad_tv_probe_once(d);   /* madeira-bcd typed-view-align = 4 / typed-view-exact: before the first view, outside the lock */
     EnterCriticalSection(&d->view_lock);   /* ml1049: creation races creation on another thread */
     k = mad_tvh_find(r, (UINT)fmt, byte_off, num, (UINT)uav);   /* tv-hash */
     if (k == r->ntview) {
@@ -13271,6 +13971,14 @@ static int mad_typed_buffer_view(struct mad_device *d, struct mad_resource *r, D
         if (elem_off) {   /* madeira-bcd: what typed-view-align leaves to the converter (view-census reports it) */
             InterlockedIncrement(&g_tv_eoff_views);
             if ((UINT)pf < sizeof g_tv_eoff_pf / sizeof g_tv_eoff_pf[0]) InterlockedIncrement(&g_tv_eoff_pf[pf]);
+            if (g_tv_exact_on > 0) {   /* typed-view-exact: a residual offset, which the converted shaders do not apply */
+                static volatile LONG said_eoff;
+                if (InterlockedIncrement(&said_eoff) <= 8)
+                    d3d12_log("[typed-view] view fmt %u first %llu num %llu of r#%u keeps an element offset of %llu (pixel format %u, "
+                              "%u-byte elements, %s, %s): converted shaders ignore it\n", (unsigned)fmt, (unsigned long long)first,
+                              (unsigned long long)num, r->serial, (unsigned long long)elem_off, (unsigned)pf, bytes,
+                              r->heap == D3D12_HEAP_TYPE_UPLOAD ? "UPLOAD" : "GPU-written", uav ? "UAV" : "SRV");
+            }
         }
         if (al < 16 && (aligned & 15)) InterlockedIncrement(&g_tv_exact_views);   /* an exact start off a 16-byte boundary */
         mad_vmap_put_locked(d, ti.gpu_resource_id, (UINT32)num, (UINT32)elem_off);
@@ -13305,7 +14013,7 @@ static int mad_raw_typed_on(void) {
     if (g_raw_typed < 0) {
         g_raw_typed = mad_cfg_int_pe("d3d12-raw-typed-views", 0) ? 1 : 0;
         if (g_raw_typed)
-            d3d12_log("[raw-typed] madeira-bcd: raw and structured buffer views also carry a texture-buffer view "
+            d3d12_log("[raw-typed] madeira-cmp: raw and structured buffer views also carry a texture-buffer view "
                       "(madeira.cfg d3d12-raw-typed-views)\n");
     }
     return g_raw_typed > 0;
@@ -13350,17 +14058,26 @@ static UINT64 mad_texture_view_id(struct mad_device *d, struct mad_resource *r, 
     if (!pf || (r->is_depth && pf != WMTPixelFormatX32_Stencil8)) pf = r->tex_pf;   /* depth textures keep their format: sampled as depth; ml1101: unless a stencil view */
     if (nlvl == 0 || nlvl == ~0u || lvl0 + nlvl > r->tex_mips) nlvl = r->tex_mips > lvl0 ? r->tex_mips - lvl0 : 1;
     if (nsl == 0 || nsl == ~0u || sl0 + nsl > r->tex_layers) nsl = r->tex_layers > sl0 ? r->tex_layers - sl0 : 1;
-    /* mip0-view: a log line on the failure path only, nothing else changes. A view whose first level lies beyond the
+    /* mip0-view: a log line on the failure path (ml-erE065: and no view). A view whose first level lies beyond the
      * texture's levels is refused by Metal's own validation ("(newLevelRange.location + newLevelRange.length)(2) must be <=
      * [texture mipmapLevelCount](1)"), which ends the process: e.g. a UAV of level 1 of a texture made with MipLevels 0
-     * (one level here unless mip0-full = 1). The call below is unchanged; this names the resource before it. */
+     * (one level here unless mip0-full = 1). This names the resource; ml-erE065: and returns no view (see below). */
     if (mad_view_level_beyond(lvl0, r->tex_mips)) {
         static LONG said_beyond;
+        /* ml-erE065: such a view is no longer asked of Metal; 0 = no view, the descriptor reads as a null one.
+         * env.MADEIRA_D3D12_MIP0_VIEW_NULL = 0 makes the view anyway, as before. */
+        static int null_on = -1;
+        if (null_on < 0) {
+            char e[8]; DWORD ne = GetEnvironmentVariableA("MADEIRA_D3D12_MIP0_VIEW_NULL", e, sizeof e);   /* 1/unset: null descriptor; 0: the view is made as before */
+            null_on = (ne == 1 && e[0] == '0') ? 0 : 1;
+        }
         if (InterlockedIncrement(&said_beyond) <= 8)
-            d3d12_log("[mip0-view] r#%u %s %ux%u: a view of level %u of a texture with %u level(s) (made with MipLevels %u): Metal refuses it "
-                      "and ends the game%s\n", r->serial, r->name ? r->name : "?", r->width, r->height, lvl0, r->tex_mips,
+            d3d12_log("[mip0-view] r#%u %s %ux%u: a view of level %u of a texture with %u level(s) (made with MipLevels %u): %s%s\n",
+                      r->serial, r->name ? r->name : "?", r->width, r->height, lvl0, r->tex_mips,
                       (unsigned)r->desc.MipLevels,
+                      null_on ? "not made, the descriptor is null (ml-erE065)" : "Metal refuses it and ends the game",
                       r->desc.MipLevels ? "" : "; madeira.cfg mip0-full = 1 gives a MipLevels 0 texture its full chain");
+        if (null_on) return 0;
     }
     if (want == r->tex_type && lvl0 == 0 && nlvl == r->tex_mips && sl0 == 0 && nsl == r->tex_layers && pf == r->tex_pf && swz == MAD_SWZ_IDENTITY)
         return r->gpu_resource_id;
@@ -14719,6 +15436,7 @@ static ULONG STDMETHODCALLTYPE res_Release(ID3D12Resource *This) {
             InterlockedExchangeAdd64(&g_sa_tex_logical, -(LONG64)r->acct_bytes);
             InterlockedDecrement(&g_sa_tex_n);
         }
+        if (r->acct_bytes && r->acct_cat == MAD_CAT_BUF_SHARED && !r->own_mem) mad_upsz(r->acct_bytes, -1);   /* upload-swap-mb */
         if (r->acct_bytes) mad_acct(r, r->acct_cat, r->acct_bytes, -1);   /* ml1057 */
         if (r->reserved_bytes) { InterlockedExchangeAdd64(&g_reserved_live_bytes, -(LONG64)r->reserved_bytes); InterlockedDecrement(&g_reserved_live_n); }   /* d3d12-tiled-resources census */
         if (r->buffer && !r->placed_heap) mad_unresident(r->owner, r->buffer);
@@ -14749,7 +15467,11 @@ static ULONG STDMETHODCALLTYPE res_Release(ID3D12Resource *This) {
             }
             if (!queued) { static unsigned said; if (said++ < 4) d3d12_log("[madeira-d3d12] ml1154 could not queue a buffer's storage for release; leaked %p\n", r->own_mem); }
         }
-        free(r);
+        {   /* ml-erE342: the device goes last */
+            struct mad_device *dref = r->dev_ref ? r->owner : NULL;
+            free(r);
+            if (dref) device_Release((ID3D12Device *)dref);
+        }
     }
     return (ULONG)n;
 }
@@ -14914,8 +15636,10 @@ static void mad_refuse_log(const D3D12_RESOURCE_DESC *desc, D3D12_HEAP_TYPE heap
 struct mad_memheap {
     ID3D12HeapVtbl *vtbl; LONG refs; const IID *iid; const char *name;
     struct mad_device *device;
+    int dev_ref;   /* ml-erE342: holds a reference on device (mad_dev_ref) */
     D3D12_HEAP_DESC desc;
     obj_handle_t mtl;   /* ml1145: the Metal placement heap, or 0 */
+    LONG lazy;          /* reserved-swap-1: 1 = no Metal memory yet, made by the first placement (mad_memheap_back) */
     SRWLOCK pl_lock; struct mad_resource **pl; unsigned npl, pl_cap; unsigned serial;   /* madeira-bcd: what is placed in it */
 };
 static LONG g_res_serial, g_heap_serial;
@@ -15004,8 +15728,18 @@ static int mad_texinfo_from_desc(const D3D12_RESOURCE_DESC *desc, struct WMTText
         /* ml1149: texture atomics (InterlockedMax on R32 UAVs, 64-bit max on
          * RG32Uint visibility buffers) are defined only with ShaderAtomic usage,
          * which Metal allows on exactly these three formats (with PixelFormatView). */
+        /* d3d12-rg32-apple9 (env.MADEIRA_D3D12_RG32_APPLE9 = 1, off by default):
+         * 64-bit (ulong) texture atomics exist only on Apple9 GPUs (A17 Pro and
+         * later) and Apple8 Macs. On an A15/A16 iPhone Metal aborts the whole
+         * app at texture creation: "-[MTLTextureDescriptorInternal
+         * validateWithDevice:] failed assertion `Texture Descriptor Validation
+         * This device does not support ulong texture atomics, so
+         * MTLPixelFormatRG32Uint cannot be used with texture atomics"
+         * (MoltenVK issue 2414, fixed by MoltenVK PR 2415 with the same rule).
+         * With the switch, an RG32Uint UAV texture on such a GPU is made
+         * without ShaderAtomic usage, so it is created instead of aborting. */
         if (ti->pixel_format == WMTPixelFormatR32Uint || ti->pixel_format == WMTPixelFormatR32Sint ||
-            ti->pixel_format == WMTPixelFormatRG32Uint)
+            (ti->pixel_format == WMTPixelFormatRG32Uint && mad_rg32_atomic_allowed((unsigned)ti->width, (unsigned)ti->height)))
             ti->usage = (enum WMTTextureUsage)(ti->usage | WMTTextureUsageShaderAtomic);
     }
     /* Views may reinterpret typeless and sRGB/linear pairs. */
@@ -15013,21 +15747,72 @@ static int mad_texinfo_from_desc(const D3D12_RESOURCE_DESC *desc, struct WMTText
     ti->options = WMTResourceStorageModePrivate;
     return 1;
 }
+/* reserved-swap-1 (camhawk; opt-in, madeira.cfg d3d12-reserved-swap = 1; 0 or no line = as before).
+ * Only used with d3d12-tiled-resources = 1. A reserved resource is created fully
+ * backed there and UpdateTileMappings is a no-op, so an engine that maps a few
+ * tiles of large reserved buffers pays for all of them, and pays again for the
+ * heaps whose tiles it maps, which nothing ever reads. Resident Evil Requiem
+ * (build 205, de681e6f): "64 reserved resource(s) live, 426 MB" on GPU-private
+ * memory, charged in full to phys_footprint, and heaps that took only tile
+ * mappings (heap 000000707C721800, 16 MB, no resource ever placed in it).
+ *   - a reserved BUFFER of MAD_RESERVED_SWAP_MIN bytes or more gets the storage
+ *     default-buffer-swap gives (VirtualAlloc, shared no-copy to Metal), which
+ *     the file tier (swap-mb, swap-mode) keeps off the footprint. The tiles the
+ *     application never maps are never read, so their pages are not paged in on
+ *     its account; every address still has memory, exactly as before;
+ *   - a DEFAULT heap gets its Metal memory when the first resource is placed in
+ *     it, so a heap used for tile mappings alone costs nothing.
+ * The minimum is the file tier's own (swap-min-mb, 4 MB): below it the storage
+ * would be anonymous memory and nothing is saved. */
+#define MAD_RESERVED_SWAP_MIN (4ull << 20)
+static int mad_reserved_swap_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        int v = mad_cfg_int_pe("d3d12-reserved-swap", 0) > 0;   /* opt-in, only with d3d12-tiled-resources: 1 = reserved buffers of 4 MB or more on file-backed storage, heaps get memory at their first placement; 0 = as before */
+        v = v && mad_tiled_on();
+        if (v) d3d12_log("[d3d12-reserved-swap] rev=reserved-swap-1 on: reserved buffers of %llu MB or more on our storage, heaps backed at their first placement (d3d12-reserved-swap = 0 turns it off)\n",
+                         MAD_RESERVED_SWAP_MIN >> 20);
+        MemoryBarrier();
+        on = v;
+    }
+    return on;
+}
+static HRESULT mad_create_resource_ex(struct mad_device *d, D3D12_HEAP_TYPE heap_type,
+                                      const D3D12_RESOURCE_DESC *desc, REFIID riid, void **out,
+                                      struct mad_memheap *ph, UINT64 poff, int reserved);
 static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap_type,
                                       const D3D12_RESOURCE_DESC *desc, REFIID riid, void **out,
-                                      struct mad_memheap *ph, UINT64 poff);
+                                      struct mad_memheap *ph, UINT64 poff) {
+    return mad_create_resource_ex(d, heap_type, desc, riid, out, ph, poff, 0);
+}
 static HRESULT mad_create_resource(struct mad_device *d, D3D12_HEAP_TYPE heap_type,
                                    const D3D12_RESOURCE_DESC *desc, REFIID riid, void **out) {
     return mad_create_resource_at(d, heap_type, desc, riid, out, NULL, 0);
 }
-static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap_type,
+/* reserved-swap-1: the first placement gives the heap its Metal memory. */
+static void mad_memheap_back(struct mad_device *d, struct mad_memheap *h) {
+    AcquireSRWLockExclusive(&h->pl_lock);
+    if (h->lazy) {
+        static LONG said;
+        h->mtl = MTLDevice_newPlacementHeap(d->mtl_device, h->desc.SizeInBytes, WMTResourceStorageModePrivate);
+        if (h->mtl) { mad_resident(d, h->mtl); InterlockedExchangeAdd64(&g_mheap_bytes, (LONG64)h->desc.SizeInBytes); }
+        InterlockedDecrement(&g_lazy_heaps); InterlockedExchangeAdd64(&g_lazy_heap_bytes, -(LONG64)h->desc.SizeInBytes);
+        if (InterlockedIncrement(&said) <= 8 || !h->mtl)
+            d3d12_log("[d3d12-reserved-swap] heap%u %llu KB: first placement, %s\n", h->serial, (unsigned long long)(h->desc.SizeInBytes >> 10),
+                      h->mtl ? "Metal memory made now" : "COULD NOT be backed; its resources stand alone");
+        InterlockedExchange(&h->lazy, 0);
+    }
+    ReleaseSRWLockExclusive(&h->pl_lock);
+}
+static HRESULT mad_create_resource_ex(struct mad_device *d, D3D12_HEAP_TYPE heap_type,
                                       const D3D12_RESOURCE_DESC *desc, REFIID riid, void **out,
-                                      struct mad_memheap *ph, UINT64 poff) {
+                                      struct mad_memheap *ph, UINT64 poff, int reserved) {
     struct mad_resource *r;
     HRESULT hr;
     D3D12_RESOURCE_DESC dfix; int mip0 = 0;
     if (desc->Dimension == D3D12_RESOURCE_DIMENSION_UNKNOWN) { mad_refuse_log(desc, heap_type, "dimension UNKNOWN"); return E_INVALIDARG; }
     if (desc->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER && !desc->MipLevels) { mip0 = 1; desc = mad_desc_mips(desc, &dfix); }   /* mip0-full */
+    if (ph && ph->lazy) mad_memheap_back(d, ph);   /* reserved-swap-1 */
 
     r = calloc(1, sizeof *r);
     if (!r) return E_OUTOFMEMORY;
@@ -15042,6 +15827,7 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
         struct WMTTextureInfo ti;
         enum WMTPixelFormat pf;
         int is_depth;
+        if (mad_rg32_apple9_on()) mad_resolve_target(d);   /* d3d12-rg32-apple9: know the GPU family before the usage is chosen */
         if (!mad_texinfo_from_desc(desc, &ti, &pf, &is_depth)) { free(r); mad_refuse_log(desc, heap_type, "texture format has no Metal mapping"); return E_NOTIMPL; }
         /* d3d12-zero-extent-guard (mad_zero_extent_guard): a texture with a zero width or height aborts the whole
          * process in Metal's descriptor validation. Direct3D 12 refuses such a description with E_INVALIDARG; so does
@@ -15049,7 +15835,7 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
         if ((!ti.width || !ti.height) && mad_zero_extent_guard()) { free(r); mad_refuse_log(desc, heap_type, "zero-size texture (Metal aborts the process on it)"); return E_INVALIDARG; }
         if (ph && ph->mtl) {   /* ml1145: inside the application's heap, at its offset */
             UINT64 psz = 0, pal = 0;
-            MTLDevice_heapTextureSizeAndAlign(d->mtl_device, &ti, &psz, &pal);
+            MadeiraMTLDevice_heapTextureSizeAndAlign(d->mtl_device, &ti, &psz, &pal);
             if (psz && pal && !(poff % pal) && poff + psz <= ph->desc.SizeInBytes)
                 r->texture = MTLHeap_newTextureAtOffset(ph->mtl, &ti, poff);
             if (r->texture) { r->placed_heap = ph; r->placed_off = poff; r->placed_size = psz; mad_pl_add(ph, r); ID3D12Heap_AddRef((ID3D12Heap *)ph); InterlockedIncrement(&g_placed_in_heap); }
@@ -15058,7 +15844,7 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
         if (!r->texture && !(desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
             && ti.sample_count <= 1) {   /* ml1072 */
             UINT64 hsz = 0, hal = 0, hoff = 0; int hidx;
-            MTLDevice_heapTextureSizeAndAlign(d->mtl_device, &ti, &hsz, &hal);
+            MadeiraMTLDevice_heapTextureSizeAndAlign(d->mtl_device, &ti, &hsz, &hal);
             if (hsz && hsz <= MAD_HP_MAX_TEX && (hidx = mad_hp_alloc(d, hsz, hal, &hoff)) >= 0) {
                 r->texture = MTLHeap_newTextureAtOffset(d->theaps[hidx].heap, &ti, hoff);
                 if (r->texture) { r->hp_used = 1; r->hp_heap = (unsigned)hidx; r->hp_off = hoff; r->hp_size = hsz; InterlockedIncrement(&d->hp_textures); }
@@ -15098,7 +15884,7 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
                         : (desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) ? MAD_CAT_TEX_UAV : MAD_CAT_TEX_PLAIN, bytes, +1);
             if (!r->hp_used) {   /* madeira-bcd metal-gap: a standalone texture, as Metal sizes it */
                 UINT64 msz = 0, mal = 0;
-                MTLDevice_heapTextureSizeAndAlign(d->mtl_device, &ti, &msz, &mal);
+                MadeiraMTLDevice_heapTextureSizeAndAlign(d->mtl_device, &ti, &msz, &mal);
                 if (msz) {
                     r->metal_bytes = msz;
                     InterlockedExchangeAdd64(&g_sa_tex_bytes, (LONG64)msz);
@@ -15115,7 +15901,8 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
                           (unsigned)desc->Flags, ph ? " placed" : "", mad_full_mips(desc), (unsigned)r->tex_mips,
                           desc->MipLevels ? "" : "; GetDesc answers 0 (madeira.cfg mip0-full = 1 resolves it)");
         }
-        hr = res_QI((ID3D12Resource *)r, riid, out);
+        mad_dev_ref(d, &r->dev_ref);   /* ml-erE342: dropped by res_Release, also when the QI below fails */
+    hr = res_QI((ID3D12Resource *)r, riid, out);
         if (FAILED(hr)) mad_refuse_log(desc, heap_type, "interface not answered");
         res_Release((ID3D12Resource *)r);
         return hr;
@@ -15132,7 +15919,7 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
         info.memory.ptr = NULL;
         if (ph && ph->mtl && heap_type == D3D12_HEAP_TYPE_DEFAULT) {   /* ml1145: inside the application's heap */
             UINT64 psz = 0, pal = 0;
-            MTLDevice_heapBufferSizeAndAlign(d->mtl_device, info.length, info.options, &psz, &pal);
+            MadeiraMTLDevice_heapBufferSizeAndAlign(d->mtl_device, info.length, info.options, &psz, &pal);
             if (psz && pal && !(poff % pal) && poff + psz <= ph->desc.SizeInBytes)
                 r->buffer = MTLHeap_newBufferAtOffset(ph->mtl, &info, poff);
             if (r->buffer) { r->placed_heap = ph; r->placed_off = poff; r->placed_size = psz; mad_pl_add(ph, r); ID3D12Heap_AddRef((ID3D12Heap *)ph); InterlockedIncrement(&g_placed_in_heap); }
@@ -15145,7 +15932,7 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
          * 0.4-0.9 GB of UPLOAD buffers live (ph-valley08-13), and its load-time
          * peak is what kills the Lumen runs. Metal-allocated shared storage is
          * charged in full. madeira.cfg upload-swap = 0 turns it off. */
-        if (!r->buffer && heap_type != D3D12_HEAP_TYPE_DEFAULT && info.length >= (8u << 20) && mad_upload_swap_on() &&
+        if (!r->buffer && heap_type != D3D12_HEAP_TYPE_DEFAULT && info.length >= mad_upload_swap_min() && mad_upload_swap_on() &&
             (heap_type != D3D12_HEAP_TYPE_READBACK || mad_readback_swap_on())) {   /* madeira-bcd readback-swap */
             SIZE_T len = (SIZE_T)((info.length + 0xffff) & ~(UINT64)0xffff);
             void *mem = VirtualAlloc(NULL, len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -15167,10 +15954,12 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
         /* fix: default-buffer-swap (opt-in, see mad_defswap_mode): a large committed
          * DEFAULT buffer on storage WE allocate, as ml1154 above, so the file tier
          * keeps it off phys_footprint. Shared to Metal; GPU-only to the application. */
-        if (!r->buffer && !ph && heap_type == D3D12_HEAP_TYPE_DEFAULT && mad_defswap_mode() && info.length >= g_defswap_min &&
-            !(desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) &&
-            (mad_defswap_mode() >= 2 || !(desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) &&
-            mad_defswap_room(info.length)) {   /* default-buffer-swap-max-mb */
+        if (!r->buffer && !ph && heap_type == D3D12_HEAP_TYPE_DEFAULT &&
+            ((reserved && info.length >= MAD_RESERVED_SWAP_MIN && mad_reserved_swap_on()) ||   /* reserved-swap-1 */
+             (mad_defswap_mode() && info.length >= g_defswap_min &&
+              !(desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) &&
+              (mad_defswap_mode() >= 2 || !(desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) &&
+              mad_defswap_room(info.length)))) {   /* default-buffer-swap-max-mb */
             SIZE_T len = (SIZE_T)((info.length + 0xffff) & ~(UINT64)0xffff);
             void *mem = VirtualAlloc(NULL, len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
             if (mem) {
@@ -15198,9 +15987,16 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
             }
         }
         if (!r->buffer) r->buffer = MTLDevice_newBuffer(d->mtl_device, &info);
-        if (!r->buffer) { free(r); return mad_creation_failure(d, "newBuffer"); }
+        if (!r->buffer) {
+            /* cyberpunk-newbuffer-probe: say what was asked for (log only) */
+            d3d12_log("[madeira-d3d12] newBuffer asked: length=%llu heap_type=%u flags=%#x placed=%d options=%#x Metal currentAllocatedSize=%llu MB\n",
+                      (unsigned long long)info.length, (unsigned)heap_type, (unsigned)desc->Flags, ph ? 1 : 0, (unsigned)info.options,
+                      (unsigned long long)((LONG64)MTLDevice_currentAllocatedSize(d->mtl_device) >> 20));
+            free(r); return mad_creation_failure(d, "newBuffer");
+        }
         if (!r->placed_heap) {
             mad_acct(r, heap_type == D3D12_HEAP_TYPE_DEFAULT ? MAD_CAT_BUF_PRIVATE : MAD_CAT_BUF_SHARED, info.length, +1);   /* ml1057 */
+            if (r->acct_bytes && r->acct_cat == MAD_CAT_BUF_SHARED && !r->own_mem) mad_upsz(r->acct_bytes, +1);   /* upload-swap-mb */
             mad_resident(d, r->buffer);
         }
         r->cpu = info.memory.ptr;      /* NULL for GPU-private, which is correct */
@@ -15222,6 +16018,7 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
             return E_FAIL;
         }
     }
+    mad_dev_ref(d, &r->dev_ref);   /* ml-erE342: dropped by res_Release, also when the QI below fails */
     hr = res_QI((ID3D12Resource *)r, riid, out);
         if (FAILED(hr)) mad_refuse_log(desc, heap_type, "interface not answered");
     res_Release((ID3D12Resource *)r);
@@ -15278,8 +16075,13 @@ static ULONG STDMETHODCALLTYPE memheap_Release(ID3D12Heap *This) {
             if (!queued) { mad_unresident(hd, h->mtl); NSObject_release(h->mtl); }
             mad_mheap_reclaim(hd, 0);
         }
+        if (h->lazy) { InterlockedDecrement(&g_lazy_heaps); InterlockedExchangeAdd64(&g_lazy_heap_bytes, -(LONG64)h->desc.SizeInBytes); }   /* reserved-swap-1: never placed in */
         free(h->pl);   /* madeira-bcd: placed registry (every placed resource is gone by now) */
-        free(o);
+        {   /* ml-erE342: the device goes last */
+            struct mad_device *dref = h->dev_ref ? h->device : NULL;
+            free(o);
+            if (dref) device_Release((ID3D12Device *)dref);
+        }
     }
     return (ULONG)n;
 }
@@ -15314,12 +16116,16 @@ static HRESULT STDMETHODCALLTYPE device_CreateHeap(ID3D12Device *This, const D3D
     h->vtbl = &g_memheap_vtbl; h->refs = 1; h->iid = &IID_ID3D12Heap; h->name = "Heap";
     h->serial = (unsigned)InterlockedIncrement(&g_heap_serial);   /* madeira-bcd */
     h->device = (struct mad_device *)This;
+    mad_dev_ref(h->device, &h->dev_ref);   /* ml-erE342: dropped by memheap_Release */
     h->desc = *desc;
     {   /* ml1145 */
         static int backing = -1; static unsigned said_b;
         struct mad_device *hd = (struct mad_device *)This;
         if (backing < 0) { backing = (int)mad_cfg_int_pe("heap-backing", 1); d3d12_log("[madeira-d3d12] ml1145 heap-backing = %d (DEFAULT heaps %s)\n", backing, backing ? "are Metal placement heaps; placed resources alias" : "are descriptions only"); }
-        if (backing && desc->Properties.Type == D3D12_HEAP_TYPE_DEFAULT && desc->SizeInBytes) {
+        if (backing && desc->Properties.Type == D3D12_HEAP_TYPE_DEFAULT && desc->SizeInBytes && mad_reserved_swap_on()) {
+            h->lazy = 1;   /* reserved-swap-1: memory at the first placement (mad_memheap_back) */
+            InterlockedIncrement(&g_lazy_heaps); InterlockedExchangeAdd64(&g_lazy_heap_bytes, (LONG64)desc->SizeInBytes);
+        } else if (backing && desc->Properties.Type == D3D12_HEAP_TYPE_DEFAULT && desc->SizeInBytes) {
             h->mtl = MTLDevice_newPlacementHeap(hd->mtl_device, desc->SizeInBytes, WMTResourceStorageModePrivate);
             if (h->mtl) { mad_resident(hd, h->mtl); InterlockedExchangeAdd64(&g_mheap_bytes, (LONG64)desc->SizeInBytes); }   /* madeira-bcd metal-gap */
             if (said_b++ < 32) d3d12_log("[madeira-d3d12] ml1145 heap %llu KB flags %#x %s\n", (unsigned long long)(desc->SizeInBytes >> 10),
@@ -15591,6 +16397,22 @@ static HRESULT device_CreateRootSignature_impl(ID3D12Device *This, UINT node,
         return E_NOTIMPL;
     }
     UINT32 soff = rs_rd(p, n, 16, &bad);
+    /* ml-erE056: RTS0 offset 20 is the root-signature flags word. The two
+     * SM 6.6 bits (CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED 0x400, SAMPLER_HEAP_DIRECTLY_INDEXED
+     * 0x800: ResourceDescriptorHeap[] / SamplerDescriptorHeap[]) were never read, so
+     * Metal Shader Converter got a root signature without them. Its own read flag:
+     * a blob too short for the word is not refused, as before.
+     * env.MADEIRA_D3D12_RS_HEAP_FLAGS = 0 passes no flags, as before. */
+    UINT32 rsflags;
+    {
+        static int on = -1; int bad_f = 0;
+        if (on < 0) {
+            char e[8]; DWORD ne = GetEnvironmentVariableA("MADEIRA_D3D12_RS_HEAP_FLAGS", e, sizeof e);   /* 1/unset: the heap-indexing flags reach the converter; 0: no flags, as before */
+            on = (ne == 1 && e[0] == '0') ? 0 : 1;
+        }
+        rsflags = rs_rd(p, n, 20, &bad_f);
+        rsflags = (on && !bad_f) ? (rsflags & 0xC00u) : 0;
+    }
     if (nsampler > 32) {
         d3d12_log("[madeira-d3d12] CreateRootSignature: %u static samplers exceeds the 32 this build handles\n", nsampler);
         return E_NOTIMPL;
@@ -15632,6 +16454,7 @@ static HRESULT device_CreateRootSignature_impl(ID3D12Device *This, UINT node,
     r->vtbl = &g_rootsig_vtbl; r->refs = 1; r->iid = &IID_ID3D12RootSignature; r->name = "RootSignature";
     r->ranges = total_ranges ? (struct madeira_ir_root_range *)((char *)r + sizeof *r) : NULL;
     r->nparams = nparam;
+    r->root_flags = rsflags;   /* ml-erE056 */
     {   /* ml1009: how big real signatures actually are, so the bound above is
          * evidence-based rather than folklore. */
         static UINT32 seen_max;
@@ -15783,6 +16606,10 @@ static HRESULT device_CreateRootSignature_impl(ID3D12Device *This, UINT node,
     d3d12_log("[madeira-d3d12] root signature parsed from the application blob: "
               "version 1.%u, %u parameter(s), %u descriptor range(s), %u static sampler(s)\n",
               version == 2 ? 1u : 0u, r->nparams, r->nranges, r->nsamplers); }
+    if (!mad_root_layout_fits(r, "CreateRootSignature")) {   /* d3d12-root-params-64 */
+        rootsig_Release((ID3D12RootSignature *)r);
+        return E_NOTIMPL;
+    }
     HRESULT hr = rootsig_QI((ID3D12RootSignature *)r, riid, out);
     rootsig_Release((ID3D12RootSignature *)r);
     return hr;
@@ -16313,7 +17140,7 @@ static void STDMETHODCALLTYPE device_CreateDepthStencilView(ID3D12Device *This,
     static unsigned said;
     (void)This;
     if (!v) return;
-    v->res = r; v->p.level = 0; v->p.slice = 0; v->p.plane = 0; v->p.layers = 1;
+    v->res = r; v->p.level = 0; v->p.slice = 0; v->p.plane = 0; v->p.layers = 1; v->p.pf = 0;   /* ml-erE062 */
     if (!r) return;
     if (!desc) { mad_view_all(r, &v->p, 0, (UINT)-1, 0); }
     else switch (desc->ViewDimension) {   /* ml925 */
@@ -16336,6 +17163,15 @@ static void mad_view_all(struct mad_resource *r, struct mad_rtvp *p, UINT first,
     if (is3d) p->plane = (UINT16)first; else p->slice = (UINT16)first;
     p->layers = (UINT16)count;
 }
+/* ml-erE062: env.MADEIRA_D3D12_RTV_FORMAT = 0 ignores the RTV's format, as before. Read once. */
+static int mad_rtv_format_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        char e[8]; DWORD ne = GetEnvironmentVariableA("MADEIRA_D3D12_RTV_FORMAT", e, sizeof e);   /* 1/unset: an RTV draws in its own format; 0: in the texture's, as before */
+        on = (ne == 1 && e[0] == '0') ? 0 : 1;
+    }
+    return on;
+}
 static void STDMETHODCALLTYPE device_CreateRenderTargetView(ID3D12Device *This,
         ID3D12Resource *res, const D3D12_RENDER_TARGET_VIEW_DESC *desc,
         D3D12_CPU_DESCRIPTOR_HANDLE h) {
@@ -16343,7 +17179,7 @@ static void STDMETHODCALLTYPE device_CreateRenderTargetView(ID3D12Device *This,
     static unsigned said;
     (void)This;
     if (!v) return;
-    v->res = r; v->p.level = 0; v->p.slice = 0; v->p.plane = 0; v->p.layers = 1;
+    v->res = r; v->p.level = 0; v->p.slice = 0; v->p.plane = 0; v->p.layers = 1; v->p.pf = 0;   /* ml-erE062 */
     if (!r) return;
     if (!desc) { mad_view_all(r, &v->p, 0, (UINT)-1, r->tex_type == WMTTextureType3D); }
     else switch (desc->ViewDimension) {   /* ml925 */
@@ -16354,6 +17190,21 @@ static void STDMETHODCALLTYPE device_CreateRenderTargetView(ID3D12Device *This,
     case D3D12_RTV_DIMENSION_TEXTURE2DMSARRAY: mad_view_all(r, &v->p, desc->Texture2DMSArray.FirstArraySlice, desc->Texture2DMSArray.ArraySize, 0); break;
     case D3D12_RTV_DIMENSION_TEXTURE3D: v->p.level = (UINT16)desc->Texture3D.MipSlice; mad_view_all(r, &v->p, desc->Texture3D.FirstWSlice, desc->Texture3D.WSize, 1); break;
     default: break;
+    }
+    /* ml-erE062: the view's format. It was never read, so an sRGB RTV of a UNORM or
+     * TYPELESS texture (flip-model back buffers) drew into the texture's own format
+     * under a pipeline built for the sRGB one. Only formats of the same size
+     * (mad_pf_bytes) are viewed; anything else stays as before. */
+    if (desc && desc->Format != DXGI_FORMAT_UNKNOWN && r->texture && !r->is_depth && mad_rtv_format_on()) {
+        enum WMTPixelFormat pf = 0; int vd = 0;
+        if (mad_map_texture_format(desc->Format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, &pf, &vd) && !vd && pf != r->tex_pf &&
+            mad_pf_bytes((UINT)pf) && mad_pf_bytes((UINT)pf) == mad_pf_bytes((UINT)r->tex_pf)) {
+            static LONG said_fmt;
+            v->p.pf = (UINT16)pf;
+            if (InterlockedIncrement(&said_fmt) <= 8)
+                d3d12_log("[madeira-d3d12] ml-erE062 RTV of %s %ux%u: format %u, drawn through a pf%u view of the pf%u texture\n",
+                          r->name ? r->name : "?", r->width, r->height, (unsigned)desc->Format, (unsigned)pf, (unsigned)r->tex_pf);
+        }
     }
     if (v->p.layers > 1 && said++ < 6)
         d3d12_log("[madeira-d3d12] layered RTV: %s %ux%u t%u level %u first %u layers %u\n", r->name, r->width, r->height, (unsigned)r->tex_type,
@@ -16528,7 +17379,7 @@ static void mad_sampler_red_load(void) {
     g_smp_census = mad_cfg_int_pe("sampler-census", 0) ? 1 : 0;   /* diagnostic: log every distinct sampler filter value once with its Metal mapping */
     g_smp_red = v >= 1 && v <= 3 ? (int)v : 0;
     if (g_smp_red || g_smp_census)
-        d3d12_log("[sampler] madeira-bcd sampler-reduction=%d sampler-census=%d\n", g_smp_red, g_smp_census);
+        d3d12_log("[sampler] madeira-cmp sampler-reduction=%d sampler-census=%d\n", g_smp_red, g_smp_census);
 }
 static void mad_sampler_log(const struct WMTSamplerInfo *si, UINT filter, UINT cmp, const char *who) {
     static const char *const red[4] = { "standard", "comparison", "MINIMUM", "MAXIMUM" };
@@ -16584,6 +17435,64 @@ static void mad_sampler_info(struct WMTSamplerInfo *si, UINT filter, UINT au, UI
     if (red >= 2 || g_smp_census) mad_sampler_log(si, filter, cmp, who ? who : "?");
 }
 
+#define MAD_SMP_CACHE_N 512
+struct mad_smp_cache_ent { unsigned char key[offsetof(struct WMTSamplerInfo, gpu_resource_id)]; UINT64 id; obj_handle_t smp; };
+static LONG g_smp_cache_said;
+static int mad_smp_cache_get(struct mad_device *d, struct WMTSamplerInfo *si, obj_handle_t *out) {
+    LONG i, n; int hit = 0;
+    AcquireSRWLockShared(&g_smp_cache_lock);
+    n = d->smp_cache_n;
+    for (i = 0; i < n; i++)
+        if (!memcmp(d->smp_cache[i].key, si, sizeof d->smp_cache[i].key)) {
+            si->gpu_resource_id = d->smp_cache[i].id; *out = d->smp_cache[i].smp; hit = 1; break;
+        }
+    ReleaseSRWLockShared(&g_smp_cache_lock);
+    if (hit && !g_smp_cache_said && !InterlockedExchange(&g_smp_cache_said, 1))
+        d3d12_log("[madeira-d3d12] sampler-cache: identical CreateSampler descriptions share one Metal sampler\n");
+    return hit;
+}
+/* ml-erE068: past 512 entries every new description made a Metal sampler on each
+ * CreateSampler, and each is kept for the process's life (mad_note_sampler), so a
+ * game with more distinct descriptions grew without end. The table now doubles up
+ * to MAD_SMP_CACHE_MAX (lookups stay a scan under the shared lock).
+ * env.MADEIRA_D3D12_SAMPLER_CACHE_GROW = 0: 512 entries, as before. */
+#define MAD_SMP_CACHE_MAX 8192u
+static int mad_smp_cache_grow_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        char s[8]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_SAMPLER_CACHE_GROW", s, sizeof s);   /* 1/unset: the sampler cache grows to 8192 descriptions; 0: 512, as before */
+        v = (n == 1 && s[0] == '0') ? 0 : 1;
+    }
+    return v;
+}
+static void mad_smp_cache_put(struct mad_device *d, const struct WMTSamplerInfo *si, obj_handle_t smp) {
+    int full = 0;
+    AcquireSRWLockExclusive(&g_smp_cache_lock);
+    if (mad_smp_cache_grow_on()) {   /* ml-erE068 */
+        if (d->smp_cache_n < (LONG)MAD_SMP_CACHE_MAX &&
+            mad_grow((void **)&d->smp_cache, &d->smp_cache_cap, (unsigned)d->smp_cache_n + 1, sizeof *d->smp_cache)) {
+            struct mad_smp_cache_ent *e = &d->smp_cache[d->smp_cache_n];
+            memcpy(e->key, si, sizeof e->key); e->id = si->gpu_resource_id; e->smp = smp;
+            d->smp_cache_n++;
+        } else full = 1;
+        ReleaseSRWLockExclusive(&g_smp_cache_lock);
+        if (full) {
+            static volatile LONG said;
+            LONG k = InterlockedIncrement(&said);
+            if (k <= 4 || k % 1000 == 0)
+                d3d12_log("[madeira-d3d12] ml-erE068 sampler-cache: %ld descriptions cached, no room for more; this sampler is not shared (%ld so far)\n",
+                          (long)d->smp_cache_n, (long)k);
+        }
+        return;
+    }
+    if (!d->smp_cache) d->smp_cache = calloc(MAD_SMP_CACHE_N, sizeof *d->smp_cache);
+    if (d->smp_cache && d->smp_cache_n < MAD_SMP_CACHE_N) {
+        struct mad_smp_cache_ent *e = &d->smp_cache[d->smp_cache_n];
+        memcpy(e->key, si, sizeof e->key); e->id = si->gpu_resource_id; e->smp = smp;
+        d->smp_cache_n++;
+    }
+    ReleaseSRWLockExclusive(&g_smp_cache_lock);
+}
 static void STDMETHODCALLTYPE device_CreateSampler(ID3D12Device *This,
         const D3D12_SAMPLER_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h) {
     struct mad_device *d = (struct mad_device *)This;
@@ -16592,14 +17501,27 @@ static void STDMETHODCALLTYPE device_CreateSampler(ID3D12Device *This,
     if (g_sd_state > 0) mad_dg_write(e, 1, "CreateSampler");   /* madeira-bcd: desc-guard */
 
     struct WMTSamplerInfo si;
+    obj_handle_t smp = 0; int cached = 0;
+    memset(&si, 0, sizeof si);   /* madeira-duo sampler-cache: the padding takes part in the key */
     if (desc) {
         UINT border = (desc->BorderColor[0] > 0.5f) ? 2u : (desc->BorderColor[3] > 0.5f) ? 1u : 0u;
         mad_sampler_info(&si, desc->Filter, desc->AddressU, desc->AddressV, desc->AddressW, desc->MaxAnisotropy, desc->ComparisonFunc, border, desc->MinLOD, desc->MaxLOD, "CreateSampler");
     } else mad_sampler_info(&si, D3D12_FILTER_MIN_MAG_MIP_LINEAR, 3, 3, 3, 1, 0, 0, 0.0f, 1000.0f, "CreateSampler (no description)");
 
-    obj_handle_t smp = MTLDevice_newSamplerState(d->mtl_device, &si);
+    /* madeira-duo sampler-cache: PoE2 creates ~16 samplers a frame from a handful of
+     * descriptions; each was a new Metal sampler (a host call) kept for the process's
+     * life. Identical descriptions now share the first one (samplers are immutable). */
+    cached = mad_smp_cache_get(d, &si, &smp);
+    if (!cached) {
+        smp = MTLDevice_newSamplerState(d->mtl_device, &si);
+        if (smp && !mad_note_sampler(d, smp)) smp = 0;
+        if (smp && si.gpu_resource_id) mad_smp_cache_put(d, &si, smp);
+    }
     if (!smp || !si.gpu_resource_id) {
-        d3d12_log("[madeira-d3d12] CreateSampler: the backend gave no argument-buffer sampler\n");
+        static volatile LONG said;   /* ml-erE068: was one line per call */
+        LONG k = InterlockedIncrement(&said);
+        if (!mad_smp_cache_grow_on()) d3d12_log("[madeira-d3d12] CreateSampler: the backend gave no argument-buffer sampler\n");
+        else if (k <= 16 || k % 1000 == 0) d3d12_log("[madeira-d3d12] CreateSampler: the backend gave no argument-buffer sampler (%ld so far)\n", (long)k);
         memset(e, 0, sizeof *e);
         return;
     }
@@ -16623,7 +17545,6 @@ static void STDMETHODCALLTYPE device_CreateSampler(ID3D12Device *This,
      * life. Samplers are few and immutable, and tying one to a descriptor slot
      * that the application may overwrite would need a lifetime story that this
      * milestone does not have. */
-    mad_note_sampler(d, smp);
 }
 
 /* ---- pipeline state -------------------------------------------------------
@@ -16728,6 +17649,31 @@ static int mad_family_atomics64(struct mad_device *d) {
     return g_target.family >= MAD_IR_FAMILY_APPLE9;
 }
 
+/* d3d12-rg32-apple9 (mad_texinfo_from_desc). env.MADEIRA_D3D12_RG32_APPLE9 = 1
+ * turns it on; unset or 0 keeps the old rule (ShaderAtomic on every RG32Uint
+ * UAV texture). Only GPUs below Apple9 that are not Macs are affected; on an
+ * Apple9 iPhone or iPad, or a Mac, nothing changes. */
+static int mad_rg32_apple9_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        char e[8] = "";
+        DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_RG32_APPLE9", e, sizeof e);   /* 1: RG32Uint textures get 64-bit atomic usage only on GPUs that have it; unset/0: always, as before */
+        v = n == 1 && e[0] == '1';
+        if (v) d3d12_log("[d3d12-rg32-apple9] on (MADEIRA_D3D12_RG32_APPLE9): RG32Uint UAV textures get ShaderAtomic only on Apple9 GPUs and Macs\n");
+    }
+    return v;
+}
+static int mad_rg32_atomic_allowed(unsigned w, unsigned h) {
+    static LONG said;
+    if (!mad_rg32_apple9_on()) return 1;
+    if (!g_target.resolved) return 1;   /* no device seen yet: old rule */
+    if (g_target.os == MADEIRA_IR_OS_MACOS || g_target.family >= MAD_IR_FAMILY_APPLE9) return 1;
+    if (InterlockedIncrement(&said) <= 8)
+        d3d12_log("[d3d12-rg32-apple9] RG32Uint UAV texture %ux%u made without ShaderAtomic: GPU family %u has no 64-bit texture atomics\n",
+                  w, h, (unsigned)g_target.family);
+    return 0;
+}
+
 static const char *mad_ir_status_name(uint32_t st) {
     switch (st) {
     case MADEIRA_IR_OK:               return "ok";
@@ -16750,7 +17696,7 @@ static const char *mad_ir_status_name(uint32_t st) {
 
 /* Convert one stage and build its MTLFunction. The metallib buffer is sized by
  * asking first, so a shader larger than any fixed guess still works. */
-#define MAD_LOC_MAX 64
+#define MAD_LOC_MAX 72   /* d3d12-root-params-64: 64 root parameters + the static-sampler table entry */
 /* What a DXIL hull or domain shader converted for the converter's tessellation
  * emulation reports (madeira_ir_convert_args ret_hs_* / ret_ds_*). */
 struct mad_dtess_refl {
@@ -17051,8 +17997,7 @@ static int mad_sc_init(void) {
             nobc = (n && n < sizeof v && v[0] == '1') ||
                    (mad_cfg_str_pe("env.MADEIRA_IR_NO_BOUNDS_CHECK", v, sizeof v) && v[0] == '1') ||
                    !mad_cfg_int_pe("msc-bounds-check", 1);   /* 0: shaders converted without D3D12's robust buffer access (bounds check), as env MADEIRA_IR_NO_BOUNDS_CHECK=1 */
-            agsrt = GetEnvironmentVariableA("MADEIRA_AGS_ROUNDTRIP_ONLY", v, sizeof v) != 0 ||
-                    mad_cfg_str_pe("env.MADEIRA_AGS_ROUNDTRIP_ONLY", v, sizeof v);
+            agsrt = GetEnvironmentVariableA("MADEIRA_AGS_ROUNDTRIP_ONLY", v, sizeof v) != 0;
             snprintf(g_sc_rt, sizeof g_sc_rt, "vsps-fill %d, no-bounds-check %d, ags-roundtrip %d, msc %d%d%d%d%d",
                      mad_cfg_int_pe("vsps-fill", 1) ? 1 : 0, nobc, agsrt,
                      mad_cfg_int_pe("msc-position-invariance", 1) ? 1 : 0, mad_cfg_int_pe("msc-strict-nan", 1) ? 1 : 0,
@@ -18103,6 +19048,7 @@ static void mad_fill_convert_inputs(struct madeira_ir_convert_args *a, struct ma
     a->os_version = (uint64_t)(uintptr_t)g_target.os_version;
     a->samplers = (uint64_t)(uintptr_t)(rs ? rs->samplers : NULL);
     a->num_samplers = rs ? rs->nsamplers : 0;
+    a->root_flags = rs ? rs->root_flags : 0;   /* ml-erE056: already in mad_sc_key; 0 keeps the old keys */
     if (o) { a->gs_emulation = o->gs_emulation ? 1u : 0u; a->input_topology = o->topology; a->layout = (uint64_t)(uintptr_t)o->layout; }   /* ml927 */
     if (o && o->vs_bc && o->vs_bc_len) {   /* ml1031 */
         a->vs_bytecode = (uint64_t)(ULONG_PTR)o->vs_bc;
@@ -18445,6 +19391,51 @@ static enum WMTBlendFactor mad_blend_factor(D3D12_BLEND b) {
     default: return WMTBlendFactorOne;
     }
 }
+/* Metal accepts the Source1 blend factors on colour attachment 0 only, and its
+ * pipeline validation aborts the whole process otherwise ("failed assertion
+ * `Render Pipeline Descriptor Validation ... is using a blend factor
+ * (MTLBlendFactorSource1Color)which is can only be used for render target 0'").
+ * D3D12 leaves dual-source blending with several render targets undefined, and
+ * drivers accept it; Cyberpunk 2077 2.5 creates such a pipeline while a save
+ * loads (2026-11-05), and with IndependentBlendEnable off every render target
+ * copies RT0's SRC1 factors. On RT1 and up the first-source factor stands in. */
+static int mad_blend_factor_no_src1(enum WMTBlendFactor *f) {
+    switch (*f) {
+    case WMTBlendFactorSource1Color: *f = WMTBlendFactorSourceColor; return 1;
+    case WMTBlendFactorOneMinusSource1Color: *f = WMTBlendFactorOneMinusSourceColor; return 1;
+    case WMTBlendFactorSource1Alpha: *f = WMTBlendFactorSourceAlpha; return 1;
+    case WMTBlendFactorOneMinusSource1Alpha: *f = WMTBlendFactorOneMinusSourceAlpha; return 1;
+    default: return 0;
+    }
+}
+/* Metal also refuses dual-source blending whenever the pipeline has more than
+ * one colour attachment ("Dual source blending is used in combination with
+ * multiple render targets"), even with the Source1 factors on RT0 only. D3D12
+ * leaves that undefined too; Cyberpunk 2077 2.5 builds one with three render
+ * targets while a save loads (2026-11-06). Such a pipeline is compiled and
+ * blended as an ordinary multiple-render-target one: the pixel stage is not
+ * converted for dual-source output, and every Source1 factor, RT0's included,
+ * becomes its first-source equivalent. */
+static int mad_blend_desc_uses_src1(const D3D12_RENDER_TARGET_BLEND_DESC *b) {
+    UINT f[4] = { b->SrcBlend, b->DestBlend, b->SrcBlendAlpha, b->DestBlendAlpha }, k;
+    for (k = 0; k < 4; k++)
+        if (f[k] == D3D12_BLEND_SRC1_COLOR || f[k] == D3D12_BLEND_INV_SRC1_COLOR ||
+            f[k] == D3D12_BLEND_SRC1_ALPHA || f[k] == D3D12_BLEND_INV_SRC1_ALPHA)
+            return 1;
+    return 0;
+}
+static int mad_src1_fix_on(void) {   /* madeira.cfg d3d12-dual-source-fix (default 1); 0 = Metal's own validation again */
+    static int on = -1;
+    if (on < 0) on = mad_cfg_int_pe("d3d12-dual-source-fix", 1) ? 1 : 0;
+    return on;
+}
+static int mad_dual_source_mrt(const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc) {
+    UINT k, n = 0;
+    if (!mad_src1_fix_on()) return 0;
+    for (k = 0; k < desc->NumRenderTargets && k < 8; k++)
+        if (desc->RTVFormats[k] != DXGI_FORMAT_UNKNOWN) n++;
+    return n > 1 && mad_blend_desc_uses_src1(&desc->BlendState.RenderTarget[0]);
+}
 static enum WMTBlendOperation mad_blend_op(D3D12_BLEND_OP o) {
     switch (o) {
     case D3D12_BLEND_OP_SUBTRACT: return WMTBlendOperationSubtract;
@@ -18539,6 +19530,27 @@ static UINT mad_root_layout(const struct mad_rootsig *rs, UINT offsets[MAD_ROOT_
         }
     }
     return off;
+}
+
+/* d3d12-root-params-64: 1 when the root arguments (plus the converter's implicit
+ * static-sampler table slot) end at or before MAD_ARG_DRAWPARAMS_OFF, so they
+ * can never overlap the draw parameters in the 1088-byte argument slot. With
+ * 32 parameters this always held; with 64 an all-tables signature that also has
+ * static samplers (64 x 8 + 8 = 520 bytes) would not, and is refused. */
+static int mad_root_layout_fits(const struct mad_rootsig *rs, const char *who) {
+    UINT offsets[MAD_ROOT_PARAM_MAX], end = mad_root_layout(rs, offsets);
+    if (rs->nsamplers) end = ((end + 7) & ~7u) + 8;
+    if (end <= MAD_ARG_DRAWPARAMS_OFF) {
+        if (rs->nparams > 32) {
+            static LONG said; if (InterlockedIncrement(&said) <= 8)
+                d3d12_log("[d3d12-root-params-64] %s: %u parameters, root arguments end at %u of %u bytes\n",
+                          who, rs->nparams, end, (unsigned)MAD_ARG_DRAWPARAMS_OFF);
+        }
+        return 1;
+    }
+    d3d12_log("[d3d12-root-params-64] %s: %u parameters need %u bytes of root arguments, more than the %u this build has; refused\n",
+              who, rs->nparams, end, (unsigned)MAD_ARG_DRAWPARAMS_OFF);
+    return 0;
 }
 
 /* ml882: reconcile the computed layout with the converter's reflection. A
@@ -18693,11 +19705,12 @@ static int mad_tess_build(struct mad_device *d, struct mad_rootsig *rs, struct m
         mp.depth_pixel_format = rp->depth_pixel_format; mp.stencil_pixel_format = rp->stencil_pixel_format;
         mp.object_function = t->obj[fmt].fn; mp.mesh_function = t->ds_fn; mp.fragment_function = p->ps_fn;
         /* The compiler's fixed bindings (DXMT d3d11_pipeline_ts.cpp): vertex-buffer
-         * table 16, draw arguments 21, vertex tables 27/28, hull tables 29/30 on
-         * the object stage; domain tables 29/30 on the mesh stage. */
-        mp.immutable_object_buffers = (1u << 16) | (1u << 21) | (1u << 27) | (1u << 28) | (1u << 29) | (1u << 30);
-        mp.immutable_mesh_buffers = (1u << 29) | (1u << 30);
-        mp.immutable_fragment_buffers = (1u << 29) | (1u << 30);
+         * table, draw arguments, vertex tables (CB2/ARG2), hull tables on the
+         * object stage; domain tables on the mesh stage (MAD_AIR_BIND_*). */
+        mp.immutable_object_buffers = (1u << MAD_AIR_VB_TABLE_INDEX) | (1u << MAD_AIR_BIND_DRAWARGS) | (1u << MAD_AIR_BIND_CB2) |
+                                      (1u << MAD_AIR_BIND_ARG2) | (1u << MAD_AIR_BIND_CB) | (1u << MAD_AIR_BIND_ARG);
+        mp.immutable_mesh_buffers = (1u << MAD_AIR_BIND_CB) | (1u << MAD_AIR_BIND_ARG);
+        mp.immutable_fragment_buffers = (1u << MAD_AIR_BIND_CB) | (1u << MAD_AIR_BIND_ARG);
         mp.payload_memory_length = 0;   /* Apple7+: the object function declares its own payload */
         mp.mesh_tgsize_is_multiple_of_sgwidth = true;
         mp.object_tgsize_is_multiple_of_sgwidth = true;
@@ -18801,13 +19814,13 @@ static int mad_gsx_build(struct mad_device *d, struct mad_rootsig *rs, struct ma
         mp.raster_sample_count = rp->raster_sample_count;
         mp.depth_pixel_format = rp->depth_pixel_format; mp.stencil_pixel_format = rp->stencil_pixel_format;
         mp.object_function = t->obj[fmt].fn; mp.mesh_function = t->ds_fn; mp.fragment_function = p->ps_fn;
-        /* DXMT's fixed bindings for a geometry pipeline: vertex-buffer table 16,
-         * draw arguments 21, vertex tables 29/30 on the object stage; geometry
-         * tables 29/30 on the mesh stage; the pixel stage's 29/30. The payload
+        /* DXMT's fixed bindings for a geometry pipeline: vertex-buffer table,
+         * draw arguments, vertex tables on the object stage; geometry tables on
+         * the mesh stage; the pixel stage's tables (MAD_AIR_BIND_*). The payload
          * is DXMT's size; its object threadgroups are 30 or 32 wide. */
-        mp.immutable_object_buffers = (1u << 16) | (1u << 21) | (1u << 29) | (1u << 30);
-        mp.immutable_mesh_buffers = (1u << 29) | (1u << 30);
-        mp.immutable_fragment_buffers = (1u << 29) | (1u << 30);
+        mp.immutable_object_buffers = (1u << MAD_AIR_VB_TABLE_INDEX) | (1u << MAD_AIR_BIND_DRAWARGS) | (1u << MAD_AIR_BIND_CB) | (1u << MAD_AIR_BIND_ARG);
+        mp.immutable_mesh_buffers = (1u << MAD_AIR_BIND_CB) | (1u << MAD_AIR_BIND_ARG);
+        mp.immutable_fragment_buffers = (1u << MAD_AIR_BIND_CB) | (1u << MAD_AIR_BIND_ARG);
         mp.payload_memory_length = 16256;
         t->obj[fmt].rps = MTLDevice_newMeshRenderPipelineState(d->mtl_device, &mp, &err);
         if (err) mad_log_nserror("geometry mesh pipeline", err);
@@ -18852,6 +19865,19 @@ fail:
  * that turns their argument records into mesh dispatch arguments (madeira-bcd,
  * mad_kernels.metal; skipped without it). madeira.cfg dxil-tess = 0 keeps DXIL
  * hull/domain pipelines placeholders. */
+/* gs-empty-stagein: env.MADEIRA_GS_EMPTY_STAGEIN = 1 (default 0 = off, as before) */
+static int mad_gs_empty_stagein_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        char v[8] = {0};
+        DWORD n = GetEnvironmentVariableA("MADEIRA_GS_EMPTY_STAGEIN", v, sizeof v);
+        on = (n && n < sizeof v && v[0] == '1') ? 1 : 0;
+        d3d12_log("[madeira-d3d12] gs-empty-stagein = %d (%s)\n", on,
+                  on ? "geometry pipelines without an input layout get an empty-layout stage-in function"
+                     : "off: geometry pipelines without an input layout get no stage-in function");
+    }
+    return on;
+}
 static int mad_dtess_on(void) {
     static int on = -1;
     if (on < 0) {
@@ -19048,6 +20074,15 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
             if (!L) { pso_Release((ID3D12PipelineState *)p); return E_OUTOFMEMORY; }
             mad_build_input_layout(desc, p, L);
             memset(&ov, 0, sizeof ov); ov.gs_emulation = 1; ov.topology = (UINT)desc->PrimitiveTopologyType; ov.layout = L->n ? L : NULL;
+            /* gs-empty-stagein (Dec 13, Elden Ring menus/HUD): a vertex shader with
+             * no input layout (sprites built from SV_VertexID) still needs a
+             * stage-in function, because the geometry-emulation pipeline links
+             * one unconditionally ("[winemetal] ml1138 geometry pipeline: missing
+             * library (stage-in 0 ...)", then the pipeline became a placeholder
+             * whose draws are skipped). Same rule the DXIL tessellation path
+             * already follows (mad_dtess_convert passes the layout even when
+             * empty). Off by default; on with env.MADEIRA_GS_EMPTY_STAGEIN = 1. */
+            if (!L->n && mad_gs_empty_stagein_on()) ov.layout = L;
             ov.lib2_out = &p->si_lib; ov.vs_output_size = &p->gs_vertex_size; ov.name_out = p->vs_name; ov.name_cap = sizeof p->vs_name;
             p->vs_fn = mad_convert_stage_opts(d, rs, desc->VS.pShaderBytecode, desc->VS.BytecodeLength, NULL, &p->vs_lib, "VS(gs)",
                                               vsin, 32, &nvsin, NULL, locs, &nl, &ov);
@@ -19129,11 +20164,8 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
                 UINT k, flags = 0, unorm = 0;
                 const D3D12_RENDER_TARGET_BLEND_DESC *b0 = &desc->BlendState.RenderTarget[0];
                 /* Dual-source blending is in use when any factor names SRC1. */
-                UINT f[4] = { b0->SrcBlend, b0->DestBlend, b0->SrcBlendAlpha, b0->DestBlendAlpha };
-                for (k = 0; k < 4; k++)
-                    if (f[k] == D3D12_BLEND_SRC1_COLOR || f[k] == D3D12_BLEND_INV_SRC1_COLOR ||
-                        f[k] == D3D12_BLEND_SRC1_ALPHA || f[k] == D3D12_BLEND_INV_SRC1_ALPHA)
-                        flags |= MADEIRA_IR_PS_DUAL_SOURCE_BLEND;
+                if (mad_blend_desc_uses_src1(b0) && !mad_dual_source_mrt(desc))   /* see mad_dual_source_mrt */
+                    flags |= MADEIRA_IR_PS_DUAL_SOURCE_BLEND;
                 if (desc->DSVFormat == DXGI_FORMAT_UNKNOWN) flags |= MADEIRA_IR_PS_DISABLE_DEPTH;
                 for (k = 0; k < desc->NumRenderTargets && k < 8; k++)
                     if (mad_format_is_unorm(desc->RTVFormats[k])) unorm |= 1u << k;
@@ -19321,12 +20353,33 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
         }
         rp.colors[i].pixel_format = pf;
         rp.colors[i].blending_enabled = b->BlendEnable != 0;
+        if (rp.colors[i].blending_enabled && mad_int_rt_noblend_on() && mad_dxgi_is_int_format(desc->RTVFormats[i])) {
+            /* d3d12-int-rt-noblend: D3D12 ignores blending on an integer render
+             * target; Metal aborts the app on it ("pixelformat ... is not
+             * blendable", RE Requiem on 204, mesh/tess pipeline). */
+            static LONG said;
+            rp.colors[i].blending_enabled = 0;
+            if (InterlockedIncrement(&said) <= 8)
+                d3d12_log("[d3d12-int-rt-noblend] render target %u format %u is an integer format: blending turned off (D3D12 ignores it; Metal aborts on it)\n",
+                          i, (unsigned)desc->RTVFormats[i]);
+        }
         rp.colors[i].rgb_blend_operation = mad_blend_op(b->BlendOp);
         rp.colors[i].alpha_blend_operation = mad_blend_op(b->BlendOpAlpha);
         rp.colors[i].src_rgb_blend_factor = mad_blend_factor(b->SrcBlend);
         rp.colors[i].dst_rgb_blend_factor = mad_blend_factor(b->DestBlend);
         rp.colors[i].src_alpha_blend_factor = mad_blend_factor(b->SrcBlendAlpha);
         rp.colors[i].dst_alpha_blend_factor = mad_blend_factor(b->DestBlendAlpha);
+        if (mad_src1_fix_on() && (i > 0 || mad_dual_source_mrt(desc))) {   /* see mad_blend_factor_no_src1, mad_dual_source_mrt */
+            int n = mad_blend_factor_no_src1(&rp.colors[i].src_rgb_blend_factor)
+                  + mad_blend_factor_no_src1(&rp.colors[i].dst_rgb_blend_factor)
+                  + mad_blend_factor_no_src1(&rp.colors[i].src_alpha_blend_factor)
+                  + mad_blend_factor_no_src1(&rp.colors[i].dst_alpha_blend_factor);
+            static unsigned said_src1;
+            if (n && said_src1++ < 8)
+                d3d12_log("[madeira-d3d12] dual-source blend factors on render target %u (of %u, independent=%u): "
+                          "Metal allows them on RT0 only, using the first-source factors there\n",
+                          i, (unsigned)desc->NumRenderTargets, (unsigned)desc->BlendState.IndependentBlendEnable);
+        }
         rp.colors[i].write_mask = mad_write_mask(b->RenderTargetWriteMask);
         if (b->LogicOpEnable) { static unsigned said; if (!said++) d3d12_log("[madeira-d3d12] logic ops are not implemented\n"); }
         {   /* ml1106, ml1107: every render target's blend state (D3D values; Metal values for rt0) */
@@ -20267,6 +21320,135 @@ static void STDMETHODCALLTYPE list_ResourceBarrier(ID3D12GraphicsCommandList *Th
         else { c->u.barrier.all = 1; c->u.barrier.cls_noref = BC_ALL; }
     }
 }
+/* d3d12-indirect-expand (ported from BCD 0.1.1023, see the top of this file). A signature with more than one argument was
+ * refused and every draw that went through it was lost. Teardown makes eleven of them (a root constant buffer view and a
+ * draw, 24 and 32 bytes a record; a constant buffer view, a vertex buffer, an index buffer and an indexed draw, 64 bytes)
+ * and draws much of its world with them. Metal has no per-record root or buffer bindings in an indirect draw. Opt in per
+ * game: env.MADEIRA_D3D12_INDIRECT_EXPAND = 1. When the argument buffer is an UPLOAD heap (written by the CPU) the records
+ * are read here and each becomes the calls the program would have made: its root views and constants, its vertex and index
+ * buffers, then its draw or dispatch. A record whose draw has a zero count draws nothing, as on Windows.
+ *
+ * The records are a SNAPSHOT taken when the call is RECORDED. D3D12 reads them when the list EXECUTES, so a program that
+ * writes the buffer after recording draws stale or empty records here. That is why it is off by default: turn it on only
+ * for a game known to fill its records before recording.
+ *
+ * Only UPLOAD heaps: a CUSTOM heap can be written by the GPU. A CPU-written count buffer is honoured, read at record time
+ * too; any other count buffer cannot be read here, so every record up to MaxCommandCount is issued. At most 8192 records,
+ * as the single-argument path. The state the signature set is undefined after the call, as D3D12 says, so the recorded
+ * bindings may stay. Anything else is still skipped, and the skip line names the reason.
+ * tests/host/check-d3d12-indirect-expand.py. */
+static int mad_ind_expand_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        char v[8]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_INDIRECT_EXPAND", v, sizeof v);   /* 1: ExecuteIndirect signatures of several arguments are recorded as plain draws from their CPU-written records; unset or 0: they are skipped, as before */
+        on = (n == 1 && v[0] == '1') ? 1 : 0;
+    }
+    return on;
+}
+static unsigned mad_indirect_arg_size(const D3D12_INDIRECT_ARGUMENT_DESC *a) {
+    switch (a->Type) {
+    case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW: return 16;
+    case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED: return 20;
+    case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH: return 12;
+    case D3D12_INDIRECT_ARGUMENT_TYPE_VERTEX_BUFFER_VIEW: return 16;
+    case D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW: return 16;
+    case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT:   /* 1..64 values: the root constants' limit; 0 or more is not expanded */
+        return a->Constant.Num32BitValuesToSet >= 1 && a->Constant.Num32BitValuesToSet <= 64 ? a->Constant.Num32BitValuesToSet * 4 : 0;
+    case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT_BUFFER_VIEW:
+    case D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW:
+    case D3D12_INDIRECT_ARGUMENT_TYPE_UNORDERED_ACCESS_VIEW: return 8;
+    default: return 0;   /* not expanded */
+    }
+}
+/* 1: every record is recorded as plain calls. 0: the call must still be skipped; `why` names the reason for the log. */
+static int mad_indirect_expand(ID3D12GraphicsCommandList *This, struct mad_cmdsig *cs, UINT max_count,
+                               ID3D12Resource *args, UINT64 args_off, ID3D12Resource *count_buf, UINT64 count_off,
+                               const char **why) {
+    struct mad_list *l = (struct mad_list *)This;
+    struct mad_resource *ar = (struct mad_resource *)args;
+    UINT stride = cs->desc.ByteStride, natural = 0, i, n, count = max_count, last = cs->desc.NumArgumentDescs - 1;
+    int compute = 0, draws = 0;
+    static unsigned said_count, said_cap;
+    if (!mad_ind_expand_on()) { *why = "MADEIRA_D3D12_INDIRECT_EXPAND is off"; return 0; }
+    for (i = 0; i < cs->desc.NumArgumentDescs; i++) {
+        unsigned sz = mad_indirect_arg_size(&cs->args[i]);
+        if (!sz) { *why = cs->args[i].Type == D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT ? "a root constant argument with 0 or more than 64 values"
+                                                                                     : "an argument type this build does not expand"; return 0; }
+        natural += sz;
+        if (cs->args[i].Type == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH) compute = 1;
+        if (cs->args[i].Type <= D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH) {
+            draws++;
+            if (i != last) { *why = "a draw or dispatch that is not the last argument"; return 0; }
+        }
+    }
+    if (draws != 1) { *why = "not exactly one draw or dispatch per record"; return 0; }
+    if (!stride) stride = natural;
+    if (stride < natural) { *why = "a stride shorter than its arguments"; return 0; }
+    if (!ar || !ar->cpu || ar->heap != D3D12_HEAP_TYPE_UPLOAD) { *why = "an argument buffer that is not an UPLOAD heap"; return 0; }
+    if (count > 8192) {
+        if (said_cap++ < 4) d3d12_log("[madeira-d3d12] ExecuteIndirect expansion: %u records capped at 8192\n", count);
+        count = 8192;
+    }
+    if (count_buf) {
+        struct mad_resource *cr = (struct mad_resource *)count_buf;
+        if (cr->cpu && cr->heap == D3D12_HEAP_TYPE_UPLOAD && count_off < cr->size && cr->size - count_off >= 4) {
+            UINT32 cnt;
+            memcpy(&cnt, (const unsigned char *)cr->cpu + count_off, 4);
+            if (cnt < count) count = cnt;
+        } else if (said_count++ < 1) {
+            d3d12_log("[madeira-d3d12] ExecuteIndirect expansion: the count buffer is not CPU-written; issuing all %u records\n", max_count);
+        }
+    }
+    if (args_off >= ar->size) count = 0;
+    else if ((ar->size - args_off) / stride < count) count = (UINT)((ar->size - args_off) / stride);
+    for (n = 0; n < count; n++) {
+        const unsigned char *p = (const unsigned char *)ar->cpu + args_off + (UINT64)n * stride;
+        for (i = 0; i < cs->desc.NumArgumentDescs; i++) {
+            const D3D12_INDIRECT_ARGUMENT_DESC *a = &cs->args[i];
+            switch (a->Type) {
+            case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW: {
+                UINT32 v[4]; memcpy(v, p, 16); p += 16;
+                if (v[0] && v[1]) list_DrawInstanced(This, v[0], v[1], v[2], v[3]);
+                break; }
+            case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED: {
+                UINT32 v[5]; memcpy(v, p, 20); p += 20;
+                if (v[0] && v[1]) list_DrawIndexedInstanced(This, v[0], v[1], v[2], (INT)v[3], v[4]);
+                break; }
+            case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH: {
+                UINT32 v[3]; memcpy(v, p, 12); p += 12;
+                if (v[0] && v[1] && v[2]) list_Dispatch(This, v[0], v[1], v[2]);
+                break; }
+            case D3D12_INDIRECT_ARGUMENT_TYPE_VERTEX_BUFFER_VIEW: {
+                D3D12_VERTEX_BUFFER_VIEW vb; memcpy(&vb, p, 16); p += 16;
+                list_IASetVertexBuffers(This, a->VertexBuffer.Slot, 1, &vb);
+                break; }
+            case D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW: {
+                D3D12_INDEX_BUFFER_VIEW ib; memcpy(&ib, p, 16); p += 16;
+                list_IASetIndexBuffer(This, &ib);
+                break; }
+            case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT: {
+                UINT cn = a->Constant.Num32BitValuesToSet;
+                if (compute) list_SetComputeRoot32BitConstants(This, a->Constant.RootParameterIndex, cn, p, a->Constant.DestOffsetIn32BitValues);
+                else list_SetGraphicsRoot32BitConstants(This, a->Constant.RootParameterIndex, cn, p, a->Constant.DestOffsetIn32BitValues);
+                p += cn * 4;
+                break; }
+            case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT_BUFFER_VIEW:
+            case D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW:
+            case D3D12_INDIRECT_ARGUMENT_TYPE_UNORDERED_ACCESS_VIEW: {
+                UINT64 va; UINT index;
+                memcpy(&va, p, 8); p += 8;
+                index = a->Type == D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT_BUFFER_VIEW ? a->ConstantBufferView.RootParameterIndex
+                      : a->Type == D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW ? a->ShaderResourceView.RootParameterIndex
+                      : a->UnorderedAccessView.RootParameterIndex;
+                if (compute) mad_record_croot(l, index, va, 1);
+                else mad_record_root(l, index, va, 1);
+                break; }
+            default: break;
+            }
+        }
+    }
+    return 1;
+}
 /* ml889: ExecuteIndirect. D3D12's argument records are byte-for-byte Metal's
  * indirect argument structs (DRAW_ARGUMENTS == MTLDrawPrimitivesIndirectArguments,
  * DRAW_INDEXED_ARGUMENTS == MTLDrawIndexedPrimitivesIndirectArguments,
@@ -20274,7 +21456,16 @@ static void STDMETHODCALLTYPE list_ResourceBarrier(ID3D12GraphicsCommandList *Th
  * single-argument signature is one indirect draw/dispatch per record. Metal
  * has no count buffer: MaxCommandCount records are issued, and a record the
  * GPU zeroed draws nothing. Signatures with root-constant/VBV/IBV changes per
- * record are refused by name. */
+ * record go to mad_indirect_expand (opt-in) or are refused by name. */
+/* ml-erE219: env.MADEIRA_D3D12_INDIRECT_BOUNDS = 0 issues every record, in range or not, as before. Read once. */
+static int mad_ind_bounds_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        char v[8]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_INDIRECT_BOUNDS", v, sizeof v);   /* 1/unset: records past the argument buffer's end are not issued; 0: as before */
+        on = (n == 1 && v[0] == '0') ? 0 : 1;
+    }
+    return on;
+}
 static void STDMETHODCALLTYPE list_ExecuteIndirect(ID3D12GraphicsCommandList *This, ID3D12CommandSignature *sig,
         UINT max_count, ID3D12Resource *args, UINT64 args_off, ID3D12Resource *count_buf, UINT64 count_off) {
     struct mad_cmdsig *cs = (struct mad_cmdsig *)sig;
@@ -20283,7 +21474,15 @@ static void STDMETHODCALLTYPE list_ExecuteIndirect(ID3D12GraphicsCommandList *Th
     static unsigned said_multi, said_count, said_big;
     if (!cs || !args || !max_count) return;
     if (cs->desc.NumArgumentDescs != 1) {
-        if (said_multi++ < 4) d3d12_log("[madeira-d3d12] ExecuteIndirect: signature with %u argument descs is not implemented; skipped\n", cs->desc.NumArgumentDescs);
+        const char *why = "";
+        static unsigned said_expand;
+        if (mad_indirect_expand(This, cs, max_count, args, args_off, count_buf, count_off, &why)) {   /* d3d12-indirect-expand */
+            if (said_expand++ < 2)
+                d3d12_log("[madeira-d3d12] ExecuteIndirect: a %u-argument signature (stride %u, %u records at most) is recorded as plain draws from its CPU-written records (MADEIRA_D3D12_INDIRECT_EXPAND)\n",
+                          cs->desc.NumArgumentDescs, cs->desc.ByteStride, max_count);
+            return;
+        }
+        if (said_multi++ < 4) d3d12_log("[madeira-d3d12] ExecuteIndirect: signature with %u argument descs is not implemented (%s); skipped\n", cs->desc.NumArgumentDescs, why);
         return;
     }
     switch (cs->args[0].Type) {
@@ -20297,6 +21496,22 @@ static void STDMETHODCALLTYPE list_ExecuteIndirect(ID3D12GraphicsCommandList *Th
     if (count_buf && said_count++ < 1)
         d3d12_log("[madeira-d3d12] ExecuteIndirect: count buffers are not honoured yet; issuing all %u records\n", max_count);
     if (max_count > 8192) { if (said_big++ < 4) d3d12_log("[madeira-d3d12] ExecuteIndirect: %u records capped at 8192\n", max_count); max_count = 8192; }
+    if (mad_ind_bounds_on()) {   /* ml-erE219: replay steps off + k*stride with no size check; keep the records inside the buffer */
+        const struct mad_resource *ar = (const struct mad_resource *)args;
+        UINT64 rec = kind == MC_DRAW_INDIRECT ? 16 : kind == MC_DRAW_INDEXED_INDIRECT ? 20 : 12;
+        UINT64 stride = cs->desc.ByteStride ? cs->desc.ByteStride : rec;
+        UINT keep = max_count;
+        if (args_off > ar->size || ar->size - args_off < rec) keep = 0;
+        else if ((UINT64)(max_count - 1) * stride > ar->size - args_off - rec) keep = (UINT)((ar->size - args_off - rec) / stride + 1);
+        if (keep != max_count) {
+            static volatile LONG said_oob;
+            if (InterlockedIncrement(&said_oob) <= 4)
+                d3d12_log("[madeira-d3d12] ml-erE219 ExecuteIndirect: %u records of %llu bytes at offset %llu do not fit the %llu-byte argument buffer; issuing %u\n",
+                          max_count, (unsigned long long)stride, (unsigned long long)args_off, (unsigned long long)ar->size, keep);
+            if (!keep) return;
+            max_count = keep;
+        }
+    }
     if (g_scbv_on > 0) mad_scbv_latch((struct mad_list *)This, kind == MC_DISPATCH_INDIRECT ? 1 : 0);   /* madeira-bcd static-cbv */
     c = mad_list_push((struct mad_list *)This, kind);
     if (!c) return;
@@ -20400,6 +21615,7 @@ static void STDMETHODCALLTYPE list_CopyTextureRegion(ID3D12GraphicsCommandList *
             c->u.bt.w = box->right - box->left; c->u.bt.h = box->bottom - box->top; c->u.bt.d = box->back - box->front;
         }
         c->u.bt.x = x; c->u.bt.y = y; c->u.bt.z = z;
+        mad_bc_clip(block, w, h, x, y, &c->u.bt.w, &c->u.bt.h);   /* bc-footprint */
         return;
     }
     if (s->texture && !d->texture) {           /* readback: texture -> buffer */
@@ -20421,6 +21637,7 @@ static void STDMETHODCALLTYPE list_CopyTextureRegion(ID3D12GraphicsCommandList *
             c->u.bt.rows = (fh + block - 1) / block;
             c->u.bt.off += (UINT64)z * c->u.bt.row * c->u.bt.rows + (UINT64)(y / block) * c->u.bt.row + (UINT64)(x / block) * bytes;
         }
+        mad_bc_clip(block, w, h, c->u.bt.x, c->u.bt.y, &c->u.bt.w, &c->u.bt.h);   /* bc-footprint */
         return;
     }
     if (s->texture && d->texture) {            /* texture -> texture */
@@ -20467,6 +21684,111 @@ static void STDMETHODCALLTYPE list_ResolveSubresource(ID3D12GraphicsCommandList 
     mad_subresource(d, dst_sub, &c->u.tt.dlevel, &c->u.tt.dslice);
     mad_subresource(s, src_sub, &c->u.tt.slevel, &c->u.tt.sslice);
     c->u.tt.dst = d; c->u.tt.src = s;
+}
+
+/* ml-erE063: render passes. The list answers GraphicsCommandList4 and OPTIONS5
+ * reports RenderPassesTier 0, which tells the application the runtime emulates
+ * them; BeginRenderPass / EndRenderPass were the generated stubs, so a game using
+ * them bound no targets and got no clears or resolves. Emulated with the calls
+ * this list already has: BeginRenderPass = OMSetRenderTargets (the descriptors
+ * whose beginning access binds them, in order) plus ClearRenderTargetView /
+ * ClearDepthStencilView for CLEAR (not on a RESUMING pass); EndRenderPass =
+ * ResolveSubresource for each colour RESOLVE (not on a SUSPENDING pass). DISCARD
+ * is treated as PRESERVE. Not done, named in the log: depth / stencil resolves,
+ * resolve modes other than AVERAGE, and resolves into a part of the destination
+ * (DstX / DstY / SrcRect origin not 0).
+ * env.MADEIRA_D3D12_RENDER_PASS = 0 keeps the stubs, as before. */
+static int mad_rp_emul_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        char e[8]; DWORD ne = GetEnvironmentVariableA("MADEIRA_D3D12_RENDER_PASS", e, sizeof e);   /* 1/unset: render passes emulated; 0: the stubs, as before */
+        on = (ne == 1 && e[0] == '0') ? 0 : 1;
+    }
+    return on;
+}
+/* Does a beginning access bind the view? DISCARD 0, PRESERVE 1, CLEAR 2 and
+ * PRESERVE_LOCAL_RENDER 4 do; NO_ACCESS 3 and PRESERVE_LOCAL_UAV 6 do not;
+ * PRESERVE_LOCAL_SRV 5 only for a depth / stencil plane bound read-only
+ * (BIND_READ_ONLY_DEPTH 0x8 / BIND_READ_ONLY_STENCIL 0x10). */
+static int mad_rp_binds(UINT type, UINT flags, UINT ro_flag) {
+    return type <= 2 || type == 4 || (type == 5 && (flags & ro_flag));
+}
+static void mad_rp_note_resolve(struct mad_list *l, const D3D12_RENDER_PASS_ENDING_ACCESS_RESOLVE_PARAMETERS *rp) {
+    static LONG said;
+    UINT k;
+    if (!rp->pSrcResource || !rp->pDstResource || !rp->pSubresourceParameters) return;
+    if (rp->ResolveMode != D3D12_RESOLVE_MODE_AVERAGE) {
+        if (InterlockedIncrement(&said) <= 4)
+            d3d12_log("[madeira-d3d12] ml-erE063 render pass: resolve mode %u is not done (only AVERAGE)\n", (unsigned)rp->ResolveMode);
+        return;
+    }
+    for (k = 0; k < rp->SubresourceCount; k++) {
+        const D3D12_RENDER_PASS_ENDING_ACCESS_RESOLVE_SUBRESOURCE_PARAMETERS *sp = &rp->pSubresourceParameters[k];
+        if (sp->DstX || sp->DstY || sp->SrcRect.left || sp->SrcRect.top || l->rp_nres >= 16) {
+            if (InterlockedIncrement(&said) <= 4)
+                d3d12_log("[madeira-d3d12] ml-erE063 render pass: a resolve is not done (%s)\n",
+                          l->rp_nres >= 16 ? "more than 16 in one pass" : "into a part of the destination");
+            continue;
+        }
+        l->rp_res[l->rp_nres].src = rp->pSrcResource; l->rp_res[l->rp_nres].dst = rp->pDstResource;
+        l->rp_res[l->rp_nres].ssub = sp->SrcSubresource; l->rp_res[l->rp_nres].dsub = sp->DstSubresource;
+        l->rp_res[l->rp_nres].fmt = rp->Format;
+        l->rp_nres++;
+    }
+}
+static void STDMETHODCALLTYPE list_BeginRenderPass(ID3D12GraphicsCommandList *This, UINT n,
+        const D3D12_RENDER_PASS_RENDER_TARGET_DESC *rts, const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC *ds, D3D12_RENDER_PASS_FLAGS flags) {
+    struct mad_list *l = (struct mad_list *)This;
+    D3D12_CPU_DESCRIPTOR_HANDLE h[8];
+    UINT i, nb = 0, f = (UINT)flags;
+    int bind_ds = 0;
+    static LONG said, said_ds;
+    if (!mad_rp_emul_on()) {
+        stub_ID3D12GraphicsCommandList7_BeginRenderPass((ID3D12GraphicsCommandList7 *)This, n, rts, ds, flags);
+        return;
+    }
+    if (l->closed) return;
+    l->rp_nres = 0; l->rp_flags = f; l->rp_open = 1;
+    for (i = 0; i < n && rts; i++) {
+        if (mad_rp_binds((UINT)rts[i].BeginningAccess.Type, f, 0) && nb < 8) h[nb++] = rts[i].cpuDescriptor;
+        if (rts[i].EndingAccess.Type == D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_RESOLVE) mad_rp_note_resolve(l, &rts[i].EndingAccess.Resolve);
+    }
+    if (ds && ds->cpuDescriptor.ptr) {
+        bind_ds = mad_rp_binds((UINT)ds->DepthBeginningAccess.Type, f, 0x8) || mad_rp_binds((UINT)ds->StencilBeginningAccess.Type, f, 0x10);
+        if ((ds->DepthEndingAccess.Type == D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_RESOLVE ||
+             ds->StencilEndingAccess.Type == D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_RESOLVE) && InterlockedIncrement(&said_ds) <= 4)
+            d3d12_log("[madeira-d3d12] ml-erE063 render pass: a depth / stencil resolve is not done\n");
+    }
+    list_OMSetRenderTargets(This, nb, nb ? h : NULL, FALSE, bind_ds ? &ds->cpuDescriptor : NULL);
+    if (!(f & D3D12_RENDER_PASS_FLAG_RESUMING_PASS)) {
+        for (i = 0; i < n && rts; i++)
+            if (rts[i].BeginningAccess.Type == D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR && rts[i].cpuDescriptor.ptr)
+                list_ClearRenderTargetView(This, rts[i].cpuDescriptor, rts[i].BeginningAccess.Clear.ClearValue.Color, 0, NULL);
+        if (ds && ds->cpuDescriptor.ptr) {
+            UINT cf = 0;
+            if (ds->DepthBeginningAccess.Type == D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR) cf |= D3D12_CLEAR_FLAG_DEPTH;
+            if (ds->StencilBeginningAccess.Type == D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR) cf |= D3D12_CLEAR_FLAG_STENCIL;
+            if (cf)
+                list_ClearDepthStencilView(This, ds->cpuDescriptor, (D3D12_CLEAR_FLAGS)cf,
+                                           (cf & D3D12_CLEAR_FLAG_DEPTH) ? ds->DepthBeginningAccess.Clear.ClearValue.DepthStencil.Depth : 0.0f,
+                                           (cf & D3D12_CLEAR_FLAG_STENCIL) ? ds->StencilBeginningAccess.Clear.ClearValue.DepthStencil.Stencil : 0,
+                                           0, NULL);
+        }
+    }
+    if (InterlockedIncrement(&said) <= 4)
+        d3d12_log("[madeira-d3d12] ml-erE063 BeginRenderPass emulated: %u targets (%u bound), depth %s, flags %#x, %u colour resolves\n",
+                  n, nb, bind_ds ? "bound" : "none", f, l->rp_nres);
+}
+static void STDMETHODCALLTYPE list_EndRenderPass(ID3D12GraphicsCommandList *This) {
+    struct mad_list *l = (struct mad_list *)This;
+    unsigned k;
+    if (!mad_rp_emul_on()) { stub_ID3D12GraphicsCommandList7_EndRenderPass((ID3D12GraphicsCommandList7 *)This); return; }
+    if (!l->rp_open) return;
+    l->rp_open = 0;
+    if (!(l->rp_flags & D3D12_RENDER_PASS_FLAG_SUSPENDING_PASS))   /* a suspended pass resolves where it ends for good */
+        for (k = 0; k < l->rp_nres; k++)
+            list_ResolveSubresource(This, l->rp_res[k].dst, l->rp_res[k].dsub, l->rp_res[k].src, l->rp_res[k].ssub, l->rp_res[k].fmt);
+    l->rp_nres = 0;
 }
 
 static void STDMETHODCALLTYPE list_CopyResource(ID3D12GraphicsCommandList *This, ID3D12Resource *dst, ID3D12Resource *src) {
@@ -20681,7 +22003,7 @@ static HRESULT mad_create_reserved(struct mad_device *d, const D3D12_RESOURCE_DE
         return E_OUTOFMEMORY;
     }
     if (!out) return S_FALSE;   /* the documented capability test: valid, nothing created */
-    hr = mad_create_resource(d, D3D12_HEAP_TYPE_DEFAULT, desc, riid, out);
+    hr = mad_create_resource_ex(d, D3D12_HEAP_TYPE_DEFAULT, desc, riid, out, NULL, 0, 1);   /* 1: reserved (reserved-swap-1) */
     if (SUCCEEDED(hr) && *out) {
         struct mad_resource *r = (struct mad_resource *)*out;
         LONG n;
@@ -20767,6 +22089,16 @@ static void STDMETHODCALLTYPE queue_UpdateTileMappings(ID3D12CommandQueue *This,
         const D3D12_TILE_RANGE_FLAGS *rflags, const UINT *heap_offs, const UINT *counts, D3D12_TILE_MAPPING_FLAGS flags) {
     LONG n;
     if (!mad_tiled_on()) { stub_ID3D12CommandQueue_UpdateTileMappings(This, res, nreg, starts, sizes, heap, nrange, rflags, heap_offs, counts, flags); return; }
+    if (mad_reserved_swap_on()) {   /* reserved-swap-1: how much of the reserved memory is really mapped */
+        LONG64 on_n = 0, off_n = 0; UINT i;
+        for (i = 0; i < nrange; i++) {
+            UINT f = rflags ? (UINT)rflags[i] : 0, c = counts ? counts[i] : 1;
+            if (f & D3D12_TILE_RANGE_FLAG_NULL) off_n += c;
+            else if (f & D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE) on_n += 1;
+            else if (!(f & D3D12_TILE_RANGE_FLAG_SKIP)) on_n += c;
+        }
+        InterlockedExchangeAdd64(&g_tiles_mapped, on_n); InterlockedExchangeAdd64(&g_tiles_unmapped, off_n);
+    }
     n = InterlockedIncrement(&g_tile_updates);
     if (n <= 8 || (n % 1000) == 0)
         d3d12_log("[d3d12-tiled] UpdateTileMappings #%ld: r#%u, %u region(s) (first at %u,%u,%u sub %u, %u tile(s)%s), heap %p, %u range(s) "
@@ -20875,6 +22207,26 @@ static HRESULT STDMETHODCALLTYPE device_SetResidencyPriority(ID3D12Device10 *Thi
         ID3D12Pageable *const *objs, const D3D12_RESIDENCY_PRIORITY *prio) {
     (void)This; (void)n; (void)objs; (void)prio;
     return S_OK;                     /* unified memory: everything is resident */
+}
+/* d3d12-residency-noop: MakeResident / Evict. Unified memory: every object is resident and nothing is paged,
+ * so both succeed without doing anything (the stubs returned E_NOTIMPL). Resident Evil 4 (0.2.180 iPad) logs
+ * "unimplemented: ID3D12Device10::Evict" just before its "Fatal D3D error (3, E_NOTIMPL, 0x80004001)"; Ghost of
+ * Tsushima read an E_NOTIMPL from GetDeviceRemovedReason the same way. Per game config: residency-noop = 0 puts
+ * the old stubs (E_NOTIMPL) back. */
+static int mad_residency_noop(void) {
+    static int on = -1;
+    if (on < 0) on = mad_cfg_int_pe("residency-noop", 1) ? 1 : 0;
+    return on;
+}
+static HRESULT STDMETHODCALLTYPE device_MakeResident(ID3D12Device10 *This, UINT n, ID3D12Pageable *const *objs) {
+    (void)This; (void)n; (void)objs;
+    if (!mad_residency_noop()) { madeira_d3d12_note_unimplemented("ID3D12Device10", "MakeResident"); return E_NOTIMPL; }
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE device_Evict(ID3D12Device10 *This, UINT n, ID3D12Pageable *const *objs) {
+    (void)This; (void)n; (void)objs;
+    if (!mad_residency_noop()) { madeira_d3d12_note_unimplemented("ID3D12Device10", "Evict"); return E_NOTIMPL; }
+    return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE device_EnqueueMakeResident(ID3D12Device10 *This, D3D12_RESIDENCY_FLAGS flags,
         UINT n, ID3D12Pageable *const *objs, ID3D12Fence *fence, UINT64 value) {
@@ -21181,6 +22533,8 @@ static void build_vtables(void) {
     g_device_vtbl.GetCopyableFootprints1             = device_GetCopyableFootprints1;
     g_device_vtbl.CreateCommandQueue1                = device_CreateCommandQueue1;
     g_device_vtbl.SetResidencyPriority               = device_SetResidencyPriority;
+    g_device_vtbl.MakeResident                       = device_MakeResident;
+    g_device_vtbl.Evict                              = device_Evict;
     g_device_vtbl.EnqueueMakeResident                = device_EnqueueMakeResident;
     g_device_vtbl.RemoveDevice                       = device_RemoveDevice;
     g_device_vtbl.GetDeviceRemovedReason             = device_GetDeviceRemovedReason;
@@ -21356,6 +22710,8 @@ static void build_vtables(void) {
     g_list_vtbl.IASetIndexBuffer        = (void *)list_IASetIndexBuffer;
     g_list_vtbl.DrawIndexedInstanced    = (void *)list_DrawIndexedInstanced;
     g_list_vtbl.ClearDepthStencilView   = (void *)list_ClearDepthStencilView;
+    g_list_vtbl.BeginRenderPass         = (void *)list_BeginRenderPass;   /* ml-erE063 */
+    g_list_vtbl.EndRenderPass           = (void *)list_EndRenderPass;
 
     madeira_fill_ID3D12RootSignature(&g_rootsig_vtbl);
     g_rootsig_vtbl.GetDevice = rootsig_GetDevice;
@@ -21491,7 +22847,7 @@ __declspec(dllexport) HRESULT WINAPI MadeiraD3D12CreateDevice(IUnknown *adapter,
     }
     if (d->mtl_device && d->mtl_queue) {
         struct WMTBufferInfo nbi;
-        d->resset = MTLDevice_newResidencySet(d->mtl_device, 4096);
+        d->resset = MadeiraMTLDevice_newResidencySet(d->mtl_device, 4096);
         if (d->resset) MTLCommandQueue_addResidencySet(d->mtl_queue, d->resset);
         d3d12_log("[madeira-d3d12] residency set: %s\n", d->resset ? "attached to the queue" : "UNAVAILABLE (per-draw lists only)");
         memset(&nbi, 0, sizeof nbi);
@@ -21514,6 +22870,7 @@ __declspec(dllexport) HRESULT WINAPI MadeiraD3D12CreateDevice(IUnknown *adapter,
     }
     if (!d->mtl_device || !d->mtl_queue) {
         d3d12_log("[madeira-d3d12] no Metal device or queue available\n");
+        if (g_hp_dev == d) g_hp_dev = NULL;   /* ml-erE344: set above; the heap report and the memory line read it after free */
         free(d);
         return E_FAIL;
     }
@@ -21549,15 +22906,16 @@ struct mad_swapchain {
     enum WMTPixelFormat pf;
     struct mad_resource *buffers[MAD_SWAP_MAX_BUFFERS];
     UINT nbuf, index;
-    UINT64 presents;
+    UINT64 presents, enq_presents;
     UINT max_latency;
     HANDLE latency_event;
-    UINT64 present_serial[8];   /* ml1070: GPU serial the frame presented N ago must have passed */
+    volatile LONG64 present_serial[8];   /* ml1070: GPU serial the frame presented N ago must have passed */
     LONG64 cap_next;   /* madeira-bcd fps-gov: QPC time the next frame may start (0 = no cap running) */
     /* MetalFX spatial upscaling of the presented image (madeira.cfg metalfx-upscale) */
     obj_handle_t fx_scaler, fx_out, fx_view[MAD_SWAP_MAX_BUFFERS];
     UINT fx_w, fx_h;
     LONG diag_seq;   /* madeira-bcd: [swap-diag] number of the creation / ResizeBuffers being logged, 0 = none */
+    IDXGIOutput *fs_output;   /* ml-erE069: GetFullscreenState's output while in full screen, asked once */
 };
 static IDXGISwapChain4Vtbl g_swap_vtbl;
 /* madeira-bcd: [swap-diag] counters of the swapchain's mode-switch lines (see
@@ -21755,6 +23113,7 @@ static ULONG STDMETHODCALLTYPE swap_Release(IDXGISwapChain4 *T) {
         if (g_layer_cfg_owner == s) g_layer_cfg_owner = NULL;   /* the next Present re-applies its own layer settings */
         if (s->view) ReleaseMetalView(s->view);
         if (s->latency_event) CloseHandle(s->latency_event);
+        if (s->fs_output) IDXGIOutput_Release(s->fs_output);   /* ml-erE069 */
         if (s->factory) IDXGIFactory1_Release(s->factory);
         ID3D12CommandQueue_Release((ID3D12CommandQueue *)s->queue);
         d3d12_log("[madeira-d3d12] swapchain destroyed after %llu presents\n", (unsigned long long)s->presents);
@@ -21924,6 +23283,21 @@ static HRESULT swap_Present_pool(IDXGISwapChain4 *T, UINT sync, UINT flags) {
     if (pool) NSObject_release(pool);
     return hr;
 }
+/* d3d12-latency-on-present-1 (Dec 18 2026): from upstream Madeira PR #659 by
+ * TimmyTurner51 (only its frame-latency half; the command-list snapshot half
+ * was not taken). Madeira change: OFF by default. Per game, madeira.cfg key
+ * d3d12-latency-on-present = 1 (game's own config): with async submission the
+ * ml1070 frame-latency GPU wait runs on the game's Present thread instead of
+ * the replay worker, so the worker never sleeps while the next frame's lists wait. */
+static int g_lat_on_present = -1;
+static int mad_lat_on_present(void) {
+    if (g_lat_on_present < 0) {
+        int on = mad_cfg_int_pe("d3d12-latency-on-present", 0) ? 1 : 0;
+        if (on) d3d12_log("[perf] rev=d3d12-latency-on-present-1 on: ml1070 frame-latency wait on the Present thread\n");
+        g_lat_on_present = on;
+    }
+    return g_lat_on_present;
+}
 static HRESULT swap_Present_inner(IDXGISwapChain4 *T, UINT sync, UINT flags) {
     struct mad_swapchain *s = (struct mad_swapchain *)T;
     struct mad_queue *q = s->queue;
@@ -21938,6 +23312,22 @@ static HRESULT swap_Present_inner(IDXGISwapChain4 *T, UINT sync, UINT flags) {
             EnterCriticalSection(&q->sub_lock); q->sub_presents++; LeaveCriticalSection(&q->sub_lock);
             mad_sub_enqueue(q, j);
             mad_present_throttle(q);
+            /* Move ml1070 frame-latency GPU wait off mad_sub_worker onto the
+             * calling Present thread so the worker never sleeps while frame
+             * N+1's command lists are waiting to replay. */
+            if (mad_lat_on_present() && !(g_sd_state > 0 && g_fence_strict >= 2)) {
+                struct mad_device *dv = q->device;
+                UINT lat = s->max_latency ? s->max_latency : 2; if (lat > 3) lat = 3;
+                UINT64 ep = s->enq_presents++;
+                UINT64 need = (ep >= lat) ? (UINT64)InterlockedCompareExchange64(&s->present_serial[(ep - lat) & 7], 0, 0) : 0;
+                if (dv->gpu_event && need && (UINT64)mad_gpu_completed(dv) < need) {
+                    LONG64 tl = mad_qpc();
+                    MTLSharedEvent_waitUntilSignaledValue(dv->gpu_event, need, 1000);
+                    InterlockedIncrement64(&g_xp.n_lat); InterlockedExchangeAdd64(&g_xp.t_lat, mad_qpc() - tl);
+                }
+            } else {
+                s->enq_presents++;
+            }
             return S_OK;
         }
         mad_queue_drain(q);
@@ -22024,10 +23414,11 @@ static void mad_present_run(struct mad_swapchain *s, UINT idx) {
          * batches of frame N-latency (default 2, honouring 1..3). */
         struct mad_device *dv = s->queue->device;
         UINT lat = s->max_latency ? s->max_latency : 2; if (lat > 3) lat = 3;
-        UINT64 need = s->present_serial[(s->presents + 8 - lat) & 7];
-        s->present_serial[s->presents & 7] = (UINT64)dv->gpu_serial_committed;
+        UINT64 need = (UINT64)InterlockedCompareExchange64(&s->present_serial[(s->presents + 8 - lat) & 7], 0, 0);
+        int async_paced = (mad_lat_on_present() && s->queue && s->queue->sub_thread && !(g_sd_state > 0 && g_fence_strict >= 2));
+        InterlockedExchange64(&s->present_serial[s->presents & 7], (LONG64)dv->gpu_serial_committed);
         if (g_sd_state > 0 && g_fence_strict >= 2) need = (UINT64)dv->gpu_serial_committed;   /* madeira-bcd: fence-strict 2, the frame being presented */
-        if (dv->gpu_event && need && (UINT64)mad_gpu_completed(dv) < need) {
+        if (!async_paced && dv->gpu_event && need && (UINT64)mad_gpu_completed(dv) < need) {
             static LONG waits, said;
             LONG64 tl = mad_qpc();   /* ml1128 */
             UINT64 tw = mad_tick();
@@ -22074,8 +23465,13 @@ static void mad_present_run(struct mad_swapchain *s, UINT idx) {
     drawable = MetalLayer_nextDrawable(s->layer);
     InterlockedExchangeAdd64(&g_xp.t_draw, mad_qpc() - td); }
     if (!drawable) {
-        static unsigned said;
-        if (said++ < 3) d3d12_log("[madeira-d3d12] Present: the layer gave no drawable\n");
+        /* ml-erE067: counted, not just the first 3: a run of dropped frames (a
+         * black screen) shows in the log as the count keeps climbing. */
+        static volatile LONG said;
+        LONG n = InterlockedIncrement(&said);
+        if (n <= 3 || (n % 300) == 0)
+            d3d12_log("[madeira-d3d12] Present: the layer gave no drawable (%ld frames dropped so far, present #%llu)\n",
+                      (long)n, (unsigned long long)s->presents);
         mad_swd_step(s->queue, 0);
         return;   /* a dropped frame, not an error the application can act on */
     }
@@ -22217,11 +23613,36 @@ static void mad_swd_getfs(struct mad_swapchain *s, int answer, int want_output) 
                     k ? ", output NULL although fullscreen (Windows returns the output)" : want_output ? ", output NULL" : "",
                     changed ? " (changed since the call before)" : "", (unsigned long)GetCurrentThreadId());
 }
+/* ml-erE064 / ml-erE069: a MADEIRA_* switch that is on unless set to exactly
+ * "0" ("1" or unset = on); read once. state: 0 = not read yet, 1 = on, 2 = off. */
+static int mad_swap_env_on(volatile LONG *state, const char *name) {
+    if (!*state) {
+        char v[8];
+        DWORD n = GetEnvironmentVariableA(name, v, sizeof v);
+        InterlockedExchange(state, (n == 1 && v[0] == '0') ? 2 : 1);
+    }
+    return *state == 1;
+}
+static volatile LONG g_er064_client, g_er069_refs, g_er069_out, g_er069_busy_n, g_er064_n;
+static HRESULT STDMETHODCALLTYPE swap_GetContainingOutput(IDXGISwapChain4 *T, IDXGIOutput **out);
 static HRESULT STDMETHODCALLTYPE swap_GetFullscreenState(IDXGISwapChain4 *T, BOOL *fs, IDXGIOutput **target) {
     struct mad_swapchain *s = (struct mad_swapchain *)T;
     if (fs) *fs = !s->fs.Windowed;
     if (target) *target = NULL;
-    mad_swd_getfs(s, !s->fs.Windowed, target != NULL);
+    /* ml-erE069: in full screen Windows returns the swapchain's output, and some
+     * games call GetDesc on it. Asked from GetContainingOutput once and kept (as
+     * Wine's dxgi does); a failure still answers NULL with S_OK, as before.
+     * env MADEIRA_D3D12_FS_OUTPUT=0 = always NULL (the old answer). */
+    if (target && !s->fs.Windowed && mad_swap_env_on(&g_er069_out, "MADEIRA_D3D12_FS_OUTPUT")) {
+        if (!s->fs_output) {
+            IDXGIOutput *o = NULL;
+            if (SUCCEEDED(swap_GetContainingOutput(T, &o)) && o &&
+                InterlockedCompareExchangePointer((void **)&s->fs_output, o, NULL) != NULL)
+                IDXGIOutput_Release(o);   /* another thread kept its own first */
+        }
+        if (s->fs_output) { IDXGIOutput_AddRef(s->fs_output); *target = s->fs_output; }
+    }
+    mad_swd_getfs(s, !s->fs.Windowed, target != NULL && *target == NULL);
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE swap_GetDesc(IDXGISwapChain4 *T, DXGI_SWAP_CHAIN_DESC *d) {
@@ -22247,7 +23668,7 @@ static HRESULT STDMETHODCALLTYPE swap_GetDesc(IDXGISwapChain4 *T, DXGI_SWAP_CHAI
  * the queue drain; the buffers are released and made as before. */
 static HRESULT mad_swap_resize(struct mad_swapchain *s, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags,
                                const char *api) {
-    UINT i;
+    UINT i, busy;
     UINT64 t0 = mad_tick(), t1;
     LONG seq;
     int say = mad_swd_take(&g_swd_rb_n, &seq);
@@ -22260,9 +23681,48 @@ static HRESULT mad_swap_resize(struct mad_swapchain *s, UINT count, UINT w, UINT
                     (unsigned long)GetCurrentThreadId());
     if (s->queue && s->queue->sub_thread) mad_queue_drain(s->queue);   /* ml1120: no list may still reference the old buffers */
     t1 = mad_tick();
-    for (i = 0; i < s->nbuf; i++)
-        if (s->buffers[i] && s->buffers[i]->refs > 1)
-            d3d12_log("[madeira-d3d12] ResizeBuffers: back buffer %u still has %ld outside references\n", i, (long)s->buffers[i]->refs - 1);
+    /* ml-erE069: DXGI fails ResizeBuffers with DXGI_ERROR_INVALID_CALL while the
+     * application still holds a back buffer (Wine's dxgi does the same); the old
+     * buffers and size stay. Before, the buffers were dropped anyway and the game
+     * kept rendering into one that was no longer presented.
+     * env MADEIRA_D3D12_RESIZE_REFS_FAIL=0 = the old log-and-continue. */
+    for (i = 0, busy = 0; i < s->nbuf; i++)
+        if (s->buffers[i] && s->buffers[i]->refs > 1) busy++;
+    if (busy) {
+        int refuse = mad_swap_env_on(&g_er069_refs, "MADEIRA_D3D12_RESIZE_REFS_FAIL");
+        LONG k = refuse ? InterlockedIncrement(&g_er069_busy_n) : 0;
+        if (!refuse || k <= 16 || (k % 100) == 0)   /* a game that retries every frame logs every 100th */
+            for (i = 0; i < s->nbuf; i++)
+                if (s->buffers[i] && s->buffers[i]->refs > 1)
+                    d3d12_log("[madeira-d3d12] ResizeBuffers: back buffer %u still has %ld outside references%s\n", i,
+                              (long)s->buffers[i]->refs - 1,
+                              refuse ? " -- refused with DXGI_ERROR_INVALID_CALL, buffers kept (ml-erE069)" : "");
+        if (refuse) {
+            if (say)
+                mad_swd_log("[swap-diag] #%ld %s -> DXGI_ERROR_INVALID_CALL (%u back buffers still referenced): still %ux%u x%u\n",
+                            (long)seq, api, busy, s->desc.Width, s->desc.Height, s->nbuf);
+            return DXGI_ERROR_INVALID_CALL;
+        }
+    }
+    /* ml-erE064: a width or height of 0 means the window's client area (DXGI
+     * docs; Wine's dxgi and DXMT's Vulkan swapchain do the same). user32 is looked
+     * up at the call, as resize-target does. A 0 client size keeps the old size.
+     * env MADEIRA_D3D12_RESIZE_CLIENT=0 = 0 keeps the old size (the old way). */
+    if ((!w || !h) && s->hwnd && mad_swap_env_on(&g_er064_client, "MADEIRA_D3D12_RESIZE_CLIENT")) {
+        typedef BOOL (WINAPI *client_fn)(HWND, RECT *);
+        HMODULE u = GetModuleHandleW(L"user32.dll");
+        client_fn client = u ? (client_fn)(void *)GetProcAddress(u, "GetClientRect") : NULL;
+        RECT rc = {0, 0, 0, 0};
+        UINT ow = w, oh = h;
+        if (client && client(s->hwnd, &rc)) {
+            if (!w && rc.right > rc.left) w = (UINT)(rc.right - rc.left);
+            if (!h && rc.bottom > rc.top) h = (UINT)(rc.bottom - rc.top);
+        }
+        if (InterlockedIncrement(&g_er064_n) <= 16)
+            d3d12_log("[madeira-d3d12] ml-erE064 %s(%ux%u): 0 = the window's client area, hwnd %p client %ldx%ld -> %ux%u\n",
+                      api, ow, oh, (void *)s->hwnd, (long)(rc.right - rc.left), (long)(rc.bottom - rc.top),
+                      w ? w : s->desc.Width, h ? h : s->desc.Height);
+    }
     mad_swap_release_buffers(s);
     if (count) s->desc.BufferCount = count;
     if (w) s->desc.Width = w;
@@ -22281,18 +23741,66 @@ static HRESULT mad_swap_resize(struct mad_swapchain *s, UINT count, UINT w, UINT
 static HRESULT STDMETHODCALLTYPE swap_ResizeBuffers(IDXGISwapChain4 *T, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
     return mad_swap_resize((struct mad_swapchain *)T, count, w, h, fmt, flags, "ResizeBuffers");
 }
+/* resize-target: Windows' DXGI ResizeTarget, for a windowed swapchain, sizes
+ * the window so its client area is the requested mode (style kept, position
+ * kept). Resident Evil Village opens a 1920x1080 window on a 1408x648 desktop,
+ * then asks ResizeTarget(1408x648); as a no-op the window stayed 1920x1080 and
+ * the desktop fit shrank the picture (0.2.52 log 80c2496f). Done like
+ * fullscreen-window above: user32 looked up at the call, the move posted to the
+ * window's thread (SWP_ASYNCWINDOWPOS). Full screen stays a no-op (the display
+ * mode is not changed). env MADEIRA_D3D12_RESIZE_TARGET=0 = the old no-op.
+ * Returns 1 when SetWindowPos was posted, 0 when nothing was done, -1 on failure. */
+static int mad_swap_resize_window(struct mad_swapchain *s, UINT w, UINT h, RECT *out_rc) {
+    typedef BOOL (WINAPI *is_window_fn)(HWND);
+    typedef LONG (WINAPI *getlong_fn)(HWND, int);
+    typedef BOOL (WINAPI *adjust_fn)(RECT *, DWORD, BOOL, DWORD);
+    typedef BOOL (WINAPI *pos_fn)(HWND, HWND, int, int, int, int, UINT);
+    /* On by default: a windowed swap chain resize also sizes the target. 0 turns it off (the old no-op). state: 0 = not read yet, 1 = on, 2 = off */
+    static LONG state;
+    HMODULE u;
+    is_window_fn is_window; getlong_fn getlong; adjust_fn adjust; pos_fn pos;
+    DWORD style, exstyle;
+    RECT rc;
+    if (!state) {
+        char v[8];
+        DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_RESIZE_TARGET", v, sizeof v);
+        InterlockedExchange(&state, (n == 1 && v[0] == '0') ? 2 : 1);
+    }
+    if (state != 1 || !s->hwnd || !s->fs.Windowed || !w || !h) return 0;
+    if (!(u = GetModuleHandleW(L"user32.dll"))) return 0;   /* a process with a window has it loaded */
+    is_window = (is_window_fn)(void *)GetProcAddress(u, "IsWindow");
+    getlong = (getlong_fn)(void *)GetProcAddress(u, "GetWindowLongW");
+    adjust = (adjust_fn)(void *)GetProcAddress(u, "AdjustWindowRectEx");
+    pos = (pos_fn)(void *)GetProcAddress(u, "SetWindowPos");
+    if (!is_window || !getlong || !adjust || !pos || !is_window(s->hwnd)) return -1;
+    style = (DWORD)getlong(s->hwnd, GWL_STYLE);
+    exstyle = (DWORD)getlong(s->hwnd, GWL_EXSTYLE);
+    rc.left = 0; rc.top = 0; rc.right = (LONG)w; rc.bottom = (LONG)h;   /* not SetRect: user32 is only looked up */
+    if (!adjust(&rc, style, FALSE, exstyle)) return -1;
+    if (out_rc) *out_rc = rc;
+    return pos(s->hwnd, NULL, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
+               SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) ? 1 : -1;
+}
 static HRESULT STDMETHODCALLTYPE swap_ResizeTarget(IDXGISwapChain4 *T, const DXGI_MODE_DESC *m) {
     struct mad_swapchain *s = (struct mad_swapchain *)T;
     LONG seq;
-    /* madeira-bcd: [swap-diag] still a no-op: the window keeps its size and the
-     * display its mode, so no WM_SIZE or WM_DISPLAYCHANGE follows from it. */
+    RECT rc = {0, 0, 0, 0};
+    static volatile LONG rt_logs;
+    int resized = m ? mad_swap_resize_window(s, m->Width, m->Height, &rc) : 0;
+    if (resized && InterlockedIncrement(&rt_logs) <= 16)
+        d3d12_log("[madeira-d3d12] resize-target: window %p client -> %ux%u (window %ldx%ld)%s\n", (void *)s->hwnd,
+                  m->Width, m->Height, (long)(rc.right - rc.left), (long)(rc.bottom - rc.top),
+                  resized < 0 ? " -- FAILED" : "");
+    /* madeira-bcd: [swap-diag] the line below says "no-op" when resize-target did not
+     * act (full screen, off, zero size) and "resize was posted" when it did. */
     if (mad_swd_take(&g_swd_rt_n, &seq)) {
         if (m)
             mad_swd_log("[swap-diag] #%ld ResizeTarget(%ux%u, refresh %u/%u, format %u, scanline %u, scaling %u) on swapchain %p "
-                        "(hwnd %p, %ux%u, fullscreen %d) -> S_OK at once: a no-op, the window and the display mode keep "
-                        "their size; tid %04lx\n", (long)seq, m->Width, m->Height, m->RefreshRate.Numerator,
+                        "(hwnd %p, %ux%u, fullscreen %d) -> S_OK at once: %s; tid %04lx\n", (long)seq, m->Width, m->Height, m->RefreshRate.Numerator,
                         m->RefreshRate.Denominator, (unsigned)m->Format, (unsigned)m->ScanlineOrdering, (unsigned)m->Scaling,
                         (void *)s, (void *)s->hwnd, s->desc.Width, s->desc.Height, !s->fs.Windowed,
+                        resized > 0 ? "the window's resize was posted (see the resize-target line); the display mode keeps its size"
+                                    : "a no-op, the window and the display mode keep their size",
                         (unsigned long)GetCurrentThreadId());
         else
             mad_swd_log("[swap-diag] #%ld ResizeTarget(NULL) on swapchain %p -> S_OK at once (a no-op); tid %04lx\n",
@@ -22543,6 +24051,71 @@ static HRESULT mad_queue_dxgi_tearoff(struct mad_queue *q, void **out) {
     return S_OK;
 }
 
+/* swap-factory: DXMT v0.80's dxgi.dll (CreateSwapChainForHwnd) no longer asks
+ * for IMTLDXGIDevice. It asks the queue for IMTLSwapChainFactory {6c030003-...},
+ * then for vkd3d's IDXGIVkSwapChainFactory, and fails with "Unsupported device
+ * type" / DXGI_ERROR_UNSUPPORTED when neither answers. The queue now answers
+ * the first with a tear-off: IUnknown plus CreateSwapChain, the same signature
+ * as IMTLDXGIDevice::CreateSwapChain, so it goes to the same bridge.
+ * env MADEIRA_D3D12_SWAP_FACTORY=0 refuses the query, as before. */
+struct mad_swap_factory;
+struct mad_swap_factory_vtbl {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(struct mad_swap_factory *, REFIID, void **);
+    ULONG (STDMETHODCALLTYPE *AddRef)(struct mad_swap_factory *);
+    ULONG (STDMETHODCALLTYPE *Release)(struct mad_swap_factory *);
+    HRESULT (STDMETHODCALLTYPE *CreateSwapChain)(struct mad_swap_factory *, IDXGIFactory1 *, HWND,
+                                                 const DXGI_SWAP_CHAIN_DESC1 *, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *,
+                                                 IDXGISwapChain1 **);
+};
+struct mad_swap_factory {
+    const struct mad_swap_factory_vtbl *vtbl;
+    LONG refs;
+    struct mad_queue *queue;
+};
+static int mad_swapfactory_enabled(void) {
+    /* On by default; 0 turns off the swapchain-factory answer (a game's DX12 swapchain then fails as before).
+     * state: 0 = not read yet, 1 = on, 2 = off */
+    static LONG state;
+    if (!state) {
+        char v[8];
+        DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_SWAP_FACTORY", v, sizeof v);
+        InterlockedExchange(&state, (n == 1 && v[0] == '0') ? 2 : 1);
+    }
+    return state == 1;
+}
+static HRESULT STDMETHODCALLTYPE msf_QI(struct mad_swap_factory *T, REFIID riid, void **out) {
+    if (!out) return E_POINTER;
+    if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IMTLSwapChainFactory)) {
+        InterlockedIncrement(&T->refs); *out = T; return S_OK;
+    }
+    /* Anything else is the queue's business. */
+    return T->queue->vtbl->QueryInterface((ID3D12CommandQueue *)T->queue, riid, out);
+}
+static ULONG STDMETHODCALLTYPE msf_AddRef(struct mad_swap_factory *T) { return (ULONG)InterlockedIncrement(&T->refs); }
+static ULONG STDMETHODCALLTYPE msf_Release(struct mad_swap_factory *T) {
+    LONG n = InterlockedDecrement(&T->refs);
+    if (n == 0) { ID3D12CommandQueue_Release((ID3D12CommandQueue *)T->queue); free(T); }
+    return (ULONG)n;
+}
+static HRESULT STDMETHODCALLTYPE msf_CreateSwapChain(struct mad_swap_factory *T, IDXGIFactory1 *factory, HWND hwnd,
+        const DXGI_SWAP_CHAIN_DESC1 *desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *fs, IDXGISwapChain1 **out) {
+    HRESULT hr = mad_swapchain_create(T->queue, factory, hwnd, desc, fs, out);
+    d3d12_log("[madeira-d3d12] swap-factory: CreateSwapChain %ux%u fmt %u buffers %u -> hr %#lx\n",
+              desc ? desc->Width : 0, desc ? desc->Height : 0, desc ? (unsigned)desc->Format : 0,
+              desc ? desc->BufferCount : 0, (unsigned long)hr);
+    return hr;
+}
+static const struct mad_swap_factory_vtbl g_msf_vtbl = { msf_QI, msf_AddRef, msf_Release, msf_CreateSwapChain };
+static HRESULT mad_queue_swapfactory_tearoff(struct mad_queue *q, void **out) {
+    struct mad_swap_factory *t = calloc(1, sizeof *t);
+    if (!t) return E_OUTOFMEMORY;
+    t->vtbl = &g_msf_vtbl; t->refs = 1; t->queue = q;
+    ID3D12CommandQueue_AddRef((ID3D12CommandQueue *)q);
+    d3d12_log("[madeira-d3d12] swap-factory: dxgi asked the queue for IMTLSwapChainFactory; swapchain bridge engaged\n");
+    *out = t;
+    return S_OK;
+}
+
 MAD_X64_GRAPHICS_ENTRY HRESULT STDMETHODCALLTYPE
 mad_x64_Present(IDXGISwapChain4 *T, UINT sync, UINT flags) {
     return swap_Present(T, sync, flags);
@@ -22764,7 +24337,7 @@ static HRESULT mad_make_blob(const void *bytes, SIZE_T n, ID3D10Blob **out) {
 }
 
 /* A 1.0 description differs from 1.1 only by the absence of flags on ranges
- * and root descriptors, so it is lifted to 1.1 with default flags and
+ * and root descriptors, so it is lifted to 1.1 with the flags 1.0 implies (ml-erE066: volatile) and
  * serialized through the one serializer this runtime has. Bounded: a layout
  * bigger than the parser's own limits is refused here rather than truncated. */
 static HRESULT mad_serialize_any(const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *v,
@@ -22787,7 +24360,7 @@ static HRESULT mad_serialize_any(const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *v,
         use = &v->Desc_1_1;
     } else if (v->Version == D3D_ROOT_SIGNATURE_VERSION_1_0) {
         const D3D12_ROOT_SIGNATURE_DESC *d0 = &v->Desc_1_0;
-        UINT nr = 0, i, j, want = 0;
+        UINT nr = 0, i, j, want = 0; int rs10_vol;   /* ml-erE066 */
         if (d0->NumParameters > MAD_ROOT_PARAM_MAX) {
             d3d12_log("[madeira-d3d12] D3D12SerializeRootSignature: %u parameters exceeds the %u this build handles\n",
                       d0->NumParameters, (unsigned)MAD_ROOT_PARAM_MAX);
@@ -22803,6 +24376,16 @@ static HRESULT mad_serialize_any(const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *v,
         if (want) {
             ranges = calloc(want, sizeof *ranges);
             if (!ranges) return E_OUTOFMEMORY;
+        }
+        /* ml-erE066: the lift gives 1.0's flags (descriptors and data volatile), not 1.1's
+         * static NONE. env.MADEIRA_D3D12_RS10_VOLATILE = 0 lifts with NONE, as before. */
+        {
+            static int on = -1;
+            if (on < 0) {
+                char e[8]; DWORD ne = GetEnvironmentVariableA("MADEIRA_D3D12_RS10_VOLATILE", e, sizeof e);   /* 1/unset: 1.0 flags; 0: NONE, as before */
+                on = (ne == 1 && e[0] == '0') ? 0 : 1;
+            }
+            rs10_vol = on;
         }
         memset(&d1, 0, sizeof d1);
         d1.NumParameters = d0->NumParameters;
@@ -22835,14 +24418,17 @@ static HRESULT mad_serialize_any(const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *v,
                     ranges[nr].BaseShaderRegister = r0->BaseShaderRegister;
                     ranges[nr].RegisterSpace = r0->RegisterSpace;
                     ranges[nr].OffsetInDescriptorsFromTableStart = r0->OffsetInDescriptorsFromTableStart;
-                    ranges[nr].Flags = D3D12_DESCRIPTOR_RANGE_FLAG_NONE;
+                    /* ml-erE066: 1.0 means volatile; NONE is 1.1's "static" (as rsd's 1.0 -> 1.1 lift and the RTS0 parser read it) */
+                    ranges[nr].Flags = !rs10_vol ? D3D12_DESCRIPTOR_RANGE_FLAG_NONE
+                        : r0->RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER ? D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
+                        : (D3D12_DESCRIPTOR_RANGE_FLAGS)(D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE);
                     nr++;
                 }
                 break;
             default:
                 params[i].Descriptor.ShaderRegister = p0->Descriptor.ShaderRegister;
                 params[i].Descriptor.RegisterSpace = p0->Descriptor.RegisterSpace;
-                params[i].Descriptor.Flags = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
+                params[i].Descriptor.Flags = rs10_vol ? D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE : D3D12_ROOT_DESCRIPTOR_FLAG_NONE;   /* ml-erE066 */
                 break;
             }
         }

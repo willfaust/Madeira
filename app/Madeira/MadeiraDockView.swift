@@ -1,11 +1,55 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 125hz
 // Madeira Converter Exception: see LICENSE-EXCEPTION.md
+// Portions copyright 2026 thebcd69 (BCD): the "Steam client" build choice in this sheet follows BCD 0.1.1023's
+// Settings > Dock section (app/Madeira/BCDDock.swift, https://github.com/thebcd69/bcd-games), GPL-3.0-only,
+// rewritten for Madeira's sheet in December 2026. See LICENSE-BCD.md.
 
 import SwiftUI
 
 /// State of the Madeira Dock sheet: sign-in, Valve's client components, the
 /// installed games and the last Dock result.
+/// installscript-scan-light: counting a game's install-script programs walks its folder. The Dock
+/// sheet's refresh did that for every installed game, on a drive library too, and kept doing it while
+/// a game was starting and running (seen in every stack sample of a Megabonk start on 0.2.197).
+/// With the switch: one walk at a time, each game counted once per app run, and no walk of a drive
+/// library while a session is up (that game shows no count until the next refresh without one).
+/// The installs a start itself runs are read elsewhere and are not changed.
+/// env.MADEIRA_INSTALLSCRIPT_SCAN_LIGHT = 0 turns it off.
+actor DockInstallCounts {
+    private static let shared = DockInstallCounts()
+    private var known: [String: Int] = [:]
+    private var skipLogged = false
+
+    static func count(_ game: DockGame, drive: URL) async -> Int {
+        guard MadeiraConfig.flag("MADEIRA_INSTALLSCRIPT_SCAN_LIGHT", fallback: false) else {
+            return DockInstallers.programCount(game, drive: drive)
+        }
+        return await shared.light(game, drive: drive)
+    }
+
+    private func light(_ game: DockGame, drive: URL) async -> Int {
+        let key = "\(game.id)|\(game.library)|\(game.installDir)"
+        if let count = known[key] { return count }
+        if game.library.lowercased().hasPrefix("external/") {
+            var busy = wine_process_is_running() != 0 || wineserver_is_running() != 0
+            if !busy { busy = await MainActor.run { LibraryModel.shared.current != nil } }
+            if busy {
+                if !skipLogged {
+                    skipLogged = true
+                    await MainActor.run { LogStore.shared.log("[installscript-scan] light: a session is up, drive games are not walked") }
+                }
+                return 0
+            }
+            if let count = known[key] { return count }
+        }
+        // No suspension between here and the return: the actor runs one walk at a time.
+        let count = DockInstallers.programCount(game, drive: drive)
+        known[key] = count
+        return count
+    }
+}
+
 @MainActor
 final class MadeiraDockModel: ObservableObject {
     static let shared = MadeiraDockModel()
@@ -25,6 +69,10 @@ final class MadeiraDockModel: ObservableObject {
     @Published private(set) var installRunNext: [Int: Bool] = [:]
     /// App ID -> the Record as done / Reset request its next Dock start applies.
     @Published private(set) var installRequest: [Int: DockInstallRequest] = [:]
+    /// (dock-client-choice) The supported client build in the prefix (202601, 202609, 202611); nil: none, or not a known one.
+    @Published private(set) var installedBuild: Int?
+    /// (dock-client-choice) The build Settings chose; a download or a switch installs it.
+    @Published private(set) var chosenBuild = SteamRuntimeFiles.selected.id
 
     private var watch: Task<Void, Never>?
 
@@ -33,11 +81,13 @@ final class MadeiraDockModel: ObservableObject {
         let drive = MadeiraDock.drive, prefix = MadeiraDock.prefix
         Task.detached(priority: .userInitiated) {
             let found = MadeiraDock.games(drive: drive)
+            let build = SteamRuntimeFiles.installedBuild(drive: drive)?.id
+            await MainActor.run { self.installedBuild = build; self.chosenBuild = SteamRuntimeFiles.selected.id }
             var programs: [Int: Int] = [:], runNext: [Int: Bool] = [:], requests: [Int: DockInstallRequest] = [:]
             if DockInstallers.choiceEnabled {
                 let ledger = DockInstallLedger.load(prefix: prefix)
                 for game in found where game.installed {
-                    let count = DockInstallers.programCount(game, drive: drive)
+                    let count = await DockInstallCounts.count(game, drive: drive)
                     if count > 0 { programs[game.id] = count; runNext[game.id] = ledger.runsNext(game.id) }
                     if count > 0, let request = ledger.request(game.id) { requests[game.id] = request }
                 }
@@ -83,6 +133,65 @@ final class MadeiraDockModel: ObservableObject {
         }
     }
 
+    /// (dock-client-choice) Saves the choice of client build. Nothing is downloaded or moved here: the Download or
+    /// Switch button does that.
+    func setClientBuild(_ id: Int) {
+        let build = SteamRuntimeFiles.build(id: id)
+        UserDefaults.standard.set(build.id, forKey: SteamRuntimeFiles.buildKey)
+        chosenBuild = SteamRuntimeFiles.selected.id
+        SteamLog.event("[dock-client] chosen build \(chosenBuild) (Madeira Dock sheet)")
+    }
+
+    /// (dock-client-choice) True when a known client build is installed and Settings chose another one.
+    var canSwitchClient: Bool { clientInstalled && installedBuild != nil && installedBuild != chosenBuild }
+
+    /// (dock-client-choice) Replaces the installed client build with the chosen one; games, saves and sign-in stay.
+    func switchClient() { reseedClient(switching: true) }
+
+    /// (dock-client-need) Chooses `id` and replaces the installed client with it. nil when it is in place; else why not,
+    /// with the old client back (SteamRuntimeInstaller.reseed) and the old choice kept.
+    func switchClient(to id: Int) async -> String? {
+        guard !preparing else { return "Steam's components are being prepared. Try again when that is done." }
+        let before = UserDefaults.standard.object(forKey: SteamRuntimeFiles.buildKey)
+        setClientBuild(id)
+        preparing = true; error = nil; progress = "Starting…"
+        defer { preparing = false; refresh() }
+        do {
+            try await SteamRuntimeInstaller.shared.reseed(prefix: MadeiraDock.prefix, switching: true) { text in
+                await MainActor.run { self.progress = text }
+            }
+            SteamLog.event("[dock-client-need] build \(id) in place")
+            return nil
+        } catch {
+            if let before { UserDefaults.standard.set(before, forKey: SteamRuntimeFiles.buildKey) }
+            else { UserDefaults.standard.removeObject(forKey: SteamRuntimeFiles.buildKey) }
+            chosenBuild = SteamRuntimeFiles.selected.id
+            SteamLog.event("[dock-client-need] switch failed: \(error.localizedDescription)"
+                           + (SteamRuntimeFiles.lastConflict.map { " (at \($0))" } ?? ""))
+            return error.localizedDescription
+        }
+    }
+
+    /// (dock-client-reseed) Opt-in: replaces a client Dock does not support with the pinned build.
+    func reseedClient(switching: Bool = false) {
+        guard !preparing else { return }
+        preparing = true; error = nil; progress = "Starting…"
+        Task { @MainActor in
+            do {
+                try await SteamRuntimeInstaller.shared.reseed(prefix: MadeiraDock.prefix, switching: switching) { text in
+                    await MainActor.run { self.progress = text }
+                }
+                SteamLog.event("[dock-client-reseed] pinned client in place")
+            } catch {
+                self.error = error.localizedDescription
+                SteamLog.event("[dock-client-reseed] failed: \(error.localizedDescription)"
+                               + (SteamRuntimeFiles.lastConflict.map { " (at \($0))" } ?? ""))
+            }
+            preparing = false
+            refresh()
+        }
+    }
+
     /// Follows the host's report until it records a result, or the session ends
     /// without one, then removes any unconsumed sign-in transfer.
     func watchReport() {
@@ -93,7 +202,7 @@ final class MadeiraDockModel: ObservableObject {
         status = plan.map { $0 + "\n" + starting } ?? starting
         if let plan { LogStore.shared.log("[dock-installers] " + plan) }
         watch = Task { @MainActor in
-            var idle = 0, started = false, offered = false
+            var idle = 0, started = false, offered = false, hostWaited = 0, hostLate = false
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 let report = MadeiraDock.pollReport()
@@ -135,7 +244,21 @@ final class MadeiraDockModel: ObservableObject {
                     status = ended + "\n" + DockInstallers.restartWords
                     LogStore.shared.log("[dock-installers] the session still runs 45 s after the installs ended (a program they started); the restart is offered now")
                     LibraryModel.shared.restartNotice = DockInstallers.restartNotice(ended)
+                    LibraryModel.shared.installsRestartReady = true
                 }
+                // A start that runs installs first starts the host from the same cmd. If that host died at
+                // its start (the session itself keeps running), no field ever appears: say so, after 2 min.
+                if DockInstallers.script != nil, !DockInstallers.installsOnly, report.fields.isEmpty, report.result == nil,
+                   running, DockInstallers.installsIdle {
+                    hostWaited += 1
+                    if hostWaited >= 60 {   // kept on every pass: the installs poll above rewrites status each time
+                        status = "Madeira Dock's host did not start after the one-time installs. Press Stop and start the game again; the installs are skipped next time. Export the log if it repeats."
+                        if !hostLate {
+                            hostLate = true
+                            LogStore.shared.log("[madeira-dock] no host report 120 s after the one-time installs step; the host most likely died at its start", level: .error)
+                        }
+                    }
+                } else { hostWaited = 0 }
                 if started && idle >= 5 {
                     if DockInstallers.installsOnly {
                         // madeira-bcd: a session of one-time installs ends after its batch, and the
@@ -145,6 +268,7 @@ final class MadeiraDockModel: ObservableObject {
                         status = ended + "\n" + DockInstallers.restartWords
                         LogStore.shared.log("[dock-installers] the installs-only session ended; the game starts after Madeira is restarted")
                         LibraryModel.shared.restartNotice = DockInstallers.restartNotice(DockInstallers.poll(drive: MadeiraDock.drive))
+                        LibraryModel.shared.installsRestartReady = true
                     } else {
                         status = "Madeira Dock stopped before reporting a result. Export the log."
                         LogStore.shared.log("[madeira-dock] session ended without a host result", level: .error)
@@ -160,6 +284,67 @@ final class MadeiraDockModel: ObservableObject {
     }
 }
 
+/// (dock-client-need) A game Play held because the installed Steam client lacks an interface it asks for.
+struct SteamClientNeed: Identifiable {
+    let entry: LibraryEntry
+    var id: UUID { entry.id }
+}
+
+/// (dock-client-need) Offers the newer client before the game starts: the switch can only run while no session does.
+struct SteamClientNeedSheet: ViewModifier {
+    @Binding var need: SteamClientNeed?
+    let play: (LibraryEntry) -> Void
+
+    func body(content: Content) -> some View {
+        content.sheet(item: $need) { item in
+            SteamClientNeedView(title: item.entry.title) { start in
+                need = nil
+                if start { Task { @MainActor in play(item.entry) } }
+            }
+        }
+    }
+}
+
+private struct SteamClientNeedView: View {
+    let title: String
+    let done: (Bool) -> Void
+    @ObservedObject private var dock = MadeiraDockModel.shared
+    @State private var failure: String?
+
+    var body: some View {
+        let build = SteamRuntimeFiles.newest
+        NavigationStack {
+            Form {
+                Section {
+                    Text("\(title) needs a newer Steam client than the one Madeira is using. Without it, the game can't connect to Steam and may close.")
+                    Text("All your Steam games then use the \(build.title) client. Your games, saves and sign-in stay. If another game stops working, switch back in Settings › Steam › Madeira Dock.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section {
+                    if dock.preparing {
+                        HStack(spacing: 12) { ProgressView(); Text(dock.progress).foregroundStyle(.secondary) }
+                    } else {
+                        Button("Switch and play (about \(MadeiraDockView.megabytes(build.id)) MB)") {
+                            failure = nil
+                            Task { @MainActor in
+                                if let why = await dock.switchClient(to: build.id) { failure = why } else { done(true) }
+                            }
+                        }
+                        Button("Play without switching") { done(true) }
+                    }
+                } footer: {
+                    if let failure { Text(failure).foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle("Newer Steam client needed").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { done(false) }.disabled(dock.preparing) }
+            }
+        }
+        .interactiveDismissDisabled(dock.preparing)
+    }
+}
+
 /// Madeira Dock sheet, opened from the developer interface.
 struct MadeiraDockView: View {
     @ObservedObject private var dock = MadeiraDockModel.shared
@@ -167,6 +352,11 @@ struct MadeiraDockView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showSignIn = false
     let start: (DockGame, Bool) -> Void
+
+    /// (dock-client-choice) The download size of a client build, in whole megabytes, rounded up.
+    static func megabytes(_ id: Int) -> Int {
+        (SteamRuntimeFiles.build(id: id).packages.reduce(0) { $0 + $1.bytes } + 999_999) / 1_000_000
+    }
 
     var body: some View {
         NavigationStack {
@@ -183,15 +373,37 @@ struct MadeiraDockView: View {
                     }
                 }
                 Section {
+                    if SteamRuntimeFiles.choiceEnabled {
+                        Picker("Client build", selection: Binding(get: { dock.chosenBuild }, set: { dock.setClientBuild($0) })) {
+                            ForEach(SteamRuntimeFiles.builds, id: \.id) { Text($0.short).tag($0.id) }
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(dock.preparing)
+                        Text(SteamRuntimeFiles.build(id: dock.chosenBuild).detail).font(.footnote).foregroundStyle(.secondary)
+                    }
                     if dock.clientInstalled {
-                        Label("Valve's client components are installed", systemImage: "checkmark.circle")
+                        if dock.preparing {
+                            HStack(spacing: 12) { ProgressView(); Text(dock.progress).foregroundStyle(.secondary) }
+                        } else {
+                            Label(dock.installedBuild.map { "Valve's client components are installed (\(SteamRuntimeFiles.build(id: $0).title))" }
+                                    ?? "Valve's client components are installed", systemImage: "checkmark.circle")
+                            if SteamRuntimeFiles.choiceEnabled, dock.canSwitchClient {
+                                Button("Switch to the \(SteamRuntimeFiles.build(id: dock.chosenBuild).title) client (about \(Self.megabytes(dock.chosenBuild)) MB)") {
+                                    dock.switchClient()
+                                }
+                            }
+                            if MadeiraConfig.flag("MADEIRA_DOCK_CLIENT_RESEED", fallback: false) {
+                                Button("Repair Steam client (replace with the supported build)") { dock.reseedClient() }
+                            }
+                        }
                     } else if dock.preparing {
                         HStack(spacing: 12) { ProgressView(); Text(dock.progress).foregroundStyle(.secondary) }
                     } else {
-                        Button("Download Valve's client components (about 73 MB)") { dock.prepareClient() }
+                        Button("Download Valve's client components (about \(Self.megabytes(dock.chosenBuild)) MB)") { dock.prepareClient() }
                     }
                 } header: { Text("Steam client") } footer: {
-                    Text("Downloaded from Valve's update servers and checked against pinned SHA-256 sums. Existing Steam files are kept.")
+                    Text("Downloaded from Valve's update servers and checked against pinned SHA-256 sums. Existing Steam files are kept."
+                         + (SteamRuntimeFiles.choiceEnabled ? " Switching the client build keeps your games, saves and sign-in; close any running game first." : ""))
                 }
                 Section {
                     if dock.games.isEmpty {
@@ -205,7 +417,7 @@ struct MadeiraDockView: View {
                                 if !game.installed { Text("Not fully installed").font(.caption).foregroundStyle(.secondary) }
                             }
                         }
-                        .disabled(!game.installed || !dock.clientInstalled || !signIn.signedIn)
+                        .disabled(!game.installed || !dock.clientInstalled || !signIn.signedIn || dock.preparing)
                     }
                     Toggle("Smaller JIT pool (512 MB) for this launch", isOn: $dock.compactPool)
                 } header: { Text("Installed games") } footer: {
@@ -264,10 +476,14 @@ struct DockInstallRequestRows: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Cancel") { dock.setInstallRequest(appID, nil) }.font(.caption)
+                        .padItem("st-install-request-cancel", cornerRadius: 12, when: PadSettingsRows.on, inset: -6) { dock.setInstallRequest(appID, nil) }  // no row fill: it sits beside a Spacer
                 }
             } else {
                 Button("Record as done…") { confirmRecord = true }
+                    .padRow("st-record-done") { confirmRecord = true }
                 Button("Reset one-time installs…", role: .destructive) { confirmReset = true }
+                    .padRow("st-reset-installs") { confirmReset = true }
+
             }
         }
         .confirmationDialog("Record \(name)'s one-time installs as done?", isPresented: $confirmRecord, titleVisibility: .visible) {

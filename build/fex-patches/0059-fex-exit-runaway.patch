@@ -1,0 +1,45 @@
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index e93674aa..257542cd 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -1916,7 +1916,20 @@ static void IosMonoTryActivate(ContextImpl* CTX, FEXCore::Core::InternalThreadSt
+ }
+ #endif
+ 
++#if defined(FEX_IOS_HOST) && defined(_WIN32)
++// fex-exit-runaway (ported from BCD 0.1.1023 tools/patch-fex-ios-exit-runaway.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in, env.MADEIRA_FEX_EXIT_RUNAWAY = 1).
++// ntdll's, as JIT.cpp declares NtTerminateProcess
++extern "C" unsigned char RtlDllShutdownInProgress(void);
++extern "C" int32_t NtTerminateProcess(void* ProcessHandle, int32_t ExitStatus);
++#endif
+ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t MaxInst) {
++#if defined(FEX_IOS_HOST) && defined(_WIN32)
++  // fex-exit-runaway: read on the first compile of the process, while the C runtime is alive
++  static const bool IosExitRunawayOn = [] {
++    const char* E = getenv("MADEIRA_FEX_EXIT_RUNAWAY");
++    return E && E[0] == '1';
++  }();
++#endif
+   if constexpr (BLOCK_DEBUGGING) {
+     // Block debugging logic is hand-written and needs to be handled with care.
+     // Force MaxInst to only be one in this case.
+@@ -2327,6 +2340,19 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+    * Back to IsAddressInCodeBuffer alone, which is sound with no discrimination needed: FEX's own
+    * emitted code is never guest code under any classification. */
+   if (GuestRIP >= 0x7400000000ULL || RIPInFEXCodeBuffer) {
++#if defined(FEX_IOS_HOST) && defined(_WIN32)
++    /* fex-exit-runaway: the loader is shutting this process down and the emulator, torn down by its DLL detach, was asked
++     * for a host address: nothing that runs now can be emulated. End the process the way the loader was about to (its second
++     * NtTerminateProcess) instead of compiling the same page for ever. Only with MADEIRA_FEX_EXIT_RUNAWAY=1. */
++    if (IosExitRunawayOn && (GuestRIP >= 0x7c00000000ULL || RIPInFEXCodeBuffer) && RtlDllShutdownInProgress()) {
++      static std::atomic<uint32_t> ExitRunaway {0};
++      if (ExitRunaway.fetch_add(1, std::memory_order_relaxed) == 0) {   // the first hit only
++        LogMan::Msg::EFmt("[exit-runaway] the process is shutting down and the emulator was asked for host address {:#x}: "
++                          "ending the process (STATUS_PROCESS_IS_TERMINATING)", GuestRIP);
++        NtTerminateProcess(reinterpret_cast<void*>(-1), static_cast<int32_t>(0xC000010A)); // STATUS_PROCESS_IS_TERMINATING
++      }
++    }
++#endif
+     static uint32_t BogusRIPCount = 0;
+     if (BogusRIPCount < 16) {
+       BogusRIPCount++;

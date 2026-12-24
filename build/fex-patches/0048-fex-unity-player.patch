@@ -1,0 +1,102 @@
+diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
+--- a/FEXCore/Source/Interface/Context/Context.h
++++ b/FEXCore/Source/Interface/Context/Context.h
+@@ -248,6 +248,11 @@
+     MonoDetected = true;
+   }
+ 
++  // madeira [unity-player]: set by the Windows frontend when UnityPlayer.dll maps and MADEIRA_FEX_UNITY_PLAYER=1.
++  void MarkUnityPlayerDetected() override {
++    UnityPlayerDetected = true;
++  }
++
+   void MarkMonoBackpatcherBlock(uint64_t BlockEntry) override;
+   std::atomic<uint64_t>& GetMonoBackPatcherBlock() {
+     return MonoBackpatcherBlock;
+@@ -515,6 +520,12 @@
+     return Config.MonoHacks && MonoDetected;
+   }
+ 
++  // madeira [unity-player]: the Unity job-queue ring buffer lives in UnityPlayer.dll, which IL2CPP games load
++  // without any mono DLL. Only the forced-TSO ring buffer offsets use this; the mono SMC hacks stay mono-only.
++  bool IsUnityRingbufferHackActive() const {
++    return AreMonoHacksActive() || UnityPlayerDetected;
++  }
++
+   bool RequiresRelocatableConstants() const;
+ 
+ protected:
+@@ -561,6 +572,7 @@
+   fextl::set<uint64_t> ForceTSOInstructions;
+ 
+   bool MonoDetected = false;
++  bool UnityPlayerDetected = false; // madeira [unity-player]
+   std::atomic<uint64_t> MonoBackpatcherBlock;
+ 
+   std::mutex CodeBufferListLock;
+diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -1140,7 +1140,7 @@
+     return DecodedBlockStatus::INVALID_INST;
+   }
+ 
+-  if (CTX->AreMonoHacksActive()) {
++  if (CTX->IsUnityRingbufferHackActive()) { // madeira [unity-player]: was AreMonoHacksActive()
+     // Unity uses a standard SPSC ringbuffer with cached read/write pointers and thread waiting flags at the following
+     // offsets, which are consistent between 32-bit and 64-bit Unity versions from 2015 onwards.
+     auto IsKnownAtomicDisplacement = [](uint64_t Displacement) {
+diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
+--- a/FEXCore/include/FEXCore/Core/Context.h
++++ b/FEXCore/include/FEXCore/Core/Context.h
+@@ -194,6 +194,9 @@
+ 
+   FEX_DEFAULT_VISIBILITY virtual void MarkMonoDetected() = 0;
+ 
++  // madeira [unity-player]: the frontend saw UnityPlayer.dll map (IL2CPP games have no mono DLL).
++  FEX_DEFAULT_VISIBILITY virtual void MarkUnityPlayerDetected() = 0;
++
+   FEX_DEFAULT_VISIBILITY virtual void MarkMonoBackpatcherBlock(uint64_t BlockEntry) = 0;
+ private:
+ };
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -10,6 +10,8 @@
+ #include <FEXCore/Config/Config.h>
+ #include <FEXCore/Debug/InternalThreadState.h>
+ #include "InvalidationTracker.h"
++#include <cstdlib>
++#include <string_view>
+ #include <windef.h>
+ #include <winternl.h>
+ 
+@@ -493,6 +495,28 @@
+       }
+     }
+   }
++
++  // madeira [unity-player]: IL2CPP Unity games load UnityPlayer.dll but no mono DLL, so the forced-TSO handling of
++  // Unity's job-queue ring buffer (Frontend.cpp) never turned on for them. Idea from Box64 (ptitSeb/box64 commit
++  // de669a8, "[BOX64EC] Detect UnityPlayer.dll", MIT): key the Unity handling on the image name. No Box64 code is
++  // copied. Default OFF: only MADEIRA_FEX_UNITY_PLAYER=1 in the game's own config turns it on.
++  {
++    static constexpr std::string_view UnityPlayerName = "unityplayer.dll";
++    bool IsUnityPlayer = Name.size() == UnityPlayerName.size();
++    for (size_t i = 0; IsUnityPlayer && i < Name.size(); i++) {
++      const char C = Name[i];
++      IsUnityPlayer = ((C >= 'A' && C <= 'Z') ? static_cast<char>(C - 'A' + 'a') : C) == UnityPlayerName[i];
++    }
++    if (IsUnityPlayer) {
++      const char* E = getenv("MADEIRA_FEX_UNITY_PLAYER"); // madeira [unity-player], default OFF
++      const bool On = E && E[0] == '1';
++      if (On) {
++        CTX.MarkUnityPlayerDetected();
++      }
++      LogMan::Msg::EFmt("[unity-player] rev=unity-player-1 UnityPlayer.dll mapped at {:X}: ring-buffer TSO {}", Address,
++                        On ? "on (MADEIRA_FEX_UNITY_PLAYER=1)" : "off");
++    }
++  }
+ }
+ 
+ /* MADEIRA (125hz, ml630 / ml1100): the unmap/free invalidation filter.

@@ -1,0 +1,24 @@
+--- a/src/d3d11/d3d11_texture_linear.cpp	2026-12-18 12:42:22.208270596 -0700
++++ b/src/d3d11/d3d11_texture_linear.cpp	2026-12-18 12:42:22.365652696 -0700
+@@ -6,6 +6,8 @@
+ #include "dxmt_staging.hpp"
+ #include "dxmt_texture.hpp"
+ #include "d3d11_resource.hpp"
++#include <algorithm>
++#include "util_env.hpp"
+ 
+ namespace dxmt {
+ 
+@@ -65,7 +67,11 @@
+           memcpy(
+               ptr_add(allocation->mappedMemory, row * bytes_per_row_),
+               ptr_add(pInitialData->pSysMem, row * pInitialData->SysMemPitch),
+-              pInitialData->SysMemPitch);
++              /* dxmt-linear-pitch-clamp-1 (upstream Madeira PR #680, mugnimaestra):
++               * env.MADEIRA_DXMT_LINEAR_PITCH_CLAMP = 1 copies at most one row. */
++              env::getEnvVar("MADEIRA_DXMT_LINEAR_PITCH_CLAMP") == "1"
++                  ? std::min<size_t>(pInitialData->SysMemPitch, bytes_per_row_)
++                  : (size_t)pInitialData->SysMemPitch);
+         }
+       } else {
+         memcpy(allocation->mappedMemory, pInitialData->pSysMem, bytes_per_image);

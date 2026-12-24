@@ -1,0 +1,1209 @@
+Madeira 0.2.181: the apply-all changes to FEX (fix/build-0.2.181 bee6ae0e), kept as the top of the stack
+so apply.sh can tell the patches below are applied.
+
+diff --git a/FEXCore/Source/CMakeLists.txt b/FEXCore/Source/CMakeLists.txt
+index 41d635c7df8676ca3bc3ce6ec155e2a595b3fd7b..b1e0e8ed1eb93b5fdfdf42fcb1cb9fde7d6fec02 100644
+--- a/FEXCore/Source/CMakeLists.txt
++++ b/FEXCore/Source/CMakeLists.txt
+@@ -140,6 +140,15 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+   list(APPEND LIBS atomic)
+ endif()
+ 
++# On an iOS host every split lock is completed in-process by the unaligned
++# access handler, whose split path is two CAS loops that can tear under
++# contention and lose an update. Serialise them there by default.
++if (FEX_IOS_HOST_BUILD)
++  set(STRICT_IN_PROCESS_SPLIT_LOCKS_DEFAULT "true")
++else()
++  set(STRICT_IN_PROCESS_SPLIT_LOCKS_DEFAULT "false")
++endif()
++
+ # Generate config
+ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/Interface/Config/Config.json.in
+   ${CMAKE_BINARY_DIR}/generated/Config/Config.json)
+diff --git a/FEXCore/Source/Interface/Config/Config.json.in b/FEXCore/Source/Interface/Config/Config.json.in
+index aeeabecfabd553e85ff1caa718b4b8f8b0489586..18ba02abfa7bb0b467959090ce9b09636157a812 100644
+--- a/FEXCore/Source/Interface/Config/Config.json.in
++++ b/FEXCore/Source/Interface/Config/Config.json.in
+@@ -669,7 +669,7 @@
+       },
+       "StrictInProcessSplitLocks": {
+         "Type": "bool",
+-        "Default": "false",
++        "Default": "@STRICT_IN_PROCESS_SPLIT_LOCKS_DEFAULT@",
+         "AffectsCodeGen": "false",
+         "Desc": [
+           "Strict global lock when handling an unaligned atomic that crosses a 16-byte or cacheline granularity",
+diff --git a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+index ca5240f9371268aa998ae7196ad98afadc1256fc..5d0e9a89beb5d6541100ca2abc8485572bf992b0 100644
+--- a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
++++ b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+@@ -20,6 +20,7 @@
+ #endif
+ 
+ #include <array>
++#include <cstdlib>
+ #include <tuple>
+ #include <utility>
+ 
+@@ -39,6 +40,28 @@ extern "C" uint32_t IosCallRetStackElided = 0;
+ #endif
+ 
+ namespace FEXCore::CPU {
++// MADEIRA [l1-null-guard]: see Arm64Emitter.h.
++bool IosL1NullGuardEnabled() {
++  static const bool Enabled = [] {
++    const char* Env = getenv("MADEIRA_FEX_L1_NULL_GUARD");
++    const bool On = !(Env && Env[0] == '0' && Env[1] == '\0');
++    LogMan::Msg::EFmt("[l1-null-guard] rev=l1-null-guard-3 {}", On ? "on" : "off (MADEIRA_FEX_L1_NULL_GUARD=0)");
++    return On;
++  }();
++  return Enabled;
++}
++
++// MADEIRA [tf-syscall-l1]: see Arm64Emitter.h.
++bool IosTfSyscallL1Enabled() {
++  static const bool Enabled = [] {
++    const char* Env = getenv("MADEIRA_FEX_TF_SYSCALL_L1");
++    const bool On = !(Env && Env[0] == '0' && Env[1] == '\0');
++    LogMan::Msg::EFmt("[tf-syscall-l1] rev=tf-syscall-l1-1 {}", On ? "on" : "off (MADEIRA_FEX_TF_SYSCALL_L1=0)");
++    return On;
++  }();
++  return Enabled;
++}
++
+ 
+ // LLVM's preserve_all doc, this is used throughout this file and reproduced
+ // here for reference:
+diff --git a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h
+index dbe9603aadc379235bc4148c1b8ce6d80113f72d..b52da953761a45072dd40c804531ce5809a12ed6 100644
+--- a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h
++++ b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h
+@@ -32,6 +32,15 @@ namespace FEXCore::CPU {
+ // Contains the address to the currently available CPU state
+ constexpr auto STATE = ARMEmitter::XReg::x28;
+ 
++// MADEIRA [l1-null-guard] rev=l1-null-guard-3. Ported from MetalSharp-Wine FEX patch 0050 (Avery Felts,
++// https://github.com/aaf2tbz, MIT, MetalSharp-Wine PR #147). An empty L1 entry is {host 0, guest 0} and matches a
++// guest RIP of 0, so a guest call through a null pointer branched natively to host address 0 and the guest's handler
++// got FEX's registers. With this on (default), a match whose host code is 0 goes to the dispatcher, which compiles
++// RIP 0 and raises the fault with the guest's own state. Read once, at emit time. Off: MADEIRA_FEX_L1_NULL_GUARD=0.
++bool IosL1NullGuardEnabled();
++// MADEIRA [tf-syscall-l1]: honour TF before the post-syscall L1 probe (upstream FEX 26d8ec55fc). Off: MADEIRA_FEX_TF_SYSCALL_L1=0.
++bool IosTfSyscallL1Enabled();
++
+ #ifndef ARCHITECTURE_arm64ec
+ // GPR temporaries. Only x3 can be used across spill boundaries
+ // so if these ever need to change, be very careful about that.
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 38946bc089c0eaf1b8bed72a46124714a29b7b36..2eb7967d06c744d052e93b1f1f60729dc8060d14 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -160,6 +160,13 @@ uint32_t FEX_MadeiraSectionViews = 0;
+ extern "C" {
+ uint32_t FEX_MadeiraJitInvalCheck = 0;
+ }
++/* madeira [smc-block] (ported from TimmyTurner51/fh6-wine-fex fex/0002-block-level-smc-validation.patch,
++ * FEX is MIT; permission also given by the author on Discord, per the maintainer): 1 = under full SMC checks, one CRC
++ * per chunk of up to 255 bytes at block entry instead of one CRC per instruction. Off by default; the ARM64EC
++ * frontend turns it on with MADEIRA_EC_SMC_BLOCK=1. */
++extern "C" {
++uint32_t FEX_MadeiraSmcBlock = 0;
++}
+ 
+ #if defined(FEX_IOS_HOST) && defined(_WIN32)
+ /* iOS-Madeira ml460 (#75): pool-tail sweeper, implemented by the ARM64EC
+@@ -1270,6 +1277,63 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+       }
+ 
+       uint64_t BlockInstructionsLength {};
++
++      /* madeira [smc-block]: one CRC of the DECODED bytes per chunk (<= 255 bytes, whole instructions) at block
++       * entry. Compared against InstBytes, not a second guest read, for the same reason as the per-instruction
++       * check below. A mismatch throws the block away and recompiles. Code that rewrites its own next instruction
++       * inside this block is not seen until the block is entered again (function-entry decrypt is). Left out of
++       * the port: the fork's "skip checks for non-writable code" half (needs writable-range tracking in the decoder). */
++      /* ml-erE002: not on a hot SMC page. Those pages are written many times a second (HotSpot's code cache),
++       * and only the per-instruction check below sees a write to the block's own next instruction. */
++      const bool BlockSMC = FEX_MadeiraSmcBlock && InstsInBlock != 0 && !HotSMCBlock &&
++                            (Config.SMCChecks == FEXCore::Config::CONFIG_SMC_FULL || Block.ForceFullSMCDetection);
++      if (BlockSMC) {
++        size_t First = 0;
++        uint64_t Off = 0;
++        while (First < InstsInBlock) {
++          uint8_t Buf[255];
++          size_t Len = 0, Last = First;
++          while (Last < InstsInBlock) {
++            const auto& DI = Block.DecodedInstructions[Last];
++            if (DI.InstSize == 0 || !DI.TableInfo || Len + DI.InstSize > sizeof(Buf)) {
++              break;
++            }
++            std::memcpy(Buf + Len, DI.InstBytes, DI.InstSize);
++            Len += DI.InstSize;
++            ++Last;
++          }
++          if (Last == First) {
++            /* undecodable or oversize instruction: no bytes to check (the per-instruction path skips these too) */
++            if (Block.DecodedInstructions[First].InstSize == 0 || !Block.DecodedInstructions[First].TableInfo) {
++              ++First;
++              continue;
++            }
++            break; /* cannot happen: MAX_INST_SIZE is 15 */
++          }
++          const auto Value = FEXCore::Utils::crc32(Buf, Len);
++          auto AddrReg = Thread->OpDispatcher->_EntrypointOffset(GPRSize, Block.Entry + Off - GuestRIP);
++          auto CRC = WantsDiskCachePatching ? Thread->OpDispatcher->_PatchableGuestCRC(IR::OpSize::i64Bit, Value, (int64_t)(Block.Entry + Off), Len) :
++                                              Thread->OpDispatcher->Constant(Value);
++          auto Changed = Thread->OpDispatcher->_ValidateCode(CRC, AddrReg, static_cast<uint8_t>(Len));
++          auto Mismatch = Thread->OpDispatcher->CondJump(Changed);
++          auto Current = Thread->OpDispatcher->GetCurrentBlock();
++          auto Fail = FEX_MadeiraSectionViews ? Thread->OpDispatcher->CreateNewCodeBlockAfter(Current) : Thread->OpDispatcher->CreateNewCodeBlockAtEnd();
++          Thread->OpDispatcher->SetTrueJumpTarget(Mismatch, Fail);
++          Thread->OpDispatcher->SetCurrentCodeBlock(Fail);
++          Thread->OpDispatcher->StartNewBlock();
++          /* ml-erE002: resume at the block's first instruction, not at this chunk. Every chunk check runs at block
++           * entry, before any instruction of the block, so the chunks before this one have not run either. */
++          Thread->OpDispatcher->_ThreadRemoveCodeEntry(Thread->OpDispatcher->_EntrypointOffset(GPRSize, 0),
++                                                        Thread->OpDispatcher->_EntrypointOffset(GPRSize, Block.Entry - GuestRIP));
++          auto Next = Thread->OpDispatcher->CreateNewCodeBlockAfter(FEX_MadeiraSectionViews ? Fail : Current);
++          Thread->OpDispatcher->SetFalseJumpTarget(Mismatch, Next);
++          Thread->OpDispatcher->SetCurrentCodeBlock(Next);
++          Thread->OpDispatcher->StartNewBlock();
++          Off += Len;
++          First = Last;
++        }
++      }
++
+       for (size_t i = 0; i < InstsInBlock; ++i) {
+         uint64_t InstAddress = Block.Entry + BlockInstructionsLength;
+ 
+@@ -1321,7 +1385,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+         // forever (0.2.83 log: "aligned: skipped" 8145 -> 536870865, no exception raised) instead of raising the
+         // execute fault the protector waits for. FEX_MadeiraJitInvalCheck = 0 (MADEIRA_EC_JIT_INVAL=0): old code.
+         const bool CheckThisInst = !FEX_MadeiraJitInvalCheck || (TableInfo && DecodedInfo->InstSize != 0);
+-        if (CheckThisInst && (Config.SMCChecks == FEXCore::Config::CONFIG_SMC_FULL || Block.ForceFullSMCDetection || HotSMCBlock)) {
++        if (!BlockSMC && CheckThisInst && (Config.SMCChecks == FEXCore::Config::CONFIG_SMC_FULL || Block.ForceFullSMCDetection || HotSMCBlock)) {
+           // Compare against the bytes the decoder read, not a second read of guest memory: code
+           // rewritten between the two reads (HotSpot's `jmp $` placeholder replaced by the final jump
+           // while a thread was translating it) would be checked against its new bytes but run as the
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+index 2daad2e9fbb482412b77ff6bfba477ed0b122fc2..33d60135b64cf71401b2e6f2097678b93ee79633 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+@@ -20,6 +20,7 @@
+ 
+ #include <FEXCore/Config/Config.h>
+ #include <FEXCore/Utils/DualMap.h>
++#include <FEXCore/Utils/ArchHelpers/Arm64.h>
+ #include <FEXCore/Core/CoreState.h>
+ #include <FEXCore/Core/SignalDelegator.h>
+ #include <FEXCore/Core/X86Enums.h>
+@@ -859,6 +860,14 @@ void Dispatcher::EmitDispatcher() {
+       // L1 lookup after syscall. Mirrors the implementation in `ExitFunction`.
+       // Most syscall instructions just return to the following RIP, so it is highly likely to be in the L1 in tight loops.
+       ldr(TMP3, STATE_PTR(CpuStateFrame, State.rip));
++      // MADEIRA [tf-syscall-l1] rev=tf-syscall-l1-1. Port of upstream FEX 26d8ec55fc (k33bs, MIT, Nov 9 2026):
++      // TF may be set (a single-stepped SYSCALL). An L1 hit would jump into a block compiled without the
++      // per-instruction single-step trap, so the trap would land instructions late. The loop top checks TF and
++      // compiles single-step blocks. Off: MADEIRA_FEX_TF_SYSCALL_L1=0.
++      if (IosTfSyscallL1Enabled()) {
++        ldrb(TMP1, STATE_PTR(CpuStateFrame, State.flags[X86State::RFLAG_TF_RAW_LOC]));
++        (void)cbnz(ARMEmitter::Size::i32Bit, TMP1, &LoopTop);
++      }
+       ldp<ARMEmitter::IndexType::OFFSET>(TMP1, TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.L1Pointer));
+ 
+       // Calculate (tmp1 + ((ripreg & L1_SET_MASK) << ilog2(set size))) for the address
+@@ -874,8 +883,11 @@ void Dispatcher::EmitDispatcher() {
+         sub(TMP1, TMP1, TMP3);
+         if (LastWay) {
+           (void)cbnz(ARMEmitter::Size::i64Bit, TMP1, &LoopTop);
++          // MADEIRA [l1-null-guard]: an empty entry ({0, 0}) matches RIP 0; never branch to host 0.
++          if (IosL1NullGuardEnabled()) (void)cbz(ARMEmitter::Size::i64Bit, TMP2, &LoopTop);
+         } else {
+           (void)cbnz(ARMEmitter::Size::i64Bit, TMP1, &NextWay);
++          if (IosL1NullGuardEnabled()) (void)cbz(ARMEmitter::Size::i64Bit, TMP2, &NextWay);
+         }
+         br(TMP2);
+         if (!LastWay) {
+@@ -919,6 +931,9 @@ void Dispatcher::EmitDispatcher() {
+   EmitF64Log2Constants(Log2C);
+   EmitF64FPREM();
+   EmitF64FPREM1();
++#ifdef FEX_IOS_HOST
++  EmitSplitAtomicHandler();
++#endif
+ 
+   // Interpreter fallbacks
+   {
+@@ -1126,6 +1141,70 @@ void Dispatcher::ExecuteJITCallback(FEXCore::Core::CpuStateFrame* Frame, uint64_
+ 
+ #endif
+ 
++#ifdef FEX_IOS_HOST
++// PLA-244: the out-of-line half of a split atomic (Arm64JITCore::EmitSplitAwareAtomic).
++//
++// Entered by `blr` with the caller's lr pushed at [sp] and lr pointing two instructions before the
++// atomic it did not issue. Saves x0-x30, sp, q0-q31 and NZCV, so every register the JIT holds,
++// static or dynamic, survives the C call; the saved x0-x31 are the GPR array the unaligned-access
++// helpers decode the atomic's registers against, and the atomic's result is written back into it.
++void Dispatcher::EmitSplitAtomicHandler() {
++  SplitAtomicHandlerAddress = GetCursorAddress<uint64_t>();
++
++  // NZCV and lr first, then x0-x31, then q0-q31: every offset in range of its stp/ldp.
++  constexpr uint32_t MiscOffset = 0;
++  constexpr uint32_t GPROffset = 16;
++  constexpr uint32_t FPROffset = GPROffset + 32 * 8;
++  constexpr uint32_t FrameSize = FPROffset + 32 * 16;
++  static_assert(FrameSize % 16 == 0 && FPROffset % 16 == 0);
++
++  ARMEmitter::ForwardLabel l_Handler;
++
++  sub(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::rsp, ARMEmitter::Reg::rsp, FrameSize);
++  for (uint32_t i = 0; i < 30; i += 2) {
++    stp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::XRegister(i), ARMEmitter::XRegister(i + 1), ARMEmitter::Reg::rsp, GPROffset + i * 8);
++  }
++  // x30 is the caller's, pushed before its blr; slot 31 holds the caller's sp.
++  ldr(ARMEmitter::XReg::x0, ARMEmitter::Reg::rsp, FrameSize);
++  add(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r1, ARMEmitter::Reg::rsp, FrameSize + 16);
++  stp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::XReg::x0, ARMEmitter::XReg::x1, ARMEmitter::Reg::rsp, GPROffset + 30 * 8);
++  for (uint32_t i = 0; i < 32; i += 2) {
++    stp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::QRegister(i), ARMEmitter::QRegister(i + 1), ARMEmitter::Reg::rsp, FPROffset + i * 16);
++  }
++  mrs(ARMEmitter::XReg::x0, ARMEmitter::SystemRegister::NZCV);
++  stp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::XReg::x0, ARMEmitter::XReg::lr, ARMEmitter::Reg::rsp, MiscOffset);
++
++  // HandleSplitAtomicFromJIT(GPRs, the atomic's pc, Frame)
++  add(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r0, ARMEmitter::Reg::rsp, GPROffset);
++  add(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r1, ARMEmitter::Reg::r30, 8);
++  mov(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::r2, STATE);
++  ldr(ARMEmitter::XReg::x3, &l_Handler);
++  if (!CTX->Config.DisableVixlIndirectCalls) [[unlikely]] {
++    GenerateIndirectRuntimeCall<void, uint64_t, uint64_t, uint64_t>(ARMEmitter::Reg::r3);
++  } else {
++    blr(ARMEmitter::Reg::r3);
++  }
++
++  ldp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::XReg::x0, ARMEmitter::XReg::lr, ARMEmitter::Reg::rsp, MiscOffset);
++  msr(ARMEmitter::SystemRegister::NZCV, ARMEmitter::XReg::x0);
++  for (uint32_t i = 0; i < 32; i += 2) {
++    ldp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::QRegister(i), ARMEmitter::QRegister(i + 1), ARMEmitter::Reg::rsp, FPROffset + i * 16);
++  }
++  // The atomic's result may be x30: hand it back through the caller's slot.
++  ldr(ARMEmitter::XReg::x0, ARMEmitter::Reg::rsp, GPROffset + 30 * 8);
++  str(ARMEmitter::XReg::x0, ARMEmitter::Reg::rsp, FrameSize);
++  for (uint32_t i = 0; i < 30; i += 2) {
++    ldp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::XRegister(i), ARMEmitter::XRegister(i + 1), ARMEmitter::Reg::rsp, GPROffset + i * 8);
++  }
++  add(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::rsp, ARMEmitter::Reg::rsp, FrameSize);
++  ret();
++
++  Align(8);
++  (void)Bind(&l_Handler);
++  dc64(reinterpret_cast<uint64_t>(&FEXCore::ArchHelpers::Arm64::HandleSplitAtomicFromJIT));
++}
++#endif
++
+ void Dispatcher::EmitI32ToExtF80() {
+   ARMEmitter::ForwardLabel ZeroCase;
+   ARMEmitter::ForwardLabel Done;
+@@ -3127,6 +3206,7 @@ void Dispatcher::InitThreadPointers(FEXCore::Core::InternalThreadState* Thread)
+     Ptrs.F64FYL2XP1Handler = F64FYL2XP1HandlerAddress;
+     Ptrs.F64FPREMHandler = F64FPREMHandlerAddress;
+     Ptrs.F64FPREM1Handler = F64FPREM1HandlerAddress;
++    Ptrs.SplitAtomicHandler = SplitAtomicHandlerAddress;
+ 
+     // Fill in the fallback handlers
+     InterpreterOps::FillFallbackIndexPointers(Ptrs.FallbackHandlerPointers, &ABIPointers[0]);
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
+index 6f460fc424bb32b8e6395be4cbd475a3f25fad82..96e2c091e8abdd9d9bcc9a525fb6acc9619ef226 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
+@@ -110,6 +110,9 @@ private:
+   uint64_t F64FPREMHandlerAddress {};
+   uint64_t F64FPREM1HandlerAddress {};
+ 
++  uint64_t SplitAtomicHandlerAddress {};
++  void EmitSplitAtomicHandler();
++
+   void EmitDispatcher();
+   uint64_t GenerateABICall(FallbackABI ABI);
+ 
+diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+index 97946abd38e5fed5280bf6786a9e277070e55667..5d7c3fb8263f6f41dcabc77a2c9e63e3a75ef9a4 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -10,6 +10,7 @@ $end_info$
+ #include "Interface/Core/Frontend.h"
+ #include "Interface/Core/OpcodeDispatcher.h"
+ #include "Interface/Core/X86Tables/X86Tables.h"
++#include "Interface/Core/IosMultiblock.h"
+ #include "Interface/Core/LookupCache.h"
+ 
+ #include <array>
+@@ -1170,10 +1171,10 @@ void Decoder::BranchTargetInMultiblockRange() {
+   const auto InstEnd = DecodeInst->PC + DecodeInst->InstSize;
+ 
+   if (DecodeInst->TableInfo->Flags & FEXCore::X86Tables::InstFlags::FLAGS_CALL) {
+-    if (ExecutableRangeWritable && CTX->AreMonoHacksActive()) {
++    if (!DecodesPastCall(ExecutableRangeWritable, CTX->AreMonoHacksActive())) {
+       // Mono generated code often contains noreturn calls with garbage following them, and calls are always backpatched
+       // after CIL compilation leading to n recompiles for a multiblock with n calls. Choose to minimize stutters over
+-      // raw performance and disable tracking past calls for mono generated code.
++      // raw performance and disable tracking past calls for mono generated code (on iOS, all writable code: IosMultiblock.h).
+       return;
+     }
+ 
+diff --git a/FEXCore/Source/Interface/Core/IosMultiblock.h b/FEXCore/Source/Interface/Core/IosMultiblock.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c0ce5c1cca494a5668507161eea929bb70452a0e
+--- /dev/null
++++ b/FEXCore/Source/Interface/Core/IosMultiblock.h
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++
++#include <cstdlib>
++
++namespace FEXCore::Frontend {
++
++// Playport (PLA-873): whether the multiblock decoder goes on past a CALL, decoding the bytes after
++// it as the return site. Mono ends a method with its exception throws, each a call to a throw
++// helper that never returns, and writes the next method right after it: a memcpy, then every call
++// patched in place. Past that last call the decoder translates the next method, possibly between
++// its memcpy and its patches. A patch that lands before the compile traps the page (another
++// thread's compile; the trap comes after decoding) leaves that translation in place, and the
++// thread runs an unpatched `call 0` placeholder: Borderlands 2's launcher called 0xfeec7cc0 from
++// Wine Mono's code. Upstream stops only once Mono is detected by its DLL's name, which on iOS a
++// WoW64 module never has, and Wine Mono's detection is opt-in. On iOS no writable executable range
++// (a JIT's code) is decoded past a call; an image's code still is.
++inline bool DecodesPastCall(bool RangeWritable, bool MonoHacksActive) {
++#ifdef FEX_IOS_HOST
++  // Madeira off switch: MADEIRA_FEX_DECODE_PAST_CALL=1 restores the old behaviour (decode past calls).
++  static const bool Old = [] { const char* V = getenv("MADEIRA_FEX_DECODE_PAST_CALL"); return V && V[0] == '1'; }();
++  if (Old) {
++    return !(RangeWritable && MonoHacksActive);
++  }
++  return !RangeWritable;
++#else
++  return !(RangeWritable && MonoHacksActive);
++#endif
++}
++
++} // namespace FEXCore::Frontend
+diff --git a/FEXCore/Source/Interface/Core/JIT/AtomicOps.cpp b/FEXCore/Source/Interface/Core/JIT/AtomicOps.cpp
+index fc15962d3b8d84fbbfeaf22c504c48b14b2e6191..44f59d9cc95c78737bc360918a9132741140cad6 100644
+--- a/FEXCore/Source/Interface/Core/JIT/AtomicOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/AtomicOps.cpp
+@@ -112,10 +112,10 @@ DEF_OP(CAS) {
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+     if (Expected == Dst && Dst != MemSrc && Dst != Desired) {
+-      casal(SubEmitSize, Dst, Desired, MemSrc);
++      EmitSplitAwareAtomic(MemSrc, IR::OpSizeToSize(IROp->Size), [&] { casal(SubEmitSize, Dst, Desired, MemSrc); });
+     } else {
+       mov(EmitSize, TMP2, Expected);
+-      casal(SubEmitSize, TMP2, Desired, MemSrc);
++      EmitSplitAwareAtomic(MemSrc, IR::OpSizeToSize(IROp->Size), [&] { casal(SubEmitSize, TMP2, Desired, MemSrc); });
+       mov(EmitSize, Dst, TMP2.R());
+     }
+   } else {
+@@ -164,7 +164,7 @@ DEF_OP(AtomicSwap) {
+                                                           ARMEmitter::SubRegSize::i8Bit;
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+-    ldswpal(SubEmitSize, Src, GetReg(Node), MemSrc);
++    EmitSplitAwareAtomic(MemSrc, IR::OpSizeToSize(OpSize), [&] { ldswpal(SubEmitSize, Src, GetReg(Node), MemSrc); });
+   } else {
+     ARMEmitter::BackwardLabel LoopTop;
+     (void)Bind(&LoopTop);
+@@ -184,7 +184,7 @@ DEF_OP(AtomicFetchAdd) {
+   auto Src = GetReg(Op->Value);
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+-    ldaddal(SubEmitSize, Src, GetReg(Node), MemSrc);
++    EmitSplitAwareAtomic(MemSrc, IR::OpSizeToSize(IROp->Size), [&] { ldaddal(SubEmitSize, Src, GetReg(Node), MemSrc); });
+   } else {
+     ARMEmitter::BackwardLabel LoopTop;
+     (void)Bind(&LoopTop);
+@@ -206,7 +206,7 @@ DEF_OP(AtomicFetchSub) {
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+     neg(EmitSize, TMP2, Src);
+-    ldaddal(SubEmitSize, TMP2, GetReg(Node), MemSrc);
++    EmitSplitAwareAtomic(MemSrc, IR::OpSizeToSize(IROp->Size), [&] { ldaddal(SubEmitSize, TMP2, GetReg(Node), MemSrc); });
+   } else {
+     ARMEmitter::BackwardLabel LoopTop;
+     (void)Bind(&LoopTop);
+@@ -228,7 +228,7 @@ DEF_OP(AtomicFetchAnd) {
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+     mvn(EmitSize, TMP2, Src);
+-    ldclral(SubEmitSize, TMP2, GetReg(Node), MemSrc);
++    EmitSplitAwareAtomic(MemSrc, IR::OpSizeToSize(IROp->Size), [&] { ldclral(SubEmitSize, TMP2, GetReg(Node), MemSrc); });
+   } else {
+     ARMEmitter::BackwardLabel LoopTop;
+     (void)Bind(&LoopTop);
+@@ -249,7 +249,7 @@ DEF_OP(AtomicFetchCLR) {
+   auto Src = GetReg(Op->Value);
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+-    ldclral(SubEmitSize, Src, GetReg(Node), MemSrc);
++    EmitSplitAwareAtomic(MemSrc, IR::OpSizeToSize(IROp->Size), [&] { ldclral(SubEmitSize, Src, GetReg(Node), MemSrc); });
+   } else {
+     ARMEmitter::BackwardLabel LoopTop;
+     (void)Bind(&LoopTop);
+@@ -270,7 +270,7 @@ DEF_OP(AtomicFetchOr) {
+   auto Src = GetReg(Op->Value);
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+-    ldsetal(SubEmitSize, Src, GetReg(Node), MemSrc);
++    EmitSplitAwareAtomic(MemSrc, IR::OpSizeToSize(IROp->Size), [&] { ldsetal(SubEmitSize, Src, GetReg(Node), MemSrc); });
+   } else {
+     ARMEmitter::BackwardLabel LoopTop;
+     (void)Bind(&LoopTop);
+@@ -291,7 +291,7 @@ DEF_OP(AtomicFetchXor) {
+   auto Src = GetReg(Op->Value);
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+-    ldeoral(SubEmitSize, Src, GetReg(Node), MemSrc);
++    EmitSplitAwareAtomic(MemSrc, IR::OpSizeToSize(IROp->Size), [&] { ldeoral(SubEmitSize, Src, GetReg(Node), MemSrc); });
+   } else {
+     ARMEmitter::BackwardLabel LoopTop;
+     (void)Bind(&LoopTop);
+@@ -317,7 +317,7 @@ DEF_OP(AtomicFetchNeg) {
+     (void)Bind(&LoopTop);
+     mov(EmitSize, TMP4, TMP2);
+     neg(EmitSize, TMP3, TMP2);
+-    casal(SubEmitSize, TMP2, TMP3, MemSrc);
++    EmitSplitAwareAtomic(MemSrc, IR::OpSizeToSize(IROp->Size), [&] { casal(SubEmitSize, TMP2, TMP3, MemSrc); });
+     sub(EmitSize, TMP3, TMP2, TMP4);
+     (void)cbnz(EmitSize, TMP3, &LoopTop);
+     mov(EmitSize, GetReg(Node), TMP2.R());
+diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+index da5669c6cedb7b7922bc2f0a46e7cf82eb4fb2fa..633668ab44513934e2ce1bbd167460ac31b988ef 100644
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -377,7 +377,15 @@ DEF_OP(ExitFunction) {
+ 
+       // Note: sub+cbnz used over cmp+br to preserve flags.
+       sub(TMP1, TMP1, RipReg.X());
+-      (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &SkipFullLookup);
++      if (IosL1NullGuardEnabled()) {
++        // MADEIRA [l1-null-guard]: an entry whose host code is 0 is empty and must not be taken (RIP 0).
++        ARMEmitter::ForwardLabel L1NullMiss;
++        (void)cbnz(ARMEmitter::Size::i64Bit, TMP1, &L1NullMiss);
++        (void)cbnz(ARMEmitter::Size::i64Bit, TMP2, &SkipFullLookup);
++        (void)Bind(&L1NullMiss);
++      } else {
++        (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &SkipFullLookup);
++      }
+     } else {
+       /* MADEIRA (125hz, ml920): set-associative probe (LookupCache::L1_WAYS). The set pointer is kept
+        * in TMP3, which is emitter scratch and dead at a block exit. A way-0 hit costs the same as the
+@@ -390,7 +398,16 @@ DEF_OP(ExitFunction) {
+       for (size_t Way = 0; Way < LookupCache::L1_WAYS; ++Way) {
+         ldp<ARMEmitter::IndexType::OFFSET>(TMP2, TMP1, TMP3, Way * sizeof(LookupCache::LookupCacheEntry));
+         sub(TMP1, TMP1, RipReg.X());
+-        (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &SkipFullLookup);
++        if (IosL1NullGuardEnabled()) {
++          // MADEIRA [l1-null-guard]: an entry whose host code is 0 is empty and must not be taken (RIP 0).
++          // TMP2 is only read again on a hit (SkipFullLookup) or overwritten below, so a miss here is harmless.
++          ARMEmitter::ForwardLabel L1NullMiss;
++          (void)cbnz(ARMEmitter::Size::i64Bit, TMP1, &L1NullMiss);
++          (void)cbnz(ARMEmitter::Size::i64Bit, TMP2, &SkipFullLookup);
++          (void)Bind(&L1NullMiss);
++        } else {
++          (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &SkipFullLookup);
++        }
+       }
+     }
+     ldr(TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop));
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index b4ff7065ad5665daa41c6c3fa0f5f2c6057a4f4e..e3aa3f6fd295aef90a15aed7b580b67015d6033d 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -247,6 +247,40 @@ private:
+     return ConvertSubRegSize8(Op);
+   }
+ 
++  // Emits one LSE atomic instruction (EmitAtomic) on the address in MemSrc, accessing SizeBytes.
++  // PLA-244: on an iOS host an atomic that crosses 16 bytes takes an alignment fault, and its
++  // round trip through the Mach and Windows exception paths costs tens of microseconds. Check
++  // the address first and complete a split one through the dispatcher's SplitAtomicHandler,
++  // under the same lock the fault path takes; neither path changes NZCV.
++  template<typename EmitAtomicFn>
++  void EmitSplitAwareAtomic(ARMEmitter::Register MemSrc, uint32_t SizeBytes, EmitAtomicFn&& EmitAtomic) {
++#ifdef FEX_IOS_HOST
++    // Madeira off switch: MADEIRA_FEX_SPLIT_ATOMIC=0 emits the plain atomic (the fault path completes split ones).
++    static const bool SplitAtomicOff = [] { const char* V = getenv("MADEIRA_FEX_SPLIT_ATOMIC"); return V && V[0] == '0'; }();
++    if (SizeBytes > 1 && !SplitAtomicOff) {
++      ARMEmitter::ForwardLabel Inside16;
++      ARMEmitter::ForwardLabel Done;
++      // (MemSrc & 15) + SizeBytes > 16 when (MemSrc & 15) - (17 - SizeBytes) is not negative.
++      and_(ARMEmitter::Size::i64Bit, TMP1, MemSrc.X(), 15);
++      sub(ARMEmitter::Size::i64Bit, TMP1, TMP1, 17 - SizeBytes);
++      (void)tbnz(TMP1, 63, &Inside16);
++      ldr(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.SplitAtomicHandler));
++      str<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::lr, ARMEmitter::Reg::rsp, -16);
++      blr(TMP1);
++      // SplitAtomicHandler finds the atomic at lr + 8.
++      ldr<ARMEmitter::IndexType::POST>(ARMEmitter::XReg::lr, ARMEmitter::Reg::rsp, 16);
++      (void)b(&Done);
++      (void)Bind(&Inside16);
++      [[maybe_unused]] const auto Before = GetCursorOffset();
++      EmitAtomic();
++      LOGMAN_THROW_A_FMT(GetCursorOffset() - Before == 4, "A split-aware atomic must be one instruction");
++      (void)Bind(&Done);
++      return;
++    }
++#endif
++    EmitAtomic();
++  }
++
+   [[nodiscard]]
+   static ARMEmitter::VectorRegSizePair ConvertSubRegSizePair16(const IR::IROp_Header* Op) {
+     return ARMEmitter::ToVectorSizePair(ConvertSubRegSize16(Op));
+diff --git a/FEXCore/Source/Interface/Core/LookupCache.h b/FEXCore/Source/Interface/Core/LookupCache.h
+index 13ea604d7dd80d755011597c8794ed35fbe73578..baccb61326d528a479176053864bc53c24e2dc06 100644
+--- a/FEXCore/Source/Interface/Core/LookupCache.h
++++ b/FEXCore/Source/Interface/Core/LookupCache.h
+@@ -20,6 +20,11 @@
+ #include <utility>
+ #include <mutex>
+ 
++namespace FEXCore::CPU {
++// MADEIRA [l1-null-guard]: defined in ArchHelpers/Arm64Emitter.cpp.
++bool IosL1NullGuardEnabled();
++} // namespace FEXCore::CPU
++
+ namespace FEXCore {
+ struct LookupCacheBaseLockToken {
+ protected:
+@@ -406,6 +411,16 @@ public:
+ #endif
+       for (size_t Way = 0; Way < L1_WAYS; ++Way) {
+         if (L1Set[Way].GuestCode == Address) {
++          // MADEIRA [l1-null-guard] (second review SHOULD 1): a cleared entry kept its old HostCode with
++          // GuestCode 0, so a jump to RIP 0 matched it (here in FindBlock and in the emitted probes) and ran
++          // the stale code of another address. Clear to a RIP no guest can reach instead. Off: as before.
++          // Re-review SHOULD: also drop HostCode, so even a jump to RIP ~0 can't reach the old code. Every L1
++          // reader rejects host 0 with the guard on, so the "concurrent lookups" note below no longer applies.
++          if (CPU::IosL1NullGuardEnabled()) {
++            L1Set[Way].GuestCode = ~uintptr_t {0};
++            L1Set[Way].HostCode = 0;
++            continue;
++          }
+           L1Set[Way].GuestCode = 0;
+           // Leave HostCode as is, so that concurrent lookups won't read a null pointer
+           // This is a soft guarantee for cross thread invalidation, as atomics are not used
+diff --git a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+index 4e58b30467f758d195b750f14fbd224506ff054d..90ba14c0b22a9e1b83590f667149d4e2ef90f8be 100644
+--- a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
++++ b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+@@ -2626,4 +2626,30 @@ static std::optional<int32_t> HandleUnalignedAccessImpl(FEXCore::Core::InternalT
+ }
+ 
+ 
++#ifdef FEX_IOS_HOST
++void HandleSplitAtomicFromJIT(uint64_t* GPRs, uintptr_t ProgramCounter, FEXCore::Core::CpuStateFrame* Frame) {
++  const uint32_t Instr = *reinterpret_cast<const uint32_t*>(ProgramCounter);
++  auto CTX = static_cast<Context::ContextImpl*>(Frame->Thread->CTX);
++  uint32_t* StrictSplitLockMutex {CTX->Config.StrictInProcessSplitLocks ? &CTX->StrictSplitLockMutex : nullptr};
++
++  bool Handled = false;
++  if ((Instr & CASPAL_MASK) == CASPAL_INST) {
++    Handled = HandleCASPAL(Instr, GPRs, StrictSplitLockMutex);
++  } else if ((Instr & CASAL_MASK) == CASAL_INST) {
++    Handled = HandleCASAL(GPRs, Instr, StrictSplitLockMutex);
++  } else if ((Instr & ATOMIC_MEM_MASK) == ATOMIC_MEM_INST) {
++    Handled = HandleAtomicMemOp(Instr, GPRs, StrictSplitLockMutex);
++  }
++
++  /* PLA-244: counted; the first 8 and every 65536th are logged, with the count. */
++  static uint64_t SplitLocks;
++  const uint64_t N = __atomic_add_fetch(&SplitLocks, 1, __ATOMIC_RELAXED);
++  if (!Handled) {
++    LogMan::Msg::EFmt("Unhandled JIT split lock: PC: 0x{:x} Instruction: 0x{:08x}", ProgramCounter, Instr);
++  } else if (N <= 8 || (N % 65536) == 0) {
++    LogMan::Msg::DFmt("JIT split lock #{} (the first 8 and every 65536th are logged): pc: {:X}", N, ProgramCounter);
++  }
++}
++#endif
++
+ } // namespace FEXCore::ArchHelpers::Arm64
+diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
+index d59bd01381937084c56307ca0c094103a375d942..10cc9fc74e67f3e3c2ee8ff8aa5c0240818ba77a 100644
+--- a/FEXCore/include/FEXCore/Core/CoreState.h
++++ b/FEXCore/include/FEXCore/Core/CoreState.h
+@@ -428,6 +428,8 @@ struct JITPointers {
+   uint64_t F64FYL2XP1Handler {};
+   uint64_t F64FPREMHandler {};
+   uint64_t F64FPREM1Handler {};
++  // PLA-244: completes a split atomic for the JIT; see HandleSplitAtomicFromJIT.
++  uint64_t SplitAtomicHandler {};
+   /**  @} */
+ 
+   // Copy of process-wide named vector constants data.
+diff --git a/FEXCore/include/FEXCore/Utils/ArchHelpers/Arm64.h b/FEXCore/include/FEXCore/Utils/ArchHelpers/Arm64.h
+index 93141425a81a15e0ba5736ed7f3fd1680a2a24cc..e1f019c03e0854f15e4582d0b9779351c0dccdd8 100644
+--- a/FEXCore/include/FEXCore/Utils/ArchHelpers/Arm64.h
++++ b/FEXCore/include/FEXCore/Utils/ArchHelpers/Arm64.h
+@@ -8,6 +8,7 @@
+ 
+ namespace FEXCore::Core {
+ struct InternalThreadState;
++struct CpuStateFrame;
+ }
+ 
+ namespace FEXCore::ArchHelpers::Arm64 {
+@@ -34,4 +35,20 @@ enum class UnalignedHandlerType {
+ [[nodiscard]]
+ FEX_DEFAULT_VISIBILITY std::optional<int32_t> HandleUnalignedAccess(
+   FEXCore::Core::InternalThreadState* Thread, UnalignedHandlerType HandleType, uintptr_t ProgramCounter, uint64_t* GPRs, bool IsJIT = true);
++
++#ifdef FEX_IOS_HOST
++/**
++ * @brief Completes a guest split lock that the JIT found before issuing it (PLA-244).
++ *
++ * On an iOS host an atomic that crosses 16 bytes raises an alignment fault whose round trip through
++ * the Mach and Windows exception paths costs tens of microseconds. The JIT checks the address of each
++ * atomic first and, for a split one, calls this through the dispatcher's SplitAtomicHandler stub
++ * instead of issuing it. The access is the same CASAL, CASPAL or atomic memory op the fault would
++ * have reported, completed by the same helpers under the same StrictSplitLockMutex.
++ *
++ * @param GPRs The host registers x0-x30 and sp at the atomic; its result register is written here.
++ * @param ProgramCounter The atomic instruction, which is not executed.
++ */
++void HandleSplitAtomicFromJIT(uint64_t* GPRs, uintptr_t ProgramCounter, FEXCore::Core::CpuStateFrame* Frame);
++#endif
+ } // namespace FEXCore::ArchHelpers::Arm64
+diff --git a/LICENSE-MADEIRA.md b/LICENSE-MADEIRA.md
+index ea2aee6bf324131bb1db9bae59dc9a2f1183f4c1..40b52d19144eb46a17cf4911c29e5bbb8add8206 100644
+--- a/LICENSE-MADEIRA.md
++++ b/LICENSE-MADEIRA.md
+@@ -63,6 +63,33 @@ This permission does not extend to those libraries, which remain subject to
+ Apple's own licence terms. You may remove this additional permission from
+ copies you convey, as GPL-3.0 section 7 allows.
+ 
++## Code under AGPL-3.0 (from MetalSharp)
++
++Some Madeira changes in this repository are ported from **MetalSharp**
++(FEX patches `fex/0025`, `fex/0026` and `fex/0031`) and **MetalSharp-Wine**,
++written by **BOR1NG (Avery Felts, <https://github.com/aaf2tbz>)** and licensed
++**AGPL-3.0**. Thank you, BOR1NG. That code stays under AGPL-3.0, not under
++GPL-3.0-or-later with the Converter Exception above. GPL-3.0 section 13 and
++AGPL-3.0 section 13 let it be combined with the GPL code here, and every build
++that contains it must offer its complete corresponding source; Madeira
++publishes that source for each release at <https://github.com/camhoc/Madeira>.
++The licence text is in the Madeira repository at `LICENSES/AGPL-3.0.txt`.
++
++The parts that carry this code (each is marked in the source with a
++"MetalSharp ... AGPL-3.0" comment):
++
++| Feature (off switch) | Files | From |
++|---|---|---|
++| Section views (`MADEIRA_EC_SECTION_VIEWS = 0`) | `FEXCore/Source/Interface/Core/Core.cpp`, `Source/Windows/ARM64EC/Module.cpp`, `Source/Windows/Common/InvalidationTracker.cpp`, `Source/Windows/Common/InvalidationTracker.h` | MetalSharp `fex/0025`, `fex/0026`, MetalSharp-Wine |
++| Intel flag behaviour (`MADEIRA_FEX_INTEL_FLAGS = 1` turns it on; off by default) | `FEXCore/Source/Interface/Core/JIT/ALUOps.cpp`, `FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp`, `FEXCore/Source/Interface/Core/OpcodeDispatcher.h`, `FEXCore/Source/Interface/Core/OpcodeDispatcher/Flags.cpp` | MetalSharp `fex/0031` |
++
++In the Madeira build these come from `build/fex-patches/0005-windows-ios-section-views.patch`
++and `build/fex-patches/0010-fexcore-intel-flags.patch`. The Wine side of the same
++work (`wine/dlls/ntdll/signal_arm64ec.c`) is listed in Madeira's
++THIRD-PARTY-NOTICES.md. Removing these features (or rewriting them from
++scratch) removes the AGPL-3.0 code; until then, a build that carries them must
++meet AGPL-3.0's terms.
++
+ ## Third-party contributions
+ 
+ Contributed under `CONTRIBUTING.md` (GPL-3.0-or-later with the Madeira
+diff --git a/Source/Windows/ARM64EC/IosJitAlias.cpp b/Source/Windows/ARM64EC/IosJitAlias.cpp
+index 4eaf915891ed25d823385b10d9e28428eaa0f634..58064392edf327149d5434a7088b0a6f2cf4ec71 100644
+--- a/Source/Windows/ARM64EC/IosJitAlias.cpp
++++ b/Source/Windows/ARM64EC/IosJitAlias.cpp
+@@ -239,6 +239,9 @@ uint64_t IosMonoResolveRW(uint64_t GuestAddr, uint64_t Size) {
+     const uint64_t Base = B->aliases[i].guest_rx;
+     const uint64_t Sz = B->aliases[i].size;
+     const uint64_t RW = B->aliases[i].host_rw;
++    // ml-erE014: an acquire load of G2 does not keep the three loads above before it; without this fence
++    // a record torn by a concurrent update could pass G1 == G2. Seqlock reader fence (Linux smp_rmb).
++    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+     const uint32_t G2 = __atomic_load_n(&B->aliases[i].generation, __ATOMIC_ACQUIRE);
+     if (G1 != G2) {
+       continue;  // changed under us
+@@ -262,6 +265,11 @@ void ios_fex_mono_arm(uint64_t Base, uint64_t End) {
+   ios_fex_mono_report_armed(Base, End);
+ }
+ 
++/* ml-erE011: 1 = ios_fex_mono_take_pending reads the TEB from the TSD slot; 0 = the old
++ * NtCurrentTeb() (x18) read. Set from env.MADEIRA_EC_MONO_TEB_TSD in Module.cpp ProcessInit. */
++volatile int IosMonoTebTsd = 1;  // C linkage (this extern "C" block): Module.cpp sets it
++extern uint32_t IosTebTsdOffset; // defined in FEXCore Arm64Emitter.cpp
++
+ /* Take this context's pending event, if any. One-shot: the slot moves to state 2
+  * and never fires again for this process, so a mis-detection cannot loop.
+  *
+@@ -272,7 +280,21 @@ int ios_fex_mono_take_pending(uint64_t* BlockBegin, uint64_t* HostPC, uint64_t*
+   if (!B) {
+     return 0;
+   }
+-  const uint64_t Context = reinterpret_cast<uint64_t>(NtCurrentTeb()->ProcessEnvironmentBlock);
++  /* ml-erE011: the TEB from the TSD slot (TPIDRRO_EL0 + IosTebTsdOffset, as IosMainImageBase below
++   * and Module.cpp IOSLoadTEB do), not NtCurrentTeb(): that reads x18, which iOS clobbers, and this
++   * runs from CompileBlock (WOW64/IosMonoBridge.cpp made the same change). An empty slot falls back
++   * to NtCurrentTeb(), as IOSLoadTEB does. */
++  const _TEB* Teb = nullptr;
++  if (IosMonoTebTsd && IosTebTsdOffset) {
++    uintptr_t Tpidrro;
++    __asm__ volatile("mrs %0, TPIDRRO_EL0" : "=r"(Tpidrro));
++    Tpidrro &= ~uintptr_t(7);
++    Teb = *reinterpret_cast<const _TEB* const*>(Tpidrro + IosTebTsdOffset);
++  }
++  if (!Teb) {
++    Teb = NtCurrentTeb();
++  }
++  const uint64_t Context = reinterpret_cast<uint64_t>(Teb->ProcessEnvironmentBlock);
+   if (!Context) {
+     return 0;
+   }
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index cdbdf3183a2fdc508957851ea200b9d1db734960..0534d5b9bc3f2d2c25a5d96d82b9424d6384155f 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -74,6 +74,7 @@ extern "C" int ios_va_log_len;
+ 
+ extern "C" uint32_t FEX_MadeiraSectionViews; // madeira [section-views], Core.cpp
+ extern "C" uint32_t FEX_MadeiraJitInvalCheck; // madeira [jit-inval], Core.cpp
++extern "C" uint32_t FEX_MadeiraSmcBlock; // madeira [smc-block], Core.cpp
+ #ifdef FEX_IOS_HOST
+ /* iOS JIT-pool alias resolution. Implemented in IosJitAlias.cpp (separate
+  * TU because ARM64EC class-method access to the static table directly from
+@@ -126,6 +127,7 @@ extern "C" volatile int IosFfsBypassEnable;
+  * as IosFfsBypassEnable above. */
+ extern "C" volatile int IosEcPoolFastOut;
+ extern "C" volatile int IosAliasCap;  // fo4-alias-table-1024
++extern "C" volatile int IosMonoTebTsd; // ml-erE011, IosJitAlias.cpp
+ 
+ /* Raw TSD byte offset (from TPIDRRO_EL0 & ~7) of the slot holding the TEB.
+  * Discovered and published by wine's ntdll-unix; imported in ProcessInit.
+@@ -628,14 +630,14 @@ struct alignas(16) KiUserExceptionDispatcherStackLayout {
+ uint32_t IosSigbusDiag = 1; /* uint32_t, not bool: see IosFfsPeekFixup */
+ static std::atomic<uint32_t> IosSigbusDiagCount[2] {0, 0}; /* [0] = the SIGBUS path, [1] = the SMC path (declines there are routine) */
+ 
+-static void IosLogDeclinedUnaligned(const ARM64_NT_CONTEXT& Context, bool IsJIT, bool FromSmc) {
++static void IosLogDeclinedUnaligned(const ARM64_NT_CONTEXT& Context, bool IsJIT, bool FromSmc, uint64_t FaultAddress) {
+   const uint32_t N = IosSigbusDiagCount[FromSmc ? 1 : 0].fetch_add(1, std::memory_order_relaxed) + 1;
+   if (!(N <= 32 || (N % 1000) == 0)) {
+     return;
+   }
+   const uint64_t Pc = Context.Pc;
+   if (!IsJIT) {
+-    LogMan::Msg::EFmt("[sigbus-diag] rev=sigbus-diag-1 {} #{} declined pc={:X}: not in a code buffer, instruction not read", FromSmc ? "smc" : "sigbus", N, Pc);
++    LogMan::Msg::EFmt("[sigbus-diag] rev=sigbus-diag-1 {} #{} declined pc={:X} fault={:X}: not in a code buffer, instruction not read", FromSmc ? "smc" : "sigbus", N, Pc, FaultAddress);
+     return;
+   }
+   const uint32_t* P = reinterpret_cast<const uint32_t*>(Pc);
+@@ -665,19 +667,25 @@ static void IosLogDeclinedUnaligned(const ARM64_NT_CONTEXT& Context, bool IsJIT,
+   const bool Q1 = NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(Ea), MemoryBasicInformation, &Mbi, sizeof(Mbi), nullptr) == 0;
+   const uint64_t Last = Ea + Span - 1;
+   const bool Second = (Last >> 12) != (Ea >> 12);
++  /* ml-erE389: the fault address itself (ExceptionInformation[1]; the SMC path's FaultAddress), and its page */
++  MEMORY_BASIC_INFORMATION Mbf {};
++  const bool Qf = FaultAddress && NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(FaultAddress), MemoryBasicInformation, &Mbf,
++                                                       sizeof(Mbf), nullptr) == 0;
+   const bool Q2 = Second && NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(Last), MemoryBasicInformation, &Mbi2, sizeof(Mbi2), nullptr) == 0;
+   LogMan::Msg::EFmt("[sigbus-diag] rev=sigbus-diag-1 {} #{} declined pc={:X} insn={:08X} prev={:08X}{} next={:08X}{} kind={} Rn={}{} base={:X} "
+                     "ea={:X}{} size={} align16={} crosses64={} crosses16K={} page1[{}]=state {:X} prot {:X} type {:X} base {:X} "
+-                    "page2[{}]=state {:X} prot {:X} type {:X}",
++                    "page2[{}]=state {:X} prot {:X} type {:X} fault={:X}{} fault-page[{}]=state {:X} prot {:X} type {:X}",
+                     FromSmc ? "smc" : "sigbus", N, Pc, Insn, Prev, HavePrev ? "" : "(n/a)", Next, HaveNext ? "" : "(n/a)", Kind, Rn == 31 ? "sp" : "x", Rn == 31 ? 0u : Rn,
+                     Base, Ea, Pair ? "" : "(=base, not decoded)", Size, Ea & 15, Size && ((Ea & 63) + Size > 64), Size && ((Ea & 0x3fff) + Size > 0x4000),
+                     Q1 ? "ok" : "query failed", Q1 ? Mbi.State : 0, Q1 ? Mbi.Protect : 0, Q1 ? Mbi.Type : 0,
+                     Q1 ? reinterpret_cast<uint64_t>(Mbi.AllocationBase) : 0, Second ? (Q2 ? "ok" : "query failed") : "same page",
+-                    Q2 ? Mbi2.State : 0, Q2 ? Mbi2.Protect : 0, Q2 ? Mbi2.Type : 0);
++                    Q2 ? Mbi2.State : 0, Q2 ? Mbi2.Protect : 0, Q2 ? Mbi2.Type : 0, FaultAddress, FaultAddress ? "" : "(not given)",
++                    Qf ? "ok" : (FaultAddress ? "query failed" : "n/a"), Qf ? Mbf.State : 0, Qf ? Mbf.Protect : 0, Qf ? Mbf.Type : 0);
+ }
+ #endif
+ 
+-static bool HandleUnalignedAccess(const ThreadCPUArea CPUArea, ARM64_NT_CONTEXT& Context, bool IsJIT, bool FromSmc = false) {
++static bool HandleUnalignedAccess(const ThreadCPUArea CPUArea, ARM64_NT_CONTEXT& Context, bool IsJIT, bool FromSmc = false,
++                                  uint64_t FaultAddress = 0) {
+   auto Thread = CPUArea.ThreadState();
+   FEXCORE_PROFILE_INSTANT_INCREMENT(Thread, AccumulatedSIGBUSCount, 1);
+   const auto Result =
+@@ -685,7 +693,7 @@ static bool HandleUnalignedAccess(const ThreadCPUArea CPUArea, ARM64_NT_CONTEXT&
+   Context.Pc += Result.value_or(0);
+ #ifdef FEX_IOS_HOST
+   if (!Result.has_value() && IosSigbusDiag) {
+-    IosLogDeclinedUnaligned(Context, IsJIT, FromSmc);   /* Pc is unchanged when the handler declines */
++    IosLogDeclinedUnaligned(Context, IsJIT, FromSmc, FaultAddress);   /* Pc is unchanged when the handler declines */
+   }
+ #endif
+   return Result.has_value();
+@@ -1617,6 +1625,48 @@ int64_t WriteOffset = 0;
+ } // namespace FEXCore::DualMap
+ #endif
+ 
++#ifdef FEX_IOS_HOST
++/* madeira [smc-simd-decline] rev=ml-erE389 (env MADEIRA_FEX_SMC_SIMD_DECLINE = 0 turns it off).
++ * On the iOS SMC path (ml657 below) every store that the fast path above does not know goes to FEXCore's
++ * HandleUnalignedAccess. For plain FP/SIMD stores (STR Q/D/S/H/B with an unsigned offset, STUR Q, and the
++ * pre/post-index SIMD forms) no handler family in Arm64.cpp can match: LDSTREGISTER_MASK/STR_INST need bits
++ * 24 = 0 and 11:10 = 10, LDSTUNSCALED_MASK/STUR_INST need 24 = 0, 11:10 = 00 and opc<1> = 0, LDSTP_MASK needs
++ * 29:27 = 101. So it always declines (Pc unchanged) and prints "Unhandled JIT SIGBUS: PC .. Instruction .."
++ * for a write the SMC code has already handled. tModLoader run 5 (Nov 28): 893 such lines on 0x3d800001
++ * (STR Q1,[X0]) and 0x3c9c00c1 (STUR Q1,[X6,#-64]) next to 8,277,000 handled SMC writes, read as bus errors.
++ * Decide these encodings here with the same result (claimed, Pc unchanged) and log them as what they are, with
++ * the fault address and its page state. A STUR B/H/S/D (opc<1> = 0) is left alone: STUR_INST ignores bit 26, so
++ * FEXCore can match it and may return -4 after a DMB. */
++static bool IosSmcSimdDecline = true;
++static std::atomic<uint64_t> IosSmcSimdDeclineCount {0};
++
++static bool IosSmcSimdStoreDecline(const ARM64_NT_CONTEXT& Context, uint64_t FaultAddress) {
++  if (!IosSmcSimdDecline) {
++    return false;
++  }
++  const auto* Pc = reinterpret_cast<const uint32_t*>(Context.Pc);
++  const uint32_t Instr = __atomic_load_n(&Pc[0], __ATOMIC_ACQUIRE);
++  const bool StrUimm = (Instr & 0x3F40'0000) == 0x3D00'0000;    // STR (SIMD&FP, unsigned offset), any width
++  const bool SturQ = (Instr & 0x3FE0'0C00) == 0x3C80'0000;      // STUR Qt, [Xn, #imm9]
++  const bool PrePost = (Instr & 0x3F60'0400) == 0x3C00'0400;    // STR (SIMD&FP, pre/post-index), any width
++  if (!StrUimm && !SturQ && !PrePost) {
++    return false;
++  }
++  const uint64_t N = IosSmcSimdDeclineCount.fetch_add(1, std::memory_order_relaxed) + 1;
++  if (N <= 16 || (N % 100000) == 0) {
++    MEMORY_BASIC_INFORMATION Mbi {};
++    const bool Q = NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(FaultAddress), MemoryBasicInformation, &Mbi,
++                                        sizeof(Mbi), nullptr) == 0;
++    LogMan::Msg::EFmt("[smc-simd] rev=ml-erE389 #{} SIMD store to a code-tracked page, SMC handled, retried as before "
++                      "(not a bus error) pc={:X} insn={:08X} form={} fault={:X} page[{}] state {:X} prot {:X} type {:X} base {:X}",
++                      N, Context.Pc, Instr, StrUimm ? "str-uimm" : SturQ ? "stur-q" : "pre/post", FaultAddress,
++                      Q ? "ok" : "query failed", Q ? Mbi.State : 0, Q ? Mbi.Protect : 0, Q ? Mbi.Type : 0,
++                      Q ? reinterpret_cast<uint64_t>(Mbi.AllocationBase) : 0);
++  }
++  return true;
++}
++#endif
++
+ #ifdef FEX_IOS_HOST
+ /* madeira-bcd: smc-store-fastpath v1. On the iOS SMC path (ml657 below) a
+  * plain store, or one FEX already backpatched to DMB + STR, used to enter
+@@ -1872,12 +1922,23 @@ NTSTATUS ProcessInit() {
+     const char* JitInval = getenv("MADEIRA_EC_JIT_INVAL"); // madeira [jit-inval]
+     FEX_MadeiraJitInvalCheck = (JitInval && JitInval[0] == '0') ? 0 : 1;
+     LogMan::Msg::EFmt("[jit-inval] rev=jit-inval-2 xtajit64 {}", FEX_MadeiraJitInvalCheck ? "on" : "off (MADEIRA_EC_JIT_INVAL=0)");
++    const char* SmcBlock = getenv("MADEIRA_EC_SMC_BLOCK"); // madeira [smc-block], default OFF
++    FEX_MadeiraSmcBlock = (SmcBlock && SmcBlock[0] == '1') ? 1 : 0;
++    LogMan::Msg::EFmt("[smc-block] rev=smc-block-2 xtajit64 {}", FEX_MadeiraSmcBlock ? "on (MADEIRA_EC_SMC_BLOCK=1)" : "off");
+     LogMan::Msg::EFmt("[section-views] rev=section-views-1 xtajit64 {}", FEX_MadeiraSectionViews ? "on" : "off (MADEIRA_EC_SECTION_VIEWS=0)");
+     const char* X87Ctx = getenv("MADEIRA_EC_X87_CTX"); // madeira [x87-ctx]
+     if (X87Ctx && X87Ctx[0] == '0') {
+       IosX87Ctx = 0;
+     }
+     LogMan::Msg::EFmt("[x87-ctx] rev=x87-ctx-1 {}", IosX87Ctx ? "on" : "off (MADEIRA_EC_X87_CTX=0)");
++    /* ml-erE011: Mono bridge TEB read. "0" = old x18 read, "1" or unset = TSD slot. */
++    const char* MonoTeb = getenv("MADEIRA_EC_MONO_TEB_TSD");
++    if (MonoTeb && strcmp(MonoTeb, "0") == 0) {
++      IosMonoTebTsd = 0;
++    } else if (MonoTeb && strcmp(MonoTeb, "1") == 0) {
++      IosMonoTebTsd = 1;
++    }
++    LogMan::Msg::EFmt("[mono-teb] ml-erE011 xtajit64 {}", IosMonoTebTsd ? "tsd" : "x18 (MADEIRA_EC_MONO_TEB_TSD=0)");
+     LogMan::Msg::EFmt("[build-id] Module.S iOS paths present (stamp {}) -- alias xlate and sweep "
+                       "gate are compiled in; ExitToX64 FFS bypass {}; EC in-pool fast-out {}",
+                       IosEcAsmIosBuilt, IosFfsBypassEnable ? "ENABLED" : "disabled by MADEIRA_EC_FFS_BYPASS=0",
+@@ -2053,6 +2114,10 @@ NTSTATUS ProcessInit() {
+     const char* SmcFastOpt = getenv("MADEIRA_FEX_SMC_FASTPATH");
+     IosSmcFastPath = !(SmcFastOpt && strcmp(SmcFastOpt, "0") == 0);
+     LogMan::Msg::IFmt("FEX: smc-store-fastpath-v1 madeira-cmp enabled={}", IosSmcFastPath);
++    /* madeira [smc-simd-decline] ml-erE389: MADEIRA_FEX_SMC_SIMD_DECLINE=0 sends SIMD stores to HandleUnalignedAccess again. */
++    const char* SmcSimdOpt = getenv("MADEIRA_FEX_SMC_SIMD_DECLINE");
++    IosSmcSimdDecline = !(SmcSimdOpt && strcmp(SmcSimdOpt, "0") == 0);
++    LogMan::Msg::IFmt("FEX: smc-simd-decline rev=ml-erE389 enabled={}", IosSmcSimdDecline);
+     /* madeira [sigbus-diag] rev=sigbus-diag-1: MADEIRA_SIGBUS_DIAG=0 turns the declined-SIGBUS log off. */
+     const char* SigbusDiagOpt = getenv("MADEIRA_SIGBUS_DIAG");
+     Exception::IosSigbusDiag = !(SigbusDiagOpt && strcmp(SigbusDiagOpt, "0") == 0);
+@@ -2353,9 +2418,11 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
+                               "store (fault {:X}); preserved PC[-1]={:08X} PC[+1]={:08X}; retrying at the same pc",
+                               ++Ml1018Count, Ml1018Insn, SmcPc, FaultAddress, Ml1018Pc[-1], Ml1018Pc[1]);
+           }
++        } else if (IosSmcSimdStoreDecline(*NativeContext, FaultAddress)) {
++          /* madeira [smc-simd-decline] ml-erE389: FEXCore would decline it; claimed with Pc unchanged, as before */
+         } else if (IosSmcStoreFastPath(Thread, *NativeContext)) {
+           /* madeira-bcd: smc-store-fastpath v1: decided without the backpatch lock */
+-        } else if (Exception::HandleUnalignedAccess(CPUArea, *NativeContext, CTX->IsAddressInCodeBuffer(Thread, SmcPc), true)) {
++        } else if (Exception::HandleUnalignedAccess(CPUArea, *NativeContext, CTX->IsAddressInCodeBuffer(Thread, SmcPc), true, FaultAddress)) {
+           static unsigned SmcAtomicCount;
+           if (SmcAtomicCount < 16) {
+             LogMan::Msg::EFmt("[smc-atomic] ml657 #{} handled pc {:X} -> {:X} fault {:X}", ++SmcAtomicCount, SmcPc,
+@@ -2407,7 +2474,9 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
+ #endif
+ 
+   bool IsJIT = CTX->IsAddressInCodeBuffer(Thread, NativeContext->Pc);
+-  if (Exception->ExceptionCode == EXCEPTION_DATATYPE_MISALIGNMENT && Exception::HandleUnalignedAccess(CPUArea, *NativeContext, IsJIT)) {
++  if (Exception->ExceptionCode == EXCEPTION_DATATYPE_MISALIGNMENT &&
++      Exception::HandleUnalignedAccess(CPUArea, *NativeContext, IsJIT, false,
++                                       Exception->NumberParameters >= 2 ? static_cast<uint64_t>(Exception->ExceptionInformation[1]) : 0)) {
+     LogMan::Msg::DFmt("Handled unaligned atomic: new pc: {:X}", NativeContext->Pc);
+     return true;
+   }
+@@ -3809,6 +3878,25 @@ NTSTATUS ThreadInit() {
+   return STATUS_SUCCESS;
+ }
+ 
++#ifdef FEX_IOS_HOST
++// ml-er6: keep another thread's FEX state at ThreadTerm (see there). Read once. Off with
++// MADEIRA_EC_TERM_KEEP=0, and off when MADEIRA_REAL_SUSPEND=1 (parsed as the wineserver does,
++// mach_ios.c ios_real_suspend_enabled): then the suspend really stops the victim and the free is safe.
++static bool IosEcTermKeep() {
++  static const bool Keep = [] {
++    const char* K = getenv("MADEIRA_EC_TERM_KEEP");
++    const char* R = getenv("MADEIRA_REAL_SUSPEND");
++    const bool Off = K && strcmp(K, "0") == 0;
++    const bool Real = R && R[0] == '1';
++    LogMan::Msg::EFmt("[thread-term] ml-er6 keep-other-thread-state {}", Off ? "off (MADEIRA_EC_TERM_KEEP=0)" :
++                                                                         Real ? "off (MADEIRA_REAL_SUSPEND=1)" :
++                                                                                "on");
++    return !Off && !Real;
++  }();
++  return Keep;
++}
++#endif
++
+ NTSTATUS ThreadTerm(HANDLE Thread, LONG ExitCode) {
+   if (!FEX::Windows::ValidateHandleAccess(Thread, THREAD_TERMINATE)) {
+     // ml435 (#73): every exit that bails here leaks the thread's rpmalloc heap
+@@ -3845,6 +3933,34 @@ NTSTATUS ThreadTerm(HANDLE Thread, LONG ExitCode) {
+     return Err;
+   }
+ 
++#ifdef FEX_IOS_HOST
++  /* ml-er6 (engine review item 6): the WOW64 ml1200 rule, for ARM64EC. On iOS the NtSuspendThread above
++   * is logical unless MADEIRA_REAL_SUSPEND=1, so a thread ended from another thread is still running in
++   * the JIT here, and the teardown below (frontend data, call-ret stack, block ring, FEXCore state) is a
++   * use-after-free under it. Keep that state: the victim dies at its next server request. Its Threads
++   * entry stays too, so code invalidation still reaches it (thread ids are never reused, ml400). Its
++   * sweep slot goes now: the slot points at InSimulation in the victim's CPU area, which ntdll frees
++   * with the TEB, so the sweeper must stop reading it. Cost: the code generation the victim holds
++   * stays pinned. env.MADEIRA_EC_TERM_KEEP = 0 restores the free. */
++  if (!Self && IosEcTermKeep()) {
++    bool Known;
++    {
++      std::scoped_lock Lock(ThreadCreationMutex);
++      Known = Threads.find(ThreadTID) != Threads.end();
++    }
++    if (Known) {
++      IosSweepUnregisterThread(CPUArea.ThreadState()); // no locks held, as at the call below
++      static std::atomic<uint32_t> KeepCount;
++      const uint32_t N = KeepCount.fetch_add(1) + 1;
++      if (N <= 32 || (N & 255) == 0) {
++        LogMan::Msg::EFmt("[thread-term] ml-er6 #{} TID {:#x} terminated by TID {:#x}: its FEX state is kept (no real suspend on iOS)",
++                          N, ThreadTID, GetCurrentThreadId());
++      }
++      return STATUS_SUCCESS;
++    }
++  }
++#endif
++
+   {
+     std::scoped_lock Lock(ThreadCreationMutex);
+     auto it = Threads.find(ThreadTID);
+diff --git a/Source/Windows/Common/CallRetStack.h b/Source/Windows/Common/CallRetStack.h
+index 99b283e91a301eff85f70000d82b7b1248869354..e7b9eb2536ed60bd089b499e0af94153d84c4c5b 100644
+--- a/Source/Windows/Common/CallRetStack.h
++++ b/Source/Windows/Common/CallRetStack.h
+@@ -215,9 +215,22 @@ bool InitializeThread(FEXCore::Core::InternalThreadState* Thread) {
+ #ifdef FEX_IOS_HOST
+   {
+     FEXCore::Allocator::VirtualDontNeed(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE);
+-    LogMan::Msg::EFmt("[callret] zero-by-decommit rev=ml900 base={:#x} size={:#x} (was a full-range read scan, "
+-                      "which materialised every page on Darwin)",
+-                      reinterpret_cast<uint64_t>(Thread->CallRetStackBase), FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE);
++    /* ml-erE098: this ERR line printed once per thread (334 lines in one CS2 log). Print it for the
++     * first thread of the process only. MADEIRA_FEX_CALLRET_LOG_ONCE=0 prints it for every thread again;
++     * unset or "1" = once. Read once. */
++    static std::once_flag LogModeOnce;
++    static bool LogEveryThread = false;
++    std::call_once(LogModeOnce, [] {
++      const char* Env = getenv("MADEIRA_FEX_CALLRET_LOG_ONCE");
++      LogEveryThread = Env && Env[0] == '0' && Env[1] == '\0';
++    });
++    static std::atomic<bool> LoggedOnce {false};
++    if (LogEveryThread || !LoggedOnce.exchange(true, std::memory_order_relaxed)) {
++      LogMan::Msg::EFmt("[callret] zero-by-decommit rev=ml900 base={:#x} size={:#x} (was a full-range read scan, "
++                        "which materialised every page on Darwin){}",
++                        reinterpret_cast<uint64_t>(Thread->CallRetStackBase), FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE,
++                        LogEveryThread ? "" : " [ml-erE098: first thread only, MADEIRA_FEX_CALLRET_LOG_ONCE=0 logs all]");
++    }
+   }
+ #endif
+ 
+diff --git a/Source/Windows/Common/TSOHandlerConfig.h b/Source/Windows/Common/TSOHandlerConfig.h
+index 001918481f813117ee2a6dbdda4769efbcce7ed8..6dc2fb002b107cc601b3773f04661daa6e4dbed8 100644
+--- a/Source/Windows/Common/TSOHandlerConfig.h
++++ b/Source/Windows/Common/TSOHandlerConfig.h
+@@ -44,8 +44,8 @@ public:
+     {
+       FEX_CONFIG_OPT(VecTSO, VECTORTSOENABLED);
+       FEX_CONFIG_OPT(MemcpyTSO, MEMCPYSETTSOENABLED);
+-      LogMan::Msg::IFmt("FEX: TSO config tso={} halfbar={} vector={} memcpyset={} rev=ml513",
+-                        TSOEnabled(), HalfBarrierTSOEnabled(), VecTSO(), MemcpyTSO());
++      LogMan::Msg::IFmt("FEX: TSO config tso={} halfbar={} vector={} memcpyset={} strictsplitlocks={} rev=ml513",
++                        TSOEnabled(), HalfBarrierTSOEnabled(), VecTSO(), MemcpyTSO(), StrictInProcessSplitLocks());
+       /* ml538: and the EFFECTIVE host-feature set. A compiled-in default is
+        * invisible to binary greps, and the whole AVX experiment is worthless
+        * without proof of which way it shipped. */
+diff --git a/Source/Windows/WOW64/IosMonoBridge.cpp b/Source/Windows/WOW64/IosMonoBridge.cpp
+index 7d2e746e6657dbf6a5f905d73271e89033d7caf3..ae33786fc789759f3d2d92fc6c26fd0c6e80e4c8 100644
+--- a/Source/Windows/WOW64/IosMonoBridge.cpp
++++ b/Source/Windows/WOW64/IosMonoBridge.cpp
+@@ -84,6 +84,9 @@ uint64_t IosMonoResolveRW(uint64_t HostAddr, uint64_t Size) {
+     const uint64_t Base = B->aliases[i].guest_rx;
+     const uint64_t Sz = B->aliases[i].size;
+     const uint64_t RW = B->aliases[i].host_rw;
++    // ml-erE014: an acquire load of G2 does not keep the three loads above before it; without this fence
++    // a record torn by a concurrent update could pass G1 == G2. Seqlock reader fence (Linux smp_rmb).
++    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+     const uint32_t G2 = __atomic_load_n(&B->aliases[i].generation, __ATOMIC_ACQUIRE);
+     if (G1 != G2) {
+       continue; // changed under us
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index 63145d2345a7c1e29277f85aaa8d82cbf0f96474..3bb75187fe475f9c0d9d9a8426cee632ff22987e 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -105,6 +105,9 @@ static uint32_t IosTebTsdImportFound = 0;
+  * (which belongs to libpthread). */
+ extern "C" uint32_t IosTebTsdOffset;
+ #endif
++// ml-erE013: jit-inval for the WOW64 module. FEXCore's switch (Core.cpp, 0 = old behaviour); this module
++// sets it in BTCpuProcessInit and InvalidateGuestCodeRange reads it for the NoFilter half.
++extern "C" uint32_t FEX_MadeiraJitInvalCheck;
+ 
+ /* MADEIRA ml800: report-then-die for BTCpuProcessInit.
+  *
+@@ -571,6 +574,18 @@ static bool MadeiraWowX87Flags() {
+   return On;
+ }
+ 
++// ml-erE012: Dr0-Dr3 are GUEST addresses (the frontend compares them with the guest RIP), but the
++// InvalidationTracker takes HOST addresses and clips to the guest window, so a raw Dr value invalidated
++// nothing and an already compiled block at a new execute breakpoint never raised #DB. Read once per
++// process. MADEIRA_WOW_DR_HOST_ADDR=0 passes the raw value again (old behaviour).
++static bool MadeiraWowDrHostAddr() {
++  static const bool On = [] {
++    const char* E = getenv("MADEIRA_WOW_DR_HOST_ADDR");
++    return !(E && E[0] == '0' && E[1] == '\0');
++  }();
++  return On;
++}
++
+ void LoadStateFromWowContext(FEXCore::Core::InternalThreadState* Thread, uint64_t WowTEB, WOW64_CONTEXT* Context) {
+   auto& State = Thread->CurrentFrame->State;
+ 
+@@ -633,42 +648,44 @@ void LoadStateFromWowContext(FEXCore::Core::InternalThreadState* Thread, uint64_
+ 
+   if (Dr0Changed || Dr1Changed || Dr2Changed || Dr3Changed) {
+     std::scoped_lock Lock(ThreadCreationMutex);
++    // ml-erE012: guest -> host for the tracker (see MadeiraWowDrHostAddr).
++    const auto DrAddr = [](uint64_t Guest) { return MadeiraWowDrHostAddr() ? GuestWindow::ToHost(Guest) : Guest; };
+     // Need to clear both context and state addresses if changed.
+     // Only if the BP type was instruction class.
+     if (Dr0Changed) {
+       if (Context->Dr0 && ((Context->Dr7 >> 16) & 0b11) == 0) {
+-        InvalidationTracker->InvalidateAlignedInterval(Context->Dr0, 8, false);
++        InvalidationTracker->InvalidateAlignedInterval(DrAddr(Context->Dr0), 8, false);
+       }
+ 
+       if (State.Dr[0] && ((State.Dr7 >> 16) & 0b11) == 0) {
+-        InvalidationTracker->InvalidateAlignedInterval(State.Dr[0], 8, false);
++        InvalidationTracker->InvalidateAlignedInterval(DrAddr(State.Dr[0]), 8, false);
+       }
+     }
+     if (Dr1Changed) {
+       if (Context->Dr1 && ((Context->Dr7 >> 20) & 0b11) == 0) {
+-        InvalidationTracker->InvalidateAlignedInterval(Context->Dr1, 8, false);
++        InvalidationTracker->InvalidateAlignedInterval(DrAddr(Context->Dr1), 8, false);
+       }
+ 
+       if (State.Dr[1] && ((State.Dr7 >> 20) & 0b11) == 0) {
+-        InvalidationTracker->InvalidateAlignedInterval(State.Dr[1], 8, false);
++        InvalidationTracker->InvalidateAlignedInterval(DrAddr(State.Dr[1]), 8, false);
+       }
+     }
+     if (Dr2Changed) {
+       if (Context->Dr2 && ((Context->Dr7 >> 24) & 0b11) == 0) {
+-        InvalidationTracker->InvalidateAlignedInterval(Context->Dr2, 8, false);
++        InvalidationTracker->InvalidateAlignedInterval(DrAddr(Context->Dr2), 8, false);
+       }
+ 
+       if (State.Dr[2] && ((State.Dr7 >> 24) & 0b11) == 0) {
+-        InvalidationTracker->InvalidateAlignedInterval(State.Dr[2], 8, false);
++        InvalidationTracker->InvalidateAlignedInterval(DrAddr(State.Dr[2]), 8, false);
+       }
+     }
+     if (Dr3Changed) {
+       if (Context->Dr3 && ((Context->Dr7 >> 28) & 0b11) == 0) {
+-        InvalidationTracker->InvalidateAlignedInterval(Context->Dr3, 8, false);
++        InvalidationTracker->InvalidateAlignedInterval(DrAddr(Context->Dr3), 8, false);
+       }
+ 
+       if (State.Dr[3] && ((State.Dr7 >> 28) & 0b11) == 0) {
+-        InvalidationTracker->InvalidateAlignedInterval(State.Dr[3], 8, false);
++        InvalidationTracker->InvalidateAlignedInterval(DrAddr(State.Dr[3]), 8, false);
+       }
+     }
+   }
+@@ -937,6 +954,10 @@ __attribute__((naked)) extern "C" uint64_t SEHFrameTrampoline1Args(void* Arg0, v
+       ".seh_endproc;");
+ }
+ 
++// ml-er11: IsHotSMCCodePage answers from the tracker. Set once in BTCpuProcessInit, where getenv is safe.
++// MADEIRA_WOW_HOT_SMC_CHECK=0 keeps the old answer (never hot).
++static bool MadeiraWowHotSmcCheck = true;
++
+ class WowSyscallHandler : public FEXCore::HLE::SyscallHandler, public FEXCore::Allocator::FEXAllocOperators {
+ public:
+   WowSyscallHandler() = default;
+@@ -1049,7 +1070,16 @@ public:
+   }
+ 
+   void InvalidateGuestCodeRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) override {
+-    InvalidationTracker->InvalidateAlignedInterval(GuestWindow::ToHost(Start), Length, false);
++    // ml-erE013: with MADEIRA_WOW_JIT_INVAL=1, a removal FEXCore asked for is never filtered (as ARM64EC).
++    InvalidationTracker->InvalidateAlignedInterval(GuestWindow::ToHost(Start), Length, false, FEX_MadeiraJitInvalCheck != 0);
++  }
++
++  // ml-er11 (engine review item 11): the other half of the hot SMC pages turned on in BTCpuProcessInit
++  // (ml2020). A hot page is no longer write-protected, so its blocks must check their code per instruction;
++  // FEXCore asks here (Core.cpp CompileBlock), and the SyscallHandler default always said no. FEXCore passes a
++  // GUEST page; the tracker keys hot pages by HOST address (the fault address), so convert.
++  bool IsHotSMCCodePage(uint64_t Address) override {
++    return MadeiraWowHotSmcCheck && InvalidationTracker->IsHotSMCPage(GuestWindow::ToHost(Address));
+   }
+ 
+   // ml1277: NOT guest addresses. The only caller is FEXCore's LookupCache, which marks its own
+@@ -1463,6 +1493,9 @@ void BTCpuProcessInit() {
+     InvalidationTracker->EnableHotSMCPages(HotThreshold);
+     LogMan::Msg::EFmt("[smc-hot] wow64: hot SMC pages {} (threshold {} write faults per second)", HotThreshold ? "on" : "off",
+                       HotThreshold);
++    const char* Check = getenv("MADEIRA_WOW_HOT_SMC_CHECK"); // ml-er11
++    MadeiraWowHotSmcCheck = !(Check && Check[0] == '0' && Check[1] == '\0');
++    LogMan::Msg::EFmt("[smc-hot] ml-er11 wow64: per-instruction check of hot pages {}", MadeiraWowHotSmcCheck ? "on" : "off (MADEIRA_WOW_HOT_SMC_CHECK=0)");
+   }
+   ImageTracker.emplace(*CTX, false);
+ 
+@@ -1495,6 +1528,14 @@ void BTCpuProcessInit() {
+   }
+ 
+   CPUFeatures.emplace(*CTX);
++  {
++    // ml-erE013: the ARM64EC jit-inval pair (no code check on an instruction that failed to decode, and an
++    // unfiltered removal when FEXCore asks for one) for 32-bit code. Default OFF for the first test:
++    // MADEIRA_WOW_JIT_INVAL=1 turns it on; unset or "0" keeps the old behaviour. Set before guest code runs.
++    const char* JitInval = getenv("MADEIRA_WOW_JIT_INVAL");
++    FEX_MadeiraJitInvalCheck = (JitInval && JitInval[0] == '1' && JitInval[1] == '\0') ? 1 : 0;
++    LogMan::Msg::EFmt("[jit-inval] ml-erE013 xtajit {}", FEX_MadeiraJitInvalCheck ? "on (MADEIRA_WOW_JIT_INVAL=1)" : "off");
++  }
+ 
+   // Allocate the syscall/unixcall trampolines in the lower 2GB of the address space
+   //

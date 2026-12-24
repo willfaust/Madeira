@@ -1,0 +1,70 @@
+diff --git a/libs/vkd3d/memory.c b/libs/vkd3d/memory.c
+index 883e01c..9531070 100644
+--- a/libs/vkd3d/memory.c
++++ b/libs/vkd3d/memory.c
+@@ -1389,12 +1389,28 @@ static bool vkd3d_is_imported_allocation(const struct vkd3d_allocate_memory_info
+     return false;
+ }
+ 
++/* Playport (patches/vkd3d-proton 0007), Madeira switch: env MADEIRA_VKD3D_KK_BDA_ALIGN = 0 turns the
++ * KosmicKrisp 64 KiB global-buffer alignment off (the pre-patch behaviour). */
++static bool madeira_kk_bda_align_enabled(void)
++{
++    static int mode = -1;
++    char env[8];
++
++    if (mode < 0)
++        mode = !(vkd3d_get_env_var("MADEIRA_VKD3D_KK_BDA_ALIGN", env, sizeof(env)) && !strcmp(env, "0"));
++    return mode;
++}
++
+ static bool d3d12_device_aligns_bda_64k(struct d3d12_device *device)
+ {
+-    /* Only seems to affect Turnip for now at least.
+-     * TODO: We really should just have an extension for this.
+-     */
+-    return device->device_info.vulkan_1_2_properties.driverID != VK_DRIVER_ID_MESA_TURNIP;
++    /* Turnip and KosmicKrisp return a buffer's GPU address aligned to the
++     * driver's page, not to D3D12's 64 KiB resource placement alignment, so
++     * the padded-BDA workaround below has to shift the bind offset. Driver
++     * names are the only way to say this in Vulkan today. */
++    const VkDriverId driver_id = device->device_info.vulkan_1_2_properties.driverID;
++
++    return driver_id != VK_DRIVER_ID_MESA_TURNIP &&
++           (driver_id != VK_DRIVER_ID_MESA_KOSMICKRISP || !madeira_kk_bda_align_enabled());
+ }
+ 
+ static HRESULT vkd3d_memory_allocation_init(struct vkd3d_memory_allocation *allocation, struct d3d12_device *device,
+@@ -1455,10 +1471,17 @@ static HRESULT vkd3d_memory_allocation_init(struct vkd3d_memory_allocation *allo
+          */
+         if (!device->device_info.buffer_device_address_allocation_alignment_features.bufferDeviceAddressAllocationAlignment)
+         {
++            const bool global_device_address =
++                !!(info->flags & VKD3D_ALLOCATION_FLAG_GLOBAL_BUFFER);
++            const bool align_committed_kosmickrisp =
++                global_device_address && madeira_kk_bda_align_enabled() &&
++                device->device_info.vulkan_1_2_properties.driverID == VK_DRIVER_ID_MESA_KOSMICKRISP;
++
+             if ((!info->explicit_global_buffer_usage ||
+                     (info->explicit_global_buffer_usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT)) &&
+                 !(info->flags & VKD3D_ALLOCATION_FLAG_INTERNAL_SCRATCH) &&
+-                (info->flags & VKD3D_ALLOCATION_FLAG_REQUIRE_ALIGNED_GPU_ADDRESS) &&
++                ((info->flags & VKD3D_ALLOCATION_FLAG_REQUIRE_ALIGNED_GPU_ADDRESS) ||
++                        align_committed_kosmickrisp) &&
+                 !d3d12_device_aligns_bda_64k(device) && !host_ptr && !info->pNext &&
+                 info->memory_requirements.alignment >= D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT)
+             {
+@@ -1698,8 +1721,11 @@ static HRESULT vkd3d_memory_allocation_init(struct vkd3d_memory_allocation *allo
+             {
+                 FIXME_ONCE("Requested alignment of %"PRIx64", but got GPU VA of %"PRIx64" for intended start of heap, "
+                      "which is not aligned as expected. "
+-                     "If application relies on this alignment, weird things might happen.\n",
+-                     required_alignment, allocation->resource.va + allocation->realignment_offset);
++                     "If application relies on this alignment, weird things might happen. "
++                     "(size %"PRIx64", flags %#x, heap flags %#x, explicit usage %#x)\n",
++                     required_alignment, allocation->resource.va + allocation->realignment_offset,
++                     info->memory_requirements.size, info->flags, info->heap_flags,
++                     info->explicit_global_buffer_usage);
+             }
+         }
+     }

@@ -48,12 +48,31 @@ turns this off):
 - Not checked yet in this app run (Play pressed before the start-up sync got
   to the game), or checked longer ago: the saves are synced first, then the
   game starts.
-- A check or transfer is running: an alert offers **Wait and sync** (the game
-  starts when it finishes) or **Launch anyway**.
+- The game's own check is running: Play waits for it up to 20 seconds, then
+  asks as below.
+- A transfer is running: an alert offers **Wait and sync** (the game starts
+  when it finishes) or **Launch anyway**.
 - The check failed (no network, for example): **Try again** or **Launch
   anyway**.
 - Saves wait for a choice: **Choose** opens the game's page, or **Launch
   anyway**.
+
+A start closes the app's own Steam connection, which cuts off checks of other
+games. A check or transfer that ends this way is not a failure: the game counts
+as not checked, and the start-up sync runs again after the session.
+`env.MADEIRA_STEAM_CLOUD_RESUME = 0` keeps it as failed and lets Play ask at
+once while a check runs, as before.
+
+Steam can also say something about a request that is not its answer
+(JobHeartbeat: still working; DestJobFailed: not run), or answer with a result
+other than OK and an empty body. Neither is read as a file list: an empty list
+would mean that every device save is new. A refused list copies nothing either
+way. `env.MADEIRA_STEAM_JOB_REPLIES = 0` reads them as before.
+
+Steam stores a file's content once. When it already has the content of a save,
+its answer to an upload names no place to send it to; that file counts as
+uploaded and is not sent or committed. `env.MADEIRA_STEAM_CLOUD_DEDUPE = 0`
+stops the whole upload there, as before.
 
 A start interrupts a running download between files, never inside one: each
 file is written whole.
@@ -111,6 +130,12 @@ one that only the cloud has is left out. Log: `[steam-cloud] app=<id>
 remotecache synced=<n> device-only=<n> dropped=<n>`.
 `env.MADEIRA_STEAM_CLOUD_REMOTECACHE = 0` leaves the list as the client wrote
 it, as before; the log says `[steam-cloud] remotecache off` once per app run.
+
+Moving a game waits for its own cloud work only (not the launch-time check of
+the other games); removing a drive waits for all of it. A check left at
+"checking" without running no longer counts. A refusal logs
+`[move] blocked: download=<bool> cloudBusy=<ids> deleting=<ids> checking=<ids>`.
+`env.MADEIRA_MOVE_IGNORE_STALE_CLOUD = 0` brings the old, stricter wait back.
 
 ## Safety
 

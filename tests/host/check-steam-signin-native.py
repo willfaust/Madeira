@@ -114,6 +114,15 @@ final class SteamTokenStore {
     func loadTokens() -> StoredTokens? { Self.saved }
     func clearTokens() { Self.saved = nil }
 }
+// steam-multi-account (SteamTokenStore.swift): off here, as by default.
+enum SteamAccounts {
+    static var enabled: Bool { false }
+    static func saved() -> [SteamTokenStore.StoredTokens] { [] }
+    static var savedNames: [String] { [] }
+    static func parkActive(incoming: String) {}
+    static func switchTo(_ name: String) -> Bool { false }
+    static func remove(_ name: String) {}
+}
 '''
 api_source = api.replace('import Foundation\n', 'import Foundation\n#if canImport(FoundationNetworking)\nimport FoundationNetworking\n#endif\n', 1)
 

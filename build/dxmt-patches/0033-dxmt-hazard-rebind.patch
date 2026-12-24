@@ -1,0 +1,37 @@
+diff --git a/src/dxmt/dxmt_binding_set.hpp b/src/dxmt/dxmt_binding_set.hpp
+index ad9256df..b9063096 100644
+--- a/src/dxmt/dxmt_binding_set.hpp
++++ b/src/dxmt/dxmt_binding_set.hpp
+@@ -1,9 +1,23 @@
+ #pragma once
+ 
+ #include "util_bit.hpp"
++#include "util_env.hpp"
+ 
+ namespace dxmt {
+ 
++/**
++dxmt-hazard-rebind: the change is from Mullion (dttdrv, commit d4a466ed, PR 667, LGPL-2.1,
++https://github.com/dttdrv/mullion/pull/667); Madeira: opt-in.
++A slot kept the hazard bit of the first resource bound to it. A read-only texture replaced by one that can also be
++a render target stayed out of the overlap check when that target was bound for writing.
++env.MADEIRA_DXMT_HAZARD_REBIND = 1: every changed binding updates the bit.
++*/
++inline bool
++HazardRebindOn() {
++  static const bool on = env::getEnvVar("MADEIRA_DXMT_HAZARD_REBIND") == "1";
++  return on;
++}
++
+ template <typename E> struct redundant_binding_trait {
+   static bool is_redundant(const E &left, const E &right);
+ };
+@@ -134,6 +148,8 @@ public:
+       if (redundant_binding_trait<Element>::is_redundant(storage[slot], element)) {
+         return storage[slot];
+       }
++      if (HazardRebindOn())
++        this->hazard.set(slot, hazard);
+     } else {
+       bound.set(slot, true);
+       this->hazard.set(slot, hazard);

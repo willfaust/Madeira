@@ -1,0 +1,286 @@
+bcd rule	title	why left out	detail
+1000xresist	1000xRESIST	untried	BCD's notes: Not tried
+a-hat-in-time	A Hat in Time	untried	BCD's notes: Not tried
+age-of-empires-ii-hd	Age of Empires II HD (Steam)	incomplete	Madeira does not read: env.MADEIRA_MFC_DOCK
+alan-wake	Alan Wake	untried	BCD's notes: Not tried
+alice-madness-returns	Alice: Madness Returns	empty	no line beyond the standard list's after traces were dropped
+aliens-colonial-marines	Aliens: Colonial Marines	empty	no line beyond the standard list's after traces were dropped
+angry-birds	Angry Birds	untried	BCD's notes: Not tried
+animal-well	Animal Well	incomplete	Madeira does not read: present-lum
+anodyne	Anodyne	untried	BCD's notes: Not tried
+arctic-awakening	Arctic Awakening	untried	BCD's notes: NOT tried
+assassins-creed-brotherhood	Assassin's Creed: Brotherhood	empty	no line beyond the standard list's after traces were dropped
+assassins-creed-mirage	Assassin's Creed Mirage	untried	BCD's notes: Not tried
+astlibra-revision	ASTLIBRA Revision	skip	named in skip-ids.txt
+astro-tripper	Astro Tripper	incomplete	Madeira does not read: env.MADEIRA_TLS_CLEAR_OWN_PROCESS
+atomfall	Atomfall	incomplete	Madeira does not read: env.MADEIRA_ANON_STORE_FLUSH, env.MADEIRA_KUSER_KEEP_REGS
+baba-is-you	Baba Is You	untried	BCD's notes: Not tried
+balatro	Balatro	skip	named in skip-ids.txt
+ball-x-pit	BALL x PIT	skip	named in skip-ids.txt
+barotrauma	Barotrauma	skip	named in skip-ids.txt
+batman-arkham-knight	Batman: Arkham Knight	incomplete	Madeira does not read: low-graphics-tip
+battle-brothers	Battle Brothers	skip	named in skip-ids.txt
+battlefield-1942	Battlefield 1942	untried	BCD's notes: Not tried
+battlefield-3	Battlefield 3	incomplete	Madeira does not read: env.MADEIRA_PAUSE_IN_BACKGROUND
+battlefield-4	Battlefield 4	untried	BCD's notes: Not tried
+bendy-and-the-ink-machine	Bendy and the Ink Machine	skip	named in skip-ids.txt
+big-walk	Big Walk	skip	named in skip-ids.txt
+bioshock	BioShock	empty	no line beyond the standard list's after traces were dropped
+blasphemous	Blasphemous	skip	named in skip-ids.txt
+bloodborne-launcher	Bloodborne (PC port launcher)	untried	BCD's notes: Not tried
+bloons-td-6	Bloons TD 6	untried	BCD's notes: Not tried
+blur	Blur	untried	BCD's notes: Not tried
+borderlands-3	Borderlands 3	untried	BCD's notes: Not tried
+borderlands-goty-enhanced	Borderlands: Game of the Year Enhanced	incomplete	Madeira does not read: env.MADEIRA_FEX_ALIAS_MAX
+botanicula	Botanicula	untried	BCD's notes: log only
+brawlhalla	Brawlhalla	untried	BCD's notes: Not tried
+bright-memory-infinite	Bright Memory: Infinite	untried	BCD's notes: Not tried
+brotato	Brotato	untried	BCD's notes: Not tried
+buckshot-roulette	Buckshot Roulette	untried	BCD's notes: Not tried
+bugsnax	Bugsnax	skip	named in skip-ids.txt
+bulletstorm	Bulletstorm	incomplete	Madeira does not read: env.MADEIRA_TLS_CLEAR_OWN_PROCESS
+burnout-paradise	Burnout Paradise: The Ultimate Box	incomplete	Madeira does not read: env.MADEIRA_DOCK_INSTALL_SKIP, env.MADEIRA_FEX_CPUID_CLASSIC
+call-of-duty-infinite-warfare	Call of Duty: Infinite Warfare	skip	named in skip-ids.txt
+call-of-duty-modern-warfare-2-2009	Call of Duty: Modern Warfare 2 (2009)	untried	BCD's notes: Not tried
+call-of-duty-modern-warfare-3	Call of Duty: Modern Warfare 3 (2011)	untried	BCD's notes: Not tried
+call-of-duty-modern-warfare-4	Call of Duty: Modern Warfare 4	untried	BCD's notes: Not tried
+call-of-duty-world-at-war	Call of Duty: World at War	incomplete	Madeira does not read: env.MADEIRA_PAUSE_IN_BACKGROUND
+car-parking-2	Car Parking Multiplayer 2	skip	named in skip-ids.txt
+caravan-sandwitch	Caravan SandWitch	incomplete	Madeira does not read: env.MADEIRA_WIN_TEXT
+catmailco	CatMailCo	untried	BCD's notes: Not tried
+chuchel	Chuchel	untried	BCD's notes: log only
+counter-strike-source	Counter-Strike: Source	untried	BCD's notes: Not tried
+crash-bandicoot-n-sane-trilogy	Crash Bandicoot N. Sane Trilogy	untried	BCD's notes: Not tried
+cryptid-park	Cryptid Park	untried	BCD's notes: Not tried
+cult-of-the-lamb	Cult of the Lamb	incomplete	Madeira does not read: env.MADEIRA_MZ_VIEW_CHECK, env.MADEIRA_PAUSE_IN_BACKGROUND, env.MADEIRA_WG_VPROC
+danganronpa-trigger-happy-havoc	Danganronpa: Trigger Happy Havoc	skip	named in skip-ids.txt
+danganronpa-v3-killing-harmony	Danganronpa V3: Killing Harmony	incomplete	Madeira does not read: env.MADEIRA_WG_VPROC
+dark-deception-chapter-1	Dark Deception: Chapter 1	untried	BCD's notes: Log only
+dark-souls-ptde	Dark Souls: Prepare to Die Edition	incomplete	Madeira does not read: env.MADEIRA_DOCK_INSTALL_SKIP
+darkest-dungeon	Darkest Dungeon	skip	named in skip-ids.txt
+darksiders-warmastered-edition	Darksiders Warmastered Edition	skip	named in skip-ids.txt
+darwins-paradox	Darwin's Paradox!	skip	named in skip-ids.txt
+day-of-the-tentacle-remastered	Day of the Tentacle Remastered	skip	named in skip-ids.txt
+days-gone	Days Gone	skip	named in skip-ids.txt
+dead-or-alive-6	Dead or Alive 6	untried	BCD's notes: Not tried
+dead-rising	Dead Rising	skip	named in skip-ids.txt
+dead-rising-2	Dead Rising 2	empty	no line beyond the standard list's after traces were dropped
+dead-space-2	Dead Space 2	untried	BCD's notes: not tried
+dead-space-2023	Dead Space (2023)	skip	named in skip-ids.txt
+demons-tilt	DEMON'S TILT	untried	BCD's notes: Not tried
+deponia-the-complete-journey	Deponia: The Complete Journey	skip	named in skip-ids.txt
+devil-may-cry-hd-collection	Devil May Cry HD Collection	incomplete	Madeira does not read: env.MADEIRA_WG_VPROC
+digimon-story-cyber-sleuth	Digimon Story Cyber Sleuth: Complete Edition	untried	BCD's notes: Not tried
+dishonored	Dishonored	incomplete	Madeira does not read: env.MADEIRA_PAUSE_IN_BACKGROUND
+disney-speedstorm	Disney Speedstorm	untried	BCD's notes: Not tried
+dmc-devil-may-cry	DmC: Devil May Cry	skip	named in skip-ids.txt
+doki-doki-literature-club	Doki Doki Literature Club	untried	BCD's notes: Not tried
+dokimon-quest	Dokimon Quest	skip	named in skip-ids.txt
+dont-starve	Don't Starve	skip	named in skip-ids.txt
+dont-starve-together	Don't Starve Together	incomplete	Madeira does not read: env.MADEIRA_DOCK_INSTALL_SKIP
+doom-3-bfg-edition	DOOM 3: BFG Edition	skip	named in skip-ids.txt
+doom-64	DOOM 64	skip	named in skip-ids.txt
+dragon-age-origins	Dragon Age: Origins	incomplete	Madeira does not read: env.MADEIRA_WIN_TEXT
+dragonsword-awakening	DragonSword: Awakening	skip	named in skip-ids.txt
+dumpster-gang	Dumpster Gang	untried	BCD's notes: not tried
+dying-light-the-beast	Dying Light: The Beast	incomplete	Madeira does not read: d3d12-pipeline-library
+echo-weaver	Echo Weaver	untried	BCD's notes: Diagnostics only
+enshrouded	Enshrouded	incomplete	Madeira does not read: env.MADEIRA_POOL_MARGIN_MB, mempool-mb
+eslabong	Eslabong	skip	named in skip-ids.txt
+f1-2020	F1 2020	incomplete	Madeira does not read: env.MADEIRA_PAUSE_IN_BACKGROUND
+fallout-4	Fallout 4	incomplete	Madeira does not read: env.MADEIRA_SPAWN_SWAP
+far-cry-3	Far Cry 3	incomplete	Madeira does not read: env.MADEIRA_DOCK_SCRIPT_REGISTRY, env.MADEIRA_FEX_ARENA_REAP, env.MADEIRA_FEX_CALLRET_RESERVE_KB, env.MADEIRA_FEX_SPLIT_LOCK, env.MADEIRA_KILL_REAP, env.MADEIRA_POOL_CODE_FOREGROUND, env.MADEIRA_WOA_RECHECK, pool-split-retry
+far-cry-4	Far Cry 4	incomplete	Madeira does not read: env.MADEIRA_FEX_SPLIT_LOCK, env.MADEIRA_GL_EMPTY_EXTENSIONS, env.MADEIRA_KILL_REAP, env.MADEIRA_POOL_CODE_FOREGROUND, env.MADEIRA_WOA_RECHECK, pool-split-retry
+far-cry-primal	Far Cry Primal	skip	named in skip-ids.txt
+farming-simulator-22-epic	Farming Simulator 22 (Epic)	incomplete	Madeira does not read: env.BCD_EPIC_HOST_START
+fernbus-simulator	Fernbus Simulator	untried	BCD's notes: Not tried
+fields-of-mistria	Fields of Mistria	skip	named in skip-ids.txt
+fifa-22	FIFA 22	untried	BCD's notes: Not tried
+fifa-23	FIFA 23	untried	BCD's notes: Not tried
+final-fantasy-vii-steam	FINAL FANTASY VII (launcher)	incomplete	Madeira does not read: env.MADEIRA_MESSAGE_CLASS, env.MADEIRA_WIN_TEXT
+final-fantasy-xiii	FINAL FANTASY XIII	skip	named in skip-ids.txt
+final-fantasy-xv-demo	FINAL FANTASY XV WINDOWS EDITION PLAYABLE DEMO	untried	BCD's notes: Not tried
+find-the-needle-demo	Find The Needle Demo	skip	named in skip-ids.txt
+firewatch	Firewatch	untried	BCD's notes: Not tried
+football-manager-26	Football Manager 26	untried	BCD's notes: Not tried
+forza-horizon-4	Forza Horizon 4	untried	BCD's notes: not tried
+freshwomen-season-1	FreshWomen - Season 1	skip	named in skip-ids.txt
+friends-vs-friends	Friends vs Friends	skip	named in skip-ids.txt
+from-the-darkness	From the Darkness	untried	BCD's notes: Not yet run
+frostpunk-epic	Frostpunk (Epic Games Store copy)	incomplete	Madeira does not read: env.BCD_EPIC_HOST_START
+fumes	FUMES	skip	named in skip-ids.txt
+gal-gun-2	Gal*Gun 2	incomplete	Madeira does not read: env.MADEIRA_FEX_SHA
+game-of-thrones-kingsroad	Game of Thrones: Kingsroad	skip	named in skip-ids.txt
+ghpc	GHPC	incomplete	Madeira does not read: low-graphics-tip
+gp-bikes	GP Bikes	skip	named in skip-ids.txt
+grand-theft-auto-iii	Grand Theft Auto III	untried	BCD's notes: Not tried
+grand-theft-auto-vice-city	Grand Theft Auto: Vice City	untried	BCD's notes: untried
+grim-dawn	Grim Dawn	untried	BCD's notes: not tried
+guacamelee-gold	Guacamelee! Gold Edition	skip	named in skip-ids.txt
+half-life-2	Half-Life 2	incomplete	Madeira does not read: env.MADEIRA_GUARD_NEIGHBOUR_PASS
+half-life-2-deathmatch	Half-Life 2: Deathmatch	untried	BCD's notes: Not tried
+half-sword-demo	Half Sword Demo	untried	BCD's notes: Not tried
+haste	Haste	skip	named in skip-ids.txt
+hellblade-senuas-sacrifice	Hellblade: Senua's Sacrifice	incomplete	Madeira does not read: present-lum
+hello-neighbor	Hello Neighbor	incomplete	Madeira does not read: env.MADEIRA_FEX_SHA
+hitman-2016	HITMAN (2016)	incomplete	Madeira does not read: oversize-reserve-virtual
+hitman-absolution	Hitman: Absolution	incomplete	Madeira does not read: env.MADEIRA_POOL_CLAMP_SECTIONS
+hitman-blood-money	Hitman: Blood Money	untried	BCD's notes: Not tried
+hitman-contracts	Hitman: Contracts	untried	BCD's notes: Not tried
+hitman-world-of-assassination	HITMAN World of Assassination	incomplete	Madeira does not read: d3d12-pipeline-library, oversize-reserve-virtual
+hotline-miami	Hotline Miami	untried	BCD's notes: Not tried
+indivisible	Indivisible	untried	BCD's notes: Not tried
+inscryption	Inscryption	skip	named in skip-ids.txt
+into-the-breach	Into the Breach	skip	named in skip-ids.txt
+jackal	Jackal	untried	BCD's notes: Not tried
+jurassic-world-evolution	Jurassic World Evolution	incomplete	Madeira does not read: env.BCD_EPIC_HOST_START
+just-cause-3	Just Cause 3	incomplete	Madeira does not read: env.MADEIRA_GPU_STALL_MS
+just-volleyball-demo	just volleyball Demo	skip	named in skip-ids.txt
+kerbal-space-program	Kerbal Space Program	incomplete	Madeira does not read: env.MADEIRA_MZ_VIEW_CHECK
+killer-instinct	Killer Instinct	untried	BCD's notes: Not tried
+kof-xiv-steam	THE KING OF FIGHTERS XIV (Steam)	skip	named in skip-ids.txt
+left-4-dead-2	Left 4 Dead 2	untried	BCD's notes: Not tried
+legacy-of-kain-soul-reaver-1-2-remastered	Legacy of Kain Soul Reaver 1&2 Remastered	skip	named in skip-ids.txt
+lego-batman-the-videogame	LEGO Batman: The Videogame	empty	no line beyond the standard list's after traces were dropped
+lego-city-undercover	LEGO City Undercover	untried	BCD's notes: Not tried
+lego-party	LEGO Party!	untried	BCD's notes: Not tried
+little-nightmares	Little Nightmares	incomplete	Madeira does not read: env.MADEIRA_WER
+little-nightmares-enhanced	Little Nightmares Enhanced Edition	incomplete	Madeira does not read: env.MADEIRA_SWAP_MIN_KB
+lonely-mountains-snow-riders	Lonely Mountains: Snow Riders	untried	BCD's notes: Not tried
+lucieneslife	lucieneslife	empty	no line beyond the standard list's after traces were dropped
+mafia-2	Mafia II	incomplete	Madeira does not read: env.MADEIRA_DOCK_INSTALL_SKIP
+mass-effect-andromeda	Mass Effect: Andromeda	untried	BCD's notes: Not tried
+mass-effect-legendary-edition	Mass Effect Legendary Edition	untried	BCD's notes: Not tried
+max-payne-2	Max Payne 2: The Fall of Max Payne	untried	BCD's notes: Not tried
+max-payne-3	Max Payne 3	incomplete	Madeira does not read: env.MADEIRA_FEX_ARENA_REAP, env.MADEIRA_POOL_CODE_FOREGROUND, env.MADEIRA_POOL_LAZY_WINDOWS
+meccha-chameleon	MECCHA CHAMELEON	untried	BCD's notes: Not tried
+mega-man-battle-network-legacy-collection-vol-1	Mega Man Battle Network Legacy Collection Vol. 1	skip	named in skip-ids.txt
+messiah	Messiah	incomplete	Madeira does not read: env.MADEIRA_MESSAGE_CLASS
+metal-gear-solid-2-mc	Metal Gear Solid 2: Sons of Liberty - Master Collection	incomplete	Madeira does not read: env.MADEIRA_WG_VPROC
+metal-gear-solid-4-master-collection	METAL GEAR SOLID 4: Guns of the Patriots - Master Collection Version	untried	BCD's notes: Not tried
+metro-exodus-enhanced-edition	Metro Exodus Enhanced Edition	skip	named in skip-ids.txt
+momo-game	Momo Game	untried	BCD's notes: Not tried
+morrowind	The Elder Scrolls III: Morrowind	skip	named in skip-ids.txt
+mount-and-blade-warband	Mount & Blade: Warband	untried	BCD's notes: Not tried
+mudrunner	MudRunner	incomplete	Madeira does not read: env.BCD_EPIC_HOST_START
+murder-miners	Murder Miners	skip	named in skip-ids.txt
+muv-luv-photonflowers	Muv-Luv photonflowers	incomplete	Madeira does not read: env.MADEIRA_MFC32
+mycopunk	Mycopunk	incomplete	Madeira does not read: env.MADEIRA_MZ_VIEW_CHECK
+naruto-ultimate-ninja-storm	NARUTO: Ultimate Ninja STORM	skip	named in skip-ids.txt
+need-for-speed-2015	Need for Speed (2015)	untried	BCD's notes: Not tried
+need-for-speed-heat	Need for Speed Heat	untried	BCD's notes: Not tried
+need-for-speed-most-wanted-2012	Need for Speed: Most Wanted (2012)	untried	BCD's notes: Not tried
+need-for-speed-shift	Need for Speed: SHIFT	untried	BCD's notes: log only
+need-for-speed-the-run	Need for Speed: The Run	untried	BCD's notes: Not tried
+neon-abyss	Neon Abyss	empty	no line beyond the standard list's after traces were dropped
+nfs-most-wanted	Need for Speed: Most Wanted (speed.exe)	untried	BCD's notes: Log only
+nfs-porsche-unleashed	Need for Speed: Porsche Unleashed	empty	no line beyond the standard list's after traces were dropped
+nfs-underground-2	Need for Speed: Underground 2 (SPEED2.EXE)	untried	BCD's notes: Log only
+nioh-2	Nioh 2 – The Complete Edition	untried	BCD's notes: Not tried
+no-more-room-in-hell	No More Room in Hell	untried	BCD's notes: Not tried
+noita	Noita	skip	named in skip-ids.txt
+nora-to-koujo-to-noraneko-heart	ノラと皇女と野良猫ハート	skip	named in skip-ids.txt
+nunholy	Nunholy	untried	BCD's notes: Not tried
+old-school-runescape	Old School RuneScape	skip	named in skip-ids.txt
+one-more-lawn	One More Lawn	skip	named in skip-ids.txt
+one-piece-pirate-warriors-3	ONE PIECE: PIRATE WARRIORS 3	empty	no line beyond the standard list's after traces were dropped
+onimusha-way-of-the-sword	ONIMUSHA: Way of the Sword	incomplete	Madeira does not read: env.MADEIRA_KUSER_KEEP_REGS
+operator	OPERATOR	skip	named in skip-ids.txt
+osu	osu!	untried	BCD's notes: Not tried
+outlast	Outlast	untried	BCD's notes: Not tried
+outlast-2	Outlast 2	untried	BCD's notes: Not tried
+over-the-hill	Over the Hill	untried	BCD's notes: Not tried
+overcooked-2	Overcooked! 2	skip	named in skip-ids.txt
+overlord-ii	Overlord II	empty	no line beyond the standard list's after traces were dropped
+oxygen-not-included	Oxygen Not Included	untried	BCD's notes: Not tried
+payday-2	PAYDAY 2	untried	BCD's notes: Not tried
+persona-5-royal	Persona 5 Royal	incomplete	Madeira does not read: pool-above-window
+pes-2021	eFootball PES 2021	untried	BCD's notes: Not tried
+pico-park	PICO PARK	untried	BCD's notes: Not tried
+planet-coaster-2	Planet Coaster 2	incomplete	Madeira does not read: env.MADEIRA_KUSER_KEEP_REGS
+planet-zoo-2	Planet Zoo 2	incomplete	Madeira does not read: env.MADEIRA_KUSER_KEEP_REGS
+polybius	POLYBIUS	skip	named in skip-ids.txt
+poppy-playtime	Poppy Playtime	incomplete	Madeira does not read: env.MADEIRA_X64_NOCOPY_DATAIMP
+postal-2	POSTAL 2	untried	BCD's notes: Not tried
+power-drill-massacre	Power Drill Massacre	incomplete	Madeira does not read: env.MADEIRA_WG_VPROC
+prince-of-persia-the-lost-crown	Prince of Persia The Lost Crown	incomplete	Madeira does not read: env.MADEIRA_KUSER_KEEP_REGS, env.MADEIRA_USD_OSVERSION
+quake-ii	Quake II	untried	BCD's notes: Not tried
+queens-domain-demo	Queen's Domain Demo	incomplete	Madeira does not read: env.MADEIRA_WG_VPROC
+reanimal	REANIMAL	incomplete	Madeira does not read: low-graphics-tip
+red-faction	Red Faction	untried	BCD's notes: Not tried
+repo	R.E.P.O.	incomplete	Madeira does not read: env.MADEIRA_MZ_VIEW_CHECK
+requiem-avenging-angel	Requiem: Avenging Angel	untried	BCD's notes: not tried
+resident-evil-2	Resident Evil 2	untried	BCD's notes: Not tried
+resident-evil-4-2005	Resident Evil 4 (2005)	untried	BCD's notes: Not tried
+resident-evil-4-2023	Resident Evil 4	untried	BCD's notes: Not tried
+resident-evil-6	Resident Evil 6	skip	named in skip-ids.txt
+resident-evil-7	Resident Evil 7 biohazard	incomplete	Madeira does not read: env.MADEIRA_DXMT_FRESH
+resident-evil-7-teaser	Resident Evil 7 Teaser: Beginning Hour	incomplete	Madeira does not read: env.MADEIRA_DXMT_FRESH
+resident-evil-revelations-2	Resident Evil Revelations 2	skip	named in skip-ids.txt
+reskate	ReSkate	incomplete	Madeira does not read: env.MADEIRA_GPU_STALL_MS
+resonance	Resonance	untried	BCD's notes: Not tried
+rise-of-the-tomb-raider	Rise of the Tomb Raider	untried	BCD's notes: Not tried
+risk-of-rain-2	Risk of Rain 2	incomplete	Madeira does not read: env.MADEIRA_MZ_VIEW_CHECK
+sable	Sable	untried	BCD's notes: Not tried
+saints-row-the-third	Saints Row: The Third	incomplete	Madeira does not read: env.MADEIRA_DOCK_INSTALL_SKIP
+sc-jogos-barro-gt	SC Jogos (Barro GT)	skip	named in skip-ids.txt
+schedule-i	Schedule I	untried	BCD's notes: Not tried
+shroom-and-gloom	Shroom and Gloom	untried	BCD's notes: Not tried
+silent-hill-f	SILENT HILL f	incomplete	Madeira does not read: d3d12-heap-va-align
+silent-hunter-3	Silent Hunter 3	empty	no line beyond the standard list's after traces were dropped
+skate2-pc	skate. 2 PC port	incomplete	Madeira does not read: d3d12-fence-flags
+skyrim-2011	The Elder Scrolls V: Skyrim (2011)	untried	BCD's notes: Not tried
+skyrim-special-edition	The Elder Scrolls V: Skyrim Special Edition	incomplete	Madeira does not read: env.MADEIRA_SPAWN_SWAP
+sleeping-dogs-2012	Sleeping Dogs	empty	no line beyond the standard list's after traces were dropped
+sleeping-dogs-definitive-edition	Sleeping Dogs: Definitive Edition	incomplete	Madeira does not read: env.MADEIRA_DOCK_INSTALL_SKIP
+slime-rancher-2	Slime Rancher 2	untried	BCD's notes: not tested
+slow-roads	Slow Roads	untried	BCD's notes: not tried
+smite-2	SMITE 2	incomplete	Madeira does not read: d3d12-device9
+snapshot	Snapshot!	untried	BCD's notes: Not tried
+sonic-adventure-dx	Sonic Adventure DX	skip	named in skip-ids.txt
+splinter-cell-double-agent	Tom Clancy's Splinter Cell: Double Agent	untried	BCD's notes: Not tried
+stalker-xray-engine	S.T.A.L.K.E.R. (X-Ray engine)	incomplete	Madeira does not read: env.MADEIRA_DOCK_INSTALL_SKIP, env.MADEIRA_HLSL_LOOP_FALLBACK
+star-wars-jedi-fallen-order	STAR WARS Jedi: Fallen Order	untried	BCD's notes: Not tried
+state-of-decay-year-one	State of Decay: Year-One Survival Edition	skip	named in skip-ids.txt
+supermarket-together	Supermarket Together	untried	BCD's notes: Not tried
+sword-and-fairy-3	Sword and Fairy 3 (PAL3.exe)	untried	BCD's notes: Not tried
+tales-of-zestiria	Tales of Zestiria	empty	no line beyond the standard list's after traces were dropped
+team-fortress-2	Team Fortress 2	untried	BCD's notes: Not tried
+tears-of-metal	Tears of Metal	untried	BCD's notes: Not tried
+tekken-7	TEKKEN 7	incomplete	Madeira does not read: env.MADEIRA_THREAD_FAULT_ISOLATE, env.MADEIRA_WER
+the-binding-of-isaac-rebirth	The Binding of Isaac: Rebirth	incomplete	Madeira does not read: env.MADEIRA_WOW_ALLOC_INSIDE, env.MADEIRA_WOW_JUMBO_INSIDE
+the-darkside-detective-2	The Darkside Detective: A Fumble in the Dark	untried	BCD's notes: Not tried
+the-elder-scrolls-iv-oblivion	The Elder Scrolls IV: Oblivion	incomplete	Madeira does not read: env.MADEIRA_DOCK_SCRIPT_REGISTRY, env.MADEIRA_WIN_TEXT
+the-plucky-squire	The Plucky Squire	untried	BCD's notes: Not tried
+the-sims-4	The Sims 4	untried	BCD's notes: Not tried
+the-sims-legacy-collection	The Sims Legacy Collection	skip	named in skip-ids.txt
+the-witcher-2	The Witcher 2	untried	BCD's notes: Log only
+the-witcher-3	The Witcher 3: Wild Hunt	incomplete	Madeira does not read: env.MADEIRA_X64_NOCOPY_DATAIMP, oversize-reserve-virtual, oversize-scan
+the-witcher-enhanced-edition	The Witcher: Enhanced Edition	incomplete	Madeira does not read: env.MADEIRA_DOCK_INSTALL_SKIP, env.MADEIRA_DOCK_SCRIPT_REGISTRY
+the-wolf-among-us-remastered	The Wolf Among Us Remastered	untried	BCD's notes: Not tried
+thief-deadly-shadows	Thief: Deadly Shadows	untried	BCD's notes: Not tried
+tiny-tinas-wonderlands	Tiny Tina's Wonderlands	incomplete	Madeira does not read: d3d12-pipeline-library
+trackmania	Trackmania	incomplete	Madeira does not read: pool-split-retry
+turbodismount2	Turbo Dismount 2	untried	BCD's notes: Not tried
+turing-complete	Turing Complete	incomplete	Madeira does not read: env.MADEIRA_FEX_EXEC_RECHECK
+ubisoft-connect	Ubisoft Connect	incomplete	Madeira does not read: env.MADEIRA_FEX_SPLIT_LOCK, env.MADEIRA_WOA_RECHECK
+ultimate-marvel-vs-capcom-3	ULTIMATE MARVEL VS. CAPCOM 3	untried	BCD's notes: Not tried
+ultra-street-fighter-iv	Ultra Street Fighter IV	untried	BCD's notes: Not tried
+underkeep	Underkeep	untried	BCD's notes: Not tried
+unravel	Unravel	untried	BCD's notes: Not tried
+valheim	Valheim	incomplete	Madeira does not read: env.MADEIRA_MZ_VIEW_CHECK
+vampire-crawlers	Vampire Crawlers	skip	named in skip-ids.txt
+vrchat	VRChat	skip	named in skip-ids.txt
+warcraft-2-bne	Warcraft II: Battle.net Edition	untried	BCD's notes: Not yet run
+warriors-orochi-3-ultimate	WARRIORS OROCHI 3 Ultimate Definitive Edition	incomplete	Madeira does not read: env.MADEIRA_D3D11_LOCAL_SHARE
+watch-dogs	Watch Dogs	untried	BCD's notes: Not tried
+we-steal-from-old-people	We Steal From Old People: The Game	skip	named in skip-ids.txt
+what-lies-in-the-multiverse	What Lies in the Multiverse	incomplete	Madeira does not read: env.MADEIRA_MFC32
+windbound-epic	Windbound (Epic Games Store copy)	incomplete	Madeira does not read: env.BCD_EPIC_HOST_START
+wolfenstein-the-new-order	Wolfenstein: The New Order	skip	named in skip-ids.txt
+wrc-9	WRC 9 FIA World Rally Championship	incomplete	Madeira does not read: env.DXMT_QUERY_TS_WATCHDOG
+wreckfest	Wreckfest	skip	named in skip-ids.txt
+x-plane-12	X-Plane 12	incomplete	Madeira does not read: env.MADEIRA_CEF_POOL_IMAGES, env.MADEIRA_KK_MS_STORE_DROP, env.MADEIRA_KK_OPAQUE_FD, env.MADEIRA_KK_SNORM_BLEND, env.MADEIRA_ZINK_VULKAN, xplane-graphics
+yakuza-6-the-song-of-life	Yakuza 6: The Song of Life	untried	BCD's notes: Not yet run
+yakuza-kiwami-3-dark-ties	Yakuza Kiwami 3 & Dark Ties	incomplete	Madeira does not read: env.MADEIRA_KUSER_KEEP_REGS
+zenless-zone-zero	Zenless Zone Zero	untried	BCD's notes: Not tried

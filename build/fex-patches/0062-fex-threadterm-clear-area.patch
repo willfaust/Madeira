@@ -1,0 +1,37 @@
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 92127445..f5af59f3 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1925,6 +1925,8 @@ static bool IosFreeBefore = false;
+ 
+ // fex-ec-teardown-ctx (ported from BCD 0.1.1023 tools/patch-fex-ios-ec-teardown-ctx.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in). env.MADEIRA_FEX_EC_TEARDOWN_CTX = 1 turns it on; unset or 0: off.
+ static bool IosEcTeardownCtx = false;
++// fex-threadterm-clear-area (ported from BCD 0.1.1023 tools/patch-fex-ios-threadterm-clear-area.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in). env.MADEIRA_FEX_THREADTERM_CLEAR_AREA = 1 turns it on; unset or 0: off.
++static bool IosThreadTermClearArea = false;
+ NTSTATUS ProcessInit() {
+   /* iOS-Madeira: DualMap::WriteOffset (RX→RW alias distance) is set below,
+    * after InitCRTProcess() populates the environment, and BEFORE InitCore().
+@@ -1961,6 +1963,10 @@ NTSTATUS ProcessInit() {
+       const char* E = getenv("MADEIRA_FEX_EC_TEARDOWN_CTX"); // madeira [fex-ec-teardown-ctx]
+       IosEcTeardownCtx = E && E[0] == '1';
+     }
++    {
++      const char* E = getenv("MADEIRA_FEX_THREADTERM_CLEAR_AREA"); // madeira [fex-threadterm-clear-area]
++      IosThreadTermClearArea = E && E[0] == '1';
++    }
+     const char* StaleNoExec = getenv("MADEIRA_EC_STALE_NOEXEC"); // madeira [stale-noexec]
+     if (StaleNoExec && StaleNoExec[0] == '1') {
+       Exception::IosStaleNoExec = 1;
+@@ -4361,6 +4367,12 @@ NTSTATUS ThreadTerm(HANDLE Thread, LONG ExitCode) {
+   }
+ #endif
+   CTX->DestroyThread(ThreadState);
++  // fex-threadterm-clear-area: the state is gone; the CPU area must not name it (an exception on this thread reaches
++  // ResetToConsistentState, whose `!CPUArea.ThreadState()` guard is for exactly this)
++  if (IosThreadTermClearArea) {
++    CPUArea.ThreadState() = nullptr;
++    CPUArea.StateFrame() = nullptr;
++  }
+   ::VirtualFree(reinterpret_cast<void*>(CPUArea.EmulatorStackLimit()), 0, MEM_RELEASE);
+   if (ThreadTID == GetCurrentThreadId()) {
+     static std::atomic<uint32_t> DeinitCount;

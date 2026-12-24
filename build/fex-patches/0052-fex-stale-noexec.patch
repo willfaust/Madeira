@@ -1,0 +1,125 @@
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1358,6 +1358,98 @@
+ #endif
+ 
++/* madeira [stale-noexec] (Overwatch 2, 0.2.84 log 61524411). Ported from Dmage22/FEX-D2 branch d2r/clean,
++ * commits f31d65dcd (stale NoExec retry) and 2d8b53d393 (InSyscallCallback around it), MIT, as squashed in
++ * GameNative/FEX patch 0001. Changes for Madeira: no thread_local (banned in xtajit64: the retry bound is a
++ * global per-RIP counter), host-exception path only (that is where our NoExec faults arrive), off switch.
++ *
++ * A NoExec stub is compiled when a block entry is not executable at compile time. A decrypt-on-demand protector
++ * (Overwatch_loader.dll) unlocks a page for one thread while another thread already holds, or is compiling, a
++ * NoExec stub for it; that stub then raises an execute fault for a page that is executable, and the protector's
++ * handler, with nothing left to unlock, raises C0000420 (0.2.84: thread 0518, twice, then exit C00000E5). Real
++ * hardware would just run the code: when the fault is stale, drop the cached code and resume at RIP. */
++uint32_t IosStaleNoExec = 0; // MADEIRA_EC_STALE_NOEXEC=1 sets it (ProcessInit)
++
++static bool DropStaleNoExecFault(FEXCore::Core::InternalThreadState* Thread) {
++  auto& Fault = Thread->CurrentFrame->SynchronousFaultData;
++  if (!IosStaleNoExec || !Fault.FaultToTopAndGeneratedException || Fault.Signal != FEXCore::Core::FAULT_SIGSEGV ||
++      Fault.TrapNo != FEXCore::X86State::X86_TRAPNO_PF || !InvalidationTracker) {
++    return false;
++  }
++
++  const uint64_t Rip = Thread->CurrentFrame->State.rip;
++
++  // Bound the retries so a disagreement between the tracker and the compiler can never become a hang.
++  static std::atomic<uint64_t> LastRip {};
++  static std::atomic<uint32_t> Retries {};
++  uint32_t N = (LastRip.exchange(Rip, std::memory_order_relaxed) == Rip) ? Retries.fetch_add(1, std::memory_order_relaxed) + 1 : 0;
++  if (!N) {
++    Retries.store(0, std::memory_order_relaxed);
++  }
++  if (N >= 16) {
++    Retries.store(0, std::memory_order_relaxed);
++    return false;
++  }
++
++  // The same query the frontend decodes against, so a retry cannot compile another NoExec stub unless the range
++  // really is non-executable again. An x86 instruction is at most 15 bytes.
++  const uint64_t End = Rip + 15;
++  uint64_t Address = Rip;
++  while (Address < End) {
++    const auto Range = InvalidationTracker->QueryExecutableRange(Address);
++    if (!Range.Size) {
++      return false;
++    }
++    Address = Range.Base + Range.Size;
++  }
++
++  const uint64_t FirstPage = Rip & FEXCore::Utils::FEX_PAGE_MASK;
++  const uint64_t LastPage = (End - 1) & FEXCore::Utils::FEX_PAGE_MASK;
++  // NoFilter: the range is executable now, but be explicit that this removal must happen (jit-inval).
++  InvalidationTracker->InvalidateAlignedInterval(FirstPage, LastPage - FirstPage + FEXCore::Utils::FEX_PAGE_SIZE, false, true);
++
++  static std::atomic<uint32_t> LogCount {0};
++  if (LogCount.fetch_add(1, std::memory_order_relaxed) < 32) {
++    LogMan::Msg::EFmt("[stale-noexec] rev=stale-noexec-1 rip={:#x} is executable now: dropped the NoExec stub and "
++                      "resumed instead of raising an execute fault (retry {})", Rip, N);
++  }
++  Fault.FaultToTopAndGeneratedException = false;
++  return true;
++}
++
++// The fault trapped out of JIT code (our iOS path: GuestSignal_SIGSEGV's deliberate read of 0).
++static bool RetryStaleNoExecFault(const ThreadCPUArea CPUArea, ARM64_NT_CONTEXT& Context) {
++  auto* Thread = CPUArea.ThreadState();
++  if (!Thread || !IosStaleNoExec) {
++    return false;
++  }
++  auto& Fault = Thread->CurrentFrame->SynchronousFaultData;
++  if (!Fault.FaultToTopAndGeneratedException || Fault.Signal != FEXCore::Core::FAULT_SIGSEGV ||
++      Fault.TrapNo != FEXCore::X86State::X86_TRAPNO_PF) {
++    return false;
++  }
++
++  if (!IsDispatcherAddress(Context.Pc)) {
++    ReconstructThreadState(Thread, Context);
++  }
++
++  // 2d8b53d393: the invalidation decommits lookup-cache pages; with InSyscallCallback clear that reaches
++  // NotifyMemoryFree, which takes the code invalidation lock again on this thread and hangs.
++  const bool PrevCallback = CPUArea.Area->InSyscallCallback;
++  CPUArea.Area->InSyscallCallback = true;
++  const bool Dropped = DropStaleNoExecFault(Thread);
++  CPUArea.Area->InSyscallCallback = PrevCallback;
++  if (!Dropped) {
++    return false;
++  }
++
++  Context.Pc = CPUArea.DispatcherLoopTopEnterECFillSRA();
++  Context.Sp = CPUArea.EmulatorStackBase();
++  Context.X11 = 0;                                        // ENTRY_FILL_SRA_SINGLE_INST_REG: normal block
++  Context.X17 = reinterpret_cast<uint64_t>(CPUArea.Area); // EC_ENTRY_CPUAREA_REG
++  return true;
++}
++
+ [[noreturn]]
+ static void SynchronousExceptionHandler(FEXCore::Context::Context* CTX, FEXCore::Core::CpuStateFrame* Frame) {
+   // Coming in to this function, the guest state is synchronized and the host thread is in a safe location.
+   auto Thread = Frame->Thread;
+@@ -1778,6 +1870,11 @@
+      * ProcessParameters->hStdError is not usable yet, so the ml707 build's
+      * WriteFile report never reached the log at all. */
+     IosTebTsdImportFound = Published != nullptr ? 1u : 0u;
++    const char* StaleNoExec = getenv("MADEIRA_EC_STALE_NOEXEC"); // madeira [stale-noexec]
++    if (StaleNoExec && StaleNoExec[0] == '1') {
++      Exception::IosStaleNoExec = 1;
++    }
++    LogMan::Msg::EFmt("[stale-noexec] rev=stale-noexec-1 xtajit64 {}", Exception::IosStaleNoExec ? "on" : "off (set MADEIRA_EC_STALE_NOEXEC=1)");
+     if (!IosTebTsdOffset) {
+       return STATUS_UNSUCCESSFUL;
+     }
+@@ -2622,6 +2719,10 @@
+     return true;
+   }
+ 
++  if (Exception::RetryStaleNoExecFault(CPUArea, *NativeContext)) { // madeira [stale-noexec]
++    return true;
++  }
++
+   if (IsEmulatorStackAddress(CPUArea, reinterpret_cast<uint64_t>(__builtin_frame_address(0)))) {
+     Exception::RethrowGuestException(Thread, *Exception, *NativeContext);
+     LogMan::Msg::DFmt("Rethrowing onto guest stack: {:X}", NativeContext->Sp);

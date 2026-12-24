@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Madeira (adapted from Playport patches/mesa 0106 + 0107, the Playport authors)
+Subject: [PATCH] kk: compile MSL as 4.0 on iOS 27; env.MADEIRA_KK_MSL41 = 1 for 4.1
+
+On iOS 27 the driver asks Metal for MSL 4.1. The same MSL builds 2 to 2.6
+times faster in newLibraryWithDescriptor as 4.0 on Playport's phone (a
+Portal 2 fragment library 350 ms against 136 ms; cold shader cache Portal 2
+14.3 s against 17.0 s, Hollow Knight 5.3 s against 7.5 s, no pipeline build
+failed). The language version decides only the compile option and one
+feature: shaderSharedFloat32AtomicAdd needs 4.1 and is no longer advertised
+by default (DXVK and vkd3d-proton do not use it). The MSL text does not
+change. The pipeline cache key already covers the version.
+
+env.MADEIRA_KK_MSL41 = 1 keeps the old behaviour (4.1 on iOS 27).
+
+Adapted from Playport 0106/0107: their MESA_KK_EXPERIMENTAL flag table is
+not in our tree, so the switch is a plain getenv. Mesa is MIT.
+---
+ src/kosmickrisp/vulkan/kk_physical_device.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -1158,8 +1158,13 @@ get_metal_limits(struct kk_physical_device *pdev)
+       mtl_device_get_gpu_apple_family(pdev->mtl_dev_handle);
+ 
+    /* Determine the supported MSL version based on the OS. The version used to
+-    * compile determines what features are available. */
+-   if (ns_is_os_version_at_least(27, 0, 0))
++    * compile determines what features are available. 4.0 unless
++    * MADEIRA_KK_MSL41=1: the same MSL builds 2-2.6x faster as 4.0 on iOS 27
++    * (Playport PLA-437). */
++   const char *msl41_env = getenv("MADEIRA_KK_MSL41");
++   const bool want_msl41 = msl41_env && msl41_env[0] == '1';
++
++   if (ns_is_os_version_at_least(27, 0, 0) && want_msl41)
+       pdev->info.msl_version = MTL_LANGUAGE_VERSION_4_1;
+    else
+       pdev->info.msl_version = MTL_LANGUAGE_VERSION_4_0;
+-- 
+2.43.0

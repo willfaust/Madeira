@@ -1,0 +1,33 @@
+dxgi-vmi-trace-1: log what IDXGIAdapter3::QueryVideoMemoryInfo returns (off: env.MADEIRA_DXGI_VMI_TRACE = 0, the default).
+
+diff --git a/src/dxgi/dxgi_adapter.cpp b/src/dxgi/dxgi_adapter.cpp
+--- a/src/dxgi/dxgi_adapter.cpp
++++ b/src/dxgi/dxgi_adapter.cpp
+@@ -437,6 +437,27 @@
+     pVideoMemoryInfo->Budget = device_.recommendedMaxWorkingSetSize();
+     pVideoMemoryInfo->CurrentUsage = device_.currentAllocatedSize();
+     madeira_budget_queried(pVideoMemoryInfo->Budget, pVideoMemoryInfo->CurrentUsage);
++    {
++      /* dxgi-vmi-trace-1 (RE Requiem, Dec 14): what the game is told. Pure
++       * logging, off by default: env.MADEIRA_DXGI_VMI_TRACE = 1 in the game's
++       * own config. First 16 calls, then every 256th. caller = return address
++       * (map with the "Load module X: base" lines). */
++      static const bool vmi_on = [] {
++        char v[8] = {};
++        DWORD n = GetEnvironmentVariableA("MADEIRA_DXGI_VMI_TRACE", v, sizeof(v));
++        return n > 0 && n < sizeof(v) && v[0] != '0';
++      }();
++      static std::atomic<unsigned> vmi_calls{0};
++      if (vmi_on) {
++        unsigned c = vmi_calls.fetch_add(1) + 1;
++        if (c <= 16 || (c % 256) == 0)
++          Logger::info(str::format("[dxgi-vmi] #", c, " group ", uint32_t(MemorySegmentGroup),
++                                   ": Budget ", pVideoMemoryInfo->Budget >> 20,
++                                   " MB, CurrentUsage ", pVideoMemoryInfo->CurrentUsage >> 20,
++                                   " MB, reservation ", mem_reserved_[uint32_t(MemorySegmentGroup)] >> 20,
++                                   " MB, caller ", (void *)__builtin_return_address(0)));
++      }
++    }
+     pVideoMemoryInfo->AvailableForReservation = 0;
+     pVideoMemoryInfo->CurrentReservation =
+         mem_reserved_[uint32_t(MemorySegmentGroup)];

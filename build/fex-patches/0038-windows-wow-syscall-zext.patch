@@ -1,0 +1,39 @@
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index edea0cfe6..7f8cfe4fa 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -920,6 +920,23 @@ class WowSyscallHandler : public FEXCore::HLE::SyscallHandler, public FEXCore::A
+ public:
+   WowSyscallHandler() = default;
+ 
++  // MADEIRA wow-syscall-zext: upstream FEX 07a51e7f6 (Ryan Houdek, 2026-11-20, "Wow64: Fixes incorrect
++  // zext on syscalls", FEX issue #6145), ported onto this front end. A 32-bit guest's syscall and
++  // unix-call results come back as NTSTATUS (a signed 32-bit value); widening that to 64 bits
++  // sign-extends, so a failing status left 0xFFFFFFFF in the upper half of the guest's RAX, and the
++  // returned ESP could carry upper bits the same way. With the switch on, the three values written
++  // back to the guest (EAX, ESP, EIP) are cut to 32 bits, as upstream now does by type.
++  // MADEIRA_WOW_SYSCALL_ZEXT=1 turns it on; OFF by default (unset or anything else).
++  static bool SyscallZext() {
++    static const bool On = [] {
++      const char* E = getenv("MADEIRA_WOW_SYSCALL_ZEXT");
++      const bool V = E && E[0] == '1' && E[1] == 0;
++      LogMan::Msg::EFmt("[wow-zext] syscall results cut to 32 bits: {} (MADEIRA_WOW_SYSCALL_ZEXT=1 turns it on)", V ? "on" : "off");
++      return V;
++    }();
++    return On;
++  }
++
+   static void HandleSyscallImpl(FEXCore::Core::CpuStateFrame* Frame) {
+     // MADEIRA: ESP is a guest address, so every read through it goes via the window. ReturnRSP and
+     // ReturnRIP stay GUEST, because they are written straight back into the guest's ESP/EIP below.
+@@ -983,6 +1000,10 @@ public:
+     }
+     // If a new context has been set, use it directly and don't return to the syscall caller
+     if (Frame->State.rip == (uint64_t)BridgeInstrs::Syscall || Frame->State.rip == (uint64_t)BridgeInstrs::UnixCall) {
++      if (SyscallZext()) { // MADEIRA wow-syscall-zext (upstream 07a51e7f6)
++        ReturnRAX = static_cast<uint32_t>(ReturnRAX);
++        ReturnRSP = static_cast<uint32_t>(ReturnRSP);
++      }
+       Frame->State.gregs[FEXCore::X86State::REG_RAX] = ReturnRAX;
+       Frame->State.gregs[FEXCore::X86State::REG_RSP] = ReturnRSP;
+       Frame->State.rip = ReturnRIP;

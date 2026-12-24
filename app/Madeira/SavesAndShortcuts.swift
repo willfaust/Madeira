@@ -17,6 +17,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import Compression
+import CryptoKit
 import zlib
 
 // MARK: - Shortcut links
@@ -26,6 +27,8 @@ final class ShortcutRouter: ObservableObject {
 
     /// A Windows path waiting for the library to launch it.
     @Published var pendingExe: String?
+    /// (ipad-test-hooks) A Steam app id waiting for the library (madeira://launch?steam=<appid>).
+    @Published var pendingSteam: Int?
 
     static func link(for windowsPath: String) -> String {
         var c = URLComponents()
@@ -44,6 +47,525 @@ final class ShortcutRouter: ObservableObject {
     }
 }
 
+// MARK: - iPad test hooks
+
+/// (ipad-test-hooks) Two hooks so the PC can keep the iPad test sweep going without touching the screen
+/// (Touch ID prompts, a dropped WebDriverAgent). Only the iPad test build runs them: the build thread
+/// restamps one binary for iPhone, iPad and public, so everyone ships this code but it returns at once
+/// unless the bundle id is the iPad test id AND env.MADEIRA_IPAD_TEST_HOOKS = 1 in madeira.cfg (off by default).
+///  1. madeira://launch?steam=<appid> starts that library game like Play (after JIT).
+///  4. The same hooks from a file, Documents/test-hooks/command.txt (startCommandFile).
+///  3. madeira://status writes Documents/test-hooks/status.json; madeira://quit[?force=1]; madeira://relaunch?steam=<appid>;
+///     previous run logs kept in Documents/test-hooks/runs/ (see the functions below).
+///  2. The game's own log files (the same ones Get Help shares: GameOwnLogs, LogsView.swift), including games on an
+///     external drive, are copied to Documents/test-hooks/own-logs/<program>/ where the PC reads them over AFC
+///     (house_arrest, UIFileSharingEnabled). Done at every app start for the last game played, and on
+///     madeira://export-logs[?steam=<appid>]. Documents/test-hooks/own-logs/<program>/done.txt is written last.
+/// Nothing leaves the device. The files are copies; the originals are untouched.
+enum IPadTestHooks {
+    /// SHA-256 of the iPad test build's bundle id (hex): the id itself is not kept in the source or the binary.
+    static let iPadBundleIDHash = "de3316d7ba9e6e69b0af41f1e03f43e84560763c385738eaeaa13328e339e18f"
+    private static let isIPadTestBuild: Bool = Bundle.main.bundleIdentifier.map {
+        SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() == iPadBundleIDHash
+    } ?? false
+    static var enabled: Bool {
+        isIPadTestBuild && MadeiraConfig.flag("MADEIRA_IPAD_TEST_HOOKS", fallback: false)
+    }
+    static let maxFiles = 20
+    static let perFileCap: UInt64 = 2 * 1024 * 1024
+
+    /// true when the link is one of ours (so no other handler sees it), whether or not the hooks are on.
+    static func handle(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "madeira", let host = url.host?.lowercased(),
+              ["launch", "export-logs", "status", "quit", "relaunch"].contains(host) else { return false }
+        guard enabled else {
+            LogStore.shared.log("[ipad-hooks] \(host) ignored: not the iPad test build, or env.MADEIRA_IPAD_TEST_HOOKS is off")
+            return true
+        }
+        LogStore.shared.log("[ipad-hooks] link received: \(host)")   // (reached-gameplay) proves the URL reached the app
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        let app = items?.first(where: { $0.name == "steam" })?.value.flatMap { Int($0) }
+        if host == "status" { writeStatus(); return true }
+        if host == "quit" {
+            let force = items?.first(where: { $0.name == "force" })?.value == "1"
+            quit(force: force); return true
+        }
+        if host == "relaunch" {
+            guard let app, app > 0, app <= Int(UInt32.max) else {
+                LogStore.shared.log("[ipad-hooks] relaunch needs steam=<appid>", level: .error); return true
+            }
+            relaunch(steam: app); return true
+        }
+        if host == "launch" {
+            guard let app, app > 0, app <= Int(UInt32.max) else {
+                LogStore.shared.log("[ipad-hooks] launch needs steam=<appid>", level: .error); return true
+            }
+            LogStore.shared.log("[ipad-hooks] launch asked for Steam app \(app)")
+            ShortcutRouter.shared.pendingSteam = app
+        } else {
+            export(steam: app)
+        }
+        return true
+    }
+
+    /// At app start: the last game's logs, after the external drives mounted.
+    static func exportAtStart() {
+        guard enabled else { return }
+        keepPreviousRunLog()
+        startCommandFile()
+        startGameplayWatch()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { export(steam: nil); writeStatus() }
+    }
+
+    // MARK: status, quit, relaunch, run logs (test-hooks)
+
+    private static var testDir: URL? { LogFiles.documents?.appendingPathComponent("test-hooks", isDirectory: true) }
+    private static let started = Date()
+
+    /// The last `bytes` of a file as text lines (the log is appended to by several writers, so read it plainly).
+    private static func tailLines(_ url: URL, bytes: UInt64) -> [String] {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? h.close() }
+        let size = (try? h.seekToEnd()) ?? 0
+        try? h.seek(toOffset: size > bytes ? size - bytes : 0)
+        let text = String(decoding: (try? h.readToEnd()) ?? Data(), as: UTF8.self)
+        return text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+    }
+
+    /// madeira://status: Documents/test-hooks/status.json (the PC reads it over AFC). Also written 15 s after app start.
+    /// "frames_in_tail" adds the "present N/s" figures of the [frame] lines in the last 512 KB of madeira-log.txt (one per second,
+    /// so it is a frame count only while env.MADEIRA_FRAME_STATS is on); "present_fps" is the newest of them.
+    static func writeStatus() {
+        guard enabled, let dir = testDir, let docs = LogFiles.documents else { return }
+        DispatchQueue.main.async {
+            let model = LibraryModel.shared
+            let entry = model.activeEntry
+            let game: [String: Any] = [
+                "running": model.current != nil,
+                "title": entry?.title ?? "",
+                "steam_app": entry?.steamAppID ?? 0,
+                "sessions_this_run": LibraryModel.sessionsThisRun,
+            ]
+            DispatchQueue.global(qos: .utility).async {
+                let tail = tailLines(docs.appendingPathComponent("madeira-log.txt"), bytes: 512 * 1024)
+                var presentFPS: Double?
+                var frames = 0.0
+                for line in tail where line.contains("[frame] ") {
+                    guard let r = line.range(of: "present ") else { continue }
+                    let num = line[r.upperBound...].prefix { "0123456789.".contains($0) }
+                    if let v = Double(num) { presentFPS = v; frames += v }
+                }
+                let sessions = ((try? FileManager.default.contentsOfDirectory(atPath: docs.appendingPathComponent("logs").path)) ?? [])
+                    .filter { $0.hasSuffix(".txt") }.sorted().suffix(5)
+                let out: [String: Any] = [
+                    "time": ISO8601DateFormatter().string(from: Date()),
+                    "app_uptime_s": Int(Date().timeIntervalSince(started)),
+                    "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
+                    "game": game,
+                    "present_fps": presentFPS.map { $0 as Any } ?? NSNull(),
+                    "frames_in_tail": Int(frames),
+                    "last_log_lines": Array(tail.suffix(40)),
+                    "newest_session_logs": Array(sessions),
+                ]
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                if let data = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]) {
+                    try? data.write(to: dir.appendingPathComponent("status.json"), options: .atomic)
+                }
+                LogStore.shared.log("[ipad-hooks] status written to Documents/test-hooks/status.json")
+            }
+        }
+    }
+
+    /// madeira://quit asks the running game to close (Alt+F4, same as the in-game Quit); with no game it closes Madeira.
+    /// madeira://quit?force=1 closes Madeira at once (exit(0), the same exit as Close Madeira).
+    static func quit(force: Bool) {
+        guard enabled else { return }
+        DispatchQueue.main.async {
+            let model = LibraryModel.shared
+            if !force, model.current != nil {
+                LogStore.shared.log("[ipad-hooks] quit: asking the game to close")
+                model.requestQuit()
+            } else {
+                LogStore.shared.log("[ipad-hooks] quit: closing Madeira")
+                exit(0)
+            }
+        }
+    }
+
+    /// madeira://relaunch?steam=<appid>: closes the game, then Madeira closes with that game queued (NextSteamApp), so the
+    /// next app run starts it by itself. iOS cannot reopen an app that exited: the PC opens Madeira again
+    /// (e.g. madeira://launch?steam=<appid> or just the app). Waits up to 20 s for the game to end, then closes anyway.
+    static func relaunch(steam app: Int) {
+        guard enabled else { return }
+        DispatchQueue.main.async {
+            let model = LibraryModel.shared
+            LogStore.shared.log("[ipad-hooks] relaunch: Steam app \(app) queued, closing Madeira")
+            NextSteamApp.set(app)
+            if model.current != nil { model.requestQuit() }
+            func closeWhenDone(_ left: Int) {
+                if model.current == nil || left <= 0 { exit(0) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { closeWhenDone(left - 1) }
+            }
+            closeWhenDone(20)
+        }
+    }
+
+
+    // MARK: reached gameplay (reached-gameplay)
+
+    /// Automatic "the game got past loading" check for iPad test sweeps. Once a second (main queue) it samples the
+    /// shown-present counter of the running game. When the game has shown at least 5 frames a second for 20 s in a row it
+    /// logs `[ipad-hooks] reached-gameplay: ...`, saves a screenshot and a small JSON file in
+    /// Documents/test-hooks/reached-gameplay/ (latest.json is always the newest) and never fires again for that game run.
+    /// Later, 20 s of fewer than 1 shown frame a second logs `[ipad-hooks] gameplay-lost` (and a recovery line).
+    /// HEURISTIC, not proof: a main menu that animates also presents frames, so the line is a candidate pass and the
+    /// screenshot is the human check. Off: env.MADEIRA_REACHED_GAMEPLAY = 0. Same gate as every hook (iPad ID + hooks flag).
+    private static var gpTimer: DispatchSourceTimer?
+    private static var gpGame: UUID?
+    private static var gpStart = Date()
+    private static var gpSamples: [(Date, UInt64)] = []
+    private static var gpDone = false
+    private static var gpLost = false
+    private static var gpTries = 0
+    private static var gpNextTry = Date.distantPast
+    private static let gpWindow: TimeInterval = 20
+    private static let gpMinFPS = 5.0
+    private static let gpMaxPictureTries = 6
+
+    static func startGameplayWatch() {
+        guard enabled, MadeiraConfig.flag("MADEIRA_REACHED_GAMEPLAY", fallback: true), gpTimer == nil else { return }
+        let t = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
+        t.schedule(deadline: .now() + 5, repeating: 1)
+        t.setEventHandler { gameplayTick() }
+        t.resume()
+        gpTimer = t
+        LogStore.shared.log("[ipad-hooks] reached-gameplay watch armed (env.MADEIRA_REACHED_GAMEPLAY = 0 turns it off)")
+    }
+
+    private static func gameplayTick() {
+        let model = LibraryModel.shared
+        guard let cur = model.current else { gpGame = nil; return }
+        let now = Date()
+        if cur != gpGame {
+            gpGame = cur; gpStart = now; gpSamples = []; gpDone = false; gpLost = false; gpTries = 0; gpNextTry = .distantPast
+        }
+        let shown = madeira_shown_frame_count()
+        gpSamples.append((now, shown))
+        gpSamples.removeAll { now.timeIntervalSince($0.0) > gpWindow + 10 }
+        // The newest sample that is at least one full window old.
+        guard let base = gpSamples.last(where: { now.timeIntervalSince($0.0) >= gpWindow }) else { return }
+        let secs = now.timeIntervalSince(base.0)
+        let fps = Double(shown &- base.1) / max(secs, 1)
+        if gpDone {
+            if !gpLost, fps < 1 {
+                gpLost = true
+                LogStore.shared.log("[ipad-hooks] gameplay-lost: \(gameTitle(cur)) shows \(String(format: "%.1f", fps)) frames/s over the last \(Int(secs)) s")
+            } else if gpLost, fps >= gpMinFPS {
+                gpLost = false
+                LogStore.shared.log("[ipad-hooks] gameplay-back: \(gameTitle(cur)) shows \(String(format: "%.1f", fps)) frames/s again")
+            }
+            return
+        }
+        guard fps >= gpMinFPS, now >= gpNextTry else { return }
+        // Frames are sustained. Take the picture; a black picture is retried every 10 s (the capture may also be black
+        // because UIKit cannot read a Metal layer: then after the last try the line says picture=black, frames only).
+        gpTries += 1
+        gpNextTry = now.addingTimeInterval(10)
+        let pic = captureScreen()
+        if let pic, pic.black, gpTries < gpMaxPictureTries { return }
+        gpDone = true
+        let run = now.timeIntervalSince(gpStart)
+        let entry = model.entries.first { $0.id == cur }
+        let app = entry?.steamAppID
+        let verdict: String
+        if let pic { verdict = pic.black ? "black (frames only)" : "ok (luma \(String(format: "%.2f", pic.mean)), spread \(String(format: "%.2f", pic.spread)))" }
+        else { verdict = "not captured (frames only)" }
+        LogStore.shared.log("[ipad-hooks] reached-gameplay: \(entry?.title ?? "?") (steam \(app.map(String.init) ?? "-")) "
+            + "\(String(format: "%.1f", fps)) frames/s over \(Int(secs)) s, \(Int(run)) s after start, picture \(verdict)")
+        guard let dir = testDir?.appendingPathComponent("reached-gameplay", isDirectory: true) else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"; f.locale = Locale(identifier: "en_US_POSIX")
+        let stem = "\(app.map(String.init) ?? "game")-\(f.string(from: now))"
+        var shot: String?
+        if let jpeg = pic?.jpeg {
+            do { try jpeg.write(to: dir.appendingPathComponent(stem + ".jpg")); shot = stem + ".jpg" } catch { shot = nil }
+        }
+        let info: [String: Any] = [
+            "result": "reached-gameplay", "heuristic": true,
+            "note": "5+ shown frames/s for 20 s with the game running; a menu can pass too, check the screenshot",
+            "time": ISO8601DateFormatter().string(from: now), "title": entry?.title ?? "?",
+            "steam_app": app.map { $0 as Any } ?? NSNull(), "seconds_since_start": Int(run), "shown_fps": (fps * 10).rounded() / 10,
+            "picture": verdict, "mean_luma": pic.map { ($0.mean * 100).rounded() / 100 as Any } ?? NSNull(),
+            "screenshot": shot.map { $0 as Any } ?? NSNull(),
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: dir.appendingPathComponent(stem + ".json"))
+            try? data.write(to: dir.appendingPathComponent("latest.json"))
+        }
+        // Keep the newest 60 files.
+        let files = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .filter { $0.lastPathComponent != "latest.json" }
+            .sorted { ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast)
+                    > ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) }
+        for old in files.dropFirst(60) { try? FileManager.default.removeItem(at: old) }
+    }
+
+    private static func gameTitle(_ id: UUID) -> String { LibraryModel.shared.entries.first { $0.id == id }?.title ?? "?" }
+
+    /// The key window as a JPEG plus a 16x16 brightness check (mean and spread, 0...1). `black` = nearly uniform and dark.
+    /// UNPROVEN on device: drawHierarchy may leave a CAMetalLayer out, which would read as black.
+    private static func captureScreen() -> (jpeg: Data, mean: Double, spread: Double, black: Bool)? {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
+        guard let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first, window.bounds.width > 0 else { return nil }
+        // Scale 1 (points, not pixels): a full-scale 2732x2048 render plus JPEG cost a frame or more on the main queue.
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+            _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+        }
+        guard let cg = image.cgImage, let jpeg = image.jpegData(compressionQuality: 0.6) else { return nil }
+        var px = [UInt8](repeating: 0, count: 16 * 16)
+        let ok = px.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            ctx.interpolationQuality = .low
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+            return true
+        }
+        guard ok else { return nil }
+        let vals = px.map { Double($0) / 255 }
+        let mean = vals.reduce(0, +) / Double(vals.count)
+        let spread = (vals.max() ?? 0) - (vals.min() ?? 0)
+        return (jpeg, mean, spread, mean < 0.03 && spread < 0.05)
+    }
+
+    // MARK: command file (no links needed)
+
+    private static var commandTimer: DispatchSourceTimer?
+
+    /// The PC cannot always open madeira:// links on the iPad, so the same hooks run from a file: it writes
+    /// Documents/test-hooks/command.txt over AFC (house_arrest), one command on the first line:
+    ///   launch <appid> | quit | quit force | relaunch <appid> | status | export-logs [appid]
+    ///   | key <name>[+<name>] | tap <x>,<y> | config <appid> <key> = <value> | config <appid> unset <key>   (see runExtra)
+    /// Polled every 2 s on a background timer (so it works while a game runs); the file is deleted when read and the
+    /// outcome is written to Documents/test-hooks/command-result.txt ("<time> <command>: done" or an error).
+    /// A file older than 120 s is deleted unread. launch while a game is running is a relaunch (one game per app run).
+    /// Same gate as the links (iPad ID + env.MADEIRA_IPAD_TEST_HOOKS = 1): startCommandFile returns at once otherwise.
+    static func startCommandFile() {
+        guard enabled, commandTimer == nil, let dir = testDir else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("command.txt"), result = dir.appendingPathComponent("command-result.txt")
+        let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        t.schedule(deadline: .now() + 3, repeating: 2)
+        t.setEventHandler {
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: file.path) else { return }
+            let age = ((try? fm.attributesOfItem(atPath: file.path)[.modificationDate] as? Date) ?? Date()).timeIntervalSinceNow
+            let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            try? fm.removeItem(at: file)
+            let line = (text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "").trimmingCharacters(in: .whitespaces)
+            let words = line.split(separator: " ").map(String.init)
+            func report(_ m: String) {
+                LogStore.shared.log("[ipad-hooks] command file: \(line): \(m)")
+                try? "\(ISO8601DateFormatter().string(from: Date())) \(line): \(m)\n".write(to: result, atomically: true, encoding: .utf8)
+            }
+            if age < -120 { report("ignored, file older than 120 s"); return }
+            switch words.first?.lowercased() {
+            case "key", "tap", "config":
+                // Input to the running game and per-game config edits (test-hooks); each returns what happened.
+                DispatchQueue.main.async { report(runExtra(words, line: line)) }
+                return
+            default: break
+            }
+            var link: String?
+            switch (words.first?.lowercased(), words.count) {
+            case ("launch", 2), ("relaunch", 2): if let a = Int(words[1]), a > 0 { link = "relaunch?steam=\(a)" }
+            case ("quit", 1): link = "quit"
+            case ("quit", 2) where words[1].lowercased() == "force": link = "quit?force=1"
+            case ("status", 1): link = "status"
+            case ("export-logs", 1): link = "export-logs"
+            case ("export-logs", 2): if let a = Int(words[1]), a > 0 { link = "export-logs?steam=\(a)" }
+            default: break
+            }
+            guard var host = link else { report("not understood"); return }
+            DispatchQueue.main.async {
+                // launch: a plain launch link when no game runs, else the relaunch path (a second game needs a new app run).
+                if words[0].lowercased() == "launch", LibraryModel.shared.current == nil { host = "launch?steam=\(words[1])" }
+                if let url = URL(string: "madeira://" + host) { _ = handle(url) }
+                report("done")
+            }
+        }
+        t.resume()
+        commandTimer = t
+        LogStore.shared.log("[ipad-hooks] command file armed: Documents/test-hooks/command.txt")
+    }
+
+    private static let keyCodes: [String: Int32] = [
+        "enter": 0x0D, "return": 0x0D, "esc": 0x1B, "escape": 0x1B, "space": 0x20, "tab": 0x09, "backspace": 0x08,
+        "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "ctrl": 0x11, "alt": 0x12, "shift": 0x10,
+    ]
+    private static func vk(_ name: String) -> Int32? {
+        let n = name.lowercased()
+        if let v = keyCodes[n] { return v }
+        if n.count >= 2, n.hasPrefix("f"), let k = Int(n.dropFirst()), (1...12).contains(k) { return Int32(0x6F + k) }
+        if n.count == 1, let c = n.uppercased().unicodeScalars.first, c.isASCII,
+           ("A"..."Z").contains(Character(c)) || ("0"..."9").contains(Character(c)) { return Int32(c.value) }
+        return nil
+    }
+
+    /// key <name>[+<name>...]  (e.g. key enter, key esc, key alt+f4)   tap <x>,<y>   (game coordinates, as winios_post_touch_*)
+    /// config <appid> <key> = <value>   config <appid> unset <key>   (the game's own config, GameProfiles.swift; applies at its next start).
+    /// Main thread. key and tap need a running game; the config file is copied to
+    /// Documents/test-hooks/config-backups/<appid>-<time>.cfg first, and the change is logged.
+    private static func runExtra(_ w: [String], line: String) -> String {
+        let model = LibraryModel.shared
+        switch w[0].lowercased() {
+        case "key":
+            guard w.count == 2, model.current != nil else { return "needs a running game: key <name>" }
+            let codes = w[1].split(separator: "+").map { vk(String($0)) }
+            guard !codes.isEmpty, !codes.contains(where: { $0 == nil }) else { return "unknown key" }
+            let keys = codes.compactMap { $0 }
+            for k in keys { SessionInput.key(k, 1) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { for k in keys.reversed() { SessionInput.key(k, 0) } }
+            return "done"
+        case "tap":
+            let xy = (w.count == 2 ? w[1] : "").split(separator: ",").compactMap { Int32($0) }
+            guard xy.count == 2, model.current != nil else { return "needs a running game: tap <x>,<y>" }
+            SessionInput.touchDown(xy[0], xy[1])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { SessionInput.touchUp(xy[0], xy[1]) }
+            return "done"
+        default:
+            return editConfig(line)
+        }
+    }
+
+    private static func editConfig(_ line: String) -> String {
+        // "config <appid> <key> = <value>" or "config <appid> unset <key>"; the value may contain spaces.
+        let parts = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true).map(String.init)
+        guard parts.count == 3, let app = Int(parts[1]), app > 0 else { return "not understood: config <appid> <key> = <value>" }
+        guard let entry = LibraryModel.shared.entries.first(where: { $0.steamAppID == app }) else { return "Steam app \(app) is not in the library" }
+        var key: String, value: String?
+        if parts[2].lowercased().hasPrefix("unset ") {
+            key = String(parts[2].dropFirst(6)).trimmingCharacters(in: .whitespaces); value = nil
+        } else if let eq = parts[2].firstIndex(of: "=") {
+            key = parts[2][..<eq].trimmingCharacters(in: .whitespaces)
+            value = parts[2][parts[2].index(after: eq)...].trimmingCharacters(in: .whitespaces)
+        } else { return "not understood: config <appid> <key> = <value>" }
+        guard !key.isEmpty, !key.contains(where: { $0.isWhitespace || $0 == "#" || $0 == "=" }),
+              !(value ?? "").contains(where: { $0.isNewline }) else { return "bad key or value" }
+        let file = GameProfile(windowsPath: entry.windowsPath)
+        let old = file.text
+        if let dir = testDir?.appendingPathComponent("config-backups", isDirectory: true) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let stamp = DateFormatter(); stamp.dateFormat = "yyyyMMdd-HHmmss"
+            try? old.write(to: dir.appendingPathComponent("\(app)-\(stamp.string(from: Date())).cfg"), atomically: true, encoding: .utf8)
+        }
+        // Drop every line that sets this key (the native reader lets the last one win), then add the new one.
+        var lines = old.components(separatedBy: "\n").filter { l in
+            let t = l.trimmingCharacters(in: .whitespaces)
+            guard !t.hasPrefix("#"), let eq = t.firstIndex(of: "=") else { return true }
+            return t[..<eq].trimmingCharacters(in: .whitespaces) != key
+        }
+        while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
+        if let value { lines.append("\(key) = \(value)") }
+        file.text = lines.joined(separator: "\n")
+        LogStore.shared.log("[ipad-hooks] config \(entry.title) (\(app)): \(value.map { "\(key) = \($0)" } ?? "unset \(key)"); backup in test-hooks/config-backups")
+        return "done"
+    }
+
+    /// Per-run logs: Documents/logs/ already keeps the newest 40 session logs (LogStore.startSessionLog). At every app start
+    /// this also copies the previous run's madeira-log.prev.txt (written by LogStore at launch) to
+    /// Documents/test-hooks/runs/<time>-prev.txt, newest 20 kept, so one finished run is never lost to the next start.
+    static func keepPreviousRunLog() {
+        guard let dir = testDir, let docs = LogFiles.documents else { return }
+        let fm = FileManager.default
+        let prev = docs.appendingPathComponent("madeira-log.prev.txt")
+        guard fm.fileExists(atPath: prev.path) else { return }
+        let runs = dir.appendingPathComponent("runs", isDirectory: true)
+        try? fm.createDirectory(at: runs, withIntermediateDirectories: true)
+        let stamp = DateFormatter(); stamp.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+        let mod = (try? fm.attributesOfItem(atPath: prev.path)[.modificationDate] as? Date) ?? Date()
+        let dest = runs.appendingPathComponent(stamp.string(from: mod) + "-prev.txt")
+        if !fm.fileExists(atPath: dest.path) { try? fm.copyItem(at: prev, to: dest) }
+        let old = ((try? fm.contentsOfDirectory(atPath: runs.path)) ?? []).sorted().dropLast(20)
+        for f in old { try? fm.removeItem(at: runs.appendingPathComponent(f)) }
+    }
+
+    private static func export(steam: Int?) {
+        let entry = steam.flatMap { app in LibraryModel.shared.entries.first { $0.steamAppID == app } }
+        guard steam == nil || entry != nil else {
+            LogStore.shared.log("[ipad-hooks] export: Steam app \(steam ?? 0) is not in the library", level: .error); return
+        }
+        let game = GameOwnLogs.game(for: entry)   // main thread
+        DispatchQueue.global(qos: .utility).async { run(game) }
+    }
+
+    private static func run(_ game: GameOwnLogs.Game?) {
+        let fm = FileManager.default
+        guard let game, let exe = LibraryEntry.hostURL(ofWindowsPath: game.windowsPath), let docs = LogFiles.documents else {
+            LogStore.shared.log("[ipad-hooks] export: no game to export logs for"); return
+        }
+        let driveURL = LibraryEntry.hostDrive.resolvingSymlinksInPath()
+        let drive = driveURL.path.hasSuffix("/") ? driveURL.path : driveURL.path + "/"
+        let notDrive = "/\u{0}/"   // walk() then shows the file name only (a game on an external drive is outside drive_c)
+        var found: [GameOwnLogs.Found] = []
+        var folder = GetHelpUpload.listFolder(of: exe, ownFolder: true).resolvingSymlinksInPath()
+        if folder.lastPathComponent.lowercased().hasPrefix("win"), folder.deletingLastPathComponent().lastPathComponent.lowercased() == "binaries" {
+            folder = folder.deletingLastPathComponent().deletingLastPathComponent()
+        }
+        var walked = Set<String>()
+        // The game's own folder (skipped when it is a shared one such as Program Files), a day back.
+        let rel = GameOwnLogs.relative(folder.path, drive: drive)
+        if rel == nil || !GameOwnLogs.sharedFolders.contains(rel!) {
+            var budget = GameOwnLogs.gameVisits
+            walked.insert(folder.path)
+            GameOwnLogs.walk(folder, depth: 4, since: Date().addingTimeInterval(-24 * 3600), drive: rel == nil ? notDrive : drive, budget: &budget, into: &found)
+        }
+        // Steam's logs and the Windows user folders: what this game's last run wrote.
+        let since = (GameOwnLogs.lastLaunch(in: docs, exe: game.exe) ?? Date().addingTimeInterval(-3600)).addingTimeInterval(-120)
+        var roots: [(URL, Int)] = [(driveURL.appendingPathComponent("Program Files (x86)/Steam/logs", isDirectory: true), 1)]
+        let users = driveURL.appendingPathComponent("users", isDirectory: true)
+        for user in (try? fm.contentsOfDirectory(atPath: users.path)) ?? [] {
+            let home = users.appendingPathComponent(user, isDirectory: true)
+            for (sub, depth) in [("AppData/Local", 5), ("AppData/LocalLow", 5), ("AppData/Roaming", 5), ("Documents", 4), ("Saved Games", 4)] {
+                roots.append((home.appendingPathComponent(sub, isDirectory: true), depth))
+            }
+        }
+        var budget = GameOwnLogs.otherVisits
+        for (root, depth) in roots {
+            let real = root.resolvingSymlinksInPath()
+            guard fm.fileExists(atPath: real.path), !walked.contains(where: { real.path == $0 || real.path.hasPrefix($0 + "/") }) else { continue }
+            walked.insert(real.path)
+            GameOwnLogs.walk(real, depth: depth, since: since, drive: GameOwnLogs.relative(real.path, drive: drive) == nil ? notDrive : drive, budget: &budget, into: &found)
+        }
+        var seen = Set<String>()
+        let files = found.sorted { $0.modified > $1.modified }
+            .filter { seen.insert($0.url.resolvingSymlinksInPath().path).inserted }.prefix(maxFiles)
+        let program = String((game.exe ?? "game").map { "/\\:*?\"<>|".contains($0) ? "_" : $0 })
+        let dest = docs.appendingPathComponent("test-hooks/own-logs/\(program)", isDirectory: true)
+        try? fm.removeItem(at: dest)   // this game's previous export only
+        do { try fm.createDirectory(at: dest, withIntermediateDirectories: true) } catch {
+            LogStore.shared.log("[ipad-hooks] export: cannot create \(dest.path): \(error.localizedDescription)", level: .error); return
+        }
+        let stamp = ISO8601DateFormatter()
+        var index = "game: \(game.windowsPath)\nexported: \(stamp.string(from: Date()))\nfiles: \(files.count)\n"
+        for (i, f) in files.enumerated() {
+            let name = String(format: "%02d-%@", i + 1, f.url.lastPathComponent)
+            let out = dest.appendingPathComponent(name)
+            guard let h = try? FileHandle(forReadingFrom: f.url) else { index += "\(name)\tUNREADABLE\t\(f.url.path)\n"; continue }
+            defer { try? h.close() }
+            let from = f.size > perFileCap ? f.size - perFileCap : 0
+            try? h.seek(toOffset: from)
+            let data = (try? h.readToEnd()) ?? Data()
+            try? data.write(to: out)
+            index += "\(name)\t\(f.size) bytes\(from > 0 ? " (newest \(perFileCap / 1024) KB)" : "")\t\(stamp.string(from: f.modified))\t\(f.url.path)\n"
+        }
+        try? index.write(to: dest.appendingPathComponent("index.txt"), atomically: true, encoding: .utf8)
+        try? stamp.string(from: Date()).write(to: dest.appendingPathComponent("done.txt"), atomically: true, encoding: .utf8)
+        LogStore.shared.log("[ipad-hooks] export: \(files.count) file(s) for \(program) in Documents/test-hooks/own-logs/\(program)")
+    }
+}
+
 /// The Steam game a game in the last Dock session asked to start (LibraryModel.steamRunRequest).
 /// The next app run starts it once, if that run begins within 30 minutes.
 enum NextSteamApp {
@@ -59,6 +581,25 @@ enum NextSteamApp {
         let age = Date().timeIntervalSince1970 - at
         guard age >= 0, age < 30 * 60 else { return nil }
         return app
+    }
+}
+
+/// The library game whose Play was held because a session already ran in that app run
+/// (LibraryModel.holdForRestart). The Restart Madeira alert's Close Madeira keeps it, and the
+/// next app run starts it once, if that run begins within 30 minutes.
+enum NextLibraryGame {
+    private static let key = "madeira.nextLibraryGame"
+    static func set(_ id: UUID) {
+        UserDefaults.standard.set(["id": id.uuidString, "at": Date().timeIntervalSince1970], forKey: key)
+    }
+    static func take() -> UUID? {
+        guard let saved = UserDefaults.standard.dictionary(forKey: key) else { return nil }
+        UserDefaults.standard.removeObject(forKey: key)
+        guard let text = saved["id"] as? String, let id = UUID(uuidString: text),
+              let at = saved["at"] as? Double else { return nil }
+        let age = Date().timeIntervalSince1970 - at
+        guard age >= 0, age < 30 * 60 else { return nil }
+        return id
     }
 }
 
@@ -323,36 +864,41 @@ struct SavesSection: View {
     @State private var importing = false
     @State private var pendingRestore: URL?
 
+    private func backUp() {
+        busy = true
+        message = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = Swift.Result { try SaveBackup.backup() }
+            DispatchQueue.main.async {
+                busy = false
+                switch r {
+                case .success(let b):
+                    message = "\(b.files) files, \(ByteCountFormatter.string(fromByteCount: Int64(b.bytes), countStyle: .file))"
+                        + (b.leftOut > 0 ? "; \(b.leftOut) very large files left out" : "")
+                    shareURL = b.url
+                case .failure(let e):
+                    message = e.localizedDescription
+                }
+            }
+        }
+    }
+
     var body: some View {
         Section {
-            Button {
-                busy = true
-                message = nil
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let r = Swift.Result { try SaveBackup.backup() }
-                    DispatchQueue.main.async {
-                        busy = false
-                        switch r {
-                        case .success(let b):
-                            message = "\(b.files) files, \(ByteCountFormatter.string(fromByteCount: Int64(b.bytes), countStyle: .file))"
-                                + (b.leftOut > 0 ? "; \(b.leftOut) very large files left out" : "")
-                            shareURL = b.url
-                        case .failure(let e):
-                            message = e.localizedDescription
-                        }
-                    }
-                }
-            } label: {
+            Button(action: backUp) {
                 HStack {
                     Label("Back up saves", systemImage: "externaldrive.badge.icloud")
                     if busy { Spacer(); ProgressView() }
                 }
             }
             .disabled(busy)
+            .padRow("saves-backup", when: !busy, press: { backUp() })
             Button { importing = true } label: {
                 Label("Restore saves from a backup…", systemImage: "arrow.uturn.backward.circle")
             }
             .disabled(busy)
+            .padRow("saves-restore", when: !busy) { importing = true }
+
             if let m = message { Text(m).font(.caption).foregroundStyle(.secondary) }
         } header: {
             Text("Saves")

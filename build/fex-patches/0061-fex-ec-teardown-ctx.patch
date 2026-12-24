@@ -1,0 +1,34 @@
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 132d467e..92127445 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1923,6 +1923,8 @@ extern "C" const uint64_t IosGuestBranchTraceLayout[3] = {
+ // MADEIRA fex-free-before: set once in ProcessInit from MADEIRA_FEX_FREE_BEFORE (default off).
+ static bool IosFreeBefore = false;
+ 
++// fex-ec-teardown-ctx (ported from BCD 0.1.1023 tools/patch-fex-ios-ec-teardown-ctx.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in). env.MADEIRA_FEX_EC_TEARDOWN_CTX = 1 turns it on; unset or 0: off.
++static bool IosEcTeardownCtx = false;
+ NTSTATUS ProcessInit() {
+   /* iOS-Madeira: DualMap::WriteOffset (RX→RW alias distance) is set below,
+    * after InitCRTProcess() populates the environment, and BEFORE InitCore().
+@@ -1955,6 +1957,10 @@ NTSTATUS ProcessInit() {
+      * ProcessParameters->hStdError is not usable yet, so the ml707 build's
+      * WriteFile report never reached the log at all. */
+     IosTebTsdImportFound = Published != nullptr ? 1u : 0u;
++    {
++      const char* E = getenv("MADEIRA_FEX_EC_TEARDOWN_CTX"); // madeira [fex-ec-teardown-ctx]
++      IosEcTeardownCtx = E && E[0] == '1';
++    }
+     const char* StaleNoExec = getenv("MADEIRA_EC_STALE_NOEXEC"); // madeira [stale-noexec]
+     if (StaleNoExec && StaleNoExec[0] == '1') {
+       Exception::IosStaleNoExec = 1;
+@@ -2781,6 +2787,9 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
+   }
+ #endif
+ 
++  if (IosEcTeardownCtx && !CTX) {   // fex-ec-teardown-ctx: the emulator was torn down while the process ends; nothing here can
++    return false;   // handle this exception, so it goes on to Wine (as for any pc outside the JIT) instead of faulting here
++  }
+   bool IsJIT = CTX->IsAddressInCodeBuffer(Thread, NativeContext->Pc);
+   if (Exception->ExceptionCode == EXCEPTION_DATATYPE_MISALIGNMENT &&
+       Exception::HandleUnalignedAccess(CPUArea, *NativeContext, IsJIT, false,

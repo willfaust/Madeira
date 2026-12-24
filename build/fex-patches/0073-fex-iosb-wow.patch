@@ -1,0 +1,147 @@
+diff --git a/Source/Windows/Common/WinAPI/IO.cpp b/Source/Windows/Common/WinAPI/IO.cpp
+--- a/Source/Windows/Common/WinAPI/IO.cpp
++++ b/Source/Windows/Common/WinAPI/IO.cpp
+@@ -3,6 +3,7 @@
+ #define WINAPI
+ #define WINBASEAPI
+ 
++#include <atomic>
+ #include <cstdlib>
+ #include <cstdio>
+ #include <cstdint>
+@@ -13,7 +14,56 @@
+ #include <wine/debug.h>
+ #include "../Priv.h"
+ 
++// MADEIRA fex-iosb-wow. Set by the WOW64 module at process init (MADEIRA_FEX_IOSB_WOW=1); false: the code before this fix.
++bool MadeiraIosbWow = false;
++
+ namespace {
++// In a 32-bit process Wine's unix side takes the I/O status block of a write or read on a handle that was not opened for
++// synchronous I/O (a launcher's stdout pipe) to be the one wow64.dll builds: Pointer names a 32-bit block, and status and size
++// (8 bytes) are stored there, sometimes only after the call has returned. The calls below come straight from this module with an
++// uninitialised block, so those 8 bytes went to whatever address the stack last held: a saved return address, i.e. code.
++// This block names a real 32-bit one. It comes from a static ring, so a completion that arrives late still lands in memory
++// that is not reused as a stack.
++class WowStatusBlock {
++public:
++  WowStatusBlock() {
++    if (MadeiraIosbWow) {
++      static Block32 Ring[256];
++      static std::atomic<uint32_t> Next {0};
++      Block = &Ring[Next.fetch_add(1, std::memory_order_relaxed) % 256];
++      Block->Information = 0;
++      Block->Status = STATUS_PENDING;
++      IOSB.Information = 0;
++      IOSB.Pointer = Block;
++    }
++  }
++
++  IO_STATUS_BLOCK* operator&() {
++    return &IOSB;
++  }
++
++  // Bytes moved. Requested: what a write that is still queued will move (its data is already copied).
++  DWORD Transferred(NTSTATUS Status, DWORD Requested) const {
++    if (Block) {
++      if (Block->Status != STATUS_PENDING) {
++        return Block->Information;
++      }
++      if (Status == STATUS_PENDING) {
++        return Requested;
++      }
++    }
++    return static_cast<DWORD>(IOSB.Information);
++  }
++
++private:
++  struct Block32 {
++    volatile LONG Status;
++    volatile ULONG Information;
++  };
++  IO_STATUS_BLOCK IOSB;
++  Block32* Block {nullptr};
++};
++
+ ULONG CreateDispositionToNT(DWORD Disposition) {
+   switch (Disposition) {
+   case CREATE_ALWAYS: return FILE_OVERWRITE_IF;
+@@ -141,7 +191,7 @@
+ 
+ DLLEXPORT_FUNC(WINBOOL, WriteFile,
+                (HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite, LPDWORD lpNumberOfBytesWritten, LPOVERLAPPED lpOverlapped)) {
+-  IO_STATUS_BLOCK IOSB;
++  WowStatusBlock IOSB;
+   LARGE_INTEGER ByteOffset;
+   PLARGE_INTEGER ByteOffsetPtr = nullptr;
+   if (lpOverlapped) {
+@@ -153,7 +203,7 @@
+   }
+   NTSTATUS Status = NtWriteFile(hFile, nullptr, nullptr, nullptr, &IOSB, lpBuffer, nNumberOfBytesToWrite, ByteOffsetPtr, nullptr);
+   if (lpNumberOfBytesWritten) {
+-    *lpNumberOfBytesWritten = static_cast<DWORD>(IOSB.Information);
++    *lpNumberOfBytesWritten = IOSB.Transferred(Status, nNumberOfBytesToWrite);
+   }
+   return WinAPIReturn(Status);
+ }
+@@ -172,10 +222,10 @@
+ 
+ DLLEXPORT_FUNC(WINBOOL, WriteConsoleA,
+                (HANDLE hConsoleOutput, CONST void* lpBuffer, DWORD nNumberOfCharsToWrite, LPDWORD lpNumberOfCharsWritten, void* lpReserved)) {
+-  IO_STATUS_BLOCK IOSB;
++  WowStatusBlock IOSB;
+   NTSTATUS Status = NtWriteFile(hConsoleOutput, nullptr, nullptr, nullptr, &IOSB, lpBuffer, nNumberOfCharsToWrite, nullptr, nullptr);
+   if (lpNumberOfCharsWritten) {
+-    *lpNumberOfCharsWritten = static_cast<DWORD>(IOSB.Information);
++    *lpNumberOfCharsWritten = IOSB.Transferred(Status, nNumberOfCharsToWrite);
+   }
+   return WinAPIReturn(Status);
+ }
+@@ -195,7 +245,7 @@
+   ULONG written = 0;
+   RtlUnicodeToUTF8N(utf8, utf8_len, &written, static_cast<const WCHAR*>(lpBuffer), nNumberOfCharsToWrite * sizeof(WCHAR));
+ 
+-  IO_STATUS_BLOCK IOSB;
++  WowStatusBlock IOSB;
+   NTSTATUS Status = NtWriteFile(hConsoleOutput, nullptr, nullptr, nullptr, &IOSB, utf8, written, nullptr, nullptr);
+   RtlFreeHeap(GetProcessHeap(), 0, utf8);
+   if (lpNumberOfCharsWritten) {
+@@ -253,7 +303,7 @@
+ 
+ DLLEXPORT_FUNC(WINBOOL, ReadFile,
+                (HANDLE hFile, void* lpBuffer, DWORD nNumberOfBytesToRead, LPDWORD lpNumberOfBytesRead, LPOVERLAPPED lpOverlapped)) {
+-  IO_STATUS_BLOCK IOSB;
++  WowStatusBlock IOSB;
+   LARGE_INTEGER ByteOffset;
+   PLARGE_INTEGER ByteOffsetPtr = nullptr;
+   if (lpOverlapped) {
+@@ -266,7 +316,7 @@
+   }
+   NTSTATUS Status = NtReadFile(hFile, nullptr, nullptr, nullptr, &IOSB, lpBuffer, nNumberOfBytesToRead, ByteOffsetPtr, nullptr);
+   if (lpNumberOfBytesRead) {
+-    *lpNumberOfBytesRead = static_cast<DWORD>(IOSB.Information);
++    *lpNumberOfBytesRead = IOSB.Transferred(Status, 0);
+   }
+   return WinAPIReturn(Status);
+ }
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -90,6 +90,8 @@
+ int64_t WriteOffset = 0;
+ } // namespace FEXCore::DualMap
+ 
++extern bool MadeiraIosbWow; // Common/WinAPI/IO.cpp, madeira [fex-iosb-wow]
++
+ /* Storage for the TEB TSD offset declared in IosTeb.h. Shared with IosMonoBridge.cpp, which also
+  * has to read a TEB without touching x18. */
+ namespace FEX::Windows::WOW64 {
+@@ -1291,6 +1293,8 @@
+   {
+     const char* E = getenv("MADEIRA_FEX_WOW_TCM_RECURSIVE"); // madeira [fex-wow-recursive-tcm]
+     IosTcmRecursiveOn = E && E[0] == '1';
++    const char* W = getenv("MADEIRA_FEX_IOSB_WOW"); // madeira [fex-iosb-wow]
++    MadeiraIosbWow = W && W[0] == '1';
+   }
+ #endif
+ 

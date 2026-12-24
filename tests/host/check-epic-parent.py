@@ -50,7 +50,7 @@ else:
 lib = (ROOT / 'app/Madeira/Library.swift').read_text(encoding='utf-8')
 parent = body(lib, 'var epicParent: String? {')
 check('epicAppName != nil, !isBatch, servicesScript == nil' in parent, 'only an Epic entry\'s program, never a batch')
-check('MadeiraConfig.get("env.MADEIRA_EPIC_LAUNCHER_PARENT") != "0"' in parent, 'env.MADEIRA_EPIC_LAUNCHER_PARENT=0 starts it directly')
+check('startSwitch("MADEIRA_EPIC_LAUNCHER_PARENT") != "0"' in parent, 'env.MADEIRA_EPIC_LAUNCHER_PARENT=0 starts it directly')
 check('Self.peMachine(url) == 0x8664' in parent, 'only an x64 program (a 32-bit one keeps its own session)')
 check('return "C:\\\\windows\\\\system32\\\\EpicGamesLauncher.exe"' in parent, 'the farm\'s program')
 cmd = body(lib, 'private func launchCommand(parent: String?)')

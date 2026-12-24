@@ -1,0 +1,91 @@
+dxmt-rg32-atomic-apple9: RG32 64-bit texture atomics ask for Apple9 when env.MADEIRA_DXMT_RG32_APPLE9 = 1 (unset or 0 = upstream).
+
+diff --git a/src/d3d11/d3d11_resource_helper.cpp b/src/d3d11/d3d11_resource_helper.cpp
+index a907ee2..9ac3b2c 100644
+--- a/src/d3d11/d3d11_resource_helper.cpp
++++ b/src/d3d11/d3d11_resource_helper.cpp
+@@ -360,7 +360,7 @@ CreateMTLTextureDescriptorInternal(
+       if (metal_format.PixelFormat == WMTPixelFormatR32Uint ||
+           metal_format.PixelFormat == WMTPixelFormatR32Sint ||
+           (metal_format.PixelFormat == WMTPixelFormatRG32Uint &&
+-           pDevice->GetMTLDevice().supportsFamily(WMTGPUFamilyApple8))) {
++           RG32AtomicSupported(pDevice->GetMTLDevice()))) {   /* dxmt-rg32-atomic-apple9 */
+         metal_usage |= WMTTextureUsageShaderAtomic;
+       }
+     }
+diff --git a/src/dxmt/dxmt_buffer.cpp b/src/dxmt/dxmt_buffer.cpp
+index db85299..43759bf 100644
+--- a/src/dxmt/dxmt_buffer.cpp
++++ b/src/dxmt/dxmt_buffer.cpp
+@@ -173,7 +173,7 @@ Buffer::prepareAllocationViews(BufferAllocation *allocation) {
+        ( allocation->flags().test(BufferAllocationFlag::GpuManaged) ||  allocation->flags().test(BufferAllocationFlag::GpuPrivate))) {
+       usage |= WMTTextureUsageShaderWrite;
+       if (format == WMTPixelFormatR32Uint || format == WMTPixelFormatR32Sint ||
+-          (format == WMTPixelFormatRG32Uint && device_.supportsFamily(WMTGPUFamilyApple8))) {
++          (format == WMTPixelFormatRG32Uint && RG32AtomicSupported(device_)) /* dxmt-rg32-atomic-apple9 */) {
+         usage |= WMTTextureUsageShaderAtomic;
+       }
+     }
+diff --git a/src/dxmt/dxmt_format.cpp b/src/dxmt/dxmt_format.cpp
+index d767a8b..c48a583 100644
+--- a/src/dxmt/dxmt_format.cpp
++++ b/src/dxmt/dxmt_format.cpp
+@@ -2,6 +2,7 @@
+ #include "dxmt_format.hpp"
+ #include "util_error.hpp"
+ #include "log/log.hpp"   /* ml752 */
++#include "util_env.hpp"   /* dxmt-rg32-atomic-apple9 */
+ #include "dxgi.h"
+ #include <cassert>
+ #include <cmath>
+@@ -188,8 +189,10 @@ FormatCapabilityInspector::Inspect(WMT::Device device) {
+     }
+     // Apple 8: M2
+ 
+-    APPEND_CAP(WMTPixelFormatRG32Uint, FormatCapability::Atomic)
+-    APPEND_CAP(WMTPixelFormatRG32Sint, FormatCapability::Atomic)
++    if (RG32AtomicSupported(device)) {   /* dxmt-rg32-atomic-apple9 */
++      APPEND_CAP(WMTPixelFormatRG32Uint, FormatCapability::Atomic)
++      APPEND_CAP(WMTPixelFormatRG32Sint, FormatCapability::Atomic)
++    }
+ 
+     APPEND_CAP(WMTPixelFormatDepth16Unorm, FormatCapability::Sparse)
+     APPEND_CAP(WMTPixelFormatStencil8, FormatCapability::Sparse)
+@@ -328,6 +331,19 @@ FormatCapabilityInspector::Inspect(WMT::Device device) {
+   }
+ };
+ 
++bool
++RG32AtomicSupported(WMT::Device device) {   /* dxmt-rg32-atomic-apple9 */
++  static const bool apple9_rule = [] {
++    const bool on = env::getEnvVar("MADEIRA_DXMT_RG32_APPLE9") == "1";
++    if (on)
++      Logger::warn("[dxmt-rg32-apple9] on: RG32 64-bit texture atomics need Apple9");
++    return on;
++  }();
++  if (!apple9_rule)
++    return device.supportsFamily(WMTGPUFamilyApple8);
++  return device.supportsFamily(WMTGPUFamilyApple9);
++}
++
+ WMTPixelFormat
+ Forget_sRGB(WMTPixelFormat format) {
+   switch (format) {
+diff --git a/src/dxmt/dxmt_format.hpp b/src/dxmt/dxmt_format.hpp
+index 2b5f946..7f65c76 100644
+--- a/src/dxmt/dxmt_format.hpp
++++ b/src/dxmt/dxmt_format.hpp
+@@ -26,6 +26,13 @@ public:
+   void Inspect(WMT::Device device);
+ };
+ 
++/* dxmt-rg32-atomic-apple9 (Madeira): may RG32Uint/RG32Sint textures carry 64-bit
++ * atomic usage? Upstream asks for Apple8. On iOS, A15/A16 (Apple8) GPUs lack
++ * 64-bit texture atomics (Godot/Redot gate them on Apple9, or Apple8 on Mac only).
++ * Opt-in: env MADEIRA_DXMT_RG32_APPLE9=1 asks for Apple9 instead. Unset or 0 =
++ * upstream behaviour. Idea from VertXcorporation's 2-byte DXMT patch (Dec 2026). */
++bool RG32AtomicSupported(WMT::Device device);
++
+ WMTPixelFormat Forget_sRGB(WMTPixelFormat format);
+ WMTPixelFormat Recall_sRGB(WMTPixelFormat format);
+ 

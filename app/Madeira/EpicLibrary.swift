@@ -37,6 +37,29 @@ struct EpicOwnedGame: Codable, Identifiable, Hashable, Sendable {
     var id: String { appName }
 }
 
+/// DLC the account owns that has files of its own. Epic lists it as another asset of the
+/// account, with a build and a manifest of its own that installs into the game's folder.
+struct EpicOwnedDLC: Codable, Identifiable, Hashable, Sendable {
+    var appName: String
+    var title: String
+    var namespace: String
+    var catalogItemID: String
+    var buildVersion: String
+    /// The game's catalog item.
+    var mainGameID: String
+    var id: String { appName }
+}
+
+/// DLC installed in a game's folder.
+struct EpicInstalledDLC: Codable, Sendable {
+    var title: String
+    /// The build Epic listed when it was installed.
+    var buildVersion: String
+    var installBytes: Int64
+    /// The build's content keys, to read the saved manifest again (as the game's `secrets`).
+    var secrets: [String: String]?
+}
+
 /// A game Madeira installed: where, which build and how it starts.
 struct EpicInstalledGame: Codable, Sendable {
     var appName: String
@@ -55,6 +78,11 @@ struct EpicInstalledGame: Codable, Sendable {
     var additionalCommandLine: String?
     /// The build's content keys (encrypted builds only), to read the saved manifest again.
     var secrets: [String: String]?
+    /// Installed DLC by app name; nil in a record from before Madeira installed DLC.
+    var dlc: [String: EpicInstalledDLC]? = nil
+    /// DLC Epic would not hand out or Madeira cannot read, with the build that was asked for:
+    /// asked again for a newer build and by Repair.
+    var dlcSkipped: [String: String]? = nil
     var programPath: String { folder + "/" + launchExe }
 }
 
@@ -64,10 +92,17 @@ struct EpicInstalledGame: Codable, Sendable {
     /// Off with `env.MADEIRA_EPIC = 0`.
     static var enabled: Bool { SteamSignIn.flag("MADEIRA_EPIC", default: true) }
 
+    /// Owned DLC with files of its own downloads with its game. `env.MADEIRA_EPIC_DLC = 0`: DLC is
+    /// left out, as before.
+    static var dlcEnabled: Bool { MadeiraConfig.flag("MADEIRA_EPIC_DLC") }
+
     @Published private(set) var signedIn = false
     private(set) var accountID: String?
     @Published private(set) var accountName: String?
     @Published private(set) var owned: [EpicOwnedGame] = []
+    @Published private(set) var dlc: [EpicOwnedDLC] = []
+    /// App names of DLC the player turned off (EpicDLCRows).
+    @Published private(set) var dlcOff = Set(UserDefaults.standard.stringArray(forKey: "epicDLCOff") ?? [])
     @Published private(set) var installed: [String: EpicInstalledGame] = [:]
     @Published private(set) var refreshing = false
     @Published private(set) var libraryUpdated: Date?
@@ -123,7 +158,7 @@ struct EpicInstalledGame: Codable, Sendable {
             .trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespaces))
         return cleaned.isEmpty ? "game" : String(cleaned.prefix(120))
     }
-    private struct Cache: Codable { var version: Int; var updated: Date; var account: String; var games: [EpicOwnedGame] }
+    private struct Cache: Codable { var version: Int; var updated: Date; var account: String; var games: [EpicOwnedGame]; var dlc: [EpicOwnedDLC]? = nil }
     private static func accountKey(_ id: String) -> String {
         SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -155,13 +190,15 @@ struct EpicInstalledGame: Codable, Sendable {
         guard let data = try? Data(contentsOf: Self.cacheURL), data.count <= 32 << 20,
               let cache = try? JSONDecoder().decode(Cache.self, from: data), cache.version == 1,
               cache.account == Self.accountKey(account) else { return }
-        owned = cache.games; libraryUpdated = cache.updated
+        owned = cache.games; dlc = cache.dlc ?? []; libraryUpdated = cache.updated
+        // A list from before Madeira kept DLC is read again.
+        if Self.dlcEnabled, cache.dlc == nil { libraryUpdated = nil }
     }
 
     private func writeCache(account: String) {
         guard let updated = libraryUpdated else { return }
         try? FileManager.default.createDirectory(at: Self.support, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(Cache(version: 1, updated: updated, account: Self.accountKey(account), games: owned))
+        try? JSONEncoder().encode(Cache(version: 1, updated: updated, account: Self.accountKey(account), games: owned, dlc: dlc))
             .write(to: Self.cacheURL, options: .atomic)
     }
 
@@ -186,7 +223,7 @@ struct EpicInstalledGame: Codable, Sendable {
         signedIn = true
         accountName = session.displayName
         accountID = session.accountID
-        owned = []; libraryUpdated = nil
+        owned = []; dlc = []; libraryUpdated = nil
         await refreshLibrary(interactive: true)
         EpicCloud.shared.startupCheck()
     }
@@ -197,7 +234,7 @@ struct EpicInstalledGame: Codable, Sendable {
         for app in Array(downloads.keys) { pause(app) }
         Task { await api.signOut() }
         try? FileManager.default.removeItem(at: Self.cacheURL)
-        signedIn = false; accountName = nil; accountID = nil; owned = []; libraryUpdated = nil
+        signedIn = false; accountName = nil; accountID = nil; owned = []; dlc = []; libraryUpdated = nil
     }
 
     private func handle(_ error: Error, context: String, report: Bool) {
@@ -218,10 +255,12 @@ struct EpicInstalledGame: Codable, Sendable {
         do {
             let assets = try await api.assets().filter { $0.namespace != "ue" }
             var known = Dictionary(owned.map { ($0.appName, $0) }, uniquingKeysWith: { a, _ in a })
+            let knownDLC = Dictionary(dlc.map { ($0.appName, $0) }, uniquingKeysWith: { a, _ in a })
             // Catalog details for new games, games whose build changed and games cached without
             // their categories; at most eight at once.
             let wanted = assets.filter {
-                known[$0.appName] == nil || known[$0.appName]?.buildVersion != $0.buildVersion || known[$0.appName]?.categories == nil
+                (known[$0.appName] == nil || known[$0.appName]?.buildVersion != $0.buildVersion || known[$0.appName]?.categories == nil)
+                    && knownDLC[$0.appName]?.buildVersion != $0.buildVersion
             }
             var details: [String: EpicCatalogItem] = [:]
             try await withThrowingTaskGroup(of: (String, EpicCatalogItem?).self) { group in
@@ -237,9 +276,24 @@ struct EpicInstalledGame: Codable, Sendable {
                     add()
                 }
             }
+            // An item whose details did not arrive, and that is not known from before, is asked
+            // for once more, one at a time: without details it is missing from the list.
+            var missing = wanted.filter { details[$0.appName] == nil && known[$0.appName] == nil && knownDLC[$0.appName] == nil }
+            if Self.dlcEnabled {
+                for asset in missing.prefix(50) {
+                    details[asset.appName] = try? await api.catalogItem(namespace: asset.namespace, id: asset.catalogItemId)
+                }
+                missing.removeAll { details[$0.appName] != nil }
+            }
+            var addOns: [EpicOwnedDLC] = []
             var games: [EpicOwnedGame] = []
             for asset in assets {
                 if let item = details[asset.appName] {
+                    if item.isDLC, let main = item.mainGameID, item.attributes["ThirdPartyManagedApp"] == nil {
+                        addOns.append(EpicOwnedDLC(appName: asset.appName, title: item.title.isEmpty ? asset.appName : item.title,
+                                                   namespace: asset.namespace, catalogItemID: asset.catalogItemId,
+                                                   buildVersion: asset.buildVersion, mainGameID: main))
+                    }
                     if item.isDLC || item.attributes["ThirdPartyManagedApp"] != nil || !Self.isGame(categories: item.categories) {
                         known[asset.appName] = nil; continue
                     }
@@ -256,12 +310,16 @@ struct EpicInstalledGame: Codable, Sendable {
                 } else if var game = known[asset.appName], Self.isGame(categories: game.categories ?? []) {
                     game.buildVersion = asset.buildVersion
                     games.append(game)
+                } else if var item = knownDLC[asset.appName] {
+                    item.buildVersion = asset.buildVersion
+                    addOns.append(item)
                 }
             }
             owned = games.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            dlc = addOns.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
             libraryUpdated = Date()
             if let account = await api.account() { writeCache(account: account.id); accountName = account.name }
-            EpicLog.event("[epic-library] owned assets=\(assets.count) games=\(owned.count)")
+            EpicLog.event("[epic-library] owned assets=\(assets.count) games=\(owned.count) dlc=\(dlc.count) no-details=\(missing.count)")
         } catch {
             handle(error, context: "library", report: interactive)
         }
@@ -282,7 +340,119 @@ struct EpicInstalledGame: Codable, Sendable {
 
     func updateAvailable(_ app: String) -> Bool {
         guard let record = installed[app], let latest = game(app)?.buildVersion, !latest.isEmpty else { return false }
-        return latest != record.buildVersion
+        return latest != record.buildVersion || !dlcPending(app).isEmpty
+    }
+
+    // MARK: DLC
+
+    /// The DLC with files of its own that the account owns for a game.
+    func ownedDLC(_ app: String) -> [EpicOwnedDLC] {
+        guard Self.dlcEnabled, let main = game(app)?.catalogItemID ?? installed[app]?.catalogItemID else { return [] }
+        return dlc.filter { $0.mainGameID == main }
+    }
+
+    func setDLC(_ app: String, on: Bool) {
+        if on { dlcOff.remove(app) } else { dlcOff.insert(app) }
+        UserDefaults.standard.set(dlcOff.sorted(), forKey: "epicDLCOff")
+    }
+
+    /// Owned DLC an installed game does not have yet, or has in an older build.
+    func dlcPending(_ app: String) -> [EpicOwnedDLC] {
+        guard let record = installed[app] else { return [] }
+        return ownedDLC(app).filter {
+            !dlcOff.contains($0.appName) && record.dlc?[$0.appName]?.buildVersion != $0.buildVersion
+                && record.dlcSkipped?[$0.appName] != $0.buildVersion
+        }
+    }
+
+    /// The files (lowercased names) of a game's installed DLC, from the saved manifests.
+    private func dlcFiles(_ record: EpicInstalledGame?) async -> Set<String> {
+        let saved = (record?.dlc ?? [:]).map { (Self.manifestURL($0.key), $0.value.secrets ?? [:]) }
+        guard !saved.isEmpty else { return [] }
+        return await Task.detached(priority: .utility) {
+            var names = Set<String>()
+            for (url, secrets) in saved {
+                guard let data = try? Data(contentsOf: url), let manifest = try? EpicManifest.parse(data, secrets: secrets) else { continue }
+                names.formUnion(manifest.files.map { $0.name.lowercased() })
+            }
+            return names
+        }.value
+    }
+
+    /// Downloads the owned DLC of a game whose own files are complete into the game's folder.
+    /// Epic decides ownership here as for the game: it hands out a DLC's manifest only to an
+    /// account that owns it. One it refuses, or whose format Madeira cannot read, is left out
+    /// (`dlcSkipped`); a pause, a connection problem or a full disk stops the download, and it
+    /// goes on from there. `recheck`: the game's own files changed, so installed DLC is looked at too.
+    private func installDLC(_ app: String, base: EpicManifest, repair: Bool, recheck: Bool) async throws -> Bool {
+        let baseFiles = Set(base.files.map { $0.name.lowercased() })
+        var changed = false
+        for item in ownedDLC(app) where !dlcOff.contains(item.appName) {
+            try Task.checkCancellation()
+            guard let record = installed[app] else { break }
+            let have = record.dlc?[item.appName]
+            if !repair {
+                if have?.buildVersion == item.buildVersion, !recheck { continue }
+                if have == nil, record.dlcSkipped?[item.appName] == item.buildVersion { continue }
+            }
+            do {
+                let location = try await api.manifestLocation(EpicAsset(
+                    appName: item.appName, labelName: "Live", buildVersion: item.buildVersion,
+                    catalogItemId: item.catalogItemID, namespace: item.namespace))
+                let data = try await api.manifest(location)
+                let manifest = try await Task.detached(priority: .userInitiated) { try EpicManifest.parse(data, secrets: location.secrets) }.value
+                let previousURL = Self.manifestURL(item.appName), previousSecrets = have?.secrets ?? [:]
+                let previous = have == nil ? nil : await Task.detached(priority: .utility) {
+                    (try? Data(contentsOf: previousURL)).flatMap { try? EpicManifest.parse($0, secrets: previousSecrets) }
+                }.value
+                EpicLog.event("[epic-download] dlc start app=\(app) dlc=\(item.appName) files=\(manifest.files.count) chunks=\(manifest.chunks.count)")
+                let result = try await downloader.install(
+                    manifest: manifest, baseURLs: location.baseURLs, secrets: location.secrets,
+                    folder: Self.drive.appendingPathComponent(record.folder, isDirectory: true),
+                    previous: repair ? nil : previous, verifyAll: repair, keep: baseFiles, journal: Self.journalURL(item.appName)) { progress in
+                        Task { @MainActor in
+                            EpicLibrary.shared.downloads[app]?.progress = progress
+                            EpicLibrary.shared.background.progress(doneBytes: progress.doneBytes, totalBytes: progress.totalBytes)
+                        }
+                    }
+                try? data.write(to: previousURL, options: .atomic)
+                guard var updated = installed[app] else { break }
+                var all = updated.dlc ?? [:]
+                all[item.appName] = EpicInstalledDLC(title: item.title, buildVersion: item.buildVersion, installBytes: result.installBytes,
+                                                     secrets: location.secrets.isEmpty ? nil : location.secrets)
+                updated.dlc = all
+                updated.dlcSkipped?[item.appName] = nil
+                updated.installBytes += result.installBytes - (have?.installBytes ?? 0)
+                installed[app] = updated
+                writeInstalled()
+                changed = true
+                EpicLog.event("[epic-download] dlc done app=\(app) dlc=\(item.appName) written=\(result.filesWritten) kept=\(result.filesKept) fetched=\(result.bytesFetched)")
+            } catch {
+                guard !Task.isCancelled, Self.leavesOutDLC(error) else { throw error }
+                guard var updated = installed[app] else { break }
+                var skipped = updated.dlcSkipped ?? [:]
+                skipped[item.appName] = item.buildVersion
+                updated.dlcSkipped = skipped
+                installed[app] = updated
+                writeInstalled()
+                EpicLog.event("[epic-download] dlc left out app=\(app) dlc=\(item.appName) reason=\((error as? EpicAPIError)?.reason ?? "format")")
+            }
+        }
+        return changed
+    }
+
+    /// Whether the game goes on without a DLC after this error: Epic refused it or has no
+    /// download for it, or its format cannot be read. Anything else is worth trying again.
+    static func leavesOutDLC(_ error: Error) -> Bool {
+        switch error {
+        case EpicAPIError.signedOut: return false
+        case EpicAPIError.http(let status): return (400..<500).contains(status) && status != 408 && status != 429
+        case EpicAPIError.manifestHash: return false
+        case EpicAPIError.epic(let code, _): return !code.contains("throttled") && !code.contains("server_error")
+        case is EpicAPIError: return true
+        case EpicFormatError.unsupported, EpicFormatError.missingKey, EpicFormatError.unsafePath: return true
+        default: return false
+        }
     }
 
     func hasPartialDownload(_ app: String) -> Bool {
@@ -343,11 +513,11 @@ struct EpicInstalledGame: Codable, Sendable {
         writeInstalled()
         LibraryModel.shared.removeEpic(appName: app)
         let folder = Self.drive.appendingPathComponent(record.folder, isDirectory: true)
-        let manifest = Self.manifestURL(app), journal = Self.journalURL(app)
+        let apps = [app] + (record.dlc ?? [:]).keys
+        let records = apps.map(Self.manifestURL) + apps.map(Self.journalURL)
         Task.detached(priority: .utility) {
             try? FileManager.default.removeItem(at: folder)
-            try? FileManager.default.removeItem(at: manifest)
-            try? FileManager.default.removeItem(at: journal)
+            for url in records { try? FileManager.default.removeItem(at: url) }
         }
         EpicLog.event("[epic-download] uninstalled app=\(app)")
     }
@@ -390,10 +560,11 @@ struct EpicInstalledGame: Codable, Sendable {
             let previousSecrets = record?.secrets ?? [:]
             let previous = await Task.detached(priority: .utility) { previousData.flatMap { try? EpicManifest.parse($0, secrets: previousSecrets) } }.value
             EpicLog.event("[epic-download] start app=\(app) kind=\(kind.rawValue) files=\(manifest.files.count) chunks=\(manifest.chunks.count) level=\(manifest.featureLevel)")
+            let dlcNames = await dlcFiles(record)
             let result = try await downloader.install(
                 manifest: manifest, baseURLs: location.baseURLs, secrets: location.secrets,
                 folder: Self.drive.appendingPathComponent(folder, isDirectory: true),
-                previous: kind == .repair ? nil : previous, verifyAll: kind == .repair, journal: Self.journalURL(app)) { progress in
+                previous: kind == .repair ? nil : previous, verifyAll: kind == .repair, keep: dlcNames, journal: Self.journalURL(app)) { progress in
                     Task { @MainActor in
                         EpicLibrary.shared.downloads[app]?.progress = progress
                         EpicLibrary.shared.background.progress(doneBytes: progress.doneBytes, totalBytes: progress.totalBytes)
@@ -401,14 +572,23 @@ struct EpicInstalledGame: Codable, Sendable {
                 }
             try? FileManager.default.createDirectory(at: Self.manifestURL(app).deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: Self.manifestURL(app), options: .atomic)
-            let finished = EpicInstalledGame(
+            var finished = EpicInstalledGame(
                 appName: app, title: game.title, namespace: game.namespace, catalogItemID: game.catalogItemID, folder: folder,
                 buildVersion: manifest.buildVersion.isEmpty ? location.buildVersion : manifest.buildVersion,
                 launchExe: launch, launchCommand: manifest.launchCommand, installBytes: result.installBytes,
                 canRunOffline: game.canRunOffline, requiresOwnershipToken: game.requiresOwnershipToken,
                 additionalCommandLine: game.additionalCommandLine, secrets: location.secrets.isEmpty ? nil : location.secrets)
+            finished.dlc = record?.dlc
+            finished.dlcSkipped = kind == .repair ? nil : record?.dlcSkipped
+            finished.installBytes += (record?.dlc ?? [:]).values.reduce(0) { $0 + $1.installBytes }
             installed[app] = finished
             writeInstalled()
+            // The game is complete and in the library before its DLC downloads.
+            if !ownedDLC(app).isEmpty {
+                await LibraryModel.shared.upsertEpic(finished, cover: game.cover)
+                if try await installDLC(app, base: manifest, repair: kind == .repair, recheck: result.filesWritten > 0),
+                   let record = installed[app] { finished = record }
+            }
             downloads[app] = nil
             outcome = .completed
             await LibraryModel.shared.upsertEpic(finished, cover: game.cover)
@@ -487,6 +667,12 @@ struct EpicInstalledGame: Codable, Sendable {
     /// the account, the app and the account's name and id. Without a connection,
     /// a game Epic marks as playable offline starts without the code.
     func launchArguments(appName app: String) async throws -> String {
+        try await launchArgumentList(appName: app, quote: true).joined(separator: " ")
+    }
+
+    /// The same arguments, one per element. `quote` keeps the Windows command-line quoting
+    /// launchArguments has always used; the Wine Linux route passes plain argv elements.
+    func launchArgumentList(appName app: String, quote: Bool = false) async throws -> [String] {
         guard let record = installed[app] else { throw EpicAPIError.invalid("not-installed") }
         var code = ""
         var ownershipFile: String?
@@ -507,16 +693,17 @@ struct EpicInstalledGame: Codable, Sendable {
             throw EpicAPIError.signedOut
         }
         let account = await api.account()
-        func quoted(_ s: String) -> String { s.contains(" ") ? "\"\(s)\"" : s }
+        func quoted(_ s: String) -> String { quote && s.contains(" ") ? "\"\(s)\"" : s }
         let name = (account?.name ?? "").replacingOccurrences(of: "\"", with: "")
         var args: [String] = []
-        if !record.launchCommand.isEmpty { args.append(record.launchCommand) }
-        if let extra = record.additionalCommandLine, !extra.isEmpty { args.append(extra) }
+        func split(_ line: String) -> [String] { quote ? [line] : line.split(separator: " ").map(String.init) }
+        if !record.launchCommand.isEmpty { args += split(record.launchCommand) }
+        if let extra = record.additionalCommandLine, !extra.isEmpty { args += split(extra) }
         args += ["-AUTH_LOGIN=unused", "-AUTH_PASSWORD=\(code)", "-AUTH_TYPE=exchangecode", "-epicapp=\(app)", "-epicenv=Prod"]
         if let ownershipFile { args.append(quoted("-epicovt=\(ownershipFile)")) }
         args += ["-EpicPortal", quoted("-epicusername=\(name)"), "-epicuserid=\(account?.id ?? "")", "-epiclocale=en",
                  "-epicsandboxid=\(record.namespace)"]
         EpicLog.event("[epic-launch] app=\(app) online=\(code.isEmpty ? 0 : 1) ovt=\(ownershipFile == nil ? 0 : 1)")
-        return args.joined(separator: " ")
+        return args
     }
 }

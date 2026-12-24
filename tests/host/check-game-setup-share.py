@@ -60,6 +60,8 @@ check('LibraryModel' not in code and 'LogStore' not in code and 'LibraryEntry' n
 
 main_swift = r'''
 import Foundation
+// (shared-setup-show-all) GameSetupShare reads one switch; the app's MadeiraConfig is not compiled here: default on.
+enum MadeiraConfig { static func flag(_ name: String, fallback: Bool = true) -> Bool { fallback } }
 func keys(_ d: [String: Any]) -> String { d.keys.sorted().joined(separator: ",") }
 let entryJSON: [String: Any] = ["id": "X", "title": "Fallout", "relativePath": "Games/NV/FalloutNV.exe", "bits": 32,
     "resolution": "1280x720", "fpsMode": 3, "arguments": "-x", "controls": [["k": 1]], "controllerMode": "keys",

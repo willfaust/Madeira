@@ -76,6 +76,9 @@ uint64_t jit_available_memory(void);
 // Returns the prepared address (may differ from input on allocation).
 void *jit26_prepare_region(void *addr, size_t len);
 
+// [pool-addr-probe] test-only, log-only (madeira.cfg pool-addr-probe = 1|2). See JITAllocator.c.
+void madeira_pool_addr_probe(int mode);
+
 // iOS 26 BRK-based protocol: Tell the debugger to detach.
 void jit26_detach(void);
 
@@ -115,9 +118,14 @@ void jit_set_log_callback(jit_log_callback_t callback);
  * own runtime allocations can fragment the scarce low gap. See JITAllocator.m. */
 extern unsigned long madeira_early_window_base;   /* 0x140000000 if held, else 0 */
 extern unsigned long madeira_early_window_size;
-extern unsigned long madeira_early_pool_base;     /* placeholder directly above the window, else 0 */
+extern unsigned long madeira_early_pool_base;     /* placeholder directly above the window (or, [early-pool], above the mapping that blocked it), else 0 */
 extern unsigned long madeira_early_intruder_base, madeira_early_intruder_size;   /* ml1135: first mapping above the window (above the placeholder when one was taken) */
+extern unsigned long madeira_early_poolb_base, madeira_early_poolb_size;   /* [pool-b-hold]: run above the stack held at image load for pool-split region B, else 0 */
+extern unsigned madeira_early_poolb_state;   /* [pool-b-hold] 0 off, 1 held, 2 on (pool-b-hold = 1) but nothing held, 3 on but skipped (early-pool-above) */
 extern unsigned madeira_early_intruder_tag, madeira_early_intruder_prot;
+struct madeira_win_occ { unsigned long base, size; unsigned tag, prot; };
+extern struct madeira_win_occ madeira_early_win_occ[6];
+extern int madeira_early_win_occ_n;
 extern unsigned long madeira_early_pool_size;
 
 /* The same two facts, as functions. A C global `var` is shared mutable state
@@ -126,5 +134,14 @@ extern unsigned long madeira_early_pool_size;
  * thereafter, so no synchronisation is implied or needed. */
 void madeira_early_pool_placeholder(unsigned long *base, unsigned long *size);
 void madeira_early_pool_intruder(unsigned long *base, unsigned long *size, unsigned *tag);
+
+/* [main-stack-move] (opt-in, madeira.cfg main-stack-move = 1): run `fn` on a new main-thread stack
+ * below the executable window and free the old one, so a fixed-base program over ~730 MB (Civilization VII)
+ * can load. Returns 0 (nothing changed) when it cannot; does not return when it works. */
+int madeira_main_stack_move_wanted(void);
+int madeira_run_on_new_stack(void (*fn)(void));
+const char *madeira_stack_move_note(void);
+/* Removes the crash-guard marker; called a few seconds after the app has opened. */
+void madeira_stack_move_survived(void);
 
 #endif // JIT_ALLOCATOR_H

@@ -1,0 +1,584 @@
+fexcore: saved-code disk cache, rev 4 (aot-diskcache). On top of 0037 and 0040. Off by default; off line FEX_DISKCACHE = 0.
+
+diff --git a/FEXCore/Source/Interface/Core/DiskCache.cpp b/FEXCore/Source/Interface/Core/DiskCache.cpp
+index b3d26a1e..c1bc3231 100644
+--- a/FEXCore/Source/Interface/Core/DiskCache.cpp
++++ b/FEXCore/Source/Interface/Core/DiskCache.cpp
+@@ -2,6 +2,7 @@
+ 
+ #define XXH_STATIC_LINKING_ONLY
+ 
++#include "Interface/Core/DiskCacheTsd.h"
+ #include "Interface/Core/Frontend.h"
+ #include "Interface/Context/Context.h"
+ 
+@@ -31,6 +32,12 @@
+ // madeira [aot-diskcache] rev=aot-diskcache-3: defined in ArchHelpers/Arm64Emitter.cpp, set in ProcessInit before InitCore.
+ // The JIT assembles it as an immediate into blocks (JIT/MiscOps.cpp, ArchHelpers/Arm64Emitter.cpp "ldr tmp, [tmp, IosTebTsdOffset]").
+ extern "C" uint32_t IosTebTsdOffset;
++// madeira [aot-diskcache] rev=aot-diskcache-4: set by ARM64EC/Module.cpp before InitCore from the PE headers (link time, sizes) of
++// xtajit64 itself and of the program. 0 when a header could not be read.
++extern "C" uint64_t IosDiskCacheModuleId;
++extern "C" uint64_t IosDiskCacheProgramId;
++uint64_t IosDiskCacheModuleId = 0;
++uint64_t IosDiskCacheProgramId = 0;
+ #endif
+ 
+ namespace FEXCore {
+@@ -129,6 +136,23 @@ namespace DiskCache {
+     return FD->PRead(Out.data(), Out.size(), FOZ_REF_MAGIC_SIZE) == (ssize_t)Out.size();
+   }
+ 
++#if defined(FEX_IOS_HOST) && defined(_WIN32)
++  bool FOZFile::CutTornTail(uint64_t ExpectedSize, uint64_t GoodSize) {
++    // Another process of the same program may be in the middle of an append: it holds the lock, and the size changes.
++    if (!FD || ReadOnly || !FD->Lock(OPEN_LOCK_TIMEOUT_MS)) {
++      return false;
++    }
++    bool Cut = false;
++    if (FD->Size() == static_cast<ssize_t>(ExpectedSize)) {
++      LARGE_INTEGER End;
++      End.QuadPart = static_cast<LONGLONG>(GoodSize);
++      Cut = SetFilePointerEx(FD->GetHandle(), End, nullptr, FILE_BEGIN) && SetEndOfFile(FD->GetHandle());
++    }
++    FD->Unlock();
++    return Cut;
++  }
++#endif
++
+   bool FOZFile::ReadBlob(uint64_t Offset, std::span<uint8_t> OutBlob) {
+     if (FD->PRead(OutBlob.data(), OutBlob.size(), Offset) != (ssize_t)OutBlob.size()) {
+       return false;
+@@ -188,8 +212,17 @@ namespace DiskCache {
+ 
+     File::File::FileHandleType CacheFileHandle = CacheFOZ.GetHandle();
+     if (FileMapper && CacheFileHandle != (File::File::FileHandleType)-1) {
+-      CacheFileMapping = reinterpret_cast<uint8_t*>(FileMapper(CacheFileHandle, ReadOnly ? CacheFOZ.Size() : BIG_MAPPING_SIZE));
+-      CacheFileSize = CacheFOZ.Size();
++      const auto CurrentSize = CacheFOZ.Size();
++      CacheFileMappingSize = ReadOnly ? CurrentSize : BIG_MAPPING_SIZE;
++#ifdef FEX_IOS_HOST
++      /* rev=aot-diskcache-4: the file never grows past DISKCACHEMAXFILESIZE (StoreCacheBlob), so do not take 8 GB of the address map
++       * for it: a phone without the extended-VA entitlement has little to spare. */
++      if (!ReadOnly && CurrentSize > 0) {
++        CacheFileMappingSize = std::min<uint64_t>(BIG_MAPPING_SIZE, std::max<uint64_t>(MaxFileSize(), static_cast<uint64_t>(CurrentSize)));
++      }
++#endif
++      CacheFileMapping = reinterpret_cast<uint8_t*>(FileMapper(CacheFileHandle, CacheFileMappingSize));
++      CacheFileSize = CurrentSize;
+     }
+ #ifdef FEX_IOS_HOST
+     /* madeira [aot-diskcache] rev=aot-diskcache-1: with no file mapping (iOS: MapFile returns null) CacheFileSize stayed 0, so
+@@ -219,6 +252,7 @@ namespace DiskCache {
+     const uint8_t* IndexDataStart = Data.data();
+     const size_t IndexDataSize = Data.size();
+     size_t ReadOffset = 0;
++    size_t GoodEnd = 0; // end of the last complete record
+     while (ReadOffset + sizeof(MesaFOZ::foz_payload_key) + sizeof(MesaFOZ::foz_payload_header) <= IndexDataSize) {
+       const auto* FOZKey = reinterpret_cast<const MesaFOZ::foz_payload_key*>(IndexDataStart + ReadOffset);
+       ReadOffset += sizeof(MesaFOZ::foz_payload_key);
+@@ -230,6 +264,9 @@ namespace DiskCache {
+       if (FOZHeader->payload_size < IndexBlobSize || ReadOffset + FOZHeader->payload_size > IndexDataSize) {
+         break;
+       }
++#ifdef FEX_IOS_HOST
++      const size_t RecordEnd = ReadOffset + FOZHeader->payload_size;
++#endif
+       const auto* IndexBlobCommon = reinterpret_cast<const MesaFOZ::mesa_index_db_file_entry*>(IndexDataStart + ReadOffset);
+       ReadOffset += sizeof(MesaFOZ::mesa_index_db_file_entry);
+       const auto* IndexBlobExtra = reinterpret_cast<const IndexExtraBlobHeader*>(IndexDataStart + ReadOffset);
+@@ -238,9 +275,15 @@ namespace DiskCache {
+       // skip corrupt (carefully) so we don't have to figure that out in the hot path later
+       if (IndexBlobCommon->cache_db_file_offset > (uint64_t)CacheFOZSize ||
+           IndexBlobCommon->size > (uint64_t)CacheFOZSize - IndexBlobCommon->cache_db_file_offset) {
++#ifdef FEX_IOS_HOST
++        ReadOffset = GoodEnd = RecordEnd; // rev=aot-diskcache-4: also step over this record's guest extents
++#endif
+         continue;
+       }
+       if (IndexBlobExtra->GuestSize + sizeof(BlobFixedHeader) > IndexBlobCommon->size) {
++#ifdef FEX_IOS_HOST
++        ReadOffset = GoodEnd = RecordEnd;
++#endif
+         continue;
+       }
+       IndexBlobSize += IndexBlobExtra->GuestExtentsCount * sizeof(uint32_t);
+@@ -249,6 +292,7 @@ namespace DiskCache {
+       }
+       const auto* GuestExtents = reinterpret_cast<const uint32_t*>(IndexDataStart + ReadOffset);
+       ReadOffset += IndexBlobExtra->GuestExtentsCount * sizeof(uint32_t);
++      GoodEnd = ReadOffset;
+       if (FOZKey->bytes[39] != 0xFF) {
+         IndexEntry NewEntry {this, IndexBlobCommon->cache_db_file_offset, IndexBlobCommon->size, IndexBlobExtra->GuestSize,
+                              IndexBlobExtra->GuestHash};
+@@ -266,22 +310,32 @@ namespace DiskCache {
+         }
+         auto It = CacheIndex.find(IndexBlobCommon->hash);
+         if (It == CacheIndex.end()) {
+-          CacheIndex.emplace(IndexBlobCommon->hash, IndexCacheHead {std::move(NewEntry), IndexBlobExtra->GuestFootprint, nullptr});
++          CacheIndex.emplace(IndexBlobCommon->hash, fextl::make_unique<IndexCacheHead>(std::move(NewEntry), IndexBlobExtra->GuestFootprint, nullptr));
+         } else {
+-          if (!It->second.MoreEntries.get()) {
+-            It->second.MoreEntries = fextl::make_unique<fextl::multimap<uint64_t, IndexEntry>>();
++          if (!It->second->MoreEntries.get()) {
++            It->second->MoreEntries = fextl::make_unique<fextl::multimap<uint64_t, IndexEntry>>();
+           }
+-          It->second.MoreEntries->insert({IndexBlobExtra->GuestFootprint, std::move(NewEntry)});
++          It->second->MoreEntries->insert({IndexBlobExtra->GuestFootprint, std::move(NewEntry)});
+         }
+       } else {
+         FoundMetadata = true;
+       }
+     }
+     // could truncate/delete index if we don't end up perfectly at end here
++#if defined(FEX_IOS_HOST) && defined(_WIN32)
++    /* rev=aot-diskcache-4: iOS ends the app without notice (swipe, memory), so an append can stop half way. Reading stops at that record
++     * on every later launch, and everything appended after it would never be found again. Cut it off. */
++    if (GoodEnd != IndexDataSize && !ReadOnly) {
++      const bool Cut = IndexFOZ.CutTornTail(FOZ_REF_MAGIC_SIZE + IndexDataSize, FOZ_REF_MAGIC_SIZE + GoodEnd);
++      LogMan::Msg::IFmt("[disk-cache] rev=aot-diskcache-4 half-written index record at {} of {}: {}", GoodEnd, IndexDataSize, Cut ? "cut" : "left");
++    }
++#else
++    (void)GoodEnd;
++#endif
+   }
+ 
+   bool IndexedDB::ReadCacheBlob(uint64_t Offset, std::span<uint8_t> OutBlob) {
+-    if (CacheFileMapping && (ReadOnly || Offset + OutBlob.size() <= BIG_MAPPING_SIZE)) {
++    if (CacheFileMapping && (ReadOnly || Offset + OutBlob.size() <= CacheFileMappingSize)) {
+       if (Offset + OutBlob.size() > CacheFileSize) {
+         return false;
+       }
+@@ -303,7 +357,7 @@ namespace DiskCache {
+     if (MaxSizeReached || CacheFileSize + Blob.size() >= MaxFileSize) {
+ #ifdef FEX_IOS_HOST
+       if (!MaxSizeReached) {
+-        LogMan::Msg::IFmt("[disk-cache] rev=aot-diskcache-1 FULL: file_bytes={} cap_bytes={}; no more stores this run", CacheFileSize.load(),
++        LogMan::Msg::IFmt("[disk-cache] rev=aot-diskcache-4 FULL: file_bytes={} cap_bytes={}; no more stores this run", CacheFileSize.load(),
+                           static_cast<uint64_t>(MaxFileSize()));
+       }
+ #endif
+@@ -424,6 +478,33 @@ namespace DiskCache {
+       &SimpleCapture);
+   }
+ 
++#if defined(FEX_IOS_HOST) && defined(_WIN32)
++  /* madeira [aot-diskcache] rev=aot-diskcache-4: one cache per program. File names are RWCacheDB_<program name hash>_<settings hash>,
++   * so files with the same first part and another second part were written with other codegen settings or by another version of the
++   * program. They would never be read again under this one and each can be as big as the cap: delete them. A file that another
++   * running process has open is left alone (the delete fails or takes effect when it closes). */
++  static void PruneOtherSettings(const fextl::string& Dir, std::string_view ProgramPrefix, std::string_view CurrentName) {
++    fextl::vector<fextl::string> Stale;
++    struct Capture {
++      std::string_view ProgramPrefix, CurrentName;
++      fextl::vector<fextl::string>* Stale;
++    } const Capture {ProgramPrefix, CurrentName, &Stale};
++    FEXCore::FileUtils::WalkDirectory(
++      Dir,
++      [](std::string_view name, bool is_dir, const void* user_data) {
++        const auto* C = reinterpret_cast<const struct Capture*>(user_data);
++        if (!is_dir && name.starts_with(C->ProgramPrefix) && !name.starts_with(C->CurrentName)) {
++          C->Stale->emplace_back(name);
++        }
++      },
++      &Capture);
++    for (const auto& Name : Stale) {
++      const bool Deleted = DeleteFileA((Dir + Name).c_str()) != 0;
++      LogMan::Msg::IFmt("[disk-cache] rev=aot-diskcache-4 old cache file {}: {}", Name, Deleted ? "deleted" : "kept (in use)");
++    }
++  }
++#endif
++
+   void DiskCache::Init(FEXCore::Context::ContextImpl* CTX) {
+     this->CTX = CTX;
+ 
+@@ -491,19 +572,26 @@ namespace DiskCache {
+         SerializedConfig += '\n';
+         SerializedConfig += V;
+       }
+-      /* (3) rev=aot-diskcache-3 (Dec 13 2026, build 203 iPhone, RE Requiem runs 2 and 3): the TEB thread-slot offset is a pthread
+-       *     key that changes between app launches ("[teb-tsd] published offset=0x948" in the run that filled the cache,
+-       *     "published offset=0x928" in the next two). Blocks hold it as an immediate with no relocation, so a block saved under
+-       *     0x948 read an empty slot under 0x928: dockhost.exe "AV READ of 1788" at host insn f944a508 f94bc508
+-       *     (ldr x8,[x8,#0x948]; ldr x8,[x8,#0x1788]), status 0xc0000005. Fold the offset into the bucket: a launch with a
+-       *     different offset gets its own cache file and never loads the other one. */
+-      {
+-        char TsdLine[48];
+-        snprintf(TsdLine, sizeof(TsdLine), "\nIosTebTsdOffset=0x%x", IosTebTsdOffset);
+-        SerializedConfig += TsdLine;
++      /* (3) The TEB thread-slot offset is a pthread key that changes between app launches (build 203 iPhone, RE Requiem runs 2 and 3:
++       *     blocks saved under 0x948 read an empty slot under 0x928, "ldr x8,[x8,#0x948]; ldr x8,[x8,#0x1788]", status 0xc0000005).
++       *     rev=aot-diskcache-3 gave every offset its own file, but player logs show at least 8 different offsets, so most launches
++       *     started from an empty cache again. rev=aot-diskcache-4: the offset is not in the bucket; Lookup writes this launch's
++       *     offset into the block instead (DiskCacheTsd.h), and Store refuses a block whose reads have another shape. */
++      if (!TebTsd::Encodable(IosTebTsdOffset)) {
++        LogMan::Msg::IFmt("[disk-cache] rev=aot-diskcache-4 OFF: teb_tsd_offset={:#x} does not fit the instruction", static_cast<uint32_t>(IosTebTsdOffset));
++        return;
++      }
++      /* (4) rev=aot-diskcache-4: a new version of the program (link time, sizes in its PE header) starts a fresh file, so a full cache
++       *     of the old version's code cannot lock the new one out. */
++      SerializedConfig += fextl::fmt::format("\nProgramId={:016x}", IosDiskCacheProgramId);
++      LogMan::Msg::IFmt("[disk-cache] rev=aot-diskcache-4 madeira codegen vars in bucket: {} teb_tsd_offset={:#x} module_id={:016x} program_id={:016x}",
++                        Vars.size(), static_cast<uint32_t>(IosTebTsdOffset), IosDiskCacheModuleId, IosDiskCacheProgramId);
++      /* (5) FormatVersion only changes with upstream. Madeira's own patches change the generated code too, and a block saved by an older
++       *     xtajit64 must not run after a fix. No header, no cache. */
++      if (!IosDiskCacheModuleId) {
++        LogMan::Msg::IFmt("[disk-cache] rev=aot-diskcache-4 OFF: xtajit64's own PE header could not be read");
++        return;
+       }
+-      LogMan::Msg::IFmt("[disk-cache] rev=aot-diskcache-3 madeira codegen vars in bucket: {} teb_tsd_offset={:#x}", Vars.size(),
+-                        static_cast<uint32_t>(IosTebTsdOffset));
+     }
+ #endif
+ 
+@@ -512,7 +600,16 @@ namespace DiskCache {
+     struct __attribute__((packed)) {
+       uint16_t FormatVersion;
+       uint64_t HostFeaturesHash;
+-    } MachineBucketData = {FormatVersion, HostFeatureHash.HostFeaturesHash};
++#ifdef FEX_IOS_HOST
++      uint64_t ModuleId; // rev=aot-diskcache-4: a new xtajit64 starts fresh, and PruneStaleEntries removes the old one's folder
++#endif
++    } MachineBucketData = {
++      FormatVersion,
++      HostFeatureHash.HostFeaturesHash,
++#ifdef FEX_IOS_HOST
++      IosDiskCacheModuleId,
++#endif
++    };
+ 
+     uint8_t ProcessFeaturesHash {};
+     memcpy(&ProcessFeaturesHash, &HostFeatureHash.ProcessFeaturesHash, sizeof(ProcessFeaturesHash));
+@@ -550,7 +647,21 @@ namespace DiskCache {
+       FileMapper = nullptr;
+     }
+ 
++#ifdef FEX_IOS_HOST
++    /* rev=aot-diskcache-4: each program has its own file. With one file for all of them, the first big game filled the cap (RE Requiem
++     * did in one run) and nothing else could be saved. */
++    FEX_CONFIG_OPT(ProgramName, APP_CONFIG_NAME);
++    fextl::string Program = ProgramName();
++    std::transform(Program.begin(), Program.end(), Program.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? char(c + 32) : c; });
++    const auto ProgramPrefix = fextl::fmt::format("RWCacheDB_{:016x}_", XXH3_64bits(Program.data(), Program.size()));
++    const auto RWDBName = fextl::fmt::format("{}{:016x}", ProgramPrefix, ProcessBucketHash);
++#ifdef _WIN32
++    PruneOtherSettings(BasePath, ProgramPrefix, RWDBName);
++#endif
++    const auto RWDBBasePath = BasePath + RWDBName;
++#else
+     const auto RWDBBasePath = fextl::fmt::format("{}RWCacheDB_{:016x}", BasePath, ProcessBucketHash);
++#endif
+     OpenCacheDB(RWDBBasePath, false);
+ 
+     if (RWCacheDB && !FoundMetadata) {
+@@ -583,9 +694,9 @@ namespace DiskCache {
+     WritingDiskCache = (bool)RWCacheDB;
+     ReadingDiskCache = !ROCacheDBs.empty() || RWCacheDB != nullptr;
+ #ifdef FEX_IOS_HOST
+-    LogMan::Msg::IFmt("[disk-cache] rev=aot-diskcache-2 init reading={} writing={} validate={} entries={} file_bytes={} cap_bytes={} mapped={} "
++    LogMan::Msg::IFmt("[disk-cache] rev=aot-diskcache-4 init program={} reading={} writing={} validate={} entries={} file_bytes={} cap_bytes={} mapped={} "
+                       "path={}",
+-                      ReadingDiskCache, WritingDiskCache, IsValidating(), Index.size(), RWCacheDB ? RWCacheDB->GetCacheFileSize() : 0,
++                      Program, ReadingDiskCache, WritingDiskCache, IsValidating(), Index.size(), RWCacheDB ? RWCacheDB->GetCacheFileSize() : 0,
+                       static_cast<uint64_t>(RWCacheDB ? RWCacheDB->GetMaxFileSize() : 0), FileMapper != nullptr, RWDBBasePath);
+ #endif
+ 
+@@ -732,13 +843,13 @@ namespace DiskCache {
+         return std::nullopt;
+       }
+ 
+-      MainEntry = It->second.MainEntry;
+-      MainEntryFootprint = It->second.MainEntryFootprint;
+-      MapPointer = It->second.MoreEntries.get();
++      MainEntry = It->second->MainEntry;
++      MainEntryFootprint = It->second->MainEntryFootprint;
++      MapPointer = It->second->MoreEntries.get();
+       if (MapPointer) {
+-        MoreEntriesIt = It->second.MoreEntries->begin();
++        MoreEntriesIt = It->second->MoreEntries->begin();
+       }
+-      if (MapPointer && MoreEntriesIt != It->second.MoreEntries->end()) {
++      if (MapPointer && MoreEntriesIt != It->second->MoreEntries->end()) {
+         EntryUnderReview = &MoreEntriesIt->second;
+         BlobRef = EntryUnderReview->MemoryBlob;
+         LRUIter = EntryUnderReview->LRUEntry;
+@@ -968,6 +1079,12 @@ namespace DiskCache {
+     if (!CTX->CodeCache.ApplyPackedCodeRelocations(GuestRIP, std::as_writable_bytes(HitData.HostCode), SmallRelocs, ThunkRelocs)) {
+       return std::nullopt;
+     }
++#ifdef FEX_IOS_HOST
++    // rev=aot-diskcache-4: this launch's TEB slot (see Init (3)). A plain copy so far, so nothing runs before it is right.
++    if (!TebTsd::Rebase(HitData.HostCode.data(), HitData.HostCode.size(), IosTebTsdOffset)) {
++      return std::nullopt;
++    }
++#endif
+ 
+     return HitData;
+   }
+@@ -1014,11 +1131,11 @@ namespace DiskCache {
+   IndexEntry* DiskCache::LookupLocked(const uint64_t LookupKey, const XXH128_hash_t& GuestHash, const uint64_t GuestFootprint) {
+     auto It = Index.find(LookupKey);
+     if (It != Index.end()) {
+-      if (XXH128_isEqual(It->second.MainEntry.GuestHash, GuestHash)) {
+-        return &It->second.MainEntry;
++      if (XXH128_isEqual(It->second->MainEntry.GuestHash, GuestHash)) {
++        return &It->second->MainEntry;
+       }
+-      if (It->second.MoreEntries.get()) {
+-        auto Range = It->second.MoreEntries->equal_range(GuestFootprint);
++      if (It->second->MoreEntries.get()) {
++        auto Range = It->second->MoreEntries->equal_range(GuestFootprint);
+         for (auto MoreEntriesIt = Range.first; MoreEntriesIt != Range.second; MoreEntriesIt++) {
+           if (XXH128_isEqual(MoreEntriesIt->second.GuestHash, GuestHash)) {
+             return &MoreEntriesIt->second;
+@@ -1098,6 +1215,24 @@ namespace DiskCache {
+     if (!DecodedBlockInfo) {
+       return false;
+     }
++    // madeira [aot-diskcache] rev=aot-diskcache-4: one query for this and the lookup key below.
++    const auto RangeInfo = CTX->SyscallHandler->QueryGuestExecutableRange(Thread, GuestRIP);
++#ifdef FEX_IOS_HOST
++    /* A full file takes no more blocks this run. Building the blob and the index entry anyway cost time on every compile and memory
++     * that was never used (RE Requiem, build 204: 885 thousand entries for 471 thousand saved blocks). */
++    if (RWCacheDB->Full() && MemoryLRUMaxSize == 0) {
++      return false;
++    }
++    /* GuestCode runs from the first to the last instruction of a multiblock and is read whole below, gaps included. A gap that is not
++     * mapped readable faults here (FEX-Emu/FEX#6141). Lookup only accepts a block that lies inside one executable range, so a block
++     * that does not could never be a hit: skip it. */
++    if (RangeInfo.Size == 0 || RangeInfo.Base > GuestRIP || RangeInfo.Base + RangeInfo.Size - GuestRIP < GuestCode.size()) {
++      return false;
++    }
++    if (!TebTsd::AllReadsUse(CompiledCode.BlockBegin, CompiledCode.Size, IosTebTsdOffset)) {
++      return false;
++    }
++#endif
+     // check for any reloc targets outside of our jurisdiction
+     // todo what are they exactly? caching those blocks is great when it works, so need to figure this out and make finer-grained if we can
+     if (RelocationFilter && Region) {
+@@ -1294,7 +1429,6 @@ namespace DiskCache {
+     }
+     memcpy(BlobData + HeaderOffset, &Header, sizeof(Header));
+ 
+-    auto RangeInfo = CTX->SyscallHandler->QueryGuestExecutableRange(Thread, GuestRIP);
+     uint64_t LookupKey =
+       MakeLookupKey(Thread, GuestCodeKey, RangeInfo.Writable, GuestRIP == CTX->GetMonoBackPatcherBlock().load(std::memory_order_relaxed));
+ 
+@@ -1305,30 +1439,30 @@ namespace DiskCache {
+       std::lock_guard Guard(IndexLock);
+       auto It = Index.find(LookupKey);
+       if (It == Index.end()) {
+-        Index.emplace(LookupKey, IndexCacheHead {std::move(NewEntry), GuestFootprint, nullptr});
++        Index.emplace(LookupKey, fextl::make_unique<IndexCacheHead>(std::move(NewEntry), GuestFootprint, nullptr));
+       } else {
+         bool Dupe = false;
+-        if (It->second.MoreEntries.get()) {
+-          for (auto& [Key, Elem] : *It->second.MoreEntries) {
++        if (It->second->MoreEntries.get()) {
++          for (auto& [Key, Elem] : *It->second->MoreEntries) {
+             if (XXH128_isEqual(Elem.GuestHash, Header.GuestHash)) {
+               Dupe = true;
+               break;
+             }
+           }
+         }
+-        if (!Dupe && XXH128_isEqual(It->second.MainEntry.GuestHash, Header.GuestHash)) {
++        if (!Dupe && XXH128_isEqual(It->second->MainEntry.GuestHash, Header.GuestHash)) {
+           Dupe = true;
+         }
+         // could happen if it's seen again while in flight in the store queue
+         if (Dupe) {
+           return true;
+         }
+-        if (!It->second.MoreEntries.get()) {
+-          It->second.MoreEntries = fextl::make_unique<fextl::multimap<uint64_t, struct IndexEntry>>();
+-        } else if (It->second.MoreEntries->size() >= LOOKUP_KEY_MAX_BUCKET_DEPTH) {
++        if (!It->second->MoreEntries.get()) {
++          It->second->MoreEntries = fextl::make_unique<fextl::multimap<uint64_t, struct IndexEntry>>();
++        } else if (It->second->MoreEntries->size() >= LOOKUP_KEY_MAX_BUCKET_DEPTH) {
+           return false;
+         }
+-        It->second.MoreEntries->insert({GuestFootprint, std::move(NewEntry)});
++        It->second->MoreEntries->insert({GuestFootprint, std::move(NewEntry)});
+       }
+     }
+ 
+diff --git a/FEXCore/Source/Interface/Core/DiskCache.h b/FEXCore/Source/Interface/Core/DiskCache.h
+index 9c4e6024..c1e3461e 100644
+--- a/FEXCore/Source/Interface/Core/DiskCache.h
++++ b/FEXCore/Source/Interface/Core/DiskCache.h
+@@ -128,7 +128,9 @@ namespace DiskCache {
+     CodeHitData& operator=(const CodeHitData&) = delete;
+   };
+ 
+-  using Index = fextl::robin_map<uint64_t, IndexCacheHead>;
++  // madeira [aot-diskcache] rev=aot-diskcache-4: the entry lives behind a pointer. robin_map keeps its buckets at most half full
++  // and doubles by copying, so with 120-byte entries inside the buckets an index of 471 thousand blocks took about 134 MB.
++  using Index = fextl::robin_map<uint64_t, fextl::unique_ptr<IndexCacheHead>>;
+ 
+   class FOZFile {
+   public:
+@@ -150,6 +152,10 @@ namespace DiskCache {
+     }
+     ssize_t Size();
+     bool ReadAll(fextl::vector<uint8_t>& Out); // from first blob
++#if defined(FEX_IOS_HOST) && defined(_WIN32)
++    // madeira [aot-diskcache] rev=aot-diskcache-4: cut a record that was only half written. ExpectedSize: the file size it was seen at.
++    bool CutTornTail(uint64_t ExpectedSize, uint64_t GoodSize);
++#endif
+     bool ReadBlob(uint64_t Offset, std::span<uint8_t> OutBlob);
+     bool WriteBlob(const MesaFOZ::foz_payload_key& Key, std::span<const std::span<const uint8_t>> BlobChunks, uint64_t& OutBlobOffset);
+ 
+@@ -169,7 +175,7 @@ namespace DiskCache {
+     bool StoreCacheBlob(const MesaFOZ::foz_payload_key& UniqueKey, uint64_t LookupKey, std::span<const uint8_t> Blob,
+                         MesaFOZ::mesa_index_db_file_entry& IndexEntry, std::span<const uint8_t> IndexBlob);
+     bool Full() const {
+-      return MaxSizeReached;
++      return MaxSizeReached.load(std::memory_order_relaxed);
+     }
+ #ifdef FEX_IOS_HOST
+     // madeira [aot-diskcache]: for the init log line only.
+@@ -188,10 +194,11 @@ namespace DiskCache {
+ 
+     FOZFile CacheFOZ;
+     uint8_t* CacheFileMapping = nullptr;
++    uint64_t CacheFileMappingSize = 0;
+     std::atomic<uint64_t> CacheFileSize {0};
+     FOZFile IndexFOZ;
+     bool ReadOnly = false;
+-    bool MaxSizeReached = false;
++    std::atomic<bool> MaxSizeReached {false}; // set by the Writer thread, read by Store
+ 
+     FEX_CONFIG_OPT(MaxFileSize, DISKCACHEMAXFILESIZE);
+   };
+diff --git a/FEXCore/Source/Interface/Core/DiskCacheTsd.h b/FEXCore/Source/Interface/Core/DiskCacheTsd.h
+new file mode 100644
+index 00000000..bc0e38a3
+--- /dev/null
++++ b/FEXCore/Source/Interface/Core/DiskCacheTsd.h
+@@ -0,0 +1,77 @@
++// SPDX-License-Identifier: MIT
++// madeira [aot-diskcache] rev=aot-diskcache-4: the TEB thread-slot offset inside saved blocks.
++//
++// On iOS a block reads the TEB with exactly these three instructions (Arm64Emitter.cpp SpillStaticRegs, JIT/MiscOps.cpp):
++//     mrs xT, TPIDRRO_EL0 ; and xT, xT, #~7 ; ldr xT, [xT, #IosTebTsdOffset]
++// The offset is a pthread key that changes from one app launch to the next, and it is an immediate in the third
++// instruction. These helpers find that sequence so a loaded block can be given this launch's offset.
++// No FEX types here, so tests/host can compile this file alone.
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++namespace FEXCore::DiskCache::TebTsd {
++
++// ldr Xt, [Xn, #imm]: imm is a multiple of 8, up to 4095 * 8.
++constexpr bool Encodable(uint32_t Offset) {
++  return Offset != 0 && (Offset & 7) == 0 && (Offset >> 3) <= 0xFFF;
++}
++
++struct ScanResult {
++  uint32_t Slots;   // complete three-instruction reads found
++  uint32_t Unknown; // "mrs; and #~7" pairs whose third instruction is not that ldr
++};
++
++// Calls Fn(byte offset of the ldr, its encoding) for every complete read.
++template<typename F>
++ScanResult Scan(const uint8_t* Code, size_t Size, F&& Fn) {
++  ScanResult Result {};
++  const size_t Words = Size / 4;
++  auto Word = [Code](size_t i) {
++    uint32_t V;
++    memcpy(&V, Code + i * 4, sizeof(V));
++    return V;
++  };
++  for (size_t i = 0; i + 2 < Words; i++) {
++    const uint32_t Mrs = Word(i);
++    if ((Mrs & ~0x1FU) != 0xD53BD060U) {
++      continue;
++    }
++    const uint32_t T = Mrs & 0x1F;
++    if (Word(i + 1) != (0x927DF000U | (T << 5) | T)) {
++      continue;
++    }
++    const uint32_t Ldr = Word(i + 2);
++    if ((Ldr & ~(0xFFFU << 10)) != (0xF9400000U | (T << 5) | T)) {
++      Result.Unknown++;
++      continue;
++    }
++    Result.Slots++;
++    Fn((i + 2) * 4, Ldr);
++    i += 2;
++  }
++  return Result;
++}
++
++// Give every read in the block this offset. False: the block has a read this does not understand; do not run it.
++inline bool Rebase(uint8_t* Code, size_t Size, uint32_t Offset) {
++  if (!Encodable(Offset)) {
++    return false;
++  }
++  const auto Result = Scan(Code, Size, [&](size_t At, uint32_t Ldr) {
++    const uint32_t New = (Ldr & ~(0xFFFU << 10)) | ((Offset >> 3) << 10);
++    memcpy(Code + At, &New, sizeof(New));
++  });
++  return Result.Unknown == 0;
++}
++
++// True when every read in a freshly compiled block has this offset in the known form, so Rebase can handle it later.
++inline bool AllReadsUse(const uint8_t* Code, size_t Size, uint32_t Offset) {
++  bool Match = true;
++  const auto Result = Scan(Code, Size, [&](size_t, uint32_t Ldr) { Match &= ((Ldr >> 10) & 0xFFF) == (Offset >> 3); });
++  return Match && Result.Unknown == 0;
++}
++
++} // namespace FEXCore::DiskCache::TebTsd
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index e159466f..40673121 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -164,6 +164,32 @@ extern "C" uintptr_t ios_fex_jit_pool_rx;
+ extern "C" uintptr_t ios_fex_jit_pool_end;
+ extern "C" bool madeira_fex_codebuf_lockfix;  // FEXCore Core.cpp, fex-codebuf-lockfix
+ extern "C" bool madeira_fex_smc_crosspage;    // InvalidationTracker.cpp, fex-smc-crosspage
++/* madeira [aot-diskcache] rev=aot-diskcache-4: which build of a PE this is, for the saved-code cache (FEXCore DiskCache.cpp).
++ * Link time, code size, image size and checksum from its header; never the image base, which moves. The header is read
++ * through IosSafeReadGuest (IosJitAlias.cpp; asks NtQueryVirtualMemory first), so an address that is not mapped gives 0, not a fault. */
++extern "C" uint64_t IosDiskCacheModuleId;
++extern "C" uint64_t IosDiskCacheProgramId;
++extern "C" uint64_t IosMainImageBase();
++extern "C" bool IosSafeReadGuest(uint64_t Addr, void* Out, uint64_t Len);
++static uint64_t IosPEIdentity(const void* Base) {
++  const auto Read = [Base](uint64_t Offset, void* Out, uint64_t Size) {
++    return IosSafeReadGuest(reinterpret_cast<uint64_t>(Base) + Offset, Out, Size);
++  };
++  IMAGE_DOS_HEADER Dos;
++  IMAGE_NT_HEADERS64 Nt;
++  if (!Base || !Read(0, &Dos, sizeof(Dos)) || Dos.e_magic != IMAGE_DOS_SIGNATURE || Dos.e_lfanew <= 0 || !Read(Dos.e_lfanew, &Nt, sizeof(Nt)) ||
++      Nt.Signature != IMAGE_NT_SIGNATURE) {
++    return 0;
++  }
++  uint64_t Hash = 0xcbf29ce484222325ULL; // FNV-1a over the four words
++  for (const uint32_t Word : {uint32_t(Nt.FileHeader.TimeDateStamp), uint32_t(Nt.OptionalHeader.SizeOfCode), uint32_t(Nt.OptionalHeader.SizeOfImage),
++                              uint32_t(Nt.OptionalHeader.CheckSum)}) {
++    for (int Shift = 0; Shift < 32; Shift += 8) {
++      Hash = (Hash ^ ((Word >> Shift) & 0xFF)) * 0x100000001b3ULL;
++    }
++  }
++  return Hash;
++}
+ #endif // FEX_IOS_HOST
+ 
+ namespace Exception {
+@@ -1991,6 +2017,10 @@ NTSTATUS ProcessInit() {
+ 
+   FEX::Windows::InitCRTProcess();
+   FEX::Windows::SetupThreadHandlers();
++#ifdef FEX_IOS_HOST
++  IosDiskCacheModuleId = IosPEIdentity(&__ImageBase);
++  IosDiskCacheProgramId = IosPEIdentity(reinterpret_cast<const void*>(IosMainImageBase()));
++#endif
+   const auto ExecutablePath = FEX::Windows::GetExecutableFilePath();
+   AppConfigName = FEX::Windows::BaseName(ExecutablePath);
+   FEX::Config::LoadConfig(AppConfigName, _environ, FEX::ReadPortabilityInformation());

@@ -1,0 +1,205 @@
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index e4e0d92..f8fc41b 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -1033,7 +1033,7 @@ public:
+         Logger::info(std::format(
+             "[FRAME_STATS] #{} cmdbufs={} commit_avg={:.2f}ms sync_cnt={} sync_avg={:.2f}ms "
+             "event_stall_max={} latency_avg={:.2f}ms enc_prep={:.2f}ms enc_flush={:.2f}ms "
+-            "drawable_block={:.2f}ms renderpass={}+{} clear={}+{}",
++            "drawable_block={:.2f}ms renderpass={}+{} clear={}+{} argbuf-split={} argbuf-merged={}",
+             madeira_stats_frame, frame.command_buffer_count,
+             average.commit_interval.count() / 1000000.0,
+             frame.sync_count,
+@@ -1044,7 +1044,8 @@ public:
+             average.encode_flush_interval.count() / 1000000.0,
+             average.drawable_blocking_interval.count() / 1000000.0,
+             frame.render_pass_count - frame.render_pass_optimized, frame.render_pass_optimized,
+-            frame.clear_pass_count - frame.clear_pass_optimized, frame.clear_pass_optimized));
++            frame.clear_pass_count - frame.clear_pass_optimized, frame.clear_pass_optimized,
++            frame.render_pass_argbuf_split, frame.render_pass_argbuf_merged));
+       }
+     }
+     {
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 7ba8bf6..5e32d6e 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -2264,6 +2264,27 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
+       r1->stencil.store_action = r0->stencil.store_action;
+ 
+       if ((void *)r0->cmd_tail != &r0->cmd_head) {
++        /* MADEIRA (pass-merge-argbuf-1): only reached with different
++         * argument buffers when MADEIRA_PASS_MERGE_ARGBUF=1 (see
++         * madeiraPassMergeArgbufAllowed). r0's commands were recorded against
++         * r0's argument buffer and the merged encoder binds r1's at its start,
++         * so r0's commands get r0's buffer bound in front of them (once: a
++         * pass that already starts with its own binding keeps it), and r1's
++         * buffer is bound again where r1's commands begin. */
++        if (r0->allocated_argbuf != r1->allocated_argbuf) {
++          if (!r0->madeira_argbuf_inline) {
++            auto [head, tail] = madeiraArgbufBindChain(r0->allocated_argbuf);
++            tail->next.set(r0->cmd_head.next.get());
++            r0->cmd_head.next.set(head);
++          }
++          auto [head, tail] = madeiraArgbufBindChain(r1->allocated_argbuf);
++          r0->cmd_tail->next.set(head);
++          r0->cmd_tail = tail;
++          r1->madeira_argbuf_inline = true;
++          currentFrameStatistics().render_pass_argbuf_merged++;
++        } else if (r0->madeira_argbuf_inline) {
++          r1->madeira_argbuf_inline = true;
++        }
+         r0->cmd_tail->next.set(r1->cmd_head.next.get());
+         r1->cmd_head.next.set(r0->cmd_head.next.get());
+         r0->cmd_head.next.set(nullptr);
+@@ -2336,6 +2357,79 @@ ArgumentEncodingContext::hasDataDependency(EncoderData *latter, EncoderData *for
+          latter->fence_update.intersectedWith(former->fence_wait);
+ }
+ 
++/* MADEIRA (pass-merge-argbuf-1): merge two render passes that draw to the same
++ * attachments but were given different argument buffers. Upstream refuses
++ * that merge, so each such pair costs Metal an extra render pass: every
++ * attachment is stored at the end of the first and loaded again at the start
++ * of the second. A.A.U. Black Site's [FRAME_STATS] show 76-82 render passes a
++ * frame and 0 merged ("renderpass=81+0", logs/golden-202-2026-12-12/
++ * A.A.U-Black-Site.exe-2026-12-12_17-33-26.txt); how many of them are such
++ * pairs is what FRAME_STATS' argbuf-split= now shows.
++ *
++ * Off by default; MADEIRA_PASS_MERGE_ARGBUF=1 turns it on (any value but 0).
++ * Never in the 32-bit (i386) build, whose commands can carry the argument
++ * buffer's GPU address, and never for passes that use geometry,
++ * tessellation or emulated stream output (they bind the argument buffer to
++ * more stages and slots than the re-bind below covers). */
++bool
++ArgumentEncodingContext::madeiraPassMergeArgbufAllowed(RenderEncoderData *r0, RenderEncoderData *r1) {
++#if defined(__i386__)
++  (void)r0;
++  (void)r1;
++  return false;
++#else
++  static const bool enabled = [] {
++    const std::string value = env::getEnvVar("MADEIRA_PASS_MERGE_ARGBUF");
++    const bool on = !value.empty() && value != "0";
++    if (on)
++      Logger::info("[pass-merge] rev=pass-merge-argbuf-1 on (MADEIRA_PASS_MERGE_ARGBUF=0 or unset turns it off)");
++    return on;
++  }();
++  if (!enabled)
++    return false;
++  if (r0->use_geometry || r0->use_tessellation || r0->use_emulated_so)
++    return false;
++  if (r1->use_geometry || r1->use_tessellation || r1->use_emulated_so)
++    return false;
++  if (!r0->allocated_argbuf || !r1->allocated_argbuf)
++    return false;
++  return true;
++#endif
++}
++
++/* The same five bindings the Render case of the encode step makes at the start
++ * of a pass without geometry/tessellation/stream output, as commands. */
++std::pair<wmtcmd_base *, wmtcmd_base *>
++ArgumentEncodingContext::madeiraArgbufBindChain(WMT::Buffer &buffer) {
++  static const struct {
++    WMTRenderCommandType type;
++    uint8_t index;
++  } kBinds[] = {
++      {WMTRenderCommandSetVertexBuffer, SM50_BINDING_INDEX_VERTEX_BUFFER},
++      {WMTRenderCommandSetVertexBuffer, SM50_BINDING_INDEX_CONSTANT_BUFFER},
++      {WMTRenderCommandSetVertexBuffer, SM50_BINDING_INDEX_ARGUMENT_TABLE},
++      {WMTRenderCommandSetFragmentBuffer, SM50_BINDING_INDEX_CONSTANT_BUFFER},
++      {WMTRenderCommandSetFragmentBuffer, SM50_BINDING_INDEX_ARGUMENT_TABLE},
++  };
++  wmtcmd_base *head = nullptr;
++  wmtcmd_base *tail = nullptr;
++  for (auto &bind : kBinds) {
++    auto cmd = (wmtcmd_render_setbuffer *)allocate_cpu_heap(sizeof(wmtcmd_render_setbuffer), 16);
++    std::memset((void *)cmd, 0, sizeof(wmtcmd_render_setbuffer));
++    cmd->type = bind.type;
++    cmd->next.set(nullptr);
++    cmd->buffer = buffer.handle;
++    cmd->offset = 0;
++    cmd->index = bind.index;
++    if (tail)
++      tail->next.set(cmd);
++    else
++      head = (wmtcmd_base *)cmd;
++    tail = (wmtcmd_base *)cmd;
++  }
++  return {head, tail};
++}
++
+ bool
+ ArgumentEncodingContext::isEncoderSignatureMatched(RenderEncoderData *r0, RenderEncoderData *r1) {
+   // FIXME: it can be different?
+@@ -2351,9 +2445,11 @@ ArgumentEncodingContext::isEncoderSignatureMatched(RenderEncoderData *r0, Render
+   In case two encoder has different argument buffer
+   It can be further optimized by inserting extra setBuffer() calls
+   but let's just simplify it, as it's a rather rare case.
++  MADEIRA (pass-merge-argbuf-1): this check moved to the end of the function,
++  so the pairs that match in every other way can be counted (FRAME_STATS
++  argbuf-split=) and, with MADEIRA_PASS_MERGE_ARGBUF=1, merged by re-binding
++  the argument buffer inside the merged pass (see checkEncoderRelation).
+   */
+-  if (r0->allocated_argbuf != r1->allocated_argbuf)
+-    return false;
+   if (r0->dsv_planar_flags & 1) {
+     if (r0->depth.attachment != r1->depth.attachment)
+       return false;
+@@ -2394,6 +2490,12 @@ ArgumentEncodingContext::isEncoderSignatureMatched(RenderEncoderData *r0, Render
+     if (a1.load_action != WMTLoadActionLoad)
+       return false;
+   }
++  if (r0->allocated_argbuf != r1->allocated_argbuf) {
++    /* MADEIRA (pass-merge-argbuf-1): everything else matches; only the
++     * argument buffers differ. Upstream gives up here. */
++    currentFrameStatistics().render_pass_argbuf_split++;
++    return madeiraPassMergeArgbufAllowed(r0, r1);
++  }
+   return true;
+ }
+ 
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index f8b1a0d..79b0570 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -220,6 +220,7 @@ struct RenderEncoderData : EncoderData {
+   bool use_visibility_result = 0;
+   bool use_tessellation = 0;
+   bool use_geometry = 0;
++  bool madeira_argbuf_inline = 0; /* pass-merge-argbuf-1: the command list starts by binding its own argument buffer */
+   bool use_emulated_so = 0;
+   TileBarrierPSOKey tile_barrier_pso_key = {};
+   WMT::RenderPipelineState last_pso = {};
+@@ -1016,6 +1017,8 @@ private:
+   DXMT_ENCODER_LIST_OP checkEncoderRelation(EncoderData* former, EncoderData* latter);
+   bool hasDataDependency(EncoderData* from, EncoderData* to);
+   bool isEncoderSignatureMatched(RenderEncoderData* former, RenderEncoderData* latter);
++  bool madeiraPassMergeArgbufAllowed(RenderEncoderData *former, RenderEncoderData *latter); /* pass-merge-argbuf-1 */
++  std::pair<wmtcmd_base *, wmtcmd_base *> madeiraArgbufBindChain(WMT::Buffer &buffer); /* pass-merge-argbuf-1 */
+   RenderEncoderColorAttachmentData *isClearColorSignatureMatched(ClearEncoderData* former, RenderEncoderData* latter);
+   RenderEncoderDepthAttachmentData *isClearDepthSignatureMatched(ClearEncoderData* former, RenderEncoderData* latter);
+   RenderEncoderStencilAttachmentData *isClearStencilSignatureMatched(ClearEncoderData* former, RenderEncoderData* latter);
+diff --git a/src/dxmt/dxmt_statistics.hpp b/src/dxmt/dxmt_statistics.hpp
+index 2d549c8..e1f12fe 100644
+--- a/src/dxmt/dxmt_statistics.hpp
++++ b/src/dxmt/dxmt_statistics.hpp
+@@ -43,6 +43,8 @@ struct FrameStatistics {
+   clock::duration commit_interval{};
+   uint32_t render_pass_count = 0;
+   uint32_t render_pass_optimized = 0;
++  uint32_t render_pass_argbuf_split = 0;  /* pass-merge-argbuf-1 */
++  uint32_t render_pass_argbuf_merged = 0; /* pass-merge-argbuf-1 */
+   uint32_t clear_pass_count = 0;
+   uint32_t clear_pass_optimized = 0;
+   uint32_t resolve_pass_optimized = 0;
+@@ -65,6 +67,8 @@ struct FrameStatistics {
+     commit_interval = {};
+     render_pass_count = 0;
+     render_pass_optimized = 0;
++    render_pass_argbuf_split = 0;
++    render_pass_argbuf_merged = 0;
+     clear_pass_count = 0;
+     clear_pass_optimized = 0;
+     resolve_pass_optimized = 0;

@@ -1,0 +1,44 @@
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+@@ -20,6 +20,7 @@
+ #include <array>
+ #include <bit>
+ #include <cstdint>
++#include <cstdlib>
+ #include <stddef.h>
+ 
+ namespace FEXCore::IR {
+@@ -812,13 +813,29 @@
+   StoreResultGPR(Op, Result);
+ }
+ 
++// MADEIRA fex-mmx-punpckl-m32: MMX PUNPCKLBW/WD/DQ with a memory operand reads an m32 (Intel SDM:
++// "PUNPCKLBW mm, mm/m32"), but FEX loaded 8 bytes. Only the low 4 bytes are used, so the result is the
++// same; the extra 4 bytes can cross into a page the guest never mapped and fault where a real CPU does
++// not. Taken from FEX-Emu PR #6178, commit c87ff7d02 (Lioncache, MIT). The switch is ours.
++// OFF by default: MADEIRA_FEX_MMX_PUNPCKL_M32=1 turns it on. Read once, at the first translation.
++static bool MadeiraMmxPunpcklM32() {
++  static const bool Enabled = [] {
++    const char* Env = getenv("MADEIRA_FEX_MMX_PUNPCKL_M32");
++    return Env && Env[0] == '1' && Env[1] == '\0';
++  }();
++  return Enabled;
++}
++
+ void OpDispatchBuilder::PUNPCKLOp(OpcodeArgs, IR::OpSize ElementSize) {
+-  const auto Size = OpSizeFromSrc(Op);
++  const auto DstSize = OpSizeFromDst(Op);
++
++  // MMX only ever uses an m32 for the memory operand variant.
++  const auto SrcSize = (MadeiraMmxPunpcklM32() && !Op->Src[0].IsGPR() && DstSize == OpSize::i64Bit) ? OpSize::i32Bit : DstSize;
+ 
+   Ref Dest = LoadSourceFPR(Op, Op->Dest, Op->Flags);
+-  Ref Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
++  Ref Src = LoadSourceFPR_WithOpSize(Op, Op->Src[0], SrcSize, Op->Flags);
+ 
+-  auto ALUOp = _VZip(Size, ElementSize, Dest, Src);
++  auto ALUOp = _VZip(DstSize, ElementSize, Dest, Src);
+   StoreResult_WithAVXInsert(VectorOpType::SSE, RegClass::FPR, Op, ALUOp);
+ }
+ 

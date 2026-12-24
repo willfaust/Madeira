@@ -29,8 +29,8 @@ Statically linked into the application binary:
   LGPL-2.1-or-later (LGPL-2.1.txt), kept under
   LGPL-2.1-or-later as received. Source: the dxmt submodule of the
   Madeira repository; its LICENSE-MADEIRA.md lists the imported files.
-- GnuTLS 3.8.9: LGPL-2.1-or-later (LGPL-2.1.txt).
-- Nettle 3.10.1 and Hogweed 3.10.1: dual-licensed LGPL-3.0-or-later /
+- GnuTLS 3.8.13: LGPL-2.1-or-later (LGPL-2.1.txt).
+- Nettle 3.10.2 and Hogweed 3.10.2: dual-licensed LGPL-3.0-or-later /
   GPL-2.0-or-later; Madeira elects LGPL-3.0-or-later (LGPL-3.0.txt).
 - GMP 6.3.0: dual-licensed LGPL-3.0-or-later / GPL-2.0-or-later; Madeira
   elects LGPL-3.0-or-later (LGPL-3.0.txt).
@@ -73,6 +73,14 @@ Dynamically loaded at runtime:
   Apache-2.0 (MoltenVK-Apache-2.0.txt). It contains SPIRV-Cross
   (SPIRV-Cross-Apache-2.0.txt), SPIRV-Tools (SPIRV-Tools-Apache-2.0.txt) and
   cereal (cereal-BSD-3-Clause.txt); the script copies all four texts.
+- WineMetalGL 4.9.1 (gl/libwinemetalgl.dylib, the official release's iOS
+  package, unmodified, fetched and hash-checked by
+  build/winemetalgl-ios/fetch.sh): LGPL-3.0-or-later
+  (WineMetalGL-LGPL-3.0.txt with WineMetalGL-GPL-3.0.txt). Its release
+  carries the licences of the third-party code in the project (SPIRV-Cross,
+  glslang, a tessellator, an x87 helper, Wine); the script copies them as
+  WineMetalGL-*. Source:
+  https://github.com/metalsharp/WineMetalGL, tag winemetalgl-4.9.1.
 - vkd3d-proton 750061ae2b (vulkan/arm64ec-windows/d3d12.dll, d3d12core.dll,
   built by build/vkd3d-proton/build.sh with three patches from NutsEmu,
   LGPL-2.1-or-later): LGPL-2.1-or-later (vkd3d-proton-LGPL-2.1.txt). It
@@ -95,3 +103,18 @@ the repository does not contain and the verification status of each step;
 as of 2026-09-16 that end-to-end rebuild has not been demonstrated from a
 clean checkout. Reverse engineering the combined work for debugging such
 modifications is permitted.
+
+MetalSharp (AGPL-3.0): some of Madeira's Overwatch 2 emulation fixes (section views, the x86 debug registers, the
+XSAVE state revert and the Intel flag behaviour) are ported from MetalSharp and MetalSharp-Wine, written by BOR1NG
+(Avery Felts, https://github.com/aaf2tbz). Thank you, BOR1NG. The complete source of each build that contains this
+code is published at https://github.com/camhoc/Madeira. AGPL-3.0 text: AGPL-3.0.txt.
+
+MetalSharp-Wine (LGPL): the Overwatch 2 clock/CPU-speed fix and x64 context fields are also ported from MetalSharp-Wine by
+BOR1NG (Avery Felts, https://github.com/aaf2tbz).
+
+Mullion (LGPL-2.1-or-later): six Direct3D 11 fixes in DXMT are ported from Mullion (https://github.com/dttdrv/mullion) by
+dttdrv and contributors. Thank you.
+
+Fourteen Overwatch 2 items (sockets, section-table bound, read-only view copy, selector answer, partial copy, POP fault, x87 flags,
+x87 and direction-flag context fields, shared-data reads, CPU name, hard-error log, GLOBALROOT paths, and an opt-in bigger code buffer) are ported from MetalSharp-Wine (LGPL-2.1) and MetalSharp's FEX patches (MIT) by
+BOR1NG (Avery Felts, https://github.com/aaf2tbz). Thank you, BOR1NG.

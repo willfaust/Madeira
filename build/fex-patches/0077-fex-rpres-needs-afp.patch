@@ -1,0 +1,16 @@
+diff --git a/Source/Windows/Common/CPUFeatures.cpp b/Source/Windows/Common/CPUFeatures.cpp
+index 2b91da21..b1125fa6 100644
+--- a/Source/Windows/Common/CPUFeatures.cpp
++++ b/Source/Windows/Common/CPUFeatures.cpp
+@@ -162,7 +162,10 @@ FEXCore::HostFeatures CPUFeatures::FetchHostFeatures(bool IsWine, FEXCore::HostF
+       if (AppleOpt && AppleOpt[0] == '1' && !AppleOpt[1]) {
+         HostFeatures.SupportsCSSC = Has("CSSC", '1');
+         HostFeatures.SupportsFRINTTS = Has("FRINTTS", '1');
+-        HostFeatures.SupportsRPRES = Has("RPRES", '1');
++        // madeira [rpres-needs-afp]: the 12-bit estimates of RPRES exist only while FPCR.AH is 1, and FEX sets AH only with
++        // SupportsAFP (off here unless FEX_HOSTFEATURES has enableafp). Without AH the JIT's bare frecpe/frsqrte give 8 bits
++        // where RCPPS/RSQRTPS promise about 11.
++        HostFeatures.SupportsRPRES = Has("RPRES", '1') && HostFeatures.SupportsAFP;
+         LogMan::Msg::IFmt("FEX: apple-features CSSC={} FRINTTS={} RPRES={} (MADEIRA_FEX_APPLE_FEATURES=1)",
+                           HostFeatures.SupportsCSSC, HostFeatures.SupportsFRINTTS, HostFeatures.SupportsRPRES);
+       }

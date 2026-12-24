@@ -1,0 +1,49 @@
+diff --git a/Common/CMakeLists.txt b/Common/CMakeLists.txt
+index 38873d90..16e018ec 100644
+--- a/Common/CMakeLists.txt
++++ b/Common/CMakeLists.txt
+@@ -17,10 +17,21 @@ target_include_directories(MoltenVK_Common PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+ 
+ find_library(FOUNDATION_LIBRARY Foundation REQUIRED)
+ find_library(METAL_LIBRARY Metal REQUIRED)
+-find_library(APPKIT_LIBRARY AppKit REQUIRED)
+-find_library(IOKIT_LIBRARY IOKit REQUIRED)
+ find_library(IOSURFACE_LIBRARY IOSurface REQUIRED)
+ find_library(QUARTZCORE_LIBRARY QuartzCore REQUIRED)
++if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
++	# Madeira metalvulkan-ios: iOS has UIKit instead of AppKit, and no public IOKit.
++	find_library(UIKIT_LIBRARY UIKit REQUIRED)
++	target_link_libraries(MoltenVK_Common PUBLIC
++		${FOUNDATION_LIBRARY}
++		${METAL_LIBRARY}
++		${UIKIT_LIBRARY}
++		${IOSURFACE_LIBRARY}
++		${QUARTZCORE_LIBRARY}
++	)
++else()
++find_library(APPKIT_LIBRARY AppKit REQUIRED)
++find_library(IOKIT_LIBRARY IOKit REQUIRED)
+ target_link_libraries(MoltenVK_Common PUBLIC
+ 	${FOUNDATION_LIBRARY}
+ 	${METAL_LIBRARY}
+@@ -29,6 +40,7 @@ target_link_libraries(MoltenVK_Common PUBLIC
+ 	${IOSURFACE_LIBRARY}
+ 	${QUARTZCORE_LIBRARY}
+ )
++endif()
+ 
+ ################################################################################
+ # Compiler options
+diff --git a/MoltenVK/CMakeLists.txt b/MoltenVK/CMakeLists.txt
+index 1296ce61..8d4b42f4 100644
+--- a/MoltenVK/CMakeLists.txt
++++ b/MoltenVK/CMakeLists.txt
+@@ -52,6 +52,8 @@ set_target_properties(MoltenVK PROPERTIES SOVERSION ${PROJECT_VERSION_MAJOR})
+ ################################################################################
+ 
+ target_link_libraries(MoltenVK PUBLIC MoltenVK::ShaderConverter)
++# Madeira metalvulkan-ios: MetalFX (upscaling, DLSS on MetalFX), weakly as the Xcode project links it.
++target_link_options(MoltenVK PRIVATE "-Wl,-weak_framework,MetalFX")
+ 
+ if (NOT MVK_EXCLUDE_CEREAL)
+ 	include(cereal)

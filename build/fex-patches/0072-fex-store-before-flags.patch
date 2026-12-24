@@ -1,0 +1,293 @@
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index 653c068..5138cfe 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -254,6 +254,12 @@ void OpDispatchBuilder::ADCOp(OpcodeArgs, uint32_t SrcIndex, bool DestRAX) {
+     Before = LoadSourceGPR(Op, Op->Dest, Op->Flags, {.AllowUpperGarbage = true});
+   }
+ 
++  // fex-store-before-flags: the result reaches memory before the instruction's own carry replaces its input
++  const bool StoresBeforeFlags = MadeiraStoreBeforeFlags() && !DestRAX && !Op->Dest.IsGPR() && !DestIsLockedMem(Op);
++  if (StoresBeforeFlags) {
++    StoreResultGPR(Op, Add(OpSize, Before, IncrementByCarry(OpSize, Src)));
++  }
++
+   Ref Result;
+   if (!DestIsLockedMem(Op) && Op->Src[SrcIndex].IsLiteral() && Op->Src[SrcIndex].Literal() == 0 && Size >= OpSize::i32Bit) {
+     HandleNZCV_RMW();
+@@ -268,7 +274,7 @@ void OpDispatchBuilder::ADCOp(OpcodeArgs, uint32_t SrcIndex, bool DestRAX) {
+ 
+   if (DestRAX) {
+     StoreGPRResultWithZExtSemantics(X86State::REG_RAX, Result, OpSizeFromDst(Op));
+-  } else if (!DestIsLockedMem(Op)) {
++  } else if (!DestIsLockedMem(Op) && !StoresBeforeFlags) {
+     StoreResultGPR(Op, Result);
+   }
+ }
+@@ -295,11 +301,17 @@ void OpDispatchBuilder::SBBOp(OpcodeArgs, uint32_t SrcIndex, bool DestRAX) {
+     Before = LoadSourceGPR(Op, Op->Dest, Op->Flags, {.AllowUpperGarbage = true});
+   }
+ 
++  // fex-store-before-flags: as in ADCOp
++  const bool StoresBeforeFlags = MadeiraStoreBeforeFlags() && !DestRAX && !Op->Dest.IsGPR() && !DestIsLockedMem(Op);
++  if (StoresBeforeFlags) {
++    StoreResultGPR(Op, Sub(OpSize, Before, IncrementByCarry(OpSize, Src)));
++  }
++
+   Result = CalculateFlags_SBB(Size, Before, Src);
+ 
+   if (DestRAX) {
+     StoreGPRResultWithZExtSemantics(X86State::REG_RAX, Result, OpSizeFromDst(Op));
+-  } else if (!DestIsLockedMem(Op)) {
++  } else if (!DestIsLockedMem(Op) && !StoresBeforeFlags) {
+     StoreResultGPR(Op, Result);
+   }
+ }
+@@ -428,6 +440,20 @@ void OpDispatchBuilder::POPOp(OpcodeArgs) {
+       StoreGPRRegister(X86State::REG_RSP, Add(GetGPROpSize(), OldSP, IR::OpSizeToSize(Size)));
+       return;
+     }
++    if (!Dest.IsGPR() && MadeiraStoreBeforeFlags()) {
++      // fex-store-before-flags: the same for a destination based on RSP (it can't be the index), whose address uses
++      // the incremented RSP: add the increment to the address and commit RSP after the store.
++      const auto Size = OpSizeFromSrc(Op);
++      const auto GPRSize = GetGPROpSize();
++      const auto Increment = IR::OpSizeToSize(Size);
++      Ref OldSP = LoadGPRRegister(X86State::REG_RSP);
++      Ref Value = _LoadMemGPRAutoTSO(Size, OldSP, Size);
++      AddressMode Address = DecodeAddress(Op, Dest, MemoryAccessType::DEFAULT, false);
++      Address.Base = Add(GPRSize, Address.Base, Increment);
++      _StoreMemGPRAutoTSO(Size, Address, Value, Size);
++      StoreGPRRegister(X86State::REG_RSP, Add(GPRSize, OldSP, Increment));
++      return;
++    }
+     // Register destination can't fault; an RSP-relative destination address is computed with the incremented
+     // RSP, so update it first (below).
+   }
+@@ -2070,7 +2096,10 @@ void OpDispatchBuilder::RCROp1Bit(OpcodeArgs) {
+   Ref Res;
+ 
+   // Our new CF will be bit 0 of the source. Set upfront to avoid a move.
+-  SetCFDirect(Dest, 0, true);
++  const bool StoresToGPR = Op->Dest.IsGPR() || !MadeiraStoreBeforeFlags(); // fex-store-before-flags
++  if (StoresToGPR) {
++    SetCFDirect(Dest, 0, true);
++  }
+ 
+   uint32_t Shift = 1;
+ 
+@@ -2087,6 +2116,10 @@ void OpDispatchBuilder::RCROp1Bit(OpcodeArgs) {
+ 
+   StoreResultGPR(Op, Res);
+ 
++  if (!StoresToGPR) {
++    SetCFDirect(Dest, 0, true);
++  }
++
+   // OF is the top two MSBs XOR'd together
+   // Only when Shift == 1, it is undefined otherwise
+   SetRFLAG<FEXCore::X86State::RFLAG_OF_RAW_LOC>(_XorShift(OpSize::i64Bit, Res, Res, ShiftType::LSR, 1), Size - 2, true);
+@@ -2100,8 +2133,11 @@ void OpDispatchBuilder::RCROp8x1Bit(OpcodeArgs) {
+   const auto SizeBit = GetSrcBitSize(Op);
+   auto CF = GetRFLAG(FEXCore::X86State::RFLAG_CF_RAW_LOC);
+ 
+-  // Our new CF will be bit (Shift - 1) of the source
+-  SetCFDirect(Dest, 0, true);
++  const bool FlagsFirst = !MadeiraStoreBeforeFlags(); // fex-store-before-flags
++  if (FlagsFirst) {
++    // Our new CF will be bit (Shift - 1) of the source
++    SetCFDirect(Dest, 0, true);
++  }
+ 
+   // Rotate and insert CF in the upper bit
+   Ref Res = _Bfe(OpSize::i32Bit, 7, 1, Dest);
+@@ -2109,6 +2145,10 @@ void OpDispatchBuilder::RCROp8x1Bit(OpcodeArgs) {
+ 
+   StoreResultGPR(Op, Res);
+ 
++  if (!FlagsFirst) {
++    SetCFDirect(Dest, 0, true);
++  }
++
+   // OF is the top two MSBs XOR'd together
+   SetRFLAG<FEXCore::X86State::RFLAG_OF_RAW_LOC>(_XorShift(OpSize::i32Bit, Res, Res, ShiftType::LSR, 1), SizeBit - 2, true);
+ }
+@@ -2149,11 +2189,19 @@ void OpDispatchBuilder::RCROp(OpcodeArgs, bool UseRCX) {
+       }
+ 
+       // Our new CF will be bit (Shift - 1) of the source.
+-      SetCFDirect(Dest, Const - 1, true);
++      const bool StoresToGPR = Op->Dest.IsGPR() || !MadeiraStoreBeforeFlags(); // fex-store-before-flags
++      if (StoresToGPR) {
++        SetCFDirect(Dest, Const - 1, true);
++      }
+ 
+       // Since shift != 0 we can inject the CF
+       Res = _Orlshl(OpSize, Res, CF, Size - Const);
+ 
++      if (!StoresToGPR) {
++        StoreResultGPR(Op, Res);
++        SetCFDirect(Dest, Const - 1, true);
++      }
++
+       // OF is the top two MSBs XOR'd together
+       // Only when Shift == 1, it is undefined otherwise
+       if (Const == 1) {
+@@ -2161,7 +2209,9 @@ void OpDispatchBuilder::RCROp(OpcodeArgs, bool UseRCX) {
+         SetRFLAG<FEXCore::X86State::RFLAG_OF_RAW_LOC>(Xor, Size - 2, true);
+       }
+ 
+-      StoreResultGPR(Op, Res);
++      if (StoresToGPR) {
++        StoreResultGPR(Op, Res);
++      }
+       return;
+     }
+   }
+@@ -2195,17 +2245,27 @@ void OpDispatchBuilder::RCROp(OpcodeArgs, bool UseRCX) {
+       // Our new CF will be bit (Shift - 1) of the source. this is hoisted up to
+       // avoid the need to copy the source. Again, the Lshr absorbs the masking.
+       auto NewCF = _Lshr(OpSize, Dest, Sub(OpSize, Src, 1));
+-      SetCFDirect(NewCF, 0, true);
++      const bool StoresToGPR = Op->Dest.IsGPR() || !MadeiraStoreBeforeFlags(); // fex-store-before-flags
++      if (StoresToGPR) {
++        SetCFDirect(NewCF, 0, true);
++      }
+ 
+       // Since shift != 0 we can inject the CF
+       Res = _Or(OpSize, Res, _Lshl(OpSize, CF, NegSrc));
+ 
++      if (!StoresToGPR) {
++        StoreResultGPR(Op, Res);
++        SetCFDirect(NewCF, 0, true);
++      }
++
+       // OF is the top two MSBs XOR'd together
+       // Only when Shift == 1, it is undefined otherwise
+       auto Xor = _XorShift(OpSize, Res, Res, ShiftType::LSR, 1);
+       SetRFLAG<FEXCore::X86State::RFLAG_OF_RAW_LOC>(Xor, Size - 2, true);
+ 
+-      StoreResultGPR(Op, Res);
++      if (StoresToGPR) {
++        StoreResultGPR(Op, Res);
++      }
+     },
+     OpSizeFromSrc(Op) == OpSize::i32Bit ? std::make_optional(&OpDispatchBuilder::ZeroShiftResult) : std::nullopt);
+ }
+@@ -2332,6 +2392,11 @@ void OpDispatchBuilder::RCLOp1Bit(OpcodeArgs) {
+   // TODO: Use `adc Res, xzr, Dest, lsl 1` to save an instruction
+   Ref Res = _Orlshl(OpSize, CF, Dest, 1);
+ 
++  const bool StoreFirst = MadeiraStoreBeforeFlags(); // fex-store-before-flags
++  if (StoreFirst) {
++    StoreResultGPR(Op, Res);
++  }
++
+   // Our new CF will be the top bit of the source
+   SetCFDirect(Dest, Size - 1, true);
+ 
+@@ -2339,7 +2404,9 @@ void OpDispatchBuilder::RCLOp1Bit(OpcodeArgs) {
+   // Top two MSBs is CF and top bit of result
+   SetRFLAG<FEXCore::X86State::RFLAG_OF_RAW_LOC>(_Xor(OpSize, Res, Dest), Size - 1, true);
+ 
+-  StoreResultGPR(Op, Res);
++  if (!StoreFirst) {
++    StoreResultGPR(Op, Res);
++  }
+ }
+ 
+ void OpDispatchBuilder::RCLOp(OpcodeArgs, bool UseRCX) {
+@@ -2378,11 +2445,19 @@ void OpDispatchBuilder::RCLOp(OpcodeArgs, bool UseRCX) {
+       }
+ 
+       // Our new CF will be bit (Shift - 1) of the source
+-      SetCFDirect(Dest, Size - Const, true);
++      const bool StoresToGPR = Op->Dest.IsGPR() || !MadeiraStoreBeforeFlags(); // fex-store-before-flags
++      if (StoresToGPR) {
++        SetCFDirect(Dest, Size - Const, true);
++      }
+ 
+       // Since Shift != 0 we can inject the CF
+       Res = _Orlshl(OpSize, Res, CF, Const - 1);
+ 
++      if (!StoresToGPR) {
++        StoreResultGPR(Op, Res);
++        SetCFDirect(Dest, Size - Const, true);
++      }
++
+       // OF is the top two MSBs XOR'd together
+       // Only when Shift == 1, it is undefined otherwise
+       if (Const == 1) {
+@@ -2390,7 +2465,9 @@ void OpDispatchBuilder::RCLOp(OpcodeArgs, bool UseRCX) {
+         SetRFLAG<FEXCore::X86State::RFLAG_OF_RAW_LOC>(NewOF, Size - 1, true);
+       }
+ 
+-      StoreResultGPR(Op, Res);
++      if (StoresToGPR) {
++        StoreResultGPR(Op, Res);
++      }
+       return;
+     }
+   }
+@@ -2418,13 +2495,21 @@ void OpDispatchBuilder::RCLOp(OpcodeArgs, bool UseRCX) {
+ 
+       // Our new CF will be bit (Shift - 1) of the source
+       auto NewCF = _Lshr(OpSize, Dest, NegSrc);
+-      SetCFDirect(NewCF, 0, true);
++      const bool StoreFirst = MadeiraStoreBeforeFlags(); // fex-store-before-flags
++      if (!StoreFirst) {
++        SetCFDirect(NewCF, 0, true);
++      }
+ 
+       // Since Shift != 0 we can inject the CF. Shift absorbs the masking.
+       Ref CFShl = Sub(OpSize, Src, 1);
+       auto TmpCF = _Lshl(OpSize, CF, CFShl);
+       Res = _Or(OpSize, Res, TmpCF);
+ 
++      if (StoreFirst) {
++        StoreResultGPR(Op, Res);
++        SetCFDirect(NewCF, 0, true);
++      }
++
+       // OF is the top two MSBs XOR'd together
+       // Only when Shift == 1, it is undefined otherwise
+       //
+@@ -2433,7 +2518,9 @@ void OpDispatchBuilder::RCLOp(OpcodeArgs, bool UseRCX) {
+       auto NewOF = _XorShift(OpSize, Res, NewCF, ShiftType::LSL, Size - 1);
+       SetRFLAG<FEXCore::X86State::RFLAG_OF_RAW_LOC>(NewOF, Size - 1, true);
+ 
+-      StoreResultGPR(Op, Res);
++      if (!StoreFirst) {
++        StoreResultGPR(Op, Res);
++      }
+     },
+     OpSizeFromSrc(Op) == OpSize::i32Bit ? std::make_optional(&OpDispatchBuilder::ZeroShiftResult) : std::nullopt);
+ }
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index a8726f8..a425874 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -2952,6 +2952,23 @@ private:
+     return On;
+   }
+ 
++  // fex-store-before-flags (from DroidDeck tools/fex/patches 0060 and 0061, maxjivi05,
++  // https://github.com/Droid-Deck/DroidDeck/pull/4700; FEX code, MIT; Madeira: opt-in).
++  // ADC, SBB, RCL and RCR to memory set their own carry before the store. When the store faults on a page with
++  // translated code, the handler runs the instruction again, and it then used its own carry output as input.
++  // env MADEIRA_FEX_STORE_BEFORE_FLAGS = 1: store first, then the flags. Affects code generation: read once per process.
++  static bool MadeiraStoreBeforeFlags() {
++    static const bool On = [] {
++      const char* E = getenv("MADEIRA_FEX_STORE_BEFORE_FLAGS");
++      const bool V = E && E[0] == '1' && E[1] == '\0';
++      if (V) {
++        LogMan::Msg::EFmt("[store-before-flags] on (MADEIRA_FEX_STORE_BEFORE_FLAGS=1)");
++      }
++      return V;
++    }();
++    return On;
++  }
++
+   Ref Pop(IR::OpSize Size, Ref SP_RMW) {
+     Ref Value = _AllocateGPR(false);
+     _Pop(Size, SP_RMW, Value);

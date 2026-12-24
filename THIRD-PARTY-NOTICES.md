@@ -16,10 +16,10 @@ dependency license texts are in `LICENSES/`. See "Why GPL-3.0-or-later" below.
 | **FEX-Emu** | MIT | upstream MIT + **modifications GPL-3.0-or-later** | Forked. x86-64 → ARM64 translation. |
 | **DXMT** | MIT | upstream MIT + **modifications GPL-3.0-or-later** | Forked. D3D11 → Metal. |
 | **DXMT — Direct3D 9 / DXSO frontend** | **LGPL-2.1-or-later** | **LGPL-2.1-or-later**, kept as received | Written by **David Acevedo** (his commit `fe69cd3`, "feat(d3d9): add a Direct3D 9 frontend") and imported into `dxmt` from his fork of the same upstream: `https://github.com/dacevedo12/dxmt.git`, tag `v0.4-d3d9`, commit `e8dd4c656dcb74a6d970a30a397d1558b0e3fb2b`. That tree's licence is the DXMT project notice ("Copyright (c) 2023-2026 Feifan He for CodeWeavers", LGPL-2.1-or-later), which postdates upstream's MIT→LGPL relicense, so the import is **not** MIT. It is kept under LGPL-2.1-or-later as received: the LGPL-2.1 §3 option to distribute a copy under the ordinary GPL is not exercised, and that choice is left to the maintainer. 125hz's additions to the D3D9 path are licensed like the DXMT row. Licence text in `dxmt/COPYING.LIB` and `LICENSES/LGPL-2.1.txt`; the file-by-file list is in `dxmt/LICENSE-MADEIRA.md`. |
-| **rpmalloc** | 0BSD | 0BSD + **Will Faust's modifications GPL-3.0-or-later** | Nested submodule of FEX, forked to `willfaust/rpmalloc`. Commits by Ryan Houdek are **not** relicensed. |
+| **rpmalloc** | 0BSD | 0BSD + **Will Faust's modifications GPL-3.0-or-later** | Nested submodule of FEX, forked to `willfaust/rpmalloc`; the exact commit each build uses is also kept on `camhoc/Madeira` branch `fix/rpmalloc-madeira-0.2.180`, and the build fetches it from there. Commits by Ryan Houdek are **not** relicensed. |
 | **GMP** 6.3.0 | **LGPL-3.0-or-later** or GPL-2.0-or-later | Static (`libgmp.a`). |
-| **Nettle / Hogweed** 3.10.1 | **LGPL-3.0-or-later** or GPL-2.0-or-later | Static (`libnettle.a`, `libhogweed.a`). |
-| **GnuTLS** 3.8.9 | LGPL-2.1-or-later | Static (`libgnutls.a`). Used by Wine's bcrypt/secur32/crypt32. |
+| **Nettle / Hogweed** 3.10.2 | **LGPL-3.0-or-later** or GPL-2.0-or-later | Static (`libnettle.a`, `libhogweed.a`). |
+| **GnuTLS** 3.8.13 | LGPL-2.1-or-later | Static (`libgnutls.a`). Used by Wine's bcrypt/secur32/crypt32. |
 | **FFmpeg** 7.1.5 — libavformat, libavcodec, libavutil, libswresample | **LGPL-2.1-or-later** | Static (`libavformat.a`, `libavcodec.a`, `libavutil.a`, `libswresample.a`). Configured `--disable-gpl --disable-nonfree --disable-version3 --disable-everything`, then only: the WMA-family decoders (`wmav1,wmav2,wmapro,wmalossless,xma1,xma2`), the `mp1,mp2,mp3` and `pcm_u8,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_f64le` decoders, the `mp3`, `wav` and `mov` (MP4/MOV/M4A) demuxers and the `mpegaudio` parser. No H.264, HEVC or AAC decoder or parser (those streams are decoded by Apple's VideoToolbox/AudioToolbox), no protocols, no muxers, no zlib. No GPL, version3 or non-free component is enabled, so the result is LGPL-2.1-or-later. Used only by `build/ntdll-unix/winegstreamer_unixlib_ios.c` and `build/ntdll-unix/wg_parser_av_ios.c`, winegstreamer's unix side on this port (the Windows WMA decoder MFT/DMO, and the wg_parser behind quartz's MP3/WAV splitters and Media Foundation's MP4 source); upstream Wine implements both with GStreamer, which does not exist on iOS. |
 | **{fmt}** | MIT | Static (`libfmt.a`), via FEX. |
 | **xxHash** | BSD-2-Clause | Static (`libxxhash.a`). |
@@ -31,8 +31,11 @@ dependency license texts are in `LICENSES/`. See "Why GPL-3.0-or-later" below.
 | **Madeira Dock (`madeira-dock`, built into `arm64ec-windows/dockhost.exe`)** | original work, Copyright 2026 125hz | GPL-3.0-or-later + Converter Exception | Headless host for Valve's Steam client, a separate Windows program started in the Wine session. Built from the submodule by `build/madeira-dock/build.sh`; not committed as a binary. Its statically linked LLVM/MinGW-w64 runtime notices ship in `dock-notices.txt`. Valve's client files are downloaded by the user from Valve and are not covered by Madeira's licence. See `docs/MADEIRA_DOCK.md`. |
 | **Mesa** 25.0.7 (OSMesa, Zink, softpipe) | MIT (+ permissive, see `docs/license.rst`) | Patched (`build/mesa-ios/patches`). Separate dylib `gl/libOSMesa.dylib`, desktop OpenGL backend. |
 | **MoltenVK** 1.4.2 | Apache-2.0 | Unmodified. Separate dylib `gl/libMoltenVK.dylib`; contains SPIRV-Cross, SPIRV-Tools (Apache-2.0) and cereal (BSD-3-Clause). |
+| **WineMetalGL** 4.9.1 | **LGPL-3.0-or-later**; its release carries the licences of the third-party code in the project: SPIRV-Cross (Apache-2.0), glslang (its own set of permissive licences), a tessellator (MIT), an x87 helper (MIT) and Wine (LGPL-2.1-or-later) | Unmodified. Separate dylib `gl/libwinemetalgl.dylib`, the optional `wmgl` desktop OpenGL backend, loaded with dlopen. The official release's iOS package, pinned by SHA-256 in `build/winemetalgl-ios/fetch.sh`, which copies its licence texts to `licenses/WineMetalGL-*`. Source: https://github.com/metalsharp/WineMetalGL, tag `winemetalgl-4.9.1`. |
 | **vkd3d-proton** `750061ae2b` (with dxil-spirv and dxbc-spirv) | **LGPL-2.1-or-later**; dxil-spirv MIT (Hans-Kristian Arntzen for Valve), dxbc-spirv MIT (Philip Rebohle) | Three patches (`build/vkd3d-proton/patches`, from NutsEmu, LGPL-2.1-or-later, origin and dates in each header). Separate ARM64EC DLLs `vulkan/arm64ec-windows/d3d12.dll` and `d3d12core.dll`, built by `build/vkd3d-proton/build.sh` (corresponding source: upstream at that commit + the patches); used only with madeira.cfg `d3d12 = vkd3d`. Licence texts copied by the script into `app/Madeira/licenses/`. |
+| **OpenAL Soft** (tag pinned in `build/openal-soft/build.sh`) | **LGPL-2 or later** (upstream README: "provided under the terms of the LGPL 2 or later"; COPYING is the LGPL-2 text); bundled pffft under its own BSD-style licence (`LICENSE-pffft`), parts under BSD-3-Clause (`BSD-3Clause`), bundled fmt MIT with an object-code exception; default HRTF data is the MIT KEMAR set (docs/hrtf.txt; credit Bill Gardner and Keith Martin, MIT Media Lab 1994) | One Madeira patch (`build/openal-soft/patches`, LGPL-2-or-later like OpenAL Soft: ARM64EC build guards so the EC DLL uses the ARM64/NEON code, no change for x86), built by `build/openal-soft/build.sh` as separate dynamic DLLs `openal/arm64ec-windows/OpenAL32.dll` and `openal/i386-windows/OpenAL32.dll` (a user can replace them). Licence texts copied by the script into `app/Madeira/licenses/` (`OpenAL-Soft-LGPL-2.txt`, `OpenAL-Soft-pffft.txt`, `OpenAL-Soft-BSD-3-Clause.txt`, `OpenAL-Soft-HRTF-KEMAR.txt`). Corresponding source: https://github.com/kcat/openal-soft at the pinned tag + the patch. | Linked into the Wine prefix (system32/sysx64 for x64 programs, syswow64 for 32-bit ones) only where the prefix has no OpenAL32.dll of its own, for games that expect Creative's installer (BIT.TRIP BEAT). A real OpenAL32.dll in the prefix is never replaced. `env.MADEIRA_OPENAL = 0` leaves it out and removes earlier links. |
 | **DXVK** v3.1.1 (`b1a1c99ab5`, with dxbc-spirv and libdisplay-info) | **zlib** (Philip Rebohle, Joshua Ashton, Robin Kertels, Jeffrey Ellison); dxbc-spirv MIT (Philip Rebohle), libdisplay-info MIT (its contributors) | One Madeira patch (`build/dxvk/patches`, zlib like DXVK, marked in the source as the licence asks). Separate ARM64EC DLLs `vulkan/arm64ec-windows/dxvk-d3d11.dll`, `dxvk-d3d10core.dll` and `dxvk-dxgi.dll`, built by `build/dxvk/build.sh` (source: upstream at that commit + the patch); used only with madeira.cfg `d3d11 = dxvk`. Licence texts copied by the script into `app/Madeira/licenses/`. |
+| **SDL** 3 (upstream `b1362f8a4`, release-3.4.0-98) | **zlib** (Sam Lantinga and contributors) | Unmodified. `arm64ec-windows/SDL3.dll`, an x86-64 DLL built by `build/sdl3/build.sh`; not committed as a binary. Licence text staged beside it as `sdl3-notices.txt`. | Loaded by Valve's 64-bit `steamclient64.dll` inside Madeira Dock, which reads controllers through SDL3. |
 | **LuaJIT** 2.1 | MIT | Unmodified. Separate x86-64 Windows DLL (`compat/love/lua51.dll`, built by `build/luajit-x64/build.sh`), loaded in place of a game's `lua51.dll` when that is an x64 LuaJIT needing memory below 2 GB (`build/wineserver/luajit_compat.c`); game files are not modified. |
 | **StikJIT** 1.9.0 | MPL-2.0 | Bundled XCFramework in the iOS 26 JIT helper | Enables JIT for Madeira through the device's RSD tunnel. Exact corresponding source: [`StikDebug/StikJIT` tag `1.9.0`](https://github.com/StikDebug/StikJIT/tree/1.9.0); license text: `LICENSES/MPL-2.0.txt`. The framework contains **idevice**, Copyright 2026 Jackson Coxson, under MIT; source: [`jkcoxson/idevice`](https://github.com/jkcoxson/idevice), license text: `LICENSES/MIT-idevice.txt`. |
 | **On-device pairing, signing refresh and Apple ID sign-in** (`libmadeira_rppairing.a`) | **idevice** 0.1.68, Copyright 2026 Jackson Coxson, MIT; **isideload** 0.4.4, Copyright (c) 2025 nab138, MIT; their Rust dependencies under MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0 or CDLA-Permissive-2.0, and one, **apple-codesign-quick** 0.1.0 (Dadoum/apple-crates, which isideload signs apps with), under LGPL-2.1-or-later | Madeira's wrapper (`build/rppairing-ios`) **GPL-3.0-or-later**; dependencies unmodified, static in the app | iOS 27 on-device remote pairing for Built-in StikJIT (`app/Madeira/JITPairing.swift`), and installing a new provisioning profile with the pairing file (`app/Madeira/SigningRefresh.swift`) and the Apple ID sign-in that asks Apple for one (`app/Madeira/AppleSignIn.swift`, isideload); docs/JIT.md. Built from crates.io at the versions pinned in `build/rppairing-ios/Cargo.lock`. Every crate in the binary, with its licence files, is listed in `app/Madeira/legal/LICENSES-rppairing-crates.txt` (bundled as `legal/LICENSES-rppairing-crates.txt`), regenerated by `build/rppairing-ios/build.sh`. idevice's licence text: `LICENSES/MIT-idevice.txt`. isideload's: `LICENSES/MIT-isideload.txt`. apple-codesign-quick's: `LICENSES/LGPL-2.1.txt`; Madeira calls none of its code, and its source is the crate at the pinned version. |
@@ -42,6 +45,37 @@ dependency license texts are in `LICENSES/`. See "Why GPL-3.0-or-later" below.
 | **Noto Sans JP** (Noto Sans CJK, SubsetOTF Regular) | SIL OFL 1.1 | Unmodified font file `app/Madeira/fonts-ja/NotoSansJP-Regular.otf` from [`notofonts/noto-cjk`](https://github.com/notofonts/noto-cjk) commit `f8d1575`, SHA-256 `dff723ba59d57d136764a04b9b2d03205544f7cd785a711442d6d2d085ac5073` | Copied into the prefix's `C:\windows\Fonts` only for a game with **Japanese locale** on, so Japanese text has a font. Licence text in `app/Madeira/fonts-ja/LICENSE-NotoSansJP-OFL-1.1.txt`. Wine's code page tables `c_932/936/949/950.nls` (`app/Madeira/nls/extra`) come unmodified from the Wine fork. |
 | **Wine Gecko** 2.47.4 | MPL-2.0 | **Not bundled.** The app downloads Wine's own installers, `wine-gecko-2.47.4-x86.msi` and `wine-gecko-2.47.4-x86_64.msi`, from WineHQ (`app/Madeira/WineGecko.swift`), checks them against the SHA-256s in `wine/dlls/appwiz.cpl/addons.c`, and Wine installs them unmodified into the prefix | Wine's mshtml (Internet Explorer's web view) for 32-bit and 64-bit programs. Source: `wine-gecko-2.47.4-src.tar.xz` at `https://dl.winehq.org/wine/wine-gecko/2.47.4/`. |
 | **Mesa** 26.2.4 — `opengl32.dll`, `libgallium_wgl.dll` (`x86_64-opengl`, when built) | MIT (most files; each file's SPDX identifier governs), with BSL-1.0 (`src/c11/impl/threads_win32.c`), BLAKE3 (Apache-2.0 selected of CC0-1.0 / Apache-2.0), Berkeley SoftFloat 3e (BSD-3-Clause), zlib 1.3.1 (Zlib) and DirectX-Headers v1.619.1 (MIT) | upstream licences + **Madeira's two patches GPL-3.0-or-later** (`build/mesa-d3d12/patches/`) | Windows x64 OpenGL driver on D3D12 (OpenGL → D3D12 → `madeira_d3d12` → Metal). Built from the pinned release tarball by `build/mesa-d3d12/build.sh`; not committed as a binary. Licence texts in `LICENSES/MIT-Mesa.txt`, `BSL-1.0-Mesa.txt`, `Apache-2.0-BLAKE3.txt`, `BSD-3-SoftFloat-3e.txt`, `Zlib-zlib.txt`, `MIT-DirectX-Headers.txt`. |
+| **cnc-ddraw** v7.1.0.0 (FunkyFr3sh) | **MIT** (Copyright (c) 2022 github.com/FunkyFr3sh); inside it LodePNG (zlib, Lode Vandevenne), Khronos headers (MIT), code from Microsoft Detours (MIT), crc32.c (public domain) | Unmodified sources in `third-party/cnc-ddraw` (SHA256SUMS, `BCD-SOURCE.txt`), built for i686 by `build/wine-i386/build-cnc-ddraw.sh` into the i386 farm as `cnc-ddraw.dll`; not committed as a binary | Opt-in DirectDraw for 32-bit games: linked as `syswow64\ddraw.dll` only with `env.MADEIRA_DDRAW = cnc` (Wine's `ddraw.dll` stays the default). Ported from BCD. Licence text in `LICENSES/MIT-cnc-ddraw.txt`. |
+| **d3d8to9** v1.16.0 (crosire) | **BSD-2-Clause** (Copyright (C) 2015 Patrick Mours) | Unmodified sources in `third-party/d3d8to9` (SHA256SUMS, `BCD-SOURCE.txt`), built for i686 by `build/wine-i386/build-d3d8to9.sh` into the i386 farm as `d3d8to9.dll`; not committed as a binary | Opt-in Direct3D 8 for 32-bit games on the session's Direct3D 9: linked as `syswow64\d3d8.dll` only with `env.MADEIRA_D3D8 = d3d9` (Wine's `d3d8.dll` stays the default). Ported from BCD. Licence text in `LICENSES/BSD-2-d3d8to9.txt`. |
+
+## Wine Linux engine (optional; only in builds that bundle it)
+
+The Wine Linux engine (`app/Madeira/ObeliskLinux*.swift`, `LinuxRuntimeInstaller.swift`, `LinuxSwap.swift`,
+`LinuxLaunchProgress.swift`, `SessionInput.swift`, `integration/ObeliskCore/`, `tools/obelisk/`, `runtime/`) was written
+by **@twentyrru** (<https://github.com/User-8753102/madeira-linux>, GPL-3.0-or-later). Madeira thanks them. It uses work by
+**Zagrios**, all GPL-3.0:
+
+| Component | License | Where | Notes |
+|---|---|---|---|
+| **Obelisk** (<https://github.com/Zagrios/Obelisk>) | GPL-3.0 | `ObeliskCore.framework` (prebuilt, bundled only when `MADEIRA_OBELISK_CORE_FRAMEWORK` is set at build time) | The iOS engine core is built from Obelisk's iOS sources. |
+| **voile-lkd** (<https://github.com/Zagrios/voile-lkd>) | GPL-3.0 | inside `ObeliskCore.framework` | LKD (Linux Kernel on Darwin): a reimplementation of Linux system calls on Darwin, not Linux kernel code; plus the fexdarwin host and the wsd window server. Its own NOTICE lists HyperLinux (Apache-2.0), FEX-Emu (MIT) and the Linux uapi headers (GPL-2.0 WITH Linux-syscall-note, used as numeric ABI facts only). |
+| **Neptune** (<https://github.com/Zagrios/neptune>) | GPL-3.0 | inside `ObeliskCore.framework` and the guest files | UTM's D3D11/DXGI/D3D12-over-vtest work adapted for Voile's Linux engine (guest Mesa driver, virglrenderer render server). |
+| **Voile** (<https://github.com/Zagrios/Voile>) | GPL-3.0 | **not distributed**: the app downloads Zagrios's own release archive (`runtime/linux-runtime.json`, SHA-256 checked) | The Linux runtime (rootfs and Linux Wine). |
+| **FEX-Emu** | MIT | inside `ObeliskCore.framework` | As in the FEX-Emu row above. |
+| **DXMT native** (`DXMTNative.framework`, prebuilt, bundled only when `MADEIRA_OBELISK_DXMT_FRAMEWORK` is set) | MIT upstream + modifications (as in the DXMT row above) | `Frameworks/DXMTNative.framework` | The Wine Linux engine's D3D11 → Metal renderer (Neptune → DXMT native). |
+| **Mesa / virglrenderer** (Neptune's guest driver and render server) | MIT (each file's SPDX identifier governs) | inside `ObeliskCore.framework` and the guest files | Adapted by Neptune. |
+| **Wine (Linux build)** | LGPL-2.1-or-later | **not distributed**: inside the Voile runtime archive the app downloads | Voile's Linux Wine. |
+
+The engine's own source is in this repository; the prebuilt framework's corresponding source is the
+upstream repositories above at the commits its build used.
+
+The Zagrios repositories state "GNU General Public License v3.0". Where that means GPL-3.0-only, a build that
+bundles the engine is GPL-3.0-only as a whole. The Converter Exception that some Madeira parts carry does NOT
+cover the Wine Linux engine or Zagrios's work: those parts keep their own GPL-3.0 licence. camhawk spoke
+with Zagrios and Twenty (@twentyrru) on a personal voice call (no business involved, Dec 2 2026): they agree to
+Madeira including the engine on the terms that their licence is copied and they are credited. So: their licence
+texts and notices are kept in `integration/ObeliskCore/` (`LICENSE`, `SOURCES.md`, README) and in the rows above, and
+the credits are in Settings > Credits, the release notes and the README. Voice agreement only, not a written grant.
 
 ## Why GPL-3.0-or-later
 
@@ -120,7 +154,72 @@ files that do not carry another license notice are licensed under
 GPL-3.0-or-later.** Files carrying their own copyright or license header are
 governed by that header.
 
+## Code from MetalSharp (AGPL-3.0)
+
+Nightly 0.2.83 and later contain code ported from **MetalSharp** (patches `fex/0025`, `fex/0026` and `fex/0031`,
+and MetalSharp-Wine), written by **BOR1NG (Avery Felts, <https://github.com/aaf2tbz>)** and licensed **AGPL-3.0**.
+Madeira thanks BOR1NG for this work. It is used in these fixes:
+
+| Fix | Where | What |
+|---|---|---|
+| Overwatch 2 "section views" (`env.MADEIRA_EC_SECTION_VIEWS = 0` off) | `build/fex-patches/0005-windows-ios-section-views.patch` (FEX `Core.cpp`, `Module.cpp`, `InvalidationTracker.cpp/.h`) and `wine/dlls/ntdll/signal_arm64ec.c` | Several views of one file mapping are tracked so a write through one view invalidates translated code in the others; the changed-code block is placed right after the current block (MetalSharp `fex/0025`, `fex/0026`). |
+| Overwatch 2 debug registers (`env.MADEIRA_EC_DEBUG_REGS = 0` off) | `wine/dlls/ntdll/signal_arm64ec.c`, FEX `Module.cpp` | The x86 debug registers pass through a thread's context (the idea is cited from MetalSharp-Wine `4614051`). |
+| Overwatch 2 XSAVE state revert (`env.MADEIRA_EC_XSTATE_REVERT = 0` off) | `wine/dlls/ntdll/signal_arm64ec.c`, `wine/dlls/ntdll/unix/system.c` | Credit in the source comments: BOR1NG, MetalSharp-Wine. |
+| Intel flag behaviour (`env.MADEIRA_FEX_INTEL_FLAGS = 1` on, off by default) | `build/fex-patches/0010-fexcore-intel-flags.patch` (FEXCore `ALUOps.cpp`, `OpcodeDispatcher.cpp/.h`, `OpcodeDispatcher/Flags.cpp`) | Where x86 leaves a flag undefined, the emulator gives what Intel hardware gives (MetalSharp `fex/0031`). |
+| Overwatch 2 clock and CPU speed (`env.MADEIRA_EC_TSC_MHZ = 0` off; MetalSharp-Wine patch 0134, LGPL) | `wine/dlls/ntdll/unix/system.c`, `wine/programs/wineboot/wineboot.c` | The CPU speed the system reports follows the timer's own frequency. Credit: BOR1NG (Avery Felts). |
+| Overwatch 2 x64 context fields (`env.MADEIRA_EC_CTX_X64_FIELDS = 0` off; MetalSharp-Wine d100ac4215, LGPL) | `wine/dlls/ntdll/signal_arm64ec.c` | The x64 fields of a thread context are carried through. Credit: BOR1NG (Avery Felts). |
+
+As that code is AGPL-3.0, the complete corresponding source of every build that contains it is published with that
+build's release at <https://github.com/camhoc/Madeira> (AGPL-3.0 section 13). Madeira's own code remains
+GPL-3.0-or-later (GPL-3.0 section 13 and AGPL-3.0 section 13 let the two be combined). The AGPL-3.0 text is in
+`LICENSES/AGPL-3.0.txt` (in the app: `licenses/AGPL-3.0.txt`), and the files are also listed in `FEX/LICENSE-MADEIRA.md`.
+
+## Code from MetalSharp-Wine (LGPL-2.1) and MetalSharp's FEX patches (MIT)
+
+Nightlies 0.2.91 and 0.2.92 contain fourteen Overwatch 2 items (nine in 0.2.91, four more in 0.2.92, one opt-in in 0.2.93) ported from MetalSharp-Wine (<https://github.com/metalsharp/MetalSharp-Wine>)
+and MetalSharp's FEX patches, written by **BOR1NG (Avery Felts, <https://github.com/aaf2tbz>)**. The Wine changes are
+**LGPL-2.1**, the FEX changes **MIT**. Madeira thanks BOR1NG for all of them.
+
+| Fix (off switch) | MetalSharp source | Where |
+|---|---|---|
+| cs2-volatile-metadata, 0.2.185 (`env.MADEIRA_CS2_VOLATILE_STRIP = 0`): Counter-Strike 2's x64 modules lose their volatile metadata, so FEX orders every access | MetalSharp-Wine PR 172, commit c7136c8 (Avery Felts, LGPL-2.1-or-later) | `wine/dlls/ntdll/signal_arm64ec.c` |
+| bsd-sockets (`env.MADEIRA_BSD_SOCKETS = 0`) | MetalSharp-Wine 0155 (LGPL-2.1) | `wine/dlls/ntdll/unix/socket.c`, `virtual.c`, `unix_private.h`, `wine/dlls/ws2_32/unixlib.c`, `wine/server/fd.c`, `file.h`, `sock.c`, `build/wineserver/fd_ios.c`, `build/ntdll-unix/virtual_ios.c` |
+| isec-bound (`env.MADEIRA_EC_ISEC_BOUND = 0`) | MetalSharp-Wine 554d343543 (LGPL-2.1) | `wine/dlls/ntdll/signal_arm64ec.c` |
+| ro-view-cow (opt-in `env.MADEIRA_EC_RO_VIEW_COW = 1`) | MetalSharp-Wine (LGPL-2.1) | `build/ntdll-unix/virtual_ios.c` |
+| selector-answer (`env.MADEIRA_EC_SELECTOR_ANSWER = 0`) | MetalSharp-Wine (LGPL-2.1) | `build/ntdll-unix/signal_arm64_ios.c` |
+| partial-copy (`env.MADEIRA_SRV_PARTIAL_COPY = 0`) | MetalSharp-Wine 9df1933a57 (LGPL-2.1) | `build/wineserver/mach_ios.c` |
+| pop-rsp-fault (`env.MADEIRA_FEX_POP_RSP_FAULT = 0`) | FEX patch 0003 (MIT) | `build/fex-patches/0012-fexcore-pop-rsp-fault.patch` |
+| x87-flags (`env.MADEIRA_FEX_X87_FLAGS = 0`) | FEX patch 0006 (MIT) | `build/fex-patches/0013-fexcore-x87-flags.patch` |
+| x87-ctx (`env.MADEIRA_EC_X87_CTX = 0`) | FEX patch 0033 (MIT) | `build/fex-patches/0014-windows-ios-x87-ctx.patch` |
+| df-ctx (`env.MADEIRA_EC_DF_CTX = 0`) | FEX patch 0004 (MIT) | `build/fex-patches/0015-windows-ios-df-ctx.patch`, `wine/dlls/ntdll/signal_arm64ec.c`, `unwind.h` |
+| kuser-rebase (`env.MADEIRA_FEX_KUSER_REBASE = 0`) | FEX patch 0001 (MIT) | `build/fex-patches/0017-fexcore-kuser-rebase.patch` |
+| cpu-identity (`env.MADEIRA_CPU_IDENTITY = 0`) | FEX patch 0028 (MIT) and a Wine idea from 198a71f8fa (LGPL-2.1) | `build/fex-patches/0018-fexcore-cpu-identity.patch`, `build/ntdll-unix/server_ios.c`, `hw_registry_ios.h` |
+| code-buffer-big (opt-in `env.MADEIRA_FEX_CODE_BUFFER_MB = 256`) | idea from FEX patch 0045 (MIT) | `build/fex-patches/0019-fexcore-code-buffer-big.patch`, `build/ntdll-unix/virtual_ios.c` |
+| hard-error-log (`env.MADEIRA_HARD_ERROR_LOG = 0`) | MetalSharp-Wine 0084 (LGPL-2.1) | `wine/dlls/ntdll/unix/system.c` |
+| globalroot (`env.MADEIRA_GLOBALROOT = 0`) | MetalSharp-Wine 0085 (LGPL-2.1) | `wine/dlls/ntdll/unix/file.c` |
+
+## Code from Mullion (LGPL-2.1-or-later)
+
+Nightly 0.2.89 and later contain six Direct3D 11 fixes ported from **Mullion** (<https://github.com/dttdrv/mullion>, by
+dttdrv and contributors, a DXMT fork under **LGPL-2.1-or-later**, the same license as the DXMT files they touch): a null
+FinishCommandList, illegal constant-buffer ranges, releasing an object already at zero, a draw with no vertex shader,
+fences on video-support devices, and fence events. The change is `src/d3d11` and `src/util/util_mullion_fix.hpp` in the
+`dxmt` folder; each call site names the Mullion commit it came from. Off switch: `env.MADEIRA_DXMT_MULLION_FIXES = 0`
+(and one switch per fix). Thank you, dttdrv.
+
 ## Code from BCD (thebcd69/bcd-games)
+
+Includes work from BCD by thebcd69 (https://github.com/thebcd69/bcd-games)
+
+The opt-in DLL list (`env.MADEIRA_OPTIN_DLLS`, `build/wine-pe/build-optin-dlls.sh`, `build/wine-pe/bcd-patches/`) is
+ported from BCD under GPL-3.0 with BCD's additional terms; their text is `LICENSE-BCD.md` at the top of this repository.
+A build that contains it comes with its full source.
+
+The Direct3D 8 and DirectDraw routes (`env.MADEIRA_D3D8 = d3d9`, `env.MADEIRA_DDRAW = cnc`: `madeira_link_wow_routes` in
+`app/Madeira/WineProcessBridge.m`, `build/wine-i386/build-d3d8to9.sh`, `build/wine-i386/build-cnc-ddraw.sh`,
+`third-party/cnc-ddraw/bcd/ddraw_dx1.h` and the `BCD-SOURCE.txt` notes) are ported from BCD 0.1.1014 (round 602) by
+MrBouza on 2026-12-22, under GPL-3.0 with BCD's additional terms (`LICENSE-BCD.md`); the third-party sources they build
+are listed in the table above.
 
 [BCD](https://github.com/thebcd69/bcd-games) is a GPL-3.0-or-later fork of Madeira by
 **thebcd69** (the same person as bahacan16 in the credits). Two sets of his work entered
@@ -200,6 +299,22 @@ through `build/tools/gen-config-catalog.py`. A few files share one to four lines
 fork (`Onboarding.swift`, `check-onboarding.py`, `check-pool-split.py`,
 `storage_device_ios.h` and others) and are not listed.
 
+
+### Upstream Madeira pull requests by TimmyTurner51, taken via BCD (outside code, batch 3 / build 202)
+
+Three opt-in fixes (all OFF unless their switch is 1) are ports of open willfaust/Madeira pull requests by
+TimmyTurner51 (LGPL-2.1-or-later), taken via BCD 0.1.1009 by thebcd69 (https://github.com/thebcd69/bcd-games,
+commit 438afa4): #658 emu-ret-fastpath (`env.MADEIRA_EMU_RET_FASTPATH`, build/ntdll-unix/signal_arm64_ios.c),
+#655 audio-clock-guard (`env.MADEIRA_AUDIO_CLOCK_GUARD`, build/ntdll-unix/audio_clock_guard.h, audio_null_ios.c),
+#656 sendport-cache (`env.MADEIRA_SENDPORT_CACHE`, build/wineserver/mach_ios.c). The copied lines keep their
+licence notice and credit comments. A build containing them is posted with its full source.
+
+The Direct3D 9 vertex-buffer range refresh (build/dxmt-patches/0027-d3d9-vertex-range-per-draw.patch, env.DXMT_D9_VB_RANGE, and tests/host/check-dxmt-d9-vb-range.py) follows BCD's tools/patch-dxmt-d9-vb-range.py and its test, written again for Madeira's index-range code by MrBouza on 2026-12-22 (GPL-3.0 with BCD's terms; the new d3d9_vb_range.hpp is under DXMT's Zlib licence).
+
+Multi-argument ExecuteIndirect from CPU-written records (madeira-d3d12/src/pe/madeira_d3d12.c `mad_indirect_expand` and `mad_indirect_arg_size`, env.MADEIRA_D3D12_INDIRECT_EXPAND, and tests/host/check-d3d12-indirect-expand.py) is by noralstat (thebcd69/bcd-games pull request #67, GPL-3.0-only), taken via BCD 0.1.1023 by thebcd69 and modified for Madeira on 2026-12-22; BCD's additional terms are in LICENSE-BCD.md.
+
+BCD's tested per-game settings (recommended/recommendations.json version 102, 2026-12-14) are in build/bcd-recommendations/recommendations.json, unchanged; build/tools/gen-bcd-recommendations.py turns the lists for games Madeira has no list of its own for into GameRecommendations.bcdTitles (ported by MrBouza on 2026-12-22, under GPL-3.0 with BCD's terms; modified for Madeira on 2026-12-22: only complete lists BCD's notes do not mark untried, no trace lines, see the generator's header and build/bcd-recommendations/held.tsv).
+
 ## Microsoft Visual C++ runtime redistributables — NOT DISTRIBUTED
 
 Games built with MSVC require Microsoft's Visual C++ runtime DLLs. Those are
@@ -238,8 +353,8 @@ includes it is the maintainer's decision.
 compiled binaries, so the exact sources they were built from are tracked too:
 
 - `build/gnutls-ios/src/gmp-6.3.0.tar.xz`
-- `build/gnutls-ios/src/nettle-3.10.1.tar.gz`
-- `build/gnutls-ios/src/gnutls-3.8.9.tar.xz`
+- `build/gnutls-ios/src/nettle-3.10.2.tar.gz`
+- `build/gnutls-ios/src/gnutls-3.8.13.tar.xz`
 - `build/gnutls-ios/src/SHA256SUMS` -- checksums for the above
 - `build/gnutls-ios/build.sh` -- the exact build machinery and configure flags
 
@@ -317,3 +432,15 @@ build to `app/Madeira/legal/LICENSE-MoltenVK.txt`. The integration and Wine Unix
 adapters retain their LGPL-2.1-or-later source notices. No third-party runtime
 binary is added to this repository. Build and validation limits are documented
 in `build/vulkan-ios/README.md`.
+
+## Outside code added in build 206
+
+- `build/ntdll-unix/pukey_binned3.h` and its use in `virtual_ios.c`: ported from Horoshik/Madeira-Pukey commit 81ee053 (GPL-3.0 fork of Madeira; the files keep their LGPL-2.1-or-later notice). Credit: Horoshik. Original finding: Coratol-Rirris (willfaust/Madeira issue 667).
+- RG32 atomic rule in DXMT (`build/dxmt-patches/0016`): our own code; the idea is from VertXcorporation's patch of December 2026.
+
+## Code from Porthole (GPL-3.0-or-later)
+
+The Frame generation gates in `dxmt/src/winemetal/unix/winemetal_unix.c` (the drawable gate, the screen-rate gate and the
+slow-game limits) follow patches 0135 to 0138 of Porthole (https://github.com/tylerkaska112/Porthole, commit 99ec315),
+Copyright 2026 The Porthole authors, licensed GPL-3.0-or-later like Madeira itself. The credit is also in the source
+comment, and the code was modified for Madeira. Frame generation stays off unless a game's own setting turns it on (`env.MADEIRA_FRAMEGEN`).

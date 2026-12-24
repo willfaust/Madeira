@@ -42,14 +42,70 @@ extension GameRecommendations {
     /// The recommendation for a game in drive_c: a program, or a Steam game's install folder.
     /// A game Madeira has no list for gets the standard one; a path that names nothing, none.
     static func recommendation(windowsPath: String, steamAppID: Int?) -> GameRecommendation? {
-        if let rec = match(windowsPath: windowsPath, steamAppID: steamAppID, fileExists: driveFileExists) { return rec }
-        let parts = windowsPath.replacingOccurrences(of: "/", with: "\\").split(separator: "\\")
-        return parts.count > 1 ? standard : nil
+        var base = match(windowsPath: windowsPath, steamAppID: steamAppID, fileExists: driveFileExists)
+        if base == nil {
+            let parts = windowsPath.replacingOccurrences(of: "/", with: "\\").split(separator: "\\")
+            // [engine-presets] a game with no list of its own gets its engine's preset when its folder shows one, else the standard list.
+            if parts.count > 1 { base = enginePreset(windowsPath: windowsPath, fileExists: driveFileExists) ?? standard }
+        }
+        // (ported-lists) A ported list is as weak as the standard list: a remote list for the game's App ID wins.
+        if isPorted(base), let remote = RemoteRecs.replacement(base: standard, steamAppID: steamAppID) { return remote }
+        // (remote-recs) A newer list for the game from the signed file the Get Help server serves (RemoteRecs.swift).
+        return RemoteRecs.replacement(base: base, steamAppID: steamAppID) ?? base
     }
+
+    /// [engine-presets] The preset of the engine a game's folder shows, for a game with no list of its own that
+    /// Madeira has not written anything for yet (no mark) or wrote an engine preset for before. A game that has a
+    /// mark of its own (the standard list, a game's list, "" for a config of its own) never gets one, so a game
+    /// already in the library keeps what it runs with. Off switches (madeira.cfg): env.MADEIRA_ENGINE_PRESETS = 0
+    /// for all, env.MADEIRA_ENGINE_PRESET_<UNITY|MONO|DOTNET|JVM> = 0 for one; with a switch off the preset is not
+    /// offered and a config still exactly as an engine preset wrote it goes back to the standard list.
+    static func enginePreset(windowsPath: String, fileExists: (String) -> Bool) -> GameRecommendation? {
+        let mark = marks[windowsPath.lowercased()]
+        guard mark == nil || mark?.hasPrefix("engine-") == true else { return nil }
+        guard MadeiraConfig.flag("MADEIRA_ENGINE_PRESETS") else { return nil }
+        // Written before: the same engine, without looking at the folder again.
+        let written = mark.flatMap { m in Engine(rawValue: String(m.dropFirst("engine-".count).prefix { $0 != "#" })) }
+        guard let engine = written ?? self.engine(windowsPath: windowsPath, fileExists: fileExists),
+              MadeiraConfig.flag(engine.switchName) else { return nil }
+        return enginePreset(engine)
+    }
+
+    /// (epic-program-1) Fallout: New Vegas from Epic: the game program instead of Epic's launcher.
+    static let falloutNewVegasEpic = GameRecommendation(
+        id: "fallout-new-vegas-epic", title: "Fallout: New Vegas", version: 1,
+        config: """
+        # Madeira's recommended settings for Fallout: New Vegas (Epic).
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_EPIC_PROGRAM = FalloutNV.exe
+        """,
+        olderNvidia: true)
+
+    /// (dead-space-pso-blob) Dead Space (2023): answer GetCachedBlob. Not device-tested.
+    static let deadSpace2023 = GameRecommendation(
+        id: "dead-space-2023", title: "Dead Space", version: 1,
+        config: """
+        # Madeira's recommended settings for Dead Space (2023).
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        d3d12-pso-cached-blob = 1
+        """)
 
     /// A library entry's recommendation: the Desktop's is the standard list.
     static func recommendation(for entry: LibraryEntry) -> GameRecommendation? {
-        entry.desktop == true ? standard : recommendation(windowsPath: entry.windowsPath, steamAppID: entry.steamAppID)
+        if entry.desktop == true { return standard }
+        // (218) Internal test builds only, until a player or the owner has retested them.
+        if TestDefaults.isTestBuild {
+            if entry.epicAppName == "5daeb974a22a435988892319b3a4f476" { return falloutNewVegasEpic }
+            if entry.steamAppID == 1693980 { return deadSpace2023 }
+        }
+        let rec = recommendation(windowsPath: entry.windowsPath, steamAppID: entry.steamAppID)
+        // (shared-configs) A game with only the standard list takes the settings other players
+        // said work for it, once approved (SharedConfigs.swift). A list of its own always wins.
+        if rec?.id == standard.id || rec?.id.hasPrefix("engine-") == true || isPorted(rec),   // (ported-lists) a shared list wins over a ported one
+           let shared = SharedConfigs.recommendation(title: entry.title) { return shared }
+        return rec
     }
 
     /// A library entry's recommendation, when one is due (see above). `new`: the entry
@@ -58,6 +114,7 @@ extension GameRecommendations {
     /// changed, so the caller saves the entry.
     @discardableResult
     static func prepare(_ entry: inout LibraryEntry, new: Bool = false) -> Bool {
+        stripLauncherNoCopy(windowsPath: entry.windowsPath, title: entry.title, rec: recommendation(for: entry))
         if let found = due(entry.windowsPath, recommendation(for: entry), ownLines: entry.config, title: entry.title),
            put(found.rec, to: entry.windowsPath, found.kind, title: entry.title, switches: new), found.kind == .firstSight {
             // A game already in the library keeps its own fields and switches (resolution,
@@ -79,15 +136,57 @@ extension GameRecommendations {
         return true
     }
 
+    /// [cyberpunk-strip-nocopy] Cyberpunk 2077's launcher (redprelauncher.exe) faults in PocoFoundation.dll
+    /// (0xc0000005, read of 0x4) when its config carries `env.MADEIRA_X64_IMAGE_NOCOPY = 1` next to the pool lines
+    /// (0.2.181 iPad16,8 log 14:12; 0.2.180 retests of Nov 28 the same). JITPoolAuto adds that line to any game whose
+    /// JIT pool ran out, so a Cyberpunk config can still hold it from before list v2 (which has no NOCOPY and sets
+    /// env.MADEIRA_JIT_POOL_AUTO = 0). For the Cyberpunk list only, and only when the config has the v2 pool lines
+    /// (`pool-low = 1`), this removes that one line and sets MADEIRA_JIT_POOL_AUTO = 0 when the game has no value
+    /// for it, so the auto-fixer does not write it back. Off (madeira.cfg): env.MADEIRA_STRIP_LAUNCHER_NOCOPY = 0.
+    /// A NOCOPY line the player wrote on purpose is removed too: set the switch to 0 to keep it.
+    static func stripLauncherNoCopy(windowsPath: String, title: String, rec: GameRecommendation?) {
+        guard rec?.id == "cyberpunk-2077", MadeiraConfig.flag("MADEIRA_STRIP_LAUNCHER_NOCOPY") else { return }
+        let file = GameProfile(windowsPath: windowsPath)
+        let text = file.text
+        let values = GameProfile.parse(text)
+        guard values["pool-low"] == "1", values["env.MADEIRA_X64_IMAGE_NOCOPY"] == "1" else { return }
+        // 183 review fix: spaces, tabs and a CRLF line end all count, so a line written by hand is matched too.
+        var lines = text.components(separatedBy: "\n").filter {
+            $0.filter { !$0.isWhitespace } != "env.MADEIRA_X64_IMAGE_NOCOPY=1"
+        }
+        if values["env.MADEIRA_JIT_POOL_AUTO"] == nil {
+            while lines.last == "" { lines.removeLast() }
+            lines.append("env.MADEIRA_JIT_POOL_AUTO = 0")
+        }
+        let out = lines.joined(separator: "\n")
+        file.text = out
+        // 183 review fix: check the parsed value, not the text, so a comment that names the key is no false error.
+        guard GameProfile.parse(file.text)["env.MADEIRA_X64_IMAGE_NOCOPY"] != "1" else {
+            LogStore.shared.log("[strip-nocopy] \(title): could not rewrite its config", level: .error)
+            return
+        }
+        LogStore.shared.log("[strip-nocopy] \(title): removed env.MADEIRA_X64_IMAGE_NOCOPY = 1 (it crashes the launcher with the pool lines); off: env.MADEIRA_STRIP_LAUNCHER_NOCOPY = 0")
+    }
+
     /// Game details › Reset to Recommended. Returns what was written; nil when the
     /// game has no recommendation and its config was emptied.
     @discardableResult
     static func reset(_ entry: inout LibraryEntry) -> GameRecommendation? {
         entry.config = nil
+        RecommendedMerge.forget(windowsPath: entry.windowsPath)   // (recommended-merge) the list itself is written now
         guard let rec = recommendation(for: entry) else { clear(entry.windowsPath, title: entry.title); return nil }
         put(rec, to: entry.windowsPath, .reset, title: entry.title)
         takeEntryFields(rec, &entry)
         return rec
+    }
+
+    /// (shared-configs) Undo on "Madeira used shared settings": the standard list goes back, and
+    /// the game keeps it as its own, so the shared list is never written again by itself
+    /// (Reset to Recommended still brings it back).
+    static func undoShared(windowsPath: String, title: String) {
+        GameProfile(windowsPath: windowsPath).text = standard.fileText
+        setMark("", windowsPath)
+        LogStore.shared.log("[shared-configs] \(title): undo, standard list back; the shared list is one Reset to Recommended away")
     }
 
     /// The line under Reset to Recommended. `desktop`: the Desktop entry's page.
@@ -101,8 +200,15 @@ extension GameRecommendations {
                 + "close at start). Resetting replaces "
                 + (desktop ? "the Desktop's" : "this game's") + " config with them."
         }
+        if SharedConfigs.isShared(rec) {
+            return "Settings other players said work for \(rec.title), approved by Madeira: \(lines) config lines. "
+                + "Resetting replaces this game's config with them."
+        }
         let summary = rec.switchSummary
         let switches = summary.isEmpty ? "" : "; " + summary
+        if isPorted(rec) {   // (ported-lists)
+            return "Suggested settings for \(rec.title), not yet tested on Madeira: \(lines) config lines\(switches). Resetting replaces this game's config and these switches with them."
+        }
         return "Madeira's recommended settings for \(rec.title): \(lines) config lines\(switches). Resetting replaces this game's config and these switches with them."
     }
 
@@ -117,22 +223,72 @@ extension GameRecommendations {
 
     // MARK: -
 
+    /// (recommended-after-get-help) What Madeira or Get Help added to the end of a config: from the first
+    /// "# Get Help added these" or "# Added by Madeira:" comment to the end, kept exactly as it is (a line the
+    /// player typed below that comment included). `base` is what stands above it, trailing blank lines dropped.
+    /// A config with no such comment is all `base`, unchanged.
+    static func splitAdded(_ text: String) -> (base: String, tail: String) {
+        var rows = text.components(separatedBy: "\n")
+        if rows.last == "" { rows.removeLast() }
+        guard let i = rows.firstIndex(where: { isAddedHeader($0) }) else { return (text, "") }
+        var head = Array(rows[..<i])
+        while let last = head.last, last.trimmingCharacters(in: .whitespaces).isEmpty { head.removeLast() }
+        return (head.isEmpty ? "" : head.joined(separator: "\n") + "\n", rows[i...].joined(separator: "\n") + "\n")
+    }
+
+    private static func isAddedHeader(_ row: String) -> Bool {
+        let r = row.trimmingCharacters(in: .whitespaces)
+        // (auto-lines-record) The record's auto-tune header is Madeira's tail too, like "# Added by Madeira:".
+        return r.hasPrefix("# Get Help added these") || r.hasPrefix("# Added by Madeira:") || r.hasPrefix(GetHelpCore.autoTuneHeaderPrefix)
+    }
+
     private static func due(_ windowsPath: String, _ found: GameRecommendation?, ownLines: String?,
                             title: String) -> (rec: GameRecommendation, kind: Write)? {
         let mark = marks[windowsPath.lowercased()]
-        guard mark != "", let rec = found else { return nil }
+        guard let rec = found else { return nil }
+        // (ported-lists) A ported list (not yet tested on Madeira) never replaces or adds to what a game has: a game
+        // Madeira wrote the standard list or an engine preset for keeps it, and a config of the player's is not
+        // merged into. Only a config a ported list itself wrote, unchanged, follows a newer version of that list.
+        // Reset to Recommended is how a player takes the list.
+        if isPorted(rec), let mark, !mark.hasPrefix(portedPrefix) { return nil }
         let text = GameProfile(windowsPath: windowsPath).text
+        // (recommended-after-get-help) Get Help's and Madeira's own additions at the end do not count as the
+        // player's config: the list is compared and written without them, and they are put back after it.
+        let (base, tail) = splitAdded(text)
+        if mark == "" {
+            // Kept its own config at first sight. When all that is in it is Madeira's or Get Help's additions,
+            // nothing of the player's is there to protect: the list is written as on first sight. A config the
+            // player emptied has no additions and stays empty.
+            guard base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !tail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  (ownLines ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                // (recommended-merge) Its own config: the lines of the list it lacks are added once per list version.
+                RecommendedMerge.merge(rec, windowsPath: windowsPath, title: title, ownLines: ownLines, alreadyAtThisVersion: false)
+                return nil
+            }
+            LogStore.shared.log("[recommended] \(title): only Get Help's or Madeira's own lines in the config; \(rec.id) v\(rec.version) goes in above them")
+            return (rec: rec, kind: .firstSight)
+        }
         if let mark {
-            // Written before: a newer list replaces it while the file is exactly what was written.
-            guard mark != stamp(rec), mark.hasSuffix("#" + fileHash(text)) else { return nil }
+            // Written before: a newer list replaces it while the file above the additions is exactly what was written.
+            guard mark != stamp(rec), mark.hasSuffix("#" + fileHash(base)) else {
+                // (recommended-merge) The player changed the file (or it is this list version already): missing lines only.
+                if isPorted(rec) { return nil }   // (ported-lists) nothing is merged into a player's config
+                RecommendedMerge.merge(rec, windowsPath: windowsPath, title: title, ownLines: ownLines,
+                                       alreadyAtThisVersion: mark == stamp(rec))
+                return nil
+            }
             // The standard list gives way to the game's own list as on first sight, switches too.
-            let fromStandard = mark.hasPrefix(standard.id + "#") && rec.id != standard.id
+            let fromStandard = (mark.hasPrefix(standard.id + "#") || mark.hasPrefix("engine-"))
+                && rec.id != standard.id && !rec.id.hasPrefix("engine-")
             return (rec: rec, kind: fromStandard ? Write.firstSight : Write.updated)
         }
-        if !(text + (ownLines ?? "")).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !(base + (ownLines ?? "")).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             // First seen with a config of its own: it stays, now and later.
             setMark("", windowsPath)
             LogStore.shared.log("[recommended] \(title): keeps its own config; \(rec.id) v\(rec.version) is one Reset to Recommended away")
+            if isPorted(rec) { return nil }   // (ported-lists) nothing is merged into a player's config
+            RecommendedMerge.merge(rec, windowsPath: windowsPath, title: title, ownLines: ownLines, alreadyAtThisVersion: false)   // (recommended-merge)
             return nil
         }
         return (rec: rec, kind: .firstSight)
@@ -144,8 +300,11 @@ extension GameRecommendations {
     private static func put(_ rec: GameRecommendation, to windowsPath: String, _ kind: Write, title: String,
                             switches: Bool = true) -> Bool {
         let file = GameProfile(windowsPath: windowsPath)
-        file.text = rec.fileText
-        guard file.text == rec.fileText else {
+        // (recommended-after-get-help) Madeira's and Get Help's additions stay, below the list. A reset writes the list alone.
+        let tail = kind == .reset ? "" : splitAdded(file.text).tail
+        let want = tail.isEmpty ? rec.fileText : rec.fileText + "\n" + tail
+        file.text = want
+        guard file.text == want else {
             LogStore.shared.log("[recommended] \(title): could not write \(rec.id)", level: .error)
             return false
         }
@@ -157,6 +316,8 @@ extension GameRecommendations {
         }
         setMark(stamp(rec), windowsPath)
         LogStore.shared.log("[recommended] \(title): \(rec.id) v\(rec.version) written (\(kind.rawValue))")
+        // (shared-configs) Written by itself: ask Keep or Undo (SharedConfigsNotice).
+        if kind != .reset, SharedConfigs.isShared(rec) { SharedConfigs.applied(title: title, windowsPath: windowsPath) }
         return true
     }
 
@@ -179,6 +340,22 @@ extension GameRecommendations {
         if let mode = rec.display { entry.display = mode == DisplayMode.fit.rawValue ? nil : mode }
         if let mode = rec.launchMode { entry.launchMode = mode == "desktop" ? mode : nil }
         if let on = rec.startServices { entry.startServices = on ? true : nil }
+        if let args = rec.programArguments { entry.arguments = args }
+        // (grounded-direct-start) "The game" starts this program without Steam; Steam games only, and only when
+        // the program is in the install folder (a missing one leaves Madeira Dock). Off: env.MADEIRA_REC_STEAM_DIRECT = 0.
+        if let program = rec.steamDirectProgram, entry.steamAppID != nil, SteamSignIn.flag("MADEIRA_REC_STEAM_DIRECT", default: true) {
+            let root = LibraryEntry.hostURL(ofWindowsPath: entry.windowsPath)
+            if let root, let spelled = SteamDirectStart.onDisk(program, in: root, directory: false) {
+                entry.steamStart = SteamDirectStart.mode
+                entry.steamProgram = spelled   // as spelt on disk
+                entry.steamProgramSource = "choice"
+                entry.steamProgramArguments = nil
+                entry.steamProgramFolder = nil
+                LogStore.shared.log("[recommended] \(entry.title): starts \(program) directly (Start with: The game)")
+            } else {
+                LogStore.shared.log("[recommended] \(entry.title): \(program) not in the install folder; Madeira Dock stays")
+            }
+        }
     }
 
     private static var marks: [String: String] {

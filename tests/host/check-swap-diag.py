@@ -56,6 +56,8 @@ def check(label, condition):
 
 def function(source, signature):
     start = source.index(signature)
+    while ';' in source[start:source.index('{', start)]:   # a prototype (ml-erE069 declares GetContainingOutput early)
+        start = source.index(signature, start + 1)
     opening = source.index('{', start)
     depth, end = 1, opening + 1
     while depth:
@@ -85,8 +87,13 @@ check('SetFullscreenState logs entry and exit and still only records the state',
       '[swap-diag] #%ld SetFullscreenState -> S_OK' in setfs and
       [m.strip() for m in re.findall(r'\bs->[\w.]+\s*=[^=]', setfs)] == ['s->fs.Windowed ='] and
       's->fs.Windowed = !fs;' in setfs and setfs.count('return ') == 1 and 'return S_OK;' in setfs)
-check('GetFullscreenState still names no output, and says so in its line',
-      'if (target) *target = NULL;' in getfs and 'mad_swd_getfs(s, !s->fs.Windowed, target != NULL);' in getfs and
+check('GetFullscreenState names the kept GetContainingOutput output in full screen (ml-erE069, MADEIRA_D3D12_FS_OUTPUT=0: NULL), '
+      'and its line still says when the output is NULL',
+      'if (target) *target = NULL;' in getfs and
+      'if (target && !s->fs.Windowed && mad_swap_env_on(&g_er069_out, "MADEIRA_D3D12_FS_OUTPUT")) {' in getfs and
+      'SUCCEEDED(swap_GetContainingOutput(T, &o))' in getfs and
+      'if (s->fs_output) { IDXGIOutput_AddRef(s->fs_output); *target = s->fs_output; }' in getfs and
+      'mad_swd_getfs(s, !s->fs.Windowed, target != NULL && *target == NULL);' in getfs and
       'output NULL although fullscreen' in d3d12)
 check('ResizeTarget logs and stays a no-op that answers S_OK',
       '[swap-diag] #%ld ResizeTarget(' in target and re.findall(r'return [^;]+;', target) == ['return S_OK;'] and

@@ -54,19 +54,21 @@ check("the call is iOS-only, declared next to it, and the only one",
                 r"\s*ios_vcrt_arm64_key_publish\(\);\n\s*\}\n#endif", smt, re.S) is not None
       and loader.count("ios_vcrt_arm64_key_publish();") == 1 and server.count("ios_vcrt_arm64_key_publish();") == 0)
 pub = func(server, "void ios_vcrt_arm64_key_publish(void)")
+helper = func(server, "static void ios_vcrt_marker_publish(")   # (vcrt-x64-key) shared with the x64 marker
 # the value writers, the version parser and the function: from ios_vcrt_sz to the function's end
 region = server[server.index("static void ios_vcrt_sz( HANDLE key, const char *name, const char *value )"):
                 server.index(pub) + len(pub)]
 check("one getenv of MADEIRA_VCRT_ARM64_KEY, and the function returns on unset/empty/0 before any registry call",
-      server.count('getenv( "MADEIRA_VCRT_ARM64_KEY" )') == 1
-      and pub.index("return;") < pub.index("NtOpenKey") and pub.index("return;") < pub.index("ios_hw_key"))
+      server.count('ios_vcrt_marker_publish( "arm64", "MADEIRA_VCRT_ARM64_KEY", arm64_keys') == 1
+      and helper.count("getenv( envname )") == 1
+      and helper.index("return;") < helper.index("NtOpenKey") and helper.index("return;") < helper.index("ios_hw_key"))
 check("keys are made by the volatile level-by-level helper only (no NtCreateKey of its own)",
-      "ios_hw_key( machine, keys[i] )" in pub and "NtCreateKey" not in region)
+      "ios_hw_key_levels( machine, keys[i], parents_kept )" in helper and "NtCreateKey" not in region)
 check("an existing key is only opened for query, never written",
-      "NtOpenKey( &key, KEY_QUERY_VALUE, &attr )" in pub and "KEY_SET_VALUE" not in pub)
+      "NtOpenKey( &key, KEY_QUERY_VALUE, &attr )" in helper and "KEY_SET_VALUE" not in helper)
 check("the region sits inside the WINE_IOS block that ends before server_ios.c's server_init_process",
       server.rindex("#ifdef WINE_IOS", 0, server.index("void ios_vcrt_arm64_key_publish(void)"))
-      < server.index("void ios_vcrt_arm64_key_publish(void)") < server.index("size_t server_init_process(void)"))
+      < server.index("void ios_vcrt_arm64_key_publish(void)") < server.index("void server_init_process( struct thread_data *data )"))
 
 # ------------------------------------------------------------ 2. against a fake registry
 harness = r'''
@@ -343,8 +345,17 @@ int main( void )
     add( add( add( root_node, "Registry", 0 ), "Machine", 0 ), "Software", 0 );
     setenv( "MADEIRA_VCRT_ARM64_KEY", "1", 1 );
     ios_vcrt_arm64_key_publish();
-    assert( find( K64 ) && !strcmp( vals( K64 ), DEF ) && find( K64 )->parent->is_volatile );
+    assert( find( K64 ) && !strcmp( vals( K64 ), DEF ) && !find( K64 )->parent->is_volatile && find( K64 )->is_volatile );
     assert( find( K32 ) && !open_handles );
+    reset();
+    node_count = 0;
+    root_node = add( NULL, "", 0 );
+    add( add( add( root_node, "Registry", 0 ), "Machine", 0 ), "Software", 0 );
+    setenv( "MADEIRA_VCRT_ARM64_KEY", "1", 1 );
+    setenv( "MADEIRA_VCRT_PARENTS", "0", 1 );
+    ios_vcrt_arm64_key_publish();
+    unsetenv( "MADEIRA_VCRT_PARENTS" );
+    assert( find( K64 ) && find( K64 )->parent->is_volatile && find( K32 ) && !open_handles );
 
     /* a registry that refuses: counted, no crash, no half-written line */
     reset();
@@ -355,11 +366,28 @@ int main( void )
     ios_vcrt_arm64_key_publish();
     assert( !creates && !sets && !open_handles && strstr( last_log, "0 of 2 view(s) written, 0 already there and left alone, 2 could not be made" ) );
 
+    /* (vcrt-x64-key) the x64 marker: native view only, volatile; arm64 stays off */
+    reset();
+    node_count = 0;
+    root_node = add( NULL, "", 0 );
+    add( add( add( root_node, "Registry", 0 ), "Machine", 0 ), "Software", 0 );
+    creates = sets = log_lines = 0;
+    unsetenv( "MADEIRA_VCRT_ARM64_KEY" );
+    setenv( "MADEIRA_VCRT_X64_KEY", "1", 1 );
+    ios_vcrt_arm64_key_publish();
+    unsetenv( "MADEIRA_VCRT_X64_KEY" );
+    {
+        const char *x64 = "\\Registry\\Machine\\Software\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64";
+        assert( find( x64 ) && find( x64 )->is_volatile && !strcmp( vals( x64 ), DEF ) );
+        assert( !find( K64 ) && !find( K32 ) && sets == 6 && log_lines == 1 && !open_handles );
+        assert( !strncmp( last_log, "[vcrt-x64] ", 11 ) && strstr( last_log, "1 of 1 view(s) written" ) );
+    }
+
     puts( "harness ok" );
     return 0;
 }
 '''
-harness = harness.replace("@@HK@@", func(server, "static HANDLE ios_hw_key( const char *base, const char *subpath )")) \
+harness = harness.replace("@@HK@@", "static HANDLE ios_hw_key_levels( const char *base, const char *subpath, int parents_kept );\n" + func(server, "static HANDLE ios_hw_key( const char *base, const char *subpath )") + "\n" + func(server, "static HANDLE ios_hw_key_levels( const char *base, const char *subpath, int parents_kept )\n{")) \
                  .replace("@@REGION@@", region)
 
 if not CC:

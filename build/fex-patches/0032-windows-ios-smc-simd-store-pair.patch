@@ -1,0 +1,27 @@
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 19aa2f36..d25f3f8c 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1650,7 +1650,12 @@ static bool IosSmcSimdStoreDecline(const ARM64_NT_CONTEXT& Context, uint64_t Fau
+   const bool StrUimm = (Instr & 0x3F40'0000) == 0x3D00'0000;    // STR (SIMD&FP, unsigned offset), any width
+   const bool SturQ = (Instr & 0x3FE0'0C00) == 0x3C80'0000;      // STUR Qt, [Xn, #imm9]
+   const bool PrePost = (Instr & 0x3F60'0400) == 0x3C00'0400;    // STR (SIMD&FP, pre/post-index), any width
+-  if (!StrUimm && !SturQ && !PrePost) {
++  /* stp-simd (Nov 30): STP/STNP S/D/Q, any index form (bits 29:27 = 101, V = 1, L = 0). LDSTP_MASK in
++   * Arm64.cpp only takes the integer pairs, so FEXCore declines these too. Unity Mono's 32-byte copy
++   * `stp q16,q17,[x11],#32` (0xAC814570) into a fresh JIT page printed "Unhandled JIT SIGBUS" once per page
++   * (Planet Crafter 182: 290 lines, every one at a new address, so each write landed on the retry). */
++  const bool StpSimd = (Instr & 0x3C40'0000) == 0x2C00'0000;
++  if (!StrUimm && !SturQ && !PrePost && !StpSimd) {
+     return false;
+   }
+   const uint64_t N = IosSmcSimdDeclineCount.fetch_add(1, std::memory_order_relaxed) + 1;
+@@ -1660,7 +1665,7 @@ static bool IosSmcSimdStoreDecline(const ARM64_NT_CONTEXT& Context, uint64_t Fau
+                                         sizeof(Mbi), nullptr) == 0;
+     LogMan::Msg::EFmt("[smc-simd] rev=ml-erE389 #{} SIMD store to a code-tracked page, SMC handled, retried as before "
+                       "(not a bus error) pc={:X} insn={:08X} form={} fault={:X} page[{}] state {:X} prot {:X} type {:X} base {:X}",
+-                      N, Context.Pc, Instr, StrUimm ? "str-uimm" : SturQ ? "stur-q" : "pre/post", FaultAddress,
++                      N, Context.Pc, Instr, StrUimm ? "str-uimm" : SturQ ? "stur-q" : StpSimd ? "stp-simd" : "pre/post", FaultAddress,
+                       Q ? "ok" : "query failed", Q ? Mbi.State : 0, Q ? Mbi.Protect : 0, Q ? Mbi.Type : 0,
+                       Q ? reinterpret_cast<uint64_t>(Mbi.AllocationBase) : 0);
+   }

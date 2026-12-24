@@ -74,6 +74,8 @@ struct EpicCatalogItem: Sendable {
     var images: [String: URL]
     var attributes: [String: String]
     var isDLC: Bool
+    /// The catalog item of the game a DLC belongs to; nil for a game.
+    var mainGameID: String?
     var categories: [String]
 }
 
@@ -328,7 +330,8 @@ actor EpicAPI {
         }
         let categories = (item["categories"] as? [[String: Any]] ?? []).compactMap { $0["path"] as? String }
         return EpicCatalogItem(title: item["title"] as? String ?? "", images: images, attributes: attributes,
-                               isDLC: item["mainGameItem"] != nil, categories: categories)
+                               isDLC: item["mainGameItem"] != nil,
+                               mainGameID: (item["mainGameItem"] as? [String: Any])?["id"] as? String, categories: categories)
     }
 
     // MARK: Builds

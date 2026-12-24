@@ -56,6 +56,7 @@ harness = r'''
 #include <stdarg.h>
 #include <errno.h>
 #include <sys/mman.h>
+#include <pthread.h>   /* ml-erE242: take() and carve() take ios_jumbo_hold_lock */
 typedef int kern_return_t;
 typedef unsigned int mach_msg_type_number_t, natural_t;
 typedef int mach_port_t, vm_prot_t, vm_inherit_t;

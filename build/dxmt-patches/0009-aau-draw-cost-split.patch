@@ -1,0 +1,60 @@
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 7ba8bf6..6866b25 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -274,6 +274,37 @@ DcCountEncoder(DcFrame &f, EncoderData *e) {
+   }
+ }
+ 
++/* MADEIRA (draw-cost-split-1): Wine keeps each thread's debug line in a 1020
++ * byte buffer and raises STATUS_BUFFER_OVERFLOW (0x80000005) when one line is
++ * longer (dlls/ntdll/thread.c append_output). The first [draw-cost] summary
++ * line is about 1,070 bytes, so on 203 it killed A.A.U. at its first window:
++ * `0174:err:thread:append_output debug buffer overflow:` then
++ * `[exc] ml811 code=80000005 ... tid=0174` (Dec 13 logs, both runs).
++ * Print in pieces of at most 700 bytes, cut at a '|' or ';' where possible;
++ * every piece after the first starts with "[draw-cost] ...". */
++static void
++DcEmit(const char *text) {
++  const size_t kMax = 700;
++  const size_t len = strlen(text);
++  size_t pos = 0;
++  bool first = true;
++  while (pos < len) {
++    size_t n = std::min(kMax, len - pos);
++    if (pos + n < len) {
++      size_t cut = n;
++      while (cut > kMax / 2 && text[pos + cut] != '|' && text[pos + cut] != ';')
++        cut--;
++      if (cut > kMax / 2)
++        n = cut + 1;
++    }
++    std::string piece = first ? std::string() : std::string("[draw-cost] ...");
++    piece.append(text + pos, n);
++    ERR(piece);
++    pos += n;
++    first = false;
++  }
++}
++
+ void
+ DcPrint(DcState &s) {
+   const double n = double(s.frames);
+@@ -314,7 +345,7 @@ DcPrint(DcState &s) {
+       double(g_draw_cost.buf_update_bytes.exchange(0)) / n / 1024.0, s.prepare_ms / n, s.flush_ms / n,
+       double(s.cmdbufs) / n, double(s.syncs) / n, double(s.merged) / n
+   );
+-  ERR(line);
++  DcEmit(line);
+ 
+   /* The busiest render passes of the frame with the most draws in this window.
+    * load/store are Metal's: load 0 dontcare 1 load 2 clear, store 0 dontcare
+@@ -331,7 +362,7 @@ DcPrint(DcState &s) {
+         p.depth ? " +depth" : "", (unsigned)p.color_load, (unsigned)p.color_store
+     );
+   }
+-  ERR(line);
++  DcEmit(line);
+ }
+ 
+ void

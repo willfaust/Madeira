@@ -34,10 +34,110 @@ struct DockGame: Identifiable, Equatable, Sendable, Codable {
     let library: String         // drive-relative steamapps folder
     let installed: Bool         // StateFlags has "fully installed"
     let customExecutables: Bool // the install record lists per-user executables (CheckGuid)
+    var needsRepair: Bool? = nil // (manifest-keep) the record cannot be read now; this is its last good reading
 
     /// Windows path of the game's folder, which Dock requires Valve's client to resolve to.
     var windowsInstallPath: String {
         "C:\\" + (library + "/common/" + installDir).replacingOccurrences(of: "/", with: "\\")
+    }
+}
+
+/// (manifest-keep) A record that is there but cannot be read or parsed keeps the game's last good entry, marked
+/// "needs repair", instead of dropping the game and offering Install (Dec 10 2026: garbled appmanifest files on a
+/// drive; games left the library one scan at a time). Nothing is written to any library: the last good readings are
+/// kept in the app's own settings. Every skipped record is logged. Off in every build until the drive investigation
+/// says it is safe; on: env.MADEIRA_MANIFEST_KEEP = 1.
+enum ManifestKeep {
+    static var enabled: Bool { SteamSignIn.flag("MADEIRA_MANIFEST_KEEP", default: false) }
+    private static let key = "madeiraManifestLastGood.v1"
+    private static let lock = NSLock()
+    private static var last: [String: DockGame] = UserDefaults.standard.data(forKey: key)
+        .flatMap { try? JSONDecoder().decode([String: DockGame].self, from: $0) } ?? [:]
+    private static var changed = false
+    private static var broken: [String: Int] = [:]      // record path -> the App ID its file name states
+    private static var logged: [String: String] = [:]   // record path -> the line last logged for it
+    private static var retried: Set<String> = []
+    private static var retryWanted = false
+
+    private static func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
+
+    private static func log(_ line: String) { DispatchQueue.main.async { LogStore.shared.log(line) } }
+
+    /// The record is unreadable now: no install, update or repair may write over it.
+    static func isBroken(_ appID: Int) -> Bool { enabled && locked { broken.values.contains(appID) } }
+
+    static func reason(_ data: Data) -> String {
+        if data.isEmpty { return "empty file" }
+        if data.count > 1 << 20 { return "too big" }
+        if data.contains(0) { return "NUL bytes (garbled)" }
+        let opens = data.filter { $0 == UInt8(ascii: "{") }.count, closes = data.filter { $0 == UInt8(ascii: "}") }.count
+        if opens == 0 { return "missing {" }
+        if opens > closes { return "ends early (EOF)" }
+        return "not a usable app record (text, appid or installdir)"
+    }
+
+    static func good(_ path: String, _ game: DockGame) {
+        locked {
+            broken[path] = nil; logged[path] = nil; retried.remove(path)
+            if last[path] != game { last[path] = game; changed = true }
+        }
+    }
+
+    /// A record that is listed but did not give a game. Returns its last good reading, if one is kept.
+    static func bad(_ path: String, appID: Int?, reason: String) -> DockGame? {
+        let on = enabled
+        return locked {
+            var kept: DockGame?
+            if on {
+                if let appID { broken[path] = appID }
+                if retried.insert(path).inserted { retryWanted = true }
+                kept = last[path]
+                kept?.needsRepair = true
+            }
+            let line = "[manifest-keep] skipped C:/\(path): \(reason); " +
+                (!on ? "keep is off" : kept == nil ? "no last good entry" : "last good entry kept (needs repair)")
+            if logged[path] != line { logged[path] = line; log(line) }
+            return kept
+        }
+    }
+
+    /// Records that gave a game before and are no longer listed: dropped, and said in the log.
+    static func gone(library: String, listed: Set<String>) {
+        locked {
+            let head = library + "/"
+            for path in Set(last.keys).union(broken.keys) where path.hasPrefix(head) {
+                let file = String(path.dropFirst(head.count))
+                guard !file.contains("/"), !listed.contains(file) else { continue }
+                log("[manifest-keep] record file gone: C:/\(path) (the game is no longer listed from it)")
+                last[path] = nil; broken[path] = nil; logged[path] = nil; changed = true
+            }
+        }
+    }
+
+    /// The library's folder is there but cannot be listed: its last good entries.
+    static func unlisted(_ library: String) -> [DockGame] {
+        let on = enabled
+        return locked {
+            let head = library + "/"
+            let kept = !on ? [] : last.filter { $0.key.hasPrefix(head) }.sorted { $0.key < $1.key }.map { entry -> DockGame in
+                var game = entry.value; game.needsRepair = true; return game
+            }
+            let line = "[manifest-keep] cannot list C:/\(library): \(kept.count) last good entries kept"
+            if logged[library] != line { logged[library] = line; log(line) }
+            if on, retried.insert(library).inserted { retryWanted = true }
+            return kept
+        }
+    }
+
+    /// True once after a record failed for the first time: the scan reads again a few seconds later.
+    static func takeRetry() -> Bool { locked { defer { retryWanted = false }; return retryWanted } }
+
+    static func save() {
+        locked {
+            guard changed, enabled, let data = try? JSONEncoder().encode(last) else { return }
+            changed = false
+            UserDefaults.standard.set(data, forKey: key)
+        }
     }
 }
 
@@ -117,23 +217,77 @@ enum MadeiraDock {
         // lends depots but has its own installed too (a base game whose depots its
         // expansions share) stays: the same test as the uninstall (SteamInstall.swift).
         var lent: [Int: Set<String>] = [:], installed: [Int: Set<String>] = [:]
+        var from: [Int: String] = [:] // App ID -> the record its entry came from
+        let keep = ManifestKeep.enabled
+        func add(_ game: DockGame, depots held: Set<String>, path: String) {
+            if let index = result.firstIndex(where: { $0.id == game.id }) {
+                // The same App ID twice: the first one listed wins (the client's own, then the ones its
+                // libraryfolders.vdf lists, then drive libraries), but a readable record beats a kept one.
+                // Only that copy is ever offered for a move.
+                let replace = result[index].needsRepair == true && game.needsRepair != true
+                noteDuplicate(appID: game.id, using: replace ? path : from[game.id] ?? result[index].library,
+                              other: replace ? from[game.id] ?? result[index].library : path)
+                guard replace else { return }
+                result.remove(at: index)
+            }
+            installed[game.id] = held
+            from[game.id] = path
+            result.append(game)
+        }
         for library in libraries.prefix(32) {
             let folder = drive.appendingPathComponent(library, isDirectory: true)
             let isExternal = external.contains { $0.caseInsensitiveCompare(library) == .orderedSame }
-            guard isExternal || folder.resolvingSymlinksInPath().path.hasPrefix(drive.resolvingSymlinksInPath().path + "/"),
-                  let names = try? fm.contentsOfDirectory(atPath: folder.path) else { continue }
-            for file in names.sorted().prefix(2000) where file.hasPrefix("appmanifest_") && file.hasSuffix(".acf") {
-                guard let data = try? Data(contentsOf: folder.appendingPathComponent(file)) else { continue }
-                let held = depots(manifest: data)
-                lent.merge(held.lent) { $0.union($1) }
-                guard let game = game(manifest: data, library: library),
-                      !result.contains(where: { $0.id == game.id }) else { continue }
-                installed[game.id] = held.installed
-                result.append(game)
+            guard isExternal || folder.resolvingSymlinksInPath().path.hasPrefix(drive.resolvingSymlinksInPath().path + "/")
+            else { continue }
+            guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else {
+                if fm.fileExists(atPath: folder.path) {
+                    for game in ManifestKeep.unlisted(library) { add(game, depots: [], path: library) }
+                }
+                continue
+            }
+            let records = names.sorted().prefix(2000).filter { $0.hasPrefix("appmanifest_") && $0.hasSuffix(".acf") }
+            ManifestKeep.gone(library: library, listed: Set(records))
+            for file in records {
+                let path = library + "/" + file
+                let named = Int(file.dropFirst("appmanifest_".count).dropLast(".acf".count))
+                var found: DockGame?, held = Set<String>(), why = ""
+                do {
+                    let data = try Data(contentsOf: folder.appendingPathComponent(file))
+                    found = game(manifest: data, library: library)
+                    if let other = found?.id, keep, let named, named != other {
+                        found = nil; why = "holds the record of appid \(other)"
+                    } else {
+                        let read = depots(manifest: data)
+                        lent.merge(read.lent) { $0.union($1) }
+                        held = read.installed
+                        if found == nil { why = ManifestKeep.reason(data) }
+                    }
+                } catch {
+                    why = "read error \((error as NSError).code)"
+                }
+                if let found {
+                    ManifestKeep.good(path, found)
+                    add(found, depots: held, path: path)
+                } else if let kept = ManifestKeep.bad(path, appID: named, reason: why) {
+                    add(kept, depots: [], path: path)
+                }
             }
         }
-        result.removeAll { game in lent[game.id].map { installed[game.id, default: []].isSubset(of: $0) } ?? false }
+        ManifestKeep.save()
+        result.removeAll { game in
+            game.needsRepair != true && (lent[game.id].map { installed[game.id, default: []].isSubset(of: $0) } ?? false)
+        }
         return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private static let duplicateLock = NSLock()
+    private static var duplicatesLogged: Set<String> = []
+    /// Logs one "[external] duplicate appid" line per pair (games() runs on any thread, so the log is written on the main one).
+    private static func noteDuplicate(appID: Int, using: String, other: String) {
+        let key = "\(appID)|\(using)|\(other)"
+        duplicateLock.lock(); let isNew = duplicatesLogged.insert(key).inserted; duplicateLock.unlock()
+        guard isNew else { return }
+        DispatchQueue.main.async { LogStore.shared.log("[external] duplicate appid \(appID) in \(using) and \(other), using \(using)") }
     }
 
     /// The client's own library, the libraries on C: its `libraryfolders.vdf` lists and
@@ -156,6 +310,83 @@ enum MadeiraDock {
             libraries.append(library)
         }
         return libraries
+    }
+
+    // MARK: (steam-update-hold)
+
+    /// (steam-update-hold) Valve's client, which Dock loads, schedules updates for every installed
+    /// game whose install record says `AutoUpdateBehavior 0` ("always keep updated"), also while
+    /// another game runs, and rewrites those records when it does. With the switch on, each record
+    /// that still has the standard `"AutoUpdateBehavior"\t\t"0"` gets that one byte changed to `1`
+    /// ("only update this game when I launch it"). Nothing else in the file is touched: no rewrite,
+    /// no rename, no size change. Every changed record is listed in Documents/steam-update-hold.txt;
+    /// with the switch off (the default) the listed records get the byte back and the list goes.
+    /// A record with a NUL byte, one that does not parse, or one without exactly one standard
+    /// line is left alone. Runs before the Wine session starts, so the client is not running.
+    static let updateHoldListName = "steam-update-hold.txt"
+
+    /// Where the one value byte is, when the record is clean and has the line exactly once.
+    static func updateHoldOffset(in data: Data, value: UInt8) -> Int? {
+        guard data.count <= 1 << 20, !data.contains(0) else { return nil }
+        let key = Data("\"AutoUpdateBehavior\"".utf8)
+        let line = key + Data("\t\t\"".utf8) + Data([value]) + Data("\"".utf8)
+        guard let hit = data.range(of: line), let first = data.range(of: key),
+              data.range(of: key, in: first.upperBound..<data.endIndex) == nil else { return nil }
+        return hit.upperBound - 2 - data.startIndex
+    }
+
+    /// Changes one byte in place, only if it still holds `from`. Flushed before close.
+    private static func updateHoldFlip(_ path: String, at offset: Int, from: UInt8, to: UInt8) -> Bool {
+        let fd = open(path, O_RDWR)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var byte: UInt8 = 0
+        guard pread(fd, &byte, 1, off_t(offset)) == 1, byte == from else { return false }
+        byte = to
+        guard pwrite(fd, &byte, 1, off_t(offset)) == 1 else { return false }
+        if fcntl(fd, F_FULLFSYNC) != 0 { fsync(fd) }
+        return true
+    }
+
+    static func syncUpdateHold(drive: URL, enabled: Bool, log: (String) -> Void) {
+        let fm = FileManager.default
+        guard let documents = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let listURL = documents.appendingPathComponent(updateHoldListName)
+        let before = Set((try? String(contentsOf: listURL, encoding: .utf8))?
+            .split(separator: "\n").map(String.init).filter { !$0.isEmpty } ?? [])
+        if !enabled && before.isEmpty { return }   // off and nothing to undo: no file is read
+        var held = before
+        var changed = 0, left = 0
+        if enabled {
+            for library in steamLibraries(drive: drive).prefix(32) {
+                let folder = drive.appendingPathComponent(library, isDirectory: true)
+                guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { continue }
+                for file in names.sorted().prefix(2000) where file.hasPrefix("appmanifest_") && file.hasSuffix(".acf") {
+                    let url = folder.appendingPathComponent(file)
+                    guard let data = try? Data(contentsOf: url), game(manifest: data, library: library) != nil,
+                          let at = updateHoldOffset(in: data, value: UInt8(ascii: "0")) else { left += 1; continue }
+                    if updateHoldFlip(url.path, at: at, from: UInt8(ascii: "0"), to: UInt8(ascii: "1")) {
+                        held.insert(library + "/" + file); changed += 1
+                    } else { left += 1 }
+                }
+            }
+            log("[steam-update-hold] on: \(changed) install record(s) set to update only at launch, \(left) left as they are, \(held.count) held in all")
+        } else {
+            for relative in before.sorted() {
+                let url = drive.appendingPathComponent(relative)
+                // Not readable now (drive unplugged): stays listed for the next start.
+                guard let data = try? Data(contentsOf: url) else { left += 1; continue }
+                if let at = updateHoldOffset(in: data, value: UInt8(ascii: "1")) {
+                    guard updateHoldFlip(url.path, at: at, from: UInt8(ascii: "1"), to: UInt8(ascii: "0")) else { left += 1; continue }
+                    changed += 1
+                }
+                held.remove(relative)   // put back, or no longer the line Madeira set
+            }
+            log("[steam-update-hold] off: \(changed) install record(s) put back to always update, \(left) not reachable yet")
+        }
+        guard held != before else { return }
+        if held.isEmpty { try? fm.removeItem(at: listURL) }
+        else { try? (held.sorted().joined(separator: "\n") + "\n").write(to: listURL, atomically: true, encoding: .utf8) }
     }
 
     /// "C:\\Games\\SteamLibrary" -> "Games/SteamLibrary/steamapps" (C: only).
@@ -242,6 +473,10 @@ enum MadeiraDock {
                 if fields["session-unsupported-client"] == "1" || fields["session-user-method-mismatch"] != nil {
                     return "Madeira Dock does not support this Steam client build. Dock only drives client builds it has verified; the log has the client fingerprint and the failed check."
                 }
+                // [dock-code30] Steam's saved sign-in was refused as input (Sentry F9, Fallout: New Vegas).
+                if fields["session-account-input-invalid"] == "1" {
+                    return "Steam's saved sign-in has expired on this device. Sign in to Steam again in Madeira, then start the game."
+                }
                 return "Madeira Dock could not initialize the Steam session (code 30). Export the log to identify the failed check."
             }
             // The host waits 90 s after sign-in for Valve's client to count the game
@@ -255,6 +490,16 @@ enum MadeiraDock {
                 return "The game's launch arguments are invalid or too long. Edit them in Game details and try again."
             }
             if result == 35 { return "Steam did not confirm a license for this game on the signed-in account." }
+            // The host crashed (build/dock-patches/0004): usually a DLL that Valve's
+            // client loaded on one of its own threads. Without this report the
+            // starting screen waited for a game that could never start.
+            if result == 60 {
+                let code = fields["host-unhandled-exception"].flatMap(Int32.init)
+                    .map { " (exception 0x" + String(UInt32(bitPattern: $0), radix: 16) + ")" } ?? ""
+                return fields["session-authenticated-online"] == "1"
+                    ? "Madeira Dock stopped: Steam's client crashed after signing in\(code), before it confirmed this game's license. Export the log and try again."
+                    : "Madeira Dock stopped: Steam's client crashed\(code) before the game started. Export the log and try again."
+            }
             // Offline start (madeira-dock docs/OFFLINE.md): Valve's client decides.
             if result == 50 {
                 return fields["session-offline-abi"] == "0"
@@ -314,6 +559,11 @@ enum MadeiraDock {
             case 28: return "Steam could not find the game's executable."
             // Steam's CreateProcess for the game failed: Madeira could not load the program.
             case 29: return "Steam started this game's program, but Madeira could not load it (Steam reports an invalid platform). Export the log: it names the reason."
+            // Player logs (Sonic X Shadow Generations, Persona 5 Royal, BioShock): the game's program
+            // did not fit into Madeira's memory (c0000017), and Steam then reported 46.
+            // env.MADEIRA_STEAM_46_WORDS = 0 (madeira.cfg) gives the old text back: no words for 46.
+            case 46: return MadeiraConfig.flag("MADEIRA_STEAM_46_WORDS", fallback: false)
+                ? "Steam started this game's program, but it could not be loaded. Export the log: it names the reason." : nil
             case 22, 23, 24: return "Steam could not read this game's configuration. Try again."
             case 25: return "Steam says this game is not released yet."
             case 26: return "Steam says this game is not available in your region."
@@ -340,6 +590,7 @@ enum MadeiraDock {
         "session-offline-entitled", "session-offline-listed", "session-offline-timeout-state",
         "session-offline-fallback", "session-offline-ready",
         "launch-user-arguments-bytes", "launch-user-arguments-invalid",
+        "launch-game-running", "friends-available", "friends-own-state", "friends-signin-available", "friends-signin", "friends-requested", "friends-own-game", "friends-total", "friends-valid-ids", "friends-named", "friends-playing", "friends-seconds", "friends-count", "friends-cmd-seq", "friends-cmd-result",
         "launch-client-error", "launch-option-index", "launch-option-invalid", "launch-option-missing",
         "launch-update-wait", "launch-update-retry", "launch-update-ready",
         "launch-config-wait", "launch-config-gave-up", "launch-session-wait", "launch-session-gave-up",
@@ -347,12 +598,20 @@ enum MadeiraDock {
         "ceg-finished-jobs", "ceg-result", "ceg-already-prepared", "ceg-disabled", "ceg-unsupported-client",
         "ceg-scm", "ceg-scm-started", "ceg-scm-error", "ceg-service-registered", "ceg-service-install", "ceg-service-start", "ceg-service-start-retry", "ceg-service-stop", "ceg-scm-stopped",
         "game-scm", "game-scm-services", "game-scm-timeout", "launch-keep-alive", "launch-keep-alive-held",
-        "shutdown-begin", "shutdown-complete", "probe-result"]
+        "launch-library-wait", "launch-library-wait-ready", "launch-library-wait-seconds", "launch-library-loaded-apps",
+        "external-library-not-loaded", "external-library-loaded-without-app", "launch-library-lists-app",
+        "launch-library-records-listed", "launch-library-records-readable", "launch-library-records-unopened", "launch-library-records-open-error",
+        "shutdown-begin", "shutdown-complete", "host-crash-report", "host-unhandled-exception", "probe-result"]
     /// The host's report rounds (madeira-dock src/main.c).
     static let reportRounds: Set<String> = ["ml1820", "ml1830", "ml1860", "ml1870", "ml1970", "ml1990", "ml2000", "ml2011", "ml2015", "ml2016", "ml2020"]
 
+    /// The largest report read. Dock bounds its friends lines, but a long session
+    /// still writes more than the old 32 KB, and a report past the cap would hide
+    /// probe-result at game end.
+    static let reportCap = 1 << 20
+
     static func parseReport(_ data: Data) -> Report {
-        guard data.count <= 32768, let text = String(data: data, encoding: .utf8) else { return Report() }
+        guard data.count <= reportCap, let text = String(data: data, encoding: .utf8) else { return Report() }
         var report = Report()
         // Ignore a partial final line until the writer completes and flushes it.
         for line in text.replacingOccurrences(of: "\r\n", with: "\n")
@@ -386,7 +645,7 @@ enum MadeiraDock {
         let url = drive.appendingPathComponent("madeira-dock.txt")
         guard let file = try? FileHandle(forReadingFrom: url) else { return lastReport }
         defer { try? file.close() }
-        guard let data = try? file.read(upToCount: 32769), data.count <= 32768 else { return lastReport }
+        guard let data = try? file.read(upToCount: reportCap + 1), data.count <= reportCap else { return lastReport }
         let report = parseReport(data)
         for key in report.fields.keys.sorted() where report.fields[key] != lastReport.fields[key] {
             SteamLog.event("[dock-report] \(key)=\(report.fields[key]!)")
@@ -415,6 +674,9 @@ enum MadeiraDock {
         if let url = transferURL { try? FileManager.default.removeItem(at: url) }
         unsetenv("MADEIRA_DOCK_AUTH_FILE")
         unsetenv("MADEIRA_DOCK_OFFLINE")
+        // The friends feed and command too: a host that did not end cleanly
+        // leaves them, and a later session must not show its list.
+        DockFriends.shared.endSession()
     }
 
     /// Writes the one-use transfer to protected Application Support storage
@@ -455,6 +717,7 @@ enum MadeiraDock {
             setenv(key, "1", 1)
         }
         setenv("MADEIRA_STEAM_HOST_APPID", String(game.id), 1)
+        setenv("MADEIRA_DOCK_PERSONA_STATE", String(SteamOnlineStatus.current.rawValue), 1)
         setenv("MADEIRA_STEAM_HOST_LAUNCH_OPTION", String(launchOption), 1)
         setenv("MADEIRA_STEAM_HOST_CLIENT_DIR", SteamRuntimeFiles.windowsRoot, 1)
         setenv("MADEIRA_STEAM_HOST_EXPECTED_INSTALL", game.windowsInstallPath, 1)
@@ -491,6 +754,15 @@ enum MadeiraDock {
         let guardMap = SteamSignIn.flag("MADEIRA_DOCK_IMAGE_MAP_GUARD", default: true)
         if guardMap { setenv("MADEIRA_IMAGE_MAP_GUARD", "1", 1) }
         SteamLog.event("[dock-launch] image-map-guard=\(guardMap ? 1 : 0)")
+        // (tcp-connect-timeout) A Steam client start waited about 150 s on a connection to
+        // crash.steampowered.com that never answered (device log 0.2.33: [srv-conn-done] dport=443
+        // err=60, the game started at t+154 s). Wine's opt-in MADEIRA_CONNECT_TIMEOUT_MS fails a TCP
+        // connect still pending after that many ms, as a refused one fails. Dock sessions default to
+        // 10000; a value already set in madeira.cfg is kept; env.MADEIRA_DOCK_CONNECT_TIMEOUT = 0
+        // leaves it unset.
+        let connectTimeout = SteamSignIn.flag("MADEIRA_DOCK_CONNECT_TIMEOUT", default: true)
+        if connectTimeout, getenv("MADEIRA_CONNECT_TIMEOUT_MS") == nil { setenv("MADEIRA_CONNECT_TIMEOUT_MS", "10000", 1) }
+        SteamLog.event("[dock-launch] connect-timeout=\(connectTimeout ? 1 : 0)")
         DockOffline.configure(appID: game.id)
     }
 
@@ -504,7 +776,11 @@ enum MadeiraDock {
     static func launchArguments(width: Int, height: Int, installers: String? = nil, host: Bool = true) -> String {
         guard let installers else { return "/desktop=madeira,\(width)x\(height) \(executable)" }
         guard host else { return "/desktop=madeira,\(width)x\(height) C:\\windows\\system32\\cmd.exe /c call \(installers)" }
-        return "/desktop=madeira,\(width)x\(height) C:\\windows\\system32\\cmd.exe /c call \(installers) & \(executable)"
+        // The host gets NUL for its standard handles: started by cmd it inherits cmd's console handles,
+        // which its C runtime rejects at start (log 2026-11-15, Arma 3 on Test 18: _invalid_parameter,
+        // 0xC0000417 within 0.1 s, the start screen stayed on "First-time setup"). Started straight by
+        // explorer, as without installers, it gets plain handles and runs.
+        return "/desktop=madeira,\(width)x\(height) C:\\windows\\system32\\cmd.exe /c call \(installers) & \(executable) <nul >nul 2>nul"
     }
 
     /// Set on the main actor right before a Dock launch; read (and cleared) once by the
@@ -553,7 +829,14 @@ enum DockOffline {
         monitor.start(queue: DispatchQueue(label: "madeira.dock-offline.path"))
     }
     /// No usable network path right now. False until the monitor has started.
-    static var networkDown: Bool { started && monitor.currentPath.status != .satisfied }
+    /// env.MADEIRA_DOCK_OFFLINE_CELLULAR_WAIT = 0 keeps the old check.
+    static let cellularWait = SteamSignIn.flag("MADEIRA_DOCK_OFFLINE_CELLULAR_WAIT", default: true)
+    static var networkDown: Bool {
+        guard started, monitor.currentPath.status != .satisfied else { return false }
+        // The JIT shortcut turned Cellular Data off and has not turned it back on yet: not really offline.
+        if cellularWait, MainActor.assumeIsolated({ JITNetworkShortcut.shared.cellularOffOnPurpose }) { return false }
+        return true
+    }
 
     private static let key = "madeiraDockOfflineVerified", accountKey = "madeiraDockOfflineAccount"
     /// When Valve's client last reported, in an online start, that it can log this
@@ -607,7 +890,13 @@ enum DockOffline {
     static func configure(appID: Int) {
         sessionApp = appID
         sessionMarked = false
-        let offline = enabled && networkDown
+        // steam-offline (untested): a game's own env.MADEIRA_STEAM_OFFLINE = 1 asks Valve's client for its
+        // offline sign-in although there is a network, so that it does not start updating other games.
+        // Off unless set. It needs the offline sign-in saved by an earlier online start.
+        let asked = MadeiraConfig.gameValue("env.MADEIRA_STEAM_OFFLINE") ?? MadeiraConfig.get("env.MADEIRA_STEAM_OFFLINE")
+        let forced = asked?.trimmingCharacters(in: .whitespaces) == "1"
+        let offline = enabled && (networkDown || forced)
+        if forced { SteamLog.event("[steam-offline] asked by config; offline sign-in requested=\(offline ? 1 : 0)") }
         if offline { setenv("MADEIRA_DOCK_OFFLINE", "1", 1) } else { unsetenv("MADEIRA_DOCK_OFFLINE") }
         SteamLog.event("[dock-offline] enabled=\(enabled ? 1 : 0) network=\(networkDown ? "down" : "up") request=\(offline ? 1 : 0) account-saved=\(accountSaved != nil ? 1 : 0) game-started-online=\(verified(appID) != nil ? 1 : 0)")
     }
@@ -626,4 +915,18 @@ enum DockOffline {
         NotificationCenter.default.post(name: changed, object: nil)
     }
     static let changed = Notification.Name("MadeiraDockOfflineChanged")
+}
+
+/// The Steam status Dock signs in to Friends with (Settings › Steam › Status),
+/// passed to Dock as MADEIRA_DOCK_PERSONA_STATE; the raw value is Steam's
+/// persona state. Offline, the default, leaves Friends off for the session:
+/// Dock then sends Steam nothing of its own (madeira-dock README, "Friends").
+enum SteamOnlineStatus: Int, CaseIterable, Identifiable {
+    case online = 1, away = 3, invisible = 7, offline = 0
+    var id: Int { rawValue }
+    private static let key = "steamOnlineStatus"
+    static var current: SteamOnlineStatus {
+        get { (UserDefaults.standard.object(forKey: key) as? Int).flatMap(SteamOnlineStatus.init(rawValue:)) ?? .offline }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+    }
 }

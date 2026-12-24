@@ -1,0 +1,340 @@
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 23ad898..eed5c65 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -37,6 +37,10 @@
+ #include <chrono>    /* aau-draw-cost-trace */
+ #include <cstdio>    /* aau-draw-cost-trace */
+ #include "dxmt_draw_cost.hpp"   /* aau-draw-cost-trace */
++#include <mutex>           /* aau-compute-pass-trace */
++#include <string>          /* aau-compute-pass-trace */
++#include <unordered_map>   /* aau-compute-pass-trace */
++#include <vector>          /* aau-compute-pass-trace */
+ 
+ namespace dxmt {
+ 
+@@ -408,6 +412,314 @@ DcCur(uint64_t frame_id, CommandQueue &queue) {
+ 
+ } // namespace
+ 
++/* fix: aau-compute-pass-trace (rev=compute-pass-trace-1; trace, log only, off
++ * unless MADEIRA_COMPUTE_PASS_TRACE=1; credit camhawk).
++ *
++ * Evidence (205 iPhone log, A.A.U. Black Site, Unity 2022.3 HDRP on D3D11):
++ * 15 fps, GPU 51.6 ms/frame; GPU ~796 ms/s = compute 456 + vertex 161 +
++ * fragment 179 (pass-time-1). About 930 compute passes/s of 0.14-0.6 ms each,
++ * the top one 1643/s x 0.355 ms, ~60 compute encoders a frame. DXMT never
++ * merges two compute encoders: flushCommands' optimizer only moves Clear and
++ * Render encoders, and every compute encoder is its own Metal encoder
++ * (concurrent dispatch) with its own fence wait/update.
++ *
++ * This counts, from the encoder list flushCommands is about to hand to Metal
++ * (after DXMT's own merging), for every compute encoder: its dispatches (per
++ * dispatch: pipeline handle, grid, threads per group, kind), the encoder
++ * right before and after it, and for each compute encoder that directly
++ * follows another compute encoder (a merge candidate) what would stop a merge
++ * (MadeiraComputeMergeBlocker below, the same test pass-merge-compute uses).
++ * About every 3 s it prints four [compute-pass] lines, each under 360
++ * characters (Wine kills the process on a debug line over 1020 bytes). It
++ * changes no GPU work. Off: one cached-bool branch per flush. */
++namespace {
++
++enum CptKind : unsigned { CptNone, CptCompute, CptRender, CptClear, CptBlit, CptResolve, CptPresent, CptOther, CptKinds };
++const char *const kCptKindName[CptKinds] = {"none",    "compute", "render",  "clear",
++                                            "blit",    "resolve", "present", "other"};
++
++CptKind
++CptKindOf(const EncoderData *e) {
++  if (!e)
++    return CptNone;
++  switch (e->type) {
++  case EncoderType::Compute:
++    return CptCompute;
++  case EncoderType::Render:
++    return CptRender;
++  case EncoderType::Clear:
++    return CptClear;
++  case EncoderType::Blit:
++    return CptBlit;
++  case EncoderType::Resolve:
++    return CptResolve;
++  case EncoderType::Present:
++    return CptPresent;
++  default:
++    return CptOther;
++  }
++}
++
++/* Why two adjacent compute encoders (c0 then c1, nothing but merged-away
++ * encoders between them) can not be one Metal compute encoder. CptOk = they
++ * can: c1's commands go after a memory barrier and a re-bind of c1's argument
++ * buffer, c1's fence waits move to the start and its fence update to the end. */
++enum CptBlock : unsigned { CptOk, CptFence2Way, CptFenceCmd, CptIndirect, CptNoPSO, CptI386, CptBlockCount };
++
++CptBlock
++MadeiraComputeMergeBlocker(ComputeEncoderData *c0, ComputeEncoderData *c1) {
++#if defined(__i386__)
++  /* 32-bit commands can carry argument buffer GPU addresses (madeira-bcd). */
++  (void)c0;
++  (void)c1;
++  return CptI386;
++#else
++  /* Fence slots are recycled (256 of them): c0 waiting on a slot c1 updates
++   * can not be expressed by one encoder. */
++  if (c0->fence_wait.intersectedWith(c1->fence_update))
++    return CptFence2Way;
++  bool pso = false;
++  for (auto *c = (wmtcmd_base *)c1->cmd_head.next.get(); c; c = (wmtcmd_base *)c->next.get()) {
++    switch ((WMTComputeCommandType)c->type) {
++    case WMTComputeCommandSetPSO:
++      pso = true;
++      break;
++    case WMTComputeCommandDispatch:
++    case WMTComputeCommandDispatchThreads:
++      /* winemetal keeps threads-per-group from the last SetPSO of the same
++       * command list; c1 must set its own before its first dispatch. */
++      if (!pso)
++        return CptNoPSO;
++      break;
++    case WMTComputeCommandDispatchIndirect:
++    case WMTComputeCommandExecuteCommandsInBuffer:
++      /* arguments may come from c0's writes; not sure a barrier covers it */
++      return CptIndirect;
++    case WMTComputeCommandWaitForFence:
++    case WMTComputeCommandUpdateFence:
++      return CptFenceCmd;
++    default:
++      break;
++    }
++  }
++  return CptOk;
++#endif
++}
++
++struct CptShape {
++  uint64_t gx, gy, gz;
++  uint64_t tx, ty, tz;
++  char kind; /* g = threadgroups, t = threads, i = indirect */
++  uint64_t n;
++};
++
++constexpr unsigned kCptShapes = 4;
++constexpr size_t kCptMaxPipes = 4096;
++constexpr double kCptWindowSec = 3.0;
++
++struct CptPipe {
++  uint64_t n = 0;
++  CptShape shapes[kCptShapes] = {};
++  unsigned nshapes = 0;
++};
++
++struct CptState {
++  bool started = false;
++  std::chrono::steady_clock::time_point window_start{};
++  uint64_t flushes = 0, encoders = 0, empty = 0, max_per_enc = 0;
++  uint64_t disp_groups = 0, disp_threads = 0, disp_indirect = 0;
++  uint64_t pairs = 0, pipes_dropped = 0;
++  uint64_t block[CptBlockCount] = {};
++  uint64_t before[CptKinds] = {}, after[CptKinds] = {};
++  std::unordered_map<uint64_t, CptPipe> pipes;
++};
++
++CptState g_cpt;
++std::mutex g_cpt_mutex;
++
++bool
++MadeiraComputePassTraceOn() {
++  static const bool on = [] {
++    const std::string value = env::getEnvVar("MADEIRA_COMPUTE_PASS_TRACE");
++    const bool enabled = !value.empty() && value != "0";
++    if (enabled)
++      Logger::info(
++          "[compute-pass] rev=compute-pass-trace-1 on (MADEIRA_COMPUTE_PASS_TRACE=0 or unset turns it off); "
++          "4 lines every ~3 s; every DXMT compute encoder is a concurrent-dispatch Metal encoder"
++      );
++    return enabled;
++  }();
++  return on;
++}
++
++void
++CptLog(const char *line) {
++  Logger::info(std::string(line));
++}
++
++void
++CptAddShape(uint64_t pso, char kind, const WMTSize &grid, uint64_t tx, uint64_t ty, uint64_t tz) {
++  auto it = g_cpt.pipes.find(pso);
++  if (it == g_cpt.pipes.end()) {
++    if (g_cpt.pipes.size() >= kCptMaxPipes) {
++      g_cpt.pipes_dropped++;
++      return;
++    }
++    it = g_cpt.pipes.emplace(pso, CptPipe{}).first;
++  }
++  CptPipe &p = it->second;
++  p.n++;
++  for (unsigned i = 0; i < p.nshapes; i++) {
++    CptShape &s = p.shapes[i];
++    if (s.kind == kind && s.gx == grid.width && s.gy == grid.height && s.gz == grid.depth && s.tx == tx &&
++        s.ty == ty && s.tz == tz) {
++      s.n++;
++      return;
++    }
++  }
++  if (p.nshapes < kCptShapes)
++    p.shapes[p.nshapes++] = CptShape{grid.width, grid.height, grid.depth, tx, ty, tz, kind, 1};
++}
++
++void
++CptCountDispatches(ComputeEncoderData *data) {
++  uint64_t pso = 0, tx = 0, ty = 0, tz = 0, n = 0;
++  for (auto *c = (wmtcmd_base *)data->cmd_head.next.get(); c; c = (wmtcmd_base *)c->next.get()) {
++    switch ((WMTComputeCommandType)c->type) {
++    case WMTComputeCommandSetPSO: {
++      auto *body = (wmtcmd_compute_setpso *)c;
++      pso = (uint64_t)body->pso;
++      tx = body->threadgroup_size.width;
++      ty = body->threadgroup_size.height;
++      tz = body->threadgroup_size.depth;
++      break;
++    }
++    case WMTComputeCommandDispatch:
++      n++, g_cpt.disp_groups++;
++      CptAddShape(pso, 'g', ((wmtcmd_compute_dispatch *)c)->size, tx, ty, tz);
++      break;
++    case WMTComputeCommandDispatchThreads:
++      n++, g_cpt.disp_threads++;
++      CptAddShape(pso, 't', ((wmtcmd_compute_dispatch *)c)->size, tx, ty, tz);
++      break;
++    case WMTComputeCommandDispatchIndirect:
++      n++, g_cpt.disp_indirect++;
++      CptAddShape(pso, 'i', WMTSize{0, 0, 0}, tx, ty, tz);
++      break;
++    default:
++      break;
++    }
++  }
++  if (!n)
++    g_cpt.empty++;
++  if (n > g_cpt.max_per_enc)
++    g_cpt.max_per_enc = n;
++}
++
++void
++CptPrint(double sec) {
++  char line[360];
++  auto rate = [&](uint64_t v) { return double(v) / sec; };
++  const uint64_t disp = g_cpt.disp_groups + g_cpt.disp_threads + g_cpt.disp_indirect;
++  snprintf(
++      line, sizeof(line),
++      "[compute-pass] %.1fs enc/s=%.1f disp/s=%.1f (grp %.1f thr %.1f ind %.1f) empty-enc/s=%.1f disp/enc=%.2f "
++      "max=%llu flush/s=%.1f cc-pairs/s=%.1f: ok=%.1f fence2way=%.1f fence-cmd=%.1f indirect=%.1f no-pso=%.1f "
++      "i386=%.1f",
++      sec, rate(g_cpt.encoders), rate(disp), rate(g_cpt.disp_groups), rate(g_cpt.disp_threads),
++      rate(g_cpt.disp_indirect), rate(g_cpt.empty), g_cpt.encoders ? double(disp) / double(g_cpt.encoders) : 0.0,
++      (unsigned long long)g_cpt.max_per_enc, rate(g_cpt.flushes), rate(g_cpt.pairs), rate(g_cpt.block[CptOk]),
++      rate(g_cpt.block[CptFence2Way]), rate(g_cpt.block[CptFenceCmd]), rate(g_cpt.block[CptIndirect]),
++      rate(g_cpt.block[CptNoPSO]), rate(g_cpt.block[CptI386])
++  );
++  CptLog(line);
++
++  int at = snprintf(line, sizeof(line), "[compute-pass] before/s");
++  for (unsigned k = 0; k < CptKinds && at > 0 && at < (int)sizeof(line); k++)
++    at += snprintf(line + at, sizeof(line) - at, " %s=%.1f", kCptKindName[k], rate(g_cpt.before[k]));
++  if (at > 0 && at < (int)sizeof(line))
++    at += snprintf(line + at, sizeof(line) - at, " | after/s");
++  for (unsigned k = 0; k < CptKinds && at > 0 && at < (int)sizeof(line); k++)
++    at += snprintf(line + at, sizeof(line) - at, " %s=%.1f", kCptKindName[k], rate(g_cpt.after[k]));
++  CptLog(line);
++
++  /* Top 8 pipelines by dispatches/s, in two lines of four, each with its most
++   * common grid and threads per group and that shape's share of its dispatches. */
++  std::vector<std::pair<uint64_t, const CptPipe *>> top;
++  top.reserve(g_cpt.pipes.size());
++  for (auto &entry : g_cpt.pipes)
++    top.emplace_back(entry.first, &entry.second);
++  const size_t ntop = std::min<size_t>(8, top.size());
++  std::partial_sort(top.begin(), top.begin() + ntop, top.end(), [](auto &a, auto &b) {
++    return a.second->n > b.second->n;
++  });
++  for (size_t half = 0; half < ntop; half += 4) {
++    at = snprintf(
++        line, sizeof(line), "[compute-pass] top%zu-%zu of %zu pipes%s:", half + 1, std::min(ntop, half + 4),
++        g_cpt.pipes.size(), g_cpt.pipes_dropped ? " (+dropped)" : ""
++    );
++    for (size_t i = half; i < std::min(ntop, half + 4) && at > 0 && at < (int)sizeof(line); i++) {
++      const CptPipe &p = *top[i].second;
++      const CptShape *best = nullptr;
++      for (unsigned s = 0; s < p.nshapes; s++)
++        if (!best || p.shapes[s].n > best->n)
++          best = &p.shapes[s];
++      if (!best)
++        continue;
++      at += snprintf(
++          line + at, sizeof(line) - at, " #%zu pso=%llx %.1f/s %llux%llux%llu%c tpg %llux%llux%llu %.0f%%;", i + 1,
++          (unsigned long long)top[i].first, rate(p.n), (unsigned long long)best->gx, (unsigned long long)best->gy,
++          (unsigned long long)best->gz, best->kind, (unsigned long long)best->tx, (unsigned long long)best->ty,
++          (unsigned long long)best->tz, p.n ? 100.0 * double(best->n) / double(p.n) : 0.0
++      );
++    }
++    CptLog(line);
++  }
++}
++
++/* Called from flushCommands (encode thread) with the final encoder list. */
++void
++CptCensus(EncoderData **encoders, unsigned count) {
++  std::lock_guard<std::mutex> lock(g_cpt_mutex);
++  const auto now = std::chrono::steady_clock::now();
++  if (!g_cpt.started) {
++    g_cpt.started = true;
++    g_cpt.window_start = now;
++  }
++  g_cpt.flushes++;
++  EncoderData *prev = nullptr;
++  for (unsigned k = 0; k < count; k++) {
++    EncoderData *e = encoders[k];
++    if (e->type == EncoderType::Null)
++      continue;
++    if (prev && prev->type == EncoderType::Compute)
++      g_cpt.after[CptKindOf(e)]++;
++    if (e->type == EncoderType::Compute) {
++      auto c = static_cast<ComputeEncoderData *>(e);
++      g_cpt.encoders++;
++      g_cpt.before[CptKindOf(prev)]++;
++      if (prev && prev->type == EncoderType::Compute) {
++        g_cpt.pairs++;
++        g_cpt.block[MadeiraComputeMergeBlocker(static_cast<ComputeEncoderData *>(prev), c)]++;
++      }
++      CptCountDispatches(c);
++    }
++    prev = e;
++  }
++  if (prev && prev->type == EncoderType::Compute)
++    g_cpt.after[CptNone]++;
++
++  const double sec = std::chrono::duration<double>(now - g_cpt.window_start).count();
++  if (sec >= kCptWindowSec) {
++    CptPrint(sec);
++    g_cpt = CptState{};
++    g_cpt.started = true;
++    g_cpt.window_start = now;
++  }
++}
++
++} // namespace
++
+ ArgumentEncodingContext::ArgumentEncodingContext(CommandQueue &queue, WMT::Device device, InternalCommandLibrary &lib) :
+     device_(device),
+     queue_(queue),
+@@ -1520,6 +1832,9 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+       DcCountEncoder(f, encoders[k]);
+   }
+ 
++  if (unlikely(MadeiraComputePassTraceOn()))   /* aau-compute-pass-trace: after all merging */
++    CptCensus(encoders, encoder_count);
++
+   QueryReadbacks readbacks{};
+ 
+   if (auto count = vro_state_.reset()) {

@@ -59,7 +59,7 @@ check(re.search(r'else if \(redeliv\[rslot\]\.n >= 2000 && !ios_redeliv_terminat
       'Mach path: the 2000 mark ends the process unless the switch is on and the run is alive')
 
 bsd = src[src.index('struct ios_fgr_bsd_slot *fgr_slot = NULL;'):]
-bsd = bsd[:bsd.index('if (this_pc == *lastp)\n')]
+bsd = bsd[:bsd.index('if (this_pc == *lastp && !fault_restart)\n')]   # ml-erE035: a [segv-loop-addr] restart skips the count
 check('uintptr_t *lastp = &last_fault_pc;' in src and 'int *cntp = &fault_repeat_count;' in src,
       'BSD path: unset, the shared statics are used as before')
 check('fgr_slot = ios_fgr_bsd_slot_get();' in bsd and 'lastp = &fgr_slot->pc;' in bsd

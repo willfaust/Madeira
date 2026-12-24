@@ -28,7 +28,7 @@ enum SteamGamesRules {
 
     /// What a game's card says about it.
     enum Status: Equatable {
-        case notInstalled, partlyInstalled, installed, updateAvailable
+        case notInstalled, partlyInstalled, installed, updateAvailable, needsRepair
         case queued, downloading(Int), paused, failed
 
         /// The card's state pill, or nil for an installed game: its card shows only
@@ -38,6 +38,7 @@ enum SteamGamesRules {
             switch self {
             case .notInstalled: return "Not installed"
             case .partlyInstalled: return "Not fully installed"
+            case .needsRepair: return "Needs repair"
             case .installed: return nil
             case .updateAvailable: return "Update"
             case .queued: return "Waiting"
@@ -48,7 +49,7 @@ enum SteamGamesRules {
         }
 
         /// Whether the card shows the installed game's library pills.
-        var showsFormat: Bool { self == .installed || self == .updateAvailable }
+        var showsFormat: Bool { self == .installed || self == .updateAvailable || self == .needsRepair }
     }
 
     /// A download's state, as far as the status needs it.
@@ -64,6 +65,7 @@ enum SteamGamesRules {
             }
         }
         guard let installed else { return .notInstalled }
+        if installed.needsRepair == true { return .needsRepair }
         if !installed.installed { return .partlyInstalled }
         return updateAvailable ? .updateAvailable : .installed
     }
@@ -267,17 +269,27 @@ enum SteamDirectStart {
     /// for any architecture before a 32-bit one. The first candidate whose program is a
     /// Windows program (.exe) inside the install folder, and whose working folder (when
     /// it names one) exists there, is taken.
-    static func choose(_ options: [SteamLaunchOption], installFolder root: URL) -> Choice? {
+    /// madeira steam-branch-launch (camhawk): `branch` is the beta the install record names (BetaKey). With
+    /// env.MADEIRA_STEAM_BRANCH_LAUNCH = 1 an entry whose betakey list names it is a candidate and comes before the
+    /// public entries, as in Steam. Unset or 0: public entries only.
+    static func choose(_ options: [SteamLaunchOption], installFolder root: URL, branch: String? = nil) -> Choice? {
+        let active = MadeiraConfig.flag("MADEIRA_STEAM_BRANCH_LAUNCH", fallback: false)
+            ? branch?.lowercased().trimmingCharacters(in: .whitespaces) : nil
+        func onBranch(_ option: SteamLaunchOption) -> Bool {
+            guard let active, !active.isEmpty, active != "public" else { return false }
+            return option.betaKey.lowercased().split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == active }
+        }
         func rank(_ option: SteamLaunchOption) -> Int? {
             let type = option.type.lowercased()
-            guard option.betaKey.isEmpty, !otherKinds.contains(type),
+            let branchEntry = onBranch(option)
+            guard option.betaKey.isEmpty || branchEntry, !otherKinds.contains(type),
                   option.requiredDLC == nil || option.requiredDLC == "" || option.requiredDLC == "0",
                   option.oslist.isEmpty || option.oslist.lowercased().contains("windows") else { return nil }
             let kind: Int
             if type == "default" { kind = 0 } else if type.isEmpty || type == "none" { kind = 1 } else { kind = 2 }
             let arch: Int
             if option.osarch == "64" { arch = 0 } else if option.osarch.isEmpty { arch = 1 } else { arch = 2 }
-            return kind * 3 + arch
+            return (branchEntry ? 0 : 9) + kind * 3 + arch
         }
         var ranked: [(rank: Int, index: Int, option: SteamLaunchOption)] = []
         for (index, option) in options.enumerated() {
@@ -304,6 +316,27 @@ enum SteamDirectStart {
                           launchIndex: option.index)
         }
         return nil
+    }
+
+    /// (dock-launch-entry-fallback) The launch entry Madeira Dock asks Steam for when `choose`
+    /// found no .exe on disk: the same candidates (Windows, outside beta branches, the game
+    /// itself, ranked as in `choose`), the best one's index, whatever its program is (a .bat
+    /// is Steam's to start). nil when there is none.
+    static func dockFallbackIndex(_ options: [SteamLaunchOption]) -> UInt32? {
+        var best: (rank: Int, order: Int, index: UInt32)? = nil
+        for (order, option) in options.enumerated() {
+            let type = option.type.lowercased()
+            guard let index = option.index, option.betaKey.isEmpty, !otherKinds.contains(type),
+                  option.requiredDLC == nil || option.requiredDLC == "" || option.requiredDLC == "0",
+                  option.oslist.isEmpty || option.oslist.lowercased().contains("windows") else { continue }
+            let kind = type == "default" ? 0 : (type.isEmpty || type == "none" ? 1 : 2)
+            let arch = option.osarch == "64" ? 0 : (option.osarch.isEmpty ? 1 : 2)
+            let rank = kind * 3 + arch
+            if best == nil || rank < best!.rank || (rank == best!.rank && order < best!.order) {
+                best = (rank, order, index)
+            }
+        }
+        return best?.index
     }
 
     /// The install folder's Windows programs for the Program picker: every .exe up to
@@ -368,6 +401,9 @@ enum SteamDirectStart {
     /// The beta branch each of those install records names (`BetaKey`); none for public.
     @Published private(set) var branches: [Int: String] = [:]
     private var scanning = false
+    /// (new-look) The install records were read at least once since Madeira started: until then an
+    /// empty list means "not read yet", not "nothing installed".
+    @Published private(set) var scanned = false
     /// A refresh was asked for while a scan ran (an install record was just
     /// written): scan again once it ends.
     private var rescan = false
@@ -409,8 +445,15 @@ enum SteamDirectStart {
             let recordedBranches = branches
             await MainActor.run {
                 self.scanning = false
+                if !self.scanned { self.scanned = true }
                 let again = self.rescan
                 self.rescan = false
+                let lost = self.games.filter { old in !found.contains { $0.id == old.id } }
+                if !lost.isEmpty {
+                    // Which installed games disappeared from a scan, and the library each one was in (a drive that
+                    // could not be read leaves no other trace).
+                    LogStore.shared.log("[steam-games] scan found \(found.count), was \(self.games.count); missing: " + lost.prefix(20).map { "\($0.name) (\($0.library))" }.joined(separator: "; "))
+                }
                 if self.games != found { self.games = found }
                 if self.builds != recorded { self.builds = recorded }
                 if LibraryGridArm.enabled {
@@ -424,6 +467,9 @@ enum SteamDirectStart {
                 if self.depots != recordedDepots { self.depots = recordedDepots }
                 if self.installedDLC != recordedDLC { self.installedDLC = recordedDLC }
                 if self.branches != recordedBranches { self.branches = recordedBranches }
+                if ManifestKeep.takeRetry() { // (manifest-keep) read the failed records once more
+                    Task { @MainActor in try? await Task.sleep(nanoseconds: 5_000_000_000); self.refresh() }
+                }
                 if found.count != self.lastCount {
                     self.lastCount = found.count
                     LogStore.shared.log("[steam-games] installed=\(found.count) ready=\(found.filter(\.installed).count)")
@@ -463,16 +509,31 @@ struct SteamGamesSection: View {
     @ObservedObject private var model = SteamGamesModel.shared
     @ObservedObject private var steam = SteamOwnedLibrary.shared
     @ObservedObject private var library = LibraryModel.shared
+    /// Select mode and the batch uninstall (BatchUninstall.swift); its state lives in that singleton.
+    @ObservedObject private var batch = BatchUninstall.shared
+    @State private var confirmBatch = false
     @Environment(\.scenePhase) private var scenePhase
     // Collapsed state of the installed games (the Steam title) and of Not installed.
+
     @AppStorage("madeiraLibraryHideInstalled") private var hideInstalled = false
     @AppStorage("madeiraSteamShowUninstalled") private var showUninstalled = true
+    /// (new-look) The store's page lists games to install first; the installed ones fold away under them (closed at first).
+    @AppStorage("madeiraNewLookSteamShowInstalled") private var showInstalled = false
     @State private var selected: SteamGameSelection?
     @State private var showSignIn = false
     @State private var showWorkshop = false
+    /// Add a Free Game: the alert that asks for the app ID or link, and Steam's answer.
+    @State private var askingFree = false
+    @State private var freeText = ""
+    @State private var addingFree = false
+    @State private var freeResult: String?
+
+    /// env.MADEIRA_FREE_GAME_SHEET = 0: Add a Free Game asks in an alert again, as in 0.2.180. Read once.
+    static let freeSheet = MadeiraConfig.flag("MADEIRA_FREE_GAME_SHEET")
 
     /// MADEIRA_LIBRARY_COLLAPSE=0: the section titles do not collapse.
-    static var collapsible: Bool { MadeiraConfig.flag("MADEIRA_LIBRARY_COLLAPSE") }
+    /// (new-look) Never in the new look: a store's page always shows its games.
+    static var collapsible: Bool { false }
     private var libraryEnabled: Bool { SteamOwnedLibrary.enabled }
 
     /// Whether the library shows this section, and with it the sectioned
@@ -482,7 +543,7 @@ struct SteamGamesSection: View {
     /// come first and the Steam section (sign-in, Not installed) follows.
     @MainActor static var hasInstalled: Bool {
         let library = SteamOwnedLibrary.enabled, account = SteamOwnedLibrary.shared
-        let owned = library ? account.owned : []
+        let owned = library ? account.listed : []
         let items = SteamGamesRules.items(installed: SteamGamesModel.shared.games, owned: owned, search: "")
         let groups = SteamGamesRules.groups(items, downloading: Set(account.downloads.keys))
         return !groups.installed.isEmpty || !groups.downloading.isEmpty
@@ -490,7 +551,7 @@ struct SteamGamesSection: View {
 
     @MainActor static var shown: Bool {
         let library = SteamOwnedLibrary.enabled, account = SteamOwnedLibrary.shared
-        let owned = library ? account.owned : []
+        let owned = library ? account.listed : []
         let total = SteamGamesRules.items(installed: SteamGamesModel.shared.games, owned: owned, search: "").count
         return SteamGamesRules.showsSection(dock: MadeiraDock.enabled, library: library,
                                             signedIn: library && account.signedIn, count: total)
@@ -533,11 +594,15 @@ struct SteamGamesSection: View {
     }
 
     var body: some View {
-        let owned = libraryEnabled ? steam.owned : []
+        let owned = libraryEnabled ? steam.listed : []
         let signedIn = libraryEnabled && steam.signedIn
         let items = SteamGamesRules.items(installed: model.games, owned: owned, search: search)
         let groups = SteamGamesRules.groups(items, downloading: Set(steam.downloads.keys))
         let installed = SteamGamesRules.sorted(groups.installed, by: sort, recorded: recorded)
+        // (new-look) Games to install come first (the Library tab already has the installed ones): what is
+        // downloading stays on top, the installed games go under Not installed in a group that starts closed.
+        let fold = part == .all
+        let top = fold ? groups.downloading : groups.downloading + installed
         let collapsible = Self.collapsible
         Group {
             if Self.shown {
@@ -552,6 +617,7 @@ struct SteamGamesSection: View {
                                 Label("Workshop", systemImage: "square.stack.3d.up").font(.subheadline)
                             }
                             .accessibilityLabel("Steam Workshop")
+                            .padItem("steam-workshop", cornerRadius: 12) { showWorkshop = true }
                         }
                     }
                     // Signed out: the account's games need a sign-in; say so here rather
@@ -575,18 +641,18 @@ struct SteamGamesSection: View {
                     }
                     if hideInstalled && collapsible {
                         EmptyView()
-                    } else if !groups.downloading.isEmpty || !installed.isEmpty {
-                        LibraryCells(items: groups.downloading + installed, layout: layout, width: width) { item, list, dense in
+                    } else if !top.isEmpty {
+                        LibraryCells(items: top, layout: layout, width: width) { item, list, dense in
                             cell(item, list: list, dense: dense)
                         }
-                    } else if signedIn && !steam.refreshing && groups.notInstalled.isEmpty && search.isEmpty {
+                    } else if signedIn && !steam.refreshing && groups.notInstalled.isEmpty && installed.isEmpty && search.isEmpty {
                         Text(steam.libraryUpdated == nil ? "Pull down to load your Steam library."
                              : "No Windows games were found in this Steam library.").foregroundStyle(.secondary)
                     }
                     }
                     if part != .installed && signedIn && !groups.notInstalled.isEmpty {
                         Button {
-                            withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeInOut(duration: 0.2)) { showUninstalled.toggle() }
+                            var instant = Transaction(); instant.disablesAnimations = true; withTransaction(instant) { showUninstalled.toggle() }   // at once (the maintainer, Nov 7)
                         } label: {
                             HStack {
                                 Text("Not installed").font(.headline)
@@ -597,11 +663,42 @@ struct SteamGamesSection: View {
                             }.contentShape(Rectangle()).frame(minHeight: 44)
                         }.buttonStyle(.plain)
                             .accessibilityValue(showUninstalled ? "Shown" : "Hidden")
+                            .padItem("steam-not-installed", cornerRadius: 16) { showUninstalled.toggle() }
                         if showUninstalled {
                             LibraryCells(items: groups.notInstalled, layout: layout, width: width) { item, list, dense in
                                 cell(item, list: list, dense: dense)
                             }
                         }
+                    }
+                    if fold && !installed.isEmpty {
+                        // Nothing to install or download: the installed games just show, with a plain title.
+                        let only = top.isEmpty && !(signedIn && !groups.notInstalled.isEmpty)
+                        // Select: the installed games Madeira's downloads own can be removed together.
+                        let removable = installed.compactMap { item in item.installed.flatMap { BatchUninstall.eligible($0) ? item.id : nil } }
+                        HStack(spacing: 8) {
+                            NewLookInstalledHeader(id: "steam-installed", count: installed.count, open: only ? nil : $showInstalled)
+                            if BatchUninstall.enabled, !batch.selecting, !batch.running, !removable.isEmpty {
+                                Button(L("Select")) { showInstalled = true; batch.begin() }
+                                    .padItem("batch-select", cornerRadius: 12) { showInstalled = true; batch.begin() }
+                            }
+                        }
+                        BatchUninstallBar(eligible: removable, confirm: $confirmBatch)
+                        if only || showInstalled || batch.selecting {
+                            LibraryCells(items: installed, layout: layout, width: width) { item, list, dense in
+                                cell(item, list: list, dense: dense)
+                            }
+                        }
+                    }
+                    // (store page) A free game (TF2 and the like) shows only once the account has
+                    // added it on Steam; this asks Steam for its free license from here.
+                    if fold && signedIn {
+                        NewLookSheetButton(id: "steam-add-free", title: addingFree ? L("Adding…") : L("Add a Free Game"),
+                                           symbol: "plus") {
+                            guard !addingFree else { return }
+                            freeText = ""; askingFree = true
+                        }
+                        .frame(maxWidth: 360)
+                        .disabled(addingFree)
                     }
                 }
             } else {
@@ -628,14 +725,84 @@ struct SteamGamesSection: View {
         }
         .sheet(isPresented: $showSignIn) { SteamSignInView() }
         .sheet(isPresented: $showWorkshop) { SteamWorkshopHub() }
+        // (new-look) Search's "In your stores": this game's sheet, once the Steam page shows.
+        .onReceive(LibraryStoreSheets.shared.$steamGame) { game in
+            guard let game else { return }
+            LibraryStoreSheets.shared.steamGame = nil
+            selected = SteamGameSelection(id: game.id)
+        }
+        // Add a Free Game: Apple's form sheet (Cancel and Add in the bar, the field in a grouped row).
+        // The old alert put a text field in a glass popup that overflowed on iOS 27 (the maintainer, Nov 28).
+        // env.MADEIRA_FREE_GAME_SHEET = 0 brings the alert back.
+        .sheet(isPresented: Binding(get: { askingFree && Self.freeSheet }, set: { askingFree = $0 })) {
+            FreeGameSheet(text: $freeText) { text in
+                guard !addingFree else { return }
+                askingFree = false
+                addingFree = true
+                Task { @MainActor in
+                    let answer = await steam.addFreeGame(text)
+                    // Let the sheet finish closing first: an alert shown while it dismisses is dropped.
+                    try? await Task.sleep(for: .milliseconds(500))
+                    freeResult = answer
+                    addingFree = false
+                }
+            }
+        }
+        .alert(L("Add a Free Game"), isPresented: Binding(get: { askingFree && !Self.freeSheet }, set: { askingFree = $0 })) {
+            TextField(L("App ID or store link"), text: $freeText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button(L("Add")) {
+                let text = freeText
+                addingFree = true
+                Task { @MainActor in
+                    freeResult = await steam.addFreeGame(text)
+                    addingFree = false
+                }
+            }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L("A free-to-play Steam game you have never added, such as Team Fortress 2 (440). Steam adds it to your account."))
+        }
+        .alert(L("Add a Free Game"), isPresented: Binding(get: { freeResult != nil }, set: { if !$0 { freeResult = nil } })) {
+            Button(L("OK"), role: .cancel) { freeResult = nil }
+        } message: { Text(freeResult ?? "") }
         .alert("Steam", isPresented: Binding(get: { steam.error != nil }, set: { if !$0 { steam.error = nil } })) {
             Button("OK", role: .cancel) { steam.error = nil }
         } message: { Text(steam.error ?? "") }
+        // One question for the whole batch (Apple's confirmation dialog, destructive button, Cancel).
+        .confirmationDialog(batch.selected.count == 1 ? L("Uninstall 1 game?") : String(format: L("Uninstall %d games?"), batch.selected.count),
+                            isPresented: $confirmBatch, titleVisibility: .visible) {
+            Button(batch.selected.count == 1 ? L("Uninstall 1 Game") : String(format: L("Uninstall %d Games"), batch.selected.count),
+                   role: .destructive) { batch.uninstallSelected() }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: {
+            Text(batch.freesSentence + L("Cloud saves stay in Steam. You can install them again later."))
+        }
+        .sheet(item: $batch.result) { BatchResultSheet(result: $0) }
     }
 
     private func cell(_ item: SteamGamesRules.Item, list: Bool, dense: Bool) -> some View {
-        Button { select(item) } label: { SteamGameCell(item: item, list: list, dense: dense) }
-            .libraryCardButtonStyle(grid: !list)
+        // Select mode: a tap marks or unmarks a game Uninstall can remove; the others dim. No disk is read here.
+        let selectable = batch.selecting && (item.installed.map { BatchUninstall.eligible($0) } ?? false)
+        return Button {
+            if batch.selecting { if selectable { batch.toggle(item.id) } } else { select(item) }
+        } label: {
+            SteamGameCell(item: item, list: list, dense: dense)
+                .overlay(alignment: .topTrailing) {
+                    if selectable {
+                        let marked = batch.selected.contains(item.id)
+                        Image(systemName: marked ? "checkmark.circle.fill" : "circle")
+                            .font(.title2)
+                            .foregroundStyle(marked ? Color.accentColor : Color.secondary)
+                            .background(Circle().fill(.background))
+                            .padding(8)
+                            .accessibilityLabel(marked ? L("Selected") : L("Not selected"))
+                    }
+                }
+                .opacity(batch.selecting && !selectable ? 0.4 : 1)
+        }
+        .libraryCardButtonStyle(grid: !list, pad: "steam:\(item.id)")
     }
 
     /// An installed game (by Madeira's download or by Steam's client) opens its
@@ -646,6 +813,42 @@ struct SteamGamesSection: View {
         } else {
             selected = SteamGameSelection(id: item.id)
         }
+    }
+}
+
+/// Add a Free Game's question: Apple's form in a medium sheet. The field sits in a grouped row with
+/// the explanation under it; Cancel and Add are in the navigation bar, so nothing lines up by hand.
+struct FreeGameSheet: View {
+    @Binding var text: String
+    let add: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField(L("App ID or store link"), text: $text)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .submitLabel(.done)
+                        .focused($focused)
+                        .onSubmit { if !trimmed.isEmpty { add(text) } }
+                } footer: {
+                    Text(L("A free-to-play Steam game you have never added, such as Team Fortress 2 (440). Steam adds it to your account."))
+                }
+            }
+            .navigationTitle(L("Add a Free Game"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(L("Cancel")) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button(L("Add")) { add(text) }.disabled(trimmed.isEmpty) }
+            }
+        }
+        .presentationDetents([.medium])
+        .padSheet()
+        .task { try? await Task.sleep(for: .milliseconds(250)); focused = true }
     }
 }
 
@@ -666,6 +869,7 @@ struct SteamSignInCard: View {
             }.padding(14)
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
         }.buttonStyle(.plain)
+            .padItem("signin:steam", cornerRadius: 16, press: signIn)
     }
 }
 
@@ -682,6 +886,21 @@ struct SteamGameArtwork: View {
     @State private var index = 0
 
     var body: some View {
+        if LibraryCachedArtwork.enabled {
+            // The cache's copy, the blur spot baked in for a not-downloaded game as the zoomable grid draws it (LibraryCoverCache.swift).
+            LibraryCachedArtwork(source: cachedSource, glyph: notDownloaded ? nil : "gamecontroller.fill")
+        } else {
+            asyncArtwork
+        }
+    }
+
+    private var cachedSource: LibraryCoverCache.Source {
+        var source = LibraryCoverCache.Source.steam(appID)
+        source.spot = notDownloaded
+        return source
+    }
+
+    @ViewBuilder private var asyncArtwork: some View {
         let urls = SteamGamesRules.artwork(appID: appID) { steam.game($0) }
         GeometryReader { geometry in
             ZStack {
@@ -768,9 +987,11 @@ struct SteamGameCell: View {
 
     var body: some View {
         let download = steam.downloads[item.id]
-        let status = SteamGamesRules.status(installed: item.installed, transfer: download?.transfer,
-                                            updateAvailable: steam.updateAvailable(appID: item.id, installedBuild: games.builds[item.id],
-                                                                                   installedBranch: games.branches[item.id]))
+        // (manifest-keep) A game whose record cannot be read, with or without a kept entry, says so.
+        let status: SteamGamesRules.Status = download == nil && ManifestKeep.isBroken(item.id) ? .needsRepair
+            : SteamGamesRules.status(installed: item.installed, transfer: download?.transfer,
+                                     updateAvailable: steam.updateAvailable(appID: item.id, installedBuild: games.builds[item.id],
+                                                                            installedBranch: games.branches[item.id]))
         // An installed game's format (bits, graphics API, size) is kept on its library entry.
         let entry = library.entries.first { $0.steamAppID == item.id }
         let notDownloaded = item.installed?.installed != true && download == nil
@@ -814,10 +1035,7 @@ struct SteamGameCell: View {
                         .overlay { overlay(download) }
                         .overlay { if notDownloaded { notDownloadedFace(.largeTitle) } }
                         .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .modifier(LibraryCardArtworkPress { pressed, bounds in
-                            AmbientGlowItem(id: "steam-\(item.id)", seed: item.id, art: .steam(item.id), dimmed: notDownloaded,
-                                            pressed: pressed, bounds: bounds)
-                        })
+                        .modifier(LibraryCardArtworkPress())
                     Text(item.name).font(.subheadline.weight(.semibold)).lineLimit(2)
                     pills(status, entry)
                     if let played = steam.playtime[item.id]?.played {
@@ -965,12 +1183,13 @@ struct SteamGameLanguagePicker: View {
         let supported = Set((game?.languages ?? []) + (game?.depotLanguages ?? []))
         let current = SteamLanguage.gameChoice(UInt32(appID))
         let options = SteamLanguage.all.filter { supported.isEmpty || supported.contains($0.code) || $0.code == current }
-        Picker("Game language", selection: Binding(get: { current ?? "" },
-                                                   set: { choices.choose(appID, $0.isEmpty ? nil : $0) })) {
+        let language = Binding(get: { current ?? "" }, set: { choices.choose(appID, $0.isEmpty ? nil : $0) })
+        Picker("Game language", selection: language) {
             Text("Default (\(SteamLanguage.name(SteamLanguage.download)))").tag("")
             ForEach(options, id: \.code) { Text($0.name).tag($0.code) }
         }
         .pickerStyle(.navigationLink)
+        .padPicker("st-game-language", language, [""] + options.map { $0.code })
     }
 }
 
@@ -1018,11 +1237,13 @@ struct SteamBranchPicker: View {
         let hasPrivate = branches.contains(where: \.passwordRequired) || !unlocked.isEmpty
         Group {
             if branches.count > 1 || current != SteamAppInfo.publicBranch {
-                Picker("Version", selection: Binding(get: { current }, set: { choices.choose(appID, $0) })) {
+                let version = Binding(get: { current }, set: { choices.choose(appID, $0) })
+                Picker("Version", selection: version) {
                     ForEach(options, id: \.name) { Text(Self.label($0)).tag($0.name) }
                     if !options.contains(where: { $0.name == current }) { Text(current).tag(current) }
                 }
                 .pickerStyle(.navigationLink)
+                .padPicker("st-version", version, options.map { $0.name })
                 if let note = note(current, branches: branches) {
                     Text(note).font(.caption).foregroundStyle(current == SteamAppInfo.publicBranch ? Color.secondary : Color.orange)
                 }
@@ -1031,8 +1252,10 @@ struct SteamBranchPicker: View {
                         Button { code = ""; codeResult = nil; askingCode = true } label: {
                             Label("Enter beta code", systemImage: "key")
                         }.disabled(!steam.signedIn || checking)
+                        .padRow("st-beta-code", when: steam.signedIn && !checking) { code = ""; codeResult = nil; askingCode = true }
                     } else {
                         Button("Remove beta code", role: .destructive) { choices.forgetCode(appID) }
+                            .padRow("st-beta-code-remove") { choices.forgetCode(appID) }
                     }
                 }
                 if checking { LabeledContent("Checking the beta code") { ProgressView() } }
@@ -1120,13 +1343,16 @@ struct SteamDLCRows: View {
             if dlc.depots.isEmpty {
                 LabeledContent(dlc.name, value: "No download")
             } else {
-                Toggle(isOn: Binding(get: { !off.contains(dlc.id) }, set: { choices.set(dlc.id, on: $0, for: appID) })) {
+                let on = Binding(get: { !off.contains(dlc.id) }, set: { choices.set(dlc.id, on: $0, for: appID) })
+                Toggle(isOn: on) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(dlc.name)
                         let note = detail(dlc)
                         if !note.isEmpty { Text(note).font(.caption).foregroundStyle(.secondary) }
                     }
                 }
+                .padToggle("st-dlc-\(dlc.id)", on)
+
             }
         }
     }
@@ -1156,14 +1382,68 @@ struct SteamGameSheet: View {
     @ObservedObject private var games = SteamGamesModel.shared
     @Environment(\.dismiss) private var dismiss
     @State private var freeSpace: Int64?
+    /// (sheet-update) Update was pressed in this sheet.
+    @State private var updateTried = false
     @State private var partial = false
+    /// False until the partial-download check has answered (it runs off the main thread).
+    @State private var partialKnown = false
     @State private var confirmCancel = false
     @ObservedObject private var drives = ExternalDrives.shared
+    /// Redraws the sizes when a DLC switch changes (dlc-size-total).
+    @ObservedObject private var dlcChoices = SteamDLCChoices.shared
     /// Where a new download goes (Install on); the setting's choice by default.
     @State private var target: String?
+    /// `env.MADEIRA_DLC_SIZE_TOTAL = 0`: the size rows show the game alone, as 0.2.85.
+    static let dlcSizeTotal = MadeiraConfig.flag("MADEIRA_DLC_SIZE_TOTAL")
+    /// `env.MADEIRA_PAUSE_FILLED = 0`: Pause is the light bordered button again, as 0.2.85.
+    static let pauseFilled = MadeiraConfig.flag("MADEIRA_PAUSE_FILLED")
+
+    /// The DLC that downloads with the game (owned, has files, switched on): bytes to download and on disk,
+    /// and whether every one of them states a size.
+    private func dlcOn(_ game: SteamOwnedGame) -> (download: UInt64, install: UInt64, downloadKnown: Bool, installKnown: Bool) {
+        guard Self.dlcSizeTotal, SteamOwnedLibrary.dlcEnabled, let dlc = game.dlc else { return (0, 0, true, true) }
+        let off = SteamDLC.off(appID)
+        var download: UInt64 = 0, install: UInt64 = 0, downloadKnown = true, installKnown = true
+        for item in dlc where !item.depots.isEmpty && !off.contains(item.id) {
+            download = download.addingReportingOverflow(item.downloadBytes).overflow ? .max : download + item.downloadBytes
+            install = install.addingReportingOverflow(item.installBytes).overflow ? .max : install + item.installBytes
+            if item.downloadBytes == 0 { downloadKnown = false }
+            if item.installBytes == 0 { installKnown = false }
+        }
+        return (download, install, downloadKnown, installKnown)
+    }
+
+    /// "About 97.69 GB", with "Game 28.78 GB + DLC 68.91 GB" under it when DLC is on.
+    @ViewBuilder private func sizeRow(_ title: String, game: UInt64, dlc: UInt64, allKnown: Bool) -> some View {
+        if dlc == 0 {
+            LabeledContent(title, value: (allKnown ? "About " : "At least ") + formatBytes(Int64(clamping: game)))
+        } else {
+            let sum = game.addingReportingOverflow(dlc)
+            LabeledContent(title) {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text((allKnown ? "About " : "At least ") + formatBytes(Int64(clamping: sum.overflow ? UInt64.max : sum.partialValue)))
+                    Text("Game \(formatBytes(Int64(clamping: game))) + DLC \(formatBytes(Int64(clamping: dlc)))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+    /// "Why this rating" for the run pill in the top card.
+    @State private var runWhy = false
+    /// (install-on-retarget) A place picked for a download under way, waiting for its yes.
+    @State private var askMove: (library: String, oldConnected: Bool)?
+
+    /// The run pill's game: the Library's copy of this Steam app when there is one, else a stand-in
+    /// that carries only the app id (so the lookup is steam:<id>, as on the game page).
+    private func runBadgeEntry(_ name: String) -> LibraryEntry {
+        if let saved = LibraryModel.shared.entries.first(where: { $0.steamAppID == appID }) { return saved }
+        var entry = LibraryEntry(title: name, relativePath: "", bits: 0)
+        entry.steamAppID = appID
+        return entry
+    }
 
     var body: some View {
-        let owned = SteamOwnedLibrary.enabled ? steam.owned : []
+        let owned = SteamOwnedLibrary.enabled ? steam.listed : []
         let item = SteamGamesRules.items(installed: games.games, owned: owned, search: "").first { $0.id == appID }
         NavigationStack {
             Form {
@@ -1177,7 +1457,16 @@ struct SteamGameSheet: View {
                                 if let summary = steam.playtime[appID]?.summary {
                                     Text(summary).font(.subheadline).foregroundStyle(.secondary)
                                 }
+                                if RunBadge.enabled {
+                                    let runEntry = runBadgeEntry(item.name)
+                                    RunStatusPill(entry: runEntry, padID: "ss-run-status", pad: false) { runWhy = true }
+                                        .sheet(isPresented: Self.whyTop ? .constant(false) : $runWhy) { RunStatusWhySheet(entry: runEntry) }
+                                }
                                 primaryAction(item)
+                                    .disabled(steam.retargeting.contains(appID))
+                                    .padSheet { primaryPress(item)?() }
+                                    // (run-badge-store) Y in this sheet: "Why this rating", as on the game page.
+                                    .padLayerAlt(RunBadge.enabled ? { runWhy = true } : nil)
                             }
                         }.padding(.vertical, 24)
                             .listRowBackground(
@@ -1190,6 +1479,7 @@ struct SteamGameSheet: View {
                         Section("Download") {
                             SteamDownloadStatus(download: download)
                             Button("Cancel download", role: .destructive) { confirmCancel = true }
+                                .disabled(steam.retargeting.contains(appID))
                             if case .failed = download.state {
                                 Text("Downloaded parts are kept. Try again to continue where it stopped.")
                                     .font(.caption).foregroundStyle(.secondary)
@@ -1197,21 +1487,26 @@ struct SteamGameSheet: View {
                         }
                     }
                     Section {
+                        if SteamOwnedLibrary.retargetEnabled {
+                            installOnRow(item)
+                        } else {
                         let choices = drives.steamTargets
                         if choices.count > 1, item.owned != nil, !games.games.contains(where: { $0.id == appID }) {
                             Picker("Install on", selection: Binding(get: { target ?? steam.library(for: appID) }, set: { target = $0 })) {
                                 ForEach(choices, id: \.library) { Text($0.name).tag($0.library) }
                             }
-                            .disabled(steam.downloads[appID] != nil || partial)
+                            .disabled(steam.downloads[appID] != nil || partial || !partialKnown)
+                        }
                         }
                         if item.installed == nil { SteamGameLanguagePicker(appID: appID) }
                         if item.installed == nil { SteamBranchPicker(appID: appID) }
                         if item.installed == nil, let game = steam.game(appID) {
+                            let dlc = dlcOn(game)
                             if let bytes = game.downloadBytes {
-                                LabeledContent("Download size", value: "About " + formatBytes(Int64(clamping: bytes)))
+                                sizeRow("Download size", game: bytes, dlc: dlc.download, allKnown: dlc.downloadKnown)
                             }
                             if let bytes = game.installBytes {
-                                LabeledContent("Size on this device", value: "About " + formatBytes(Int64(clamping: bytes)))
+                                sizeRow("Size on this device", game: bytes, dlc: dlc.install, allKnown: dlc.installKnown)
                             }
                             if game.downloadBytes == nil && game.installBytes == nil {
                                 Text("Steam states no size for this game. Refresh your Steam library to read it again.")
@@ -1228,7 +1523,7 @@ struct SteamGameSheet: View {
                         } header: {
                             Text("DLC")
                         } footer: {
-                            Text("DLC you own downloads with the game, as in Steam. Turn one off to leave its files out; a change applies when the download next starts or resumes. The sizes above are the game's alone.")
+                            Text("DLC you own downloads with the game, as in Steam. Turn one off to leave its files out; a change applies when the download next starts or resumes. " + (Self.dlcSizeTotal ? "The sizes above include the DLC that is on." : "The sizes above are the game's alone."))
                         }
                     }
                     Section {
@@ -1244,7 +1539,9 @@ struct SteamGameSheet: View {
             .navigationTitle("Steam").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task(id: "\(String(describing: steam.downloads[appID]?.state))\(target ?? "")") {
-                partial = steam.hasPartialDownload(appID)
+                let found = await steam.hasPartialDownloadAsync(appID)
+                if Task.isCancelled { return }   // a newer run owns the answer
+                partial = found; partialKnown = true
                 freeSpace = SteamOwnedLibrary.drive.appendingPathComponent(target ?? steam.library(for: appID)).freeSpace
             }
             .task(id: appID) { await steam.refreshBranches(appID) }
@@ -1255,12 +1552,138 @@ struct SteamGameSheet: View {
                 Button("Keep downloading", role: .cancel) {}
             }
         }
+        // (why-sheet-top) Presented from the sheet itself, not from inside its first row.
+        .sheet(isPresented: Self.whyTop ? $runWhy : .constant(false)) { RunStatusWhySheet(entry: runBadgeEntry(item?.name ?? "")) }
     }
 
-    static let downloadNote = "Games download directly from Steam with your account, to this iPhone or to the drive picked under Install on. You can leave Madeira while it downloads: on iOS 26 and later iOS shows the download's progress and keeps it going; on earlier versions it pauses after a short while and continues when you return. A download pauses while a game is running and continues afterwards."
+    /// (why-sheet-top, Nov 25 2026) "Why this rating" over this sheet hung off the rating pill inside
+    /// the Form's first row. While another game downloaded, that row was rebuilt with every progress
+    /// update, and the why sheet closed and reopened about 20 times in 2 s (the maintainer's 0.2.100 iPad log,
+    /// 21:45:15.49 to 21:45:17.29: "layer sheet closed" / "layer sheet opened" / "why sheet: Schedule I"
+    /// over and over, cause from the log's timing, not proven). It is now attached to the sheet's
+    /// NavigationStack, outside the list. env.MADEIRA_WHY_SHEET_TOP = 0: on the pill, as 0.2.100.
+    static let whyTop = MadeiraConfig.flag("MADEIRA_WHY_SHEET_TOP")
+
+    /// (install-on-retarget) Install on, also while a download is stuck on an unplugged drive (the maintainer,
+    /// Nov 22: Fallout 4 failed with "steam is not connected" and the row was gone, because only
+    /// connected drives are listed). That drive is listed as not connected, so the row says where the
+    /// download is aimed. For a download already under way (or one with a place of its own, which a
+    /// relaunch keeps), a pick asks first, then moves the download (SteamOwnedLibrary.retarget).
+    /// Drive names read as drives ("steam" was the folder's own name). Connected or not comes from the
+    /// drives mounted this launch (steamTargets), never a drive read in body.
+    /// The controller: A on the row asks where to (the same question); before a download, A and the
+    /// D-pad step through the places as on other pickers.
+    @ViewBuilder private func installOnRow(_ item: SteamGamesRules.Item) -> some View {
+        let mounted = drives.steamTargets
+        let connected = Set(mounted.compactMap { ExternalDrives.driveName(library: $0.library) })
+        // Settings › External drives picked a drive that is unplugged and this game has no place of its
+        // own: its download fails on that drive (SteamOwnedLibrary.run), so the row shows that drive.
+        let settingMissing = target == nil && steam.chosenLibrary(for: appID) == nil ? ExternalDrives.steamInstallMissing : nil
+        let started = steam.downloads[appID] != nil || partial || steam.chosenLibrary(for: appID) != nil
+        let current = settingMissing.map { "External/\($0)/SteamLibrary/steamapps" }
+            ?? (started ? steam.library(for: appID) : (target ?? steam.library(for: appID)))
+        let missing = settingMissing ?? ExternalDrives.driveName(library: current).flatMap { connected.contains($0) ? nil : $0 }
+        let base: [(name: String, library: String)] = mounted.map { choice in
+            (ExternalDrives.driveName(library: choice.library).map { Self.driveLabel($0) } ?? choice.name, choice.library)
+        }
+        let extra: [(name: String, library: String)] = missing.flatMap { name in
+            base.contains { $0.library == current } ? nil : [(String(format: L("%@, not connected"), Self.driveLabel(name)), current)]
+        } ?? []
+        let choices = base + extra
+        let state = steam.downloads[appID]?.state
+        let busy = state == .active || state == .queued || steam.retargeting.contains(appID) || !partialKnown
+        let oldConnected = ExternalDrives.driveName(library: current).map { connected.contains($0) } ?? true
+        if choices.count > 1, item.owned != nil, !games.games.contains(where: { $0.id == appID }) {
+            let pick = Binding<String>(get: { current }, set: { new in
+                guard new != current else { return }
+                if started { target = nil; askMove = (new, oldConnected) } else { target = new }
+            })
+            Picker("Install on", selection: pick) {
+                ForEach(choices, id: \.library) { Text($0.name).tag($0.library) }
+            }
+            .disabled(busy)
+            .modifier(InstallOnPad(started: started, busy: busy, pick: pick, values: choices.map(\.library), ask: {
+                askMove = (choices.first { $0.library != current }?.library ?? current, oldConnected)
+            }))
+            .confirmationDialog(L("Download to another place?"),
+                                isPresented: Binding(get: { askMove != nil }, set: { if !$0 { askMove = nil } }),
+                                titleVisibility: .visible, presenting: askMove) { ask in
+                ForEach(choices.filter { $0.library != current }, id: \.library) { place in
+                    Button(String(format: L("Download to %@"), place.name)) {
+                        steam.retarget(appID, to: place.library, oldConnected: ask.oldConnected)
+                    }
+                }
+                Button(L("Cancel"), role: .cancel) {}
+            } message: { ask in
+                Text(ask.oldConnected ? L("The parts downloaded so far move there, and the download continues.")
+                                      : L("The drive is not connected, so its parts stay on it and the download starts over there."))
+            }
+            if steam.retargeting.contains(appID) {
+                Text("Moving the parts downloaded so far…").font(.caption).foregroundStyle(.secondary)
+            } else if started, missing != nil {
+                Text("Pick another place to download there instead. The parts already on the drive can't be moved while it is unplugged, so the download starts over there.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+    /// A drive by name: "steam" reads as "Steam drive".
+    static func driveLabel(_ name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let capital = trimmed.prefix(1).uppercased() + trimmed.dropFirst()
+        return capital.lowercased().hasSuffix("drive") ? capital : capital + " " + L("drive")
+    }
+
+    static let downloadNote = "Games download directly from Steam with your account, to this device or to the drive picked under Install on. You can leave Madeira while it downloads: on iOS 26 and later iOS shows the download's progress and keeps it going; on earlier versions it pauses after a short while and continues when you return. A download pauses while a game is running and continues afterwards."
+
+    /// (sheet-update) An installed game Madeira manages that Steam lists as not fully installed (Steam
+    /// wants an update: the Store list's "Update"), or that has a newer build on Steam (the game page's
+    /// "Update available — download"): the sheet's main button is Update, with Open under it.
+    /// the maintainer, Nov 24 2026 (0.2.100 iPad): the Store list said "Update" for CS2, its sheet offered only
+    /// Open and Done, and he closed it with nothing started (log 21:41:15 tap on the bar's Done).
+    /// env.MADEIRA_SHEET_UPDATE = 0: Open only, as in 0.2.100. Read once.
+    static let sheetUpdate = MadeiraConfig.flag("MADEIRA_SHEET_UPDATE")
+    private func updateOffered(_ installed: DockGame) -> Bool {
+        guard Self.sheetUpdate, SteamOwnedLibrary.enabled, steam.downloads[appID] == nil,
+              SteamInstallPaths.isManaged(library: installed.library) else { return false }
+        return !installed.installed
+            || steam.updateAvailable(appID: appID, installedBuild: games.builds[appID], installedBranch: games.branches[appID])
+    }
+    /// (sheet-update) An installed game's update is downloading: the main button is Pause or Resume
+    /// (as for a first install), not Open, so the press visibly did something.
+    private var updating: Bool { Self.sheetUpdate && steam.downloads[appID] != nil }
+    /// Update pressed in this sheet: an error shown under it is this press's, never an older one.
+    private func startUpdate() {
+        updateTried = true
+        steam.error = nil
+        LogStore.shared.log("[steam-sheet] update \(appID) from the sheet")
+        steam.install(appID)
+    }
 
     @ViewBuilder private func primaryAction(_ item: SteamGamesRules.Item) -> some View {
-        if let installed = item.installed {
+        if let installed = item.installed, updateOffered(installed) {
+            VStack(alignment: .leading, spacing: 8) {
+                Button { startUpdate() } label: { steamActionLabel("Update", symbol: "arrow.down.circle.fill") }
+                .buttonStyle(.borderedProminent)
+                .disabled(!steam.signedIn)
+                Button {
+                    let entry = LibraryModel.shared.steamEntry(installed, title: item.name)
+                    dismiss(); open(entry)
+                } label: { steamActionLabel("Open", symbol: "play.fill") }
+                .buttonStyle(.bordered)
+                // A on the sheet is Update; Open is its own controller item under it.
+                .padItem("ss-open", capsule: true) {
+                    let entry = LibraryModel.shared.steamEntry(installed, title: item.name)
+                    dismiss(); open(entry)
+                }
+                if !steam.signedIn {
+                    Text("Sign in to Steam to download the update.").font(.caption).foregroundStyle(.secondary)
+                }
+                if updateTried, let error = steam.error {
+                    // Why the update did not start (no room, a file operation running...), in the sheet itself.
+                    Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } else if let installed = item.installed, !updating {
             // The download finished (or Steam's client installed the game): its Game details page.
             Button {
                 let entry = LibraryModel.shared.steamEntry(installed, title: item.name)
@@ -1271,20 +1694,56 @@ struct SteamGameSheet: View {
         } else if let download = steam.downloads[appID] {
             switch download.state {
             case .active, .queued:
-                Button { steam.pause(appID) } label: { steamActionLabel("Pause", symbol: "pause.fill") }
-                    .buttonStyle(.bordered)
+                if Self.pauseFilled {
+                    // A light bordered button over the blurred cover read as faded or turned off (the maintainer, 0.2.84).
+                    Button { steam.pause(appID) } label: { steamActionLabel("Pause", symbol: "pause.fill") }
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    Button { steam.pause(appID) } label: { steamActionLabel("Pause", symbol: "pause.fill") }
+                        .buttonStyle(.bordered)
+                }
             case .paused:
                 Button { steam.install(appID) } label: { steamActionLabel("Resume", symbol: "arrow.down.circle.fill") }
                     .buttonStyle(.borderedProminent)
             case .failed:
-                Button { steam.install(appID) } label: { steamActionLabel("Try again", symbol: "arrow.clockwise") }
+                Button { steam.install(appID) } label: { steamActionLabel("Try Again", symbol: "arrow.clockwise") }
                     .buttonStyle(.borderedProminent)
             }
+        } else if ManifestKeep.isBroken(appID) {
+            Button {} label: { steamActionLabel("Needs repair", symbol: "wrench.and.screwdriver") }
+                .buttonStyle(.bordered).disabled(true)
         } else if item.owned != nil {
             Button { steam.install(appID, library: partial ? nil : target) } label: {
                 steamActionLabel(partial ? "Resume download" : "Install", symbol: "arrow.down.circle.fill")
-            }.buttonStyle(.borderedProminent).disabled(!steam.signedIn)
+            }.buttonStyle(.borderedProminent).disabled(!steam.signedIn || !partialKnown)
         }
+    }
+
+    /// What A on a controller does on this sheet (PadHighlight.swift): the same as the button above.
+    private func primaryPress(_ item: SteamGamesRules.Item) -> (() -> Void)? {
+        // (install-on-retarget) Nothing while the download's parts move (the button is greyed too).
+        if SteamOwnedLibrary.retargetEnabled, steam.retargeting.contains(appID) { return nil }
+        if let installed = item.installed, updateOffered(installed) {
+            return steam.signedIn ? { startUpdate() } : nil
+        }
+        if let installed = item.installed, !updating {
+            // The download finished (or Steam's client installed the game): its Game details page.
+            return { let entry = LibraryModel.shared.steamEntry(installed, title: item.name); dismiss(); open(entry) }
+        } else if let download = steam.downloads[appID] {
+            switch download.state {
+            case .active, .queued:
+                return { steam.pause(appID) }
+            case .paused:
+                return { steam.install(appID) }
+            case .failed:
+                return { steam.install(appID) }
+            }
+        } else if ManifestKeep.isBroken(appID) {
+            return nil
+        } else if item.owned != nil {
+            return steam.signedIn && partialKnown ? { steam.install(appID, library: partial ? nil : target) } : nil
+        }
+        return nil
     }
 }
 
@@ -1306,6 +1765,9 @@ func steamActionLabel(_ title: String, symbol: String) -> some View {
 /// The session menu's "Upload saves and close Madeira" (SteamOwnedLibrary.uploadForQuit).
 struct SteamCloudQuitRow: View {
     let appID: Int
+    /// The Session menu's Quit game button: drawn beside Upload saves, or alone when
+    /// the upload is not offered (not signed in).
+    var beside: AnyView? = nil
     @ObservedObject private var steam = SteamOwnedLibrary.shared
     @State private var confirmReplace = false
 
@@ -1316,6 +1778,7 @@ struct SteamCloudQuitRow: View {
             await steam.uploadForQuit(appID, replaceCloud: replaceCloud)
             guard case .done(let count) = steam.cloudQuit else { return }
             LogStore.shared.log("[steam-cloud] app=\(appID) quit-upload done files=\(count): closing Madeira")
+            LogTrail.playerCloses("Upload saves and close")   // (quit-upload-end)
             try? await Task.sleep(nanoseconds: 1_200_000_000)   // long enough to read the result
             exit(0)
         }
@@ -1324,8 +1787,20 @@ struct SteamCloudQuitRow: View {
     var body: some View {
         if SteamOwnedLibrary.cloudQuitEnabled, steam.signedIn {
             VStack(alignment: .leading, spacing: 8) {
-                Button("Upload saves and close Madeira", systemImage: "icloud.and.arrow.up") { run(replaceCloud: false) }
-                    .disabled(working)
+                if let beside {
+                    HStack(spacing: 10) {
+                        Button { run(replaceCloud: false) } label: {
+                            VStack(spacing: 2) {
+                                Label("Upload saves", systemImage: "icloud.and.arrow.up")
+                                Text("and close").font(.caption2).foregroundStyle(.secondary)
+                            }.frame(maxWidth: .infinity)
+                        }.buttonStyle(.bordered).tint(.gray).foregroundStyle(.primary).disabled(working)
+                        beside
+                    }
+                } else {
+                    Button("Upload saves and close Madeira", systemImage: "icloud.and.arrow.up") { run(replaceCloud: false) }
+                        .disabled(working)
+                }
                 switch steam.cloudQuit {
                 case .working(let text):
                     HStack(spacing: 10) { ProgressView(); Text(text).font(.callout) }
@@ -1345,9 +1820,11 @@ struct SteamCloudQuitRow: View {
                 case nil:
                     EmptyView()
                 }
-                Text("Save in the game first. Uploads this game's saves to Steam Cloud, then closes Madeira; Steam in this session is signed out when the upload starts.")
+                Text("Save in the game first. Steam signs out when the upload starts.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        } else if let beside {
+            beside
         }
     }
 }
@@ -1407,7 +1884,8 @@ struct SteamCloudSection: View {
                 ProgressView(value: Double(done), total: Double(max(total, 1))) { Text("Uploading \(done) of \(total)") }
             case .failed(let message):
                 Text(message).font(.callout).foregroundStyle(.orange)
-                Button("Try again") { Task { await steam.syncCloud(appID) } }
+                Button("Try Again") { Task { await steam.syncCloud(appID) } }
+                    .padRow("cloud-try-again") { Task { await steam.syncCloud(appID) } }
             case .ready:
                 ready(state)
             }
@@ -1415,6 +1893,7 @@ struct SteamCloudSection: View {
             Text("Not synced yet.").foregroundStyle(.secondary)
                 .task { await steam.syncCloud(appID) }
             Button("Sync now") { Task { await steam.syncCloud(appID) } }
+                .padRow("cloud-sync-now") { Task { await steam.syncCloud(appID) } }
         }
     }
 
@@ -1443,12 +1922,14 @@ struct SteamCloudSection: View {
             Text("Nothing is changed until you choose which to keep.")
                 .font(.caption).foregroundStyle(.secondary)
             Button("Keep the Steam Cloud saves…") { confirmCloud = true }
+                .padRow("cloud-keep-the-steam-cloud-sav") { confirmCloud = true }
                 .confirmationDialog("Use the Steam Cloud version of \(Self.saves(conflicts.count)) on this device? This device's copies are saved first, in Files › Madeira › Steam Cloud Backups.",
                                     isPresented: $confirmCloud, titleVisibility: .visible) {
                     Button("Use the Steam Cloud saves", role: .destructive) { Task { await steam.resolveCloud(appID, useCloud: true) } }
                     Button("Cancel", role: .cancel) {}
                 }
             Button("Keep this device's saves…") { confirmDevice = true }
+                .padRow("cloud-keep-this-device-s-saves") { confirmDevice = true }
                 .confirmationDialog("Keep this device's version of \(Self.saves(conflicts.count))? Saves that differ replace Steam Cloud's for every device; the cloud's copies are saved first, in Files › Madeira › Steam Cloud Backups. Saves missing on this device stay missing, and Steam Cloud keeps them.",
                                     isPresented: $confirmDevice, titleVisibility: .visible) {
                     Button("Keep this device's saves", role: .destructive) { Task { await steam.resolveCloud(appID, useCloud: false) } }
@@ -1476,6 +1957,7 @@ struct SteamCloudSection: View {
             Text("Uploaded \(Self.saves(last)).").font(.caption).foregroundStyle(.secondary)
         }
         Button("Sync now") { Task { await steam.syncCloud(appID) } }
+            .padRow("cloud-sync-now-2") { Task { await steam.syncCloud(appID) } }
     }
 }
 
@@ -1489,6 +1971,38 @@ struct SteamCloudSection: View {
 struct InstalledDLC: Identifiable, Equatable {
     let id: Int
     let bytes: Int64
+}
+
+/// Uninstall on the game's own page, under its settings: players looked for it there and
+/// did not find it on the Steam page below Repair (about eight asked after 0.2.0). The same
+/// rule and question as the Steam page's button: only a game Madeira downloaded into Dock's
+/// own library folder, and not while a download runs.
+struct SteamUninstallSection: View {
+    let entry: LibraryEntry
+    /// The game was uninstalled: the page closes without saving.
+    var uninstalled: () -> Void
+    @ObservedObject private var steam = SteamOwnedLibrary.shared
+    @ObservedObject private var games = SteamGamesModel.shared
+    @State private var confirmUninstall = false
+
+    var body: some View {
+        let appID = entry.steamAppID ?? 0
+        let installed = games.games.first { $0.id == appID }
+        let managed = installed.map { SteamInstallPaths.isManaged(library: $0.library) } ?? false
+        if appID != 0, managed, steam.downloads[appID] == nil {
+            Section {
+                Button("Uninstall", systemImage: "trash", role: .destructive) { confirmUninstall = true }
+                    .foregroundStyle(.red)
+            }
+            .confirmationDialog("Uninstall \(entry.title)? Its downloaded files are deleted from where it is installed. Saves stored elsewhere are kept.",
+                                isPresented: $confirmUninstall, titleVisibility: .visible) {
+                Button("Uninstall", role: .destructive) {
+                    if let installed { steam.uninstall(installed) }
+                    uninstalled()
+                }
+            }
+        }
+    }
 }
 
 struct SteamEntrySection: View {
@@ -1512,6 +2026,9 @@ struct SteamEntrySection: View {
     /// The DLC Steam's install record lists for this game (app ID, bytes), and their names.
     @State private var installedDLC: [InstalledDLC]?
     @State private var dlcNames: [Int: String] = [:]
+    /// Owned DLC and Installed DLC opened or closed, so the controller's A can open them (pad-pages).
+    @State private var ownedDLCOpen = false
+    @State private var installedDLCOpen = false
 
     var body: some View {
         let appID = entry.steamAppID ?? 0
@@ -1522,10 +2039,12 @@ struct SteamEntrySection: View {
         let downloads = SteamOwnedLibrary.enabled && managed
         let direct = entry.startsSteamGameDirectly
         Section {
-            Picker("Start with", selection: Binding(get: { direct ? SteamDirectStart.mode : "dock" }, set: { choose($0) })) {
+            let startWith = Binding(get: { direct ? SteamDirectStart.mode : "dock" }, set: { choose($0) })
+            Picker("Start with", selection: startWith) {
                 Text("Madeira Dock").tag("dock")
                 Text("The game").tag(SteamDirectStart.mode)
             }
+            .padPicker("st-start-with", startWith, ["dock", SteamDirectStart.mode])
             if direct {
                 // The game's own program, from Steam's launch configuration or chosen here.
                 if resolving && entry.steamProgram == nil {
@@ -1534,10 +2053,12 @@ struct SteamEntrySection: View {
                     Text("No Windows program found.")
                         .font(.caption).foregroundStyle(.orange)
                 } else {
-                    Picker("Program", selection: Binding(get: { entry.steamProgram ?? "" }, set: { pick($0) })) {
+                    let program = Binding(get: { entry.steamProgram ?? "" }, set: { pick($0) })
+                    Picker("Program", selection: program) {
                         if entry.steamProgram == nil { Text("Choose…").tag("") }
                         ForEach(pickerPrograms, id: \.self) { Text($0).tag($0) }
                     }.pickerStyle(.navigationLink)
+                    .padPicker("st-program", program, pickerPrograms)
                     if entry.steamProgramSource == "steam" {
                         if (entry.steamProgramArguments ?? "").isEmpty {
                             Text("From Steam's launch settings.").font(.caption).foregroundStyle(.secondary)
@@ -1552,10 +2073,12 @@ struct SteamEntrySection: View {
                         .font(.caption).foregroundStyle(.orange)
                 }
                 // A program in place of the one Steam's launch entry names (DockStartProgram).
-                Picker("Steam starts", selection: Binding(get: { dockProgram ?? "" }, set: { pickDockProgram($0) })) {
+                let steamStarts = Binding(get: { dockProgram ?? "" }, set: { pickDockProgram($0) })
+                Picker("Steam starts", selection: steamStarts) {
                     Text("Steam's choice").tag("")
                     ForEach(dockPrograms, id: \.self) { Text($0).tag($0) }
                 }.pickerStyle(.navigationLink)
+                .padPicker("st-steam-starts", steamStarts, [""] + dockPrograms)
                 if dockProgram != nil {
                     Text("Madeira puts a copy of this program in place of the one Steam starts (the launcher is kept, and goes back with Steam's choice). Steam still starts the game and checks ownership.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -1564,25 +2087,29 @@ struct SteamEntrySection: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Toggle("Smaller JIT pool (512 MB) for this launch", isOn: $dock.compactPool)
+                    .padToggle("st-compact-pool", $dock.compactPool)
                 // The game's One-time installs choice (Madeira Dock, DockInstallers).
                 if DockInstallers.choiceEnabled, dock.installPrograms[appID] != nil {
-                    Picker("One-time installs", selection: Binding(get: { dock.installRunNext[appID] ?? true },
-                                                                   set: { dock.setRunsInstallers(appID, $0) })) {
+                    let runInstalls = Binding(get: { dock.installRunNext[appID] ?? true },
+                                              set: { dock.setRunsInstallers(appID, $0) })
+                    Picker("One-time installs", selection: runInstalls) {
                         Text("Run at next start").tag(true)
                         Text("Skip").tag(false)
                     }.pickerStyle(.menu)
+                    .padPicker("st-one-time", runInstalls, [true, false])
                     DockInstallRequestRows(dock: dock, appID: appID, name: entry.title)
                 }
             }
             if let download {
                 SteamDownloadStatus(download: download)
                 switch download.state {
-                case .active, .queued: Button("Pause update") { steam.pause(appID) }
-                case .paused, .failed: Button("Resume update") { steam.install(appID) }
+                case .active, .queued: Button("Pause update") { steam.pause(appID) }.padRow("st-pause") { steam.pause(appID) }
+                case .paused, .failed: Button("Resume update") { steam.install(appID) }.padRow("st-resume") { steam.install(appID) }
                 }
             } else if downloads, steam.updateAvailable(appID: appID, installedBuild: games.builds[appID], installedBranch: games.branches[appID]) {
                 Button { steam.install(appID) } label: { Label("Update available — download", systemImage: "arrow.down.circle") }
                     .disabled(!steam.signedIn)
+                    .padRow("st-update", when: steam.signedIn) { steam.install(appID) }
             }
             if managed, let recorded = games.languages[appID] {
                 if downloads { SteamGameLanguagePicker(appID: appID) }
@@ -1592,6 +2119,7 @@ struct SteamEntrySection: View {
                     Button { steam.repair(appID) } label: {
                         Label("Download in \(SteamLanguage.name(wanted))", systemImage: "character.bubble")
                     }.disabled(!steam.signedIn)
+                    .padRow("st-language-download", when: steam.signedIn) { steam.repair(appID) }
                     Text("Adds the game's \(SteamLanguage.name(wanted)) content and tells Steam to start it in that language. Files of the current language are kept.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -1605,6 +2133,7 @@ struct SteamEntrySection: View {
                         Label(chosen == SteamAppInfo.publicBranch ? "Download the public build" : "Download \(chosen)",
                               systemImage: "arrow.triangle.branch")
                     }.disabled(!steam.signedIn)
+                    .padRow("st-branch-download", when: steam.signedIn) { steam.install(appID) }
                     Text("Files that match are kept; only what differs is downloaded. Steam then starts the game on this version.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -1612,10 +2141,13 @@ struct SteamEntrySection: View {
             if downloads, SteamOwnedLibrary.dlcEnabled, let owned = steam.game(appID)?.dlc, !owned.isEmpty {
                 let installedDepots = games.depots[appID] ?? []
                 let installedDLC = games.installedDLC[appID] ?? [:]
-                DisclosureGroup("Owned DLC (\(owned.count))") {
+                DisclosureGroup(isExpanded: $ownedDLCOpen) {
                     SteamDLCRows(appID: appID, installedDepots: installedDepots, installedDLC: installedDLC)
                     Text("A DLC turned off is left out of the next update or repair; its files stay until you uninstall the game.")
                         .font(.caption).foregroundStyle(.secondary)
+                } label: {
+                    // The label is the row the highlight rings (the open group's rows are their own items).
+                    Text("Owned DLC (\(owned.count))").padToggle("st-owned-dlc", $ownedDLCOpen)
                 }
                 if download == nil, let missing = steam.game(appID)?.dlcToDownload(installedDepots: installedDepots, installedDLC: Set(installedDLC.keys)),
                    !missing.isEmpty {
@@ -1623,6 +2155,7 @@ struct SteamEntrySection: View {
                         Label(missing.count == 1 ? "Download DLC: \(missing[0].name)" : "Download \(missing.count) DLC",
                               systemImage: "puzzlepiece.extension")
                     }.disabled(!steam.signedIn)
+                    .padRow("st-dlc-download", when: steam.signedIn) { steam.repair(appID) }
                     Text("Adds the DLC's files to the game. The game's own files are checked and kept, so this takes a little longer than the DLC alone.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -1630,20 +2163,22 @@ struct SteamEntrySection: View {
             if downloads, download == nil {
                 Button { steam.repair(appID) } label: { Label("Repair installed files", systemImage: "arrow.triangle.2.circlepath") }
                     .disabled(!steam.signedIn)
+                    .padRow("st-repair", when: steam.signedIn) { steam.repair(appID) }
             }
             LabeledContent("App ID", value: String(appID))
             if let dlc = installedDLC {
                 if dlc.isEmpty {
                     LabeledContent("Installed DLC", value: "None")
                 } else {
-                    DisclosureGroup {
+                    DisclosureGroup(isExpanded: $installedDLCOpen) {
                         ForEach(dlc) { item in
                             LabeledContent(dlcNames[item.id] ?? "DLC \(item.id)",
                                            value: item.bytes > 0 ? formatBytes(item.bytes) : "")
                         }
                     } label: {
-                        LabeledContent("Installed DLC", value: String(dlc.count))
+                        LabeledContent("Installed DLC", value: String(dlc.count)).padToggle("st-installed-dlc", $installedDLCOpen)
                     }
+
                 }
             }
             if let freeSpace { LabeledContent("Free space where the game is installed", value: formatBytes(freeSpace)) }
@@ -1655,7 +2190,9 @@ struct SteamEntrySection: View {
             }
             if managed, download == nil {
                 Button("Uninstall", role: .destructive) { confirmUninstall = true }
+                    .padRow("st-uninstall") { confirmUninstall = true }
             }
+
         } header: {
             Text("Steam")
         } footer: {
@@ -1772,5 +2309,23 @@ struct SteamEntrySection: View {
             entry.steamProgramSource = nil
         }
         LogStore.shared.log("[steam-start] app=\(appID) launch-entries=\(options.count) programs=\(found.count) source=\(entry.steamProgramSource ?? "none")")
+    }
+}
+
+/// (install-on-retarget) The Install on row for the controller: before a download, A and the D-pad step
+/// through the places (padPicker); once a download is under way, A asks where to (nothing moves on a
+/// D-pad step). Off with the row itself (env.MADEIRA_INSTALL_ON_RETARGET = 0).
+private struct InstallOnPad: ViewModifier {
+    let started: Bool
+    let busy: Bool
+    let pick: Binding<String>
+    let values: [String]
+    let ask: () -> Void
+    @ViewBuilder func body(content: Content) -> some View {
+        if started {
+            content.padRow("st-install-on", when: !busy) { ask() }
+        } else {
+            content.padPicker("st-install-on", pick, values, when: !busy)
+        }
     }
 }

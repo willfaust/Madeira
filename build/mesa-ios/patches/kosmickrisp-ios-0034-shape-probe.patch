@@ -1,0 +1,214 @@
+--- a/src/kosmickrisp/bridge/mtl_compiler.m	2026-11-30 22:57:27.190054103 -0700
++++ b/src/kosmickrisp/bridge/mtl_compiler.m	2026-11-30 22:57:27.192124634 -0700
+@@ -15,6 +15,8 @@
+ #import <Metal/Metal.h>
+ 
+ #include <dirent.h>
++#include <mach/mach.h>
++#include <sys/resource.h>
+ #include <pthread.h>
+ #include <stdatomic.h>
+ #include <stdio.h>
+@@ -384,6 +386,183 @@
+    }
+ }
+ 
++/* One host port for the probe's life: mach_host_self() adds a send-right reference on every call. */
++static mach_port_t
++kk_shape_host(void)
++{
++   static mach_port_t host = MACH_PORT_NULL;
++   if (host == MACH_PORT_NULL)
++      host = mach_host_self();
++   return host;
++}
++
++/* ---------------------------------------------------------------------------
++ * Madeira: shader-size / compile-time probe (opt-in, diagnostic only).
++ * ON: env.MADEIRA_KK_SHAPE_PROBE = 1 (default OFF, anything else = off).
++ * Logs "[kk-shape]" at most every 10 s: pipeline compile time by size bucket
++ * of (vertex + fragment) MSL source bytes, the 5 slowest pipelines, this
++ * process's CPU use and the whole-device CPU busy share since the last line.
++ * It only measures; it never changes what is compiled.
++ * ------------------------------------------------------------------------- */
++#define KK_SHAPE_TAB 65536
++#define KK_SHAPE_PRINT_NS (10ull * 1000000000ull)
++#define KK_SHAPE_TOP 5
++
++struct kk_shape_lib {
++   const void *lib;
++   uint32_t bytes;
++};
++struct kk_shape_top {
++   uint64_t ns;
++   uint32_t vs, fs;
++};
++
++static struct kk_shape_lib kk_shape_libs[KK_SHAPE_TAB];
++static struct kk_shape_top kk_shape_tops[KK_SHAPE_TOP];
++static pthread_mutex_t kk_shape_mtx = PTHREAD_MUTEX_INITIALIZER;
++static unsigned long long kk_shape_n[4], kk_shape_ns[4], kk_shape_bytes[4];
++static unsigned long long kk_shape_total_n;
++static uint64_t kk_shape_last_print_ns, kk_shape_prev_wall_ns;
++static uint64_t kk_shape_prev_cpu_us, kk_shape_prev_busy, kk_shape_prev_all;
++
++static bool
++kk_shape_on(void)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("MADEIRA_KK_SHAPE_PROBE");
++      on = (e && !strcmp(e, "1")) ? 1 : 0;
++   }
++   return on == 1;
++}
++
++static void
++kk_shape_note_lib(const void *lib, const char *src)
++{
++   if (!kk_shape_on() || lib == NULL || src == NULL)
++      return;
++   uint32_t bytes = (uint32_t)strlen(src);
++   unsigned slot = (unsigned)(((uintptr_t)lib >> 4) % KK_SHAPE_TAB);
++   pthread_mutex_lock(&kk_shape_mtx);
++   kk_shape_libs[slot].lib = lib;
++   kk_shape_libs[slot].bytes = bytes;
++   pthread_mutex_unlock(&kk_shape_mtx);
++}
++
++static uint32_t
++kk_shape_fn_bytes(MTL4FunctionDescriptor *fd)
++{
++   if (fd == nil || ![fd isKindOfClass:[MTL4LibraryFunctionDescriptor class]])
++      return 0;
++   const void *lib = ((MTL4LibraryFunctionDescriptor *)fd).library;
++   if (lib == NULL)
++      return 0;
++   unsigned slot = (unsigned)(((uintptr_t)lib >> 4) % KK_SHAPE_TAB);
++   uint32_t bytes = 0;
++   pthread_mutex_lock(&kk_shape_mtx);
++   if (kk_shape_libs[slot].lib == lib)
++      bytes = kk_shape_libs[slot].bytes;
++   pthread_mutex_unlock(&kk_shape_mtx);
++   return bytes;
++}
++
++/* Caller holds kk_shape_mtx. */
++static void
++kk_shape_print_locked(uint64_t now)
++{
++   static const char *names[4] = { "<20KB", "<100KB", "<250KB", ">=250KB" };
++   struct rusage ru;
++   uint64_t cpu_us = 0;
++   if (getrusage(RUSAGE_SELF, &ru) == 0)
++      cpu_us = (uint64_t)ru.ru_utime.tv_sec * 1000000 + ru.ru_utime.tv_usec +
++               (uint64_t)ru.ru_stime.tv_sec * 1000000 + ru.ru_stime.tv_usec;
++   host_cpu_load_info_data_t li;
++   mach_msg_type_number_t cnt = HOST_CPU_LOAD_INFO_COUNT;
++   uint64_t busy = 0, all = 0;
++   if (host_statistics(kk_shape_host(), HOST_CPU_LOAD_INFO,
++                       (host_info_t)&li, &cnt) == KERN_SUCCESS) {
++      all = (uint64_t)li.cpu_ticks[CPU_STATE_USER] +
++            li.cpu_ticks[CPU_STATE_SYSTEM] + li.cpu_ticks[CPU_STATE_IDLE] +
++            li.cpu_ticks[CPU_STATE_NICE];
++      busy = all - li.cpu_ticks[CPU_STATE_IDLE];
++   }
++   bool have_base = kk_shape_prev_wall_ns != 0 && kk_shape_prev_all != 0 && all != 0;
++   double wall_s = kk_shape_prev_wall_ns ? (now - kk_shape_prev_wall_ns) / 1e9 : 0.0;
++   double own_cores = wall_s > 0 ? (cpu_us - kk_shape_prev_cpu_us) / 1e6 / wall_s : 0.0;
++   double dall = have_base ? (double)(all - kk_shape_prev_all) : 0.0;
++   double dev_busy = dall > 0 ? 100.0 * (double)(busy - kk_shape_prev_busy) / dall : 0.0;
++   kk_shape_prev_wall_ns = now;
++   kk_shape_prev_cpu_us = cpu_us;
++   if (all != 0) {
++      kk_shape_prev_busy = busy;
++      kk_shape_prev_all = all;
++   }
++
++   fprintf(stderr, "[kk-shape] pipelines=%llu own-cpu=%.2f cores device-cpu-busy=%.0f%% |",
++           kk_shape_total_n, own_cores, dev_busy);
++   for (int i = 0; i < 4; i++) {
++      unsigned long long n = kk_shape_n[i];
++      fprintf(stderr, " %s: n=%llu avg=%.0f ms avgsrc=%.0f KB;", names[i], n,
++              n ? kk_shape_ns[i] / 1e6 / n : 0.0,
++              n ? kk_shape_bytes[i] / 1024.0 / n : 0.0);
++   }
++   fprintf(stderr, " slowest:");
++   for (int i = 0; i < KK_SHAPE_TOP; i++)
++      if (kk_shape_tops[i].ns)
++         fprintf(stderr, " %.0fms(vs %uKB,fs %uKB)", kk_shape_tops[i].ns / 1e6,
++                 kk_shape_tops[i].vs / 1024, kk_shape_tops[i].fs / 1024);
++   fprintf(stderr, " (off: MADEIRA_KK_SHAPE_PROBE=0)\n");
++}
++
++static void
++kk_shape_note_pipe(MTL4RenderPipelineDescriptor *desc, uint64_t t0, uint64_t t1)
++{
++   if (!kk_shape_on() || desc == nil)
++      return;
++   uint64_t now = kk_arch_now();
++   /* t1: taken right after the compile, before kk_arch_note (an archive flush there is not compile time) */
++   uint64_t ns = t1 - t0;
++   uint32_t vs = kk_shape_fn_bytes(desc.vertexFunctionDescriptor);
++   uint32_t fs = kk_shape_fn_bytes(desc.fragmentFunctionDescriptor);
++   uint64_t total = (uint64_t)vs + fs;
++   int b = total < 20 * 1024 ? 0 : total < 100 * 1024 ? 1 : total < 250 * 1024 ? 2 : 3;
++   pthread_mutex_lock(&kk_shape_mtx);
++   kk_shape_n[b]++;
++   kk_shape_ns[b] += ns;
++   kk_shape_bytes[b] += total;
++   kk_shape_total_n++;
++   int min_i = 0;
++   for (int i = 1; i < KK_SHAPE_TOP; i++)
++      if (kk_shape_tops[i].ns < kk_shape_tops[min_i].ns)
++         min_i = i;
++   if (ns > kk_shape_tops[min_i].ns) {
++      kk_shape_tops[min_i].ns = ns;
++      kk_shape_tops[min_i].vs = vs;
++      kk_shape_tops[min_i].fs = fs;
++   }
++   if (kk_shape_last_print_ns == 0) {
++      /* first call: only seed the CPU baselines; first line after 10 s */
++      kk_shape_last_print_ns = now;
++      struct rusage ru0;
++      if (getrusage(RUSAGE_SELF, &ru0) == 0)
++         kk_shape_prev_cpu_us = (uint64_t)ru0.ru_utime.tv_sec * 1000000 + ru0.ru_utime.tv_usec +
++                                (uint64_t)ru0.ru_stime.tv_sec * 1000000 + ru0.ru_stime.tv_usec;
++      kk_shape_prev_wall_ns = now;
++      host_cpu_load_info_data_t l0;
++      mach_msg_type_number_t c0 = HOST_CPU_LOAD_INFO_COUNT;
++      if (host_statistics(kk_shape_host(), HOST_CPU_LOAD_INFO, (host_info_t)&l0, &c0) == KERN_SUCCESS) {
++         kk_shape_prev_all = (uint64_t)l0.cpu_ticks[CPU_STATE_USER] + l0.cpu_ticks[CPU_STATE_SYSTEM] +
++                             l0.cpu_ticks[CPU_STATE_IDLE] + l0.cpu_ticks[CPU_STATE_NICE];
++         kk_shape_prev_busy = kk_shape_prev_all - l0.cpu_ticks[CPU_STATE_IDLE];
++      }
++   }
++   else if (now - kk_shape_last_print_ns >= KK_SHAPE_PRINT_NS) {
++      kk_shape_last_print_ns = now;
++      kk_shape_print_locked(now);
++   }
++   pthread_mutex_unlock(&kk_shape_mtx);
++}
++
+ /* Library */
+ mtl_library *
+ mtl_new_library(mtl_compiler *compiler, const char *src,
+@@ -408,6 +587,7 @@
+       uint64_t arch_t0 = kk_arch_now();
+       id<MTLLibrary> lib = [comp newLibraryWithDescriptor:desc error:&error];
+       kk_arch_note(true, arch_t0);
++      kk_shape_note_lib(lib, src);
+ 
+       if (lib == nil) {
+          fprintf(stderr, "Failed to create MTLLibrary: %s\n", [error.localizedDescription UTF8String]);
+@@ -552,7 +732,10 @@
+       id<MTLRenderPipelineState> pipeline = [comp newRenderPipelineStateWithDescriptor:desc
+                                                                    compilerTaskOptions:kk_arch_options()
+                                                                                  error:&error];
++      uint64_t shape_t1 = kk_arch_now();
+       kk_arch_note(false, arch_t0);
++      if (pipeline != nil)
++         kk_shape_note_pipe(desc, arch_t0, shape_t1);
+ 
+       if (pipeline == nil) {
+          fprintf(stderr, "Failed to create MTLRenderPipelineState: %s\n", [error.localizedDescription UTF8String]);

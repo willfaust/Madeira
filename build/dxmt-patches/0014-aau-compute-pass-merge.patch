@@ -1,0 +1,207 @@
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index f8fc41b..4a5138e 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -1033,7 +1033,7 @@ public:
+         Logger::info(std::format(
+             "[FRAME_STATS] #{} cmdbufs={} commit_avg={:.2f}ms sync_cnt={} sync_avg={:.2f}ms "
+             "event_stall_max={} latency_avg={:.2f}ms enc_prep={:.2f}ms enc_flush={:.2f}ms "
+-            "drawable_block={:.2f}ms renderpass={}+{} clear={}+{} argbuf-split={} argbuf-merged={}",
++            "drawable_block={:.2f}ms renderpass={}+{} clear={}+{} argbuf-split={} argbuf-merged={} compute={}+{}",
+             madeira_stats_frame, frame.command_buffer_count,
+             average.commit_interval.count() / 1000000.0,
+             frame.sync_count,
+@@ -1045,7 +1045,11 @@ public:
+             average.drawable_blocking_interval.count() / 1000000.0,
+             frame.render_pass_count - frame.render_pass_optimized, frame.render_pass_optimized,
+             frame.clear_pass_count - frame.clear_pass_optimized, frame.clear_pass_optimized,
+-            frame.render_pass_argbuf_split, frame.render_pass_argbuf_merged));
++            frame.render_pass_argbuf_split, frame.render_pass_argbuf_merged,
++            /* pass-merge-compute-1: compute encoders left separate + merged away */
++            frame.compute_pass_count >= frame.compute_pass_merged
++                ? frame.compute_pass_count - frame.compute_pass_merged : 0u,
++            frame.compute_pass_merged));
+       }
+     }
+     {
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index eed5c65..000a68e 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -506,6 +506,25 @@ MadeiraComputeMergeBlocker(ComputeEncoderData *c0, ComputeEncoderData *c1) {
+ #endif
+ }
+ 
++/* fix: aau-compute-pass-merge (rev=pass-merge-compute-1), see
++ * madeiraMergeAdjacentCompute. Off unless MADEIRA_PASS_MERGE_COMPUTE=1 (any
++ * value but 0); never in the 32-bit (i386) build. */
++bool
++MadeiraPassMergeComputeOn() {
++#if defined(__i386__)
++  return false;
++#else
++  static const bool on = [] {
++    const std::string value = env::getEnvVar("MADEIRA_PASS_MERGE_COMPUTE");
++    const bool enabled = !value.empty() && value != "0";
++    if (enabled)
++      Logger::info("[pass-merge] rev=pass-merge-compute-1 on (MADEIRA_PASS_MERGE_COMPUTE=0 or unset turns it off)");
++    return enabled;
++  }();
++  return on;
++#endif
++}
++
+ struct CptShape {
+   uint64_t gx, gy, gz;
+   uint64_t tx, ty, tz;
+@@ -1825,6 +1844,11 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+     }
+   }
+ 
++  /* pass-merge-compute-1: after the render/clear optimizer, so the list is in
++   * its final order; off unless MADEIRA_PASS_MERGE_COMPUTE=1. */
++  if (encoder_count > 1 && MadeiraPassMergeComputeOn())
++    madeiraMergeAdjacentCompute(encoders, encoder_count);
++
+   if (unlikely(DrawCostTraceOn())) {   /* aau-draw-cost-trace: census after encoder merging */
+     DcFrame &f = DcCur(frame_id_, queue_);
+     f.v[DcFlush]++;
+@@ -2776,6 +2800,106 @@ ArgumentEncodingContext::madeiraArgbufBindChain(WMT::Buffer &buffer) {
+   return {head, tail};
+ }
+ 
++/* fix: aau-compute-pass-merge (rev=pass-merge-compute-1; off unless
++ * MADEIRA_PASS_MERGE_COMPUTE=1; credit camhawk).
++ *
++ * Evidence (205 iPhone log, A.A.U. Black Site, Unity 2022.3 HDRP on D3D11):
++ * 15 fps, GPU 51.6 ms/frame, of which compute ~456 ms/s in ~930 compute
++ * passes/s (0.14-0.6 ms each; the top one 1643/s x 0.355 ms), ~60 compute
++ * encoders a frame. Upstream DXMT never merges two compute encoders
++ * (flushCommands' optimizer only moves Clear and Render encoders), so every
++ * D3D11 compute pass that a ClearUnorderedAccessView*, a query or an
++ * interrupted pass split off is its own Metal compute encoder, each with its
++ * own start-up cost and fence wait/update.
++ *
++ * This merges each compute encoder into the compute encoder directly before
++ * it (nothing but merged-away Null encoders between them, after the
++ * render/clear optimizer has run, so the order is final). c0 stays, c1 is
++ * merged into it and becomes Null:
++ *  - a memory barrier (buffers | textures) goes between c0's and c1's
++ *    commands. Every DXMT compute encoder is concurrent-dispatch, so without
++ *    it c1's dispatches could overlap c0's; the barrier keeps the ordering the
++ *    encoder boundary and fence gave (correctness first, always inserted);
++ *  - c1's argument buffer is bound again (constant buffer and argument table
++ *    slots, offset 0) where c1's commands begin: the same two bindings the
++ *    Compute case of the encode step makes at the start of an encoder, which
++ *    c1's commands were recorded against;
++ *  - c1's commands (with their useResource calls, so residency is the union)
++ *    follow;
++ *  - c1's fence waits move to the merged encoder's start, minus the fences c0
++ *    updates (that dependency is now the barrier); c1's fence update moves to
++ *    the merged end with c0's.
++ * Not merged (MadeiraComputeMergeBlocker, the same test the compute-pass
++ * trace reports): c0 waits on a fence slot c1 updates; c1 has inline fence
++ * commands; c1 has an indirect dispatch or executes an indirect command
++ * buffer; c1 dispatches before setting its own pipeline; i386. Events,
++ * timestamp queries, presents, blits, clears and render passes are their own
++ * encoders and end a run. pass-time-1 (MADEIRA_PASS_TIME_TRACE) samples per
++ * Metal encoder in winemetal, so a merged encoder just gets one sample pair.
++ * FRAME_STATS shows compute=N+M (N left separate, M merged away). */
++void
++ArgumentEncodingContext::madeiraMergeAdjacentCompute(EncoderData **encoders, unsigned count) {
++#if defined(__i386__)
++  (void)encoders;
++  (void)count;
++#else
++  ComputeEncoderData *c0 = nullptr;
++  for (unsigned k = 0; k < count; k++) {
++    EncoderData *e = encoders[k];
++    if (e->type == EncoderType::Null)
++      continue;
++    if (e->type != EncoderType::Compute) {
++      c0 = nullptr;
++      continue;
++    }
++    auto c1 = static_cast<ComputeEncoderData *>(e);
++    if (!c0 || MadeiraComputeMergeBlocker(c0, c1) != CptOk) {
++      c0 = c1;
++      continue;
++    }
++
++    auto barrier =
++        (wmtcmd_compute_memory_barrier *)allocate_cpu_heap(sizeof(wmtcmd_compute_memory_barrier), 16);
++    std::memset((void *)barrier, 0, sizeof(wmtcmd_compute_memory_barrier));
++    barrier->type = WMTComputeCommandMemoryBarrier;
++    barrier->next.set(nullptr);
++    barrier->scope = (WMTBarrierScope)(WMTBarrierScopeBuffers | WMTBarrierScopeTextures);
++    c0->cmd_tail->next.set(barrier);
++    c0->cmd_tail = (wmtcmd_base *)barrier;
++
++    const uint8_t kRebind[] = {SM50_BINDING_INDEX_CONSTANT_BUFFER, SM50_BINDING_INDEX_ARGUMENT_TABLE};
++    for (uint8_t index : kRebind) {
++      auto bind = (wmtcmd_compute_setbuffer *)allocate_cpu_heap(sizeof(wmtcmd_compute_setbuffer), 16);
++      std::memset((void *)bind, 0, sizeof(wmtcmd_compute_setbuffer));
++      bind->type = WMTComputeCommandSetBuffer;
++      bind->next.set(nullptr);
++      bind->buffer = c1->allocated_argbuf.handle;
++      bind->offset = 0;
++      bind->index = index;
++      c0->cmd_tail->next.set(bind);
++      c0->cmd_tail = (wmtcmd_base *)bind;
++    }
++
++    if ((void *)c1->cmd_tail != &c1->cmd_head) {
++      c0->cmd_tail->next.set(c1->cmd_head.next.get());
++      c0->cmd_tail = c1->cmd_tail;
++    }
++
++    FenceSet c1_wait = c1->fence_wait;
++    c1_wait.subtract(c0->fence_update);
++    c0->fence_wait.merge(c1_wait);
++    c0->fence_update.merge(c1->fence_update);
++
++    currentFrameStatistics().compute_pass_merged++;
++    c1->cmd_head.next.set(nullptr);
++    c1->cmd_tail = (wmtcmd_base *)&c1->cmd_head;
++    c1->~ComputeEncoderData();
++    c1->next = nullptr;
++    c1->type = EncoderType::Null;
++  }
++#endif
++}
++
+ bool
+ ArgumentEncodingContext::isEncoderSignatureMatched(RenderEncoderData *r0, RenderEncoderData *r1) {
+   // FIXME: it can be different?
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index 79b0570..c8249d7 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -1019,6 +1019,7 @@ private:
+   bool isEncoderSignatureMatched(RenderEncoderData* former, RenderEncoderData* latter);
+   bool madeiraPassMergeArgbufAllowed(RenderEncoderData *former, RenderEncoderData *latter); /* pass-merge-argbuf-1 */
+   std::pair<wmtcmd_base *, wmtcmd_base *> madeiraArgbufBindChain(WMT::Buffer &buffer); /* pass-merge-argbuf-1 */
++  void madeiraMergeAdjacentCompute(EncoderData **encoders, unsigned count); /* pass-merge-compute-1 */
+   RenderEncoderColorAttachmentData *isClearColorSignatureMatched(ClearEncoderData* former, RenderEncoderData* latter);
+   RenderEncoderDepthAttachmentData *isClearDepthSignatureMatched(ClearEncoderData* former, RenderEncoderData* latter);
+   RenderEncoderStencilAttachmentData *isClearStencilSignatureMatched(ClearEncoderData* former, RenderEncoderData* latter);
+diff --git a/src/dxmt/dxmt_statistics.hpp b/src/dxmt/dxmt_statistics.hpp
+index e1f12fe..b5a612b 100644
+--- a/src/dxmt/dxmt_statistics.hpp
++++ b/src/dxmt/dxmt_statistics.hpp
+@@ -49,6 +49,7 @@ struct FrameStatistics {
+   uint32_t clear_pass_optimized = 0;
+   uint32_t resolve_pass_optimized = 0;
+   uint32_t compute_pass_count = 0;
++  uint32_t compute_pass_merged = 0; /* pass-merge-compute-1 */
+   uint32_t blit_pass_count = 0;
+   uint32_t event_stall = 0;
+   uint32_t latency = 0;
+@@ -73,6 +74,7 @@ struct FrameStatistics {
+     clear_pass_optimized = 0;
+     resolve_pass_optimized = 0;
+     compute_pass_count = 0;
++    compute_pass_merged = 0;
+     blit_pass_count = 0;
+     event_stall = 0;
+     latency = 0;

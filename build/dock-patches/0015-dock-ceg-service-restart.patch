@@ -1,0 +1,36 @@
+diff --git a/src/scm.c b/src/scm.c
+index e60474e..c0d4cf6 100644
+--- a/src/scm.c
++++ b/src/scm.c
+@@ -236,6 +236,31 @@ static int32_t start_client_service(const struct sh_observer *o, SC_HANDLE manag
+             o->sleep_ms(100);
+         }
+         if (!result) o->sleep_ms(SH_SERVICE_SETTLE_MS);
++        /* dock-ceg-service-restart (ported from BCD 0.1.1023 tools/patch-dock-ceg-service-restart.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in, MADEIRA_DOCK_CEG_SERVICE_RESTART=1).
++         * After the settle: is Valve's client service still running? One that is gone is started again, up to three rounds. */
++        if (!result && wide_flag(L"MADEIRA_DOCK_CEG_SERVICE_RESTART", L'1')) {
++            int32_t restarts = 0;
++            for (int round = 0; round < 3; ++round) {
++                bool alive = query_state(service, &status) && status.dwCurrentState == SERVICE_RUNNING;
++                if (!round) o->event("ceg-service-alive-after-settle", alive);
++                if (alive) break;
++                ++restarts;
++                if (!StartServiceW(service, 0, NULL) && GetLastError() != ERROR_SERVICE_ALREADY_RUNNING) {
++                    result = (int32_t)GetLastError();
++                    break;
++                }
++                uint64_t again = o->now_ms();
++                while (sh_remaining_ms(o->now_ms(), again, SH_SERVICE_START_MS)) {
++                    if (query_state(service, &status) && status.dwCurrentState == SERVICE_RUNNING) break;
++                    o->sleep_ms(100);
++                }
++                o->sleep_ms(SH_SERVICE_SETTLE_MS);
++            }
++            if (restarts) {
++                o->event("ceg-service-restarts", restarts);
++                if (!result && !(query_state(service, &status) && status.dwCurrentState == SERVICE_RUNNING)) result = -1;
++            }
++        }
+     }
+     CloseServiceHandle(service);
+     return result;

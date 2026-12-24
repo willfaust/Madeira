@@ -10,6 +10,10 @@ OBJ_DIR="$BUILD_DIR/obj"
 APP_LIB="$REPO_ROOT/app/Madeira/libntdll_unix.a"
 
 mkdir -p "$OBJ_DIR"
+# ml-er1: start from an empty obj/. Every object the archive below lists is
+# compiled again in this run, so an old one can no longer stand in for a file
+# that failed, and a fresh archive drops members of sources that are gone.
+rm -f "$OBJ_DIR"/*.o "$OBJ_DIR"/*.err "$OBJ_DIR/libntdll_unix.a"
 
 # Optional Vulkan route; do not change the normal native build.
 VULKAN_FLAGS=()
@@ -131,15 +135,13 @@ GNUTLS_DEFS=()
 if [ -f "$GNUTLS_PREFIX/lib/libgnutls.a" ]; then
     GNUTLS_DEFS=(-DHAVE_GNUTLS_CIPHER_INIT '-DSONAME_LIBGNUTLS="libgnutls.so.30"')
 else
-    echo "WARNING: $GNUTLS_PREFIX/lib/libgnutls.a is missing, so bcrypt," >&2
+    echo "WARNING: $GNUTLS_PREFIX/lib/libgnutls.a is missing, so" >&2
     echo "         secur32 and crypt32 compile to empty objects and guest-side" >&2
     echo "         TLS will not work. Run build/gnutls-ios/build.sh to fix." >&2
 fi
 
-compile_unixlib "$WINE_SRC/dlls/bcrypt/gnutls.c" "bcrypt_unixlib" "bcrypt" \
-    -I"$WINE_SRC/dlls/bcrypt" -I"$GNUTLS_PREFIX/include" \
-    -include "$CRYPTO_DIR/ios_gnutls_shim.h" \
-    "${GNUTLS_DEFS[@]}"
+# Wine 11.22: bcrypt has no unix library any more (it is all Windows-side code on
+# libs/symcrypt), so there is no bcrypt_unixlib to compile or to register.
 compile_unixlib "$WINE_SRC/dlls/secur32/schannel_gnutls.c" "secur32_unixlib" "secur32" \
     -I"$WINE_SRC/dlls/secur32" -I"$GNUTLS_PREFIX/include" \
     -include "$CRYPTO_DIR/ios_gnutls_shim.h" \
@@ -158,7 +160,7 @@ compile_unixlib "$CRYPTO_DIR/crypt32_unixlib_ios.c" "crypt32_unixlib" "crypt32" 
     -include "$CRYPTO_DIR/ios_gnutls_shim.h" \
     "${GNUTLS_DEFS[@]}"
 if [ ${#GNUTLS_DEFS[@]} -gt 0 ]; then
-    for module in bcrypt secur32 crypt32; do
+    for module in secur32 crypt32; do
         for table in unix_call_funcs unix_call_wow64_funcs; do
             xcrun nm -gU "$OBJ_DIR/${module}_unixlib.o" | grep -Eq "[[:space:]]_${module}_${table}$" || {
                 echo "ERROR: $module did not build its $table table" >&2
@@ -169,6 +171,36 @@ if [ ${#GNUTLS_DEFS[@]} -gt 0 ]; then
 fi
 # OpenGL: opengl32's unix side (wrappers + generated thunks). It dispatches to
 # win32u's WGL layer, whose iOS driver is build/win32u-unix/opengl_ios.c.
+#
+# [gl-wow64-patch] The wine pin's opengl32 thunks pass a 32-bit program's
+# pointers straight through (ULongToPtr). Here a 32-bit program's memory sits
+# in a window at a high base, so those raw values point at nothing: every
+# 32-bit OpenGL game (Binding of Isaac, Escapists 2, Mafia, Inscryption) died
+# while OPENGL32.dll attached its first thread, reading TEB32+0xfdc at a bare
+# address like 0x302fdc ("OPENGL32.dll failed to initialize", c0000142).
+# patches/wine-opengl-winios.patch has the converted thunks, but it was a
+# manual step (docs/BUILDING.md), so a build from a clean wine tree left it
+# out. Apply it here when the tree does not have it yet.
+# MADEIRA_WINE_OPENGL_PATCH=0 builds the tree as it is.
+OPENGL_PATCH="$REPO_ROOT/patches/wine-opengl-winios.patch"
+if [ "${MADEIRA_WINE_OPENGL_PATCH:-1}" != 0 ]; then
+    if git -C "$WINE_SRC" apply --reverse --check "$OPENGL_PATCH" >/dev/null 2>&1; then
+        echo "  [gl-wow64-patch] wine-opengl-winios.patch already in the wine tree"
+    elif git -C "$WINE_SRC" apply --check "$OPENGL_PATCH"; then
+        git -C "$WINE_SRC" apply "$OPENGL_PATCH"
+        echo "  [gl-wow64-patch] applied wine-opengl-winios.patch to the wine tree"
+    else
+        echo "ERROR: [gl-wow64-patch] patches/wine-opengl-winios.patch neither applies to nor is in the wine tree" >&2
+        echo "       (32-bit OpenGL games would crash at start). MADEIRA_WINE_OPENGL_PATCH=0 builds without it." >&2
+        exit 1
+    fi
+    grep -q 'ios_wow_host_ptr( teb32 )' "$WINE_SRC/dlls/opengl32/unix_private.h" || {
+        echo "ERROR: [gl-wow64-patch] dlls/opengl32/unix_private.h still converts the 32-bit TEB with ULongToPtr" >&2
+        exit 1
+    }
+else
+    echo "  [gl-wow64-patch] MADEIRA_WINE_OPENGL_PATCH=0: opengl32 built from the wine tree as it is"
+fi
 compile_unixlib "$WINE_SRC/dlls/opengl32/unix_wgl.c" "opengl32_wgl" "opengl32" \
     -I"$WINE_SRC/dlls/opengl32"
 compile_unixlib "$WINE_SRC/dlls/opengl32/unix_thunks.c" "opengl32_thunks" "opengl32" \
@@ -200,6 +232,37 @@ compile_one "$BUILD_DIR/nsi_ip_ios.c" "nsi_ip"
 # /usr/lib/libresolv.9.dylib through dlopen, so nothing is added to the app's link.
 compile_unixlib "$BUILD_DIR/dnsapi_unixlib_ios.c" "dnsapi_unixlib" "dnsapi" \
     -I"$WINE_SRC/dlls/dnsapi"
+# metalcl-ios: MetalCL's Wine unix side (OpenCL 3.1 on Metal, by BOR1NG / Avery
+# Felts, github.com/metalsharp/MetalCL 1.4.0, LGPL-3.0-or-later; sources kept
+# unchanged in build/metalcl-ios/src). Its cl* calls go through stubs
+# (metalcl_ios_tramp.S, written by build/metalcl-ios/gen-tramp.py) that
+# metalcl_ios_bind.c fills from gl/libMetalCL.dylib on metalcl.dll's first
+# call, so the app neither links nor loads MetalCL unless a game's config has
+# opencl = metalcl. unix.gen.c's table calls madeira_mcl_unix_init (the bind)
+# before MetalCL's own init. x64 programs only (virtual_ios.c binds no wow64
+# table: MetalCL's 32-bit route assumes guest pointers are host pointers).
+MCL="$REPO_ROOT/build/metalcl-ios"
+MCL_FLAGS=(-I"$MCL/src/include" -I"$MCL/src/gen" -I"$MCL/src/wine/unix" -I"$MCL/src/wine"
+    -D_WIN64 -Wno-deprecated-declarations)
+if [ -d "$MCL/src" ]; then
+compile_unixlib "$MCL/src/wine/unix/metalcl.c" "metalcl_unix" "metalcl" "${MCL_FLAGS[@]}"
+compile_unixlib "$MCL/src/gen/unix.gen.c" "metalcl_unix_gen" "metalcl" "${MCL_FLAGS[@]}" \
+    -Dmcl_unix_init=madeira_mcl_unix_init
+compile_one "$BUILD_DIR/metalcl_ios_bind.c" "metalcl_ios_bind"
+echo -n "  metalcl_ios_tramp... "
+python3 -I "$MCL/gen-tramp.py" "$MCL/syms.txt" "$MCL/src/include/CL" "$OBJ_DIR/metalcl_ios_tramp.S" >/dev/null
+if xcrun -sdk iphoneos clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=17.0 \
+    -c "$OBJ_DIR/metalcl_ios_tramp.S" -o "$OBJ_DIR/metalcl_ios_tramp.o" 2>"$OBJ_DIR/metalcl_ios_tramp.err"; then
+    echo "OK"; SUCCEEDED=$((SUCCEEDED + 1))
+else
+    echo "FAILED"; FAILED=$((FAILED + 1)); FAILED_FILES="$FAILED_FILES metalcl_ios_tramp"
+fi
+else
+    # 224: MetalCL's sources (build/metalcl-ios) are not in this tree yet: build the inert stub (MetalCL stays off,
+    # madeira_metalcl_enabled() is 0) so virtual_ios.c's reference to metalcl_unix_call_funcs still links.
+    compile_one "$BUILD_DIR/metalcl_ios_stub.c" "metalcl_ios_bind"
+    for n in metalcl_unix metalcl_unix_gen metalcl_ios_tramp; do compile_one "$BUILD_DIR/metalcl_ios_empty.c" "$n"; done
+fi
 # MADEIRA 2026-09-19: winegstreamer's unix side is GStreamer, which does not
 # exist on iOS -- so the Windows WMA decoder MFT (CLSID_CWMADecMediaObject ->
 # wmadmod.dll -> CLSID_wg_wma_decoder in winegstreamer.dll) was absent and
@@ -250,9 +313,6 @@ for src in $WINE_SRC/dlls/ntdll/unix/*.c; do
         env)
             compile_one "$BUILD_DIR/env_ios.c" "env"
             ;;
-        cdrom)
-            compile_one "$BUILD_DIR/cdrom_stub.c" "cdrom"
-            ;;
         virtual)
             compile_one "$BUILD_DIR/virtual_ios.c" "virtual"
             ;;
@@ -290,6 +350,12 @@ echo "Results: $SUCCEEDED succeeded, $FAILED failed"
 if [ -n "$FAILED_FILES" ]; then
     echo "Failed:$FAILED_FILES"
 fi
+# ml-er1: a failed file must stop the build, not ship without its object.
+if [ $FAILED -gt 0 ]; then
+    echo ""
+    echo "(not linking — errors in $OBJ_DIR/<name>.err)"
+    exit 1
+fi
 
 echo ""
 echo "=== Building libntdll_unix.a ==="
@@ -297,11 +363,12 @@ ar rcs "$OBJ_DIR/libntdll_unix.a" \
     "$OBJ_DIR/audio_null_ios.o" "$OBJ_DIR/madsync.o" "$OBJ_DIR/nsi_unixlib_ios.o" \
     "$OBJ_DIR/nsi_network_ios.o" "$OBJ_DIR/nsi_ndis.o" "$OBJ_DIR/nsi_ip.o" \
     "$OBJ_DIR/gnutls_symtab_ios.o" "$OBJ_DIR/ws2_32_unixlib.o" \
-    "$OBJ_DIR/bcrypt_unixlib.o" "$OBJ_DIR/secur32_unixlib.o" "$OBJ_DIR/crypt32_unixlib.o" \
+    "$OBJ_DIR/secur32_unixlib.o" "$OBJ_DIR/crypt32_unixlib.o" \
     "$OBJ_DIR/dwrite_unixlib.o" "$OBJ_DIR/dnsapi_unixlib.o" "$OBJ_DIR/opengl32_wgl.o" "$OBJ_DIR/opengl32_thunks.o" \
     "$OBJ_DIR/winevulkan_vulkan.o" "$OBJ_DIR/winevulkan_thunks.o" \
     "$OBJ_DIR/winegstreamer_unixlib.o" "$OBJ_DIR/wg_parser_apple_ios.o" \
-    "$OBJ_DIR/cdrom.o" "$OBJ_DIR/debug.o" "$OBJ_DIR/env.o" "$OBJ_DIR/file.o" \
+    "$OBJ_DIR/metalcl_unix.o" "$OBJ_DIR/metalcl_unix_gen.o" "$OBJ_DIR/metalcl_ios_bind.o" "$OBJ_DIR/metalcl_ios_tramp.o" \
+    "$OBJ_DIR/alpc.o" "$OBJ_DIR/debug.o" "$OBJ_DIR/env.o" "$OBJ_DIR/file.o" \
     "$OBJ_DIR/loader.o" "$OBJ_DIR/loadorder.o" "$OBJ_DIR/process.o" "$OBJ_DIR/registry.o" \
     "$OBJ_DIR/security.o" "$OBJ_DIR/serial.o" "$OBJ_DIR/server.o" \
     "$OBJ_DIR/signal_arm.o" "$OBJ_DIR/signal_arm64.o" "$OBJ_DIR/signal_i386.o" "$OBJ_DIR/signal_x86_64.o" \

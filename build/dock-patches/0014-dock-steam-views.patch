@@ -1,0 +1,183 @@
+diff --git a/src/launch.c b/src/launch.c
+index f8176ab..04fd0d0 100644
+--- a/src/launch.c
++++ b/src/launch.c
+@@ -162,6 +162,113 @@ static uint32_t dock_sleep_ms(const struct sh_observer *o, uint64_t since)
+     return ms && o->now_ms() - since < 20000 ? ms : 50;
+ }
+ 
++/* dock-steam-views (ported from BCD 0.1.1023 tools/patch-dock-steam-views.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in).
++ * Valve's steam_api64.dll reads HKCU Software\Valve\Steam\ActiveProcess with KEY_WOW64_32KEY and a 32-bit game with its default view; with a
++ * Software\Wow6432Node key in HKCU both reach a tree this host never wrote. Without the node the 32-bit view is the plain key: the writes below
++ * repeat what is there. On only with MADEIRA_DOCK_STEAM_VIEWS=1; the probe lines also with MADEIRA_DOCK_READBACK=1. */
++struct view_dword { DWORD previous; bool existed, changed; };
++struct view_mirror { HKEY active32; bool recorded; struct view_dword pid, user; };
++static bool view_read_dword(HKEY key, const wchar_t *name, DWORD *out)
++{
++    DWORD type = 0, size = sizeof(DWORD);
++    return RegQueryValueExW(key, name, NULL, &type, (BYTE *)out, &size) == ERROR_SUCCESS && type == REG_DWORD && size == sizeof(DWORD);
++}
++static bool view_write_dword(HKEY key, const wchar_t *name, DWORD value)
++{
++    return RegSetValueExW(key, name, 0, REG_DWORD, (const BYTE *)&value, sizeof(DWORD)) == ERROR_SUCCESS;
++}
++/* a static string is copied only when the other view lacks it or names something that is not on the drive */
++static bool view_copy_sz(HKEY from, HKEY to, const wchar_t *name)
++{
++    wchar_t src[520], dst[520];
++    DWORD src_type = 0, src_size = sizeof(src) - 2, dst_type = 0, dst_size = sizeof(dst) - 2;
++    memset(src, 0, sizeof(src));
++    memset(dst, 0, sizeof(dst));
++    if (RegQueryValueExW(from, name, NULL, &src_type, (BYTE *)src, &src_size) != ERROR_SUCCESS || src_type != REG_SZ || !src[0]) return false;
++    if (RegQueryValueExW(to, name, NULL, &dst_type, (BYTE *)dst, &dst_size) == ERROR_SUCCESS && dst_type == REG_SZ &&
++        (!wcscmp(src, dst) || GetFileAttributesW(dst) != INVALID_FILE_ATTRIBUTES)) return false;
++    return RegSetValueExW(to, name, 0, REG_SZ, (const BYTE *)src, (DWORD)((wcslen(src) + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
++}
++/* Returns the launch-view-mirror mask, or -1 when the 32-bit view's ActiveProcess key does not open (GetLastError is not meaningful: see the event). */
++static int32_t view_mirror_publish(struct view_mirror *m, HKEY active64, DWORD pid, DWORD user, LSTATUS *error)
++{
++    int32_t bits = 0;
++    DWORD now = 0;
++    if (!m->active32) {
++        *error = RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam\\ActiveProcess", 0, NULL, 0,
++                                 KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_32KEY, NULL, &m->active32, NULL);
++        if (*error != ERROR_SUCCESS) { m->active32 = NULL; return -1; }
++    }
++    bits |= 1;
++    if (!view_read_dword(m->active32, L"pid", &now) || now != pid) bits |= 2;
++    if (!m->recorded) {
++        m->recorded = true;
++        m->pid.existed = view_read_dword(m->active32, L"pid", &m->pid.previous);
++        m->user.existed = view_read_dword(m->active32, L"ActiveUser", &m->user.previous);
++    }
++    if (view_write_dword(m->active32, L"pid", pid)) { m->pid.changed = true; bits |= 4; }
++    if (view_write_dword(m->active32, L"ActiveUser", user)) { m->user.changed = true; bits |= 8; }
++    {   /* the static strings: only where missing or dead (the same key: nothing to do) */
++        HKEY steam64 = NULL, steam32 = NULL;
++        view_copy_sz(active64, m->active32, L"SteamClientDll");
++        view_copy_sz(active64, m->active32, L"SteamClientDll64");
++        if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", 0, KEY_QUERY_VALUE, &steam64) == ERROR_SUCCESS &&
++            RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_32KEY,
++                            NULL, &steam32, NULL) == ERROR_SUCCESS) {
++            view_copy_sz(steam64, steam32, L"SteamPath");
++            view_copy_sz(steam64, steam32, L"SteamExe");
++            bits |= 16;
++        }
++        if (steam64) RegCloseKey(steam64);
++        if (steam32) RegCloseKey(steam32);
++    }
++    return bits;
++}
++/* only the two dynamic values go back; the static strings stay like the seeded ones. Runs before the 64-bit restore: with no Wow6432Node the two keys are one. */
++static void view_mirror_restore(struct view_mirror *m)
++{
++    if (!m->active32) return;
++    if (m->pid.changed) {
++        if (m->pid.existed) view_write_dword(m->active32, L"pid", m->pid.previous); else RegDeleteValueW(m->active32, L"pid");
++    }
++    if (m->user.changed) {
++        if (m->user.existed) view_write_dword(m->active32, L"ActiveUser", m->user.previous); else RegDeleteValueW(m->active32, L"ActiveUser");
++    }
++    RegCloseKey(m->active32);
++    m->active32 = NULL;
++}
++static bool view_mirror_wanted(void)
++{
++    wchar_t text[4] = {0};
++    return GetEnvironmentVariableW(L"MADEIRA_DOCK_STEAM_VIEWS", text, 4) == 1 && text[0] == L'1';
++}
++/* The calls of steam_api64.dll (SteamAPI_GetSteamInstallPath's key read and SteamAPI_IsSteamRunning): bit 1 RegOpenKeyExW(HKCU, ActiveProcess, 0, 0x20219) ok,
++ * 2 SteamClientDll64 read (REG_SZ, not empty), 4 pid read, 8 pid is host_pid, 16 OpenProcess(0x400, pid) ok, 32 the process is still active. 63: the game finds Steam. */
++static int32_t dock_steamapi_probe(DWORD host_pid)
++{
++    int32_t bits = 0;
++    HKEY key = NULL;
++    DWORD type = 0, size = sizeof(DWORD), pid = 0, dll_size = 1038;
++    wchar_t dll[520];
++    memset(dll, 0, sizeof(dll));
++    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam\\ActiveProcess", 0, 0x20219, &key) != ERROR_SUCCESS) return bits;
++    bits |= 1;
++    if (RegQueryValueExW(key, L"SteamClientDll64", NULL, &type, (BYTE *)dll, &dll_size) == ERROR_SUCCESS && type == REG_SZ && dll[0]) bits |= 2;
++    if (RegQueryValueExW(key, L"pid", NULL, &type, (BYTE *)&pid, &size) == ERROR_SUCCESS) {
++        bits |= 4;
++        if (pid == host_pid) bits |= 8;
++    }
++    RegCloseKey(key);
++    HANDLE process = OpenProcess(0x400, FALSE, pid);
++    if (process) {
++        DWORD code = 0;
++        bits |= 16;
++        if (GetExitCodeProcess(process, &code) && code == 259) bits |= 32;
++        CloseHandle(process);
++    }
++    return bits;
++}
++
+ static volatile LONG interrupted;
+ static BOOL WINAPI on_control(DWORD control)
+ {
+@@ -658,6 +765,11 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+     uint64_t dock_last_turn = 0, dock_max_gap = 0, dock_last_readback = 0, dock_running_at = 0;
+     int32_t dock_readbacks = 0, dock_reasserted = 0;
+     bool dock_running_readback = false, dock_reassert_on = dock_reassert_wanted(), dock_readback_on = dock_readback_wanted();
++    /* dock-steam-views state; declared here so every `goto done` finds it set. */
++    struct view_mirror dock_view = {0};
++    int32_t dock_view_bits = INT32_MIN, dock_probe_last = INT32_MIN, dock_view_turns = 0;
++    bool dock_views_on = view_mirror_wanted(), dock_probe_on = dock_views_on || dock_readback_on, dock_view_running = false;
++    uint64_t dock_view_last = 0;
+     struct sh_friends friends;
+     bool friends_started = false;
+     /* ml1990: the public app sets MADEIRA_STEAM_HOST_CEG=1 only for an app
+@@ -713,6 +825,17 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+     }
+     o->event("launch-client-discovery-published", 1);
+     if (dock_readback_on) o->event("launch-discovery-readback", dock_readback(values));
++    if (dock_probe_on) {   /* dock-steam-views: what the game would see before the mirror, the mirror, and what it sees after it */
++        LSTATUS view_error = ERROR_SUCCESS;
++        o->event("launch-host-pid", (int32_t)GetCurrentProcessId());
++        o->event("launch-steamapi-probe-pre", dock_steamapi_probe(GetCurrentProcessId()));
++        if (dock_views_on) {
++            dock_view_bits = view_mirror_publish(&dock_view, active, GetCurrentProcessId(), (DWORD)steamid, &view_error);
++            o->event(dock_view_bits < 0 ? "launch-view-error" : "launch-view-mirror", dock_view_bits < 0 ? (int32_t)view_error : dock_view_bits);
++        }
++        dock_probe_last = dock_steamapi_probe(GetCurrentProcessId());
++        o->event("launch-steamapi-probe", dock_probe_last);
++    }
+     SetConsoleCtrlHandler(on_control, TRUE);
+     uint64_t gameid = appid;
+     uint64_t call = ((launch_fn)(*(void ***)manager)[2])(manager, &gameid, launch_option, 0, user_arguments);
+@@ -783,6 +906,26 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+                 o->event("launch-loop-gap-ms", (int32_t)(dock_max_gap > 600000 ? 600000 : dock_max_gap));
+                 dock_max_gap = 0;
+             }
++            if (dock_probe_on && !seen_running && dock_view_turns < 40 && now - dock_view_last >= 1000) {
++                /* dock-steam-views: a node that appears while the game starts is covered; an event only when a mask changes */
++                LSTATUS view_error = ERROR_SUCCESS;
++                int32_t view_bits = dock_views_on ? view_mirror_publish(&dock_view, active, GetCurrentProcessId(), (DWORD)steamid, &view_error) : dock_view_bits;
++                int32_t probe_bits = dock_steamapi_probe(GetCurrentProcessId());
++                dock_view_last = now;
++                ++dock_view_turns;
++                if (view_bits != dock_view_bits) {
++                    dock_view_bits = view_bits;
++                    o->event(view_bits < 0 ? "launch-view-error" : "launch-view-mirror", view_bits < 0 ? (int32_t)view_error : view_bits);
++                }
++                if (probe_bits != dock_probe_last) {
++                    dock_probe_last = probe_bits;
++                    o->event("launch-steamapi-probe-t", probe_bits);
++                }
++            }
++            if (dock_probe_on && dock_running_at && !dock_view_running && now - dock_running_at >= 5000) {
++                dock_view_running = true;
++                o->event("launch-steamapi-probe-running", dock_steamapi_probe(GetCurrentProcessId()));
++            }
+             if (dock_readback_on && dock_running_at && !dock_running_readback && now - dock_running_at >= 5000) {
+                 dock_running_readback = true;
+                 o->event("launch-discovery-readback-running", dock_readback(values));
+@@ -913,6 +1056,7 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+     }
+ done:
+     if (friends_started) sh_friends_end(&friends);
++    view_mirror_restore(&dock_view);   /* dock-steam-views: before the 64-bit restore below (the same key without Wow6432Node) */
+     SetConsoleCtrlHandler(on_control, FALSE);
+     bool restored = true;
+     /* Another Steam process may have claimed registration while this host was

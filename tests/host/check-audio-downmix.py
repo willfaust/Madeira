@@ -22,6 +22,14 @@ fmt = cut("struct WAVEFORMATEX_stub {", "struct create_stream_params {")
 stream = cut("struct ios_stream {", "/* ml739: one stream object per client")
 downmix = cut("#define IOS_SPK_FRONT_LEFT", "/* ------------------- Tier-2: RemoteIO real output")
 mix = cut("static void ios_mix_stream(", "/* Core Audio real-time thread. See ios_mix_stream")
+# bcd-audio-clock-guard-1 (Upstream Madeira #655 via BCD): the mixer now reads the clock guard helpers and its switch.
+# HARNESS_CLOCK_GUARD=1 in the environment runs the same checks with the guard on.
+clock_guard = (root / "build/ntdll-unix/audio_clock_guard.h").read_text() + r"""
+static int g_harness_clock_guard;
+__attribute__((constructor)) static void harness_clock_guard_init(void)
+{ const char *e = getenv("HARNESS_CLOCK_GUARD"); g_harness_clock_guard = e && e[0] == '1'; }
+static inline int ios_audio_clock_guard_on(void) { return g_harness_clock_guard; }
+"""
 
 harness = r"""
 #include <stdio.h>
@@ -32,7 +40,8 @@ harness = r"""
 #include <math.h>
 typedef unsigned char BYTE; typedef uint16_t WORD; typedef uint32_t UINT32, DWORD, UInt32;
 typedef void *HANDLE;
-""" + fmt + stream + downmix + mix + r"""
+static int g_pp_audio_nan_on = 1;   /* pp-audio-nan: the mixer's NaN guard, on as in production */
+""" + clock_guard + fmt + stream + downmix + mix + r"""
 static int fails;
 #define NEAR(a, b) (fabsf((a) - (b)) < 1e-4f)
 static void expect(const char *what, float got, float want)

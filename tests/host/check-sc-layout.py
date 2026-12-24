@@ -95,7 +95,7 @@ assert 'if (cand + alloc_size <= pool_limit\n            && IOS_POOL_IN_REACH(ca
 
 nt = native[native.index('NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process'):]
 nt = nt[:nt.index('NTSTATUS WINAPI NtAllocateVirtualMemoryEx(')]
-assert 'if (is_jumbo && ios_sc_grant_dead_n && ios_sc_cef_enabled() && ios_sc_current_is_helper())' in nt
+assert 'if (is_jumbo && ios_sc_grant_dead_n && ios_sc_cef_enabled() && ios_sc_current_is_cef_host())' in nt
 assert nt.index('ios_sc_reap_dead();') < nt.index('ios_sc2_route(')
 assert 'if (sc2 && ios_sc2_route( hint, *size_ptr, type, protect, &pick, &sz, &st2 ))' in nt
 assert nt.index('goto sc_decided;') < nt.index('sc_decided:') < nt.index('[jumbo] hinted reserve %p')
@@ -108,7 +108,7 @@ ex = native[native.index('NTSTATUS WINAPI NtAllocateVirtualMemoryEx('):]
 ex = ex[:ex.index('\n}\n')]
 exb = ex[ex.index('/* madeira-bcd: Social Club layout 2. SocialClubHelper.exe\'s V8 reserves'):]
 assert ex.index('if (process != NtCurrentProcess())') < ex.index('/* madeira-bcd: Social Club layout 2. SocialClubHelper.exe')
-assert 'int sc2 = is_jumbo && ios_sc_layout_mode == 2 && ios_sc_cef_enabled() && ios_sc_current_is_helper();' in exb
+assert 'int sc2 = is_jumbo && ios_sc_layout_mode == 2 && ios_sc_cef_enabled() && ios_sc_current_is_cef_host();' in exb
 assert 'if ((type & MEM_COMMIT) && *ret && ios_sc_layout_mode == 2 && (ULONG_PTR)*ret < ios_sc2_arena_lo)\n' \
        '                ios_sc2_note_commit( *ret, *size_ptr );' in exb
 order = [exb.index(x) for x in ('if (sc2 && ios_sc_grant_dead_n) ios_sc_reap_dead();',
@@ -122,7 +122,7 @@ assert order == sorted(order), 'Ex path: reap, cage, generic, grant note, census
 assert ex[:ex.index('\n#else\n    return allocate_virtual_memory(')].count('allocate_virtual_memory( ret, size_ptr,') == 1, \
     'one generic allocation in the iOS Ex path'
 note = function(native, 'static void ios_sc2_note_commit(')
-assert 'if (a < IOS_SC2_L_BASE || !ios_sc_grant_n || !ios_sc_current_is_helper()) return;' in note, \
+assert 'if (a < IOS_SC2_L_BASE || !ios_sc_grant_n || !ios_sc_current_is_cef_host()) return;' in note, \
     'only SocialClubHelper.exe commits are judged'
 assert 'if (ios_sc_grants[i].peb != peb || ios_sc_grants[i].dead) continue;' in note, 'only its own live grants'
 route = function(native, 'static int ios_sc2_route(')
@@ -131,7 +131,7 @@ assert 'ios_sc_grant_has( peb, IOS_SC2_E ),\n                              ios_s
        'ios_sc_grant_has( peb, IOS_SC_K_CAGE ) );' in route, 'Oilpan needs both PartitionAlloc blocks, not the cage'
 
 free = function(native, 'NTSTATUS WINAPI NtFreeVirtualMemory(')
-assert 'if (ios_sc_grant_release( base, &served, &sc_rehold ))' in free
+assert 'if (ios_sc_grant_release( base, &served, &sc_rehold, &real ))' in free
 assert free.index('ios_sc_grant_release(') < free.index('server_enter_uninterrupted_section( &virtual_mutex')
 assert free.index('server_leave_uninterrupted_section') < free.index('ios_sc_rehold( sc_rehold )')
 
@@ -145,7 +145,7 @@ assert 'ios_pool_freelist[ios_pool_free_count].off = off;' not in reclaim, 'ever
 init = function(native, 'void virtual_init(void)')
 assert init.index('ios_sc2_boot_holds();') < init.index('if (ios_sc_layout_mode == 2) ios_cage_base = IOS_SC2_CAGE_BASE;') \
     < init.index('anon_mmap_fixed( (void *)(uintptr_t)IOS_CAGE_BASE')
-floor = function(native, 'static inline ULONG_PTR ios_usable_va_floor_get(void)')
+floor = function(native, 'static inline ULONG_PTR ios_usable_va_floor_big(void)')   # ios26-small-map: the 512 GB floor moved here
 assert 'if (ios_sc_layout_mode == 2) return (ULONG_PTR)0x7100000000ULL;' in floor
 glued = function(native, 'static NTSTATUS ios_sc_glued_pools(')
 assert 'ios_sc_grant_add( IOS_SC_GLUED_BASE, IOS_SC_GLUED_BASE, lsz, IOS_SC_GLUED_SIZE, IOS_SC_K_V1, ios_jit_current_peb() );' in glued
@@ -162,7 +162,7 @@ assert swift_code.count('rwAliasHint()') == 5 and swift_code.count('!rwAliasKeep
     'hold before pool setup, then protect the ordinary, low and split RW aliases'
 assert '_ = rwAliasHint()' in swift_code
 assert 'MadeiraConfig.gameValue("env.MADEIRA_SC_PA_POOLS") ?? MadeiraConfig.get("env.MADEIRA_SC_PA_POOLS")' in swift
-assert 'guard v.hasPrefix("2") else { return 0x7000000000 }' in swift
+assert 'guard v.hasPrefix("2") else { return defaultRwAliasHint() }' in swift
 print('PASS: the app moves the RW alias and holds 0x7000000000 only for env.MADEIRA_SC_PA_POOLS = 2')
 
 harness = r'''

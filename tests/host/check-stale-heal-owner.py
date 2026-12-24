@@ -51,7 +51,10 @@ code = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <pthread.h>
 void *ios_jit_rx_base_global, *ios_jit_rw_base_global;
+/* ml-erE018: the escalation scan takes ios_pool_lock per copy */
+static pthread_mutex_t ios_pool_lock = PTHREAD_MUTEX_INITIALIZER;
 '''
 code += between(native, '#define IOS_JIT_MAX_MAPPINGS', '\n};')
 code += 'static struct ios_jit_mapping ios_jit_mappings[IOS_JIT_MAX_MAPPINGS];\n'

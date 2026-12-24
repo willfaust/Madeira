@@ -1,0 +1,147 @@
+diff --git a/src/launch.c b/src/launch.c
+index 6649716..f8176ab 100644
+--- a/src/launch.c
++++ b/src/launch.c
+@@ -102,6 +102,66 @@ static bool restore(struct saved_value *v)
+     return status == ERROR_SUCCESS;
+ }
+ 
++/* dock-steam-readback (ported from BCD 0.1.1023 tools/patch-dock-steam-readback.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: the report lines are opt-in).
++ * A trace, on only with MADEIRA_DOCK_READBACK=1. The three values publish() wrote, read back: bit 0 pid, bit 1 ActiveUser, bit 2 SteamPID equal to what was written, bit 3 a read failed. */
++static int32_t dock_readback(const struct saved_value *values)
++{
++    int32_t mask = 0;
++    for (int i = 0; i < 3; ++i) {
++        DWORD current = 0, size = sizeof(current), type = 0;
++        if (!values[i].key ||
++            RegQueryValueExW(values[i].key, values[i].name, NULL, &type, (BYTE *)&current, &size) != ERROR_SUCCESS ||
++            type != REG_DWORD)
++            mask |= 8;
++        else if (current == values[i].written) mask |= 1 << i;
++    }
++    return mask;
++}
++
++/* env.MADEIRA_DOCK_REASSERT = 1: a published value found changed is written again; returns the writes. */
++static int32_t dock_reassert(struct saved_value *values)
++{
++    int32_t writes = 0;
++    for (int i = 0; i < 3; ++i) {
++        DWORD current = 0, size = sizeof(current), type = 0;
++        if (!values[i].changed) continue;
++        if (RegQueryValueExW(values[i].key, values[i].name, NULL, &type, (BYTE *)&current, &size) == ERROR_SUCCESS &&
++            type == REG_DWORD && current == values[i].written) continue;
++        if (RegSetValueExW(values[i].key, values[i].name, 0, REG_DWORD, (const BYTE *)&values[i].written,
++                           sizeof(DWORD)) == ERROR_SUCCESS) ++writes;
++    }
++    return writes;
++}
++
++static bool dock_reassert_wanted(void)
++{
++    wchar_t text[4] = {0};
++    return GetEnvironmentVariableW(L"MADEIRA_DOCK_REASSERT", text, 4) == 1 && text[0] == L'1';
++}
++
++/* env.MADEIRA_DOCK_READBACK = 1: the readback and loop-gap report lines. Off: nothing is read or reported. */
++static bool dock_readback_wanted(void)
++{
++    wchar_t text[4] = {0};
++    return GetEnvironmentVariableW(L"MADEIRA_DOCK_READBACK", text, 4) == 1 && text[0] == L'1';
++}
++
++/* env.MADEIRA_DOCK_PUMP_MS = 1..50: the wait loop's sleep for 20 s after the launch request (else 50 ms, as always). */
++static uint32_t dock_sleep_ms(const struct sh_observer *o, uint64_t since)
++{
++    static int read;
++    static uint32_t ms;
++    if (!read) {
++        wchar_t text[8] = {0};
++        read = 1;
++        if (GetEnvironmentVariableW(L"MADEIRA_DOCK_PUMP_MS", text, 8) && text[0]) {
++            long v = wcstol(text, NULL, 10);
++            if (v >= 1 && v <= 50) ms = (uint32_t)v;
++        }
++    }
++    return ms && o->now_ms() - since < 20000 ? ms : 50;
++}
++
+ static volatile LONG interrupted;
+ static BOOL WINAPI on_control(DWORD control)
+ {
+@@ -594,6 +654,10 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+     HKEY active = NULL, machine = NULL;
+     int result = 42;
+     struct saved_value values[3] = {0};
++    /* dock-steam-readback state; declared here so every `goto done` finds it set. */
++    uint64_t dock_last_turn = 0, dock_max_gap = 0, dock_last_readback = 0, dock_running_at = 0;
++    int32_t dock_readbacks = 0, dock_reasserted = 0;
++    bool dock_running_readback = false, dock_reassert_on = dock_reassert_wanted(), dock_readback_on = dock_readback_wanted();
+     struct sh_friends friends;
+     bool friends_started = false;
+     /* ml1990: the public app sets MADEIRA_STEAM_HOST_CEG=1 only for an app
+@@ -648,10 +712,13 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+         goto done;
+     }
+     o->event("launch-client-discovery-published", 1);
++    if (dock_readback_on) o->event("launch-discovery-readback", dock_readback(values));
+     SetConsoleCtrlHandler(on_control, TRUE);
+     uint64_t gameid = appid;
+     uint64_t call = ((launch_fn)(*(void ***)manager)[2])(manager, &gameid, launch_option, 0, user_arguments);
+     o->event("launch-request-submitted", call != 0);
++    dock_last_readback = o->now_ms();
++    if (dock_readback_on) o->event("launch-discovery-readback", dock_readback(values));
+     if (!call) { result = 43; goto done; }
+     sh_friends_init(&friends, module, engine, user, pipe, steamid, appid, layout, o);
+     friends_started = true;
+@@ -704,6 +771,24 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+     bool held = false;
+     result = 44;
+     while (!InterlockedCompareExchange(&interrupted, 0, 0)) {
++        {   /* dock-steam-readback: the loop gap and the experiments */
++            uint64_t now = o->now_ms();
++            if (dock_last_turn && now - dock_last_turn > dock_max_gap) dock_max_gap = now - dock_last_turn;
++            dock_last_turn = now;
++            if (seen_running && !dock_running_at) dock_running_at = now;
++            if (dock_readback_on && !seen_running && dock_readbacks < 40 && now - dock_last_readback >= 1000) {
++                dock_last_readback = now;
++                ++dock_readbacks;
++                o->event("launch-discovery-readback", dock_readback(values));
++                o->event("launch-loop-gap-ms", (int32_t)(dock_max_gap > 600000 ? 600000 : dock_max_gap));
++                dock_max_gap = 0;
++            }
++            if (dock_readback_on && dock_running_at && !dock_running_readback && now - dock_running_at >= 5000) {
++                dock_running_readback = true;
++                o->event("launch-discovery-readback-running", dock_readback(values));
++            }
++            if (dock_reassert_on && !seen_running) dock_reasserted += dock_reassert(values);
++        }
+         for (unsigned batch = 0; batch < 64; ++batch) {
+             struct sh_callback cb = {0};
+             if (!api->get_callback(pipe, &cb)) break;
+@@ -816,7 +901,7 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+             if (!call) { result = 43; goto done; }
+             begin = o->now_ms();
+         }
+-        if (retry_at) { o->sleep_ms(50); continue; }
++        if (retry_at) { o->sleep_ms(dock_sleep_ms(o, begin)); continue; }
+         if (!seen_running && result_rejected && o->now_ms() - begin > 5000) {
+             if (config_began) o->event("launch-config-gave-up", (int32_t)retries);
+             if (session_began) o->event("launch-session-gave-up", (int32_t)retries);
+@@ -824,7 +909,7 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+             break;
+         }
+         if (!seen_running && o->now_ms() - begin > 90000) break;
+-        o->sleep_ms(50);
++        o->sleep_ms(dock_sleep_ms(o, begin));
+     }
+ done:
+     if (friends_started) sh_friends_end(&friends);
+@@ -840,6 +925,7 @@ done:
+     }
+     if (restored)
+         for (int i = 2; i >= 0; --i) if (!restore(&values[i])) restored = false;
++    if (dock_reassert_on) o->event("launch-discovery-reasserted", dock_reasserted);
+     o->event("launch-discovery-restored", restored);
+     if (machine) RegCloseKey(machine);
+     if (active) RegCloseKey(active);

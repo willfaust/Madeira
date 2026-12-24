@@ -416,6 +416,284 @@ enum SteamInstallRegistry {
     }
 }
 
+/// madeira-rockstar-pipe: the Rockstar Games Launcher's installer registers "Rockstar Service" and then waits for its
+/// start handshake; with Wine's default service-pipe wait it can stall (Sikarugir #258: ServicesPipeTimeout = 60000 let
+/// the service reach RUNNING). Off unless the game's own config (or madeira.cfg) sets env.MADEIRA_ROCKSTAR_PIPE_TIMEOUT
+/// to anything but 0. A value the prefix already has stays. Called from the Dock start and from a library launch.
+enum RockstarPipeTimeout {
+    /// `gameConfig` is the game's own config text (GameProfile.text): its lines are not in madeira.cfg at this point.
+    @MainActor static func write(prefix: URL, gameConfig: String, label: String) {
+        let own = GameProfile.parse(gameConfig)["env.MADEIRA_ROCKSTAR_PIPE_TIMEOUT"]
+        let on = own.map { $0.trimmingCharacters(in: .whitespaces) != "0" } ?? MadeiraConfig.flag("MADEIRA_ROCKSTAR_PIPE_TIMEOUT", fallback: false)
+        guard on, wine_process_is_running() == 0, wineserver_is_running() == 0 else { return }
+        let value = SteamInstallValue(hive: .machine, key: "System\\ControlSet001\\Control", name: "ServicesPipeTimeout",
+                                      data: .dword(60000), followsInstall: false)
+        do {
+            let written = try SteamInstallRegistry.write([value], prefix: prefix)
+            LogStore.shared.log("[rockstar-pipe] \(label) ServicesPipeTimeout=60000 written=\(written)")
+        } catch {
+            LogStore.shared.log("[rockstar-pipe] \(label) not written: \(error.localizedDescription)", level: .error)
+        }
+    }
+}
+
+/// madeira-ue-ini-seed: an Unreal game's [SystemSettings] lines, written into its Saved/Config/Windows/Engine.ini in
+/// the prefix before each start. Subnautica 2 (a UE 5.6 shipping build) reads cvars only from that file: -dpcvars and
+/// -ini: are ignored in shipping builds (0.2.180 game log: the -dpcvars text is on "Command Line:" but no "Set CVar"
+/// line follows), and the game deletes Engine.ini while it runs, so the file has to be put back every start.
+/// The game's own config sets it:  env.MADEIRA_UE_INI_SEED = <Project>: key=value,key=value
+/// Unreal 4 games keep their settings in Saved/Config/WindowsNoEditor:  <Project>/WindowsNoEditor: key=value
+/// Missing or empty = the built-in seed of that game (`builtIn`), for every other game off; 0 = off, nothing is written.
+/// Lines the file already has get the seed's value; others stay.
+/// Called from the Dock start and from a library launch, only while no session runs.
+enum UnrealIniSeed {
+    /// Games that need a seed without a line in their config ("steam:<id>" or the lowercase exe name). The game's own
+    /// config line wins, and env.MADEIRA_GAME_FIXES_AUTO = 0 turns all of them off.
+    ///
+    /// grip-material-quality (GRIP: Combat Racing, 0.2.225 log): the render thread ends in a stack overflow in the
+    /// moment the game applies its settings for the first time. The repeating call is Unreal's default material looking
+    /// for a stand-in for itself, because it has no shaders for the current material quality. A value from Engine.ini
+    /// outranks the one a quality preset sets, so the material quality never changes while the game runs. 1 = High, the
+    /// engine's own start value.
+    static let builtIn: [String: String] = {
+        let grip = "Grip/WindowsNoEditor: r.MaterialQualityLevel=1"
+        return ["steam:396900": grip, "grip.exe": grip, "grip-win64-shipping.exe": grip]
+    }()
+
+    /// The seed text for this start: the game's own line, else the built-in one.
+    static func seedText(own: String?, game: String, auto: Bool) -> String? {
+        if let own = own?.trimmingCharacters(in: .whitespaces), !own.isEmpty { return own }
+        return auto ? builtIn[game.lowercased()] : nil
+    }
+
+    /// (project, settings folder, [(key, value)]) or nil when off or malformed.
+    static func parse(_ raw: String?) -> (project: String, platform: String, pairs: [(String, String)])? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespaces), !raw.isEmpty, raw != "0",
+              let colon = raw.firstIndex(of: ":") else { return nil }
+        let target = raw[..<colon].split(separator: "/", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        let project = target[0], platform = target.count > 1 ? target[1] : "Windows"
+        guard target.count <= 2, platform == "Windows" || platform == "WindowsNoEditor" else { return nil }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-."))
+        guard !project.isEmpty, project != ".", project != "..", project.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+        var pairs: [(String, String)] = []
+        for item in raw[raw.index(after: colon)...].split(separator: ",") {
+            guard let eq = item.firstIndex(of: "=") else { continue }
+            let key = item[..<eq].trimmingCharacters(in: .whitespaces)
+            let value = item[item.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty, !key.contains("["), !key.contains("]"), !key.contains(";") else { continue }
+            pairs.append((key, value))
+        }
+        return pairs.isEmpty ? nil : (project, platform, pairs)
+    }
+
+    /// `game`: "steam:<id>" or the exe's file name, for the built-in seeds.
+    @MainActor static func write(prefix: URL, gameConfig: String, label: String, game: String = "") {
+        let own = GameProfile.parse(gameConfig)["env.MADEIRA_UE_INI_SEED"]
+        guard let seed = parse(seedText(own: own, game: game, auto: MadeiraConfig.flag("MADEIRA_GAME_FIXES_AUTO"))) else { return }
+        guard wine_process_is_running() == 0, wineserver_is_running() == 0 else {
+            LogStore.shared.log("[ue-ini-seed] \(label) project=\(seed.project) not written: a Wine session is running", level: .error); return
+        }
+        let fm = FileManager.default
+        let drive = prefix.appendingPathComponent("drive_c")
+        let users = GameConfigFolders.matches("users/*", drive: drive).filter {
+            let name = ($0 as NSString).lastPathComponent.lowercased()
+            return name != "public" && fm.fileExists(atPath: drive.appendingPathComponent($0).appendingPathComponent("AppData").path)
+        }
+        guard !users.isEmpty else {
+            LogStore.shared.log("[ue-ini-seed] \(label) project=\(seed.project) not written: no user folder in the prefix", level: .error); return
+        }
+        for user in users {
+            let folder = drive.appendingPathComponent(user).appendingPathComponent("AppData/Local/\(seed.project)/Saved/Config/\(seed.platform)", isDirectory: true)
+            let file = folder.appendingPathComponent("Engine.ini")
+            // What the game saved last time, in the log: "missing" = this start applies its first settings.
+            let saved = fm.contents(atPath: folder.appendingPathComponent("GameUserSettings.ini").path)
+            let quality = saved.flatMap { IniFileText(data: $0) }
+                .flatMap { IniDocument(text: $0.text).value(section: "ScalabilityGroups", key: "sg.EffectsQuality") }
+            LogStore.shared.log("[ue-ini-seed] \(label) \(user) GameUserSettings.ini \(saved.map { "\($0.count) bytes" } ?? "missing"), sg.EffectsQuality=\(quality ?? "-")")
+            do {
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                let old = fm.contents(atPath: file.path)
+                let read = old.flatMap { IniFileText(data: $0) }
+                if old != nil && read == nil {
+                    LogStore.shared.log("[ue-ini-seed] \(label) \(user) not written: the existing Engine.ini could not be read as text; left as it is", level: .error); continue
+                }
+                var doc = IniDocument(text: read?.text ?? "")
+                for (key, value) in seed.pairs where doc.value(section: "SystemSettings", key: key) != value {
+                    doc.add(section: "SystemSettings", key: key, value: value)
+                }
+                guard let data = (read ?? IniFileText(data: Data()))?.data(doc.text) else {
+                    LogStore.shared.log("[ue-ini-seed] \(label) \(user) not written: text did not encode", level: .error); continue
+                }
+                if data == old {
+                    LogStore.shared.log("[ue-ini-seed] \(label) \(user)/.../\(seed.project)/Saved/Config/\(seed.platform)/Engine.ini already has \(seed.pairs.count) settings")
+                    continue
+                }
+                try data.write(to: file, options: .atomic)
+                LogStore.shared.log("[ue-ini-seed] \(label) wrote \(seed.pairs.count) [SystemSettings] lines to \(user)/AppData/Local/\(seed.project)/Saved/Config/\(seed.platform)/Engine.ini (was \(old == nil ? "missing" : "present"))")
+            } catch {
+                LogStore.shared.log("[ue-ini-seed] \(label) \(user) not written: \(error.localizedDescription)", level: .error)
+            }
+        }
+    }
+}
+
+// MARK: - A game's registry seeds
+
+/// Registry values a game's own config asks for before its first start
+/// (`env.MADEIRA_REG_SEED` in the game's file), written into the Dock prefix like an
+/// install script's values: a value the prefix already has stays as it is, so the
+/// game's own later choice (or the player's) wins. Example, Shadow of the Tomb
+/// Raider starting on DirectX 11 (its launcher and Options > Display keep the choice
+/// in EnableDX12 under its Graphics key):
+///
+///     env.MADEIRA_REG_SEED = HKCU\Software\Eidos Montreal\Shadow of the Tomb Raider\Graphics\EnableDX12=dword:0
+///
+/// Entries are separated by ";": <HKCU|HKLM>\<key>\<value name>=dword:<hex>, at most 16.
+/// DWORD values only. `env.MADEIRA_REG_SEED_WRITE = 0` in madeira.cfg writes none.
+enum RegistrySeed {
+    static func values(_ text: String) -> [SteamInstallValue] {
+        var result: [SteamInstallValue] = []
+        for raw in text.split(separator: ";").prefix(16) {
+            let entry = raw.trimmingCharacters(in: .whitespaces)
+            guard let eq = entry.range(of: "=dword:", options: [.caseInsensitive, .backwards]),
+                  let number = UInt32(entry[eq.upperBound...].trimmingCharacters(in: .whitespaces), radix: 16) else { continue }
+            let path = entry[..<eq.lowerBound].trimmingCharacters(in: .whitespaces)
+            let hive: SteamInstallRun.Hive
+            let rest: Substring
+            if path.uppercased().hasPrefix("HKCU\\") { hive = .user; rest = path.dropFirst(5) }
+            else if path.uppercased().hasPrefix("HKLM\\") { hive = .machine; rest = path.dropFirst(5) }
+            else { continue }
+            guard let slash = rest.lastIndex(of: "\\") else { continue }
+            let key = String(rest[..<slash]), name = String(rest[rest.index(after: slash)...])
+            let parts = key.split(separator: "\\", omittingEmptySubsequences: false)
+            guard !key.isEmpty, !name.isEmpty, key.utf8.count < 512, name.utf8.count < 256,
+                  !parts.contains(where: { $0.isEmpty }), !entry.contains("\n"), !entry.contains("[") else { continue }
+            let value = SteamInstallValue(hive: hive, key: key, name: name, data: .dword(number), followsInstall: false)
+            if !result.contains(value) { result.append(value) }
+        }
+        return result
+    }
+
+    /// Writes the seeds of a game's config text into the prefix. Only while no session runs.
+    @MainActor static func apply(configText: String?, prefix: URL, app: Int) {
+        guard let text = configText, let list = MadeiraConfig.parse(text)["env.MADEIRA_REG_SEED"], !list.isEmpty else { return }
+        guard SteamSignIn.flag("MADEIRA_REG_SEED_WRITE", default: true) else {   // 0: a game's registry seeds are not written
+            LogStore.shared.log("[reg-seed] app=\(app) off (MADEIRA_REG_SEED_WRITE=0)"); return
+        }
+        let seeds = Self.values(list)
+        guard !seeds.isEmpty else {
+            LogStore.shared.log("[reg-seed] app=\(app) no usable entry in env.MADEIRA_REG_SEED", level: .error); return
+        }
+        do {
+            let written = try SteamInstallRegistry.write(seeds, prefix: prefix)
+            LogStore.shared.log("[reg-seed] app=\(app) values=\(seeds.count) written=\(written)"
+                                + " (a value already in the prefix stays)")
+        } catch {
+            LogStore.shared.log("[reg-seed] app=\(app) not written: \(error.localizedDescription)", level: .error)
+        }
+    }
+}
+
+// MARK: - A game's own .cfg values
+
+/// madeira-game-cfg-seed: values in a Steam game's own .cfg file, set in its install folder before each start. SpaceEngine
+/// sizes its texture memory from config/main-user.cfg (config/main-def.cfg before that file exists), and what it takes by
+/// default does not fit a 6 GB iPad. The game's own config sets it, files in order, the first one that exists is used:
+///
+///     env.MADEIRA_GAME_CFG_SEED = config/main-user.cfg|config/main-def.cfg: VideoMemorySize=1024,RAMSizeMax=2048
+///
+/// Only a value the file already has is changed; its comments, order and line ends stay, and a name it lacks is logged,
+/// never added. The first change keeps the old values in <file>.madeira-seed; 0 puts them back. Missing or empty = nothing
+/// is touched. Called from the Dock start, only while no session runs.
+enum GameCfgSeed {
+    /// (files, [(key, value)]) or nil when off or malformed. Files are paths inside the game's folder.
+    static func parse(_ raw: String?) -> (files: [String], pairs: [(String, String)])? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespaces), let colon = raw.firstIndex(of: ":") else { return nil }
+        let files = raw[..<colon].split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard files.count <= 4, files.allSatisfy(validFile) else { return nil }
+        var pairs: [(String, String)] = []
+        let name = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_."))
+        let plain = name.union(CharacterSet(charactersIn: "-"))
+        for item in raw[raw.index(after: colon)...].split(separator: ",").prefix(32) {
+            guard let eq = item.firstIndex(of: "=") else { return nil }
+            let key = item[..<eq].trimmingCharacters(in: .whitespaces)
+            let value = item[item.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty, !value.isEmpty, key.unicodeScalars.allSatisfy({ name.contains($0) }),
+                  value.unicodeScalars.allSatisfy({ plain.contains($0) }) else { return nil }
+            pairs.append((key, value))
+        }
+        return pairs.isEmpty ? nil : (files, pairs)
+    }
+
+    private static func validFile(_ path: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        return path.lowercased().hasSuffix(".cfg") && !path.contains("\\")
+            && parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+
+    /// The document with `pairs` set where the key exists: the values it had, and the names it lacks.
+    static func set(_ pairs: [(String, String)], in doc: inout IniDocument) -> (old: [(String, String)], missing: [String]) {
+        var old: [(String, String)] = [], missing: [String] = []
+        for (key, value) in pairs {
+            guard let hit = doc.settings.first(where: { $0.key.caseInsensitiveCompare(key) == .orderedSame }) else { missing.append(key); continue }
+            guard hit.value != value else { continue }
+            old.append((hit.key, hit.value))
+            doc.set(line: hit.line, to: value)
+        }
+        return (old, missing)
+    }
+
+    /// `folder`: the game's install folder. `gameConfig`: the game's own config text (GameProfile.text).
+    @MainActor static func write(folder: URL, gameConfig: String, label: String) {
+        guard let raw = GameProfile.parse(gameConfig)["env.MADEIRA_GAME_CFG_SEED"]?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return }
+        func log(_ text: String, error: Bool = false) { LogStore.shared.log("[game-cfg-seed] \(label) \(text)", level: error ? .error : .info) }
+        guard wine_process_is_running() == 0, wineserver_is_running() == 0 else { log("not written: a Wine session is running", error: true); return }
+        if raw == "0" { restore(folder: folder, log: { log($0) }); return }
+        guard let seed = parse(raw) else { log("not written: the line could not be read", error: true); return }
+        let fm = FileManager.default
+        guard let name = seed.files.first(where: { fm.fileExists(atPath: folder.appendingPathComponent($0).path) }) else {
+            log("not written: none of \(seed.files.joined(separator: ", ")) exists", error: true); return
+        }
+        let file = folder.appendingPathComponent(name)
+        guard let data = fm.contents(atPath: file.path), let text = IniFileText(data: data) else {
+            log("\(name) not written: it could not be read as text", error: true); return
+        }
+        var doc = IniDocument(text: text.text, cfgLines: true)
+        let (old, missing) = set(seed.pairs, in: &doc)
+        let now = seed.pairs.compactMap { pair in doc.value(section: "", key: pair.0).map { "\(pair.0)=\($0)" } }.joined(separator: " ")
+        let lacks = missing.isEmpty ? "" : " | not in the file: " + missing.joined(separator: " ")
+        guard !old.isEmpty else { log("\(name) already set: \(now)\(lacks)"); return }
+        guard let out = text.data(doc.text) else { log("\(name) not written: text did not encode", error: true); return }
+        do {
+            // The values from before the first change stay in the side file, whatever a later line asks for.
+            let side = file.appendingPathExtension("madeira-seed")
+            var kept = IniDocument(text: (try? String(contentsOf: side, encoding: .utf8)) ?? "")
+            for (key, value) in old where kept.value(section: "", key: key) == nil { kept.add(section: "", key: key, value: value) }
+            try Data(kept.text.utf8).write(to: side, options: .atomic)
+            try out.write(to: file, options: .atomic)
+            log("\(name) set: \(now) | was: \(old.map { "\($0.0)=\($0.1)" }.joined(separator: " "))\(lacks)")
+        } catch { log("\(name) not written: \(error.localizedDescription)", error: true) }
+    }
+
+    /// Puts back the values every <file>.madeira-seed in the folder's config files kept, then removes it.
+    @MainActor private static func restore(folder: URL, log: @MainActor (String) -> Void) {
+        let fm = FileManager.default
+        for dir in [folder] + ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []) {
+            for side in ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []) where side.pathExtension == "madeira-seed" {
+                let file = side.deletingPathExtension()
+                guard let kept = try? String(contentsOf: side, encoding: .utf8), let data = fm.contents(atPath: file.path),
+                      let text = IniFileText(data: data) else { continue }
+                var doc = IniDocument(text: text.text, cfgLines: true)
+                let values = IniDocument(text: kept).settings.map { ($0.key, $0.value) }
+                _ = set(values, in: &doc)
+                guard let out = text.data(doc.text), (try? out.write(to: file, options: .atomic)) != nil else { continue }
+                try? fm.removeItem(at: side)
+                log("off: \(file.lastPathComponent) has its own values back: \(values.map { "\($0.0)=\($0.1)" }.joined(separator: " "))")
+            }
+        }
+    }
+}
+
 // MARK: - Planning, the batch and its results
 
 /// What a Dock start does with one install-script program.
@@ -424,6 +702,7 @@ enum DockInstallStatus: String, Sendable {
     case missing       // the program is not on disk
     case unsupported   // this build cannot run it (see DockInstallers.runnable)
     case pending       // runs in the session before the host
+    case provided      // what it installs is already in the prefix (a shared launcher): recorded done, not run
     case limit         // over the per-start limit; runs at a later start
 }
 
@@ -513,11 +792,13 @@ enum DockInstallScripts {
     /// at most `limit` programs run per start.
     static func plan(_ found: [SteamInstallProcess], limit: Int = 8,
                      done: (SteamInstallRun) -> Bool, exists: (String) -> Bool,
-                     runnable: (SteamInstallProcess) -> String? = { _ in nil }) -> [DockInstallPlanItem] {
+                     runnable: (SteamInstallProcess) -> String? = { _ in nil },
+                     provided: (SteamInstallProcess) -> Bool = { _ in false }) -> [DockInstallPlanItem] {
         var result: [DockInstallPlanItem] = []
         var queued = 0
         for process in found {
             if done(process.run) { result.append(DockInstallPlanItem(process: process, status: .done)); continue }
+            if provided(process) { result.append(DockInstallPlanItem(process: process, status: .provided)); continue }
             if !exists(process.executable) { result.append(DockInstallPlanItem(process: process, status: .missing)); continue }
             if let reason = runnable(process) {
                 result.append(DockInstallPlanItem(process: process, status: .unsupported, reason: reason)); continue
@@ -528,8 +809,14 @@ enum DockInstallScripts {
         return result
     }
 
-    /// The Dock sheet's line about the plan, or nil when every program is already done.
-    static func note(_ items: [DockInstallPlanItem]) -> String? {
+    /// Why a program was left out because Wine has its own of what it installs (DockInstallers.runnable). Nothing
+    /// is wrong and nothing is asked of the player, so the screens leave these out; the log still lists them.
+    static let wineProvides: Set<String> = ["Wine's own .NET is used", "Wine's own DirectX is used"]
+
+    /// The Dock sheet's line about the plan, or nil when every program is already done or left out because
+    /// Wine provides it (`wineProvides`).
+    static func note(_ all: [DockInstallPlanItem]) -> String? {
+        let items = all.filter { !($0.status == .unsupported && $0.reason.map(wineProvides.contains) == true) }
         func names(_ status: DockInstallStatus) -> String {
             var seen: [String] = []
             for item in items where item.status == status {
@@ -543,6 +830,7 @@ enum DockInstallScripts {
         var parts: [String] = []
         if !names(.pending).isEmpty { parts.append("Runs first: " + names(.pending)) }
         if !names(.done).isEmpty { parts.append("Already done: " + names(.done)) }
+        if !names(.provided).isEmpty { parts.append("Provided by the installed launcher, not run: " + names(.provided)) }
         if !names(.missing).isEmpty { parts.append("Installer file missing: " + names(.missing)) }
         if !names(.unsupported).isEmpty { parts.append("Cannot run in this build: " + names(.unsupported)) }
         if !names(.limit).isEmpty { parts.append("Next start: " + names(.limit)) }
@@ -713,8 +1001,15 @@ struct DockInstallLedger: Codable, Equatable, Sendable {
 /// - `MADEIRA_DOCK_INSTALL_SERVER_SYNC`: a start that runs installers turns madsync off for
 ///   its session (off: madsync stays and the service-manager step is left out).
 /// - `MADEIRA_DOTNET_FUSION`: place Wine's fusion.dll in the .NET 2.0 folder when missing.
+/// - `MADEIRA_INSTALL_SKIP_DIRECTX`: Microsoft's DirectX redistributable (DXSETUP.exe) is left out
+///   (Wine's own d3dx9/d3dx10/d3dx11, D3DCompiler, XAudio and XInput answer; off: it runs).
 /// - `MADEIRA_INSTALL_SKIP_DOTNET`: .NET Framework 2.0-4.x setups are left out (Wine's own
 ///   .NET answers for them; off: they run like any other program).
+/// - `MADEIRA_INSTALL_SKIP_LAUNCHER`: a shared launcher's installer (sharedLauncherInstallers)
+///   is recorded done instead of run when the launcher is already in the prefix (off: it runs
+///   for every game that lists it).
+/// - `MADEIRA_INSTALL_LAUNCHER_REGISTRY`: a shared launcher in the prefix gets the values its
+///   games find it by (SharedLauncher.values) where the prefix has none (off: none are written).
 /// - `MADEIRA_DOCK_INSTALL_SEPARATE` (madeira-bcd): a start that runs installers runs only
 ///   them; the game starts after Madeira is restarted (off: the host follows in the same session).
 /// - `MADEIRA_DOCK_RESET_CLEAN` (madeira-bcd): Reset also moves what the installers put into
@@ -741,6 +1036,8 @@ enum DockInstallers {
     /// What the starting screen says once the installs ended, until the session has closed (the
     /// wineserver writes the registry to disk as it stops; Madeira asks for the restart then).
     nonisolated static let closingWords = "This session now closes. Madeira asks you to restart it when it has; wait for that."
+    /// The starting screen once it offers Close Madeira (LibraryModel.installsRestartReady).
+    nonisolated static let closeWords = "The installs are saved. Tap Close Madeira (the round arrow below), then open Madeira again and start the game."
     /// madeira-bcd: the game's lines a session of one-time installs runs without. Social Club's
     /// layout 2 (env.MADEIRA_SC_PA_POOLS) and RDR2's hold (env.MADEIRA_RDR2_VA_HOLD) take the
     /// 4 GB slots 32-bit programs run in, so the Visual C++ setups' second 32-bit process could
@@ -748,6 +1045,28 @@ enum DockInstallers {
     /// 2026-10-03 16:00 and 2026-10-12 10:00). Both serve the game's Social Club only; the game's
     /// other lines stay (the Rockstar Service install needs env.MADEIRA_EXECREQ_LEAVE).
     nonisolated static let installSessionDroppedKeys: Set<String> = ["env.MADEIRA_SC_PA_POOLS", "env.MADEIRA_RDR2_VA_HOLD"]
+
+    /// Whether a start that runs one-time installs runs only them, so the game starts after a
+    /// restart of Madeira (env.MADEIRA_DOCK_INSTALL_SEPARATE). Set in the game's own lines or
+    /// madeira.cfg, "0" means never and anything else always. Unset, only a game whose own
+    /// lines hold one of `installSessionDroppedKeys` does: those games are why the separate
+    /// session exists (Red Dead Redemption 2's JIT pool ran out with the installers' copies in
+    /// it, and Social Club's layouts left the Visual C++ setups no 32-bit room). Every other
+    /// game runs its installs and then starts in the same session, with no restart to ask for.
+    nonisolated static func separateSession(game: (String) -> String? = MadeiraConfig.gameValue,
+                                            global: (String) -> String? = { MadeiraConfig.get($0) }) -> Bool {
+        let key = "env.MADEIRA_DOCK_INSTALL_SEPARATE"
+        if let set = game(key) ?? global(key) ?? ProcessInfo.processInfo.environment["MADEIRA_DOCK_INSTALL_SEPARATE"] {
+            return set != "0"
+        }
+        return installSessionDroppedKeys.contains { game($0) != nil }
+    }
+
+    /// The log's words for why `separateSession` said yes.
+    nonisolated static func separateReason(game: (String) -> String? = MadeiraConfig.gameValue) -> String {
+        let layout = installSessionDroppedKeys.sorted().filter { game($0) != nil }
+        return layout.isEmpty ? "env.MADEIRA_DOCK_INSTALL_SEPARATE" : "the game's " + layout.joined(separator: ", ")
+    }
 
     /// madeira-bcd: for a session of one-time installs (the app sets MADEIRA_DOCK_INSTALLS_SESSION),
     /// the game's config file (MADEIRA_CFG_GAME) is replaced by a copy without
@@ -757,7 +1076,7 @@ enum DockInstallers {
         guard ProcessInfo.processInfo.environment["MADEIRA_DOCK_INSTALLS_SESSION"] == "1",
               flag("MADEIRA_DOCK_INSTALL_LAYOUT"),   // 0: a session of one-time installs keeps the game's layout lines
               let path = ProcessInfo.processInfo.environment["MADEIRA_CFG_GAME"], !path.isEmpty,
-              let text = try? String(contentsOfFile: path, encoding: .utf8), let directory else { return [] }
+              let text = MadeiraConfig.readText(URL(fileURLWithPath: path)), let directory else { return [] }
         var dropped: [String] = []
         let kept = text.components(separatedBy: "\n").filter { line in
             let key = line.split(separator: "=", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
@@ -778,6 +1097,10 @@ enum DockInstallers {
     }
     /// This start runs installers and turns madsync off for its session.
     private(set) static var serverSync = false
+    /// The lines this start's session gets for a shared launcher its game's install script runs,
+    /// whether its installer runs now or the launcher is installed (sharedLauncherInstallers).
+    /// Empty for other games, and when MADEIRA_DOCK_INSTALLERS=0.
+    private(set) static var launcherSessionEnv: [String: String] = [:]
     /// This start's plan in words (the Dock sheet's status), nil when there is nothing to say.
     private(set) static var note: String?
     /// When poll first read the batch's end: the host starts next. nil before, and
@@ -786,6 +1109,9 @@ enum DockInstallers {
     private static var logged: Set<String> = []
     /// The program poll last saw running and when it first saw it (the stall notice).
     private static var runningSince: (index: Int, at: Date)?
+    /// No install program runs now: none was seen, or the batch has ended. The Dock watcher
+    /// waits for the host only from then on (an installer may legitimately run for minutes).
+    static var installsIdle: Bool { runningSince == nil || finishedAt != nil }
     /// After this long on one program, poll logs a notice and the status names the
     /// minutes. Nothing is stopped: an installer may legitimately take long.
     static let stallSeconds = 600
@@ -807,24 +1133,42 @@ enum DockInstallers {
     /// The install scripts' programs of a game: its own folder (one level down) and the
     /// shared redistributables Steam keeps next to it, and how many scripts were read.
     nonisolated static func found(_ game: DockGame, drive: URL,
-                                  defaultKey: Bool = DockInstallers.flag("MADEIRA_INSTALL_DEFAULT_KEY")) -> (processes: [SteamInstallProcess], scripts: Int) {
+                                  defaultKey: Bool = DockInstallers.flag("MADEIRA_INSTALL_DEFAULT_KEY"),
+                                  otherLibraries: Bool = DockInstallers.flag("MADEIRA_INSTALL_ALL_LIBRARIES"),
+                                  extraLibraries: [String]? = nil) -> (processes: [SteamInstallProcess], scripts: Int) {
         let common = game.library + "/common"
         let shared = common + "/Steamworks Shared"
         func windows(_ relative: String) -> String { "C:\\" + relative.replacingOccurrences(of: "/", with: "\\") }
-        let roots: [(URL, Int, String, Int?)] = [
+        var roots: [(URL, Int, String, Int?)] = [
             (drive.appendingPathComponent(common + "/" + game.installDir, isDirectory: true), 1, game.windowsInstallPath,
              defaultKey ? game.id : nil),
             (drive.appendingPathComponent(shared + "/_CommonRedist", isDirectory: true), 3, windows(shared), nil),
         ]
+        // The shared redistributables (PhysX legacy, DirectX, VC++) are downloaded once, into
+        // whichever Steam library got them first: a game copied to a drive from a PC often has
+        // no Steamworks Shared folder beside it (Batman: Arkham Asylum, 35140: PhysXLoader.dll
+        // missing -> "General protection fault"). The other libraries' copies are read too.
+        if otherLibraries {   // MADEIRA_INSTALL_ALL_LIBRARIES=0: only the game's own library
+            var seen: Set<String> = [game.library.lowercased()]
+            for library in extraLibraries ?? (MadeiraDock.steamLibraries(drive: drive) + ExternalDrives.steamLibraries) {
+                guard seen.insert(library.lowercased()).inserted else { continue }
+                let other = library + "/common/Steamworks Shared"
+                roots.append((drive.appendingPathComponent(other + "/_CommonRedist", isDirectory: true), 3, windows(other), nil))
+            }
+        }
         var result: [SteamInstallProcess] = []
         var scripts = 0
-        for (root, depth, installDir, owner) in roots {
+        for (index, (root, depth, installDir, owner)) in roots.enumerated() {
             guard inside(root, drive: drive) else { continue }
+            let earlier = Set(result.map(\.run))   // runs an earlier folder already gave
             for file in SteamInstallScripts.scripts(folder: root, depth: depth) {
                 guard let contents = try? Data(contentsOf: file) else { continue }
                 scripts += 1
                 for process in DockInstallScripts.processes(script: contents, installDir: installDir, appID: owner)
                 where !result.contains(process) {
+                    // Another library's copy of a run an earlier folder gave: the first copy is used.
+                    // (Only earlier folders: one entry's process 1 and process 2 share a run and both stay.)
+                    if index >= 2, earlier.contains(process.run) { continue }
                     result.append(process)
                 }
             }
@@ -860,7 +1204,20 @@ enum DockInstallers {
     }
 
     nonisolated static func inside(_ url: URL, drive: URL) -> Bool {
-        url.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(drive.resolvingSymlinksInPath().standardizedFileURL.path + "/")
+        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+        if path.hasPrefix(drive.resolvingSymlinksInPath().standardizedFileURL.path + "/") { return true }
+        // Drive libraries: C:\External\<name> is a link to a connected drive's folder, so
+        // every path through it resolves outside drive_c and the game's install scripts were
+        // never read (log: "[dock-installers] app=35140 scripts=0"). Such a path is inside
+        // when it resolves inside that drive's opened folder.
+        // MADEIRA_INSTALL_DRIVE_LINKS=0: drive_c only, as before.
+        guard flag("MADEIRA_INSTALL_DRIVE_LINKS") else { return false }
+        let base = drive.standardizedFileURL.path + "/"
+        let raw = url.standardizedFileURL.path
+        guard raw.hasPrefix(base + "External/") else { return false }
+        guard let root = (try? ExternalDrives.externalRoot(for: String(raw.dropFirst(base.count))))?.root else { return false }
+        let real = root.resolvingSymlinksInPath().standardizedFileURL.path
+        return path == real || path.hasPrefix(real + "/")
     }
 
     /// A C:\ path resolved on disk the way Wine resolves it (case-insensitive), staying
@@ -903,12 +1260,89 @@ enum DockInstallers {
     /// under it: Batman: Arkham City GOTY's .NET 3.5 setup ("/web /q") sat invisible on
     /// "Extracting Files" and held the game's start (log 2026-10-31 23:22). They are left out,
     /// as GameNative (Wine on Android) does. Newer .NET (Core, 5+) setups still run.
+    ///
+    /// And with `skipDirectX`: Microsoft's DirectX redistributable (DXSETUP.exe, June 2010). It ended with -9
+    /// ("internal error") in each player log that ran it after 0.2.0 (it was pending in 36 of 122), so a game's first
+    /// start showed a failed install. What it installs, Wine has its own of: d3dx9_*, d3dx10_*, d3dx11_*,
+    /// D3DCompiler_*, XAudio2, X3DAudio and XInput.
     nonisolated static func runnable(_ process: SteamInstallProcess, drive: URL, has32Bit: Bool, hasMsiexec: Bool,
-                                     skipDotNet: Bool = false) -> String? {
+                                     skipDotNet: Bool = false, skipDirectX: Bool = false) -> String? {
         if skipDotNet && isDotNetFramework(process) { return "Wine's own .NET is used" }
+        if skipDirectX && isDirectXRedist(process) { return "Wine's own DirectX is used" }
         if process.executable.lowercased().hasSuffix(".msi") { return hasMsiexec ? nil : "Windows Installer package" }
         guard let file = resolve(process.executable, drive: drive), let machine = machine(file) else { return nil }
         return machine == 0x14c && !has32Bit ? "32-bit installer" : nil
+    }
+
+    /// The installers of a launcher that several games share: the installer's file name (lower
+    /// case), the programs any one of which says the launcher is already in the prefix, and the
+    /// lines the launcher needs in the session of a game that runs it. Every Ubisoft game's Steam
+    /// install script runs Ubisoft Connect's installer, and the record of a run is per game, so
+    /// each game would otherwise run it again although the prefix is shared. The game then
+    /// starts Ubisoft Connect in its Dock session, whose game starter needs
+    /// env.MADEIRA_APC_BUSY_QUEUE = 1: otherwise an I/O completion for a busy thread can go to
+    /// another waiting thread or be dropped, and the game starter never starts the play session.
+    ///
+    /// `values` are what the launcher's games read to find it, written at a start while the
+    /// launcher is in the prefix and only where the prefix has no such value. Ubisoft Connect's
+    /// installer leaves out InstallDir under HKLM\Software\Ubisoft\Launcher, and without it the
+    /// launcher's service and the games' Ubisoft loaders report the launcher as not installed.
+    struct SharedLauncher: Sendable {
+        let installer: String
+        let programs: [String]
+        let sessionEnv: [String: String]
+        let values: [SteamInstallValue]
+    }
+    nonisolated static let sharedLauncherInstallers: [SharedLauncher] = [
+        SharedLauncher(installer: "ubisoftconnectinstaller.exe",
+                       programs: ["C:\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\UbisoftConnect.exe",
+                                  "C:\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\upc.exe"],
+                       sessionEnv: ["MADEIRA_APC_BUSY_QUEUE": "1"],
+                       values: [SteamInstallValue(hive: .machine, key: "Software\\Ubisoft\\Launcher", name: "InstallDir",
+                                                  data: .string("C:\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\"),
+                                                  followsInstall: false)]),
+    ]
+
+    /// The shared launcher a program installs, by its file name.
+    nonisolated static func sharedLauncher(_ process: SteamInstallProcess) -> SharedLauncher? {
+        let file = process.executable.split(separator: "\\").last.map { $0.lowercased() } ?? ""
+        return sharedLauncherInstallers.first { $0.installer == file }
+    }
+
+    /// Whether the program is a shared launcher's installer and the launcher is a file in the
+    /// prefix (any case of the names; a folder of that name does not count).
+    nonisolated static func installsPresentLauncher(_ process: SteamInstallProcess, drive: URL) -> Bool {
+        guard let launcher = sharedLauncher(process) else { return false }
+        return launcher.programs.contains { path in
+            var folder: ObjCBool = false
+            guard let url = resolve(path, drive: drive) else { return false }
+            return FileManager.default.fileExists(atPath: url.path, isDirectory: &folder) && !folder.boolValue
+        }
+    }
+
+    /// The values of the shared launchers among a game's install-script programs that are in the
+    /// prefix (SharedLauncher.values).
+    nonisolated static func launcherValues(_ processes: [SteamInstallProcess], drive: URL) -> [SteamInstallValue] {
+        var values: [SteamInstallValue] = []
+        for process in processes where installsPresentLauncher(process, drive: drive) {
+            for value in sharedLauncher(process)?.values ?? [] where !values.contains(value) { values.append(value) }
+        }
+        return values
+    }
+
+    /// The session lines of the shared launchers among a game's install-script programs, whether
+    /// their installers run at this start or the launchers are already installed.
+    nonisolated static func launcherLines(_ processes: [SteamInstallProcess]) -> [String: String] {
+        var env: [String: String] = [:]
+        for process in processes {
+            for (name, value) in sharedLauncher(process)?.sessionEnv ?? [:] where env[name] == nil { env[name] = value }
+        }
+        return env
+    }
+
+    /// Every name a shared launcher's session lines set (a start without such a launcher clears them).
+    nonisolated static var sharedLauncherSessionNames: [String] {
+        Array(Set(sharedLauncherInstallers.flatMap { $0.sessionEnv.keys })).sorted()
     }
 
     /// A .NET Framework 2.0-4.x setup: its file name (as Microsoft and
@@ -921,9 +1355,25 @@ enum DockInstallers {
         return key.contains("\\net framework setup\\ndp") || key.contains("\\commonredist\\dotnet\\")
     }
 
+    /// Microsoft's DirectX redistributable: DXSETUP.exe (its own name, wherever Steam's _CommonRedist\DirectX or the
+    /// game ships it), or Steam's CommonRedist DirectX key as the entry's HasRunKey.
+    nonisolated static func isDirectXRedist(_ process: SteamInstallProcess) -> Bool {
+        let file = process.executable.split(separator: "\\").last.map { $0.lowercased() } ?? ""
+        if file == "dxsetup.exe" { return true }
+        let key = process.run.key.lowercased()
+        return key.contains("\\commonredist\\directx")
+    }
+
     nonisolated static var bundleHas32Bit: Bool { bundled("i386-windows") }
     nonisolated static var bundleHasMsiexec: Bool {
         ["aarch64-windows", "arm64ec-windows", "i386-windows"].contains { bundled($0 + "/msiexec.exe") }
+    }
+    /// msiexec64-bundle (build 213): a 64-bit Windows Installer package starts a 64-bit msiexec.exe for its custom actions.
+    /// True when an ARM64EC or ARM64 msiexec.exe is in the bundle's main folders, or in the extras folder where
+    /// env.MADEIRA_MSIEXEC64 = 1 shows it. `bundleHasMsiexec` above is true for the 32-bit one alone.
+    nonisolated static var bundleHasMsiexec64: Bool {
+        ["aarch64-windows", "arm64ec-windows"].contains { bundled($0 + "/msiexec.exe") }
+            || (MadeiraConfig.flag("MADEIRA_MSIEXEC64", fallback: false) && bundled("arm64ec-windows/extra-modules/arm64ec-windows/msiexec.exe"))
     }
     nonisolated private static func bundled(_ relative: String) -> Bool {
         guard let root = Bundle.main.resourceURL else { return false }
@@ -1075,6 +1525,7 @@ enum DockInstallers {
                         has32Bit: Bool = DockInstallers.bundleHas32Bit, hasMsiexec: Bool = DockInstallers.bundleHasMsiexec,
                         fusionSource: URL? = Bundle.main.resourceURL?.appendingPathComponent("i386-windows/fusion.dll")) {
         script = nil; serverSync = false; note = nil; finishedAt = nil; logged = []; runningSince = nil; installsOnly = false
+        launcherSessionEnv = [:]
         allSucceeded = false; thirdPartyInstalls = 0
         let app = game.id
         let batchFile = drive.appendingPathComponent(scriptName)
@@ -1094,7 +1545,10 @@ enum DockInstallers {
         }
         let defaultKey = flag("MADEIRA_INSTALL_DEFAULT_KEY")
         let skipDotNet = flag("MADEIRA_INSTALL_SKIP_DOTNET")   // 0: .NET Framework setups run too
+        let skipDirectX = flag("MADEIRA_INSTALL_SKIP_DIRECTX")   // 0: the DirectX redistributable runs too
+        let skipLauncher = flag("MADEIRA_INSTALL_SKIP_LAUNCHER")   // 0: a shared launcher's installer runs again when the launcher is in the prefix
         let (found, scripts) = Self.found(game, drive: drive, defaultKey: defaultKey)
+        launcherSessionEnv = launcherLines(found)
         // A Record as done / Reset request saved since the last start, before the plan reads
         // the registry.
         applyRequest(game, found: found, prefix: prefix, drive: drive, others: others)
@@ -1112,6 +1566,18 @@ enum DockInstallers {
                 }
             }
         }
+        // A shared launcher in the prefix: the values its games find it by, where missing.
+        if flag("MADEIRA_INSTALL_LAUNCHER_REGISTRY") {   // 0: a shared launcher's values (SharedLauncher.values) are not written
+            let values = launcherValues(found, drive: drive)
+            if !values.isEmpty {
+                do {
+                    let written = try SteamInstallRegistry.write(values, prefix: prefix)
+                    LogStore.shared.log("[dock-installers] app=\(app) launcher registry values=\(values.count) written=\(written)")
+                } catch {
+                    LogStore.shared.log("[dock-installers] app=\(app) launcher registry values not written: \(error.localizedDescription)", level: .error)
+                }
+            }
+        }
         guard !found.isEmpty else {
             LogStore.shared.log("[dock-installers] app=\(app) scripts=\(scripts) programs=0"); return
         }
@@ -1122,10 +1588,23 @@ enum DockInstallers {
                                             done: { DockInstallScripts.marked($0, in: registry[$0.hive] ?? "") },
                                             exists: { resolve($0, drive: drive) != nil },
                                             runnable: { runnable($0, drive: drive, has32Bit: has32Bit, hasMsiexec: hasMsiexec,
-                                                                 skipDotNet: skipDotNet) })
+                                                                 skipDotNet: skipDotNet, skipDirectX: skipDirectX) },
+                                            provided: { skipLauncher && installsPresentLauncher($0, drive: drive) })
+        // A shared launcher already in the prefix: its installer's run is recorded done for this
+        // game, as Valve's client would after running it, so later starts see it done.
+        let provided = items.filter { $0.status == .provided }.map(\.process.run)
+        if !provided.isEmpty {
+            do {
+                let written = try SteamInstallScripts.mark(provided, prefix: prefix)
+                LogStore.shared.log("[dock-installers] app=\(app) programs=\(provided.map { DockInstallScripts.label($0) }.joined(separator: ",")) " +
+                                    "skipped: the launcher it installs is already in the prefix (recorded as done, values=\(written))")
+            } catch {
+                LogStore.shared.log("[dock-installers] app=\(app) a provided program not recorded: \(error.localizedDescription)", level: .error)
+            }
+        }
         // ml2020: a publisher's program the script installed (or installs now), by its record's
         // key: the game session's service-manager decision (DockGameSession) reads the count.
-        thirdPartyInstalls = items.filter { [.done, .pending, .limit].contains($0.status)
+        thirdPartyInstalls = items.filter { [.done, .provided, .pending, .limit].contains($0.status)
                                             && !DockGameSession.isMicrosoftKey($0.process.run.key) }.count
         var pending = items.filter { $0.status == .pending }.map(\.process)
         var ledger = DockInstallLedger.load(prefix: prefix)
@@ -1159,7 +1638,12 @@ enum DockInstallers {
                 try Data(text.utf8).write(to: batchFile, options: .atomic)
                 script = "C:\\" + scriptName
                 serverSync = sessionOff
-                installsOnly = flag("MADEIRA_DOCK_INSTALL_SEPARATE")   // 0: the host follows the installers in the same session
+                // unset: only a game whose own lines hold an address-space layout runs them in a
+                // session of their own; 1: every game does (and then restarts); 0: none does
+                installsOnly = separateSession()
+                LogStore.shared.log("[dock-installers] app=\(app) " + (installsOnly
+                    ? "the installs run in a session of their own (\(separateReason())); the game starts after a restart"
+                    : "the installs run first and the game starts after them in the same session"))
             } catch {
                 LogStore.shared.log("[dock-installers] app=\(app) batch not written: \(error.localizedDescription)", level: .error)
             }

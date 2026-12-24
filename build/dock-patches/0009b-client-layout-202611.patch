@@ -1,0 +1,454 @@
+diff --git a/docs/CLIENT_LAYOUTS.md b/docs/CLIENT_LAYOUTS.md
+index 751820a1..a2e5b998 100644
+--- a/docs/CLIENT_LAYOUTS.md
++++ b/docs/CLIENT_LAYOUTS.md
+@@ -14,6 +14,14 @@ PE timestamp 1769726215. `MADEIRA_DOCK_CLIENT_202601=0` disables this adapter.
+ `[steam-host] ml1860 session-client-adapter=202601` identifies selection;
+ it is not authentication or entitlement evidence.
+ 
++dock-client-202611 adds the November 13 2026 build:
++`669fa08e259277fbf5a1dfe15ce88afe734e89151194304b44d92f418dcc985b`,
++26,787,480 bytes, PE timestamp 1794535322. `MADEIRA_DOCK_CLIENT_202611=0`
++disables this adapter (rejection 30, as for an unknown build).
++`[steam-host] ml1860 session-client-adapter=202611` identifies selection.
++See "November 2026 build" below: four IClientUserMap slots moved, so slots
++are now per layout too.
++
+ ## Provenance and independent inspection
+ 
+ Fetched from Valve on 2026-09-24 via HTTPS:
+@@ -133,8 +141,8 @@ calls the slots below. The CDN still serves manifest
+ version 1769731672 and the same `bins_win32` archive (SHA-256 matches the
+ manifest); its steamclient64.dll has the pinned January fingerprint, and
+ `tools/check-client-layout.py` passes on it. The September DLL is no longer
+-served, so **friends support is for the January adapter only**; on
+-September (or any other build) the friends feature reports unavailable and
++served, so **friends support is for the January adapter only** (the November
++2026 adapter, below, pins it as well); on September (or any other build) the friends feature reports unavailable and
+ the launch proceeds as before.
+ 
+ Accessor: CSteamClient slot **13** (`0x943510`). Its instructions are
+@@ -236,3 +244,87 @@ status sender `0x590850` needs logon state 4 and drops an unchanged status
+ 
+ Service calls use EMsg 151 with header field 12 target_job_name; Dock sends
+ `Chat.RequestFriendPersonaStates#1` this way (no response is read).
++
++## November 2026 build (dock-client-202611, inspected 2026-12-06)
++
++**File and provenance.** Fetched from Valve on 2026-12-06 via HTTPS:
++`https://client-update.akamai.steamstatic.com/steam_client_win64`, manifest
++version 1794536281, package `bins_win64.zip.119a215939f1426cff28bdf03a5c55fcd865720c`
++(64,658,652 bytes), whose SHA-256
++`5c9337cc6712adc696db81d483cc63663559bcf8604539f6b745883f505526d6` matches the
++manifest. Its steamclient64.dll is byte-identical to the copy from the owner's
++auto-updated Windows PC (SHA-256 `669fa08e...`, PE timestamp 1794535322 =
++2026-11-13 02:02 UTC). Authenticode, checked on Linux without executing the DLL:
++the PE image hash (SHA-256) equals the signed SpcIndirectData digest, the content
++messageDigest matches, the RSA signature over the signed attributes verifies
++with the signer certificate (CN=Valve Corp., O=Valve Corp., Bellevue, WA, US),
++and that certificate chains to DigiCert Trusted Root G4 through DigiCert Trusted
++G4 Code Signing RSA4096 SHA384 2021 CA1 (`openssl verify`, system roots). The
++same check passes on the January DLL from `bins_win32` (manifest 1769731672,
++still served). Not a Windows WinVerifyTrust run.
++**UNPROVEN:** that the players' file is this one. The 49 kept Get Help reports
++(code 30) carry client-pe-timestamp=1794535322 but never kept the hash.
++
++**RTTI.** Offset-zero vtables: CSteamClient `0x138f580` (83 slots; January 81,
++two appended at 80-81), IClientUserMap `0x1357d28`, IClientAppManagerMap
++`0x135f708` (115; two appended), IClientFriendsMap `0x135b2f0`,
++IClientSharedConnectionMap `0x1367f68`.
++
++**Slots: not unchanged this time.** Each IClientUserMap wrapper was named by
++its RIP-relative LEA and the whole table compared with January: one method,
++`OnSiteAssociationApproval`, is inserted at slot 80, so every IClientUserMap
++slot from 80 up moved by one, and January's last slot (259,
++SaveHardwareInformationToAccount, not called) is gone, so both tables still have
++260 slots. Called slots that moved:
++
++| Method | Sep/Jan slot | Nov slot | Nov RVA |
++| --- | ---: | ---: | --- |
++| BIsSubscribedApp | 181 | 182 | 0x75d640 |
++| GetSubscribedApps | 182 | 183 | 0x7ba890 |
++| CanLogonOffline | 214 | 215 | 0x764ef0 |
++| LogOnOffline | 215 | 216 | 0x877580 |
++
++On the November table, slot 181 is BGetDurationControlExtendedResults and 214
++is BTextFilterIgnoresFriends: calling the old numbers would call the wrong
++methods. Dock therefore takes these four slots from the layout
++(`slot_subscribed`, `slot_subscriptions`, `slot_can_offline`,
++`slot_logon_offline`; 181/182/214/215 for September and January). Unchanged:
++IClientUserMap 1, 4, 5, 6, 49, 50, 56, 67, 70, 71; IClientAppManagerMap 2, 5;
++every pinned IClientFriendsMap slot; IClientSharedConnectionMap 0, 2;
++CSteamClient 8, 13, 33, 43, 69.
++
++**CSteamClient accessors.** Slots 8, 13, 43 and 69 are instruction-identical
++to January after address normalisation and return `ClientInterfaces_t+0x18`,
++`+0x20`, `+0x90` and `+0x118`. The bundle constructor stores the objects built
++at `0x76f810` (IClientUserMap), `0x76d740` (IClientFriendsMap), `0x76cfc0`
++(IClientAppManagerMap) and `0x76ecd0` (IClientSharedConnectionMap) into exactly
++those fields (calls at `0xa52dbc`, `0xa52bd4`, `0xa52dd6`, `0xa52cd2`). Slot 33
++(GetAPICallResult forwarder) has reordered loads only: it still calls `this`
++slot 14 and then slot 24 of the result with the same five arguments.
++
++**Wrappers.** All 30 called (and pinned) wrappers were disassembled through
++their first return and compared with January after normalising addresses: the
++only differences are the known equivalent sign test (`cmpl $0,x; jl` became
++`mov x,reg; shr $31,reg; test; jne`), so argument registers, stack widths and
++return widths are unchanged. IPC function IDs: unchanged for every wrapper
++except BIsSubscribedApp, GetSubscribedApps, CanLogonOffline (`0xe391b9f3`),
++LogOnOffline (`0x706f013e`), LaunchApp, GetAppInstallDir,
++AllocateSharedConnection (`0x309e42df`) and SendMessage (`0x8ad70ab0`). These
++are serialized by Valve's wrapper and matched by Valve's server in the same
++DLL; Dock never uses them. `tools/check-client-layout.py` checks them per
++revision.
++
++**Constants Dock relies on, same counts in both builds:** the
++RequestCustomBinaries dispatcher `cmp eax,0x8711e2c`; callback 1020025
++(`0xf9079`) and 1020024 (`0xf9078`) immediates; the launch callback 1270027
++posted with size 524 (`0x20c`) at both sites; the
++"OnDRMDownloadJobFinish: %u (%s)" string and clientjobrequestcustombinary.cpp.
++
++**Friends.** Pinned for November too (same slots, same names, same IPC IDs
++for IClientFriendsMap, identical wrappers apart from the sign test).
++
++`tools/check-client-layout.py` passes on both the November and January DLLs,
++including the negative control (slot 70 GetCustomBinariesState fails the
++RequestCustomBinaries check) and a name check for every moved slot. Device
++behaviour is unproven until a device runs Dock on this client.
++
+diff --git a/src/client_layout.c b/src/client_layout.c
+index 833f39e3..24a41357 100644
+--- a/src/client_layout.c
++++ b/src/client_layout.c
+@@ -14,7 +14,8 @@ static const struct dock_client_layout layouts[] = {
+         0x7324e0, 0x735670, 0x792860, 0x83f0f0, 0x758760,
+         0x84e8b0,
+         0x77e460, 0x73cbb0, 0x8415d0,
+-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
++        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++        181, 182, 214, 215
+     },
+     {
+         "71b391fe9f3e2006cbc81a5c75eef3eb4186012deabfdb2c8b7e8d4850ecf640", 202601,
+@@ -26,7 +27,23 @@ static const struct dock_client_layout layouts[] = {
+         0x943510, 0x752d60, 0x7526f0, 0x7542b0, 0x753c20,
+         0x753250, 0x754aa0, 0x812f10, 0x81f0a0, 0x81f4f0,
+         0x768a20, 0x848460, 0x82e020,
+-        0x9447d0, 0x70a0b0, 0x832cb0
++        0x9447d0, 0x70a0b0, 0x832cb0,
++        181, 182, 214, 215
++    },
++    {
++        /* dock-client-202611: Nov 13 2026 build (PE timestamp 1794535322), Valve CDN
++         * steam_client_win64 manifest 1794536281. See CLIENT_LAYOUTS.md. */
++        "669fa08e259277fbf5a1dfe15ce88afe734e89151194304b44d92f418dcc985b", 202611,
++        0x9aa4b0, 0x9a8060, 0x9a81f0,
++        0x8772a0, 0x75e0e0, 0x7513f0, 0x756c00, 0x88fcf0, 0x8a0450,
++        0x75a320, 0x75d640, 0x7ba890, 0x874f20, 0x780950,
++        0x884890,
++        0x7a6490, 0x764ef0, 0x877580,
++        0x9a8850, 0x797b70, 0x7974e0, 0x7990d0, 0x798a30,
++        0x798060, 0x7998c0, 0x86c420, 0x878b90, 0x878ff0,
++        0x7adc20, 0x8a32a0, 0x888020,
++        0x9a9b50, 0x74e460, 0x88d020,
++        182, 183, 215, 216
+     }
+ };
+ const struct dock_client_layout *dock_client_layout(const char *sha256)
+diff --git a/src/client_layout.h b/src/client_layout.h
+index 77750a86..0bef3c8c 100644
+--- a/src/client_layout.h
++++ b/src/client_layout.h
+@@ -14,7 +14,7 @@ struct dock_client_layout {
+     /* ml1990: IClientUserMap slot 71, RequestCustomBinaries (see CLIENT_LAYOUTS.md). */
+     uintptr_t ceg_request;
+     /* Offline logon: IClientUserMap slots 5 GetLogonState, 214 CanLogonOffline,
+-     * 215 LogOnOffline (see CLIENT_LAYOUTS.md). Valve's client decides whether the
++     * 215 LogOnOffline (215/216 on the November 2026 build: slot_* below; see CLIENT_LAYOUTS.md). Valve's client decides whether the
+      * account may log on offline, from the offline logon ticket it fetched itself
+      * during an earlier online logon. */
+     uintptr_t logon_state, can_offline, logon_offline;
+@@ -30,6 +30,11 @@ struct dock_client_layout {
+         friend_game, friend_presence, friend_invite, friend_join_lobby, friend_join_presence,
+         persona_state, set_persona_state, request_user_info,
+         engine_shared, shared_allocate, shared_send;
++    /* (dock-client-202611) IClientUserMap slots of BIsSubscribedApp, GetSubscribedApps,
++     * CanLogonOffline and LogOnOffline. The November 2026 build inserted one method at
++     * slot 80 (OnSiteAssociationApproval), so these moved up by one (181/182/214/215 ->
++     * 182/183/215/216); every other called slot is unchanged. Per layout, never assumed. */
++    unsigned slot_subscribed, slot_subscriptions, slot_can_offline, slot_logon_offline;
+ };
+ const struct dock_client_layout *dock_client_layout(const char *sha256);
+ bool dock_method_is(uintptr_t module, void *object, unsigned slot, uintptr_t rva);
+diff --git a/src/main.c b/src/main.c
+index fb4a65f9..c4bdb471 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -192,8 +192,12 @@ static bool identify_client(HANDLE file)
+     if (!CryptGetHashParam(hash, HP_HASHVAL, digest, &size, 0) || size != 32) goto done;
+     for (unsigned i = 0; i < 32; ++i) sprintf(hex + i * 2, "%02x", digest[i]);
+     client_layout = dock_client_layout(hex);
+-    if (client_layout && client_layout->revision == 202601) {
+-        const char *compat = getenv("MADEIRA_DOCK_CLIENT_202601");
++    /* MADEIRA_DOCK_CLIENT_202601=0 / MADEIRA_DOCK_CLIENT_202611=0 turn one adapter off
++     * (rejection 30, as for an unknown build). The September table has no switch. */
++    if (client_layout && client_layout->revision != 202609) {
++        char name[40];
++        snprintf(name, sizeof(name), "MADEIRA_DOCK_CLIENT_%d", client_layout->revision);
++        const char *compat = getenv(name);
+         if (compat && !strcmp(compat, "0")) client_layout = NULL;
+     }
+     event("session-client-adapter", client_layout ? client_layout->revision : 0);
+diff --git a/src/session.c b/src/session.c
+index ea7fa16a..83ca6416 100644
+--- a/src/session.c
++++ b/src/session.c
+@@ -58,16 +58,16 @@ static int offline_session(HMODULE module, void *engine, void *client_user, cons
+                            uint32_t app, const struct dock_client_layout *layout, bool use_list)
+ {
+     void **v = *(void ***)client_user;
+-    int32_t can = ((can_offline_fn)v[214])(client_user);
++    int32_t can = ((can_offline_fn)v[layout->slot_can_offline])(client_user);
+     o->event("session-offline-can", can);
+     if (can != 1) return 50;
+     /* The wrapper takes one bool whose meaning the interface does not name; the
+      * client is asked with false first and, only if it refuses, once with true.
+      * Which one it accepted is reported. */
+-    int32_t started = ((logon_offline_fn)v[215])(client_user, false);
++    int32_t started = ((logon_offline_fn)v[layout->slot_logon_offline])(client_user, false);
+     o->event("session-offline-logon-result", started);
+     if (started != 1) {
+-        started = ((logon_offline_fn)v[215])(client_user, true);
++        started = ((logon_offline_fn)v[layout->slot_logon_offline])(client_user, true);
+         o->event("session-offline-logon-retry", started);
+     }
+     if (started != 1) return 51;
+@@ -93,13 +93,13 @@ static int offline_session(HMODULE module, void *engine, void *client_user, cons
+         /* The client loads its cached licences after the offline logon; give it a
+          * second before the first question, then ask once a second. */
+         if (now - begin >= 1000 && now - last_list >= 1000) {
+-            bool entitled = ((subscribed_fn)v[181])(client_user, app);
++            bool entitled = ((subscribed_fn)v[layout->slot_subscribed])(client_user, app);
+             bool listed = false;
+             int32_t count = -1;
+             if (entitled || use_list) {
+                 uint32_t *apps = calloc(65536, sizeof(uint32_t));
+                 if (!apps) return 36;
+-                count = ((subscriptions_fn)v[182])(client_user, apps, 65536, true);
++                count = ((subscriptions_fn)v[layout->slot_subscriptions])(client_user, apps, 65536, true);
+                 if (count < 0 || count >= 65536) { free(apps); return 36; }
+                 listed = sh_subscription_list_contains(apps, count, 65536, app);
+                 free(apps);
+@@ -138,7 +138,7 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
+     const struct { unsigned slot; uintptr_t rva; } methods[] = {
+         {1, layout->logon}, {4, layout->logged_on}, {6, layout->connected},
+         {49, layout->cached}, {50, layout->select_account}, {56, layout->token},
+-        {181, layout->subscribed}, {182, layout->subscriptions}
++        {layout->slot_subscribed, layout->subscribed}, {layout->slot_subscriptions, layout->subscriptions}
+     };
+     for (unsigned i = 0; i < sizeof(methods)/sizeof(methods[0]); ++i) {
+         if (!method_is(module, client_user, methods[i].slot, methods[i].rva)) {
+@@ -153,8 +153,8 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
+     const char *offline_setting = getenv("MADEIRA_DOCK_OFFLINE_LOGON");
+     bool offline_abi = !(offline_setting && !strcmp(offline_setting, "0")) &&
+         method_is(module, client_user, 5, layout->logon_state) &&
+-        method_is(module, client_user, 214, layout->can_offline) &&
+-        method_is(module, client_user, 215, layout->logon_offline);
++        method_is(module, client_user, layout->slot_can_offline, layout->can_offline) &&
++        method_is(module, client_user, layout->slot_logon_offline, layout->logon_offline);
+     o->event("session-offline-abi", offline_abi);
+     if (!enabled("MADEIRA_STEAM_HOST_LOGIN")) {
+         o->event("session-login-disabled", 1);
+@@ -270,7 +270,7 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
+          * If Valve's client says the account may log on offline, do that instead
+          * of waiting out the 90 s. A client that says no keeps waiting as before. */
+         if (offline_abi && !was_online && connect_failures && o->now_ms() - begin >= 20000) {
+-            int32_t can = ((can_offline_fn)v[214])(client_user);
++            int32_t can = ((can_offline_fn)v[layout->slot_can_offline])(client_user);
+             o->event("session-offline-fallback", can);
+             if (can == 1) {
+                 result = offline_session(module, engine, client_user, api, o, pipe, user, id,
+@@ -311,7 +311,7 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
+          * A true subscription is required; timeout never permits launch.
+          */
+         if (was_online && !offline_since && now - online_at >= licence_wait) {
+-            bool entitled = ((subscribed_fn)v[181])(client_user, (uint32_t)app);
++            bool entitled = ((subscribed_fn)v[layout->slot_subscribed])(client_user, (uint32_t)app);
+             if (!entitled && now - last_probe >= 10000) {
+                 /* Not yet, every 10 s: how many apps the account's licences give the
+                  * client so far, and whether it owns app 0 (the client itself, which
+@@ -321,10 +321,10 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
+                 uint32_t *probe = calloc(65536, sizeof(uint32_t));
+                 if (probe) {
+                     o->event("session-online-subscription-count",
+-                             ((subscriptions_fn)v[182])(client_user, probe, 65536, true));
++                             ((subscriptions_fn)v[layout->slot_subscriptions])(client_user, probe, 65536, true));
+                     free(probe);
+                 }
+-                o->event("session-online-app-zero-query", ((subscribed_fn)v[181])(client_user, 0));
++                o->event("session-online-app-zero-query", ((subscribed_fn)v[layout->slot_subscribed])(client_user, 0));
+                 last_probe = now;
+             }
+             /* The list of the account's subscribed apps is Valve's client's other
+@@ -336,7 +336,7 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
+             if (entitled || (use_list && now - last_list >= 250)) {
+                 uint32_t *apps = calloc(65536, sizeof(uint32_t));
+                 if (!apps) { result = 36; break; }
+-                int32_t count = ((subscriptions_fn)v[182])(client_user, apps, 65536, true);
++                int32_t count = ((subscriptions_fn)v[layout->slot_subscriptions])(client_user, apps, 65536, true);
+                 bool listed = false;
+                 if (count < 0 || count >= 65536) {
+                     free(apps); result = 36; break;
+@@ -348,9 +348,9 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
+                     o->event("session-requested-app-entitled", entitled);
+                     o->event("session-subscription-count", count);
+                     o->event("session-requested-app-listed", listed);
+-                    if (!entitled) o->event("session-entitlement-source", 182);
+-                    o->event("session-app-zero-query", ((subscribed_fn)v[181])(client_user, 0));
+-                    o->event("session-invalid-app-query", ((subscribed_fn)v[181])(client_user, UINT32_MAX));
++                    if (!entitled) o->event("session-entitlement-source", (int32_t)layout->slot_subscriptions);
++                    o->event("session-app-zero-query", ((subscribed_fn)v[layout->slot_subscribed])(client_user, 0));
++                    o->event("session-invalid-app-query", ((subscribed_fn)v[layout->slot_subscribed])(client_user, UINT32_MAX));
+                     result = listed ? 0 : 35;
+                     /* For the launcher's "saved for offline play" mark: whether
+                      * Valve's client now holds what it needs to log this account
+@@ -358,14 +358,14 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
+                      * confirmed and again after the game, since the client fetches
+                      * its offline logon ticket on its own schedule. */
+                     if (!result && offline_abi) {
+-                        int32_t ready = ((can_offline_fn)v[214])(client_user);
++                        int32_t ready = ((can_offline_fn)v[layout->slot_can_offline])(client_user);
+                         o->event("session-offline-ready", ready);
+                         offline_reported = ready == 1;
+                     }
+                     if (!result && enabled("MADEIRA_STEAM_HOST_LAUNCH")) {
+                         result = sh_launch(module, engine, client_user, api, o, pipe, user, id, (uint32_t)app, layout);
+                         if (offline_abi && !offline_reported)
+-                            o->event("session-offline-ready", ((can_offline_fn)v[214])(client_user));
++                            o->event("session-offline-ready", ((can_offline_fn)v[layout->slot_can_offline])(client_user));
+                     }
+                     break;
+                 }
+@@ -382,7 +382,7 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
+     if (result == 34 && was_online) {
+         uint32_t *apps = calloc(65536, sizeof(uint32_t));
+         if (apps) {
+-            int32_t count = ((subscriptions_fn)v[182])(client_user, apps, 65536, true);
++            int32_t count = ((subscriptions_fn)v[layout->slot_subscriptions])(client_user, apps, 65536, true);
+             o->event("session-timeout-subscription-count", count);
+             if (count >= 0 && count < 65536)
+                 o->event("session-timeout-app-listed",
+diff --git a/tests/test-client_layout.c b/tests/test-client_layout.c
+index ab23c29b..2801a526 100644
+--- a/tests/test-client_layout.c
++++ b/tests/test-client_layout.c
+@@ -42,5 +42,30 @@ int main(void)
+     assert(!dock_method_is(base, NULL, 8, jan->engine_user));
+     object = NULL;
+     assert(!dock_method_is(base, &object, 8, jan->engine_user));
+-    puts("PASS: exact client selection, unknown/partial/changed hash rejection and mismatched method rejection; friends pinned for January only");
++    /* dock-client-202611: the Nov 13 2026 build. Same called methods; four IClientUserMap
++     * slots moved up by one (a method was inserted at slot 80). */
++    const struct dock_client_layout *nov = dock_client_layout(
++        "669fa08e259277fbf5a1dfe15ce88afe734e89151194304b44d92f418dcc985b");
++    assert(nov && nov != jan && nov != sep && nov->revision == 202611);
++    strcpy(changed, nov->sha256); changed[0] = '7';
++    assert(!dock_client_layout(changed));
++    assert(!dock_client_layout("669fa08e259277fbf5a1dfe15ce88afe734e89151194304b44d92f418dcc985"));
++    assert(nov->engine_user == 0x9aa4b0 && nov->ceg_request == 0x884890 && nov->launch == 0x874f20);
++    assert(nov->slot_subscribed == 182 && nov->slot_subscriptions == 183 &&
++           nov->slot_can_offline == 215 && nov->slot_logon_offline == 216);
++    assert(jan->slot_subscribed == 181 && jan->slot_subscriptions == 182 &&
++           jan->slot_can_offline == 214 && jan->slot_logon_offline == 215);
++    assert(sep->slot_subscribed == 181 && sep->slot_subscriptions == 182 &&
++           sep->slot_can_offline == 214 && sep->slot_logon_offline == 215);
++    void *user_table[220] = {0}; void **user = user_table;
++    user_table[182] = (void *)(base + nov->subscribed);
++    user_table[216] = (void *)(base + nov->logon_offline);
++    assert(dock_method_is(base, &user, nov->slot_subscribed, nov->subscribed));
++    assert(dock_method_is(base, &user, nov->slot_logon_offline, nov->logon_offline));
++    /* The January slots would land on other methods in the November table. */
++    assert(!dock_method_is(base, &user, jan->slot_subscribed, nov->subscribed));
++    assert(!dock_method_is(base, &user, jan->slot_logon_offline, nov->logon_offline));
++    assert(!dock_method_is(base, &user, nov->slot_subscribed, jan->subscribed));
++    assert(nov->engine_friends == 0x9a8850 && nov->engine_shared == 0x9a9b50 && nov->shared_send == 0x88d020);
++    puts("PASS: exact client selection, unknown/partial/changed hash rejection and mismatched method rejection; friends pinned for January and November only; November slots per layout");
+ }
+diff --git a/tools/check-client-layout.py b/tools/check-client-layout.py
+index e68294ad..392fd353 100644
+--- a/tools/check-client-layout.py
++++ b/tools/check-client-layout.py
+@@ -18,6 +18,18 @@ block = re.search(r'"' + fingerprint + r'",\s*(\d+),([^}]+)', source)
+ assert block, 'Unknown SHA-256; never infer a layout from similar metadata'
+ rvas = [int(x, 16) for x in re.findall(r'0x[0-9a-f]+', block[2])]
+ assert len(rvas) == 34
++revision = int(block[1])
++# (dock-client-202611) per-layout IClientUserMap slots: subscribed, subscriptions,
++# can_offline, logon_offline (the four plain numbers after the RVAs).
++slots_tail = [int(x) for x in re.findall(r',\s*(\d+)\b', block[2][list(re.finditer(r'0x[0-9a-f]+', block[2]))[-1].end():])]
++assert len(slots_tail) == 4, slots_tail
++s_sub, s_subs, s_can, s_off = slots_tail
++# IPC function IDs of wrappers whose ID differs between builds (wrapper and server are
++# in the same DLL, so Dock never uses these; they bind the slot to the method).
++IPC = {'CanLogonOffline': {202611: 0xe391b9f3}, 'LogOnOffline': {202611: 0x706f013e},
++       'AllocateSharedConnection': {202611: 0x309e42df}, 'SendMessage': {202611: 0x8ad70ab0}}
++def ipc(name, default):
++    return IPC.get(name, {}).get(revision, default)
+ pe = struct.unpack_from('<I', raw, 0x3c)[0]
+ assert raw[pe:pe+4] == b'PE\0\0' and struct.unpack_from('<H', raw, pe+4)[0] == 0x8664
+ sections = struct.unpack_from('<H', raw, pe+6)[0]
+@@ -49,10 +61,10 @@ def vtable(name):
+     return candidates[0]
+ 
+ groups = [('CSteamClient',[8,33,43],rvas[:3]),
+-          ('IClientUserMap',[1,4,6,49,50,56,67,181,182],rvas[3:12]),
++          ('IClientUserMap',[1,4,6,49,50,56,67,s_sub,s_subs],rvas[3:12]),
+           ('IClientAppManagerMap',[2,5],rvas[12:14]),
+           ('IClientUserMap',[71],rvas[14:15]),
+-          ('IClientUserMap',[5,214,215],rvas[15:18]),
++          ('IClientUserMap',[5,s_can,s_off],rvas[15:18]),
+           ('CSteamClient',[13],rvas[18:19]),
+           ('IClientFriendsMap',[7,10,13,14,23,93,215,194,195,4,5,32],rvas[19:31]),
+           ('CSteamClient',[69],rvas[31:32]),
+@@ -85,10 +97,10 @@ print('PASS: IClientUserMap slot 71 names RequestCustomBinaries (IPC function 0x
+ # Offline logon: the three wrappers must name their own methods and serialize
+ # their IPC function IDs, as above.
+ for rva, name, function_id in ((rvas[15], 'GetLogonState', 0xb3679023),
+-                               (rvas[16], 'CanLogonOffline', 0xe391b9f0),
+-                               (rvas[17], 'LogOnOffline', 0x706f013f)):
++                               (rvas[16], 'CanLogonOffline', ipc('CanLogonOffline', 0xe391b9f0)),
++                               (rvas[17], 'LogOnOffline', ipc('LogOnOffline', 0x706f013f))):
+     assert names_method(rva, name, function_id), f'{name} is not at its pinned slot'
+-print('PASS: IClientUserMap slots 5/214/215 name GetLogonState, CanLogonOffline, LogOnOffline')
++print(f'PASS: IClientUserMap slots 5/{s_can}/{s_off} name GetLogonState, CanLogonOffline, LogOnOffline')
+ 
+ # Friends: each called IClientFriendsMap wrapper must name its own method and
+ # serialize its IPC function ID. Builds without friends pins skip this.
+@@ -109,8 +121,25 @@ if any(rvas[19:31]):
+ # interface stored at 0x118, where the bundle constructor puts the
+ # IClientSharedConnectionMap it creates.
+ if any(rvas[31:34]):
+-    for rva, name, function_id in ((rvas[32], 'AllocateSharedConnection', 0x309e429d),
+-                                   (rvas[33], 'SendMessage', 0x8ad70af2)):
++    for rva, name, function_id in ((rvas[32], 'AllocateSharedConnection', ipc('AllocateSharedConnection', 0x309e429d)),
++                                   (rvas[33], 'SendMessage', ipc('SendMessage', 0x8ad70af2))):
+         assert names_method(rva, name, function_id), f'{hex(rva)} is not {name}'
+     assert b'\x48\x8b\x83\x18\x01\x00\x00' in image[rvas[31]:rvas[31]+0x80], 'slot 69 does not return the 0x118 interface'
+     print('PASS: CSteamClient slot 69 and IClientSharedConnectionMap slots 0/2 (AllocateSharedConnection, SendMessage)')
++
++# (dock-client-202611) the subscribed/subscriptions slots must name their methods too: a
++# build that inserts a method shifts them (November 2026: slot 80, +1 from there on).
++for rva, name in ((rvas[10], 'BIsSubscribedApp'), (rvas[11], 'GetSubscribedApps'), (rvas[3], 'LogOn'),
++                  (rvas[4], 'BLoggedOn'), (rvas[5], 'BConnected'), (rvas[9], 'BIsGameRunning'),
++                  (rvas[12], 'LaunchApp'), (rvas[13], 'GetAppInstallDir')):
++    code = image[rva:rva+0x200]
++    assert any(image[rva+i+7+struct.unpack_from('<i', code, i+3)[0]:][:len(name)+1] == name.encode()+b'\0'
++               for i in range(len(code)-7) if code[i] in (0x48, 0x4c) and code[i+1] == 0x8d and code[i+2] & 0xc7 == 0x05), \
++        f'{hex(rva)} is not {name}'
++print(f'PASS: IClientUserMap slots {s_sub}/{s_subs} name BIsSubscribedApp, GetSubscribedApps (and LogOn, BLoggedOn, BConnected, BIsGameRunning, LaunchApp, GetAppInstallDir by name)')
++
++# Negative control: the slot before RequestCustomBinaries (70, GetCustomBinariesState)
++# must fail the slot-71 name check.
++slot70 = struct.unpack_from('<Q', image, vtable('IClientUserMap')+8*70)[0]-base
++assert not names_method(slot70, 'RequestCustomBinaries', 0x08711e2c), 'negative control: slot 70 passed the slot-71 check'
++print('PASS: negative control, slot 70 fails the RequestCustomBinaries check')

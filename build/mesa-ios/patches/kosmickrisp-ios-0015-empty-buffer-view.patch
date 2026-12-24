@@ -1,0 +1,52 @@
+From 8df454939b2fbfc7177c82af583b3a99ec2cec53 Mon Sep 17 00:00:00 2001
+From: willieabrams <willieabrams@users.noreply.gitlab.freedesktop.org>
+Date: Sat, 28 Nov 2026 17:30:31 +0000
+Subject: [PATCH 1/2] kk: Make no Metal texture for an empty buffer view
+
+Ported from Mesa MR !45933 (willieabrams, MIT, unmerged as of 2026-11-28).
+A texel buffer view with VK_WHOLE_SIZE and less than one texel past its
+offset aborts in Metal's texture descriptor validation; give it a null
+descriptor instead.
+---
+ src/kosmickrisp/vulkan/kk_buffer_view.c    | 9 +++++++++
+ src/kosmickrisp/vulkan/kk_descriptor_set.c | 4 ++--
+ 2 files changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
+index 3a0aa03..8b1c6d2 100644
+--- a/src/kosmickrisp/vulkan/kk_buffer_view.c
++++ b/src/kosmickrisp/vulkan/kk_buffer_view.c
+@@ -63,6 +63,15 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
+    if (!view)
+       return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
++   /* With VK_WHOLE_SIZE, less than one texel past the offset is a valid view
++    * of zero elements. Metal aborts on a texture of width zero, so the view
++    * gets none: its descriptor is a null one, and every access to it is out
++    * of bounds anyway. */
++   if (view->vk.elements == 0) {
++      *pBufferView = kk_buffer_view_to_handle(view);
++      return VK_SUCCESS;
++   }
++
+    enum pipe_format p_format = vk_format_to_pipe_format(view->vk.format);
+    const struct kk_va_format *supported_format = kk_get_va_format(p_format);
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
+index 5f56abc..291fe38 100644
+--- a/src/kosmickrisp/vulkan/kk_descriptor_set.c
++++ b/src/kosmickrisp/vulkan/kk_descriptor_set.c
+@@ -233,8 +233,8 @@ write_buffer_view_desc(struct kk_descriptor_set *set,
+    if (bufferView != VK_NULL_HANDLE) {
+       VK_FROM_HANDLE(kk_buffer_view, view, bufferView);
+ 
+-      assert(view->mtl_texel_buffer_handle);
+-      assert(view->texel_buffer_gpu_id);
++      /* A view of zero elements has no texture */
++      assert(view->texel_buffer_gpu_id || view->vk.elements == 0);
+ 
+       desc.image_gpu_resource_id = view->texel_buffer_gpu_id;
+    }
+-- 
+2.43.0
+

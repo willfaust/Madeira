@@ -75,9 +75,11 @@ final class EpicDownloader: @unchecked Sendable {
     }
 
     /// Installs, updates (`previous` is the installed build) or repairs (`verifyAll`)
-    /// the files of `manifest` in `folder`. Throws CancellationError when cancelled.
+    /// the files of `manifest` in `folder`. `keep`: files (lowercased names) an update leaves in
+    /// place although the new build does not have them, because another install in the folder
+    /// (the game, or its DLC) does. Throws CancellationError when cancelled.
     func install(manifest: EpicManifest, baseURLs: [URL], secrets: [String: String], folder: URL,
-                 previous: EpicManifest?, verifyAll: Bool, journal journalURL: URL,
+                 previous: EpicManifest?, verifyAll: Bool, keep: Set<String> = [], journal journalURL: URL,
                  progress report: @escaping @Sendable (EpicDownloadProgress) -> Void) async throws -> Result {
         guard !baseURLs.isEmpty else { throw EpicDownloadError.noServers }
         let fm = FileManager.default
@@ -242,7 +244,7 @@ final class EpicDownloader: @unchecked Sendable {
         report(finishing)
         if let previous {
             let kept = Set(manifest.files.map { $0.name.lowercased() })
-            for file in previous.files where !kept.contains(file.name.lowercased()) {
+            for file in previous.files where !kept.contains(file.name.lowercased()) && !keep.contains(file.name.lowercased()) {
                 if let parts = EpicManifest.components(file.name), let url = paths.existing(parts) { try? fm.removeItem(at: url) }
             }
         }

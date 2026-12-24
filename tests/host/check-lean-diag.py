@@ -19,7 +19,8 @@ calls, then every 1000th. The owner's analysis lines keep their rates:
 [xp]/[xp-t] every 250 ms, [xp-api]/[xp-api-top] every second, [sync-census]
 every 20 s (abline, bucket, xptphase, energyfit, clampstats, apitop).
 
-Checks (unset = byte-identical behaviour):
+Checks (unset = byte-identical behaviour below a 2400 MB footprint; from there the
+warmer is lean, ml-er10, and MADEIRA_LEAN_DIAG=0 keeps it full):
   - the switch is read once where the samplers are armed, and [wprof] is not
     started with it;
   - ios_thread_sampler_main compiled on this host: without the switch 4 passes
@@ -200,6 +201,7 @@ vharness = r'''
 #include <stdlib.h>
 #include <string.h>
 static volatile int ios_lean_mprotect_on;
+static unsigned long long ios_last_footprint_mb;   /* ml-er10: the footprint sampler's value */
 ''' + lean_v + "\n" + mlog + "\n" + sweep + r'''
 int main( void )
 {
@@ -210,13 +212,17 @@ int main( void )
         if (ios_lean_mprotect_log()) logged++;
         else if (!first_gap) first_gap = i;
     }
+    if (getenv( "FOOT_MB" )) ios_last_footprint_mb = strtoull( getenv( "FOOT_MB" ), NULL, 10 );   /* ml-er10: later in the run */
     printf( "%d %u %ld %ld\n", ios_lean_diag_virtual(), ios_warmer_sweep_cycles(), logged, first_gap );
     return 0;
 }
 '''
 outs, err = compile_run(vharness, "virt", [{}, {"MADEIRA_LEAN_DIAG": "1"}, {"MADEIRA_LEAN_DIAG": "0"},
                                            {"MADEIRA_LEAN_DIAG": "1", "MADEIRA_WARMER_SWEEP_CYCLES": "5"},
-                                           {"MADEIRA_WARMER_SWEEP_CYCLES": "5"}])
+                                           {"MADEIRA_WARMER_SWEEP_CYCLES": "5"},
+                                           {"FOOT_MB": "2399"}, {"FOOT_MB": "2400"},
+                                           {"FOOT_MB": "2400", "MADEIRA_LEAN_DIAG": "0"},
+                                           {"FOOT_MB": "2400", "MADEIRA_WARMER_SWEEP_CYCLES": "5"}])
 if outs is None:
     check(False, "virtual_ios.c helpers compile on this host: " + err[-800:])
 else:
@@ -225,6 +231,11 @@ else:
     check(r[1] == ["1", "300", str(200 + 5), "201"], "MADEIRA_LEAN_DIAG=1: sweep every 300 cycles, 200 lines then 1 in 1000 (%s)" % r[1])
     check(r[2] == ["0", "30", "5000", "0"], "MADEIRA_LEAN_DIAG=0 is off (%s)" % r[2])
     check(r[3][1] == "5" and r[4][1] == "5", "MADEIRA_WARMER_SWEEP_CYCLES still wins (%s %s)" % (r[3], r[4]))
+    # ml-er10: unset is lean from a 2400 MB footprint (the warmer's part only); 0 keeps the full diagnostics
+    check(r[5] == ["0", "30", "5000", "0"], "unset at 2399 MB: full diagnostics (%s)" % r[5])
+    check(r[6] == ["1", "300", "5000", "0"], "unset at 2400 MB: lean, sweep every 300 cycles (%s)" % r[6])
+    check(r[7] == ["0", "30", "5000", "0"], "MADEIRA_LEAN_DIAG=0 at 2400 MB: full diagnostics (%s)" % r[7])
+    check(r[8][:2] == ["1", "5"], "MADEIRA_WARMER_SWEEP_CYCLES still wins at 2400 MB (%s)" % r[8])
     check(outs[1][2].count("[lean-diag] mprotect_exec: 200 calls logged") == 1 and "[lean-diag]" not in outs[0][2],
           "the 200th call announces the thinning once, and only with the switch")
 

@@ -1,0 +1,35 @@
+diff --git a/src/session.c b/src/session.c
+index 83ca641..d754432 100644
+--- a/src/session.c
++++ b/src/session.c
+@@ -243,7 +243,13 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
+     uint32_t value;
+     if (sh_parse_launch_option(wait_setting, &value) && value <= 30000) licence_wait = value;
+     result = 34;
+-    for (unsigned tick = 0; tick < 4500 && o->now_ms() - begin < 90000; ++tick) {
++    /* dock-late-signin (ported from BCD 0.1.1023 tools/patch-dock-licence-wait.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in).
++     * The 90 s count from the logon start. With MADEIRA_DOCK_LICENCE_WAIT=1 a sign-in that came late gets 45 s
++     * after it for the licence list, never past 180 s from the logon start. Unset or 0: the 90 s as before. */
++    const char *late_signin = getenv("MADEIRA_DOCK_LICENCE_WAIT");
++    uint64_t deadline = begin + 90000;
++    bool deadline_moved = !(late_signin && !strcmp(late_signin, "1"));
++    for (unsigned tick = 0; tick < 9000 && o->now_ms() < deadline; ++tick) {
+         for (unsigned batch = 0; batch < 64; ++batch) {
+             struct sh_callback cb = {0};
+             if (!api->get_callback(pipe, &cb)) break;
+@@ -296,6 +302,15 @@ int sh_session(HMODULE module, void *engine, const struct sh_api *api,
+                 was_online = true;
+                 online_at = now;
+                 o->event("session-authenticated-online", 1);
++                if (!deadline_moved) {   /* dock-late-signin: the first sign-in only */
++                    uint64_t want = now + 45000, cap = begin + 180000;
++
++                    deadline_moved = true;
++                    if (want > deadline) {
++                        deadline = want < cap ? want : cap;
++                        o->event("session-licence-wait-ms", (int32_t)(deadline - begin));
++                    }
++                }
+             }
+         } else if (was_online) {
+             if (!offline_since) offline_since = now;

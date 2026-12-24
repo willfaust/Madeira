@@ -1,0 +1,211 @@
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index c9f135057..2cbfb50ae 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -240,6 +240,7 @@ struct ThreadCPUArea {
+ 
+ struct FrontendThreadData {
+   bool InLockedRWXRead {};
++  FEX::Windows::ScopedHandle TermHandle; // MADEIRA [term-suspend]: only set when MADEIRA_FEX_TERM_SUSPEND=1
+ #ifdef FEX_IOS_HOST
+   // madeira [df-ctx]: the last exception went to the guest by RethrowGuestException (its context's CPSR bit 16 reached
+   // the handler, so the DF in the context it continues with is real). Cleared by RaiseException (the unix syscall
+@@ -2227,9 +2228,80 @@ NTSTATUS ProcessInit() {
+   return STATUS_SUCCESS;
+ }
+ 
++/* MADEIRA [term-suspend] rev=term-suspend-1. Port of upstream FEX 71444c94b (Ryan Houdek, MIT, Nov 13 2026,
++ * "WINE: Fixes race on TerminateProcess"): before NtTerminateProcess kills the other threads, suspend them, so
++ * none of them dies holding one of this module's locks and leaves the last thread waiting on it for ever.
++ * OFF unless env MADEIRA_FEX_TERM_SUSPEND = 1. On the iOS host it also needs MADEIRA_REAL_SUSPEND = 1, because
++ * without it a suspend does not stop the thread (see ml-er6 at ThreadTerm) and this would do nothing useful.
++ * Differences from upstream: the per-thread handle is only taken when the switch is on, the suspend is
++ * NtSuspendThread as in ThreadTerm below, and the wait is capped at TermSuspendMaxPasses passes of 50 ms
++ * (upstream loops until every thread is suspended). Read once. */
++static bool TermSuspend() {
++  static const bool On = [] {
++    const char* E = getenv("MADEIRA_FEX_TERM_SUSPEND");
++    bool V = E && E[0] == '1' && E[1] == '\0';
++#ifdef FEX_IOS_HOST
++    const char* R = getenv("MADEIRA_REAL_SUSPEND");
++    const bool Real = R && R[0] == '1';
++    if (V && !Real) {
++      LogMan::Msg::EFmt("[term-suspend] rev=term-suspend-1 xtajit64 off: MADEIRA_FEX_TERM_SUSPEND=1 needs MADEIRA_REAL_SUSPEND=1");
++      V = false;
++    }
++#endif
++    if (V) {
++      LogMan::Msg::EFmt("[term-suspend] rev=term-suspend-1 xtajit64 on (MADEIRA_FEX_TERM_SUSPEND=1)");
++    }
++    return V;
++  }();
++  return On;
++}
++
++static void SuspendAllThreadsForTerm() {
++  static constexpr int TermSuspendMaxPasses = 20;
++  const auto CurrentThread = GetCurrentThreadId();
++  size_t Others = 0, NotYet = 0;
++  int Pass = 0;
++  for (; Pass < TermSuspendMaxPasses; ++Pass) {
++    Others = NotYet = 0;
++    {
++      // Hold the thread creation mutex so none are created while we're suspending.
++      std::scoped_lock Lock(ThreadCreationMutex);
++      for (auto& Thread : Threads) {
++        if (Thread.first == CurrentThread) {
++          continue;
++        }
++        auto* FrontendData = static_cast<FrontendThreadData*>(Thread.second->FrontendPtr);
++        if (!FrontendData || !FrontendData->TermHandle) {
++          continue;
++        }
++        ++Others;
++        ULONG SuspendCount {};
++        NtSuspendThread(*FrontendData->TermHandle, &SuspendCount);
++        if (SuspendCount != 0) {
++          // Already suspended by an earlier pass: this waits until the thread has really stopped.
++          CONTEXT TmpContext;
++          TmpContext.ContextFlags = CONTEXT_CONTROL;
++          NtGetContextThread(*FrontendData->TermHandle, &TmpContext);
++        } else {
++          ++NotYet;
++        }
++      }
++    }
++    if (NotYet == 0) {
++      break;
++    }
++    std::this_thread::sleep_for(std::chrono::milliseconds(50));
++  }
++  LogMan::Msg::EFmt("[term-suspend] rev=term-suspend-1 xtajit64 other-threads={} not-suspended={} passes={}{}", Others, NotYet,
++                    Pass + (NotYet == 0), NotYet ? " GAVE UP" : "");
++}
++
+ void ProcessTerm(HANDLE Handle, BOOL After, NTSTATUS Status) {
+   if (!After) {
+     ProcessTerminating.store(true, std::memory_order_relaxed);
++    if (TermSuspend()) {
++      SuspendAllThreadsForTerm();
++    }
+   }
+ }
+ 
+@@ -3854,6 +3926,12 @@ NTSTATUS ThreadInit() {
+   Exception::LoadStateFromECContext(Thread, CPUArea.ContextAmd64().AMD64_Context);
+ 
+   Thread->FrontendPtr = new FrontendThreadData();
++  if (TermSuspend()) { // MADEIRA [term-suspend]: a handle to this thread for SuspendAllThreadsForTerm
++    HANDLE Self = INVALID_HANDLE_VALUE;
++    NtDuplicateObject(NtCurrentProcess(), GetCurrentThread(), NtCurrentProcess(), &Self,
++                      THREAD_QUERY_INFORMATION | THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, 0, 0);
++    static_cast<FrontendThreadData*>(Thread->FrontendPtr)->TermHandle.reset(Self);
++  }
+ 
+   {
+     auto ThreadTID = GetCurrentThreadId();
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index f06acff12..ef228a54c 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -274,6 +274,7 @@ struct TLS {
+ 
+ struct FrontendThreadData {
+   bool InLockedRWXRead {};
++  FEX::Windows::ScopedHandle TermHandle; // MADEIRA [term-suspend]: only set when MADEIRA_FEX_TERM_SUSPEND=1
+   // MADEIRA ml1430: syscall parking for the code-buffer sweeper (see IosWowSyscallC).
+   // IosInSim is the sweeper's per-thread "may be executing emitted code" byte; it is 0
+   // only while the thread is blocked in an outermost-level syscall whose return can be
+@@ -1671,7 +1672,78 @@ void BTCpuProcessInit() {
+   }
+ }
+ 
+-void BTCpuProcessTerm(HANDLE Handle, BOOL After, ULONG Status) {}
++/* MADEIRA [term-suspend] rev=term-suspend-1. Port of upstream FEX 71444c94b (Ryan Houdek, MIT, Nov 13 2026,
++ * "WINE: Fixes race on TerminateProcess"): before NtTerminateProcess kills the other threads, suspend them, so
++ * none of them dies holding one of this module's locks and leaves the last thread waiting on it for ever.
++ * OFF unless env MADEIRA_FEX_TERM_SUSPEND = 1. On the iOS host it also needs MADEIRA_REAL_SUSPEND = 1, because
++ * without it a suspend does not stop the thread (see ml1200 in BTCpuThreadTerm) and this would do nothing useful.
++ * Differences from upstream: the per-thread handle is only taken when the switch is on, and the wait is capped
++ * at TermSuspendMaxPasses passes of 50 ms (upstream loops until every thread is suspended). Read once. */
++static bool TermSuspend() {
++  static const bool On = [] {
++    const char* E = getenv("MADEIRA_FEX_TERM_SUSPEND");
++    bool V = E && E[0] == '1' && E[1] == '\0';
++#ifdef FEX_IOS_HOST
++    const char* R = getenv("MADEIRA_REAL_SUSPEND");
++    const bool Real = R && R[0] == '1';
++    if (V && !Real) {
++      LogMan::Msg::EFmt("[term-suspend] rev=term-suspend-1 wow64 off: MADEIRA_FEX_TERM_SUSPEND=1 needs MADEIRA_REAL_SUSPEND=1");
++      V = false;
++    }
++#endif
++    if (V) {
++      LogMan::Msg::EFmt("[term-suspend] rev=term-suspend-1 wow64 on (MADEIRA_FEX_TERM_SUSPEND=1)");
++    }
++    return V;
++  }();
++  return On;
++}
++
++static void SuspendAllThreadsForTerm() {
++  static constexpr int TermSuspendMaxPasses = 20;
++  const auto CurrentThread = GetCurrentThreadId();
++  size_t Others = 0, NotYet = 0;
++  int Pass = 0;
++  for (; Pass < TermSuspendMaxPasses; ++Pass) {
++    Others = NotYet = 0;
++    {
++      // Hold the thread creation mutex so none are created while we're suspending.
++      std::scoped_lock Lock(ThreadCreationMutex);
++      for (auto& Thread : Threads) {
++        if (Thread.first == CurrentThread) {
++          continue;
++        }
++        auto* FrontendData = GetFrontendThreadData(Thread.second);
++        if (!FrontendData || !FrontendData->TermHandle) {
++          continue;
++        }
++        ++Others;
++        ULONG SuspendCount {};
++        RtlWow64SuspendThread(*FrontendData->TermHandle, &SuspendCount);
++        if (SuspendCount != 0) {
++          // Already suspended by an earlier pass: this waits until the thread has really stopped.
++          CONTEXT TmpContext;
++          TmpContext.ContextFlags = CONTEXT_CONTROL;
++          NtGetContextThread(*FrontendData->TermHandle, &TmpContext);
++        } else {
++          ++NotYet;
++        }
++      }
++    }
++    if (NotYet == 0) {
++      break;
++    }
++    std::this_thread::sleep_for(std::chrono::milliseconds(50));
++  }
++  LogMan::Msg::EFmt("[term-suspend] rev=term-suspend-1 wow64 other-threads={} not-suspended={} passes={}{}", Others, NotYet, Pass + (NotYet == 0),
++                    NotYet ? " GAVE UP" : "");
++}
++
++void BTCpuProcessTerm(HANDLE Handle, BOOL After, ULONG Status) {
++  if (!After && TermSuspend()) {
++    SuspendAllThreadsForTerm();
++  }
++}
+ 
+ void BTCpuThreadInit() {
+   static constexpr size_t DefaultWow64CS {4};
+@@ -1714,6 +1786,12 @@ void BTCpuThreadInit() {
+                     PrevSlotValue ? " - NOT ZERO, slot content did not come from this module" : "");
+ 
+   Thread->FrontendPtr = new FrontendThreadData();
++  if (TermSuspend()) { // MADEIRA [term-suspend]: a handle to this thread for SuspendAllThreadsForTerm
++    HANDLE Self = INVALID_HANDLE_VALUE;
++    NtDuplicateObject(NtCurrentProcess(), GetCurrentThread(), NtCurrentProcess(), &Self,
++                      THREAD_QUERY_INFORMATION | THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, 0, 0);
++    GetFrontendThreadData(Thread)->TermHandle.reset(Self);
++  }
+ 
+ #ifdef FEX_IOS_HOST
+   // MADEIRA ml1430: route this thread's syscalls through the parking entry and let the

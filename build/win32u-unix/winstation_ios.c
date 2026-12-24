@@ -435,24 +435,31 @@ HWINSTA WINAPI NtUserCreateWindowStation( OBJECT_ATTRIBUTES *attr, ACCESS_MASK a
                                           ULONG arg4, ULONG arg5, ULONG arg6, ULONG arg7 )
 {
     HANDLE ret;
+    NTSTATUS status;
+    data_size_t len;
+    struct object_attributes *objattr;
 
     if (attr->ObjectName->Length >= MAX_PATH * sizeof(WCHAR))
     {
         RtlSetLastWin32Error( ERROR_FILENAME_EXCED_RANGE );
         return 0;
     }
+    if ((status = wine_server_alloc_object_attributes( attr, &objattr, &len )))
+    {
+        RtlSetLastWin32Error( RtlNtStatusToDosError(status) );
+        return 0;
+    }
 
     SERVER_START_REQ( create_winstation )
     {
-        req->flags      = 0;
-        req->access     = access;
-        req->attributes = attr->Attributes;
-        req->rootdir    = wine_server_obj_handle( attr->RootDirectory );
-        wine_server_add_data( req, attr->ObjectName->Buffer, attr->ObjectName->Length );
+        req->access = access;
+        req->flags  = 0;
+        wine_server_add_data( req, objattr, len );
         wine_server_call_err( req );
         ret = wine_server_ptr_handle( reply->handle );
     }
     SERVER_END_REQ;
+    free( objattr );
     return ret;
 }
 
@@ -533,6 +540,9 @@ HDESK WINAPI NtUserCreateDesktopEx( OBJECT_ATTRIBUTES *attr, UNICODE_STRING *dev
 {
     WCHAR buffer[MAX_PATH];
     HANDLE ret;
+    NTSTATUS status;
+    data_size_t len;
+    struct object_attributes *objattr;
 
     if ((device && device->Length) || (devmode && !(flags & DF_WINE_VIRTUAL_DESKTOP)))
     {
@@ -544,16 +554,21 @@ HDESK WINAPI NtUserCreateDesktopEx( OBJECT_ATTRIBUTES *attr, UNICODE_STRING *dev
         RtlSetLastWin32Error( ERROR_FILENAME_EXCED_RANGE );
         return 0;
     }
+    if ((status = wine_server_alloc_object_attributes( attr, &objattr, &len )))
+    {
+        RtlSetLastWin32Error( RtlNtStatusToDosError(status) );
+        return 0;
+    }
     SERVER_START_REQ( create_desktop )
     {
-        req->flags      = flags;
-        req->access     = access;
-        req->attributes = attr->Attributes;
-        wine_server_add_data( req, attr->ObjectName->Buffer, attr->ObjectName->Length );
+        req->access = access;
+        req->flags  = flags;
+        wine_server_add_data( req, objattr, len );
         wine_server_call_err( req );
         ret = wine_server_ptr_handle( reply->handle );
     }
     SERVER_END_REQ;
+    free( objattr );
     if (!devmode) return ret;
 
     lstrcpynW( buffer, attr->ObjectName->Buffer, attr->ObjectName->Length / sizeof(WCHAR) + 1 );
@@ -649,8 +664,8 @@ BOOL WINAPI NtUserSetThreadDesktop( HDESK handle )
         struct session_thread_data *data = get_session_thread_data();
         data->shared_desktop = find_shared_session_object( locator.id, locator.offset );
         memset( &data->shared_foreground, 0, sizeof(data->shared_foreground) );
-        thread_info->client_info.top_window = 0;
-        thread_info->client_info.msg_window = 0;
+        thread_info->top_window = 0;
+        thread_info->msg_window = 0;
         if (was_virtual_desktop != is_virtual_desktop()) update_display_cache( TRUE );
     }
     return ret;
@@ -863,7 +878,9 @@ static inline TEB64 *NtCurrentTeb64(void) { return (TEB64 *)NtCurrentTeb()->GdiB
  * first pseudo-process. NULL until init_user has finished. */
 extern void *ios_win32u_session_peb;
 
-static unsigned int ios_request_desktop_window( struct ntuser_thread_info *thread_info, BOOL force )
+/* Wine 11.22: the desktop / message window handles moved from the TEB's client info to the
+ * unix-side struct user_thread_info, as HWNDs. */
+static unsigned int ios_request_desktop_window( struct user_thread_info *thread_info, BOOL force )
 {
     unsigned int status;
 
@@ -872,8 +889,8 @@ static unsigned int ios_request_desktop_window( struct ntuser_thread_info *threa
         req->force = force;
         if (!(status = wine_server_call( req )))
         {
-            thread_info->top_window = reply->top_window;
-            thread_info->msg_window = reply->msg_window;
+            thread_info->top_window = wine_server_ptr_handle( reply->top_window );
+            thread_info->msg_window = wine_server_ptr_handle( reply->msg_window );
         }
     }
     SERVER_END_REQ;
@@ -903,7 +920,47 @@ static unsigned int ios_request_desktop_window( struct ntuser_thread_info *threa
  * once more. The desktop window is detached from its creator at once (the
  * server releases the class), so it outlives this process.
  * MADEIRA_CHILD_DESKTOP=0 turns this off. Logs [child-desktop]. */
-static BOOL ios_child_desktop_fixup( struct ntuser_thread_info *thread_info, BOOL force,
+static HDESK ios_child_desktop_reopen( char *why, size_t why_size );
+
+/* child-desktop-class: whether the fixup below really registers the desktop
+ * class in this process. Its register_desktop_class() call returns at the
+ * atom the session cached in the shared builtin_classes[] and registers
+ * nothing, so the retry failed in every log that has the [child-desktop] line
+ * (Unreal's Game.exe -> Game-Win64-Shipping.exe: no window, CreateSwapChain
+ * DXGI_ERROR_INVALID_CALL).
+ * MADEIRA_CHILD_DESKTOP_CLASS: 1 = every process, 0 = none; unset = Unreal
+ * Engine programs (*-Shipping.exe) and the games named here. */
+extern void register_desktop_class_child(void);
+
+static BOOL ios_child_desktop_class_wanted(void)
+{
+    static const char * const games[] = { "fifa.exe", "graveyard keeper.exe",
+        "java.exe" /* Starsector: starsector.exe starts its own jre\bin\java.exe; "Couldn't get screen DC!" */ };
+    static const char shipping[] = "-shipping.exe";
+    const char *env = getenv( "MADEIRA_CHILD_DESKTOP_CLASS" );
+    PEB *peb = RtlGetCurrentPeb();
+    const WCHAR *path, *base;
+    unsigned int i, len, end;
+    char name[128];
+
+    if (env && env[0]) return !(env[0] == '0' && !env[1]);
+    if (!peb || !peb->ProcessParameters || !(path = peb->ProcessParameters->ImagePathName.Buffer)) return FALSE;
+
+    end = peb->ProcessParameters->ImagePathName.Length / sizeof(WCHAR);
+    for (i = 0, base = path; i < end && path[i]; i++)
+        if (path[i] == '\\' || path[i] == '/') base = path + i + 1;
+    len = path + i - base;
+    if (!len || len >= sizeof(name)) return FALSE;
+    for (i = 0; i < len; i++)
+        name[i] = base[i] >= 'A' && base[i] <= 'Z' ? base[i] + 32 : base[i] < 0x80 ? base[i] : '?';
+    name[len] = 0;
+
+    if (len >= sizeof(shipping) && !strcmp( name + len - (sizeof(shipping) - 1), shipping )) return TRUE;
+    for (i = 0; i < ARRAY_SIZE(games); i++) if (!strcmp( name, games[i] )) return TRUE;
+    return FALSE;
+}
+
+static BOOL ios_child_desktop_fixup( struct user_thread_info *thread_info, BOOL force,
                                      unsigned int first_status )
 {
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -941,8 +998,8 @@ static BOOL ios_child_desktop_fixup( struct ntuser_thread_info *thread_info, BOO
         done[done_count].peb = peb;
         done_count++;
     }
-    register_desktop_class();
-    registered = TRUE;
+    if ((registered = ios_child_desktop_class_wanted())) register_desktop_class_child();
+    else register_desktop_class();
 
     desk_before = NtUserGetThreadDesktop( GetCurrentThreadId() );
     status = ios_request_desktop_window( thread_info, force );
@@ -952,6 +1009,30 @@ static BOOL ios_child_desktop_fixup( struct ntuser_thread_info *thread_info, BOO
         connected = TRUE;
         desk_after = NtUserGetThreadDesktop( GetCurrentThreadId() );
         status2 = ios_request_desktop_window( thread_info, force );
+    }
+    /* MADEIRA (child-desktop-reopen): the thread HAS a desktop handle, but the server
+     * calls it invalid for this process (FIFA 12's fut12go.exe -> fifa.exe on 0.2.181:
+     * "[child-desktop] ... no desktop window (status 0xc0000008, thread desktop 0x8) ...
+     * retry 0xc0000008 -> top_window=0", then wined3d "Failed to create a window" and
+     * Direct3DCreate9 fails). winstation_init() above only runs when the thread has no
+     * desktop at all. With MADEIRA_CHILD_DESKTOP_REOPEN=1 this process opens WinSta0 and
+     * the default desktop itself, makes that the thread's desktop and asks once more.
+     * Off by default (unset or 0: unchanged). Logs [child-desktop-reopen]. */
+    if (!thread_info->top_window && !connected &&
+        (status == STATUS_INVALID_HANDLE || first_status == STATUS_INVALID_HANDLE))
+    {
+        const char *env = getenv( "MADEIRA_CHILD_DESKTOP_REOPEN" );
+        if (env && env[0] && !(env[0] == '0' && !env[1]))
+        {
+            char why[192] = "";
+            HDESK reopened = ios_child_desktop_reopen( why, sizeof(why) );
+            unsigned int status3 = reopened ? ios_request_desktop_window( thread_info, force ) : 0;
+            ERR_(win)( "[child-desktop-reopen] pid=%04x tid=%04x: desktop %p -> %p (%s), request %#x -> "
+                       "top_window=%#x msg_window=%#x (off: env.MADEIRA_CHILD_DESKTOP_REOPEN = 0)\n",
+                       (int)pid, (int)GetCurrentThreadId(), desk_before, reopened, why, status3,
+                       (unsigned int)HandleToULong( thread_info->top_window ),
+                       (unsigned int)HandleToULong( thread_info->msg_window ) );
+        }
     }
     pthread_mutex_unlock( &lock );
 
@@ -967,8 +1048,10 @@ static BOOL ios_child_desktop_fixup( struct ntuser_thread_info *thread_info, BOO
         ERR_(win)( "[child-desktop] pid=%04x peb=%p tid=%04x: no desktop window (status %#x, "
                    "thread desktop %p)%s; %s -> top_window=%#x msg_window=%#x\n",
                    (int)pid, peb, (int)GetCurrentThreadId(), first_status, desk_before,
-                   registered ? "; registered the desktop/message classes for this process" : "",
-                   how, (unsigned int)thread_info->top_window, (unsigned int)thread_info->msg_window );
+                   registered ? "; registered the desktop/message classes for this process" :
+                                "; desktop class not registered (env.MADEIRA_CHILD_DESKTOP_CLASS = 1 does it)",
+                   how, (unsigned int)HandleToULong( thread_info->top_window ),
+                   (unsigned int)HandleToULong( thread_info->msg_window ) );
     }
     return thread_info->top_window != 0;
 }
@@ -976,13 +1059,13 @@ static BOOL ios_child_desktop_fixup( struct ntuser_thread_info *thread_info, BOO
 
 HWND get_desktop_window(void)
 {
-    struct ntuser_thread_info *thread_info = NtUserGetThreadInfo();
+    struct user_thread_info *thread_info = get_user_thread_info();
     BOOL is_service;
 #ifdef WINE_IOS
     unsigned int status;
 #endif
 
-    if (thread_info->top_window) return UlongToHandle( thread_info->top_window );
+    if (thread_info->top_window) return thread_info->top_window;
 
     /* don't create an actual explorer desktop window for services */
     is_service = is_service_process();
@@ -996,8 +1079,8 @@ HWND get_desktop_window(void)
         req->force = is_service;
         if (!wine_server_call( req ))
         {
-            thread_info->top_window = reply->top_window;
-            thread_info->msg_window = reply->msg_window;
+            thread_info->top_window = wine_server_ptr_handle( reply->top_window );
+            thread_info->msg_window = wine_server_ptr_handle( reply->msg_window );
         }
     }
     SERVER_END_REQ;
@@ -1012,7 +1095,7 @@ HWND get_desktop_window(void)
     if (!thread_info->top_window)
     {
         ERR_(win)( "iOS: skipping explorer.exe launch; top_window stays 0\n" );
-        return UlongToHandle( thread_info->top_window );
+        return thread_info->top_window;
     }
 
 #if 0  /* upstream explorer.exe launch path — disabled on iOS */
@@ -1026,11 +1109,13 @@ HWND get_desktop_window(void)
         static const WCHAR system_dir[] = {'C',':','\\','w','i','n','d','o','w','s','\\',
             's','y','s','t','e','m','3','2','\\',0};
         RTL_USER_PROCESS_PARAMETERS params = { sizeof(params), sizeof(params) };
-        PS_ATTRIBUTE_LIST ps_attr;
+        ULONG_PTR attr_buffer[offsetof(PS_ATTRIBUTE_LIST,Attributes[2]) / sizeof(ULONG_PTR)];
+        SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION machines[8];
+        PS_ATTRIBUTE_LIST *ps_attr = (PS_ATTRIBUTE_LIST *)attr_buffer;
         PS_CREATE_INFO create_info;
         WCHAR desktop[MAX_PATH];
-        PEB *peb = NtCurrentTeb()->Peb;
-        HANDLE process, thread;
+        PEB *peb = RtlGetCurrentPeb();
+        HANDLE process = 0, thread;
         unsigned int status;
 
         SERVER_START_REQ( set_user_object_info )
@@ -1059,24 +1144,28 @@ HWND get_desktop_window(void)
         RtlInitUnicodeString( &params.WindowTitle, appnameW + 4 );
         RtlInitUnicodeString( &params.Desktop, desktop );
 
-        ps_attr.TotalLength = sizeof(ps_attr);
-        ps_attr.Attributes[0].Attribute    = PS_ATTRIBUTE_IMAGE_NAME;
-        ps_attr.Attributes[0].Size         = sizeof(appnameW) - sizeof(WCHAR);
-        ps_attr.Attributes[0].ValuePtr     = (WCHAR *)appnameW;
-        ps_attr.Attributes[0].ReturnLength = NULL;
+        NtQuerySystemInformationEx( SystemSupportedProcessorArchitectures, &process, sizeof(process),
+                                    machines, sizeof(machines), NULL );
+        ps_attr->TotalLength = sizeof(attr_buffer);
+        ps_attr->Attributes[0].Attribute    = PS_ATTRIBUTE_IMAGE_NAME;
+        ps_attr->Attributes[0].Size         = sizeof(appnameW) - sizeof(WCHAR);
+        ps_attr->Attributes[0].ValuePtr     = (WCHAR *)appnameW;
+        ps_attr->Attributes[0].ReturnLength = NULL;
+        ps_attr->Attributes[1].Attribute    = PS_ATTRIBUTE_MACHINE_TYPE;
+        ps_attr->Attributes[1].Value        = machines[0].Machine;
 
         if (NtCurrentTeb64() && !NtCurrentTeb64()->TlsSlots[WOW64_TLS_FILESYSREDIR])
         {
             NtCurrentTeb64()->TlsSlots[WOW64_TLS_FILESYSREDIR] = TRUE;
             status = NtCreateUserProcess( &process, &thread, PROCESS_ALL_ACCESS, THREAD_ALL_ACCESS,
                                           NULL, NULL, 0, THREAD_CREATE_FLAGS_CREATE_SUSPENDED, &params,
-                                          &create_info, &ps_attr );
+                                          &create_info, ps_attr );
             NtCurrentTeb64()->TlsSlots[WOW64_TLS_FILESYSREDIR] = FALSE;
         }
         else
             status = NtCreateUserProcess( &process, &thread, PROCESS_ALL_ACCESS, THREAD_ALL_ACCESS,
                                           NULL, NULL, 0, THREAD_CREATE_FLAGS_CREATE_SUSPENDED, &params,
-                                          &create_info, &ps_attr );
+                                          &create_info, ps_attr );
         if (!status)
         {
             NtResumeThread( thread, NULL );
@@ -1092,8 +1181,8 @@ HWND get_desktop_window(void)
             req->force = 1;
             if (!wine_server_call( req ))
             {
-                thread_info->top_window = reply->top_window;
-                thread_info->msg_window = reply->msg_window;
+                thread_info->top_window = wine_server_ptr_handle( reply->top_window );
+                thread_info->msg_window = wine_server_ptr_handle( reply->msg_window );
             }
         }
         SERVER_END_REQ;
@@ -1101,10 +1190,10 @@ HWND get_desktop_window(void)
 #endif  /* upstream explorer.exe launch path */
 
     if (!thread_info->top_window) ERR_(win)( "failed to create desktop window\n" );
-    else user_driver->pSetDesktopWindow( UlongToHandle( thread_info->top_window ));
+    else user_driver->pSetDesktopWindow( thread_info->top_window );
 
     register_builtin_classes();
-    return UlongToHandle( thread_info->top_window );
+    return thread_info->top_window;
 }
 
 static HANDLE get_winstations_dir_handle(void)
@@ -1116,7 +1205,7 @@ static HANDLE get_winstations_dir_handle(void)
     NTSTATUS status;
     HANDLE dir;
 
-    snprintf( bufferA, sizeof(bufferA), "\\Sessions\\%u\\Windows\\WindowStations", NtCurrentTeb()->Peb->SessionId );
+    snprintf( bufferA, sizeof(bufferA), "\\Sessions\\%u\\Windows\\WindowStations", RtlGetCurrentPeb()->SessionId );
     str.Buffer = buffer;
     str.MaximumLength = asciiz_to_unicode( buffer, bufferA );
     str.Length = str.MaximumLength - sizeof(WCHAR);
@@ -1132,7 +1221,7 @@ static HANDLE get_winstations_dir_handle(void)
  */
 static const WCHAR *get_default_desktop( void *buf, size_t buf_size )
 {
-    const WCHAR *p, *appname = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer;
+    const WCHAR *p, *appname = RtlGetCurrentPeb()->ProcessParameters->ImagePathName.Buffer;
     KEY_VALUE_PARTIAL_INFORMATION *info = buf;
     WCHAR *buffer = buf;
     HKEY tmpkey, appkey;
@@ -1176,9 +1265,67 @@ static const WCHAR *get_default_desktop( void *buf, size_t buf_size )
  *
  * Connect to the process window station and desktop.
  */
+#ifdef WINE_IOS
+/* child-desktop-reopen (see ios_child_desktop_fixup): open WinSta0 and the default
+ * desktop for this process, the way winstation_init does for a process with none, but
+ * also when the thread's current desktop handle is not valid here. Returns the new
+ * thread desktop, or 0 when a step failed (nothing else is changed then). */
+static HDESK ios_child_desktop_reopen( char *why, size_t why_size )
+{
+    static const WCHAR winsta0[] = {'W','i','n','S','t','a','0',0};
+    char buffer[4096];
+    OBJECT_ATTRIBUTES attr;
+    UNICODE_STRING str;
+    HANDLE dir, winsta, old_winsta = NtUserGetProcessWindowStation();
+    HDESK desk;
+
+    /* child-desktop-reopen-steps: every step's result goes into the [child-desktop-reopen]
+     * line (Win32 last error after a failed NtUser call), so a failed reopen says where. */
+    str.Buffer = (WCHAR *)winsta0;
+    str.Length = str.MaximumLength = lstrlenW( str.Buffer ) * sizeof(WCHAR);
+    dir = get_winstations_dir_handle();
+    InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE | OBJ_OPENIF, dir, NULL );
+    winsta = NtUserCreateWindowStation( &attr, STANDARD_RIGHTS_REQUIRED | WINSTA_ALL_ACCESS, 0, 0, 0, 0, 0 );
+    NtClose( dir );
+    if (!winsta)
+    {
+        snprintf( why, why_size, "winstation dir %p, open WinSta0 failed, error %u; process winstation was %p",
+                  dir, (unsigned int)RtlGetLastWin32Error(), old_winsta );
+        return 0;
+    }
+    if (!NtUserSetProcessWindowStation( winsta ))
+    {
+        snprintf( why, why_size, "WinSta0 %p (was %p), set process winstation failed, error %u",
+                  winsta, old_winsta, (unsigned int)RtlGetLastWin32Error() );
+        return 0;
+    }
+
+    str.Buffer = (WCHAR *)get_default_desktop( buffer, sizeof(buffer) );
+    str.Length = str.MaximumLength = lstrlenW( str.Buffer ) * sizeof(WCHAR);
+    InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE | OBJ_OPENIF, winsta, NULL );
+    desk = NtUserCreateDesktopEx( &attr, NULL, NULL, 0, STANDARD_RIGHTS_REQUIRED | DESKTOP_ALL_ACCESS, 0 );
+    if (!desk)
+    {
+        snprintf( why, why_size, "WinSta0 %p (was %p), open desktop %s failed, error %u",
+                  winsta, old_winsta, debugstr_w( str.Buffer ), (unsigned int)RtlGetLastWin32Error() );
+        return 0;
+    }
+    if (!NtUserSetThreadDesktop( desk ))
+    {
+        snprintf( why, why_size, "WinSta0 %p (was %p), desktop %s %p, set thread desktop failed, error %u",
+                  winsta, old_winsta, debugstr_w( str.Buffer ), desk, (unsigned int)RtlGetLastWin32Error() );
+        NtUserCloseDesktop( desk );
+        return 0;
+    }
+    snprintf( why, why_size, "WinSta0 %p (was %p), desktop %s %p set for the thread",
+              winsta, old_winsta, debugstr_w( str.Buffer ), desk );
+    return desk;
+}
+#endif
+
 void winstation_init(void)
 {
-    RTL_USER_PROCESS_PARAMETERS *params = NtCurrentTeb()->Peb->ProcessParameters;
+    RTL_USER_PROCESS_PARAMETERS *params = RtlGetCurrentPeb()->ProcessParameters;
     WCHAR *winstation = NULL, *desktop = NULL, *buffer = NULL;
     HANDLE handle, dir = NULL;
     OBJECT_ATTRIBUTES attr;
@@ -1200,7 +1347,7 @@ void winstation_init(void)
     }
 
     /* set winstation if explicitly specified, or if we don't have one yet */
-    if (buffer || !NtUserGetProcessWindowStation())
+    if (buffer || !(handle = NtUserGetProcessWindowStation()))
     {
         str.Buffer = (WCHAR *)(winstation ? winstation : winsta0);
         str.Length = str.MaximumLength = lstrlenW( str.Buffer ) * sizeof(WCHAR);
@@ -1228,9 +1375,7 @@ void winstation_init(void)
         char buffer[4096];
         str.Buffer = (WCHAR *)(desktop ? desktop : get_default_desktop( buffer, sizeof(buffer) ));
         str.Length = str.MaximumLength = lstrlenW( str.Buffer ) * sizeof(WCHAR);
-        if (!dir) dir = get_winstations_dir_handle();
-        InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE | OBJ_OPENIF,
-                                    dir, NULL );
+        InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE | OBJ_OPENIF, handle, NULL );
 
         handle = NtUserCreateDesktopEx( &attr, NULL, NULL, 0, STANDARD_RIGHTS_REQUIRED | DESKTOP_ALL_ACCESS, 0 );
         if (handle) NtUserSetThreadDesktop( handle );

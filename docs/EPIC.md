@@ -36,6 +36,19 @@ keeps files that the installed and new manifests identify as unchanged. Repair
 checks every installed file's hash. Cancel removes a partial first install;
 it stops an update or repair without deleting the installed game.
 
+### DLC
+
+Epic lists owned DLC that has files of its own as another asset of the account,
+with its own build and manifest; the game's manifest does not name it. The
+catalog's `mainGameItem` says which game it belongs to. Madeira keeps this DLC
+out of the games list and downloads it into the game's folder after the game's
+own files: with an install, an update or a repair. The game is in the library
+before its DLC downloads. Each DLC has a switch on the game's page and download
+sheet. Epic decides ownership: it hands out a DLC's manifest only to an account
+that owns it, and one it refuses is left out until it has a newer build or the
+player repairs the game. DLC without files of its own (an unlock) is up to the
+game. `env.MADEIRA_EPIC_DLC = 0` leaves DLC out. Log tag: `[epic-download] dlc`.
+
 Epic and Steam use the same background-download helper with separate task
 identifiers. Downloads pause for a game session. Background work depends on iOS
 scheduling and permission. Uninstall removes the game directory and library
@@ -95,6 +108,9 @@ Legendary does. Save reads use the same format code as game downloads. Encrypted
 save snapshots without content keys are not supported.
 
 ## Checks and limits
+
+`python3 tests/host/check-epic-dlc.py` drives the production `EpicLibrary.swift`
+with a stand-in for Epic: DLC install, update, repair, refusal and uninstall.
 
 `python3 tests/host/check-epic-games.py` compiles the production format reader and
 downloader. Local fixtures cover plain and encrypted builds, JSON manifests,

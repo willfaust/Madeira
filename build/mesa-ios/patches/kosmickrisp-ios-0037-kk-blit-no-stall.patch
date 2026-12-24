@@ -1,0 +1,121 @@
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 9950b19..cff57b2 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -306,6 +306,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+    if (dev->residency_set.handle == NULL)
+       goto fail_compiler;
+ 
++   simple_mtx_init(&dev->blit_queue_mutex, mtx_plain);
+    if (pCreateInfo->queueCreateInfoCount > 0) {
+       result =
+          kk_queue_init(dev, &dev->queue, &pCreateInfo->pQueueCreateInfos[0], 0);
+@@ -353,6 +354,7 @@ fail_mem_cache:
+       dev->has_queue = false;
+    }
+ fail_vab_memory:
++   simple_mtx_destroy(&dev->blit_queue_mutex);
+    mtl_release(dev->residency_set.handle);
+    simple_mtx_destroy(&dev->residency_set.mutex);
+ fail_compiler:
+@@ -389,6 +391,11 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    if (dev->heap)
+       kk_destroy_bo(dev, dev->heap);
+ 
++   if (dev->has_blit_queue) {
++      kk_queue_finish(dev, &dev->blit_queue);
++      dev->has_blit_queue = false;
++   }
++   simple_mtx_destroy(&dev->blit_queue_mutex);
+    if (dev->has_queue) {
+       kk_queue_finish(dev, &dev->queue);
+       dev->has_queue = false;
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index e3795ba..9557202 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -97,6 +97,9 @@ struct kk_device {
+ 
+    bool has_queue;
+    struct kk_queue queue;
++   simple_mtx_t blit_queue_mutex;
++   bool has_blit_queue;
++   struct kk_queue blit_queue;
+ 
+    struct vk_meta_device meta;
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_wsi.c b/src/kosmickrisp/vulkan/kk_wsi.c
+index d863766..fad1742 100644
+--- a/src/kosmickrisp/vulkan/kk_wsi.c
++++ b/src/kosmickrisp/vulkan/kk_wsi.c
+@@ -90,26 +90,63 @@ kk_encode_drawable_present(VkCommandBuffer vk_cmd, void *drawable)
+    cmd->drawable = drawable;
+ }
+ 
++static struct vk_queue *kk_get_blit_queue(VkDevice device);
++
+ static void *
+ kk_get_mtl4_command_queue(VkDevice device)
+ {
+-   VK_FROM_HANDLE(kk_device, dev, device);
+-   if (dev->has_queue) {
+-      return dev->queue.mtl_handle;
+-   }
++   struct vk_queue *vk_queue = kk_get_blit_queue(device);
++   if (!vk_queue)
++      return NULL;
+ 
+-   return NULL;
++   return container_of(vk_queue, struct kk_queue, vk)->mtl_handle;
++}
++
++/* [kk-blit-no-stall] Mesa MR 45568: give WSI blits/presents their own
++ * MTL4 queue so waitForDrawable never stalls the app's queue.
++ * MADEIRA_KK_BLIT_NO_STALL=1 turns it on; read once; default off = stock
++ * (one queue shared by the app and WSI). */
++static bool
++kk_blit_no_stall_on(void)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("MADEIRA_KK_BLIT_NO_STALL");
++      on = e && e[0] == '1' && !e[1];
++      if (on)
++         fprintf(stderr, "[kk-blit-no-stall] on\n");
++   }
++   return on;
+ }
+ 
+ static struct vk_queue *
+ kk_get_blit_queue(VkDevice device)
+ {
+-   /* We only have one queue, so just return that one. */
+    VK_FROM_HANDLE(kk_device, dev, device);
+    if (!dev->has_queue)
+       return NULL;
+ 
+-   return &dev->queue.vk;
++   /* Stock: we only have one queue, so just return that one. */
++   if (!kk_blit_no_stall_on())
++      return &dev->queue.vk;
++
++   /* WSI gets its own queue so waitForDrawable never stalls the app. */
++   simple_mtx_lock(&dev->blit_queue_mutex);
++   if (!dev->has_blit_queue) {
++      const VkDeviceQueueCreateInfo queue_info = {
++         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
++         .queueFamilyIndex = 0,
++         .queueCount = 1,
++      };
++      VkResult result = kk_queue_init(dev, &dev->blit_queue, &queue_info, 0);
++      if (result == VK_SUCCESS)
++         dev->has_blit_queue = true;
++      else
++         mesa_logw("kk: failed to create the WSI queue");
++   }
++   simple_mtx_unlock(&dev->blit_queue_mutex);
++
++   return dev->has_blit_queue ? &dev->blit_queue.vk : &dev->queue.vk;
+ }
+ 
+ VkResult

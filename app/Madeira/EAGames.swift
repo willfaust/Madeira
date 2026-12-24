@@ -18,6 +18,25 @@ struct EAItem: Identifiable {
 }
 
 enum EAGamesRules {
+    /// EA games that start EA's anti-cheat, which cannot run in Madeira (the EA page says so for
+    /// Battlefield 2042 and later and EA SPORTS FC; skate. ran EAAntiCheat.GameServiceLauncher.exe and
+    /// ended with 0xE111000B). Matched on the start of the title, without ™ and ®.
+    static let antiCheatTable: [(prefix: String, note: String)] = [
+        ("Battlefield 2042", "EA's anti-cheat (Battlefield 2042 and later)"),
+        ("Battlefield 6", "EA's anti-cheat (Battlefield 2042 and later)"),
+        ("EA SPORTS FC", "EA's anti-cheat (EA SPORTS FC)"),
+        ("skate.", "EAAntiCheat.GameServiceLauncher.exe, ended with 0xE111000B"),
+    ]
+    static var antiCheatTitles: [String] { antiCheatTable.map(\.prefix) }
+
+    /// Off with `env.MADEIRA_EA_ANTICHEAT_WARNING = 0`.
+    static func hasAntiCheat(title: String) -> Bool {
+        guard SteamSignIn.flag("MADEIRA_EA_ANTICHEAT_WARNING", default: true) else { return false }
+        let plain = title.replacingOccurrences(of: "™", with: "").replacingOccurrences(of: "®", with: "")
+            .trimmingCharacters(in: .whitespaces)
+        return antiCheatTitles.contains { plain.range(of: $0, options: [.anchored, .caseInsensitive]) != nil }
+    }
+
     /// Installed games and the account's other games, by title, filtered by the search.
     @MainActor static func items(_ ea: EALibrary, search: String) -> [EAItem] {
         var items: [String: EAItem] = [:]
@@ -62,6 +81,8 @@ struct EAGamesSection: View {
     @ObservedObject private var library = LibraryModel.shared
     @AppStorage("madeiraLibraryHideEA") private var hidden = false
     @AppStorage("madeiraEAShowUninstalled") private var showUninstalled = true
+    /// (new-look) The store's page lists games to install first; the installed ones fold away under them (closed at first).
+    @AppStorage("madeiraNewLookEAShowInstalled") private var showInstalled = false
     /// In the zoomable grid the section sits in a collection view cell: the grid's page attaches EASheets (LibraryGridPage.swift).
     var inGrid = false
     @ObservedObject private var sheets = LibraryStoreSheets.shared
@@ -70,6 +91,10 @@ struct EAGamesSection: View {
         let items = EAGamesRules.items(ea, search: search)
         let mine = items.filter { $0.installed != nil || ea.downloads[$0.id] != nil }
         let others = items.filter { $0.installed == nil && ea.downloads[$0.id] == nil }
+        // (new-look) Games to install come first (the Library tab already has the installed ones): what is
+        // downloading stays on top, the installed games go under Not installed in a group that starts closed.
+        let top = mine.filter { ea.downloads[$0.id] != nil }
+        let folded = mine.filter { ea.downloads[$0.id] == nil }
         let collapsible = SteamGamesSection.collapsible
         VStack(alignment: .leading, spacing: 14) {
             LibrarySectionHeader(title: "EA app", count: mine.count, collapsed: collapsible ? $hidden : nil) {
@@ -79,15 +104,15 @@ struct EAGamesSection: View {
                 if !ea.signedIn {
                     EASignInCard { sheets.eaSignIn = true }
                 }
-                if !mine.isEmpty {
-                    LibraryCells(items: mine, layout: layout, width: width) { item, list, dense in cell(item, list: list, dense: dense) }
-                } else if ea.signedIn && !ea.refreshing && others.isEmpty && search.isEmpty {
+                if !top.isEmpty {
+                    LibraryCells(items: top, layout: layout, width: width) { item, list, dense in cell(item, list: list, dense: dense) }
+                } else if ea.signedIn && !ea.refreshing && others.isEmpty && folded.isEmpty && search.isEmpty {
                     Text(ea.libraryUpdated == nil ? "Pull down to load your EA library."
                          : "No PC games were found in this EA account.").foregroundStyle(.secondary)
                 }
                 if ea.signedIn && !others.isEmpty {
                     Button {
-                        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeInOut(duration: 0.2)) { showUninstalled.toggle() }
+                        var instant = Transaction(); instant.disablesAnimations = true; withTransaction(instant) { showUninstalled.toggle() }   // at once (the maintainer, Nov 7)
                     } label: {
                         HStack {
                             Text("Not installed").font(.headline)
@@ -98,8 +123,17 @@ struct EAGamesSection: View {
                         }.contentShape(Rectangle()).frame(minHeight: 44)
                     }.buttonStyle(.plain)
                         .accessibilityValue(showUninstalled ? "Shown" : "Hidden")
+                        .padItem("ea-not-installed", cornerRadius: 16) { showUninstalled.toggle() }
                     if showUninstalled {
                         LibraryCells(items: others, layout: layout, width: width) { item, list, dense in cell(item, list: list, dense: dense) }
+                    }
+                }
+                if !folded.isEmpty {
+                    // Nothing to install or download: the installed games just show, with a plain title.
+                    let only = top.isEmpty && !(ea.signedIn && !others.isEmpty)
+                    NewLookInstalledHeader(id: "ea-installed", count: folded.count, open: only ? nil : $showInstalled)
+                    if only || showInstalled {
+                        LibraryCells(items: folded, layout: layout, width: width) { item, list, dense in cell(item, list: list, dense: dense) }
                     }
                 }
             }
@@ -115,7 +149,7 @@ struct EAGamesSection: View {
                 sheets.eaGame = .init(id: item.id)
             }
         } label: { EAGameCell(item: item, list: list, dense: dense) }
-            .libraryCardButtonStyle(grid: !list)
+            .libraryCardButtonStyle(grid: !list, pad: "ea:\(item.id)")
     }
 }
 
@@ -168,6 +202,7 @@ struct EASignInCard: View {
             }.padding(14)
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
         }.buttonStyle(.plain)
+            .padItem("signin:ea", cornerRadius: 16, press: signIn)
     }
 }
 
@@ -178,6 +213,9 @@ struct EAGameArtwork: View {
     var body: some View {
         if let entry = library.entries.first(where: { $0.eaOfferID == item.id }), entry.coverFile != nil {
             LibraryArtwork(entry: entry)
+        } else if LibraryCachedArtwork.enabled {
+            // Downsampled, kept in memory and on disk (LibraryCoverCache.swift).
+            LibraryCachedArtwork(source: .store("ea", "\(item.id)", item.cover))
         } else {
             GeometryReader { geometry in
                 ZStack {
@@ -206,7 +244,7 @@ struct EAGameCell: View {
             if list && dense {
                 HStack(spacing: 10) {
                     EAGameArtwork(item: item).frame(width: 28, height: 42).clipShape(RoundedRectangle(cornerRadius: 5))
-                    Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    titleRow(.subheadline.weight(.semibold), lines: 1)
                     Spacer(minLength: 6)
                     pills(download, entry).fixedSize()
                 }.padding(.horizontal, 8).padding(.vertical, 5)
@@ -216,7 +254,7 @@ struct EAGameCell: View {
                     EAGameArtwork(item: item).frame(width: 48, height: 72)
                         .overlay { overlay(download) }.clipShape(RoundedRectangle(cornerRadius: 8))
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(item.title).font(.headline).lineLimit(2)
+                        titleRow(.headline, lines: 2)
                         if let download { EADownloadStatus(download: download) } else { pills(nil, entry) }
                     }
                     Spacer(minLength: 0)
@@ -228,7 +266,7 @@ struct EAGameCell: View {
                         .overlay { overlay(download) }
                         .overlay { if item.installed == nil && download == nil { notDownloaded } }
                         .clipShape(RoundedRectangle(cornerRadius: 12))
-                    Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    titleRow(.subheadline.weight(.semibold), lines: 2)
                     pills(download, entry)
                 }.padding(4)
             }
@@ -245,6 +283,17 @@ struct EAGameCell: View {
             LibraryBadges(entry: entry, note: ea.updateAvailable(item.id) ? "Update" : nil).foregroundStyle(.secondary)
         } else if item.installed == nil {
             badge(item.owned?.downloadable == false ? "Not downloadable" : "Not installed")
+        }
+    }
+
+    /// The title, with a yellow warning sign before it for a game with EA's anti-cheat.
+    @ViewBuilder private func titleRow(_ font: Font, lines: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            if EAGamesRules.hasAntiCheat(title: item.title) {
+                Image(systemName: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(.yellow)
+                    .accessibilityLabel("May not run: uses EA's anti-cheat")
+            }
+            Text(item.title).font(font).lineLimit(lines)
         }
     }
 
@@ -345,6 +394,7 @@ struct EAGameSheet: View {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text(item.title).font(.title2.bold())
                                 primaryAction(item)
+                                    .padSheet { primaryPress(item)?() }
                             }
                         }.padding(.vertical, 24)
                     }
@@ -371,6 +421,14 @@ struct EAGameSheet: View {
                             }
                         }
                         if let freeSpace { LabeledContent("Free space on this device", value: ByteCountFormatter.string(fromByteCount: freeSpace, countStyle: .file)) }
+                        if EAGamesRules.hasAntiCheat(title: item.title) {
+                            Label {
+                                Text("This game uses EA's anti-cheat, which cannot run in Madeira. It may not start, or may close soon after it does.")
+                                    .font(.footnote)
+                            } icon: {
+                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                            }
+                        }
                         Text("Games download directly from EA with your account into C:\\Program Files\\EA Games. Keep Madeira open while it downloads: in the background iOS allows only a short time, then the download pauses and continues when you return. A download also pauses while a game is running. Games with EA's anti-cheat (Battlefield 2042 and later, EA SPORTS FC) cannot run in Madeira.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
@@ -401,7 +459,7 @@ struct EAGameSheet: View {
             case .paused:
                 Button { ea.install(offerID) } label: { steamActionLabel("Resume", symbol: "arrow.down.circle.fill") }.buttonStyle(.borderedProminent)
             case .failed:
-                Button { ea.install(offerID) } label: { steamActionLabel("Try again", symbol: "arrow.clockwise") }.buttonStyle(.borderedProminent)
+                Button { ea.install(offerID) } label: { steamActionLabel("Try Again", symbol: "arrow.clockwise") }.buttonStyle(.borderedProminent)
             }
         } else if let installed = item.installed {
             Button {
@@ -415,6 +473,25 @@ struct EAGameSheet: View {
                 steamActionLabel(ea.hasPartialDownload(offerID) ? "Resume download" : "Install", symbol: "arrow.down.circle.fill")
             }.buttonStyle(.borderedProminent).disabled(!ea.signedIn || !owned.downloadable)
         }
+    }
+
+    /// What A on a controller does on this sheet (PadHighlight.swift): the same as the button above.
+    private func primaryPress(_ item: EAItem) -> (() -> Void)? {
+        if let download = ea.downloads[offerID] {
+            switch download.state {
+            case .active, .queued:
+                return { ea.pause(offerID) }
+            case .paused:
+                return { ea.install(offerID) }
+            case .failed:
+                return { ea.install(offerID) }
+            }
+        } else if let installed = item.installed {
+            return { let entry = LibraryModel.shared.eaEntry(installed); dismiss(); open(entry) }
+        } else if let owned = item.owned {
+            return ea.signedIn && owned.downloadable ? { ea.install(offerID) } : nil
+        }
+        return nil
     }
 }
 
@@ -440,16 +517,18 @@ struct EAEntrySection: View {
             if let download {
                 EADownloadStatus(download: download)
                 switch download.state {
-                case .active, .queued: Button("Pause download") { ea.pause(id) }
-                case .paused, .failed: Button("Resume download") { ea.install(id) }
+                case .active, .queued: Button("Pause download") { ea.pause(id) }.padRow("ea-pause-download") { ea.pause(id) }
+                case .paused, .failed: Button("Resume download") { ea.install(id) }.padRow("ea-resume-download") { ea.install(id) }
                 }
             } else if ea.updateAvailable(id) {
                 Button { ea.install(id) } label: { Label("Update available — download", systemImage: "arrow.down.circle") }
                     .disabled(!ea.signedIn)
+                    .padRow("ea-update-available-downloa", when: !(!ea.signedIn)) { ea.install(id) }
             }
             if download == nil, record != nil {
                 Button { ea.repair(id) } label: { Label("Repair installed files", systemImage: "arrow.triangle.2.circlepath") }
                     .disabled(!ea.signedIn)
+                    .padRow("ea-repair-installed-files", when: !(!ea.signedIn)) { ea.repair(id) }
                 Text("Checks every installed file against EA's current build and downloads what is missing or changed.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -458,8 +537,22 @@ struct EAEntrySection: View {
                 if !record.contentID.isEmpty { LabeledContent("Content ID", value: record.contentID) }
             }
             LabeledContent("Offer ID", value: id)
+            if entry.showsEngineChoice, record != nil {
+                // Local test build: an EA game under Wine Linux (ContentView.startWineLinuxEAEntry).
+                Picker("Engine", selection: Binding(get: { entry.engine ?? "ios" },
+                                                    set: { entry.engine = $0 == "ios" ? nil : $0 })) {
+                    Text("Wine iOS").tag("ios")
+                    Text("Wine Linux").tag("linux")
+                }
+                Text(entry.runsOnWineLinux
+                     ? "Wine Linux (test): the game runs in a Linux environment from its own Linux prefix, with its EA licence, registry keys and Madeira's EA service. Madeira has to restart before switching engines."
+                     : "Wine iOS is Madeira's own engine.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if entry.runsOnWineLinux { LinuxPrefixResetRow(key: "ea-" + EALibrary.safeName(id)) }
+            }
             if record != nil, download == nil {
                 Button("Uninstall", role: .destructive) { confirmUninstall = true }
+                    .padRow("ea-uninstall") { confirmUninstall = true }
             }
         } header: {
             Text("EA app")
@@ -489,8 +582,10 @@ struct EASettingsSection: View {
             if ea.signedIn {
                 LabeledContent("Signed in as", value: ea.accountName ?? "EA account")
                 Button("Sign out of EA", role: .destructive) { confirmSignOut = true }
+                    .padRow("ea-sign-out") { confirmSignOut = true }
             } else {
                 Button { open(.eaSignIn) } label: { Label("Sign in to EA", systemImage: "person.crop.circle.badge.plus") }
+                    .padRow("ea-sign-in") { open(.eaSignIn) }
             }
         } header: {
             Text("EA app")

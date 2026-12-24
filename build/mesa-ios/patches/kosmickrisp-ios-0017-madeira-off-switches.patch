@@ -1,0 +1,62 @@
+From c7255321e800579140722ff8150c96fc75365300 Mon Sep 17 00:00:00 2001
+From: Madeira <madeira@invalid>
+Date: Sat, 28 Nov 2026 17:30:57 +0000
+Subject: [PATCH] kk: Madeira off switches for the empty buffer view and NaN
+ bits ports
+
+MADEIRA_KK_EMPTY_VIEW=0 and MADEIRA_KK_NAN_BITS=0 restore the old paths.
+---
+ src/kosmickrisp/compiler/msl_type_inference.c | 6 ++++++
+ src/kosmickrisp/vulkan/kk_buffer_view.c       | 5 ++++-
+ 2 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/src/kosmickrisp/compiler/msl_type_inference.c b/src/kosmickrisp/compiler/msl_type_inference.c
+index 0333ec1..db59f91 100644
+--- a/src/kosmickrisp/compiler/msl_type_inference.c
++++ b/src/kosmickrisp/compiler/msl_type_inference.c
+@@ -6,6 +6,7 @@
+ 
+ #include "vulkan/vulkan_core.h"
+ #include "msl_private.h"
++#include "util/u_debug.h"
+ 
+ typedef enum ti_type {
+    /* We haven't been able to assign a type yet */
+@@ -762,6 +763,11 @@ emit_src_component(struct nir_to_msl_ctx *ctx, nir_src *src, unsigned comp)
+          P(ctx, "(INFINITY");
+       } else if (v == -INFINITY) {
+          P(ctx, "(-INFINITY");
++      } else if (isnan(v) &&
++                 !debug_get_bool_option("MADEIRA_KK_NAN_BITS", true)) {
++         /* Madeira off switch: MADEIRA_KK_NAN_BITS=0 restores the old NAN
++          * literal (clear the shader cache after changing it). */
++         P(ctx, "(NAN");
+       } else if (isnan(v)) {
+          if (src->ssa->bit_size == 16) {
+             P(ctx, "(as_type<half>(ushort(%" PRIu64 "u))",
+diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
+index 8b1c6d2..e9091e4 100644
+--- a/src/kosmickrisp/vulkan/kk_buffer_view.c
++++ b/src/kosmickrisp/vulkan/kk_buffer_view.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "kk_buffer_view.h"
++#include "util/u_debug.h"
+ 
+ #include "kk_buffer.h"
+ #include "kk_device.h"
+@@ -67,7 +68,9 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
+     * of zero elements. Metal aborts on a texture of width zero, so the view
+     * gets none: its descriptor is a null one, and every access to it is out
+     * of bounds anyway. */
+-   if (view->vk.elements == 0) {
++   /* Madeira off switch: MADEIRA_KK_EMPTY_VIEW=0 restores the old path. */
++   if (view->vk.elements == 0 &&
++       debug_get_bool_option("MADEIRA_KK_EMPTY_VIEW", true)) {
+       *pBufferView = kk_buffer_view_to_handle(view);
+       return VK_SUCCESS;
+    }
+-- 
+2.43.0
+

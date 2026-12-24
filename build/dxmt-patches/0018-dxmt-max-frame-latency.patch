@@ -1,0 +1,51 @@
+diff --git a/src/dxmt/dxmt_command_queue.cpp b/src/dxmt/dxmt_command_queue.cpp
+--- a/src/dxmt/dxmt_command_queue.cpp
++++ b/src/dxmt/dxmt_command_queue.cpp
+@@ -26,6 +26,7 @@
+ #include <atomic>
+ #include <chrono>
+ #include <cstdio>
++#include <cstdlib>
+ 
+ #define ASYNC_ENCODING 1
+ 
+@@ -65,6 +66,22 @@
+   };
+   event = device.newSharedEvent();
+ 
++  /* MADEIRA dxmt-max-frame-latency (from Alloy by Flake, patches/dxmt-main/0001, GPL-3.0; credit FlakeIdea/alloy;
++   * same idea as DXVK's dxgi.maxFrameLatency): how many frames the CPU may queue ahead of the GPU. Fewer = less
++   * input delay and fewer frames' worth of buffers in flight. env.MADEIRA_DXMT_MAX_FRAME_LATENCY = 1..16;
++   * unset or 0 = the game's own value (3 unless it calls SetMaximumFrameLatency), as before. */
++  {
++    std::string lat = env::getEnvVar("MADEIRA_DXMT_MAX_FRAME_LATENCY");
++    if (!lat.empty()) {
++      int forced = atoi(lat.c_str());
++      if (forced > 0) {
++        forced_latency_ = (uint32_t)std::min(forced, 16);
++        max_latency_ = forced_latency_;
++        fprintf(stderr, "[dxmt-max-frame-latency] forced to %u\n", forced_latency_);
++      }
++    }
++  }
++
+   std::string env = env::getEnvVar("DXMT_CAPTURE_FRAME");
+ 
+   if (!env.empty()) {
+diff --git a/src/dxmt/dxmt_command_queue.hpp b/src/dxmt/dxmt_command_queue.hpp
+--- a/src/dxmt/dxmt_command_queue.hpp
++++ b/src/dxmt/dxmt_command_queue.hpp
+@@ -351,7 +351,12 @@
+ 
+   uint32_t GetMaxLatency() { return max_latency_; }
+ 
+-  void SetMaxLatency(uint32_t value) { max_latency_ = value; };
++  /* MADEIRA dxmt-max-frame-latency: env.MADEIRA_DXMT_MAX_FRAME_LATENCY = N (1-16) replaces what the game asks for. */
++  uint32_t forced_latency_ = 0;
++  void SetMaxLatency(uint32_t value) {
++    if (!forced_latency_)
++      max_latency_ = value;
++  };
+ 
+   // Highest frame seq whose present chunk has retired, signaled on the frame
+   // latency fence. d3d9's D3DPRESENT_DONOTWAIT probe peeks this to decide

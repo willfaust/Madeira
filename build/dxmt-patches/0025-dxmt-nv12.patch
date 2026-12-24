@@ -1,0 +1,687 @@
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 7ea364e..3162f6a 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -318,6 +318,7 @@ public:
+   ID3D11Resource *pResource;
+   MTL_DXGI_FORMAT_DESC FormatDescription;
+   D3D11_RESOURCE_DIMENSION Dimension;
++  uint32_t PlanarLumaHeight = 0; /* NV12: rows of the luma plane */
+   union {
+     D3D11_TEXTURE1D_DESC Texture1DDesc;
+     D3D11_TEXTURE2D_DESC1 Texture2DDesc;
+@@ -339,6 +340,13 @@ public:
+       break;
+     case D3D11_RESOURCE_DIMENSION_TEXTURE2D:
+       static_cast<ID3D11Texture2D1 *>(pResource)->GetDesc1(&Texture2DDesc);
++      if (Texture2DDesc.Format == DXGI_FORMAT_NV12) {
++        /* Copies and updates work on the physical R8 layout: the luma rows,
++         * then the chroma rows. */
++        PlanarLumaHeight = Texture2DDesc.Height;
++        Texture2DDesc.Height += Texture2DDesc.Height / 2;
++        Texture2DDesc.Format = DXGI_FORMAT_R8_UNORM;
++      }
+       MTLQueryDXGIFormat(pDevice->GetMTLDevice(), Texture2DDesc.Format, FormatDescription);
+       break;
+     case D3D11_RESOURCE_DIMENSION_TEXTURE3D:
+@@ -1338,7 +1346,10 @@ public:
+       D3D11_TEXTURE2D_DESC1 desc;
+       ((ID3D11Texture2D1 *)pSrcResource)->GetDesc1(&desc);
+       for (auto sub : EnumerateSubresources(desc)) {
+-        CopyTexture(TextureCopyCommand(Dst, sub.SubresourceId, 0, 0, 0, Src, sub.SubresourceId, nullptr));
++        if (Dst.PlanarLumaHeight || Src.PlanarLumaHeight)
++          CopyPlanar(Dst, sub.SubresourceId, 0, 0, Src, sub.SubresourceId, nullptr);
++        else
++          CopyTexture(TextureCopyCommand(Dst, sub.SubresourceId, 0, 0, 0, Src, sub.SubresourceId, nullptr));
+       }
+       break;
+     }
+@@ -1362,6 +1373,45 @@ public:
+     CopySubresourceRegion1(pDstResource, DstSubresource, DstX, DstY, DstZ, pSrcResource, SrcSubresource, pSrcBox, 0);
+   }
+ 
++  /* NV12 copies move the luma box and the matching chroma box. The box is in
++   * frame (luma) coordinates; source and destination may differ in height, as
++   * when a 1920x1088 decoder surface is cropped to 1920x1080. */
++  void
++  CopyPlanar(
++      BlitObject &Dst, UINT DstSubresource, UINT DstX, UINT DstY, BlitObject &Src, UINT SrcSubresource,
++      const D3D11_BOX *pSrcBox
++  ) {
++    static std::atomic<uint32_t> logged{0};
++    bool log = logged.fetch_add(1) < 24;
++    if (!Dst.PlanarLumaHeight || !Src.PlanarLumaHeight) {
++      if (log)
++        ERR("[nv12] copy dropped: only one side is NV12 (src ", Src.PlanarLumaHeight, " dst ", Dst.PlanarLumaHeight, ")");
++      return;
++    }
++    D3D11_BOX luma = {0, 0, 0, Src.Texture2DDesc.Width, Src.PlanarLumaHeight, 1};
++    if (pSrcBox)
++      luma = *pSrcBox;
++    luma.right = std::min<UINT>(luma.right, Src.Texture2DDesc.Width);
++    luma.bottom = std::min<UINT>(luma.bottom, Src.PlanarLumaHeight);
++    if (log)
++      ERR("[nv12] copy ", Src.Texture2DDesc.Width, "x", Src.PlanarLumaHeight, " -> ", Dst.Texture2DDesc.Width, "x",
++          Dst.PlanarLumaHeight, " box ", luma.left, ",", luma.top, ",", luma.right, ",", luma.bottom, " dst ", DstX,
++          ",", DstY, pSrcBox ? " (box given)" : " (no box)");
++    if (luma.left >= luma.right || luma.top >= luma.bottom)
++      return;
++    if (DstY + (luma.bottom - luma.top) > Dst.PlanarLumaHeight || DstX + (luma.right - luma.left) > Dst.Texture2DDesc.Width) {
++      if (log)
++        ERR("[nv12] copy dropped: does not fit the destination");
++      return;
++    }
++    CopyTexture(TextureCopyCommand(Dst, DstSubresource, DstX, DstY, 0, Src, SrcSubresource, &luma));
++    D3D11_BOX chroma = {luma.left,  Src.PlanarLumaHeight + luma.top / 2,    0,
++                        luma.right, Src.PlanarLumaHeight + luma.bottom / 2, 1};
++    CopyTexture(TextureCopyCommand(
++        Dst, DstSubresource, DstX, Dst.PlanarLumaHeight + DstY / 2, 0, Src, SrcSubresource, &chroma
++    ));
++  }
++
+   void
+   STDMETHODCALLTYPE
+   CopySubresourceRegion1(
+@@ -1394,6 +1444,10 @@ public:
+     default:
+       if (Src.Dimension == D3D11_RESOURCE_DIMENSION_BUFFER)
+         return;
++      if (Dst.PlanarLumaHeight || Src.PlanarLumaHeight) {
++        CopyPlanar(Dst, DstSubresource, DstX, DstY, Src, SrcSubresource, pSrcBox);
++        break;
++      }
+       CopyTexture(TextureCopyCommand(Dst, DstSubresource, DstX, DstY, DstZ, Src, SrcSubresource, pSrcBox));
+       break;
+     }
+@@ -1556,6 +1610,27 @@ public:
+       return;
+     }
+ 
++    if (Dst.PlanarLumaHeight) {
++      static std::atomic<uint32_t> logged{0};
++      if (logged.fetch_add(1) < 8)
++        ERR("[nv12] update ", Dst.Texture2DDesc.Width, "x", Dst.PlanarLumaHeight, pDstBox ? " with a box" : " whole");
++    }
++    if (Dst.PlanarLumaHeight && pDstBox) {
++      /* The source holds the box's luma rows, then its chroma rows. */
++      if (pDstBox->top >= pDstBox->bottom || pDstBox->bottom > Dst.PlanarLumaHeight)
++        return;
++      D3D11_BOX luma = *pDstBox;
++      D3D11_BOX chroma = luma;
++      chroma.top = Dst.PlanarLumaHeight + luma.top / 2;
++      chroma.bottom = Dst.PlanarLumaHeight + luma.bottom / 2;
++      auto chroma_data = reinterpret_cast<const char *>(pSrcData) + size_t(SrcRowPitch) * (luma.bottom - luma.top);
++      UpdateTexture(TextureUpdateCommand(Dst, DstSubresource, &luma), pSrcData, SrcRowPitch, SrcDepthPitch, CopyFlags);
++      UpdateTexture(
++          TextureUpdateCommand(Dst, DstSubresource, &chroma), chroma_data, SrcRowPitch, SrcDepthPitch, CopyFlags
++      );
++      return;
++    }
++
+     UpdateTexture(TextureUpdateCommand(Dst, DstSubresource, pDstBox), pSrcData, SrcRowPitch, SrcDepthPitch, CopyFlags);
+   }
+ 
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index a733911..5cb7d7c 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -1,4 +1,5 @@
+ #include <atomic>
++#include "dxmt_nv12.hpp"
+ #include <cstdlib>
+ #include "com/com_guid.hpp"
+ #include "d3d11_fence.hpp"
+@@ -663,6 +664,13 @@ public:
+       return S_OK;
+     }
+ 
++    if (Format == DXGI_FORMAT_NV12 && Nv12Enabled()) {
++      if (pFormatSupport)
++        *pFormatSupport = D3D11_FORMAT_SUPPORT_TEXTURE2D | D3D11_FORMAT_SUPPORT_SHADER_LOAD |
++                          D3D11_FORMAT_SUPPORT_SHADER_SAMPLE | D3D11_FORMAT_SUPPORT_CPU_LOCKABLE;
++      return S_OK;
++    }
++
+     MTL_DXGI_FORMAT_DESC metal_format;
+     if (FAILED(MTLQueryDXGIFormat(GetMTLDevice(), Format, metal_format))) {
+       return E_INVALIDARG;
+diff --git a/src/d3d11/d3d11_resource_helper.cpp b/src/d3d11/d3d11_resource_helper.cpp
+index 9ac3b2c..31e73da 100644
+--- a/src/d3d11/d3d11_resource_helper.cpp
++++ b/src/d3d11/d3d11_resource_helper.cpp
+@@ -5,6 +5,7 @@
+ #include "d3d11_1.h"
+ #include "util_math.hpp"
+ #include "util_env.hpp"
++#include "dxmt_nv12.hpp"
+ 
+ namespace dxmt {
+ 
+@@ -307,6 +308,33 @@ CreateMTLTextureDescriptorInternal(
+   if (Width == 0 || Height == 0 || Depth == 0 || ArraySize == 0 || SampleCount == 0)
+     return E_INVALIDARG;
+ 
++  if (Format == DXGI_FORMAT_NV12 && Nv12Enabled()) {
++    /* Video frames. Metal has no NV12, so this is one buffer-backed R8 texture
++     * of height 3/2: the luma rows, then the interleaved chroma rows, which is
++     * also the layout Direct3D maps. Shaders read it through two plane views. */
++    constexpr UINT refused = D3D11_BIND_CONSTANT_BUFFER | D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER |
++                             D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_UNORDERED_ACCESS;
++    if (Dimension != D3D11_RESOURCE_DIMENSION_TEXTURE2D || ArraySize != 1 || SampleCount != 1 || MipLevels > 1 ||
++        (Width & 1) || (Height & 1) || (BindFlags & refused) || Usage == D3D11_USAGE_DYNAMIC) {
++      ERR("[nv12] unsupported NV12 texture ", Width, "x", Height, " array ", ArraySize, " mips ", MipLevels,
++          " usage ", (uint32_t)Usage, " bind ", BindFlags, " misc ", MiscFlags);
++      return E_INVALIDARG;
++    }
++    static std::atomic<uint32_t> created{0};
++    if (created.fetch_add(1) < 40)
++      ERR("[nv12] texture ", Width, "x", Height, " usage ", (uint32_t)Usage, " bind ", BindFlags, " misc ", MiscFlags);
++    pDescOut->pixel_format = WMTPixelFormatR8Unorm;
++    pDescOut->type = WMTTextureType2D;
++    pDescOut->width = Width;
++    pDescOut->height = Height + Height / 2;
++    pDescOut->depth = 1;
++    pDescOut->array_length = 1;
++    pDescOut->mipmap_level_count = 1;
++    pDescOut->sample_count = 1;
++    pDescOut->usage = WMTTextureUsageShaderRead;
++    return S_OK;
++  }
++
+   MTL_DXGI_FORMAT_DESC metal_format;
+   if (FAILED(MTLQueryDXGIFormat(pDevice->GetMTLDevice(), Format, metal_format))) {
+     ERR("CreateMTLTextureDescriptorInternal: creating a texture of invalid "
+@@ -629,6 +657,17 @@ GetLinearTextureLayout(
+     uint32_t &BytesPerImage, uint32_t &BytesPerSlice, bool Aligned
+ ) {
+   auto metal = pDevice->GetMTLDevice();
++  if (Desc.Format == DXGI_FORMAT_NV12 && Nv12Enabled()) {
++    /* One pitch serves both planes: it must suit an R8 and an RG8 view. */
++    uint32_t alignment = 16;
++    alignment = std::max<uint32_t>(alignment, metal.minimumLinearTextureAlignmentForPixelFormat(WMTPixelFormatR8Unorm));
++    alignment = std::max<uint32_t>(alignment, metal.minimumLinearTextureAlignmentForPixelFormat(WMTPixelFormatRG8Unorm));
++    BytesPerRow = align(Desc.Width, alignment);
++    BytesPerImage = BytesPerRow * (Desc.Height + Desc.Height / 2);
++    BytesPerSlice = BytesPerImage;
++    return S_OK;
++  }
++
+   MTL_DXGI_FORMAT_DESC metal_format;
+ 
+   if (FAILED(MTLQueryDXGIFormat(metal, Desc.Format, metal_format))) {
+diff --git a/src/d3d11/d3d11_texture_device.cpp b/src/d3d11/d3d11_texture_device.cpp
+index b5f02e0..ed5f4a2 100644
+--- a/src/d3d11/d3d11_texture_device.cpp
++++ b/src/d3d11/d3d11_texture_device.cpp
+@@ -18,6 +18,7 @@
+  */
+ 
+ #include "com/com_pointer.hpp"
++#include "dxmt_nv12.hpp"
+ #include <mutex>
+ #include <unordered_map>
+ #include "d3d11_device.hpp"
+@@ -285,7 +286,13 @@ public:
+     if (!texture)
+       return E_FAIL;
+     auto desc = this->desc;
+-    Com<DeviceTexture> opened = ref(new DeviceTexture(&desc, std::move(texture), pDevice));
++    Com<DeviceTexture> opened;
++    if (this->keyed_mutex_ && this->keyed_mutex_->isLocal()) {
++      auto keyed_mutex = this->keyed_mutex_->openLocal();
++      opened = ref(new DeviceTexture(&desc, std::move(texture), std::move(keyed_mutex), pDevice));
++    } else {
++      opened = ref(new DeviceTexture(&desc, std::move(texture), pDevice));
++    }
+     opened->SetMipBias(mip_bias_);
+     return opened->QueryInterface(riid, ppTexture);
+   }
+@@ -306,8 +313,43 @@ public:
+   Rc<DynamicLinearTexture> dynamicLinearTexture(UINT*, UINT*) final { return {}; };
+   Rc<DynamicBuffer> dynamicTexture(UINT , UINT *, UINT *) final { return {}; };
+ 
++  /* NV12 plane views (Direct3D 11 planar rules): an R8 view reads luma, an
++   * R8G8 view reads the interleaved chroma. */
++  HRESULT CreateNV12ShaderResourceView(
++      const D3D11_SHADER_RESOURCE_VIEW_DESC1 *pDesc, ID3D11ShaderResourceView1 **ppView
++  ) {
++    if (!pDesc || pDesc->ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D)
++      return E_INVALIDARG;
++    TextureViewDescriptor descriptor;
++    descriptor.type = WMTTextureType2D;
++    switch (pDesc->Format) {
++    case DXGI_FORMAT_R8_UNORM: descriptor.format = WMTPixelFormatR8Unorm; descriptor.plane = 1; break;
++    case DXGI_FORMAT_R8_UINT: descriptor.format = WMTPixelFormatR8Uint; descriptor.plane = 1; break;
++    case DXGI_FORMAT_R8G8_UNORM: descriptor.format = WMTPixelFormatRG8Unorm; descriptor.plane = 2; break;
++    case DXGI_FORMAT_R8G8_UINT: descriptor.format = WMTPixelFormatRG8Uint; descriptor.plane = 2; break;
++    default:
++      ERR("[nv12] unsupported view format ", (uint32_t)pDesc->Format);
++      return E_INVALIDARG;
++    }
++    if (!ppView)
++      return S_FALSE;
++    static std::atomic<uint32_t> logged{0};
++    if (logged.fetch_add(1) < 24)
++      ERR("[nv12] shader view of plane ", (uint32_t)descriptor.plane, " of a ", this->desc.Width, "x", this->desc.Height,
++          " texture, misc ", this->desc.MiscFlags);
++    auto desc = *pDesc;
++    desc.Texture2D.MostDetailedMip = 0;
++    desc.Texture2D.MipLevels = 1;
++    *ppView = ref(new TextureSRV(descriptor, &desc, this, this->m_parent));
++    return S_OK;
++  }
++
+   HRESULT STDMETHODCALLTYPE CreateRenderTargetView(const D3D11_RENDER_TARGET_VIEW_DESC1 *pDesc,
+                                  ID3D11RenderTargetView1 **ppView) override {
++    if (this->texture_->planarLumaHeight()) {
++      ERR("[nv12] render target views of video textures are not supported");
++      return E_INVALIDARG;
++    }
+     D3D11_RENDER_TARGET_VIEW_DESC1 finalDesc;
+     if (FAILED(ExtractEntireResourceViewDescription(&this->desc, pDesc,
+                                                     &finalDesc))) {
+@@ -366,6 +408,10 @@ public:
+   STDMETHODCALLTYPE
+   CreateShaderResourceView(const D3D11_SHADER_RESOURCE_VIEW_DESC1 *pDesc,
+                            ID3D11ShaderResourceView1 **ppView) override {
++    if constexpr (std::is_same_v<typename tag_texture::DESC1, D3D11_TEXTURE2D_DESC1>) {
++      if (this->texture_->planarLumaHeight())
++        return CreateNV12ShaderResourceView(pDesc, ppView);
++    }
+     D3D11_SHADER_RESOURCE_VIEW_DESC1 finalDesc;
+     if (FAILED(ExtractEntireResourceViewDescription(&this->desc, pDesc,
+                                                     &finalDesc))) {
+@@ -424,6 +470,8 @@ public:
+   STDMETHODCALLTYPE
+   CreateUnorderedAccessView(const D3D11_UNORDERED_ACCESS_VIEW_DESC1 *pDesc,
+                             ID3D11UnorderedAccessView1 **ppView) override {
++    if (this->texture_->planarLumaHeight())
++      return E_INVALIDARG;
+     D3D11_UNORDERED_ACCESS_VIEW_DESC1 finalDesc;
+     if (FAILED(ExtractEntireResourceViewDescription(&this->desc, pDesc,
+                                                     &finalDesc))) {
+@@ -641,6 +689,47 @@ MipClampAutoBias(uint32_t width, uint32_t height, uint32_t mip_levels) {
+   return bias;
+ }
+ 
++/* NV12 video frames: a buffer-backed texture (see the descriptor code), shared
++ * only inside the process, which is where Media Foundation and the game live. */
++static HRESULT
++CreateNV12DeviceTexture(
++    MTLD3D11Device *pDevice, const D3D11_TEXTURE2D_DESC1 &desc, const WMTTextureInfo &info,
++    const D3D11_SUBRESOURCE_DATA *pInitialData, ID3D11Texture2D1 **ppTexture
++) {
++  uint32_t bytes_per_row, bytes_per_image, bytes_per_slice;
++  if (FAILED(GetLinearTextureLayout(pDevice, desc, 0, bytes_per_row, bytes_per_image, bytes_per_slice)))
++    return E_FAIL;
++  auto texture = Rc<Texture>(new Texture(bytes_per_image, bytes_per_row, info, pDevice->GetMTLDevice()));
++  texture->setPlanarLumaHeight(desc.Height);
++  Flags<TextureAllocationFlag> flags;
++  flags.set(TextureAllocationFlag::ShaderReadonly);
++  texture->rename(texture->allocate(flags));
++
++  auto &initializer = pDevice->GetDXMTDevice().queue().initializer;
++  if (pInitialData)
++    initializer.initWithData(
++        texture.ptr(), texture->current(), 0, 0, pInitialData->pSysMem, pInitialData->SysMemPitch,
++        pInitialData->SysMemSlicePitch, 0
++    );
++  else
++    initializer.initWithZero(texture.ptr(), texture->current(), 0, 0);
++
++  auto local_desc = desc;
++  Rc<KeyedMutex> keyed_mutex = {};
++  if (desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)
++    keyed_mutex = KeyedMutex::createLocal(pDevice->GetMTLDevice());
++  DeviceTexture<tag_texture_2d> *tex;
++  if (keyed_mutex)
++    tex = ref(new DeviceTexture<tag_texture_2d>(&local_desc, std::move(texture), std::move(keyed_mutex), pDevice));
++  else
++    tex = ref(new DeviceTexture<tag_texture_2d>(&local_desc, std::move(texture), pDevice));
++  if ((desc.MiscFlags & (D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)) &&
++      !(desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE))
++    tex->ShareLocally();
++  *ppTexture = reinterpret_cast<ID3D11Texture2D1 *>(tex);
++  return S_OK;
++}
++
+ template <typename tag>
+ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
+                                     const typename tag::DESC1 *pDesc,
+@@ -651,6 +740,10 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
+   if (FAILED(CreateMTLTextureDescriptor(pDevice, pDesc, &finalDesc, &info))) {
+     return E_INVALIDARG;
+   }
++  if constexpr (std::is_same_v<typename tag::DESC1, D3D11_TEXTURE2D_DESC1>) {
++    if (finalDesc.Format == DXGI_FORMAT_NV12)
++      return CreateNV12DeviceTexture(pDevice, finalDesc, info, pInitialData, ppTexture);
++  }
+ 
+   /* ---- ml675: PHYSICAL mip clamp, decided here rather than in the device ----
+    *
+@@ -795,7 +888,12 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
+       static bool said = false;
+       if (!said) { said = true; ERR("DeviceTexture: cannot register a shared texture's mach port; sharing it within the process"); }
+       initialize(std::move(allocation));
+-      auto *tex = ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), pDevice));
++      /* The keyed mutex of such a texture lives in the process as well. */
++      Rc<KeyedMutex> local_mutex = {};
++      if (Nv12Enabled() && (finalDesc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX))
++        local_mutex = KeyedMutex::createLocal(pDevice->GetMTLDevice());
++      auto *tex = local_mutex ? ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), std::move(local_mutex), pDevice))
++                              : ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), pDevice));
+       tex->SetMipBias(mip_bias);
+       if (!(finalDesc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE))
+         tex->ShareLocally();
+diff --git a/src/dxmt/dxmt_keyed_mutex.cpp b/src/dxmt/dxmt_keyed_mutex.cpp
+index 4c03d4d..41a0663 100644
+--- a/src/dxmt/dxmt_keyed_mutex.cpp
++++ b/src/dxmt/dxmt_keyed_mutex.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include "dxmt_keyed_mutex.hpp"
+ #include "log/log.hpp"
++#include <chrono>
+ #include <random>
+ 
+ namespace dxmt {
+@@ -36,7 +37,7 @@ KeyedMutex::decRef() {
+ #ifdef _WIN32
+ 
+ KeyedMutex::~KeyedMutex() {
+-  if (local_kmt_) {
++  if (local_kmt_ && !local_) {
+     D3DKMT_DESTROYKEYEDMUTEX destroy = {};
+     destroy.hKeyedMutex = local_kmt_;
+     D3DKMTDestroyKeyedMutex(&destroy);
+@@ -121,6 +122,25 @@ KeyedMutex::import(WMT::Device device, D3DKMT_HANDLE global_kmt) {
+   return ret;
+ }
+ 
++Rc<KeyedMutex>
++KeyedMutex::createLocal(WMT::Device device) {
++  auto ret = Rc(new KeyedMutex());
++  ret->local_ = std::make_shared<LocalState>();
++  ret->local_->event = device.newSharedEvent();
++  ret->event_ = ret->local_->event;
++  return ret;
++}
++
++Rc<KeyedMutex>
++KeyedMutex::openLocal() const {
++  if (!local_)
++    return {};
++  auto ret = Rc(new KeyedMutex());
++  ret->local_ = local_;
++  ret->event_ = local_->event;
++  return ret;
++}
++
+ HRESULT
+ KeyedMutex::acquire(KeyedMutexAcquire &&func_acquire, uint64_t key, uint32_t milliseconds) {
+   /**
+@@ -130,6 +150,31 @@ KeyedMutex::acquire(KeyedMutexAcquire &&func_acquire, uint64_t key, uint32_t mil
+   if (owned_.load(std::memory_order_acquire))
+     return E_FAIL;
+ 
++  if (local_) {
++    uint64_t fence;
++    {
++      std::unique_lock<std::mutex> lock(local_->mutex);
++      auto ready = [&] { return !local_->held && local_->key == key; };
++      if (milliseconds == 0xffffffffu) {
++        local_->changed.wait(lock, ready);
++      } else if (!local_->changed.wait_for(lock, std::chrono::milliseconds(milliseconds), ready)) {
++        static std::atomic<uint32_t> logged{0};
++        if (logged.fetch_add(1) < 8)
++          ERR("[nv12] keyed mutex: acquire key ", key, " timed out after ", milliseconds, " ms (current key ", local_->key, ")");
++        return WAIT_TIMEOUT;
++      }
++      local_->held = true;
++      fence = local_->fence;
++    }
++    func_acquire(fence);
++    fence_value_ = fence;
++    owned_.store(true, std::memory_order_release);
++    static std::atomic<uint32_t> logged_ok{0};
++    if (logged_ok.fetch_add(1) < 6)
++      ERR("[nv12] keyed mutex: acquired key ", key);
++    return S_OK;
++  }
++
+   LARGE_INTEGER timeout = {};
+   D3DKMT_ACQUIREKEYEDMUTEX acquire = {};
+   acquire.hKeyedMutex = local_kmt_;
+@@ -162,6 +207,22 @@ KeyedMutex::release(KeyedMutexRelease &&func_release, uint64_t key) {
+   if (!owned_.load(std::memory_order_acquire))
+     return E_FAIL;
+ 
++  if (local_) {
++    func_release(fence_value_ + 1);
++    {
++      std::lock_guard<std::mutex> lock(local_->mutex);
++      local_->key = key;
++      local_->fence = fence_value_ + 1;
++      local_->held = false;
++    }
++    local_->changed.notify_all();
++    owned_.store(false, std::memory_order_release);
++    static std::atomic<uint32_t> logged{0};
++    if (logged.fetch_add(1) < 6)
++      ERR("[nv12] keyed mutex: released key ", key);
++    return S_OK;
++  }
++
+   func_release(fence_value_ + 1);
+ 
+   D3DKMT_RELEASEKEYEDMUTEX release = {};
+@@ -182,6 +243,16 @@ KeyedMutex::release(KeyedMutexRelease &&func_release, uint64_t key) {
+ 
+ KeyedMutex::~KeyedMutex() {};
+ 
++Rc<KeyedMutex>
++KeyedMutex::createLocal(WMT::Device device) {
++  return {};
++}
++
++Rc<KeyedMutex>
++KeyedMutex::openLocal() const {
++  return {};
++}
++
+ Rc<KeyedMutex>
+ KeyedMutex::create(WMT::Device device) {
+   return {};
+diff --git a/src/dxmt/dxmt_keyed_mutex.hpp b/src/dxmt/dxmt_keyed_mutex.hpp
+index f45ee13..7d63c68 100644
+--- a/src/dxmt/dxmt_keyed_mutex.hpp
++++ b/src/dxmt/dxmt_keyed_mutex.hpp
+@@ -22,7 +22,10 @@
+ #include "util_d3dkmt.h"
+ #include <atomic>
+ #include <cstdint>
++#include <condition_variable>
+ #include <functional>
++#include <memory>
++#include <mutex>
+ 
+ namespace dxmt {
+ 
+@@ -39,6 +42,16 @@ public:
+   static Rc<KeyedMutex> create(WMT::Device device);
+   static Rc<KeyedMutex> import(WMT::Device device, D3DKMT_HANDLE global_kmt);
+ 
++  /* A keyed mutex that lives inside this process, for where no shared event can
++   * be registered by name (an iOS app). The game's devices all share one Metal
++   * device, so they share one Metal event and one piece of state. */
++  static Rc<KeyedMutex> createLocal(WMT::Device device);
++  /* A second object on the same state, for the device that opens the resource. */
++  Rc<KeyedMutex> openLocal() const;
++  bool isLocal() const {
++    return bool(local_);
++  }
++
+   HRESULT acquire(KeyedMutexAcquire&& func_acquire, uint64_t key, uint32_t milliseconds);
+   HRESULT release(KeyedMutexRelease&& func_release, uint64_t key);
+ 
+@@ -53,8 +66,18 @@ public:
+   }
+ 
+ private:
+-  D3DKMT_HANDLE local_kmt_;
+-  D3DKMT_HANDLE global_kmt_;
++  struct LocalState {
++    std::mutex mutex;
++    std::condition_variable changed;
++    uint64_t key = 0;
++    bool held = false;
++    uint64_t fence = 0;
++    WMT::Reference<WMT::SharedEvent> event;
++  };
++  std::shared_ptr<LocalState> local_;
++
++  D3DKMT_HANDLE local_kmt_ = {};
++  D3DKMT_HANDLE global_kmt_ = {};
+   std::atomic<uint32_t> refcount_ = {0u};
+   std::atomic_bool owned_ = false;
+   uint64_t fence_value_ = 0;
+diff --git a/src/dxmt/dxmt_nv12.hpp b/src/dxmt/dxmt_nv12.hpp
+new file mode 100644
+index 0000000..321800e
+--- /dev/null
++++ b/src/dxmt/dxmt_nv12.hpp
+@@ -0,0 +1,22 @@
++/* dxmt-nv12 (Madeira fix, Dec 21 2026).
++ * NV12 video textures for Direct3D 11 (Media Foundation H.264 decode output),
++ * plus an in-process keyed mutex for the shared video textures.
++ * Ported from VertXcorporation's "Meowmeow" release (MadeiraFIXofDrunkenGoddessREFLUX,
++ * 0024-nv12-mods.patch in Madeira_221_mods_project_files.zip). Credit: VertXcorporation.
++ * Changed for Madeira: the RG32 Apple9 rule is NOT turned on by default here.
++ * DXMT is zlib-licensed; this change is offered under the same terms. */
++#pragma once
++#include "util_env.hpp"
++
++namespace dxmt {
++
++/* NV12 video textures and the in-process keyed mutex that goes with them.
++ * Off unless the game's settings say "env.MADEIRA_NV12 = 1": by default the
++ * library behaves as it did before NV12 support was added. */
++inline bool
++Nv12Enabled() {
++  static const bool enabled = env::getEnvVar("MADEIRA_NV12") == "1";
++  return enabled;
++}
++
++} // namespace dxmt
+diff --git a/src/dxmt/dxmt_texture.cpp b/src/dxmt/dxmt_texture.cpp
+index 94ea544..64bc8c2 100644
+--- a/src/dxmt/dxmt_texture.cpp
++++ b/src/dxmt/dxmt_texture.cpp
+@@ -48,6 +48,13 @@ TextureView::TextureView(TextureAllocation *allocation, unsigned index, TextureV
+     gpuResourceID(0),
+     allocation(allocation),
+     key(descriptor, index, allocation->descriptor->miplevelCount()) {
++  if (descriptor.plane) {
++    auto tex = allocation->descriptor;
++    WMTTextureInfo info = tex->planeInfo(descriptor.plane, descriptor.format);
++    texture = allocation->buffer().newTexture(info, tex->planeOffset(descriptor.plane), tex->bytesPerRow());
++    gpuResourceID = info.gpu_resource_id;
++    return;
++  }
+   auto parent = allocation->texture();
+   /* Playport: a view that changes the pixel format of a texture made without
+    * pixelFormatView (a colour typeless family, see
+@@ -146,6 +153,8 @@ Texture::createView(TextureViewDescriptor const &descriptor) {
+       continue;
+     if (!SwizzleEqual(viewDescriptors_[i].swizzle, descriptor.swizzle))
+       continue;
++    if (viewDescriptors_[i].plane != descriptor.plane)
++      continue;
+     return TextureViewKey(descriptor, i, info_.mipmap_level_count);
+   }
+   viewDescriptors_.push_back(descriptor);
+@@ -153,6 +162,24 @@ Texture::createView(TextureViewDescriptor const &descriptor) {
+   return TextureViewKey(descriptor, i, info_.mipmap_level_count);
+ }
+ 
++WMTTextureInfo
++Texture::planeInfo(uint8_t plane, WMTPixelFormat format) const {
++  WMTTextureInfo info = info_;
++  info.pixel_format = format;
++  info.type = WMTTextureType2D;
++  info.width = plane == 2 ? info_.width / 2 : info_.width;
++  info.height = plane == 2 ? planar_luma_height_ / 2 : planar_luma_height_;
++  info.depth = 1;
++  info.array_length = 1;
++  info.mipmap_level_count = 1;
++  info.sample_count = 1;
++  info.usage = WMTTextureUsageShaderRead;
++  info.options = WMTResourceHazardTrackingModeUntracked; /* as the buffer in allocate() */
++  info.mach_port = 0;
++  info.gpu_resource_id = 0;
++  return info;
++}
++
+ Texture::Texture(const WMTTextureInfo &descriptor, WMT::Device device) :
+     info_(descriptor),
+     device_(device) {
+@@ -280,6 +307,20 @@ Texture::shareTo(WMT::Device device) {
+   auto source = current_.ptr();
+   if (!source || !source->texture())
+     return nullptr;
++  if (planar_luma_height_) {
++    /* Both devices share one Metal device, so the opened texture is a second
++     * set of views over the same buffer. */
++    Rc<Texture> planar = new Texture(bytes_per_image_, bytes_per_row_, info_, device);
++    planar->planar_luma_height_ = planar_luma_height_;
++    WMTTextureInfo plane_info = info_;
++    plane_info.options = WMTResourceHazardTrackingModeUntracked;
++    plane_info.mach_port = 0;
++    planar->rename(new TextureAllocation(
++        planar.ptr(), WMT::Reference<WMT::Buffer>(source->buffer()), source->mappedMemory, plane_info, bytes_per_row_,
++        source->flags()
++    ));
++    return planar;
++  }
+   Rc<Texture> texture = new Texture(info_, device);
+   texture->mip_bias_ = mip_bias_;
+   WMTTextureInfo info = info_;
+diff --git a/src/dxmt/dxmt_texture.hpp b/src/dxmt/dxmt_texture.hpp
+index 44ac723..ad8cc4e 100644
+--- a/src/dxmt/dxmt_texture.hpp
++++ b/src/dxmt/dxmt_texture.hpp
+@@ -61,6 +61,9 @@ struct TextureViewDescriptor {
+       WMTTextureSwizzleBlue,
+       WMTTextureSwizzleAlpha,
+   };
++  /* NV12 (planar video): 0 = the whole buffer (luma rows, then chroma rows),
++   * 1 = luma plane, 2 = interleaved chroma plane. Part of the view identity. */
++  uint8_t plane = 0;
+ };
+ 
+ inline bool
+@@ -376,6 +379,16 @@ public:
+ 
+   Texture(unsigned bytes_per_image, unsigned bytes_per_row, const WMTTextureInfo &info, WMT::Device device);
+ 
++  /* NV12: a buffer-backed R8 texture holding `luma_height` luma rows followed
++   * by luma_height / 2 rows of interleaved chroma. */
++  void setPlanarLumaHeight(uint32_t luma_height) { planar_luma_height_ = luma_height; }
++  uint32_t planarLumaHeight() const { return planar_luma_height_; }
++  unsigned bytesPerRow() const { return bytes_per_row_; }
++  WMTTextureInfo planeInfo(uint8_t plane, WMTPixelFormat format) const;
++  uint64_t planeOffset(uint8_t plane) const {
++    return plane == 2 ? uint64_t(bytes_per_row_) * planar_luma_height_ : 0;
++  }
++
+ private:
+   void prepareAllocationViews(TextureAllocation* allocation);
+ 
+@@ -385,6 +398,7 @@ private:
+   std::atomic<uint32_t> level_gen_[16] = {}; /* ml1256, see levelGen() */
+   unsigned bytes_per_image_ = 0;
+   unsigned bytes_per_row_ = 0;
++  uint32_t planar_luma_height_ = 0;
+ 
+   Rc<TextureAllocation> current_;
+   uint32_t version_ = 0;

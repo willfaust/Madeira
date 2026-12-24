@@ -1,0 +1,32 @@
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 257542cd..09fe27dc 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -3380,6 +3380,27 @@ static bool IosSkipInvalidationCallRetReset(FEXCore::Core::InternalThreadState*
+ 
+ void ContextImpl::InvalidateThreadCachedCodeRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) {
+   LOGMAN_THROW_A_FMT(CodeInvalidationMutex.try_lock() == false, "CodeInvalidationMutex needs to be unique_locked here");
++#ifdef FEX_IOS_HOST
++  /* fex-inval-null-thread (ported from BCD 0.1.1023 tools/patch-fex-ios-inval-null-thread.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in).
++   * A thread without a decoder or a lookup cache has nothing cached to drop; walking into it faulted with this mutex and the
++   * thread mutex held, and every game thread then waited for ever. With MADEIRA_FEX_INVAL_NULL_THREAD=1 it is skipped and
++   * reported (at most 8 times a run). */
++  static const bool IosInvalNullThreadOn = [] {
++    const char* E = getenv("MADEIRA_FEX_INVAL_NULL_THREAD");
++    return E && E[0] == '1';
++  }();
++  if (IosInvalNullThreadOn && (!Thread || !Thread->FrontendDecoder || !Thread->LookupCache)) {
++    static std::atomic<unsigned> NullN {0};
++    if (NullN.fetch_add(1, std::memory_order_relaxed) < 8) {
++      LogMan::Msg::EFmt("[inval-null] Thread={} CurrentFrame={} Decoder={} Lookup={} range={:#x}+{:#x}: a thread state without its "
++                        "caches is skipped",
++                        static_cast<void*>(Thread), Thread ? static_cast<void*>(Thread->CurrentFrame) : nullptr,
++                        Thread ? static_cast<void*>(Thread->FrontendDecoder.get()) : nullptr,
++                        Thread ? static_cast<void*>(Thread->LookupCache.get()) : nullptr, Start, Length);
++    }
++    return;
++  }
++#endif
+ 
+   // Ensures now-modified mappings aren't cached as being in their previous non-executable state.
+   // Accessing FrontendDecoder is safe as the thread's code invalidation mutex must be locked here.

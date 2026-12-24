@@ -15,6 +15,9 @@ root = Path(__file__).resolve().parents[2]
 source = (root / "build/ntdll-unix/virtual_ios.c").read_text()
 start = source.index("            if (!ios_steered)\n")
 end = source.index("        if (is_jumbo) ios_jumbo_census", start)
+# ml1310 [jumbo-limits]: the diagnostic block just above the census needs the caller's own locals; stop before it.
+if "        /* ml1310 [jumbo-limits]" in source[start:end]:
+    end = source.index("        /* ml1310 [jumbo-limits]", start)
 tail = source[start:end]
 
 prefix = r'''
@@ -56,7 +59,7 @@ static int ios_sc_layout_mode, ios_cage_holdback_live, ios_soft_n;
 static struct { uint64_t base, size, committed, commits, collisions; int cage; } ios_soft[IOS_SOFT_MAX];
 static int compatibility_enabled = 1, helper_process;
 static int ios_sc_cef_enabled(void) { return compatibility_enabled; }
-static int ios_sc_current_is_helper(void) { return helper_process; }
+static int ios_sc_current_is_cef_host(void) { return helper_process; }
 static int ios_sc2_route(void *h, SIZE_T s, ULONG t, ULONG p, void **r, SIZE_T *z, NTSTATUS *st) { return 0; }
 static NTSTATUS ios_sc_glued_pools(void **p, SIZE_T *s, ULONG t, ULONG f) { return STATUS_NO_MEMORY; }
 static uintptr_t ios_jumbo_holdback_take(SIZE_T size) { return 0; }
@@ -69,6 +72,8 @@ static void ios_bigres_report(const char *s) {}
 static uintptr_t ios_usable_va_floor;
 static void ios_oversize_commit_failed(const void *addr, SIZE_T size, NTSTATUS status) {}
 static int ios_jumbo_aligned_enabled(void) { return 1; }   /* ml2020's aligned walk, on as by default */
+static const uint64_t ios_req_hint = 0;   /* batch 3 step 97: [fex-spill] (off here: returns the failure unchanged) */
+static NTSTATUS ios_fex_spill_try(void **r, SIZE_T *s, ULONG t, ULONG p, NTSTATUS failed) { return failed; }
 static NTSTATUS run(void **ret, SIZE_T *size_ptr, ULONG type, ULONG protect)
 {
     NTSTATUS st = STATUS_NO_MEMORY;

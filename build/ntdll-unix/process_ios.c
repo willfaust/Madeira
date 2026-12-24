@@ -281,19 +281,11 @@ static unsigned int get_pe_file_info( OBJECT_ATTRIBUTES *attr, UNICODE_STRING *n
     memset( info, 0, sizeof(*info) );
     if (!(status = get_nt_and_unix_names( attr, nt_name, unix_name, FILE_OPEN, FALSE )))
     {
-        status = open_unix_file( handle, *unix_name, GENERIC_READ, attr, 0,
+        status = open_unix_file( handle, *unix_name, GENERIC_READ | SYNCHRONIZE, attr, 0,
                                  FILE_SHARE_READ | FILE_SHARE_DELETE,
                                  FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0 );
     }
-    if (status)
-    {
-        if (is_builtin_path( attr->ObjectName, &info->machine ))
-        {
-            TRACE( "assuming %04x builtin for %s\n", info->machine, debugstr_us(attr->ObjectName));
-            return STATUS_SUCCESS;
-        }
-        return status;
-    }
+    if (status) goto done;
 
     if (!(status = NtCreateSection( &mapping, STANDARD_RIGHTS_REQUIRED | SECTION_QUERY |
                                     SECTION_MAP_READ | SECTION_MAP_EXECUTE,
@@ -319,6 +311,13 @@ static unsigned int get_pe_file_info( OBJECT_ATTRIBUTES *attr, UNICODE_STRING *n
             status = get_non_pe_file_info( unix_fd, info );
             if (needs_close) close( unix_fd );
         }
+    }
+
+ done:
+    if (status && is_prefix_bootstrap && is_system_dir_path( attr->ObjectName, &info->machine ))
+    {
+        TRACE( "assuming %04x builtin for %s\n", info->machine, debugstr_us(attr->ObjectName));
+        return STATUS_SUCCESS;
     }
     return status;
 }
@@ -652,6 +651,8 @@ int ios_child_slot_note_exit( void *peb, int status )
     unsigned i;
     int noted = 0;
     double now = ios_child_now();
+    char trace_name[64] = "";
+    double trace_life = 0;
     if (!peb) return 0;
     pthread_mutex_lock( &ios_child_lock );
     for (i = 0; i < IOS_CHILD_SLOTS; i++)
@@ -665,9 +666,14 @@ int ios_child_slot_note_exit( void *peb, int status )
             ios_child_ended[at].status = status;
             ios_child_slots[i].noted = 1;
             noted = 1;
+            memcpy( trace_name, ios_child_ended[at].name, sizeof(trace_name) );
+            trace_life = now - ios_child_slots[i].started;
             break;
         }
     pthread_mutex_unlock( &ios_child_lock );
+    /* Madeira (log only, launcher-restart-trace): one line per ended child, with the seconds it lived. A launcher
+     * that ends 0 after ~3 s and is started again (Fallout NV, 23-39 times a run) shows as a repeating pattern. */
+    if (noted) ERR("[child-end] %s status=0x%x lived=%.2fs\n", trace_name, (unsigned)status, trace_life);
     return noted;
 }
 
@@ -747,6 +753,167 @@ int madeira_live_user_processes( char *buf, int len )
  *   T                                                                    the text was cut: the snapshot is incomplete
  * <helper> is 1 for a crash reporter or helper by the file-name rule above; where a program lives is judged by the
  * library from its path. Returns the number of process lines. Paths go nowhere else (no log line carries them). */
+/* respawn-guard (fix respawn-guard): a program that keeps starting a new copy of
+ * itself that dies at once (Fallout: New Vegas with FalloutNV.exe in the launcher's place:
+ * 32 copies of FalloutNVLauncher.exe, each living 1.05-4.80 s, status 0, until a copy died
+ * out of memory; GET-HELP-LOGS-137). A spawn is refused (STATUS_ACCESS_DENIED, as a failed
+ * CreateProcess; logged once) only when all of these hold:
+ *  - its image is the spawning process's own image (a self-respawn);
+ *  - its command line has no "--type=" (Chromium/CEF helpers: Battle.net.exe starts 6 copies
+ *    of itself with --type= in one session, bnettest16 log 41384ecd);
+ *  - its image is not under C:\windows\ (cmd.exe, start.exe, conhost.exe and the other
+ *    system programs Wine and launchers start again and again);
+ *  - its file name does not start with "busybox" (ml-erE037: a busybox shell script);
+ *  - at least IOS_RESPAWN_FAST copies of that image already ENDED inside the last
+ *    IOS_RESPAWN_WINDOW seconds, each after living less than IOS_RESPAWN_SHORT seconds
+ *    (the ended ring, ios_child_slot_note_exit). Long-lived helpers never count.
+ * The app only tells the player after the session (madeira_respawn_guard_image); nothing
+ * else changes. env.MADEIRA_RESPAWN_GUARD = 0: no check (old behaviour). */
+#define IOS_RESPAWN_FAST   3
+#define IOS_RESPAWN_SHORT  6.0
+#define IOS_RESPAWN_WINDOW 60.0
+static pthread_mutex_t ios_respawn_lock = PTHREAD_MUTEX_INITIALIZER;
+static char ios_respawn_tripped[IOS_CHILD_PATH];
+static int ios_respawn_logged;
+
+/* "\??\" and "\\?\" prefixes skipped. */
+static const char *ios_respawn_path_body( const char *p )
+{
+    if ((p[0] == '\\') && (p[1] == '?' || p[1] == '\\') && p[2] == '?' && p[3] == '\\') return p + 4;
+    return p;
+}
+
+/* A system program: the path starts with C:\windows\ (any case, / or \, prefixes ignored). */
+static int ios_respawn_is_system( const char *p )
+{
+    static const char want[] = "c:\\windows\\";
+    unsigned k;
+    p = ios_respawn_path_body( p );
+    for (k = 0; k < sizeof(want) - 1; k++)
+    {
+        char c = p[k];
+        if (c >= 'A' && c <= 'Z') c += 32;
+        if (c == '/') c = '\\';
+        if (c != want[k]) return 0;
+    }
+    return 1;
+}
+
+/* Same Windows path, ASCII case folded, / = \, prefixes ignored. */
+static int ios_respawn_same_path( const char *a, const char *b )
+{
+    a = ios_respawn_path_body( a ); b = ios_respawn_path_body( b );
+    if (!*a) return 0;
+    for (;; a++, b++)
+    {
+        char c = *a, d = *b;
+        if (c >= 'A' && c <= 'Z') c += 32;
+        if (d >= 'A' && d <= 'Z') d += 32;
+        if (c == '/') c = '\\';
+        if (d == '/') d = '\\';
+        if (c != d) return 0;
+        if (!c) return 1;
+    }
+}
+
+/* ml-erE037: a busybox multi-call program (busybox64.exe, busybox.exe ...). busybox-w32 cannot fork, so a shell
+ * script it runs starts every command as a new short-lived copy of the same exe; tModLoader's start script
+ * (LaunchUtils\busybox64.exe) looked exactly like a crash loop and was stopped ("tModLoader kept restarting
+ * itself (busybox64.exe)"). env.MADEIRA_RESPAWN_BUSYBOX = 0: such copies count again (old behaviour). */
+static int ios_respawn_is_busybox( const char *p )
+{
+    static int skip = -1;
+    static const char want[] = "busybox";
+    const char *base = p, *e;
+    unsigned k;
+
+    if (skip < 0)
+    {
+        e = getenv( "MADEIRA_RESPAWN_BUSYBOX" );
+        skip = (e && e[0] == '0' && !e[1]) ? 0 : 1;
+    }
+    if (!skip) return 0;
+    for (; *p; p++) if (*p == '\\' || *p == '/') base = p + 1;
+    for (k = 0; k < sizeof(want) - 1; k++)
+    {
+        char c = base[k];
+        if (c >= 'A' && c <= 'Z') c += 32;
+        if (c != want[k]) return 0;
+    }
+    return 1;
+}
+
+static int ios_respawn_has_type_arg( const UNICODE_STRING *cmdline )
+{
+    static const char want[] = "--type=";
+    unsigned i, k, len = cmdline && cmdline->Buffer ? cmdline->Length / sizeof(WCHAR) : 0;
+
+    for (i = 0; i + sizeof(want) - 1 <= len; i++)
+    {
+        for (k = 0; k < sizeof(want) - 1 && cmdline->Buffer[i + k] == (WCHAR)want[k]; k++) ;
+        if (k == sizeof(want) - 1) return 1;
+    }
+    return 0;
+}
+
+static int ios_respawn_guard_stop( const UNICODE_STRING *image, const UNICODE_STRING *cmdline )
+{
+    const char *e = getenv( "MADEIRA_RESPAWN_GUARD" );
+    const RTL_USER_PROCESS_PARAMETERS *self = NtCurrentTeb()->Peb ? NtCurrentTeb()->Peb->ProcessParameters : NULL;
+    char path[IOS_CHILD_PATH], own[IOS_CHILD_PATH];
+    double now;
+    unsigned i, first;
+    int fast = 0, log = 0;
+
+    if (e && e[0] == '0' && !e[1]) return 0;
+    if (!image || !image->Length || !self || !self->ImagePathName.Length) return 0;
+    ios_child_path_text( path, image );
+    ios_child_path_text( own, &self->ImagePathName );
+    if (!ios_respawn_same_path( path, own )) return 0;
+    if (ios_respawn_is_system( path )) return 0;
+    if (ios_respawn_is_busybox( path )) return 0;   /* ml-erE037 */
+    if (ios_respawn_has_type_arg( cmdline )) return 0;
+    now = ios_child_now();
+    pthread_mutex_lock( &ios_child_lock );
+    first = ios_child_ended_count > IOS_CHILD_ENDED ? ios_child_ended_count - IOS_CHILD_ENDED : 0;
+    for (i = first; i < ios_child_ended_count; i++)
+    {
+        unsigned at = i % IOS_CHILD_ENDED;
+        if (now - ios_child_ended[at].ended_at > IOS_RESPAWN_WINDOW) continue;
+        if (ios_child_ended[at].ended_at - ios_child_ended[at].started >= IOS_RESPAWN_SHORT) continue;
+        if (ios_respawn_same_path( ios_child_ended[at].path, path )) fast++;
+    }
+    pthread_mutex_unlock( &ios_child_lock );
+    if (fast < IOS_RESPAWN_FAST) return 0;
+    pthread_mutex_lock( &ios_respawn_lock );
+    memcpy( ios_respawn_tripped, path, sizeof(path) );
+    if (!ios_respawn_logged) log = ios_respawn_logged = 1;
+    pthread_mutex_unlock( &ios_respawn_lock );
+    if (log) ERR( "[respawn-guard] image=%s stopped: %d copies of it ended within %.0f s of starting in the last %.0f s "
+                  "(MADEIRA_RESPAWN_GUARD=0 turns this off)\n", path, fast, IOS_RESPAWN_SHORT, IOS_RESPAWN_WINDOW );
+    return 1;
+}
+
+/* The image the guard stopped this session, "" when none. Read by the app at the session's end. */
+int madeira_respawn_guard_image( char *buf, int len )
+{
+    int n;
+    if (!buf || len <= 0) return 0;
+    pthread_mutex_lock( &ios_respawn_lock );
+    n = snprintf( buf, len, "%s", ios_respawn_tripped );
+    pthread_mutex_unlock( &ios_respawn_lock );
+    return n < 0 ? 0 : (n < len ? n : len - 1);
+}
+
+/* A new session starts with nothing counted (the app calls it as a game starts). */
+void madeira_respawn_guard_reset( void )
+{
+    pthread_mutex_lock( &ios_respawn_lock );
+    ios_respawn_tripped[0] = 0;
+    ios_respawn_logged = 0;
+    pthread_mutex_unlock( &ios_respawn_lock );
+}
+
 int madeira_child_report( char *buf, int len )
 {
     double now = ios_child_now();
@@ -802,6 +969,19 @@ _Thread_local WORD ios_child_main_machine;
  * nothing happening; the thread entry below names the stage in one ERR. */
 _Thread_local const char *ios_child_boot_stage = "not started";
 
+/* ml-erE041: env.MADEIRA_CHILD_FAIL_EXIT, read once. "0": a child whose boot fails after it
+ * registered with the server keeps its socket open, as before. Unset or anything else: on. */
+static int ios_child_fail_exit_on( void )
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_CHILD_FAIL_EXIT" );
+        on = !(e && !strcmp( e, "0" ));
+    }
+    return on;
+}
+
 static void *ios_child_thread_entry( void *arg )
 {
     struct ios_child_args *args = arg;
@@ -854,6 +1034,33 @@ static void *ios_child_thread_entry( void *arg )
                 close( args->socketfd );
                 args->socketfd = -1;
                 break;
+            }
+        }
+        /* ml-erE041: the list above has only the stages before the server knew the
+         * process. A failure after server_init_process_child (unix_init_startup_info,
+         * init_thread_stack, load_wow64_ntdll, load_apiset, load_child_ec_ntdll) left the
+         * socket open, so the parent's NtCreateUserProcess polled its 50 ms loop forever.
+         * Such a child now ends as an exit does (process_exit_wrapper: socket closed, slot,
+         * pool and window released), which longjmps back to the setjmp above.
+         * virtual_alloc_thread_data is also before the server and is missing from the list:
+         * its socket is closed here. env.MADEIRA_CHILD_FAIL_EXIT = 0: the old behaviour. */
+        if (args->socketfd != -1 && ios_child_fail_exit_on())
+        {
+            extern void ios_unix_fatal_exit( int status, const char *why ) __attribute__((noreturn));
+            const char *stage = ios_child_boot_stage ? ios_child_boot_stage : "?";
+
+            if (!strcmp( stage, "virtual_alloc_thread_data" ))
+            {
+                dprintf(STDERR_FILENO, "[child-boot-fail] ml-erE041 boot failed at '%s' before the server "
+                        "knew the process: closing its server socket so waiters see it exit\n", stage);
+                close( args->socketfd );
+                args->socketfd = -1;
+            }
+            else
+            {
+                dprintf(STDERR_FILENO, "[child-boot-fail] ml-erE041 boot failed at '%s' after the server knew "
+                        "the process: ending it as an exit so its parent's CreateProcess returns\n", stage);
+                ios_unix_fatal_exit( (int)0xC0000142 /* STATUS_DLL_INIT_FAILED */, "child boot failed" );
             }
         }
     } else {
@@ -926,7 +1133,17 @@ static NTSTATUS spawn_process( const RTL_USER_PROCESS_PARAMETERS *params, int so
     args->pe_info = *pe_info;
     args->slot = ios_child_slot_take( &params->ImagePathName );
 
-    if (winedebug) putenv( winedebug );
+    /* Madeira: the child is a thread in THIS process, so putenv() would put the
+     * caller's malloc'd winedebug string itself into the app's shared environment,
+     * and create_process frees it as soon as we return: every later getenv() in
+     * the app (ImageIO, libxml2, ...) would then walk freed memory.  setenv()
+     * copies.  (Upstream does putenv in the forked child just before exec, where
+     * that is fine.) */
+    if (winedebug)
+    {
+        const char *val = strchr( winedebug, '=' );
+        if (val) setenv( "WINEDEBUG", val + 1, 1 );
+    }
 
     /* Madeira (log only): the Windows current directory the child is given. A game that looks up its data
      * relative to the current directory ended on its own "Asset could not be found" box, and no line of any
@@ -964,7 +1181,8 @@ static NTSTATUS spawn_process( const RTL_USER_PROCESS_PARAMETERS *params, int so
     {
         if (!(pid = fork()))  /* grandchild */
         {
-            if ((peb->ProcessParameters && params->ProcessGroupId != peb->ProcessParameters->ProcessGroupId) ||
+            if ((peb && peb->ProcessParameters &&
+                 params->ProcessGroupId != peb->ProcessParameters->ProcessGroupId) ||
                 params->ConsoleHandle == CONSOLE_HANDLE_ALLOC ||
                 params->ConsoleHandle == CONSOLE_HANDLE_ALLOC_NO_WINDOW ||
                 params->ConsoleHandle == NULL)
@@ -1150,7 +1368,8 @@ static NTSTATUS fork_and_exec( OBJECT_ATTRIBUTES *attr, const char *unix_name, i
         {
             close( fd[0] );
 
-            if ((peb->ProcessParameters && params->ProcessGroupId != peb->ProcessParameters->ProcessGroupId) ||
+            if ((peb && peb->ProcessParameters &&
+                 params->ProcessGroupId != peb->ProcessParameters->ProcessGroupId) ||
                 params->ConsoleHandle == CONSOLE_HANDLE_ALLOC ||
                 params->ConsoleHandle == CONSOLE_HANDLE_ALLOC_NO_WINDOW ||
                 params->ConsoleHandle == NULL)
@@ -1475,14 +1694,12 @@ static int sc_switch_end( const WCHAR *cl, int cl_len, const char *sw )
     return last;
 }
 
-/* ml2210: with env.MADEIRA_STEAM_ALLOW_CRASHPAD=1 (the Big Picture list), a web helper
- * command line whose one --type= switch is exactly crashpad-handler may start. */
-static int ios_webhelper_crashpad_allowed( const WCHAR *cl, int len )
+/* 1 when the one --type= switch of a Chromium command line is exactly crashpad-handler. */
+static int ios_cmdline_is_crashpad( const WCHAR *cl, int len )
 {
     static const char prefix[] = "--type=", type[] = "crashpad-handler";
-    const char *e = getenv( "MADEIRA_STEAM_ALLOW_CRASHPAD" );
     int found = 0, value = -1, k, j;
-    if (!e || strcmp( e, "1" ) || !cl) return 0;
+    if (!cl) return 0;
     for (k = 0; k + 7 <= len; k++)
     {
         if (k && cl[k - 1] != ' ' && cl[k - 1] != '\t' && cl[k - 1] != '"') continue;
@@ -1492,6 +1709,25 @@ static int ios_webhelper_crashpad_allowed( const WCHAR *cl, int len )
     if (found != 1 || value + (int)sizeof(type) - 1 > len) return 0;
     for (j = 0; type[j]; j++) if (cl[value + j] != (WCHAR)type[j]) return 0;
     return value + j == len || cl[value + j] == ' ' || cl[value + j] == '\t' || cl[value + j] == '"';
+}
+
+/* ml2210: with env.MADEIRA_STEAM_ALLOW_CRASHPAD=1 (the Big Picture list), a web helper
+ * command line whose one --type= switch is exactly crashpad-handler may start. */
+static int ios_webhelper_crashpad_allowed( const WCHAR *cl, int len )
+{
+    const char *e = getenv( "MADEIRA_STEAM_ALLOW_CRASHPAD" );
+    return e && !strcmp( e, "1" ) && ios_cmdline_is_crashpad( cl, len );
+}
+
+/* chromium-lean: env.MADEIRA_CHROMIUM_LEAN = 1 (a game's own config) refuses the crash reporter of a
+ * Chromium game (NW.js, Electron). Every process gets its own pool copy of each system DLL, so the two
+ * crashpad-handlers NW.js starts take 57 MB of the JIT pool each and 16 MB of code buffer each: Tunnel
+ * Escape (0.2.221, iPhone16,1) then ran out of pool in its page process ("[jit-pool] EXHAUSTED ...
+ * bump=0x1c7f0000/0x30e9c000"). Chromium goes on without crash uploads when the handler cannot start, as
+ * Steam's web helper does here (task #34). The app adds --in-process-gpu for the same switch (Library.swift). */
+static int chromium_lean_refuses( const char *env, const WCHAR *cl, int len )
+{
+    return env && !strcmp( env, "1" ) && ios_cmdline_is_crashpad( cl, len );
 }
 
 /* What kind of Social Club process `image` with command line `cl` is. */
@@ -1525,6 +1761,85 @@ static int ea_cef_kind( const WCHAR *image, int image_len, const WCHAR *cl, int 
     return browser ? EA_BROWSER : EA_NOT_CEF;
 }
 
+/* madeira-bcd steam-webhelper-flags: env.MADEIRA_STEAM_CEF_FLAGS = <switches>
+ * appends the switches to the command line of Steam's web helper browser
+ * process (steamwebhelper.exe without --type=), after the --single-process set
+ * NtCreateUserProcess already adds. Unset, empty or 0 = nothing is added (the
+ * default). It exists so the GPU-off set two macOS Wine wrappers start the
+ * helper with (--disable-gpu --disable-gpu-compositing; RobbOliver/crossbottle
+ * and xSeraphic/Sili PR 5, read 2026-12-11) can be tried from a config without
+ * taking the one env.MADEIRA_CHILD_ARGS slot. Returns the switches, or NULL. */
+static const char *steam_webhelper_extra_flags( const char *env, const WCHAR *image, int image_len,
+                                                const WCHAR *cl, int cl_len )
+{
+    if (!env) return NULL;
+    while (*env == ' ' || *env == '\t') env++;
+    if (!*env || (env[0] == '0' && !env[1])) return NULL;
+    if (!ios_image_name_is( image, image_len, "steamwebhelper.exe" )) return NULL;
+    if (sc_switch_end( cl, cl_len, "--type=" ) >= 0) return NULL;
+    return env;
+}
+
+/* child-exe-swap: env.MADEIRA_CHILD_SWAP = "<path end> > <path end>" starts another program of the same game
+ * when the first one is asked for. BeamNG.drive's 32-bit launcher starts BinArm64\BeamNG.drive.arm64.exe on an
+ * ARM64 Windows, with the same arguments it gives Bin64\BeamNG.drive.x64.exe; the settings the game needs here
+ * (MADEIRA_CHILD_ARGS, MADEIRA_CEF_PA_EXES) are written for the x64 one. Both sides are ASCII and matched at a
+ * path component, ASCII case ignored; / stands for \ too. Splits `spec` into its two sides; 0 when it is unset, 0 or malformed. */
+static int child_swap_spec( const char *spec, const char **from, int *from_len, const char **to, int *to_len )
+{
+    const char *gt, *end;
+
+    if (!spec || !(gt = strchr( spec, '>' ))) return 0;
+    while (*spec == ' ') spec++;
+    for (end = gt; end > spec && end[-1] == ' '; end--) {}
+    *from = spec;
+    *from_len = (int)(end - spec);
+    for (gt++; *gt == ' '; gt++) {}
+    for (end = gt + strlen( gt ); end > gt && end[-1] == ' '; end--) {}
+    *to = gt;
+    *to_len = (int)(end - gt);
+    return *from_len > 0 && *to_len > 0 && !memchr( *to, '>', *to_len );
+}
+
+/* Where `name` sits in `str`: at its end (at_end) or the first time, always a whole path component; -1 if not. */
+static int child_swap_find( const WCHAR *str, int len, const char *name, int name_len, int at_end )
+{
+    int i, k;
+
+    if (!str) return -1;
+    for (i = at_end ? len - name_len : 0; i >= 0 && i + name_len <= len; i++)
+    {
+        if (i && str[i - 1] != '\\' && str[i - 1] != '/' && str[i - 1] != '"' && str[i - 1] != ' ') continue;
+        for (k = 0; k < name_len; k++)
+        {
+            WCHAR c = str[i + k];
+            char n = name[k];
+            if (c >= 'A' && c <= 'Z') c += 32;
+            if (c == '/') c = '\\';
+            if (n >= 'A' && n <= 'Z') n += 32;
+            if (n == '/') n = '\\';
+            if (c != (WCHAR)(unsigned char)n) break;
+        }
+        if (k == name_len) return i;
+    }
+    return -1;
+}
+
+/* `str` with the `old_len` characters at `pos` replaced by `to`; malloc'd, NUL-terminated, length in *out_len. */
+static WCHAR *child_swap_replace( const WCHAR *str, int len, int pos, int old_len, const char *to, int to_len, int *out_len )
+{
+    int k, n = len - old_len + to_len;
+    WCHAR *buf = (n + 1) * sizeof(WCHAR) > 0xfffe ? NULL : malloc( (n + 1) * sizeof(WCHAR) );
+
+    if (!buf) return NULL;
+    memcpy( buf, str, pos * sizeof(WCHAR) );
+    for (k = 0; k < to_len; k++) buf[pos + k] = to[k] == '/' ? '\\' : (WCHAR)(unsigned char)to[k];
+    memcpy( buf + pos + to_len, str + pos + old_len, (len - pos - old_len) * sizeof(WCHAR) );
+    buf[n] = 0;
+    *out_len = n;
+    return buf;
+}
+
 /* madeira-bcd: env.MADEIRA_CHILD_ARGS = "<exe name> <arguments>" appends the
  * arguments to the command line of every started process whose image file is
  * <exe name> (any directory, ASCII case ignored). GTA V's PlayGTAV.exe starts
@@ -1550,6 +1865,21 @@ static const char *child_extra_args( const char *spec, const WCHAR *image, int i
     while (*spec == ' ') spec++;
     if (!*spec || !ios_image_name_is( image, image_len, name )) return NULL;
     return spec;
+}
+
+/* madeira-bcd webview2-no-sandbox: with env.MADEIRA_WEBVIEW2_NO_SANDBOX=1,
+ * every msedgewebview2.exe start gets --no-sandbox unless it has it. Off by
+ * default. Valve's Wine does this unconditionally on ARM64/ARM64EC builds
+ * (dlls/kernelbase/process.c, {L"msedgewebview2.exe", L" --no-sandbox"},
+ * ValveSoftware/wine bleeding-edge 7f082c6, read 2026-12-11); Bottles' recipe
+ * says Battle.net's login popup is WebView2. Returns 1 when the switch is to
+ * be appended. */
+static int webview2_wants_no_sandbox( const char *env, const WCHAR *image, int image_len,
+                                      const WCHAR *cl, int cl_len )
+{
+    if (!env || env[0] != '1' || env[1]) return 0;
+    if (!ios_image_name_is( image, image_len, "msedgewebview2.exe" )) return 0;
+    return sc_switch_end( cl, cl_len, "--no-sandbox" ) < 0;
 }
 
 /* madeira-bcd: consoles without a window. kernelbase's alloc_console starts
@@ -1683,6 +2013,110 @@ static int sc_browser_cmdline( const WCHAR *cl, int cl_len, int jitless, const c
 }
 #endif
 
+#ifdef WINE_IOS
+/* exe-window end-parent: a program that starts a copy of itself and keeps running.
+ *
+ * ios_exe_win_wait_for_handoff (virtual_ios.c) lets a new process whose main image has
+ * stripped relocations wait for the process holding the fixed base to exit, and the block
+ * in NtCreateUserProcess returns to that parent at once so it can exit. That covers a
+ * bootstrapper that starts its copy and quits. A GameMaker launcher does not quit at once:
+ * DELTARUNE's chapter select starts "DELTARUNE.exe -game data.win ..." in a chapter folder
+ * and keeps running its own frame loop (2026-11-04 player log: the launcher thread spun on
+ * GetCurrentThreadId/GetTickCount64 for 2+ minutes after the spawn). On Windows the two
+ * run side by side in their own address spaces; here they share one, so the chapter gave
+ * up after MADEIRA_EXE_WINDOW_WAIT_MS and failed c0000018, and the launcher sat on screen.
+ *
+ * So when the parent is still running some time after the spawn, and the child is still
+ * waiting for its base, the parent ends itself (exit code 0), on the thread that started
+ * the child, at its next server request made outside every uninterrupted section (no ntdll
+ * lock held). Ending it from another thread is not safe for the fixed-base owner (see
+ * ios_end_child_process_async in server_ios.c): only the owner's own thread can hand the
+ * image back. A parent that exits by itself within the grace time is not touched, and a
+ * child that already gave up disarms it.
+ *
+ * env.MADEIRA_EXE_WINDOW_END_PARENT_MS: grace time in ms after the spawn (default 2000);
+ * 0 never ends the parent (the behaviour before). Keep it below MADEIRA_EXE_WINDOW_WAIT_MS
+ * (default 10000), or the child gives up first. */
+volatile int ios_exewin_end_parent_armed;
+static void * volatile ios_exewin_end_parent_peb;
+static volatile DWORD ios_exewin_end_parent_tid;
+static volatile double ios_exewin_end_parent_at;
+
+static void ios_exe_win_arm_end_parent(void)
+{
+    static int grace_ms = -1;
+
+    if (grace_ms < 0)
+    {
+        /* how long a program that started a copy of itself may keep running while the copy waits
+         * for its fixed base, in milliseconds, before it is ended so the copy can start; 0 never ends it */
+        const char *e = getenv( "MADEIRA_EXE_WINDOW_END_PARENT_MS" );
+        grace_ms = e && *e ? atoi( e ) : 2000;
+        if (grace_ms < 0) grace_ms = 0;
+    }
+    if (!grace_ms) return;
+    ios_exewin_end_parent_peb = NtCurrentTeb()->Peb;
+    ios_exewin_end_parent_tid = HandleToULong( NtCurrentTeb()->ClientId.UniqueThread );
+    ios_exewin_end_parent_at = ios_child_now() + grace_ms / 1000.0;
+    __atomic_store_n( &ios_exewin_end_parent_armed, 1, __ATOMIC_RELEASE );
+    dprintf( 2, "[exe-window] end-parent armed: if this process (peb=%p tid=%04x) is still running "
+             "in %d ms while the new process waits, it ends itself so the new process gets the fixed "
+             "base (MADEIRA_EXE_WINDOW_END_PARENT_MS=0 turns this off)\n",
+             ios_exewin_end_parent_peb, (unsigned int)ios_exewin_end_parent_tid, grace_ms );
+}
+
+/* exe-window-end-parent-wait (Dec 21 2026): the check above runs only when the arming thread
+ * starts a server call. A launcher that starts the game and then WAITS for it (one blocking
+ * NtWaitForSingleObject on the child's handle, entered before the grace time is over) makes no
+ * further call, so it is never ended and the game gives up after MADEIRA_EXE_WINDOW_WAIT_MS with
+ * c0000018 (Yakuza Kiwami R, 216 iPad16,3: startup.exe "end-parent armed" ... YakuzaKiwami_R.exe
+ * "gave up waiting for the fixed base after 10000 ms (state=OWNED)", then "failed to create main
+ * module ... status c0000018"; "end-parent disarmed" only after the game had given up).
+ * Returns the ms left in the grace time when the calling thread is the armed one and
+ * env.MADEIRA_EXE_WINDOW_END_PARENT_IN_WAIT = 1 (off by default; per game), else -1.
+ * server_wait (server_ios.c) then caps an endless wait at that point and runs the check. */
+int ios_exe_win_end_parent_wait_ms(void)
+{
+    static int on = -1;
+    double left;
+
+    if (!__atomic_load_n( &ios_exewin_end_parent_armed, __ATOMIC_ACQUIRE )) return -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_EXE_WINDOW_END_PARENT_IN_WAIT" );
+        on = e && e[0] == '1';
+    }
+    if (!on) return -1;
+    if (NtCurrentTeb()->Peb != ios_exewin_end_parent_peb) return -1;
+    if (HandleToULong( NtCurrentTeb()->ClientId.UniqueThread ) != ios_exewin_end_parent_tid) return -1;
+    left = ios_exewin_end_parent_at - ios_child_now();
+    return left <= 0 ? 0 : (int)(left * 1000.0) + 1;
+}
+
+/* Called by wine_server_call (server_ios.c) while armed, only outside every uninterrupted
+ * section. Returns when nothing is to be done; does not return when it ends the process. */
+void ios_exe_win_end_parent_check(void)
+{
+    extern int ios_exe_win_handoff_waits_on( void *peb );
+    void *peb = NtCurrentTeb()->Peb;
+
+    if (peb != ios_exewin_end_parent_peb) return;
+    if (HandleToULong( NtCurrentTeb()->ClientId.UniqueThread ) != ios_exewin_end_parent_tid) return;
+    if (ios_child_now() < ios_exewin_end_parent_at) return;
+    if (!__atomic_exchange_n( &ios_exewin_end_parent_armed, 0, __ATOMIC_ACQ_REL )) return;
+    if (!ios_exe_win_handoff_waits_on( peb ))
+    {
+        dprintf( 2, "[exe-window] end-parent disarmed: no new process is waiting for this "
+                 "process's fixed base any more\n" );
+        return;
+    }
+    dprintf( 2, "[exe-window] end-parent: this process (peb=%p) is still running after the grace "
+             "time and its new copy is waiting for the fixed base; ending it with code 0 "
+             "(MADEIRA_EXE_WINDOW_END_PARENT_MS=0 turns this off)\n", peb );
+    NtTerminateProcess( NtCurrentProcess(), 0 );
+}
+#endif
+
 /**********************************************************************
  *           NtCreateUserProcess  (NTDLL.@)
  */
@@ -1704,7 +2138,7 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
     ULONG startup_info_size, env_size;
     int unixdir, socketfd[2] = { -1, -1 };
     struct pe_image_info pe_info;
-    CLIENT_ID id;
+    ULONG process_id, thread_id;
     USHORT machine = 0;
     HANDLE parent = 0, debug = 0, token = 0;
     UNICODE_STRING nt_name, path = {0};
@@ -1764,6 +2198,7 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
 #ifdef WINE_IOS
     ERR("NtCreateUserProcess: image=%s cmdline=%s\n",
         debugstr_us( &params->ImagePathName ), madeira_debugstr_cmdline_us( &params->CommandLine ));
+    if (ios_respawn_guard_stop( &params->ImagePathName, &params->CommandLine )) return STATUS_ACCESS_DENIED;   /* respawn-guard */
 
     /* TEMP HACK (Steam S3 2026-07-10, task #29): refuse to spawn Steam's
      * minidump reporter. The reporter child hits the deep guest-exception-
@@ -1890,6 +2325,81 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
             }
         }
 
+        /* A game asks Windows to open a web page (ShellExecute starts winebrowser.exe <address>), for
+         * example DREDGE's Epic sign-in, https://www.epicgames.com/activate?userCode=... (Sentry
+         * GET-HELP-LOGS-133, 0.2.26): winebrowser found no browser here and ended with code 1 ("could not
+         * find a suitable app to open"), so the page was never shown. The address now also goes to the app
+         * (wine_open_link_requested, WineProcessBridge.m), which opens it in Safari. winebrowser.exe is
+         * still started exactly as before, so the game sees the same result it saw. Only http:// and
+         * https:// addresses. env.MADEIRA_OPEN_LINKS=0 does not hand the address to the app. */
+        {
+            extern void wine_open_link_requested( const char *url ) __attribute__((weak));
+            const char *ol = getenv( "MADEIRA_OPEN_LINKS" );
+            const WCHAR *cl = params->CommandLine.Buffer;
+            int cl_len = params->CommandLine.Length / sizeof(WCHAR);
+
+            const char *sb = getenv( "MADEIRA_SPAWN_BLOCK" );
+
+            if (wine_open_link_requested && cl && !(ol && ol[0] == '0' && !ol[1]) &&
+                !(sb && strcasestr( sb, "winebrowser" )) &&
+                ios_image_name_is( params->ImagePathName.Buffer, params->ImagePathName.Length / sizeof(WCHAR),
+                                   "winebrowser.exe" ))
+            {
+                static const char * const schemes[] = { "https://", "http://" };
+                /* roblox-browser-signin: a sign-in page's address carries its whole request; 1023 characters
+                 * were the limit here and a longer address was dropped without a word.
+                 * env.MADEIRA_SIGNIN_LINK = 0 brings the old 1023 back. */
+                const char *sl = getenv( "MADEIRA_SIGNIN_LINK" );
+                const int url_max = (sl && sl[0] == '0' && !sl[1]) ? 1023 : 8192;
+                char *url = malloc( url_max );
+                int k, j, n = 0, found = 0;
+                unsigned p;
+
+                for (p = 0; url && p < 2 && !found; p++)
+                {
+                    int pl = (int)strlen( schemes[p] );
+                    for (k = 0; k + pl <= cl_len && !found; k++)
+                    {
+                        if (k && cl[k - 1] != ' ' && cl[k - 1] != '\t' && cl[k - 1] != '"') continue;
+                        for (j = 0; j < pl; j++)
+                        {
+                            WCHAR c = cl[k + j];
+                            if (c >= 'A' && c <= 'Z') c += 32;
+                            if (c != (WCHAR)schemes[p][j]) break;
+                        }
+                        if (j < pl) continue;
+                        /* the address ends at a quote, a blank or the end; any character outside printable
+                         * ASCII ends the search for this one (the app would not open it anyway) */
+                        for (n = 0, j = k; j < cl_len && n < url_max - 1; j++, n++)
+                        {
+                            if (cl[j] <= ' ' || cl[j] > '~' || cl[j] == '"') break;
+                            url[n] = (char)cl[j];
+                        }
+                        url[n] = 0;
+                        found = n > pl && (j == cl_len || cl[j] <= ' ' || cl[j] == '"');
+                    }
+                }
+                if (found)
+                {
+                    char shown[96];
+                    int q = 0;
+
+                    /* the log keeps only the host and path: a sign-in code after '?' stays out of it */
+                    while (url[q] && url[q] != '?' && url[q] != '#' && q < (int)sizeof(shown) - 1)
+                    {
+                        shown[q] = url[q];
+                        q++;
+                    }
+                    shown[q] = 0;
+                    dprintf( 2, "[open-link] winebrowser.exe asks to open %s (%d characters): handed to the app, "
+                             "which opens it in Safari (env.MADEIRA_OPEN_LINKS=0 does not hand it over)\n",
+                             shown, n );
+                    wine_open_link_requested( url );
+                }
+                free( url );
+            }
+        }
+
         static const char * const blocked_names[] = { "steamerrorreporter", "gldriverquery", "vulkandriverquery",
                                                       "steamsysinfo", "hardwareupdater",
                                                       "unitycrashhandler64" };
@@ -1990,7 +2500,7 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
                     }
                     if (j == bl)
                     {
-                        dprintf(2, "[proc-gate] madeira-bcd REFUSING spawn of %s (MADEIRA_SPAWN_BLOCK %.*s)\n",
+                        dprintf(2, "[proc-gate] madeira-cmp REFUSING spawn of %s (MADEIRA_SPAWN_BLOCK %.*s)\n",
                                 debugstr_us( &params->ImagePathName ), bl, list );
                         return STATUS_ACCESS_DENIED;
                     }
@@ -2061,6 +2571,15 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
         winios_phase( pbuf );
     }
     madeira_steam_session_log( &params->ImagePathName );
+
+    /* chromium-lean -- see chromium_lean_refuses. The web helper's own rules (below) come first for Steam. */
+    if (!ios_image_name_is( params->ImagePathName.Buffer, params->ImagePathName.Length / sizeof(WCHAR), "steamwebhelper.exe" ) &&
+        chromium_lean_refuses( getenv( "MADEIRA_CHROMIUM_LEAN" ),   /* 1: a Chromium game starts without its crash reporter processes; unset/0: unchanged */
+                               params->CommandLine.Buffer, params->CommandLine.Length / sizeof(WCHAR) ))
+    {
+        dprintf( 2, "[chromium-lean] crash reporter not started (env.MADEIRA_CHROMIUM_LEAN = 0 starts it)\n" );
+        return STATUS_ACCESS_DENIED;
+    }
 
     /* task #34 single-process CEF: the 64GB VA window above the GPU carveout
      * can hold exactly ONE CEF instance's PartitionAlloc pools + one V8
@@ -2425,6 +2944,92 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
         }
     }
 
+    /* madeira-bcd steam-webhelper-flags: env.MADEIRA_STEAM_CEF_FLAGS -- see steam_webhelper_extra_flags. */
+    {
+        int cl_len = params->CommandLine.Length / sizeof(WCHAR);
+        const char *extra = steam_webhelper_extra_flags( getenv( "MADEIRA_STEAM_CEF_FLAGS" ),   /* switches added to Steam's web helper browser; unset/0: none */
+                                                         params->ImagePathName.Buffer, params->ImagePathName.Length / sizeof(WCHAR),
+                                                         params->CommandLine.Buffer, cl_len );
+        if (extra)
+        {
+            int n = (int)strlen( extra ), k;
+            WCHAR *nbuf = malloc( (cl_len + n + 2) * sizeof(WCHAR) );   /* leaks once per helper start, as below */
+
+            if (nbuf)
+            {
+                memcpy( nbuf, params->CommandLine.Buffer, cl_len * sizeof(WCHAR) );
+                nbuf[cl_len] = ' ';
+                for (k = 0; k < n; k++) nbuf[cl_len + 1 + k] = (WCHAR)(unsigned char)extra[k];
+                nbuf[cl_len + 1 + n] = 0;
+                params->CommandLine.Buffer = nbuf;
+                params->CommandLine.Length = (cl_len + 1 + n) * sizeof(WCHAR);
+                params->CommandLine.MaximumLength = params->CommandLine.Length + sizeof(WCHAR);
+                dprintf( 2, "[steam-cef-flags] env.MADEIRA_STEAM_CEF_FLAGS: appended \"%s\" to steamwebhelper's command line\n", extra );
+            }
+        }
+    }
+
+    /* child-exe-swap: env.MADEIRA_CHILD_SWAP -- see child_swap_spec. Before MADEIRA_CHILD_ARGS, so the
+     * arguments and the per-exe settings are those of the program that really starts. */
+    {
+        const char *from, *to;
+        int from_len, to_len, img_len = params->ImagePathName.Length / sizeof(WCHAR), nt_len = path.Length / sizeof(WCHAR);
+        int cl_len = params->CommandLine.Length / sizeof(WCHAR), img_at, nt_at, cl_at;
+
+        if (child_swap_spec( getenv( "MADEIRA_CHILD_SWAP" ), &from, &from_len, &to, &to_len ) &&   /* "<path end> > <path end>": start the second program when the first is asked for; unset/0: none */
+            (img_at = child_swap_find( params->ImagePathName.Buffer, img_len, from, from_len, 1 )) >= 0 &&
+            (nt_at = child_swap_find( path.Buffer, nt_len, from, from_len, 1 )) >= 0)
+        {
+            int new_img_len = 0, new_nt_len = 0, new_cl_len = 0;
+            WCHAR *new_img = child_swap_replace( params->ImagePathName.Buffer, img_len, img_at, from_len, to, to_len, &new_img_len );
+            WCHAR *new_nt = child_swap_replace( path.Buffer, nt_len, nt_at, from_len, to, to_len, &new_nt_len );
+            WCHAR *new_cl = NULL;
+            NTSTATUS found = STATUS_NO_MEMORY;
+
+            cl_at = child_swap_find( params->CommandLine.Buffer, cl_len, from, from_len, 0 );
+            if (cl_at >= 0)
+                new_cl = child_swap_replace( params->CommandLine.Buffer, cl_len, cl_at, from_len, to, to_len, &new_cl_len );
+            if (new_img && new_nt && (new_cl || cl_at < 0))
+            {
+                FILE_BASIC_INFORMATION basic;
+                OBJECT_ATTRIBUTES swap_attr;
+                UNICODE_STRING swap_path;
+
+                swap_path.Buffer = new_nt;
+                swap_path.Length = new_nt_len * sizeof(WCHAR);
+                swap_path.MaximumLength = swap_path.Length + sizeof(WCHAR);
+                InitializeObjectAttributes( &swap_attr, &swap_path, OBJ_CASE_INSENSITIVE, 0, 0 );
+                found = NtQueryAttributesFile( &swap_attr, &basic );
+            }
+            if (found)
+            {
+                dprintf( 2, "[child-swap] %.*s kept: %.*s cannot be started (%08x)\n",
+                         from_len, from, to_len, to, (unsigned int)found );
+                free( new_img );
+                free( new_nt );
+                free( new_cl );
+            }
+            else   /* the three buffers leak once per start, as below */
+            {
+                params->ImagePathName.Buffer = new_img;
+                params->ImagePathName.Length = new_img_len * sizeof(WCHAR);
+                params->ImagePathName.MaximumLength = params->ImagePathName.Length + sizeof(WCHAR);
+                path.Buffer = new_nt;
+                path.Length = new_nt_len * sizeof(WCHAR);
+                path.MaximumLength = path.Length + sizeof(WCHAR);
+                if (new_cl)
+                {
+                    params->CommandLine.Buffer = new_cl;
+                    params->CommandLine.Length = new_cl_len * sizeof(WCHAR);
+                    params->CommandLine.MaximumLength = params->CommandLine.Length + sizeof(WCHAR);
+                }
+                machine = 0;   /* a machine asked for belonged to the other program: take the new file's */
+                dprintf( 2, "[child-swap] env.MADEIRA_CHILD_SWAP: starting %.*s instead of %.*s (= 0 turns it off)\n",
+                         to_len, to, from_len, from );
+            }
+        }
+    }
+
     /* madeira-bcd: env.MADEIRA_CHILD_ARGS -- see child_extra_args. */
     {
         const char *extra = child_extra_args( getenv( "MADEIRA_CHILD_ARGS" ), params->ImagePathName.Buffer,
@@ -2448,6 +3053,30 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
         }
     }
 
+
+    /* madeira-bcd webview2-no-sandbox: env.MADEIRA_WEBVIEW2_NO_SANDBOX=1 -- see webview2_wants_no_sandbox. */
+    {
+        static const char nosb[] = " --no-sandbox";
+        int cl_len = params->CommandLine.Length / sizeof(WCHAR), n = (int)sizeof(nosb) - 1, k;
+
+        if (webview2_wants_no_sandbox( getenv( "MADEIRA_WEBVIEW2_NO_SANDBOX" ),   /* 1: msedgewebview2.exe starts with --no-sandbox (default: unchanged) */
+                                       params->ImagePathName.Buffer, params->ImagePathName.Length / sizeof(WCHAR),
+                                       params->CommandLine.Buffer, cl_len ))
+        {
+            WCHAR *nbuf = malloc( (cl_len + n + 1) * sizeof(WCHAR) );   /* leaks once per start, as above */
+
+            if (nbuf)
+            {
+                memcpy( nbuf, params->CommandLine.Buffer, cl_len * sizeof(WCHAR) );
+                for (k = 0; k < n; k++) nbuf[cl_len + k] = (WCHAR)nosb[k];
+                nbuf[cl_len + n] = 0;
+                params->CommandLine.Buffer = nbuf;
+                params->CommandLine.Length = (cl_len + n) * sizeof(WCHAR);
+                params->CommandLine.MaximumLength = params->CommandLine.Length + sizeof(WCHAR);
+                dprintf( 2, "[webview2-no-sandbox] env.MADEIRA_WEBVIEW2_NO_SANDBOX=1: appended --no-sandbox to msedgewebview2.exe\n" );
+            }
+        }
+    }
 
     /* madeira-bcd: a console's conhost.exe starts without a window (see
      * console_headless_cmdline); env.MADEIRA_CONSOLE_WINDOW=1 keeps it. */
@@ -2686,7 +3315,7 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
         goto done;
     env_size = get_env_size( params, &winedebug );
 
-    if ((status = alloc_object_attributes( process_attr, &objattr, &attr_len ))) goto done;
+    if ((status = wine_server_alloc_object_attributes( process_attr, &objattr, &attr_len ))) goto done;
 
     if ((status = alloc_handle_list( handles_attr, &handles, &handles_size )))
     {
@@ -2743,7 +3372,7 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
         if (!(status = wine_server_call( req )))
         {
             process_handle = wine_server_ptr_handle( reply->handle );
-            id.UniqueProcess = ULongToHandle( reply->pid );
+            process_id     = reply->pid;
         }
         process_info = wine_server_ptr_handle( reply->info );
     }
@@ -2768,7 +3397,7 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
         goto done;
     }
 
-    if ((status = alloc_object_attributes( thread_attr, &objattr, &attr_len ))) goto done;
+    if ((status = wine_server_alloc_object_attributes( thread_attr, &objattr, &attr_len ))) goto done;
 
     SERVER_START_REQ( new_thread )
     {
@@ -2780,7 +3409,7 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
         if (!(status = wine_server_call( req )))
         {
             thread_handle = wine_server_ptr_handle( reply->handle );
-            id.UniqueThread = ULongToHandle( reply->tid );
+            thread_id     = reply->tid;
         }
     }
     SERVER_END_REQ;
@@ -2822,6 +3451,7 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
                      "returning from process creation without waiting for its start-up\n" );
             success = TRUE;
             status = STATUS_SUCCESS;
+            ios_exe_win_arm_end_parent();
         }
         else
         {
@@ -2854,8 +3484,7 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
     }
 
     TRACE( "%s pid %04x tid %04x handles %p/%p\n", debugstr_us(&path),
-           HandleToULong(id.UniqueProcess), HandleToULong(id.UniqueThread),
-           process_handle, thread_handle );
+           process_id, thread_id, process_handle, thread_handle );
 
     /* update output attributes */
 
@@ -2865,6 +3494,7 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
         {
         case PS_ATTRIBUTE_CLIENT_ID:
         {
+            CLIENT_ID id = make_client_id( process_id, thread_id );
             SIZE_T size = min( ps_attr->Attributes[i].Size, sizeof(id) );
             memcpy( ps_attr->Attributes[i].ValuePtr, &id, size );
             if (ps_attr->Attributes[i].ReturnLength) *ps_attr->Attributes[i].ReturnLength = size;
@@ -3820,6 +4450,793 @@ static void ios_guest_branch_history_dump( const void *frame, uint64_t fault_rip
     }
 }
 
+
+/* madeira [term-hooks] (part of [term-trace], env.MADEIRA_TERM_TRACE = 1; off with
+ * env.MADEIRA_TERM_HOOKS = 0). BO3 0.2.89: the quitting thread calls kernel32
+ * VirtualProtect, that call never reaches the unix NtProtectVirtualMemory log, and
+ * ~2 us later its own stub calls NtTerminateProcess(self, 0). One full-depth dump at
+ * the quit: the current bytes of the protect/query/debug/exit entry points in ntdll,
+ * kernelbase and kernel32 (hooked or not, and where each jump leads, up to 3 hops),
+ * the IAT slots kernelbase/kernel32 call ntdll through, the last 32 protect calls that
+ * reached unix, raw bytes and region info around every recorded branch, the guest
+ * stack, the memory at RBP and the stub page. Reads only (Mach reads, no guest
+ * calls); nothing is changed, so it cannot alter what the game decides. */
+struct tt_mod { uint64_t base, size; char name[40]; WCHAR full[300]; };
+static struct tt_mod tt_mods[160];
+static unsigned tt_nmods;
+
+static size_t tt_rd( uint64_t address, void *buffer, size_t length )
+{
+    mach_vm_size_t got = 0;
+    if (address < 0x10000 || address >= UINT64_C(0x800000000000) || length > UINT64_C(0x800000000000) - address)
+        return 0;
+    if (mach_vm_read_overwrite( mach_task_self(), address, length, (mach_vm_address_t)buffer, &got ) != KERN_SUCCESS)
+    {
+        /* partial: try 16-byte pieces so a window crossing into a free page still shows its readable part */
+        size_t done = 0;
+        while (done < length)
+        {
+            size_t piece = length - done < 16 ? length - done : 16;
+            got = 0;
+            if (mach_vm_read_overwrite( mach_task_self(), address + done, piece,
+                    (mach_vm_address_t)((char *)buffer + done), &got ) != KERN_SUCCESS || got != piece) break;
+            done += piece;
+        }
+        return done;
+    }
+    return (size_t)got;
+}
+
+static void tt_load_modules( void *owner )
+{
+    PEB peb;
+    PEB_LDR_DATA ldr;
+    LDR_DATA_TABLE_ENTRY entry;
+    uint64_t head, link;
+    unsigned guard = 0;
+
+    tt_nmods = 0;
+    if (!owner || tt_rd( (uint64_t)(uintptr_t)owner, &peb, sizeof(peb) ) != sizeof(peb) || !peb.LdrData ||
+        tt_rd( (uint64_t)(uintptr_t)peb.LdrData, &ldr, sizeof(ldr) ) != sizeof(ldr)) return;
+    head = (uint64_t)(uintptr_t)peb.LdrData + offsetof( PEB_LDR_DATA, InLoadOrderModuleList );
+    link = (uint64_t)(uintptr_t)ldr.InLoadOrderModuleList.Flink;
+    while (link && link != head && guard++ < 512 && tt_nmods < ARRAY_SIZE(tt_mods))
+    {
+        WCHAR wname[40];
+        size_t chars, k;
+        struct tt_mod *m;
+        if (tt_rd( link - offsetof( LDR_DATA_TABLE_ENTRY, InLoadOrderLinks ), &entry, sizeof(entry) ) != sizeof(entry))
+            break;
+        m = &tt_mods[tt_nmods++];
+        m->base = (uint64_t)(uintptr_t)entry.DllBase;
+        m->size = entry.SizeOfImage;
+        chars = entry.BaseDllName.Length / sizeof(WCHAR);
+        if (chars > ARRAY_SIZE(wname) - 1) chars = ARRAY_SIZE(wname) - 1;
+        chars = tt_rd( (uint64_t)(uintptr_t)entry.BaseDllName.Buffer, wname, chars * sizeof(WCHAR) ) / sizeof(WCHAR);
+        for (k = 0; k < chars && k < sizeof(m->name) - 1; k++)
+            m->name[k] = wname[k] < 0x80 ? (char)wname[k] : '?';
+        m->name[k] = 0;
+        chars = entry.FullDllName.Length / sizeof(WCHAR);
+        if (chars > ARRAY_SIZE(m->full) - 1) chars = ARRAY_SIZE(m->full) - 1;
+        chars = tt_rd( (uint64_t)(uintptr_t)entry.FullDllName.Buffer, m->full, chars * sizeof(WCHAR) ) / sizeof(WCHAR);
+        m->full[chars] = 0;
+        link = (uint64_t)(uintptr_t)entry.InLoadOrderLinks.Flink;
+    }
+}
+
+static const struct tt_mod *tt_mod_at( uint64_t address )
+{
+    unsigned i;
+    for (i = 0; i < tt_nmods; i++)
+        if (address >= tt_mods[i].base && address - tt_mods[i].base < tt_mods[i].size) return &tt_mods[i];
+    return NULL;
+}
+
+static const struct tt_mod *tt_mod_named( const char *name )
+{
+    unsigned i;
+    for (i = 0; i < tt_nmods; i++) if (!strcasecmp( tt_mods[i].name, name )) return &tt_mods[i];
+    return NULL;
+}
+
+/* "module+rva" or "anon" plus the region the address is in */
+static void tt_where( const char *tag, uint64_t address )
+{
+    const struct tt_mod *m = tt_mod_at( address );
+    MEMORY_BASIC_INFORMATION mbi;
+    SIZE_T len = 0;
+    memset( &mbi, 0, sizeof(mbi) );
+    if (NtQueryVirtualMemory( NtCurrentProcess(), (void *)(uintptr_t)address, MemoryBasicInformation,
+                              &mbi, sizeof(mbi), &len ))
+        len = 0;
+    dprintf( 2, "[term-hooks] %s %#llx = %s%s+%#llx | region base=%p alloc=%p size=%#lx prot=%#x alloc_prot=%#x state=%#x type=%#x%s\n",
+             tag, (unsigned long long)address, m ? "" : "(no module)", m ? m->name : "",
+             (unsigned long long)(m ? address - m->base : 0), mbi.BaseAddress, mbi.AllocationBase,
+             (unsigned long)mbi.RegionSize, (unsigned)mbi.Protect, (unsigned)mbi.AllocationProtect,
+             (unsigned)mbi.State, (unsigned)mbi.Type, len ? "" : " (query failed)" );
+}
+
+static void tt_hex( const char *tag, uint64_t address, size_t length, int ascii )
+{
+    unsigned char bytes[64];
+    size_t done = 0;
+    if (length > 2048) length = 2048;
+    while (done < length)
+    {
+        size_t chunk = length - done < 32 ? length - done : 32, got, k, o = 0;
+        char line[32 * 3 + 40];
+        got = tt_rd( address + done, bytes, chunk );
+        for (k = 0; k < chunk; k++)
+            o += snprintf( line + o, sizeof(line) - o, k < got ? "%02x " : "?? ", bytes[k] );
+        if (ascii)
+        {
+            o += snprintf( line + o, sizeof(line) - o, "| " );
+            for (k = 0; k < got && o < sizeof(line) - 1; k++)
+                line[o++] = bytes[k] >= 0x20 && bytes[k] < 0x7f ? bytes[k] : '.';
+            line[o] = 0;
+        }
+        dprintf( 2, "[term-hooks] %s %#llx: %s\n", tag, (unsigned long long)(address + done), line );
+        done += chunk;
+    }
+}
+
+/* Same bytes in the JIT pool copy FEX may execute, when there is one */
+static void tt_copy_compare( const char *tag, uint64_t address, size_t length, void *owner )
+{
+    extern void *ios_jit_translate_addr_for_owner( void *, void * );
+    unsigned char a[48], b[48];
+    uint64_t copy = (uint64_t)(uintptr_t)ios_jit_translate_addr_for_owner( (void *)(uintptr_t)address, owner );
+    size_t ga, gb;
+    if (length > sizeof(a)) length = sizeof(a);
+    if (!copy || copy == address) return;
+    ga = tt_rd( address, a, length );
+    gb = tt_rd( copy, b, length );
+    dprintf( 2, "[term-hooks] %s copy=%#llx PE/COPY=%s\n", tag, (unsigned long long)copy,
+             ga != length || gb != length ? "INCOMPLETE" : memcmp( a, b, length ) ? "DIFFER" : "MATCH" );
+    if (ga == length && gb == length && memcmp( a, b, length )) tt_hex( "  copy-bytes", copy, length, 0 );
+}
+
+/* Decode the first instruction as a hook/jump shape. Returns the jump target or 0. */
+static uint64_t tt_classify( uint64_t address, const unsigned char *c, size_t n, char *what, size_t wl )
+{
+    uint64_t slot = 0, target = 0;
+    int32_t rel;
+    if (n >= 8 && c[0] == 0x4c && c[1] == 0x8b && c[2] == 0xd1 && c[3] == 0xb8)
+    {
+        snprintf( what, wl, "syscall-stub nr=%#x (unhooked shape)", c[4] | c[5] << 8 | c[6] << 16 | c[7] << 24 );
+        return 0;
+    }
+    if (n >= 10 && c[0] == 0x48 && c[1] == 0x8b && c[2] == 0xc4 && c[3] == 0x48 && c[4] == 0x89 &&
+        c[5] == 0x58 && c[6] == 0x20 && c[7] == 0x55 && c[8] == 0x5d && c[9] == 0xe9 && n >= 14)
+    {
+        memcpy( &rel, c + 10, 4 );
+        snprintf( what, wl, "fast-forward-sequence (EC entry, unhooked shape)" );
+        return address + 14 + (int64_t)rel;
+    }
+    if (n >= 16 && c[0] == 0x48 && c[1] == 0x8d && c[2] == 0xa4 && c[3] == 0x24 && !c[4] && !c[5] && !c[6] && !c[7] &&
+        c[8] == 0xff && c[9] == 0x25)
+    {
+        memcpy( &rel, c + 10, 4 );
+        slot = address + 8 + 6 + (int64_t)rel;
+        if (tt_rd( slot, &target, 8 ) != 8) target = 0;
+        snprintf( what, wl, "hotpatch-prologue + jmp [%#llx] (Madeira hotpatch-thunks shape)", (unsigned long long)slot );
+        return target;
+    }
+    if (n >= 6 && c[0] == 0xff && c[1] == 0x25)
+    {
+        memcpy( &rel, c + 2, 4 );
+        slot = address + 6 + (int64_t)rel;
+        if (tt_rd( slot, &target, 8 ) != 8) target = 0;
+        snprintf( what, wl, "jmp [%#llx]%s", (unsigned long long)slot, rel == 0 ? " (absolute, HOOK shape)" : "" );
+        return target;
+    }
+    if (n >= 5 && c[0] == 0xe9)
+    {
+        memcpy( &rel, c + 1, 4 );
+        snprintf( what, wl, "jmp rel32 (HOOK shape)" );
+        return address + 5 + (int64_t)rel;
+    }
+    if (n >= 2 && c[0] == 0xeb)
+    {
+        snprintf( what, wl, "jmp rel8 (HOOK shape)" );
+        return address + 2 + (int8_t)c[1];
+    }
+    if (n >= 12 && c[0] == 0x48 && c[1] == 0xb8 && c[10] == 0xff && c[11] == 0xe0)
+    {
+        memcpy( &target, c + 2, 8 );
+        snprintf( what, wl, "movabs rax + jmp rax (HOOK shape)" );
+        return target;
+    }
+    if (n >= 13 && c[0] == 0x49 && c[1] == 0xbb && c[10] == 0x41 && c[11] == 0xff && c[12] == 0xe3)
+    {
+        memcpy( &target, c + 2, 8 );
+        snprintf( what, wl, "movabs r11 + jmp r11 (HOOK shape)" );
+        return target;
+    }
+    if (n >= 6 && c[0] == 0x68 && c[5] == 0xc3)
+    {
+        uint32_t lo;
+        memcpy( &lo, c + 1, 4 );
+        snprintf( what, wl, "push imm32 + ret (HOOK shape)" );
+        return lo;
+    }
+    if (n >= 1 && c[0] == 0xcc) { snprintf( what, wl, "int3 (breakpoint at entry)" ); return 0; }
+    if (n >= 1 && c[0] == 0xc3) { snprintf( what, wl, "ret at entry (stubbed out)" ); return 0; }
+    snprintf( what, wl, "other (not a recognised jump)" );
+    return 0;
+}
+
+static void tt_follow( const char *tag, uint64_t address, void *owner )
+{
+    unsigned hop;
+    for (hop = 0; hop < 4 && address; hop++)
+    {
+        unsigned char c[32];
+        char what[128], label[64];
+        size_t got = tt_rd( address, c, sizeof(c) );
+        uint64_t next;
+        snprintf( label, sizeof(label), "%s hop%u", tag, hop );
+        tt_where( label, address );
+        if (!got) { dprintf( 2, "[term-hooks] %s unreadable\n", label ); return; }
+        next = tt_classify( address, c, got, what, sizeof(what) );
+        dprintf( 2, "[term-hooks] %s shape: %s%s%#llx\n", label, what, next ? " -> " : "", (unsigned long long)next );
+        tt_hex( label, address, 32, 0 );
+        tt_copy_compare( label, address, 32, owner );
+        if (!next || next == address) return;
+        /* A fast-forward sequence leads into native ARM64EC code: its bytes are not x64,
+         * so show where it lands and stop instead of decoding ARM64 as x64. */
+        if (strstr( what, "fast-forward-sequence" ))
+        {
+            snprintf( label, sizeof(label), "%s native", tag );
+            tt_where( label, next );
+            tt_hex( label, next, 32, 0 );
+            return;
+        }
+        address = next;
+    }
+}
+
+static int tt_rd_cstr( uint64_t address, char *out, size_t size )
+{
+    size_t got = tt_rd( address, out, size - 1 ), k;
+    out[got] = 0;
+    for (k = 0; k < got; k++) if (!out[k]) return 1;
+    return got > 0;
+}
+
+/* Export by name (binary search on the sorted name table) from the in-memory headers */
+static uint64_t tt_export( const struct tt_mod *m, const char *name, char *forward, size_t fl )
+{
+    IMAGE_DOS_HEADER dos;
+    IMAGE_NT_HEADERS64 nt;
+    IMAGE_EXPORT_DIRECTORY ex;
+    IMAGE_DATA_DIRECTORY dir;
+    uint32_t lo = 0, hi;
+    if (forward) forward[0] = 0;
+    if (!m || tt_rd( m->base, &dos, sizeof(dos) ) != sizeof(dos) || dos.e_magic != IMAGE_DOS_SIGNATURE ||
+        tt_rd( m->base + dos.e_lfanew, &nt, sizeof(nt) ) != sizeof(nt) || nt.Signature != IMAGE_NT_SIGNATURE)
+        return 0;
+    dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (!dir.VirtualAddress || tt_rd( m->base + dir.VirtualAddress, &ex, sizeof(ex) ) != sizeof(ex)) return 0;
+    hi = ex.NumberOfNames;
+    while (lo < hi)
+    {
+        uint32_t mid = (lo + hi) / 2, name_rva = 0, func_rva = 0;
+        uint16_t ordinal = 0;
+        char buf[96];
+        int cmp;
+        if (tt_rd( m->base + ex.AddressOfNames + 4 * (uint64_t)mid, &name_rva, 4 ) != 4 ||
+            !tt_rd_cstr( m->base + name_rva, buf, sizeof(buf) )) return 0;
+        cmp = strcmp( name, buf );
+        if (!cmp)
+        {
+            if (tt_rd( m->base + ex.AddressOfNameOrdinals + 2 * (uint64_t)mid, &ordinal, 2 ) != 2 ||
+                tt_rd( m->base + ex.AddressOfFunctions + 4 * (uint64_t)ordinal, &func_rva, 4 ) != 4) return 0;
+            if (forward && func_rva >= dir.VirtualAddress && func_rva < dir.VirtualAddress + dir.Size)
+                tt_rd_cstr( m->base + func_rva, forward, fl );
+            return m->base + func_rva;
+        }
+        if (cmp < 0) hi = mid; else lo = mid + 1;
+    }
+    return 0;
+}
+
+/* The IAT slot module m uses for dll!name, and what it holds now */
+static void tt_iat( const struct tt_mod *m, const char *dll, const char *name, void *owner )
+{
+    IMAGE_DOS_HEADER dos;
+    IMAGE_NT_HEADERS64 nt;
+    IMAGE_DATA_DIRECTORY dir;
+    IMAGE_IMPORT_DESCRIPTOR desc;
+    unsigned d;
+    if (!m || tt_rd( m->base, &dos, sizeof(dos) ) != sizeof(dos) ||
+        tt_rd( m->base + dos.e_lfanew, &nt, sizeof(nt) ) != sizeof(nt)) return;
+    dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    for (d = 0; dir.VirtualAddress && d < 64; d++)
+    {
+        char dname[64];
+        uint64_t names, slots, k;
+        if (tt_rd( m->base + dir.VirtualAddress + d * sizeof(desc), &desc, sizeof(desc) ) != sizeof(desc) ||
+            !desc.Name) return;
+        if (!tt_rd_cstr( m->base + desc.Name, dname, sizeof(dname) ) || strcasecmp( dname, dll )) continue;
+        names = m->base + (desc.OriginalFirstThunk ? desc.OriginalFirstThunk : desc.FirstThunk);
+        slots = m->base + desc.FirstThunk;
+        for (k = 0; k < 4096; k++)
+        {
+            uint64_t thunk = 0, value = 0;
+            char iname[96];
+            if (tt_rd( names + 8 * k, &thunk, 8 ) != 8 || !thunk) break;
+            if (thunk >> 63 || !tt_rd_cstr( m->base + (uint32_t)thunk + 2, iname, sizeof(iname) ) ||
+                strcmp( iname, name )) continue;
+            tt_rd( slots + 8 * k, &value, 8 );
+            dprintf( 2, "[term-hooks] iat %s -> %s!%s slot=%#llx value=%#llx\n", m->name, dll, name,
+                     (unsigned long long)(slots + 8 * k), (unsigned long long)value );
+            {
+                char label[96];
+                snprintf( label, sizeof(label), "iat %s:%s", m->name, name );
+                tt_where( label, value );
+            }
+            return;
+        }
+    }
+    dprintf( 2, "[term-hooks] iat %s -> %s!%s not found\n", m->name, dll, name );
+}
+
+
+/* madeira [term-diff] (part of [term-hooks]): BO3's quitting thread reads blackops3.exe
+ * from disk (106 MB) and computes for ~10 s before its quit routine runs. Compare, in
+ * the same run: (a) the main image in memory against the file on disk, with every
+ * DIR64 relocation slot accounted for (file value + load delta), so any byte our
+ * loader, hotpatching or emulation left different shows up with its RVA/section;
+ * (b) the program's own file buffer (a large private region holding the same PE
+ * headers) against the disk, which would show a short or wrong read. Read-only: the
+ * file is opened for reading, memory is read with Mach reads. */
+static int tt_u32_cmp( const void *a, const void *b )
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static int tt_open_file( const WCHAR *dos, int *needs_close, HANDLE *handle )
+{
+    static const WCHAR prefix[] = {'\\','?','?','\\',0};
+    WCHAR path[320];
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES attr;
+    IO_STATUS_BLOCK io;
+    size_t k = 0, j;
+    int fd = -1;
+    for (j = 0; prefix[j]; j++) path[k++] = prefix[j];
+    for (j = 0; dos[j] && k < ARRAY_SIZE(path) - 1; j++) path[k++] = dos[j];
+    path[k] = 0;
+    us.Buffer = path;
+    us.Length = (USHORT)(k * sizeof(WCHAR));
+    us.MaximumLength = us.Length + sizeof(WCHAR);
+    InitializeObjectAttributes( &attr, &us, OBJ_CASE_INSENSITIVE, 0, NULL );
+    *handle = 0;
+    if (NtOpenFile( handle, GENERIC_READ | SYNCHRONIZE, &attr, &io,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE )) return -1;
+    if (server_get_unix_fd( *handle, FILE_READ_DATA, &fd, needs_close, NULL, NULL ))
+    {
+        NtClose( *handle );
+        *handle = 0;
+        return -1;
+    }
+    return fd;
+}
+
+static size_t tt_pread( int fd, void *buffer, size_t length, uint64_t offset )
+{
+    size_t done = 0;
+    while (done < length)
+    {
+        ssize_t r = pread( fd, (char *)buffer + done, length - done, (off_t)(offset + done) );
+        if (r <= 0) break;
+        done += (size_t)r;
+    }
+    return done;
+}
+
+struct tt_range { uint32_t rva, len; };
+
+static void tt_report_ranges( const char *tag, const struct tt_range *r, unsigned n, int fd,
+                              uint64_t base, const IMAGE_SECTION_HEADER *sec, unsigned nsec )
+{
+    unsigned i, s;
+    for (i = 0; i < n; i++)
+    {
+        unsigned char f[32] = {0}, m[32] = {0};
+        uint32_t len = r[i].len < 32 ? r[i].len : 32, off = 0;
+        const char *sname = "?";
+        char hf[32 * 3 + 1], hm[32 * 3 + 1];
+        size_t gf, gm, b;
+        for (s = 0; s < nsec; s++)
+            if (r[i].rva >= sec[s].VirtualAddress && r[i].rva - sec[s].VirtualAddress < sec[s].SizeOfRawData)
+            {
+                static char nm[9];
+                memcpy( nm, sec[s].Name, 8 ); nm[8] = 0; sname = nm;
+                off = sec[s].PointerToRawData + (r[i].rva - sec[s].VirtualAddress);
+                break;
+            }
+        gf = s < nsec ? tt_pread( fd, f, len, off ) : 0;
+        gm = tt_rd( base + r[i].rva, m, len );
+        for (b = 0; b < len; b++)
+        {
+            snprintf( hf + 3 * b, 4, b < gf ? "%02x " : "?? ", f[b] );
+            snprintf( hm + 3 * b, 4, b < gm ? "%02x " : "?? ", m[b] );
+        }
+        dprintf( 2, "[term-diff] %s #%u rva=%#x len=%u section=%s\n", tag, i, r[i].rva, r[i].len, sname );
+        dprintf( 2, "[term-diff]   file: %s\n", hf );
+        dprintf( 2, "[term-diff]   mem : %s\n", hm );
+    }
+}
+
+static void tt_image_diff( const struct tt_mod *m )
+{
+    enum { CHUNK = 1u << 20, MAX_RANGES = 96 };
+    unsigned char hdr[4096], *fb = NULL, *mb = NULL;
+    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)hdr;
+    IMAGE_NT_HEADERS64 *nt;
+    IMAGE_SECTION_HEADER *sec;
+    IMAGE_DATA_DIRECTORY rel, iat;
+    uint32_t *relocs = NULL;
+    size_t nrel = 0, caprel = 0;
+    struct tt_range ranges[MAX_RANGES];
+    unsigned nranges = 0, nsec, s;
+    uint64_t delta, file_size = 0;
+    int fd, needs_close = 0;
+    HANDLE handle = 0;
+    struct stat st;
+
+    {
+        const char *td = getenv( "MADEIRA_TERM_DIFF" );   /* off: env.MADEIRA_TERM_DIFF = 0 */
+        if (td && td[0] == '0') return;
+    }
+    if (!m || !m->full[0]) { dprintf( 2, "[term-diff] no main module path\n" ); return; }
+    fd = tt_open_file( m->full, &needs_close, &handle );
+    if (fd < 0) { dprintf( 2, "[term-diff] %s: cannot open the file on disk\n", m->name ); return; }
+    if (!fstat( fd, &st )) file_size = (uint64_t)st.st_size;
+    if (tt_pread( fd, hdr, sizeof(hdr), 0 ) != sizeof(hdr) || dos->e_magic != IMAGE_DOS_SIGNATURE ||
+        dos->e_lfanew < 0 || (size_t)dos->e_lfanew > sizeof(hdr) - sizeof(IMAGE_NT_HEADERS64) ||
+        (nt = (IMAGE_NT_HEADERS64 *)(hdr + dos->e_lfanew))->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+    {
+        dprintf( 2, "[term-diff] %s: file headers unreadable\n", m->name );
+        goto done;
+    }
+    if (24 + (size_t)nt->FileHeader.SizeOfOptionalHeader > sizeof(hdr) - (size_t)dos->e_lfanew ||
+        nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_IAT)
+    {
+        dprintf( 2, "[term-diff] %s: optional header out of range\n", m->name );
+        goto done;
+    }
+    sec = (IMAGE_SECTION_HEADER *)((char *)&nt->OptionalHeader + nt->FileHeader.SizeOfOptionalHeader);
+    nsec = nt->FileHeader.NumberOfSections;
+    if ((char *)(sec + nsec) > (char *)hdr + sizeof(hdr)) nsec = (unsigned)(((char *)hdr + sizeof(hdr) - (char *)sec) / sizeof(*sec));
+    delta = m->base - nt->OptionalHeader.ImageBase;
+    rel = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC];
+    iat = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IAT];
+    dprintf( 2, "[term-diff] %s file size=%llu image base file=%#llx memory=%#llx delta=%#llx sections=%u "
+             "reloc dir=%#x+%#x iat dir=%#x+%#x checksum=%#x timestamp=%#x\n", m->name,
+             (unsigned long long)file_size, (unsigned long long)nt->OptionalHeader.ImageBase,
+             (unsigned long long)m->base, (unsigned long long)delta, nsec, rel.VirtualAddress, rel.Size,
+             iat.VirtualAddress, iat.Size, (unsigned)nt->OptionalHeader.CheckSum,
+             (unsigned)nt->FileHeader.TimeDateStamp );
+
+    /* relocation slots (DIR64 only), from the file, sorted */
+    for (s = 0; s < nsec && rel.Size; s++)
+    {
+        uint32_t va = sec[s].VirtualAddress, raw = sec[s].SizeOfRawData;
+        unsigned char *rb;
+        uint32_t pos = 0, in_sec;
+        if (rel.VirtualAddress < va || rel.VirtualAddress - va >= raw) continue;
+        in_sec = rel.VirtualAddress - va;
+        if (rel.Size > raw - in_sec || rel.Size > (64u << 20) || !(rb = malloc( rel.Size ))) break;
+        if (tt_pread( fd, rb, rel.Size, (uint64_t)sec[s].PointerToRawData + in_sec ) == rel.Size)
+        {
+            while (pos + 8 <= rel.Size)
+            {
+                uint32_t page, bsize, e;
+                memcpy( &page, rb + pos, 4 ); memcpy( &bsize, rb + pos + 4, 4 );
+                if (bsize < 8 || bsize > rel.Size - pos) break;
+                for (e = 8; e + 2 <= bsize; e += 2)
+                {
+                    uint16_t v;
+                    memcpy( &v, rb + pos + e, 2 );
+                    if ((v >> 12) != IMAGE_REL_BASED_DIR64) continue;
+                    if (nrel == caprel)
+                    {
+                        size_t nc = caprel ? caprel * 2 : 65536;
+                        uint32_t *nr = realloc( relocs, nc * sizeof(*nr) );
+                        if (!nr) break;
+                        relocs = nr; caprel = nc;
+                    }
+                    relocs[nrel++] = page + (v & 0xfff);
+                }
+                pos += bsize;
+            }
+        }
+        free( rb );
+        break;
+    }
+    if (nrel) qsort( relocs, nrel, sizeof(*relocs), tt_u32_cmp );
+    dprintf( 2, "[term-diff] %s: %zu DIR64 relocation slots\n", m->name, nrel );
+
+    fb = malloc( CHUNK );
+    mb = malloc( CHUNK );
+    if (!fb || !mb) goto done;
+    for (s = 0; s < nsec; s++)
+    {
+        uint32_t va = sec[s].VirtualAddress, raw = sec[s].SizeOfRawData, vsize = sec[s].Misc.VirtualSize;
+        uint32_t len = raw < vsize || !vsize ? raw : vsize, done_b = 0;
+        uint64_t same = 0, relocated = 0, other = 0, unreadable = 0, in_iat = 0;
+        unsigned first_range = nranges;
+        char nm[9];
+        memcpy( nm, sec[s].Name, 8 ); nm[8] = 0;
+        while (done_b < len)
+        {
+            uint32_t n = len - done_b < CHUNK ? len - done_b : CHUNK, i;
+            uint64_t other_before = other;
+            size_t gf = tt_pread( fd, fb, n, (uint64_t)sec[s].PointerToRawData + done_b );
+            size_t gm = tt_rd( m->base + va + done_b, mb, n );
+            if (gf < n) n = (uint32_t)gf;
+            for (i = 0; i < n; i++)
+            {
+                uint32_t rva = va + done_b + i;
+                size_t lo, hi;
+                if (i >= gm) { unreadable += n - i; break; }
+                if (fb[i] == mb[i]) { same++; continue; }
+                /* inside a DIR64 slot whose value is file + delta? */
+                lo = 0; hi = nrel;
+                while (lo < hi) { size_t mid = (lo + hi) / 2; if (relocs[mid] <= rva) lo = mid + 1; else hi = mid; }
+                if (lo && rva - relocs[lo - 1] < 8)
+                {
+                    uint32_t slot = relocs[lo - 1], so = slot - (va + done_b);
+                    uint64_t fv = 0, mv = 0;
+                    if (slot >= va + done_b && so + 8 <= n && so + 8 <= gm)
+                    {
+                        memcpy( &fv, fb + so, 8 ); memcpy( &mv, mb + so, 8 );
+                        if (fv + delta == mv) { relocated++; continue; }
+                    }
+                    else
+                    {
+                        /* slot straddles a chunk edge: read both values directly */
+                        unsigned char f8[8];
+                        if (tt_pread( fd, f8, 8, (uint64_t)sec[s].PointerToRawData + (slot - va) ) == 8 &&
+                            tt_rd( m->base + slot, &mv, 8 ) == 8)
+                        {
+                            memcpy( &fv, f8, 8 );
+                            if (fv + delta == mv) { relocated++; continue; }
+                        }
+                    }
+                }
+                if (iat.Size && rva - iat.VirtualAddress < iat.Size) { in_iat++; continue; }
+                other++;
+                /* writable sections change at run time: count them, list only code/read-only ranges */
+                if (sec[s].Characteristics & IMAGE_SCN_MEM_WRITE) continue;
+                if (nranges > first_range && ranges[nranges - 1].rva + ranges[nranges - 1].len + 16 >= rva)
+                    ranges[nranges - 1].len = rva - ranges[nranges - 1].rva + 1;
+                else if (nranges < MAX_RANGES && nranges - first_range < 16)
+                {
+                    ranges[nranges].rva = rva;
+                    ranges[nranges].len = 1;
+                    nranges++;
+                }
+            }
+            if (other != other_before)
+                dprintf( 2, "[term-diff] %s %s 1MB chunk rva %#x: %llu different bytes\n", m->name, nm,
+                         va + done_b, (unsigned long long)(other - other_before) );
+            if (!n) break;   /* a short file read ends the section */
+            done_b += n;
+        }
+        dprintf( 2, "[term-diff] %s section %-8s rva=%#x raw=%#x chars=%#x: same=%llu reloc-explained=%llu "
+                 "iat=%llu DIFFERENT=%llu unreadable=%llu ranges(listed)=%u%s\n", m->name, nm, va, len,
+                 (unsigned)sec[s].Characteristics, (unsigned long long)same, (unsigned long long)relocated,
+                 (unsigned long long)in_iat, (unsigned long long)other, (unsigned long long)unreadable, nranges - first_range,
+                 (sec[s].Characteristics & IMAGE_SCN_MEM_WRITE) ? " (writable: ranges not listed)" : "" );
+    }
+    tt_report_ranges( "image", ranges, nranges, fd, m->base, sec, nsec );
+
+    /* (b) the program's own copy of the file: a large private region starting with these headers */
+    {
+        uint64_t addr = 0x10000;
+        unsigned regions = 0, found = 0;
+        while (addr < UINT64_C(0x800000000000) && regions++ < 200000)
+        {
+            MEMORY_BASIC_INFORMATION mbi;
+            SIZE_T got = 0;
+            static const uint32_t starts[] = { 0, 0x10, 0x20, 0x40 };
+            unsigned k;
+            if (NtQueryVirtualMemory( NtCurrentProcess(), (void *)(uintptr_t)addr, MemoryBasicInformation,
+                                      &mbi, sizeof(mbi), &got ) || !mbi.RegionSize) break;
+            if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && mbi.RegionSize >= (16u << 20) &&
+                mbi.RegionSize >= file_size / 2 && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+            {
+                for (k = 0; k < ARRAY_SIZE(starts); k++)
+                {
+                    uint64_t b = (uint64_t)(uintptr_t)mbi.BaseAddress + starts[k];
+                    unsigned char probe[512];
+                    uint64_t cmp = 0, diff = 0, avail;
+                    unsigned nr = 0;
+                    struct tt_range br[16];
+                    unsigned bi;
+                    if (tt_rd( b, probe, sizeof(probe) ) != sizeof(probe) || memcmp( probe, hdr, sizeof(probe) )) continue;
+                    avail = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize - b;
+                    found++;
+                    while (cmp < file_size && cmp < avail)
+                    {
+                        size_t n = file_size - cmp < CHUNK ? file_size - cmp : CHUNK, gf, gm, i;
+                        if (n > avail - cmp) n = avail - cmp;
+                        gf = tt_pread( fd, fb, n, cmp );
+                        gm = tt_rd( b + cmp, mb, n );
+                        if (gm < n || gf < n) { n = gf < gm ? gf : gm; if (!n) break; }
+                        for (i = 0; i < n; i++)
+                            if (fb[i] != mb[i])
+                            {
+                                diff++;
+                                if (nr && br[nr - 1].rva + br[nr - 1].len + 16 >= cmp + i)
+                                    br[nr - 1].len = (uint32_t)(cmp + i - br[nr - 1].rva + 1);
+                                else if (nr < 16) { br[nr].rva = (uint32_t)(cmp + i); br[nr].len = 1; nr++; }
+                            }
+                        cmp += n;
+                    }
+                    dprintf( 2, "[term-diff] file buffer at %#llx (region %p+%#lx): compared %llu of %llu bytes, "
+                             "DIFFERENT=%llu\n", (unsigned long long)b, mbi.BaseAddress, (unsigned long)mbi.RegionSize,
+                             (unsigned long long)cmp, (unsigned long long)file_size, (unsigned long long)diff );
+                    for (bi = 0; bi < nr; bi++)
+                        dprintf( 2, "[term-diff]   buffer diff #%u file offset %#x len %u\n", bi, br[bi].rva, br[bi].len );
+                    break;
+                }
+            }
+            addr = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+        }
+        if (!found) dprintf( 2, "[term-diff] no live copy of the file found in memory (freed or not a whole-file buffer)\n" );
+    }
+done:
+    free( fb );
+    free( mb );
+    free( relocs );
+    if (needs_close) close( fd );
+    if (handle) NtClose( handle );
+}
+
+static void ios_term_hooks_dump( const void *frame, uint64_t rip, const uint64_t *gregs, void *owner )
+{
+    static const char *const ntdll_names[] = {
+        "NtProtectVirtualMemory", "NtAllocateVirtualMemory", "NtAllocateVirtualMemoryEx", "NtFreeVirtualMemory",
+        "NtQueryVirtualMemory", "NtReadVirtualMemory", "NtWriteVirtualMemory", "NtFlushInstructionCache",
+        "NtTerminateProcess", "NtTerminateThread", "NtQueryInformationProcess", "NtSetInformationProcess",
+        "NtQueryInformationThread", "NtSetInformationThread", "NtGetContextThread", "NtSetContextThread",
+        "NtQuerySystemInformation", "NtClose", "NtCreateFile", "NtOpenFile", "NtReadFile",
+        "NtQueryAttributesFile", "NtMapViewOfSection", "NtCreateSection", "NtOpenProcess", "NtContinue",
+        "NtRaiseException", "KiUserExceptionDispatcher", "LdrLoadDll", "LdrGetProcedureAddress",
+        "RtlAddVectoredExceptionHandler", "DbgBreakPoint", "DbgUiRemoteBreakin", "NtYieldExecution" };
+    static const char *const base_names[] = {
+        "VirtualProtect", "VirtualProtectEx", "VirtualQuery", "VirtualQueryEx", "VirtualAlloc", "VirtualFree",
+        "IsDebuggerPresent", "CheckRemoteDebuggerPresent", "GetThreadContext", "OutputDebugStringA",
+        "ExitProcess", "TerminateProcess", "GetProcAddress", "LoadLibraryExW", "FlushInstructionCache" };
+    static const char *const iat_names[] = {
+        "NtProtectVirtualMemory", "NtQueryVirtualMemory", "NtAllocateVirtualMemory", "NtFreeVirtualMemory",
+        "NtTerminateProcess", "NtQueryInformationProcess" };
+    static const char *const base_mods[] = { "kernelbase.dll", "kernel32.dll" };
+    extern unsigned ios_fex_branch_history_offset( void );
+    extern void ios_protect_ring_dump( uint32_t current_tid );
+    struct { uint64_t magic, serial; struct { uint64_t source, target, block, hint; } edges[8]; } history;
+    const char *off = getenv( "MADEIRA_TERM_HOOKS" );
+    const struct tt_mod *ntdll;
+    unsigned i, j, count;
+    char forward[96], label[96];
+    uint64_t rsp = gregs[4], stub = 0;
+
+    if (off && off[0] == '0') return;
+    tt_load_modules( owner );
+    dprintf( 2, "[term-hooks] begin rev=term-hooks modules=%u rip=%#llx rsp=%#llx rbp=%#llx "
+             "(read-only snapshot at the self-terminate)\n", tt_nmods, (unsigned long long)rip,
+             (unsigned long long)rsp, (unsigned long long)gregs[5] );
+    for (i = 0; i < tt_nmods; i++)
+        dprintf( 2, "[term-hooks] module %s base=%#llx size=%#llx\n", tt_mods[i].name,
+                 (unsigned long long)tt_mods[i].base, (unsigned long long)tt_mods[i].size );
+
+    /* 1. entry points: hooked or not, and where they lead */
+    ntdll = tt_mod_named( "ntdll.dll" );
+    for (i = 0; i < ARRAY_SIZE(ntdll_names); i++)
+    {
+        uint64_t a = tt_export( ntdll, ntdll_names[i], forward, sizeof(forward) );
+        snprintf( label, sizeof(label), "ntdll!%s", ntdll_names[i] );
+        if (!a) { dprintf( 2, "[term-hooks] %s not exported/unreadable\n", label ); continue; }
+        if (forward[0]) { dprintf( 2, "[term-hooks] %s forwarder -> %s\n", label, forward ); continue; }
+        tt_follow( label, a, owner );
+    }
+    for (j = 0; j < ARRAY_SIZE(base_mods); j++)
+    {
+        const struct tt_mod *m = tt_mod_named( base_mods[j] );
+        for (i = 0; i < ARRAY_SIZE(base_names); i++)
+        {
+            uint64_t a = tt_export( m, base_names[i], forward, sizeof(forward) );
+            snprintf( label, sizeof(label), "%s!%s", base_mods[j], base_names[i] );
+            if (!a) { dprintf( 2, "[term-hooks] %s not exported/unreadable\n", label ); continue; }
+            if (forward[0]) { dprintf( 2, "[term-hooks] %s forwarder -> %s\n", label, forward ); continue; }
+            tt_follow( label, a, owner );
+        }
+        /* 2. how kernelbase/kernel32 reach ntdll */
+        for (i = 0; i < ARRAY_SIZE(iat_names); i++) tt_iat( m, "ntdll.dll", iat_names[i], owner );
+    }
+
+    /* 3. what reached the unix protect code */
+    ios_protect_ring_dump( (uint32_t)(ULONG_PTR)NtCurrentTeb()->ClientId.UniqueThread );
+
+    /* 4. bytes and regions around every recorded branch */
+    if (frame && (j = ios_fex_branch_history_offset()) &&
+        tt_rd( (uint64_t)(uintptr_t)frame + j, &history, sizeof(history) ) == sizeof(history) &&
+        history.magic == UINT64_C(0x314744454742444d))
+    {
+        count = history.serial < 8 ? (unsigned)history.serial : 8;
+        for (i = 0; i < count; i++)
+        {
+            unsigned slot = (unsigned)((history.serial - 1 - i) & 7);
+            uint64_t s = history.edges[slot].source, t = history.edges[slot].target;
+            snprintf( label, sizeof(label), "edge#%u source", i );
+            tt_where( label, s );
+            tt_hex( label, s >= 32 ? s - 32 : s, 80, 0 );
+            snprintf( label, sizeof(label), "edge#%u target", i );
+            tt_where( label, t );
+            tt_hex( label, t, 64, 0 );
+            tt_copy_compare( label, t, 48, owner );
+            if (i == 1) stub = s;
+        }
+    }
+    else dprintf( 2, "[term-hooks] branch history unavailable\n" );
+
+    /* 5. the stub page the quit came from */
+    if (stub)
+    {
+        uint64_t from = (stub & ~UINT64_C(0xff)) - 0x100;
+        tt_where( "stub-page", stub );
+        tt_hex( "stub-page", from, 0x300, 0 );
+    }
+
+    /* 6. registers, guest stack and RBP memory */
+    dprintf( 2, "[term-hooks] regs rax=%#llx rcx=%#llx rdx=%#llx rbx=%#llx rsp=%#llx rbp=%#llx rsi=%#llx rdi=%#llx\n",
+             (unsigned long long)gregs[0], (unsigned long long)gregs[1], (unsigned long long)gregs[2],
+             (unsigned long long)gregs[3], (unsigned long long)gregs[4], (unsigned long long)gregs[5],
+             (unsigned long long)gregs[6], (unsigned long long)gregs[7] );
+    dprintf( 2, "[term-hooks] regs r8=%#llx r9=%#llx r10=%#llx r11=%#llx r12=%#llx r13=%#llx r14=%#llx r15=%#llx\n",
+             (unsigned long long)gregs[8], (unsigned long long)gregs[9], (unsigned long long)gregs[10],
+             (unsigned long long)gregs[11], (unsigned long long)gregs[12], (unsigned long long)gregs[13],
+             (unsigned long long)gregs[14], (unsigned long long)gregs[15] );
+    for (i = 0; i < 16; i++)
+    {
+        snprintf( label, sizeof(label), "reg%u-points-to", i );
+        if (gregs[i] >= 0x10000 && gregs[i] < UINT64_C(0x800000000000)) tt_where( label, gregs[i] );
+    }
+    tt_where( "stack", rsp );
+    for (i = 0; i < 64; i++)
+    {
+        uint64_t q = 0;
+        const struct tt_mod *m;
+        if (tt_rd( rsp + 8 * i, &q, 8 ) != 8) { dprintf( 2, "[term-hooks] stack +%#x unreadable\n", 8 * i ); break; }
+        m = tt_mod_at( q );
+        dprintf( 2, "[term-hooks] stack +%03x: %016llx %s%s%s%llx\n", 8 * i, (unsigned long long)q,
+                 m ? m->name : "", m ? "+" : "", m ? "0x" : "", (unsigned long long)(m ? q - m->base : 0) );
+    }
+    if (gregs[5] >= 0x10000 && gregs[5] < UINT64_C(0x800000000000))
+    {
+        tt_where( "rbp", gregs[5] );
+        /* [term-ring]: the whole checker frame, 1 KB below and above RBP */
+        tt_hex( "rbp-mem", gregs[5] >= 0x400 ? gregs[5] - 0x400 : gregs[5], 0x800, 1 );
+    }
+    /* 7. [term-diff]: the main image vs its file, and the program's own copy of the file */
+    {
+        PEB peb;
+        const struct tt_mod *main_mod = NULL;
+        if (owner && tt_rd( (uint64_t)(uintptr_t)owner, &peb, sizeof(peb) ) == sizeof(peb))
+            main_mod = tt_mod_at( (uint64_t)(uintptr_t)peb.ImageBaseAddress );
+        tt_image_diff( main_mod );
+    }
+    dprintf( 2, "[term-hooks] end rev=term-hooks\n" );
+}
+
 static int ios_dump_guest_instruction( HANDLE handle, LONG exit_code, uint64_t rip, void *owner )
 {
     extern int ios_jit_guest_code_window( uint64_t, uint64_t *, uint64_t *, size_t * );
@@ -3881,7 +5298,11 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
          * captured — the first-3 slots are consumed by early exit-0 procs
          * (cmd/start.exe) before steam.exe ever runs. The dump below (guest RIP +
          * emulator-stack code-address scan) names which steam.exe code path bails. */
-        if (term_log_count < 3 || (exit_code != 0 && term_log_count < 24)) {
+        /* madeira [term-trace]: env.MADEIRA_TERM_TRACE = 1 lifts the exit-0 cap to 24, so
+         * early helper exits cannot use up the slots before the game's own exit. */
+        const char *tt_cap = getenv( "MADEIRA_TERM_TRACE" );
+        const int tt_on = tt_cap && tt_cap[0] == '1';
+        if (term_log_count < 3 || ((exit_code != 0 || tt_on) && term_log_count < 24)) {
             term_log_count++;
             extern volatile uint64_t g_wine_dispatcher_count;
             extern volatile uint64_t g_wine_unix_call_count;
@@ -3928,6 +5349,32 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
                             ios_guest_code_pair( "before-rip", rip - 32, cur_teb->Peb );
                         ios_guest_block_dump( fx[0], rip, cur_teb->Peb, 0 );
                         ios_guest_branch_history_dump( fex_state, rip, cur_teb->Peb );
+                    }
+                    else if (handle == NtCurrentProcess() || !handle)
+                    {
+                        /* madeira [term-trace] (env.MADEIRA_TERM_TRACE = 1, per game; off by default):
+                         * a program that ends ITSELF with no exception (BO3 0.2.88: a thread calls
+                         * NtTerminateProcess(self, 0) from a stub on a stack it built, after ~70k log
+                         * lines of syscall-free guest code). Show the last 8 executed branches (FEX
+                         * exits) and the block that ran, so the deciding code is named. Diagnostic
+                         * only: nothing is changed. */
+                        if (tt_on)
+                        {
+                            dprintf( 2, "[term-trace] self-terminate exit_code=0x%x rip=%#llx: last branches follow\n",
+                                     (unsigned int)exit_code, (unsigned long long)rip );
+                            ios_guest_branch_history_dump( fex_state, rip, cur_teb->Peb );
+                            ios_guest_block_dump( fx[0], rip, cur_teb->Peb, 0 );
+                            ios_term_hooks_dump( fex_state, rip, gregs, cur_teb->Peb );
+                            /* madeira [term-ring]: the last 4096 guest blocks this thread entered
+                             * (needs env.MADEIRA_BLOCK_RING = 1), so the check that chose the quit
+                             * path is in the log. Read-only; off with env.MADEIRA_TERM_HOOKS = 0. */
+                            {
+                                extern void ios_block_ring_dump( uintptr_t teb, unsigned max_entries, const char *why );
+                                const char *th = getenv( "MADEIRA_TERM_HOOKS" );
+                                if (!(th && th[0] == '0'))
+                                    ios_block_ring_dump( (uintptr_t)cur_teb, 4096, "self-terminate" );
+                            }
+                        }
                     }
                     dprintf(2, "[term-stack] g0-7: %llx %llx %llx %llx %llx %llx %llx %llx\n",
                             gregs[0], gregs[1], gregs[2], gregs[3],
@@ -4085,17 +5532,20 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
         req->exit_code = exit_code;
         ret = wine_server_call( req );
         self = reply->self;
+        exit_code = reply->exit_code;
     }
     SERVER_END_REQ;
     if (self)
     {
 #ifdef WINE_IOS
-        if (!handle) *exiting_flag = TRUE;
-        else if (*exiting_flag) exit_process( exit_code );
+        /* Wine 11.22 order: a process already marked exiting exits with the code the
+         * server recorded, whatever handle this call used. */
+        if (*exiting_flag) exit_process( exit_code );
+        else if (!handle) *exiting_flag = TRUE;
         else abort_process( exit_code );
 #else
-        if (!handle) process_exiting = TRUE;
-        else if (process_exiting) exit_process( exit_code );
+        if (process_exiting) exit_process( exit_code );
+        else if (!handle) process_exiting = TRUE;
         else abort_process( exit_code );
 #endif
     }
@@ -5060,6 +6510,16 @@ NTSTATUS WINAPI NtOpenProcess( HANDLE *handle, ACCESS_MASK access,
     unsigned int status;
 
     *handle = 0;
+
+    /* madeira [proc-list-system]: pid 4 is the System process the process list now shows; Windows
+     * refuses an ordinary caller anything beyond limited query on it. Without this the id would
+     * not exist (STATUS_INVALID_CID) although the list names it. MADEIRA_PROC_LIST_SYSTEM=0 turns
+     * both off. */
+    if (HandleToULong( id->UniqueProcess ) == 4)
+    {
+        const char *e = getenv( "MADEIRA_PROC_LIST_SYSTEM" );
+        if (!(e && e[0] == '0' && !e[1])) return STATUS_ACCESS_DENIED;
+    }
 
     SERVER_START_REQ( open_process )
     {

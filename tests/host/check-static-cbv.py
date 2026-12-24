@@ -88,6 +88,9 @@ typedef uint32_t UINT32; typedef unsigned UINT; typedef long LONG; typedef uint6
 typedef uint8_t UINT8; typedef uint16_t UINT16;
 typedef unsigned long long obj_handle_t;
 static LONG InterlockedIncrement(volatile LONG *p) { return ++*p; }
+static LONG InterlockedExchangeAdd(volatile LONG *p, LONG v) { LONG o = *p; *p += v; return o; }
+static int drop_log = 1;   /* ml-erE061: env.MADEIRA_D3D12_DROP_LOG (1/unset: count the tables a failed copy skips) */
+static int mad_drop_log_on(void) { return drop_log; }
 static char logbuf[8192]; static size_t loglen;
 static void d3d12_log(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
@@ -126,8 +129,10 @@ static struct mad_cmd cmds[64]; static unsigned ncmds;
 static struct mad_cmd *mad_list_push(struct mad_list *l, enum mad_ck kind) {
     (void)l; if (ncmds == 64) return NULL; memset(&cmds[ncmds], 0, sizeof cmds[0]); cmds[ncmds].kind = kind; return &cmds[ncmds++];
 }
+static int grow_fail;
 static int mad_list_ring_grow(struct mad_exec *e) {
     struct mad_list *l = e->l;
+    if (grow_fail) return 0;
     l->rings = realloc(l->rings, (l->nrings + 1) * sizeof *l->rings);
     l->ring_cpu = realloc(l->ring_cpu, (l->nrings + 1) * sizeof *l->ring_cpu);
     l->ring_gpu = realloc(l->ring_gpu, (l->nrings + 1) * sizeof *l->ring_gpu);
@@ -204,6 +209,16 @@ int main(void) {
     t = mad_scbv_root(&e, &rs, e.root, tmpbuf, 0);
     cp = (const struct mad_descriptor *)l.ring_cpu[0];
     EXPECT(t[1] == l.ring_gpu[0] + 3 * 24 && cp[3].gpu_va == 0x1014 && l.ring_used == 1, "mode 2: the VOLATILE table is copied too, packed after the first");
+    {   /* ml-erE061: the ring cannot grow: the draw reads the live heap and its tables count as skipped */
+        LONG before = g_scbv_skipped; unsigned used = l.nrings * per;
+        grow_fail = 1; memset(e.sc_dst, 0, sizeof e.sc_dst); l.ring_used = used;
+        t = mad_scbv_root(&e, &rs, e.root, tmpbuf, 0);
+        EXPECT(t == e.root && g_scbv_skipped == before + 1 + 2, "ring cannot grow: live heap, the two tables counted as skipped");
+        drop_log = 0; before = g_scbv_skipped;
+        t = mad_scbv_root(&e, &rs, e.root, tmpbuf, 0);
+        EXPECT(t == e.root && g_scbv_skipped == before + 1, "MADEIRA_D3D12_DROP_LOG=0: not counted, as before");
+        drop_log = 1; grow_fail = 0; l.ring_used = 1;
+    }
     loglen = 0; mad_scbv_report(300);
     EXPECT(strstr(logbuf, "[static-cbv] present #300: 4 latches") != NULL && strstr(logbuf, "1 of 3 latched descriptors of ranges not marked VOLATILE") != NULL,
            "the report");

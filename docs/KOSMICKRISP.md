@@ -11,9 +11,8 @@ yet, so the IPA is unchanged.
   SPIR-V into NIR and NIR into MSL source. Metal 4's `MTL4Compiler` compiles that source at run time.
   Its internal OpenCL C kernels (draws, geometry, tessellation, queries) are turned into MSL at build
   time by `kk_clc`.
-- It was merged for Mesa 25.3. Newest release used here: **Mesa 26.2.4** (2026-10-01). The tarball's
-  sha256 is `bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9`. It matches the value in
-  docs.mesa3d.org/relnotes/26.2.4.html.
+- It was merged for Mesa 25.3. Release used here: **Mesa 26.3.1**. The tarball's sha256 is
+  `4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961`.
 - Upstream requirements (docs.mesa3d.org/drivers/kosmickrisp.html):
   - Metal 4, which means macOS 26.
   - Apple Silicon. The authors considered A14 and newer.
@@ -121,7 +120,7 @@ installed, so it can ship in the bundle under the 200 MB limit. An in-app downlo
 
 **To bundle it:**
 1. Copy the library to `app/Madeira/gl/libvulkan_kosmickrisp.dylib`.
-2. Add `libvulkan_kosmickrisp.version` (contents: `mesa-26.2.4`).
+2. Add `libvulkan_kosmickrisp.version` (contents: `mesa-26.3.1`).
 3. Mesa's licence is already staged at `app/Madeira/licenses/Mesa-license.rst`. KosmicKrisp is MIT, like
    the rest of that file.
 4. The app build signs it like the other dylibs in `gl/`.

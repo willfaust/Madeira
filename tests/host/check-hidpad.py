@@ -390,8 +390,9 @@ b = server.index('\n}\n', server.index('static void ios_hidpad_publish(void)')) 
 publish = server[a:b].replace('#include "../hidpad/hidpad_ids.h"', '#include "hidpad_ids.h"')
 # The key helper is the hardware description keys' ios_hw_key (ios_hidpad_key
 # names it); it is defined above the HID block, so it is taken separately.
-k = server.index('static HANDLE ios_hw_key(')
-helper = server[k:server.index('\n}\n', k) + 3]
+k = server.index('static HANDLE ios_hw_key_levels(')   # the prototype, ios_hw_key, then ios_hw_key_levels itself
+e = server.index('\n}\n', server.index('static HANDLE ios_hw_key_levels( const char *base, const char *subpath, int parents_kept )\n{'))
+helper = server[k:e + 3]
 publish = helper + '\n' + publish
 
 registry = r'''

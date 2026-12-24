@@ -65,6 +65,8 @@ struct EpicGamesSection: View {
     @ObservedObject private var library = LibraryModel.shared
     @AppStorage("madeiraLibraryHideEpic") private var hidden = false
     @AppStorage("madeiraEpicShowUninstalled") private var showUninstalled = true
+    /// (new-look) The store's page lists games to install first; the installed ones fold away under them (closed at first).
+    @AppStorage("madeiraNewLookEpicShowInstalled") private var showInstalled = false
     /// In the zoomable grid the section sits in a collection view cell: the grid's page attaches EpicSheets (LibraryGridPage.swift).
     var inGrid = false
     @ObservedObject private var sheets = LibraryStoreSheets.shared
@@ -73,6 +75,10 @@ struct EpicGamesSection: View {
         let items = EpicGamesRules.items(epic, search: search)
         let mine = items.filter { $0.installed != nil || epic.downloads[$0.id] != nil }
         let others = items.filter { $0.installed == nil && epic.downloads[$0.id] == nil }
+        // (new-look) Games to install come first (the Library tab already has the installed ones): what is
+        // downloading stays on top, the installed games go under Not installed in a group that starts closed.
+        let top = mine.filter { epic.downloads[$0.id] != nil }
+        let folded = mine.filter { epic.downloads[$0.id] == nil }
         let collapsible = SteamGamesSection.collapsible
         VStack(alignment: .leading, spacing: 14) {
             LibrarySectionHeader(title: "Epic Games", count: mine.count, collapsed: collapsible ? $hidden : nil) {
@@ -82,15 +88,15 @@ struct EpicGamesSection: View {
                 if !epic.signedIn {
                     EpicSignInCard { sheets.epicSignIn = true }
                 }
-                if !mine.isEmpty {
-                    LibraryCells(items: mine, layout: layout, width: width) { item, list, dense in cell(item, list: list, dense: dense) }
-                } else if epic.signedIn && !epic.refreshing && others.isEmpty && search.isEmpty {
+                if !top.isEmpty {
+                    LibraryCells(items: top, layout: layout, width: width) { item, list, dense in cell(item, list: list, dense: dense) }
+                } else if epic.signedIn && !epic.refreshing && others.isEmpty && folded.isEmpty && search.isEmpty {
                     Text(epic.libraryUpdated == nil ? "Pull down to load your Epic Games library."
                          : "No Windows games were found in this Epic Games library.").foregroundStyle(.secondary)
                 }
                 if epic.signedIn && !others.isEmpty {
                     Button {
-                        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeInOut(duration: 0.2)) { showUninstalled.toggle() }
+                        var instant = Transaction(); instant.disablesAnimations = true; withTransaction(instant) { showUninstalled.toggle() }   // at once (the maintainer, Nov 7)
                     } label: {
                         HStack {
                             Text("Not installed").font(.headline)
@@ -101,8 +107,17 @@ struct EpicGamesSection: View {
                         }.contentShape(Rectangle()).frame(minHeight: 44)
                     }.buttonStyle(.plain)
                         .accessibilityValue(showUninstalled ? "Shown" : "Hidden")
+                        .padItem("epic-not-installed", cornerRadius: 16) { showUninstalled.toggle() }
                     if showUninstalled {
                         LibraryCells(items: others, layout: layout, width: width) { item, list, dense in cell(item, list: list, dense: dense) }
+                    }
+                }
+                if !folded.isEmpty {
+                    // Nothing to install or download: the installed games just show, with a plain title.
+                    let only = top.isEmpty && !(epic.signedIn && !others.isEmpty)
+                    NewLookInstalledHeader(id: "epic-installed", count: folded.count, open: only ? nil : $showInstalled)
+                    if only || showInstalled {
+                        LibraryCells(items: folded, layout: layout, width: width) { item, list, dense in cell(item, list: list, dense: dense) }
                     }
                 }
             }
@@ -118,7 +133,7 @@ struct EpicGamesSection: View {
                 sheets.epicGame = .init(id: item.id)
             }
         } label: { EpicGameCell(item: item, list: list, dense: dense) }
-            .libraryCardButtonStyle(grid: !list)
+            .libraryCardButtonStyle(grid: !list, pad: "epic:\(item.id)")
     }
 }
 
@@ -171,6 +186,7 @@ struct EpicSignInCard: View {
             }.padding(14)
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
         }.buttonStyle(.plain)
+            .padItem("signin:epic", cornerRadius: 16, press: signIn)
     }
 }
 
@@ -181,6 +197,9 @@ struct EpicGameArtwork: View {
     var body: some View {
         if let entry = library.entries.first(where: { $0.epicAppName == item.id }), entry.coverFile != nil {
             LibraryArtwork(entry: entry)
+        } else if LibraryCachedArtwork.enabled {
+            // Downsampled, kept in memory and on disk (LibraryCoverCache.swift).
+            LibraryCachedArtwork(source: .store("epic", "\(item.id)", item.cover))
         } else {
             GeometryReader { geometry in
                 ZStack {
@@ -345,6 +364,7 @@ struct EpicGameSheet: View {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text(item.title).font(.title2.bold())
                                 primaryAction(item)
+                                    .padSheet { primaryPress(item)?() }
                             }
                         }.padding(.vertical, 24)
                     }
@@ -357,6 +377,9 @@ struct EpicGameSheet: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
+                    }
+                    if !epic.ownedDLC(appName).isEmpty {
+                        Section("Owned DLC") { EpicDLCRows(app: appName) }
                     }
                     Section {
                         if let freeSpace { LabeledContent("Free space on this device", value: ByteCountFormatter.string(fromByteCount: freeSpace, countStyle: .file)) }
@@ -389,7 +412,7 @@ struct EpicGameSheet: View {
             case .paused:
                 Button { epic.install(appName) } label: { steamActionLabel("Resume", symbol: "arrow.down.circle.fill") }.buttonStyle(.borderedProminent)
             case .failed:
-                Button { epic.install(appName) } label: { steamActionLabel("Try again", symbol: "arrow.clockwise") }.buttonStyle(.borderedProminent)
+                Button { epic.install(appName) } label: { steamActionLabel("Try Again", symbol: "arrow.clockwise") }.buttonStyle(.borderedProminent)
             }
         } else if let installed = item.installed {
             Button {
@@ -404,9 +427,54 @@ struct EpicGameSheet: View {
             }.buttonStyle(.borderedProminent).disabled(!epic.signedIn)
         }
     }
+
+    /// What A on a controller does on this sheet (PadHighlight.swift): the same as the button above.
+    private func primaryPress(_ item: EpicItem) -> (() -> Void)? {
+        if let download = epic.downloads[appName] {
+            switch download.state {
+            case .active, .queued:
+                return { epic.pause(appName) }
+            case .paused:
+                return { epic.install(appName) }
+            case .failed:
+                return { epic.install(appName) }
+            }
+        } else if let installed = item.installed {
+            return { let entry = LibraryModel.shared.epicEntry(installed); dismiss(); open(entry) }
+        } else if item.owned != nil {
+            return epic.signedIn ? { epic.install(appName) } : nil
+        }
+        return nil
+    }
 }
 
 // MARK: - Game details
+
+/// The DLC with files of its own that the account owns for a game: a switch each, on unless
+/// turned off. Nothing when there is none.
+struct EpicDLCRows: View {
+    let app: String
+    @ObservedObject private var epic = EpicLibrary.shared
+
+    var body: some View {
+        let items = epic.ownedDLC(app)
+        ForEach(items) { item in
+            let on = Binding(get: { !epic.dlcOff.contains(item.appName) }, set: { epic.setDLC(item.appName, on: $0) })
+            Toggle(isOn: on) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: item.title)
+                    if epic.installed[app]?.dlc?[item.appName] != nil {
+                        Text("Installed").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }.padToggle("epic-dlc-\(item.appName)", on)
+        }
+        if !items.isEmpty {
+            Text("DLC you own downloads with the game and its updates. Turning one off keeps files that are already here.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
 
 /// The Epic Games section of an Epic game's Game details page.
 struct EpicEntrySection: View {
@@ -429,16 +497,18 @@ struct EpicEntrySection: View {
             if let download {
                 EpicDownloadStatus(download: download)
                 switch download.state {
-                case .active, .queued: Button("Pause download") { epic.pause(app) }
-                case .paused, .failed: Button("Resume download") { epic.install(app) }
+                case .active, .queued: Button("Pause download") { epic.pause(app) }.padRow("epic-pause-download") { epic.pause(app) }
+                case .paused, .failed: Button("Resume download") { epic.install(app) }.padRow("epic-resume-download") { epic.install(app) }
                 }
             } else if epic.updateAvailable(app) {
                 Button { epic.install(app) } label: { Label("Update available — download", systemImage: "arrow.down.circle") }
                     .disabled(!epic.signedIn)
+                    .padRow("epic-update-available-downloa", when: !(!epic.signedIn)) { epic.install(app) }
             }
             if download == nil, record != nil {
                 Button { epic.repair(app) } label: { Label("Repair installed files", systemImage: "arrow.triangle.2.circlepath") }
                     .disabled(!epic.signedIn)
+                    .padRow("epic-repair-installed-files", when: !(!epic.signedIn)) { epic.repair(app) }
                 Text("Checks every installed file against Epic's current build and downloads what is missing or changed.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -449,15 +519,39 @@ struct EpicEntrySection: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if LibraryEntry.epicAntiCheatOffProgram[app] != nil {
-                Toggle("Start without Easy Anti-Cheat", isOn: Binding(get: { entry.epicAntiCheatOff != false },
-                                                                       set: { entry.epicAntiCheatOff = $0 ? nil : false }))
+            if record != nil { EpicDLCRows(app: app) }
+            if entry.showsEngineChoice {
+                // ADR-0036: the engine is chosen per game, as Obelisk does on macOS.
+                Picker("Engine", selection: Binding(get: { entry.effectiveEngine },
+                                                    set: { entry.engine = $0 == entry.defaultEngine ? nil : $0 })) {
+                    Text("Wine iOS").tag("ios")
+                    Text("Wine Linux").tag("linux")
+                }
+                Text(entry.runsOnWineLinux
+                     ? "Wine Linux (experimental) runs the game in a Linux environment with Easy Anti-Cheat, from its own Linux prefix. Madeira has to restart before switching engines."
+                     : "Wine iOS is Madeira's own engine.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if entry.defaultsToWineLinux {
+                    Text("This game starts on Wine Linux by default. Pick Wine iOS to change that for this game.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if !entry.runsOnWineLinux, !entry.defaultsToWineLinux, entry.hasEasyAntiCheatFiles {
+                    Text("Easy Anti-Cheat files were found in this game's folder. Wine Linux can run them; it is off until you pick it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if entry.runsOnWineLinux { LinuxPrefixResetRow(key: app) }
+            }
+            if LibraryEntry.epicAntiCheatOffProgram[app] != nil, !entry.runsOnWineLinux {
+                let noEAC = Binding(get: { entry.epicAntiCheatOff != false }, set: { entry.epicAntiCheatOff = $0 ? nil : false })
+                Toggle("Start without Easy Anti-Cheat", isOn: noEAC).padToggle("epic-no-eac", noEAC)
+
                 Text("Easy Anti-Cheat cannot run in Wine on iOS. With this on, the game starts in its own offline mode without it: offline matches, training, LAN and replays work, online matches do not.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             LabeledContent("App name", value: app)
             if record != nil, download == nil {
                 Button("Uninstall", role: .destructive) { confirmUninstall = true }
+                    .padRow("epic-uninstall", when: !cloud.isBusy) { confirmUninstall = true }
                     .disabled(cloud.isBusy)
             }
         } header: {
@@ -488,8 +582,10 @@ struct EpicSettingsSection: View {
                 LabeledContent("Signed in as", value: epic.accountName ?? "Epic Games account")
                 EpicCloudSettingRows()
                 Button("Sign out of Epic Games", role: .destructive) { confirmSignOut = true }
+                    .padRow("epic-sign-out") { confirmSignOut = true }
             } else {
                 Button { open(.epicSignIn) } label: { Label("Sign in to Epic Games", systemImage: "person.crop.circle.badge.plus") }
+                    .padRow("epic-sign-in") { open(.epicSignIn) }
             }
         } header: {
             Text("Epic Games")

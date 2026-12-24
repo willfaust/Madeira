@@ -1,0 +1,487 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Madeira <madeira@invalid>
+Date: Sat, 5 Dec 2026 03:30:00 +0000
+Subject: [PATCH] kk: background pipeline compile (env.MADEIRA_KK_BG_COMPILE=1,
+ off by default)
+
+vkCreateGraphicsPipelines queues the Metal render-pipeline compile to a small
+thread pool instead of waiting for it; a draw that needs a queued pipeline
+builds it first. OFF unless env.MADEIRA_KK_BG_COMPILE = 1 (game's own config).
+MADEIRA_KK_BG_COMPILE=0 or unset restores the old path. Tessellation/geometry
+and compute pipelines still build at creation. Idea from fxgl/steamac PR 18
+(Apache-2.0); written from scratch, no code copied.
+---
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h	2026-12-02 20:05:53.313861501 -0700
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h	2026-12-04 19:55:59.454348394 -0700
+@@ -147,6 +147,8 @@
+    bool is_depth_stencil_dynamic;
+    bool is_cull_front_and_back;
+    bool need_to_start_render_pass;
++   /* The bound pipeline failed to build in the background: skip draws. */
++   bool bad_pipeline;
+ 
+    enum kk_dirty dirty;
+    uint32_t pipeline_sample_count;
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c	2026-12-02 20:05:53.130180524 -0700
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c	2026-12-04 19:55:59.456455892 -0700
+@@ -1002,7 +1002,10 @@
+ 
+    if (IS_SHADER_DIRTY(VERTEX)) {
+       struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+-      mtl_render_set_pipeline_state(enc, vs->pipeline.gfx.render);
++      /* Madeira background compile: build it now if it is still queued. */
++      gfx->bad_pipeline = !kk_bg_ensure(device, vs);
++      if (!gfx->bad_pipeline)
++         mtl_render_set_pipeline_state(enc, vs->pipeline.gfx.render);
+       if (gfx->depth_stencil_state)
+          mtl_set_depth_stencil_state(enc, gfx->depth_stencil_state);
+    }
+@@ -2064,6 +2067,10 @@
+ 
+    kk_flush_gfx_state(cmd);
+ 
++   /* The pipeline did not build (background compile): nothing to draw with. */
++   if (cmd->state.gfx.bad_pipeline)
++      return;
++
+    data->restart = dyn->ia.primitive_restart_enable;
+    data->restart_index = dyn->ia.primitive_restart_index;
+    data->flatshade_first =
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+--- a/src/kosmickrisp/vulkan/kk_device.c	2026-11-18 08:56:09.000000000 -0700
++++ b/src/kosmickrisp/vulkan/kk_device.c	2026-12-04 19:55:59.454145451 -0700
+@@ -300,6 +300,8 @@
+    if (dev->mtl_compiler_handle == NULL)
+       goto fail_init;
+ 
++   kk_bg_init(dev);
++
+    /* We need to initialize the device residency set before any bo is created. */
+    simple_mtx_init(&dev->residency_set.mutex, mtx_plain);
+    dev->residency_set.handle = mtl_new_residency_set(dev->mtl_handle);
+@@ -356,6 +358,7 @@
+    mtl_release(dev->residency_set.handle);
+    simple_mtx_destroy(&dev->residency_set.mutex);
+ fail_compiler:
++   kk_bg_finish(dev);
+    kk_release_compiler(dev);
+ fail_init:
+    vk_device_finish(&dev->vk);
+@@ -382,6 +385,7 @@
+    /* Meta first since it may destroy Vulkan objects */
+    kk_device_finish_meta(dev);
+    kk_device_finish_lib(dev);
++   kk_bg_finish(dev);
+    kk_query_table_finish(dev, &dev->occlusion_queries);
+    kk_destroy_sampler_heap(dev, &dev->samplers);
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+--- a/src/kosmickrisp/vulkan/kk_device.h	2026-11-18 08:56:09.000000000 -0700
++++ b/src/kosmickrisp/vulkan/kk_device.h	2026-12-04 19:55:59.452901902 -0700
+@@ -76,12 +76,17 @@
+    struct kk_precompiled_shader shaders[LIBKK_NUM_PROGRAMS];
+ };
+ 
++struct kk_bg_pool;
++
+ struct kk_device {
+    struct vk_device vk;
+ 
+    mtl_device *mtl_handle;
+    mtl_compiler *mtl_compiler_handle;
+ 
++   /* Madeira background pipeline compile; NULL when it is off. */
++   struct kk_bg_pool *bg;
++
+    /* Dispatch table exposed to the user. Required since we need to record all
+     * commands due to Metal limitations */
+    struct vk_device_dispatch_table exposed_dispatch_table;
+@@ -115,6 +120,8 @@
+ 
+ VkResult kk_device_init_meta(struct kk_device *dev);
+ void kk_device_finish_meta(struct kk_device *dev);
++void kk_bg_init(struct kk_device *dev);
++void kk_bg_finish(struct kk_device *dev);
+ VkResult kk_device_init_lib(struct kk_device *dev);
+ void kk_device_finish_lib(struct kk_device *dev);
+ void kk_device_add_heap_to_residency_set(struct kk_device *dev, mtl_heap *heap);
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+--- a/src/kosmickrisp/vulkan/kk_shader.c	2026-12-02 20:05:53.291830504 -0700
++++ b/src/kosmickrisp/vulkan/kk_shader.c	2026-12-04 19:55:59.489261399 -0700
+@@ -34,9 +34,13 @@
+ 
+ #include "util/os_time.h"
+ #include "util/u_atomic.h"
++#include <pthread.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef __APPLE__
++#include <pthread/qos.h>
++#endif
+ 
+ /* Madeira probe (Detroit shader compile): where does pipeline-creation time
+  * go, and how many pipelines are built at once? Logs one "[kk-compile]" line
+@@ -963,6 +967,8 @@
+ 
+ static const struct vk_shader_ops kk_shader_ops;
+ 
++static void kk_bg_cancel(struct kk_device *dev, struct kk_shader *shader);
++
+ static void
+ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
+                   const VkAllocationCallbacks *pAllocator)
+@@ -971,6 +977,11 @@
+ 
+    struct kk_pipeline_handles *pipe = &shader->pipeline;
+ 
++   /* Madeira background compile: a queued pipeline is dropped, a running one
++    * is waited for, before anything below frees what it reads. */
++   if (shader->info.stage == MESA_SHADER_VERTEX)
++      kk_bg_cancel(dev, shader);
++
+    if (shader->info.stage == MESA_SHADER_COMPUTE) {
+       mtl_release(pipe->cs);
+       pipe->cs = NULL;
+@@ -1670,7 +1681,8 @@
+ }
+ 
+ static VkResult
+-kk_compile_graphics_pipeline_impl(struct kk_device *device, struct kk_shader *vs)
++kk_compile_graphics_pipeline_impl(struct kk_device *device, struct kk_shader *vs,
++                                  bool make_ds)
+ {
+    struct kk_physical_device *pdev = kk_device_physical(device);
+ 
+@@ -1740,7 +1752,7 @@
+             pipeline_descriptor, i, vs->info.vs.rt_formats[i]);
+    }
+ 
+-   if (vs->info.vs.has_ds) {
++   if (vs->info.vs.has_ds && make_ds) {
+       pipe->gfx.ds_handle = kk_compile_ds_state(device, &vs->info);
+    }
+ 
+@@ -1774,11 +1786,262 @@
+ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+ {
+    int64_t t0 = kk_ct_metal_begin();
+-   VkResult r = kk_compile_graphics_pipeline_impl(device, vs);
++   VkResult r = kk_compile_graphics_pipeline_impl(device, vs, true);
+    kk_ct_metal_end(t0);
+    return r;
+ }
+ 
++/* ---------------------------------------------------------------------------
++ * Madeira: background pipeline compile (opt-in).
++ *
++ * ON: env.MADEIRA_KK_BG_COMPILE = 1 in the game's own config (default OFF;
++ * anything else = off). env.MADEIRA_KK_BG_COMPILE_THREADS = n (1..16, default
++ * 4) sets how many background compile threads run.
++ *
++ * What it changes: vkCreateGraphicsPipelines no longer waits for the Metal
++ * compile (about 98% of the time of a new pipeline). The SPIR-V to MSL part and
++ * the depth/stencil state are still done at creation; the Metal render
++ * pipeline is queued to a small thread pool. The first draw that needs a
++ * pipeline that is still queued compiles it right then, ahead of the queue, so
++ * what is on screen goes first. Cost: the first time a scene is seen, its
++ * draws can hitch (or the frame is late) while its pipelines build. Tessellation
++ * / geometry pipelines and compute pipelines still build at creation. A pipeline
++ * that fails to build in the background is reported at its first draw (the
++ * draw is skipped), not at creation.
++ *
++ * Idea from fxgl/steamac PR 18 (patches 0051/0053/0057, Apache-2.0); this is a
++ * from-scratch implementation for our tree, no code copied.
++ * ------------------------------------------------------------------------ */
++struct kk_bg_pool {
++   pthread_mutex_t lock;
++   pthread_cond_t work_cv; /* a job was queued, or stop */
++   pthread_cond_t done_cv; /* a job finished */
++   struct list_head queue;
++   pthread_t threads[16];
++   uint32_t n_threads;
++   bool stop;
++   struct kk_device *dev;
++
++   uint32_t queued;  /* waiting */
++   uint32_t running; /* being compiled now (pool or draw thread) */
++   uint64_t n_submitted, n_bg, n_demand, n_failed;
++   uint64_t demand_ns; /* time draws spent compiling or waiting */
++   int64_t last_print_ns;
++};
++
++static void
++kk_bg_print(struct kk_bg_pool *p, bool force)
++{
++   int64_t now = os_time_get_nano();
++   if (!force && now - p->last_print_ns < 10ll * 1000000000ll)
++      return;
++   p->last_print_ns = now;
++   fprintf(stderr,
++           "[kk-bg] queued %u running %u | submitted %llu done-in-background "
++           "%llu needed-by-a-draw %llu (draws waited %llu ms) failed %llu "
++           "(off: MADEIRA_KK_BG_COMPILE=0)\n",
++           p->queued, p->running, (unsigned long long)p->n_submitted,
++           (unsigned long long)p->n_bg, (unsigned long long)p->n_demand,
++           (unsigned long long)(p->demand_ns / 1000000ull),
++           (unsigned long long)p->n_failed);
++}
++
++static void *
++kk_bg_worker(void *arg)
++{
++   struct kk_bg_pool *p = arg;
++#ifdef __APPLE__
++   /* The game's own threads come first. */
++   pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
++#endif
++   pthread_mutex_lock(&p->lock);
++   while (!p->stop) {
++      if (list_is_empty(&p->queue)) {
++         pthread_cond_wait(&p->work_cv, &p->lock);
++         continue;
++      }
++      struct kk_shader *vs =
++         list_first_entry(&p->queue, struct kk_shader, bg_link);
++      list_del(&vs->bg_link);
++      vs->bg_state = KK_BG_RUNNING;
++      p->queued--;
++      p->running++;
++      pthread_mutex_unlock(&p->lock);
++
++      VkResult r = kk_compile_graphics_pipeline_impl(p->dev, vs, false);
++
++      pthread_mutex_lock(&p->lock);
++      /* vs may be destroyed once its state is DONE: do not touch it again. */
++      vs->bg_state = KK_BG_DONE;
++      p->running--;
++      p->n_bg++;
++      if (r != VK_SUCCESS)
++         p->n_failed++;
++      pthread_cond_broadcast(&p->done_cv);
++      kk_bg_print(p, false);
++   }
++   pthread_mutex_unlock(&p->lock);
++   return NULL;
++}
++
++void
++kk_bg_init(struct kk_device *dev)
++{
++   const char *e = getenv("MADEIRA_KK_BG_COMPILE");
++   if (!e || strcmp(e, "1") != 0)
++      return;
++
++   uint32_t n = 4;
++   const char *et = getenv("MADEIRA_KK_BG_COMPILE_THREADS");
++   if (et && atoi(et) > 0)
++      n = MIN2((uint32_t)atoi(et), 16u);
++
++   struct kk_bg_pool *p = calloc(1, sizeof(*p));
++   if (!p)
++      return;
++   p->dev = dev;
++   pthread_mutex_init(&p->lock, NULL);
++   pthread_cond_init(&p->work_cv, NULL);
++   pthread_cond_init(&p->done_cv, NULL);
++   list_inithead(&p->queue);
++
++   /* Metal compiles are deep calls: give the workers a real stack. */
++   pthread_attr_t attr;
++   pthread_attr_init(&attr);
++   pthread_attr_setstacksize(&attr, 4u * 1024u * 1024u);
++   for (uint32_t i = 0; i < n; i++) {
++      if (pthread_create(&p->threads[p->n_threads], &attr, kk_bg_worker, p) != 0)
++         break;
++      p->n_threads++;
++   }
++   pthread_attr_destroy(&attr);
++
++   if (p->n_threads == 0) {
++      pthread_mutex_destroy(&p->lock);
++      pthread_cond_destroy(&p->work_cv);
++      pthread_cond_destroy(&p->done_cv);
++      free(p);
++      fprintf(stderr, "[kk-bg] could not start compile threads: off\n");
++      return;
++   }
++   dev->bg = p;
++   fprintf(stderr,
++           "[kk-bg] background pipeline compile ON: %u threads "
++           "(off: MADEIRA_KK_BG_COMPILE=0)\n",
++           p->n_threads);
++}
++
++void
++kk_bg_finish(struct kk_device *dev)
++{
++   struct kk_bg_pool *p = dev->bg;
++   if (!p)
++      return;
++
++   pthread_mutex_lock(&p->lock);
++   p->stop = true;
++   pthread_cond_broadcast(&p->work_cv);
++   pthread_mutex_unlock(&p->lock);
++   for (uint32_t i = 0; i < p->n_threads; i++)
++      pthread_join(p->threads[i], NULL);
++
++   pthread_mutex_lock(&p->lock);
++   kk_bg_print(p, true);
++   pthread_mutex_unlock(&p->lock);
++
++   dev->bg = NULL;
++   pthread_mutex_destroy(&p->lock);
++   pthread_cond_destroy(&p->work_cv);
++   pthread_cond_destroy(&p->done_cv);
++   free(p);
++}
++
++/* Queue the Metal part of a new graphics pipeline. Returns false when this
++ * pipeline must be built now instead (background compile off, or a
++ * tessellation/geometry pipeline). */
++static bool
++kk_bg_try_submit(struct kk_device *dev, struct kk_shader *vs)
++{
++   struct kk_bg_pool *p = dev->bg;
++   if (!p || util_bitcount(vs->info.vs.additional_stages_bits) != 1u)
++      return false;
++
++   /* Cheap, and binding reads it before any draw: build it now. */
++   if (vs->info.vs.has_ds)
++      vs->pipeline.gfx.ds_handle = kk_compile_ds_state(dev, &vs->info);
++
++   pthread_mutex_lock(&p->lock);
++   vs->bg_state = KK_BG_QUEUED;
++   list_addtail(&vs->bg_link, &p->queue);
++   p->queued++;
++   p->n_submitted++;
++   pthread_cond_signal(&p->work_cv);
++   pthread_mutex_unlock(&p->lock);
++   return true;
++}
++
++bool
++kk_bg_ensure(struct kk_device *dev, struct kk_shader *vs)
++{
++   struct kk_bg_pool *p = dev->bg;
++   if (!p)
++      return vs->pipeline.gfx.render != NULL;
++
++   pthread_mutex_lock(&p->lock);
++   if (vs->bg_state == KK_BG_DONE) {
++      pthread_mutex_unlock(&p->lock);
++      return vs->pipeline.gfx.render != NULL;
++   }
++
++   int64_t t0 = os_time_get_nano();
++   if (vs->bg_state == KK_BG_QUEUED) {
++      /* Needed now: jump the queue. */
++      list_del(&vs->bg_link);
++      vs->bg_state = KK_BG_RUNNING;
++      p->queued--;
++      p->running++;
++      pthread_mutex_unlock(&p->lock);
++
++      VkResult r = kk_compile_graphics_pipeline_impl(dev, vs, false);
++
++      pthread_mutex_lock(&p->lock);
++      vs->bg_state = KK_BG_DONE;
++      p->running--;
++      if (r != VK_SUCCESS)
++         p->n_failed++;
++      pthread_cond_broadcast(&p->done_cv);
++   } else {
++      /* A pool thread is on it already. */
++      while (vs->bg_state != KK_BG_DONE)
++         pthread_cond_wait(&p->done_cv, &p->lock);
++   }
++   p->n_demand++;
++   p->demand_ns += os_time_get_nano() - t0;
++   kk_bg_print(p, false);
++   bool ok = vs->pipeline.gfx.render != NULL;
++   pthread_mutex_unlock(&p->lock);
++   return ok;
++}
++
++static void
++kk_bg_cancel(struct kk_device *dev, struct kk_shader *shader)
++{
++   struct kk_bg_pool *p = dev->bg;
++   if (!p)
++      return;
++
++   pthread_mutex_lock(&p->lock);
++   if (shader->bg_state == KK_BG_QUEUED) {
++      list_del(&shader->bg_link);
++      shader->bg_state = KK_BG_DONE;
++      p->queued--;
++   } else {
++      while (shader->bg_state == KK_BG_RUNNING)
++         pthread_cond_wait(&p->done_cv, &p->lock);
++   }
++   pthread_mutex_unlock(&p->lock);
++}
++
+ static VkResult
+ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
+                    struct vk_shader_compile_info *infos,
+@@ -1885,7 +2148,8 @@
+                                      local_size_threads, &s->pipeline.cs);
+    } else {
+       gather_graphics_pipeline_create_info(dev, state, shaders, total_shaders);
+-      result = kk_compile_graphics_pipeline(dev, shaders[0]);
++      if (!kk_bg_try_submit(dev, shaders[0]))
++         result = kk_compile_graphics_pipeline(dev, shaders[0]);
+ 
+       /* Free generated fragment shader */
+       if (shader_count != total_shaders)
+@@ -2016,7 +2280,8 @@
+          dev, &shader->msl_data[MESA_SHADER_COMPUTE], local_size_threads,
+          &shader->pipeline.cs);
+    } else if (info.stage == MESA_SHADER_VERTEX) {
+-      result = kk_compile_graphics_pipeline(dev, shader);
++      if (!kk_bg_try_submit(dev, shader))
++         result = kk_compile_graphics_pipeline(dev, shader);
+    }
+ 
+    if (result != VK_SUCCESS)
+diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
+--- a/src/kosmickrisp/vulkan/kk_shader.h	2026-12-02 20:05:53.237635411 -0700
++++ b/src/kosmickrisp/vulkan/kk_shader.h	2026-12-04 19:55:59.451685613 -0700
+@@ -17,6 +17,8 @@
+ 
+ #include "vk_shader.h"
+ 
++#include "util/list.h"
++
+ struct kk_cmd_buffer;
+ 
+ struct kk_tess_info {
+@@ -132,8 +134,22 @@
+    struct kk_pipeline_handles pipeline;
+    struct kk_shader_info info;
+    struct msl_compile_data msl_data[MESA_SHADER_STAGES];
++
++   /* Madeira background compile (env.MADEIRA_KK_BG_COMPILE = 1). Only a
++    * vertex-stage (pipeline) shader ever leaves KK_BG_DONE. Guarded by
++    * kk_device::bg->lock. */
++   struct list_head bg_link;
++   uint8_t bg_state;
+ };
+ 
++enum { KK_BG_DONE = 0, KK_BG_QUEUED = 1, KK_BG_RUNNING = 2 };
++
++/* Madeira background compile. kk_bg_ensure() is called before a draw binds the
++ * pipeline: it returns true when the Metal render pipeline is ready (compiling
++ * it right now, ahead of the queue, if it is still waiting), false when it
++ * failed to build. */
++bool kk_bg_ensure(struct kk_device *dev, struct kk_shader *vs);
++
+ VK_DEFINE_NONDISP_HANDLE_CASTS(kk_shader, vk.base, VkShaderEXT,
+                                VK_OBJECT_TYPE_SHADER_EXT);
+ 
+-- 
+2.43.0

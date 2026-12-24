@@ -1,0 +1,1039 @@
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index 7db6d38..d7cac0f 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -26,6 +26,24 @@
+ #include "vk_format.h"
+ #include "vk_pipeline_layout.h"
+ 
++#include <stdlib.h>
++#include <string.h>
++
++/* Madeira kk-present-thread (port of Mesa MR 47389 by rdh, MIT): MR 47389's
++ * KosmicKrisp drawable fixes run only with MADEIRA_KK_PRESENT_THREAD=1; unset or
++ * anything else keeps the old behaviour. Read once per process. */
++bool kk_madeira_present_thread(void);
++bool
++kk_madeira_present_thread(void)
++{
++   static int state = -1;
++   if (state < 0) {
++      const char *e = getenv("MADEIRA_KK_PRESENT_THREAD");
++      state = e && !strcmp(e, "1");
++   }
++   return state;
++}
++
+ static void
+ kk_descriptor_state_fini(struct kk_cmd_buffer *cmd,
+                          struct kk_descriptor_state *desc)
+@@ -167,6 +185,11 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
+    /* Ensure closed command buffer so we can start it again */
+    end_recording(cmd);
+    kk_cmd_release_resources(dev, cmd);
++   /* Mesa MR 47389 1/3 (rdh, MIT): only with MADEIRA_KK_PRESENT_THREAD=1. */
++   if (kk_madeira_present_thread() && cmd->drawable) {
++      mtl_release(cmd->drawable);
++      cmd->drawable = NULL;
++   }
+ 
+    cmd->uploader.bo = NULL;
+    cmd->uploader.offset = 0;
+diff --git a/src/kosmickrisp/vulkan/kk_wsi.c b/src/kosmickrisp/vulkan/kk_wsi.c
+index d863766..c113b04 100644
+--- a/src/kosmickrisp/vulkan/kk_wsi.c
++++ b/src/kosmickrisp/vulkan/kk_wsi.c
+@@ -16,6 +16,9 @@
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+ 
++/* Madeira kk-present-thread: defined in kk_cmd_buffer.c. */
++bool kk_madeira_present_thread(void);
++
+ static PFN_vkVoidFunction
+ kk_instance_get_proc_addr_unchecked(const struct vk_instance *instance,
+                                     const char *name)
+@@ -86,8 +89,24 @@ static void
+ kk_encode_drawable_present(VkCommandBuffer vk_cmd, void *drawable)
+ {
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, vk_cmd);
+-   mtl_retain(drawable);
+-   cmd->drawable = drawable;
++   if (!kk_madeira_present_thread()) {
++      /* Madeira kk-present-thread off: as before. */
++      mtl_retain(drawable);
++      cmd->drawable = drawable;
++      return;
++   }
++   /* Mesa MR 47389 1/3 (rdh, MIT) */
++   if (cmd->drawable)
++      mtl_release(cmd->drawable);
++   cmd->drawable = drawable ? mtl_retain(drawable) : NULL;
++}
++
++static void *
++kk_get_image_mtl_texture(VkImage vk_image)
++{
++   VK_FROM_HANDLE(kk_image, image, vk_image);
++   assert(image->plane_count == 1);
++   return image->planes[0].mtl_handle;
+ }
+ 
+ static void *
+@@ -130,6 +149,7 @@ kk_init_wsi(struct kk_physical_device *pdev)
+    wsi->metal.encode_drawable_present = kk_encode_drawable_present;
+    wsi->metal.cmd_blit_image = kk_wsi_cmd_blit_image;
+    wsi->metal.get_mtl4_command_queue = kk_get_mtl4_command_queue;
++   wsi->metal.get_image_mtl_texture = kk_get_image_mtl_texture;
+    wsi->get_blit_queue = kk_get_blit_queue;
+ 
+    pdev->vk.wsi_device = wsi;
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index f40f078..6f8739f 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -425,17 +425,10 @@ get_blit_type(const struct wsi_device *wsi,
+ #endif
+ #if defined(VK_USE_PLATFORM_METAL_EXT)
+    case WSI_IMAGE_TYPE_METAL: {
+-      /* Due to mismatches between WSI and Metal, we require rendering into an
+-       * intermediate texture and later blit that texture to the display
+-       * texture. There is not much we can do about this since users can get
+-       * the VkImages before acquiring the display image for command buffer
+-       * recording as long as they acquire the image before submission. Metal
+-       * on the other hand will only give us a texture handle after acquiring
+-       * which leads to us having to provide an intermediate texture just for
+-       * this. We could move the acquisition to the first usage of the VkImage
+-       * but that's something we can contemplate if the performace gain is
+-       * considerable. */
+-      return WSI_SWAPCHAIN_IMAGE_BLIT;
++      const struct wsi_metal_image_params *metal_params =
++         container_of(params, const struct wsi_metal_image_params, base);
++      return metal_params->use_vk_blit ?
++         WSI_SWAPCHAIN_IMAGE_BLIT : WSI_SWAPCHAIN_NO_BLIT;
+    }
+ #endif
+    default:
+diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
+index cfb921d..769d42c 100644
+--- a/src/vulkan/wsi/wsi_common.h
++++ b/src/vulkan/wsi/wsi_common.h
+@@ -152,6 +152,7 @@ struct wsi_device {
+        * queue that will render to it. We need a way to query the queue to
+        * make it possible. */
+       void *(*get_mtl4_command_queue)(VkDevice device);
++      void *(*get_image_mtl_texture)(VkImage image);
+       VkResult (*bind_drawable_to_vkimage)(VkImage image, void *drawable);
+       /* Does not transfer the ownership to the command buffer. The command
+        * buffer must retain the drawable to ensure lifespan. */
+diff --git a/src/vulkan/wsi/wsi_common_metal.c b/src/vulkan/wsi/wsi_common_metal.c
+index aacd90a..4245ce6 100644
+--- a/src/vulkan/wsi/wsi_common_metal.c
++++ b/src/vulkan/wsi/wsi_common_metal.c
+@@ -8,6 +8,7 @@
+ #include "vk_physical_device.h"
+ #include "vk_util.h"
+ 
++#include "c11/threads.h"
+ #include "util/cnd_monotonic.h"
+ #include "util/timespec.h"
+ #include "util/u_vector.h"
+@@ -21,6 +22,25 @@
+ #include <assert.h>
+ #include <stdio.h>
+ #include <stdatomic.h>
++#include <stdlib.h>
++#include <string.h>
++
++/* Madeira kk-present-thread: port of Mesa MR 47389 "wsi/metal: present
++ * IMMEDIATE swapchains from a separate thread" (rdh, MIT like this file).
++ * Off unless MADEIRA_KK_PRESENT_THREAD=1: then the old acquire/present path
++ * (vk blit into the drawable, nextDrawable on the application's thread) runs
++ * unchanged. Read once per process. */
++static bool
++madeira_kk_present_thread(void)
++{
++   static int state = -1;
++   if (state < 0) {
++      const char *e = getenv("MADEIRA_KK_PRESENT_THREAD");
++      state = e && !strcmp(e, "1");
++      fprintf(stderr, "[kk-wsi] kk-present-thread-v1 enabled=%d\n", state);
++   }
++   return state;
++}
+ 
+ /* Bounded tracing of presents: what reaches the screen and what waits for
+  * it. The first KK_WSI_TRACE events of each kind go to stderr. */
+@@ -348,9 +368,14 @@ wsi_metal_surface_get_present_rectangles(VkIcdSurfaceBase *surface,
+    return vk_outarray_status(&out);
+ }
+ 
++struct wsi_metal_swapchain;
++
+ struct wsi_metal_image {
+    struct wsi_image base;
++   struct wsi_metal_swapchain *chain;
+    CAMetalDrawable *drawable;
++   /* Immediate-mode presenter state (guarded by chain->present.mutex) */
++   bool blitting;
+ };
+ 
+ struct wsi_metal_present_info {
+@@ -386,6 +411,24 @@ struct wsi_metal_swapchain {
+    /* VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR */
+    bool opaque_composition;
+ 
++   /* Immediate mode: present on a dedicated Metal command queue in a
++    * background thread so windowed apps never block on CAMetalLayer's
++    * compositor pacing, while always presenting the latest finished frame. */
++   bool immediate;
++   struct {
++      struct wsi_metal_layer_texture_blit_context *blit_ctx;
++      void *mtl4_queue;
++      thrd_t thread;
++      mtx_t mutex;
++      struct u_cnd_monotonic cond;
++      int pending_image;
++      uint64_t pending_seq;
++      uint64_t pending_present_id;
++      uint64_t render_seq;
++      uint32_t blits_in_flight;
++      bool quit;
++   } present;
++
+    struct wsi_metal_image images[0];
+ };
+ VK_DEFINE_NONDISP_HANDLE_CASTS(wsi_metal_swapchain, base.base, VkSwapchainKHR,
+@@ -607,6 +650,161 @@ wsi_cmd_blit_image_to_image(const struct wsi_swapchain *chain,
+    return result;
+ }
+ 
++static void
++wsi_metal_present_complete(void *present_info_ptr, uint64_t present_id);
++
++static void
++wsi_metal_blit_complete(void *data)
++{
++   struct wsi_metal_image *image = data;
++   struct wsi_metal_swapchain *chain = image->chain;
++
++   mtx_lock(&chain->present.mutex);
++   image->blitting = false;
++   chain->present.blits_in_flight--;
++   u_cnd_monotonic_broadcast(&chain->present.cond);
++   mtx_unlock(&chain->present.mutex);
++}
++
++static int
++wsi_metal_immediate_thread(void *data)
++{
++   struct wsi_metal_swapchain *chain = data;
++
++   mtx_lock(&chain->present.mutex);
++   while (!chain->present.quit) {
++      if (chain->present.pending_image < 0) {
++         u_cnd_monotonic_wait(&chain->present.cond, &chain->present.mutex);
++         continue;
++      }
++
++      mtx_unlock(&chain->present.mutex);
++      /* Blocks until the compositor gives a drawable back, up to 1 second */
++      CAMetalDrawable *drawable =
++         wsi_metal_layer_acquire_drawable(chain->surface->pLayer);
++      mtx_lock(&chain->present.mutex);
++
++      if (chain->present.quit) {
++         if (drawable)
++            wsi_metal_release_drawable(drawable);
++         break;
++      }
++
++      if (!drawable) {
++         /* The layer returned nil (minimized), so wait for a new present/quit
++          * or a short backoff */
++         struct timespec wakeup;
++         timespec_from_nsec(&wakeup, os_time_get_absolute_timeout(16000000ull));
++         u_cnd_monotonic_timedwait(&chain->present.cond, &chain->present.mutex, &wakeup);
++         continue;
++      }
++
++      int idx = chain->present.pending_image;
++      if (idx < 0) {
++         wsi_metal_release_drawable(drawable);
++         continue;
++      }
++
++      struct wsi_metal_image *image = &chain->images[idx];
++      uint64_t wait_seq = chain->present.pending_seq;
++      uint64_t complete_id = chain->present.pending_present_id;
++      chain->present.pending_image = -1;
++      chain->present.pending_present_id = 0;
++      image->blitting = true;
++      chain->present.blits_in_flight++;
++      u_cnd_monotonic_broadcast(&chain->present.cond);
++      mtx_unlock(&chain->present.mutex);
++
++      if (complete_id && chain->base.present_wait_enabled) {
++         wsi_metal_retain_present_info(chain->present_info);
++         wsi_metal_layer_add_presented_handler(
++            drawable, wsi_metal_present_complete, chain->present_info,
++            complete_id);
++      }
++
++      void *src_texture =
++         chain->base.wsi->metal.get_image_mtl_texture(image->base.image);
++      wsi_metal_layer_blit_texture_and_present(
++         chain->present.blit_ctx, (uint32_t)idx, &drawable, src_texture,
++         wait_seq, wsi_metal_blit_complete, image);
++
++      mtx_lock(&chain->present.mutex);
++   }
++   mtx_unlock(&chain->present.mutex);
++   return 0;
++}
++
++static void
++wsi_metal_immediate_stop(struct wsi_metal_swapchain *chain)
++{
++   if (!chain->immediate)
++      return;
++
++   /* Joining the thread may wait up to 1s if it's blocked in
++    * [CAMetalLayer nextDrawable], which can't be interrupted
++    * from another thread */
++   mtx_lock(&chain->present.mutex);
++   chain->present.quit = true;
++   u_cnd_monotonic_broadcast(&chain->present.cond);
++   mtx_unlock(&chain->present.mutex);
++   thrd_join(chain->present.thread, NULL);
++
++   /* Wait for any in flight command buffers to finish reading
++    * swapchain images before deleting images or mutex */
++   mtx_lock(&chain->present.mutex);
++   while (chain->present.blits_in_flight > 0)
++      u_cnd_monotonic_wait(&chain->present.cond, &chain->present.mutex);
++   chain->present.pending_image = -1;
++   mtx_unlock(&chain->present.mutex);
++
++   u_cnd_monotonic_destroy(&chain->present.cond);
++   mtx_destroy(&chain->present.mutex);
++   chain->immediate = false;
++}
++
++static VkResult
++wsi_metal_swapchain_acquire_immediate(struct wsi_metal_swapchain *chain,
++                                      const VkAcquireNextImageInfoKHR *info,
++                                      uint32_t *image_index)
++{
++   struct timespec end_time;
++   bool finite_timeout = info->timeout != 0 && info->timeout != UINT64_MAX;
++   if (finite_timeout)
++      timespec_from_nsec(&end_time, os_time_get_absolute_timeout(info->timeout));
++
++   mtx_lock(&chain->present.mutex);
++   while (1) {
++      for (uint32_t n = 0; n < chain->base.image_count; n++) {
++         uint32_t idx = (chain->current_image_index + n) % chain->base.image_count;
++         if (!chain->images[idx].base.acquired &&
++             !chain->images[idx].blitting &&
++             (int)idx != chain->present.pending_image) {
++            chain->current_image_index = (idx + 1) % chain->base.image_count;
++            *image_index = idx;
++            mtx_unlock(&chain->present.mutex);
++            return VK_SUCCESS;
++         }
++      }
++
++      if (info->timeout == 0) {
++         mtx_unlock(&chain->present.mutex);
++         return VK_NOT_READY;
++      }
++
++      if (finite_timeout) {
++         int ret = u_cnd_monotonic_timedwait(&chain->present.cond,
++                                             &chain->present.mutex,
++                                             &end_time);
++         if (ret == thrd_timedout) {
++            mtx_unlock(&chain->present.mutex);
++            return VK_TIMEOUT;
++         }
++      } else {
++         u_cnd_monotonic_wait(&chain->present.cond, &chain->present.mutex);
++      }
++   }
++}
++
+ static VkResult
+ wsi_metal_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain,
+                                        const VkAcquireNextImageInfoKHR *info,
+@@ -617,6 +815,11 @@ wsi_metal_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain,
+    struct timespec start_time, end_time;
+    struct timespec rel_timeout;
+ 
++   if (chain->immediate)
++      return wsi_metal_swapchain_acquire_immediate(chain, info, image_index);
++   if (chain->base.blit.type == WSI_SWAPCHAIN_NO_BLIT && !wsi_chain->wsi->sw)
++      return VK_ERROR_OUT_OF_DATE_KHR;
++
+    timespec_from_nsec(&rel_timeout, info->timeout);
+ 
+    clock_gettime(CLOCK_MONOTONIC, &start_time);
+@@ -681,10 +884,12 @@ wsi_metal_swapchain_release_images(struct wsi_swapchain *wsi_chain,
+    for (uint32_t idx = 0; idx < count; idx++) {
+       struct wsi_metal_image *image = &chain->images[indices[idx]];
+ 
+-      if (!wsi->sw) {
++      if (!wsi->sw && image->base.blit.cmd_buffers) {
+          /* Free the command buffers recording the drawable present, in case
+           * they retain any references */
+          for (uint32_t queue_idx = 0; queue_idx < queue_count; queue_idx++) {
++            if (!chain->base.cmd_pools[queue_idx])
++               continue;
+             wsi->FreeCommandBuffers(
+                chain->base.device, chain->base.cmd_pools[queue_idx], 1u,
+                &image->base.blit.cmd_buffers[queue_idx]);
+@@ -740,22 +945,40 @@ wsi_metal_swapchain_queue_present(struct wsi_swapchain *wsi_chain,
+ 
+    struct wsi_metal_image *image = &chain->images[image_index];
+ 
+-   if (present_id && wsi_chain->present_wait_enabled) {
+-      wsi_metal_retain_present_info(chain->present_info);
+-      wsi_metal_layer_add_presented_handler(
+-         image->drawable, wsi_metal_present_complete, chain->present_info,
+-         present_id);
+-   }
+-
+-   if (wsi_chain->wsi->sw) {
+-      wsi_metal_layer_blit_and_present(chain->blit_context,
+-         &image->drawable,
+-         image->base.cpu_map,
+-         chain->extent.width, chain->extent.height,
+-         image->base.row_pitches[0]);
++   if (chain->immediate) {
++      uint64_t seq = ++chain->present.render_seq;
++      wsi_metal_layer_signal_event(chain->present.mtl4_queue,
++                                   chain->present.blit_ctx, seq);
++
++      mtx_lock(&chain->present.mutex);
++      chain->present.pending_seq = seq;
++      chain->present.pending_image = (int)image_index;
++      if (present_id && wsi_chain->present_wait_enabled)
++         chain->present.pending_present_id =
++            MAX2(chain->present.pending_present_id, present_id);
++      u_cnd_monotonic_broadcast(&chain->present.cond);
++      mtx_unlock(&chain->present.mutex);
++   } else if (chain->base.blit.type == WSI_SWAPCHAIN_NO_BLIT &&
++              !wsi_chain->wsi->sw) {
++      return VK_ERROR_OUT_OF_DATE_KHR;
+    } else {
+-      /* Blit is already recorded, just present now */
+-      wsi_metal_layer_present(&image->drawable);
++      if (present_id && wsi_chain->present_wait_enabled) {
++         wsi_metal_retain_present_info(chain->present_info);
++         wsi_metal_layer_add_presented_handler(
++            image->drawable, wsi_metal_present_complete, chain->present_info,
++            present_id);
++      }
++
++      if (wsi_chain->wsi->sw) {
++         wsi_metal_layer_blit_and_present(chain->blit_context,
++            &image->drawable,
++            image->base.cpu_map,
++            chain->extent.width, chain->extent.height,
++            image->base.row_pitches[0]);
++      } else {
++         /* Blit is already recorded, just present now */
++         wsi_metal_layer_present(&image->drawable);
++      }
+    }
+ 
+    uint32_t width = 0u, height = 0u;
+@@ -896,8 +1119,8 @@ wsi_metal_create_image(const struct wsi_metal_swapchain *metal_chain,
+ 
+    VkResult result = wsi_create_image(chain, info, image);
+ 
+-   /* Software backends can just call common and return */
+-   if (wsi->sw || result != VK_SUCCESS)
++   /* Software backends and immediate presenter threads don't use vk blit images */
++   if (wsi->sw || chain->blit.type == WSI_SWAPCHAIN_NO_BLIT || result != VK_SUCCESS)
+       return result;
+ 
+    /* We perform blit through rendering */
+@@ -919,6 +1142,10 @@ wsi_metal_swapchain_destroy(struct wsi_swapchain *wsi_chain,
+    struct wsi_metal_swapchain *chain =
+       (struct wsi_metal_swapchain *)wsi_chain;
+ 
++   wsi_metal_immediate_stop(chain);
++   wsi_destroy_metal_layer_texture_blit_context(chain->present.blit_ctx);
++   chain->present.blit_ctx = NULL;
++
+    for (uint32_t i = 0; i < chain->base.image_count; i++) {
+       struct wsi_metal_image *image = &chain->images[i];
+       if (image->drawable) {
+@@ -935,7 +1162,8 @@ wsi_metal_swapchain_destroy(struct wsi_swapchain *wsi_chain,
+ 
+    wsi_metal_release_present_info(chain->present_info);
+ 
+-   if (chain->base.wsi->metal.get_mtl4_command_queue) {
++   if (chain->base.blit.type != WSI_SWAPCHAIN_NO_BLIT &&
++       chain->base.wsi->metal.get_mtl4_command_queue) {
+       void *mtl4_queue = chain->base.wsi->metal.get_mtl4_command_queue(chain->base.device);
+       if (mtl4_queue)
+          wsi_metal_layer_remove_queue_resident(chain->surface->pLayer, mtl4_queue);
+@@ -964,9 +1192,21 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+    const int num_images = pCreateInfo->minImageCount;
+    const bool opaque_composition =
+       pCreateInfo->compositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+-   const bool immediate_mode =
++   const VkPresentModeKHR present_mode =
++      wsi_swapchain_get_present_mode(wsi_device, pCreateInfo);
++   /* Madeira kk-present-thread off: immediate_mode from pCreateInfo as before. */
++   const bool immediate_mode = madeira_kk_present_thread() ?
++      present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR :
+       pCreateInfo->presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR;
+ 
++   struct wsi_metal_layer_texture_blit_context *old_blit_ctx = NULL;
++   if (pCreateInfo->oldSwapchain != VK_NULL_HANDLE) {
++      VK_FROM_HANDLE(wsi_metal_swapchain, old_chain, pCreateInfo->oldSwapchain);
++      wsi_metal_immediate_stop(old_chain);
++      old_blit_ctx = old_chain->present.blit_ctx;
++      old_chain->present.blit_ctx = NULL;
++   }
++
+    /* Non-software implementations need to work around a Metal bug
+     * when presenting through Metal4. This is accomplished through
+     * setting the layer's opaque value to false. And since we will
+@@ -992,28 +1232,49 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+       pCreateInfo->imageExtent.width, pCreateInfo->imageExtent.height,
+       num_images, pCreateInfo->imageFormat, pCreateInfo->imageColorSpace,
+       layer_opaque, immediate_mode, framebuffer_only);
+-   if (result != VK_SUCCESS)
++   if (result != VK_SUCCESS) {
++      wsi_destroy_metal_layer_texture_blit_context(old_blit_ctx);
+       return result;
++   }
++
++   const bool is_sw_driver = wsi_device->sw;
++   /* Madeira kk-present-thread: no presenter thread unless switched on; with
++    * no texture_blit_ctx the chain keeps use_vk_blit (the old path). */
++   void *mtl4_queue = (madeira_kk_present_thread() &&
++                       !is_sw_driver && immediate_mode &&
++                       wsi_device->metal.get_mtl4_command_queue &&
++                       wsi_device->metal.get_image_mtl_texture)
++                         ? wsi_device->metal.get_mtl4_command_queue(device)
++                         : NULL;
++   struct wsi_metal_layer_texture_blit_context *texture_blit_ctx =
++      mtl4_queue ? wsi_create_metal_layer_texture_blit_context(
++                      metal_surface->pLayer, pCreateInfo->imageFormat,
++                      num_images, opaque_composition, old_blit_ctx)
++                 : NULL;
++   wsi_destroy_metal_layer_texture_blit_context(old_blit_ctx);
+ 
+    struct wsi_metal_swapchain *chain;
+    size_t size = sizeof(*chain) + num_images * sizeof(chain->images[0]);
+    chain = vk_zalloc(pAllocator, size, 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+-   if (chain == NULL)
++   if (chain == NULL) {
++      wsi_destroy_metal_layer_texture_blit_context(texture_blit_ctx);
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
+ 
+    /* Software drivers cannot render to an MTLTexture as of now. Rendering to
+     * MTLTexture could be supported, but outside of the scope of adding a
+     * Metal backend that uses MTLTexture as render target. The software path
+     * will render to a CPU texture, and blit it to the presentation MTLTexture
+     * at the last moment. */
+-   const bool is_sw_driver = wsi_device->sw;
+    struct wsi_cpu_image_params cpu_params = {
+       .base.image_type = WSI_IMAGE_TYPE_CPU,
+    };
+-   struct wsi_base_image_params metal_params = {
+-      .image_type = WSI_IMAGE_TYPE_METAL,
++   struct wsi_metal_image_params metal_params = {
++      .base.image_type = WSI_IMAGE_TYPE_METAL,
++      .use_vk_blit = texture_blit_ctx == NULL,
+    };
+-   struct wsi_base_image_params *params = is_sw_driver ? &cpu_params.base : &metal_params;
++   struct wsi_base_image_params *params =
++      is_sw_driver ? &cpu_params.base : &metal_params.base;
+ 
+    result = wsi_swapchain_init(wsi_device, &chain->base, device,
+                                pCreateInfo, params, pAllocator);
+@@ -1029,7 +1290,7 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+    chain->base.wait_for_present = wsi_metal_swapchain_wait_for_present;
+    chain->base.wait_for_present2 = wsi_metal_swapchain_wait_for_present;
+    chain->base.set_hdr_metadata = wsi_metal_swapchain_set_hdr_metadata;
+-   chain->base.present_mode = wsi_swapchain_get_present_mode(wsi_device, pCreateInfo);
++   chain->base.present_mode = present_mode;
+    chain->base.image_count = num_images;
+    chain->extent = pCreateInfo->imageExtent;
+    chain->vk_format = pCreateInfo->imageFormat;
+@@ -1048,10 +1309,11 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+       goto fail_present_info;
+    }
+ 
+-   if (wsi_device->metal.get_mtl4_command_queue) {
+-      void *mtl4_queue = wsi_device->metal.get_mtl4_command_queue(chain->base.device);
+-      if (mtl4_queue)
+-         wsi_metal_layer_make_queue_resident(metal_surface->pLayer, mtl4_queue);
++   if (chain->base.blit.type != WSI_SWAPCHAIN_NO_BLIT &&
++       wsi_device->metal.get_mtl4_command_queue) {
++      void *res_queue = wsi_device->metal.get_mtl4_command_queue(chain->base.device);
++      if (res_queue)
++         wsi_metal_layer_make_queue_resident(metal_surface->pLayer, res_queue);
+    }
+ 
+    uint32_t created_image_count = 0;
+@@ -1061,13 +1323,44 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+       if (result != VK_SUCCESS)
+          goto fail_init_images;
+ 
++      chain->images[i].chain = chain;
+       chain->images[i].drawable = NULL;
++      if (texture_blit_ctx) {
++         wsi_metal_layer_texture_blit_add_texture(
++            texture_blit_ctx,
++            wsi_device->metal.get_image_mtl_texture(chain->images[i].base.image));
++      }
+       created_image_count++;
+    }
++   if (texture_blit_ctx)
++      wsi_metal_layer_texture_blit_commit_residency(texture_blit_ctx);
+ 
+    if (is_sw_driver)
+       chain->blit_context = wsi_create_metal_layer_blit_context();
+ 
++   if (texture_blit_ctx) {
++      chain->present.blit_ctx = texture_blit_ctx;
++      chain->present.mtl4_queue = mtl4_queue;
++      chain->present.pending_image = -1;
++      if (mtx_init(&chain->present.mutex, mtx_plain) != thrd_success) {
++         result = VK_ERROR_OUT_OF_HOST_MEMORY;
++         goto fail_init_images;
++      }
++      if (u_cnd_monotonic_init(&chain->present.cond) != thrd_success) {
++         mtx_destroy(&chain->present.mutex);
++         result = VK_ERROR_OUT_OF_HOST_MEMORY;
++         goto fail_init_images;
++      }
++      if (thrd_create(&chain->present.thread, wsi_metal_immediate_thread,
++                      chain) != thrd_success) {
++         u_cnd_monotonic_destroy(&chain->present.cond);
++         mtx_destroy(&chain->present.mutex);
++         result = VK_ERROR_OUT_OF_HOST_MEMORY;
++         goto fail_init_images;
++      }
++      chain->immediate = true;
++   }
++
+    *swapchain_out = &chain->base;
+ 
+    return VK_SUCCESS;
+@@ -1082,6 +1375,7 @@ fail_present_info:
+    wsi_swapchain_finish(&chain->base);
+ 
+ fail_chain_alloc:
++   wsi_destroy_metal_layer_texture_blit_context(texture_blit_ctx);
+    vk_free(pAllocator, chain);
+ 
+    return result;
+@@ -1164,7 +1458,7 @@ wsi_metal_create_mem(const struct wsi_swapchain *chain,
+                      const struct wsi_image_info *info,
+                      struct wsi_image *image)
+ {
+-   assert(chain->blit.type == WSI_SWAPCHAIN_IMAGE_BLIT);
++   assert(chain->image_info.image_type == WSI_IMAGE_TYPE_METAL);
+ 
+    const struct wsi_device *wsi = chain->wsi;
+ 
+@@ -1224,12 +1518,14 @@ wsi_metal_configure_image(const struct wsi_swapchain *chain,
+    if (result != VK_SUCCESS)
+       return result;
+ 
++   /* MR 47389 hand-port: the MR also sets info->usage2 (Mesa main only, not in
++    * 26.3.1). With the old vk-blit path these are set exactly as before. */
++   info->create.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
++   info->select_image_memory_type = wsi_select_device_memory_type;
++   info->create_mem = wsi_metal_create_mem;
+    if (chain->blit.type != WSI_SWAPCHAIN_NO_BLIT) {
+-      info->create.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+       info->wsi.blit_src = true;
+       info->finish_create = wsi_metal_allocate_command_buffer;
+-      info->select_image_memory_type = wsi_select_device_memory_type;
+-      info->create_mem = wsi_metal_create_mem;
+    }
+ 
+    return VK_SUCCESS;
+diff --git a/src/vulkan/wsi/wsi_common_metal_layer.h b/src/vulkan/wsi/wsi_common_metal_layer.h
+index 35364ea..1e61cfa 100644
+--- a/src/vulkan/wsi/wsi_common_metal_layer.h
++++ b/src/vulkan/wsi/wsi_common_metal_layer.h
+@@ -63,6 +63,36 @@ wsi_metal_layer_blit_and_present(struct wsi_metal_layer_blit_context *context,
+ void
+ wsi_metal_layer_present(CAMetalDrawable **drawable_ptr);
+ 
++struct wsi_metal_layer_texture_blit_context;
++
++struct wsi_metal_layer_texture_blit_context *
++wsi_create_metal_layer_texture_blit_context(const CAMetalLayer *metal_layer,
++   VkFormat format, uint32_t image_count, bool opaque,
++   const struct wsi_metal_layer_texture_blit_context *old_context);
++
++void
++wsi_destroy_metal_layer_texture_blit_context(
++   struct wsi_metal_layer_texture_blit_context *context);
++
++void
++wsi_metal_layer_texture_blit_add_texture(
++   struct wsi_metal_layer_texture_blit_context *context, void *src_texture);
++
++void
++wsi_metal_layer_texture_blit_commit_residency(
++   struct wsi_metal_layer_texture_blit_context *context);
++
++void
++wsi_metal_layer_signal_event(void *mtl4_command_queue,
++   struct wsi_metal_layer_texture_blit_context *context, uint64_t value);
++
++void
++wsi_metal_layer_blit_texture_and_present(
++   struct wsi_metal_layer_texture_blit_context *context,
++   uint32_t image_index, CAMetalDrawable **drawable_ptr, void *src_texture,
++   uint64_t wait_value, void (*completed_handler)(void *),
++   void *completed_user_data);
++
+ void
+ wsi_metal_layer_make_queue_resident(const CAMetalLayer *metal_layer,
+    void *mtl4_command_queue);
+diff --git a/src/vulkan/wsi/wsi_common_metal_layer.m b/src/vulkan/wsi/wsi_common_metal_layer.m
+index 6a64afa..32bab0a 100644
+--- a/src/vulkan/wsi/wsi_common_metal_layer.m
++++ b/src/vulkan/wsi/wsi_common_metal_layer.m
+@@ -420,6 +420,310 @@ wsi_metal_layer_present(CAMetalDrawable **drawable_ptr)
+    }
+ }
+ 
++/* Madeira kk-present-thread: MR 47389's presenter (rdh, MIT). Guarded like the
++ * rest of Madeira's Metal 4 layer code so it also builds for iOS 26. */
++#if MADEIRA_WSI_HAS_METAL4
++struct wsi_metal_blit_slot {
++   id<MTL4CommandAllocator> allocator;
++   id<MTL4CommandBuffer> commandBuffer;
++   id<MTL4ArgumentTable> argTable;
++};
++
++struct wsi_metal_layer_texture_blit_context {
++   uint64_t device_id;
++   MTLPixelFormat format;
++   bool opaque;
++   CAMetalLayer *layer;
++   id<MTL4CommandQueue> commandQueue;
++   id<MTLResidencySet> residencySet;
++   id<MTLRenderPipelineState> pipeline;
++   id<MTLEvent> event;
++   uint32_t slot_count;
++   struct wsi_metal_blit_slot slots[];
++};
++
++static id<MTLRenderPipelineState>
++wsi_metal_create_blit_pipeline(id<MTLDevice> device, MTLPixelFormat metal_format,
++                               bool opaque)
++{
++   static const char *blit_shader_src =
++      "#include <metal_stdlib>\n"
++      "using namespace metal;\n"
++      "vertex float4 wsi_blit_vs(uint vid [[vertex_id]]) {\n"
++      "   return float4(vid == 1 ? 3.0 : -1.0, vid == 2 ? 3.0 : -1.0, 0.0, 1.0);\n"
++      "}\n"
++      "fragment float4 wsi_blit_fs(float4 pos [[position]],\n"
++      "                            texture2d<float> tex [[texture(0)]]) {\n"
++      "   uint2 p = uint2(pos.xy);\n"
++      "   if (p.x >= tex.get_width() || p.y >= tex.get_height())\n"
++      "      return float4(0.0, 0.0, 0.0, 0.0);\n"
++      "   return tex.read(p);\n"
++      "}\n"
++      "fragment float4 wsi_blit_fs_opaque(float4 pos [[position]],\n"
++      "                                   texture2d<float> tex [[texture(0)]]) {\n"
++      "   uint2 p = uint2(pos.xy);\n"
++      "   if (p.x >= tex.get_width() || p.y >= tex.get_height())\n"
++      "      return float4(0.0, 0.0, 0.0, 1.0);\n"
++      "   float4 c = tex.read(p);\n"
++      "   c.a = 1.0;\n"
++      "   return c;\n"
++      "}\n";
++
++   NSError *error = nil;
++   NSString *source = [NSString stringWithUTF8String:blit_shader_src];
++   id<MTLLibrary> library =
++      [[device newLibraryWithSource:source options:nil error:&error] autorelease];
++   if (!library)
++      return nil;
++
++   id<MTLFunction> vs = [[library newFunctionWithName:@"wsi_blit_vs"] autorelease];
++   id<MTLFunction> fs = [[library newFunctionWithName:
++      opaque ? @"wsi_blit_fs_opaque" : @"wsi_blit_fs"] autorelease];
++   if (!vs || !fs)
++      return nil;
++
++   MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor new] autorelease];
++   desc.vertexFunction = vs;
++   desc.fragmentFunction = fs;
++   desc.colorAttachments[0].pixelFormat = metal_format;
++
++   return [device newRenderPipelineStateWithDescriptor:desc error:&error];
++}
++
++struct wsi_metal_layer_texture_blit_context *
++wsi_create_metal_layer_texture_blit_context(const CAMetalLayer *metal_layer,
++   VkFormat format, uint32_t image_count, bool opaque,
++   const struct wsi_metal_layer_texture_blit_context *old_context)
++{
++   @autoreleasepool {
++      MTLPixelFormat metal_format;
++      if (get_mtl_pixel_format(format, &metal_format) != VK_SUCCESS)
++         return NULL;
++
++      id<MTLDevice> device = metal_layer.device;
++      if (!device || image_count == 0)
++         return NULL;
++
++      uint64_t device_id = device.registryID;
++      id<MTLRenderPipelineState> pipeline = nil;
++      if (old_context && old_context->device_id == device_id &&
++          old_context->format == metal_format && old_context->opaque == opaque)
++         pipeline = [old_context->pipeline retain];
++      else
++         pipeline = wsi_metal_create_blit_pipeline(device, metal_format, opaque);
++      if (!pipeline)
++         return NULL;
++
++      id<MTL4CommandQueue> queue = [device newMTL4CommandQueue];
++      id<MTLEvent> event = [device newEvent];
++      MTLResidencySetDescriptor *res_desc = [[MTLResidencySetDescriptor new] autorelease];
++      res_desc.initialCapacity = image_count;
++      NSError *error = nil;
++      id<MTLResidencySet> res_set =
++         [device newResidencySetWithDescriptor:res_desc error:&error];
++      if (!queue || !event || !res_set) {
++         [res_set release];
++         [event release];
++         [queue release];
++         [pipeline release];
++         return NULL;
++      }
++
++      size_t size = sizeof(struct wsi_metal_layer_texture_blit_context) +
++                    image_count * sizeof(struct wsi_metal_blit_slot);
++      struct wsi_metal_layer_texture_blit_context *context = calloc(1, size);
++      if (!context) {
++         [res_set release];
++         [event release];
++         [queue release];
++         [pipeline release];
++         return NULL;
++      }
++
++      context->device_id = device_id;
++      context->format = metal_format;
++      context->opaque = opaque;
++      context->layer = [(CAMetalLayer *)metal_layer retain];
++      context->commandQueue = queue;
++      context->residencySet = res_set;
++      context->pipeline = pipeline;
++      context->event = event;
++      context->slot_count = image_count;
++
++      MTL4ArgumentTableDescriptor *arg_desc =
++         [[MTL4ArgumentTableDescriptor new] autorelease];
++      arg_desc.maxTextureBindCount = 1;
++
++      for (uint32_t i = 0; i < image_count; i++) {
++         context->slots[i].allocator = [device newCommandAllocator];
++         context->slots[i].commandBuffer = [device newCommandBuffer];
++         context->slots[i].argTable =
++            [device newArgumentTableWithDescriptor:arg_desc error:&error];
++         if (!context->slots[i].allocator ||
++             !context->slots[i].commandBuffer ||
++             !context->slots[i].argTable) {
++            wsi_destroy_metal_layer_texture_blit_context(context);
++            return NULL;
++         }
++      }
++
++      [queue addResidencySet:res_set];
++      [queue addResidencySet:metal_layer.residencySet];
++      return context;
++   }
++}
++
++void
++wsi_destroy_metal_layer_texture_blit_context(
++   struct wsi_metal_layer_texture_blit_context *context)
++{
++   if (!context)
++      return;
++   @autoreleasepool {
++      [context->commandQueue removeResidencySet:context->layer.residencySet];
++      [context->commandQueue removeResidencySet:context->residencySet];
++      for (uint32_t i = 0; i < context->slot_count; i++) {
++         [context->slots[i].argTable release];
++         [context->slots[i].commandBuffer release];
++         [context->slots[i].allocator release];
++      }
++      [context->residencySet release];
++      [context->event release];
++      [context->pipeline release];
++      [context->commandQueue release];
++      [context->layer release];
++   }
++   free(context);
++}
++
++void
++wsi_metal_layer_texture_blit_add_texture(
++   struct wsi_metal_layer_texture_blit_context *context, void *src_texture)
++{
++   @autoreleasepool {
++      id<MTLTexture> src = (id<MTLTexture>)src_texture;
++      id<MTLAllocation> alloc =
++         src.heap ? (id<MTLAllocation>)src.heap : (id<MTLAllocation>)src;
++      [context->residencySet addAllocation:alloc];
++   }
++}
++
++void
++wsi_metal_layer_texture_blit_commit_residency(
++   struct wsi_metal_layer_texture_blit_context *context)
++{
++   @autoreleasepool {
++      [context->residencySet commit];
++   }
++}
++
++void
++wsi_metal_layer_signal_event(void *mtl4_command_queue,
++   struct wsi_metal_layer_texture_blit_context *context, uint64_t value)
++{
++   @autoreleasepool {
++      id<MTL4CommandQueue> queue = (id<MTL4CommandQueue>)mtl4_command_queue;
++      [queue signalEvent:context->event value:value];
++   }
++}
++
++void
++wsi_metal_layer_blit_texture_and_present(
++   struct wsi_metal_layer_texture_blit_context *context,
++   uint32_t image_index, CAMetalDrawable **drawable_ptr, void *src_texture,
++   uint64_t wait_value, void (*completed_handler)(void *),
++   void *completed_user_data)
++{
++   @autoreleasepool {
++      id<CAMetalDrawable> drawable = [(id<CAMetalDrawable>)*drawable_ptr autorelease];
++      *drawable_ptr = nil;
++
++      struct wsi_metal_blit_slot *slot = &context->slots[image_index];
++      id<MTLTexture> src = (id<MTLTexture>)src_texture;
++
++      [slot->allocator reset];
++      [slot->commandBuffer beginCommandBufferWithAllocator:slot->allocator];
++
++      MTL4RenderPassDescriptor *pass = [[MTL4RenderPassDescriptor new] autorelease];
++      pass.colorAttachments[0].texture = drawable.texture;
++      pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
++      pass.colorAttachments[0].storeAction = MTLStoreActionStore;
++
++      id<MTL4RenderCommandEncoder> encoder =
++         [slot->commandBuffer renderCommandEncoderWithDescriptor:pass];
++      if (!encoder) {
++         [slot->commandBuffer endCommandBuffer];
++         if (completed_handler)
++            completed_handler(completed_user_data);
++         return;
++      }
++
++      [slot->argTable setTexture:src.gpuResourceID atIndex:0];
++      [encoder setRenderPipelineState:context->pipeline];
++      [encoder setArgumentTable:slot->argTable atStages:MTLRenderStageFragment];
++      [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++      [encoder endEncoding];
++      [slot->commandBuffer endCommandBuffer];
++
++      MTL4CommitOptions *opts = nil;
++      if (completed_handler) {
++         opts = [[MTL4CommitOptions new] autorelease];
++         [opts addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
++            completed_handler(completed_user_data);
++         }];
++      }
++
++      [context->commandQueue waitForEvent:context->event value:wait_value];
++      [context->commandQueue waitForDrawable:drawable];
++      id<MTL4CommandBuffer> cmd = slot->commandBuffer;
++      [context->commandQueue commit:&cmd count:1 options:opts];
++      [context->commandQueue signalDrawable:drawable];
++      [drawable present];
++   }
++}
++#else
++struct wsi_metal_layer_texture_blit_context *
++wsi_create_metal_layer_texture_blit_context(const CAMetalLayer *metal_layer,
++   VkFormat format, uint32_t image_count, bool opaque,
++   const struct wsi_metal_layer_texture_blit_context *old_context)
++{
++   return NULL;
++}
++
++void
++wsi_destroy_metal_layer_texture_blit_context(
++   struct wsi_metal_layer_texture_blit_context *context)
++{
++}
++
++void
++wsi_metal_layer_texture_blit_add_texture(
++   struct wsi_metal_layer_texture_blit_context *context, void *src_texture)
++{
++}
++
++void
++wsi_metal_layer_texture_blit_commit_residency(
++   struct wsi_metal_layer_texture_blit_context *context)
++{
++}
++
++void
++wsi_metal_layer_signal_event(void *mtl4_command_queue,
++   struct wsi_metal_layer_texture_blit_context *context, uint64_t value)
++{
++}
++
++void
++wsi_metal_layer_blit_texture_and_present(
++   struct wsi_metal_layer_texture_blit_context *context,
++   uint32_t image_index, CAMetalDrawable **drawable_ptr, void *src_texture,
++   uint64_t wait_value, void (*completed_handler)(void *),
++   void *completed_user_data)
++{
++}
++#endif
++
+ void
+ wsi_metal_layer_make_queue_resident(const CAMetalLayer *metal_layer,
+    void *mtl4_command_queue)
+diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
+index 3d2cd7d..adc10f9 100644
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -602,10 +602,8 @@ wsi_common_get_time_domain(VkSwapchainKHR _swapchain,
+ #if defined(VK_USE_PLATFORM_METAL_EXT)
+ struct wsi_metal_image_params {
+    struct wsi_base_image_params base;
+-   /* Software implementations like lavapipe cannot render to an MTLTexture
+-    * directly and therefore require a blit
+-    */
+-   bool can_render_to_texture;
++   /* True when the swapchain blits via Vulkan command buffers on acquire */
++   bool use_vk_blit;
+ };
+ 
+ VkResult

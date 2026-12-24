@@ -1,0 +1,69 @@
+diff -ru a/src/dxmt/dxmt_dynamic.cpp b/src/dxmt/dxmt_dynamic.cpp
+--- a/src/dxmt/dxmt_dynamic.cpp	2026-12-18 23:41:59.874406870 +0000
++++ b/src/dxmt/dxmt_dynamic.cpp	2026-12-18 23:41:59.900330116 +0000
+@@ -48,6 +48,38 @@
+   return (uint32_t)std::max<uint64_t>(k, 64);
+ }
+ 
++/* MADEIRA (dyn-keep-mb): env.MADEIRA_DXMT_DYN_KEEP_MB = <MiB>, default unset/0 = off.
++ *
++ * Both modes above keep at least 64 retired names per dynamic buffer, whatever its
++ * size. For a big dynamic vertex buffer that is a lot of memory: FIFA 12 (32-bit,
++ * D3D9, 0.2.181 player log) renames a ~24 MB buffer, and the census just before the
++ * 32-bit window ran out read "buffers by size: ... >16M 1792MB/1510" with
++ * "buffer live 1808MB", then "[va-scan] FAILED window 0x7900110000..0x7a00000000
++ * size 0x17f0000 ... gaps-exhausted" and the newBuffer refusal. On a 32-bit guest
++ * every CpuPlaced name lives inside the 4 GB guest window.
++ *
++ * On, a buffer keeps at most max(2, <MiB>*1MiB / length) GPU-complete retired names
++ * when that is fewer than the mode above would keep. Only entries the GPU has
++ * finished with are ever released (same rule as the trims above), so this can only
++ * cost reuse hits (more fresh allocations), never correctness. Small buffers are
++ * untouched: a 64 KB buffer under a 256 MiB cap still keeps its 64. */
++static uint32_t
++dynKeepCapFor(uint64_t length) {
++  static const uint64_t cap_bytes = [] {
++    const std::string v = env::getEnvVar("MADEIRA_DXMT_DYN_KEEP_MB");
++    long mb = v.empty() ? 0 : std::strtol(v.c_str(), nullptr, 0);
++    if (mb < 0) mb = 0;
++    if (mb)
++      ERR("[dyn-keep-mb] MADEIRA_DXMT_DYN_KEEP_MB=", mb,
++          " (retired names of a big dynamic buffer capped by bytes; off: env.MADEIRA_DXMT_DYN_KEEP_MB = 0)");
++    return (uint64_t)mb << 20;
++  }();
++  if (!cap_bytes || !length)
++    return 0;
++  uint64_t k = cap_bytes / length;
++  return (uint32_t)std::max<uint64_t>(std::min<uint64_t>(k, 65536), 2);
++}
++
+ DynamicBuffer::DynamicBuffer(Buffer *buffer, Flags<BufferAllocationFlag> flags) :
+     buffer(buffer),
+     flags_(flags),
+@@ -106,7 +138,12 @@
+    *
+    * The walk and the trim now run for EVERY instance; only the statistics are
+    * gated. Behaviour must never depend on diagnostic capacity. */
+-  if (const uint32_t keep = dynKeepFor(buffer ? buffer->length() : 0)) {
++  const uint64_t dyn_length = buffer ? buffer->length() : 0;
++  const uint32_t keep_cap = dynKeepCapFor(dyn_length);   /* dyn-keep-mb, 0 = off */
++  uint32_t keep_mode = dynKeepFor(dyn_length);
++  if (keep_cap && keep_mode > keep_cap)
++    keep_mode = keep_cap;
++  if (const uint32_t keep = keep_mode) {
+     /* DXMT_DYN_KEEP: fifo is in non-decreasing will_free_at order, so
+      * dropping from the front while the front is GPU-complete never touches a fenced
+      * entry; O(dropped), no walk. */
+@@ -161,8 +198,10 @@
+      * A blanket depth cap would be a use-after-free: an entry whose
+      * will_free_at still exceeds coherent_seq_id can be in GPU use right now. */
+     enum { DYN_KEEP_ELIGIBLE = 64 };
+-    if (en > DYN_KEEP_ELIGIBLE) {
+-      uint64_t drop = en - DYN_KEEP_ELIGIBLE, freed = 0, freed_n = 0;
++    const uint64_t keep_eligible =
++        keep_cap && keep_cap < DYN_KEEP_ELIGIBLE ? keep_cap : DYN_KEEP_ELIGIBLE;   /* dyn-keep-mb */
++    if (en > keep_eligible) {
++      uint64_t drop = en - keep_eligible, freed = 0, freed_n = 0;
+       while (drop && !fifo.empty()) {
+         const QueueEntry &f = fifo.front();
+         if (f.will_free_at > coherent_seq_id) break;   /* never touch fenced */

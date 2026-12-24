@@ -35,6 +35,8 @@
 #include <mach/mach_vm.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>  /* ml-erE008: getenv in wine_log_write */
+#include <string.h>  /* ml-erE008: strcmp, memcpy */
 #include <sys/time.h>
 #include <time.h>
 /* From signal_arm64_ios.c — written by __wine_syscall_dispatcher at entry */
@@ -63,14 +65,27 @@ static void wine_log_write(const char *fmt, ...)
     va_list args;
     va_start(args, fmt);
     char buf[1024];
-    vsnprintf(buf, sizeof(buf), fmt, args);
+    const char *msg = buf;
+    /* ml-erE008: a line passed as "%s" (the samplers build [thread-sample] up to 2200 bytes with the bnet-wowstack
+     * candidates at the END, [xp-api] up to 3000, [wprof] up to 1600) is written whole, not cut at 1023 bytes; no
+     * copy, so no bigger stack buffer. Any other line that does not fit ends in "...(cut)".
+     * env.MADEIRA_LOG_LONG_LINES = 0: every line cut silently at 1023 bytes, as before. Read once. */
+    static int long_lines = -1;
+    if (long_lines < 0) { const char *e = getenv("MADEIRA_LOG_LONG_LINES"); long_lines = !(e && !strcmp(e, "0")); }
+    if (long_lines && fmt[0] == '%' && fmt[1] == 's' && !fmt[2])
+    {
+        msg = va_arg(args, const char *);
+        if (!msg) msg = "(null)";
+    }
+    else if (vsnprintf(buf, sizeof(buf), fmt, args) >= (int)sizeof(buf) && long_lines)
+        memcpy(buf + sizeof(buf) - sizeof("...(cut)"), "...(cut)", sizeof("...(cut)"));
     va_end(args);
     /* Direct stderr (which is dup2'd to log file) instead of os_log to avoid
      * potential ObjC dispatch from inside FEX/x18-zero contexts. */
-    dprintf(STDERR_FILENO, "%s\n", buf);
+    dprintf(STDERR_FILENO, "%s\n", msg);
     /* Forward to UI log callback */
     extern void wine_ui_log(const char *message);
-    wine_ui_log(buf);
+    wine_ui_log(msg);
     /* Also write to file if set */
     pthread_mutex_lock(&g_wine_log_mutex);
     if (g_wine_log_file) {
@@ -79,7 +94,7 @@ static void wine_log_write(const char *fmt, ...)
         struct tm tm;
         localtime_r(&tv.tv_sec, &tm);
         fprintf(g_wine_log_file, "[%02d:%02d:%02d.%03d] %s\n",
-                tm.tm_hour, tm.tm_min, tm.tm_sec, (int)(tv.tv_usec/1000), buf);
+                tm.tm_hour, tm.tm_min, tm.tm_sec, (int)(tv.tv_usec/1000), msg);
         fflush(g_wine_log_file);
     }
     pthread_mutex_unlock(&g_wine_log_mutex);
@@ -187,6 +202,7 @@ static struct ios_proc_socket
     void *peb;      /* NULL = free slot */
     int fd;         /* this pseudo-process's master socket to wineserver */
     BOOL exiting;   /* per-process process_exiting flag */
+    LONG nb_threads; /* ml-erE039: this pseudo-process's thread count (thread_ios.c) */
 } ios_proc_sockets[IOS_MAX_PROC_SOCKETS];
 static int ios_proc_socket_count = 0;
 /* madeira-bcd: PEBs of exited child pseudo-processes (ios_peb_is_dead). */
@@ -230,6 +246,24 @@ BOOL *ios_process_exiting_ptr(void)
 {
     int i = ios_proc_socket_index();
     return (i >= 0) ? &ios_proc_sockets[i].exiting : &ios_initial_process_exiting;
+}
+
+/* ml-erE039: the thread count of the CURRENT thread's pseudo-process, for thread_ios.c.
+ * A registered child: its slot's count. The session (or no TEB/session PEB yet): NULL,
+ * the caller keeps its own static. A thread of a child that already exited (no slot,
+ * not the session): a count that never reaches 0, so it ends only itself. */
+LONG *ios_nb_threads_ptr(void)
+{
+    extern void *ios_session_peb_get( void );
+    static LONG orphan_threads = 0x40000000;
+    int i = ios_proc_socket_index();
+    void *cur, *session;
+
+    if (i >= 0) return &ios_proc_sockets[i].nb_threads;
+    cur = ios_jit_current_peb();
+    session = ios_session_peb_get();
+    if (!cur || !session || cur == session) return NULL;
+    return &orphan_threads;
 }
 
 /* ─── ml586 fd-ownership trace ────────────────────────────────────────────
@@ -335,18 +369,32 @@ static void ios_fdt_autopsy( const char *what, int fd, int ret, int err )
                    e ? e->gen : 0, e ? ios_fdt_names[e->prev_kind] : "oob");
 }
 
+/* A slot is free while its PEB is NULL (an exited child clears it). The table used to hand out a new index for every child and
+ * never take one back, so the 65th child a launch ever started (a launcher that spawns a helper a minute) had no master socket,
+ * however few were alive. Now the first free slot is taken: ios_proc_socket_count is the high-water mark the lock-free readers
+ * scan up to. A slot is claimed with IOS_PROC_SLOT_CLAIMED, which is never a PEB, so two registrations cannot take one slot and a
+ * reader never sees a slot whose fd is not yet written. An exiting child closes its fd before it clears its PEB, so a reused
+ * slot's fd is never one the old owner still reads. */
+#define IOS_PROC_SLOT_CLAIMED ((void *)1)
+
 static void ios_register_proc_socket(void *peb_id, int fd)
 {
-    int idx = __sync_fetch_and_add(&ios_proc_socket_count, 1);
+    int idx, n;
+    for (idx = 0; idx < IOS_MAX_PROC_SOCKETS; idx++)
+        if (ios_proc_sockets[idx].peb == NULL &&
+            __sync_bool_compare_and_swap( &ios_proc_sockets[idx].peb, NULL, IOS_PROC_SLOT_CLAIMED )) break;
     if (idx >= IOS_MAX_PROC_SOCKETS)
     {
-        wine_log_write("[Wine child] proc-socket table FULL (%d)!", idx);
+        wine_log_write("[Wine child] proc-socket table FULL: %d live child processes!", IOS_MAX_PROC_SOCKETS);
         return;
     }
     ios_fdt_reg( fd, FDT_MASTER, peb_id );
     ios_proc_sockets[idx].fd = fd;
     ios_proc_sockets[idx].exiting = FALSE;
+    ios_proc_sockets[idx].nb_threads = 1;   /* ml-erE039: the boot thread */
     { int d; for (d = 0; d < IOS_DEAD_PEB_MAX; d++) if (ios_dead_pebs[d] == peb_id) ios_dead_pebs[d] = NULL; }
+    while ((n = ios_proc_socket_count) < idx + 1)
+        if (__sync_bool_compare_and_swap( &ios_proc_socket_count, n, idx + 1 )) break;
     __sync_synchronize();
     ios_proc_sockets[idx].peb = peb_id;
 }
@@ -390,9 +438,23 @@ int ios_peb_is_live_child( const void *peb )
  * Not done here: ios_retire_own_fixed_base_image (it needs the owning thread's server connection); the caller does not use this
  * path for a process that owns the fixed-base image. The process's other threads are left as an ordinary exit leaves them: the
  * ones that wake into reclaimed memory are ended one by one by the [zombie] rule in signal_arm64_ios.c. */
+/* ml-er3: an exited child's slots in the loader's per-process tables (process
+ * identity, default keyed event), released where its fd cache is released.
+ * Not done with MADEIRA_SLOT_REUSE=0. */
+static void ios_exit_release_slots( void *peb )
+{
+    extern int ios_slot_reuse_on(void);
+    extern void ios_proc_ident_release_exit( void *peb_id );
+    extern void ios_default_keyed_event_release( void *peb );
+    if (!peb || !ios_slot_reuse_on()) return;
+    ios_proc_ident_release_exit( peb );
+    ios_default_keyed_event_release( peb );
+}
+
 struct ios_storm_end { void *peb; int status; };
 static struct ios_storm_end ios_storm_end_args[8];   /* no malloc on the Mach exception thread; a few at a time at most */
 static unsigned ios_storm_end_next;
+static void ios_xp_pe_forget( void *peb );   /* ml-erE007, below */
 
 static void *ios_storm_end_thread( void *arg )
 {
@@ -426,12 +488,14 @@ static void *ios_storm_end_thread( void *arg )
     }
     wine_log_write( "[redeliv] ending only the Windows process %s (peb=%p, master socket %d): the app and the other processes keep running "
                     "rev=storm-end", name, a.peb, fd );
+    ios_xp_pe_forget( a.peb );   /* ml-erE007 */
     ios_fdt_note_close( fd, "exit-master-storm", a.peb );
     close( fd );
     ios_child_slot_exited( a.peb );
     ios_child_slot_note_exit( a.peb, a.status );
     ios_dead_pebs[__sync_fetch_and_add( &ios_dead_peb_next, 1 ) % IOS_DEAD_PEB_MAX] = a.peb;
     ios_fd_cache_release( a.peb );
+    ios_exit_release_slots( a.peb );   /* ml-er3 */
     ios_subfloor_release_owner( a.peb );
     ios_jit_reclaim_process( a.peb );
     ios_wow_window_release( a.peb );
@@ -590,6 +654,14 @@ static inline void ios_section_set_state( uintptr_t state )
     if (ios_section_key_ready) pthread_setspecific( ios_section_key, (void *)state );
 }
 
+/* wine-overlapped-system-apc: ported from BCD 0.1.1023 build/ntdll-unix/server_ios.c, Copyright 2026 thebcd69 (BCD), GPL-3.0-only,
+ * see LICENSE-BCD.md; modified for Madeira 2026-12-21. Completion checkpoints (ntdll/unix/sync.c, ios_yield_system_apcs) must not
+ * re-enter Wine while a section is held or the thread's exit is underway. */
+int ios_alert_exit_safe(void)
+{
+    return ios_section_key_ready && !(ios_section_state() & (IOS_SECTION_DEPTH | IOS_SECTION_ABORT | IOS_SECTION_EXITING));
+}
+
 /* A dead pipe on the current thread. TRUE: fail the request, the thread exits when
  * it leaves its sections. FALSE: exit now (not in a section, or switched off). */
 static BOOL ios_defer_section_abort(void)
@@ -624,10 +696,8 @@ static BOOL ios_defer_section_abort(void)
  *
  * Send a request to the server.
  */
-static unsigned int send_request( const struct __server_request_info *req )
+static unsigned int send_request( int request_fd, const struct __server_request_info *req )
 {
-    int request_fd = ntdll_get_thread_data()->request_fd;
-
     if (!req->u.req.request_header.request_size)
     {
         data_size_t to_write = sizeof(req->u.req);
@@ -703,7 +773,7 @@ static BOOL read_reply_data( void *buffer, size_t size )
 
     for (;;)
     {
-        if ((ret = read( ntdll_get_thread_data()->reply_fd, buffer, size )) > 0)
+        if ((ret = read( get_thread_data()->reply_fd, buffer, size )) > 0)
         {
             if (!(size -= ret)) return TRUE;
             buffer = (char *)buffer + ret;
@@ -714,7 +784,7 @@ static BOOL read_reply_data( void *buffer, size_t size )
         if (errno == EPIPE) break;
 #ifdef WINE_IOS
         {
-            int bad_fd = ntdll_get_thread_data()->reply_fd;
+            int bad_fd = get_thread_data()->reply_fd;
             void *teb = NtCurrentTeb();
             uint64_t x18_val;
             __asm__ volatile("mov %0, x18" : "=r"(x18_val));
@@ -726,7 +796,7 @@ static BOOL read_reply_data( void *buffer, size_t size )
     }
 #ifdef WINE_IOS
     /* EOF flavor: the server-side write end of our reply pipe vanished */
-    ios_fdt_autopsy( "reply-read-eof", ntdll_get_thread_data()->reply_fd, ret, errno );
+    ios_fdt_autopsy( "reply-read-eof", get_thread_data()->reply_fd, ret, errno );
     if (ios_defer_section_abort()) return FALSE;
 #endif
     /* the server closed the connection; time to die... */
@@ -752,6 +822,7 @@ static BOOL read_reply_data( void *buffer, size_t size )
  * that is only partly writable), the drain waits for bytes that never come; the alias case never takes this path. */
 extern void *ios_jit_rx_base_global, *ios_jit_rw_base_global;
 extern size_t ios_jit_pool_size_global;
+extern int ios_jit_rx_in_pool( uintptr_t a );   /* pool-pair-below: in the span and not in a hole */
 extern uintptr_t ios_jit_anon_alias_lookup( uintptr_t addr );
 extern void ios_jit_anon_alias_note_write( unsigned long long addr );
 
@@ -782,7 +853,7 @@ static uintptr_t ios_reply_rw_alias( uintptr_t addr )
     uintptr_t rx = (uintptr_t)ios_jit_rx_base_global, rw = (uintptr_t)ios_jit_rw_base_global;
     size_t size = ios_jit_pool_size_global;
 
-    if (rx && rw && size && addr >= rx && addr - rx < size)
+    if (rx && rw && size && ios_jit_rx_in_pool( addr ))
     {
         uintptr_t page = addr & ~(uintptr_t)(IOS_REPLY_PAGE - 1);
         if (ios_reply_own_writable() && ios_reply_host_writable( page, IOS_REPLY_PAGE )) return 0;   /* ml2230 */
@@ -859,7 +930,7 @@ static BOOL ios_read_reply_guest( void *buffer, size_t size, int req, BOOL *faul
     }
     while (size)
     {
-        if ((ret = read( ntdll_get_thread_data()->reply_fd, (void *)dst, size )) > 0)
+        if ((ret = read( get_thread_data()->reply_fd, (void *)dst, size )) > 0)
         {
             dst += ret;
             size -= ret;
@@ -1015,6 +1086,116 @@ static int ios_ts_sym(uint64_t a, char *out, size_t cap)
     return 1;
 }
 
+/* madeira bnet-wowstack: WHERE A 32-BIT THREAD WAITS.
+ *
+ * Battle.net is a WoW64 (32-bit) CEF program. Its logo and page freezes
+ * (BattleNet Test 9/10 logs, iPad, 2026-11-15) leave CrBrowserMain and the
+ * renderer threads parked in system calls, where the sampler printed
+ * "NATIVE (no FEX state) sp-cand=[ ]": the native stack holds no 64-bit module
+ * addresses and the module map is the 64-bit PEB's only. This adds, for such
+ * a thread, the 32-bit view:
+ *   - the 32-bit TEB at teb + WowTebOffset (teb+0x180c, host), and the
+ *     window base B = teb32 - teb32->Tib.Self (32-bit pointers are guest
+ *     values, host = B + guest);
+ *   - the 32-bit module list from PEB32 (teb32+0x30) -> Ldr (+0x0c) ->
+ *     InLoadOrderModuleList (+0x0c), LDR_DATA_TABLE_ENTRY32 DllBase +0x18,
+ *     SizeOfImage +0x20, BaseDllName +0x2c (Length) / +0x30 (Buffer);
+ *   - Eip/Esp/Ebp from the WoW64 CPU area (TlsSlots[WOW64_TLS_CPURESERVED],
+ *     teb+0x1488; WOW64_CPURESERVED is 4 bytes, the I386_CONTEXT follows at
+ *     +4: Ebp +0xb4, Eip +0xb8, Esp +0xc4). The FEX WOW64 module flushes the
+ *     JIT state into that area before every syscall exit
+ *     (tests/host/check-wow-cpu-area.py), so it is current while the thread
+ *     waits. When Esp is outside [StackLimit, StackBase) the scan starts at
+ *     StackLimit instead and the line says esp=stale;
+ *   - up to 16 return-address candidates from the 32-bit stack (8 KB from
+ *     Esp), as module+offset. Candidates, not a walk: a value that points
+ *     into a module's code is printed whether or not it is a live frame.
+ * Log only. Every read is ios_ts_read (vm_read_overwrite: fails instead of
+ * faulting), bounded buffers, capped loops, on the sampler thread after the
+ * target thread was resumed. MADEIRA_WOW_STACK=0 turns it off. */
+struct ios_ts_map32 { uint64_t peb32; uint64_t wbase; int n; struct ios_ts_mod m[160]; };
+static struct ios_ts_map32 ios_ts_maps32[12];
+static int ios_ts_nmaps32;
+static int ios_ts_wow_off = -1;
+
+static struct ios_ts_map32 *ios_ts_map32_for(uint64_t wbase, uint32_t peb32g)
+{
+    uint64_t peb32 = wbase + peb32g, head, cur; uint32_t ldr = 0, g = 0; int i, guard = 0; struct ios_ts_map32 *mp;
+    if (!peb32g) return NULL;
+    for (i = 0; i < ios_ts_nmaps32; i++) if (ios_ts_maps32[i].peb32 == peb32) return &ios_ts_maps32[i];
+    if (ios_ts_nmaps32 >= 12 || !ios_ts_read(peb32 + 0x0c, &ldr, 4) || !ldr) return NULL;
+    mp = &ios_ts_maps32[ios_ts_nmaps32]; memset(mp, 0, sizeof(*mp)); mp->peb32 = peb32; mp->wbase = wbase;
+    head = wbase + ldr + 0x0c;
+    if (!ios_ts_read(head, &g, 4) || !g) return NULL;
+    cur = wbase + g;
+    while (cur != head && guard++ < 200 && mp->n < 160) {
+        uint32_t base = 0, size = 0, buf = 0, next = 0; uint16_t len = 0, w[40]; int k;
+        if (!ios_ts_read(cur + 0x18, &base, 4) || !ios_ts_read(cur + 0x20, &size, 4) ||
+            !ios_ts_read(cur + 0x2c, &len, 2) || !ios_ts_read(cur + 0x30, &buf, 4)) break;
+        if (base && size) {
+            struct ios_ts_mod *m = &mp->m[mp->n++];
+            m->base = base; m->size = size;       /* guest values */
+            len /= 2; if (len > 39) len = 39;
+            if (len && buf && ios_ts_read(wbase + buf, w, len * 2)) { for (k = 0; k < len; k++) m->name[k] = w[k] < 128 ? (char)w[k] : '?'; m->name[len] = 0; }
+            else strcpy(m->name, "?");
+        }
+        if (!ios_ts_read(cur, &next, 4) || !next) break;
+        cur = wbase + next;
+    }
+    ios_ts_nmaps32++;
+    wine_log_write("[wow-stack-cand] modmap32 peb32=0x%x base=0x%llx modules=%d first=%s@0x%llx", peb32g, (unsigned long long)wbase, mp->n,
+                   mp->n ? mp->m[0].name : "-", (unsigned long long)(mp->n ? mp->m[0].base : 0));
+    return mp;
+}
+
+static const char *ios_ts_mod32_for(struct ios_ts_map32 *mp, uint64_t va, uint64_t *rva)
+{
+    int i;
+    if (!mp) return NULL;
+    for (i = 0; i < mp->n; i++)
+        if (va >= mp->m[i].base && va < mp->m[i].base + mp->m[i].size) { *rva = va - mp->m[i].base; return mp->m[i].name; }
+    return NULL;
+}
+
+/* Appends " WOW ... ]" to out; returns the characters added (0 when the
+ * thread is not a 32-bit one or the feature is off). */
+static int ios_ts_wow_stack(uint64_t teb, char *out, size_t cap)
+{
+    static uint32_t stk[2048];               /* 8 KB; the sampler is one thread */
+    int32_t off = 0; uint32_t self32 = 0, sbase = 0, slimit = 0, peb32g = 0, esp = 0, eip = 0, ebp = 0, start;
+    uint64_t teb32, wbase, cpu = 0, rva; uint16_t mach = 0; struct ios_ts_map32 *mp;
+    const char *mn, *esp_note = ""; unsigned i, shown, words; int n = 0;
+    if (ios_ts_wow_off < 0) { const char *e = getenv("MADEIRA_WOW_STACK"); ios_ts_wow_off = e && e[0] == '0'; }
+    if (ios_ts_wow_off || !teb || cap < 200) return 0;
+    if (!ios_ts_read(teb + 0x180c, &off, 4) || off <= 0 || off > 0x4000000) return 0;
+    teb32 = teb + (uint32_t)off;
+    if (!ios_ts_read(teb32 + 0x18, &self32, 4) || !self32 || !ios_ts_read(teb32 + 0x04, &sbase, 4) ||
+        !ios_ts_read(teb32 + 0x08, &slimit, 4) || !ios_ts_read(teb32 + 0x30, &peb32g, 4)) return 0;
+    if (teb32 < self32) return 0;
+    wbase = teb32 - self32;
+    if (wbase & 0xffff) return 0;
+    if (ios_ts_read(teb + 0x1488, &cpu, 8) && cpu > 0x10000 && ios_ts_read(cpu + 2, &mach, 2) && mach == 0x14c) {
+        ios_ts_read(cpu + 4 + 0xc4, &esp, 4); ios_ts_read(cpu + 4 + 0xb8, &eip, 4); ios_ts_read(cpu + 4 + 0xb4, &ebp, 4);
+    }
+    mp = ios_ts_map32_for(wbase, peb32g);
+    n += snprintf(out + n, cap - n, " WOW eip=");
+    if ((mn = ios_ts_mod32_for(mp, eip, &rva))) n += snprintf(out + n, cap - n, "%s+0x%llx", mn, (unsigned long long)rva);
+    else n += snprintf(out + n, cap - n, "0x%x", eip);
+    if (esp >= slimit && esp < sbase && !(esp & 3)) start = esp;
+    else { start = slimit; esp_note = " esp=stale"; }
+    n += snprintf(out + n, cap - n, " esp=0x%x ebp=0x%x stk=[0x%x,0x%x)%s wstack-cand=[", esp, ebp, slimit, sbase, esp_note);
+    words = sbase > start ? (sbase - start) / 4 : 0;
+    if (words > 2048) words = 2048;
+    while (words && !ios_ts_read(wbase + start, stk, words * 4)) words /= 2;   /* a short tail can still be read */
+    for (i = 0, shown = 0; i < words && shown < 16 && n < (int)cap - 60; i++) {
+        mn = ios_ts_mod32_for(mp, stk[i], &rva);
+        if (!mn || rva < 0x1000) continue;
+        n += snprintf(out + n, cap - n, " %s+0x%llx", mn, (unsigned long long)rva); shown++;
+    }
+    n += snprintf(out + n, cap - n, " ]");
+    return n;
+}
+
 static void ios_thread_sampler_pass(int burst)
 {
     extern uint64_t ios_native_rip_from_hostpc( uint64_t, uint64_t, const char ** );
@@ -1022,7 +1203,10 @@ static void ios_thread_sampler_pass(int burst)
     thread_act_array_t tlist; mach_msg_type_number_t tcount; unsigned k, printed = 0;
     if (task_threads(mach_task_self(), &tlist, &tcount) != KERN_SUCCESS) return;
     ios_ts_nmaps = 0;                                   /* fresh maps every pass */
-    for (k = 0; k < tcount && printed < 64; k++) {
+    ios_ts_nmaps32 = 0;                                 /* bnet-wowstack: 32-bit maps too */
+    static unsigned ts_max;                             /* bnet-wowstack-cap: 64 hid every Battle.net child process */
+    if (!ts_max) { const char *e = getenv("MADEIRA_TS_MAX_THREADS"); ts_max = e && atoi(e) > 0 ? (unsigned)atoi(e) : 256; }
+    for (k = 0; k < tcount && printed < ts_max; k++) {
         thread_basic_info_data_t bi; mach_msg_type_number_t bic = THREAD_BASIC_INFO_COUNT;
         arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
         char tname[40] = ""; pthread_t pt; int running, is_game;
@@ -1049,7 +1233,7 @@ static void ios_thread_sampler_pass(int burst)
         thread_resume(tlist[k]);
         if (have_bb) rip = ios_native_rip_from_hostpc(bb, pc, &why);
         {
-            char line[1400], s1[120], s2[120]; int n; unsigned i, shown; uint64_t rva; const char *mn;
+            char line[2200], s1[120], s2[120]; int n; unsigned i, shown; uint64_t rva; const char *mn;
             struct ios_ts_map *mp = ios_ts_map_for_teb(x18);
             ios_ts_sym(pc, s1, sizeof(s1)); ios_ts_sym(lr, s2, sizeof(s2));
             n = snprintf(line, sizeof(line), "[thread-sample] ml876 b%d \"%s\" teb=0x%llx cpu=%d%% %s pc=%s lr=%s sp=0x%llx",
@@ -1057,6 +1241,13 @@ static void ios_thread_sampler_pass(int burst)
                          s1, s2, (unsigned long long)sp);
             if (rip) {
                 mn = ios_ts_mod_for(mp, rip, &rva);
+                if (!mn && rip < 0x100000000ULL) {      /* bnet-wowstack: 32-bit guest code */
+                    int32_t wo = 0; uint32_t self32 = 0, peb32g = 0; uint64_t t32;
+                    if (ios_ts_wow_off <= 0 && x18 && ios_ts_read(x18 + 0x180c, &wo, 4) && wo > 0 && wo <= 0x4000000 &&
+                        ios_ts_read((t32 = x18 + (uint32_t)wo) + 0x18, &self32, 4) && self32 && t32 >= self32 &&
+                        !((t32 - self32) & 0xffff) && ios_ts_read(t32 + 0x30, &peb32g, 4))
+                        mn = ios_ts_mod32_for(ios_ts_map32_for(t32 - self32, peb32g), rip, &rva);
+                }
                 n += snprintf(line + n, sizeof(line) - n, " GUEST rip=0x%llx", (unsigned long long)rip);
                 if (mn) n += snprintf(line + n, sizeof(line) - n, "(%s+0x%llx)", mn, (unsigned long long)rva);
                 n += snprintf(line + n, sizeof(line) - n, " callret=[");
@@ -1073,6 +1264,24 @@ static void ios_thread_sampler_pass(int burst)
                     n += snprintf(line + n, sizeof(line) - n, " %s+0x%llx", mn, (unsigned long long)rva); shown++;
                 }
                 n += snprintf(line + n, sizeof(line) - n, " ]");
+                /* hang-dump: the guest code a running thread is on, once per burst (first pass), so a
+                 * thread spinning in a loop shows its instructions beside its module+offset, the part
+                 * of a hang report a stack walk can't give. Idea from Mullion f66d42ca "threadrip"
+                 * (dttdrv/mullion via MetalSharp-Wine 5cd4242f7, LGPL-2.1+); code written here.
+                 * Off: env MADEIRA_TS_CODE_BYTES = 0. */
+                {
+                    static int code_bytes = -1;
+                    unsigned char cb[24];
+                    if (code_bytes < 0) { const char *e = getenv( "MADEIRA_TS_CODE_BYTES" ); code_bytes = !(e && e[0] == '0'); }
+                    /* 183 review fix: not for a 32-bit guest pc (rip < 4 GB): a WoW64 guest address is host = window base + guest,
+                     * so reading at rip would log unrelated host bytes as the game's code. */
+                    if (code_bytes && burst == 0 && running && rip >= 0x100000000ULL && n < (int)sizeof(line) - 90 &&
+                        ios_ts_read( rip, cb, sizeof(cb) ))
+                    {
+                        n += snprintf(line + n, sizeof(line) - n, " code=");
+                        for (i = 0; i < sizeof(cb); i++) n += snprintf(line + n, sizeof(line) - n, "%02x", cb[i]);
+                    }
+                }
             } else {
                 n += snprintf(line + n, sizeof(line) - n, " NATIVE (%s%s) sp-cand=[", have_bb ? "unresolved: " : "no FEX state", have_bb ? why : "");
                 for (i = 0, shown = 0; have_nstk && i < 64 && shown < 12 && n < (int)sizeof(line) - 80; i++) {
@@ -1081,13 +1290,339 @@ static void ios_thread_sampler_pass(int burst)
                     n += snprintf(line + n, sizeof(line) - n, " %s+0x%llx", mn, (unsigned long long)rva); shown++;
                 }
                 n += snprintf(line + n, sizeof(line) - n, " ]");
+                n += ios_ts_wow_stack(x18, line + n, sizeof(line) - n);   /* bnet-wowstack */
             }
             wine_log_write("%s", line);
             printed++;
+            /* iOS-Madeira bo3-ring-sample (Nov 21 2026): Black Ops III's main thread spends 12+ minutes
+             * at 100% CPU inside its anti-tamper code with no crash, so the fatal-only [block-ring] dump
+             * never fires. env.MADEIRA_BLOCK_RING_SAMPLE = <seconds> (default unset = off; needs
+             * env.MADEIRA_BLOCK_RING = 1) dumps the last 1536 block entries of a RUNNING thread with a
+             * guest RIP, once that many seconds have passed since the first such sample (first burst ~20 s),
+             * at most twice per process, so the loop it is in can be read. Log-only: it reads the ring
+             * with checked reads and changes nothing. */
+            if (running && rip && x18 && bi.cpu_usage / 10 >= 90) {   /* the busy thread (BO3: its spinning main thread) */
+                static int rs_secs = -2, rs_done;
+                static time_t rs_t0;
+                if (rs_secs == -2) {
+                    const char *e = getenv("MADEIRA_BLOCK_RING_SAMPLE");
+                    rs_secs = (e && *e >= '0' && *e <= '9') ? atoi(e) : -1;
+                    rs_t0 = time(NULL);
+                }
+                if (rs_secs >= 0 && rs_done < 2 && time(NULL) - rs_t0 >= (time_t)rs_secs * (rs_done + 1)) {   /* dump 2 at 2N */
+                    extern void ios_block_ring_dump( uintptr_t teb, unsigned max_entries, const char *why );
+                    rs_done++;
+                    wine_log_write("[ring-sample] dump %d of 2: teb=0x%llx guest rip=0x%llx (MADEIRA_BLOCK_RING_SAMPLE=%d)",
+                                   rs_done, (unsigned long long)x18, (unsigned long long)rip, rs_secs);
+                    ios_block_ring_dump((uintptr_t)x18, 1536, "sample");
+                }
+            }
         }
     }
     for (k = 0; k < tcount; k++) mach_port_deallocate(mach_task_self(), tlist[k]);
     vm_deallocate(mach_task_self(), (vm_address_t)tlist, tcount * sizeof(*tlist));
+}
+
+/* iOS-Madeira bo3-ring-follow (Nov 23 2026), LOG ONLY.
+ * Black Ops III's check thread reads blackops3.exe (106 MB, one NtReadFile), runs ~10-15 s on one
+ * core with no syscalls, then quits itself. The ring at the quit holds only the quit routine, so
+ * the compare itself is lost. When MADEIRA_RING_FOLLOW = <count> (unset/0 = off; needs
+ * MADEIRA_BLOCK_RING = 1), the FIRST thread to finish a single read of at least
+ * MADEIRA_RING_FOLLOW_MB (default 32) MB from a file ending in ".exe" is followed by a helper
+ * pthread: every MADEIRA_RING_FOLLOW_MS (default 500) ms it suspends that thread, copies its block
+ * ring (MADEIRA_RING_FOLLOW_N entries, default 1024), guest rip, guest rsp and 1 KB of stack,
+ * resumes it at once (the copy takes microseconds, the formatting is done after resume), then logs
+ * them as [ring-follow] lines. Stops after <count> snapshots or when the thread is gone.
+ * Checked reads throughout; it writes nothing in the game. */
+static struct {
+    volatile int armed;            /* 0 = not yet, 1 = following (only one thread per process) */
+    mach_port_t port;              /* the followed thread (send right we own) */
+    uint64_t teb;
+    struct timespec t0;
+    int count, every_ms; unsigned n;
+} ios_rf;
+
+static void ios_rf_log_hex( const char *tag, uint64_t base, const unsigned char *b, unsigned len )
+{
+    unsigned o, i; char hx[32 * 2 + 1];
+    for (o = 0; o < len; o += 32)
+    {
+        for (i = 0; i < 32 && o + i < len; i++) snprintf( hx + i * 2, 3, "%02x", b[o + i] );
+        hx[i * 2] = 0;
+        dprintf( 2, "[ring-follow] %s %llx: %s\n", tag, (unsigned long long)(base + o), hx );
+    }
+}
+
+/* ring-follow-3: log what guest registers and stack qwords point to (needles, strings), once per
+ * address while its first 96 bytes do not change. Checked reads, after the thread is resumed. */
+static void ios_rf_deref( int k, const char *tag, uint64_t v )
+{
+    static struct { uint64_t a, h; } seen[512];
+    static unsigned nseen;
+    unsigned char b[96]; unsigned i; uint64_t h = 1469598103934665603ULL;
+    if (v < 0x10000 || v >= 0x800000000000ULL) return;
+    if (!ios_ts_read( v, b, sizeof(b) )) return;
+    for (i = 0; i < sizeof(b); i++) h = (h ^ b[i]) * 1099511628211ULL;
+    for (i = 0; i < nseen; i++) if (seen[i].a == v) { if (seen[i].h == h) return; seen[i].h = h; goto emit; }
+    if (nseen < 512) { seen[nseen].a = v; seen[nseen].h = h; nseen++; }
+emit:
+    dprintf( 2, "[ring-follow] #%d deref %s=%llx\n", k, tag, (unsigned long long)v );
+    ios_rf_log_hex( "deref", v, b, sizeof(b) );
+}
+
+/* ring-follow-4: bigger dumps of the tables the check reads. Once per address (first call wins). Checked reads. */
+static int ios_rf_big( int k, const char *tag, uint64_t v, unsigned len )   /* 1 = dumped now (ring-follow-4-2) */
+{
+    static uint64_t done[64];
+    static unsigned ndone;
+    unsigned char b[1024]; unsigned i;
+    if (len > sizeof(b) || v < 0x10000 || v >= 0x800000000000ULL) return 0;
+    for (i = 0; i < ndone; i++) if (done[i] == v) return 0;
+    if (ndone >= 64) return 0;
+    if (!ios_ts_read( v, b, len )) return 0;
+    done[ndone++] = v;
+    dprintf( 2, "[ring-follow] #%d big %s=%llx len=%u\n", k, tag, (unsigned long long)v, len );
+    ios_rf_log_hex( "big", v, b, len );
+    return 1;
+}
+
+/* search-stop (ring-follow-5): between snapshots, poll the followed thread's registers every
+ * MADEIRA_RING_FOLLOW_STOP_US (default 1000, min 200) us. While it is inside one of the file
+ * searches (r10 == r14 + r15 - r11, the end bound seen in ring-follow-2..4) remember the search
+ * (r11 = length, r9 low byte = first byte) and the furthest r8. When it leaves that search, log
+ * how far r8 got: a stop well before the end means a match (the search found its bytes), a stop
+ * at the end means not found. Only thread_suspend / thread_get_state / thread_resume between
+ * suspend and resume; logging after resume. Off: MADEIRA_RING_FOLLOW_STOP_OFF = 1. */
+static struct { int on; uint64_t len, first, base, size, end, r8max, r8min; unsigned polls, out; double t0; } ios_rf_ss;
+
+static double ios_rf_now( void )
+{
+    struct timespec t; clock_gettime( CLOCK_MONOTONIC, &t );
+    return (double)(t.tv_sec - ios_rf.t0.tv_sec) + (double)(t.tv_nsec - ios_rf.t0.tv_nsec) / 1e9;
+}
+
+static void ios_rf_ss_close( const char *why )
+{
+    if (!ios_rf_ss.on) return;
+    dprintf( 2, "[search-stop] end len=0x%llx first=0x%02llx base=%llx size=0x%llx furthest-r8-off=0x%llx first-seen-r8-off=0x%llx end-off=0x%llx left=0x%llx polls=%u t=+%.3f..+%.3fs (%s)%s\n",
+             (unsigned long long)ios_rf_ss.len, (unsigned long long)ios_rf_ss.first, (unsigned long long)ios_rf_ss.base,
+             (unsigned long long)ios_rf_ss.size, (unsigned long long)(ios_rf_ss.r8max - ios_rf_ss.base),
+             (unsigned long long)(ios_rf_ss.r8min - ios_rf_ss.base), (unsigned long long)(ios_rf_ss.end - ios_rf_ss.base),
+             (unsigned long long)(ios_rf_ss.end - ios_rf_ss.r8max), ios_rf_ss.polls, ios_rf_ss.t0, ios_rf_now(), why,
+             ios_rf_ss.end - ios_rf_ss.r8max < 0x200000 ? " = reached the end (likely NOT found)" : " = stopped early (likely FOUND, or the sample missed the end)" );
+    ios_rf_ss.on = 0;
+}
+
+static void ios_rf_wait( int ms )
+{
+    static int us = -1, off = -1;
+    double until;
+    if (off < 0) { const char *o = getenv( "MADEIRA_RING_FOLLOW_STOP_OFF" ), *u = getenv( "MADEIRA_RING_FOLLOW_STOP_US" );
+                   off = o && *o == '1'; us = u && atoi( u ) >= 200 ? atoi( u ) : 1000; if (us > 100000) us = 100000;
+                   dprintf( 2, "[search-stop] rev=search-stop-1 %s, poll every %d us\n", off ? "OFF (MADEIRA_RING_FOLLOW_STOP_OFF=1)" : "on", us ); }
+    if (off) { usleep( (useconds_t)ms * 1000 ); return; }
+    until = ios_rf_now() + ms / 1000.0;
+    while (ios_rf_now() < until)
+    {
+        arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
+        int got;
+        usleep( (useconds_t)us );
+        if (thread_suspend( ios_rf.port ) != KERN_SUCCESS) { ios_rf_ss_close( "thread gone" ); return; }
+        got = thread_get_state( ios_rf.port, ARM_THREAD_STATE64, (thread_state_t)&st, &cnt ) == KERN_SUCCESS;
+        thread_resume( ios_rf.port );
+        if (!got) continue;
+        {   /* EC map: x2=r8 x3=r9 x4=r10 x5=r11 x21=r14 x22=r15 */
+            uint64_t r8 = st.__x[2], r9 = st.__x[3], r10 = st.__x[4], r11 = st.__x[5], r14 = st.__x[21], r15 = st.__x[22];
+            int in = r11 && r11 < 0x1000 && r15 > 0x100000 && r15 < 0x40000000 && r10 == r14 + r15 - r11 && r8 >= r14 && r8 <= r10;
+            if (in && ios_rf_ss.on && (ios_rf_ss.len != r11 || ios_rf_ss.first != (r9 & 0xff) || ios_rf_ss.base != r14)) ios_rf_ss_close( "next search" );
+            if (in && !ios_rf_ss.on)
+            {
+                ios_rf_ss.on = 1; ios_rf_ss.len = r11; ios_rf_ss.first = r9 & 0xff; ios_rf_ss.base = r14; ios_rf_ss.size = r15;
+                ios_rf_ss.end = r10; ios_rf_ss.r8max = ios_rf_ss.r8min = r8; ios_rf_ss.polls = 0; ios_rf_ss.out = 0; ios_rf_ss.t0 = ios_rf_now();
+                dprintf( 2, "[search-stop] begin len=0x%llx first=0x%02llx base=%llx size=0x%llx first-seen-r8-off=0x%llx t=+%.3fs\n",
+                         (unsigned long long)r11, (unsigned long long)(r9 & 0xff), (unsigned long long)r14, (unsigned long long)r15,
+                         (unsigned long long)(r8 - r14), ios_rf_ss.t0 );
+            }
+            if (in) { ios_rf_ss.polls++; ios_rf_ss.out = 0; if (r8 > ios_rf_ss.r8max) ios_rf_ss.r8max = r8; }
+            else if (ios_rf_ss.on && ++ios_rf_ss.out >= 50) ios_rf_ss_close( "left the search for 50 polls" ); /* short exits (byte match, hash step) do not count */
+        }
+    }
+}
+
+static void *ios_rf_main( void *arg )
+{
+    extern uint64_t ios_native_rip_from_hostpc( uint64_t, uint64_t, const char ** );
+    enum { RING_N = 4096, STK = 1024 };
+    uint64_t *ents = malloc( RING_N * sizeof(uint64_t) );
+    unsigned char *stk = malloc( STK );
+    int k;
+    sigset_t all;
+    (void)arg;
+    sigfillset( &all );                               /* no TEB here: never take a process signal on this thread */
+    pthread_sigmask( SIG_BLOCK, &all, NULL );
+    if (!ents || !stk) { free( ents ); free( stk ); return NULL; }
+    for (k = 1; k <= ios_rf.count; k++)
+    {
+        thread_basic_info_data_t bi; mach_msg_type_number_t bic = THREAD_BASIC_INFO_COUNT;
+        arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
+        uint64_t ring = 0, idx = 0, bb = 0, pc, rsp, rip = 0;
+        int have_ring, have_stk, have_bb, have_m8, have_m10, ri;
+        unsigned char m8[64], m10[64];                /* ring-follow-2: bytes at guest r8 and just below guest r10 */
+        struct timespec now; double secs;
+        const char *why = "";
+        unsigned n, i, start;
+
+        ios_rf_wait( ios_rf.every_ms );                /* search-stop: polls between snapshots */
+        if (thread_info( ios_rf.port, THREAD_BASIC_INFO, (thread_info_t)&bi, &bic ) != KERN_SUCCESS)
+        {
+            dprintf( 2, "[ring-follow] #%d: the followed thread is gone; stopping\n", k );
+            break;
+        }
+        if (thread_suspend( ios_rf.port ) != KERN_SUCCESS) continue;
+        if (thread_get_state( ios_rf.port, ARM_THREAD_STATE64, (thread_state_t)&st, &cnt ) != KERN_SUCCESS)
+        {
+            thread_resume( ios_rf.port );
+            continue;
+        }
+        /* copy only, while suspended: a few reads, microseconds */
+        have_ring = ios_ts_read( ios_rf.teb + 0x1710, &ring, 8 ) && ring
+                    && ios_ts_read( ring, &idx, 8 ) && ios_ts_read( ring + 8, ents, RING_N * sizeof(uint64_t) );
+        rsp = st.__x[23];
+        have_stk = !(rsp & 7) && ios_ts_read( rsp, stk, STK );
+        have_bb = ios_ts_read( st.__x[28], &bb, 8 ) && bb > 0x10000;
+        have_m8 = ios_ts_read( st.__x[2], m8, sizeof(m8) );                       /* EC map: x2 = r8 */
+        have_m10 = st.__x[4] > 64 && ios_ts_read( st.__x[4] - 64, m10, sizeof(m10) ); /* x4 = r10 */
+        pc = arm_thread_state64_get_pc( st );
+        thread_resume( ios_rf.port );
+
+        if (have_bb) rip = ios_native_rip_from_hostpc( bb, pc, &why );
+        clock_gettime( CLOCK_MONOTONIC, &now );
+        secs = (double)(now.tv_sec - ios_rf.t0.tv_sec) + (now.tv_nsec - ios_rf.t0.tv_nsec) / 1e9;
+        dprintf( 2, "[ring-follow] #%d of %d t=+%.3fs after the read: cpu=%d%% %s guest rip=0x%llx rsp=0x%llx%s%s%s\n",
+                 k, ios_rf.count, secs, bi.cpu_usage / 10, bi.run_state == TH_STATE_RUNNING ? "RUN" : "wait",
+                 (unsigned long long)rip, (unsigned long long)rsp, rip ? "" : " (no guest rip: ", rip ? "" : why, rip ? "" : ")" );
+        /* ring-follow-2: host registers. ARM64EC map (FEX EC JIT, guest rsp in x23 as the sampler uses):
+         * x8=rax x0=rcx x1=rdx x27=rbx x29=rbp x25=rsi x26=rdi x2=r8 x3=r9 x4=r10 x5=r11 x19-x22=r12-r15 */
+        if (!rip) dprintf( 2, "[ring-follow] #%d note: not in translated guest code, the guest register names below may not hold\n", k );
+        dprintf( 2, "[ring-follow] #%d regs rax=%llx rcx=%llx rdx=%llx rbx=%llx rbp=%llx rsi=%llx rdi=%llx\n", k,
+                 (unsigned long long)st.__x[8], (unsigned long long)st.__x[0], (unsigned long long)st.__x[1],
+                 (unsigned long long)st.__x[27], (unsigned long long)arm_thread_state64_get_fp( st ), (unsigned long long)st.__x[25],
+                 (unsigned long long)st.__x[26] );
+        dprintf( 2, "[ring-follow] #%d regs r8=%llx r9=%llx r10=%llx r11=%llx r12=%llx r13=%llx r14=%llx r15=%llx\n", k,
+                 (unsigned long long)st.__x[2], (unsigned long long)st.__x[3], (unsigned long long)st.__x[4],
+                 (unsigned long long)st.__x[5], (unsigned long long)st.__x[19], (unsigned long long)st.__x[20],
+                 (unsigned long long)st.__x[21], (unsigned long long)st.__x[22] );
+        dprintf( 2, "[ring-follow] #%d host x6=%llx x7=%llx x9=%llx x10=%llx x11=%llx x12=%llx x13=%llx x14=%llx x15=%llx x16=%llx x17=%llx x24=%llx x28=%llx\n", k,
+                 (unsigned long long)st.__x[6], (unsigned long long)st.__x[7], (unsigned long long)st.__x[9],
+                 (unsigned long long)st.__x[10], (unsigned long long)st.__x[11], (unsigned long long)st.__x[12],
+                 (unsigned long long)st.__x[13], (unsigned long long)st.__x[14], (unsigned long long)st.__x[15],
+                 (unsigned long long)st.__x[16], (unsigned long long)st.__x[17], (unsigned long long)st.__x[24],
+                 (unsigned long long)st.__x[28] );
+        if (have_m8) ios_rf_log_hex( "at-r8", st.__x[2], m8, sizeof(m8) );
+        if (have_m10) ios_rf_log_hex( "below-r10", st.__x[4] - 64, m10, sizeof(m10) );
+        for (ri = 0; ri < 2; ri++)
+        {   /* the regions r8 and r10 point into */
+            mach_vm_address_t a = ri ? st.__x[4] : st.__x[2];
+            const uint64_t want = (uint64_t)a;
+            mach_vm_size_t rs = 0;
+            vm_region_basic_info_data_64_t vi;
+            mach_msg_type_number_t vc = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t ro = MACH_PORT_NULL;
+            if (want > 0x10000 && mach_vm_region( mach_task_self(), &a, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&vi, &vc, &ro ) == KERN_SUCCESS)
+                dprintf( 2, "[ring-follow] #%d %s=%llx region %llx+%llx prot=%d%s\n", k, ri ? "r10" : "r8",
+                         (unsigned long long)want, (unsigned long long)a, (unsigned long long)rs, vi.protection,
+                         a > want ? " (not mapped: next region shown)" : "" );
+        }
+        if (have_stk) ios_rf_log_hex( "stack", rsp, stk, STK );
+        /* ring-follow-3: pointees of the registers and of every stack qword (needle bytes, strings) */
+        if (!getenv( "MADEIRA_RING_FOLLOW_DEREF_OFF" ))
+        {
+            static const int rr[] = { 8, 0, 1, 27, 25, 26, 3, 5, 19, 20, 21, 22 }; /* rax rcx rdx rbx rsi rdi r9 r11 r12-r15 */
+            unsigned q; char nm[16]; uint64_t v; const char *boff = getenv( "MADEIRA_RING_FOLLOW_BIG_OFF" );
+            for (q = 0; q < sizeof(rr)/sizeof(rr[0]); q++) { snprintf( nm, sizeof(nm), "x%d", rr[q] ); ios_rf_deref( k, nm, st.__x[rr[q]] ); }
+            ios_rf_deref( k, "rbp", arm_thread_state64_get_fp( st ) );
+            if (!boff || boff[0] != '1')   /* ring-follow-4-2: only "1" turns it off ("0" left it off in -1) */
+            {   /* ring-follow-4: 1 KB at rsi (the table the 7 searches read), 256 B at stack qwords pointing into the exe image */
+                unsigned nb = 0;
+                ios_rf_big( k, "rsi", st.__x[25], 1024 );
+                if (have_stk) for (q = 0; q + 8 <= STK && nb < 8; q += 8)
+                {
+                    memcpy( &v, stk + q, 8 );
+                    if (v >= 0x140000000ULL && v < 0x160000000ULL) { snprintf( nm, sizeof(nm), "rsp+%x", q ); nb += ios_rf_big( k, nm, v, 256 ); }   /* ring-follow-4-2: count only new dumps */
+                }
+            }
+            if (have_stk) for (q = 0; q + 8 <= STK; q += 8)
+            {
+                memcpy( &v, stk + q, 8 ); snprintf( nm, sizeof(nm), "rsp+%x", q );
+                ios_rf_deref( k, nm, v );
+            }
+        }
+        if (!have_ring) { dprintf( 2, "[ring-follow] #%d: no ring on this thread (MADEIRA_BLOCK_RING unset?)\n", k ); continue; }
+
+        idx &= RING_N - 1;
+        n = RING_N;
+        while (n && !ents[(idx + RING_N - n) & (RING_N - 1)]) n--;
+        if (n > ios_rf.n) n = ios_rf.n;
+        start = (idx + RING_N - n) & (RING_N - 1);
+        dprintf( 2, "[ring-follow] #%d ring: last %u block entries, oldest first:\n", k, n );
+        for (i = 0; i < n; i++)
+        {
+            const uint64_t ent = ents[(start + i) & (RING_N - 1)];
+            const uint64_t brip = ent & 0xffffffffffffULL;
+            unsigned len = (unsigned)(ent >> 48), b;
+            unsigned char xb[96]; char hx[96 * 3 + 1] = "?";
+            if (!len || len > 96) len = len ? 96 : 16;
+            if (ios_ts_read( brip, xb, len ))   /* translated code bytes do not change; safe after resume */
+                for (b = 0; b < len; b++) snprintf( hx + b * 3, 4, "%02x ", xb[b] );
+            dprintf( 2, "[block-ring] -%-4u %llx: %s\n", n - i, (unsigned long long)brip, hx );
+        }
+    }
+    ios_rf_ss_close( "follow ended" );
+    dprintf( 2, "[ring-follow] done\n" );
+    free( ents ); free( stk );
+    return NULL;
+}
+
+/* called from NtReadFile's done: choke point (file.c, WINE_IOS) on the reading thread */
+void ios_ring_follow_note( int unix_fd, unsigned int total )
+{
+    static int count = -1, mb, every_ms, n;           /* count is stored last (release) so the others are seen set */
+    extern pthread_key_t ios_teb_tls_key;
+    char path[1024];                                  /* MAXPATHLEN, what F_GETPATH needs */
+    size_t len;
+    pthread_t th;
+    pthread_attr_t at;
+
+    if (__atomic_load_n( &count, __ATOMIC_ACQUIRE ) < 0)
+    {
+        const char *e = getenv( "MADEIRA_RING_FOLLOW" ), *b = getenv( "MADEIRA_BLOCK_RING" );
+        const char *m = getenv( "MADEIRA_RING_FOLLOW_MB" ), *s = getenv( "MADEIRA_RING_FOLLOW_MS" ), *c = getenv( "MADEIRA_RING_FOLLOW_N" );
+        int v = e && *e >= '0' && *e <= '9' ? atoi( e ) : 0;
+        mb = m && atoi( m ) > 0 ? atoi( m ) : 32;
+        if (mb < 16) mb = 16;                         /* file.c only calls us for reads >= 16 MB */
+        if (mb > 4095) mb = 4095;                     /* mb << 20 must fit 32 bits */
+        every_ms = s && atoi( s ) >= 50 ? atoi( s ) : 500;
+        n = c && atoi( c ) > 0 && atoi( c ) <= 4096 ? atoi( c ) : 1024;
+        if (v > 1000) v = 1000;
+        __atomic_store_n( &count, (b && b[0] == '1') ? v : 0, __ATOMIC_RELEASE );
+    }
+    if (!count || total < ((unsigned int)mb << 20) || ios_rf.armed) return;
+    if (unix_fd < 0 || fcntl( unix_fd, F_GETPATH, path ) == -1) return;
+    len = strlen( path );
+    if (len < 4 || path[len - 4] != '.' || (path[len - 3] | 0x20) != 'e' || (path[len - 2] | 0x20) != 'x' || (path[len - 1] | 0x20) != 'e') return;
+    if (!__sync_bool_compare_and_swap( &ios_rf.armed, 0, 1 )) return;
+
+    ios_rf.port = mach_thread_self();                 /* our own send right, kept for the helper */
+    ios_rf.teb = (uint64_t)(uintptr_t)(ios_teb_tls_key ? pthread_getspecific( ios_teb_tls_key ) : NULL);
+    ios_rf.count = count; ios_rf.every_ms = every_ms; ios_rf.n = (unsigned)n;
+    clock_gettime( CLOCK_MONOTONIC, &ios_rf.t0 );
+    dprintf( 2, "[ring-follow] rev=ring-follow-5 (4-2 + search-stop) following tid port 0x%x teb=0x%llx after a %u-byte read of %s: %d snapshots every %d ms, %d entries each\n",
+             ios_rf.port, (unsigned long long)ios_rf.teb, total, path, count, every_ms, n );
+    if (!ios_rf.teb) { dprintf( 2, "[ring-follow] no TEB for this thread; off\n" ); return; }
+    pthread_attr_init( &at );
+    pthread_attr_setdetachstate( &at, PTHREAD_CREATE_DETACHED );
+    if (pthread_create( &th, &at, ios_rf_main, NULL )) dprintf( 2, "[ring-follow] could not start the helper thread; off\n" );
+    pthread_attr_destroy( &at );
 }
 
 /* madeira-bcd ml1112b: NAME what a hot IAT call calls.
@@ -1568,6 +2103,45 @@ volatile uint64_t ios_xp_pe_block, ios_xp_pe_len;
 static struct { uint64_t tid; uint32_t wtid; char role[6]; } ios_xp_roles[32];
 static volatile int ios_xp_nroles;
 static pthread_mutex_t ios_xp_role_lock = PTHREAD_MUTEX_INITIALIZER;
+/* ml-erE007: the block is a static inside madeira_d3d12.dll of ONE pseudo-process.
+ * Remember which (its PEB), copy it with the checked ios_ts_read instead of
+ * memcpy, and forget it (and the role table, which only madeira-d3d12 fills)
+ * when that process exits, so a stale pointer is neither read nor written nor
+ * keeps DXMT's cap pacing off (ios_fps_cap_dxmt_pace). MADEIRA_XP_PE_SAFE, read
+ * once: "1" or unset = this; "0" = the old plain memcpy and no forgetting. */
+static volatile uint64_t ios_xp_pe_owner;
+static int ios_xp_pe_safe( void )
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_XP_PE_SAFE" );
+        if (e && !strcmp( e, "0" )) on = 0;
+        else if (e && !strcmp( e, "1" )) on = 1;
+        else on = 1;   /* default: new behaviour */
+    }
+    return on;
+}
+/* MadeiraCtl op 5 (winemetal_unix.c), on the publishing process's own thread */
+void ios_xp_pe_publish( uint64_t ptr, uint64_t len )
+{
+    ios_xp_pe_block = 0;
+    ios_xp_pe_len = len;
+    ios_xp_pe_owner = (uint64_t)(uintptr_t)ios_jit_current_peb();
+    ios_xp_pe_block = ptr;
+}
+/* process exit (process_exit_wrapper, storm-end): drop the block if this PEB published it */
+static void ios_xp_pe_forget( void *peb )
+{
+    uint64_t b = ios_xp_pe_block;
+    if (!peb || !ios_xp_pe_safe() || ios_xp_pe_owner != (uint64_t)(uintptr_t)peb) return;
+    ios_xp_pe_owner = 0;
+    if (b) __sync_bool_compare_and_swap( &ios_xp_pe_block, b, 0 );
+    pthread_mutex_lock( &ios_xp_role_lock );
+    ios_xp_nroles = 0;
+    pthread_mutex_unlock( &ios_xp_role_lock );
+    wine_log_write( "[xp] ml-erE007 counter block 0x%llx of peb %p dropped: its process ended", (unsigned long long)b, peb );
+}
 void ios_xp_set_role( int role, uint64_t wtid )
 {
     uint64_t tid = 0; int i, n;
@@ -1947,7 +2521,7 @@ static void ios_spin_capture( const char *wall, int look, double rate, double sh
         wine_log_write( "[spin] ml1140   RAX=0x%llx RCX=0x%llx RDX=0x%llx RBX=0x%llx RSP=0x%llx RBP=0x%llx RSI=0x%llx RDI=0x%llx"
                         " R8=0x%llx R9=0x%llx R10=0x%llx R11=0x%llx R12=0x%llx R13=0x%llx R14=0x%llx R15=0x%llx",
                         (unsigned long long)st.__x[8], (unsigned long long)st.__x[0], (unsigned long long)st.__x[1], (unsigned long long)st.__x[27],
-                        (unsigned long long)rsp, (unsigned long long)st.__fp, (unsigned long long)st.__x[25], (unsigned long long)st.__x[26],
+                        (unsigned long long)rsp, (unsigned long long)arm_thread_state64_get_fp( st ), (unsigned long long)st.__x[25], (unsigned long long)st.__x[26],
                         (unsigned long long)st.__x[2], (unsigned long long)st.__x[3], (unsigned long long)st.__x[4], (unsigned long long)st.__x[5],
                         (unsigned long long)st.__x[19], (unsigned long long)st.__x[20], (unsigned long long)st.__x[21], (unsigned long long)st.__x[22] );
         {   /* Madeira [spin]: is this spin tied to a compare-and-swap on an anonymous alias? (signal_arm64_ios.c ios_anon_cas_note) */
@@ -2412,6 +2986,48 @@ static void ios_xp_name_native( pthread_t pt, uint64_t tid )
     wine_log_write( "[xp-names] m%llu \"%s\"", (unsigned long long)tid, name[0] ? name : "(unnamed)" );
 }
 
+/* heat-hold: does iOS keep the fast cores back? 170 logged sessions (Dec 22 2026,
+ * research/heat-power-2026-12-22.md) show the same thing when a game's main thread
+ * lands on the slow cores without Low Power Mode: the whole process loses the P
+ * cores ([xp] P=0), or they stay pinned at their lowest clock (1.09-1.31 GHz)
+ * while the game wants more, and iOS may still report a nominal thermal state.
+ * Judged over 5 s of [xp] samples: at least one core's worth of work, and either
+ * under 5 % of a core on P or a P clock below 1.6 GHz. The app's heat hold reads
+ * the length of the run through madeira_cpu_clamped_seconds(); [cpu-clamp] lines
+ * mark where it starts and ends (the first 40 of a session). Reads nothing new
+ * from the system and changes nothing here. */
+static volatile int ios_clamp_secs;          /* seconds the clamp has lasted, 0 = none */
+static volatile uint64_t ios_clamp_seen_ns;  /* when the last window was judged */
+
+static void ios_clamp_step( uint64_t now, const char *wall, double dt_ms, double p_ms, double e_ms, double p_ghz )
+{
+    static double dt, p, e, pc;
+    static int lines;
+    int on, was = ios_clamp_secs;
+
+    if (dt_ms <= 0 || dt_ms > 2000) { dt = p = e = pc = 0; ios_clamp_secs = 0; return; }   /* a gap: the app was suspended */
+    dt += dt_ms; p += p_ms; e += e_ms; pc += p_ghz * p_ms;
+    if (dt < 5000) return;
+    on = p + e >= dt && (p < 0.05 * dt || pc < 1.6 * p);
+    ios_clamp_secs = on ? was + (int)(dt / 1000.0 + 0.5) : 0;
+    ios_clamp_seen_ns = now;
+    if (on != !!was && lines < 40)
+    {
+        lines++;
+        if (on) wine_log_write( "[cpu-clamp] %s iOS keeps the fast cores back: %.2f cores on P at %.2f GHz, %.2f on E, over %.0f s",
+                                wall, p / dt, p > 0 ? pc / p : 0, e / dt, dt / 1000.0 );
+        else wine_log_write( "[cpu-clamp] %s over after %d s: %.2f cores on P at %.2f GHz, %.2f on E", wall, was, p / dt,
+                             p > 0 ? pc / p : 0, e / dt );
+    }
+    dt = p = e = pc = 0;
+}
+
+int madeira_cpu_clamped_seconds( void )
+{
+    uint64_t seen = ios_clamp_seen_ns;
+    return seen && ios_bg_now_ns() - seen < 12000000000ull ? ios_clamp_secs : 0;   /* the sampler stopped: not known */
+}
+
 /* madeira-bcd: CPU power governor (opt-in: env.MADEIRA_POWER_GOV_MW = target in mW).
  * The SoC clamps the CPU once a budget of energy spent above ~2.3 W is used up:
  * ml1133 (sync.c, above ios_eco_gen) measured ~250 J in six runs within 3 %, and in
@@ -2557,12 +3173,12 @@ static void ios_fps_gov_step( uint64_t now, double dt_ms, double mj, uint64_t pr
         {
             ios_fps_cap = fixed;
             ios_fps_gov_armed = 1;
-            wine_log_write( "[fps-gov] madeira-bcd fixed frame cap: %d fps (MADEIRA_FPS_CAP)", fixed );
+            wine_log_write( "[fps-gov] madeira-cmp fixed frame cap: %d fps (MADEIRA_FPS_CAP)", fixed );
         }
         else if (target_mw)
         {
             ios_fps_gov_armed = 1;
-            wine_log_write( "[fps-gov] madeira-bcd on: process CPU power held at %d mW while a game presents, by a frame "
+            wine_log_write( "[fps-gov] madeira-cmp on: process CPU power held at %d mW while a game presents, by a frame "
                             "cap of %d..%d fps (band %d mJ; MADEIRA_FPS_GOV_MW, _MIN, _MAX, _BAND_MJ)",
                             target_mw, ios_fps_steps[lo], ios_fps_steps[hi], band_mj );
         }
@@ -2854,7 +3470,7 @@ static void ios_power_probe_tick( const char *wall, uint64_t now_ns, double dt_m
     {
         ios_pp_init();
         ios_pp.last_ns = now_ns;
-        wine_log_write( "[power] madeira-bcd probe on (MADEIRA_POWER_PROBE): coalition %#llx (%s), IOReport %s, battery %s",
+        wine_log_write( "[power] madeira-cmp probe on (MADEIRA_POWER_PROBE): coalition %#llx (%s), IOReport %s, battery %s",
                         (unsigned long long)ios_pp.cid, ios_pp.cru_fn ? "reader found" : "no reader",
                         ios_pp.ior_sub ? "subscribed" : "not subscribed", ios_pp.battery ? "entry found" : "no entry" );
     }
@@ -3084,7 +3700,17 @@ static void ios_xprobe_main( void )
         /* process counters + PE counters */
         memset( &ru, 0, sizeof(ru) );
         ru_rc = proc_pid_rusage( getpid(), 6, &ru );
-        if (ios_xp_pe_block && ios_xp_pe_len >= sizeof(pe)) { memcpy( &pe, (void *)(uintptr_t)ios_xp_pe_block, sizeof(pe) ); }
+        if (ios_xp_pe_block && ios_xp_pe_len >= sizeof(pe))
+        {
+            uint64_t b = ios_xp_pe_block;
+            if (!ios_xp_pe_safe()) memcpy( &pe, (void *)(uintptr_t)b, sizeof(pe) );
+            else if (!ios_ts_read( b, &pe, sizeof(pe) ))
+            {   /* ml-erE007: not readable any more: drop it, so nothing below reads or writes through it */
+                memset( &pe, 0, sizeof(pe) );
+                if (__sync_bool_compare_and_swap( &ios_xp_pe_block, b, 0 ))
+                    wine_log_write( "[xp] ml-erE007 counter block 0x%llx unreadable: dropped", (unsigned long long)b );
+            }
+        }
         else memset( &pe, 0, sizeof(pe) );
         if (!ru_rc && have_ru)
         {
@@ -3111,6 +3737,7 @@ static void ios_xprobe_main( void )
             }
             gettimeofday( &tv, NULL ); localtime_r( &tv.tv_sec, &tmv );
             snprintf( wall, sizeof(wall), "%02d:%02d:%02d.%03d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec, (int)(tv.tv_usec / 1000) );
+            ios_clamp_step( ios_bg_now_ns(), wall, dt_ms, pms, ems, pms > 0 ? pcy / (pms * 1e6) : 0 );   /* heat-hold */
             n = snprintf( line, sizeof(line),
                           "[xp] %s +%.2f dt=%.0f cpu=%.0f (thr %.0f) P=%.0f E=%.0f run=%.0f pgw=%.1f GHz P=%.2f E=%.2f Minst=%.0f IPC=%.2f mJ=%.0f pin=%llu rdKB=%llu fpMB=%llu",
                           wall, XP_MS( now - t_start ) / 1000.0, dt_ms, cpu, sum_thr_ms, pms, ems,
@@ -3498,8 +4125,15 @@ static int ios_lean_diag;
  * serves normally), the base register written back for the indexed forms, pc
  * moved past it, and the thread resumed. `[stuck-store]` lines report each
  * episode. MADEIRA_STUCK_CHECK=0 turns the check off. */
-#define ML1288_SLOTS 64
+/* ml-erE172: 512 slots, was 64. A check needs the same thread on two passes in a
+ * row, and with more threads than slots the extra ones evicted each other (all of
+ * one pass share `now`), so their stuck stores were never finished. Games, Metal,
+ * GCD and FEX threads share one task, so 64 was easy to pass.
+ * env.MADEIRA_STUCK_SLOTS_BIG = 0 restores 64 (read once, ios_stuck_store_check). */
+#define ML1288_SLOTS 512
+#define ML1288_SLOTS_OLD 64
 static struct { uint64_t tid, pc, ea, seen_ms; uint32_t sys_ms, hits; } ios_stuck[ML1288_SLOTS];
+static unsigned ios_stuck_nslots;   /* ml-erE172: slots in use, set on the first check */
 static int ios_stuck_logs;
 static unsigned long long ios_stuck_fixed;
 
@@ -3546,7 +4180,7 @@ static int ios_ldst_ea( uint32_t insn, const arm_thread_state64_t *st, uint64_t 
 }
 
 int ios_store_split_crossing( uint32_t insn, arm_thread_state64_t *st, const arm_neon_state64_t *neon,
-                              uintptr_t rx, uintptr_t rw, size_t sz );   /* ml1289, signal_arm64_ios.c */
+                              uintptr_t rx, uintptr_t rw, size_t sz, uintptr_t *blocked );   /* ml1289, signal_arm64_ios.c */
 
 static void ios_stuck_store_check( void )
 {
@@ -3561,6 +4195,13 @@ static void ios_stuck_store_check( void )
 
     clock_gettime( CLOCK_MONOTONIC, &ts );
     now = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+    if (!ios_stuck_nslots)   /* ml-erE172: read once; "0" = the old 64 slots */
+    {
+        const char *e = getenv( "MADEIRA_STUCK_SLOTS_BIG" );
+        ios_stuck_nslots = (e && e[0] == '0' && !e[1]) ? ML1288_SLOTS_OLD : ML1288_SLOTS;
+        wine_log_write( "[stuck-store] ml-erE172 slots=%u%s", ios_stuck_nslots,
+                        ios_stuck_nslots == ML1288_SLOTS ? "" : " (MADEIRA_STUCK_SLOTS_BIG=0)" );
+    }
     if (task_threads( mach_task_self(), &tl, &tc ) != KERN_SUCCESS) return;
     for (k = 0; k < tc; k++)
     {
@@ -3580,10 +4221,10 @@ static void ios_stuck_store_check( void )
         if (thread_info( tl[k], THREAD_IDENTIFIER_INFO, (thread_info_t)&idi, &idc ) != KERN_SUCCESS) continue;
         sys = bi.system_time.seconds * 1000 + bi.system_time.microseconds / 1000;
 
-        for (slot = 0; slot < ML1288_SLOTS; slot++) if (ios_stuck[slot].tid == idi.thread_id) break;
-        if (slot == ML1288_SLOTS)
+        for (slot = 0; slot < ios_stuck_nslots; slot++) if (ios_stuck[slot].tid == idi.thread_id) break;   /* ml-erE172 */
+        if (slot == ios_stuck_nslots)
         {
-            for (slot = 0, i = 1; i < ML1288_SLOTS; i++)   /* a free slot, else the longest unseen */
+            for (slot = 0, i = 1; i < ios_stuck_nslots; i++)   /* a free slot, else the longest unseen */
                 if (ios_stuck[i].seen_ms < ios_stuck[slot].seen_ms) slot = i;
             ios_stuck[slot].tid = idi.thread_id; ios_stuck[slot].seen_ms = now;
             ios_stuck[slot].sys_ms = sys;
@@ -3616,7 +4257,7 @@ static void ios_stuck_store_check( void )
             unsigned hits = ++ios_stuck[slot].hits;
             int r = ios_store_split_crossing( insn, &st, have_neon ? &neon : NULL,
                                               (uintptr_t)ios_jit_rx_base_global, (uintptr_t)ios_jit_rw_base_global,
-                                              ios_jit_pool_size_global );
+                                              ios_jit_pool_size_global, NULL );
             if (r > 0)
             {
                 __darwin_arm_thread_state64_set_pc_fptr( st, (void *)(uintptr_t)(pc + 4) );
@@ -3647,6 +4288,23 @@ static void ios_stuck_store_check( void )
     }
     for (k = 0; k < tc; k++) mach_port_deallocate( mach_task_self(), tl[k] );
     vm_deallocate( mach_task_self(), (vm_address_t)tl, tc * sizeof(*tl) );
+}
+
+/* ml-erE093: the stuck-store check is a fix, not a diagnostic, but it only ran
+ * inside the thread sampler, so MADEIRA_PROBES=0/light (no sampler) and
+ * MADEIRA_LEAN_DIAG=1 (sampler skips it) turned it off. When the sampler will
+ * not run it, this loop runs it on the same 100 ms cadence. Only
+ * MADEIRA_STUCK_CHECK=0 turns the check itself off. */
+static void ios_stuck_store_main(void)
+{
+    const char *sc = getenv( "MADEIRA_STUCK_CHECK" );
+    if (sc && sc[0] == '0') return;
+    wine_log_write( "[stuck-store] ml-erE093 own 100 ms loop (the thread sampler does not run the check in this session)" );
+    for (;;)
+    {
+        usleep( 100000 );
+        ios_stuck_store_check();
+    }
 }
 
 static void ios_thread_sampler_main(void)
@@ -3755,6 +4413,14 @@ static BOOL ios_srv_try_direct( struct __server_request_info *req, unsigned int 
 /***********************************************************************
  *           server_call_unlocked
  */
+/* [io-stuck] rev 3 (LOG ONLY): the server request each thread is inside right
+ * now, read by build/wineserver/fd_ios.c ios_dump_io_stuck to name the WRITER
+ * of a request left unread in a pipe (and whether it still waits for the
+ * reply). Indexed by Wine tid / 4; tid is stored last and cleared first. */
+struct ios_inflight_entry { volatile unsigned int tid; volatile int request_fd; volatile int req; volatile unsigned long long t0_ns; };
+#define IOS_INFLIGHT_SLOTS 4096
+struct ios_inflight_entry ios_srv_inflight[IOS_INFLIGHT_SLOTS];
+
 unsigned int server_call_unlocked( void *req_ptr )
 {
     struct __server_request_info * const req = req_ptr;
@@ -3768,8 +4434,22 @@ unsigned int server_call_unlocked( void *req_ptr )
     if (__atomic_load_n( &g_madeira_srv_direct, __ATOMIC_RELAXED ) > 0 && ios_srv_try_direct( req, &ret ))
         return ret;   /* madeira-bcd: MADEIRA_SRV_DIRECT */
 #endif
-    if ((ret = send_request( req ))) return ret;
-    /* iOS-Madeira 2026-07-05: kick the in-process server loop out of its
+    {
+        unsigned int itid = HandleToULong( NtCurrentTeb()->ClientId.UniqueThread );
+        struct ios_inflight_entry *inf = (itid >> 2) < IOS_INFLIGHT_SLOTS ? &ios_srv_inflight[itid >> 2] : NULL;
+        if (inf)
+        {
+            inf->request_fd = get_thread_data()->request_fd;
+            inf->req = req->u.req.request_header.req;
+            inf->t0_ns = clock_gettime_nsec_np( CLOCK_UPTIME_RAW );
+            __atomic_store_n( &inf->tid, itid, __ATOMIC_RELEASE );
+        }
+        if ((ret = send_request( get_thread_data()->request_fd, req )))
+        {
+            if (inf) __atomic_store_n( &inf->tid, 0, __ATOMIC_RELEASE );
+            return ret;
+        }
+        /* iOS-Madeira 2026-07-05: kick the in-process server loop out of its
      * tick sleep so the request is picked up in ~50us instead of waiting
      * for the next 1ms iteration (fd_ios.c ios_srv_wake_sem). */
     {
@@ -3778,7 +4458,10 @@ unsigned int server_call_unlocked( void *req_ptr )
         extern void ios_wineserver_ring( unsigned int tid );
         ios_wineserver_ring( HandleToULong( NtCurrentTeb()->ClientId.UniqueThread ) );
     }
-    return wait_reply( req );
+        ret = wait_reply( req );
+        if (inf) __atomic_store_n( &inf->tid, 0, __ATOMIC_RELEASE );
+        return ret;
+    }
 }
 
 
@@ -3792,6 +4475,17 @@ unsigned int CDECL wine_server_call( void *req_ptr )
     sigset_t old_set;
     unsigned int ret;
 
+#ifdef WINE_IOS
+    {
+        /* exe-window end-parent (process_ios.c): a launcher whose own copy waits for its
+         * fixed base ends itself here, outside every section (no ntdll lock held) */
+        extern volatile int ios_exewin_end_parent_armed;
+        extern void ios_exe_win_end_parent_check(void);
+        if (__builtin_expect( __atomic_load_n( &ios_exewin_end_parent_armed, __ATOMIC_RELAXED ), 0 ) &&
+            !(ios_section_state() & (IOS_SECTION_DEPTH | IOS_SECTION_ABORT)))
+            ios_exe_win_end_parent_check();
+    }
+#endif
     pthread_sigmask( SIG_BLOCK, &server_block_set, &old_set );
     ret = server_call_unlocked( req_ptr );
     pthread_sigmask( SIG_SETMASK, &old_set, NULL );
@@ -3851,24 +4545,37 @@ void server_leave_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigse
  *
  * Wait for a reply on the waiting pipe of the current thread.
  */
-static int wait_select_reply( void *cookie )
+static int wait_select_reply( int wait_fd[2], void *cookie )
 {
     int signaled;
     struct wake_up_reply reply;
+
     for (;;)
     {
         int ret;
-        ret = read( ntdll_get_thread_data()->wait_fd[0], &reply, sizeof(reply) );
+        ret = read( wait_fd[0], &reply, sizeof(reply) );
         if (ret == sizeof(reply))
         {
-            if (!reply.cookie) abort_thread( reply.signaled );  /* thread got killed */
+            if (!reply.cookie)  /* thread got killed */
+            {
+#ifdef WINE_IOS
+                /* Ported from c-gow/Madeira 128492e8e6 (Connor Gow). A wait inside an
+                 * uninterrupted section (virtual_locked_server_call, an APC run from a
+                 * wait) must not exit holding the section's mutex, which every process
+                 * here shares: all later virtual memory calls blocked. Fail the wait; the
+                 * thread exits when it leaves its sections, as for a dead request pipe.
+                 * Off: MADEIRA_DEFER_SECTION_ABORT=0 (the existing switch). */
+                if (ios_defer_section_abort()) return STATUS_THREAD_IS_TERMINATING;
+#endif
+                abort_thread( reply.signaled );
+            }
             if (wine_server_get_ptr(reply.cookie) == cookie) return reply.signaled;
             /* we stole another reply, wait for the real one */
-            signaled = wait_select_reply( cookie );
+            signaled = wait_select_reply( wait_fd, cookie );
             /* and now put the wrong one back in the pipe */
             for (;;)
             {
-                ret = write( ntdll_get_thread_data()->wait_fd[1], &reply, sizeof(reply) );
+                ret = write( wait_fd[1], &reply, sizeof(reply) );
                 if (ret == sizeof(reply)) break;
                 if (ret >= 0) server_protocol_error( "partial wakeup write %d\n", ret );
                 if (errno == EINTR) continue;
@@ -3879,7 +4586,7 @@ static int wait_select_reply( void *cookie )
         if (ret >= 0)
         {
 #ifdef WINE_IOS
-            ios_fdt_autopsy( "wakeup-read", ntdll_get_thread_data()->wait_fd[0], ret, 0 );
+            ios_fdt_autopsy( "wakeup-read", get_thread_data()->wait_fd[0], ret, 0 );
 #endif
             server_protocol_error( "partial wakeup read %d\n", ret );
         }
@@ -3887,7 +4594,7 @@ static int wait_select_reply( void *cookie )
 #ifdef WINE_IOS
         {
             int saved_errno = errno;
-            ios_fdt_autopsy( "wakeup-read", ntdll_get_thread_data()->wait_fd[0], ret, saved_errno );
+            ios_fdt_autopsy( "wakeup-read", get_thread_data()->wait_fd[0], ret, saved_errno );
             errno = saved_errno;
         }
 #endif
@@ -4126,7 +4833,7 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
         if ((ULONG_PTR)addr == call->virtual_flush.addr && size == call->virtual_flush.size)
         {
             result->virtual_flush.status = NtFlushVirtualMemory( NtCurrentProcess(),
-                                                                 (const void **)&addr, &size, 0 );
+                                                                 (const void **)&addr, &size, NULL );
             result->virtual_flush.addr = wine_server_client_ptr( addr );
             result->virtual_flush.size = size;
         }
@@ -4302,6 +5009,7 @@ unsigned int server_select( const union select_op *select_op, data_size_t size, 
 #endif
     unsigned int ret;
     int cookie;
+    struct thread_data *data = get_thread_data();
     obj_handle_t apc_handle = 0;
     BOOL suspend_context = !!context;
     union apc_result result;
@@ -4355,7 +5063,7 @@ unsigned int server_select( const union select_op *select_op, data_size_t size, 
         pthread_sigmask( SIG_SETMASK, &old_set, NULL );
         if (signaled) break;
 
-        ret = wait_select_reply( &cookie );
+        ret = wait_select_reply( data->wait_fd, &cookie );
     }
     while (ret == STATUS_USER_APC || ret == STATUS_KERNEL_APC);
 
@@ -4392,7 +5100,7 @@ unsigned int server_select( const union select_op *select_op, data_size_t size, 
  * table, fixed slots, no allocation, no locks. A slot is only ever written
  * by its owning thread; the reader tolerates torn reads by re-checking seq.
  */
-#define IOS_WAITREG_SLOTS 512
+#define IOS_WAITREG_SLOTS 4096   /* bnet-waitreg-claim: was 512 (must match queue_ios.c) */
 struct ios_wait_entry
 {
     volatile unsigned int  seq;        /* even = idle, odd = in a wait  */
@@ -4408,13 +5116,50 @@ struct ios_wait_entry
 };
 struct ios_wait_entry ios_wait_reg[IOS_WAITREG_SLOTS];
 
+/* bnet-waitreg-claim: ONE OWNER PER SLOT.
+ *
+ * The old slot was (teb >> 16) % 512. Every 32-bit pseudo-process lays its
+ * TEBs out at the same offsets inside its own 4 GB window (B + 0x300000 for
+ * the main thread, B + 0x2f0000 for the next...), so the same thread index in
+ * EVERY process landed in the SAME slot: Battle.net's CrBrowserMain, the
+ * renderer's CrRendererMain and both utility CrUtilityMain shared one entry.
+ * Each wait does seq++ on entry and on exit, so with two owners the even/odd
+ * "in a wait" bit is meaningless and the handles are whoever wrote last:
+ * bnettest13 log f13d88ec (logo freeze, 2026-11-15) never reported
+ * CrBrowserMain or any IO thread, and showed a renderer tile worker
+ * "waiting" on a Section and on unresolvable handles.
+ * Now a thread claims a free slot once (compare-and-swap on an owner table,
+ * linear probe of up to 64 slots from its hash) and keeps it in TLS; a new
+ * thread on a reused TEB takes over that TEB's slot. If 64 slots near its
+ * hash are all owned it falls back to the old shared slot. 4096 slots.
+ * MADEIRA_WAITREG_CLAIM=0 restores the old hashing. Log only: the table
+ * feeds [srv-stuck] and nothing else. */
+static void *volatile ios_wait_owner[IOS_WAITREG_SLOTS];
+static __thread struct ios_wait_entry *ios_wait_mine;
+static __thread void *ios_wait_mine_teb;
+static int ios_wait_claim = -1;
+
 static struct ios_wait_entry *ios_wait_slot(void)
 {
-    /* Stable per-thread slot: TEB pointer hashed. Collisions only cost
-     * fidelity of the report, never correctness — a colliding thread
-     * overwrites the entry and the stuck one is simply not reported. */
     uintptr_t t = (uintptr_t)NtCurrentTeb();
-    return &ios_wait_reg[(t >> 16) % IOS_WAITREG_SLOTS];
+    unsigned int h, i;
+    if (ios_wait_mine && ios_wait_mine_teb == (void *)t) return ios_wait_mine;
+    if (ios_wait_claim < 0) { const char *e = getenv( "MADEIRA_WAITREG_CLAIM" ); ios_wait_claim = !(e && e[0] == '0'); }
+    if (!ios_wait_claim) return &ios_wait_reg[(t >> 16) % IOS_WAITREG_SLOTS];
+    h = (unsigned int)((t >> 16) ^ ((t >> 32) * 0x9e37u));
+    for (i = 0; i < 64; i++)
+    {
+        unsigned int s = (h + i) % IOS_WAITREG_SLOTS;
+        void *o = ios_wait_owner[s];
+        if (o == (void *)t || (!o && __sync_bool_compare_and_swap( &ios_wait_owner[s], NULL, (void *)t )))
+        {
+            struct ios_wait_entry *e = &ios_wait_reg[s];
+            if (e->seq & 1) { e->seq++; __sync_synchronize(); }   /* a dead owner left it "in a wait" */
+            ios_wait_mine = e; ios_wait_mine_teb = (void *)t;
+            return e;
+        }
+    }
+    return &ios_wait_reg[h % IOS_WAITREG_SLOTS];   /* neighbourhood full: old shared behaviour */
 }
 
 static void ios_wait_enter( const union select_op *op, data_size_t size,
@@ -4474,7 +5219,30 @@ unsigned int server_wait( const union select_op *select_op, data_size_t size, UI
         if (is_game) clock_gettime( CLOCK_MONOTONIC, &t0 );
         ios_wait_enter( select_op, size, flags, abs_timeout,
                         __builtin_return_address(0) );
-        ret = server_select( select_op, size, flags, abs_timeout, NULL, &apc );
+        {
+            /* exe-window-end-parent-wait (process_ios.c): a launcher whose copy waits for its fixed
+             * base and that itself waits forever on that copy is woken at the end of the grace time
+             * and ended there; if the copy no longer waits, the wait goes on as asked. */
+            extern int ios_exe_win_end_parent_wait_ms(void);
+            extern void ios_exe_win_end_parent_check(void);
+            int left_ms = (abs_timeout == TIMEOUT_INFINITE &&
+                           !(ios_section_state() & (IOS_SECTION_DEPTH | IOS_SECTION_ABORT)))
+                          ? ios_exe_win_end_parent_wait_ms() : -1;
+            if (left_ms >= 0)
+            {
+                dprintf( 2, "[exe-window] end-parent-wait: the launcher thread waits with no time limit; "
+                         "it is woken in %d ms to hand the fixed base over (env.MADEIRA_EXE_WINDOW_END_PARENT_IN_WAIT = 0 turns this off)\n",
+                         left_ms );
+                ret = server_select( select_op, size, flags, -(timeout_t)left_ms * 10000, NULL, &apc );
+                if (ret == STATUS_TIMEOUT)
+                {
+                    ios_exe_win_end_parent_check();   /* does not return when it ends the process */
+                    ret = server_select( select_op, size, flags, abs_timeout, NULL, &apc );
+                }
+            }
+            else
+                ret = server_select( select_op, size, flags, abs_timeout, NULL, &apc );
+        }
         ios_wait_leave();
         if (is_game)
         {
@@ -4849,16 +5617,50 @@ static volatile int ios_fd_cache_count = 0;
 static pthread_mutex_t ios_fd_cache_alloc_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct ios_fd_cache ios_fd_cache_fallback;   /* last resort, see below */
 
+/* ml-er3: env.MADEIRA_SLOT_REUSE (read once). Default 1: the fixed-size
+ * per-process tables (this fd cache, the process identity and keyed-event
+ * tables in loader_ios.c, the hold-release and low-address tables in
+ * virtual_ios.c) hand a freed slot to the next process. Before, a slot was
+ * taken at the high-water mark and never given back, so the 65th process a
+ * session ever created had no slot however few were alive. "0" restores that. */
+int ios_slot_reuse_on(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_SLOT_REUSE" );
+        int v = 1;
+        if (e && !strcmp( e, "0" )) v = 0;
+        else if (e && !strcmp( e, "1" )) v = 1;
+        if (!v) dprintf( 2, "[slot-reuse] ml-er3 MADEIRA_SLOT_REUSE=0: freed table slots are not reused (old behaviour)\n" );
+        on = v;
+    }
+    return on;
+}
+
+/* ml-er3: a released slot's PEB. Never a PEB (PEBs are page aligned), so a
+ * freed slot matches no process, not even a late thread of the one that left. */
+#define IOS_FD_CACHE_DEAD_PEB ((void *)1)
+
 static struct ios_fd_cache *ios_get_fd_cache(void)
 {
     void *cur = ios_jit_current_peb();
     int i, n = __sync_fetch_and_add( &ios_fd_cache_count, 0 );
+    int reuse = ios_slot_reuse_on(), slot = -1;
 
-    /* Fast path: lock-free scan. Safe because a slot is only ever published
-     * by bumping the count LAST, after peb+cache are visible. */
+    /* Fast path: lock-free scan. An appended slot is published by bumping the
+     * count LAST. ml-er3: a reused slot (below the count) is published by
+     * cache, then peb, then in_use = 1, each a release store; the reader takes
+     * them with acquire loads and checks the peb again after reading the
+     * cache, so it never pairs one owner's peb with the next owner's cache. */
     for (i = 0; i < n && i < IOS_MAX_FD_CACHES; i++)
-        if (ios_fd_caches[i].in_use && ios_fd_caches[i].peb == cur)
-            return ios_fd_caches[i].cache;
+    {
+        struct ios_fd_cache *c;
+        if (!__atomic_load_n( &ios_fd_caches[i].in_use, __ATOMIC_ACQUIRE )) continue;
+        if (__atomic_load_n( &ios_fd_caches[i].peb, __ATOMIC_ACQUIRE ) != cur) continue;
+        c = __atomic_load_n( &ios_fd_caches[i].cache, __ATOMIC_ACQUIRE );
+        if (c && __atomic_load_n( &ios_fd_caches[i].peb, __ATOMIC_ACQUIRE ) == cur) return c;
+    }
 
     pthread_mutex_lock( &ios_fd_cache_alloc_lock );
     n = ios_fd_cache_count;                       /* re-check under the lock */
@@ -4868,17 +5670,35 @@ static struct ios_fd_cache *ios_get_fd_cache(void)
             pthread_mutex_unlock( &ios_fd_cache_alloc_lock );
             return ios_fd_caches[i].cache;
         }
-    if (n < IOS_MAX_FD_CACHES)
+    if (reuse)
+    {
+        /* ml-er3: a late thread of an exited process must not take a new slot
+         * (release already ran, so nothing would ever free it); it gets the
+         * fallback, which add_fd_to_cache refuses to fill, so it is uncached. */
+        if (cur && ios_peb_is_dead( cur ))
+        {
+            pthread_mutex_unlock( &ios_fd_cache_alloc_lock );
+            return &ios_fd_cache_fallback;
+        }
+        for (i = 0; i < n && i < IOS_MAX_FD_CACHES; i++)
+            if (!ios_fd_caches[i].in_use) { slot = i; break; }
+    }
+    if (slot < 0 && n < IOS_MAX_FD_CACHES) slot = n;
+    if (slot >= 0)
     {
         struct ios_fd_cache *c = calloc( 1, sizeof(*c) );
         if (c)
         {
-            ios_fd_caches[n].cache = c;
-            ios_fd_caches[n].peb   = cur;
-            ios_fd_caches[n].in_use = 1;
-            __sync_synchronize();                 /* publish before the count */
-            __sync_fetch_and_add( &ios_fd_cache_count, 1 );
-            dprintf( 2, "[fd-cache] rev=ml571 new PEB-keyed cache slot=%d peb=%p\n", n, cur );
+            __atomic_store_n( &ios_fd_caches[slot].cache, c, __ATOMIC_RELEASE );
+            __atomic_store_n( &ios_fd_caches[slot].peb, cur, __ATOMIC_RELEASE );
+            __atomic_store_n( &ios_fd_caches[slot].in_use, 1, __ATOMIC_RELEASE );
+            if (slot == n)
+            {
+                __sync_synchronize();             /* publish before the count */
+                __sync_fetch_and_add( &ios_fd_cache_count, 1 );
+            }
+            dprintf( 2, "[fd-cache] rev=ml571 new PEB-keyed cache slot=%d peb=%p%s\n", slot, cur,
+                     slot < n ? " (reused, ml-er3)" : "" );
             pthread_mutex_unlock( &ios_fd_cache_alloc_lock );
             return c;
         }
@@ -4887,26 +5707,43 @@ static struct ios_fd_cache *ios_get_fd_cache(void)
     {
         static int warned;
         if (!warned++)
-            dprintf( 2, "[fd-cache] rev=ml571 SLOTS FULL (%d) — peb=%p falls back to "
-                        "UNCACHED fds (correct, just slower)\n", IOS_MAX_FD_CACHES, cur );
+            dprintf( 2, "[fd-cache] rev=ml571 SLOTS FULL (%d) — peb=%p falls back to %s\n",
+                     IOS_MAX_FD_CACHES, cur,
+                     reuse ? "UNCACHED fds (ml-er3: 64 LIVE processes; correct, just slower)"
+                           : "the one SHARED cache (MADEIRA_SLOT_REUSE=0; handles can collide)" );
     }
     pthread_mutex_unlock( &ios_fd_cache_alloc_lock );
     /* Never return NULL: the fd_cache/fd_cache_initial_block macros dereference
-     * this directly, so NULL would be an immediate crash. Falling back to one
-     * shared cache reintroduces cross-process handle collisions — the very bug
-     * this keying exists to prevent — so it is loudly logged above and only
-     * reachable after 64 live pseudo-processes or a calloc failure. A shared
-     * cache is wrong; a NULL deref is fatal. */
+     * this directly, so NULL would be an immediate crash. With MADEIRA_SLOT_REUSE=0
+     * this is one shared cache (cross-process handle collisions, logged above).
+     * ml-er3: by default add_fd_to_cache never stores into it, so it stays empty
+     * and every lookup through it misses: no fd is shared. Reached with 64 LIVE
+     * pseudo-processes, a calloc failure, or a late thread of an exited one. */
     return &ios_fd_cache_fallback;
 }
 
 /* ml571: drop a dead pseudo-process's cache and close every fd still in it.
  * The thread-local caches had no destructor at all, so each dead thread leaked
- * its cached fds and pinned the unlinked inodes behind them. */
+ * its cached fds and pinned the unlinked inodes behind them.
+ * ml-er3 (default): a late thread of the dead process may still be inside a
+ * lookup on this cache (part10 finding 2), so every entry is cleared with an
+ * atomic exchange before its fd is closed, and the memory is parked in a ring
+ * of IOS_FD_CACHE_LIMBO and freed only when IOS_FD_CACHE_LIMBO later releases
+ * have happened (the sync.c in-process cache keeps its blocks for the same reason). */
+#define IOS_FD_CACHE_LIMBO 16
+static void ios_fd_cache_free_mem( struct ios_fd_cache *c )
+{
+    int i;
+    for (i = 0; i < FD_CACHE_ENTRIES; i++)
+        if (c->blocks[i] && c->blocks[i] != c->initial_block)
+            munmap( c->blocks[i], FD_CACHE_BLOCK_SIZE * sizeof(union fd_cache_entry) );
+    free( c );
+}
+
 void ios_fd_cache_release( void *peb )
 {
     { extern void ios_inproc_cache_release( void *peb ); ios_inproc_cache_release( peb ); }   /* ml1058 */
-    int i, j, n, closed = 0;
+    int i, j, n, closed = 0, reuse = ios_slot_reuse_on();
     struct ios_fd_cache *c = NULL;
 
     pthread_mutex_lock( &ios_fd_cache_alloc_lock );
@@ -4915,8 +5752,10 @@ void ios_fd_cache_release( void *peb )
         if (ios_fd_caches[i].in_use && ios_fd_caches[i].peb == peb)
         {
             c = ios_fd_caches[i].cache;
-            ios_fd_caches[i].in_use = 0;
-            ios_fd_caches[i].cache = NULL;
+            __atomic_store_n( &ios_fd_caches[i].in_use, 0, __ATOMIC_RELEASE );
+            /* ml-er3: the slot matches nobody before it can be handed on */
+            if (reuse) __atomic_store_n( &ios_fd_caches[i].peb, IOS_FD_CACHE_DEAD_PEB, __ATOMIC_RELEASE );
+            __atomic_store_n( &ios_fd_caches[i].cache, NULL, __ATOMIC_RELEASE );
             break;
         }
     pthread_mutex_unlock( &ios_fd_cache_alloc_lock );
@@ -4955,11 +5794,16 @@ void ios_fd_cache_release( void *peb )
              * FD_TYPE_INVALID entries do not hold a descriptor at all -- they
              * cache an NTSTATUS ("if fd type is invalid, fd stores an error
              * value"), so closing them closes an arbitrary number. Skip them. */
-            int stored = block[j].s.fd;
+            union fd_cache_entry ent;
+            int stored;
             int real_fd;
 
+            /* ml-er3: take the entry out first, so a late lookup misses it
+             * instead of getting an fd that is closed (and maybe reused) below */
+            ent.data = reuse ? interlocked_xchg64( &block[j].data, 0 ) : block[j].data;
+            stored = ent.s.fd;
             if (!stored) continue;                              /* unset entry      */
-            if (block[j].s.type == FD_TYPE_INVALID) continue;   /* cached NTSTATUS  */
+            if (ent.s.type == FD_TYPE_INVALID) continue;        /* cached NTSTATUS  */
             real_fd = stored - 1;
             ios_fdt_note_close( real_fd, "fd-cache-release", peb );
             close( real_fd );
@@ -4970,10 +5814,22 @@ void ios_fd_cache_release( void *peb )
          * pointer is undefined and corrupts the malloc heap. Only the enclosing
          * cache object below belongs to free(); initial_block is an inline
          * array inside *c and is released with it. */
-        if (block != c->initial_block)
+        if (!reuse && block != c->initial_block)   /* ml-er3: parked below instead */
             munmap( block, FD_CACHE_BLOCK_SIZE * sizeof(union fd_cache_entry) );
     }
-    free( c );
+    if (reuse)
+    {
+        /* ml-er3: park this cache; free the one parked IOS_FD_CACHE_LIMBO releases ago */
+        static struct ios_fd_cache *limbo[IOS_FD_CACHE_LIMBO];
+        static unsigned limbo_next;
+        struct ios_fd_cache *old;
+        pthread_mutex_lock( &ios_fd_cache_alloc_lock );
+        old = limbo[limbo_next % IOS_FD_CACHE_LIMBO];
+        limbo[limbo_next++ % IOS_FD_CACHE_LIMBO] = c;
+        pthread_mutex_unlock( &ios_fd_cache_alloc_lock );
+        if (old) ios_fd_cache_free_mem( old );
+    }
+    else free( c );
     dprintf( 2, "[fd-cache] rev=ml961 released peb=%p, closed %d cached fd(s) (decoded fd+1; "
              "skipped FD_TYPE_INVALID; munmap for secondary blocks)\n", peb, closed );
 }
@@ -5004,6 +5860,11 @@ static BOOL add_fd_to_cache( HANDLE handle, int fd, enum server_fd_type type,
     unsigned int entry, idx = handle_to_index( handle, &entry );
     union fd_cache_entry cache;
 
+#ifdef WINE_IOS
+    /* ml-er3: never fill the fallback; it is shared, so an fd stored in it could
+     * be handed to another process's handle. Not caching = needs_close = 1. */
+    if (ios_slot_reuse_on() && ios_get_fd_cache() == &ios_fd_cache_fallback) return FALSE;
+#endif
     if (entry >= FD_CACHE_ENTRIES)
     {
         FIXME( "too many allocated handles, not caching %p\n", handle );
@@ -5267,8 +6128,20 @@ int server_pipe( int fd[2] )
 
     if (have_pipe2)
     {
-        if (!(ret = pipe2( fd, O_CLOEXEC ))) return ret;
-        if (errno == ENOSYS || errno == EINVAL) have_pipe2 = FALSE;  /* don't try again */
+#ifdef WINE_IOS
+        /* Madeira: pipe2 only exists on iOS 27+. HAVE_PIPE2 comes from the macOS
+         * config.h and the deployment target is older, so pipe2 is weak-linked: on
+         * iOS 26 it is NULL and calling it jumps to address 0 (the "wineserver
+         * crashed" launch crash right after got request_fd). Use pipe() there. */
+        if (__builtin_available( iOS 27.0, * ))
+#endif
+        {
+            if (!(ret = pipe2( fd, O_CLOEXEC ))) return ret;
+            if (errno == ENOSYS || errno == EINVAL) have_pipe2 = FALSE;  /* don't try again */
+        }
+#ifdef WINE_IOS
+        else have_pipe2 = FALSE;
+#endif
     }
 #endif
     if (!(ret = pipe( fd )))
@@ -5303,22 +6176,22 @@ static const char *init_server_dir( dev_t dev, ino_t ino )
  */
 static int setup_config_dir(void)
 {
-    char *p;
+    char *p, *dir;
     struct stat st;
     int fd_cwd = open( ".", O_RDONLY );
 
     if (chdir( config_dir ) == -1)
     {
         if (errno != ENOENT) fatal_perror( "cannot use directory %s", config_dir );
-        if ((p = strrchr( config_dir, '/' )) && p != config_dir)
+        dir = strdup( config_dir );
+        if ((p = strrchr( dir, '/' )) && p != dir)
         {
-            while (p > config_dir + 1 && p[-1] == '/') p--;
+            while (p > dir + 1 && p[-1] == '/') p--;
             *p = 0;
-            if (!stat( config_dir, &st ) && st.st_uid != getuid())
-                fatal_error( "'%s' is not owned by you, refusing to create a configuration directory there\n",
-                             config_dir );
-            *p = '/';
+            if (!stat( dir, &st ) && st.st_uid != getuid())
+                fatal_error( "'%s' is not owned by you, refusing to create a configuration directory there\n", dir );
         }
+        free( dir );
         mkdir( config_dir, 0777 );
         if (chdir( config_dir ) == -1) fatal_perror( "chdir to %s", config_dir );
         MESSAGE( "wine: created the configuration directory '%s'\n", config_dir );
@@ -5433,7 +6306,8 @@ static int server_connect(void)
         else if (lstat( SOCKETNAME, &st ) == -1) /* check for an already existing socket */
         {
 #ifdef WINE_IOS
-            wine_log_write("[Wine connect] socket lstat failed: %{public}s", strerror(errno));
+            /* ml-erE317: %s, not os_log's %{public}s: wine_log_write is vsnprintf (:60-66) */
+            wine_log_write("[Wine connect] socket lstat failed: %s", strerror(errno));
 #endif
             if (errno != ENOENT) fatal_perror( "lstat %s/%s", server_dir, SOCKETNAME );
             start_server( TRACE_ON(server) );
@@ -5474,7 +6348,7 @@ static int server_connect(void)
             return s;
         }
 #ifdef WINE_IOS
-        wine_log_write("[Wine connect] connect failed: %{public}s", strerror(errno));
+        wine_log_write("[Wine connect] connect failed: %s", strerror(errno));   /* ml-erE317 */
 #endif
         close( s );
     }
@@ -5486,6 +6360,8 @@ static int server_connect(void)
 #include <mach/mach.h>
 #include <mach/mach_error.h>
 #include <servers/bootstrap.h>
+
+extern NTSTATUS apple_spawn_main_thread(void);
 
 /* send our task port to the server */
 static void send_server_task_port(void)
@@ -5562,41 +6438,347 @@ static int get_unix_tid(void)
 }
 
 
+#ifdef WINE_IOS
+/* Madeira [init-fault] (iOS 26 start crash diagnostic, Nov 14 2026).
+ *
+ * On iOS/iPadOS 26 (63 GB and 17 GB address maps, extended-va=0) every launch dies right after
+ * "[Wine init_process] got request_fd" and before init_thread_pipe's "[fdtrace] pipes" line. The
+ * only output is "wineserver crashed, please enable coredumps": that is the in-process
+ * wineserver's SIGSEGV handler (wine/server/signal.c do_sigsegv), which catches ANY segfault in
+ * the app this early, prints that line and aborts. It names neither the address nor the code.
+ *
+ * For the first process start only, from just before the request fd is received until
+ * init_first_thread has answered, this installs a SA_SIGINFO SIGSEGV/SIGBUS handler that writes
+ * the step reached, the fault address, pc/lr/sp and the image + symbol of pc and lr to stderr
+ * (the run log), then puts the previous handlers back and returns. The faulting instruction runs
+ * again under the old handler, so the end of the run is unchanged ("wineserver crashed" + abort).
+ * Each step also logs one "[init-step]" line. Nothing changes on a run that does not fault, apart
+ * from those lines. Off: env MADEIRA_INIT_FAULT_DIAG = 0. */
+static volatile int ios_init_step;
+static const char * volatile ios_init_step_name = "before request_fd";
+static int ios_init_fault_on;
+static struct sigaction ios_init_old_segv, ios_init_old_bus;
+
+static void ios_init_set_step( int n, const char *name )
+{
+    ios_init_step = n;
+    ios_init_step_name = name;
+    if (ios_init_fault_on) wine_log_write( "[init-step] %d %s", n, name );
+}
+
+static void ios_init_fault_where( const char *what, unsigned long long addr )
+{
+    Dl_info di;
+    char buf[512];
+    int n;
+
+    if (!addr || !dladdr( (void *)(uintptr_t)addr, &di )) return;
+    n = snprintf( buf, sizeof(buf), "[init-fault] %s %#llx = %s+%#llx (%s, image offset %#llx)\n", what, addr,
+                  di.dli_sname ? di.dli_sname : "?",
+                  di.dli_saddr ? addr - (unsigned long long)(uintptr_t)di.dli_saddr : 0ULL,
+                  di.dli_fname ? (strrchr( di.dli_fname, '/' ) ? strrchr( di.dli_fname, '/' ) + 1 : di.dli_fname) : "?",
+                  di.dli_fbase ? addr - (unsigned long long)(uintptr_t)di.dli_fbase : 0ULL );
+    if (n > 0) write( 2, buf, n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1 );
+}
+
+static void ios_init_fault_handler( int sig, siginfo_t *si, void *ucv )
+{
+    ucontext_t *uc = ucv;
+    unsigned long long pc = 0, lr = 0, sp = 0, far = 0;
+    uint64_t tid = 0;
+    char buf[512];
+    int n;
+
+#ifdef __aarch64__
+    if (uc && uc->uc_mcontext)
+    {
+        pc  = (unsigned long long)arm_thread_state64_get_pc( uc->uc_mcontext->__ss );
+        lr  = (unsigned long long)arm_thread_state64_get_lr( uc->uc_mcontext->__ss );
+        sp  = (unsigned long long)arm_thread_state64_get_sp( uc->uc_mcontext->__ss );
+        far = (unsigned long long)uc->uc_mcontext->__es.__far;
+    }
+#endif
+    pthread_threadid_np( NULL, &tid );
+    n = snprintf( buf, sizeof(buf), "[init-fault] signal %d code %d at step %d (%s): addr=%p far=%#llx pc=%#llx lr=%#llx "
+                  "sp=%#llx thread=%#llx (main start thread %s)\n", sig, si ? si->si_code : 0, ios_init_step,
+                  ios_init_step_name, si ? si->si_addr : NULL, far, pc, lr, sp, (unsigned long long)tid,
+                  pthread_main_np() ? "yes" : "no" );
+    if (n > 0) write( 2, buf, n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1 );
+    ios_init_fault_where( "pc", pc );
+    ios_init_fault_where( "lr", lr );
+
+    /* hand the fault back: the instruction re-faults under the previous handler */
+    ios_init_fault_on = 0;
+    sigaction( SIGSEGV, &ios_init_old_segv, NULL );
+    sigaction( SIGBUS, &ios_init_old_bus, NULL );
+}
+
+static void ios_init_fault_arm( void )
+{
+    struct sigaction sa;
+    const char *e = getenv( "MADEIRA_INIT_FAULT_DIAG" );
+
+    if (e && e[0] == '0' && !e[1]) return;
+    memset( &sa, 0, sizeof(sa) );
+    sigemptyset( &sa.sa_mask );
+    sa.sa_sigaction = ios_init_fault_handler;
+    sa.sa_flags = SA_SIGINFO;   /* no alternate-stack flag: the alternate stack is one of the suspects */
+    if (sigaction( SIGSEGV, &sa, &ios_init_old_segv )) return;
+    if (sigaction( SIGBUS, &sa, &ios_init_old_bus ))
+    {
+        sigaction( SIGSEGV, &ios_init_old_segv, NULL );
+        return;
+    }
+    ios_init_fault_on = 1;
+    wine_log_write( "[init-fault] armed for the first process start (off: env.MADEIRA_INIT_FAULT_DIAG = 0)" );
+}
+
+static void ios_init_fault_disarm( void )
+{
+    if (!ios_init_fault_on) return;
+    ios_init_fault_on = 0;
+    sigaction( SIGSEGV, &ios_init_old_segv, NULL );
+    sigaction( SIGBUS, &ios_init_old_bus, NULL );
+    wine_log_write( "[init-fault] disarmed: the first process start got past init_first_thread" );
+}
+
+/* [init-hang] (LOG ONLY). 0.2.37 (Wine 11.22), Resident Evil Village: the first process sent
+ * init_first_thread ("[Wine init_process] reply_pipe=46, sending init_first_thread...") and
+ * nothing came back for 290 s, with no server line at all after it: not the "[srv-own]
+ * receive_fd" lines 11.4 prints at once for that request, not a protocol error, not a kill.
+ * So the in-process server either stopped running its loop or never saw the request. This
+ * watchdog runs only while the first process waits for that one answer. At 3, 9, 21, 45 and
+ * 93 s without an answer it logs how many loop passes the server has made and how long ago
+ * the last one was (fd_ios.c ios_srv_pass_*), the server thread's run state and suspend
+ * count, and its pc, lr and a frame-pointer walk of up to 16 frames (inside the server
+ * thread's own stack only) with image + symbol names. It reads and logs; it never touches
+ * the server thread. Off: env MADEIRA_INIT_HANG_DIAG = 0. */
+static volatile int ios_init_hang_state;   /* 1 while init_first_thread waits, 2 after */
+
+static void ios_init_hang_where( const char *what, unsigned long long addr )
+{
+    Dl_info di;
+    char buf[512];
+    int n;
+
+    if (!addr) return;
+    if (!dladdr( (void *)(uintptr_t)addr, &di ))
+        n = snprintf( buf, sizeof(buf), "[init-hang]   %s %#llx (no image)\n", what, addr );
+    else
+        n = snprintf( buf, sizeof(buf), "[init-hang]   %s %#llx = %s+%#llx (%s, image offset %#llx)\n", what, addr,
+                      di.dli_sname ? di.dli_sname : "?",
+                      di.dli_saddr ? addr - (unsigned long long)(uintptr_t)di.dli_saddr : 0ULL,
+                      di.dli_fname ? (strrchr( di.dli_fname, '/' ) ? strrchr( di.dli_fname, '/' ) + 1 : di.dli_fname) : "?",
+                      di.dli_fbase ? addr - (unsigned long long)(uintptr_t)di.dli_fbase : 0ULL );
+    if (n > 0) write( 2, buf, n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1 );
+}
+
+static void *ios_init_hang_watch( void *arg )
+{
+    extern mach_port_t ios_srv_mach_thread;                                   /* fd_ios.c */
+    extern volatile unsigned long long ios_srv_pass_total, ios_srv_pass_ns;  /* fd_ios.c */
+    extern unsigned long long ios_srv_stack_lo, ios_srv_stack_hi;            /* fd_ios.c */
+    unsigned int waited = 0, i;
+    sigset_t all;
+
+    sigfillset( &all );
+    pthread_sigmask( SIG_BLOCK, &all, NULL );   /* no Wine signal handler runs on this thread */
+    pthread_setname_np( "madeira-init-hang" );
+
+    for (i = 0; i < 5; i++)
+    {
+        unsigned int step = 3u << i;   /* 3, 6, 12, 24, 48: logs at 3, 9, 21, 45, 93 s */
+        unsigned long long now, last, passes;
+        char buf[512];
+        int n;
+
+        sleep( step );
+        waited += step;
+        if (__atomic_load_n( &ios_init_hang_state, __ATOMIC_ACQUIRE ) != 1) return NULL;
+
+        now    = clock_gettime_nsec_np( CLOCK_UPTIME_RAW );
+        last   = __atomic_load_n( &ios_srv_pass_ns, __ATOMIC_RELAXED );
+        passes = __atomic_load_n( &ios_srv_pass_total, __ATOMIC_RELAXED );
+        n = snprintf( buf, sizeof(buf), "[init-hang] init_first_thread unanswered after %u s: server loop passes=%llu, "
+                      "last pass %lld ms ago, srv-direct=%d (off: env.MADEIRA_INIT_HANG_DIAG = 0)\n", waited, passes,
+                      last ? (long long)((now - last) / 1000000ull) : -1LL,
+                      (int)__atomic_load_n( &g_madeira_srv_direct, __ATOMIC_RELAXED ) );
+        if (n > 0) write( 2, buf, n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1 );
+
+        if (ios_srv_mach_thread)
+        {
+            struct thread_basic_info bi;
+            mach_msg_type_number_t bn = THREAD_BASIC_INFO_COUNT;
+#ifdef __aarch64__
+            arm_thread_state64_t st;
+            mach_msg_type_number_t sn = ARM_THREAD_STATE64_COUNT;
+#endif
+            kern_return_t kr = thread_info( ios_srv_mach_thread, THREAD_BASIC_INFO, (thread_info_t)&bi, &bn );
+
+            if (kr == KERN_SUCCESS)
+                n = snprintf( buf, sizeof(buf), "[init-hang]   server thread run_state=%d (1 running, 2 stopped, 3 waiting) "
+                              "suspend_count=%d flags=%#x user=%d.%06ds\n", bi.run_state, bi.suspend_count, bi.flags,
+                              bi.user_time.seconds, bi.user_time.microseconds );
+            else
+                n = snprintf( buf, sizeof(buf), "[init-hang]   server thread info failed kr=%d (thread gone?)\n", kr );
+            if (n > 0) write( 2, buf, n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1 );
+#ifdef __aarch64__
+            if (kr == KERN_SUCCESS &&
+                thread_get_state( ios_srv_mach_thread, ARM_THREAD_STATE64, (thread_state_t)&st, &sn ) == KERN_SUCCESS)
+            {
+                unsigned long long fp = (unsigned long long)arm_thread_state64_get_fp( st );
+
+                unsigned long long addr[18];
+                unsigned int na = 0, f;
+                char raw[512];
+                int rn, k;
+
+                addr[na++] = (unsigned long long)arm_thread_state64_get_pc( st );
+                addr[na++] = (unsigned long long)arm_thread_state64_get_lr( st );
+                /* frame records: [fp] = caller fp, [fp+8] = return address. Stay inside the
+                 * server thread's own stack, require each record to be above the last, and
+                 * read through the kernel so a thread that dies meanwhile gives an error,
+                 * not a fault on this all-signals-blocked thread. */
+                for (f = 0; f < 16; f++)
+                {
+                    unsigned long long rec[2];
+                    mach_vm_size_t got = 0;
+
+                    if ((fp & 15) || fp < ios_srv_stack_lo || fp + 16 > ios_srv_stack_hi) break;
+                    if (mach_vm_read_overwrite( mach_task_self(), fp, sizeof(rec), (mach_vm_address_t)(uintptr_t)rec,
+                                                &got ) != KERN_SUCCESS || got != sizeof(rec)) break;
+                    addr[na++] = rec[1] & 0x0000ffffffffffffull;
+                    if (rec[0] <= fp) break;
+                    fp = rec[0];
+                }
+                /* raw addresses first: dladdr takes dyld's lock, which the server thread may hold */
+                rn = snprintf( raw, sizeof(raw), "[init-hang]   pc lr frames:" );
+                for (k = 0; k < (int)na && rn > 0 && rn < (int)sizeof(raw) - 20; k++)
+                    rn += snprintf( raw + rn, sizeof(raw) - rn, " %#llx", addr[k] );
+                if (rn > 0 && rn < (int)sizeof(raw) - 1) raw[rn++] = '\n';
+                if (rn > 0) write( 2, raw, rn < (int)sizeof(raw) ? rn : (int)sizeof(raw) - 1 );
+                for (k = 0; k < (int)na; k++)
+                {
+                    char what[16];
+                    snprintf( what, sizeof(what), k == 0 ? "pc" : k == 1 ? "lr" : "frame %d", k - 2 );
+                    ios_init_hang_where( what, addr[k] );
+                }
+            }
+#endif
+        }
+    }
+    return NULL;
+}
+
+static void ios_init_hang_start( void )
+{
+    const char *e = getenv( "MADEIRA_INIT_HANG_DIAG" );
+    pthread_attr_t attr;
+    pthread_t th;
+
+    if (e && e[0] == '0' && !e[1]) return;
+    __atomic_store_n( &ios_init_hang_state, 1, __ATOMIC_RELEASE );
+    pthread_attr_init( &attr );
+    pthread_attr_setdetachstate( &attr, PTHREAD_CREATE_DETACHED );
+    if (pthread_create( &th, &attr, ios_init_hang_watch, NULL ))
+        __atomic_store_n( &ios_init_hang_state, 0, __ATOMIC_RELEASE );
+    pthread_attr_destroy( &attr );
+}
+
+static void ios_init_hang_stop( void )
+{
+    __atomic_store_n( &ios_init_hang_state, 2, __ATOMIC_RELEASE );
+}
+#endif
+
 /***********************************************************************
  *           init_thread_pipe
  *
  * Create the server->client communication pipe.
  */
-static int init_thread_pipe(void)
+static int init_thread_pipe( struct thread_data *data )
 {
     int reply_pipe[2];
     stack_t ss;
 
-    ss.ss_sp    = get_signal_stack();
+    ss.ss_sp    = data->signal_stack;   /* Wine 11.22: in the thread data block, not beside the TEB */
     ss.ss_size  = signal_stack_size;
     ss.ss_flags = 0;
+#ifdef WINE_IOS
+    if (ios_init_fault_on)
+        wine_log_write( "[init-step] 3 sigaltstack: ss_sp=%p size=%#zx teb=%p", ss.ss_sp, (size_t)ss.ss_size, NtCurrentTeb() );
+    ios_init_set_step( 3, "sigaltstack" );
+#endif
     sigaltstack( &ss, NULL );
 
-    if (server_pipe( reply_pipe ) == -1) server_protocol_perror( "pipe" );
-    if (server_pipe( ntdll_get_thread_data()->wait_fd ) == -1) server_protocol_perror( "pipe" );
 #ifdef WINE_IOS
+    ios_init_set_step( 4, "reply pipe" );
+#endif
+    if (server_pipe( reply_pipe ) == -1) server_protocol_perror( "pipe" );
+#ifdef WINE_IOS
+    ios_init_set_step( 5, "wait pipe (into the TEB's thread data)" );
+#endif
+    if (server_pipe( data->wait_fd ) == -1) server_protocol_perror( "pipe" );
+#ifdef WINE_IOS
+    ios_init_set_step( 6, "fd ledger (ios_jit_current_peb)" );
     {
         void *peb = ios_jit_current_peb();
         ios_fdt_reg( reply_pipe[0], FDT_REPLY_RD, peb );
         ios_fdt_reg( reply_pipe[1], FDT_REPLY_WR, peb );
-        ios_fdt_reg( ntdll_get_thread_data()->wait_fd[0], FDT_WAIT_RD, peb );
-        ios_fdt_reg( ntdll_get_thread_data()->wait_fd[1], FDT_WAIT_WR, peb );
+        ios_fdt_reg( data->wait_fd[0], FDT_WAIT_RD, peb );
+        ios_fdt_reg( data->wait_fd[1], FDT_WAIT_WR, peb );
         wine_log_write("[fdtrace] pipes tid=%04x peb=%p master=%d reply=%d/%d wait=%d/%d rev=ml586",
                        (unsigned int)GetCurrentThreadId(), peb, ios_current_fd_socket(),
                        reply_pipe[0], reply_pipe[1],
-                       ntdll_get_thread_data()->wait_fd[0], ntdll_get_thread_data()->wait_fd[1]);
+                       data->wait_fd[0], data->wait_fd[1]);
     }
+    ios_init_set_step( 7, "send pipe fds to the wineserver" );
 #endif
     wine_server_send_fd( reply_pipe[1] );
-    wine_server_send_fd( ntdll_get_thread_data()->wait_fd[1] );
-    ntdll_get_thread_data()->reply_fd = reply_pipe[0];
+    wine_server_send_fd( data->wait_fd[1] );
+    data->reply_fd = reply_pipe[0];
     return reply_pipe[1];
 }
+
+
+extern void ios_set_thread_id( TEB *teb, DWORD pid, DWORD tid );   /* virtual_ios.c: 11.4 set_thread_id */
+
+/***********************************************************************
+ *           init_teb_data
+ */
+static void init_teb_data( struct thread_data *data )
+{
+    struct teb_data *teb_data = get_teb_data( data );
+
+    teb_data->syscall_table = KeServiceDescriptorTable;
+    teb_data->syscall_trace = TRACE_ON(syscall);
+}
+
+
+#ifdef WINE_IOS
+/* ml-erE040: the session's PEB once process_exit_wrapper ran for it, and its status;
+ * cleared when a session starts (server_init_process). */
+static void *ios_session_ended_peb;
+static int ios_session_end_status;
+
+/* ml-erE040: has process_exit_wrapper run for this pseudo-process? For thread_ios.c's
+ * abort_thread, on a boot thread. 1 and the status (a child's is not kept: 0), or 0. */
+int ios_process_has_ended( void *peb, int *status )
+{
+    if (!peb) return 0;
+    if (peb == __atomic_load_n( &ios_session_ended_peb, __ATOMIC_ACQUIRE ))
+    {
+        *status = ios_session_end_status;
+        return 1;
+    }
+    if (ios_peb_is_dead( peb ))
+    {
+        *status = 0;
+        return 1;
+    }
+    return 0;
+}
+#endif
 
 
 /***********************************************************************
@@ -5618,6 +6800,7 @@ void process_exit_wrapper( int status )
         void *dead_peb = ios_proc_sockets[i].peb;
         wine_log_write("[Wine ntdll/server] process_exit_wrapper(%d): closing child fd_socket=%d",
                        status, ios_proc_sockets[i].fd);
+        ios_xp_pe_forget( dead_peb );   /* ml-erE007 */
         /* ml987: hand back the fixed-base main image BEFORE the socket closes.
          * NtUnmapViewOfSection needs a live server connection, and this is the
          * last moment we have one while still on the owning process's thread. */
@@ -5643,6 +6826,7 @@ void process_exit_wrapper( int status )
         {
             extern void ios_fd_cache_release( void *peb );
             ios_fd_cache_release( dead_peb );
+            ios_exit_release_slots( dead_peb );   /* ml-er3 */
         }
         {   /* ml1205: its ml938 sub-floor windows go with it */
             extern void ios_subfloor_release_owner( void *owner );
@@ -5695,6 +6879,9 @@ void process_exit_wrapper( int status )
          * helpers and anything the program starts have a slot and never call it. */
         extern void wine_launched_process_did_exit( int status ) __attribute__((weak));
         if (wine_launched_process_did_exit) wine_launched_process_did_exit( status );
+        /* ml-erE040: let the session's boot thread know, if another thread is ending it */
+        ios_session_end_status = status;
+        __atomic_store_n( &ios_session_ended_peb, session ? session : caller, __ATOMIC_RELEASE );
         close( fd_socket );
     }
 #else
@@ -5865,7 +7052,20 @@ static uint64_t ios_hw_cntfrq(void)
  * named objects and a path whose parent is missing fails with
  * STATUS_OBJECT_NAME_NOT_FOUND (server/registry.c key_lookup_name), as on
  * Windows; only kernelbase's RegCreateKeyEx walks the path itself. */
+static HANDLE ios_hw_key_levels( const char *base, const char *subpath, int parents_kept );
+
 static HANDLE ios_hw_key( const char *base, const char *subpath )
+{
+    return ios_hw_key_levels( base, subpath, 0 );
+}
+
+/* Madeira vcrt-parents: parents_kept = 1 makes only the LAST level volatile; a
+ * missing level above it is made as an ordinary key. Wine refuses an ordinary
+ * key below a volatile one (server/registry.c key_init:
+ * STATUS_CHILD_MUST_BE_VOLATILE), so a volatile middle level blocks every
+ * installer that later writes there (the x64 Visual C++ redistributable's
+ * "Could not create key ...\VC\Runtimes\X64"). */
+static HANDLE ios_hw_key_levels( const char *base, const char *subpath, int parents_kept )
 {
     WCHAR nameW[256];
     UNICODE_STRING name;
@@ -5892,7 +7092,8 @@ static HANDLE ios_hw_key( const char *base, const char *subpath )
         nameW[len] = 0;
         init_unicode_string( &name, nameW );
         InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, parent, NULL );
-        if (NtCreateKey( &key, KEY_ALL_ACCESS, &attr, 0, NULL, REG_OPTION_VOLATILE, NULL )) key = 0;
+        if (NtCreateKey( &key, KEY_ALL_ACCESS, &attr, 0, NULL,
+                         (parents_kept && *end) ? 0 : REG_OPTION_VOLATILE, NULL )) key = 0;
         NtClose( parent );
         if (!key) return 0;
         parent = key;
@@ -6042,6 +7243,12 @@ void ios_hw_registry_publish(void)
     OBJECT_ATTRIBUTES attr;
     HANDLE key;
     int mode;
+    /* [cpu-identity] (hw_registry_ios.h): the FEX side reads the same three variables */
+    const unsigned int identity = hwreg_identity_parts( getenv( "MADEIRA_CPU_IDENTITY" ),
+                                                        getenv( "MADEIRA_CPU_IDENTITY_BRAND" ),
+                                                        getenv( "MADEIRA_FEX_CPU_COUNT" ),
+                                                        getenv( "MADEIRA_CPU_X64_IDENTITY" ) );
+    unsigned long processors;
 
     /* Default 1: wineboot's volatile HKLM\HARDWARE\DESCRIPTION\System keys. 0: none
      * (no session had them before). 2: also the Session Manager\Environment values. */
@@ -6052,12 +7259,20 @@ void ios_hw_registry_publish(void)
         return;
     }
 
-    count = hwreg_cpu_count( peb->NumberOfProcessors );
+    processors = hwreg_processors( peb->NumberOfProcessors, madeira_reported_cpu_count(), identity );
+    count = hwreg_cpu_count( processors );
+    wine_log_write( "[cpu-identity] rev=cpu-identity-2 registry x64=%s brand=%s count=%s: %u CentralProcessor key(s), "
+                    "the CPUID count (processors told to Windows code: %lu)",
+                    (identity & HWREG_IDENTITY_X64) ? "on" : "off",
+                    (identity & HWREG_IDENTITY_BRAND) ? "on" : "off", (identity & HWREG_IDENTITY_COUNT) ? "on" : "off",
+                    count, (unsigned long)madeira_reported_cpu_count() );
     /* AVX exists only in FEX's ARM64EC module; a 32-bit main image runs the WOW64
      * module, which has no AVX. */
     /* as FEX reads it: "1..." AVX and AVX2; exactly "2" AVX without AVX2 */
     hwreg_fex_cpu( &cpu, (!avx || ios_main_image_i386) ? 0 : avx[0] == '1' ? 1 :
                          (avx[0] == '2' && !avx[1]) ? 2 : 0, ios_hw_cntfrq() );
+    if (identity & HWREG_IDENTITY_X64) hwreg_x64_identity( &cpu );   /* [cpu-x64-identity]: FEX's Intel name */
+    else if (identity & HWREG_IDENTITY_BRAND) hwreg_brand_ghz( &cpu, ios_hw_cntfrq() );   /* [cpu-identity]: CPUID's brand string */
     if (!cpu.mhz) cpu.mhz = ios_hw_power_mhz();
     smbios = ios_hw_smbios( &smbios_len );
     hwreg_bios_values( &bios, smbios, smbios_len, PACKAGE_VERSION );
@@ -6122,7 +7337,7 @@ void ios_hw_registry_publish(void)
         InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, 0, NULL );
         if (!NtOpenKey( &key, KEY_QUERY_VALUE | KEY_SET_VALUE, &attr ))
         {
-            hwreg_environment( env, &cpu, peb->NumberOfProcessors );
+            hwreg_environment( env, &cpu, processors );
             for (i = 0; i < HWREG_ENV_VALUES; i++) rewritten += ios_hw_env_value( key, env[i].name, env[i].value );
             NtClose( key );
             snprintf( extra, sizeof(extra), "; Session Manager\\Environment: %u of %u processor values rewritten",
@@ -6336,15 +7551,12 @@ static int ios_vcrt_version( const char *s, unsigned int v[4] )
  * and a key already there is left alone. Written once per session by the first
  * process (loader_ios.c), before the program starts.
  */
-void ios_vcrt_arm64_key_publish(void)
+static void ios_vcrt_marker_publish( const char *tag, const char *envname, const char *const *keys, unsigned int nkeys )
 {
     static const char machine[] = "\\Registry\\Machine";
-    static const char *const keys[] =
-    {
-        "Software\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\arm64",
-        "Software\\Wow6432Node\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\arm64",
-    };
-    const char *sw = getenv( "MADEIRA_VCRT_ARM64_KEY" );
+    const char *sw = getenv( envname );
+    const char *pk = getenv( "MADEIRA_VCRT_PARENTS" );
+    int parents_kept = !(pk && !strcmp( pk, "0" ));   /* default on; 0 = every new level volatile (0.2.99) */
     unsigned int v[4] = { 14, 44, 35211, 0 }, i, made = 0, kept = 0, failed = 0;
     char version[32], path[160];
     WCHAR pathW[160];
@@ -6355,13 +7567,13 @@ void ios_vcrt_arm64_key_publish(void)
     if (!sw || !sw[0] || !strcmp( sw, "0" )) return;
     if (strcmp( sw, "1" ) && !ios_vcrt_version( sw, v ))
     {
-        wine_log_write( "[vcrt-arm64] MADEIRA_VCRT_ARM64_KEY=\"%.40s\" is neither 1 nor a version "
-                        "like 14.42.34433.0, nothing written", sw );
+        wine_log_write( "[vcrt-%s] %s=\"%.40s\" is neither 1 nor a version "
+                        "like 14.42.34433.0, nothing written", tag, envname, sw );
         return;
     }
     snprintf( version, sizeof(version), "%u.%u.%u.%u", v[0], v[1], v[2], v[3] );
 
-    for (i = 0; i < ARRAY_SIZE(keys); i++)
+    for (i = 0; i < nkeys; i++)
     {
         snprintf( path, sizeof(path), "%s\\%s", machine, keys[i] );
         ascii_to_unicode( pathW, path, strlen( path ) + 1 );
@@ -6373,7 +7585,7 @@ void ios_vcrt_arm64_key_publish(void)
             kept++;
             continue;
         }
-        if (!(key = ios_hw_key( machine, keys[i] )))
+        if (!(key = ios_hw_key_levels( machine, keys[i], parents_kept )))
         {
             failed++;
             continue;
@@ -6387,10 +7599,31 @@ void ios_vcrt_arm64_key_publish(void)
         NtClose( key );
         made++;
     }
-    wine_log_write( "[vcrt-arm64] HKLM\\SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\arm64 "
+    wine_log_write( "[vcrt-%s] HKLM\\SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\%s "
                     "(volatile) Installed=1 Version %s: %u of %u view(s) written, %u already there and left alone, "
-                    "%u could not be made; MADEIRA_VCRT_ARM64_KEY unset or 0 turns it off",
-                    version, made, (unsigned int)ARRAY_SIZE(keys), kept, failed );
+                    "%u could not be made; %s unset or 0 turns it off; "
+                    "missing parent keys %s (env.MADEIRA_VCRT_PARENTS = 0: volatile too)",
+                    tag, tag, version, made, nkeys, kept, failed, envname,
+                    parents_kept ? "made ordinary" : "made volatile" );
+}
+
+void ios_vcrt_arm64_key_publish(void)
+{
+    static const char *const arm64_keys[] =
+    {
+        "Software\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\arm64",
+        "Software\\Wow6432Node\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\arm64",
+    };
+    /* (vcrt-x64-key) The x64 marker, same way: a 64-bit Unreal bootstrap (Stray, Grounded: last open before its
+     * "Microsoft Visual C++ Runtime" box is Engine\Extras\Redist\UE4PrereqSetup_x64.exe, path not found) finds only
+     * the x86 key in the prefix, as Madeira extracts the redistributable's DLLs without running its installer.
+     * Native view only. Off: env.MADEIRA_VCRT_X64_KEY = 0 (or unset). */
+    static const char *const x64_keys[] =
+    {
+        "Software\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64",
+    };
+    ios_vcrt_marker_publish( "arm64", "MADEIRA_VCRT_ARM64_KEY", arm64_keys, ARRAY_SIZE(arm64_keys) );
+    ios_vcrt_marker_publish( "x64", "MADEIRA_VCRT_X64_KEY", x64_keys, ARRAY_SIZE(x64_keys) );
 }
 #endif
 
@@ -6400,18 +7633,19 @@ void ios_vcrt_arm64_key_publish(void)
  *
  * Start the server and create the initial socket pair.
  */
-size_t server_init_process(void)
+void server_init_process( struct thread_data *data )
 {
     const char *arch = getenv( "WINEARCH" );
     const char *env_socket = getenv( "WINESERVERSOCKET" );
-    struct ntdll_thread_data *data = ntdll_get_thread_data();
     obj_handle_t version;
     unsigned int i;
     int ret, reply_pipe;
     struct sigaction sig_act;
-    size_t info_size;
-    DWORD pid, tid;
+    DWORD tid = 0;   /* `pid` is the process-global of Wine 11.22 (env_ios.c): the first process's id */
 
+#ifdef WINE_IOS
+    __atomic_store_n( &ios_session_ended_peb, NULL, __ATOMIC_RELEASE );   /* ml-erE040: a new session */
+#endif
     server_pid = -1;
     if (env_socket)
     {
@@ -6464,11 +7698,14 @@ size_t server_init_process(void)
 
     /* receive the first thread request fd on the main socket */
 #ifdef WINE_IOS
+    ios_init_fault_arm();
+    ios_init_set_step( 1, "receive request_fd" );
     wine_log_write("[Wine init_process] waiting for request_fd from wineserver...");
 #endif
     data->request_fd = wine_server_receive_fd( &version );
 #ifdef WINE_IOS
     wine_log_write("[Wine init_process] got request_fd=%d, version=%d (expected %d)", data->request_fd, version, SERVER_PROTOCOL_VERSION);
+    ios_init_set_step( 2, "fd ledger for request_fd, SIGPIPE" );
     ios_fdt_reg( data->request_fd, FDT_REQUEST_WR, ios_jit_current_peb() );
 #endif
 
@@ -6498,9 +7735,11 @@ size_t server_init_process(void)
     sigemptyset( &sig_act.sa_mask );
     sigaction( SIGPIPE, &sig_act, NULL );
 
-    reply_pipe = init_thread_pipe();
+    reply_pipe = init_thread_pipe( data );
 #ifdef WINE_IOS
+    ios_init_set_step( 8, "init_first_thread request" );
     wine_log_write("[Wine init_process] reply_pipe=%d, sending init_first_thread...", reply_pipe);
+    ios_init_hang_start();   /* [init-hang], log only */
 #endif
 
     SERVER_START_REQ( init_first_thread )
@@ -6510,14 +7749,20 @@ size_t server_init_process(void)
         req->reply_fd    = reply_pipe;
         req->wait_fd     = data->wait_fd[1];
         req->debug_level = (TRACE_ON(server) != 0);
+        req->page_size   = get_host_page_size();   /* Wine 11.22: the server checks view addresses against it */
         wine_server_set_reply( req, supported_machines, sizeof(supported_machines) );
         if (!(ret = wine_server_call( req )))
         {
             obj_handle_t handle;
             pid               = reply->pid;
             tid               = reply->tid;
+            data->tid         = reply->tid;
+            /* Wine 11.22 parks these in globals because its first PEB does not exist yet.
+             * Madeira's does, so the PEB is still filled here; the globals are set too
+             * for the code that reads them (env_ios.c). */
+            session_id        = reply->session_id;
             peb->SessionId    = reply->session_id;
-            info_size         = reply->info_size;
+            startup_info_size = reply->info_size;
             server_start_time = reply->server_start;
             supported_machines_count = wine_server_reply_size( reply ) / sizeof(*supported_machines);
             if (reply->inproc_device)
@@ -6535,7 +7780,9 @@ size_t server_init_process(void)
     close( reply_pipe );
 
 #ifdef WINE_IOS
-    wine_log_write("[Wine init_process] init_first_thread ret=%d, pid=%d, tid=%d", ret, pid, tid);
+    wine_log_write("[Wine init_process] init_first_thread ret=%d, pid=%d, tid=%d", ret, (int)pid, (int)tid);
+    ios_init_hang_stop();
+    ios_init_fault_disarm();
 #endif
     if (ret) server_protocol_error( "init_first_thread failed with status %x\n", ret );
 
@@ -6562,7 +7809,9 @@ size_t server_init_process(void)
             fatal_error( "WINEARCH set to %s but '%s' is a 32-bit installation.\n", arch, config_dir );
     }
 
-    set_thread_id( NtCurrentTeb(), pid, tid );
+    /* Madeira: the first TEB already exists (Wine 11.22 would create it later, ids
+     * included), so its ids are written now that the server has answered. */
+    ios_set_thread_id( data->teb, pid, tid );
 
 #ifdef WINE_IOS
     /* First process only (children use server_init_process_child), so the DOS
@@ -6573,7 +7822,7 @@ size_t server_init_process(void)
 #endif
 
     for (i = 0; i < supported_machines_count; i++)
-        if (supported_machines[i] == current_machine) return info_size;
+        if (supported_machines[i] == current_machine) return;
 
     fatal_error( "wineserver doesn't support the %04x architecture\n", current_machine );
 }
@@ -6589,7 +7838,7 @@ size_t server_init_process(void)
  */
 size_t server_init_process_child( int child_fd_socket )
 {
-    struct ntdll_thread_data *data = ntdll_get_thread_data();
+    struct thread_data *data = get_thread_data();
     obj_handle_t version;
     int ret, reply_pipe;
     size_t info_size;
@@ -6622,7 +7871,7 @@ size_t server_init_process_child( int child_fd_socket )
     if (version != SERVER_PROTOCOL_VERSION)
         server_protocol_error( "version mismatch %d/%d\n", version, SERVER_PROTOCOL_VERSION );
 
-    reply_pipe = init_thread_pipe();
+    reply_pipe = init_thread_pipe( data );
 
     SERVER_START_REQ( init_first_thread )
     {
@@ -6631,12 +7880,14 @@ size_t server_init_process_child( int child_fd_socket )
         req->reply_fd    = reply_pipe;
         req->wait_fd     = data->wait_fd[1];
         req->debug_level = (TRACE_ON(server) != 0);
+        req->page_size   = get_host_page_size();   /* Wine 11.22: per-process on the server */
         wine_server_set_reply( req, supported_machines, sizeof(supported_machines) );
         if (!(ret = wine_server_call( req )))
         {
             obj_handle_t handle;
             pid       = reply->pid;
             tid       = reply->tid;
+            data->tid = reply->tid;
             info_size = reply->info_size;
             if (reply->inproc_device)
             {
@@ -6656,7 +7907,8 @@ size_t server_init_process_child( int child_fd_socket )
 
     if (ret) server_protocol_error( "init_first_thread (child) failed: %x\n", ret );
 
-    set_thread_id( NtCurrentTeb(), pid, tid );
+    /* the child's TEB was created before its ids were known (see ios_set_thread_id) */
+    ios_set_thread_id( data->teb, pid, tid );
 
     return info_size;
 }
@@ -6668,11 +7920,11 @@ size_t server_init_process_child( int child_fd_socket )
  */
 void server_init_process_done(void)
 {
-    void *teb;
     unsigned int status;
     int suspend;
     FILE_FS_DEVICE_INFORMATION info;
-    struct ntdll_thread_data *thread_data = ntdll_get_thread_data();
+    struct thread_data *data = get_thread_data();
+    TEB64 *teb64 = get_teb64( data->teb );
 
     /* iOS-Madeira: this runs on the main (game) thread exactly once —
      * capture its TEB for the server_wait frame-anatomy accounting. */
@@ -6705,18 +7957,15 @@ void server_init_process_done(void)
     /* Install signal handlers; this cannot be done earlier, since we cannot
      * send exceptions to the debugger before the create process event that
      * is sent by init_process_done */
-    signal_init_process();
-    thread_data->syscall_table = KeServiceDescriptorTable;
-    thread_data->syscall_trace = TRACE_ON(syscall);
-
-    /* always send the native TEB */
-    if (!(teb = NtCurrentTeb64())) teb = NtCurrentTeb();
+    signal_init_process( data->teb );
+    init_teb_data( data );
 
     /* Signal the parent process to continue */
     SERVER_START_REQ( init_process_done )
     {
-        req->teb = wine_server_client_ptr( teb );
-        req->peb = NtCurrentTeb64() ? NtCurrentTeb64()->Peb : wine_server_client_ptr( peb );
+        /* always send the native TEB */
+        req->teb = wine_server_client_ptr( teb64 ? (void *)teb64 : (void *)data->teb );
+        req->peb = teb64 ? teb64->Peb : wine_server_client_ptr( peb );
         status = wine_server_call( req );
         suspend = reply->suspend;
     }
@@ -6903,13 +8152,19 @@ void server_init_process_done(void)
                 wine_log_write("[probes] MADEIRA_PROBES=%s: thread sampler, guest RIP profile and W-thread profiler off%s",
                                probes_env, probes ? "; [xp] counters stay" : "; [xp] counters off too");
             if (ios_lean_diag)
-                wine_log_write("[lean-diag] madeira-bcd MADEIRA_LEAN_DIAG=%s: [thread-sample] bursts, guest RIP profile ([rip-profile], "
+                wine_log_write("[lean-diag] madeira-cmp MADEIRA_LEAN_DIAG=%s: [thread-sample] bursts, guest RIP profile ([rip-profile], "
                                "[cpu-split]) and [wprof] off; [sync-census] every 20 s and [xp]/[xp-t]/[xp-api] every 250 ms / 1 s as "
                                "before; the warmer's memory walks every ~10 min", lean_env);
             ios_frame_stats_arm();   /* [frame]: off unless MADEIRA_FRAME_STATS is set */
             if (probes >= 2) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ ios_thread_sampler_main(); });
             if (probes >= 1) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ ios_xprobe_main(); });   /* ml1128 */
             if (probes >= 2 && !ios_lean_diag) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ ios_wprof_main(); });   /* ml1129 */
+            {   /* ml-erE093: MADEIRA_STUCK_OWN_LOOP=0 ties the stuck-store check to the thread sampler again (it then stops with MADEIRA_PROBES=0/light and MADEIRA_LEAN_DIAG=1). */
+                const char *own_env = getenv("MADEIRA_STUCK_OWN_LOOP");
+                const int own_loop = !(own_env && !strcmp(own_env, "0"));
+                if (own_loop && (probes < 2 || ios_lean_diag))
+                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ ios_stuck_store_main(); });
+            }
         }
         if (!getenv("MADEIRA_QUIET"))
         {
@@ -7126,9 +8381,10 @@ void server_init_process_done(void)
         extern void *ios_subfloor_low_entry( void *entry, ULONG image_charact );
         extern void ios_child_boot_unlock( void );
         ios_child_boot_unlock();   /* ml1213: the child's unix boot is done */
+        data->suspend = suspend;   /* Wine 11.22: signal_start_thread reads it from the thread data */
         signal_start_thread( ios_subfloor_low_entry( ios_cur_image_info()->TransferAddress,
                                                      ios_cur_image_info()->ImageCharacteristics ),
-                             peb, suspend, NtCurrentTeb() );
+                             peb, data->teb );
     }
 }
 
@@ -7138,29 +8394,82 @@ void server_init_process_done(void)
  *
  * Send an init thread request.
  */
-void server_init_thread( void *entry_point, BOOL *suspend )
+void server_init_thread( struct thread_data *data )
 {
-    void *teb;
-    int reply_pipe = init_thread_pipe();
+    int reply_pipe;
+    TEB *teb = data->teb;
+    TEB64 *teb64 = get_teb64( teb );
 
-    /* always send the native TEB */
-    if (!(teb = NtCurrentTeb64())) teb = NtCurrentTeb();
+    /* Wine 11.22: this is the pthread entry of every new thread (start_thread() in
+     * thread.c is gone). Madeira's additions to the old start_thread() live here. */
+
+    /* iOS-Madeira 2026-07-04 perf: promote guest threads to USER_INTERACTIVE
+     * QoS. Default-QoS pthreads on iOS are E-core-eligible and get heavy
+     * kernel timer coalescing (tens of ms of wakeup leeway on
+     * select/nanosleep). USER_INTERACTIVE = P-core scheduling + minimal timer
+     * leeway. ml1133: through ios_eco_apply_self (sync.c), which picks the eco
+     * class instead while the ECO switch is on. */
+    {
+        extern void ios_eco_apply_self(void);
+        ios_eco_apply_self();
+    }
+
+    data->pthread_id = pthread_self();
+    pthread_setspecific( thread_data_key, data );
+    if (teb)
+    {
+        /* iOS: publish the TEB through our own pthread key so the x18
+         * trampolines (mrs TPIDRRO_EL0; ldr TEB) work on this newly-created
+         * thread. Without this, worker threads (DXMT command buffers,
+         * NtCreateThreadEx threads) read TEB=0 and fault on the first guest x18
+         * reference. Only the slot backing ios_teb_tls_key is ours to write.
+         * A system thread (Wine 11.22, PsCreateSystemThread) has no TEB and
+         * never runs guest code, so it publishes nothing. */
+        extern pthread_key_t ios_teb_tls_key;
+        extern int ios_teb_tls_slot_offset;
+        extern void ios_thread_qos_start( unsigned int tid );
+        uintptr_t tsd_base;
+        void *raw;
+        pthread_setspecific( ios_teb_tls_key, teb );
+        __asm__ volatile("mrs %0, TPIDRRO_EL0" : "=r"(tsd_base));
+        tsd_base &= ~7ULL;
+        raw = ios_teb_tls_slot_offset ? *(void **)(tsd_base + ios_teb_tls_slot_offset) : NULL;
+        dprintf(2, "[teb-tsd] thread tid=%04x raw=%p pthread=%p %s\n",
+                (unsigned int)(ULONG_PTR)teb->ClientId.UniqueThread, raw, (void *)teb,
+                raw == teb ? "MATCH" : "MISMATCH");
+        ios_thread_qos_start( (unsigned)(ULONG_PTR)teb->ClientId.UniqueThread );   /* MADEIRA_THREAD_QOS */
+    }
+
+    reply_pipe = init_thread_pipe( data );
 
     SERVER_START_REQ( init_thread )
     {
         req->unix_tid  = get_unix_tid();
-        req->teb       = wine_server_client_ptr( teb );
-        req->entry     = wine_server_client_ptr( entry_point );
+        /* always send the native TEB */
+        req->teb       = wine_server_client_ptr( teb64 ? (void *)teb64 : (void *)teb );
         req->reply_fd  = reply_pipe;
-        req->wait_fd   = ntdll_get_thread_data()->wait_fd[1];
+        req->wait_fd   = data->wait_fd[1];
+        if (teb) req->entry = wine_server_client_ptr( data->start );
         wine_server_call( req );
-        *suspend = reply->suspend;
+        data->suspend = reply->suspend;
     }
     SERVER_END_REQ;
 #ifdef WINE_IOS
     ios_fdt_mark_closed( reply_pipe );   /* expected handoff close (server holds a dup) */
 #endif
     close( reply_pipe );
+
+    if (teb)
+    {
+        init_teb_data( data );
+        signal_start_thread( data->start, data->param, teb );
+    }
+    else if (data->start)
+    {
+        void (*entry)(void *) = data->start;
+        entry( data->param );
+        PsTerminateSystemThread( 1 );
+    }
 }
 
 NTSTATUS WINAPI NtAllocateReserveObject( HANDLE *handle, const OBJECT_ATTRIBUTES *attr,
@@ -7173,7 +8482,7 @@ NTSTATUS WINAPI NtAllocateReserveObject( HANDLE *handle, const OBJECT_ATTRIBUTES
     TRACE("(%p, %p, %d)\n", handle, attr, type);
 
     *handle = 0;
-    if ((ret = alloc_object_attributes( attr, &objattr, &len ))) return ret;
+    if ((ret = wine_server_alloc_object_attributes( attr, &objattr, &len ))) return ret;
 
     SERVER_START_REQ( allocate_reserve_object )
     {
@@ -7353,11 +8662,13 @@ NTSTATUS WINAPI NtClose( HANDLE handle )
     }
 #endif
 
-    if (!peb->BeingDebugged) return ret;
+    if (!peb || !peb->BeingDebugged) return ret;
     if (!NtQueryInformationProcess( NtCurrentProcess(), ProcessDebugPort, &port, sizeof(port), NULL) && port)
     {
-        NtCurrentTeb()->ExceptionCode = ret;
-        call_raise_user_exception_dispatcher();
+        struct thread_data *data = get_thread_data();
+        if (!data->teb) return ret;
+        data->teb->ExceptionCode = ret;
+        call_raise_user_exception_dispatcher( data );
     }
     return ret;
 }

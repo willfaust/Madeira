@@ -36,7 +36,8 @@ def function(signature):
     return src[start:src.index('\n}\n', start) + 3]
 
 
-code = (function('static int ios_emulate_store_rel( ucontext_t *ctx, uint32_t insn, uintptr_t addr )') +
+code = (function('static int ios_rcpc2_unscaled( uint32_t insn, unsigned *bytes, int *opc )') +
+        function('static int ios_emulate_store_rel( ucontext_t *ctx, uint32_t insn, uintptr_t addr )') +
         function('static int ios_pc_in_app_text( uint64_t pc )') +
         function('static int ios_emulate_load_acq( ucontext_t *ctx, uint32_t insn, uintptr_t addr )') +
         function('static int ios_native_unaligned_emulate( ucontext_t *ctx, uint32_t insn, uintptr_t addr, uint64_t pc )'))
@@ -60,6 +61,7 @@ static const void *_dyld_get_image_header(unsigned i) { (void)i; return &fake_he
 static uint8_t *getsegmentdata(const struct mach_header_64 *mh, const char *name, unsigned long *size)
 { (void)name; *size = 0x1000000; return (uint8_t *)mh; }
 static uint64_t ios_app_text_lo, ios_app_text_hi;
+#define PP_FIX_ON(name) 1   /* Playport off-switch (pp-unix-fixes): all fixes on */
 ''' + code + r'''
 static mctx_t mc;
 static ucontext_t uc = { &mc };

@@ -1,0 +1,34 @@
+--- a/FEXCore/Source/Interface/Core/DiskCache.cpp
++++ b/FEXCore/Source/Interface/Core/DiskCache.cpp
+@@ -28,6 +28,10 @@
+ #ifdef FEX_IOS_HOST
+ #include <FEXCore/Core/CoreState.h>
+ #include <FEXCore/fextl/vector.h>
++#include <cstdio>
++// madeira [aot-diskcache] rev=aot-diskcache-3: defined in ArchHelpers/Arm64Emitter.cpp, set in ProcessInit before InitCore.
++// The JIT assembles it as an immediate into blocks (JIT/MiscOps.cpp, ArchHelpers/Arm64Emitter.cpp "ldr tmp, [tmp, IosTebTsdOffset]").
++extern "C" uint32_t IosTebTsdOffset;
+ #endif
+ 
+ namespace FEXCore {
+@@ -480,7 +484,19 @@
+         SerializedConfig += '\n';
+         SerializedConfig += V;
+       }
+-      LogMan::Msg::IFmt("[disk-cache] rev=aot-diskcache-1 madeira codegen vars in bucket: {}", Vars.size());
++      /* (3) rev=aot-diskcache-3 (Dec 13 2026, build 203 iPhone, RE Requiem runs 2 and 3): the TEB thread-slot offset is a pthread
++       *     key that changes between app launches ("[teb-tsd] published offset=0x948" in the run that filled the cache,
++       *     "published offset=0x928" in the next two). Blocks hold it as an immediate with no relocation, so a block saved under
++       *     0x948 read an empty slot under 0x928: dockhost.exe "AV READ of 1788" at host insn f944a508 f94bc508
++       *     (ldr x8,[x8,#0x948]; ldr x8,[x8,#0x1788]), status 0xc0000005. Fold the offset into the bucket: a launch with a
++       *     different offset gets its own cache file and never loads the other one. */
++      {
++        char TsdLine[48];
++        snprintf(TsdLine, sizeof(TsdLine), "\nIosTebTsdOffset=0x%x", IosTebTsdOffset);
++        SerializedConfig += TsdLine;
++      }
++      LogMan::Msg::IFmt("[disk-cache] rev=aot-diskcache-3 madeira codegen vars in bucket: {} teb_tsd_offset={:#x}", Vars.size(),
++                        static_cast<uint32_t>(IosTebTsdOffset));
+     }
+ #endif
+ 

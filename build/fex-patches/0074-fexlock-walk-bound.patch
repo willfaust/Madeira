@@ -1,0 +1,87 @@
+diff --git a/FEXCore/include/FEXCore/Utils/WritePriorityMutex.h b/FEXCore/include/FEXCore/Utils/WritePriorityMutex.h
+index 2a2040e..186f34a 100644
+--- a/FEXCore/include/FEXCore/Utils/WritePriorityMutex.h
++++ b/FEXCore/include/FEXCore/Utils/WritePriorityMutex.h
+@@ -2,6 +2,7 @@
+ #pragma once
+ #include <atomic>
+ #include <cstdint>
++#include <cstdlib>
+ #include <limits.h>
+ 
+ #if defined(__linux__)
+@@ -588,12 +589,15 @@ private:
+    * waiter can say which path holds it. */
+   uint64_t OwnerRa[4] {};
+ 
+-  /* Walks the frame-record chain from the caller's frame. ARM64EC maps the guest's RBP to x29,
+-   * so a host function called from JIT code saved a guest value as its parent frame: stop at
+-   * any link that is not a little higher on the same stack instead of following it. */
+-  static void IosFrameReturnAddresses(uint64_t (&Ra)[4]) {
+-#ifdef ARCHITECTURE_arm64
+-    uint64_t Fp = reinterpret_cast<uint64_t>(__builtin_frame_address(0));
++  /* Walks the frame-record chain from Fp. ARM64EC maps the guest's RBP to x29, so a host function
++   * called from JIT code saved a guest value as its parent frame: stop at any link that is not a
++   * little higher on the same stack instead of following it.
++   * MADEIRA [fexlock-walk-bound]: End is the top of the stack Fp is on, and a record is read only when
++   * all 16 bytes of it are below that. A chain that ended exactly at the top (guest RBP == StackBase)
++   * was followed one record too far and read StackBase + 8, which killed Teardown at start on 0.2.225
++   * ("page fault on read access to 0000007057860008", xtajit64.dll+0x15930 = this walk inlined in
++   * lock()). End == 0 (unknown stack): only the caller's own record is read. */
++  static void IosWalkFrameRecords(uint64_t Fp, uint64_t End, uint64_t (&Ra)[4]) {
+     for (auto& R : Ra) {
+       if (!Fp || (Fp & 0xf)) {
+         break;
+@@ -601,11 +605,51 @@ private:
+       const auto* Record = reinterpret_cast<const uint64_t*>(Fp);
+       R = Record[1];
+       const uint64_t Next = Record[0];
+-      if (Next <= Fp || Next - Fp > 0x10000) {
++      if (Next <= Fp || Next - Fp > 0x10000 || Next >= End || End - Next < 16) {
+         break;
+       }
+       Fp = Next;
+     }
++  }
++
++  /* The top of the stack that holds Address: the thread's own (NT_TIB StackBase/StackLimit), or on
++   * ARM64EC the emulator's (TEB.ChpeV2CpuAreaInfo). 0 when it is on neither. */
++  static uint64_t IosStackEnd(uint64_t Address) {
++    const uint64_t Teb = IosSelfTeb();
++    if (!Teb) {
++      return 0;
++    }
++    const uint64_t Base = *reinterpret_cast<const uint64_t*>(Teb + 0x08);
++    const uint64_t Limit = *reinterpret_cast<const uint64_t*>(Teb + 0x10);
++    if (Address >= Limit && Address < Base) {
++      return Base;
++    }
++#ifdef __arm64ec__
++    if (const uint64_t Area = *reinterpret_cast<const uint64_t*>(Teb + 0x1788)) {
++      const uint64_t EmulatorBase = *reinterpret_cast<const uint64_t*>(Area + 0x08);
++      const uint64_t EmulatorLimit = *reinterpret_cast<const uint64_t*>(Area + 0x10);
++      if (Address >= EmulatorLimit && Address < EmulatorBase) {
++        return EmulatorBase;
++      }
++    }
++#endif
++    return 0;
++  }
++
++  /* MADEIRA [fexlock-walk-bound] off line: the bound applies only with env MADEIRA_FEXLOCK_WALK_BOUND = 1 (opt-in; unset or 0: the walk
++   * is unbounded as before). Teardown's own list turns it on. */
++  static bool IosWalkBoundOn() {
++    static const bool On = [] {
++      const char* E = getenv("MADEIRA_FEXLOCK_WALK_BOUND");
++      return E && E[0] == '1' && !E[1];
++    }();
++    return On;
++  }
++
++  static void IosFrameReturnAddresses(uint64_t (&Ra)[4]) {
++#ifdef ARCHITECTURE_arm64
++    const uint64_t Fp = reinterpret_cast<uint64_t>(__builtin_frame_address(0));
++    IosWalkFrameRecords(Fp, IosWalkBoundOn() ? IosStackEnd(Fp) : ~0ull, Ra);   // unset: End is unbounded, as before
+ #endif
+   }
+ 

@@ -16,6 +16,8 @@ struct SteamSignInView: View {
     @State private var account = ""
     @State private var password = ""
     @State private var code = ""
+    /// steam-multi-account: the sign-in form shows while signed in, to add another account.
+    @State private var adding = false
     @FocusState private var focus: Field?
     private enum Field { case account, password, code }
 
@@ -29,8 +31,9 @@ struct SteamSignInView: View {
                             .foregroundStyle(.secondary)
                     }.padding(.vertical, 4)
                 }
-                if let name = steam.accountName {
+                if let name = steam.accountName, !adding {
                     signedInSection(name)
+                    if SteamAccounts.enabled { otherAccountsSection }
                 } else if let prompt = steam.guardPrompt {
                     guardSection(prompt)
                 } else {
@@ -53,7 +56,10 @@ struct SteamSignInView: View {
             .navigationTitle("Steam").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(steam.signedIn ? "Done" : "Cancel") { steam.cancelSignIn(); dismiss() }
+                    Button(steam.signedIn && !adding ? "Done" : "Cancel") {
+                        steam.cancelSignIn()
+                        if adding { adding = false } else { dismiss() }
+                    }
                 }
             }
             .onAppear {
@@ -63,12 +69,15 @@ struct SteamSignInView: View {
             }
             .onChange(of: method) { _, value in
                 steam.signInError = nil
-                guard !steam.signedIn else { return }
+                guard !steam.signedIn || adding else { return }
                 if value == .qr { steam.beginQR() } else { steam.cancelSignIn(); focus = .account }
             }
-            .onChange(of: steam.accountName) { _, name in if name != nil { dismiss() } }
+            .onChange(of: steam.accountName) { old, name in
+                // A finished sign-in closes the sheet; a switch in Other accounts keeps it open.
+                if name != nil, adding || old == nil || !SteamAccounts.enabled { adding = false; dismiss() }
+            }
             .onChange(of: steam.guardPrompt) { _, prompt in if prompt?.codeType != nil { focus = .code } }
-            .onDisappear { if !steam.signedIn { steam.cancelSignIn() } }
+            .onDisappear { if !steam.signedIn || adding { steam.cancelSignIn() } }
         }
     }
 
@@ -78,6 +87,32 @@ struct SteamSignInView: View {
             Button("Sign out", role: .destructive) { steam.signOut() }
         } footer: {
             Text("Signing out removes the token from this device's Keychain.")
+        }
+    }
+
+    /// steam-multi-account: the other saved accounts, Switch and Remove, and Add.
+    private var otherAccountsSection: some View {
+        Section {
+            ForEach(steam.savedAccounts, id: \.self) { name in
+                HStack {
+                    Text(name)
+                    Spacer()
+                    Button("Switch") { steam.switchAccount(to: name) }.buttonStyle(.borderless)
+                }
+                .swipeActions {
+                    Button("Remove", role: .destructive) { steam.removeSavedAccount(name) }
+                }
+            }
+            Button {
+                steam.signInError = nil
+                account = ""; password = ""; code = ""
+                adding = true
+                if method == .qr { steam.beginQR() } else { focus = .account }
+            } label: { Label("Add another account", systemImage: "person.badge.plus") }
+        } header: {
+            Text("Other accounts")
+        } footer: {
+            Text("The library shows the games of every account here. Starting or downloading a game another account owns switches to that account first. Only one account is signed in at a time.")
         }
     }
 

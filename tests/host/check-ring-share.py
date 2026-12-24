@@ -100,6 +100,7 @@ struct mad_queue { struct mad_device *device; UINT64 batches, batch_serial[64], 
                    struct mad_ringchunk *ring_parked; unsigned nring_parked, ring_parked_cap; };
 struct mad_list {
     obj_handle_t *rings; void **ring_cpu; UINT64 *ring_gpu; unsigned nrings; unsigned ring_used;
+    unsigned ring_cap;   /* ml-erE060: mad_list_ring_grow grows the three arrays with mad_grow */
     struct mad_queue *ring_q; UINT64 ring_batch;
 };
 struct mad_exec { struct mad_queue *q; struct mad_list *l; };

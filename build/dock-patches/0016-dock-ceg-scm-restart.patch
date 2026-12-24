@@ -1,0 +1,40 @@
+diff --git a/src/scm.c b/src/scm.c
+index c0d4cf6..ac54fd6 100644
+--- a/src/scm.c
++++ b/src/scm.c
+@@ -285,8 +285,33 @@ int32_t sh_ceg_scm_prepare(const struct sh_observer *o, HMODULE client)
+         o->event("ceg-service-install", install_client_service(o, client));
+         registered = service_registered(o, manager, &missing);
+     }
+-    if (registered && !wide_flag(L"MADEIRA_DOCK_CEG_SERVICE_START", L'0'))
+-        o->event("ceg-service-start", start_client_service(o, manager));
++    if (registered && !wide_flag(L"MADEIRA_DOCK_CEG_SERVICE_START", L'0')) {
++        int32_t started = start_client_service(o, manager);
++        o->event("ceg-service-start", started);
++        /* dock-ceg-scm-restart (ported from BCD 0.1.1023 tools/patch-dock-ceg-scm-restart.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in, MADEIRA_DOCK_CEG_SCM_RESTART=1).
++         * The service could not be kept running in the service manager this host started: one fresh services.exe, then the
++         * service once more. A fresh manager can answer 1727 to the first bind; "." opens the same pipe with a fresh association. */
++        if (started == -1 && manager_process && wide_flag(L"MADEIRA_DOCK_CEG_SCM_RESTART", L'1')) {
++            CloseServiceHandle(manager);
++            manager = NULL;
++            if (WaitForSingleObject(manager_process, 0) != WAIT_OBJECT_0 && TerminateProcess(manager_process, 0))
++                WaitForSingleObject(manager_process, SH_PROCESS_EXIT_MS);
++            CloseHandle(manager_process);
++            manager_process = NULL;
++            o->sleep_ms(500);
++            DWORD again = start_manager(o, &manager, "ceg-scm-restarted");
++            if (again == 1727 && !manager) {
++                manager = OpenSCManagerW(L".", NULL, SC_MANAGER_CONNECT);
++                if (manager) again = 0;
++            }
++            if (again || !manager) {
++                o->event("ceg-scm-restart-error", (int32_t)(again ? again : ERROR_SERVICE_NOT_ACTIVE));
++                return sh_ceg_scm_result(false, false);
++            }
++            registered = service_registered(o, manager, &missing);
++            if (registered) o->event("ceg-service-start-after-restart", start_client_service(o, manager));
++        }
++    }
+     CloseServiceHandle(manager);
+     return sh_ceg_scm_result(true, registered);
+ }
