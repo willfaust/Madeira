@@ -125,7 +125,10 @@ enum SteamSignIn {
     static func flag(_ name: String, default fallback: Bool) -> Bool { getenv(name).map { String(cString: $0) != "0" } ?? fallback }
 }
 // rockstar-pipe-timeout: RockstarPipeTimeout.write (not exercised here) reads these
-enum GameProfile { static func parse(_ text: String) -> [String: String] { [:] } }
+enum GameProfile { static func parse(_ text: String) -> [String: String] {
+    let p = text.components(separatedBy: " = ")
+    return p.count == 2 ? [p[0]: p[1]] : [:]
+} }
 func wine_process_is_running() -> Int32 { 0 }
 func wineserver_is_running() -> Int32 { 0 }
 enum MadeiraConfig {
@@ -691,6 +694,25 @@ func pe(_ url: URL, machine: UInt16) throws {
         let real = DockInstallScripts.batch([fixture("ok", "ok.cmd"), fixture("negative", "negative.cmd"), fixture("restart", "restart.cmd"), fixture("fails", "fails.cmd")],
                                             resultFile: "@DIR@\\result.txt", services: .start("@DOCK@"))
         try Data(real.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "/dev/null"))
+
+        // subnautica2-game-pass: Engine.ini goes to WinGDK too, only when the Xbox app's build is installed.
+        do {
+            let fm = FileManager.default
+            let prefix = fm.temporaryDirectory.appendingPathComponent("ue-ini-\(UUID().uuidString)")
+            defer { try? fm.removeItem(at: prefix) }
+            let saved = prefix.appendingPathComponent("drive_c/users/mobile/AppData/Local/Subnautica2/Saved/Config")
+            try fm.createDirectory(at: prefix.appendingPathComponent("drive_c/users/mobile/AppData"), withIntermediateDirectories: true)
+            func ini(_ platform: String) -> String? { try? String(contentsOf: saved.appendingPathComponent(platform + "/Engine.ini"), encoding: .utf8) }
+            let line = "env.MADEIRA_UE_INI_SEED = Subnautica2: r.A=1,r.B=2"
+            UnrealIniSeed.write(prefix: prefix, gameConfig: line, label: "t")
+            require(ini("Windows")?.contains("r.A=1") == true && ini("WinGDK") == nil, "ini seed: a Steam copy gets Windows only")
+            try fm.createDirectory(at: prefix.appendingPathComponent("drive_c/XboxGames/Subnautica 2 (Game Preview)/Subnautica2/Binaries/WinGDK"), withIntermediateDirectories: true)
+            UnrealIniSeed.write(prefix: prefix, gameConfig: line, label: "t")
+            require(ini("WinGDK")?.contains("[SystemSettings]") == true && ini("WinGDK")?.contains("r.B=2") == true, "ini seed: the Xbox app's copy gets WinGDK")
+            try fm.removeItem(at: saved)
+            UnrealIniSeed.write(prefix: prefix, gameConfig: "env.MADEIRA_UE_INI_SEED = 0", label: "t")
+            require(ini("Windows") == nil && ini("WinGDK") == nil, "ini seed: 0 writes nothing")
+        } catch { require(false, "ini seed fixture: \(error)") }
 
         if failures > 0 { print("FAILURES: \(failures)"); exit(1) }
         print("PASS: all Dock installer Swift checks")

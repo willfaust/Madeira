@@ -356,7 +356,7 @@ check('("Games", [.displayGraphics, .memory, .pointer, .controllers, .runtimes])
       'Settings: short groups, games first (one list of groups, no second copy)')
 check('Section {\n                    nowRow(now)' in look.replace('\r', '') or 'nowRow(now)' in look, 'Downloads: the running one first, under Now')
 check('static func steps(_ row: NewLookDownloads.Row) -> [NewLookStep]' in look and 'NewLookStepTile(step: $0, plain: true)' in look
-      and look.count('phase: d.progress.phase.rawValue') == 5, "Downloads: the running one shows its store's real steps")
+      and look.count('phase: d.progress.phase.rawValue') == 6, "Downloads: the running one shows its store's real steps")  # one per store's download rows; Xbox added the sixth
 check('var blurb: String' in library and 'NewLookLinkRow(id: "gp-page-\\(item)", title: L(item.title), note: item.blurb, value: summary(item),' in library,
       'game page: a line under each row saying what it does')
 check('struct NewLookBanner' in look and 'let banner = picked.isEmpty ? all.first.flatMap { $0.played != nil ? $0 : nil } : nil' in look

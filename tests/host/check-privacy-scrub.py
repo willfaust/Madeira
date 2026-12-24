@@ -34,7 +34,7 @@ rule_re = re.compile(
 rules = []
 for name, hints, pattern, template, ci, min_length in rule_re.findall(source):
     hint_list = re.findall(r'"((?:[^"\\]|\\.)*)"', hints)
-    hint_list = [h.replace('\\\\', '\\') for h in hint_list]
+    hint_list = [h.replace('\\"', '"').replace('\\\\', '\\') for h in hint_list]
     try:
         regex = re.compile(pattern, re.I if ci else 0)
     except re.error as e:
@@ -94,6 +94,33 @@ removed = [
     ('-epicenv=Prod -EpicPortal -epicusername=CoolGamer99 -epicuserid=5db9a1c2e3f4 -epiclocale=en', 'CoolGamer99', '-epiclocale=en'),
     ('-epicuserid=5db9a1c2e3f4a5b6 -epiclocale=en', '5db9a1c2e3f4a5b6', '-epiclocale=en'),
     ('TrackmaniaNext.exe?epicsandboxid=abc&epicuid=5db9a1c2e3f4a5b6&epiclocale=en', '5db9a1c2e3f4a5b6', '&epiclocale=en'),
+    # A display name with a space, a comma or an apostrophe is hidden whole (all names here are made up).
+    (r'cmdline L"game.exe -EpicPortal \"-epicusername=Purple Otter Sam\" -epicuserid=5db9a1c2 -epiclocale=en"', 'Otter', r'<hidden>\" -epicuserid=<hidden> -epiclocale=en'),
+    ('-epicusername=Purple Otter Sam -epicuserid=5db9a1c2 -epiclocale=en', 'Otter', '-epicusername=<hidden> -epicuserid=<hidden> -epiclocale=en'),
+    ('-epicusername="Purple Otter, Sam" -epiclocale=en', 'Otter', '-epicusername="<hidden>" -epiclocale=en'),
+    (r'-epicusername=\"Purple Otter\" -epiclocale=en', 'Otter', r'\"<hidden>\" -epiclocale=en'),
+    ("-epicusername=Pat O'Otter-Jones (2) -epicuserid=5db9a1c2", 'Otter', '-epicuserid='),
+    ('-epicusername=Purple -Otter -epicsandboxid=abc', 'Otter', '-epicsandboxid=abc'),
+    ('-epicusername=Łukasz Wydra Żółw -epicuserid=5db9a1c2 x', 'Wydra', ' x'),
+    ('[WineProc] argv[14] = -epicusername=Purple Otter', 'Otter', '[WineProc] argv[14] = -epicusername=<hidden>'),
+    ('-epicusername=<hidden> Otter Sam -epicuserid=<hidden> -epiclocale=en', 'Otter', '-epicusername=<hidden> -epicuserid=<hidden> -epiclocale=en'),
+    (r'\"-epicusername=<hidden> Otter\" -epicuserid=<hidden>', 'Otter', r'=<hidden>\" -epicuserid=<hidden>'),
+    ('link?epicusername=Purple%20Otter&epicuserid=5db9a1c2&epiclocale=en', 'Otter', '&epiclocale=en'),
+    (r'{\"password\":\"otter2\",\"n\":1}', 'otter2', r'\"n\":1}'),
+    ('run "--username=Purple Otter" --fullscreen', 'Otter', '--username=<hidden>" --fullscreen'),
+    ('[WineProc] argv[3] = --display_name=Purple Otter', 'Otter', 'argv[3] = --display_name=<hidden>'),
+    ('-epicusername=Purple <3 Otter -epicuserid=5db9a1c2', 'Otter', '-epicuserid='),
+    (r'C:\users\Purple Otter\AppData\Local\Temp', 'Otter', r'C:\users\<user>\AppData'),
+    (r"C:\\users\\Pat O'Otter\\Documents\\x", 'Otter', r'\\users\\<user>\\Documents'),
+    ('drive_c/users/Purple Otter/AppData/Roaming', 'Otter', 'users/<user>/AppData'),
+    # Rocket League's own log (shape from players' logs, names and ids made up)
+    ('Party: HandleLocalPlayerLoginStatusChanged PlayerName=Purple Otter Sam PlayerID=Epic|0123456789abcdef0123456789abcdef|0 LoginStatus=LS_LoggedIn', 'Otter',
+     'PlayerName=<hidden> PlayerID=Epic|<epic-id>|0 LoginStatus=LS_LoggedIn'),
+    ('OutputDebugStringW: "[0023.10] Party: X PlayerName=Purple Otter"', 'Otter', 'PlayerName=<hidden>"'),
+    ("Connect login result 'EOS_Success' for player '0123456789abcdef0123456789abcdef', local", '0123456789abcdef', "for player '<epic-id>', local"),
+    ('WriteFile: Beginning to upload file. User=(0123456789abcdef0123456789abcdef) FileName=(RLSaveData)', '0123456789abcdef', 'FileName=(RLSaveData)'),
+    ('went wrong uploading save data 0123456789abcdef0123456789abcdef RLSaveData', '0123456789abcdef', 'save data <epic-id> RLSaveData'),
+    (r'Deleting old save file ..\..\TAGame\SaveDataEpic\DBE_Production\0123456789abcdef0123456789abcdef_1.save', '0123456789abcdef', r'\<epic-id>_1.save'),
     ('\t"AccountName"\t\t"cool_gamer"', 'cool_gamer', '"AccountName"'),
     ('\t"PersonaName"\t\t"Cool Gamer Guy"', 'Cool Gamer Guy', '"PersonaName"'),
     ('{"refresh_token": "abc.def.ghi-123", "expires": 3600}', 'abc.def.ghi-123', '"expires": 3600'),
@@ -137,6 +164,13 @@ unchanged = [
     'PS_VehicleTextured_Eight_2217dd95_Wrapped and $s7Madeira44F996987440283C1BLL7profileyAA12LibraryEntryVSg_tFyyYbcfU4_',
     'dump 000000000000000000000000000000000000000000000100000002000000',
     '[WineProc] argv[6] = -AUTH_PASSWORD=<redacted>',
+    '[WineProc] argv[7] = -epicusername=<redacted>',
+    r'\"-epicusername=<redacted>\" -epicuserid=<redacted> -epiclocale=en',
+    'asset 0123456789abcdef0123456789abcdef.upk loaded, md5 0123456789abcdef0123456789abcdef',
+    '[WineProc] argv[2] = -windowed',
+    '[WineProc] argv[4] = -savedir=C:\\My Games',
+    r'C:\users\steamuser\AppData\Local and C:\users\Default User\Desktop',
+    '/users/mobile/Documents/Some Game/Saved Games',
 ]
 for line in unchanged:
     out = scrub(line)
