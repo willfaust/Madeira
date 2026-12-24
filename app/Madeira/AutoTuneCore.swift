@@ -152,8 +152,8 @@ enum AutoTuneCore {
                 if Set(rule.lines.map(\.key)).count != rule.lines.count { return "a key twice" }
                 if rule.reason.isEmpty { return "no reason" }
                 if rule.evidence.isEmpty || rule.evidence.contains(where: { $0.trimmingCharacters(in: .whitespaces).isEmpty }) { return "no evidence from our logs" }
-                if let f = rule.fromBuild, build(f) == nil { return "fromBuild is not a build number" }
-                if let u = rule.untilBuild, build(u) == nil { return "untilBuild is not a build number" }
+                if let f = rule.fromBuild, buildNumber(f) == nil { return "fromBuild is not a build number" }
+                if let u = rule.untilBuild, buildNumber(u) == nil { return "untilBuild is not a build number" }
                 return nil
             }()
             if let problem { refused.append("\(rule.id.isEmpty ? "?" : rule.id): \(problem)") }
@@ -1324,18 +1324,31 @@ enum AutoTuneCore {
 
     // MARK: Builds
 
-    /// "0.2.48" (also inside "Madeira Nightly 0.2.48" or "v0.2.48 (1)") as numbers; nil without one.
-    static func build(_ text: String) -> [Int]? {
-        guard let r = text.range(of: #"\d+\.\d+\.\d+"#, options: .regularExpression) else { return nil }
-        return text[r].split(separator: ".").compactMap { Int($0) }
+    /// The build number in a label or a rule's bound: N of "0.2.N", else the number after the version, as in
+    /// "Madeira 0.3.0 (233)", or "build 233"; nil without one. The version's name is never compared.
+    static func buildNumber(_ text: String) -> Int? {
+        for pattern in [#"\b0\.2\.[1-9]\d{0,4}\b"#, #"\(\d{1,5}\)"#, #"(?i)\bbuild \d{1,5}\b"#] {
+            guard let r = text.range(of: pattern, options: .regularExpression) else { continue }
+            let digits = text[r].reversed().drop { !$0.isNumber }.prefix { $0.isNumber }
+            return Int(String(digits.reversed()))
+        }
+        return nil
+    }
+
+    /// The build label with its number: "Madeira 0.3.0 · 12-24 05:00" -> "Madeira 0.3.0 (233) · 12-24 05:00".
+    /// A label that already carries its number, as "0.2.233" does, stays as it is.
+    static func numbered(_ label: String, build: String) -> String {
+        guard buildNumber(label) == nil, Int(build) != nil else { return label }
+        guard let r = label.range(of: #"\d+\.\d+(\.\d+)?"#, options: .regularExpression) else { return "\(label) (\(build))" }
+        return label.replacingCharacters(in: r, with: "\(label[r]) (\(build))")
     }
 
     /// Whether the rule is for this build. A rule with bounds is skipped when the build is unknown.
     static func fits(_ rule: Rule, build current: String) -> Bool {
         guard rule.fromBuild != nil || rule.untilBuild != nil else { return true }
-        guard let now = build(current) else { return false }
-        if let f = rule.fromBuild.flatMap(build), now.lexicographicallyPrecedes(f) { return false }
-        if let u = rule.untilBuild.flatMap(build), u.lexicographicallyPrecedes(now) { return false }
+        guard let now = buildNumber(current) else { return false }
+        if let f = rule.fromBuild.flatMap(buildNumber), now < f { return false }
+        if let u = rule.untilBuild.flatMap(buildNumber), u < now { return false }
         return true
     }
 

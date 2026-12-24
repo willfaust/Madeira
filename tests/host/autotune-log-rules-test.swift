@@ -20,6 +20,17 @@ check(loaded.rules.count + loaded.refused.count == rawRules.count, "every table 
 let okReasons = ["its fix is in no build yet", "only for endings auto-tune does not see"]
 check(loaded.refused.allSatisfy { r in okReasons.contains { r.hasSuffix($0) } },
       "nothing left out for a bad pattern, key or value (every regex compiles in NSRegularExpression)")
+for (label, want) in [("Madeira Nightly 0.2.233 · 12-23 05:43", 233), ("Madeira 0.3.0 (233) · 12-24 05:00", 233), ("v0.3.1 (237)", 237),
+                      ("0.2.48", 48), ("Madeira 0.3.0 · 12-24 05:00", nil), ("", nil)] as [(String, Int?)] {
+    check(AutoTuneCore.buildNumber(label) == want, "build number of \"\(label)\"")
+}
+check(AutoTuneCore.numbered("Madeira 0.3.0 · 12-24 05:00", build: "233") == "Madeira 0.3.0 (233) · 12-24 05:00", "0.3.0 gets its build number")
+check(AutoTuneCore.numbered("Madeira Nightly 0.2.233 · 12-23", build: "233") == "Madeira Nightly 0.2.233 · 12-23", "0.2.233 stays as it is")
+if var bounded = builtIn.rules.first {
+    bounded.fromBuild = "0.2.236"; bounded.untilBuild = nil
+    check(!AutoTuneCore.fits(bounded, build: "Madeira 0.3.0 (233)"), "0.3.0 (233) is older than a rule for 236")
+    check(AutoTuneCore.fits(bounded, build: "Madeira 0.3.1 (237)"), "0.3.1 (237) is newer than a rule for 236")
+}
 for r in rawRules {
     let id = r["id"] as? String ?? "?"
     let inBuild = !(r["min_build"] is NSNull) && r["min_build"] != nil

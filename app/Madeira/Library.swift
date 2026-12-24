@@ -130,15 +130,15 @@ enum CompatReport {
 
 /// Which build is installed, shown in light grey in the developer interface, and
 /// logged once at start ([build]). A build that
-/// writes `MadeiraBuild` into Info.plist (a round tag and build time) shows that;
+/// writes `MadeiraBuild` into Info.plist (a round tag and build time) shows that, with its build number;
 /// other builds show the bundle version. MADEIRA_BUILD_LABEL=0 hides the label
 /// (the log line stays).
 enum BuildStamp {
     static let text: String = {
         let info = Bundle.main.infoDictionary ?? [:]
-        if let stamp = info["MadeiraBuild"] as? String, !stamp.isEmpty { return stamp }
-        let version = info["CFBundleShortVersionString"] as? String ?? "?"
         let build = info["CFBundleVersion"] as? String ?? "?"
+        if let stamp = info["MadeiraBuild"] as? String, !stamp.isEmpty { return AutoTuneCore.numbered(stamp, build: build) }
+        let version = info["CFBundleShortVersionString"] as? String ?? "?"
         return "v\(version) (\(build))"
     }()
     static let visible = MadeiraConfig.flag("MADEIRA_BUILD_LABEL")
