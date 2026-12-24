@@ -1,0 +1,80 @@
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index cb6cf3b7..1bc811f1 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -617,6 +617,11 @@ void ContextImpl::InitializeCompiler(FEXCore::Core::InternalThreadState* Thread)
+   Thread->OpDispatcher->SetMultiblock(Config.Multiblock);
+   LogMan::Msg::EFmt("[TI-IC] lookupcache");
+   Thread->LookupCache = fextl::make_unique<FEXCore::LookupCache>(this);
++#ifdef FEX_IOS_HOST
++  if (!Thread->LookupCache->GetL1Pointer()) { // fex-lookup-nomem, see LookupCache.cpp
++    return;
++  }
++#endif
+   LogMan::Msg::EFmt("[TI-IC] decoder");
+   Thread->FrontendDecoder = fextl::make_unique<FEXCore::Frontend::Decoder>(Thread);
+   Thread->PassManager = fextl::make_unique<FEXCore::IR::PassManager>(this);
+@@ -725,6 +730,13 @@ FEXCore::Core::InternalThreadState* ContextImpl::CreateThread(const FEXCore::Cor
+ #endif
+ 
+   InitializeCompiler(Thread);
++#ifdef FEX_IOS_HOST
++  if (!Thread->LookupCache->GetL1Pointer()) {
++    // fex-lookup-nomem: no room for the lookup cache; the frontend ends this thread with STATUS_NO_MEMORY
++    DestroyThread(Thread);
++    return nullptr;
++  }
++#endif
+ 
+   Thread->CurrentFrame->State.DeferredSignalRefCount.Store(0);
+ 
+diff --git a/FEXCore/Source/Interface/Core/LookupCache.cpp b/FEXCore/Source/Interface/Core/LookupCache.cpp
+index 9bc44ef9..e1d4ac8e 100644
+--- a/FEXCore/Source/Interface/Core/LookupCache.cpp
++++ b/FEXCore/Source/Interface/Core/LookupCache.cpp
+@@ -85,7 +85,9 @@ LookupCache::LookupCache(FEXCore::Context::ContextImpl* CTX)
+ #else
+     AllocationBase = reinterpret_cast<uintptr_t>(FEXCore::Allocator::VirtualAlloc(AllocationSize, false, false));
+ #endif
++#ifndef FEX_IOS_HOST
+     LOGMAN_THROW_A_FMT(AllocationBase != -1ULL, "Failed to allocate L1-only LookupCache");
++#endif
+ 
+     // No L2 regions exist. Leave these pointing at nothing usable so a stray
+     // consumer faults immediately instead of scribbling on the L1 array.
+@@ -105,10 +107,23 @@ LookupCache::LookupCache(FEXCore::Context::ContextImpl* CTX)
+ #else
+     AllocationBase = reinterpret_cast<uintptr_t>(FEXCore::Allocator::VirtualAlloc(TotalCacheSize, false, false));
+ #endif
++#ifndef FEX_IOS_HOST
+     LOGMAN_THROW_A_FMT(AllocationBase != -1ULL, "Failed to allocate PagePointer");
++#endif
+     PagePointer = AllocationBase;
+   }
+ 
++#ifdef FEX_IOS_HOST
++  // fex-lookup-nomem. From the BCD fork by thebcd69 (tools/patch-fex-ios-lookup-cache-nomem.py, GPL-3.0; see LICENSE-BCD.md), changed for Madeira 2026-12-24.
++  // VirtualAlloc returns NULL when the arena is full, and the lines below used address 0.
++  if (!AllocationBase || AllocationBase == static_cast<uintptr_t>(-1)) {
++    LogMan::Msg::EFmt("[TI-IC] lookup cache unavailable ({} bytes), refusing thread startup", AllocationSize);
++    AllocationBase = 0;
++    L1Pointer = 0;
++    return;
++  }
++#endif
++
+   // Disable THP on whatever we actually mapped.
+   FEXCore::Allocator::VirtualTHPControl(reinterpret_cast<const void*>(AllocationBase), AllocationSize,
+                                         FEXCore::Allocator::THPControl::Disable);
+@@ -186,6 +201,11 @@ LookupCache::LookupCache(FEXCore::Context::ContextImpl* CTX)
+ }
+ 
+ LookupCache::~LookupCache() {
++#ifdef FEX_IOS_HOST
++  if (!AllocationBase) {
++    return;
++  }
++#endif
+   // ml606: free what was actually mapped. PagePointer/TotalCacheSize only
+   // describe the full layout and are wrong (PagePointer is 0) in L1-only mode.
+   // madeira [fex-lookup-unmark-first] rev=1, after Broyojo/hadron patches/fex 0010 (MIT): unmark before freeing.

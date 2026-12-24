@@ -99,6 +99,14 @@ def parse(path):
     return games, problems
 
 
+def public_source(text):
+    """(public-text-names, 0.3.5) run-status.json ships in the app: no maintainer's name or internal notes."""
+    text = re.sub(r"\bhis (call|report|ask)( [A-Z][a-z]{2} \d{1,2})? \(project memory\)", "maintainer's note", text)
+    text = re.sub(r" ?\(project memory\)", "", text)
+    text = re.sub(r"\bthe maintainer's\b", "the maintainer's", text)
+    return re.sub(r"\bthe maintainer\b", "maintainer", text)
+
+
 def main():
     ap = argparse.ArgumentParser()
     root = Path(__file__).resolve().parent.parent
@@ -136,6 +144,9 @@ def main():
           f"{sum(g['retest'] for g in games.values())} with Retest")
     if a.check:
         return
+    for game in games.values():
+        for r in game["results"]:
+            r["source"] = public_source(r.get("source", ""))
     out = {"version": 1, "generated": datetime.date.today().isoformat(), "newestBuild": a.newest,
            "games": sorted(games.values(), key=lambda g: g["title"].lower())}
     Path(a.out).write_text(json.dumps(out, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")

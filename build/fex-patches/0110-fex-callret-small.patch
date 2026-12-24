@@ -1,0 +1,227 @@
+diff --git a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+index 5d0e9a89..e26c4af2 100644
+--- a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
++++ b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+@@ -37,6 +37,9 @@ extern "C" uint32_t IosTebTsdOffset = 0;
+ #if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
+ // Set by ARM64EC/Module.cpp before the dispatcher is emitted. See CallRetStackUsed in Arm64Emitter.h.
+ extern "C" uint32_t IosCallRetStackElided = 0;
++// fex-callret-small: set by ARM64EC/Module.cpp before InitCore. See CallRetStackBytes in
++// InternalThreadState.h; 0 keeps CALLRET_STACK_SIZE.
++extern "C" uint32_t IosCallRetReserveBytes = 0;
+ #endif
+ 
+ namespace FEXCore::CPU {
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 1bc811f1..4993e315 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -914,7 +914,7 @@ void ResetCallRetStack(FEXCore::Core::InternalThreadState* Thread, const char* S
+ 
+   // The FULL reservation -- see the note above. This decommit is what returns
+   // the pages; clipping it strands the remainder resident.
+-  FEXCore::Allocator::VirtualDontNeed(Thread->CallRetStackBase, TS::CALLRET_STACK_SIZE);
++  FEXCore::Allocator::VirtualDontNeed(Thread->CallRetStackBase, FEXCore::Core::CallRetStackBytes());   /* fex-callret-small: the thread's own size */
+ 
+   for (size_t i = 0; i < CallRetSiteCount; ++i) {
+     if (Site && strcmp(Site, CallRetSiteNames[i]) == 0) {
+@@ -924,7 +924,7 @@ void ResetCallRetStack(FEXCore::Core::InternalThreadState* Thread, const char* S
+   }
+ 
+   const uint64_t N = CallRetResets.fetch_add(1, std::memory_order_relaxed) + 1;
+-  const uint64_t B = CallRetBytesReset.fetch_add(TS::CALLRET_STACK_SIZE, std::memory_order_relaxed) + TS::CALLRET_STACK_SIZE;
++  const uint64_t B = CallRetBytesReset.fetch_add(FEXCore::Core::CallRetStackBytes(), std::memory_order_relaxed) + FEXCore::Core::CallRetStackBytes();
+ 
+ #ifdef FEX_IOS_HOST
+   // Closing summary for the generation we just left, filled under the lock and
+@@ -995,7 +995,7 @@ void ResetCallRetStack(FEXCore::Core::InternalThreadState* Thread, const char* S
+ 
+   if ((N & 0x3ff) == 0) {
+     LogMan::Msg::EFmt("[callret] ml610 resets={} bytes={}MB per_reset={}KB site={} by_site core={} cpubackend={} jit-rollover={}", N,
+-                      B >> 20, TS::CALLRET_STACK_SIZE >> 10, Site, CallRetResetsBySite[0].load(std::memory_order_relaxed),
++                      B >> 20, FEXCore::Core::CallRetStackBytes() >> 10, Site, CallRetResetsBySite[0].load(std::memory_order_relaxed),
+                       CallRetResetsBySite[1].load(std::memory_order_relaxed), CallRetResetsBySite[2].load(std::memory_order_relaxed));
+   }
+ }
+@@ -2623,7 +2623,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+        * out-of-window says the predictor stack was reset and no chain exists. */
+       const uint64_t CRBase = Frame ? Frame->State.callret_sp_base : 0;
+       const uint64_t CRSp = Frame ? Frame->State.callret_sp : 0;
+-      const uint64_t CREnd = CRBase + FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE;
++      const uint64_t CREnd = CRBase + FEXCore::Core::CallRetStackBytes();
+       if (!CRBase || CRSp < CRBase || CRSp >= CREnd) {
+         LogMan::Msg::EFmt("[callret-chain] UNAVAILABLE sp={:#x} outside [{:#x},{:#x}) -- no chain", CRSp, CRBase, CREnd);
+       } else {
+@@ -2640,7 +2640,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+           }
+           LogMan::Msg::EFmt("[callret-chain] #{:<2} guest_ret={:#x} host={:#x}", i, GuestRet, HostRet);
+         }
+-        LogMan::Msg::EFmt("[callret-chain] depth_used={:#x} nonzero={} (sp={:#x} base={:#x})", CRBase + FEXCore::Core::InternalThreadState::CALLRET_DEFAULT_OFFSET - CRSp,
++        LogMan::Msg::EFmt("[callret-chain] depth_used={:#x} nonzero={} (sp={:#x} base={:#x})", CRBase + FEXCore::Core::CallRetDefaultOffset() - CRSp,
+                           NonZero, CRSp, CRBase);
+       }
+     }
+@@ -2672,11 +2672,11 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+     auto *Thread = Frame ? Frame->Thread : nullptr;
+     uint64_t crsp = Frame ? Frame->State.callret_sp : 0;
+     uint64_t crbase = Thread ? reinterpret_cast<uint64_t>(Thread->CallRetStackBase) : 0;
+-    uint64_t crend = crbase + FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE;
++    uint64_t crend = crbase + FEXCore::Core::CallRetStackBytes();
+     if (crbase != 0 && (crsp < crbase || crsp >= crend)) {
+       static volatile uint32_t oob_cnt = 0;
+       uint32_t n = __sync_add_and_fetch(&oob_cnt, 1);
+-      uint64_t default_loc = crbase + FEXCore::Core::InternalThreadState::CALLRET_DEFAULT_OFFSET;
++      uint64_t default_loc = crbase + FEXCore::Core::CallRetDefaultOffset();
+       const char *kind = (crsp < crbase) ? "UNDERFLOW" : "OVERFLOW";
+       if (n <= 16) {
+         LogMan::Msg::EFmt("[CALLRET_OOB #{}] {} callret_sp=0x{:x}  "
+diff --git a/FEXCore/include/FEXCore/Debug/InternalThreadState.h b/FEXCore/include/FEXCore/Debug/InternalThreadState.h
+index ef6a65e4..8c93b6a1 100644
+--- a/FEXCore/include/FEXCore/Debug/InternalThreadState.h
++++ b/FEXCore/include/FEXCore/Debug/InternalThreadState.h
+@@ -39,6 +39,13 @@ namespace FEXCore::SHMStats {
+ struct ThreadStats;
+ };
+ 
++// fex-callret-small. From the BCD fork by thebcd69 (tools/patch-fex-ios-callret-small.py, GPL-3.0; see LICENSE-BCD.md), changed for Madeira 2026-12-24.
++// Opt-in: env.MADEIRA_FEX_CALLRET_RESERVE_KB. Defined in FEXCore Arm64Emitter.cpp, set by ARM64EC/Module.cpp
++// (MADEIRA_FEX_CALLRET_RESERVE_KB). See CallRetStackBytes below.
++#if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
++extern "C" uint32_t IosCallRetReserveBytes;
++#endif
++
+ namespace FEXCore::Core {
+ 
+ // Special-purpose replacement for std::unique_ptr to allow InternalThreadState to be standard layout.
+@@ -183,4 +190,27 @@ static_assert(
+ // Site must be one of the literals in Core.cpp's CallRetSiteNames[] to be counted.
+ void ResetCallRetStack(InternalThreadState* Thread, const char* Site);
+ 
++// fex-callret-small: the size of every thread's
++// call-ret region in this process, guard pages excluded. With the shadow stack elided
++// (IosCallRetStackElided) the JIT neither reads nor writes the region, so MADEIRA_FEX_CALLRET_RESERVE_KB
++// may make it small; ARM64EC/Module.cpp sets IosCallRetReserveBytes once, before InitCore and the first
++// thread, and never changes it. 0 (the default) is CALLRET_STACK_SIZE and CALLRET_DEFAULT_OFFSET.
++inline size_t CallRetStackBytes() {
++#if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
++  if (IosCallRetReserveBytes) {
++    return IosCallRetReserveBytes;
++  }
++#endif
++  return InternalThreadState::CALLRET_STACK_SIZE;
++}
++
++inline size_t CallRetDefaultOffset() {
++#if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
++  if (IosCallRetReserveBytes) {
++    return IosCallRetReserveBytes / 2;
++  }
++#endif
++  return InternalThreadState::CALLRET_DEFAULT_OFFSET;
++}
++
+ } // namespace FEXCore::Core
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 4c352203..a87e567b 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -2452,6 +2452,22 @@ NTSTATUS ProcessInit() {
+     LogMan::Msg::IFmt("FEX: callret-elide-v1 madeira-cmp enabled={}", IosCallRetStackElided != 0);
+   }
+ #endif
++#ifdef FEX_IOS_HOST
++  {
++    /* fex-callret-small: with the stack elided nothing touches a thread's call-ret region, so
++     * MADEIRA_FEX_CALLRET_RESERVE_KB (64 to 8191 KiB, rounded up to 64 KiB, guard pages included) sets how
++     * much of the FEX arena each thread's region takes instead of 8 MiB + 8 KiB. Unset, 0, out of range or
++     * with the stack kept: today's size. Set before InitCore and the first thread; never changed after. */
++    const char* ReserveOpt = getenv("MADEIRA_FEX_CALLRET_RESERVE_KB");
++    const long ReserveKB = ReserveOpt ? atol(ReserveOpt) : 0;
++    IosCallRetReserveBytes = 0;
++    if (IosCallRetStackElided && ReserveKB >= 64 && ReserveKB < 8192) {
++      const uint64_t Total = ((uint64_t)ReserveKB * 1024 + 0xFFFF) & ~uint64_t {0xFFFF};
++      IosCallRetReserveBytes = (uint32_t)(Total - 2 * FEXCore::Utils::FEX_PAGE_SIZE);
++    }
++    LogMan::Msg::IFmt("FEX: fex-callret-small reserve={:#x}", IosCallRetReserveBytes);
++  }
++#endif
+ #ifdef FEX_IOS_HOST
+   {
+     /* madeira [fex-fast-locks] rev=fex-fast-locks-1: take and give back a critical section nobody else holds inside the
+diff --git a/Source/Windows/Common/CallRetStack.h b/Source/Windows/Common/CallRetStack.h
+index e7b9eb25..50a686cd 100644
+--- a/Source/Windows/Common/CallRetStack.h
++++ b/Source/Windows/Common/CallRetStack.h
+@@ -28,8 +28,9 @@ struct CallRetStackInfo {
+ CallRetStackInfo GetInfoThread(FEXCore::Core::InternalThreadState* Thread) {
+   uint64_t Base = reinterpret_cast<uint64_t>(Thread->CallRetStackBase);
+   // Leave some room from the base for the default location to allow for underflows without constant exceptions
+-  return {Base - FEXCore::Utils::FEX_PAGE_SIZE, Base + FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE + FEXCore::Utils::FEX_PAGE_SIZE,
+-          Base + FEXCore::Core::InternalThreadState::CALLRET_DEFAULT_OFFSET};
++  /* fex-callret-small: the process-wide region size (8 MiB unless MADEIRA_FEX_CALLRET_RESERVE_KB). */
++  return {Base - FEXCore::Utils::FEX_PAGE_SIZE, Base + FEXCore::Core::CallRetStackBytes() + FEXCore::Utils::FEX_PAGE_SIZE,
++          Base + FEXCore::Core::CallRetDefaultOffset()};
+ }
+ 
+ /* Returns false if the call-ret stack could not be placed.
+@@ -92,7 +93,7 @@ bool InitializeThread(FEXCore::Core::InternalThreadState* Thread) {
+ #endif
+ 
+   // Allocate the call-ret stack with guard pages on both sides
+-  const size_t CallRetStackAllocSize = FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE + 2 * FEXCore::Utils::FEX_PAGE_SIZE;
++  const size_t CallRetStackAllocSize = FEXCore::Core::CallRetStackBytes() + 2 * FEXCore::Utils::FEX_PAGE_SIZE;
+   const void* CallRetStackAlloc = nullptr;
+ #ifdef FEX_IOS_HOST
+   /* iOS-Madeira ml324: steer the call-ret stack out of the guest VA band.
+@@ -147,9 +148,8 @@ bool InitializeThread(FEXCore::Core::InternalThreadState* Thread) {
+     return false;
+   }
+ 
+-  FEXCore::Allocator::VirtualName("FEXMem_CallRetStacks", CallRetStackAlloc,
+-                                  FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE + 2 * FEXCore::Utils::FEX_PAGE_SIZE);
+-  FEXCore::Allocator::VirtualTHPControl(CallRetStackAlloc, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE + 2 * FEXCore::Utils::FEX_PAGE_SIZE,
++  FEXCore::Allocator::VirtualName("FEXMem_CallRetStacks", CallRetStackAlloc, CallRetStackAllocSize);
++  FEXCore::Allocator::VirtualTHPControl(CallRetStackAlloc, CallRetStackAllocSize,
+                                         FEXCore::Allocator::THPControl::Disable);
+ 
+   Thread->CallRetStackBase = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(CallRetStackAlloc) + FEXCore::Utils::FEX_PAGE_SIZE);
+@@ -166,10 +166,10 @@ bool InitializeThread(FEXCore::Core::InternalThreadState* Thread) {
+ #ifdef FEX_IOS_HOST
+       InjectCommit ||
+ #endif
+-      !::VirtualAlloc(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE, MEM_COMMIT,
++      !::VirtualAlloc(Thread->CallRetStackBase, FEXCore::Core::CallRetStackBytes(), MEM_COMMIT,
+                       PAGE_READWRITE)) {
+     LogMan::Msg::EFmt("[callret] COMMIT FAILED: {:#x} bytes at {} -- releasing the reservation",
+-                      (unsigned long long)FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE,
++                      (unsigned long long)FEXCore::Core::CallRetStackBytes(),
+                       Thread->CallRetStackBase);
+     ::VirtualFree(const_cast<void*>(CallRetStackAlloc), 0, MEM_RELEASE);
+     Thread->CallRetStackBase = nullptr;
+@@ -214,7 +214,7 @@ bool InitializeThread(FEXCore::Core::InternalThreadState* Thread) {
+    * It is the same call ResetCallRetStack() already uses on this exact range. */
+ #ifdef FEX_IOS_HOST
+   {
+-    FEXCore::Allocator::VirtualDontNeed(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE);
++    FEXCore::Allocator::VirtualDontNeed(Thread->CallRetStackBase, FEXCore::Core::CallRetStackBytes());
+     /* ml-erE098: this ERR line printed once per thread (334 lines in one CS2 log). Print it for the
+      * first thread of the process only. MADEIRA_FEX_CALLRET_LOG_ONCE=0 prints it for every thread again;
+      * unset or "1" = once. Read once. */
+@@ -228,7 +228,7 @@ bool InitializeThread(FEXCore::Core::InternalThreadState* Thread) {
+     if (LogEveryThread || !LoggedOnce.exchange(true, std::memory_order_relaxed)) {
+       LogMan::Msg::EFmt("[callret] zero-by-decommit rev=ml900 base={:#x} size={:#x} (was a full-range read scan, "
+                         "which materialised every page on Darwin){}",
+-                        reinterpret_cast<uint64_t>(Thread->CallRetStackBase), FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE,
++                        reinterpret_cast<uint64_t>(Thread->CallRetStackBase), FEXCore::Core::CallRetStackBytes(),
+                         LogEveryThread ? "" : " [ml-erE098: first thread only, MADEIRA_FEX_CALLRET_LOG_ONCE=0 logs all]");
+     }
+   }
+@@ -256,7 +256,7 @@ bool InitializeThread(FEXCore::Core::InternalThreadState* Thread) {
+       LogMan::Msg::EFmt("[callret-geom] base={:#x} default={:#x} size={:#x} "
+                         "guard-window=[base+0x200000, base+0x600000) grows-DOWN",
+                         reinterpret_cast<uint64_t>(Thread->CallRetStackBase), Info.DefaultLocation,
+-                        FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE);
++                        FEXCore::Core::CallRetStackBytes());
+       /* iOS-Madeira ml271: print the REAL CpuStateFrame offsets once.
+        *
+        * The ntdll-unix side reads these fields out of x28 in signal handlers using

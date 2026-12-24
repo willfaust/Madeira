@@ -33,6 +33,9 @@ socketpair for the process socket and real files, under AddressSanitizer + UBSan
     stripped, and no descriptor leaks; the reply buffer's allocation failing closes
     the copy;
   - an invalid handle: the error comes back and is cached as before (no fd read);
+  - half of the table in use (ios_fd_spare): a plain file's copy is closed after the use
+    instead of kept, files cached earlier still come from the cache; MADEIRA_FD_SPARE=0
+    keeps it, as before;
   - a client that offers no reply room (any other caller) still gets the socket path.
 Then ios_srv_log_sample: 64 lines, then every 1000th; with the kill switch, all.
 Textual: the call sites, the switch read once, catalog entries and the CI step.
@@ -81,9 +84,10 @@ def func_body(src, signature):
 
 client = func_body(NTDLL, "int server_get_unix_fd( HANDLE handle, unsigned int wanted_access, int *unix_fd,")
 in_reply = func_body(NTDLL, "static int ios_fd_in_reply(void)")
+spare = func_body(NTDLL, "static BOOL ios_fd_spare( int fd, enum server_fd_type type )")
 handler = func_body(FD, "DECL_HANDLER(get_handle_fd)")
 sample = func_body(FD, "int ios_srv_log_sample( unsigned long *count )")
-check(all((client, in_reply, handler, sample)), "server_get_unix_fd, ios_fd_in_reply, the get_handle_fd handler and "
+check(all((client, in_reply, spare, handler, sample)), "server_get_unix_fd, ios_fd_in_reply, ios_fd_spare, the get_handle_fd handler and "
       "ios_srv_log_sample are found")
 
 harness = r'''
@@ -98,6 +102,7 @@ harness = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -106,6 +111,9 @@ typedef void *HANDLE;
 typedef unsigned int obj_handle_t;
 typedef unsigned int data_size_t;
 typedef unsigned int NTSTATUS;
+typedef int BOOL;
+#define TRUE 1
+#define FALSE 0
 #define STATUS_SUCCESS 0
 #define STATUS_INVALID_HANDLE 0xC0000008
 #define STATUS_ACCESS_DENIED 0xC0000022
@@ -194,7 +202,7 @@ int wine_server_receive_fd( obj_handle_t *handle )
 /* ---- the server side ---- */
 struct fd;   /* declared first: Apple clang rejects the function-scoped one as an incompatible pointer type */
 struct fd_ops { enum server_fd_type (*get_fd_type)( struct fd *fd ); };
-struct fd { int unix_fd; int cacheable; unsigned int options; const struct fd_ops *fd_ops; };
+struct fd { int unix_fd; int cacheable; int client_cached; unsigned int options; const struct fd_ops *fd_ops; };
 struct process { int id; };
 struct thread { struct process *process; unsigned int error; void *reply_data; data_size_t reply_size; union generic_request req; };
 static struct thread cur_thread; static struct process cur_process;
@@ -288,6 +296,31 @@ int main( int argc, char **argv )
     files[1].unix_fd = sfd; files[1].cacheable = 1; files[1].options = 0x40; files[1].fd_ops = &file_ops;
     files[2].unix_fd = sfd; files[2].cacheable = 0; files[2].options = 0x20; files[2].fd_ops = &file_ops;
 
+    if (!strncmp( mode, "spare", 5 ))   /* half of the table is in use: a plain file's copy is not kept */
+    {
+        struct rlimit rl = { 128, 128 };
+        int low, top, on = !strcmp( mode, "spare" );
+
+        if (setrlimit( RLIMIT_NOFILE, &rl )) return 2;
+        ret = server_get_unix_fd( (HANDLE)(uintptr_t)4, FILE_READ_DATA, &low, &nc, NULL, NULL );
+        expect( ret == 0 && low < 64 && !nc && cache[1].used, "a low descriptor is kept, as before" );
+        while ((top = dup( sfd )) < 70) if (top < 0) return 2;
+        files[2].cacheable = 1;
+        before = open_fds();
+        ret = server_get_unix_fd( (HANDLE)(uintptr_t)8, FILE_READ_DATA, &cfd, &nc, NULL, NULL );
+        expect( ret == 0 && cfd >= 64 && nc == on && cache[2].used == !on,
+                on ? "past half of the limit the caller closes it and nothing is cached"
+                   : "MADEIRA_FD_SPARE=0: cached, as before" );
+        if (nc) close( cfd );
+        expect( open_fds() == before + !on, "so the file keeps one descriptor instead of two (off: two)" );
+        ret = server_get_unix_fd( (HANDLE)(uintptr_t)8, FILE_READ_DATA, &cfd, &nc, NULL, NULL );
+        expect( ret == 0 && nc == on, "and the next use works the same way" );
+        ret = server_get_unix_fd( (HANDLE)(uintptr_t)4, FILE_READ_DATA, &cfd, &nc, NULL, NULL );
+        expect( ret == 0 && cfd == low && !nc, "a file cached earlier still comes from the cache" );
+        expect( ios_fd_spare( 100, FD_TYPE_DIR ) == 0, "only plain files" );
+        return bad;
+    }
+
     ret = server_get_unix_fd( (HANDLE)(uintptr_t)4, FILE_READ_DATA, &cfd, &nc, &type, &options );
     expect( ret == 0 && cfd >= 0 && cfd != sfd, "the client gets its own descriptor" );
     fstat( sfd, &a ); fstat( cfd, &b );
@@ -349,7 +382,7 @@ int main( int argc, char **argv )
 }
 '''
 
-harness = (harness.replace("@HANDLER@", handler).replace("@IN_REPLY@", in_reply).replace("@CLIENT@", client))
+harness = (harness.replace("@HANDLER@", handler).replace("@IN_REPLY@", in_reply).replace("@CLIENT@", spare + "\n" + client))
 
 cc = os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
 if not cc:
@@ -366,9 +399,10 @@ else:
     if not b.returncode:
         leaks = "0" if sys.platform == "darwin" else "1"   # LeakSanitizer does not run on macOS
         env = dict(os.environ, ASAN_OPTIONS="detect_leaks=" + leaks)
-        env.pop("MADEIRA_SRV_FD_SOCKET", None)
-        for label, extra in (("default (reply)", {}), ("MADEIRA_SRV_FD_SOCKET=1", {"MADEIRA_SRV_FD_SOCKET": "1"})):
-            r = subprocess.run([str(exe), "socket" if extra else "reply"], capture_output=True, text=True,
+        env.pop("MADEIRA_SRV_FD_SOCKET", None); env.pop("MADEIRA_FD_SPARE", None)
+        for label, extra in (("default (reply)", {}), ("MADEIRA_SRV_FD_SOCKET=1", {"MADEIRA_SRV_FD_SOCKET": "1"}),
+                             ("half of the open files in use", {}), ("MADEIRA_FD_SPARE=0", {"MADEIRA_FD_SPARE": "0"})):
+            r = subprocess.run([str(exe), "spare-off" if "MADEIRA_FD_SPARE" in extra else "spare" if label.startswith("half") else "socket" if extra else "reply"], capture_output=True, text=True,
                                env=dict(env, **extra), timeout=120)
             print("\n".join("    " + l for l in r.stdout.strip().splitlines()))
             check(r.returncode == 0 and "FAIL" not in r.stdout,

@@ -2704,10 +2704,40 @@ fn relying_party_for_url(url: &str) -> &'static str {
     let lower = url.to_ascii_lowercase();
     if lower.contains("licensing.xboxlive.com") || lower.contains("mp.microsoft.com") {
         "http://licensing.xboxlive.com"
-    } else if lower.contains("playfabapi.com") {
-        "http://xboxlive.com"
+    } else if xbox_service_rp_on() && lower.contains("playfabapi.com") {
+        "http://playfab.xboxlive.com/"
+    } else if xbox_service_rp_on() && lower.contains("api.minecraftservices.com") {
+        "rp://api.minecraftservices.com/"
     } else {
         "http://xboxlive.com"
+    }
+}
+
+/// xbox-playfab-token: PlayFab and Minecraft's own service each take only an XSTS token made for them (the slash is part
+/// of the name). Before, a game got the plain Xbox one for both, which they refuse.
+/// Off: env.MADEIRA_XBOX_SERVICE_RP = 0.
+fn xbox_service_rp_on() -> bool {
+    std::env::var("MADEIRA_XBOX_SERVICE_RP").map_or(true, |v| v != "0")
+}
+
+/// The server's name in a game's token request, for the log: never the path, query or sign-in part of the address.
+fn host_for_log(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("");
+    host.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')).take(80).collect()
+}
+
+/// One log line for each server and result a game's token requests met, 40 lines at most.
+fn log_token_request(url: &str, rp: &str, result: &str) {
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let line = format!("{} rp={rp} {result}", host_for_log(url));
+    if let Ok(mut seen) = SEEN.lock()
+        && seen.len() < 40
+        && !seen.contains(&line)
+    {
+        eprintln!("[xbox-bridge] token for {line} rev=xbox-playfab-token");
+        seen.push(line);
     }
 }
 
@@ -2777,11 +2807,29 @@ async fn handle_tcp_bridge(
         let reply = if let Some(url) = trimmed.strip_prefix("XSTS ") {
             match (tokens.get_device_sts_token(), tokens.get_user_sts_token()) {
                 (Ok(Token::Legacy(dev)), Ok(Token::Legacy(usr))) => {
-                    let rp = relying_party_for_url(url);
-                    match xsts_safe(&client, dev, usr, rp).await {
-                        Ok((hdr, _)) if !hdr.is_empty() => format!("OK {hdr}\n"),
-                        Ok(_) => "ERR empty xsts\n".to_string(),
+                    let mut rp = relying_party_for_url(url);
+                    let mut got = xsts_safe(&client, dev, usr, rp).await;
+                    // Refused for the service's own name: the plain Xbox token, as before.
+                    if got.is_err()
+                        && (rp.contains("playfab") || rp.starts_with("rp://"))
+                        && let (Ok(Token::Legacy(dev)), Ok(Token::Legacy(usr))) =
+                            (tokens.get_device_sts_token(), tokens.get_user_sts_token())
+                    {
+                        log_token_request(url, rp, "refused, trying the plain Xbox token");
+                        rp = "http://xboxlive.com";
+                        got = xsts_safe(&client, dev, usr, rp).await;
+                    }
+                    match got {
+                        Ok((hdr, _)) if !hdr.is_empty() => {
+                            log_token_request(url, rp, "ok");
+                            format!("OK {hdr}\n")
+                        }
+                        Ok(_) => {
+                            log_token_request(url, rp, "empty");
+                            "ERR empty xsts\n".to_string()
+                        }
                         Err(e) => {
+                            log_token_request(url, rp, "refused");
                             eprintln!("[xbox-bridge] {e}");
                             "ERR xsts refused\n".to_string()
                         }

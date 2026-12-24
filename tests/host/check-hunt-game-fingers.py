@@ -67,7 +67,7 @@ nonisolated(unsafe) var switches: [String: Bool] = [:]
 struct MadeiraConfig { nonisolated static func flag(_ k: String, fallback: Bool = true) -> Bool { switches[k] ?? fallback } }
 final class UITouch: Hashable {
     enum Phase { case began, moved, ended, cancelled }
-    var phase = Phase.began, at = CGPoint.zero
+    var phase = Phase.began, at = CGPoint.zero, timestamp = 0.0
     func location(in v: AnyObject) -> CGPoint { at }
     static func == (a: UITouch, b: UITouch) -> Bool { a === b }
     func hash(into h: inout Hasher) { h.combine(ObjectIdentifier(self)) }

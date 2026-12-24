@@ -108,3 +108,13 @@ patches onto it (or drop a patch the new pin already covers).
 0105 fex-small-repairs (on; off env.MADEIRA_FEX_SMALL_REPAIRS = 0; Madeira's own: small repairs found by the FEX hunt; source: fix fex-small-repairs/README.md)
 0106 fex-early-trap (on; off env.MADEIRA_FEX_EARLY_TRAP = 0; Madeira's own: pages are trapped before they are decoded; source: fix fex-early-trap/README.md)
 0107 fex-raw-section (on; off env.MADEIRA_FEX_SMALL_REPAIRS = 0; Madeira's own: a section with VirtualSize 0 is mapped with SizeOfRawData; source: fix fex-raw-section/README.md)
+
+0108 fex-lookup-nomem (no crash when a thread starts without memory for its code table; no off line; from BCD by thebcd69, GPL-3.0; source: fix fex-lookup-nomem/README.md)
+
+0109 fex-dep-repromote (memory freed and taken again can hold code again; env.MADEIRA_FEX_DEP_REPROMOTE; from BCD by thebcd69, GPL-3.0; source: fix fex-dep-repromote/README.md)
+
+0110 fex-callret-small (smaller call table per thread; env.MADEIRA_FEX_CALLRET_RESERVE_KB; from BCD by thebcd69, GPL-3.0; source: fix fex-callret-small/README.md)
+
+0111 fex-no-cpu-area (threads of Windows itself do not crash the translator; no off line; from BCD by thebcd69, GPL-3.0; source: fix fex-no-cpu-area/README.md)
+
+0112 fex-tracker-own-heap (on by default; Madeira's own, camhawk; see fix fex-tracker-own-heap/README.md)

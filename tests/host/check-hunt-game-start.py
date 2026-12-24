@@ -40,6 +40,7 @@ enum MadeiraConfig {
 }
 struct LogStore { enum Level { case error }; static let shared = LogStore(); func log(_ text: String, level: Level = .error) {} }
 let defaults = UserDefaults(suiteName: "madeira.test." + UUID().uuidString)!
+enum SteamService { static func apply(windowsPath: String, steamAppID: Int?) {} }   // (dock-client-service)
 enum GameMover { static let keepsSettings = true }
 enum GameIniFiles { static let listKey = "ini" }
 struct GameProfile { var windowsPath: String; var url: URL? { nil }; var hasSettings: Bool { false } }

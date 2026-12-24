@@ -92,6 +92,7 @@ struct MadeiraApp: App {
                 .background(InteractionFrameRateInstaller())   // touch frame-rate request (New library grid)
                 .modifier(ClaimGamepadEvents())
                 .modifier(FoldableFillsWindow())   // iPhone Duo: no dead column beside the library
+                .surpriseSpinner()                 // a firework on January 1 (Surprises.swift)
                 .onAppear {
                     LaunchLogs.libraryShown()                     // (launch-logs) the last session's log is read from here on (LogStore.swift)
                     // external-launch-async: never on the main thread (0x8BADF00D with a drive plugged in, 0.2.182).

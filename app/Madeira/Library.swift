@@ -1,3 +1,4 @@
+import GameController
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
@@ -651,8 +652,16 @@ struct LibraryEntry: Codable, Identifiable {
 
     var displayMode: DisplayMode { display.flatMap(DisplayMode.init(rawValue:)) ?? .fit }
 
+    /// The Resolution this entry starts with: its own or Settings', and never narrower than 16:9 for a game whose list has
+    /// env.MADEIRA_WIDE_MONITOR = 1 (re9-wide-monitor). Off: env.MADEIRA_WIDE_MONITOR = 0 in the game's own settings.
+    var launchResolution: String {
+        let size = ResolutionChoices.effective(resolution)
+        guard desktop != true, (ownLine("env.MADEIRA_WIDE_MONITOR") ?? MadeiraConfig.get("env.MADEIRA_WIDE_MONITOR")) == "1" else { return size }
+        return ResolutionChoices.atLeastWidescreen(size)
+    }
+
     var launchArguments: String {
-        if desktop == true { return "/desktop=shell,\(ResolutionChoices.effective(resolution)) C:\\windows\\system32\\services.exe" }
+        if desktop == true { return "/desktop=shell,\(launchResolution) C:\\windows\\system32\\services.exe" }
         return launchCommand.args
     }
 
@@ -908,7 +917,7 @@ struct LibraryEntry: Codable, Identifiable {
         let parent = batch ? nil : parent
         if runsInDesktop {
             let program = parent.map { quoted($0) + " " + quoted(path) } ?? quoted(path)
-            return ("explorer.exe", "/desktop=shell,\(ResolutionChoices.effective(resolution)) " + withExtra(batch ? "cmd /c \(quoted(path))" : program))
+            return ("explorer.exe", "/desktop=shell,\(launchResolution) " + withExtra(batch ? "cmd /c \(quoted(path))" : program))
         }
         if batch { return ("C:\\windows\\system32\\cmd.exe", withExtra("/c \(quoted(path))")) }
         if let parent { return (parent, withExtra(quoted(path))) }
@@ -1341,6 +1350,8 @@ struct LibraryEntry: Codable, Identifiable {
             else { unsetenv("MADEIRA_FASTSYNC_SEM") }
         }
         madeira_set_vsync_locked(effectiveFPSMode)
+        // report-hz: the rate this session holds the panel at; win32u reports it to Windows programs only with env.MADEIRA_REPORT_HZ = 1.
+        setenv("MADEIRA_SESSION_HZ", String([1, 3].contains(effectiveFPSMode) ? 60 : max(60, ProMotionIntent.panelMaxFPS)), 1)
         // This game's own lines; a launch without any unsets the previous game's.
         var gameLines: [String: String] = [:]
         do {
@@ -1359,7 +1370,7 @@ struct LibraryEntry: Codable, Identifiable {
         if usesLaunchOptions {
             fputs("[library] ml1163 start=\(runsInDesktop ? "desktop" : "direct") batch=\(isBatch ? 1 : 0) services=\(servicesScript != nil ? 1 : 0) cwd=\(launchDirectory)\n", stderr)
         }
-        LogStore.shared.log("[display-shape] resolution=\(ResolutionChoices.effective(resolution)) mode=\(displayMode.rawValue)")
+        LogStore.shared.log("[display-shape] resolution=\(launchResolution) mode=\(displayMode.rawValue)")
     }
 
     /// What the bridge starts. Set on the main thread before the session begins.
@@ -1374,7 +1385,7 @@ struct LibraryEntry: Codable, Identifiable {
             // the virtual monitor follows this entry's Resolution, as below. "The game" starts
             // its own program below, like any library game.
             if !startsSteamGameDirectly {
-                GuestDisplay.configureSessionDefault(view: CGSize(width: 1280, height: 720), knob: ResolutionChoices.effective(resolution))
+                GuestDisplay.configureSessionDefault(view: CGSize(width: 1280, height: 720), knob: launchResolution)
                 return
             }
         }
@@ -1417,7 +1428,7 @@ struct LibraryEntry: Codable, Identifiable {
         // Every session's virtual monitor takes this entry's Resolution
         // (MADEIRA_SCREEN_W/H, source "knob"); for the Desktop entry it is the
         // same size as its /desktop= argument.
-        GuestDisplay.configureSessionDefault(view: CGSize(width: 1280, height: 720), knob: ResolutionChoices.effective(resolution))
+        GuestDisplay.configureSessionDefault(view: CGSize(width: 1280, height: 720), knob: launchResolution)
     }
 }
 
@@ -1554,7 +1565,35 @@ final class LibraryModel: ObservableObject {
     /// Runs Enable JIT again (set by ContentView when it reports a failure).
     var retryJIT: (() -> Void)?
     @Published var sessionMessage = ""
+    /// (pause-game) The in-game menu's Pause: the game stands still at its next picture, sound and all, until Resume.
+    @Published private(set) var paused = false
+    /// Off: env.MADEIRA_PAUSE_GAME = 0. Not for Wine Linux and other engines, which show their pictures themselves.
+    var canPause: Bool {
+        MadeiraConfig.flag("MADEIRA_PAUSE_GAME") && !launching && activeEntry?.runsOnWineLinux != true
+            && !OutsideEngineSession.shared.running
+    }
+    func setPaused(_ on: Bool) {
+        guard on != paused else { return }
+        paused = on
+        madeira_game_pause_set(on ? 1 : 0); madeira_audio_set_paused(on ? 1 : 0)
+        let words = L("Paused. Open the menu to resume.")
+        if on { sessionMessage = words } else if sessionMessage == words { sessionMessage = "" }
+        LogStore.shared.log("[pause-game] \(on ? "paused" : "resumed")")
+        guard on else { return }
+        // A game that shows its pictures another way (OpenGL) never waits: say so instead of leaving it silent.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.paused, madeira_game_pause_waiting() == 0 else { return }
+            self.setPaused(false)
+            let no = L("This game can't be paused.")
+            LogStore.shared.log("[pause-game] no picture waited in 2 s: this game can't be paused")
+            self.sessionMessage = no
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                if self?.sessionMessage == no { self?.sessionMessage = "" }
+            }
+        }
+    }
     private var smallPoolNoted = false
+    private var noInputHinted = false   // (no-input-hint) once per session
     /// The session's JIT pool ran out and was checked (JITPoolAuto); the game whose config got the lines.
     private var poolAutoChecked = false
     private var poolAutoTitle: String?
@@ -2529,9 +2568,10 @@ final class LibraryModel: ObservableObject {
     /// Dock start): it is neither added to the library nor stamped as played.
     /// `dock`: the game a Madeira Dock start launches (DockStartScreen).
     func begin(_ entry: LibraryEntry, remember: Bool = true, dock: DockGame? = nil) {
+        setPaused(false)   // (pause-game)
         wine_exit_status_reset(); RespawnGuard.reset()
         LogTrail.began(entry, dock: dock != nil)
-        JITPoolMeter.reset(); smallPoolNoted = false; poolAutoChecked = false; poolAutoTitle = nil; poolRestartNote = nil; poolRestartHeadline = nil; shortMapChecked = false; poolRestartEntry = nil
+        JITPoolMeter.reset(); smallPoolNoted = false; noInputHinted = false; poolAutoChecked = false; poolAutoTitle = nil; poolRestartNote = nil; poolRestartHeadline = nil; shortMapChecked = false; poolRestartEntry = nil
         quitRequested = false
  quitRequestedAt = nil; forceCloseOffered = false; dockGameEnded = false; dockGameEndedAt = nil; installsRestartReady = false
  dockGraceLogged = false; dockEndedWhileStarting = false; dockShownFrames = madeira_shown_frame_count(); dockShownMovedAt = .distantPast   // [dock-game-alive-grace] per session
@@ -2655,6 +2695,23 @@ final class LibraryModel: ObservableObject {
                 if self?.sessionMessage == words { self?.sessionMessage = "" }
             }
         }
+        // no-input-hint: the game has drawn for 45 s, nothing is there to play it with and the screen was never touched:
+        // say once where the touch controls are. Off: env.MADEIRA_NO_INPUT_HINT = 0. The idea is from BCD
+        // (thebcd69/bcd-games); written for Madeira 2026-12-24.
+        if !noInputHinted, !launching, !menu, current != nil, sessionMessage.isEmpty, activeEntry?.desktop != true,
+           Date().timeIntervalSince(launchStarted) > 45, madeira_frame_count() > launchPresent + 60 {
+            if GCController.controllers().isEmpty, GCKeyboard.coalesced == nil, GCMouse.current == nil,
+               !TouchControlsModel.shared.visible, MetalBackedView.lastTouchDown < launchStarted,
+               MadeiraConfig.flag("MADEIRA_NO_INPUT_HINT") {
+                let words = L("No controller is connected. Open the menu and turn on Touch controls.")
+                sessionMessage = words
+                LogStore.shared.log("[no-input-hint] shown: no controller, keyboard, mouse or touch controls, and no touch yet")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+                    if self?.sessionMessage == words { self?.sessionMessage = "" }
+                }
+            }
+            noInputHinted = true
+        }
         // The JIT pool ran out: a library game gets the bigger-pool lines for its next start.
         if !poolAutoChecked, JITPoolMeter.current.exhausted > 0 {
             poolAutoChecked = true
@@ -2698,7 +2755,7 @@ final class LibraryModel: ObservableObject {
         // before its real exe registers; the host then reports result 0 while the game still runs and draws.
         // Keep the session while the game window presented a frame in the last 10 s. Off: env.MADEIRA_DOCK_GAME_ALIVE_GRACE = 0.
         let shown = madeira_shown_frame_count()
-        if shown != dockShownFrames { dockShownFrames = shown; dockShownMovedAt = Date() }
+        if shown != dockShownFrames || paused { dockShownFrames = shown; dockShownMovedAt = Date() }
         // v2: both logged failures (184, Dec 2 11:24 and 16:03) had "host-ended result=0 starting=1" and "0 s with frames":
         // the game window showed but had not presented yet. If the host ended while the game was still starting,
         // wait 120 s from the window showing / the last frame instead of 10 s. A game that really exits ends the
@@ -2853,6 +2910,7 @@ final class LibraryModel: ObservableObject {
         exit(0)
     }
     func requestQuit() {
+        setPaused(false)   // (pause-game) a held game could not close
         if OutsideEngineSession.shared.running {   // (engine-switch)
             quitRequested = true; quitRequestedAt = Date(); menu = false
             OutsideEngineSession.shared.requestStop()
@@ -2999,6 +3057,8 @@ final class LibraryModel: ObservableObject {
         finish()
     }
     private func finish() {
+        setPaused(false)   // (pause-game)
+        MainActor.assumeIsolated { GamepadInput.shared.endPadSession() }   // (pad-home-share)
         if let note = RespawnGuard.finish(activeEntry) { error = note }   // respawn-guard
         else if sawProcess, let next = steamRunRequest() { restartNotice = next }
         else if let title = poolAutoTitle { error = JITPoolAuto.message(title) }
@@ -4459,6 +4519,7 @@ struct LibraryDetail: View {
     }
 
     @ViewBuilder private var compatibilityPage: some View {
+        if SteamService.offered(entry.steamAppID), entry.desktop != true { SteamServiceSection(windowsPath: entry.windowsPath, title: entry.title) }
         Section {
             Picker(selection: $entry.x87Precision) {
                 Text("Automatic").tag(LibraryEntry.X87Precision.automatic)
@@ -4697,6 +4758,7 @@ struct LibraryDetail: View {
     @ViewBuilder private var fixesPage: some View {
         let _ = fixBump
         newFixesSection
+        if SteamService.offered(entry.steamAppID), entry.desktop != true { SteamServiceSection(windowsPath: entry.windowsPath, title: entry.title) }
         if AutoTune.enabled, AutoTune.selfOn, entry.desktop != true {
             Section {
                 Toggle(isOn: Binding(get: { AutoTune.selfEnabled(entry.windowsPath) },
@@ -5311,6 +5373,53 @@ struct LibraryDetailStack {
     let back: () -> Void
     /// The game page and any of its pages off the stack (uninstalled, removed).
     let close: () -> Void
+}
+
+/// (dock-client-service) The game's "Steam's online service" toggle. Turning it on asks first: No, or closing the
+/// question any other way, leaves it off, because nothing is stored before Yes. Turning it off asks nothing.
+struct SteamServiceSection: View {
+    let windowsPath: String
+    let title: String
+    @State private var on: Bool
+    @State private var asking = false
+
+    init(windowsPath: String, title: String) {
+        self.windowsPath = windowsPath
+        self.title = title
+        _on = State(initialValue: LibraryPrefs.steamService(windowsPath))
+    }
+
+    private func store(_ value: Bool) {
+        LibraryPrefs.setSteamService(value, for: windowsPath)
+        on = value
+        LogStore.shared.log("[steam-service] \(title): turned \(value ? "on, warning confirmed" : "off") by the player")
+    }
+    /// A tap or the controller's A: off to on only asks.
+    private func request(_ wanted: Bool) {
+        if wanted { asking = true } else { store(false) }
+    }
+
+    var body: some View {
+        Section {
+            Toggle(isOn: Binding(get: { on }, set: { request($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("Steam's online service"))
+                    Text(L("May help with online matches. Not proven.")).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            // A new identity when the question opens or closes: the switch is drawn from `on` again, so No shows it off.
+            .id("steam-service-\(on)-\(asking)")
+            .padItem("gx-steam-service", cornerRadius: 12, inset: -6) { request(!on) }
+            .alert(L("Are you sure?"), isPresented: $asking) {
+                Button(L("Yes, Turn On"), role: .destructive) { store(true) }
+                Button(L("No"), role: .cancel) {}
+            } message: {
+                Text(L("Valve's anti-cheat (VAC) may run on your Steam account. Madeira has not been tested with it, and your account could be banned. A VAC ban is permanent."))
+            }
+        } header: { Text(L("Online play")) } footer: {
+            Text(L("Warning: this can let Valve's anti-cheat (VAC) run on your Steam account. Madeira has not been tested with it. A VAC ban is permanent. Off by default."))
+        }
+    }
 }
 
 /// madeira-bcd: a game's own options as the fork stores them (LibraryDetail):
@@ -6565,6 +6674,15 @@ struct LibraryHUD: View {
                         .opacity(launchVisible ? 1 : 0)
                         .animation(reduceMotion ? .easeOut(duration: 0.15) : .easeOut(duration: 1.1), value: launchVisible)
                         .opacity(curtain.hidesStartingScreen ? 0 : 1)
+                    // (christmas-snow) Snow falling over the starting screen's background on December 24 and 25.
+                    if ChristmasLook.wired {
+                        ChristmasSnowfall(starting: true).opacity(launchVisible && !curtain.hidesStartingScreen ? 1 : 0)
+                    }
+                    // Soft fireworks behind the start on January 1 and at Christmas (Surprises.swift), not over a start that stopped.
+                    if Surprises.skyNow, dockStart.failure == nil, model.poolRestartNote == nil {
+                        NewYearSky().ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+                            .opacity(launchVisible && !curtain.hidesStartingScreen ? 1 : 0)
+                    }
                     // Hidden while the flood is still growing over the details page; drawn
                     // (and measured) all the same.
                     newLookLaunch(entry, geometry: geo)
@@ -6940,6 +7058,11 @@ struct LibraryHUD: View {
                     Button { model.performance.toggle() } label: {
                         SessionTileLabel(title: "Performance overlay", symbol: "speedometer", on: model.performance)
                     }.buttonStyle(.plain)
+                    if model.canPause || model.paused {
+                        Button { model.setPaused(!model.paused); if model.paused { model.menu = false } } label: {
+                            SessionTileLabel(title: model.paused ? "Resume" : "Pause", symbol: model.paused ? "play.fill" : "pause.fill", on: model.paused)
+                        }.buttonStyle(.plain)
+                    }
                     if GameScreenshot.enabled {
                         Button { model.menu = false; GameScreenshot.take() } label: {
                             SessionTileLabel(title: "Screenshot", symbol: "camera")
@@ -7043,6 +7166,7 @@ struct LibraryHUD: View {
     @ViewBuilder private var touchLookRows: some View {
         Section {
             LabeledContent("Opacity") { Slider(value: $model.opacity, in: 0.15...1) }
+            TouchAutoHidePicker()
             LabeledContent("Size") { Slider(value: $controls.sizeScale, in: 0.5...2) }
             // Glass or an opaque disc (TouchControlStyle); the same choice as Settings › Appearance.
             LabeledContent("Button style") {
@@ -7175,6 +7299,7 @@ struct LibraryHUD: View {
             }
             LabeledContent("Size") { Slider(value: $controls.sizeScale, in: 0.5...2) }
             LabeledContent("Opacity") { Slider(value: $model.opacity, in: 0.15...1) }
+            TouchAutoHidePicker()
             // Glass or an opaque disc (TouchControlStyle); the same choice as Settings › Appearance.
             LabeledContent("Button style") {
                 Picker("Button style", selection: $controlStyle) {
@@ -7231,6 +7356,11 @@ struct LibraryHUD: View {
                 }.pickerStyle(.menu)
             }
             MagnifierRow()
+        }
+        if model.canPause || model.paused {
+            Button(model.paused ? "Resume" : "Pause", systemImage: model.paused ? "play.fill" : "pause.fill") {
+                model.setPaused(!model.paused); if model.paused { model.menu = false }
+            }
         }
         if GameScreenshot.enabled {
             Button("Screenshot", systemImage: "camera") { model.menu = false; GameScreenshot.take() }
@@ -8060,7 +8190,7 @@ private struct LaunchFloodShape: Shape {
     private var window: UIWindow?
     private var holder: UIView?      // the flood's frame and the cover's shadow
     private var flood: UIView?       // its colour, corners and the cover art
-    private var spinner: UIActivityIndicatorView?
+    private var spinner: UIView?
     private var heroView: UIImageView?
     private var origin: CGRect = .zero
     private var started = Date()
@@ -8142,9 +8272,9 @@ private struct LaunchFloodShape: Shape {
         UIViewPropertyAnimator(duration: 0.2, curve: .easeOut) { v.backgroundColor = Self.ink }.startAnimation()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self, self.covering, let root = self.window?.rootViewController?.view else { return }
-            let s = UIActivityIndicatorView(style: .medium); s.color = .white
+            let s = Surprises.launchSpinner(on: root.bounds.size)   // Surprises.swift
             s.center = CGPoint(x: root.bounds.midX, y: root.bounds.midY); s.alpha = 0
-            root.addSubview(s); s.startAnimating(); self.spinner = s
+            root.addSubview(s); self.spinner = s
             UIView.animate(withDuration: 0.3) { s.alpha = 1 }
         }
         watch = Task { [weak self] in await self?.watchStart() }
@@ -9182,6 +9312,7 @@ extension LibraryHUD {
                         .clipShape(RoundedRectangle(cornerRadius: NewLook.coverRadius, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: NewLook.coverRadius, style: .continuous).strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
                         .shadow(color: .black.opacity(0.5), radius: 14, y: 8)
+                        .christmasLedge(inset: 6, depth: 8, lights: true, seed: entry.title)   // (christmas-snow)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { coverFrame = $0; LaunchCurtain.shared.track($0) }
                         .opacity(coverLanded ? 1 : 0)
                         .modifier(LaunchEntrance(visible: launchVisible, step: 0, rise: CGSize(width: 0, height: 20), scale: 0.88, still: curtained))

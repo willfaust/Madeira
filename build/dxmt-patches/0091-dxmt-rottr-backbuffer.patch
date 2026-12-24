@@ -1,0 +1,114 @@
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index a2840793..85dfb0c2 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -1115,6 +1115,17 @@ public:
+     if (!pDesc)
+       return E_INVALIDARG;
+ 
++    /* madeira [rottr-backbuffer], see RottrTargetHeight */
++    D3D11_TEXTURE2D_DESC1 rottr_desc;
++    if (const UINT height = pInitialData || !ppTexture2D ? 0 : RottrTargetHeight(this, *pDesc)) {
++      rottr_desc = *pDesc;
++      rottr_desc.Height = height;
++      pDesc = &rottr_desc;
++      static std::atomic<unsigned> said{0};
++      if (said++ < 4)
++        WARN("[rottr-backbuffer] a render target of ", rottr_desc.Width, "x2147484416 is made ", height, " high");
++    }
++
+     if ((pDesc->MiscFlags & D3D11_RESOURCE_MISC_TILED))
+       return E_INVALIDARG; // not supported yet
+ 
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index a7f9d525..99ee635d 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -1,3 +1,4 @@
++#include <mutex>
+ #include "d3d11_swapchain.hpp"
+ #include "com/com_guid.hpp"
+ #include "config/config.hpp"
+@@ -35,6 +36,51 @@ constexpr size_t kSwapchainLatency = 1;
+ 
+ namespace dxmt {
+ 
++/* madeira [rottr-backbuffer]. From BCD 0.1.1024 tools/patch-d3d11-src-rottr.py, copyright 2026 thebcd69 (BCD), GPL-3.0-only, additional terms in LICENSE-BCD.md; modified for Madeira 2026-12-23.
++ * Rise of the Tomb Raider asks for a render target as wide as its swap chain and 0x80000300 high: 768 on a number it never
++ * set. With MADEIRA_ROTTR_BACKBUFFER=1 (off unless set, and only in ROTTR.exe) that one request gets the swap chain's own
++ * height. Two swap chains: hands off. */
++namespace {
++struct RottrChain {
++  std::mutex lock;
++  const void *chain = nullptr;
++  MTLD3D11Device *device = nullptr;
++  UINT width = 0, height = 0;
++  bool several = false;
++} rottr_chain;
++
++bool RottrOn() {
++  static const bool on =
++      env::getEnvVar("MADEIRA_ROTTR_BACKBUFFER") == "1" && !_stricmp(env::getExeName().c_str(), "ROTTR.exe");
++  return on;
++}
++} // namespace
++
++void NoteRottrSwapChain(const void *chain, MTLD3D11Device *device, UINT width, UINT height) {
++  if (!RottrOn())
++    return;
++  std::lock_guard<std::mutex> guard(rottr_chain.lock);
++  if (rottr_chain.chain && rottr_chain.chain != chain) {
++    rottr_chain.several = rottr_chain.several || device;
++    return;
++  }
++  rottr_chain.chain = device ? chain : nullptr;
++  rottr_chain.device = device;
++  rottr_chain.width = width;
++  rottr_chain.height = height;
++}
++
++UINT RottrTargetHeight(MTLD3D11Device *device, const D3D11_TEXTURE2D_DESC1 &desc) {
++  if (desc.Height != 0x80000300u || !RottrOn() || desc.ArraySize != 1 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 ||
++      desc.Usage != D3D11_USAGE_DEFAULT || desc.CPUAccessFlags || desc.MiscFlags ||
++      desc.BindFlags != (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE))
++    return 0;
++  std::lock_guard<std::mutex> guard(rottr_chain.lock);
++  if (!rottr_chain.chain || rottr_chain.several || rottr_chain.device != device || rottr_chain.width != desc.Width)
++    return 0;
++  return rottr_chain.height;
++}
++
+ WMTPixelFormat ConvertSwapChainFormat(DXGI_FORMAT format) {
+   switch (format) {
+   case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+@@ -227,6 +273,7 @@ public:
+   };
+ 
+   ~MTLD3D11SwapChain() {
++    NoteRottrSwapChain(this, nullptr, 0, 0);
+     device_context_->WaitUntilGPUIdle();
+     WMT::ReleaseMetalView(native_view_);
+     native_view_ = {};
+@@ -578,6 +625,7 @@ public:
+       D3D11_ASSERT(metalfx_scaler && "otherwise metalfx failed to initialize");
+     }
+ 
++    NoteRottrSwapChain(this, device_, desc_.Width, desc_.Height);
+     return S_OK;
+   };
+ 
+diff --git a/src/d3d11/d3d11_swapchain.hpp b/src/d3d11/d3d11_swapchain.hpp
+index dfda6f6d..ac83cd65 100644
+--- a/src/d3d11/d3d11_swapchain.hpp
++++ b/src/d3d11/d3d11_swapchain.hpp
+@@ -3,6 +3,10 @@
+ #include "d3d11_device.hpp"
+ 
+ namespace dxmt {
++class MTLD3D11Device;
++/* madeira [rottr-backbuffer]: the size of the one swap chain (d3d11_swapchain.cpp); device null = it is gone */
++void NoteRottrSwapChain(const void *chain, MTLD3D11Device *device, UINT width, UINT height);
++UINT RottrTargetHeight(MTLD3D11Device *device, const D3D11_TEXTURE2D_DESC1 &desc);
+ 
+ HRESULT
+ CreateSwapChain(IDXGIFactory1 *pFactory, MTLD3D11Device *pDevice, HWND hWnd,

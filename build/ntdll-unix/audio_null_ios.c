@@ -376,12 +376,14 @@ extern NTSTATUS NtFreeVirtualMemory( HANDLE process, void **addr_ptr,
 /* The "device" Wine probes by name. mmdevapi stores it on the endpoint
  * struct and passes it back as `const char *device` in many calls. */
 static const char IOS_DEVICE_NAME[] = "ios-null";
+static const char IOS_CAPTURE_DEVICE_NAME[] = "ios-null-input";   /* silent-mic */
 
 /* One global stream state — single render endpoint, single stream. FMOD
  * typically creates one shared-mode render stream; if a game opens a
  * second concurrent stream we'd need a table. Not worried about that
  * for the Tier-1 silent driver. */
 struct ios_stream {
+    int      capture;        /* silent-mic: a recording stream; it never has data and never starts the output */
     void *owner;                 /* audio-own-streams: PEB of the process that made it */
     int valid;
     int started;
@@ -1662,11 +1664,30 @@ static NTSTATUS ios_main_loop(void *args) {
 }
 #endif
 
+/* silent-mic. From BCD 0.1.1024 audio_null_ios.c, copyright 2026 thebcd69 (BCD), GPL-3.0-only, additional terms in
+ * LICENSE-BCD.md; modified for Madeira 2026-12-24. No recording device is offered, as on a PC with only an HDMI sound output.
+ * A few games stop or stay silent without one. env.MADEIRA_AUDIO_CAPTURE = 1 offers one, "iOS Null Input". It never touches
+ * the microphone (no permission prompt) and never has a sound to give: every read answers "nothing recorded yet", and it
+ * never starts the sound output. Unset or 0: none, as before. */
+static int ios_audio_capture_on(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        /* 1: one silent recording device is offered; unset or 0: none, as before */
+        const char *e = getenv("MADEIRA_AUDIO_CAPTURE");
+        cached = (e && e[0] == '1' && !e[1]) ? 1 : 0;
+        if (cached)
+            fprintf(stderr, "[silent-mic] one silent recording device is offered, never the microphone (MADEIRA_AUDIO_CAPTURE)\n");
+    }
+    return cached;
+}
+
 static NTSTATUS ios_get_endpoint_ids(void *args) {
     LOG_FN_CALL(3, "get_endpoint_ids");
     struct get_endpoint_ids_params *p = args;
-    /* Only render endpoints; refuse capture entirely. */
-    if (p->flow != eRender) {
+    /* Only render endpoints, and the silent recording device when it is asked for. */
+    int capture = p->flow == eCapture && ios_audio_capture_on();
+    if (p->flow != eRender && !capture) {
         p->num = 0;
         p->default_idx = 0;
         p->result = S_OK;
@@ -1676,8 +1697,11 @@ static NTSTATUS ios_get_endpoint_ids(void *args) {
      * and endpoint.device as char* (single-byte). Both stored as byte
      * offsets from the endpoints buffer base. */
     static const WCHAR dev_name_w[] = { 'i','O','S',' ','N','u','l','l', 0 };
-    unsigned int name_bytes = sizeof(dev_name_w);
-    unsigned int device_bytes = sizeof(IOS_DEVICE_NAME);
+    static const WCHAR cap_name_w[] = { 'i','O','S',' ','N','u','l','l',' ','I','n','p','u','t', 0 };
+    const WCHAR *name_w = capture ? cap_name_w : dev_name_w;
+    const char *device_s = capture ? IOS_CAPTURE_DEVICE_NAME : IOS_DEVICE_NAME;
+    unsigned int name_bytes = capture ? sizeof(cap_name_w) : sizeof(dev_name_w);
+    unsigned int device_bytes = capture ? sizeof(IOS_CAPTURE_DEVICE_NAME) : sizeof(IOS_DEVICE_NAME);
     unsigned int needed = sizeof(struct endpoint) + name_bytes + device_bytes;
     if (p->size < needed) {
         p->num = 1;
@@ -1689,8 +1713,8 @@ static NTSTATUS ios_get_endpoint_ids(void *args) {
     unsigned int name_off = sizeof(struct endpoint);
     unsigned int device_off = name_off + name_bytes;
     char *buf = (char *)p->endpoints;
-    memcpy(buf + name_off, dev_name_w, name_bytes);
-    memcpy(buf + device_off, IOS_DEVICE_NAME, device_bytes);
+    memcpy(buf + name_off, name_w, name_bytes);
+    memcpy(buf + device_off, device_s, device_bytes);
     p->endpoints[0].name = name_off;
     p->endpoints[0].device = device_off;
     p->num = 1;
@@ -1755,6 +1779,7 @@ static NTSTATUS ios_create_stream(void *args) {
                 p->fmt ? (unsigned)p->fmt->nBlockAlign : 0u);
     }
     s->owner = ios_jit_current_peb();
+    s->capture = p->flow == eCapture;   /* silent-mic */
     s->valid = 1;
     s->started = 0;
     s->start_mach = 0;
@@ -1856,7 +1881,7 @@ static NTSTATUS ios_start(void *args) {
         s->start_mach = mach_absolute_time();
         s->drain_mach = s->start_mach;   /* MADEIRA_AUDIO_RESUME: a drain counts from this start */
         s->started = 1;
-        ios_dev_start();
+        if (!s->capture) ios_dev_start();   /* silent-mic: a recording stream needs no sound output */
     }
     p->result = S_OK;
     /* once per stream: ask mmdevapi for the timer thread (see the top of the file) */
@@ -1874,7 +1899,7 @@ static NTSTATUS ios_stop(void *args) {
     if (s->started) {
         s->accumulated_frames = elapsed_frames(s);
         s->started = 0;
-        ios_dev_stop_if_idle();
+        if (!s->capture) ios_dev_stop_if_idle();
     }
     p->result = S_OK;
     return STATUS_SUCCESS;
@@ -2245,7 +2270,8 @@ static NTSTATUS ios_get_capture_buffer(void *args) {
     if (p->frames) *p->frames = 0;
     if (p->data) *p->data = NULL;
     if (p->flags) *p->flags = 0;
-    p->result = S_OK;
+    /* silent-mic: S_OK with no frames made a recording thread ask again at once, without end. */
+    p->result = ios_audio_capture_on() ? 0x08890001L /* AUDCLNT_S_BUFFER_EMPTY */ : S_OK;
     return STATUS_SUCCESS;
 }
 

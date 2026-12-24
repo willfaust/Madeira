@@ -6055,6 +6055,43 @@ static int ios_fd_in_reply(void)
 }
 #endif
 
+#ifdef WINE_IOS
+/* fd-spare core begin */
+/* Madeira: every Windows program and the wineserver live in one iOS process, so they
+ * share one table of open files, 10240 as far as the logs show. An open file that was read
+ * or written once takes two places in it: the server's own descriptor and the copy kept in
+ * the fd cache. Steam holds every file of a Workshop item open while it downloads it, and
+ * Euro Truck Simulator 2's stopped at 5136 open objects with "Too many open files"
+ * (NtCreateFile, STATUS_TOO_MANY_OPENED_FILES). Returns TRUE when the copy just received
+ * must not be kept: a plain file, and its number shows that half of the table is in use.
+ * The caller then closes it after each use, as it does for any handle that can't be cached.
+ * env.MADEIRA_FD_SPARE = 0 turns it off, another number is the descriptor it starts at. */
+static BOOL ios_fd_spare( int fd, enum server_fd_type type )
+{
+    static int start_at;   /* 0: not read yet, -1: off */
+    static int logged;
+    int start = __atomic_load_n( &start_at, __ATOMIC_RELAXED );
+
+    if (!start)
+    {
+        const char *env = getenv( "MADEIRA_FD_SPARE" );
+        struct rlimit limit;
+
+        if (env && *env) start = atoi( env );
+        else if (!getrlimit( RLIMIT_NOFILE, &limit ) && limit.rlim_cur < 2 * 5120) start = limit.rlim_cur / 2;
+        else start = 5120;
+        if (start <= 0) start = -1;
+        __atomic_store_n( &start_at, start, __ATOMIC_RELAXED );
+    }
+    if (start < 0 || fd < start || type != FD_TYPE_FILE) return FALSE;
+    if (!__atomic_exchange_n( &logged, 1, __ATOMIC_RELAXED ))
+        dprintf( 2, "[fd-spare] descriptor %d reached (starts at %d): newly used files keep one descriptor "
+                 "instead of two from here (MADEIRA_FD_SPARE=0 turns it off)\n", fd, start );
+    return TRUE;
+}
+/* fd-spare core end */
+#endif
+
 /***********************************************************************
  *           server_get_unix_fd
  *
@@ -6114,6 +6151,9 @@ int server_get_unix_fd( HANDLE handle, unsigned int wanted_access, int *unix_fd,
                                 ios_jit_current_peb());
                     assert( wine_server_ptr_handle(fd_handle) == handle );
                     *needs_close = (!reply->cacheable ||
+#ifdef WINE_IOS
+                                    ios_fd_spare( fd, reply->type ) ||
+#endif
                                     !add_fd_to_cache( handle, fd, reply->type,
                                                       reply->access, reply->options ));
                 }

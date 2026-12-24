@@ -12165,6 +12165,41 @@ int ios_kcb_table_fix_enabled(void)
 
 
 /***********************************************************************
+ *           ios_kcb_early_uxtheme  (kcb-early-uxtheme, New Scan, 2026-12-24)
+ *
+ * TRUE for the NtUserInitBuiltinClasses callback of an x64/ARM64EC child that
+ * still has the table it cloned from an aarch64 session.  The session's own
+ * aarch64 user32 would run on the child's thread, load the child's uxtheme
+ * and call its IsThemeActive, an x64 entry, as ARM code: 0xc000001d at
+ * uxtheme.dll+0x304f4, called from user32.dll+0x210f0 (Minecraft Dungeons II
+ * and 10 more games' reports, Dec 24).  All this callback does is load
+ * uxtheme, and the fault already ended it, so refusing it loses nothing.
+ * Off: env.MADEIRA_KCB_EARLY_UXTHEME = 0.
+ */
+#define IOS_USER_INIT_BUILTIN_CLASSES 13   /* NtUserInitBuiltinClasses, wine/include/ntuser.h */
+
+static BOOL ios_kcb_early_uxtheme( ULONG id )
+{
+    extern PEB *peb;   /* the session's */
+    static int on = -1;
+    PEB *cur = NtCurrentTeb()->Peb;
+    const IMAGE_DOS_HEADER *dos;
+    const IMAGE_NT_HEADERS *nt;
+
+    if (id != IOS_USER_INIT_BUILTIN_CLASSES || !peb || cur == peb) return FALSE;
+    if (!cur->KernelCallbackTable || cur->KernelCallbackTable != peb->KernelCallbackTable) return FALSE;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_KCB_EARLY_UXTHEME" );   /* env.MADEIRA_KCB_EARLY_UXTHEME = 0 turns it off */
+        on = !(e && e[0] == '0' && !e[1]);
+    }
+    if (!on || !(dos = cur->ImageBaseAddress) || dos->e_magic != IMAGE_DOS_SIGNATURE) return FALSE;
+    nt = (const IMAGE_NT_HEADERS *)((const char *)dos + dos->e_lfanew);
+    return nt->Signature == IMAGE_NT_SIGNATURE && nt->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64;
+}
+
+
+/***********************************************************************
  *           KeUserModeCallback
  */
 NTSTATUS KeUserModeCallback( ULONG id, const void *args, ULONG len, void **ret_ptr, ULONG *ret_len )
@@ -12191,6 +12226,15 @@ NTSTATUS KeUserModeCallback( ULONG id, const void *args, ULONG len, void **ret_p
                      (unsigned)(ULONG_PTR)NtCurrentTeb()->ClientId.UniqueThread,
                      (void *)NtCurrentTeb()->Peb, id );
         }
+        return STATUS_NOT_IMPLEMENTED;
+    }
+
+    if (ios_kcb_early_uxtheme( id ))
+    {
+        dprintf( 2, "[kcb-table] tid=%04x peb=%p id=%u refused: still the session's callback table "
+                 "(user32 not started in this x64 process) rev=kcb-early-uxtheme-1\n",
+                 (unsigned)(ULONG_PTR)NtCurrentTeb()->ClientId.UniqueThread,
+                 (void *)NtCurrentTeb()->Peb, id );
         return STATUS_NOT_IMPLEMENTED;
     }
 

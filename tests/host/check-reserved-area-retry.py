@@ -64,7 +64,7 @@ check('each retry lies strictly above (bottom-up) or below (top-down) the refuse
       'if (top_down) high = (char *)refused + size - 1;' in retry_fn
       and 'else low = (char *)refused + align_mask + 1;' in retry_fn)
 check('the retry is on only on a small address map (ios_wow_small_va_slots), zero tries elsewhere',
-      '(ios_wow_small_va_slots && ios_reserved_retry_enabled()) ? IOS_RESERVED_RETRY_MAX : 0' in inner_fn
+      '(ios_wow_small_va_slots && ios_reserved_retry_enabled() && !ios_reserved_skip_now) ? IOS_RESERVED_RETRY_MAX : 0' in inner_fn
       and '#define IOS_RESERVED_RETRY_MAX 32' in source)
 check('env.MADEIRA_RESERVED_RETRY: read once, on unless exactly "0" (then one attempt, as before)',
       'static int on = -1;' in retry_on_fn and 'getenv( "MADEIRA_RESERVED_RETRY" )' in retry_on_fn
@@ -263,6 +263,10 @@ static int dprintf_fake( int fd, const char *fmt, ... )
 static void ios_va_describe( void *a, char *b, size_t n ) { (void)a; n_describe++; snprintf( b, n, "OCCUPIED fake prot=0/0" ); }
 static void ios_va_regions( void *a, size_t s, char *b, size_t n ) { (void)a; (void)s; n_regions++; snprintf( b, n, "0xA+0x10000 0/0" ); }
 """ + ctx_struct + typedefs + retry_fn + remap_region + r"""
+/* reserved-skip: off in this test (check-ntdll-reserved-skip.py has its own) */
+static int ios_va_region_prot( uintptr_t a, uintptr_t *l, uintptr_t *h, unsigned *c, unsigned *m ) { (void)a; (void)l; (void)h; (void)c; (void)m; return 0; }
+static int ios_va_blocker( const void *a, size_t s, uintptr_t *l, uintptr_t *h ) { (void)a; (void)s; (void)l; (void)h; return 0; }
+""" + source[source.index('#define IOS_RESERVED_SKIP_MAX 64'):source.index('/* skip-test:end */')] + r"""
 /* the scripted placement: the first `refuse` candidates (64 KB apart from 0x40f8c0000) are refused with `ref_err`, then one is taken (or never) */
 static unsigned refuse, ref_err = ENOMEM, called; static int never_place;
 static void *map_reserved_area_once( void *limit_low, void *limit_high, void *ctx_, void **refused, int *err );

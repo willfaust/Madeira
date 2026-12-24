@@ -1,0 +1,97 @@
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index 4edc8b8..a007ffd 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -84,6 +84,8 @@ InvalidationTracker::InvalidationTracker(FEXCore::Context::Context& CTX, const s
+   : CTX {CTX}
+   , Threads {Threads} {
+ #endif
++  // Asked here first, so that the environment is never read under a lock.
++  LogMan::Msg::EFmt("[tracker-heap] rev=tracker-own-heap-1 {}", TrackerOwnHeap() ? "on" : "off (MADEIRA_FEX_TRACKER_OWN_HEAP=0)");
+   FEX_CONFIG_OPT(SMCChecks, SMCCHECKS);
+   SMCDetectionDisabled = (SMCChecks == FEXCore::Config::CONFIG_SMC_NONE);
+ 
+@@ -600,6 +602,12 @@ void ReportInvalidationFilter() {
+ }
+ } // namespace
+ 
++// Madeira tracker-own-heap, see InvalidationTracker.h.
++bool TrackerOwnHeap() {
++  static std::atomic<int8_t> Cached {-1};
++  return EnvSwitchOn(Cached, "MADEIRA_FEX_TRACKER_OWN_HEAP");
++}
++
+ InvalidationTracker::InvalidateContainingSectionResult InvalidationTracker::InvalidateContainingSection(uint64_t Address, bool Free) {
+ #ifdef FEX_IOS_HOST
+   if (IsFexInternalRange(Address, 0)) {
+@@ -1064,8 +1072,8 @@ void InvalidationTracker::HandleDataSectionMap(HANDLE Section, uint64_t Address,
+   const auto Base = Address & FEXCore::Utils::FEX_PAGE_MASK;
+   const auto AlignedSize = (Address - Base + Size + FEXCore::Utils::FEX_PAGE_SIZE - 1) & FEXCore::Utils::FEX_PAGE_MASK;
+ 
+-  std::vector<HANDLE> Stale;
+-  std::vector<std::pair<uint64_t, uint64_t>> Recheck;
++  TrackerVector<HANDLE> Stale;
++  TrackerVector<std::pair<uint64_t, uint64_t>> Recheck;
+   uint64_t Group = 0;
+   bool Joined = false;
+   {
+diff --git a/Source/Windows/Common/InvalidationTracker.h b/Source/Windows/Common/InvalidationTracker.h
+index c4ddda8..b908677 100644
+--- a/Source/Windows/Common/InvalidationTracker.h
++++ b/Source/Windows/Common/InvalidationTracker.h
+@@ -20,6 +20,33 @@ class Context;
+ }
+ 
+ namespace FEX::Windows {
++// Madeira tracker-own-heap. A list that grows under IntervalsLock must not take its memory from the program's own
++// heap: a thread inside that heap's lock waits for IntervalsLock (its free or commit is reported to this tracker), so
++// both wait for ever. Path of Exile 2, 235: "main process heap section ... blocked by 0110" while 0110 waits here.
++// FEX's own allocator is safe: its memory calls come back on the same thread and are skipped (HeldByThisThread).
++// Off: MADEIRA_FEX_TRACKER_OWN_HEAP=0. The answer is read once and never changes, so memory goes back where it came from.
++bool TrackerOwnHeap();
++
++template<typename T>
++struct TrackerAlloc {
++  using value_type = T;
++  TrackerAlloc() noexcept = default;
++  template<typename U>
++  TrackerAlloc(const TrackerAlloc<U>&) noexcept {}
++  T* allocate(std::size_t N) {
++    return TrackerOwnHeap() ? fextl::FEXAlloc<T> {}.allocate(N) : std::allocator<T> {}.allocate(N);
++  }
++  void deallocate(T* Ptr, std::size_t N) noexcept {
++    TrackerOwnHeap() ? fextl::FEXAlloc<T> {}.deallocate(Ptr, N) : std::allocator<T> {}.deallocate(Ptr, N);
++  }
++  template<typename U>
++  bool operator==(const TrackerAlloc<U>&) const noexcept {
++    return true;
++  }
++};
++template<typename T>
++using TrackerVector = std::vector<T, TrackerAlloc<T>>;
++
+ /**
+  * @brief Handles SMC and regular code invalidation
+  */
+@@ -180,10 +207,10 @@ private:
+ 
+   // MADEIRA fex-free-before: what BeginFree stopped tracking, by the freeing thread. Protected by IntervalsLock
+   struct FreeingRange {
+-    using Intervals = std::vector<FEXCore::IntervalList<uint64_t>::Interval>;
++    using Intervals = TrackerVector<FEXCore::IntervalList<uint64_t>::Interval>;
+     Intervals X, RWX;
+   };
+-  std::unordered_map<DWORD, FreeingRange> FreeingRanges;
++  std::unordered_map<DWORD, FreeingRange, std::hash<DWORD>, std::equal_to<DWORD>, TrackerAlloc<std::pair<const DWORD, FreeingRange>>> FreeingRanges;
+ 
+   struct SectionView {
+     uint64_t Base;
+@@ -192,7 +219,7 @@ private:
+     uint64_t Group;
+     bool Shared;
+   };
+-  std::vector<SectionView> SectionViews;          // Protected by IntervalsLock
++  TrackerVector<SectionView> SectionViews;        // Protected by IntervalsLock
+   uint64_t NextSectionGroup {1};                  // Protected by IntervalsLock
+   std::atomic<uint32_t> SharedSectionViewCount {0}; // fast path for IsSharedSectionPage
+   void RecountSharedSectionViewsLocked();

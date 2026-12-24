@@ -26,7 +26,7 @@ def check(what, cond):
 start = src.index("static int ios_va_hint_past_end(")
 end = src.index("/* ---- end va-hint-past-end ---- */", start)
 body = src[start:end]
-alloc = src[src.index("NTSTATUS WINAPI NtAllocateVirtualMemory("):]
+alloc = src[src.index("static NTSTATUS ios_allocate_vm( HANDLE process"):]   # hint-storm: the body behind NtAllocateVirtualMemory
 call = alloc.find("ios_va_hint_past_end( st, (ULONG_PTR)ios_req_hint")
 check("NtAllocateVirtualMemory asks the rule with the address the program wanted", call > 0)
 check("it does so once, before the failure is logged",

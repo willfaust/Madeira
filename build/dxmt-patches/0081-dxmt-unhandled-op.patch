@@ -1,0 +1,72 @@
+diff --git a/src/airconv/dxbc_converter.cpp b/src/airconv/dxbc_converter.cpp
+index 525f043f..59b5345c 100644
+--- a/src/airconv/dxbc_converter.cpp
++++ b/src/airconv/dxbc_converter.cpp
+@@ -1075,6 +1075,10 @@ static int parse_shader(
+   }
+ 
+   sm50_shader->bbs = read_control_flow(CodeParser, sm50_shader.get(), inputParser, outputParser);
++  if (sm50_shader->shader_info.unhandled_opcode) { /* madeira [unhandled-op] */
++    errorOut << "unhandled dxbc instruction " << sm50_shader->shader_info.unhandled_opcode;
++    SM50_RETURN_ERROR(errorObj, ppError, 1);
++  }
+ 
+   auto &binding_table = shader_info->binding_table;
+   auto &binding_table_cbuffer = shader_info->binding_table_cbuffer;
+diff --git a/src/airconv/dxbc_converter.hpp b/src/airconv/dxbc_converter.hpp
+index a2d29be1..801d52c6 100644
+--- a/src/airconv/dxbc_converter.hpp
++++ b/src/airconv/dxbc_converter.hpp
+@@ -107,6 +107,7 @@ public:
+   bool use_samplepos = false;
+   std::vector<PhaseInfo> phases;
+   uint32_t pull_mode_reg_mask = 0;
++  uint32_t unhandled_opcode = 0; /* madeira [unhandled-op]: 0 = none (NOP needs no case of its own) */
+ };
+ 
+ Instruction readInstruction(
+diff --git a/src/airconv/dxbc_converter_cfg.cpp b/src/airconv/dxbc_converter_cfg.cpp
+index 1a098572..23ef46d1 100644
+--- a/src/airconv/dxbc_converter_cfg.cpp
++++ b/src/airconv/dxbc_converter_cfg.cpp
+@@ -655,6 +655,8 @@ read_control_flow(
+     }
+     default:
+       bb_current->instructions.push_back(readInstruction(Inst, shader_info, phase));
++      if (shader_info.unhandled_opcode) /* madeira [unhandled-op]: the caller refuses the shader */
++        return {};
+       break;
+     }
+   }
+diff --git a/src/airconv/dxbc_instructions.cpp b/src/airconv/dxbc_instructions.cpp
+index b461b2f2..5cabea62 100644
+--- a/src/airconv/dxbc_instructions.cpp
++++ b/src/airconv/dxbc_instructions.cpp
+@@ -16,6 +16,8 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++#include <cstdio>
++#include <cstdlib>
+ #include "dxbc_instructions.hpp"
+ #include "dxbc_converter.hpp"
+ #include "shader_common.hpp"
+@@ -2114,6 +2116,18 @@ Instruction readInstruction(
+     };
+   }
+   default: {
++    /* madeira [unhandled-op]. From BCD 0.1.1024 tools/patch-dxmt-airconv-unhandled-op.py, copyright 2026 thebcd69 (BCD), GPL-3.0-only, additional terms in LICENSE-BCD.md; modified for Madeira 2026-12-23.
++     * An instruction this converter does not know (Devil May Cry 5: 202, float to double) ended the whole game here. The
++     * shader is refused instead, and the game gets an error for that one shader. MADEIRA_DXMT_UNHANDLED_OP=0: as before. */
++    static const bool refuse = [] {
++      const char *value = std::getenv("MADEIRA_DXMT_UNHANDLED_OP");
++      return !(value && value[0] == '0' && !value[1]);
++    }();
++    if (refuse) {
++      fprintf(stderr, "[unhandled-op] shader refused: instruction %u is not translated\n", (unsigned)Inst.OpCode());
++      shader_info.unhandled_opcode = (uint32_t)Inst.OpCode();
++      return InstNop {};
++    }
+     llvm::outs() << "unhandled dxbc instruction " << Inst.OpCode() << "\n";
+     assert(0 && "unhandled dxbc instruction");
+     return InstNop {};

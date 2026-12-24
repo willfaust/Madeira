@@ -237,6 +237,17 @@ enum ResolutionChoices {
         own == defaultValue ? (globalValue ?? own) : own
     }
 
+    /// (re9-wide-monitor, Dec 23 2026) For a game that must not see a monitor narrower than 16:9: the 16:9 size nearest in
+    /// pixels to `value` when that is narrower, else `value` itself. Resident Evil Requiem's Demo asks DXGI for the first
+    /// screen and its description without end at 1152x800, an iPad's default (0.2.232, iPad13,16).
+    static func atLeastWidescreen(_ value: String) -> String {
+        let p = value.lowercased().split(separator: "x").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        guard p.count == 2, p[0] > 0, p[1] > 0, p[0] * 900 < p[1] * 1584 else { return value }
+        let pixels = p[0] * p[1]
+        let best = widescreen.min { abs($0.0 * $0.1 - pixels) < abs($1.0 * $1.1 - pixels) }!
+        return "\(best.0)x\(best.1)"
+    }
+
     /// default-resolution-label: a game's Resolution picker names the plain default choice after
     /// the global Resolution it follows ("Settings default · 1280×720"), so a game on it is seen to
     /// use Settings. Unchanged when no global one is set, when it equals the default, or with

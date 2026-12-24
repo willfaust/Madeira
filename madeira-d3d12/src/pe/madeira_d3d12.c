@@ -211,6 +211,16 @@ void madeira_d3d12_note_unimplemented(const char *iface, const char *method) {
     d3d12_log("[madeira-d3d12] unimplemented: %s::%s\n", iface, method);
 }
 
+/* notimpl-names: a call that is written but refuses this one use of it. These
+ * returned E_NOTIMPL without a word, so a game that shows only the number (Order of
+ * the Sinking Star) could not be traced to a call. Pure logging, 16 lines. */
+static HRESULT mad_not_supported(const char *call, unsigned a, unsigned b) {
+    static volatile LONG said;
+    if (InterlockedIncrement(&said) <= 16)
+        d3d12_log("[d3d12-notimpl] %s refused: %#x %#x -> E_NOTIMPL\n", call, a, b);
+    return E_NOTIMPL;
+}
+
 /* ---- object model --------------------------------------------------------
  * One refcount and one interface id per object. QueryInterface accepts the
  * object's own iid plus the IUnknown/ID3D12Object/ID3D12DeviceChild ancestors
@@ -13268,7 +13278,7 @@ static HRESULT STDMETHODCALLTYPE device_CreateFence(ID3D12Device *This, UINT64 i
         D3D12_FENCE_FLAGS flags, REFIID riid, void **out) {
     (void)This;
     if (!out) return E_INVALIDARG;
-    if (flags != D3D12_FENCE_FLAG_NONE && ((flags & ~7) || !mad_fence_flags_on())) return E_NOTIMPL;   /* 7: SHARED, SHARED_CROSS_ADAPTER, NON_MONITORED */
+    if (flags != D3D12_FENCE_FLAG_NONE && ((flags & ~7) || !mad_fence_flags_on())) return mad_not_supported("CreateFence (flags)", flags, 0);   /* 7: SHARED, SHARED_CROSS_ADAPTER, NON_MONITORED */
     struct mad_fence *f = calloc(1, sizeof *f);
     if (!f) return E_OUTOFMEMORY;
     f->vtbl = &g_fence_vtbl; f->refs = 1; f->iid = &IID_ID3D12Fence; f->name = "Fence";
@@ -22006,6 +22016,16 @@ static UINT mad_pack_clear(DXGI_FORMAT fmt, const UINT32 v[4], int is_float, uns
     }
     return nch * bits / 8;
 }
+static int mad_zero_clear_on(void) {
+    static int on = -1;
+    int value = __atomic_load_n(&on, __ATOMIC_ACQUIRE);
+    if (value < 0) {
+        char v[8]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_ZERO_CLEAR", v, sizeof v);   /* 0: a clear to zero through a view of another element size is skipped, as before; unset or 1: it clears */
+        value = !(n == 1 && v[0] == '0');
+        __atomic_store_n(&on, value, __ATOMIC_RELEASE);
+    }
+    return value;
+}
 static void mad_record_uav_tex_clear(struct mad_list *l, uintptr_t slot, UINT64 view_id, struct mad_resource *res,
                                      const UINT32 v[4], int is_float, const char *what, UINT nrect, const D3D12_RECT *rects) {
     static unsigned said_miss, said_fmt, said_ok;
@@ -22056,7 +22076,22 @@ static void mad_record_uav_tex_clear(struct mad_list *l, uintptr_t slot, UINT64 
     }
     bpp = u.res->samples > 1 ? 0 : mad_pack_clear(u.fmt, v, is_float, px);
     if (bpp) mad_format_info(u.res->desc.Format, &rbytes, &rblock);
-    if (bpp && rblock == 1 && rbytes && rbytes != bpp) bpp = 0;   /* the view must cover whole texels */
+    if (bpp && rblock == 1 && rbytes && rbytes != bpp) {   /* the view must cover whole texels */
+        /* zero-clear. From BCD 0.1.1024 madeira_d3d12.c, copyright 2026 thebcd69 (BCD), GPL-3.0-only, additional terms in
+         * LICENSE-BCD.md; modified for Madeira 2026-12-24 (behind a switch). Zero is the same bytes in every format, so a
+         * clear to zero through a view of another element size fills the texture in its own texel size. It was skipped, and
+         * the texture kept the last frame's data. Any other value stays skipped. */
+        static const unsigned char zero[16];
+        static unsigned said_zero;
+        if (mad_zero_clear_on() && !memcmp(px, zero, bpp) &&
+            (rbytes == 1 || rbytes == 2 || rbytes == 4 || rbytes == 8 || rbytes == 16)) {
+            if (said_zero++ < 8)
+                d3d12_log("[zero-clear] %s through a %u-byte view (format %u) of texture '%s' (format %u): cleared as %u-byte texels\n",
+                          what, bpp, (unsigned)u.fmt, u.res->name ? u.res->name : "?", (unsigned)u.res->desc.Format, rbytes);
+            memset(px, 0, sizeof px);
+            bpp = rbytes;
+        } else bpp = 0;
+    }
     memcpy(w, px, 16);
     if (bpp == 1) pat = px[0] * 0x01010101u;
     else if (bpp == 2) { pat = (UINT32)px[0] | ((UINT32)px[1] << 8); pat |= pat << 16; }
@@ -23082,7 +23117,7 @@ static HRESULT STDMETHODCALLTYPE device_CreateCommittedResource1(ID3D12Device10 
         const D3D12_HEAP_PROPERTIES *hp, D3D12_HEAP_FLAGS hf, const D3D12_RESOURCE_DESC *desc,
         D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE *clear,
         ID3D12ProtectedResourceSession *session, REFIID riid, void **out) {
-    if (session) return E_NOTIMPL;
+    if (session) return mad_not_supported("CreateCommittedResource1 (protected session)", 1, 0);
     return device_CreateCommittedResource((ID3D12Device *)This, hp, hf, desc, state, clear, riid, out);
 }
 static HRESULT STDMETHODCALLTYPE device_CreateCommittedResource2(ID3D12Device10 *This,
@@ -23090,7 +23125,7 @@ static HRESULT STDMETHODCALLTYPE device_CreateCommittedResource2(ID3D12Device10 
         D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE *clear,
         ID3D12ProtectedResourceSession *session, REFIID riid, void **out) {
     D3D12_RESOURCE_DESC d;
-    if (session || !desc1) return E_NOTIMPL;
+    if (session || !desc1) return mad_not_supported("CreateCommittedResource2 (protected session, no desc)", !!session, !desc1);
     mad_desc1_to_desc(desc1, &d);
     return device_CreateCommittedResource((ID3D12Device *)This, hp, hf, &d, state, clear, riid, out);
 }
@@ -23100,7 +23135,7 @@ static HRESULT STDMETHODCALLTYPE device_CreateCommittedResource3(ID3D12Device10 
         ID3D12ProtectedResourceSession *session, UINT32 ncast, DXGI_FORMAT *cast, REFIID riid, void **out) {
     D3D12_RESOURCE_DESC d;
     (void)layout; (void)cast;
-    if (session || ncast || !desc1) return E_NOTIMPL;
+    if (session || ncast || !desc1) return mad_not_supported("CreateCommittedResource3 (protected session, castable formats)", !!session, ncast);
     mad_desc1_to_desc(desc1, &d);
     return device_CreateCommittedResource((ID3D12Device *)This, hp, hf, &d, D3D12_RESOURCE_STATE_COMMON, clear, riid, out);
 }
@@ -23281,14 +23316,14 @@ static HRESULT STDMETHODCALLTYPE device_CreateReservedResource(ID3D12Device10 *T
 static HRESULT STDMETHODCALLTYPE device_CreateReservedResource1(ID3D12Device10 *This, const D3D12_RESOURCE_DESC *desc,
         D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE *clear, ID3D12ProtectedResourceSession *session, REFIID riid, void **out) {
     if (!mad_tiled_on()) return stub_ID3D12Device10_CreateReservedResource1(This, desc, state, clear, session, riid, out);
-    if (session) return E_NOTIMPL;   /* as CreateCommittedResource1 */
+    if (session) return mad_not_supported("CreateReservedResource1 (protected session)", 1, 0);   /* as CreateCommittedResource1 */
     return mad_create_reserved((struct mad_device *)This, desc, riid, out, "CreateReservedResource1");
 }
 static HRESULT STDMETHODCALLTYPE device_CreateReservedResource2(ID3D12Device10 *This, const D3D12_RESOURCE_DESC *desc,
         D3D12_BARRIER_LAYOUT layout, const D3D12_CLEAR_VALUE *clear, ID3D12ProtectedResourceSession *session,
         UINT32 ncast, DXGI_FORMAT *cast, REFIID riid, void **out) {
     if (!mad_tiled_on()) return stub_ID3D12Device10_CreateReservedResource2(This, desc, layout, clear, session, ncast, cast, riid, out);
-    if (session || ncast) return E_NOTIMPL;   /* as CreateCommittedResource3 */
+    if (session || ncast) return mad_not_supported("CreateReservedResource2 (protected session, castable formats)", !!session, ncast);   /* as CreateCommittedResource3 */
     return mad_create_reserved((struct mad_device *)This, desc, riid, out, "CreateReservedResource2");
 }
 /* A resource that was not created reserved has no tiling: zeros, as nothing
@@ -23374,7 +23409,7 @@ static void STDMETHODCALLTYPE queue_CopyTileMappings(ID3D12CommandQueue *This, I
 }
 static HRESULT STDMETHODCALLTYPE device_CreateHeap1(ID3D12Device10 *This, const D3D12_HEAP_DESC *desc,
         ID3D12ProtectedResourceSession *session, REFIID riid, void **out) {
-    if (session) return E_NOTIMPL;
+    if (session) return mad_not_supported("CreateHeap1 (protected session)", 1, 0);
     return device_CreateHeap((ID3D12Device *)This, desc, riid, out);
 }
 static HRESULT STDMETHODCALLTYPE device_CreatePlacedResource1(ID3D12Device10 *This, ID3D12Heap *heap,
@@ -23390,7 +23425,7 @@ static HRESULT STDMETHODCALLTYPE device_CreatePlacedResource2(ID3D12Device10 *Th
         const D3D12_CLEAR_VALUE *clear, UINT32 ncast, DXGI_FORMAT *cast, REFIID riid, void **out) {
     D3D12_RESOURCE_DESC d;
     (void)layout; (void)cast;
-    if (!desc1 || ncast) return E_NOTIMPL;
+    if (!desc1 || ncast) return mad_not_supported("CreatePlacedResource2 (castable formats)", ncast, !desc1);
     mad_desc1_to_desc(desc1, &d);
     return device_CreatePlacedResource((ID3D12Device *)This, heap, offset, &d, D3D12_RESOURCE_STATE_COMMON, clear, riid, out);
 }

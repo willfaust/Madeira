@@ -559,12 +559,15 @@ enum GameOwnLogs {
         return String(path.dropFirst(drive.count)).lowercased()
     }
 
-    /// The section for the shared file, "" when off or nothing was found. Off the main thread.
-    static func section(game: Game?, limit: Int = totalCap) -> String {
-        guard enabled, limit > 4096, let docs = LogFiles.documents else { return "" }
+    static func isSteams(_ f: Found) -> Bool { f.shown.lowercased().hasPrefix("c:\\program files (x86)\\steam\\logs\\") }
+
+    /// The log files of the game's last run, each once, newest first; and whether its own folder was looked in.
+    /// Off the main thread. nil when there is no drive_c.
+    private static func newest(game: Game?) -> (files: [Found], gameFolder: Bool)? {
+        guard let docs = LogFiles.documents else { return nil }
         let fm = FileManager.default
         let driveURL = LibraryEntry.hostDrive.resolvingSymlinksInPath()
-        guard fm.fileExists(atPath: driveURL.path) else { return "" }
+        guard fm.fileExists(atPath: driveURL.path) else { return nil }
         let drive = driveURL.path.hasSuffix("/") ? driveURL.path : driveURL.path + "/"
         var found: [Found] = []
         var walked = Set<String>()
@@ -607,14 +610,48 @@ enum GameOwnLogs {
             walked.insert(real.path)
             walk(real, depth: depth, since: since, drive: drive, budget: &budget, into: &found)
         }
-        // One file once (resolved path): the game's own files first, then Steam's logs, each newest first.
+        // One file once (resolved path).
+        var seen = Set<String>()
+        return (found.sorted { $0.modified > $1.modified }
+            .filter { seen.insert($0.url.resolvingSymlinksInPath().path).inserted }, gameFolder)
+    }
+
+    /// (game-log-tail) A game that ends with exit code 0 sends only madeira-log.txt, where its own log is a few error
+    /// lines ([guest-log]). Its last lines say why it quit, so they go into madeira-log.txt too: at most `tailFiles`
+    /// files written since `started`, the last 24 KB of each, scrubbed. The [guest-log] tag keeps LogSummary from
+    /// reading them as Madeira's own errors. Off: env.MADEIRA_GAME_LOG_TAIL = 0.
+    static let tailEnabled = MadeiraConfig.flag("MADEIRA_GAME_LOG_TAIL")
+    static let tailFiles = 2
+    static let tailCap: UInt64 = 24 * 1024
+    /// Main thread; the reading is done off it.
+    static func logTail(windowsPath: String?, started: Date) {
+        guard enabled, tailEnabled, let windowsPath,
+              let entry = LibraryModel.shared.entries.first(where: { $0.windowsPath == windowsPath }) else { return }
+        let which = Self.game(for: entry)
+        DispatchQueue.global(qos: .utility).async {
+            for line in tailLines(game: which, started: started) { LogStore.shared.log(line) }
+        }
+    }
+    static func tailLines(game: Game?, started: Date) -> [String] {
+        let files = (newest(game: game)?.files ?? []).filter { !isSteams($0) && $0.modified >= started }.prefix(tailFiles)
+        var out: [String] = []
+        for file in files {
+            out.append("[guest-log] end of \(PrivacyScrub.line(file.shown)) (\(file.size) bytes)")
+            LogLines.forEach(in: file.url, fromByte: file.size > tailCap ? file.size - tailCap : 0) { raw in
+                guard !raw.allSatisfy(\.isWhitespace) else { return }
+                let clean = PrivacyScrub.line(raw)   // the whole line first, so a cut never splits a token past the rules
+                out.append("[guest-log] | " + (clean.count > 400 ? clean.prefix(400) + " ..." : clean))
+            }
+        }
+        return out
+    }
+
+    /// The section for the shared file, "" when off or nothing was found. Off the main thread.
+    static func section(game: Game?, limit: Int = totalCap) -> String {
+        guard enabled, limit > 4096, let (once, gameFolder) = newest(game: game) else { return "" }
+        // The game's own files first, then Steam's logs, each newest first.
         // (game-log-first) Steam writes its logs last, when the game ends, and up to 256 KB of each goes in: they
         // filled the 1 MB cap and Easy Red 2's Player.log (18 KB, 8th by date) was listed but left out.
-        let steamLogs = "c:\\program files (x86)\\steam\\logs\\"
-        func isSteams(_ f: Found) -> Bool { f.shown.lowercased().hasPrefix(steamLogs) }
-        var seen = Set<String>()
-        let once = found.sorted { $0.modified > $1.modified }
-            .filter { seen.insert($0.url.resolvingSymlinksInPath().path).inserted }
         let steams = once.filter(isSteams)
         // Steam's logs keep room of their own too: a third of the files and a quarter of the size.
         let own = once.filter { !isSteams($0) }.prefix(steams.isEmpty ? maxFiles : maxFiles - 4)

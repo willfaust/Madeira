@@ -142,7 +142,6 @@ mafia-2	Mafia II	incomplete	Madeira does not read: env.MADEIRA_DOCK_INSTALL_SKIP
 mass-effect-andromeda	Mass Effect: Andromeda	untried	BCD's notes: Not tried
 mass-effect-legendary-edition	Mass Effect Legendary Edition	untried	BCD's notes: Not tried
 max-payne-2	Max Payne 2: The Fall of Max Payne	untried	BCD's notes: Not tried
-meccha-chameleon	MECCHA CHAMELEON	untried	BCD's notes: Not tried
 mega-man-battle-network-legacy-collection-vol-1	Mega Man Battle Network Legacy Collection Vol. 1	skip	named in skip-ids.txt
 messiah	Messiah	incomplete	Madeira does not read: env.MADEIRA_MESSAGE_CLASS
 metal-gear-solid-2-mc	Metal Gear Solid 2: Sons of Liberty - Master Collection	incomplete	Madeira does not read: env.MADEIRA_WG_VPROC
@@ -186,7 +185,7 @@ pico-park	PICO PARK	untried	BCD's notes: Not tried
 planet-coaster-2	Planet Coaster 2	incomplete	Madeira does not read: env.MADEIRA_KUSER_KEEP_REGS
 planet-zoo-2	Planet Zoo 2	incomplete	Madeira does not read: env.MADEIRA_KUSER_KEEP_REGS
 polybius	POLYBIUS	skip	named in skip-ids.txt
-poppy-playtime	Poppy Playtime	incomplete	Madeira does not read: env.MADEIRA_X64_NOCOPY_DATAIMP
+poppy-playtime	Poppy Playtime	untried	BCD's notes: Not tried
 postal-2	POSTAL 2	untried	BCD's notes: Not tried
 power-drill-massacre	Power Drill Massacre	incomplete	Madeira does not read: env.MADEIRA_WG_VPROC
 prince-of-persia-the-lost-crown	Prince of Persia The Lost Crown	incomplete	Madeira does not read: env.MADEIRA_KUSER_KEEP_REGS, env.MADEIRA_USD_OSVERSION
@@ -227,14 +226,14 @@ tales-of-zestiria	Tales of Zestiria	empty	no line beyond the standard list's aft
 team-fortress-2	Team Fortress 2	untried	BCD's notes: Not tried
 tears-of-metal	Tears of Metal	untried	BCD's notes: Not tried
 tekken-7	TEKKEN 7	incomplete	Madeira does not read: env.MADEIRA_WER
-the-binding-of-isaac-rebirth	The Binding of Isaac: Rebirth	incomplete	Madeira does not read: env.MADEIRA_WOW_ALLOC_INSIDE, env.MADEIRA_WOW_JUMBO_INSIDE
+the-binding-of-isaac-rebirth	The Binding of Isaac: Rebirth	incomplete	Madeira does not read: env.MADEIRA_WOW_JUMBO_INSIDE
 the-darkside-detective-2	The Darkside Detective: A Fumble in the Dark	untried	BCD's notes: Not tried
 the-elder-scrolls-iv-oblivion	The Elder Scrolls IV: Oblivion	incomplete	Madeira does not read: env.MADEIRA_DOCK_SCRIPT_REGISTRY, env.MADEIRA_WIN_TEXT
 the-plucky-squire	The Plucky Squire	untried	BCD's notes: Not tried
 the-sims-4	The Sims 4	untried	BCD's notes: Not tried
 the-sims-legacy-collection	The Sims Legacy Collection	skip	named in skip-ids.txt
 the-witcher-2	The Witcher 2	untried	BCD's notes: Log only
-the-witcher-3	The Witcher 3: Wild Hunt	incomplete	Madeira does not read: env.MADEIRA_X64_NOCOPY_DATAIMP, oversize-reserve-virtual, oversize-scan
+the-witcher-3	The Witcher 3: Wild Hunt	incomplete	Madeira does not read: oversize-reserve-virtual, oversize-scan
 the-witcher-enhanced-edition	The Witcher: Enhanced Edition	incomplete	Madeira does not read: env.MADEIRA_DOCK_INSTALL_SKIP, env.MADEIRA_DOCK_SCRIPT_REGISTRY
 the-wolf-among-us-remastered	The Wolf Among Us Remastered	untried	BCD's notes: Not tried
 thief-deadly-shadows	Thief: Deadly Shadows	untried	BCD's notes: Not tried
@@ -255,7 +254,7 @@ we-steal-from-old-people	We Steal From Old People: The Game	skip	named in skip-i
 what-lies-in-the-multiverse	What Lies in the Multiverse	incomplete	Madeira does not read: env.MADEIRA_MFC32
 windbound-epic	Windbound (Epic Games Store copy)	incomplete	Madeira does not read: env.BCD_EPIC_HOST_START
 wolfenstein-the-new-order	Wolfenstein: The New Order	skip	named in skip-ids.txt
-wrc-9	WRC 9 FIA World Rally Championship	incomplete	Madeira does not read: env.DXMT_QUERY_TS_WATCHDOG
+wrc-9	WRC 9 FIA World Rally Championship	untried	BCD's notes: Not tried
 wreckfest	Wreckfest	skip	named in skip-ids.txt
 x-plane-12	X-Plane 12	incomplete	Madeira does not read: env.MADEIRA_CEF_POOL_IMAGES, env.MADEIRA_KK_MS_STORE_DROP, env.MADEIRA_KK_OPAQUE_FD, env.MADEIRA_KK_SNORM_BLEND, env.MADEIRA_ZINK_VULKAN, xplane-graphics
 yakuza-6-the-song-of-life	Yakuza 6: The Song of Life	untried	BCD's notes: Not yet run

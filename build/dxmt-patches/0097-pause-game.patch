@@ -1,0 +1,58 @@
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index 72867a3c..e66a196f 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -5117,6 +5117,37 @@ static void madeira_fgl_idle(void) {
+   pthread_mutex_unlock(&g_fg_mu);
+ }
+ 
++/* pause-game: the in-game menu's Pause. While it is on, the thread that shows the game's next picture waits here, before
++ * the picture goes out; the game then fills its few frames of queue and stands still, and its sound clock stands still too
++ * (madeira_audio_set_paused). Nothing else is stopped, and no memory or thread state is touched. One relaxed load a frame
++ * while it is off. The app opens the gate for Resume, Quit game, Stop and the end of a session.
++ * The idea is from BCD (thebcd69/bcd-games, GPL-3.0, see LICENSE-BCD); written for Madeira 2026-12-24. */
++static pthread_mutex_t g_pause_mu = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t g_pause_cv = PTHREAD_COND_INITIALIZER;
++static _Atomic int g_pause_on, g_pause_waiting;
++
++void madeira_game_pause_set(int on) {
++  pthread_mutex_lock(&g_pause_mu);
++  atomic_store_explicit(&g_pause_on, on ? 1 : 0, memory_order_relaxed);
++  if (!on) pthread_cond_broadcast(&g_pause_cv);
++  pthread_mutex_unlock(&g_pause_mu);
++}
++
++/* How many threads wait at the gate; 0 a while after a pause means this game shows its pictures another way. */
++int madeira_game_pause_waiting(void) {
++  return atomic_load_explicit(&g_pause_waiting, memory_order_relaxed);
++}
++
++void madeira_game_pause_gate(void) {
++  if (!atomic_load_explicit(&g_pause_on, memory_order_relaxed)) return;
++  if (pthread_main_np()) return;   /* the app's own thread must never wait for its own button */
++  pthread_mutex_lock(&g_pause_mu);
++  atomic_fetch_add_explicit(&g_pause_waiting, 1, memory_order_relaxed);
++  while (atomic_load_explicit(&g_pause_on, memory_order_relaxed)) pthread_cond_wait(&g_pause_cv, &g_pause_mu);
++  atomic_fetch_sub_explicit(&g_pause_waiting, 1, memory_order_relaxed);
++  pthread_mutex_unlock(&g_pause_mu);
++}
++
+ static NTSTATUS
+ _MTLCommandBuffer_presentDrawable(void *obj) {
+   struct unixcall_generic_obj_obj_noret *params = obj;
+@@ -5127,6 +5158,7 @@ _MTLCommandBuffer_presentDrawable(void *obj) {
+     wmtr_call(RM_OP_PRESENT_DRAWABLE, &a, sizeof a, 0, 0, 0);
+     return STATUS_SUCCESS;
+   }
++  madeira_game_pause_gate();   /* pause-game */
+   int mode = g_madeira_vsync_mode;
+   {   /* madeira-bcd fps-gov (tools/patch-winemetal-fps-cap.py): the governor's frame cap, opt-in */
+     extern unsigned long long ios_fps_cap_dxmt_pace(void);
+@@ -5193,6 +5225,7 @@ _MTLCommandBuffer_presentDrawable(void *obj) {
+ static NTSTATUS
+ _MTLCommandBuffer_presentDrawableAfterMinimumDuration(void *obj) {
+   struct unixcall_generic_obj_obj_double_noret *params = obj;
++  madeira_game_pause_gate();   /* pause-game */
+   madeira_log_present_cadence("presentDrawableAfterMinDuration", params->arg1);
+   madeira_frame_mark_drawable((id)params->arg0);
+   if (madeira_vframes_present && madeira_vframes_present((void *)params->handle, (void *)params->arg0, params->arg1))

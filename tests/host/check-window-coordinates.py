@@ -173,6 +173,8 @@ static void capture_visibility(HWND hwnd, int visible) {
 static void (*winios_window_frame)(HWND,int,int,int,int,int,int,int,int,int)=capture;
 static void (*winios_window_geometry)(HWND,int,int,int,int,int,int,int,int)=capture_geometry;
 static void (*winios_window_visibility)(HWND,int)=capture_visibility;
+static BOOL ios_display_follow_enabled(void) { return 0; }   /* display-follow: off here, as by default */
+static void __attribute__((unused)) ios_display_follow_window(HWND hwnd, UINT swp_flags, const RECT *v) { (void)hwnd; (void)swp_flags; (void)v; }
 static void __attribute__((unused)) ios_note_fullscreen_show(HWND hwnd, UINT swp_flags, const RECT *v) { (void)hwnd; (void)swp_flags; (void)v; }
 static void winios_note_dialog_thread(HWND hwnd, const RECT *v) { (void)hwnd; (void)v; }
 /* DRIVER */

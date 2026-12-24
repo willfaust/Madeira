@@ -1,0 +1,34 @@
+diff --git a/src/util/wsi_window_headless.cpp b/src/util/wsi_window_headless.cpp
+index c4b1dedb..27190a14 100644
+--- a/src/util/wsi_window_headless.cpp
++++ b/src/util/wsi_window_headless.cpp
+@@ -12,6 +12,7 @@
+  * Pairs with wsi_monitor_headless.cpp (1024x768 @ 60Hz synthetic monitor).
+  */
+ 
++#include "util_env.hpp"
+ #include "wsi_window.hpp"
+ #include "wsi_monitor.hpp"
+ 
+@@ -59,6 +60,21 @@ bool setWindowMode(HMONITOR hMonitor, HWND hWindow, const WsiMode &mode) {
+ bool enterFullscreenMode(HMONITOR hMonitor, HWND hWindow,
+                          DXMTWindowState *pState,
+                          [[maybe_unused]] bool modeSwitch) {
++  /* madeira [tiny-fullscreen]. From BCD 0.1.1024 tools/patch-dxmt-wsi-tiny-fullscreen.py, copyright 2026 thebcd69 (BCD), GPL-3.0-only, additional terms in LICENSE-BCD.md; modified for Madeira 2026-12-23.
++   * Windows makes the window of a fullscreen swap chain cover the screen. American Truck Simulator leaves that to it and
++   * kept a window of 132x38. Only a window under 160x120 is changed. MADEIRA_TINY_FULLSCREEN=0: never. */
++  RECT client = {}, mon = {};
++  if (hWindow && env::getEnvVar("MADEIRA_TINY_FULLSCREEN") != "0" && ::GetClientRect(hWindow, &client) &&
++      client.right - client.left < 160 && client.bottom - client.top < 120 &&
++      (getDesktopCoordinates(hMonitor, &mon) || getDesktopCoordinates(getDefaultMonitor(), &mon)) &&
++      mon.right - mon.left >= 320 && mon.bottom - mon.top >= 200) {
++    BOOL ok = ::SetWindowPos(hWindow, nullptr, mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top,
++                             SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
++    static int said = 0;
++    if (said++ < 4)
++      WARN("[tiny-fullscreen] window ", (int)(client.right - client.left), "x", (int)(client.bottom - client.top),
++           " made ", (int)(mon.right - mon.left), "x", (int)(mon.bottom - mon.top), " ok=", (int)ok);
++  }
+   return true;
+ }
+ 

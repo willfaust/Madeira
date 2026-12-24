@@ -529,6 +529,133 @@ static void apply_hid(GCController *controller, const struct winios_hidpad_outpu
     g_applied_valid = 1;
 }
 
+// -------------------------------------------------- phone-rumble
+
+/* phone-rumble: with no controller connected, player 1's rumble plays on the iPhone itself, so touch controls shake too.
+ * An iPad has no such motor and stays still. One haptic engine, made at the first rumble and dropped when iOS stops it.
+ * Off: env.MADEIRA_PHONE_RUMBLE = 0. The idea is from BCD (thebcd69/bcd-games); written for Madeira 2026-12-24. */
+static CHHapticEngine *g_phone_engine;
+static id<CHHapticPatternPlayer> g_phone_player;
+static BOOL g_phone_playing;
+static float g_phone_sent = -1;
+static unsigned int g_phone_failures, g_phone_logged;
+static unsigned long g_phone_round;     // a newer start or stop makes an older renewal do nothing
+
+static BOOL phone_rumble_on(void)
+{
+    static int has_motor = -1;
+    const char *e = getenv("MADEIRA_PHONE_RUMBLE");   // read per change: the game's own lines are exported at its start
+    if (e && !strcmp(e, "0")) return NO;
+    if (has_motor < 0) has_motor = CHHapticEngine.capabilitiesForHardware.supportsHaptics;
+    return has_motor && g_phone_failures < RUMBLE_GIVE_UP;
+}
+
+/* CoreHaptics can raise on an engine iOS has just stopped; this path is new, so it is always caught. */
+static BOOL phone_try(void (NS_NOESCAPE ^call)(void))
+{
+    @try { call(); return YES; } @catch (NSException *e) { return NO; }
+}
+
+static void phone_drop(void)
+{
+    CHHapticEngine *engine = g_phone_engine;
+    g_phone_engine = nil;
+    g_phone_player = nil;
+    g_phone_playing = NO;
+    g_phone_sent = -1;
+    g_phone_round++;
+    if (engine) phone_try(^{ [engine stopWithCompletionHandler:nil]; });
+}
+
+static void phone_failed(const char *what)
+{
+    g_phone_failures++;
+    if (g_phone_logged++ < PAD_LOG_LIMIT)
+        fprintf(stderr, "[phone-rumble] %s failed (%u)\n", what, g_phone_failures);
+    phone_drop();
+}
+
+static void phone_stop(void)
+{
+    if (g_phone_playing) phone_try(^{ [g_phone_player stopAtTime:CHHapticTimeImmediate error:nil]; });
+    g_phone_playing = NO;
+    g_phone_sent = -1;
+    g_phone_round++;
+}
+
+static BOOL phone_make(void)
+{
+    __block CHHapticEngine *engine = nil;
+    __block id<CHHapticPatternPlayer> player = nil;
+    __weak CHHapticEngine *weak;
+    CHHapticEvent *event;
+    CHHapticPattern *pattern;
+
+    if (g_phone_player) return YES;
+    phone_try(^{ engine = [[CHHapticEngine alloc] initAndReturnError:nil]; });
+    if (!engine) { phone_failed("engine"); return NO; }
+    engine.playsHapticsOnly = YES;
+    weak = engine;
+    engine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
+        dispatch_async(dispatch_get_main_queue(), ^{ if (weak && g_phone_engine == weak) phone_drop(); });
+    };
+    engine.resetHandler = ^{
+        dispatch_async(dispatch_get_main_queue(), ^{ if (weak && g_phone_engine == weak) phone_drop(); });
+    };
+    event = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
+                                          parameters:@[
+        [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.0f],
+        [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.4f],
+    ]
+                                        relativeTime:0
+                                            duration:30.0];
+    pattern = [[CHHapticPattern alloc] initWithEvents:@[event] parameters:@[] error:nil];
+    phone_try(^{ if ([engine startAndReturnError:nil] && pattern) player = [engine createPlayerWithPattern:pattern error:nil]; });
+    g_phone_engine = engine;
+    if (!player) { phone_failed("player"); return NO; }
+    g_phone_player = player;
+    if (g_phone_logged++ < PAD_LOG_LIMIT) fprintf(stderr, "[phone-rumble] the phone itself rumbles (no controller)\n");
+    return YES;
+}
+
+static BOOL phone_level(float level)
+{
+    CHHapticDynamicParameter *p =
+        [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl
+                                                        value:level
+                                                 relativeTime:0];
+    return phone_try(^{ [g_phone_player sendParameters:@[p] atTime:CHHapticTimeImmediate error:nil]; });
+}
+
+static void phone_push(float low, float high)
+{
+    float level = fmaxf(low, high);
+    __block BOOL ok = NO;
+    unsigned long round;
+
+    if (level <= 0 || !phone_rumble_on()) { phone_stop(); return; }
+    if (g_phone_playing && level == g_phone_sent) return;
+    if (!phone_make()) return;
+    if (!g_phone_playing) {
+        if (!phone_try(^{ ok = [g_phone_player startAtTime:CHHapticTimeImmediate error:nil]; }) || !ok) {
+            phone_failed("start");
+            return;
+        }
+        g_phone_playing = YES;
+        g_phone_failures = 0;
+        round = ++g_phone_round;
+        // The event lasts 30 s: a rumble that holds is started again before that.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            float held = g_phone_sent;
+            if (round != g_phone_round || !g_phone_playing || !g_active) return;
+            phone_stop();
+            phone_push(held, held);
+        });
+    }
+    if (!phone_level(level)) { phone_failed("level"); return; }
+    g_phone_sent = level;
+}
+
 static void pad_output_apply(void)
 {
     struct winios_hidpad_output out;
@@ -543,7 +670,7 @@ static void pad_output_apply(void)
     for (i = 0; i < PAD_SLOTS; i++) {
         struct winios_gamepad_vibration motors;
         float low = 0, high = 0;
-        if (!g_rumble[i]) continue;
+        if (!g_rumble[i] && (i || g_slot[0])) continue;   // phone-rumble: slot 0 without a pad is the phone
         if (g_xinput && winios_gamepad_get_vibration(i, &motors)) {
             low = winios_xinput_level(motors.left);
             high = winios_xinput_level(motors.right);
@@ -554,7 +681,8 @@ static void pad_output_apply(void)
         }
         if ((low > 0 || high > 0) && g_logged_rumble++ < PAD_LOG_LIMIT)
             fprintf(stderr, "[hidpad-out] ml2107 slot %d rumble low %.2f high %.2f\n", i, low, high);
-        [g_rumble[i] setLow:low high:high];
+        if (g_rumble[i]) [g_rumble[i] setLow:low high:high];
+        else phone_push(low, high);
     }
     if (g_hid && g_slot[0]) apply_hid(g_slot[0], &out);
 
@@ -577,8 +705,11 @@ void madeira_pad_output_configure(int xinput, int hid)
         winios_gamepad_set_rumble_caps(g_xinput);
         winios_pad_output_set_notify(g_xinput || g_hid ? pad_output_notify : NULL);
         fprintf(stderr, "[hidpad-out] ml2106 session output: xinput-rumble=%d hid=%d\n", g_xinput, g_hid);
-        if (!g_xinput && !g_hid)
+        g_phone_failures = 0;
+        if (!g_xinput && !g_hid) {
             for (i = 0; i < PAD_SLOTS; i++) [g_rumble[i] stop];
+            phone_drop();
+        }
         pad_output_apply();
     });
 }
@@ -591,6 +722,7 @@ void madeira_pad_output_set_slot(int slot, GCController *controller)
         g_rumble[slot] = nil;
         if (slot == 0 && g_slot[0] && hunt_pad_output_on()) triggers_off(g_slot[0]);   // (hunt-pad-output) it may stay on as another player
         g_slot[slot] = controller;
+        if (controller && slot == 0) phone_drop();   // phone-rumble: the pad takes over
         if (controller) g_rumble[slot] = [[MadeiraRumble alloc] initWithController:controller slot:slot];
         if (slot == 0) {
             g_applied_valid = 0;    // a new player 1 gets the whole state
@@ -612,6 +744,7 @@ void madeira_pad_output_set_active(int active)
             return;
         }
         for (i = 0; i < PAD_SLOTS; i++) [g_rumble[i] stop];
+        phone_drop();
         if (g_hid && g_slot[0]) triggers_off(g_slot[0]);
     });
 }
@@ -630,6 +763,7 @@ void madeira_pad_output_session_end(void)
             winios_gamepad_set_vibration(i, 0, 0);
             [g_rumble[i] stop];
         }
+        phone_drop();
         if (g_slot[0] && g_triggers_set) triggers_off(g_slot[0]);
         g_triggers_set = 0;
         fprintf(stderr, "[hidpad-out] ml2108 session end: rumble and trigger effects stopped\n");

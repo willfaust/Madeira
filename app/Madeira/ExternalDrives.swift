@@ -3,6 +3,47 @@ import UniformTypeIdentifiers
 import UIKit
 import BackgroundTasks
 
+/// (folder-pick-open) The signing tool gave this copy an App ID that differs from its bundle ID. iOS checks a picked
+/// folder's grant against the App ID, but the picker hands it the bundle ID: the grant is refused and Open does nothing.
+/// While a folder picker of ours is open on such a copy, the picker is told the App ID this copy is really signed with.
+/// Nothing is hooked on any other copy. Off: env.MADEIRA_FOLDER_PICK_ID = 0.
+/// From BCD by thebcd69 (thebcd69/bcd-games, ExternalGamesPicker.swift), GPL-3.0-only with the additional terms in
+/// LICENSE-BCD.md; shortened for Madeira 2026-12-24.
+@MainActor enum FolderPickIdentity {
+    nonisolated(unsafe) private static var open = false
+    private static var hooked = false
+
+    /// The App ID to name, or nil when the two agree, the App ID is a wildcard, or the profile can't be read.
+    nonisolated static func target(appID: String?, bundleID: String?) -> String? {
+        guard let appID, let bundleID, !appID.isEmpty, !bundleID.isEmpty, !appID.hasSuffix("*"), appID != bundleID else { return nil }
+        return appID
+    }
+
+    static func begin() {
+        let bundleID = Bundle.main.bundleIdentifier
+        guard MadeiraConfig.flag("MADEIRA_FOLDER_PICK_ID"),
+              let appID = target(appID: SigningProfile.embedded?.appIdentifier, bundleID: bundleID) else { return }
+        if !hooked { hooked = hook(appID: appID, bundleID: bundleID ?? "") }
+        open = hooked
+        LogStore.shared.log("[folder-pick] this copy's App ID differs from its bundle ID; the picker is told the App ID: \(hooked ? "yes" : "no, iOS has no such setting here")")
+    }
+
+    static func end() { open = false }
+
+    private static func hook(appID: String, bundleID: String) -> Bool {
+        let name = NSSelectorFromString("setHostIdentifier:")
+        guard let type = NSClassFromString("DOCConfiguration"), let method = class_getInstanceMethod(type, name) else { return false }
+        typealias Setter = @convention(c) (AnyObject, Selector, NSString?) -> Void
+        let original = unsafeBitCast(method_getImplementation(method), to: Setter.self)
+        let block: @convention(block) (AnyObject, NSString?) -> Void = { object, host in
+            let ours = open && (host == nil || host! as String == bundleID)
+            original(object, name, ours ? appID as NSString : host)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(block))
+        return true
+    }
+}
+
 /// Folders the user picked outside the app, usually on a USB or SSD drive.
 ///
 /// iOS only lets the app reach them through the folder picker. The picked URL
@@ -1009,9 +1050,9 @@ struct ExternalDrivesSection: View {
                         .padRow("drive-scan-\(folder.id.uuidString)") { scanning = folder }
                 }
             }
-            Button("Add drive or folder") { picking = true }
+            Button("Add drive or folder") { FolderPickIdentity.begin(); picking = true }
                 .disabled(adding)
-                .padRow("drive-add") { picking = true }
+                .padRow("drive-add") { FolderPickIdentity.begin(); picking = true }
             if !drives.folders.isEmpty {
                 let target = Binding<UUID?>(
                     get: { drives.folders.first { $0.steamInstalls == true }?.id },
@@ -1028,6 +1069,7 @@ struct ExternalDrivesSection: View {
         } header: { Text("External drives") } footer: {
             Text("Pick a folder on a USB or SSD drive, or a whole drive that already has games on it. Windows sees it as a drive letter and as C:\\External\\<name>. Find games adds the games on it to the library; Steam libraries on it (steamapps or SteamLibrary) show up in the Steam section. Install Steam games on picks where new Steam downloads go by default (each install can still pick another place); on a drive they go into <name>\\SteamLibrary. Unplugging the drive while a game runs will close it. Restart Madeira after adding a folder for Windows to list the new drive.")
         }
+        .onChange(of: picking) { _, now in if !now { FolderPickIdentity.end() } }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             // external-launch-async: adding talks to the drive (bookmark, marker file, Steam scan); off the main thread, 20 s at most.
             guard ExternalDrives.launchAsync else {

@@ -1,0 +1,49 @@
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index 82819c49..f5dfa457 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -604,6 +604,14 @@ bool SkipEmptyRemove() {
+   return EnvSwitchOn(SkipEmptyRemoveCached, "MADEIRA_FEX_SKIP_EMPTY_REMOVE");
+ }
+ 
++// fex-dep-repromote. From the BCD fork by thebcd69 (tools/patch-fex-ios-dep-promote-stale.py, GPL-3.0; see LICENSE-BCD.md), changed for Madeira 2026-12-24.
++// A page made executable under DEP-off, then freed and allocated again, still counted as "already promoted", so the
++// program ended with "NoExec instruction" when it jumped there. Off: env.MADEIRA_FEX_DEP_REPROMOTE = 0.
++std::atomic<int8_t> DepRepromoteCached {-1};
++bool DepRepromote() {
++  return EnvSwitchOn(DepRepromoteCached, "MADEIRA_FEX_DEP_REPROMOTE");
++}
++
+ std::atomic<uint64_t> InvalSkippedSection {0};
+ std::atomic<uint64_t> InvalKeptSection {0};
+ std::atomic<uint64_t> InvalSkippedAligned {0};
+@@ -688,6 +696,9 @@ InvalidationTracker::InvalidateContainingSectionResult InvalidationTracker::Inva
+       }
+       XIntervals.Remove({SectionBase, SectionBase + SectionSize});
+       RWXIntervals.Remove({SectionBase, SectionBase + SectionSize});
++      if (DEPDisabled && DepRepromote()) { // fex-dep-repromote: a freed page is no longer promoted
++        DEPPromotedIntervals.Remove({SectionBase, SectionBase + SectionSize});
++      }
+     } else {
+       RemoveSkipped.fetch_add(1, std::memory_order_relaxed);
+     }
+@@ -772,6 +783,9 @@ void InvalidationTracker::InvalidateAlignedInterval(uint64_t Address, uint64_t S
+     }
+     XIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
+     RWXIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
++    if (DEPDisabled && DepRepromote()) { // fex-dep-repromote: a freed page is no longer promoted
++      DEPPromotedIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
++    }
+     ForgetHotSMCPages(AlignedBase, AlignedBase + AlignedSize);
+   }
+ }
+@@ -1305,7 +1319,8 @@ FEXCore::IntervalList<uint64_t>::Interval InvalidationTracker::PromoteDEPRegionL
+   const auto AlignedSize = (BaseAddress - AlignedBase + Info.RegionSize + FEXCore::Utils::FEX_PAGE_SIZE - 1) & FEXCore::Utils::FEX_PAGE_MASK;
+   FEXCore::IntervalList<uint64_t>::Interval ProtInterval {AlignedBase, AlignedBase + AlignedSize};
+ 
+-  if (DEPPromotedIntervals.Query(Address).Enclosed) {
++  // fex-dep-repromote: the record counts only while the page is still executable
++  if (DEPPromotedIntervals.Query(Address).Enclosed && (XIntervals.Query(Address).Enclosed || !DepRepromote())) {
+     return ProtInterval;
+   }
+ 

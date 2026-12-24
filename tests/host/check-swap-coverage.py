@@ -91,6 +91,7 @@ prelude = r'''
 #include <fcntl.h>
 #include <assert.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <pthread.h>
 #include <signal.h>
 /* swap-release-remap: tests/host/check-swap-release-remap.py runs the real one */
@@ -542,6 +543,88 @@ static void test_deferred_punch( void )
     reset_tier();
 }
 
+/* swap-zero-decommit: small decommits are zeroed in memory, only after a slow punch */
+static uint64_t file_blocks( void ) { struct stat st; fstat( ios_swap_fd, &st ); return st.st_blocks; }
+static int all_zero( const char *p, size_t n ) { while (n--) if (*p++) return 0; return 1; }
+static void test_zero_decommit( void )
+{
+    struct file_view v = { 0, 0, 0 };
+    size_t len = 16u << 20;
+    unsigned long long holes, zeroed = ios_swap_zeroed;
+    uint64_t blocks;
+    char *r = mmap( NULL, len + 0x4000, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0 );
+    r = (char *)(((uintptr_t)r + 0x3fff) & ~(uintptr_t)0x3fff);
+    env( "wide", NULL, NULL );
+    reset_tier();
+    ios_swap_punch_stalled = 0;
+    v.base = r; v.size = len;
+    ios_swap_reserve( r, len, VPROT_READ | VPROT_WRITE, &v );
+    CHECK( ios_swap_n == 1 && ios_swap_ext[0].resv, "zero: the reservation is file-backed" );
+    CHECK( !mprotect( r, len, PROT_READ | PROT_WRITE ), "zero: commit" );
+    memset( r, 0x5a, len );
+    holes = ios_swap_holes;
+    CHECK( ios_swap_punch_resv( r + 0x10000, 0x10000 ) && ios_swap_holes == holes + 1 && ios_swap_zeroed == zeroed, "zero: no slow punch yet, so a small decommit is punched as before" );
+    CHECK( all_zero( r + 0x10000, 0x10000 ), "zero: the hole reads zero" );
+    ios_swap_punch_stalled = 1;
+    blocks = file_blocks();
+    CHECK( !mprotect( r + 0x40000, 0x40000, PROT_NONE ), "zero: a range the game made inaccessible" );
+    CHECK( ios_swap_punch_resv( r + 0x40000, 0x40000 ) && ios_swap_holes == holes + 1 && ios_swap_zeroed == zeroed + 1, "zero: after a slow punch a small decommit is not punched" );
+    CHECK( file_blocks() == blocks, "zero: no file block given back" );
+    CHECK( all_zero( r + 0x40000, 0x40000 ) && !strcmp( prot_of( r + 0x40000 ), "rw" ), "zero: the range reads zero and is writable, like a punched one" );
+    CHECK( r[0x3ffff] == 0x5a && r[0x80000] == 0x5a, "zero: the neighbours keep their data" );
+    CHECK( ios_swap_n == 1 && ios_swap_ext[0].len == len, "zero: the extent is not split" );
+    CHECK( ios_swap_punch_resv( r + 0x100000, 0x84000 ) && ios_swap_holes == holes + 2 && ios_swap_zeroed == zeroed + 1, "zero: above 512 KB without a punch thread it is still punched" );
+    {   /* with the punch thread: an unused file piece, the old one punched in the background */
+        unsigned long long done0 = ios_swap_pq_done;
+        int waited, state = ios_swap_pq_state;
+        uint64_t old = ios_swap_ext[0].off + 0x400000;
+        char *page = malloc( 0x4000 );
+        unsetenv( "MADEIRA_SWAP_PUNCH_DEFER" );
+        ios_swap_pq_state = 0;
+        pthread_mutex_lock( &virtual_mutex );
+        CHECK( ios_swap_punch_resv( r + 0x400000, 0x100000 ), "move: 1 MB in the middle" );
+        CHECK( ios_swap_holes == holes + 2 && ios_swap_freshed == 1, "move: not punched under the lock" );
+        CHECK( ios_swap_n == 3, "move: the extent is split in three" );
+        CHECK( all_zero( r + 0x400000, 0x100000 ), "move: the range reads zero at once" );
+        CHECK( r[0x3fffff] == 0x5a && r[0x500000] == 0x5a, "move: the neighbours keep their data" );
+        memset( r + 0x400000, 0x33, 0x100000 );
+        pthread_mutex_unlock( &virtual_mutex );
+        for (waited = 0; ios_swap_pq_done == done0 && waited < 5000; waited++) usleep( 1000 );
+        CHECK( ios_swap_pq_done == done0 + 1, "move: the old piece was punched by the thread" );
+        CHECK( pread( ios_swap_fd, page, 0x4000, (off_t)old ) == 0x4000 && all_zero( page, 0x4000 ), "move: the old piece reads zero in the file" );
+        CHECK( r[0x400000] == 0x33 && r[0x4fffff] == 0x33 && r[0x500000] == 0x5a, "move: new data stays" );
+        {   /* each extent's bytes are the file's bytes at its own offset */
+            unsigned k; size_t sum = 0;
+            for (k = 0; k < ios_swap_n; k++)
+            {
+                CHECK( ios_swap_ext[k].resv, "move: every piece is still a reservation" );
+                sum += ios_swap_ext[k].len;
+                CHECK( pread( ios_swap_fd, page, 0x4000, (off_t)ios_swap_ext[k].off ) == 0x4000 && !memcmp( page, ios_swap_ext[k].va, 0x4000 ), "move: extent offsets match the file" );
+            }
+            CHECK( sum == len, "move: the pieces cover the block" );
+        }
+        pthread_mutex_lock( &virtual_mutex );
+        CHECK( ios_swap_punch_resv( r + 0x400000, 0x100000 ) && ios_swap_n == 3 && all_zero( r + 0x400000, 0x100000 ), "move: the same range again adds no extent" );
+        pthread_mutex_unlock( &virtual_mutex );
+        for (waited = 0; ios_swap_pq_done == done0 + 1 && waited < 5000; waited++) usleep( 1000 );
+        free( page );
+        ios_swap_pq_state = state;
+        setenv( "MADEIRA_SWAP_PUNCH_DEFER", "0", 1 );
+    }
+    CHECK( !ios_swap_punch_resv( r + len - 0x4000, 0x8000 ) && ios_swap_zeroed == zeroed + 1, "zero: a range that leaves the extent is not taken" );
+    setenv( "MADEIRA_SWAP_ZERO_KB", "0", 1 );
+    ios_swap_zero_kb = -1;   /* read again */
+    CHECK( ios_swap_punch_resv( r + 0x200000, 0x10000 ) && ios_swap_holes == holes + 3 && ios_swap_zeroed == zeroed + 1, "zero: MADEIRA_SWAP_ZERO_KB=0 punches as before" );
+    unsetenv( "MADEIRA_SWAP_ZERO_KB" );
+    ios_swap_zero_kb = -1;
+    ios_swap_punch_stalled = 0;
+    ios_swap_release_range( r, len, 0 );
+    CHECK( ios_swap_n == 0, "zero: released" );
+    CHECK( ios_swap_bump == 0 && ios_swap_nfree == 0 && ios_swap_bytes == 0, "zero: all file space came back" );
+    munmap( r, len );
+    reset_tier();
+}
+
 /* ml1297: a range whose punch failed is never reused */
 static void test_punch_failure( void )
 {
@@ -610,6 +693,7 @@ int main( int argc, char **argv )
     test_commit_copyback();
     test_classic_commit();
     test_reserve();
+    test_zero_decommit();
     test_deferred_punch();
     test_punch_failure();
     env( "blocks", NULL, NULL );
@@ -681,6 +765,13 @@ check('if (!copy_back) msync( oa, olen, MS_KILLPAGES );\n            ios_swap_gi
 resv = body_of(virt, 'static int ios_swap_punch_resv( char *lo, size_t len )\n{')
 check('msync( lo, len, MS_KILLPAGES );' in resv and resv.index('msync( lo, len, MS_KILLPAGES );') < resv.index('ios_swap_punch_timed('),
       'ml1293: a decommit drops its dirty pages before the punch')
+check(resv.index('IOS_SWAP_LATE_HOLES') < resv.index('ios_swap_zero_decommit( lo, len )') < resv.index('MS_KILLPAGES'),
+      'swap-zero-decommit: after swap-late, before the punch (a killed page could read back old file data)')
+timed = body_of(virt, 'static int ios_swap_punch_timed( uint64_t off, uint64_t len, const char *why )\n{')
+check('if (ms >= IOS_SWAP_ZERO_AFTER_MS)' in timed and '__atomic_store_n( &ios_swap_punch_stalled, 1' in timed,
+      'swap-zero-decommit: only a slow punch turns it on')
+zero = body_of(virt, 'static int ios_swap_zero_decommit( char *lo, size_t len )\n{')
+check(zero.index('mprotect(') < zero.index('memset('), 'swap-zero-decommit: made writable before it is zeroed')
 setprot = body_of(virt, 'static NTSTATUS set_protection( struct file_view *view, void *base, SIZE_T size, ULONG protect )')
 check('ios_swap_release_range( base, size, 1 )' in setprot, 'set_protection still leaves the tier for EXEC/WRITECOPY/GUARD')
 

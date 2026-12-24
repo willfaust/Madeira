@@ -1,0 +1,25 @@
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index 99ee635d..f69456d5 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -257,6 +257,20 @@ public:
+      * reach the game: with env.MADEIRA_SWAP_INIT_FAIL = 1 creation answers the error. Unset or 0: as before, but the
+      * failure is logged. */
+     initial = ResizeBuffersBase(0, desc_.Width, desc_.Height, DXGI_FORMAT_UNKNOWN, desc_.Flags);
++    /* swap-retry-bgra8. From BCD 0.1.1024 tools/patch-dxmt-swap-init.py, copyright 2026 thebcd69 (BCD), GPL-3.0-only,
++     * additional terms in LICENSE-BCD.md; modified for Madeira 2026-12-24 (any program, by the switch alone). LEGO City
++     * Undercover asks for a window buffer in a format number that does not exist (0x81460001). Only after that creation has
++     * failed, and only for such a number, one plain BGRA8 buffer of the same size is tried. */
++    if (initial == E_FAIL && !backbuffer_ && uint32_t(pDesc->Format) > 0xffffu && desc_.Width && desc_.Height &&
++        desc_.Width <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION && desc_.Height <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION &&
++        desc_.SampleDesc.Count == 1 && !desc_.SampleDesc.Quality &&
++        (desc_.BufferUsage & DXGI_USAGE_RENDER_TARGET_OUTPUT) && !(desc_.BufferUsage & DXGI_USAGE_UNORDERED_ACCESS)) {
++      const bool retry = env::getEnvVar("MADEIRA_SWAP_RETRY_BGRA8") == "1";
++      if (retry)
++        initial = ResizeBuffersBase(0, desc_.Width, desc_.Height, DXGI_FORMAT_B8G8R8A8_UNORM, desc_.Flags);
++      WARN("[swap-retry] the window buffer format ", uint32_t(pDesc->Format), " does not exist",
++           retry ? "; BGRA8 instead, hr=" : " (env.MADEIRA_SWAP_RETRY_BGRA8 = 1 tries BGRA8), hr=", uint32_t(initial));
++    }
+     if (FAILED(initial)) {
+       const bool report = env::getEnvVar("MADEIRA_SWAP_INIT_FAIL") == "1";
+       static std::atomic<unsigned> failed{0};

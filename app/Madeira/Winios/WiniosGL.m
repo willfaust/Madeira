@@ -287,6 +287,7 @@ static BOOL pipeline_ensure(MadeiraGLPresenter *p, MTLPixelFormat format) {
 // readout and the launch checks that wait for a first frame see GL games too.
 static _Atomic uint64_t gl_present_count;
 extern uint64_t madeira_get_present_count(void);
+extern void madeira_game_pause_gate(void);
 extern void madeira_frame_mark(const void *layer);   // Winios.m: the overlay's frame times
 
 // fps-overlay-vulkan-presents (Nov 29): Vulkan presents (KosmicKrisp's Metal
@@ -301,6 +302,7 @@ void madeira_vk_frame_presented(const void *layer) {
     if (!on) return;
     atomic_fetch_add_explicit(&vk_present_count, 1, memory_order_relaxed);
     if (layer) madeira_frame_mark(layer);
+    madeira_game_pause_gate();   // pause-game: a Vulkan game waits after this picture (winemetal_unix.c)
 }
 
 uint64_t madeira_frame_count(void) {

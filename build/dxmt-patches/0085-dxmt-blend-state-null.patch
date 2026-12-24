@@ -1,0 +1,18 @@
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index 81520613..a2840793 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -614,7 +614,12 @@ public:
+   HRESULT STDMETHODCALLTYPE
+   CreateBlendState(const D3D11_BLEND_DESC *pBlendStateDesc,
+                    ID3D11BlendState **ppBlendState) override {
+-    ID3D11BlendState1 *pBlendState1;
++    /* madeira [blend-state-null]. From BCD 0.1.1024 tools/patch-dxmt-d3d11-blend-state.py, copyright 2026 thebcd69 (BCD), GPL-3.0-only, additional terms in LICENSE-BCD.md; modified for Madeira 2026-12-23.
++     * No description: Direct3D 11 answers E_INVALIDARG and clears the result. No off line: this read a null pointer. */
++    InitReturnPtr(ppBlendState);
++    if (!pBlendStateDesc)
++      return E_INVALIDARG;
++    ID3D11BlendState1 *pBlendState1 = nullptr;
+     D3D11_BLEND_DESC1 desc;
+     desc.AlphaToCoverageEnable = pBlendStateDesc->AlphaToCoverageEnable;
+     desc.IndependentBlendEnable = pBlendStateDesc->IndependentBlendEnable;

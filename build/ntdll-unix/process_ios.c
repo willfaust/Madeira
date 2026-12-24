@@ -503,7 +503,7 @@ static int ios_child_slot_gone( int i, double now )
 static int ios_child_is_helper( const char *name )
 {
     static int legacy = -1;
-    static const char *const parts[] = { "crs-handler", "handler", "report", "helper" };
+    static const char *const parts[] = { "crs-handler", "crs-video", "handler", "report", "helper" };
     static const char *const after_crash[] = { "pad", "rpt", "send", "dump", "log", "monitor", "service", "submit",
                                                "upload", "client", "server", "collect", "watch", "guard", "daemon",
                                                "catch", "notif", "telemetry", "analy", "diag", "trace", "detect",
@@ -1617,7 +1617,7 @@ static void madeira_steam_session_log( const UNICODE_STRING *image )
     /* Helpers a game spawns (a shader compiler such as fxc.exe, installers,
      * crash reporters such as Nixxes' crs-handler.exe) are not the game. */
     {
-        static const char * const helpers[] = { "fxc", "redist", "dxsetup", "crash", "crs-handler", "setup", "install" };
+        static const char * const helpers[] = { "fxc", "redist", "dxsetup", "crash", "crs-handler", "crs-video", "setup", "install" };
         char lower[64];
         for (i = 0; i <= n; i++) lower[i] = (name[i] >= 'A' && name[i] <= 'Z') ? name[i] + 32 : name[i];
         for (i = 0; i < sizeof(helpers) / sizeof(helpers[0]); i++) if (strstr( lower, helpers[i] )) return;
@@ -5581,6 +5581,23 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
         /* noreturn */
     }
 #endif
+#ifdef WINE_IOS
+    /* kill-reap. From the BCD fork by thebcd69 (build/ntdll-unix/process_ios.c, GPL-3.0; see LICENSE-BCD.md), changed for Madeira 2026-12-24.
+     * A program that ANOTHER program ends (Ubisoft Connect's game starter ends the copy it could not inject into) never runs
+     * its own exit here, so its code buffers, window and handles stayed allocated for the rest of the session.
+     * env.MADEIRA_KILL_REAP = 1 (off without it) runs the teardown the storm guard already uses for a child ended from outside.
+     * Ask the server who it is before it dies. */
+    void *reap_peb = NULL;
+    if (handle && handle != NtCurrentProcess())
+    {
+        const char *reap = getenv( "MADEIRA_KILL_REAP" );
+        PROCESS_BASIC_INFORMATION pbi;
+
+        if (reap && reap[0] == '1' && !reap[1] &&
+            !NtQueryInformationProcess( handle, ProcessBasicInformation, &pbi, sizeof(pbi), NULL ))
+            reap_peb = pbi.PebBaseAddress;
+    }
+#endif
     SERVER_START_REQ( terminate_process )
     {
         req->handle    = wine_server_obj_handle( handle );
@@ -5590,6 +5607,17 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
         exit_code = reply->exit_code;
     }
     SERVER_END_REQ;
+#ifdef WINE_IOS
+    if (reap_peb && !ret && !self && reap_peb != NtCurrentTeb()->Peb)
+    {   /* kill-reap: a live child only, never the owner of the fixed-base image */
+        extern int ios_exe_win_owned_by( void *peb );
+        extern int ios_end_child_process_async( void *peb, int status );
+
+        if (!ios_exe_win_owned_by( reap_peb ) && ios_end_child_process_async( reap_peb, (int)exit_code ))
+            dprintf( 2, "[kill-reap] process peb=%p ended by another process (exit code 0x%x): its code buffers, window and "
+                        "handles are released as an exit would (MADEIRA_KILL_REAP=1)\n", reap_peb, (unsigned int)exit_code );
+    }
+#endif
     if (self)
     {
 #ifdef WINE_IOS

@@ -4669,6 +4669,19 @@ DECLSPEC_EXPORT void __wine_main( int argc, char *argv[] )
 
 #ifdef RLIMIT_NOFILE
     set_max_limit( RLIMIT_NOFILE );
+#ifdef WINE_IOS
+    {
+        /* one line, log only: how many files this device lets the whole app hold open */
+        struct rlimit limit = { 0 };
+        int per_proc = 0;
+        size_t size = sizeof(per_proc);
+
+        getrlimit( RLIMIT_NOFILE, &limit );
+        sysctlbyname( "kern.maxfilesperproc", &per_proc, &size, NULL, 0 );
+        dprintf( 2, "[fd-limit] open files: limit %llu, most %llu, per process %d\n",
+                 (unsigned long long)limit.rlim_cur, (unsigned long long)limit.rlim_max, per_proc );
+    }
+#endif
 #endif
 #ifdef RLIMIT_AS
     set_max_limit( RLIMIT_AS );

@@ -1,0 +1,21 @@
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index 29486b3d..a7f9d525 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -1147,6 +1147,16 @@ public:
+   HRESULT
+   STDMETHODCALLTYPE
+   SetRotation(DXGI_MODE_ROTATION Rotation) final {
++    /* madeira [swapchain-rotation]. From BCD 0.1.1024 tools/patch-dxmt-d11-swapchain-rotation.py, copyright 2026 thebcd69 (BCD), GPL-3.0-only, additional terms in LICENSE-BCD.md; modified for Madeira 2026-12-23.
++     * SDL2's Direct3D 11 renderer sets the plain rotation on every new swap chain and gives up when that fails (The Battle
++     * for Wesnoth). A desktop swap chain knows no other rotation. MADEIRA_DXGI_SET_ROTATION=0: E_NOTIMPL, as before. */
++    static const bool answer = env::getEnvVar("MADEIRA_DXGI_SET_ROTATION") != "0";
++    if (answer) {
++      const bool plain = Rotation == DXGI_MODE_ROTATION_UNSPECIFIED || Rotation == DXGI_MODE_ROTATION_IDENTITY;
++      if (!plain)
++        ERR("[swapchain-rotation] refused rotation ", (unsigned)Rotation);
++      return plain ? S_OK : DXGI_ERROR_INVALID_CALL;
++    }
+     ERR("DXGISwapChain1::SetRotation: not implemented");
+     return E_NOTIMPL;
+   };

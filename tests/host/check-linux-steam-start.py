@@ -54,6 +54,8 @@ WINE = """#!/bin/sh
 touch %R/home/user/.obelisk-stop
 """
 
+servers, last = [], []   # what the last run() asked of wineserver, and its status file
+
 def run(state, folder=None):
     """state: None = not a Steam game, else what the stand-in Steam program writes ("" = it dies without a word)."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -63,7 +65,7 @@ def run(state, folder=None):
         def script(path, text):
             path.write_text(text.replace("%R", str(root))); path.chmod(0o755)
         script(root / "opt/wine/bin/wine", WINE)
-        script(root / "opt/wine/bin/wineserver", "#!/bin/sh\n")
+        script(root / "opt/wine/bin/wineserver", "#!/bin/sh\necho \"$1\" >> %R/servers\n")
         for f in ("steamclient.dll", "steamclient64.dll", "linux64/steamclient.so"): (root / "opt/steam" / f).write_text("x")
         (home / "prefix/system.reg").write_text("x")
         (home / ".obelisk-args").write_text("--bundle-dir\ndata dir\n")
@@ -76,6 +78,9 @@ def run(state, folder=None):
         script(root / "launch", text)
         done = subprocess.run(["sh", str(root / "launch"), f"{root}/opt/game/bin/game.exe"], capture_output=True, text=True, timeout=30)
         ran = (root / "ran").read_text().replace(str(root), "").splitlines() if (root / "ran").exists() else []
+        servers[:] = (root / "servers").read_text().split() if (root / "servers").exists() else []
+        status = home / ".obelisk-steam-status"
+        last[:] = [status.read_text().strip() if status.exists() else ""]
         return done.returncode, ran, [f for f in (".obelisk-steam-auth", ".obelisk-args", ".obelisk-steam") if (home / f).exists()]
 
 STEAM = r"C:\windows\system32\steam.exe"
@@ -87,8 +92,22 @@ check("ready: the entry's working folder is used", run("ready", "/opt/game")[1][
 for state in ("stopped 34", "stopped 38", ""):
     code, ran, left = run(state)
     check(f"{state or 'no answer'}: the game is not started", code == 4 and not ran and not left, (code, ran, left))
+    # (linux-steam-pipe) a server started before the refusal outlives it, and the app never hears that the run ended
+    check(f"{state or 'no answer'}: no wineserver is left behind", "-p0" not in servers, servers)
+    check(f"{state or 'no answer'}: the app gets a reason", last == [state or "stopped 35"], last)
 code, ran, left = run(None)
+check("not a Steam game: wineserver -p0 still comes first", servers[:1] == ["-p0"], servers)
 check("not a Steam game: starts as before", ran == ["cwd=/opt/game/bin", "app=none client=none", "/opt/game/bin/game.exe", "--bundle-dir", "data dir"], ran)
+
+check("code 35 has words", "case 35:" in engine)
+
+# (linux-steam-pipe) The Linux engine refuses a pipe in packet mode; Valve's client must find this program's pipe2.
+tools = ROOT / "tools/obelisk/steam-guest"
+check("the Steam program answers pipe2 itself", "int pipe2(int ends[2], int flags)" in (tools / "madeira-steam-guest.c").read_text())
+if shutil.which("nm"):
+    names = subprocess.run(["nm", "-D", "--defined-only", str(tools / "madeira-steam-guest")], capture_output=True, text=True)
+    if names.returncode == 0: check("the built Steam program exports pipe2", re.search(r" T pipe2$", names.stdout, re.M) is not None)
+    else: print("skip export: nm cannot read a Linux program here")
 
 print("PASS" if not bad else f"FAIL {bad}")
 sys.exit(bool(bad))

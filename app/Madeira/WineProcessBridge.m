@@ -563,6 +563,8 @@ static const char *g_madeira_docs_early = "not-run";
 static int madeira_env_is_locked(const char *name)
 {
     const char *locked = getenv("MADEIRA_ENV_LOCKED");
+    /* dock-client-service: only the game's own toggle, behind its warning, sets this one (SteamService, LibraryBCD.swift). */
+    if (name && !strcmp(name, "MADEIRA_DOCK_CLIENT_SERVICE")) return 1;
     if (!locked || !*locked || !name || !*name) return 0;
     size_t n = strlen(name);
     for (const char *p = locked; *p; ) {
@@ -2013,6 +2015,50 @@ static int madeira_link_d3d9_wined3d_in(NSFileManager *fm, NSString *dir, NSStri
     if (access(src.fileSystemRepresentation, R_OK) != 0) return -1;
     [fm removeItemAtPath:dst error:nil];
     return [fm createSymbolicLinkAtPath:dst withDestinationPath:src error:nil] ? 1 : 0;
+}
+
+/* system32-x86-tools. From the BCD fork by thebcd69 (app/Madeira/WineProcessBridge.m, GPL-3.0; see LICENSE-BCD.md), changed for Madeira 2026-12-24.
+ * Windows' command-line tools are in the bundle only as 32-bit programs, so a batch file run by the 64-bit cmd.exe did not find
+ * "reg", "find" or "xcopy". "Launch Messiah.bat" (Messiah, Steam 577980) starts with `reg Query ... | find /i "x86"`, and Wine's
+ * cmd ends a batch whose pipe cannot start: nothing started. This links each such tool into system32 when that name is not
+ * there; Wine runs it as WoW64. A real file or another link of that name is left alone.
+ * Off: env.MADEIRA_SYSTEM32_X86_TOOLS = 0 (the links made here are removed again). */
+static void madeira_link_system32_x86_tools(NSFileManager *fm, NSString *prefix, NSString *bundlePath)
+{
+    NSString *sys32Dir = [prefix stringByAppendingPathComponent:@"drive_c/windows/system32"];
+    static const char *const x86Tools[] = {
+        "attrib.exe", "cacls.exe", "cscript.exe", "expand.exe", "fc.exe", "find.exe", "findstr.exe", "hostname.exe",
+        "icacls.exe", "ipconfig.exe", "ping.exe", "reg.exe", "robocopy.exe", "sdbinst.exe", "setx.exe", "sort.exe",
+        "subst.exe", "systeminfo.exe", "taskkill.exe", "tasklist.exe", "timeout.exe", "where.exe",
+        "wmic.exe", "wscript.exe", "xcopy.exe",
+    };
+    const char *toolsWant = getenv("MADEIRA_SYSTEM32_X86_TOOLS");
+    const BOOL toolsOn = !(toolsWant && strcmp(toolsWant, "0") == 0);
+    NSString *x86Dir = [bundlePath stringByAppendingPathComponent:@"i386-windows"];
+    int toolsLinked = 0, toolsKept = 0, toolsRemoved = 0;
+    for (size_t t = 0; t < sizeof(x86Tools) / sizeof(x86Tools[0]); t++) {
+        NSString *name = [NSString stringWithUTF8String:x86Tools[t]];
+        NSString *dst = [sys32Dir stringByAppendingPathComponent:name];
+        NSString *src = [x86Dir stringByAppendingPathComponent:name];
+        struct stat st;
+        const BOOL there = lstat(dst.fileSystemRepresentation, &st) == 0;
+        NSString *cur = (there && S_ISLNK(st.st_mode)) ? [fm destinationOfSymbolicLinkAtPath:dst error:nil] : nil;
+        const BOOL ours = cur != nil && [cur hasSuffix:[@"/i386-windows/" stringByAppendingString:name]];
+        if (toolsOn && [fm fileExistsAtPath:src]) {
+            if (!there || ours) {
+                [fm removeItemAtPath:dst error:nil];
+                if ([fm createSymbolicLinkAtPath:dst withDestinationPath:src error:nil]) toolsLinked++;
+            } else {
+                toolsKept++;
+            }
+        } else if (ours) {
+            [fm removeItemAtPath:dst error:nil];
+            toolsRemoved++;
+        }
+    }
+    dprintf(STDERR_FILENO, "[x86-tools] system32: %d of %zu i386 command-line tools linked for 64-bit programs, %d names "
+            "already there left alone, %d of our links removed (env.MADEIRA_SYSTEM32_X86_TOOLS=%s)\n",
+            toolsLinked, sizeof(x86Tools) / sizeof(x86Tools[0]), toolsKept, toolsRemoved, toolsOn ? "on" : "0");
 }
 
 static void madeira_link_d3d9_wined3d(NSFileManager *fm, NSString *prefix, NSString *bundle, BOOL has_i386_set)
@@ -3599,6 +3645,7 @@ static void *wine_process_thread(void *arg) {
                     "MADEIRA_FRAMEGEN",          /* ml1184: the game's "Frame generation" */
                     "DXMT_ENABLE_NVEXT", "DXMT_WSI_MONITOR_IDENTITY", "DXMT_WSI_MODE_TABLE",   /* the game's "Report an NVIDIA GPU" */
                     "MADEIRA_GPU_VENDOR", "MADEIRA_GPU_DEVICE", "MADEIRA_GPU_NAME",   /* the game's "Graphics card the game sees" */
+                    "MADEIRA_SESSION_HZ",        /* report-hz: set from the game's FPS limit */
                 };
                 enum { per_launch_count = sizeof(per_launch) / sizeof(per_launch[0]) };
                 BOOL game_set[per_launch_count];
@@ -4095,6 +4142,7 @@ static void *wine_process_thread(void *arg) {
             if (has_i386_set) {
                 madeira_link_syswow64(fm, prefix, bundlePath);
                 madeira_link_syswow64_wbem(fm, prefix, bundlePath);
+                madeira_link_system32_x86_tools(fm, prefix, bundlePath);
                 madeira_seed_winsxs_x86(fm, prefix, bundlePath);
                 madeira_overlay_vcruntime32(fm, prefix);   /* VCRedist.swift's Microsoft x86 runtime */
                 madeira_overlay_xaudio2(fm, prefix, YES);   /* VCRedist.swift's XAudio2 2.7 */
@@ -4581,6 +4629,7 @@ static void *wine_process_thread(void *arg) {
         /* madeira-bcd: Horizon Zero Dawn's per-game switches must not reach a later game
          * of this app run (GTA V Enhanced runs without them). */
         unsetenv("MADEIRA_SRV_FGETPATH");
+        unsetenv("MADEIRA_SESSION_HZ"); unsetenv("MADEIRA_REPORT_HZ");   /* report-hz: per launch */
         g_madeira_srv_fgetpath = 0;
         unsetenv("MADEIRA_FEX_AVX"); unsetenv("MADEIRA_FRAMEGEN");   /* ml1184 */
         unsetenv("MADEIRA_X64_HOOK_ZONE"); unsetenv("MADEIRA_SELF_WRITE"); unsetenv("MADEIRA_SELF_WRITE_PRIVATE");   /* ubisoft-self-write: per game */

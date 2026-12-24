@@ -69,6 +69,8 @@ query = src[src.rindex('#if !defined(ARCHITECTURE_arm64ec)', 0, i):src.index('vo
 names = ['static bool ProtHasExec', 'static bool ProtIsReadable', 'static bool ProtIsWritable']
 if 'static bool MadeiraTrapSibling()' in src:
     names.append('static bool MadeiraTrapSibling()')
+if 'bool DepRepromote()' in src:
+    names.append('bool DepRepromote()')
 names.append('void InvalidationTracker::HandleMemoryProtectionNotification(')
 cut = ''.join(map(grab, names)) + query + ''.join(map(grab, ('ULONG InvalidationTracker::GetTrapProt', 'ULONG InvalidationTracker::GetUntrapProt',
                                                               'bool InvalidationTracker::ProtectRWXIntervalsInternal')))
@@ -116,6 +118,8 @@ struct InvalidationTracker{
   FEXCore::IntervalList<uint64_t>::Interval PromoteDEPRegionLocked(uint64_t);
   ULONG GetTrapProt(uint64_t)const,GetUntrapProt(uint64_t)const;bool ProtectRWXIntervalsInternal(uint64_t,uint64_t,bool);
 };
+static std::atomic<int8_t> DepRepromoteCached{-1};
+[[maybe_unused]] static bool EnvSwitchOn(std::atomic<int8_t>&,const char*n){const char*e=getenv(n);return !(e&&e[0]=='0');}
 ''' + cut + r'''
 InvalidationTracker T;
 void GuestProtect(uint64_t b,uint64_t s,ULONG p){SetV(b,s,p);T.HandleMemoryProtectionNotification(b,s,p);}

@@ -1,0 +1,92 @@
+diff --git a/src/launch.c b/src/launch.c
+index 0679468..d07765b 100644
+--- a/src/launch.c
++++ b/src/launch.c
+@@ -591,6 +591,10 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+             if (result) goto done;
+             result = 42;
+         }
++    } else if (wide_flag(L"MADEIRA_DOCK_CLIENT_SERVICE", L'1')) {
++        /* [dock-client-service] Off unless set to 1. Never decides whether
++         * the game launches: without the service it runs as before. */
++        sh_client_service_prepare(o, module);
+     }
+     /* [dock-code42-log] Both opens are tried so the log names which key (if
+      * either) is missing; the result is the same as before: either one
+diff --git a/src/scm.c b/src/scm.c
+index ac54fd6..568c63d 100644
+--- a/src/scm.c
++++ b/src/scm.c
+@@ -37,6 +37,10 @@ static const wchar_t started_event_name[] = L"__wine_SvcctlStartedEvent";
+ 
+ /* The service manager this host started; NULL when it was already running. */
+ static HANDLE manager_process;
++/* [dock-client-service] This host started Valve's client service for a game
++ * without custom executables, so host exit stops it even when the service
++ * manager belongs to the session. */
++static bool client_service_started;
+ 
+ static DWORD start_manager(const struct sh_observer *o, SC_HANDLE *manager, const char *started_stage)
+ {
+@@ -377,9 +381,37 @@ static enum sh_service_stop stop_client_service(const struct sh_observer *o)
+     return sh_service_stop_outcome(running, stopped, gone, ended);
+ }
+ 
++/* [dock-client-service] scm.h */
++static bool client_service_running(void)
++{
++    SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
++    if (!manager) return false;
++    SC_HANDLE service = OpenServiceW(manager, steam_service, SERVICE_QUERY_STATUS);
++    SERVICE_STATUS_PROCESS status = {0};
++    bool running = service && query_state(service, &status) && status.dwCurrentState == SERVICE_RUNNING;
++    if (service) CloseServiceHandle(service);
++    CloseServiceHandle(manager);
++    return running;
++}
++
++int32_t sh_client_service_prepare(const struct sh_observer *o, HMODULE client)
++{
++    bool before = client_service_running();
++    int32_t result = sh_ceg_scm_prepare(o, client);
++    /* Even a start that reported an error may have left a process behind. */
++    client_service_started = !before;
++    if (!result && !client_service_running()) result = -1;
++    o->event("client-service", result);
++    return result;
++}
++
+ void sh_ceg_scm_release(const struct sh_observer *o)
+ {
+-    if (!manager_process) return;
++    if (!manager_process) {
++        if (client_service_started) o->event("client-service-stop", stop_client_service(o));
++        client_service_started = false;
++        return;
++    }
+     bool alive = WaitForSingleObject(manager_process, 0) != WAIT_OBJECT_0;
+     o->event("ceg-service-stop", alive ? stop_client_service(o) : SH_SERVICE_STOP_FAILED);
+     bool ended = !alive;
+diff --git a/src/scm.h b/src/scm.h
+index 1ea449c..5388027 100644
+--- a/src/scm.h
++++ b/src/scm.h
+@@ -14,8 +14,16 @@
+  * never writes service registration or starts a service.
+  */
+ int32_t sh_ceg_scm_prepare(const struct sh_observer *o, HMODULE client);
+-/* Host exit: only if this host started the service manager, stop Valve's
+- * client service (bounded) and end that service manager. Otherwise no-op.
++/* [dock-client-service] The same for a game without custom executables:
++ * Valve's client asks its service for work after the game starts, and with no
++ * service it tries steamservice.dll in this process, which does not load.
++ * Reports client-service: 0 the service runs, -1 it does not stay up, -4 / -5
++ * as above. The caller launches the game whatever this returns.
++ */
++int32_t sh_client_service_prepare(const struct sh_observer *o, HMODULE client);
++/* Host exit: if this host started the service manager, stop Valve's client
++ * service (bounded) and end that service manager. If it only started the
++ * service (sh_client_service_prepare), stop the service. Otherwise no-op.
+  */
+ void sh_ceg_scm_release(const struct sh_observer *o);
+ /* ml2014: `dockhost.exe --start-services` (Madeira's one-time-install batch):

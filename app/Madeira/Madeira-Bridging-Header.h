@@ -59,6 +59,11 @@ void madeira_metal_gate_skip_system(int on);
 // DXMT present counter (winemetal_unix.c) — for SwiftUI FPS overlay
 #include <stdint.h>
 uint64_t madeira_get_present_count(void);
+// pause-game: hold the game at its next picture / open again; threads waiting there (winemetal_unix.c).
+void madeira_game_pause_set(int on);
+int madeira_game_pause_waiting(void);
+// The game's sound clock stands still while paused (audio_null_ios.c).
+void madeira_audio_set_paused(int paused);
 // DXMT presents plus OpenGL presents (Winios/WiniosGL.m)
 uint64_t madeira_frame_count(void);
 // madeira_frame_count without the frames hidden desktop windows present (Winios.m): the FPS readouts

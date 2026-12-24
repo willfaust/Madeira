@@ -12,6 +12,34 @@
 import Foundation
 import Metal
 
+/// (dock-client-service) Madeira Dock runs Valve's own Steam Client Service, unchanged, for a game whose player asked for it.
+/// the maintainer, Dec 24 2026: off by default, a toggle in the game's settings with a warning, and "Are you sure?" before it goes
+/// on; No keeps it off. The team's kill list can keep it off (MADEIRA_DOCK_CLIENT_SERVICE).
+enum SteamService {
+    static let name = "MADEIRA_DOCK_CLIENT_SERVICE"
+    /// The games that show the toggle: Counter-Strike 2.
+    static let games: Set<Int> = [730]
+    static func offered(_ steamAppID: Int?) -> Bool { steamAppID.map(games.contains) ?? false }
+
+    /// What a launch sets for Dock: "1" only for a listed game whose player confirmed it, and never against the kill list.
+    static func value(steamAppID: Int?, confirmed: Bool, keptOff: Bool) -> String {
+        offered(steamAppID) && confirmed && !keptOff ? "1" : "0"
+    }
+
+    /// Every launch sets it, so the last game's choice never leaks into this one. WineProcessBridge.m ignores a config line
+    /// for this name (madeira_env_is_locked).
+    static func apply(windowsPath: String, steamAppID: Int?) {
+        let confirmed = offered(steamAppID) && LibraryPrefs.steamService(windowsPath)
+        let keptOff = confirmed && KillList.enabled
+            && KillList.applying(KillList.keptEntries() ?? [], build: BuildStamp.text).contains { $0.name == name }
+        let value = value(steamAppID: steamAppID, confirmed: confirmed, keptOff: keptOff)
+        setenv(name, value, 1)
+        if offered(steamAppID) {
+            LogStore.shared.log("[steam-service] \(name)=\(value)" + (keptOff ? " (kept off by the team's list)" : ""))
+        }
+    }
+}
+
 /// What a launch exports on top of the exe, its arguments and its screen.
 enum BCDLaunch {
     /// The switches every launch of a game applies. Everything is set or unset, so a
@@ -87,6 +115,7 @@ enum BCDLaunch {
     /// FPS limit is the entry's (upstream's FPS picker, which offers 40 FPS too).
     static func applyLibrary(_ entry: LibraryEntry) {
         applyVCRTArm64(entry)
+        SteamService.apply(windowsPath: entry.windowsPath, steamAppID: entry.steamAppID)
         if entry.desktop == true {
             applyExtras(avx: false, wineVCRT: false, nvidia: false, profile: nil)
             // (hunt-game-start) Its page has the same switches. ContentView.reassertBCDSwitches sets the others again and

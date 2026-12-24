@@ -1,0 +1,23 @@
+diff --git a/src/d3d11/d3d11_texture_device.cpp b/src/d3d11/d3d11_texture_device.cpp
+index 051a1898..6baac456 100644
+--- a/src/d3d11/d3d11_texture_device.cpp
++++ b/src/d3d11/d3d11_texture_device.cpp
+@@ -915,11 +915,17 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
+        * itself exists, so keep it and carry on unshared: an engine asking for
+        * a shared flag it will never exercise loses nothing, while E_FAIL was
+        * a fatal in the caller. */
++      /* madeira [local-share-nomach]. From BCD 0.1.1024 tools/patch-dxmt-d11-local-share-nomach.py, copyright 2026 thebcd69 (BCD), GPL-3.0-only, additional terms in LICENSE-BCD.md; modified for Madeira 2026-12-23.
++       * Share it within the process, as for a port that cannot be registered (below); GetSharedHandle failed before
++       * (Warriors Orochi 3 Ultimate). MADEIRA_D3D11_LOCAL_SHARE_NOMACH=0: unshared, as before. */
++      static const bool local_share = env::getEnvVar("MADEIRA_D3D11_LOCAL_SHARE_NOMACH") != "0";
+       static bool said = false;
+-      if (!said) { said = true; ERR("DeviceTexture: no mach port for a shared texture; continuing unshared"); }
++      if (!said) { said = true; ERR("DeviceTexture: no mach port for a shared texture; ", local_share ? "[local-share-nomach] sharing it within the process" : "continuing unshared"); }
+       initialize(std::move(allocation));
+       auto *tex = ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), pDevice));
+       tex->SetMipBias(mip_bias);
++      if (local_share && !(finalDesc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE))
++        tex->ShareLocally();
+       *ppTexture = reinterpret_cast<typename tag::COM_IMPL *>(tex);
+       return S_OK;
+     }

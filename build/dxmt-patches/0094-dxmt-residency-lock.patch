@@ -1,0 +1,140 @@
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index 74bcd30a..72867a3c 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -7921,13 +7921,44 @@ CREATES(_MTLDevice_newResidencySet)(void *obj) {
+   return STATUS_SUCCESS;
+ }
+ 
++/* residency-lock. From the BCD fork by thebcd69 (tools/patch-winemetal-residency-lock.py, GPL-3.0; see LICENSE-BCD.md), changed for Madeira 2026-12-24.
++ * An MTLResidencySet is not thread-safe. The Direct3D 12 runtime adds to it from the threads that make resources, removes
++ * from it on release and commits it from the queue, and Ghost of Tsushima died inside that commit. One leaf lock around
++ * every change (wmt_stale_check stays outside it). Off: env.MADEIRA_RESIDENCY_LOCK = 0. */
++static os_unfair_lock wmt_resset_lock = OS_UNFAIR_LOCK_INIT;
++
++static bool
++wmt_resset_locked(void) {
++  static dispatch_once_t once;
++  static bool on;
++  dispatch_once(&once, ^{
++    const char *e = getenv("MADEIRA_RESIDENCY_LOCK");
++    on = !(e && e[0] == '0' && !e[1]);
++  });
++  return on;
++}
++
++static void
++wmt_resset_enter(void) {
++  if (wmt_resset_locked())
++    os_unfair_lock_lock(&wmt_resset_lock);
++}
++
++static void
++wmt_resset_leave(void) {
++  if (wmt_resset_locked())
++    os_unfair_lock_unlock(&wmt_resset_lock);
++}
++
+ static NTSTATUS
+ _MTLResidencySet_addAllocations(void *obj) {
+   struct unixcall_mtlresidencyset_addallocations *params = obj;
+   if (wmtr_enabled())
+     return wmt_remote_residency_batch(params->set, RM_RESIDENCY_ADD, params->allocations.ptr, params->count);
+   id<MTLResidencySet> set = (id<MTLResidencySet>)params->set;
++  wmt_resset_enter();
+   [set addAllocations:(id<MTLAllocation> const *)params->allocations.ptr count:params->count];
++  wmt_resset_leave();
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -7937,7 +7968,9 @@ _MTLResidencySet_removeAllocations(void *obj) {
+   if (wmtr_enabled())
+     return wmt_remote_residency_batch(params->set, RM_RESIDENCY_REMOVE, params->allocations.ptr, params->count);
+   id<MTLResidencySet> set = (id<MTLResidencySet>)params->set;
++  wmt_resset_enter();
+   [set removeAllocations:(id<MTLAllocation> const *)params->allocations.ptr count:params->count];
++  wmt_resset_leave();
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -7946,7 +7979,9 @@ _MTLResidencySet_removeAllAllocations(void *obj) {
+   struct unixcall_generic_obj_noret *params = obj;
+   if (wmtr_enabled()) return wmt_remote_residency_batch(params->handle, RM_RESIDENCY_REMOVE_ALL, NULL, 0);
+   id<MTLResidencySet> set = (id<MTLResidencySet>)params->handle;
++  wmt_resset_enter();
+   [set removeAllAllocations];
++  wmt_resset_leave();
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -7958,7 +7993,9 @@ _MTLResidencySet_commit(void *obj) {
+     return wmtr_call(RM_OP_RESIDENCY_COMMIT, &a, sizeof(a), NULL, 0, NULL) == RM_OK ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+   }
+   id<MTLResidencySet> set = (id<MTLResidencySet>)params->handle;
++  wmt_resset_enter();
+   [set commit];
++  wmt_resset_leave();
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -7971,7 +8008,9 @@ _MTLCommandQueue_addResidencySet(void *obj) {
+   }
+   id<MTLCommandQueue> queue = (id<MTLCommandQueue>)params->handle;
+   id<MTLResidencySet> set = (id<MTLResidencySet>)params->arg;
++  wmt_resset_enter();
+   [queue addResidencySet:set];
++  wmt_resset_leave();
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -9751,9 +9790,12 @@ _MTLResidencySet_addAllocation(void *obj) {
+     wmtr_call(RM_OP_RESIDENCY_ADD, &a, sizeof a, 0, 0, 0);
+     return STATUS_SUCCESS;
+   }
+-  if (@available(iOS 18.0, macOS 15.0, *))
++  if (@available(iOS 18.0, macOS 15.0, *)) {
+     wmt_stale_check(params->arg, "residency add");   /* ml1156 */
++    wmt_resset_enter();
+     [(id<MTLResidencySet>)params->handle addAllocation:(id<MTLAllocation>)params->arg];
++    wmt_resset_leave();
++  }
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -9764,8 +9806,11 @@ static NTSTATUS
+ _MTLResidencySet_removeAllocation(void *obj) {
+   struct unixcall_generic_obj_obj_noret *params = obj;
+   if (wmtr_enabled()) return STATUS_SUCCESS;   /* the remote host owns its own set */
+-  if (@available(iOS 18.0, macOS 15.0, *))
++  if (@available(iOS 18.0, macOS 15.0, *)) {
++    wmt_resset_enter();
+     [(id<MTLResidencySet>)params->handle removeAllocation:(id<MTLAllocation>)params->arg];
++    wmt_resset_leave();
++  }
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -9909,8 +9954,10 @@ _MadeiraMTLResidencySet_commit(void *obj) {
+     return STATUS_SUCCESS;
+   }
+   if (@available(iOS 18.0, macOS 15.0, *)) {
++    wmt_resset_enter();
+     [(id<MTLResidencySet>)params->handle commit];
+     [(id<MTLResidencySet>)params->handle requestResidency];
++    wmt_resset_leave();
+   }
+   return STATUS_SUCCESS;
+ }
+@@ -9923,8 +9970,11 @@ _MadeiraMTLCommandQueue_addResidencySet(void *obj) {
+     wmtr_call(RM_OP_QUEUE_ADD_RESIDENCY, &a, sizeof a, 0, 0, 0);
+     return STATUS_SUCCESS;
+   }
+-  if (@available(iOS 18.0, macOS 15.0, *))
++  if (@available(iOS 18.0, macOS 15.0, *)) {
++    wmt_resset_enter();
+     [(id<MTLCommandQueue>)params->handle addResidencySet:(id<MTLResidencySet>)params->arg];
++    wmt_resset_leave();
++  }
+   return STATUS_SUCCESS;
+ }
+ 

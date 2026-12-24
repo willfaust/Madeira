@@ -182,7 +182,8 @@ enum AutoTune {
         queue.async {
             // (auto-fix-log-rules) Get Help's reports start with "Game in this report: <name>" and some log rules look for it.
             let scan: AutoTuneCore.Scan? = {
-                var s = AutoTuneCore.scan(fileAt: url, from: offset, rules: rules)
+                // (auto-fix-fast-scan) 0: every pattern on every line, as before.
+                var s = AutoTuneCore.scan(fileAt: url, from: offset, rules: rules, fast: MadeiraConfig.flag("MADEIRA_AUTO_FIX_FAST_SCAN", fallback: true))
                 s?.feed("Game in this report: \(title)")
                 // Two rules pick by build from the report's "Build:" line; a run's own part of the log has none.
                 if MadeiraConfig.flag("MADEIRA_HELP_SIGNING_TIDY") { s?.feed("Build: \(BuildStamp.text)") }

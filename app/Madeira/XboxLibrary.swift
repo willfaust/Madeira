@@ -64,7 +64,7 @@ private struct XboxManifestPayload: Decodable {
 // BEGIN xbox-program-pick
 /// The installer names a game's program from MicrosoftGame.config, and when it can't read that it takes the
 /// first .exe it finds, which can be a helper (Hollow Knight: Silksong started UnityCrashHandler64.exe).
-/// A helper is swapped for the game's own program; any other pick is left alone.
+/// A helper, or a pick the config does not name, is swapped for the game's own program; any other pick is left alone.
 /// Off with `env.MADEIRA_XBOX_PROGRAM_PICK = 0`.
 enum XboxProgramPick {
     static func isHelper(_ path: String) -> Bool {
@@ -74,7 +74,7 @@ enum XboxProgramPick {
     }
 
     static func program(in folder: URL, picked: String) -> String {
-        guard SteamSignIn.flag("MADEIRA_XBOX_PROGRAM_PICK", default: true), isHelper(picked) else { return picked }
+        guard SteamSignIn.flag("MADEIRA_XBOX_PROGRAM_PICK", default: true) else { return picked }
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
         // A program the package keeps encrypted is on disk as "<name>.xodusenc".
         let exes = names.map { $0.hasSuffix(".xodusenc") ? String($0.dropLast(9)) : $0 }
@@ -83,13 +83,18 @@ enum XboxProgramPick {
         if let config = names.first(where: { $0.lowercased() == "microsoftgame.config" }),
            let data = try? Data(contentsOf: folder.appendingPathComponent(config)),
            let text = String(data: data, encoding: data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) ? .utf16 : .utf8) {
-            for name in executables(text) where !isHelper(name) {
+            let listed = executables(text)
+            // (xbox-program-config) A pick the config does not name was the first .exe of the folder: Hades II got
+            // F10.exe, its bug reporter. One the config names is right.
+            if !isHelper(picked), listed.contains(where: { $0.caseInsensitiveCompare(picked) == .orderedSame }) { return picked }
+            for name in listed where !isHelper(name) {
                 let plain = folder.appendingPathComponent(name).path
                 if FileManager.default.fileExists(atPath: plain) || FileManager.default.fileExists(atPath: plain + ".xodusenc") {
                     return name
                 }
             }
         }
+        guard isHelper(picked) else { return picked }
         // 2. A Unity game's program sits next to a folder with its name and "_Data".
         let folders = Set(names.map { $0.lowercased() })
         if let unity = exes.first(where: { folders.contains($0.lowercased().dropLast(4) + "_data") }) { return unity }
@@ -675,19 +680,35 @@ enum XboxProgramPick {
         downloads[nextId] = Download(state: .active, progress: XboxDownloadProgress(phase: .preparing, doneBytes: 0, totalBytes: 0, status: "Preparing…"))
         background.downloadStarted(appID: 0, name: game.title)
 
+        let calm = Self.downloadSafe
         let task = Task {
             let result = await Task.detached(priority: .utility) { () -> Result<XboxManifestPayload, Error> in
                 final class Box {
                     let id: String
                     let onDisk: Int64
-                    init(id: String, onDisk: Int64) { self.id = id; self.onDisk = onDisk }
+                    let calm: Bool
+                    private let lock = NSLock()
+                    private var shown = Date.distantPast
+                    init(id: String, onDisk: Int64, calm: Bool) { self.id = id; self.onDisk = onDisk; self.calm = calm }
+                    /// (xbox-progress-calm) Xodus reports after every piece from the network, thousands a second on a fast line,
+                    /// and each one was a job of its own for the main thread. Four a second, as in the other stores; the start
+                    /// (which checks the space) and the end always. Off with env.MADEIRA_XBOX_DOWNLOAD_SAFE = 0.
+                    func shows(_ done: UInt64, of total: UInt64) -> Bool {
+                        guard calm else { return true }
+                        lock.lock(); defer { lock.unlock() }
+                        let age = Date().timeIntervalSince(shown)
+                        guard done == 0 || done >= total || age >= 0.25 || age < 0 else { return false }
+                        shown = Date()
+                        return true
+                    }
                 }
-                let box = Unmanaged.passRetained(Box(id: nextId, onDisk: StorageScan.size(of: destURL)))
+                let box = Unmanaged.passRetained(Box(id: nextId, onDisk: StorageScan.size(of: destURL), calm: calm))
                 defer { box.release() }
 
                 let cb: MadeiraXodusProgressCallback = { ctx, done, total, statusPtr in
                     guard let ctx else { return }
                     let box = Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue()
+                    guard box.shows(done, of: total) else { return }
                     let id = box.id, onDisk = box.onDisk
                     let status = statusPtr.map { String(cString: $0) } ?? "Downloading…"
                     Task { @MainActor in
