@@ -21,7 +21,9 @@ providers, under AddressSanitizer and UBSan, and checks:
   * an identical enumerate within MADEIRA_NSI_CACHE_MS reuses the last rows
     and count (a short buffer still gets STATUS_BUFFER_OVERFLOW, count-only
     and row reads, other arguments and failed reads are kept apart or not
-    kept), a change shows after the window, and 0 turns the copy off;
+    kept), a five-table poll fits without thrashing, more than 32 distinct
+    requests evict cleanly, a change shows after the window, and 0 turns the
+    copy off;
   * [nsi-network] prints 16 lines at most, with module/table/status/count only;
   * unix calls 1 and 2 exist in both tables, in order, and the 32-bit thunks
     convert every embedded pointer (and nothing else) for the reads.
@@ -199,10 +201,12 @@ static const struct module_table ndis_tables[] =
 static const struct module_table ipv4_tables[] =
 {
     { 10, { 4, 0, 8, 0 }, fake_enumerate, NULL, NULL },
+    { 16, { 4, 0, 8, 0 }, fake_enumerate, NULL, NULL },
     { ~0u },
 };
 static const struct module_table ipv6_tables[] =
 {
+    { 10, { 20, 12, 0, 4 }, fake_enumerate, fake_get_all, fake_get },
     { 16, { 20, 12, 0, 4 }, fake_enumerate, fake_get_all, fake_get },
     { ~0u },
 };
@@ -409,7 +413,62 @@ int main( int argc, char **argv )
         usleep( 700 * 1000 );
         count = 4; st = enumerate( &ndis_id, 0, sizes, bufs, &count );
         fails += check( st == STATUS_SUCCESS && count == 4 && provider_calls == before + 6, "after the window the provider is read again" );
-        rows = 3; test_first_arg = 0;
+        rows = 3;
+
+        /* GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_GATEWAYS) polls five
+         * tables with a count-only + row-read pair each (10 distinct keys). */
+        {
+            struct { const NPI_MODULEID *m; UINT table; UINT s[4]; } poll[5] =
+            {
+                { &ndis_id,  0, {  8, 16, 32, 64 } },
+                { &ipv4_id, 10, {  4,  0,  8,  0 } },
+                { &ipv4_id, 16, {  4,  0,  8,  0 } },
+                { &ipv6_id, 10, { 20, 12,  0,  4 } },
+                { &ipv6_id, 16, { 20, 12,  0,  4 } },
+            };
+            int pass, t, ok = 1;
+            test_first_arg = 10; before = provider_calls;
+            for (pass = 0; pass < 20; pass++)
+            {
+                for (t = 0; t < 5; t++)
+                {
+                    count = 0; st = enumerate( poll[t].m, poll[t].table, zero, bufs, &count );
+                    ok = ok && st == STATUS_SUCCESS && count == 3;
+                    count = 4; st2 = enumerate( poll[t].m, poll[t].table, poll[t].s, bufs, &count );
+                    ok = ok && st2 == STATUS_SUCCESS && count == 3;
+                }
+            }
+            if (provider_calls != before + 10)
+                printf( "  five-table poll observed %d provider calls (expected 10)\n", provider_calls - before );
+            fails += check( ok && provider_calls == before + 10,
+                            "five-table polling (count + rows x 20 passes): 10 provider reads, 190 cache hits" );
+
+            /* 33 distinct keys overflow the 32-slot cache and evict cleanly */
+            before = provider_calls; ok = 1;
+            for (i = 0; i < 33; i++)
+            {
+                test_first_arg = 100 + (UINT)i;
+                count = 4; st = enumerate( &ndis_id, 0, sizes, bufs, &count );
+                ok = ok && st == STATUS_SUCCESS && count == 3;
+            }
+            fails += check( ok && provider_calls == before + 33,
+                            "33 distinct requests fill and evict cache slots cleanly" );
+            memset( a, 0, sizeof(a) ); memset( d, 0, sizeof(d) );
+            test_first_arg = 132; count = 4;
+            st = enumerate( &ndis_id, 0, sizes, bufs, &count );
+            fails += check( st == STATUS_SUCCESS && count == 3 && provider_calls == before + 33
+                            && a[8] == 0x11 && d[64] == 0x41,
+                            "most recent request stays cached with intact rows after eviction" );
+            for (i = 0; i < 33; i++)
+            {
+                test_first_arg = 100 + (UINT)i;
+                count = 4; st = enumerate( &ndis_id, 0, sizes, bufs, &count );
+                ok = ok && st == STATUS_SUCCESS && count == 3;
+            }
+            fails += check( ok && provider_calls > before + 33,
+                            "more than 32 distinct requests cannot all stay cached" );
+        }
+        test_first_arg = 0;
     }
 
     /* the log stops after 16 enumerates */
