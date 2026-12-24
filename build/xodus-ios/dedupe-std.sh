@@ -4,6 +4,10 @@
 # "duplicate symbol: rust_eh_personality" and "std::panicking::EMPTY_PANIC" with ld64.lld).
 # This gives libmadeira_xodus.a's copies of the shared names a private suffix. Each library then keeps
 # using its own copy, as before; only the names change. The madeira_xodus_* entry points are never renamed.
+# rust_eh_personality, the function Rust's unwind tables point to, is made weak instead of renamed, so the
+# link keeps one copy for both libraries (the same toolchain builds both). Apple's linker encodes at most
+# three such functions per binary, and the app already has C++'s, Objective-C's and Rust's; with a renamed
+# fourth it stops: "Too many personality routines for compact unwind to encode".
 # Uses the llvm-nm/llvm-objcopy that ship with the Rust toolchain (llvm-tools), so they read the
 # library's LLVM version.
 set -euo pipefail
@@ -16,10 +20,11 @@ TOOLS="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')
 MAP="$(mktemp)"; trap 'rm -f "$MAP"' EXIT
 comm -12 <("$TOOLS/llvm-nm" -g --defined-only -j "$OTHER" 2>/dev/null | sort -u) \
          <("$TOOLS/llvm-nm" -g --defined-only -j "$LIB" 2>/dev/null | sort -u) |
-    grep -v -e '^_madeira_' -e '^$' | awk '{print $1" "$1"$madeira_xodus"}' > "$MAP" || true
+    grep -v -e '^_madeira_' -e '^_rust_eh_personality$' -e '^$' | awk '{print $1" "$1"$madeira_xodus"}' > "$MAP" || true
 echo "dedupe-std: renaming $(wc -l < "$MAP") names in $(basename "$LIB")"
 [[ -s "$MAP" ]] && "$TOOLS/llvm-objcopy" --redefine-syms="$MAP" "$LIB"
+"$TOOLS/llvm-objcopy" --weaken-symbol=_rust_eh_personality "$LIB"
 left=$(comm -12 <("$TOOLS/llvm-nm" -g --defined-only -j "$OTHER" 2>/dev/null | sort -u) <("$TOOLS/llvm-nm" -g --defined-only -j "$LIB" 2>/dev/null | sort -u) | grep -c . || true)
-# Names left in both are in LLVM bitcode members (compiler_builtins), which objcopy cannot rename; the app link
+# Besides _rust_eh_personality, names left in both are in LLVM bitcode members (compiler_builtins), which objcopy cannot rename; the app link
 # loads one copy of each of those, so they do not clash (the link is the check).
-echo "dedupe-std: names left in both (bitcode members, not renamed): $left"
+echo "dedupe-std: names left in both (rust_eh_personality and bitcode members, not renamed): $left"
