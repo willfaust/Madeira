@@ -6,6 +6,11 @@ import UIKit
 import BackgroundTasks
 import UserNotifications
 
+/// (store-download-safe) What the stores' downloads keep, resume and refuse. Off: env.MADEIRA_STORE_DOWNLOAD_SAFE = 0.
+enum StoreDownloadSafe {
+    nonisolated static var on: Bool { SteamSignIn.flag("MADEIRA_STORE_DOWNLOAD_SAFE", default: true) }
+}
+
 // Steam downloads keep going when Madeira leaves the foreground
 // (docs/STEAM_LIBRARY.md, "Downloads in the background").
 //

@@ -174,6 +174,8 @@ enum AutoTune {
             let scan: AutoTuneCore.Scan? = {
                 var s = AutoTuneCore.scan(fileAt: url, from: offset, rules: rules)
                 s?.feed("Game in this report: \(title)")
+                // Two rules pick by build from the report's "Build:" line; a run's own part of the log has none.
+                if MadeiraConfig.flag("MADEIRA_HELP_SIGNING_TIDY") { s?.feed("Build: \(BuildStamp.text)") }
                 return s
             }()
             DispatchQueue.main.async {

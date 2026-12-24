@@ -1380,6 +1380,26 @@ int winios_desktop_point_from_window(double wx, double wy, int *px, int *py) {
     return 1;
 }
 
+/* [web-window] Main thread only. The reverse, for a view the app lays over a part of the desktop. A rectangle inside a
+ * fitted window (winios_desktop_fit) goes where that window is shown. */
+int winios_desktop_rect_to_window(double x, double y, double w, double h, double *wx, double *wy, double *ww, double *wh) {
+    if (!g_compositor_view || g_compositor_view.hidden || g_px_to_pt <= 0) return 0;
+    CGRect f = g_compositor_view.frame;
+    CGFloat kx = g_px_to_pt, ky = WINIOS_PX_TO_PT_Y;
+    CGPoint o = CGPointMake(f.origin.x + g_desk_origin.x, f.origin.y + g_desk_origin.y);
+    if (g_fit_key && g_fit_client_px.size.width > 0 &&
+        CGRectContainsPoint(g_fit_client_px, CGPointMake(x + w / 2, y + h / 2))) {
+        kx = ky = g_fit_view_pt.size.width / g_fit_client_px.size.width;
+        o = CGPointMake(f.origin.x + g_fit_view_pt.origin.x - g_fit_client_px.origin.x * kx,
+                        f.origin.y + g_fit_view_pt.origin.y - g_fit_client_px.origin.y * ky);
+    }
+    if (wx) *wx = o.x + x * kx;
+    if (wy) *wy = o.y + y * ky;
+    if (ww) *ww = w * kx;
+    if (wh) *wh = h * ky;
+    return 1;
+}
+
 /* GAME-MODE WINDOWS. A game's launcher or message box (Ghost of Tsushima's
  * Play / Options box, its "No installed graphics card" dialog) is a GDI
  * window; outside desktop mode nothing drew it, so the game sat waiting for a

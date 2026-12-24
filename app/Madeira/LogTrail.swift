@@ -427,6 +427,7 @@ enum LogTrail {
     private static func reportLastRun() {
         // [jit-lost-debugger] taken first: a mark from an older run must not name this one.
         let poolStall = StikJITHelper.takePoolStall()
+        let detachStall = StikJITHelper.takeDetachStall()
         guard let url = Session.markerURL, let text = try? String(contentsOf: url, encoding: .utf8) else { return }
         Session.clearMarker()
         var fields: [String: String] = [:]
@@ -449,6 +450,7 @@ enum LogTrail {
         if let steps = fields["steps"], !steps.isEmpty { words += "; steps: \(steps)" }
         if let error = fields["last-error"] { words += "; last error: \(error)" }
         if poolStall { words += "; it ended inside the JIT pool request, which no debugger answered [jit-lost-debugger]" }
+        if detachStall { words += "; it ended inside the detach step: the JIT app never let go of Madeira [jit-detach-stall]" }
         LogStore.shared.log(words, level: .error)
         // (get-help) Not after the background: iOS ending it there, or a swipe, is no game problem.
         if fields["background"] == nil, let game = fields["game"] {
@@ -485,6 +487,7 @@ enum LogTrail {
         else if let id = entry.gogProductID { store = "GOG \(id)" }
         else if let id = entry.itchGameID { store = "itch \(id)" }
         else if let id = entry.eaOfferID { store = "EA \(id)" }
+        else if let id = entry.amazonProductID { store = "Amazon \(id)" }
         write(.step, "[step] \(entry.title): play (\(store), \(entry.windowsPath))")
         AutoTune.play()   // (auto-tune) where this run starts in the log
         LogRuns.start(title: entry.title, store: store, windowsPath: entry.windowsPath, settings: RunLedger.settingsText(entry))

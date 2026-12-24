@@ -1141,6 +1141,9 @@ final class HardwareInput: ObservableObject {
         }
         nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.appActive = true
+            // A key let go while the app was away never sent its up: forget what was held then.
+            // One that is still down stays away from the program until it is pressed again.
+            if TouchPadRelease.on { self?.keys.reset() }
             if Self.lockRetryEnabled { PointerLock.appBecameActive() }
             self?.refreshFocus("app active")
         }
@@ -2206,6 +2209,16 @@ final class HardwareInput: ObservableObject {
 
     /// raw-abs-delta: the program has raw mouse input registered (MouseReader.raw / rawCapture).
     var readsRawMouse: Bool { cursorState.reader & (MouseReader.raw | MouseReader.rawCapture) != 0 }
+
+    /// trackpad-auto-look: the program hides its cursor, as mouse look does. The touch trackpad then sends the
+    /// finger's motion, not a position (Source games put the cursor back in the middle every frame and turn by
+    /// how far it is from there). Asked once per touch. Off by default (a game that draws its own pointer hides
+    /// Windows' too), on for Portal 2: env.MADEIRA_TRACKPAD_AUTO_LOOK = 1.
+    var programLooks: Bool {
+        guard Self.mouseRoutingEnabled, Self.directCursorEnabled, !Self.hiddenCursorAbsolute,
+              cursorState.reports != 0, cursorState.shown == 0 else { return false }
+        return MadeiraConfig.flag("MADEIRA_TRACKPAD_AUTO_LOOK", fallback: false)
+    }
 
     /// Includes compatibility clicks reported as direct touches. Real surface
     /// touches likewise must not warp a camera already driven by the raw mouse.

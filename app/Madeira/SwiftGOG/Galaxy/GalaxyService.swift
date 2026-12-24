@@ -162,7 +162,9 @@ actor GalaxyService {
         } catch is GalaxyProto.Malformed {
             replies = [f.reply(type: f.type + 1, status: .badRequest)]
         } catch {
-            log.warn("galaxy", "\(m.name): \(error)")
+            // Never the whole error: a URLError prints the address it failed on, and the token request's holds the token.
+            let reason = (error as? GalaxyError)?.description ?? (error as? URLError).map { "url \($0.code.rawValue)" } ?? String(describing: type(of: error))
+            log.warn("galaxy", "\(m.name): \(reason)")
             replies = [f.reply(type: f.type + 1, status: .unavailable)]
         }
         if let last = replies.last {
@@ -383,7 +385,7 @@ actor GalaxyService {
             let v = double(o["value"]) ?? 0
             let value: GalaxyMessages.StatValue
             switch o["type"] as? String {
-            case "int": value = .int(Int32(clamping: Int64(v)))
+            case "int": value = .int(GalaxyMessages.int32(v))
             case "avgrate": value = .avgRate(Float(v))
             default: value = .float(Float(v))
             }

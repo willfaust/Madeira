@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Madeira Converter Exception: see LICENSE-EXCEPTION.md
+// MadeiraLCHelper (end of file) is ported from BCD 0.1.1024 (thebcd69), GPL-3.0-only with section 7 terms;
+// portions copyright 2026 le0-VV (its lookup for LiveContainer 3.8.14).
 
 import Foundation
 
@@ -51,8 +53,8 @@ enum MadeiraBuiltInJIT {
         guard #available(iOS 26.0, *) else {
             return "Built-in JIT requires iOS 26 or later."
         }
-        if getenv("LC_HOME_PATH") != nil {
-            return "Built-in JIT is unavailable inside LiveContainer. Choose StikDebug instead."
+        if MadeiraLCHelper.inside, MadeiraLCHelper.state != .ready {
+            return MadeiraLCHelper.state.message
         }
         return nil
 #endif
@@ -181,6 +183,75 @@ private final class HelperRequest {
 
     private static func error(_ code: Int, _ message: String) -> NSError {
         NSError(domain: "MadeiraBuiltInJIT", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+}
+
+/// livecontainer-jit: LiveContainer 3.8.13 (nightly of Nov 8 2026) and newer can start a guest app's own
+/// extensions ("Helper Process Support", a switch in the app's settings there). This finds out once per
+/// run whether it does so for Madeira's JIT helper; a normal installation never gets past `inside`.
+/// Off switch: env.MADEIRA_LC_JIT = 0 in madeira.cfg (both JIT methods are refused there, as before).
+enum MadeiraLCHelper {
+    enum State: String {
+        case off, multitask, tooOld, switchOff, notPrepared, noHelper, ready
+
+        var message: String {
+            switch self {
+            case .ready:
+                return "Built-in JIT works here through LiveContainer's Helper Process Support."
+            case .off:
+                return "Built-in JIT is unavailable inside LiveContainer. Choose StikDebug instead."
+            case .multitask:
+                return "Built-in JIT can't start in a LiveContainer multitask window. Open Madeira full screen, or choose StikDebug."
+            case .tooOld:
+                return "Built-in JIT needs LiveContainer 3.8.13 or newer. Update LiveContainer and install Madeira in it again, or choose StikDebug."
+            case .switchOff:
+                return "In LiveContainer, open Madeira's settings, turn on Helper Process Support, then open Madeira again. Or choose StikDebug."
+            case .notPrepared:
+                return "Helper Process Support is on, but LiveContainer sets the helper up only when an app is installed. Install Madeira in LiveContainer again, or choose StikDebug."
+            case .noHelper:
+                return "LiveContainer did not provide Madeira's JIT helper. Check that LiveContainer was installed with its app extensions, or choose StikDebug."
+            }
+        }
+    }
+
+    static let inside = getenv("LC_HOME_PATH") != nil
+    static let enabled = MadeiraConfig.flag("MADEIRA_LC_JIT", fallback: true)
+    static let state: State = look()
+
+    /// Pure, for the host check. `switchOn` is nil when LiveContainer has no such setting.
+    static func decide(enabled: Bool, multitask: Bool, switchOn: Bool?, prepared: Bool, found: Bool) -> State {
+        guard enabled else { return .off }
+        if multitask { return .multitask }
+        guard let switchOn else { return .tooOld }
+        guard switchOn else { return .switchOff }
+        guard prepared else { return .notPrepared }
+        return found ? .ready : .noHelper
+    }
+
+    private static func look() -> State {
+        guard inside else { return .off }
+        let multitask = getenv("LP_HOME_PATH") != nil   // set only in LiveContainer's multitask process
+        let info = NSDictionary(contentsOfFile: (Bundle.main.bundlePath as NSString).appendingPathComponent("LCAppInfo.plist"))
+        let switchOn = info?["helperProcessesSupport"] as? Bool
+        let helper = Bundle.main.builtInPlugInsURL?.appendingPathComponent("MadeiraJITHelper.appex")
+        let prepared = helper.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("LCAppExtension.plist").path) } ?? false
+        // The lookup itself is made only when everything before it is in order.
+        let ask = decide(enabled: enabled, multitask: multitask, switchOn: switchOn, prepared: prepared, found: true) == .ready
+        var found: String?
+        if ask, let helper, let identifier = Bundle(url: helper)?.bundleIdentifier {
+            if NSClassFromString("NSExtension") == nil {
+                dlopen("/System/Library/Frameworks/ExtensionFoundation.framework/ExtensionFoundation", RTLD_NOW)
+            }
+            if let extensionClass = NSClassFromString("NSExtension"),
+               let object = try? unsafeBitCast(extensionClass as AnyObject, to: NSExtensionClassShim.self).extension(withIdentifier: identifier),
+               let cls = object_getClass(object) {
+                found = String(cString: class_getName(cls))
+            }
+        }
+        let state = decide(enabled: enabled, multitask: multitask, switchOn: switchOn, prepared: prepared, found: found != nil)
+        LogStore.shared.log("[lc-helper] multitask=\(multitask ? 1 : 0) switch=\(switchOn.map { $0 ? "on" : "off" } ?? "absent") "
+                            + "prepared=\(prepared ? 1 : 0) found=\(found ?? (ask ? "none" : "not asked")) -> \(state.rawValue)")
+        return state
     }
 }
 

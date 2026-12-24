@@ -74,7 +74,8 @@ struct MadeiraApp: App {
         _ = ResolutionChoices.screen
         // A sign-in an installer left goes into the Keychain before anything else runs
         // (SigningRefresh.swift), only while the refresh is switched on.
-        if SigningRefresh.enabled { SigningAccountStore.takeIn() }
+        // With the refresh off nothing would ever take it in: it is deleted, not left in a plain file.
+        if SigningRefresh.enabled { SigningAccountStore.takeIn() } else if MadeiraConfig.flag("MADEIRA_HELP_SIGNING_TIDY") { SigningAccountStore.discardHandoff() }
         // Use one profile before Wine or Steam Cloud reads the prefix.
         ProfileUnification.run()
         // Games and downloads keep going when Madeira leaves the screen (BackgroundRun.swift).
@@ -266,6 +267,10 @@ enum ExternalDisplay {
         if let phone = MetalBackedView.keyboardTarget?.window {
             phone.addSubview(host)
             winios_compositor_set_host(Unmanaged.passUnretained(phone).toOpaque(), 0)   // desktop/Dock sessions
+        } else if MadeiraConfig.flag("MADEIRA_APP_ODDS_236") {
+            // Gone while the library is up: no game view, so only forget the TV (else the next Dock
+            // session draws into its dead view).
+            winios_compositor_set_host(nil, 0)
         }
         MetalBackedView.refreshDisplayMode(reason: "external-gone")
         LogStore.shared.log("[display] external screen gone: game view back on the phone")

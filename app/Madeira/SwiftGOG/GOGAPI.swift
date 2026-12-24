@@ -127,7 +127,8 @@ struct GOGBuildManifest: Sendable {
     }
 }
 
-/// The Keychain item: service `madeira.gog.tokens`, this device only, while unlocked.
+/// The Keychain item: service `madeira.gog.tokens`, this device only, after the first unlock (a download
+/// renews the token while the phone is locked).
 enum GOGTokenStore {
     private static let service = "madeira.gog.tokens"
     private static let account = "session"
@@ -146,7 +147,7 @@ enum GOGTokenStore {
         delete()
         let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                    kSecAttrAccount as String: account, kSecValueData as String: data,
-                                   kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                                   kSecAttrAccessible as String: SteamSignIn.flag("MADEIRA_SIGN_IN_LOCKED", default: true) ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
                                    kSecAttrSynchronizable as String: false]
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }

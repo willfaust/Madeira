@@ -96,6 +96,13 @@ static void mbg_wait(void) {
     pthread_mutex_unlock(&mbg_lock);
 }
 
+/* KosmicKrisp commits to a Metal 4 queue, which has no command buffer to wrap: it calls this before each submit
+ * (build/mesa-ios/patches, looked up in the app and weak there). Not installed or active: returns at once. */
+__attribute__((used, visibility("default")))
+void madeira_metal_gate_wait(void) {
+    if (![NSThread isMainThread]) mbg_wait();
+}
+
 /* ---- (gpu-meter-vk) GPU busy time for every way a game draws ------------
  * winemetal's own meter (madeira_gpu_meter_*, winemetal_unix.c) counts DXMT and Madeira's Direct3D 12, whose command
  * buffers it commits. MoltenVK and KosmicKrisp never pass it, so their games read n/a. This second meter counts what

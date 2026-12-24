@@ -241,7 +241,8 @@ final class ExternalDrives: ObservableObject {
         LogStore.shared.log("[external] links done; listing Steam libraries")
         publishOpened()
         refreshSteam()
-        SteamOwnedLibrary.shared.externalStorageReconnected()
+        // This runs on the drive's own thread; the Steam models belong to the main thread.
+        Task { @MainActor in SteamOwnedLibrary.shared.externalStorageReconnected() }
         // external-launch-async: this ran after the first screen was built, so tell the Steam list to look again.
         if gated { Task { @MainActor in SteamGamesModel.shared.refresh() } }
     }
@@ -1059,6 +1060,9 @@ struct ExternalDrivesSection: View {
 
     struct Failure: LocalizedError { let errorDescription: String? }
 
+    /// (move-keep-settings) Off: env.MADEIRA_MOVE_KEEP_SETTINGS = 0.
+    nonisolated static var keepsSettings: Bool { MadeiraConfig.flag("MADEIRA_MOVE_KEEP_SETTINGS") }
+
     /// What a non-Steam entry's move takes along: the program's folder, or the
     /// folder above it when the program sits in a bin/Win64-style subfolder.
     static func gameFolder(_ relativePath: String) -> String {
@@ -1081,6 +1085,7 @@ struct ExternalDrivesSection: View {
         var entry = entry
         var items: [(from: URL, to: URL)] = []
         var newPath: String
+        var movedFolder: (from: String, to: String)?
         if let appID = entry.steamAppID {
             guard SteamOwnedLibrary.shared.downloads[appID] == nil else { throw Failure(errorDescription: "Wait for the download to finish or cancel it first.") }
             guard let target, let game = SteamGamesModel.shared.games.first(where: { $0.id == appID }) else {
@@ -1092,6 +1097,11 @@ struct ExternalDrivesSection: View {
             }
             guard game.library.caseInsensitiveCompare(target) != .orderedSame else { return entry }
             guard SteamInstallPaths.isManaged(library: target) else { throw ExternalStorageError.invalidRecord }
+            // Two Steam games can have the same folder: moving one would take the other's files away.
+            if let other = SteamGamesModel.shared.games.first(where: { $0.id != appID && $0.library.caseInsensitiveCompare(game.library) == .orderedSame
+                && $0.installDir.caseInsensitiveCompare(game.installDir) == .orderedSame }) {
+                throw Failure(errorDescription: "\(other.name) uses the same folder, so this game was not moved.")
+            }
             let fromGame = try ExternalDrives.nativeURL(game.library + "/common/" + game.installDir, write: true)
             let toGame = try ExternalDrives.nativeURL(target + "/common/" + game.installDir, write: true)
             items.append((fromGame, toGame))
@@ -1106,7 +1116,11 @@ struct ExternalDrivesSection: View {
             newPath = target + "/common/" + game.installDir
         } else {
             guard let root else { throw Failure(errorDescription: "Choose where to move the game.") }
-            let folder = Self.gameFolder(entry.relativePath)
+            var folder = Self.gameFolder(entry.relativePath)
+            // Unreal: <game>/<Project>/Binaries/Win64, with <game>/Engine beside <Project>. The whole game goes.
+            let above = (folder as NSString).deletingLastPathComponent
+            if Self.keepsSettings, entry.relativePath.lowercased().contains("/binaries/"), !above.isEmpty,
+               let engine = try? ExternalDrives.nativeURL(above + "/Engine"), FileManager.default.fileExists(atPath: engine.path) { folder = above }
             let name = (folder as NSString).lastPathComponent
             guard !folder.isEmpty, !["games", "external"].contains(folder.lowercased()), folder.split(separator: "/").count >= (folder.hasPrefix("External/") ? 3 : 1)
             else { throw Failure(errorDescription: "This game's folder cannot be moved.") }
@@ -1114,6 +1128,7 @@ struct ExternalDrivesSection: View {
             guard dest.caseInsensitiveCompare(folder) != .orderedSame else { return entry }
             items.append((try ExternalDrives.nativeURL(folder, write: true), try ExternalDrives.nativeURL(dest, write: true)))
             newPath = dest + entry.relativePath.dropFirst(folder.count)
+            movedFolder = (from: folder, to: dest)
         }
         if let name = ExternalDrives.driveName(library: newPath), !ExternalDrives.isConnected(name) {
             throw Failure(errorDescription: "\(name) is not connected.")
@@ -1124,6 +1139,7 @@ struct ExternalDrivesSection: View {
         stage = .copying; copiedBytes = 0; totalBytes = 0; bytesPerSecond = 0; speedSamples = []
         generation += 1
         let thisMove = generation
+        let oldPath = entry.relativePath
         MoveBackground.shared.started(entry.title)
         defer { moving = nil; MoveBackground.shared.ended() }
         LogStore.shared.log("[move] \(entry.title): \(entry.relativePath) -> \(newPath)")
@@ -1141,12 +1157,28 @@ struct ExternalDrivesSection: View {
         if Self.speedShown, totalBytes > 0, seconds > 0 {
             LogStore.shared.log("[move-speed] \(entry.title): \(totalBytes) bytes in \(Int(seconds)) s (copy, check and delete), average \(Int(Double(totalBytes) / seconds / 1_000_000)) MB/s")
         }
+        // The copy can take an hour: settings changed meanwhile are in the stored entry, not in this one.
+        if Self.keepsSettings, let stored = LibraryModel.shared.entries.first(where: { $0.id == entry.id }) { entry = stored }
+        let oldWindowsPath = entry.windowsPath
         entry.relativePath = newPath
+        LibraryPrefs.copyAll(from: oldWindowsPath, to: entry.windowsPath)      // before save: it writes a config for a new path
         LibraryModel.shared.save(entry)
         if let appID = entry.steamAppID, let target {
             SteamOwnedLibrary.shared.installMoved(appID, to: target)
             if newPath.hasPrefix("External/") { ExternalDrives.shared.refreshSteam() }
             SteamGamesModel.shared.refresh()
+        }
+        if Self.keepsSettings { LibraryModel.shared.movedPaths[entry.id] = (from: oldPath, to: newPath) }
+        if Self.keepsSettings, let movedFolder {
+            // Other programs of the same folder in the library (a launcher, a second .exe) went with it.
+            let from = movedFolder.from, to = movedFolder.to
+            for other in LibraryModel.shared.entries where other.id != entry.id && other.relativePath.hasPrefix(from + "/") {
+                var next = other
+                next.relativePath = to + String(other.relativePath.dropFirst(from.count))
+                LibraryPrefs.copyAll(from: other.windowsPath, to: next.windowsPath)
+                LibraryModel.shared.movedPaths[other.id] = (from: other.relativePath, to: next.relativePath)
+                LibraryModel.shared.save(next)
+            }
         }
         LogStore.shared.log("[move] done \(entry.title)")
         return entry
@@ -1169,10 +1201,15 @@ struct ExternalDrivesSection: View {
         try output.synchronize()
     }
 
-    nonisolated private static func copyVerifyDelete(_ items: [(from: URL, to: URL)], progress: @escaping (Double) -> Void,
+    nonisolated private static func copyVerifyDelete(_ wanted: [(from: URL, to: URL)], progress: @escaping (Double) -> Void,
                                                      onBytes: @escaping (Int64, Int64) -> Void = { _, _ in },
                                                      onStage: @escaping (Stage) -> Void = { _ in }) throws {
         let fm = FileManager.default
+        // The copy is made under another name and gets its own at the end, so a copy that was cut off
+        // (Madeira closed) is known for what it is: it is removed here, and the game can be moved again.
+        let finals = wanted.map { $0.to }
+        let items = !keepsSettings ? wanted : wanted.map { (from: $0.from, to: $0.to.deletingLastPathComponent().appendingPathComponent(".madeira-moving-" + $0.to.lastPathComponent)) }
+        for item in items where keepsSettings && fm.fileExists(atPath: item.to.path) { try fm.removeItem(at: item.to) }
         func files(_ url: URL) -> [(URL, Int64)] {
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return [] }
@@ -1218,8 +1255,8 @@ struct ExternalDrivesSection: View {
         if let failure { throw Failure(errorDescription: failure) }
         let total = sources.flatMap { $0 }.reduce(Int64(0)) { $0 + $1.1 }
         guard !sources.isEmpty, !(sources.first?.isEmpty ?? true) else { throw Failure(errorDescription: "The game's files were not found.") }
-        for item in items where fm.fileExists(atPath: item.to.path) {
-            throw Failure(errorDescription: "\(item.to.lastPathComponent) already exists there.")
+        for final in finals where fm.fileExists(atPath: final.path) {
+            throw Failure(errorDescription: "\(final.lastPathComponent) already exists there.")
         }
         if let parent = items.first?.to.deletingLastPathComponent() {
             try? fm.createDirectory(at: parent, withIntermediateDirectories: true)
@@ -1233,6 +1270,7 @@ struct ExternalDrivesSection: View {
             }
         }
         var done: Int64 = 0, lastReport = Date.distantPast
+        var named: [URL] = []
         do {
             for (index, item) in items.enumerated() {
                 let base = item.from.path
@@ -1309,8 +1347,9 @@ struct ExternalDrivesSection: View {
                     throw Failure(errorDescription: "The copy is incomplete (\(copied.count) of \(original.count) files).")
                 }
             }
+            for (item, final) in zip(items, finals) where keepsSettings && fm.fileExists(atPath: item.to.path) { try fm.moveItem(at: item.to, to: final); named.append(final) }
         } catch {
-            for item in items { try? fm.removeItem(at: item.to) }
+            for url in items.map({ $0.to }) + named { try? fm.removeItem(at: url) }
             throw error
         }
         progress(1)
@@ -1319,7 +1358,8 @@ struct ExternalDrivesSection: View {
         // The copy is already checked, so the move stands; a source that cannot be
         // removed (read-only or busy files) is logged rather than left unexplained,
         // because it keeps using the old drive's space.
-        for item in items {
+        // A Steam game's record goes before its folder: closed halfway, the library uses the whole copy, not the half original.
+        for item in items.reversed() {
             do { try fm.removeItem(at: item.from) }
             catch { LogStore.shared.log("[move] copied, but the original \(item.from.lastPathComponent) could not be removed: \(error.localizedDescription)") }
         }
@@ -1382,7 +1422,11 @@ struct GameMoveSection: View {
     private func start(_ value: String, steam: Bool) {
         error = nil
         Task {
-            do { entry = try await GameMover.shared.move(entry, toSteamLibrary: steam ? value : nil, toRoot: steam ? nil : value) }
+            do {
+                let moved = try await GameMover.shared.move(entry, toSteamLibrary: steam ? value : nil, toRoot: steam ? nil : value)
+                if !GameMover.keepsSettings { entry = moved }
+                entry.relativePath = moved.relativePath      // only the place: the page may hold settings changed during the copy
+            }
             catch { self.error = error.localizedDescription }
         }
     }

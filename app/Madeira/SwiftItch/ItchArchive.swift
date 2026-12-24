@@ -99,7 +99,7 @@ enum ItchArchive {
             guard u32(record, 0) == 0x06064b50 else { throw ItchArchiveError.damaged("zip64-end") }
             count = u64(record, 32); directorySize = u64(record, 40); directoryOffset = u64(record, 48)
         }
-        guard count <= 1_000_000, directorySize <= 512 << 20, directoryOffset + directorySize <= length else {
+        guard count <= 1_000_000, directorySize <= 512 << 20, directorySize <= length, directoryOffset <= length - directorySize else {
             throw ItchArchiveError.damaged("directory")
         }
         let directory = try read(handle, at: directoryOffset, count: Int(directorySize))
@@ -158,7 +158,7 @@ enum ItchArchive {
     static func unpack(_ archive: URL, to destination: URL, keepOld: Bool = false,
                        progress: (UInt64, UInt64) -> Void = { _, _ in }) throws -> UInt64 {
         let list = try entries(archive)
-        let total = list.reduce(UInt64(0)) { $0 + $1.size }
+        let total = list.reduce(UInt64(0)) { $0 &+ $1.size }   // from the archive's own list: may be any number
         let fm = FileManager.default
         let staging = destination.deletingLastPathComponent()
             .appendingPathComponent("." + destination.lastPathComponent + ".unpacking", isDirectory: true)

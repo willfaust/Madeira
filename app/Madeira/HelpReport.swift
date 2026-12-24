@@ -81,6 +81,59 @@ enum HelpReport {
     static let ruleWidth = 600
     static let maxRuleBytes = 8_000
 
+    /// (keep-lines) Lines that explain a freeze, an end by iOS, a wrong picture or dead controls. Every full log had
+    /// them and most reports did not: some are noise tags, the others match no key tag or are folded into one "(xN)"
+    /// line. The first `head` and the last `tail` lines of each kind are kept as written, in their own part. What does
+    /// not fit in `maxKeptBytes` is left out from the end of this list, and their bytes come out of the key lines'
+    /// budget, so the report does not grow. Off: env.MADEIRA_REPORT_KEEP_LINES = 0 in madeira.cfg.
+    static let keptKinds: [(tag: String, head: Int, tail: Int)] = [
+        // how it ended, and what it was like until then
+        ("[session-summary]", 0, 1), ("ios memory warning", 0, 2), ("[footprint] rev=ml358", 0, 3), ("[mem-bd] #", 0, 14),
+        ("[last-run]", 1, 0), ("[hang]", 1, 2), ("[hitch]", 0, 3), ("[child-end]", 0, 12), ("[metal-bg]", 0, 2), ("[cpu-clamp]", 0, 2),
+        // who ended the program, or where it crashed
+        ("[exit-callers]", 0, 4), ("[exit-args]", 0, 4), ("[last-files]", 0, 14), ("[wild-exec]", 0, 16), ("[fatal-probe]", 0, 16),
+        ("[unwind] term ml661", 0, 12), ("[term-stack] ml660", 0, 12), ("] ml1200", 0, 12), ("[guest-bytes]", 0, 6), ("[wintrust]", 0, 8),
+        // what the threads did, and what they waited for
+        ("[thread-sample] ml876 b", 0, 16), ("[srv-stuck]", 0, 16), ("[srv-queues]", 0, 4), ("[rip-profile] ml1111 running", 0, 4),
+        ("[vm-fault-", 0, 6), ("[fexlock]", 0, 4), ("[real-susp]", 1, 3), ("thread suspension:", 1, 0), ("[srv-suspend]", 0, 4),
+        ("[paused-ran]", 0, 8), ("[ctx-sp]", 0, 8), ("[apc-requeue]", 0, 3), ("[subfloor] ml1055", 0, 2), ("[srv-req]", 0, 2),
+        // the picture
+        ("[compat] library launch", 1, 0), ("dxmt config", 0, 2), ("[d3d9-modes]", 1, 2), ("using feature level", 1, 0), ("[gfx-start]", 4, 2),
+        ("d3d12createdevice(", 1, 0), ("queryinterface refused", 4, 0), ("sm5/dxbc", 2, 0), ("[black-probe]", 0, 4),
+        ("[gpu-caps]", 1, 0), ("[swap-init]", 1, 1), ("gpu fault encoders", 0, 4), ("[d3d9-caps] getadapteridentifier", 1, 0),
+        ("[d3d9-last]", 0, 8), ("[winios-gl]", 14, 6), ("[promote]", 1, 2), ("nextdrawable #", 0, 2), ("[present_gap]", 0, 3),
+        ("records bundles", 1, 0),
+        // controls, sound, movies, network, code memory
+        ("[input-sum]", 0, 6), ("[pad-owner]", 0, 6), ("[xinput] ml2114", 2, 0), ("[xinput] ml2180", 0, 2), ("[pad-auto]", 1, 1),
+        ("[hid-pad]", 1, 1), ("[menu-pad]", 0, 2), ("[ios_audio] ml1026", 0, 6), ("[ios_audio] ml1230", 0, 3), ("[ios_audio] ml1065", 0, 3),
+        ("[wg-parser]", 2, 4), ("[wg-avc]", 1, 4), ("[dns]", 0, 6), ("[sc-rph]", 2, 0), ("[thin]", 0, 3), ("[fex-stats]", 0, 1),
+        ("exec alloc degraded", 1, 1), ("tail cap", 1, 1), ("[console-busy]", 0, 2), ("[guest-log]", 6, 10),
+    ]
+    static let maxKeptBytes = 10_000
+    static let keptWidth = 320   // "left=" stands late in a [footprint] line
+
+    /// `keptKinds` by the "[name]" a line carries; the few kinds without one are looked for in the whole line.
+    private static let keptByName: [String: [Int]] = {
+        var out: [String: [Int]] = [:]
+        for (i, k) in keptKinds.enumerated() where k.tag.hasPrefix("[") {
+            guard let close = k.tag.firstIndex(of: "]") else { continue }
+            out[String(k.tag[...close]), default: []].append(i)
+        }
+        return out
+    }()
+    private static let keptAnywhere = keptKinds.indices.filter { !(keptKinds[$0].tag.hasPrefix("[") && keptKinds[$0].tag.contains("]")) }
+
+    /// Which entry of `keptKinds` a lower-cased line belongs to. Only the first four "[...]" of a line are looked at.
+    static func keptKind(_ lower: String) -> Int? {
+        var rest = Substring(lower)
+        for _ in 0..<4 {
+            guard let open = rest.firstIndex(of: "["), let close = rest[open...].firstIndex(of: "]") else { break }
+            if let found = keptByName[String(rest[open...close])]?.first(where: { lower.contains(keptKinds[$0].tag) }) { return found }
+            rest = rest[rest.index(after: close)...]
+        }
+        return keptAnywhere.first { lower.contains(keptKinds[$0].tag) }
+    }
+
     struct LogPart {
         var name = ""
         var key: [String] = []
@@ -90,6 +143,8 @@ enum HelpReport {
         var crashDropped = 0
         /// (report-rule-lines) lines with one of `ruleTags`, longer than a key line may be.
         var rules: [String] = []
+        /// (keep-lines) the first and last lines of each of `keptKinds`, in that order.
+        var kept: [String] = []
         var tailEndsAtExit = false
         var lines = 0
         var noise = 0
@@ -115,8 +170,11 @@ enum HelpReport {
         return numbers.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "#")
     }
 
-    static func clipped(_ line: String) -> String {
-        line.count > lineWidth ? String(line.prefix(lineWidth)) + " ..." : line
+    static func clipped(_ line: String) -> String { clipped(line, to: lineWidth) + (line.count > lineWidth ? " ..." : "") }
+
+    /// Cuts a long line. Personal details go out first: half an e-mail address or token at the cut is no longer recognised.
+    static func clipped(_ line: String, to width: Int) -> String {
+        line.count > width ? String(PrivacyScrub.line(line).prefix(width)) : line
     }
 
     /// One pass over the log: key lines, the tail and LogSummary's facts.
@@ -124,6 +182,11 @@ enum HelpReport {
         var part = LogPart(name: url.lastPathComponent)
         let keepCrash = MadeiraConfig.flag("MADEIRA_REPORT_CRASH_BLOCK")   // 0: Get Help and shared logs treat Wine's [crash-report] lines like any other line (no Crash report section), as before
         let keepRules = MadeiraConfig.flag("MADEIRA_REPORT_RULE_LINES")   // 0: Get Help reports have no "Lines the fix rules look for" part, as before
+        let keepLines = MadeiraConfig.flag("MADEIRA_REPORT_KEEP_LINES")   // 0: Get Help reports have no "Kept lines" part (how it ended, threads, picture, controls, sound), as before
+        var keptHead = [[String]](repeating: [], count: keptKinds.count)
+        var keptTail = [[String]](repeating: [], count: keptKinds.count)
+        var keptSeen = [Int](repeating: 0, count: keptKinds.count)
+        var sawHang = false
         var crashBytes = 0
         var ruleBytes = 0
         var ruleSeen: [String: Int] = [:]
@@ -143,7 +206,7 @@ enum HelpReport {
             let lower = line.lowercased()
             if keepCrash, lower.contains("[crash-report]") {
                 if part.crash.count < maxCrashLines, crashBytes < maxCrashBytes {
-                    let text = String(line.prefix(300))
+                    let text = clipped(line, to: 300)
                     part.crash.append(text)
                     crashBytes += text.utf8.count + 1
                 } else {
@@ -151,6 +214,21 @@ enum HelpReport {
                 }
                 part.keyFound += 1
                 return
+            }
+            if keepLines, let i = keptKind(lower) {
+                if lower.contains("[hang]") { sawHang = true }
+                // A sleeping thread says nothing in a running game, and everything in a hang.
+                let idle = !sawHang && lower.contains("[thread-sample]") && lower.contains(" cpu=0% ")
+                if !idle, !lower.contains("[winios-gl] perf hwnd") {
+                    let text = line.count > keptWidth ? String(line.prefix(keptWidth)) + " ..." : line
+                    keptSeen[i] += 1
+                    if keptHead[i].count < keptKinds[i].head {
+                        keptHead[i].append(text)
+                    } else if keptKinds[i].tail > 0 {
+                        keptTail[i].append(text)
+                        if keptTail[i].count > keptKinds[i].tail { keptTail[i].removeFirst() }
+                    }
+                }
             }
             if noiseTags.contains(where: { lower.contains($0) }) { part.noise += 1; return }
             if keepRules, ruleBytes < maxRuleBytes,
@@ -180,6 +258,19 @@ enum HelpReport {
             }
         }
 
+        let inRules = Set(part.rules)
+        var keptBytes = 0
+        for i in keptKinds.indices where keptSeen[i] > 0 {
+            var lines = keptHead[i]
+            let skipped = keptSeen[i] - keptHead[i].count - keptTail[i].count
+            if skipped > 0 { lines.append("... \(skipped) more \(keptKinds[i].tag) lines left out here ...") }
+            lines = (lines + keptTail[i]).filter { !inRules.contains($0) }
+            let size = lines.reduce(0) { $0 + $1.utf8.count + 1 }
+            guard keptBytes + size <= maxKeptBytes else { continue }
+            keptBytes += size
+            part.kept += lines
+        }
+
         var key = entries.map { $0.count > 1 ? "\($0.text) (x\($0.count))" : $0.text }
         if key.count > maxKeyLines {
             let skipped = key.count - maxKeyLines
@@ -190,7 +281,7 @@ enum HelpReport {
         // settings) and the end (how it failed).
         var bytes = key.reduce(0) { $0 + $1.utf8.count + 1 }
         var dropped = 0
-        while bytes > maxKeyBytes - ruleBytes, key.count > keptFromStart + 2 {
+        while bytes > maxKeyBytes - ruleBytes - keptBytes, key.count > keptFromStart + 2 {
             bytes -= key[keptFromStart + 1].utf8.count + 1
             key.remove(at: keptFromStart + 1)
             dropped += 1
@@ -269,6 +360,11 @@ enum HelpReport {
             if !log.rules.isEmpty {
                 out.append("## Lines the fix rules look for (kept longer than the key lines; some are in both)")
                 out += log.rules
+                out.append("")
+            }
+            if !log.kept.isEmpty {
+                out.append("## Kept lines (the first and last of each kind, as written: how it ended, threads, picture, controls, sound)")
+                out += log.kept
                 out.append("")
             }
             out.append(log.tailEndsAtExit ? "## Last lines before Wine exited" : "## Last lines of the log")

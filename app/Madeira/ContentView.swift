@@ -240,7 +240,8 @@ final class MetalBackedView: UIView {
     private func gameRect() -> CGRect {
         let r = GameSurfaceLayout.rect(guest: guestSize(), aspect: drawableAspect(),
                                        bounds: bounds, mode: effectiveDisplayMode())
-        return CGRect(x: r.minX, y: r.minY, width: max(r.width, 1), height: max(r.height, 1))
+        let base = CGRect(x: r.minX, y: r.minY, width: max(r.width, 1), height: max(r.height, 1))
+        return ExternalDisplay.active ? base : Magnifier.shared.state.rect(base: base)   // (magnifier) at 1x, the default, base itself
     }
 
     private static var drawableObservation: NSKeyValueObservation?
@@ -501,7 +502,7 @@ final class MetalBackedView: UIView {
             ?? MadeiraConfig.flag("MADEIRA_POINTER_PREMOVE")
     }
     private func premoveAt(_ x: Int32, _ y: Int32) -> ((MetalBackedView) -> Void)? {
-        guard Self.pointerPremoveOn() else { return nil }
+        guard Self.pointerPremoveOn(), !autoLook else { return nil }
         return { $0.postSurfacePointer(x, y, $0.F_MOVE | $0.F_ABS) }
     }
     private static func tapPremove() -> Double {
@@ -749,6 +750,7 @@ final class MetalBackedView: UIView {
     private var touchStartTime: TimeInterval = 0
     private var movedBeyondSlop = false
     private var dragActive = false
+    private var autoLook = false             // trackpad-auto-look: this touch turns a camera (HardwareInput.programLooks)
     private var dragTouch: UITouch?          // the finger that owns the drag
     private var touchGeneration = 0          // invalidates pending long-press timers
     private var twoFingerActive = false
@@ -801,7 +803,7 @@ final class MetalBackedView: UIView {
     private static var rawAbsDeltaLogged = 0
 
     private func postPointer(_ flags: UInt32, data: Int32 = 0) {
-        if flags & (F_LDOWN | F_RDOWN) != 0, Self.trackpadClickSync() {
+        if flags & (F_LDOWN | F_RDOWN) != 0, !autoLook, Self.trackpadClickSync() {
             if Self.trackpadClickSyncLogged < 5 {
                 Self.trackpadClickSyncLogged += 1
                 fputs("[trackpad-click-sync] press at cursor \(Int32(Self.cursor.x)),\(Int32(Self.cursor.y))\n", stderr)
@@ -897,7 +899,8 @@ final class MetalBackedView: UIView {
         return CGPoint(x: x / n, y: y / n)
     }
     private func activeTouches(_ event: UIEvent?) -> [UITouch] {
-        (event?.allTouches ?? []).filter { $0.phase != .ended && $0.phase != .cancelled }
+        // This view's own fingers: allTouches also holds those on the on-screen controls (another window).
+        (TouchPadRelease.on ? event?.touches(for: self) ?? [] : event?.allTouches ?? []).filter { $0.phase != .ended && $0.phase != .cancelled }
     }
 
     // Direct touches that began while TouchMouseGate was suppressing stay
@@ -957,12 +960,12 @@ final class MetalBackedView: UIView {
         let active = activeTouches(event)
         touchGeneration += 1
         if active.count >= 2 {
+            if TouchPadRelease.on, dragActive { return }   // the first finger's drag goes on; the lift paths know about the extra finger
             twoFingerActive = true
             twoFingerMoved = false
             twoFingerStartTime = now
             lastTwoFingerY = avgPoint(active).y
             scrollAccum = 0
-            // a drag started by the first finger stays active; harmless
             return
         }
         guard let t = touches.first else { return }
@@ -972,6 +975,7 @@ final class MetalBackedView: UIView {
         touchStartTime = now
         movedBeyondSlop = false
         relCarryX = 0; relCarryY = 0   // ml641: never carry motion across a lift
+        autoLook = !InputSettings.shared.relative && HardwareInput.shared.programLooks
         // long-press → drag: hold still for 0.5s, haptic confirms, then move
         // the window; release drops. (Replaced double-tap-hold — it raced
         // Windows' double-click detection: wine saw WM_LBUTTONDBLCLK.)
@@ -1052,7 +1056,7 @@ final class MetalBackedView: UIView {
          * slides left, so a target to the RIGHT of the crosshair is pulled onto it
          * by dragging RIGHT. That is the same sign as a mouse. Negate both terms
          * for content-drag (finger-follows-world) feel. */
-        if InputSettings.shared.relative {
+        if InputSettings.shared.relative || autoLook {
             let tuning = MouseTuning.current
             let sens = CGFloat(InputSettings.shared.sensRel * tuning.speed)
             relCarryX += dx * sens
@@ -1114,6 +1118,8 @@ final class MetalBackedView: UIView {
             postPointer(F_LUP)
             dragActive = false
             dragTouch = nil
+            // An extra finger still down does nothing until it lifts.
+            if TouchPadRelease.on, !activeTouches(event).isEmpty { twoFingerActive = true; twoFingerMoved = true }
             return
         }
         // stationary release before the 0.5s drag threshold = click.
@@ -2666,6 +2672,7 @@ struct ContentView: View {
             case .gogSignIn: GOGSignInView()
             case .epicSignIn: EpicSignInView()
             case .eaSignIn: EASignInView()
+            case .amazonSignIn: AmazonSignInView()
             case .xboxSignIn: XboxSignInView()
             case .dock: MadeiraDockView { startDock($0, compactPool: $1) }
             case .allSettings: AllSettingsView()
@@ -3014,6 +3021,7 @@ struct ContentView: View {
         let name = MadeiraDock.games(drive: MadeiraDock.drive).first { $0.id == appID }?.name ?? "This game"
         Task { @MainActor in
             let hold = await SteamOwnedLibrary.shared.settleCloud(appID, patience: patience)
+            guard !StartStopClean.on || library.current == nil else { library.cloudRetry = nil; return }   // another game started while it synced
             if let hold {
                 library.cloudNotice = cloudNotice(appID, name: name, hold: hold)
             } else {
@@ -3078,6 +3086,17 @@ struct ContentView: View {
     private func launchShortcut(_ exe: String) {
         let key = exe.lowercased()
         if let entry = library.entries.first(where: { $0.desktop != true && $0.windowsPath.lowercased() == key }) {
+            // The same check as Play on the game's page (LibraryDetail.start).
+            if StartStopClean.on, entry.steamAppID.map({ SteamOwnedLibrary.shared.downloads[$0] != nil }) == true
+                || entry.epicAppName.map({ EpicLibrary.shared.downloads[$0] != nil }) == true
+                || entry.gogProductID.map({ GOGLibrary.shared.downloads[$0] != nil }) == true
+                || entry.eaOfferID.map({ EALibrary.shared.downloads[$0] != nil }) == true
+                || entry.amazonProductID.map({ AmazonLibrary.shared.downloads[$0] != nil }) == true
+                || entry.itchGameID.map({ ItchLibrary.shared.downloads[$0] != nil }) == true {
+                LogStore.shared.log("[shortcut] \(exe) has an unfinished download: not started", level: .error)
+                library.error = L("This game's download has not finished. Resume it and wait for it to complete before playing.")
+                return
+            }
             launchLibraryEntry(entry); return
         }
         LogStore.shared.log("[shortcut] \(exe) is not in the library: not started", level: .error)
@@ -3149,6 +3168,7 @@ struct ContentView: View {
             entry.engineBy = "madeira"   // (engine-choice) not the player's pick
             library.save(entry)
             LogStore.shared.log("[linux-auto-windows] \(entry.title): set to Wine iOS: \(why.log); off: env.MADEIRA_LINUX_AUTO_WINDOWS = 0")
+            library.preparing = nil   // the starting screen would cover the question
             engineSwitched = EngineSwitch(entry: entry, message: why.player)
             return
         }
@@ -3163,6 +3183,7 @@ struct ContentView: View {
             }
             // (linux-default) first start without the runtime: offer the download instead of an error.
             if entry.defaultsToWineLinux || LibraryEntry.engineChoiceOn, !ObeliskLinuxSession.complete(ObeliskLinuxSession.runtimeState) {
+                library.preparing = nil   // the starting screen would cover the question
                 linuxRuntimeNeeded = entry; return
             }
             guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { startWineLinuxEntry(entry) }) else { return }
@@ -3292,7 +3313,13 @@ struct ContentView: View {
         // The same precondition runWineFullSequence checks: the JIT pool is
         // taken at launch, through the debugger. Without it, Play enables JIT and
         // continues from here once it is on.
-        guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { startLibraryEntry(entry) }) else { return }
+        // The Madeira JIT shortcut turns Cellular Data off until the game's JIT memory is set up, so a store's
+        // sign-in has to come before it (startLibraryEntry asks for JIT after it).
+        let signInFirst = StartStopClean.on && JITNetworkShortcut.shared.enabled && JITNetworkShortcut.shared.cellularOnly
+            && (entry.epicAppName != nil || entry.eaOfferID != nil || entry.xboxProductID != nil)
+        if !signInFirst {
+            guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { startLibraryEntry(entry) }) else { return }
+        }
         startLibraryEntry(entry)
     }
 
@@ -3300,8 +3327,8 @@ struct ContentView: View {
     /// guest, its own Linux prefix is used, and it starts with its anti-cheat
     /// (LibraryEntry.wineLinuxEpicProgram). Only Epic games for now.
     private func startWineLinuxEntry(_ entry: LibraryEntry) {
-        // (engine-choice) GOG and itch.io games start like a game added by hand: no store sign-in is needed.
-        if entry.isAddedByHand || entry.gogProductID != nil || entry.itchGameID != nil { startWineLinuxCustomEntry(entry); return }
+        // (engine-choice) GOG, itch.io and Amazon games start like a game added by hand: no store sign-in is needed.
+        if entry.isAddedByHand || entry.gogProductID != nil || entry.itchGameID != nil || entry.amazonProductID != nil { startWineLinuxCustomEntry(entry); return }
         if entry.eaOfferID != nil { startWineLinuxEAEntry(entry); return }
         if ObeliskLinuxSteam.handles(entry.steamAppID) { startWineLinuxSteamEntry(entry); return }   // (linux-steam-start)
         guard let app = entry.epicAppName, let record = EpicLibrary.shared.installed[app] else {
@@ -3425,8 +3452,17 @@ struct ContentView: View {
     /// licence, the EA app's environment and Madeira's stand-in for the EA app's local
     /// service (EALibrary.prepareLaunch); every other launch starts without that environment.
     private func startLibraryEntry(_ entry: LibraryEntry, epicReady: Bool = false, eaReady: Bool = false, xboxReady: Bool = false) {
+        // A store's sign-in or licence takes a while, and another Play may have started a game meanwhile.
+        guard !StartStopClean.on || library.current == nil && wine_process_is_running() == 0 && wineserver_is_running() == 0 else {
+            LogStore.shared.log("[launch-preflight] \(entry.title) not started: a game already started while it was getting ready")
+            return
+        }
         guard !EpicCloud.shared.isBusy else {
             library.error = "Wait for Epic Cloud save sync to finish before starting a game."
+            return
+        }
+        guard !GOGCloud.shared.isBusy else {
+            library.error = "Wait for GOG cloud save sync to finish before starting a game."
             return
         }
         // [fixed-base-check] Before any store sign-in is asked for this start.
@@ -3473,6 +3509,9 @@ struct ContentView: View {
             }
             return
         }
+        guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: {
+            startLibraryEntry(entry, epicReady: true, eaReady: true, xboxReady: true)
+        }) else { return }
         // ml2021: Big Picture's batch exists only once written; the preflight checks the file.
         if entry.bigPicture == true, !LibraryEntry.writeBigPictureBatch() {
             library.error = "Big Picture needs Madeira Dock's Steam components (Settings › Steam) to start from."
@@ -3600,6 +3639,7 @@ struct ContentView: View {
         ItchLibrary.shared.sessionChanged(active: true)
         EpicLibrary.shared.sessionChanged(active: true)
         EALibrary.shared.sessionChanged(active: true)
+        AmazonLibrary.shared.sessionChanged(active: true)
         /* ml1095: one config file. Written once from any legacy madeira-*.txt. */
         MadeiraConfig.migrateLegacy { self.logStore.log($0) }
         MadeiraConfig.deleteLegacyFiles { self.logStore.log($0) }   /* ml1096: the old files go once the cfg exists */
@@ -3622,6 +3662,12 @@ struct ContentView: View {
         }
 
         logStore.log("Running full Wine sequence...")
+        // Stop on the starting screen ends the library's session at once; this start must not go on to Wine then.
+        let sessionID = LibraryModel.shared.current
+        func stopped() -> Bool {
+            guard StartStopClean.on, sessionID != nil else { return false }
+            return DispatchQueue.main.sync { LibraryModel.shared.current != sessionID }
+        }
         DeviceDiagnostics.logLaunch()
         MadeiraExtensionProbe.runIfRequested()   /* ml1310: env.MADEIRA_EXT_PROBE = 1 only */
 
@@ -4253,7 +4299,12 @@ struct ContentView: View {
                 logStore.uiPaused = false
                 // A library session that never started returns to the library.
                 let offerJIT = reason == StikJITHelper.noDebuggerMessage || reason == StikJITHelper.lostDebuggerMessage
-                DispatchQueue.main.async { LibraryModel.shared.launchFailed(reason, offerJIT: offerJIT) }
+                    || reason == StikJITHelper.earlyPoolMessage
+                DispatchQueue.main.async {
+                    LibraryModel.shared.launchFailed(reason, offerJIT: offerJIT)
+                    // No game: put back the Cellular Data and VPN that the Madeira JIT shortcut changed.
+                    JITNetworkShortcut.shared.restoreIfNeeded {}
+                }
                 return
             }
 
@@ -4303,6 +4354,17 @@ struct ContentView: View {
             // moment, which is safe only before Wine starts drawing.
             JITNetworkShortcut.restoreBlocking()
 
+            func giveUp() {
+                logStore.log("[launch] stopped on the starting screen: Wine is not started")
+                DispatchQueue.main.async {
+                    ws_log_quiet = 0
+                    logStore.uiPaused = false
+                    heartbeat.invalidate()
+                    if dockLaunch.dock { MadeiraDock.cleanup(); SteamOwnedLibrary.shared.dockEnded() }
+                }
+            }
+            if stopped() { giveUp(); return }
+
             // Step 2: Start wineserver
             self.startWineserver()
             winios_phase("wineserver-up")
@@ -4321,6 +4383,7 @@ struct ContentView: View {
             } else {
                 Thread.sleep(forTimeInterval: 2.0)
             }
+            if stopped() { wineserver_stop(); giveUp(); return }
             winios_phase("wine-start")
             self.startWineProcess()
 
@@ -4410,6 +4473,9 @@ struct ContentView: View {
         }
     }
 
+    /// A Dock start is between its first check and its session (startDock's Task).
+    @State private var dockStarting = false
+
     /// Madeira Dock: hand the stored sign-in to the host once, point it at the game and
     /// start the normal session with explorer's virtual desktop running dockhost.exe.
     /// Nothing is handed over unless JIT is ready and no session runs.
@@ -4464,7 +4530,14 @@ struct ContentView: View {
         // (library, playtime, downloads) logs off and its socket closes before the sign-in
         // is handed to Valve's client, and it stays off until the Dock session has ended
         // (SteamOwnedLibrary.prepareDock / dockEnded, SteamConnectionGate).
+        // A second Start meanwhile would fail below and delete the first one's sign-in transfer.
+        guard !dockStarting else {
+            logStore.log("[madeira-dock] app \(game.id): a start is already getting ready; this one is ignored")
+            return
+        }
+        dockStarting = true
         Task { @MainActor in
+            defer { dockStarting = false }
             // Resolve the original config.launch key before closing the native connection.
             // A filtered launch array can start at 1 (or have gaps); its offset is not the key.
             // Without a choice (no configuration to be had, or no entry whose .exe is on disk:
@@ -5462,7 +5535,7 @@ final class TouchControlsModel: ObservableObject {
     }
 
     private func save() {
-        guard !loading, !Self.holdsGameLayout else { return }
+        guard !loading, !Self.holdsGameLayout, !(TouchPadRelease.on && offlineEdit) else { return }
         guard let d = try? JSONEncoder().encode(Saved(controls: controls, visible: visible, layout: layoutID, haptics: hapticsEnabled))
         else { return }
         try? d.write(to: Self.url, options: .atomic)
@@ -5506,6 +5579,9 @@ final class TouchControlsModel: ObservableObject {
             let cx = CGFloat(c.nx) * bounds.width
             let cy = CGFloat(c.ny) * bounds.height
             if hypot(p.x - cx, p.y - cy) <= r { return true }
+            // LB, RB, LT, RT, Start and Select are drawn wider than the circle: their ends count too.
+            let s = Self.size(c)
+            if TouchPadRelease.on, s.width > s.height, abs(p.x - cx) <= s.width / 2, abs(p.y - cy) <= s.height / 2 { return true }
         }
         return GestureZonesModel.shared.contains(p, in: bounds)
     }
@@ -5650,6 +5726,9 @@ struct TouchControlsOverlay: View {
                             GestureZonesLayer(screen: geo.size, editing: m.editing)
                         }
                         controls(geo.size, session: session)
+                        if GestureZonesModel.enabled && TouchRingModel.enabled && !m.editing {
+                            TouchRingLayer(screen: geo.size, opacity: session ? library.opacity : 1)
+                        }
                     }
                     if session && !m.editing { LibraryHUD() } else { topBar(top: geo.safeAreaInsets.top) }
                     if m.editing, let i = m.index(of: m.selected) {
@@ -6267,6 +6346,7 @@ struct TouchControlButton: View {
             if control.action.isPad { padVector = .zero; isDown = false }
             GyroTouchGate.shared.set(control.id, false)
             cancelLong()                 // (touch-long-press) nor one being timed or held
+            releaseInterrupted()
             releaseLatch()
             stopRapid(immediate: true)   // (touch-rapid) nor a repeating one
             releaseHeldNow()             // never leave a key down behind a removed control
@@ -6274,10 +6354,10 @@ struct TouchControlButton: View {
         }
         // The app leaving the foreground or the screen changing must not leave a latched key down.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            cancelLong(); releaseLatch(); stopRapid(immediate: true)
+            cancelLong(); releaseInterrupted(); releaseLatch(); stopRapid(immediate: true)
         }
         .onChange(of: screen) { _, _ in cancelLong(); releaseLatch(); stopRapid(immediate: true) }
-        .onChange(of: m.editing) { _, _ in cancelLong(); releaseLatch(); stopRapid(immediate: true); if control.action.isPad { padVector = .zero; isDown = false } }
+        .onChange(of: m.editing) { _, _ in cancelLong(); releaseInterrupted(); releaseLatch(); stopRapid(immediate: true); if control.action.isPad { padVector = .zero; isDown = false } }
         .onChange(of: screen) { _, _ in if control.action.isPad { padVector = .zero; isDown = false } }
         .onChange(of: control.action) { old, new in
             cancelLong(old)
@@ -6304,6 +6384,8 @@ struct TouchControlButton: View {
                         let b = dragBase ?? .zero
                         m.controls[i].nx = min(max(b.x + Double(v.translation.width  / screen.width),  0.03), 0.97)
                         m.controls[i].ny = min(max(b.y + Double(v.translation.height / screen.height), 0.03), 0.97)
+                    } else if TouchPadRelease.on, UIApplication.shared.applicationState != .active {
+                        // The app is being left: a drag step now would press again with no lift to follow.
                     } else if let q = control.action.stickKeys {
                         isDown = true
                         applyStick(snap(v.translation), q)
@@ -6483,6 +6565,24 @@ struct TouchControlButton: View {
         holdToken &+= 1
         send(action, down: false)
         if let e = extraAction { send(e, down: false) }
+    }
+
+    /// Lets go of a press whose lift never comes: SwiftUI does not call onEnded for a gesture it
+    /// cancels (the menu removed the control, or the app is being left).
+    private func releaseInterrupted() {
+        guard TouchPadRelease.on, isDown, !control.action.isPad else { return }
+        isDown = false
+        dragLast = nil
+        scrollToken &+= 1
+        if control.gyroHold == true { GyroTouchGate.shared.set(control.id, false) }
+        if let q = control.action.stickKeys { applyStick(-1, q); return }
+        switch control.action {
+        case .key, .mouseLeft, .mouseRight, .mouseMiddle:
+            // Latched and repeating buttons have their own release.
+            if !(canLatch && control.latch == true), rapidRate == nil { sendAll(down: false) }
+        default:
+            break
+        }
     }
 
     /// Lets go of a latched button (removed control, edit mode, layout change).
@@ -7079,7 +7179,8 @@ struct MappingPanel: View {
         func store(_ change: (inout LibraryEntry) -> Void) {
             guard var e = library.activeEntry else { return }
             change(&e)
-            library.save(e)
+            // A Dock start from Settings is no library entry: saving it would add one.
+            if !GamePageCurrent.on || library.entries.contains(where: { $0.id == e.id }) { library.save(e) }
             library.activeEntry = e
         }
         func speedRow(_ title: String, _ draft: Binding<Double>, _ commit: @escaping (Double?) -> Void) -> some View {

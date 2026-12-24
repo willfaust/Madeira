@@ -50,6 +50,14 @@ enum SwipeDirections: String, Codable, CaseIterable {
     var title: String { switch self { case .four: "All"; case .horizontal: "Left/Right"; case .vertical: "Up/Down" } }
 }
 
+/// (radial-menu) One slot of a radial menu: a press, and a key held while it is pressed (Alt+Tab).
+struct RingSlot: Codable, Equatable {
+    var action: ControlAction = .none
+    var with: ControlAction?
+    /// What a new radial menu holds, clockwise from the top: Esc, Tab, Enter, Space, I, M, F5, F9.
+    static let defaults = [0x1B, 0x09, 0x0D, 0x20, 0x49, 0x4D, 0x74, 0x78].map { RingSlot(action: .key($0)) }
+}
+
 struct GestureZone: Codable, Identifiable, Equatable {
     static let directionNames = ["up", "down", "left", "right"]
 
@@ -97,11 +105,28 @@ struct GestureZone: Codable, Identifiable, Equatable {
     var countTo: Int?
     /// (swipe-count) Past the last number go back to 1 (and below 1 to the last). nil = stop at the ends.
     var countWrap: Bool?
+    /// (radial-menu) Up to eight slots, clockwise from the top: the zone is a radial menu's button (TouchRing.swift) and `kind` does not
+    /// count. Kept beside kind = swipe with nothing to press, so an older Madeira still reads the layout. nil = not a radial menu.
+    var ring: [RingSlot]?
+
+    /// Turns the zone into a radial menu's button in the same place, or back into a zone of `kind`.
+    mutating func setRing(_ on: Bool, kind new: GestureZoneKind = .swipe, screen: CGSize) {
+        guard on != (ring != nil), screen.width > 0, screen.height > 0 else { kind = on ? .swipe : new; return }
+        let cx = x + w / 2, cy = y + h / 2, plain = GestureZone()
+        ring = on ? RingSlot.defaults : nil
+        kind = on ? .swipe : new
+        swipe = on ? [:] : plain.swipe
+        tap = .none; countTo = nil
+        w = on ? min(1, 72 / Double(screen.width)) : plain.w
+        h = on ? min(1, 72 / Double(screen.height)) : plain.h
+        x = min(max(cx - w / 2, 0), 1 - w); y = min(max(cy - h / 2, 0), 1 - h)
+    }
 
     func rect(in size: CGSize) -> CGRect {
         CGRect(x: x * size.width, y: y * size.height, width: w * size.width, height: h * size.height)
     }
     var feedsPad: Bool {
+        if let ring { return ring.contains { $0.action.isPad } }
         switch kind {
         case .stick: return (mouseStick != true && stick.isPad) || (GestureZoneView.thresholdEnabled && (thresholdAction?.isPad ?? false))
         case .swipe: return tap.isPad || swipe.values.contains { $0.isPad }
@@ -891,6 +916,18 @@ extension ControlPresetsModel {
         return newID
     }
 
+    /// A game's own controls kept as the next "Custom Layout N", without touching the on-screen controls.
+    func keepQuietly(controls: [TouchControl], zones: [GestureZone]) -> Bool {
+        guard !readOnly else { return false }
+        var s = store
+        guard case .created = s.save(name: s.nextCustomName(), controls: controls, zones: zones) else { return false }
+        let before = store
+        store = s
+        guard persist() else { store = before; return false }
+        log("kept a game's own controls (manager)")
+        return true
+    }
+
     /// An empty custom layout, without touching the on-screen controls.
     func createQuietly() -> String? {
         guard !readOnly else { return nil }
@@ -917,8 +954,9 @@ enum OfflineLayoutEdit {
               library.current == nil, library.preparing == nil else { return }
         let m = TouchControlsModel.shared
         saved = (m.controls, GestureZonesModel.shared.zones, m.layoutID, m.visible)
-        presets.load(id, screen: ControlPresetsModel.currentScreen(), reason: "offline-edit")
+        // First: while it is on, the shared layout's files are not written (the edit goes to the layout).
         m.offlineEdit = true
+        presets.load(id, screen: ControlPresetsModel.currentScreen(), reason: "offline-edit")
         m.visible = true
         TouchControlsHost.attach()
         m.editing = true
@@ -930,13 +968,13 @@ enum OfflineLayoutEdit {
         guard let s = saved else { return }
         saved = nil
         let m = TouchControlsModel.shared
+        m.offlineEdit = false
         m.selected = nil
         m.controls = s.controls
         GestureZonesModel.shared.selected = nil
         GestureZonesModel.shared.zones = s.zones
         m.layoutID = s.layout
         m.visible = s.visible
-        m.offlineEdit = false
         fputs("[controls-layout] offline edit done\n", stderr)
     }
 }
@@ -947,12 +985,23 @@ struct GameTouchLayoutRow: View {
     let save: () -> Void
     @ObservedObject private var presets = ControlPresetsModel.shared
     @State private var manage = false
+    /// The layout picked while the game has controls that no layout holds: ask first, as in the game.
+    @State private var pending: ControlPreset?
+
+    /// This game's controls are only in its entry: picking a layout would lose them.
+    private var hasOwn: Bool {
+        presets.store.resolvedID(entry.controlLayout) == nil
+            && TouchPadRelease.on && (entry.controls?.isEmpty == false || entry.zones?.isEmpty == false)
+    }
+    private func request(_ p: ControlPreset) {
+        if hasOwn { pending = p } else { use(p) }
+    }
 
     var body: some View {
         Group {
             Menu {
                 ForEach(presets.available) { p in
-                    Button { use(p) } label: {
+                    Button { request(p) } label: {
                         if entry.controlLayout == p.id { Label(p.name, systemImage: "checkmark") } else { Text(p.name) }
                     }
                 }
@@ -962,9 +1011,26 @@ struct GameTouchLayoutRow: View {
                 }
             }
             Button("Manage layouts", systemImage: "square.stack.3d.up") { manage = true }
+                .alert("Keep the current controls?", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                       presenting: pending) { p in
+                    if !presets.readOnly {
+                        Button("Keep as \u{201C}\(presets.store.nextCustomName())\u{201D}") {
+                            if presets.keepQuietly(controls: entry.controls ?? [], zones: entry.zones ?? []) { use(p) }
+                        }
+                    }
+                    Button("Replace", role: .destructive) { use(p) }
+                    Button("Cancel", role: .cancel) {}
+                } message: { _ in
+                    Text("The controls on screen are not saved in a layout.")
+                }
         }
         .sheet(isPresented: $manage) {
-            TouchLayoutsManager(currentForGame: entry.controlLayout) { p in use(p) }
+            TouchLayoutsManager(currentForGame: entry.controlLayout) { p in
+                guard hasOwn else { use(p); return }
+                // The question shows once the sheet is gone.
+                manage = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { pending = p }
+            }
         }
     }
 

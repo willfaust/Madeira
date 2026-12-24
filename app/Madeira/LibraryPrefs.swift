@@ -66,6 +66,7 @@ enum LibraryPrefs {
         if olderNvidia(windowsPath) { out["olderNvidia"] = true }
         if japanese(windowsPath) { out["japanese"] = true }
         if let suspend = realSuspend(windowsPath) { out["realSuspend"] = suspend }
+        if MadeiraConfig.flag("MADEIRA_SETUP_SHARE_WHOLE"), let card = gpuCard(windowsPath) { out["gpuCard"] = card }
         return out
     }
 
@@ -77,6 +78,62 @@ enum LibraryPrefs {
         setOlderNvidia(switches["olderNvidia"] as? Bool ?? false, for: windowsPath)
         setJapanese(switches["japanese"] as? Bool ?? false, for: windowsPath)
         setRealSuspend(switches["realSuspend"] as? Bool, for: windowsPath)
+        if MadeiraConfig.flag("MADEIRA_SETUP_SHARE_WHOLE") { setGPUCard(switches["gpuCard"] as? String, for: windowsPath) }
+    }
+
+    /// A moved game has another Windows path: what is kept by the path is copied to the new one.
+    static func copyAll(from old: String, to new: String) {
+        guard GameMover.keepsSettings, old.lowercased() != new.lowercased() else { return }
+        let defaults = UserDefaults.standard
+        for key in [avxKey, vcrtKey, nvidiaKey, olderNvidiaKey, realSuspendKey, gpuCardKey, japaneseKey] {
+            var all = defaults.dictionary(forKey: key) ?? [:]
+            all[new] = all[old]
+            defaults.set(all, forKey: key)
+        }
+        // Kept by the path in lower case: what Madeira wrote or merged into the config, and the added .ini files.
+        for key in ["madeira.recommended.applied", "madeira.recommended.merged", "madeira.recommended.mergeDeclined", GameIniFiles.listKey] {
+            var all = defaults.dictionary(forKey: key) ?? [:]
+            all[new.lowercased()] = all[old.lowercased()]
+            defaults.set(all, forKey: key)
+        }
+        defaults.set(defaults.bool(forKey: "autoFixSelf.off." + old.lowercased()), forKey: "autoFixSelf.off." + new.lowercased())
+        // The game's own config, Get Help's record and auto-fix's state (<hash>.cfg, .get-help.json, .auto-tune.json).
+        guard let from = GameProfile(windowsPath: old).url?.deletingPathExtension(),
+              let to = GameProfile(windowsPath: new).url?.deletingPathExtension() else { return }
+        for ext in ["cfg", "get-help.json", "auto-tune.json"] {
+            let target = to.appendingPathExtension(ext)
+            try? FileManager.default.removeItem(at: target)
+            try? FileManager.default.copyItem(at: from.appendingPathExtension(ext), to: target)
+        }
+    }
+
+    /// An update, or another program picked for the game, gives it another Windows path: what is kept by the
+    /// path goes along, unless the new path has settings of its own already.
+    static func follow(from old: String, to new: String) {
+        guard GameMover.keepsSettings, old != new, let from = GameProfile(windowsPath: old).url?.deletingPathExtension(),
+              let to = GameProfile(windowsPath: new).url?.deletingPathExtension() else { return }
+        let defaults = UserDefaults.standard, fm = FileManager.default
+        let a = old.lowercased(), b = new.lowercased()
+        if a != b {   // kept by the path in lower case
+            guard !fm.fileExists(atPath: to.appendingPathExtension("cfg").path),
+                  defaults.dictionary(forKey: "madeira.recommended.applied")?[b] == nil else { return }
+            for ext in ["cfg", "get-help.json", "auto-tune.json"] where !fm.fileExists(atPath: to.appendingPathExtension(ext).path) {
+                try? fm.copyItem(at: from.appendingPathExtension(ext), to: to.appendingPathExtension(ext))
+            }
+            for key in ["madeira.recommended.applied", "madeira.recommended.merged", "madeira.recommended.mergeDeclined", GameIniFiles.listKey] {
+                var all = defaults.dictionary(forKey: key) ?? [:]
+                guard let value = all[a] else { continue }
+                all[b] = value
+                defaults.set(all, forKey: key)
+            }
+            if defaults.bool(forKey: "autoFixSelf.off." + a) { defaults.set(true, forKey: "autoFixSelf.off." + b) }
+        }
+        for key in [avxKey, vcrtKey, nvidiaKey, olderNvidiaKey, realSuspendKey, gpuCardKey, japaneseKey] {
+            var all = defaults.dictionary(forKey: key) ?? [:]
+            guard let value = all[old], all[new] == nil else { continue }
+            all[new] = value
+            defaults.set(all, forKey: key)
+        }
     }
 
     /// FNV-1a over a string: stable across launches, unlike String.hashValue.

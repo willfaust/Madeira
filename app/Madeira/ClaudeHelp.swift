@@ -216,10 +216,13 @@ enum ClaudeHelp {
     /// blocks of about 256 KB: the same bytes as `lines.joined(separator: "\n") + "\n"`, without
     /// a second copy of the whole run in memory. Two players' build 225 crash reports end in
     /// writeRun right after a game ended (abort inside the Swift runtime, under that joined string).
+    private static let writeLock = NSLock()
     static func writeLines(_ lines: [Substring], to file: URL) -> Bool {
         guard streamRun else {
             return (try? (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)) != nil
         }
+        // The run's upload and the Get Help sheet make the same file at the same time: one after the other.
+        writeLock.lock(); defer { writeLock.unlock() }
         let fm = FileManager.default
         let part = file.appendingPathExtension("part")
         try? fm.removeItem(at: part)
@@ -240,8 +243,8 @@ enum ClaudeHelp {
         }
         try? out.close()
         guard ok else { try? fm.removeItem(at: part); return false }
-        try? fm.removeItem(at: file)
-        return (try? fm.moveItem(at: part, to: file)) != nil
+        // Replaces the old file in one step, so a reader always finds a whole one.
+        return rename(part.path, file.path) == 0
     }
 
     /// (get-help-run-stream) Whether `file` holds exactly `lines`, each followed by a newline,

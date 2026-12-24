@@ -398,6 +398,17 @@ final class SteamOwnedLibrary: ObservableObject {
         targets[appID] = library
         UserDefaults.standard.set(Dictionary(uniqueKeysWithValues: targets.map { (String($0.key), $0.value) }), forKey: Self.targetsKey)
     }
+    /// Games whose folder already held files before their first download here (copied from a PC, or its
+    /// record was lost): Cancel download keeps that folder.
+    private static let foundKey = "steam-install-found"
+    private func hadFiles(_ appID: Int) -> Bool {
+        StoreDownloadSafe.on && (UserDefaults.standard.array(forKey: Self.foundKey) as? [Int] ?? []).contains(appID)
+    }
+    private func setHadFiles(_ appID: Int, _ on: Bool) {
+        var ids = Set(UserDefaults.standard.array(forKey: Self.foundKey) as? [Int] ?? [])
+        if on { ids.insert(appID) } else { ids.remove(appID) }
+        UserDefaults.standard.set(ids.sorted(), forKey: Self.foundKey)
+    }
     /// The library a download of `appID` goes to.
     func library(for appID: Int) -> String { targets[appID] ?? Self.installLibrary }
     /// The library picked for this game's download, nil when it follows Settings › External drives.
@@ -478,6 +489,7 @@ final class SteamOwnedLibrary: ObservableObject {
         let now = SteamSignIn.isSignedIn
         guard now != signedIn || (now && Self.accountKey(SteamSignIn.accountName) != cachedAccount) else { return }
         signedIn = now
+        cloudAccountChanged()
         if !now {
             for id in Array(downloads.keys) { pause(id) }
             session.logoff()
@@ -505,6 +517,7 @@ final class SteamOwnedLibrary: ObservableObject {
             pause(id)
         }
         session.logoff()
+        cloudAccountChanged()
         writeCache()   // the outgoing account's list, under its own key (cachedAccount is still its)
         owned = []; libraryUpdated = nil; playtime = [:]; libraryUnreachable = nil
         loadCaches()
@@ -880,7 +893,9 @@ final class SteamOwnedLibrary: ObservableObject {
 
     private func baseline(_ appID: Int) -> [String: String] {
         if cloudBaseline == nil {
+            // No account now (signed out, or the Keychain is locked): nothing is read and nothing kept.
             let account = Self.accountKey(SteamSignIn.accountName)
+            if account == nil, SteamCloudPlan.recordFixes { return [:] }
             if let data = try? Data(contentsOf: Self.cloudBaselineURL), data.count <= 16 << 20,
                let stored = try? JSONDecoder().decode(CloudBaseline.self, from: data), stored.account == account {
                 cloudBaseline = stored.apps
@@ -889,6 +904,15 @@ final class SteamOwnedLibrary: ObservableObject {
             }
         }
         return cloudBaseline?["\(appID)"] ?? [:]
+    }
+
+    /// Another account, or none, is signed in: the record in memory and what the checks found
+    /// belong to the account that left. The file is read again, and only for its own account.
+    private func cloudAccountChanged() {
+        guard SteamCloudPlan.recordFixes else { return }
+        cloudBaseline = nil
+        cloud.removeAll()
+        cloudAudited = false
     }
 
     private func recordBaseline(_ appID: Int, settled: [String: String]) {
@@ -1195,6 +1219,8 @@ final class SteamOwnedLibrary: ObservableObject {
                 guard !inSession, Self.cloudEnabled else { throw CancellationError() }
                 guard let place = context.paths.location(cloudPath: entry.path) else { continue }
                 let file = try await cloudFile(appID, entry)
+                // A game may have started while this file came in: it has read its saves by now.
+                if SteamCloudPlan.recordFixes, inSession || !Self.cloudEnabled { throw CancellationError() }
                 let url = try context.paths.resolve(base: place.base, parts: place.parts)
                 let existed = FileManager.default.fileExists(atPath: url.path)
                 let label = SteamCloudPaths.split(entry.path).root ?? "remote"
@@ -1567,7 +1593,7 @@ final class SteamOwnedLibrary: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.reconcileSession()
-                if !self.hasActiveDownload { self.timer?.invalidate(); self.timer = nil }
+                if !self.hasActiveDownload, self.resumeAfterSession.isEmpty { self.timer?.invalidate(); self.timer = nil }
             }
         }
     }
@@ -1810,6 +1836,14 @@ final class SteamOwnedLibrary: ObservableObject {
             await running?.value
             do {
                 let apps = try ExternalDrives.nativeURL(library, write: true)
+                if hadFiles(appID) {
+                    // Not a folder this download made: only the resume journal goes.
+                    let journal = apps.appendingPathComponent("downloading/\(appID)", isDirectory: true)
+                    if FileManager.default.fileExists(atPath: journal.path) { try FileManager.default.removeItem(at: journal) }
+                    setTarget(appID, nil)
+                    SteamLog.event("[steam-depot] cancelled app=\(appID) folder-kept=1")
+                    return
+                }
                 try SteamInstallFiles.delete(appID: appID, folderName: game.folderName, steamApps: apps,
                                                     keepShared: SteamSignIn.flag("MADEIRA_STEAM_SHARED_FOLDER", default: true))
                 setTarget(appID, nil)
@@ -1908,6 +1942,16 @@ final class SteamOwnedLibrary: ObservableObject {
             guard var info = try await fetcher.fetchInstallInfo(appID: UInt32(appID)) else {
                 throw SteamError.appInfoNotFound(UInt32(appID))
             }
+            // An installed game stays in the folder its record names, also when Steam's
+            // folder name for the game has changed since (its saves, settings and mods are there).
+            if SteamInstallFiles.downloadSafe, !info.installDir.isEmpty,
+               let kept = SteamGamesModel.shared.games.first(where: { $0.id == appID && $0.library == library })?.installDir,
+               kept == SteamInstallFiles.safeFolderName(kept), kept != info.installDir,
+               let old = try? ExternalDrives.nativeURL(library + "/common/" + kept, write: true),
+               FileManager.default.fileExists(atPath: old.path) {
+                SteamLog.event("[steam-depot] app=\(appID) keeps its install folder")
+                info.installDir = kept
+            }
             // Owned DLC comes along unless the player turned it off (SteamDLC);
             // with the switch off, none does.
             info.dlcOff = Self.dlcEnabled ? SteamDLC.offApps(appID) : Set(info.knownDLC)
@@ -1948,6 +1992,11 @@ final class SteamOwnedLibrary: ObservableObject {
             _ = try ExternalDrives.nativeURL(library + "/common/" + SteamInstallFiles.safeFolderName(info.installDir.isEmpty ? "app_\(appID)" : info.installDir), write: true)
             _ = try ExternalDrives.nativeURL(library + "/downloading/\(appID)", write: true)
             try FileManager.default.createDirectory(at: common, withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: steamApps.appendingPathComponent("downloading/\(appID)").path) {
+                // A first start (no resume journal folder yet): are there files already?
+                let folder = common.appendingPathComponent(SteamInstallFiles.safeFolderName(info.installDir.isEmpty ? "app_\(appID)" : info.installDir))
+                setHadFiles(appID, !((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).isEmpty)
+            }
             SteamLog.event("[steam-depot] install app=\(appID) library=\(library)")
             let folder = try await downloader.install(info, steamApps: steamApps,
                                                       ownedDepots: { [weak self] in

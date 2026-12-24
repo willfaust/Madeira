@@ -74,13 +74,23 @@ class SteamQRAuth {
         authState = .polling
 
         let maxAttempts = 120  // ~10 minutes at 5-second intervals
+        var misses = 0
         for _ in 0..<maxAttempts {
             try Task.checkCancellation()
             var pollRequest = CAuthentication_PollAuthSessionStatus_Request()
             pollRequest.clientID = clientID
             pollRequest.requestID = requestIDData
 
-            let responseData = try await callSteamAuthAPI(method: "PollAuthSessionStatus", body: pollRequest.serialize())
+            let responseData: Data
+            do {
+                responseData = try await callSteamAuthAPI(method: "PollAuthSessionStatus", body: pollRequest.serialize())
+                misses = 0
+            } catch let error as URLError where error.code != .cancelled && misses < 5 {
+                // One lost request (Madeira was suspended behind the Steam app) does not end the sign-in.
+                misses += 1
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                continue
+            }
             let pollResponse = try CAuthentication_PollAuthSessionStatus_Response.deserialize(from: responseData)
 
             // Update client ID if it changed (Steam may rotate it)

@@ -623,6 +623,14 @@ actor SteamRuntimeInstaller {
             else { SteamLog.event("[dock-client-reseed] some old files could not be put back; they stay in \(backup.lastPathComponent)") }
             throw error
         }
+        // The account's achievements and stats, with what was earned offline and not sent yet, are the player's, not the client's.
+        let stats = backup.appendingPathComponent("appcache/stats"), home = root.appendingPathComponent("appcache/stats")
+        if SteamSignIn.flag("MADEIRA_APP_ODDS_236", default: true), fm.fileExists(atPath: stats.path), !fm.fileExists(atPath: home.path) {
+            do {
+                try fm.createDirectory(at: home.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.copyItem(at: stats, to: home)
+            } catch { SteamLog.event("[dock-client] the saved achievements could not be copied back; they stay in \(backup.lastPathComponent)") }
+        }
         // (dock-client-choice) A change of build keeps one set-aside client, the one just replaced. An older set-aside
         // folder is removed only when its steamclient64.dll is one of the builds above, which Valve's server still has;
         // a client Madeira does not know is never removed. Without this every change left a whole client behind.
@@ -715,7 +723,9 @@ actor SteamRuntimeInstaller {
         // Preflight all destinations and both hives before publishing anything.
         // A discovery value naming a C:\ folder (or a file in one) without steam.exe
         // points at no Steam client: an emulator's or a removed client's leftover.
-        let stale: (String) -> Bool = { value in
+        // Valve's steam.exe writes these with forward slashes ("c:/program files (x86)/steam").
+        let stale: (String) -> Bool = { raw in
+            let value = SteamSignIn.flag("MADEIRA_APP_ODDS_236", default: true) ? raw.replacingOccurrences(of: "/", with: "\\") : raw
             guard value.lowercased().hasPrefix("c:\\") else { return false }
             var folder = drive.appendingPathComponent(value.dropFirst(3).replacingOccurrences(of: "\\", with: "/"))
             if [".exe", ".dll"].contains(where: value.lowercased().hasSuffix) { folder.deleteLastPathComponent() }

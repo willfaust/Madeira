@@ -151,6 +151,9 @@ struct EpicInstalledGame: Codable, Sendable {
     private static func journalURL(_ app: String) -> URL {
         support.appendingPathComponent("epic-downloads", isDirectory: true).appendingPathComponent(safeName(app) + ".journal")
     }
+    /// There while a first install runs in a folder that had files before it (a copy from a
+    /// computer, a game Madeira lost track of): Cancel then leaves the folder.
+    private static func keepURL(_ app: String) -> URL { journalURL(app).deletingPathExtension().appendingPathExtension("keep") }
     /// A file or folder name made from Epic's text: no separators, no dots at the ends.
     static func safeName(_ text: String) -> String {
         let banned = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
@@ -205,8 +208,24 @@ struct EpicInstalledGame: Codable, Sendable {
     private func loadInstalled() {
         guard let data = try? Data(contentsOf: Self.installedURL),
               let records = try? JSONDecoder().decode([String: EpicInstalledGame].self, from: data) else { return }
-        // A record whose program is gone (the folder was deleted in Files) is dropped.
-        installed = records.filter { FileManager.default.fileExists(atPath: Self.drive.appendingPathComponent($0.value.programPath).path) }
+        // A record whose program is gone (the folder was deleted in Files) is dropped. One saved
+        // with the manifest's spelling of the program takes the name on disk (as GOGLibrary).
+        var repaired = false
+        installed = records.compactMapValues { record in
+            guard let exe = Self.onDisk(record.launchExe, folder: record.folder) else { return nil }
+            var record = record
+            if exe != record.launchExe { record.launchExe = exe; repaired = true }
+            return record
+        }
+        if repaired { writeInstalled() }
+    }
+
+    /// The program as the files on this device spell it, each part matched ignoring case; nil: not there.
+    private static func onDisk(_ program: String, folder: String) -> String? {
+        let root = drive.appendingPathComponent(folder, isDirectory: true)
+        if FileManager.default.fileExists(atPath: root.appendingPathComponent(program).path) { return program }
+        guard let parts = EpicManifest.components(program), let url = EpicPathResolver(root: root).existing(parts) else { return nil }
+        return url.pathComponents.suffix(parts.count).joined(separator: "/")
     }
 
     private func writeInstalled() {
@@ -340,7 +359,8 @@ struct EpicInstalledGame: Codable, Sendable {
 
     func updateAvailable(_ app: String) -> Bool {
         guard let record = installed[app], let latest = game(app)?.buildVersion, !latest.isEmpty else { return false }
-        return latest != record.buildVersion || !dlcPending(app).isEmpty
+        // A download that did not finish left files of another build, also when Epic went back to this one.
+        return latest != record.buildVersion || !dlcPending(app).isEmpty || StoreDownloadSafe.on && hasPartialDownload(app)
     }
 
     // MARK: DLC
@@ -499,9 +519,11 @@ struct EpicInstalledGame: Codable, Sendable {
         let folder = Self.drive.appendingPathComponent(Self.installRoot).appendingPathComponent(game.folderName)
         Task {
             await running?.value
-            try? FileManager.default.removeItem(at: folder)
+            let keep = FileManager.default.fileExists(atPath: Self.keepURL(app).path)
+            if !keep { try? FileManager.default.removeItem(at: folder) }
             try? FileManager.default.removeItem(at: Self.journalURL(app))
-            EpicLog.event("[epic-download] cancelled app=\(app) partial-files-removed=1")
+            try? FileManager.default.removeItem(at: Self.keepURL(app))
+            EpicLog.event("[epic-download] cancelled app=\(app) partial-files-removed=\(keep ? 0 : 1)")
         }
     }
 
@@ -556,6 +578,11 @@ struct EpicInstalledGame: Codable, Sendable {
             }
             let record = installed[app]
             let folder = record?.folder ?? (Self.installRoot + "/" + game.folderName)
+            let target = Self.drive.appendingPathComponent(folder, isDirectory: true)
+            if StoreDownloadSafe.on, record == nil, !hasPartialDownload(app), !((try? FileManager.default.contentsOfDirectory(atPath: target.path)) ?? []).isEmpty {
+                try FileManager.default.createDirectory(at: Self.keepURL(app).deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data().write(to: Self.keepURL(app))
+            }
             // The installed build's file list, so an update keeps unchanged files without reading them.
             let previousData = try? Data(contentsOf: Self.manifestURL(app))
             let previousSecrets = record?.secrets ?? [:]
@@ -576,7 +603,7 @@ struct EpicInstalledGame: Codable, Sendable {
             var finished = EpicInstalledGame(
                 appName: app, title: game.title, namespace: game.namespace, catalogItemID: game.catalogItemID, folder: folder,
                 buildVersion: manifest.buildVersion.isEmpty ? location.buildVersion : manifest.buildVersion,
-                launchExe: launch, launchCommand: manifest.launchCommand, installBytes: result.installBytes,
+                launchExe: Self.onDisk(launch, folder: folder) ?? launch, launchCommand: manifest.launchCommand, installBytes: result.installBytes,
                 canRunOffline: game.canRunOffline, requiresOwnershipToken: game.requiresOwnershipToken,
                 additionalCommandLine: game.additionalCommandLine, secrets: location.secrets.isEmpty ? nil : location.secrets)
             finished.dlc = record?.dlc
@@ -584,6 +611,7 @@ struct EpicInstalledGame: Codable, Sendable {
             finished.installBytes += (record?.dlc ?? [:]).values.reduce(0) { $0 + $1.installBytes }
             installed[app] = finished
             writeInstalled()
+            try? FileManager.default.removeItem(at: Self.keepURL(app))
             // The game is complete and in the library before its DLC downloads.
             if !ownedDLC(app).isEmpty {
                 await LibraryModel.shared.upsertEpic(finished, cover: game.cover)
@@ -641,7 +669,7 @@ struct EpicInstalledGame: Codable, Sendable {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.reconcileSession()
-                if !self.hasActiveDownload { self.timer?.invalidate(); self.timer = nil }
+                if !self.hasActiveDownload, self.resumeAfterSession.isEmpty { self.timer?.invalidate(); self.timer = nil }
             }
         }
     }

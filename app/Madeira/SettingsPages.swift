@@ -9,8 +9,8 @@ import SwiftUI
 
 enum SettingsPages {
     enum Page: Hashable, CaseIterable {
-        case steam, gog, itch, gamejolt, epic, ea, xbox, runtimes, displayGraphics, memory, pointer, controllers, jit, signing, storage, saves, drives,
-             appearance, advanced, logs, credits
+        case steam, gog, itch, gamejolt, epic, ea, amazon, xbox, runtimes, displayGraphics, memory, pointer, controllers, jit, signing, storage, saves, drives,
+             appearance, advanced, logs, credits, compatibility
 
         var title: String {
             switch self {
@@ -20,6 +20,7 @@ enum SettingsPages {
             case .gamejolt: return "Game Jolt"
             case .epic: return "Epic Games"
             case .ea: return "EA app"
+            case .amazon: return "Amazon Games"
             case .xbox: return "Xbox"
             case .runtimes: return "Runtimes"
             case .displayGraphics: return "Display and Graphics"
@@ -35,6 +36,7 @@ enum SettingsPages {
             case .advanced: return "Advanced"
             case .logs: return "Logs"
             case .credits: return "Credits"
+            case .compatibility: return "Game compatibility"
             }
         }
 
@@ -46,6 +48,7 @@ enum SettingsPages {
             case .gamejolt: return "link.badge.plus"
             case .epic: return "gamecontroller"
             case .ea: return "arrow.down.circle"
+            case .amazon: return "bag.badge.plus"
             case .xbox: return "xbox.logo"
             case .runtimes: return "puzzlepiece.extension"
             case .displayGraphics: return "display"
@@ -61,6 +64,7 @@ enum SettingsPages {
             case .advanced: return "wrench.and.screwdriver"
             case .logs: return "doc.text.magnifyingglass"
             case .credits: return "heart"
+            case .compatibility: return "checklist"
             }
         }
 
@@ -77,6 +81,7 @@ enum SettingsPages {
             case .gamejolt: return rgb(0x2f7f6f)
             case .epic: return rgb(0x4a4b52)
             case .ea: return rgb(0xb0732a)
+            case .amazon: return rgb(0x1f729e)
             case .xbox: return rgb(0x107c10)
             case .runtimes: return rgb(0x6a5acd)
             case .displayGraphics: return rgb(0x2e8b57)
@@ -89,6 +94,7 @@ enum SettingsPages {
             case .storage, .drives, .advanced, .logs: return rgb(0x6b6f78)
             case .appearance: return rgb(0x4a8cff)
             case .credits: return rgb(0xc2415a)
+            case .compatibility: return rgb(0x3f8f4f)
             }
         }
 
@@ -101,6 +107,7 @@ enum SettingsPages {
             case .gamejolt: return L("Add a Game Jolt game by its link and download its Windows build.")
             case .epic: return L("Sign in to Epic Games to install your Epic games.")
             case .ea: return L("Sign in to the EA app to install your EA games.")
+            case .amazon: return L("Sign in to Amazon Games to install your Amazon games.")
             case .xbox: return L("Sign in to Xbox to install your Xbox & Game Pass PC games.")
             case .runtimes: return L("The extra Windows parts some games need to start.")
             case .displayGraphics: return L("How games are drawn, and their frame rate on this screen.")
@@ -116,6 +123,7 @@ enum SettingsPages {
             case .advanced: return L("Logs, help and every option, for when something goes wrong.")
             case .logs: return L("What Madeira and your games wrote while running.")
             case .credits: return L("The people and projects Madeira is built on.")
+            case .compatibility: return L("How games ran when they were tested, and on which build.")
             }
         }
 
@@ -128,6 +136,7 @@ enum SettingsPages {
             case .gamejolt: return GameJoltLibrary.enabled
             case .epic: return EpicLibrary.enabled
             case .ea: return EALibrary.enabled
+            case .amazon: return AmazonLibrary.enabled
             case .xbox: return XboxLibrary.enabled
             case .controllers: return ControllersTab.enabled   // controllers-tab, env.MADEIRA_CONTROLLERS_TAB = 1
             case .signing: return SigningRefresh.enabled
@@ -135,6 +144,7 @@ enum SettingsPages {
             // One page for both (display-graphics): it shows when either part would.
             case .displayGraphics: return true   // the In games section (touch buttons, landscape) is always there
             case .memory: return LibraryView.runtimeSettingsShown
+            case .compatibility: return CompatibilityPage.shown   // compat-page, env.MADEIRA_COMPAT_PAGE = 0
             default: return true
             }
         }
@@ -143,10 +153,10 @@ enum SettingsPages {
     /// The Settings tab's rows, in short groups, games first. Signing in to a store is also on
     /// the Stores tab, so the stores come lower down.
     static let groups: [(String?, [Page])] = [
-        ("Games", [.displayGraphics, .memory, .pointer, .controllers, .runtimes]),
+        ("Games", [.compatibility, .displayGraphics, .memory, .pointer, .controllers, .runtimes]),
         ("Storage", [.storage, .saves, .drives]),
         ("This device", [.jit, .signing]),
-        ("Stores", [.steam, .gog, .itch, .gamejolt, .epic, .ea, .xbox]),
+        ("Stores", [.steam, .gog, .itch, .gamejolt, .epic, .ea, .amazon, .xbox]),
         ("Look", [.appearance]),
         ("Help", [.logs, .advanced]),
         ("About", [.credits]),
@@ -202,6 +212,7 @@ struct SettingsPageView: View {
                     case .gogSignIn: GOGSignInView()
                     case .epicSignIn: EpicSignInView()
                     case .eaSignIn: EASignInView()
+                    case .amazonSignIn: AmazonSignInView()
                     case .xboxSignIn: XboxSignInView()
                     case .dock: MadeiraDockView(start: startDock)
                     case .storageDelete: StorageConfirmSheet()
@@ -221,6 +232,7 @@ struct SettingsPageView: View {
         case .gamejolt: GameJoltSettingsSection()   // (gamejolt-library) off: env.MADEIRA_GAMEJOLT = 0
         case .epic: EpicSettingsSection(open: { sheet = $0 })
         case .ea: EASettingsSection(open: { sheet = $0 })
+        case .amazon: AmazonSettingsSection(open: { sheet = $0 })
         case .xbox: XboxSettingsSection(open: { sheet = $0 })
         case .runtimes:
             if ObeliskLinuxSession.bundled { ObeliskLinuxSettingsSection() }
@@ -278,6 +290,7 @@ struct SettingsPageView: View {
                 Text("Every option Madeira reads from madeira.cfg, by subsystem.")
             }
         case .logs: LogsSection(padOpen: PadSettingsRows.on ? $padLog : nil)
+        case .compatibility: CompatibilitySection()      // CompatibilityPage.swift (compat-page)
         case .credits:
             if !AppVersionInfo.inSettings { AppVersionSection() }     // VersionLine.swift (version-line); now on Settings' first page
             SettingsCreditsSection()

@@ -1306,7 +1306,10 @@ enum DockInstallers {
         SharedLauncher(installer: "ubisoftconnectinstaller.exe",
                        programs: ["C:\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\UbisoftConnect.exe",
                                   "C:\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\upc.exe"],
-                       sessionEnv: ["MADEIRA_APC_BUSY_QUEUE": "1"],
+                       // MADEIRA_SELF_WRITE: upc.exe hooks its own ntdll, user32 and kernelbase and quits with 0xdeadc0de when
+                       // the write is refused (ios_self_write, virtual_ios.c). The switch's own game list is matched against
+                       // the game that is started, so upc.exe in it never counted for a game that starts Ubisoft Connect.
+                       sessionEnv: ["MADEIRA_APC_BUSY_QUEUE": "1", "MADEIRA_SELF_WRITE": "1"],
                        values: [SteamInstallValue(hive: .machine, key: "Software\\Ubisoft\\Launcher", name: "InstallDir",
                                                   data: .string("C:\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\"),
                                                   followsInstall: false)]),

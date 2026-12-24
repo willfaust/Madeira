@@ -905,6 +905,9 @@ static int parse_files(buf_t *b, i7z *z) {
             free(empty_stream);
             empty_stream = rd_bits(&prop, z->count);
             if (!empty_stream) break;
+            // The two vectors below have one bit per empty stream: read before this one, they are too short.
+            free(empty_file); empty_file = NULL;
+            free(anti); anti = NULL;
             empties = 0;
             for (uint32_t i = 0; i < z->count; i++) empties += empty_stream[i];
         } else if (type == kEmptyFile) {

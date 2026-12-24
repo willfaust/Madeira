@@ -273,6 +273,11 @@ Rows to add to app/Madeira/legal/THIRD-PARTY-NOTICES.md (same table as the Noto 
 
 ## Code from Porthole (GPL-3.0-or-later)
 
+The Amazon Games sign-in, service calls, manifest reader and installer in `app/Madeira/SwiftAmazon/` (AmazonAuth.swift,
+AmazonAPI.swift, AmazonManifest.swift; `env.MADEIRA_AMAZON`) are taken from `app/Sources/Amazon/` of Porthole
+(https://github.com/tylerkaska112/Porthole, commit 99ec315), Copyright (C) 2026 The Porthole authors, licensed
+GPL-3.0-or-later like Madeira itself. Modified for Madeira on 2026-12-23; each file says what changed.
+
 The Frame generation gates in `dxmt/src/winemetal/unix/winemetal_unix.c` (the drawable gate, the screen-rate gate and the
 slow-game limits) follow patches 0135 to 0138 of Porthole (https://github.com/tylerkaska112/Porthole, commit 99ec315),
 Copyright 2026 The Porthole authors, licensed GPL-3.0-or-later like Madeira itself. The credit is also in the source

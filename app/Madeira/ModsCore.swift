@@ -776,6 +776,7 @@ enum IniEdit {
 enum ModConfigLines {
     static let note = "# Mods: BepInEx loads through the game's winhttp.dll (taken out when no BepInEx mod is on)"
     static let entry = "winhttp=n,b"
+    static let dllNote = "# Mods: a mod loads through these files in the game's folder (taken out when it is off)"
     private static let key = "env.WINEDLLOVERRIDES"
 
     private static func overrideLine(_ line: String) -> String? {
@@ -784,13 +785,22 @@ enum ModConfigLines {
         return t[t.index(after: eq)...].trimmingCharacters(in: .whitespaces)
     }
 
-    /// The config with winhttp=n,b, and whether it was added (false: winhttp was set already).
-    static func adding(_ text: String) -> (text: String, added: Bool) {
+    /// Whether an entry of the line ("dinput8,d3d9.dll=n,b") names `dll`.
+    private static func names(_ entry: String, _ dll: String) -> Bool {
+        (entry.split(separator: "=", omittingEmptySubsequences: false).first ?? "").split(separator: ",").contains {
+            let name = $0.trimmingCharacters(in: .whitespaces).lowercased()
+            return name == dll || name == dll + ".dll"
+        }
+    }
+
+    /// The config with winhttp=n,b (or `dll`'s), and whether it was added (false: it was set already).
+    static func adding(_ text: String, dll: String = "winhttp") -> (text: String, added: Bool) {
+        let entry = dll + "=n,b", note = dll == "winhttp" ? note : dllNote
         var lines = text.components(separatedBy: "\n")
         if lines.last == "" { lines.removeLast() }
         if let i = lines.lastIndex(where: { overrideLine($0) != nil }), let value = overrideLine(lines[i]) {
             let entries = value.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
-            if entries.contains(where: { $0.lowercased().hasPrefix("winhttp=") || $0.lowercased().hasPrefix("winhttp,") }) { return (text, false) }
+            if entries.contains(where: { names($0, dll) }) { return (text, false) }
             lines[i] = key + " = " + (entries.filter { !$0.isEmpty } + [entry]).joined(separator: ";")
         } else {
             lines += [note, key + " = " + entry]
@@ -798,7 +808,8 @@ enum ModConfigLines {
         return (lines.joined(separator: "\n") + "\n", true)
     }
 
-    static func removing(_ text: String) -> String {
+    static func removing(_ text: String, dll: String = "winhttp") -> String {
+        let entry = dll + "=n,b"
         var lines = text.components(separatedBy: "\n")
         if lines.last == "" { lines.removeLast() }
         for i in lines.indices.reversed() {
@@ -806,7 +817,8 @@ enum ModConfigLines {
             let rest = value.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && $0 != entry }
             if rest.isEmpty { lines.remove(at: i) } else { lines[i] = key + " = " + rest.joined(separator: ";") }
         }
-        lines.removeAll { $0 == note }
+        if dll == "winhttp" { lines.removeAll { $0 == note } }
+        if !lines.contains(where: { overrideLine($0) != nil }) { lines.removeAll { $0 == dllNote } }
         return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
     }
 }
@@ -827,6 +839,17 @@ struct ModRecord: Codable, Identifiable, Equatable {
     /// Its .esp/.esm/.esl files (in Data), for plugins.txt.
     var plugins: [String]
     var bepinex: Bool
+    /// (aspect-mods) DLL names Wine must take from the game's folder while this mod is on, and the aspect ratio
+    /// mod it is (AspectMods.swift). Optional, so a mods.json from before them still reads.
+    var dlls: [String]?
+    var aspect: AspectInstalled?
+}
+
+/// Which aspect ratio mod was added, its archive, and the size written into its settings file.
+struct AspectInstalled: Codable, Equatable {
+    var id: String
+    var sha256: String
+    var size: String?
 }
 
 struct ModDeployedFile: Codable, Equatable {
@@ -849,6 +872,8 @@ struct ModManifest: Codable, Equatable {
     var folders: [String] = []
     /// The config line BepInEx needs was added by Mods.
     var addedOverride = false
+    /// (aspect-mods) The other DLL names Mods added to the config line.
+    var addedDLLs: [String]?
     /// plugins.txt files Mods made (relative to drive_c), and .ini files it backed up.
     var madePluginLists: [String] = []
     var iniBackups: [String] = []
@@ -865,6 +890,9 @@ struct ModGame {
     var bethesda: BethesdaGame?
     var readConfig: () -> String
     var writeConfig: (String) -> Void
+    /// (aspect-mods) The game's Steam number, and its size as it will start ("1408x648").
+    var steamAppID: Int? = nil
+    var screen: String? = nil
 }
 
 final class ModStore {
@@ -925,7 +953,8 @@ final class ModStore {
 
     /// A new mod's record, after the others; not on yet.
     @discardableResult
-    func add(id: String, name: String, content: String, target: String, kind: ModKind) throws -> ModRecord {
+    func add(id: String, name: String, content: String, target: String, kind: ModKind,
+             dlls: [String]? = nil, aspect: AspectInstalled? = nil) throws -> ModRecord {
         let url = folder.appendingPathComponent(content, isDirectory: true)
         func plugins(_ folder: URL) -> [String] {
             ModLayout.names(folder).filter { ModLayout.pluginExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
@@ -934,10 +963,17 @@ final class ModStore {
         let list = target.isEmpty ? (ModPath.child("Data", of: url).map(plugins) ?? []) : plugins(url)
         let record = ModRecord(id: id, name: name, enabled: false, order: (manifest.mods.map(\.order).max() ?? 0) + 1,
                                content: content, target: target, kind: kind, plugins: list.sorted(),
-                               bepinex: ModLayout.isBepInEx(url))
+                               bepinex: aspect == nil && ModLayout.isBepInEx(url), dlls: dlls, aspect: aspect)
         manifest.mods.append(record)
         try save()
         return record
+    }
+
+    /// (aspect-mods) The size in the mod's settings file was changed.
+    func setAspect(_ id: String, _ aspect: AspectInstalled) throws {
+        guard let index = manifest.mods.firstIndex(where: { $0.id == id }) else { return }
+        manifest.mods[index].aspect = aspect
+        try save()
     }
 
     private static let valvePrefixes = ["steam_api", "steamclient", "tier0_s", "vstdlib_s", "gameoverlayrenderer", "steamwebhelper",
@@ -971,6 +1007,17 @@ final class ModStore {
         return list.map { (mod.target.isEmpty ? $0 : mod.target + "/" + $0, $0) }
     }
 
+    /// A game on a drive that is not connected: its folder must not be made anew inside drive_c/External (the drive
+    /// could then not be opened again), and a mod must not be noted as off while its files stay on the drive.
+    private func needDrive() throws {
+        let external = game.drive.path + "/External/"
+        guard game.gameFolder.path.hasPrefix(external),
+              let name = game.gameFolder.path.dropFirst(external.count).split(separator: "/").first else { return }
+        guard FileManager.default.fileExists(atPath: "\(external)\(name)") else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "\(name) isn't connected. Connect it, then try again."])
+        }
+    }
+
     private func put(_ source: URL, at relative: String) throws {
         let fm = FileManager.default
         let target = game.gameFolder.appendingPathComponent(relative)
@@ -993,6 +1040,7 @@ final class ModStore {
     /// backed up first; then plugins.txt, Fallout.ini and the BepInEx line.
     func enable(_ id: String, progress: (Int, Int) -> Void = { _, _ in }) throws {
         guard let index = manifest.mods.firstIndex(where: { $0.id == id }) else { return }
+        try needDrive()
         notes = []
         let mod = manifest.mods[index]
         let list = try files(of: mod)
@@ -1052,6 +1100,7 @@ final class ModStore {
     /// file, that one's back; where none has, the game's own file is back.
     func disable(_ id: String) throws {
         guard let index = manifest.mods.firstIndex(where: { $0.id == id }) else { return }
+        if manifest.files.values.contains(where: { $0.owners.contains(id) }) { try needDrive() }     // a mod with no file in the game can always go
         notes = []
         let fm = FileManager.default
         let mods = Dictionary(manifest.mods.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -1169,6 +1218,15 @@ final class ModStore {
             game.writeConfig(ModConfigLines.removing(game.readConfig()))
             manifest.addedOverride = false
         }
+        // (aspect-mods) The DLL names other mods load through, each added and taken out on its own.
+        let dlls = Set(manifest.mods.filter(\.enabled).flatMap { $0.dlls ?? [] }), added = manifest.addedDLLs ?? []
+        for dll in added where !dlls.contains(dll) { game.writeConfig(ModConfigLines.removing(game.readConfig(), dll: dll)) }
+        var kept = added.filter(dlls.contains)
+        for dll in dlls.sorted() where !kept.contains(dll) {
+            let result = ModConfigLines.adding(game.readConfig(), dll: dll)
+            if result.added { game.writeConfig(result.text); kept.append(dll) }
+        }
+        manifest.addedDLLs = kept.isEmpty ? nil : kept
     }
 }
 

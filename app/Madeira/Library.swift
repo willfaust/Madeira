@@ -171,7 +171,14 @@ final class LibraryController: ObservableObject, @unchecked Sendable {
     private let allowed = MadeiraConfig.flag("MADEIRA_FRONTEND_CONTROLLER")
     var ownsInput: Bool { lock.lock(); defer { lock.unlock() }; return enabled && owns }
     func configure(enabled: Bool, ownsInput: Bool) {
-        lock.lock(); self.enabled = enabled && allowed; owns = ownsInput; lock.unlock()
+        lock.lock()
+        let before = self.enabled && owns
+        self.enabled = enabled && allowed; owns = ownsInput
+        let after = self.enabled && owns
+        lock.unlock()
+        // (log only) While Madeira's menus own the pad the game gets one at rest (GamepadInput), so "the controls
+        // don't work" needs to say whose the pad was.
+        if before != after { LogStore.shared.log("[pad-owner] the controller goes to \(after ? "Madeira's menus" : "the game")") }
     }
     /// One sample of player 1's pad, in XInput button bits and stick units.
     /// `lt`/`rt`: the triggers (0-255), page up and down past half way. `name`: the
@@ -428,6 +435,9 @@ struct LibraryEntry: Codable, Identifiable {
     /// An Xbox / Xodus game (XboxLibrary.swift): its Microsoft Store product id.
     /// `relativePath` is then its program inside C:\XboxGames.
     var xboxProductID: String?
+    /// An Amazon Games game (AmazonLibrary.swift): its product id. `relativePath` is then
+    /// its program inside C:\Amazon; it starts like a program added by hand.
+    var amazonProductID: String?
     /// An Epic game with an official way to start without anti-cheat
     /// (epicAntiCheatOffProgram): nil or true starts that program.
     /// The anti-cheat cannot run in Wine on iOS, so on is the default.
@@ -485,7 +495,7 @@ struct LibraryEntry: Codable, Identifiable {
     static let wineLinuxDefaultEpicApps: Set<String> = ["Sugar"]
     /// (engine-choice) The same for Steam games, by App ID: Helldivers 2 and Back 4 Blood, whose Easy Anti-Cheat
     /// cannot run on Wine iOS at all (linux-steam-start-2).
-    static let wineLinuxDefaultSteamApps: Set<Int> = MadeiraConfig.flag("MADEIRA_LINUX_STEAM", fallback: false) ? [553850, 924970] : []
+    static let wineLinuxDefaultSteamApps: Set<Int> = MadeiraConfig.flag("MADEIRA_LINUX_STEAM", fallback: true) ? [553850, 924970] : []
     var defaultsToWineLinux: Bool {
         guard ObeliskLinuxSession.bundledInThisBuild,
               epicAppName.map(Self.wineLinuxDefaultEpicApps.contains) ?? steamAppID.map(Self.wineLinuxDefaultSteamApps.contains) ?? false else { return false }
@@ -538,21 +548,22 @@ struct LibraryEntry: Codable, Identifiable {
     /// A game added by hand (no store): it may run under Wine Linux too (local test build).
     var isAddedByHand: Bool {
         desktop != true && steamAppID == nil && epicAppName == nil && gogProductID == nil
-            && itchGameID == nil && eaOfferID == nil && !isBatch
+            && itchGameID == nil && eaOfferID == nil && amazonProductID == nil && !isBatch
     }
-    /// The Linux prefix key of a game added by hand, or from GOG or itch.io (ObeliskLinuxSession.gameHome).
+    /// The Linux prefix key of a game added by hand, or from GOG, itch.io or Amazon (ObeliskLinuxSession.gameHome).
     var wineLinuxCustomKey: String {
         if let gogProductID { return "gog-" + gogProductID }
         if let itchGameID { return "itch-\(itchGameID)" }
+        if let amazonProductID { return "amazon-" + AmazonInstall.tag(amazonProductID) }
         return "custom-" + id.uuidString
     }
     /// A game added by hand, split for Wine Linux: the game's top folder under drive_c
     /// (mounted read-only at /opt/game) and the program inside it. The top folder is the
-    /// first folder under C:\, or the second one under Program Files, Games, GOG Games, itch or users.
+    /// first folder under C:\, or the second one under Program Files, Games, GOG Games, itch, Amazon or users.
     var wineLinuxCustomFolderAndProgram: (folder: String, program: String)? {
         let parts = relativePath.split(separator: "/").map(String.init)
         guard parts.count >= 2 else { return nil }
-        let nested = ["program files", "program files (x86)", "games", "gog games", "itch", "users"].contains(parts[0].lowercased())
+        let nested = ["program files", "program files (x86)", "games", "gog games", "itch", "amazon", "users"].contains(parts[0].lowercased())
         let depth = nested && parts.count >= 3 ? 2 : 1
         return (parts[..<depth].joined(separator: "/"), parts[depth...].joined(separator: "/"))
     }
@@ -576,6 +587,11 @@ struct LibraryEntry: Codable, Identifiable {
     /// MetalFX spatial upscaling factor (Display › MetalFX upscaling: 1.5 or 2;
     /// nil = off), passed on as this game's `metalfx-upscale` line.
     var metalFXUpscale: Double?
+    /// Display › Screen effects (ScreenEffects.swift), passed on as this game's `screen-fx` line; nil = off.
+    var screenEffects: String?
+    /// Display › Smooth motion (VideoFrames.swift): 1 or 3 pictures between two frames, passed on as this game's
+    /// `video-frames` line; nil = off. Never together with frameGeneration.
+    var videoFrames: Int?
     /// Game details › Display › Graphics: "recommended" or "faster" (GraphicsPresets); nil = the game's own.
     var graphicsPreset: String?
     /// ml1298: a reservation of 64 GB or more that the address space cannot hold
@@ -597,6 +613,8 @@ struct LibraryEntry: Codable, Identifiable {
     var gameConfigText: String? {
         var lines: [String] = []
         if let metalFXUpscale { lines.append("metalfx-upscale = \(metalFXUpscale)") }
+        if let screenEffects { lines.append("screen-fx = \(screenEffects)") }
+        if let videoFrames { lines.append("video-frames = \(videoFrames)") }
         if largeReservations == true { lines.append("oversize-reserve = 1") }
         if let mouseSpeed { lines.append("env.MADEIRA_MOUSE_SPEED = \(mouseSpeed)") }
         if let stickMouseSpeed { lines.append("env.MADEIRA_STICK_MOUSE_SPEED = \(stickMouseSpeed)") }
@@ -838,14 +856,18 @@ struct LibraryEntry: Codable, Identifiable {
         }
         let expansions = isBatch ? 2 : 1   // the program's line: CALL for a .bat
         let extra = batchText(programArguments.trimmingCharacters(in: .whitespaces), expansions: expansions)
-        let target = quoted(batchText(launchWindowsPath, expansions: expansions))
+        // cmd.exe reads a batch file in the OEM code page, so other letters than ASCII arrive wrong. It already
+        // starts in launchDirectory (configureLaunch, MADEIRA_WORKDIR): a program there goes by its file name.
+        let byName = MadeiraConfig.flag("MADEIRA_APP_ODDS_236") && !launchWindowsPath.allSatisfy(\.isASCII) && Self.folder(of: launchWindowsPath) == launchDirectory
+        let program = byName ? String(launchWindowsPath[launchWindowsPath.index(after: launchWindowsPath.lastIndex(of: "\\")!)...]) : launchWindowsPath
+        let target = quoted(batchText(program, expansions: expansions))
         let run = isBatch ? "call \(target)" : "start \"\" \(target)"
         let lines: [String] = [
             "@echo off",
             "rem Generated by Madeira (ml1163) for \(batchText(title)); rewritten at every launch.",
             "start \"\" \"C:\\windows\\system32\\services.exe\"",
         ] + (setup.isEmpty ? [] : [setup]) + [   // a GOG game's installers (GOGSetup), already batch text
-            "cd /d \(quoted(batchText(launchDirectory)))",
+            byName ? "rem Started in the program's folder." : "cd /d \(quoted(batchText(launchDirectory)))",
             extra.isEmpty ? run : run + " " + extra,
         ]
         return lines.joined(separator: "\r\n") + "\r\n"
@@ -936,6 +958,12 @@ struct LibraryEntry: Codable, Identifiable {
     /// (jit-pool-auto-launcher) The program a launch starts, for the launcher check; "" for a Steam game started
     /// through Madeira Dock, where launchRelativePath is only the install folder (its name says nothing).
     var jitPoolAutoProgram: String { steamAppID != nil && !startsSteamGameDirectly ? "" : launchRelativePath }
+    /// (pool-code-foreground) The folder of the program being played: a Steam game's install folder, else the folder of what the entry
+    /// starts; nil for the Desktop entry. virtual_ios.c ios_pool_fg_class reads it.
+    var gameFolder: String? {
+        if desktop == true { return nil }
+        return steamAppID != nil ? windowsPath : Self.folder(of: launchWindowsPath)
+    }
     var launchWindowsPath: String { "C:\\" + launchRelativePath.replacingOccurrences(of: "/", with: "\\") }
     /// "The game"'s working folder as a Windows path, or nil for the program's own folder.
     var steamWorkingWindowsPath: String? {
@@ -1291,6 +1319,8 @@ struct LibraryEntry: Codable, Identifiable {
         } catch {
             LogStore.shared.log("[game-cfg] this game's config could not be written: \(error.localizedDescription)")
         }
+        ScreenEffects.atLaunch(gameLines)
+        VideoFrames.atLaunch(gameLines)
         TestDefaults.logFixesForGame(gameLines)   // [fixes] in this game's own log
         fputs("[frontend] launch profile applied\n", stderr)
         if usesLaunchOptions {
@@ -1304,6 +1334,8 @@ struct LibraryEntry: Codable, Identifiable {
         // "The game"'s identity and the launch's working folder, for this launch only
         // (the bridge reads and clears them); every other launch starts without them.
         unsetenv("MADEIRA_STEAM_APPID"); unsetenv("MADEIRA_STEAM_APPPATH"); unsetenv("MADEIRA_WORKDIR"); unsetenv("MADEIRA_NO_STEAM_IDENTITY")
+        // (pool-code-foreground) The folder of the program being played; a Dock start publishes its game's in MadeiraDock.configure.
+        if let gameFolder { setenv("MADEIRA_GAME_FOLDER", gameFolder, 1) } else { unsetenv("MADEIRA_GAME_FOLDER") }
         if steamAppID != nil {
             // A Steam game through Madeira Dock: Dock has set what starts (ContentView.startDock);
             // the virtual monitor follows this entry's Resolution, as below. "The game" starts
@@ -1618,6 +1650,8 @@ final class LibraryModel: ObservableObject {
         LogStore.shared.log("[steam-needed] \(entry.title): Start with set back to Madeira Dock")
     }
     private var readOnly = false
+    /// Games moved since Madeira started (GameMover): the old and the new place, by entry.
+    var movedPaths: [UUID: (from: String, to: String)] = [:]
     private var metadataInFlight = Set<UUID>()
     /// Entries whose scan result waits for the scroll to end (a card that reappears meanwhile does not scan again).
     private var metadataPending = Set<UUID>()
@@ -1693,6 +1727,8 @@ final class LibraryModel: ObservableObject {
         guard !readOnly else { error = "The library file could not be read. Preserve or repair it before making changes."; return }
         var next = entries
         var entry = entry
+        // A page opened before the game was moved still holds the old place, whose files are gone.
+        if let move = movedPaths[entry.id], entry.relativePath == move.from { entry.relativePath = move.to }
         // madeira-bcd: a game seen for the first time gets Madeira's recommended settings
         // (GameRecommendationsApply.swift): a finished Steam download, a new or saved entry.
         let isNew = !next.contains { $0.id == entry.id || (entry.steamAppID != nil && $0.steamAppID == entry.steamAppID) }
@@ -1705,6 +1741,7 @@ final class LibraryModel: ObservableObject {
             next.firstIndex(where: { entry.itchGameID != nil && $0.itchGameID == entry.itchGameID }) ??
             next.firstIndex(where: { entry.epicAppName != nil && $0.epicAppName == entry.epicAppName }) ??
             next.firstIndex(where: { entry.eaOfferID != nil && $0.eaOfferID == entry.eaOfferID }) ??
+            next.firstIndex(where: { entry.amazonProductID != nil && $0.amazonProductID == entry.amazonProductID }) ??
             next.firstIndex(where: { entry.xboxProductID != nil && $0.xboxProductID == entry.xboxProductID }) {
             // A copy of the game taken before it was last started (a game page left open, a
             // list's snapshot) must not take the time it was played back: the newer time stays.
@@ -1725,6 +1762,9 @@ final class LibraryModel: ObservableObject {
         } else { next.append(entry) }
         persist(next, metadata: metadata ? [entry.id] : nil)
     }
+    /// Counts the changes of an entry made outside its page (GamePageFollow); called right before `save`.
+    private(set) var outsideChanges: [UUID: Int] = [:]
+    func changedOutsidePage(_ id: UUID) { outsideChanges[id, default: 0] += 1 }
     func remove(_ id: UUID) {
         persist(entries.filter { $0.id != id })
     }
@@ -1778,7 +1818,9 @@ final class LibraryModel: ObservableObject {
         let existing = entries.first { $0.gogProductID == game.productID }
         var entry = existing ?? LibraryEntry(title: game.title, relativePath: game.programPath, bits: 0)
         entry.gogProductID = game.productID
+        let before = entry.windowsPath
         entry.relativePath = game.programPath
+        LibraryPrefs.follow(from: before, to: entry.windowsPath)
         entry.folderBytes = game.installBytes
         if existing == nil || entry.arguments == (previous?.arguments ?? "") { entry.arguments = game.arguments }
         if existing == nil || entry.workingDirectory == previous?.workingWindowsPath { entry.workingDirectory = game.workingWindowsPath }
@@ -1813,7 +1855,9 @@ final class LibraryModel: ObservableObject {
         guard !readOnly else { return }
         var entry = entries.first { $0.itchGameID == game.gameID } ?? LibraryEntry(title: game.title, relativePath: game.programPath, bits: 0)
         entry.itchGameID = game.gameID
+        let before = entry.windowsPath
         entry.relativePath = game.programPath
+        if game.setup == nil, !setupFinished { LibraryPrefs.follow(from: before, to: entry.windowsPath) }   // not to or from an installer's path
         if game.setup != nil {
             entry.launchMode = "desktop"; entry.startServices = true
         } else if setupFinished {
@@ -1844,9 +1888,14 @@ final class LibraryModel: ObservableObject {
     /// A Game Jolt download finished (GameJoltLibrary): the game gets a library entry (it is
     /// listed under Other games), found again by its program. A new entry gets the game's cover.
     @MainActor
-    func upsertGameJolt(title: String, programPath: String, installBytes: Int64, cover: URL?) async {
+    func upsertGameJolt(title: String, programPath: String, previous: String? = nil, installBytes: Int64, cover: URL?) async {
         guard !readOnly else { return }
-        var entry = entries.first { $0.relativePath == programPath } ?? LibraryEntry(title: title, relativePath: programPath, bits: 0)
+        // An update often has another program path (the version in a folder's name): the game's own entry follows it.
+        var entry = entries.first { $0.relativePath == programPath } ?? previous.flatMap { old in entries.first { $0.relativePath == old } }
+            ?? LibraryEntry(title: title, relativePath: programPath, bits: 0)
+        let before = entry.windowsPath
+        entry.relativePath = programPath
+        LibraryPrefs.follow(from: before, to: entry.windowsPath)
         entry.folderBytes = installBytes
         let program = Self.drive.appendingPathComponent(programPath)
         if let inspected = await Task.detached(priority: .utility, operation: { try? LibraryModel.inspect(program) }).value {
@@ -1879,7 +1928,9 @@ final class LibraryModel: ObservableObject {
         let existing = entries.first { $0.eaOfferID == game.offerID }
         var entry = existing ?? LibraryEntry(title: game.title, relativePath: game.programPath, bits: 0)
         entry.eaOfferID = game.offerID
+        let before = entry.windowsPath
         entry.relativePath = game.programPath
+        LibraryPrefs.follow(from: before, to: entry.windowsPath)
         entry.folderBytes = game.installBytes
         if existing == nil || entry.arguments == (previous?.arguments ?? "") { entry.arguments = game.arguments }
         let program = Self.drive.appendingPathComponent(game.programPath)
@@ -1903,6 +1954,47 @@ final class LibraryModel: ObservableObject {
         guard entries.contains(where: { $0.eaOfferID == offerID }) else { return }
         persist(entries.filter { $0.eaOfferID != offerID })
     }
+    /// An Amazon download finished (AmazonLibrary): the game gets its library entry, or an
+    /// existing one follows the new build's program and keeps its title, artwork and
+    /// settings. Arguments and working folder follow the game's fuel.json unless the player
+    /// changed them. A new entry gets Amazon's cover art as its cover image.
+    @MainActor
+    func upsertAmazon(_ game: AmazonInstalledGame, previous: AmazonInstalledGame?, cover: URL?) async {
+        guard !readOnly else { return }
+        let existing = entries.first { $0.amazonProductID == game.productID }
+        var entry = existing ?? LibraryEntry(title: game.title, relativePath: game.programPath, bits: 0)
+        entry.amazonProductID = game.productID
+        let before = entry.windowsPath
+        entry.relativePath = game.programPath
+        LibraryPrefs.follow(from: before, to: entry.windowsPath)
+        entry.folderBytes = game.installBytes
+        if existing == nil || entry.arguments == (previous?.arguments ?? "") { entry.arguments = game.arguments }
+        if existing == nil || entry.workingDirectory == previous?.workingWindowsPath { entry.workingDirectory = game.workingWindowsPath }
+        let program = Self.drive.appendingPathComponent(game.programPath)
+        if let inspected = await Task.detached(priority: .utility, operation: { try? LibraryModel.inspect(program) }).value {
+            entry.bits = inspected.bits
+            entry.graphicsAPI = inspected.graphicsAPI ?? entry.graphicsAPI
+        }
+        if entry.coverFile == nil, let cover, let jpeg = await Self.storeCover(cover) {
+            let dir = Self.documents.appendingPathComponent("madeira-art", isDirectory: true)
+            let name = entry.id.uuidString + ".jpg"
+            if (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
+               (try? jpeg.write(to: dir.appendingPathComponent(name), options: .atomic)) != nil {
+                entry.coverFile = name
+            }
+        }
+        entry.metadataChecked = nil
+        save(entry)
+    }
+    /// The library starts a program in this drive folder (an Amazon game added by hand): its files stay.
+    func hasProgram(under folder: String) -> Bool {
+        entries.contains { $0.relativePath.lowercased().hasPrefix(folder.lowercased() + "/") }
+    }
+    /// An Amazon game was uninstalled: its entry goes with its files.
+    func removeAmazon(productID: String) {
+        guard entries.contains(where: { $0.amazonProductID == productID }) else { return }
+        persist(entries.filter { $0.amazonProductID != productID })
+    }
     /// An Epic download finished (EpicLibrary): the game gets its library entry, or an
     /// existing one follows the new build's program and keeps its title, artwork and
     /// settings. A new entry gets Epic's cover art as its cover image.
@@ -1911,7 +2003,9 @@ final class LibraryModel: ObservableObject {
         guard !readOnly else { return }
         var entry = entries.first { $0.epicAppName == game.appName } ?? LibraryEntry(title: game.title, relativePath: game.programPath, bits: 0)
         entry.epicAppName = game.appName
+        let before = entry.windowsPath
         entry.relativePath = game.programPath
+        LibraryPrefs.follow(from: before, to: entry.windowsPath)
         entry.folderBytes = game.installBytes
         let program = Self.drive.appendingPathComponent(game.programPath)
         if let inspected = await Task.detached(priority: .utility, operation: { try? LibraryModel.inspect(program) }).value {
@@ -2567,6 +2661,8 @@ final class LibraryModel: ObservableObject {
         guard current != nil && !sawProcess else { return }
         LogTrail.ending("the start failed" + (reason.map { ": " + LogTrail.clip($0, 100) } ?? ""))
         let entry = activeEntry
+        // Neither the wineserver nor Wine started: Play may try again in this app run once JIT is on.
+        if StartStopClean.on, offerJIT { Self.sessionsThisRun = max(0, Self.sessionsThisRun - 1) }
         finish()
         if offerJIT, let reason { jitNotice = reason }
         else {
@@ -2638,6 +2734,19 @@ final class LibraryModel: ObservableObject {
         madeira_set_vsync_locked(applied)
         ProMotionIntent.apply(mode: applied)
         saveCurrentProfile()
+    }
+    /// Session menu › Screen effects: already on the picture, kept for the game's next start.
+    func setScreenEffects(_ text: String?) {
+        guard let id = current, var entry = entries.first(where: { $0.id == id }), entry.screenEffects != text else { return }
+        entry.screenEffects = text
+        save(entry)
+    }
+    /// Session menu › Smooth motion: counts at once, kept for the game's next start.
+    func setVideoFrames(_ pictures: Int) {
+        VideoFrames.change(to: pictures)
+        guard let id = current, var entry = entries.first(where: { $0.id == id }) else { return }
+        entry.videoFrames = pictures > 0 ? pictures : nil
+        save(entry)
     }
     func showMenu() {
         LibraryKeyboard.hide(); LibraryKeyBar.hide()
@@ -2803,6 +2912,8 @@ final class LibraryModel: ObservableObject {
         GestureZonesModel.shared.selected = nil; GestureZonesModel.shared.zones = savedZones
         if ControlPresetsModel.enabled { controls.layoutID = savedLayout }
         MadeiraConfig.endGame()   // (game-line-first) its own lines stop counting
+        ScreenEffects.ended()
+        VideoFrames.ended()
         current = nil; activeEntry = nil; menu = false; sessionMessage = ""
         quitRequestedAt = nil; forceCloseOffered = false; dockGameEnded = false; dockGameEndedAt = nil
         dockGraceLogged = false; dockEndedWhileStarting = false; dockShownFrames = madeira_shown_frame_count(); dockShownMovedAt = .distantPast   // [dock-game-alive-grace] per session
@@ -2955,6 +3066,14 @@ final class LibraryJITState: ObservableObject {
     }
     func refresh() {
         StikJITHelper.traceAttach()   // [jit-attach] log only
+        // [jit-early-pool] off unless env.MADEIRA_JIT_EARLY_POOL = 1
+        MainActor.assumeIsolated {
+            StikJITHelper.takePoolEarly(idle: UIApplication.shared.applicationState == .active
+                && LibraryModel.shared.current == nil && LibraryModel.shared.preparing == nil && LibraryModel.shared.startingJIT == nil
+                && LibraryModel.sessionsThisRun == 0 && wine_process_is_running() == 0
+                && !ObeliskLinuxSession.shared.running && !ObeliskLinuxSession.shared.requiresRestart
+                && !NewLookDownloads.shared.rows.contains { $0.active })
+        }
         let now = StikJITHelper.ready
         // JIT came on some other way (StikDebug's own list, say): an old failure no longer applies.
         if now { Task { @MainActor in if LibraryModel.shared.jitFailure != nil { LibraryModel.shared.jitFailure = nil } } }
@@ -3049,7 +3168,7 @@ struct LibraryCardButtonStyle: ButtonStyle {
 }
 
 /// The store sections' sheets, shared by the section that asks for one and the page that presents
-/// it (GOGSheets, ItchSheets, EpicSheets, EASheets), and by Search, which opens a store game's sheet.
+/// it (GOGSheets, ItchSheets, EpicSheets, EASheets, AmazonSheets), and by Search, which opens a store game's sheet.
 @MainActor final class LibraryStoreSheets: ObservableObject {
     static let shared = LibraryStoreSheets()
     struct Game<ID: Hashable>: Identifiable { let id: ID }
@@ -3062,6 +3181,8 @@ struct LibraryCardButtonStyle: ButtonStyle {
     @Published var epicSignIn = false
     @Published var eaGame: Game<String>?
     @Published var eaSignIn = false
+    @Published var amazonGame: Game<String>?
+    @Published var amazonSignIn = false
     @Published var xboxGame: Game<String>?
     @Published var xboxSignIn = false
     /// A Steam game's sheet to open from Search: the Steam section opens it (its sheet is its own).
@@ -3591,6 +3712,15 @@ struct LibraryDetail: View {
                 error = "Sign in to EA in Settings › EA app first. An EA game needs the sign-in to get its licence and start."; return
             }
         }
+        // An Amazon game starts once its files are complete; it needs no sign-in (AmazonLibrary).
+        if let product = entry.amazonProductID {
+            if AmazonLibrary.shared.downloads[product] != nil {
+                error = L("This game's download has not finished. Resume it and wait for it to complete before playing."); return
+            }
+            if AmazonLibrary.shared.installed[product] == nil {
+                error = L("This Amazon game is no longer installed. Install it again from the Amazon Games section."); return
+            }
+        }
         // An Epic game starts once its files are complete (EpicLibrary).
         if let app = entry.epicAppName {
             if EpicLibrary.shared.downloads[app] != nil {
@@ -3601,7 +3731,8 @@ struct LibraryDetail: View {
             }
         }
         if let appID = entry.steamAppID {
-            if SteamOwnedLibrary.shared.downloads[appID] != nil {
+            // The journal is still there after Madeira was closed during the update; `downloads` is not.
+            if SteamOwnedLibrary.shared.downloads[appID] != nil || StoreDownloadSafe.on && SteamOwnedLibrary.shared.hasPartialDownload(appID) {
                 error = L("This game's update has not finished. Resume it and wait for it to complete before playing."); return
             }
             let installed = SteamGamesModel.shared.games.first { $0.id == appID }?.installed ?? false
@@ -3646,8 +3777,9 @@ struct LibraryDetail: View {
             case .binds: return "Controller binds"
             case .epic: return "Epic Games"
             case .ea: return "EA app"
+            case .amazon: return "Amazon Games"
             case .xbox: return "Xbox"
-            case .assist: return "Gyro aim & turbo"
+            case .assist: return "Gyro aim, turbo & macros"
             case .mouse: return "Mouse"
             case .gog: return "GOG"
             case .itch: return "itch.io"
@@ -3670,6 +3802,7 @@ struct LibraryDetail: View {
             case .binds: return "keyboard"
             case .epic: return "shippingbox"
             case .ea: return "shippingbox"
+            case .amazon: return "bag"
             case .xbox: return "xbox.logo"
             case .assist: return "gyroscope"
             case .mouse: return "computermouse"
@@ -3690,12 +3823,12 @@ struct LibraryDetail: View {
             case .controls: return L("Controller mode, binds and the touch buttons.")
             case .launch: return L("How the game starts.")
             case .compatibility: return LibraryDetail.pageA ? L("Madeira sets these for you. Change one only if you see its problem.") : L("Fixes for games that crash or won't start.")
-            case .steam, .gog, .itch, .epic, .ea, .xbox: return L("This game in its store.")
+            case .steam, .gog, .itch, .epic, .ea, .amazon, .xbox: return L("This game in its store.")
             case .cloud: return L("Saves kept in Steam Cloud.")
             case .workshop: return L("Steam Workshop items for this game.")
             case .achievements: return L("Your achievements in this game.")
             case .binds: return L("What each controller button presses.")
-            case .assist: return L("Gyro aiming and turbo buttons.")
+            case .assist: return L("Gyro aiming, turbo buttons and macros.")
             case .mouse: return L("Mouse speed, invert Y and swapped buttons.")
             case .library: return L("Cover art, and removing it from the library.")
             case .iniFiles: return L("The game's .ini and .cfg files.")
@@ -3710,9 +3843,9 @@ struct LibraryDetail: View {
         case binds, assist
         /// Controls › Mouse: speed, invert Y and swapped buttons (MouseTuning).
         case mouse
-        /// An Epic or EA game's store page (repair, version, cloud saves, uninstall): on the
+        /// An Epic, EA or Amazon game's store page (repair, version, cloud saves, uninstall): on the
         /// details page itself before the rebuild, a page like Steam's, GOG's and itch.io's now.
-        case epic, ea, xbox
+        case epic, ea, amazon, xbox
         /// The game's mods (ModsView.swift), above Advanced.
         case mods
     }
@@ -3765,7 +3898,7 @@ struct LibraryDetail: View {
     private var pageGroups: [[Page]] {
         let launch = entry.usesLaunchOptions || entry.desktop != true
         let steam: [Page] = entry.steamAppID == nil ? (entry.gogProductID != nil ? [.gog] : entry.itchGameID != nil ? [.itch]
-                                                      : entry.epicAppName != nil ? [.epic] : entry.eaOfferID != nil ? [.ea] : entry.xboxProductID != nil ? [.xbox] : [])
+                                                      : entry.epicAppName != nil ? [.epic] : entry.eaOfferID != nil ? [.ea] : entry.amazonProductID != nil ? [.amazon] : entry.xboxProductID != nil ? [.xbox] : [])
             : (SteamOwnedLibrary.cloudEnabled ? [.steam, .cloud, .achievements] : [.steam, .achievements])
                 + (SteamOwnedLibrary.workshopEnabled && Self.showsWorkshop(entry.steamAppID) ? [.workshop] : [])
         // (game-page-a) the maintainer's pick A, Dec 11: Display, Controls, Fixes; Launch, Library details and Settings
@@ -3815,7 +3948,9 @@ struct LibraryDetail: View {
                 if let appID = entry.steamAppID, appID > 0, appID <= Int(UInt32.max) {
                     SteamWorkshopSections(appID: UInt32(appID), title: entry.title)
                 }
-            case .gog: GOGEntrySection(entry: $entry) { leaving = true; closePage() }
+            case .gog:
+                GOGEntrySection(entry: $entry) { leaving = true; closePage() }
+                if let id = entry.gogProductID { GOGCloudSection(appName: id) }
             case .itch: ItchEntrySection(entry: $entry) { leaving = true; closePage() }
             case .achievements: if let appID = entry.steamAppID { SteamAchievementsSection(appID: appID) }
             case .library: libraryPage
@@ -3830,6 +3965,7 @@ struct LibraryDetail: View {
                     EpicCloudSection(appName: appName)
                 }
             case .ea: EAEntrySection(entry: $entry) { leaving = true; closePage() }
+            case .amazon: AmazonEntrySection(entry: $entry) { leaving = true; closePage() }
             case .xbox: XboxEntrySection(entry: $entry) { leaving = true; closePage() }
             case .binds:
                 // These pages are several Sections: a .toolbar on them is added once per Section and
@@ -3959,12 +4095,16 @@ struct LibraryDetail: View {
                 Text("2×").tag(Double?.some(2))
             }
             .padItem("gd-metalfx", cornerRadius: 12, inset: -6) { entry.metalFXUpscale = padNext([nil, 1.5, 2] as [Double?], after: entry.metalFXUpscale) }
-            Toggle("Frame generation (experimental)", isOn: Binding(get: { entry.frameGeneration ?? false }, set: { entry.frameGeneration = $0 ? true : nil }))
-                .padItem("gd-framegen", cornerRadius: 12, inset: -6) { entry.frameGeneration = entry.frameGeneration == true ? nil : true }
+            Toggle("Frame generation (experimental)", isOn: Binding(get: { entry.frameGeneration ?? false }, set: { entry.frameGeneration = $0 ? true : nil; if $0 { entry.videoFrames = nil } }))
+                .padItem("gd-framegen", cornerRadius: 12, inset: -6) { entry.frameGeneration = entry.frameGeneration == true ? nil : true; if entry.frameGeneration == true { entry.videoFrames = nil } }
             if entry.frameGeneration == true {
                 Text("Adds a generated frame between real ones. More latency; the FPS limit is ignored.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            if VideoFrames.enabled {
+                VideoFramesRows(pictures: entry.videoFrames ?? 0) { entry.videoFrames = $0 > 0 ? $0 : nil; if $0 > 0 { entry.frameGeneration = nil } }
+            }
+            if ScreenEffects.enabled { ScreenEffectsRows(text: entry.screenEffects) { entry.screenEffects = $0 } }
             metalAPIRows
         } header: { Text("Display") } footer: {
             Text("MetalFX renders at the resolution above and upscales it (Direct3D 11 and 12).")
@@ -4572,6 +4712,7 @@ struct LibraryDetail: View {
     /// (storage-screen) The two switches show for a program added by hand (no store record behind it).
     private var removeFilesShown: Bool {
         StorageUsage.removeFilesEnabled && entry.steamAppID == nil && entry.gogProductID == nil && entry.itchGameID == nil && entry.epicAppName == nil && entry.eaOfferID == nil
+            && entry.amazonProductID == nil && StorageModel.xboxKey(entry) == nil && StorageModel.gameJoltKey(entry) == nil
     }
 
     @ViewBuilder private var libraryPage: some View {
@@ -4608,7 +4749,7 @@ struct LibraryDetail: View {
             Section("Executable") { Text(entry.windowsPath).font(.caption.monospaced()).textSelection(.enabled) }
             if model.entries.contains(where: { $0.id == entry.id }), BatchMove.movable(entry) { GameMoveSection(entry: $entry) }
             // Hidden only while the game's store page shows its own Uninstall (same condition as EpicEntrySection,
-            // GOGEntrySection, ItchEntrySection, EAEntrySection: installed record, no download running); this button did
+            // GOGEntrySection, ItchEntrySection, EAEntrySection, AmazonEntrySection: installed record, no download running); this button did
             // nothing there (cause unproven). A stale or missing record, or a manual game, keeps the button.
             // MADEIRA_HIDE_STORE_REMOVE=0 shows it for all.
             let storeUninstall: Bool = {
@@ -4616,6 +4757,7 @@ struct LibraryDetail: View {
                 if let id = entry.gogProductID { return GOGLibrary.shared.installed[id] != nil && GOGLibrary.shared.downloads[id] == nil }
                 if let id = entry.itchGameID { return ItchLibrary.shared.installed[id] != nil && ItchLibrary.shared.downloads[id] == nil }
                 if let id = entry.eaOfferID { return EALibrary.shared.installed[id] != nil && EALibrary.shared.downloads[id] == nil }
+                if let id = entry.amazonProductID { return AmazonLibrary.shared.installed[id] != nil && AmazonLibrary.shared.downloads[id] == nil }
                 return false
             }()
             if !(storeUninstall && MadeiraConfig.flag("MADEIRA_HIDE_STORE_REMOVE")) {
@@ -4694,7 +4836,8 @@ struct LibraryDetail: View {
                        bethesda: BethesdaGame.detect(steamAppID: entry.steamAppID, program: program.map { ($0 as NSString).lastPathComponent },
                                                      gameFolder: gameFolder),
                        readConfig: { GameProfile(windowsPath: windowsPath).text },
-                       writeConfig: { GameProfile(windowsPath: windowsPath).text = $0 })
+                       writeConfig: { GameProfile(windowsPath: windowsPath).text = $0 },
+                       steamAppID: entry.runsOnWineLinux ? nil : entry.steamAppID, screen: ResolutionChoices.effective(entry.resolution))
     }
 
     /// Advanced › This game's config: the editor, for the row's link and for the controller.
@@ -4907,10 +5050,51 @@ struct LibraryDetail: View {
                 LibraryCoverCache.Source.coverFileChanged(named: name); entry.coverFile = name; artRevision += 1
             } catch { self.error = error.localizedDescription }
         }
+        .modifier(GamePageFollow(id: entry.id, model: model, replaced: {
+            if let stored = model.entries.first(where: { $0.id == entry.id }) { entry = stored; reloadBCD() }
+        }, removed: { leaving = true; closePage() }))
         .confirmationDialog(Self.removeQuestion, isPresented: Self.removeHere ? .constant(false) : $remove, titleVisibility: .visible) {
             removeButton
         }
-        .onDisappear { if !leaving { model.save(entry) } }
+        // Not when this game's own session took the page away: its start saved the entry (LibraryModel.begin).
+        .onChange(of: storedPath) { old, new in takeStoreUpdate(from: old, to: new) }
+        .onDisappear { if !leaving, !GamePageCurrent.on || model.current != entry.id { model.save(entry) } }
+    }
+
+    /// An update can end while this page is open and give the game another program, arguments or way to start
+    /// (LibraryModel.upsertGOG and the other stores'). The page saves its own copy when it closes, so it takes them over.
+    private var storedPath: String? { model.entries.first { $0.id == entry.id }?.relativePath }
+    private func takeStoreUpdate(from old: String?, to new: String?) {
+        guard GamePageCurrent.on, let new, new != old, entry.relativePath == old, let stored = model.entries.first(where: { $0.id == entry.id }) else { return }
+        entry.relativePath = new
+        entry.arguments = stored.arguments; entry.workingDirectory = stored.workingDirectory
+        entry.launchMode = stored.launchMode; entry.startServices = stored.startServices
+        reloadBCD()
+    }
+}
+
+/// (start-stop-clean) Stop, a second Play and a failed JIT start end cleanly. Off: env.MADEIRA_START_STOP_CLEAN = 0.
+enum StartStopClean {
+    nonisolated static var on: Bool { MadeiraConfig.flag("MADEIRA_START_STOP_CLEAN") }
+}
+
+/// (game-page-current) Off: env.MADEIRA_GAME_PAGE_CURRENT = 0.
+enum GamePageCurrent {
+    static var on: Bool { MadeiraConfig.flag("MADEIRA_GAME_PAGE_CURRENT") }
+}
+
+/// A game page keeps its own copy of the entry. When the stored one is replaced elsewhere (a shared setup opened from
+/// a link, Reset All) the page takes it over, and when the game leaves the library the page closes: before, the page
+/// saved its old copy over the change, or put the removed game back.
+struct GamePageFollow: ViewModifier {
+    let id: UUID
+    @ObservedObject var model: LibraryModel
+    let replaced: () -> Void
+    let removed: () -> Void
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: model.outsideChanges[id]) { _, _ in if GamePageCurrent.on { replaced() } }
+            .onChange(of: model.entries.contains(where: { $0.id == id })) { was, now in if GamePageCurrent.on, was && !now { removed() } }
     }
 }
 
@@ -4963,6 +5147,7 @@ struct LibraryGameConfigEditor: View {
                     .padNoHintsRoom()
                     .font(.caption.monospaced()).frame(minHeight: 260)
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .smartPunctuationOff()   // typed -- and " stay as typed, as in Launch arguments
             } footer: {
                 Text("One key = value per line, as in madeira.cfg; lines starting with # are comments. Examples: fence-chain = 6, dxmt = d3d11.mipClampBC=1, env.FEX_MULTIBLOCK = 1.")
             }
@@ -5457,7 +5642,7 @@ struct MadeiraCredit: View {
 /// MADEIRA_RUNTIME_SETTINGS=0 hides this section.
 /// A sheet opened from Settings; LibraryView presents it from the Form itself.
 enum SettingsSheet: String, Identifiable {
-    case allSettings, steamSignIn, gogSignIn, epicSignIn, eaSignIn, xboxSignIn, dock
+    case allSettings, steamSignIn, gogSignIn, epicSignIn, eaSignIn, amazonSignIn, xboxSignIn, dock
     /// (storage-screen) The confirm sheet of Settings > Storage (StorageManager.swift).
     case storageDelete
     var id: String { rawValue }
@@ -6120,6 +6305,7 @@ struct LibraryHUD: View {
     private let sessionTabs = MadeiraConfig.flag("MADEIRA_SESSION_TABS")
     /// The tab on show, and the two overlay groups that open in place (session-tabs).
     @State private var sessionTab = SessionTab.controls
+    @State private var videoFramesChoice = VideoFrames.running
     @State private var overlayShowsOpen = false
     @State private var overlayLookOpen = false
     /// The developer overlay's ECO and F pills, which a library session does not
@@ -6318,7 +6504,7 @@ struct LibraryHUD: View {
             HStack {
                 Button("Session", systemImage: "chevron.left") { assistPage = false }.buttonStyle(.borderless)
                 Spacer()
-                Text("Gyro aim & turbo").font(.headline)
+                Text("Gyro aim, turbo & macros").font(.headline)
                 Spacer()
                 Button("Reset") { model.padAssist = nil; model.saveCurrentProfile() }
                     .buttonStyle(.borderless).disabled(model.padAssist == nil)
@@ -6538,12 +6724,18 @@ struct LibraryHUD: View {
                     }
                     if GamepadInput.enabled {
                         Button { assistPage = true } label: {
-                            SessionTileLabel(title: "Gyro aim & turbo", symbol: "gyroscope")
+                            SessionTileLabel(title: "Gyro aim, turbo & macros", symbol: "gyroscope")
                         }.buttonStyle(.plain)
                     }
                     Button { model.performance.toggle() } label: {
                         SessionTileLabel(title: "Performance overlay", symbol: "speedometer", on: model.performance)
                     }.buttonStyle(.plain)
+                    if GameScreenshot.enabled {
+                        Button { model.menu = false; GameScreenshot.take() } label: {
+                            SessionTileLabel(title: "Screenshot", symbol: "camera")
+                        }.buttonStyle(.plain)
+                    }
+                    MagnifierRow(tile: true)
                 }
                 // The named layouts (Xbox controller, custom ones) live here in a session: this
                 // menu replaces the overlay's top bar, where the same menu sits outside the library.
@@ -6685,10 +6877,27 @@ struct LibraryHUD: View {
         Section("Mouse & pointer") {
             LibraryPointerSettings(compact: true)
         }
+        videoFramesSection
+        screenEffectsSection
         // The developer overlay's CAP and F pills (FPSOverlay), for library
         // sessions: only with MADEIRA_SESSION_DIAGNOSTICS=1 (and not with
         // MADEIRA_SESSION_TOOLS=0).
         if sessionTools && sessionDiagnostics { diagnosticsSection }
+    }
+
+    /// Smooth motion on the running game, next to the effects. Not while MetalFX frame generation runs.
+    @ViewBuilder private var videoFramesSection: some View {
+        if VideoFrames.enabled && model.activeEntry?.runsOnWineLinux != true && model.activeEntry?.frameGeneration != true {
+            Section { VideoFramesRows(pictures: videoFramesChoice, live: true) { videoFramesChoice = $0; model.setVideoFrames($0) } }
+                .onAppear { videoFramesChoice = VideoFrames.running }
+        }
+    }
+
+    /// Screen effects on the running game: the classic More page and the Display tab show the same section.
+    @ViewBuilder private var screenEffectsSection: some View {
+        if ScreenEffects.enabled && model.activeEntry?.runsOnWineLinux != true {
+            Section { ScreenEffectsRows(text: ScreenEffects.current, live: true) { model.setScreenEffects($0) } }
+        }
     }
 
     /// Diagnostics (frame capture, GPU sync): the classic More page, and the bottom of the Display tab.
@@ -6784,7 +6993,7 @@ struct LibraryHUD: View {
                 if GamepadInput.enabled {
                     Button { assistPage = true } label: {
                         HStack {
-                            Label("Gyro aim & turbo", systemImage: "gyroscope")
+                            Label("Gyro aim, turbo & macros", systemImage: "gyroscope")
                             Spacer()
                             Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                         }.contentShape(Rectangle())
@@ -6811,7 +7020,13 @@ struct LibraryHUD: View {
                     ForEach(DisplayMode.allCases, id: \.self) { mode in Label(mode.label, systemImage: mode.symbol).tag(mode) }
                 }.pickerStyle(.menu)
             }
+            MagnifierRow()
         }
+        if GameScreenshot.enabled {
+            Button("Screenshot", systemImage: "camera") { model.menu = false; GameScreenshot.take() }
+        }
+        videoFramesSection
+        screenEffectsSection
         Section("Performance overlay") {
             Toggle("Show overlay", isOn: $model.performance)
             DisclosureGroup("What it shows", isExpanded: $overlayShowsOpen) {
@@ -7084,6 +7299,8 @@ struct LibraryMetrics: View {
     /// Measured from the present path, like the graph (1000 / FPS hid the slow frames).
     @State private var frameMs: Double?
     @State private var memory = 0
+    /// Used and total MB of the JIT pool ("374/560"), or FULL once code did not fit (JITPoolMeter).
+    @State private var jitMemory = "–"
     @State private var battery = -1
     /// iOS lowers clocks from .serious on, so a frame rate that sags after a few
     /// minutes can be told apart from one the game or the runtime caused.
@@ -7152,6 +7369,7 @@ struct LibraryMetrics: View {
             result.append(Cell(id: "gpums", label: "GPU MS", value: gpu < 0 || gpuFrameMs <= 0 ? "–" : String(format: "%.1f", gpuFrameMs), width: 56))
         }
         if model.overlayFields.contains("RAM") { result.append(Cell(id: "ram", label: "MB", value: "\(memory)", width: 54)) }
+        if model.overlayFields.contains("JIT memory") { result.append(Cell(id: "jit", label: "JIT MB", value: jitMemory, width: 78)) }
         if model.overlayFields.contains("Swap & donor") && !ObeliskLinuxSession.shared.isGameSession {
             if donorPoolMB > 0 { result.append(Cell(id: "donor", label: "DONOR", value: "\(donatedMB)", width: 54)) }
             if Self.swapDiskOverlay {
@@ -7292,6 +7510,12 @@ struct LibraryMetrics: View {
                     thermal = state
                 }
                 if model.overlayFields.contains("CPU") { cpu = cpuMeter.sample() }
+                if model.overlayFields.contains("JIT memory") {
+                    let pool = JITPoolMeter.current
+                    // "JIT 374/560 MB (small)" -> "374/560"
+                    let words = (JITPoolMeter.text(pool) ?? "").split(separator: " ")
+                    jitMemory = pool.exhausted > 0 ? "FULL" : words.count > 1 ? String(words[1]) : "–"
+                }
                 if model.overlayFields.contains("Swap & donor") && !ObeliskLinuxSession.shared.isGameSession {
                     var file: UInt64 = 0, donated: UInt64 = 0, pool: UInt64 = 0, guarded: UInt64 = 0
                     madeira_swap_overlay_stats(&file, &donated, &pool, &guarded)
@@ -8359,6 +8583,14 @@ extension LibraryDetail {
         // first place on screen is its last; no timer (ux-review-0044 #4).
         .onAppear { if playFrame != .zero { autoPlayIfAsked() } }
         .onChange(of: playFrame) { old, new in if old == .zero, new != .zero { autoPlayIfAsked() } }
+        // Play was held or failed before a session began (JIT, Steam Cloud, a drive that is not there...): the page
+        // is still open, so Play works again and what is changed on it is saved again.
+        .onChange(of: model.preparing?.id) { old, new in
+            guard GamePageCurrent.on, leaving, old == entry.id, new == nil, model.current == nil else { return }
+            // Play may have moved the game to another engine (linux-auto-windows).
+            if let stored = model.entries.first(where: { $0.id == entry.id }) { entry.engine = stored.engine }
+            leaving = false
+        }
     }
 
     /// (game-page-fix) "Fix this game" and "Reset to Recommended" right under Play, same wording and same actions as in
@@ -8418,6 +8650,7 @@ extension LibraryDetail {
             else if entry.gogProductID != nil { parts.append("GOG") }
             else if entry.itchGameID != nil { parts.append("itch.io") }
             else if entry.eaOfferID != nil { parts.append("EA app") }
+            else if entry.amazonProductID != nil { parts.append("Amazon Games") }
             if let appID = entry.steamAppID, let summary = SteamOwnedLibrary.shared.playtime[appID]?.summary { parts.append(summary) }
             else if let played = entry.lastPlayed { parts.append(String(format: L("Played %@"), played.formatted(.relative(presentation: .named)))) }
             return parts.joined(separator: " · ")
@@ -8657,6 +8890,7 @@ extension LibraryDetail {
         case .itch?: return "itch.io"
         case .epic?: return "Epic Games"
         case .ea?: return "EA app"
+        case .amazon?: return "Amazon Games"
         case .xbox?: return "Xbox"
         default: return nil
         }
@@ -8673,6 +8907,7 @@ extension LibraryDetail {
         case .itch: return Color(red: 0.72, green: 0.26, blue: 0.23)
         case .epic: return Color(red: 0.29, green: 0.29, blue: 0.32)
         case .ea: return Color(red: 0.69, green: 0.45, blue: 0.16)
+        case .amazon: return Color(red: 0.13, green: 0.45, blue: 0.62)
         case .xbox: return Color(red: 0.06, green: 0.49, blue: 0.06)
         case .library, .iniFiles, .mods, .advanced: return Color(uiColor: .systemGray)
         }

@@ -48,6 +48,10 @@ let pid = get_pid();
 log(`Madeira JIT: pid = ${pid}`);
 let attachResponse = send_command(`vAttach;${pid.toString(16)}`);
 log(`Madeira JIT: attached = ${attachResponse}`);
+// Refused: nothing to serve, so end here and Madeira gets the reason.
+if (/^E[0-9a-f]{2}/i.test(attachResponse || '')) {
+    throw new Error(`the debugger could not attach to Madeira (${attachResponse})`);
+}
 
 // ml355: STOP SERVICING ANYTHING BUT BRK.
 //
@@ -76,6 +80,7 @@ log(`Madeira JIT: attached = ${attachResponse}`);
 }
 
 let detached = false;
+let deadReplies = 0;       // error or empty answers to `c` in a row
 let pending = null;        // stop packet returned by a continue we already sent
 let lastFaultKey = null;   // "tid:pc" of the last non-BRK stop
 let faultRepeats = 0;
@@ -125,8 +130,12 @@ while (!detached) {
 
     if (!tid || !pc) {
         ulog(`Madeira JIT: failed to parse, continuing`);
+        // An empty answer is a lost connection, E23 no process: neither comes back, and `c` returns at once.
+        deadReplies = (!brkResponse || /^E[0-9a-f]{2}/i.test(brkResponse)) ? deadReplies + 1 : 0;
+        if (deadReplies >= 20) throw new Error(`the debugger connection was lost (${brkResponse || 'no answer'})`);
         continue;
     }
+    deadReplies = 0;
 
     let pcNum = littleEndianHexStringToNumber(pc);
 

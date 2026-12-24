@@ -1503,6 +1503,60 @@ static void madeira_overlay_d3dcompiler47(NSFileManager *fm, NSString *prefix, B
  * MelonLoader folder is left alone (MelonLoader has its own list). Off:
  * env.MADEIRA_BEPINEX_AUTO = 0 in madeira.cfg, or in one game's own config for that
  * game only. NOT device-tested. */
+/* [web-window] A program that shows web pages with Microsoft Edge WebView2 (Bambu Studio) gets Madeira's own
+ * webview2loader.dll (build/webwindow) and iOS's WebKit shows the page (WebWindow.swift). Microsoft's runtime cannot
+ * start here: it reserves more 32 GB blocks of address space than a session has.
+ *   env.MADEIRA_WEB_WINDOW = 1: the app listens on 127.0.0.1 for this session; the DLL's folder (bundle webwindow/) is
+ *                 one more WINEDLLPATH entry, and webview2loader=b makes Wine take it instead of the program's own copy
+ *                 (unless the game's config names webview2loader itself).
+ *   0 / unset:    nothing listens, no WINEDLLPATH entry, no override: the program finds what it found before.
+ * After every other WINEDLLPATH / WINEDLLOVERRIDES step; __wine_main (which reads them) has not run yet. */
+extern int madeira_web_window_start(int *port, char *key, int size);   /* WebWindow.swift */
+extern void madeira_web_window_stop(void);
+#define MADEIRA_WEB_OVERRIDE "webview2loader=b"
+static BOOL madeira_web_window_on = NO;   /* this session's address and override are in the environment */
+static void madeira_web_window_end(void)
+{
+    const char *cur = getenv("WINEDLLOVERRIDES"), *at = cur ? strstr(cur, MADEIRA_WEB_OVERRIDE) : NULL;
+    if (madeira_web_window_on && at && !at[strlen(MADEIRA_WEB_OVERRIDE)]) {   /* ours is always the last entry */
+        size_t keep = at > cur ? (size_t)(at - cur) - 1 : 0;
+        char *left = strndup(cur, keep);
+        if (left && *left) setenv("WINEDLLOVERRIDES", left, 1); else unsetenv("WINEDLLOVERRIDES");
+        free(left);
+    }
+    madeira_web_window_on = NO;
+    unsetenv("MADEIRA_WEB_WINDOW_PORT");
+    unsetenv("MADEIRA_WEB_WINDOW_KEY");
+    madeira_web_window_stop();
+}
+static void madeira_web_window_begin(NSString *bundle)
+{
+    const char *on = getenv("MADEIRA_WEB_WINDOW");   /* 1: web pages of a program that uses Microsoft Edge WebView2 are shown by iOS's own browser engine */
+    madeira_web_window_end();
+    if (!on || strcmp(on, "1")) return;
+    NSString *root = [bundle stringByAppendingPathComponent:@"webwindow"];
+    if (access([root stringByAppendingPathComponent:@"arm64ec-windows/webview2loader.dll"].fileSystemRepresentation, R_OK)) {
+        dprintf(STDERR_FILENO, "[web-window] MADEIRA_WEB_WINDOW=1, but this build has no webwindow/arm64ec-windows/webview2loader.dll: off\n");
+        return;
+    }
+    int port = 0;
+    char key[128] = "", text[16];
+    if (!madeira_web_window_start(&port, key, sizeof key)) return;
+    const char *path = getenv("WINEDLLPATH"), *cur = getenv("WINEDLLOVERRIDES");
+    NSString *paths = [NSString stringWithFormat:@"%s:%@", path ?: bundle.UTF8String, root];
+    setenv("WINEDLLPATH", paths.UTF8String, 1);
+    if (!cur || !strcasestr(cur, "webview2loader")) {
+        NSString *all = cur && *cur ? [NSString stringWithFormat:@"%s;" MADEIRA_WEB_OVERRIDE, cur] : @MADEIRA_WEB_OVERRIDE;
+        setenv("WINEDLLOVERRIDES", all.UTF8String, 1);
+    }
+    snprintf(text, sizeof text, "%d", port);
+    madeira_web_window_on = YES;
+    setenv("MADEIRA_WEB_WINDOW_PORT", text, 1);
+    setenv("MADEIRA_WEB_WINDOW_KEY", key, 1);   /* this session's only; never logged */
+    dprintf(STDERR_FILENO, "[web-window] on: WebView2 pages are shown by iOS (env.MADEIRA_WEB_WINDOW = 0 turns it off)\n");
+}
+/* web-window end */
+
 /* bepinex-auto begin */
 static int madeira_bi_names(const char *list, const char *dll)
 {
@@ -4390,6 +4444,8 @@ static void *wine_process_thread(void *arg) {
 
         madeira_bepinex_auto(g_prefix_path, madeira_exe);   /* [bepinex-auto] winhttp=n,b for a BepInEx folder */
 
+        madeira_web_window_begin(NSBundle.mainBundle.bundlePath);   /* [web-window] last: WINEDLLPATH and WINEDLLOVERRIDES are final */
+
         // Record this thread so wine_ios_exit knows where to longjmp
         wine_ios_main_thread = pthread_self();
         wine_ios_exit_initialized = 1;
@@ -4479,8 +4535,10 @@ static void *wine_process_thread(void *arg) {
         unsetenv("MADEIRA_CPU_COUNT"); unsetenv("DXMT_D9_ANISO_LIMIT");
         unsetenv("FEX_X87REDUCEDPRECISION");   /* ml1184 */
         unsetenv("MADEIRA_VDCFG_PATH");        /* unity-vdcfg */
+        unsetenv("MADEIRA_GAME_FOLDER");       /* pool-code-foreground */
         unsetenv("MADEIRA_DINPUT_PAD");        /* ml1240 */
         unsetenv("MADEIRA_APC_BUSY_QUEUE");    /* a shared launcher's session line (DockInstallers.sharedLauncherInstallers) */
+        madeira_web_window_end();              /* [web-window] before the next line: its entry was added last */
         madeira_bepinex_restore();             /* [bepinex-auto] WINEDLLOVERRIDES as it was before this launch */
         unsetenv("MADEIRA_BEPINEX_AUTO");      /* a game's own off line must not reach the next game */
         unsetenv("MADEIRA_DESKTOP");           /* each launch chooses its own presentation mode */

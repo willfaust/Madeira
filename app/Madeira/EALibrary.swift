@@ -67,6 +67,8 @@ struct EAInstalledGame: Codable, Sendable {
     private var inSession = false
     private var resumeAfterSession = Set<String>()
     private var resumeAfterBackground = Set<String>()
+    /// Asked for again while its pause had not finished: it goes on once the old run has ended.
+    private var restart: [String: Download.Kind] = [:]
     private var started = false
     private var timer: Timer?
     private var grace: UIBackgroundTaskIdentifier = .invalid
@@ -268,15 +270,21 @@ struct EAInstalledGame: Codable, Sendable {
 
     // MARK: Downloads
 
-    func install(_ id: String) { enqueue(id, kind: installed[id] == nil ? .install : .update) }
+    /// Install or update; for a paused or failed download, goes on with what it was (a repair stays a repair).
+    func install(_ id: String) { enqueue(id, kind: (StoreDownloadSafe.on ? downloads[id]?.kind : nil) ?? (installed[id] == nil ? .install : .update)) }
     func repair(_ id: String) { enqueue(id, kind: .repair) }
 
     private func enqueue(_ id: String, kind: Download.Kind) {
         guard signedIn || installed[id] != nil else { error = "Sign in to EA to download games."; return }
         guard signedIn else { error = EAAPIError.signedOut.localizedDescription; return }
-        if let current = downloads[id], current.state == .active || current.state == .queued { return }
+        if let current = active, current.id == id {
+            if current.task.isCancelled { restart[id] = kind; downloads[id] = Download(kind: kind, state: .queued) }
+            return
+        }
+        if queue.contains(id) { return }
+        if inSession { resumeAfterSession.insert(id); downloads[id] = Download(kind: kind, state: .paused); startTimer(); return }
         downloads[id] = Download(kind: kind, state: .queued)
-        if !queue.contains(id) { queue.append(id) }
+        queue.append(id)
         startTimer()
         pump()
     }
@@ -289,7 +297,7 @@ struct EAInstalledGame: Codable, Sendable {
             queue.remove(at: index)
             downloads[id]?.state = .paused
         }
-        resumeAfterSession.remove(id); resumeAfterBackground.remove(id)
+        resumeAfterSession.remove(id); resumeAfterBackground.remove(id); restart[id] = nil
     }
 
     /// Removes a first install's partial files; stops an update or repair without deleting the game.
@@ -301,7 +309,7 @@ struct EAInstalledGame: Codable, Sendable {
         if kind == .install {
             let sidecar = journal.deletingPathExtension().appendingPathExtension("folder")
             if let folder = try? String(contentsOf: sidecar, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !folder.isEmpty,
-               folder.hasPrefix(Self.installRoot + "/") {
+               folder.hasPrefix(Self.installRoot + "/"), !usedByAnother(folder, than: id) {
                 try? FileManager.default.removeItem(at: Self.drive.appendingPathComponent(folder, isDirectory: true))
             }
             try? FileManager.default.removeItem(at: sidecar)
@@ -310,16 +318,22 @@ struct EAInstalledGame: Codable, Sendable {
         EALog.event("[ea-download] cancelled id=\(id) kind=\(kind.rawValue)")
     }
 
+    /// Another installed offer (an edition of the same game) has its files in this folder.
+    private func usedByAnother(_ folder: String, than id: String) -> Bool {
+        StoreDownloadSafe.on && installed.values.contains { $0.offerID != id && $0.folder.caseInsensitiveCompare(folder) == .orderedSame }
+    }
+
     /// Deletes the game's files and records; its library entry goes with them.
     func uninstall(_ id: String) {
         pause(id)
         downloads[id] = nil
         guard let record = installed[id] else { return }
-        if record.folder.hasPrefix(Self.installRoot + "/") {
+        if record.folder.hasPrefix(Self.installRoot + "/"), !usedByAnother(record.folder, than: id) {
             try? FileManager.default.removeItem(at: Self.drive.appendingPathComponent(record.folder, isDirectory: true))
         }
         try? FileManager.default.removeItem(at: Self.filesURL(id))
         try? FileManager.default.removeItem(at: Self.journalURL(id))
+        try? FileManager.default.removeItem(at: Self.journalURL(id).deletingPathExtension().appendingPathExtension("folder"))
         installed[id] = nil
         writeInstalled()
         LibraryModel.shared.removeEA(offerID: id)
@@ -355,7 +369,10 @@ struct EAInstalledGame: Codable, Sendable {
             let record = installed[id]
             let folder = record?.folder ?? (Self.installRoot + "/" + Self.safeName(game?.installFolder ?? title))
             try? FileManager.default.createDirectory(at: Self.journalURL(id).deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? folder.write(to: Self.journalURL(id).deletingPathExtension().appendingPathExtension("folder"), atomically: true, encoding: .utf8)
+            // Cancel deletes the folder named here: only one that this download makes, never one that was there before.
+            if !StoreDownloadSafe.on || !FileManager.default.fileExists(atPath: Self.drive.appendingPathComponent(folder, isDirectory: true).path) {
+                try? folder.write(to: Self.journalURL(id).deletingPathExtension().appendingPathExtension("folder"), atomically: true, encoding: .utf8)
+            }
             let previousData = try? Data(contentsOf: Self.filesURL(id))
             let previous = previousData.flatMap { try? JSONDecoder().decode([EAZipEntry].self, from: $0) }
             EALog.event("[ea-download] start id=\(id) kind=\(kind.rawValue) build=\(build.buildID) files=\(archive.files.count) bytes=\(archive.compressedBytes)")
@@ -391,6 +408,7 @@ struct EAInstalledGame: Codable, Sendable {
             }
         }
         active = nil
+        if let again = restart.removeValue(forKey: id), downloads[id] != nil { enqueue(id, kind: again) }
         pump()
     }
 
@@ -563,7 +581,7 @@ struct EAInstalledGame: Codable, Sendable {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.reconcileSession()
-                if !self.hasActiveDownload, self.launched == nil { self.timer?.invalidate(); self.timer = nil }
+                if !self.hasActiveDownload, self.launched == nil, self.resumeAfterSession.isEmpty { self.timer?.invalidate(); self.timer = nil }
             }
         }
     }

@@ -580,6 +580,10 @@ struct SteamGamesSection: View {
         if EALibrary.enabled && EALibrary.shared.signedIn {
             await EALibrary.shared.refreshLibrary(interactive: true)
         }
+        // The Amazon Games section refreshes with the same pull (AmazonGames.swift).
+        if AmazonLibrary.enabled && AmazonLibrary.shared.signedIn {
+            await AmazonLibrary.shared.refreshLibrary(interactive: true)
+        }
         // The Xbox section refreshes with the same pull (XboxGames.swift).
         if XboxLibrary.enabled && XboxLibrary.shared.signedIn {
             await XboxLibrary.shared.refreshLibrary(interactive: true)
@@ -2290,6 +2294,8 @@ struct SteamEntrySection: View {
         programs = found
         // Madeira Dock's "Steam starts" needs only the list.
         guard entry.startsSteamGameDirectly else { return }
+        // Nothing could be listed (the game's drive is not connected): what was chosen stays.
+        if GamePageCurrent.on, found.isEmpty, entry.steamProgram != nil { return }
         if entry.steamProgramSource == "choice", let program = entry.steamProgram, found.contains(program) { return }
         resolving = true
         let options = await steam.launchOptions(appID: appID) ?? []

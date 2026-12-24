@@ -88,7 +88,7 @@ struct EpicManifestLocation: Sendable {
     var secrets: [String: String]
 }
 
-/// The Keychain item: service `madeira.epic.tokens`, this device only, while unlocked.
+/// The Keychain item: service `madeira.epic.tokens`, this device only, from the first unlock on.
 enum EpicTokenStore {
     private static let service = "madeira.epic.tokens"
     private static let account = "session"
@@ -104,11 +104,20 @@ enum EpicTokenStore {
 
     @discardableResult static func save(_ session: EpicSession) -> Bool {
         guard let data = try? JSONEncoder().encode(session) else { return false }
-        delete()
-        let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                   kSecAttrAccount as String: account, kSecValueData as String: data,
-                                   kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-                                   kSecAttrSynchronizable as String: false]
+        // Written while the phone is locked too: a download queue renews the token then. An item
+        // that is there is updated in place, so a write that fails never loses it.
+        let key: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                  kSecAttrAccount as String: account]
+        let values: [String: Any] = [kSecValueData as String: data,
+                                     kSecAttrAccessible as String: SteamSignIn.flag("MADEIRA_SIGN_IN_LOCKED", default: true) ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        let updated = SecItemUpdate(key as CFDictionary, values as CFDictionary)
+        if updated == errSecSuccess { return true }
+        guard updated == errSecItemNotFound else {
+            EpicLog.event("[epic-signin] token not stored status=\(updated)")
+            return false
+        }
+        var item = key.merging(values) { _, new in new }
+        item[kSecAttrSynchronizable as String] = false
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 

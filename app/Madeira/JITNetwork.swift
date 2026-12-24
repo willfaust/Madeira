@@ -254,13 +254,16 @@ enum JITShortcutFile {
     /// have changed something.
     func start(completion: @escaping (Outcome) -> Void) {
         let cellular = cellularOnly
-        let base = cellular ? "done cellular" : "done"
+        // A "done" still owed from an earlier "start" keeps its words: Cellular Data is already off by now.
+        let owed = pending ?? ""
+        let base = cellular || owed.hasPrefix("done cellular") ? "done cellular" : "done"
+        let owedVPN = [" vpn-restore", " vpn-off"].first { owed.hasSuffix($0) } ?? ""
         // LocalDevVPN already connected (its tunnel just does not work over cellular
         // data): "done" leaves it. Until "start" reports the VPN, "done" leaves VPNs alone.
         let localDevVPNWasUp = LoopbackProbe.vpnInterfaceUp
-        pending = base
+        pending = base + owedVPN
         run(cellular ? "start cellular" : "start") { [weak self] outcome in
-            if case .done(let output) = outcome, !localDevVPNWasUp {
+            if case .done(let output) = outcome, !localDevVPNWasUp, owedVPN.isEmpty {
                 let vpnWasOn = !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 self?.pending = base + (vpnWasOn ? " vpn-restore" : " vpn-off")
             }

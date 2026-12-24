@@ -137,6 +137,9 @@ final class DepotDownloader {
         let pool = Array(hosts.prefix(hostPoolSize))
         var plans: [DepotPlan] = []
         var licenseSkipped: [UInt32] = []
+        // The file lists of the installed build, for the files an update drops.
+        let recorded = SteamInstallFiles.removesDropped ? SteamInstallFiles.manifests(appID: Int(app.appID), steamApps: steamApps) : [:]
+        var previous: [DepotManifest] = []
         // The logged-on account, for the install record. Read while the session
         // is connected: it idles out during a long download.
         var accountID: UInt64 = 0
@@ -164,10 +167,15 @@ final class DepotDownloader {
             if session.steamID != 0 { accountID = session.steamID }
             // A depot from a DLC's own product info is the DLC's content (addDepotsInDLC).
             let contentAppID = depot.ownerApp ?? (!app.freeToDownload ? (depot.fromApp ?? app.appID) : app.appID)
+            let oldGID = recorded[depot.depotID]
+            if let oldGID, oldGID != gid, let old = await cachedManifest(depotID: depot.depotID, manifestGID: oldGID, key: key) {
+                previous.append(old)
+            }
             // A beta's own manifest is requested under its branch name.
             let manifest = try await fetchManifest(depotID: depot.depotID, appID: contentAppID,
                                                    manifestGID: gid, key: key, hosts: hosts,
-                                                   branch: depot.hasOwnManifest(app.branch) ? app.branch : nil)
+                                                   branch: depot.hasOwnManifest(app.branch) ? app.branch : nil,
+                                                   keep: oldGID)
             let auth = await cdnAuthFragments(depotID: depot.depotID, appID: contentAppID, hosts: pool)
             plans.append(DepotPlan(depotID: depot.depotID, manifestGID: gid, key: key, manifest: manifest,
                                    hosts: pool, auth: auth,
@@ -250,6 +258,8 @@ final class DepotDownloader {
                 }
             }
         }
+
+        try await Self.resizeFiles(prepared)
 
         // 3a. Files already on disk (a repair, an update, a moved game): each is
         // read once, front to back in large blocks, a few files at a time, and
@@ -335,6 +345,15 @@ final class DepotDownloader {
             SteamLog.event("[steam-depot] checked app=\(app.appID) reused-bytes=\(state.reusedBytes) fetched-bytes=\(state.doneBytes &- resumedBytes)")
         }
 
+        // Files of the installed build that the new one no longer has.
+        if !previous.isEmpty {
+            let old = previous
+            let dropped = await Task.detached(priority: .userInitiated) {
+                Self.removeDropped(old, plans: plans, paths: prepared.paths, folder: installURL)
+            }.value
+            SteamLog.event("[steam-depot] update app=\(app.appID) dropped-files=\(dropped)")
+        }
+
         // 4. Install record. Sizes come from the manifests; no tree walk.
         state.phase = .finishing
         report(state)
@@ -366,7 +385,8 @@ final class DepotDownloader {
             sharedDepots: shared.map { ($0.depotID, Int(owners[UInt32($0.depotID)]!)) },
             customExecutables: custom, language: app.gameLanguage, betaKey: app.branch)
         if !shared.isEmpty {
-            var written = 0, skipped = 0
+            var written = 0, skipped = 0, kept = 0
+            let toOwner = Set(redistDepots.map { Int($0.depotID) })
             for ownerID in Set(owners.values).sorted() {
                 let depots = shared.filter { owners[UInt32($0.depotID)] == ownerID }
                 guard !depots.isEmpty else { continue }
@@ -379,13 +399,20 @@ final class DepotDownloader {
                     skipped += 1; continue
                 }
                 let ownerFolder = SteamInstallFiles.safeFolderName(owner.installDir)
+                // An owner that is installed itself (a base game) keeps its own record: its files did not
+                // change here, so its build, beta branch and own shared depots must not either.
+                if SteamInstallFiles.keepsOwnerRecord, depots.allSatisfy({ !toOwner.contains($0.depotID) }), ownerFolder.caseInsensitiveCompare(folderName) != .orderedSame,
+                   FileManager.default.fileExists(atPath: steamApps.appendingPathComponent("common/" + ownerFolder, isDirectory: true).path),
+                   Set(depots.map(\.depotID)).isSubset(of: SteamInstallFiles.depots(appID: Int(ownerID), steamApps: steamApps)) {
+                    kept += 1; continue
+                }
                 try AppManifestWriter.mergeOwnerManifest(ownerAppID: ownerID, ownerName: owner.name, ownerBuildID: owner.buildID,
                                                          installDir: ownerFolder.isEmpty ? folderName : ownerFolder,
                                                          steamID: accountID, steamAppsPath: steamApps.path,
                                                          depots: depots, language: app.gameLanguage)
                 written += 1
             }
-            SteamLog.event("[steam-shared-record] app=\(app.appID) shared=\(shared.count) owners-written=\(written) owners-skipped=\(skipped)")
+            SteamLog.event("[steam-shared-record] app=\(app.appID) shared=\(shared.count) owners-written=\(written) owners-kept=\(kept) owners-skipped=\(skipped)")
         }
         try? FileManager.default.removeItem(at: journalDir)
         SteamLog.event("[steam-depot] install complete app=\(app.appID) bytes=\(prepared.totalUncompressed) seconds=\(Int(Date().timeIntervalSince(started)))")
@@ -425,6 +452,8 @@ final class DepotDownloader {
         var existing: [[Bool]] = []      // per depot, per file: had content before this install
         var pending: [[WorkItem]] = []   // per depot: chunks still to fetch
         var journals: [URL] = []
+        /// Files to create or resize, once the free space is known to be enough.
+        var resize: [(path: String, size: UInt64)] = []
         var totalBytes: UInt64 = 0
         var doneBytes: UInt64 = 0
         var totalUncompressed: UInt64 = 0
@@ -464,6 +493,8 @@ final class DepotDownloader {
             }
         }
         var overridden = 0
+        let safe = SteamInstallFiles.downloadSafe
+        let sparse = Set(plans.map(\.installURL).filter { safe && SteamInstallFiles.sparseFiles($0) })
         for (planIndex, plan) in plans.enumerated() {
             try Task.checkCancellation()
             let journalURL = journalDir.appendingPathComponent("depot_\(plan.depotID)_\(plan.manifestGID).journal")
@@ -481,13 +512,16 @@ final class DepotDownloader {
                 }
                 // Symlinks (flag 0x200) have no Windows meaning here; skip them.
                 guard file.flags & 0x200 == 0,
-                      let relative = SteamInstallFiles.safeRelativePath(file.filename, folded: &folded[plan.installURL, default: [:]]) else {
+                      // A folder's own last part is folded too (asked for as the folder of a file in it):
+                      // "data" beside another depot's "Data" would be a second, empty folder.
+                      let relative = SteamInstallFiles.safeRelativePath(file.isDirectory && safe ? file.filename + "/-" : file.filename,
+                                                                        folded: &folded[plan.installURL, default: [:]]) else {
                     if file.flags & 0x200 == 0 { SteamLog.trace("rejected manifest path in depot \(plan.depotID)") }
                     paths.append(""); existing.append(false); continue
                 }
                 let url = plan.installURL.appendingPathComponent(relative)
                 if file.isDirectory {
-                    try makeFolder(url)
+                    try makeFolder(safe ? url.deletingLastPathComponent() : url)
                     paths.append(""); existing.append(false); continue
                 }
                 try makeFolder(url.deletingLastPathComponent())
@@ -498,8 +532,11 @@ final class DepotDownloader {
                 // A regular file already at its manifest length (every file of
                 // a repair) needs no open; anything else is created or resized.
                 if !(found && (before.st_mode & S_IFMT) == S_IFREG && UInt64(before.st_size) == file.size) {
-                    try sizeFile(url.path, to: file.size)
+                    if safe { result.resize.append((url.path, file.size)) } else { try sizeFile(url.path, to: file.size) }
                 }
+                // The journal speaks for the file it was written beside. One that is gone or has
+                // another length now (deleted in Files, changed) is downloaded or checked again.
+                let sameFile = !safe || found && UInt64(max(0, before.st_size)) == file.size
                 paths.append(url.path)
                 result.fileCount += 1
                 result.totalUncompressed += file.size
@@ -507,7 +544,7 @@ final class DepotDownloader {
                 for (chunkIndex, chunk) in file.chunks.enumerated() {
                     let item = WorkItem(file: fileIndex, chunk: chunkIndex)
                     result.totalBytes += UInt64(chunk.compressedSize)
-                    if done.contains(item.key) {
+                    if sameFile, done.contains(item.key) {
                         result.doneBytes += UInt64(chunk.compressedSize)
                     } else {
                         pending.append(item)
@@ -516,7 +553,10 @@ final class DepotDownloader {
                 }
                 // Space already allocated to an existing file is reused; only
                 // its growth needs new space (sparse new files need all of it).
-                let beforeSize = hadContent ? UInt64(before.st_size) : 0
+                // On APFS a file an earlier attempt sized is still mostly a hole:
+                // only its allocated blocks count.
+                let length = hadContent ? UInt64(before.st_size) : 0
+                let beforeSize = sparse.contains(plan.installURL) ? min(length, UInt64(max(0, before.st_blocks)) * 512) : length
                 result.remainingUncompressed += hadContent
                     ? (file.size > beforeSize ? file.size - beforeSize : 0) : pendingBytes
             }
@@ -531,9 +571,47 @@ final class DepotDownloader {
         return result
     }
 
+    /// Removes the files the installed build had and the new one does not list, as
+    /// Valve's client does. Only a file that still has the old build's bytes goes:
+    /// one a mod, the game or the player changed stays. Returns how many went.
+    private nonisolated static func removeDropped(_ previous: [DepotManifest], plans: [DepotPlan], paths: [[String]], folder: URL) -> Int {
+        var current: [String: String] = [:]
+        for (plan, list) in zip(plans, paths) where plan.installURL == folder {
+            for (file, path) in zip(plan.manifest.files, list) {
+                let key = overlapKey(file.filename, in: folder)
+                if !path.isEmpty || current[key] == nil { current[key] = path }
+            }
+        }
+        var folded: [String: String] = [:]
+        var removed = 0
+        for old in previous {
+            for file in old.files where !file.isDirectory && file.flags & 0x200 == 0 {
+                guard let relative = SteamInstallFiles.safeRelativePath(file.filename, folded: &folded) else { continue }
+                let path = folder.appendingPathComponent(relative).path
+                var info = stat()
+                guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, UInt64(info.st_size) == file.size else { continue }
+                if let now = current[overlapKey(file.filename, in: folder)] {
+                    // Still listed. Under another spelling the old name goes, unless the drive takes both as one file.
+                    var other = stat()
+                    guard !now.isEmpty, now != path, stat(now, &other) == 0, other.st_ino != info.st_ino else { continue }
+                }
+                let chunks = file.chunks.sorted { $0.offset < $1.offset }
+                guard let same = try? checkFile(path, chunks: chunks), !same.contains(false), unlink(path) == 0 else { continue }
+                removed += 1
+            }
+        }
+        return removed
+    }
+
     /// One install path in one folder, compared as Windows compares names: any case, either slash.
     private nonisolated static func overlapKey(_ filename: String, in folder: URL) -> String {
         folder.path + "\n" + filename.replacingOccurrences(of: "\\", with: "/").lowercased()
+    }
+
+    private nonisolated static func resizeFiles(_ prepared: Prepared) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            for file in prepared.resize { try Self.sizeFile(file.path, to: file.size) }
+        }.value
     }
 
     /// Create or resize a file to its manifest length. Existing bytes below
@@ -927,8 +1005,18 @@ final class DepotDownloader {
         return "\(depotID)_\(manifestGID)_\(digest.prefix(4).map { String(format: "%02x", $0) }.joined()).manifest"
     }
 
+    /// A file list fetched earlier, from the cache only.
+    private func cachedManifest(depotID: UInt32, manifestGID: UInt64, key: Data) async -> DepotManifest? {
+        guard let file = manifestCacheFolder?.appendingPathComponent(
+            Self.manifestCacheName(depotID: depotID, manifestGID: manifestGID, key: key)) else { return nil }
+        return await Task.detached(priority: .userInitiated) { () -> DepotManifest? in
+            guard let data = try? Data(contentsOf: file) else { return nil }
+            return try? DepotManifest.parse(depotID: depotID, manifestGID: manifestGID, data: data, depotKey: key)
+        }.value
+    }
+
     private func fetchManifest(depotID: UInt32, appID: UInt32, manifestGID: UInt64,
-                               key: Data, hosts: [String], branch: String? = nil) async throws -> DepotManifest {
+                               key: Data, hosts: [String], branch: String? = nil, keep: UInt64? = nil) async throws -> DepotManifest {
         let cacheFolder = manifestCacheFolder
         let cacheFile = cacheFolder?.appendingPathComponent(Self.manifestCacheName(depotID: depotID, manifestGID: manifestGID, key: key))
         if let cacheFile, FileManager.default.fileExists(atPath: cacheFile.path) {
@@ -990,10 +1078,12 @@ final class DepotDownloader {
                         let (manifest, payload) = try Self.parseManifestKeepingPayload(raw, depotID: depotID, manifestGID: manifestGID, key: key)
                         Self.keepForValve(manifest, payload: payload, depotID: depotID, manifestGID: manifestGID, depotCache: depotCache)
                         if let cacheFolder, let cacheFile {
-                            // One manifest per depot is kept: an older build's list is replaced.
+                            // One manifest per depot is kept, and the installed build's until its update is
+                            // complete (`keep`): an older build's list is replaced.
                             let fm = FileManager.default
                             try? fm.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
-                            for name in (try? fm.contentsOfDirectory(atPath: cacheFolder.path)) ?? [] where name.hasPrefix("\(depotID)_") {
+                            for name in (try? fm.contentsOfDirectory(atPath: cacheFolder.path)) ?? []
+                            where name.hasPrefix("\(depotID)_") && !(keep.map { name.hasPrefix("\(depotID)_\($0)_") } ?? false) {
                                 try? fm.removeItem(at: cacheFolder.appendingPathComponent(name))
                             }
                             try? payload.write(to: cacheFile, options: .atomic)
@@ -1414,11 +1504,11 @@ final class JournalWriter {
         handle = try FileHandle(forUpdating: url)
         // A previous attempt killed mid-write can leave a partial last line;
         // start on a fresh line so the first new key is not glued onto it.
-        let end = handle.seekToEndOfFile()
+        let end = try handle.seekToEnd()
         if end > 0 {
-            handle.seek(toFileOffset: end - 1)
-            if handle.readData(ofLength: 1) != Data([0x0A]) { buffer = "\n" }
-            handle.seekToEndOfFile()
+            try handle.seek(toOffset: end - 1)
+            if try handle.read(upToCount: 1) != Data([0x0A]) { buffer = "x\n" }   // not a number: the cut-off key is ignored
+            try handle.seekToEnd()
         }
     }
 
@@ -1430,8 +1520,10 @@ final class JournalWriter {
 
     func flush() {
         guard !buffer.isEmpty else { return }
-        handle.write(Data(buffer.utf8))
-        buffer = ""; pending = 0
+        // write(_:) raises an Objective-C exception on a full disk or an unplugged drive,
+        // which ends the app. Lines not written: those chunks are checked again.
+        do { try handle.write(contentsOf: Data(buffer.utf8)); buffer = "" } catch { buffer = "x\n" }
+        pending = 0
     }
 
     func close() {
@@ -1442,7 +1534,8 @@ final class JournalWriter {
     static func load(_ url: URL) -> Set<UInt64> {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
         var keys = Set<UInt64>()
-        for line in text.split(separator: "\n") { if let key = UInt64(line, radix: 16) { keys.insert(key) } }
+        // Without its line end, the last line is a cut-off key.
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false).dropLast() { if let key = UInt64(line, radix: 16) { keys.insert(key) } }
         return keys
     }
 }
@@ -1500,6 +1593,7 @@ extension DepotDownloader {
         if let free = folder.freeSpace, UInt64(free) < prepared.remainingUncompressed {
             throw SteamError.insufficientDiskSpace(needed: prepared.remainingUncompressed, available: UInt64(free))
         }
+        try await Self.resizeFiles(prepared)
         var work = prepared.pending
         try await checkExisting(plans: [plan], prepared: prepared, work: &work, state: &state, report: report)
         let journal = try JournalWriter(url: prepared.journals[0])

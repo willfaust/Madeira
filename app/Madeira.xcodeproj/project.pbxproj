@@ -49,6 +49,11 @@
 		A1006B05 /* SwiftEA/EADownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006B05 /* EADownloader.swift */; };
 		A1006B06 /* SwiftEA/EALicense.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006B06 /* EALicense.swift */; };
 		A1006B07 /* SwiftEA/EAService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006B07 /* EAService.swift */; };
+		A1A3A201 /* AmazonLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2A3A201 /* AmazonLibrary.swift */; };
+		A1A3A202 /* AmazonGames.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2A3A202 /* AmazonGames.swift */; };
+		A1A3A203 /* SwiftAmazon/AmazonAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2A3A203 /* AmazonAuth.swift */; };
+		A1A3A204 /* SwiftAmazon/AmazonAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2A3A204 /* AmazonAPI.swift */; };
+		A1A3A205 /* SwiftAmazon/AmazonManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2A3A205 /* AmazonManifest.swift */; };
 		A1000900 /* LiquidMetal.metal in Sources */ = {isa = PBXBuildFile; fileRef = A2000900 /* LiquidMetal.metal */; };
 		A1000910 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A2000910 /* Assets.xcassets */; };
 		A1009C03 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A2009C03 /* Localizable.xcstrings */; };
@@ -69,6 +74,8 @@
 		A1000E04 /* SwiftEpic/EpicFormats.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E04 /* EpicFormats.swift */; };
 		A1000E05 /* SwiftEpic/EpicDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E05 /* EpicDownloader.swift */; };
 		A1000F11 /* XboxLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F11 /* XboxLibrary.swift */; };
+		A1000E9A /* WebWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E9A /* WebWindow.swift */; };
+		A1000E9B /* WebWindowCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E9B /* WebWindowCore.swift */; };
 		A1000F12 /* XboxGames.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F12 /* XboxGames.swift */; };
 		A1000715 /* DockGameSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000715 /* DockGameSession.swift */; };
 		A1000712 /* VCRedist.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000712 /* VCRedist.swift */; };
@@ -81,6 +88,11 @@
 		A1000600 /* SteamInstall.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000600 /* SteamInstall.swift */; };
 		A1000609 /* SwiftSteam/Content/ContentDecryptor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000609 /* ContentDecryptor.swift */; };
 		A1GP0001 /* GraphicsPresets.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2GP0001 /* GraphicsPresets.swift */; };
+		A1SFX0001 /* ScreenEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2SFX0001 /* ScreenEffects.swift */; };
+		A1SFX0002 /* ScreenEffectsUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2SFX0002 /* ScreenEffectsUI.swift */; };
+		A1VFR0001 /* VideoFrames.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2VFR0001 /* VideoFrames.swift */; };
+		A1SFX0003 /* ScreenEffectsEngine.m in Sources */ = {isa = PBXBuildFile; fileRef = A2SFX0003 /* ScreenEffectsEngine.m */; };
+		A1VFR0002 /* VideoFrames.m in Sources */ = {isa = PBXBuildFile; fileRef = A2VFR0002 /* VideoFrames.m */; };
 		A1TD0001 /* TestDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2TD0001 /* TestDefaults.swift */; };
 		A1FT0001 /* GameFixToggles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2FT0001 /* GameFixToggles.swift */; };
 		A100060A /* SwiftSteam/Content/DepotDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200060A /* DepotDownloader.swift */; };
@@ -135,6 +147,7 @@
 		A1000022 /* nls in Resources */ = {isa = PBXBuildFile; fileRef = A2000021 /* nls */; };
 		A10009A1 /* fonts-ja in Resources */ = {isa = PBXBuildFile; fileRef = A20009A1 /* fonts-ja */; };
 		A10009A2 /* fonts-arial in Resources */ = {isa = PBXBuildFile; fileRef = A20009A2 /* fonts-arial */; };
+		A10009A4 /* soundfont in Resources */ = {isa = PBXBuildFile; fileRef = A20009A4 /* soundfont */; };
 		A10009A3 /* fonts-core in Resources */ = {isa = PBXBuildFile; fileRef = A20009A3 /* fonts-core */; };
 		A1000030 /* WineProcessBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = A2000030 /* WineProcessBridge.m */; };
 		A1000031 /* libntdll_unix.a in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000032 /* libntdll_unix.a */; };
@@ -155,6 +168,7 @@
 		B1000004 /* madeira-jit.js in Resources */ = {isa = PBXBuildFile; fileRef = B2000004 /* madeira-jit.js */; };
 		B100CA02 /* Give-to-Claude-with-log-and-cfg.txt in Resources */ = {isa = PBXBuildFile; fileRef = B200CA02 /* Give-to-Claude-with-log-and-cfg.txt */; };
 		B100CA12 /* run-status.json in Resources */ = {isa = PBXBuildFile; fileRef = B200CA12 /* run-status.json */; };
+		B100CAA1 /* aspect-mods.json in Resources */ = {isa = PBXBuildFile; fileRef = B200CAA1 /* aspect-mods.json */; };
 		B1000051 /* Madeira JIT.shortcut in Resources */ = {isa = PBXBuildFile; fileRef = B2000051 /* Madeira JIT.shortcut */; };
 		B1000005 /* ExtensionFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B2000010 /* ExtensionFoundation.framework */; settings = {ATTRIBUTES = (Weak, ); }; };
 		B1000010 /* MadeiraJITHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000020 /* MadeiraJITHelper.swift */; };
@@ -180,6 +194,7 @@
 		A1000704 /* compat in Resources */ = {isa = PBXBuildFile; fileRef = A2000704 /* compat */; };
 		A1000705 /* gl in Resources */ = {isa = PBXBuildFile; fileRef = A2000705 /* gl */; };
 		A1000707 /* vulkan in Resources */ = {isa = PBXBuildFile; fileRef = A2000707 /* vulkan */; };
+		A1000E9C /* webwindow in Resources */ = {isa = PBXBuildFile; fileRef = A2000E9C /* webwindow */; };
 		A1000708 /* opencl in Resources */ = {isa = PBXBuildFile; fileRef = A2000708 /* opencl */; };
 		A1000060 /* libwin32u_unix.a in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000060 /* libwin32u_unix.a */; };
 		A1000070 /* Winios/Winios.m in Sources */ = {isa = PBXBuildFile; fileRef = A2000070 /* Winios/Winios.m */; };
@@ -219,6 +234,8 @@
 		A1E1A003 /* UnityPlayerPrefs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2E1A003 /* UnityPlayerPrefs.swift */; };
 		B1E1A002 /* game-config-folders.txt in Resources */ = {isa = PBXBuildFile; fileRef = B2E1A002 /* game-config-folders.txt */; };
 		A100D501 /* ModsCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D501 /* ModsCore.swift */; };
+		A100D5A1 /* AspectMods.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D5A1 /* AspectMods.swift */; };
+		A100D5A2 /* AspectModsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D5A2 /* AspectModsView.swift */; };
 		A100D502 /* ModsArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D502 /* ModsArchive.swift */; };
 		A100D503 /* ModsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D503 /* ModsView.swift */; };
 		A1009C01 /* GameSetupShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2009C01 /* GameSetupShare.swift */; };
@@ -244,6 +261,7 @@
 		A1000F1B /* FluxScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F1B /* FluxScreens.swift */; };
 		A1000F2B /* RunStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F2B /* RunStatus.swift */; };
 		A100018100 /* RemoteRunStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018100 /* RemoteRunStatus.swift */; };
+		A100CA7B /* CompatibilityPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200CA7B /* CompatibilityPage.swift */; };
 		A100018101 /* SteamLayoutImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018101 /* SteamLayoutImport.swift */; };
 		A100018102 /* WCPProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018102 /* WCPProfile.swift */; };
 		A100018103 /* WCPStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018103 /* WCPStore.swift */; };
@@ -275,6 +293,12 @@
 		A1000243 /* GamepadInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000243 /* GamepadInput.swift */; };
 		A1000260 /* PadKeyboardMouse.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000260 /* PadKeyboardMouse.swift */; };
 		A1000F51 /* PadAssist.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F51 /* PadAssist.swift */; };
+		A1000F7D /* Magnifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F7D /* Magnifier.swift */; };
+		A1000F7C /* TouchRing.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F7C /* TouchRing.swift */; };
+		A1000F7B /* GOGCloud.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F7B /* GOGCloud.swift */; };
+		A1000F7A /* GOGCloudSaves.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F7A /* GOGCloudSaves.swift */; };
+		A1000F5B /* GameScreenshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F5B /* GameScreenshot.swift */; };
+		A1000F5A /* PadMacros.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F5A /* PadMacros.swift */; };
 		A1000244 /* Winios/WiniosGamepad.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000244 /* Winios/WiniosGamepad.c */; };
 		A1000203 /* HardwareInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000203 /* HardwareInput.swift */; };
 		A1000205 /* LogiSideButtons.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000205 /* LogiSideButtons.swift */; };
@@ -389,6 +413,11 @@
 		A2006B05 /* EADownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftEA/EADownloader.swift"; sourceTree = "<group>"; };
 		A2006B06 /* EALicense.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftEA/EALicense.swift"; sourceTree = "<group>"; };
 		A2006B07 /* EAService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftEA/EAService.swift"; sourceTree = "<group>"; };
+		A2A3A201 /* AmazonLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AmazonLibrary.swift"; sourceTree = "<group>"; };
+		A2A3A202 /* AmazonGames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AmazonGames.swift"; sourceTree = "<group>"; };
+		A2A3A203 /* AmazonAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftAmazon/AmazonAuth.swift"; sourceTree = "<group>"; };
+		A2A3A204 /* AmazonAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftAmazon/AmazonAPI.swift"; sourceTree = "<group>"; };
+		A2A3A205 /* AmazonManifest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftAmazon/AmazonManifest.swift"; sourceTree = "<group>"; };
 		A2000900 /* LiquidMetal.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = "LiquidMetal.metal"; sourceTree = "<group>"; };
 		A2000910 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A2009C03 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
@@ -409,6 +438,8 @@
 		A2000E04 /* EpicFormats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftEpic/EpicFormats.swift"; sourceTree = "<group>"; };
 		A2000E05 /* EpicDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftEpic/EpicDownloader.swift"; sourceTree = "<group>"; };
 		A2000F11 /* XboxLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "XboxLibrary.swift"; sourceTree = "<group>"; };
+		A2000E9A /* WebWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebWindow.swift; sourceTree = "<group>"; };
+		A2000E9B /* WebWindowCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebWindowCore.swift; sourceTree = "<group>"; };
 		A2000F12 /* XboxGames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "XboxGames.swift"; sourceTree = "<group>"; };
 		A2000715 /* DockGameSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DockGameSession.swift"; sourceTree = "<group>"; };
 		A2000712 /* VCRedist.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VCRedist.swift"; sourceTree = "<group>"; };
@@ -422,6 +453,13 @@
 		A2000600 /* SteamInstall.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SteamInstall.swift"; sourceTree = "<group>"; };
 		A2000609 /* ContentDecryptor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftSteam/Content/ContentDecryptor.swift"; sourceTree = "<group>"; };
 		A2GP0001 /* GraphicsPresets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GraphicsPresets.swift"; sourceTree = "<group>"; };
+		A2SFX0001 /* ScreenEffects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScreenEffects.swift"; sourceTree = "<group>"; };
+		A2SFX0002 /* ScreenEffectsUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScreenEffectsUI.swift"; sourceTree = "<group>"; };
+		A2VFR0001 /* VideoFrames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VideoFrames.swift"; sourceTree = "<group>"; };
+		A2SFX0003 /* ScreenEffectsEngine.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "ScreenEffectsEngine.m"; sourceTree = "<group>"; };
+		A2VFR0002 /* VideoFrames.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "VideoFrames.m"; sourceTree = "<group>"; };
+		A2SFX0004 /* ScreenEffectsEngine.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "ScreenEffectsEngine.h"; sourceTree = "<group>"; };
+		A2VFR0003 /* VideoFrames.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "VideoFrames.h"; sourceTree = "<group>"; };
 		A2TD0001 /* TestDefaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TestDefaults.swift"; sourceTree = "<group>"; };
 		A2FT0001 /* GameFixToggles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GameFixToggles.swift"; sourceTree = "<group>"; };
 		A200060A /* DepotDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftSteam/Content/DepotDownloader.swift"; sourceTree = "<group>"; };
@@ -486,6 +524,7 @@
 		A2000021 /* nls */ = {isa = PBXFileReference; lastKnownFileType = folder; path = nls; sourceTree = "<group>"; };
 		A20009A1 /* fonts-ja */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "fonts-ja"; sourceTree = "<group>"; };
 		A20009A2 /* fonts-arial */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "fonts-arial"; sourceTree = "<group>"; };
+		A20009A4 /* soundfont */ = {isa = PBXFileReference; lastKnownFileType = folder; path = soundfont; sourceTree = "<group>"; };
 		A20009A3 /* fonts-core */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "fonts-core"; sourceTree = "<group>"; };
 		A2000030 /* WineProcessBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = WineProcessBridge.m; sourceTree = "<group>"; };
 		A2000031 /* WineProcessBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WineProcessBridge.h; sourceTree = "<group>"; };
@@ -509,6 +548,7 @@
 		B2000004 /* madeira-jit.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "madeira-jit.js"; sourceTree = "<group>"; };
 		B200CA02 /* Give-to-Claude-with-log-and-cfg.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Give-to-Claude-with-log-and-cfg.txt"; sourceTree = "<group>"; };
 		B200CA12 /* run-status.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "run-status.json"; sourceTree = "<group>"; };
+		B200CAA1 /* aspect-mods.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "aspect-mods.json"; sourceTree = "<group>"; };
 		B2000051 /* Madeira JIT.shortcut */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Madeira JIT.shortcut"; sourceTree = "<group>"; };
 		B2000010 /* ExtensionFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ExtensionFoundation.framework; path = System/Library/Frameworks/ExtensionFoundation.framework; sourceTree = SDKROOT; };
 		B2000020 /* MadeiraJITHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MadeiraJITHelper.swift; sourceTree = "<group>"; };
@@ -536,6 +576,7 @@
 		A2000704 /* compat */ = {isa = PBXFileReference; lastKnownFileType = folder; path = compat; sourceTree = "<group>"; };
 		A2000705 /* gl */ = {isa = PBXFileReference; lastKnownFileType = folder; path = gl; sourceTree = "<group>"; };
 		A2000707 /* vulkan */ = {isa = PBXFileReference; lastKnownFileType = folder; path = vulkan; sourceTree = "<group>"; };
+		A2000E9C /* webwindow */ = {isa = PBXFileReference; lastKnownFileType = folder; path = webwindow; sourceTree = "<group>"; };
 		A2000708 /* opencl */ = {isa = PBXFileReference; lastKnownFileType = folder; path = opencl; sourceTree = "<group>"; };
 		A2000056 /* IOSDisplayShim.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = IOSDisplayShim.h; sourceTree = "<group>"; };
 		A2000060 /* libwin32u_unix.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libwin32u_unix.a; sourceTree = "<group>"; };
@@ -578,6 +619,8 @@
 		A2E1A003 /* UnityPlayerPrefs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnityPlayerPrefs.swift; sourceTree = "<group>"; };
 		B2E1A002 /* game-config-folders.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "game-config-folders.txt"; sourceTree = "<group>"; };
 		A200D501 /* ModsCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModsCore.swift; sourceTree = "<group>"; };
+		A200D5A1 /* AspectMods.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AspectMods.swift; sourceTree = "<group>"; };
+		A200D5A2 /* AspectModsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AspectModsView.swift; sourceTree = "<group>"; };
 		A200D502 /* ModsArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModsArchive.swift; sourceTree = "<group>"; };
 		A200D503 /* ModsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModsView.swift; sourceTree = "<group>"; };
 		A2009C01 /* GameSetupShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameSetupShare.swift; sourceTree = "<group>"; };
@@ -603,6 +646,7 @@
 		A2000F1B /* FluxScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FluxScreens.swift"; sourceTree = "<group>"; };
 		A2000F2B /* RunStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RunStatus.swift"; sourceTree = "<group>"; };
 		A200018100 /* RemoteRunStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteRunStatus.swift"; path = "RemoteRunStatus.swift"; sourceTree = "<group>"; };
+		A200CA7B /* CompatibilityPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CompatibilityPage.swift"; path = "CompatibilityPage.swift"; sourceTree = "<group>"; };
 		A200018101 /* SteamLayoutImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SteamLayoutImport.swift"; path = "SteamLayoutImport.swift"; sourceTree = "<group>"; };
 		A200018102 /* WCPProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WCPProfile.swift"; path = "WCPProfile.swift"; sourceTree = "<group>"; };
 		A200018103 /* WCPStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WCPStore.swift"; path = "WCPStore.swift"; sourceTree = "<group>"; };
@@ -634,6 +678,12 @@
 		A2000243 /* GamepadInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GamepadInput.swift"; sourceTree = "<group>"; };
 		A2000260 /* PadKeyboardMouse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PadKeyboardMouse.swift"; sourceTree = "<group>"; };
 		A2000F51 /* PadAssist.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PadAssist.swift"; sourceTree = "<group>"; };
+		A2000F7D /* Magnifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Magnifier.swift"; sourceTree = "<group>"; };
+		A2000F7C /* TouchRing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TouchRing.swift"; sourceTree = "<group>"; };
+		A2000F7B /* GOGCloud.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GOGCloud.swift"; sourceTree = "<group>"; };
+		A2000F7A /* GOGCloudSaves.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftGOG/GOGCloudSaves.swift"; sourceTree = "<group>"; };
+		A2000F5B /* GameScreenshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GameScreenshot.swift"; sourceTree = "<group>"; };
+		A2000F5A /* PadMacros.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PadMacros.swift"; sourceTree = "<group>"; };
 		A2000244 /* Winios/WiniosGamepad.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "Winios/WiniosGamepad.c"; sourceTree = "<group>"; };
 		A2000203 /* HardwareInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HardwareInput.swift; sourceTree = "<group>"; };
 		A2000205 /* LogiSideButtons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogiSideButtons.swift; sourceTree = "<group>"; };
@@ -773,6 +823,11 @@
 				A2006B05 /* EADownloader.swift */,
 				A2006B06 /* EALicense.swift */,
 				A2006B07 /* EAService.swift */,
+				A2A3A201 /* AmazonLibrary.swift */,
+				A2A3A202 /* AmazonGames.swift */,
+				A2A3A203 /* AmazonAuth.swift */,
+				A2A3A204 /* AmazonAPI.swift */,
+				A2A3A205 /* AmazonManifest.swift */,
 				A2000900 /* LiquidMetal.metal */,
 				A2009C03 /* Localizable.xcstrings */,
 				A2000910 /* Assets.xcassets */,
@@ -795,6 +850,8 @@
 				A2000E07 /* EpicCloudSaves.swift */,
 				A2000E06 /* EpicCloud.swift */,
 				A2000F11 /* XboxLibrary.swift */,
+				A2000E9A /* WebWindow.swift */,
+				A2000E9B /* WebWindowCore.swift */,
 				A2000F12 /* XboxGames.swift */,
 				B2000044 /* MadeiraXodus.h */,
 				A2000715 /* DockGameSession.swift */,
@@ -815,6 +872,13 @@
 				A2000600 /* SteamInstall.swift */,
 				A2000609 /* ContentDecryptor.swift */,
 				A2GP0001 /* GraphicsPresets.swift */,
+				A2SFX0001 /* ScreenEffects.swift */,
+				A2SFX0002 /* ScreenEffectsUI.swift */,
+				A2VFR0001 /* VideoFrames.swift */,
+				A2SFX0003 /* ScreenEffectsEngine.m */,
+				A2VFR0002 /* VideoFrames.m */,
+				A2SFX0004 /* ScreenEffectsEngine.h */,
+				A2VFR0003 /* VideoFrames.h */,
 				A2TD0001 /* TestDefaults.swift */,
 				A2FT0001 /* GameFixToggles.swift */,
 				A200060A /* DepotDownloader.swift */,
@@ -865,6 +929,12 @@
 				A2000243 /* GamepadInput.swift */,
 				A2000260 /* PadKeyboardMouse.swift */,
 				A2000F51 /* PadAssist.swift */,
+				A2000F7D /* Magnifier.swift */,
+				A2000F7C /* TouchRing.swift */,
+				A2000F7B /* GOGCloud.swift */,
+				A2000F7A /* GOGCloudSaves.swift */,
+				A2000F5B /* GameScreenshot.swift */,
+				A2000F5A /* PadMacros.swift */,
 				A2000002 /* ContentView.swift */,
 				A2000003 /* LogStore.swift */,
 				A2000077 /* MadeiraConfig.swift */,
@@ -880,6 +950,8 @@
 				A2E1A003 /* UnityPlayerPrefs.swift */,
 				B2E1A002 /* game-config-folders.txt */,
 				A200D501 /* ModsCore.swift */,
+				A200D5A1 /* AspectMods.swift */,
+				A200D5A2 /* AspectModsView.swift */,
 				A200D502 /* ModsArchive.swift */,
 				A200D503 /* ModsView.swift */,
 				A2009C01 /* GameSetupShare.swift */,
@@ -905,6 +977,7 @@
 				A2000F1B /* FluxScreens.swift */,
 				A2000F2B /* RunStatus.swift */,
 				A200018100 /* RemoteRunStatus.swift */,
+				A200CA7B /* CompatibilityPage.swift */,
 				A200018101 /* SteamLayoutImport.swift */,
 				A200018102 /* WCPProfile.swift */,
 				A200018103 /* WCPStore.swift */,
@@ -957,11 +1030,13 @@
 				B2000004 /* madeira-jit.js */,
 				B200CA02 /* Give-to-Claude-with-log-and-cfg.txt */,
 				B200CA12 /* run-status.json */,
+				B200CAA1 /* aspect-mods.json */,
 				B2000051 /* Madeira JIT.shortcut */,
 				A2000021 /* nls */,
 				A20009A1 /* fonts-ja */,
 				A20009A2 /* fonts-arial */,
 				A20009A3 /* fonts-core */,
+				A20009A4 /* soundfont */,
 				A2000033 /* aarch64-windows */,
 				A20000F1 /* legal */,
 				A2000080 /* arm64ec-windows */,
@@ -969,6 +1044,7 @@
 				A2000704 /* compat */,
 				A2000705 /* gl */,
 				A2000707 /* vulkan */,
+				A2000E9C /* webwindow */,
 				A2000708 /* opencl */,
 				A20000D1 /* d3d12 */,
 				A20000D2 /* licenses */,
@@ -1191,6 +1267,7 @@
 				A10009A1 /* fonts-ja in Resources */,
 				A10009A2 /* fonts-arial in Resources */,
 				A10009A3 /* fonts-core in Resources */,
+				A10009A4 /* soundfont in Resources */,
 				A1000032 /* aarch64-windows in Resources */,
 				A10000F1 /* legal in Resources */,
 				A1000080 /* arm64ec-windows in Resources */,
@@ -1198,6 +1275,7 @@
 				A1000704 /* compat in Resources */,
 				A1000705 /* gl in Resources */,
 				A1000707 /* vulkan in Resources */,
+				A1000E9C /* webwindow in Resources */,
 				A1000708 /* opencl in Resources */,
 				A10000D1 /* d3d12 in Resources */,
 				A10000D2 /* licenses in Resources */,
@@ -1211,6 +1289,7 @@
 				B1000004 /* madeira-jit.js in Resources */,
 				B100CA02 /* Give-to-Claude-with-log-and-cfg.txt in Resources */,
 				B100CA12 /* run-status.json in Resources */,
+				B100CAA1 /* aspect-mods.json in Resources */,
 				B1E1A002 /* game-config-folders.txt in Resources */,
 				B1F00A03 /* MadeiraIsland.png in Resources */,
 				B1000051 /* Madeira JIT.shortcut in Resources */,
@@ -1328,6 +1407,11 @@
 				A1006B05 /* SwiftEA/EADownloader.swift in Sources */,
 				A1006B06 /* SwiftEA/EALicense.swift in Sources */,
 				A1006B07 /* SwiftEA/EAService.swift in Sources */,
+				A1A3A201 /* AmazonLibrary.swift in Sources */,
+				A1A3A202 /* AmazonGames.swift in Sources */,
+				A1A3A203 /* SwiftAmazon/AmazonAuth.swift in Sources */,
+				A1A3A204 /* SwiftAmazon/AmazonAPI.swift in Sources */,
+				A1A3A205 /* SwiftAmazon/AmazonManifest.swift in Sources */,
 				A1000900 /* LiquidMetal.metal in Sources */,
 				A1000903 /* LiquidMetalSkin.metal in Sources */,
 				A1000904 /* AmbientGlow.metal in Sources */,
@@ -1348,6 +1432,8 @@
 				A1000E07 /* EpicCloudSaves.swift in Sources */,
 				A1000E06 /* EpicCloud.swift in Sources */,
 				A1000F11 /* XboxLibrary.swift in Sources */,
+				A1000E9A /* WebWindow.swift in Sources */,
+				A1000E9B /* WebWindowCore.swift in Sources */,
 				A1000F12 /* XboxGames.swift in Sources */,
 				A1000715 /* DockGameSession.swift in Sources */,
 				A1000712 /* VCRedist.swift in Sources */,
@@ -1366,6 +1452,11 @@
 				A1000600 /* SteamInstall.swift in Sources */,
 				A1000609 /* SwiftSteam/Content/ContentDecryptor.swift in Sources */,
 				A1GP0001 /* GraphicsPresets.swift in Sources */,
+				A1SFX0001 /* ScreenEffects.swift in Sources */,
+				A1SFX0002 /* ScreenEffectsUI.swift in Sources */,
+				A1VFR0001 /* VideoFrames.swift in Sources */,
+				A1SFX0003 /* ScreenEffectsEngine.m in Sources */,
+				A1VFR0002 /* VideoFrames.m in Sources */,
 				A1TD0001 /* TestDefaults.swift in Sources */,
 				A1FT0001 /* GameFixToggles.swift in Sources */,
 				A100060A /* SwiftSteam/Content/DepotDownloader.swift in Sources */,
@@ -1413,6 +1504,12 @@
 				A1000243 /* GamepadInput.swift in Sources */,
 				A1000260 /* PadKeyboardMouse.swift in Sources */,
 				A1000F51 /* PadAssist.swift in Sources */,
+				A1000F7D /* Magnifier.swift in Sources */,
+				A1000F7C /* TouchRing.swift in Sources */,
+				A1000F7B /* GOGCloud.swift in Sources */,
+				A1000F7A /* GOGCloudSaves.swift in Sources */,
+				A1000F5B /* GameScreenshot.swift in Sources */,
+				A1000F5A /* PadMacros.swift in Sources */,
 				A1000002 /* ContentView.swift in Sources */,
 				A1000003 /* LogStore.swift in Sources */,
 				A1000077 /* MadeiraConfig.swift in Sources */,
@@ -1427,6 +1524,8 @@
 				A1E1A001 /* IniSettingHelp.swift in Sources */,
 				A1E1A003 /* UnityPlayerPrefs.swift in Sources */,
 				A100D501 /* ModsCore.swift in Sources */,
+				A100D5A1 /* AspectMods.swift in Sources */,
+				A100D5A2 /* AspectModsView.swift in Sources */,
 				A100D502 /* ModsArchive.swift in Sources */,
 				A100D503 /* ModsView.swift in Sources */,
 				A1009C01 /* GameSetupShare.swift in Sources */,
@@ -1451,6 +1550,7 @@
 				A1000F1B /* FluxScreens.swift in Sources */,
 				A1000F2B /* RunStatus.swift in Sources */,
 				A100018100 /* RemoteRunStatus.swift in Sources */,
+				A100CA7B /* CompatibilityPage.swift in Sources */,
 				A100018101 /* SteamLayoutImport.swift in Sources */,
 				A100018102 /* WCPProfile.swift in Sources */,
 				A100018103 /* WCPStore.swift in Sources */,
@@ -1613,7 +1713,7 @@
 				CODE_SIGN_ENTITLEMENTS = Madeira/Madeira.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 235;
+				CURRENT_PROJECT_VERSION = 236;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -1645,7 +1745,7 @@
 					"$(SRCROOT)/../FEX/build-ios/External/SoftFloat-3e",
 					"$(SRCROOT)/Madeira",
 				);
-				MARKETING_VERSION = 0.3.2;
+				MARKETING_VERSION = 0.3.3;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -1665,7 +1765,7 @@
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = ("$(inherited)", "$(MADEIRA_VULKAN_LDFLAGS)");
 				CODE_SIGN_ENTITLEMENTS = Madeira/Madeira.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 235;
+				CURRENT_PROJECT_VERSION = 236;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -1697,7 +1797,7 @@
 					"$(SRCROOT)/../FEX/build-ios/External/SoftFloat-3e",
 					"$(SRCROOT)/Madeira",
 				);
-				MARKETING_VERSION = 0.3.2;
+				MARKETING_VERSION = 0.3.3;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -1715,7 +1815,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 235;
+				CURRENT_PROJECT_VERSION = 236;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/Frameworks/StikJIT.xcframework/ios-arm64";
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1725,7 +1825,7 @@
 					"$(inherited)",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.2;
+				MARKETING_VERSION = 0.3.3;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"-framework",
@@ -1746,7 +1846,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 235;
+				CURRENT_PROJECT_VERSION = 236;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/Frameworks/StikJIT.xcframework/ios-arm64";
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1756,7 +1856,7 @@
 					"$(inherited)",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.2;
+				MARKETING_VERSION = 0.3.3;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"-framework",

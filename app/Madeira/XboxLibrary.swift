@@ -111,6 +111,12 @@ enum XboxProgramPick {
 
     /// Off with `env.MADEIRA_XBOX = 0`.
     static var enabled: Bool { SteamSignIn.flag("MADEIRA_XBOX", default: true) }
+    /// (xbox-downloads) A stopped download goes on, a full disk is said, and downloads pause with
+    /// Madeira in the background. Off: env.MADEIRA_XBOX_DOWNLOAD_SAFE = 0.
+    static var downloadSafe: Bool { SteamSignIn.flag("MADEIRA_XBOX_DOWNLOAD_SAFE", default: true) }
+    /// (xbox-mp-rp-slash) The store token is asked for "http://mp.microsoft.com/", as Microsoft documents it.
+    /// Off: env.MADEIRA_XBOX_MP_RP_SLASH = 0 (without the slash, as in 235).
+    static var mpSlash: Bool { SteamSignIn.flag("MADEIRA_XBOX_MP_RP_SLASH", default: true) }
 
     @Published private(set) var signedIn = false
     @Published private(set) var accountName: String?
@@ -161,6 +167,9 @@ enum XboxProgramPick {
     func start() {
         guard Self.enabled, !started else { return }
         started = true
+        if Self.downloadSafe { background.attach(active: { [weak self] in self?.hasActiveDownload == true },
+                          pause: { [weak self] in self?.pauseForBackground() },
+                          resume: { [weak self] in self?.resumeFromBackground() }) }
         relockLeftovers()
         repairPrograms()
         loadCache()
@@ -271,6 +280,7 @@ enum XboxProgramPick {
         defer { refreshing = false }
 
         let market = Locale.current.region?.identifier ?? "US"
+        setenv("MADEIRA_XBOX_MP_RP_SLASH", Self.mpSlash ? "1" : "0", 1)
         do {
             let json = try await Task.detached(priority: .userInitiated) {
                 var outPtr: UnsafeMutablePointer<CChar>?
@@ -291,6 +301,8 @@ enum XboxProgramPick {
 
             if let data = json.data(using: .utf8) {
                 let payload = try JSONDecoder().decode(XboxLibraryPayload.self, from: data)
+                // xbox-mp-rp-slash: how many games came back (a count only), so a log shows whether the list filled.
+                LogStore.shared.log("[xbox-library] games=\(payload.items.count) token-refusals=\(payload.notices?.count ?? 0)")
                 for notice in payload.notices ?? [] {
                     LogStore.shared.log("[xbox-library] \(notice)", level: .error)
                 }
@@ -332,6 +344,20 @@ enum XboxProgramPick {
             dl.state = .paused
             downloads[productId] = dl
         }
+    }
+
+    private var resumeAfterBackground: [String] = []
+    private func pauseForBackground() {
+        let ids = (active.map { [$0.id] } ?? []) + queue
+        for id in ids where downloads[id]?.state == .active || downloads[id]?.state == .queued {
+            if !resumeAfterBackground.contains(id) { resumeAfterBackground.append(id) }
+            pause(id)
+        }
+    }
+    private func resumeFromBackground() {
+        let ids = resumeAfterBackground
+        resumeAfterBackground.removeAll()
+        for id in ids where downloads[id]?.state == .paused { install(id) }
     }
 
     func cancel(_ productId: String) {
@@ -506,6 +532,7 @@ enum XboxProgramPick {
         let cancelFlag = UnsafeMutablePointer<Int32>.allocate(capacity: 1)
         cancelFlag.initialize(to: 0)
 
+        setenv("MADEIRA_XBOX_DOWNLOAD_SAFE", Self.downloadSafe ? "1" : "0", 1)
         downloads[nextId] = Download(state: .active, progress: XboxDownloadProgress(phase: .preparing, doneBytes: 0, totalBytes: 0, status: "Preparing…"))
         background.downloadStarted(appID: 0, name: game.title)
 
@@ -513,18 +540,27 @@ enum XboxProgramPick {
             let result = await Task.detached(priority: .utility) { () -> Result<XboxManifestPayload, Error> in
                 final class Box {
                     let id: String
-                    init(id: String) { self.id = id }
+                    let onDisk: Int64
+                    init(id: String, onDisk: Int64) { self.id = id; self.onDisk = onDisk }
                 }
-                let box = Unmanaged.passRetained(Box(id: nextId))
+                let box = Unmanaged.passRetained(Box(id: nextId, onDisk: StorageScan.size(of: destURL)))
                 defer { box.release() }
 
                 let cb: MadeiraXodusProgressCallback = { ctx, done, total, statusPtr in
                     guard let ctx else { return }
                     let box = Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue()
-                    let id = box.id
+                    let id = box.id, onDisk = box.onDisk
                     let status = statusPtr.map { String(cString: $0) } ?? "Downloading…"
                     Task { @MainActor in
                         guard var dl = XboxLibrary.shared.downloads[id], dl.state == .active else { return }
+                        // The game's size is known once, before its first byte: a full disk would otherwise wait without end.
+                        if XboxLibrary.downloadSafe, done == 0, total > 0, let free = EpicDownloader.freeSpace(at: XboxLibrary.drive),
+                           UInt64(clamping: free) + UInt64(clamping: onDisk) < total {
+                            dl.state = .failed("Not enough free space: this game needs \(ByteCountFormatter.string(fromByteCount: Int64(clamping: total), countStyle: .file)).")
+                            XboxLibrary.shared.downloads[id] = dl
+                            if XboxLibrary.shared.active?.id == id { XboxLibrary.shared.active?.cancelFlag.pointee = 1 }
+                            return
+                        }
                         dl.progress = XboxDownloadProgress(
                             phase: total > 0 ? .downloading : .preparing,
                             doneBytes: done,
@@ -584,7 +620,8 @@ enum XboxProgramPick {
                 self.background.downloadEnded(appID: 0, name: game.title, outcome: .completed, queueEmpty: self.queue.isEmpty)
             case .failure(let err):
                 let outcome: SteamDownloadBackground.Outcome
-                if self.downloads[nextId]?.state != .paused {
+                // Cancelled (no row left), paused, or already waiting again: only a running download can fail.
+                if self.downloads[nextId]?.state == .active {
                     self.downloads[nextId] = Download(state: .failed(err.localizedDescription))
                     outcome = .failed(err.localizedDescription)
                 } else {

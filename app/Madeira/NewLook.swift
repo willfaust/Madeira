@@ -400,6 +400,7 @@ struct NewLookHints: View {
             GOGLibrary.shared.$downloads.map { $0.mapValues { "\($0.state)" } }.eraseToAnyPublisher(),
             ItchLibrary.shared.$downloads.map { Dictionary(uniqueKeysWithValues: $0.map { ("\($0.key)", "\($0.value.state)") }) }.eraseToAnyPublisher(),
             EALibrary.shared.$downloads.map { $0.mapValues { "\($0.state)" } }.eraseToAnyPublisher(),
+            AmazonLibrary.shared.$downloads.map { $0.mapValues { "\($0.state)" } }.eraseToAnyPublisher(),
             XboxLibrary.shared.$downloads.map { $0.mapValues { "\($0.state)" } }.eraseToAnyPublisher(),
         ]
         stateWatch = Publishers.MergeMany(states.map { $0.removeDuplicates().map { _ in () }.eraseToAnyPublisher() })
@@ -464,6 +465,13 @@ struct NewLookHints: View {
         for (id, d) in ea.downloads {
             var failure: String?; if case .failed(let m) = d.state { failure = m }
             list.append(Self.row(.ea, id, ea.owned.first { $0.id == id }?.title ?? id, queued: d.state == .queued, paused: d.state == .paused,
+                                 failure: failure, fraction: d.progress.fraction, done: d.progress.doneBytes, total: d.progress.totalBytes,
+                                 phase: d.progress.phase.rawValue))
+        }
+        let amazon = AmazonLibrary.shared
+        for (id, d) in amazon.downloads {
+            var failure: String?; if case .failed(let m) = d.state { failure = m }
+            list.append(Self.row(.amazon, id, amazon.game(id)?.title ?? amazon.installed[id]?.title ?? id, queued: d.state == .queued, paused: d.state == .paused,
                                  failure: failure, fraction: d.progress.fraction, done: d.progress.doneBytes, total: d.progress.totalBytes,
                                  phase: d.progress.phase.rawValue))
         }
@@ -565,6 +573,24 @@ struct NewLookHints: View {
         return now
     }
 
+    /// Why a store did not do what a button here asked (its own alert is on its page, which is not open).
+    @Published var problem: String?
+    /// The store's waiting message, taken away from it.
+    private func takeError(_ store: NewLookStore) -> String? {
+        let said: String?
+        switch store {
+        case .steam: said = SteamOwnedLibrary.shared.error; if said != nil { SteamOwnedLibrary.shared.error = nil }
+        case .epic: said = EpicLibrary.shared.error; if said != nil { EpicLibrary.shared.error = nil }
+        case .gog: said = GOGLibrary.shared.error; if said != nil { GOGLibrary.shared.error = nil }
+        case .itch: said = ItchLibrary.shared.error; if said != nil { ItchLibrary.shared.error = nil }
+        case .ea: said = EALibrary.shared.error; if said != nil { EALibrary.shared.error = nil }
+        case .amazon: said = AmazonLibrary.shared.error; if said != nil { AmazonLibrary.shared.error = nil }
+        case .xbox: said = XboxLibrary.shared.error; if said != nil { XboxLibrary.shared.error = nil }
+        case .other: said = nil
+        }
+        return said
+    }
+
     /// Pause a running or waiting download.
     func pause(_ row: Row) {
         guard let row = current(row, "pause") else { return }
@@ -575,6 +601,7 @@ struct NewLookHints: View {
         case .gog: GOGLibrary.shared.pause(row.key)
         case .itch: if let id = Int(row.key) { ItchLibrary.shared.pause(id) }
         case .ea: EALibrary.shared.pause(row.key)
+        case .amazon: AmazonLibrary.shared.pause(row.key)
         case .xbox: XboxLibrary.shared.pause(row.key)
         case .other: break
         }
@@ -586,16 +613,19 @@ struct NewLookHints: View {
     func resume(_ row: Row) {
         guard let row = current(row, "resume") else { return }
         LogStore.shared.log("[new-look] downloads: resume \(row.id)")
+        _ = takeError(row.store)   // an older message is not this button's answer
         switch row.store {
         case .steam: if let id = Int(row.key) { SteamOwnedLibrary.shared.install(id) }
         case .epic: EpicLibrary.shared.install(row.key)
         case .gog: GOGLibrary.shared.install(row.key)
         case .itch: if let id = Int(row.key) { ItchLibrary.shared.install(id) }
         case .ea: EALibrary.shared.install(row.key)
+        case .amazon: AmazonLibrary.shared.install(row.key)
         case .xbox: XboxLibrary.shared.install(row.key)
         case .other: break
         }
-        flipped[row.id] = false; flippedAt[row.id] = Date()
+        problem = takeError(row.store)
+        if problem == nil { flipped[row.id] = false; flippedAt[row.id] = Date() }
         refresh()
     }
 
@@ -604,6 +634,7 @@ struct NewLookHints: View {
     func remove(_ row: Row) {
         guard let row = current(row, "remove") else { return }
         LogStore.shared.log("[new-look] downloads: remove \(row.id)")
+        _ = takeError(row.store)
         switch row.store {
         case .steam:
             if let id = Int(row.key) {
@@ -614,9 +645,11 @@ struct NewLookHints: View {
         case .gog: GOGLibrary.shared.cancel(row.key)
         case .itch: if let id = Int(row.key) { ItchLibrary.shared.cancel(id) }
         case .ea: EALibrary.shared.cancel(row.key)
+        case .amazon: AmazonLibrary.shared.cancel(row.key)
         case .xbox: XboxLibrary.shared.cancel(row.key)
         case .other: break
         }
+        problem = takeError(row.store)
         refresh()
     }
 }
@@ -673,6 +706,9 @@ struct NewLookDownloadsPage: View {
             Text("A first install also deletes the files downloaded so far. An update or a repair only stops; the game stays.")
         }
         .background { NewLookPopupLayer(shown: downloads.confirm != nil) { downloads.confirm = nil } }
+        .alert(L("Downloads"), isPresented: Binding(get: { downloads.problem != nil }, set: { if !$0 { downloads.problem = nil } })) {
+            Button(L("OK"), role: .cancel) { downloads.problem = nil }
+        } message: { Text(downloads.problem ?? "") }
     }
 
     /// The page as one list (the console look off, an upright iPhone, or nothing downloading).
@@ -869,7 +905,7 @@ struct NewLookDownloadSpeed: View {
 
 /// A store on the Stores tab, and the games you added (Other games).
 enum NewLookStore: String, CaseIterable, Identifiable {
-    case steam, epic, gog, itch, ea, xbox, other
+    case steam, epic, gog, itch, ea, amazon, xbox, other
     var id: String { rawValue }
     var name: String {
         switch self {
@@ -878,6 +914,7 @@ enum NewLookStore: String, CaseIterable, Identifiable {
         case .gog: return "GOG"
         case .itch: return "itch.io"
         case .ea: return "EA app"
+        case .amazon: return "Amazon Games"
         case .xbox: return "Xbox"
         case .other: return L("Other games")
         }
@@ -890,6 +927,7 @@ enum NewLookStore: String, CaseIterable, Identifiable {
         case .gog: return "G"
         case .itch: return "i"
         case .ea: return "EA"
+        case .amazon: return "A"
         case .xbox: return "X"
         case .other: return "+"
         }
@@ -901,6 +939,7 @@ enum NewLookStore: String, CaseIterable, Identifiable {
         case .gog: return Color(red: 0x8e / 255, green: 0x44 / 255, blue: 0xe8 / 255)
         case .itch: return Color(red: 0xd9 / 255, green: 0x3a / 255, blue: 0x40 / 255)
         case .ea: return Color(red: 0xd2 / 255, green: 0x4a / 255, blue: 0x22 / 255)
+        case .amazon: return Color(red: 0x1f / 255, green: 0x72 / 255, blue: 0x9e / 255)
         case .xbox: return Color(red: 0x10 / 255, green: 0x7c / 255, blue: 0x10 / 255)
         case .other: return Color(red: 0x5f / 255, green: 0x63 / 255, blue: 0x6e / 255)
         }
@@ -915,6 +954,7 @@ enum NewLookStore: String, CaseIterable, Identifiable {
         case .gog: return GOGLibrary.enabled
         case .itch: return ItchLibrary.enabled
         case .ea: return EALibrary.enabled
+        case .amazon: return AmazonLibrary.enabled
         case .xbox: return XboxLibrary.enabled
         case .other: return true
         }
@@ -927,6 +967,7 @@ enum NewLookStore: String, CaseIterable, Identifiable {
         case .gog: return GOGLibrary.shared.signedIn
         case .itch: return ItchLibrary.shared.signedIn
         case .ea: return EALibrary.shared.signedIn
+        case .amazon: return AmazonLibrary.shared.signedIn
         case .xbox: return XboxLibrary.shared.signedIn
         case .other: return nil
         }
@@ -939,6 +980,7 @@ enum NewLookStore: String, CaseIterable, Identifiable {
         case .gog: return GOGLibrary.shared.owned.count
         case .itch: return ItchLibrary.shared.owned.count
         case .ea: return EALibrary.shared.owned.count
+        case .amazon: return AmazonLibrary.shared.owned.count
         case .xbox: return XboxLibrary.shared.owned.count
         case .other: return 0
         }
@@ -1052,6 +1094,7 @@ struct NewLookStoresPage: View {
     @ObservedObject private var gog = GOGLibrary.shared
     @ObservedObject private var itch = ItchLibrary.shared
     @ObservedObject private var ea = EALibrary.shared
+    @ObservedObject private var amazon = AmazonLibrary.shared
     @ObservedObject private var xbox = XboxLibrary.shared
     @ObservedObject private var library = LibraryModel.shared
     @ObservedObject private var readyGames = NewLookGames.shared
@@ -1160,6 +1203,7 @@ struct NewLookStorePage: View {
     @ObservedObject private var gog = GOGLibrary.shared
     @ObservedObject private var itch = ItchLibrary.shared
     @ObservedObject private var ea = EALibrary.shared
+    @ObservedObject private var amazon = AmazonLibrary.shared
     @ObservedObject private var xbox = XboxLibrary.shared
     @ObservedObject private var library = LibraryModel.shared
     @ObservedObject private var readyGames = NewLookGames.shared
@@ -1239,6 +1283,7 @@ struct NewLookStorePage: View {
         case .gog: GOGGamesSection(search: "", layout: "cards", width: width, open: open)
         case .itch: ItchGamesSection(search: "", layout: "cards", width: width, open: open)
         case .ea: EAGamesSection(search: "", layout: "cards", width: width, open: open)
+        case .amazon: AmazonGamesSection(search: "", layout: "cards", width: width, open: open)
         case .xbox: XboxGamesSection(search: "", layout: "cards", width: width, open: open)
         case .other: otherGames
         }
@@ -1525,6 +1570,7 @@ struct NewLookLibraryPage: View {
         if GOGLibrary.enabled { GOGLibrary.shared.start(); GOGLibrary.shared.reconcileSession() }
         if ItchLibrary.enabled { ItchLibrary.shared.start(); ItchLibrary.shared.reconcileSession() }
         if EALibrary.enabled { EALibrary.shared.start(); EALibrary.shared.reconcileSession() }
+        if AmazonLibrary.enabled { AmazonLibrary.shared.start(); AmazonLibrary.shared.reconcileSession() }
         if XboxLibrary.enabled { XboxLibrary.shared.start(); XboxLibrary.shared.reconcileSession() }
     }
 
@@ -1672,9 +1718,19 @@ extension StorageModel {
             guard let game = EALibrary.shared.installed[key] else { return nil }
             return StorageRow(id: "ea-\(key)", title: game.title, detail: L("EA app"), bytes: nil, kind: .ea(key), names: [game.title])
         }
+        if let key = entry.amazonProductID {
+            guard let game = AmazonLibrary.shared.installed[key] else { return nil }
+            return StorageRow(id: "amazon-\(key)", title: game.title, detail: "Amazon Games", bytes: nil, kind: .amazon(key), names: [game.title])
+        }
         if let key = entry.itchGameID {
             guard let game = ItchLibrary.shared.installed[key] else { return nil }
             return StorageRow(id: "itch-\(key)", title: game.title, detail: "itch.io", bytes: nil, kind: .itch(key), names: [game.title])
+        }
+        if let key = xboxKey(entry) {
+            return StorageRow(id: "xbox-\(key)", title: entry.title, detail: "Xbox", bytes: nil, kind: .xbox(key), names: [entry.title])
+        }
+        if let key = gameJoltKey(entry) {
+            return StorageRow(id: "gamejolt-\(key)", title: entry.title, detail: "Game Jolt", bytes: nil, kind: .gameJolt(key), names: [entry.title])
         }
         let exe = ((entry.relativePath as NSString).lastPathComponent as NSString).deletingPathExtension
         let folder = (entry.relativePath as NSString).deletingLastPathComponent
@@ -1969,6 +2025,11 @@ struct LookArtButtonStyle: ViewModifier {
                 found.append(.init(store: .ea, key: item.id, title: item.title, cover: item.cover))
             }
         }
+        if AmazonLibrary.enabled, AmazonLibrary.shared.signedIn {
+            for item in AmazonGamesRules.items(AmazonLibrary.shared, search: query) where item.installed == nil && item.owned != nil {
+                found.append(.init(store: .amazon, key: item.id, title: item.title, cover: item.cover))
+            }
+        }
         if XboxLibrary.enabled, XboxLibrary.shared.signedIn {
             for item in XboxGamesRules.items(XboxLibrary.shared, search: query) where item.installed == nil && item.owned != nil {
                 found.append(.init(store: .xbox, key: item.id, title: item.title, cover: item.cover))
@@ -2002,6 +2063,7 @@ struct LookArtButtonStyle: ViewModifier {
         case .gog: sheets.gogGame = .init(id: game.key)
         case .itch: if let id = Int(game.key) { sheets.itchGame = .init(id: id) }
         case .ea: sheets.eaGame = .init(id: game.key)
+        case .amazon: sheets.amazonGame = .init(id: game.key)
         case .xbox: sheets.xboxGame = .init(id: game.key)
         case .other: break
         }
@@ -2424,6 +2486,7 @@ struct LibraryReadyGame: Identifiable {
         LibraryModel.shared.entries.filter { entry in
             entry.desktop != true && entry.listedInLibrary && entry.steamAppID == nil && entry.epicAppName == nil
                 && entry.gogProductID == nil && entry.itchGameID == nil && entry.eaOfferID == nil
+                && entry.amazonProductID == nil
         }
     }
 
@@ -2454,6 +2517,11 @@ struct LibraryReadyGame: Identifiable {
         if EALibrary.enabled {
             for (offer, game) in EALibrary.shared.installed where EALibrary.shared.downloads[offer] == nil {
                 games.append(.init(id: "ea:" + offer, entry: library.eaEntry(game), store: "EA app"))
+            }
+        }
+        if AmazonLibrary.enabled {
+            for (product, game) in AmazonLibrary.shared.installed where AmazonLibrary.shared.downloads[product] == nil {
+                games.append(.init(id: "amazon:" + product, entry: library.amazonEntry(game), store: "Amazon Games"))
             }
         }
         if XboxLibrary.enabled {
@@ -2494,7 +2562,7 @@ struct LibraryReadyGame: Identifiable {
         // starting or ending does), so progress never rebuilds the list.
         var changes: [AnyPublisher<Void, Never>] = [
             LibraryModel.shared.$entries.map { _ in () }.eraseToAnyPublisher(),
-            SteamGamesModel.shared.$games.map { $0.filter(\.installed).map(\.id) }.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            SteamGamesModel.shared.$games.map { $0.filter(\.installed).map { "\($0.id)|\($0.library)" } }.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             SteamGamesModel.shared.$scanned.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             SteamOwnedLibrary.shared.$downloads.map { Set($0.keys) }.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             // Steam's own last-played times (the order follows them too; minutes alone change nothing here).
@@ -2508,6 +2576,8 @@ struct LibraryReadyGame: Identifiable {
         changes.append(ItchLibrary.shared.$downloads.map { Set($0.keys) }.removeDuplicates().map { _ in () }.eraseToAnyPublisher())
         changes.append(EALibrary.shared.$installed.map { Set($0.keys) }.removeDuplicates().map { _ in () }.eraseToAnyPublisher())
         changes.append(EALibrary.shared.$downloads.map { Set($0.keys) }.removeDuplicates().map { _ in () }.eraseToAnyPublisher())
+        changes.append(AmazonLibrary.shared.$installed.map { Set($0.keys) }.removeDuplicates().map { _ in () }.eraseToAnyPublisher())
+        changes.append(AmazonLibrary.shared.$downloads.map { Set($0.keys) }.removeDuplicates().map { _ in () }.eraseToAnyPublisher())
         changes.append(XboxLibrary.shared.$installed.map { Set($0.keys) }.removeDuplicates().map { _ in () }.eraseToAnyPublisher())
         changes.append(XboxLibrary.shared.$downloads.map { Set($0.keys) }.removeDuplicates().map { _ in () }.eraseToAnyPublisher())
         // LibraryModel and SteamOwnedLibrary are not main-actor classes: hop to the main queue first.
@@ -2532,7 +2602,9 @@ struct LibraryReadyGame: Identifiable {
 
     private func rebuild() {
         let games = LibraryReadyGame.all(search: "")
-        if games.map(\.id) != all.map(\.id) || games.map(\.played) != all.map(\.played)
+        // A game was moved: its card must not keep the old folder.
+        let moved = games.map(\.entry.relativePath) != all.map(\.entry.relativePath)
+        if moved || games.map(\.id) != all.map(\.id) || games.map(\.played) != all.map(\.played)
             || games.map(\.entry.title) != all.map(\.entry.title) || games.map(\.entry.coverFile) != all.map(\.entry.coverFile) {
             all = games
             // In the log: which game the Library puts first, and when it was played.
@@ -2807,6 +2879,9 @@ final class NewLookBackWatch: UIGestureRecognizer {
             EALibrary.shared.$owned.map(\.count).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             EALibrary.shared.$signedIn.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             keys(EALibrary.shared.$downloads),
+            AmazonLibrary.shared.$owned.map(\.count).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            AmazonLibrary.shared.$signedIn.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            keys(AmazonLibrary.shared.$downloads),
             XboxLibrary.shared.$owned.map(\.count).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             XboxLibrary.shared.$signedIn.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             keys(XboxLibrary.shared.$downloads),
@@ -2872,6 +2947,12 @@ final class NewLookBackWatch: UIGestureRecognizer {
                                 downloading: EALibrary.shared.downloads[item.id] != nil, partial: item.installed != nil))
             }
         }
+        if AmazonLibrary.enabled, AmazonLibrary.shared.signedIn || !AmazonLibrary.shared.downloads.isEmpty {
+            for item in AmazonGamesRules.items(AmazonLibrary.shared, search: "") where !seen.contains("amazon:" + item.id) {
+                rows.append(Row(id: "amazon:" + item.id, store: .amazon, key: item.id, title: item.title, cover: item.cover,
+                                downloading: AmazonLibrary.shared.downloads[item.id] != nil, partial: item.installed != nil))
+            }
+        }
         if XboxLibrary.enabled, XboxLibrary.shared.signedIn || !XboxLibrary.shared.downloads.isEmpty {
             for item in XboxGamesRules.items(XboxLibrary.shared, search: "") where !seen.contains("xbox:" + item.id) {
                 rows.append(Row(id: "xbox:" + item.id, store: .xbox, key: item.id, title: item.title, cover: item.cover,
@@ -2924,6 +3005,7 @@ struct NewLookStoreSheetHost: ViewModifier {
         case .itch:
             if let id = Int(game.key) { ItchGameSheet(gameID: id, open: opened) }
         case .ea: EAGameSheet(offerID: game.key, open: opened)
+        case .amazon: AmazonGameSheet(productID: game.key, open: opened)
         case .xbox: XboxGameSheet(productId: game.key, open: opened)
         case .other: EmptyView()
         }
@@ -3346,6 +3428,7 @@ private struct StockStoreRowProgress: View {
         case .gog: GOGProgress(id: key)
         case .itch: ItchProgress(id: Int(key) ?? 0)
         case .ea: EAProgress(id: key)
+        case .amazon: AmazonProgress(id: key)
         case .xbox: XboxProgress(id: key)
         case .other: EmptyView()
         }
@@ -3373,6 +3456,11 @@ private struct StockStoreRowProgress: View {
     private struct EAProgress: View {
         let id: String
         @ObservedObject private var library = EALibrary.shared
+        var body: some View { StockProgressBar(fraction: library.downloads[id]?.progress.fraction) }
+    }
+    private struct AmazonProgress: View {
+        let id: String
+        @ObservedObject private var library = AmazonLibrary.shared
         var body: some View { StockProgressBar(fraction: library.downloads[id]?.progress.fraction) }
     }
     private struct XboxProgress: View {

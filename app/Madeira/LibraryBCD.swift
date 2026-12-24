@@ -128,6 +128,10 @@ enum BCDLaunch {
         if let entry, entry.desktop != true, let on = LibraryPrefs.realSuspend(entry.windowsPath) {
             return (on ? "1" : "0", "this game's switch")
         }
+        // (app-odds-236) Persona 3 Reload's and Graveyard Keeper's lists write the plain key into the game's own config.
+        if MadeiraConfig.flag("MADEIRA_APP_ODDS_236"), let v = MadeiraConfig.gameValue("real-suspend")?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+            return (v, "this game's config")
+        }
         if let v = MadeiraConfig.get("real-suspend")?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
             return (v, "madeira.cfg real-suspend")
         }
@@ -320,7 +324,13 @@ enum JITPoolAuto {
     /// The lines `text` does not set yet. `launcher`: the game's program is launcher-type, so NOCOPY is left out.
     static func missing(_ text: String, launcher: Bool = false) -> [(key: String, value: String)] {
         let values = GameProfile.parse(text)
-        return lines.filter { values[$0.key] == nil && !(launcher && $0.key == "env.MADEIRA_X64_IMAGE_NOCOPY") }
+        let first = lines.filter { values[$0.key] == nil && !(launcher && $0.key == "env.MADEIRA_X64_IMAGE_NOCOPY") }
+        // (jit-pool-auto-low) The first two lines are in and the pool still ran out: next, give the emulator's code
+        // buffers their own room below the executable window, so the whole pool is left to DLL copies (Ymir: 592 MB
+        // pool, 160 MB of it code buffers; its local server, a second Ymir.exe, got none of its DLLs).
+        guard first.isEmpty, values["pool-low"] == nil, let split = values["pool-split"],
+              ["1", "on", "true", "yes"].contains(split.lowercased()) else { return first }
+        return [("pool-low", "1")]
     }
 
     /// `text` with the missing lines added, or nil when nothing is missing.

@@ -461,9 +461,10 @@ final class LogStore: ObservableObject {
         }
         if let data = line.data(using: .utf8) {
             if let handle = try? FileHandle(forWritingTo: logFileURL) {
-                handle.seekToEndOfFile()
-                handle.write(data)
-                handle.closeFile()
+                // The throwing calls: on a full disk write(_:) raises an exception that ends the app.
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+                try? handle.close()
             }
         }
     }

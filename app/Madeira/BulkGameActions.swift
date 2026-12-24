@@ -45,6 +45,10 @@ import SwiftUI
         for (k, g) in ea.installed.sorted(by: { $0.value.title < $1.value.title }) {
             out.append(Item(id: "ea-\(k)", title: g.title, start: { ea.repair(k) }, pause: { ea.pause(k) }, state: { switch ea.downloads[k]?.state { case nil: return .none; case .paused?: return .paused; case .failed?: return .failed; default: return .running } }))
         }
+        let amazon = AmazonLibrary.shared
+        for (k, g) in amazon.installed.sorted(by: { $0.value.title < $1.value.title }) {
+            out.append(Item(id: "amazon-\(k)", title: g.title, start: { amazon.repair(k) }, pause: { amazon.pause(k) }, state: { switch amazon.downloads[k]?.state { case nil: return .none; case .paused?: return .paused; case .failed?: return .failed; default: return .running } }))
+        }
         return out
     }
 
@@ -99,6 +103,7 @@ enum BulkReset {
         let list = eligible()
         for var entry in list {
             GameRecommendations.reset(&entry)
+            LibraryModel.shared.changedOutsidePage(entry.id)
             LibraryModel.shared.save(entry)
         }
         LogStore.shared.log("[bulk-reset] reset=\(list.count) games to Recommended (global madeira.cfg untouched)")

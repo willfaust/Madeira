@@ -221,6 +221,18 @@ enum SigningAccountStore {
         refused = false
         LogStore.shared.log("[signing] sign-in from the installer moved into the Keychain")
     }
+
+    /// With the refresh switched off: a sign-in an installer left is deleted, not kept in a
+    /// file that every Windows program and every backup of this device can read.
+    static func discardHandoff() {
+        guard FileManager.default.fileExists(atPath: handoff.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: handoff)
+            LogStore.shared.log("[signing] refresh off: the sign-in an installer left was deleted")
+        } catch {
+            LogStore.shared.log("[signing] refresh off: the sign-in an installer left could not be deleted", level: .error)
+        }
+    }
 }
 
 // MARK: - Apple's developer portal
@@ -641,7 +653,8 @@ struct DeveloperPortal {
     /// (signing-expiry-warning) The Settings row's value: "Expires in 5 days", "Expires tomorrow".
     var expiryText: String {
         switch daysLeft {
-        case nil: return L("Doesn't expire soon")
+        // A weekly copy past its own date was renewed by another app, which does not say until when.
+        case nil: return weekly ? L("Renewed by the app that installed it") : L("Doesn't expire soon")
         case 0: return L("Expires today")
         case 1: return L("Expires tomorrow")
         case let days?: return String(format: L("Expires in %@ days"), String(days))
@@ -878,6 +891,7 @@ struct SigningRefreshOffer: ViewModifier {
         if case .failed(let why) = signing.prompt { return why }
         if signing.prompt == .reminder {
             return L("Refresh Madeira in the app you installed it with (SideStore, AltStore or your signer) before then. If it runs out, Madeira won't open until you refresh it.")
+                + " " + L("If you have refreshed it there since you installed it, the date there is the right one: Madeira can't see it.")
         }
         if signing.signInRefused { return SigningRefresh.signInRefusedMessage }
         return LoopbackProbe.vpnInterfaceUp
