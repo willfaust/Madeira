@@ -1413,6 +1413,65 @@ enum AutoTuneCore {
    ]
   },
   {
+   "id": "tracker-heap-deadlock",
+   "proof": "line",
+   "when": [
+    "stuck",
+    "killed",
+    "crashed"
+   ],
+   "all": [
+    "(?:RtlpWaitForCriticalSection section [0-9A-F]+ \"\\.\\./dlls/ntdll/heap\\.c: main process heap section\" wait timed out in thread|\\[census-hold\\] +WAITING-ON addr=0x[0-9a-f]+ea038 age=(?:[7-9]|[0-9]{2,})s INF)",
+    "(?:PathOfExileSteam|Potion Craft)\\.exe"
+   ],
+   "none": [
+    "MADEIRA_EC_SECTION_VIEWS=0",
+    "\\[tracker-heap\\] rev=tracker-own-heap-1 on"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_EC_SECTION_VIEWS",
+     "value": "0",
+     "plain": "Turns off a list of mapped files that this game does not need and that can lock up with the game's own memory."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game froze because two of its threads waited for each other for ever. The line below turns off the list one of them was filling, so they should not meet there. It has not been tried on a device yet. A repair is queued for a coming Madeira build. Apply the line, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "tracker-own-heap-305",
+   "proof": "line",
+   "when": [
+    "stuck",
+    "killed",
+    "crashed"
+   ],
+   "all": [
+    "(?:RtlpWaitForCriticalSection section [0-9A-F]+ \"\\.\\./dlls/ntdll/heap\\.c: main process heap section\" wait timed out in thread|\\[census-hold\\] +WAITING-ON addr=0x[0-9a-f]+ea038 age=(?:[7-9]|[0-9]{2,})s INF)",
+    "(?:Madeira build|Build): [^\\n]*(?:0\\.2\\.(?:30[5-9]|3[1-9]\\d|[4-9]\\d\\d)\\b|0\\.[3-9]\\.\\d+ \\((?:30[5-9]|3[1-9]\\d|[4-9]\\d\\d)\\))"
+   ],
+   "none": [
+    "(?:PathOfExileSteam|Potion Craft)\\.exe",
+    "\\[tracker-heap\\] rev=tracker-own-heap-1 on",
+    "\\[(?:game-cfg|madeira-env|game-fixes-auto)\\][^\\n]*MADEIRA_FEX_TRACKER_OWN_HEAP ?= ?1(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEX_TRACKER_OWN_HEAP",
+     "value": "1",
+     "plain": "Keeps one of Madeira's own lists out of the game's memory, so the two can't lock each other up."
+    }
+   ],
+   "min_build": 305,
+   "say": "Two parts of the game waited for each other for ever over the game's memory. Madeira has a repair for one known cause of that, and the line below turns it on. Whether it is the cause in this game is not proven, and it has not been tested on a device for this game yet. Apply it, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
    "id": "rocket-league-windows-engine",
    "proof": "line",
    "when": [
@@ -2031,7 +2090,8 @@ enum AutoTuneCore {
     "Game in this report: Project Zomboid",
     "SpaceEngine",
     "game config \\d+ line\\(s\\): [^|]*\\bswap-mb\\b",
-    "\\[game-end\\][^\\n]*Windows error 0xC0000005"
+    "\\[game-end\\][^\\n]*Windows error 0xC0000005",
+    "renderer_dx12\\.jai"
    ],
    "lines": [
     {
@@ -2065,7 +2125,8 @@ enum AutoTuneCore {
     "\\[mem-bd\\]",
     "MADEIRA_MEM_BREAKDOWN=1",
     "SpaceEngine",
-    "\\[game-end\\][^\\n]*Windows error 0xC0000005"
+    "\\[game-end\\][^\\n]*Windows error 0xC0000005",
+    "renderer_dx12\\.jai"
    ],
    "lines": [
     {
@@ -5679,7 +5740,7 @@ enum AutoTuneCore {
    "min_build": 223,
    "say": "This game uses an older kind of shader with Direct3D 12, and Madeira hands those shaders their data in the wrong place. The game runs and plays sound, but the picture stays black or has parts missing. The line below corrects that. In every log we have of such games the first pictures these shaders draw came out empty. The line itself has not been tested on a device yet.",
    "evidence": [
-    "3 log proof(s) on file in the team's rule table"
+    "4 log proof(s) on file in the team's rule table"
    ]
   },
   {
@@ -5692,7 +5753,7 @@ enum AutoTuneCore {
    ],
    "all": [
     "\\[madeira-d3d12\\]",
-    "Game in this report: (?:Dead Space\\b(?![^\\n]*200[89])|Pacific Drive|Hi-Fi RUSH|Kena: Bridge of Spirits|Shin Megami Tensei V|Sonic Racing: CrossWorlds|Ghost of Tsushima|re7\\b|RESIDENT EVIL 7|ELDEN RING|Marvel[^\\n]{0,2}s Spider-Man Remastered)"
+    "Game in this report: (?:Dead Space\\b(?![^\\n]*200[89])|Pacific Drive|Hi-Fi RUSH|Kena: Bridge of Spirits|Escape the Backrooms|Shin Megami Tensei V|Sonic Racing: CrossWorlds|Ghost of Tsushima|re7\\b|RESIDENT EVIL 7|ELDEN RING|Marvel[^\\n]{0,2}s Spider-Man Remastered)"
    ],
    "none": [
     "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_D3D12_DXBC_SLOTS ?= ?1(?![0-9])",
@@ -5721,7 +5782,7 @@ enum AutoTuneCore {
    ],
    "all": [
     "(?:Madeira build|Build): [^\\n]*(?:0\\.2\\.(?:23[6-9]|2[4-9]\\d|[3-9]\\d\\d)\\b|0\\.[3-9]\\.\\d+ \\((?:23[6-9]|2[4-9]\\d|[3-9]\\d\\d)\\))",
-    "ml1147 DXBC geometry: [1-9]\\d* mesh pipelines, [1-9]|Game in this report: (?:Dead Space\\b(?![^\\n]*200[89])|Pacific Drive|Hi-Fi RUSH|Kena: Bridge of Spirits|Shin Megami Tensei V|Sonic Racing: CrossWorlds|Ghost of Tsushima|re7\\b|RESIDENT EVIL 7|ELDEN RING|Marvel[^\\n]{0,2}s Spider-Man Remastered)"
+    "ml1147 DXBC geometry: [1-9]\\d* mesh pipelines, [1-9]|Game in this report: (?:Dead Space\\b(?![^\\n]*200[89])|Pacific Drive|Hi-Fi RUSH|Kena: Bridge of Spirits|Escape the Backrooms|Shin Megami Tensei V|Sonic Racing: CrossWorlds|Ghost of Tsushima|re7\\b|RESIDENT EVIL 7|ELDEN RING|Marvel[^\\n]{0,2}s Spider-Man Remastered)"
    ],
    "none": [
     "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_D3D12_ROOT_BUF_LEN ?= ?1(?![0-9])"
@@ -7147,6 +7208,126 @@ enum AutoTuneCore {
    ]
   },
   {
+   "id": "rocket-league-swap-late",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Rocket League",
+    "(?:iOS memory warning #\\d+: \\d+ MB in use, \\d+ MB left before iOS ends Madeira \\| mem-split: donor \\d+/\\d+ MB \\(\\d+ guarded\\), swap file 0 MB|\\[(?:game-cfg|madeira-env)\\][^\\n]*swap-mode ?= ?2\\b|\\[swap\\] ml1257 decommit [^\\n]*\\((?:4096|8192|16384) holes\\))",
+    "(?:Madeira build|Build): [^\\n]*(?:0\\.2\\.(?:23[5-9]|2[4-9]\\d|[3-9]\\d\\d)\\b|0\\.[3-9]\\.\\d+ \\((?:23[5-9]|2[4-9]\\d|[3-9]\\d\\d)\\))"
+   ],
+   "none": [
+    "\\[swap-late\\] on",
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_SWAP_LATE ?= ?1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SWAP_LATE",
+     "value": "1",
+     "plain": "Keeps the game's memory in RAM and uses storage only when memory runs low."
+    }
+   ],
+   "min_build": 235,
+   "say": "Rocket League's swap file can make loading take minutes: on a 6 GB iPad with the swap lines the game loaded its shaders in 168 to 240 seconds, where about 2 seconds is normal, and sat with no frames. The line below keeps the game's memory in RAM and uses the swap file only when memory runs low. It has not been tested on a device for this game yet; if the game closes by itself with it, take the line out again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "chromium-sandbox-desktop",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "sandbox\\.cc\\(\\d+\\)\\] Check failed: result == SBOX_ALL_OK"
+   ],
+   "none": [
+    "--no-sandbox"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game is built on Chromium, a web browser engine, and it closed itself because the browser's own sandbox could not be set up in Madeira. The launch argument below tells it to start without that sandbox. It is a known way past this stop on Wine, but nobody has tried it in Madeira with this game yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "heroes3-gog-xdd",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Heroes of Might and Magic[^\\n]*Heroes3\\.exe",
+    "0xc0000409"
+   ],
+   "none": [],
+   "not_for": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "GOG's copy of Heroes 3 draws through a file of its own, xdd.dll, and that file crashes at the start. It is a known problem with Wine, which Madeira is built on. A fix is written for Madeira 0.3.5: the game then uses Madeira's own DirectDraw instead. It has not been tested on a device yet. Your settings are fine, there is nothing to change until then.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "beamng-arm64-program",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: BeamNG",
+    "beamng\\.drive\\.arm64\\.exe status=0xc000001d"
+   ],
+   "none": [
+    "MADEIRA_CHILD_SWAP ?= ?BinArm64"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_CHILD_SWAP",
+     "value": "BinArm64/BeamNG.drive.arm64.exe > Bin64/BeamNG.drive.x64.exe",
+     "plain": "Starts the normal Windows program of BeamNG, not its ARM64 one."
+    }
+   ],
+   "min_build": 231,
+   "say": "BeamNG started its ARM64 program, which stops at once in Madeira. The line that makes it start the normal program is missing from this game's settings. With that line the same player's game ran.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "sinking-star-e-notimpl",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "renderer_dx12\\.jai:\\d+",
+    "0x80004001"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game asked for a DirectX 12 feature that Madeira doesn't have yet, showed its own error box and stopped. The report doesn't say which feature. Madeira 0.3.4 fixes some calls of this kind, so try the game again when it comes out. If it still stops, send a new report from 0.3.5, which will name the missing feature.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
    "id": "engine-picked-not-automatic",
    "proof": "line",
    "when": [
@@ -7277,23 +7458,36 @@ enum AutoTuneCore {
     struct Scan {
         private let patterns: [String]
         private let compiled: [NSRegularExpression]
+        /// (auto-fix-fast-scan) Which patterns a line can match at all; nil = try every pattern on every line, as before.
+        private let finder: WordFinder?
         private(set) var hit: Set<String> = []
         /// (auto-fix-try) The first line that matched each pattern, shortened, for the log line that says why.
         private(set) var sample: [String: String] = [:]
         private(set) var lines = 0
 
-        init(rules: [Rule]) {
+        init(rules: [Rule], fast: Bool = true) {
             var unique: [String] = []
             for rule in rules { for p in rule.all + (rule.none ?? []) where !unique.contains(p) { unique.append(p) } }
             var kept: [String] = [], compiled: [NSRegularExpression] = []
             for p in unique { if let rx = try? NSRegularExpression(pattern: p) { kept.append(p); compiled.append(rx) } }
             patterns = kept; self.compiled = compiled
+            finder = fast ? WordFinder(kept.map(AutoTuneCore.neededWords)) : nil
         }
 
         mutating func feed(_ line: some StringProtocol) {
             lines += 1
             guard hit.count < patterns.count else { return }
             let s = String(line)
+            if let finder {   // (auto-fix-fast-scan)
+                let tries = finder.candidates(in: s).filter { !hit.contains(patterns[$0]) }
+                if tries.isEmpty { return }
+                let range = NSRange(s.startIndex..., in: s)
+                for i in tries where compiled[i].firstMatch(in: s, options: [], range: range) != nil {
+                    hit.insert(patterns[i])
+                    sample[patterns[i]] = String(s.prefix(160))
+                }
+                return
+            }
             let range = NSRange(s.startIndex..., in: s)
             for (i, rx) in compiled.enumerated() where !hit.contains(patterns[i]) {
                 if rx.firstMatch(in: s, options: [], range: range) != nil {
@@ -7315,6 +7509,168 @@ enum AutoTuneCore {
         func showsSign(_ rule: Rule) -> Bool { rule.all.allSatisfy(hit.contains) }
     }
 
+    // MARK: (auto-fix-fast-scan) Which patterns are worth trying on a line
+
+    /// Plain texts of which a line must hold at least one before `pattern` can match it (letter case counts).
+    /// Worked out from the pattern itself, so a new rule needs nothing extra. nil = not sure: try it on every line.
+    static func neededWords(_ pattern: String) -> [String]? {
+        // Anything rare or that changes how the rest is read (flags, \Q..\E, \x, \u, \p, back-references, atomic groups): not sure.
+        var chars = Array(pattern.unicodeScalars)[...]
+        guard let words = needed(&chars, depth: 0), chars.isEmpty else { return nil }
+        return words
+    }
+
+    /// One group's (or the whole pattern's) alternatives, up to its ")" or the end.
+    private static func needed(_ c: inout ArraySlice<Unicode.Scalar>, depth: Int) -> [String]? {
+        var all: [String] = [], sure = true       // over the alternatives: a line needs a word of any one of them
+        var best: [String]?                       // the most telling set in this alternative
+        var run = String.UnicodeScalarView()      // plain text collected so far
+        func offer(_ words: [String]) {
+            func least(_ w: [String]) -> Int { w.map(\.utf8.count).min() ?? 0 }
+            if !words.isEmpty, least(words) >= 3, least(words) > least(best ?? []) { best = words }
+        }
+        func endRun() { if !run.isEmpty { offer([String(run)]); run = .init() } }
+        func endAlternative() {
+            endRun()
+            if let best { all += best } else { sure = false }
+            best = nil
+        }
+        /// Reads a quantifier: nil = none, else whether at least one is required.
+        func quantifier(_ c: inout ArraySlice<Unicode.Scalar>) -> Bool? {
+            guard let q = c.first else { return nil }
+            var must: Bool
+            switch q {
+            case "?", "*": must = false; c.removeFirst()
+            case "+": must = true; c.removeFirst()
+            case "{":
+                guard let end = c.firstIndex(of: "}") else { return false }
+                let low = c[c.index(after: c.startIndex)..<end].prefix { $0 != "," }
+                must = (Int(String(String.UnicodeScalarView(low))) ?? 0) > 0
+                c = c[c.index(after: end)...]
+            default: return nil
+            }
+            if c.first == "?" || c.first == "+" { c.removeFirst() }   // lazy or possessive
+            return must
+        }
+        while let ch = c.first {
+            c.removeFirst()
+            var literal: Unicode.Scalar?
+            switch ch {
+            case ")":
+                if depth == 0 { return nil }
+                endAlternative()
+                return sure ? all : []             // [] = read to the end, but nothing is needed
+            case "|":
+                endAlternative(); continue
+            case "(":
+                endRun()
+                var look = false
+                if c.first == "?" {
+                    c.removeFirst()
+                    guard let kind = c.popFirst() else { return nil }
+                    switch kind {
+                    case ":": break
+                    case "=", "!": look = true
+                    case "<":
+                        guard let next = c.first, next == "=" || next == "!" else { return nil }
+                        c.removeFirst(); look = true
+                    default: return nil
+                    }
+                }
+                guard let inner = needed(&c, depth: depth + 1) else { return nil }
+                let must = quantifier(&c) ?? true
+                if must, !look { offer(inner) }
+                continue
+            case "[":
+                endRun()
+                if c.first == "^" { c.removeFirst() }
+                if c.first == "]" { return nil }
+                var closed = false
+                while let x = c.popFirst() {
+                    if x == "\\" { _ = c.popFirst() } else if x == "[" || x == "&" { return nil } else if x == "]" { closed = true; break }
+                }
+                if !closed { return nil }
+                _ = quantifier(&c)
+                continue
+            case ".":
+                endRun(); _ = quantifier(&c); continue
+            case "^", "$":
+                endRun(); continue
+            case "\\":
+                guard let e = c.popFirst() else { return nil }
+                if "dDwWsStrnf".unicodeScalars.contains(e) { endRun(); _ = quantifier(&c); continue }
+                if e == "b" || e == "B" { endRun(); continue }
+                if e.properties.isAlphabetic || ("0"..."9").contains(e) { return nil }
+                literal = e
+            default: literal = ch
+            }
+            guard let literal else { return nil }
+            switch quantifier(&c) {
+            case nil: run.append(literal)
+            case true?: run.append(literal); endRun()
+            case false?: endRun()
+            }
+        }
+        if depth > 0 { return nil }
+        endAlternative()
+        return sure ? all : nil
+    }
+
+    /// Finds every needed word in one walk over a line, however many patterns there are (Aho-Corasick on bytes).
+    struct WordFinder {
+        /// Patterns without a needed word: on every line.
+        private let always: [Int]
+        private let classOf: [Int]        // byte -> column (0 = in no word)
+        private let width: Int
+        private var next: [Int32]         // state * width + column -> state
+        private var ends: [[Int]]         // state -> patterns whose word ends here
+        /// A longer word is cut: its first bytes are just as needed, and the table stays small.
+        private static let longest = 12
+
+        init(_ needed: [[String]?]) {
+            always = needed.indices.filter { needed[$0] == nil }
+            var columns = [Int](repeating: 0, count: 256), count = 1
+            let words = needed.enumerated().flatMap { i, w in (w ?? []).map { (i, Array($0.utf8.prefix(Self.longest))) } }
+            for (_, w) in words { for b in w where columns[Int(b)] == 0 { columns[Int(b)] = count; count += 1 } }
+            classOf = columns; width = count
+            next = [Int32](repeating: -1, count: count); ends = [[]]
+            for (i, w) in words {
+                var at = 0
+                for b in w {
+                    let slot = at * count + columns[Int(b)]
+                    if next[slot] < 0 {
+                        next[slot] = Int32(ends.count)
+                        ends.append([]); next += [Int32](repeating: -1, count: count)
+                    }
+                    at = Int(next[slot])
+                }
+                if !ends[at].contains(i) { ends[at].append(i) }
+            }
+            // Where a word breaks off, go on with the longest start of another word (breadth first).
+            var fail = [Int](repeating: 0, count: ends.count), queue: [Int] = []
+            for k in 0..<count { if next[k] < 0 { next[k] = 0 } else { queue.append(Int(next[k])) } }
+            var q = 0
+            while q < queue.count {
+                let at = queue[q]; q += 1
+                for i in ends[fail[at]] where !ends[at].contains(i) { ends[at].append(i) }
+                for k in 0..<count {
+                    let to = Int(next[at * count + k]), other = next[fail[at] * count + k]
+                    if to < 0 { next[at * count + k] = other } else { fail[to] = Int(other); queue.append(to) }
+                }
+            }
+        }
+
+        /// The patterns this line could match, in table order.
+        func candidates(in line: String) -> [Int] {
+            var found = Set<Int>(), at = 0
+            for b in line.utf8 {
+                at = Int(next[at * width + classOf[Int(b)]])
+                if !ends[at].isEmpty { found.formUnion(ends[at]) }
+            }
+            return found.isEmpty ? always : (found.union(always)).sorted()
+        }
+    }
+
     /// The most a scan reads: the last 4 MB of the run.
     static let scanCap = 4 << 20
     /// And, for a run longer than that, its first 256 KB.
@@ -7322,7 +7678,7 @@ enum AutoTuneCore {
 
     /// Reads the run's part of a log: from `offset` to the end, only the last `cap` bytes of it.
     /// A first line cut by the cap is skipped. An offset past the end (another file) reads the last `cap` bytes.
-    static func scan(fileAt url: URL, from offset: UInt64, rules: [Rule], cap: Int = scanCap) -> Scan? {
+    static func scan(fileAt url: URL, from offset: UInt64, rules: [Rule], cap: Int = scanCap, fast: Bool = true) -> Scan? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         guard let end = try? handle.seekToEnd() else { return nil }
@@ -7337,7 +7693,7 @@ enum AutoTuneCore {
             if (try? handle.seek(toOffset: start - 1)) != nil, let before = try? handle.read(upToCount: 1) { cut = before.first != 0x0A }
             else { cut = true }
         }
-        var scan = Scan(rules: rules)
+        var scan = Scan(rules: rules, fast: fast)
         if start == end { return scan }   // nothing written since the run began
         // A long run: its first 256 KB too, where the start-up lines are (for example MADEIRA_FEX_AVX=1),
         // up to its last whole line and never past where the tail begins.

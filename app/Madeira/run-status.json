@@ -1,7 +1,7 @@
 {
  "version": 1,
  "generated": "2026-12-24",
- "newestBuild": "0.3.4 (304)",
+ "newestBuild": "0.3.6 (306)",
  "games": [
   {
    "keys": [
@@ -76,7 +76,7 @@
      "tier": "runsWell",
      "build": "public 0.2.0",
      "summary": "Plays at about 30 FPS on the lowest graphics",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.2.0",
@@ -95,7 +95,7 @@
      "tier": "runsWell",
      "build": "public 0.2.0",
      "summary": "Steady 60 FPS, controller works",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.2.0",
@@ -169,7 +169,7 @@
      "tier": "runsWell",
      "build": "public 0.2.0",
      "summary": "Campaign missions load and play",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.2.0",
@@ -188,7 +188,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "About 45-50 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.0",
@@ -225,7 +225,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "About 50 FPS, 40 with many units",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -244,7 +244,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "Plays, but at a very low frame rate on an older iPhone",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -262,7 +262,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "60 FPS at full graphics",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -281,7 +281,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "Works",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.0",
@@ -300,7 +300,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "25-60 FPS depending on settings",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -362,7 +362,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Works",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -405,7 +405,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "Plays, 15-60 FPS depending on the place",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -422,7 +422,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.2.0",
      "summary": "Plays, with control problems",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -514,7 +514,7 @@
      "tier": "runsWell",
      "build": "public 0.2.0",
      "summary": "About 25 FPS on Low; controller and touch work",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.2.0",
@@ -540,7 +540,7 @@
      "tier": "doesntRun",
      "build": "Wave 13",
      "summary": "Crashes right after start",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -558,7 +558,7 @@
      "tier": "runsWell",
      "build": "Test 6",
      "summary": "Runs smoothly",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Test 6",
@@ -596,7 +596,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.2.0",
      "summary": "Starts with its DirectX 11 program; 20-40 FPS that drops after about 10 min",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -684,7 +684,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.0",
      "summary": "Runs at top settings; one DirectX 11 option shows black patches and PhysX is slow",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -702,7 +702,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Works",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -721,7 +721,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "60 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -808,7 +808,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "Plays",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.0",
@@ -871,7 +871,7 @@
      "tier": "runsWell",
      "build": "Test 7",
      "summary": "Tutorial played with 2 players, 40-60 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Test 7",
@@ -890,7 +890,7 @@
      "tier": "startsOnly",
      "build": "Wave 13",
      "summary": "Opens; play not recorded",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     },
     {
      "device": "iPhone",
@@ -931,7 +931,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.0",
      "summary": "First few minutes played at 10-15 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -974,7 +974,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Plays at 30 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -1028,7 +1028,7 @@
      "tier": "runsWell",
      "build": "public 0.1.2",
      "summary": "60 FPS; workshop pictures are missing",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.2",
@@ -1047,7 +1047,7 @@
      "tier": "runsWell",
      "build": "public 0.2.0",
      "summary": "Plays",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.2.0",
@@ -1168,7 +1168,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.2.0",
      "summary": "Works, at a low frame rate",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     },
     {
      "device": "iPhone",
@@ -1296,7 +1296,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "Zombies loaded and played after a failed first start; no controller",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -1350,7 +1350,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "About 40 FPS in play",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.0",
@@ -1465,7 +1465,7 @@
      "tier": "runsWithProblems",
      "build": "Test 7",
      "summary": "Runs at a very low frame rate",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -1691,7 +1691,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "30 FPS on high settings, 45-60 on low",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -1729,7 +1729,7 @@
      "tier": "runsWell",
      "build": "Test 6",
      "summary": "Steady 60 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Test 6",
@@ -1791,7 +1791,7 @@
      "tier": "runsWell",
      "build": "Test 6",
      "summary": "Plays",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Test 6",
@@ -1810,7 +1810,7 @@
      "tier": "runsWell",
      "build": "Test 6",
      "summary": "Steady 60 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Test 6",
@@ -1960,7 +1960,7 @@
      "tier": "runsWell",
      "build": "Wave 13",
      "summary": "Plays",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Wave 13",
@@ -1979,7 +1979,7 @@
      "tier": "runsWell",
      "build": "public 0.1.1",
      "summary": "Steady 60 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.1",
@@ -2176,7 +2176,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "About 50 FPS, dropping to 20 in big fights",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -2254,7 +2254,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "30 FPS on the lowest settings; needs extra files to start",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -2272,7 +2272,7 @@
      "tier": "runsWithProblems",
      "build": "Test 6",
      "summary": "60 FPS indoors, 30 outdoors; uses over 8 GB of memory and crashes",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -2308,7 +2308,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "25-40 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -2327,7 +2327,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "25-30 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.0",
@@ -2433,7 +2433,7 @@
      "tier": "runsWell",
      "build": "Test 7",
      "summary": "Easy 60 FPS; controller and sound work",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Test 7",
@@ -2565,7 +2565,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Works",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -2757,7 +2757,7 @@
      "tier": "runsWell",
      "build": "0.2.181",
      "summary": "Runs past the menu, with maybe a small stutter now and then",
-     "source": "games/README.md status table (the maintainer result)"
+     "source": "games/README.md status table (maintainer result)"
     },
     {
      "device": "iPad",
@@ -2790,7 +2790,7 @@
      "tier": "runsWell",
      "build": "0.2.77",
      "summary": "Playable",
-     "source": "his call Nov 21 (project memory): playable on 0.2.77"
+     "source": "maintainer's note: playable on 0.2.77"
     },
     {
      "device": "iPhone",
@@ -2816,7 +2816,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "30-35 FPS on medium settings",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.0",
@@ -2835,7 +2835,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "Fully playable, about 30 FPS in the intro",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     },
     {
      "device": "iPad",
@@ -2861,7 +2861,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Plays without major problems",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -2934,7 +2934,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.2.0",
      "summary": "Steady 60 FPS, with some missing graphics",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -2952,7 +2952,7 @@
      "tier": "runsWell",
      "build": "public 0.2.0",
      "summary": "Steady 60 FPS; sound, controller and touch work",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.2.0",
@@ -3006,7 +3006,7 @@
      "tier": "runsWithProblems",
      "build": "0.2.23",
      "summary": "Worked on some starts, not on others",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -3102,7 +3102,7 @@
      "tier": "runsWell",
      "build": "public 0.1.1",
      "summary": "The benchmark runs with no major problems",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.1",
@@ -3139,7 +3139,7 @@
      "tier": "runsWithProblems",
      "build": "0.2.26",
      "summary": "Works after replacing one game file",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -3404,7 +3404,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "Worked at first, then stopped starting",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -3501,7 +3501,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "Plays, but textures turn purple",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -3554,7 +3554,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "About 40 FPS on Ultra; loading can take 2-3 min",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -3651,7 +3651,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "Almost always 60 FPS; first section played",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.0",
@@ -3688,7 +3688,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "Works",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     },
     {
      "device": "iPad",
@@ -3740,7 +3740,7 @@
      "tier": "runsWell",
      "build": "public 0.2.0",
      "summary": "50-60 FPS on default settings",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.2.0",
@@ -3759,7 +3759,7 @@
      "tier": "runsWell",
      "build": "0.2.184",
      "summary": "Halo: Reach gameplay at 51-60 FPS",
-     "source": "games/README.md status table (the maintainer result)"
+     "source": "games/README.md status table (maintainer result)"
     },
     {
      "device": "iPhone",
@@ -3784,7 +3784,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Played 10 min; cut-scenes and dialogue work",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -3803,7 +3803,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "Plays; the controller did not work",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -3875,7 +3875,7 @@
      "tier": "runsWell",
      "build": "Test 7",
      "summary": "Works with OpenGL",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Test 7",
@@ -3912,7 +3912,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "Plays, with some graphical bugs",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -4052,7 +4052,7 @@
      "tier": "runsWell",
      "build": "0.2.204",
      "summary": "In game, about 170 FPS; the opening video plays",
-     "source": "games/README.md status table (the maintainer result)"
+     "source": "games/README.md status table (maintainer result)"
     }
    ],
    "lastGood": "0.2.204",
@@ -4142,7 +4142,7 @@
      "tier": "runsWithProblems",
      "build": "Test 7",
      "summary": "Playable at a very low frame rate; the controller did not work",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -4211,7 +4211,7 @@
      "tier": "runsWell",
      "build": "public 0.2.0",
      "summary": "Runs smoothly",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.2.0",
@@ -4269,7 +4269,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Plays without major problems",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -4330,7 +4330,7 @@
      "tier": "runsWithFixes",
      "build": "0.2.23",
      "summary": "Works with its recommended settings",
-     "source": "games/README.md status table (the maintainer result)"
+     "source": "games/README.md status table (maintainer result)"
     }
    ],
    "lastGood": "0.2.23",
@@ -4422,7 +4422,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "60 FPS in the menu, about 40 elsewhere",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -4513,14 +4513,14 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "40-50 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     },
     {
      "device": "iPhone",
      "tier": "doesntRun",
      "build": "public 0.2.0",
      "summary": "Would not open (it did on older versions)",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -4557,7 +4557,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "50-60 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -4638,7 +4638,7 @@
      "tier": "runsWell",
      "build": "public 0.2.0",
      "summary": "Runs with no changes",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.2.0",
@@ -4693,7 +4693,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "Stable; the font looks slightly wrong",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.0",
@@ -4730,7 +4730,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "Plays, but sometimes crashes when memory runs out",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -4784,7 +4784,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "120 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.0",
@@ -4821,7 +4821,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "Works in a short test",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.0",
@@ -4840,7 +4840,7 @@
      "tier": "runsWell",
      "build": "0.2.184",
      "summary": "Forest run played",
-     "source": "games/README.md status table (the maintainer result)"
+     "source": "games/README.md status table (maintainer result)"
     },
     {
      "device": "iPhone",
@@ -4873,7 +4873,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "45-60 FPS with slight stutters",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -4892,7 +4892,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.2.0",
      "summary": "Plays; black-square textures needed a fix line",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     },
     {
      "device": "iPhone",
@@ -4952,7 +4952,7 @@
      "tier": "runsWell",
      "build": "Test 6",
      "summary": "Works; the controller is a bit unreliable",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Test 6",
@@ -5061,7 +5061,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "Plays at 10-15 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -5097,7 +5097,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "40-60 FPS on low settings",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.0",
@@ -5224,7 +5224,7 @@
      "tier": "runsWell",
      "build": "Test 7",
      "summary": "About 30 FPS in 3D areas; no sound problems",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Test 7",
@@ -5281,7 +5281,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Works flawlessly",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -5336,7 +5336,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "Playable at about 16-24 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -5354,7 +5354,7 @@
      "tier": "runsWell",
      "build": "Test 18",
      "summary": "30+ FPS in single player on low graphics",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Test 18",
@@ -5447,7 +5447,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "Plays, but at 20 FPS or less on the lowest settings",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -5465,7 +5465,7 @@
      "tier": "runsWell",
      "build": "public 0.2.0",
      "summary": "Works",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.2.0",
@@ -5552,7 +5552,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Plays",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     },
     {
      "device": "iPhone",
@@ -5690,7 +5690,7 @@
      "tier": "runsWithFixes",
      "build": "public 0.2.0",
      "summary": "Works with fix lines, 27-40 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.2.0",
@@ -5752,7 +5752,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "About 40 FPS on medium settings",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -5806,7 +5806,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Steady 60 FPS on low graphics",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -5825,7 +5825,7 @@
      "tier": "runsWell",
      "build": "Wave 13",
      "summary": "Works with one fix line",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Wave 13",
@@ -5990,7 +5990,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "Steady 60 FPS with reduced-precision x87 on",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.0",
@@ -6009,7 +6009,7 @@
      "tier": "runsWell",
      "build": "public 0.1.1",
      "summary": "Runs smoothly, with drops in busy scenes",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.1",
@@ -6028,7 +6028,7 @@
      "tier": "runsWell",
      "build": "Test 7",
      "summary": "30-40 FPS with up to 4 local players",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Test 7",
@@ -6065,7 +6065,7 @@
      "tier": "runsWell",
      "build": "public 0.2.0",
      "summary": "Plays well",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.2.0",
@@ -6109,7 +6109,7 @@
      "tier": "runsWell",
      "build": "0.2.181",
      "summary": "In game at 60 FPS",
-     "source": "games/README.md status table (the maintainer result)"
+     "source": "games/README.md status table (maintainer result)"
     },
     {
      "device": "iPhone",
@@ -6153,7 +6153,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.2.0",
      "summary": "Plays, but memory can run out while the world is made",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     },
     {
      "device": "iPad",
@@ -6178,7 +6178,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Steady 120 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     },
     {
      "device": "iPad",
@@ -6460,14 +6460,14 @@
      "tier": "runsWithFixes",
      "build": "0.2.68",
      "summary": "The prologue video shows; add env.MADEIRA_WG_64BIT = 1 to its own config by hand",
-     "source": "his report (project memory): prologue video shows, keep env.MADEIRA_WG_64BIT=1"
+     "source": "maintainer's note: prologue video shows, keep env.MADEIRA_WG_64BIT=1"
     },
     {
      "device": "iPhone",
      "tier": "runsWithFixes",
      "build": "0.2.70",
      "summary": "The prologue played to its end",
-     "source": "games/README.md status table (the maintainer result)"
+     "source": "games/README.md status table (maintainer result)"
     },
     {
      "device": "iPad",
@@ -6687,7 +6687,7 @@
      "tier": "runsWell",
      "build": "public 0.1.2",
      "summary": "Steady 30 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.2",
@@ -6929,7 +6929,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "40-60 FPS, with drops to 20",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -6948,7 +6948,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "About 10-17 FPS with stutters",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -7073,7 +7073,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Works",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -7132,7 +7132,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "About 45 FPS on low settings",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     },
     {
      "device": "iPhone",
@@ -7158,7 +7158,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "20-30 FPS at 720p",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     },
     {
      "device": "iPhone",
@@ -7299,7 +7299,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "60 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -7336,7 +7336,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "Plays without problems",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.0",
@@ -7391,7 +7391,7 @@
      "tier": "runsWell",
      "build": "Test 7",
      "summary": "Runs really well; controller and saves work",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Test 7",
@@ -7514,7 +7514,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.2.0",
      "summary": "About 20-40 FPS on medium settings",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -7550,7 +7550,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Works after adding game files and settings by hand",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -7687,7 +7687,7 @@
      "tier": "runsWell",
      "build": "Test 7",
      "summary": "25-40 FPS with 4 local players",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Test 7",
@@ -7742,7 +7742,7 @@
      "tier": "runsWell",
      "build": "public 0.2.0",
      "summary": "Plays",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     },
     {
      "device": "iPad",
@@ -7855,7 +7855,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Plays",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -7893,7 +7893,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Steady 60 FPS, with a slight sound problem",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -7912,7 +7912,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Plays",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -7931,7 +7931,7 @@
      "tier": "runsWithProblems",
      "build": "0.2.26",
      "summary": "Plays; crashes on the first start",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -7967,7 +7967,7 @@
      "tier": "runsWell",
      "build": "Wave 13",
      "summary": "Runs perfectly fine",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Wave 13",
@@ -8004,7 +8004,7 @@
      "tier": "runsWell",
      "build": "public 0.1.1",
      "summary": "30-50 FPS on medium",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.1",
@@ -8022,7 +8022,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "About 40 FPS or more at 800 x 600",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -8371,7 +8371,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Plays without major problems",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -8408,7 +8408,7 @@
      "tier": "runsWell",
      "build": "build 64",
      "summary": "Works after adding registry settings by hand (GOG copy)",
-     "source": "games/README.md status table (the maintainer result)"
+     "source": "games/README.md status table (maintainer result)"
     }
    ],
    "lastGood": "build 64",
@@ -8427,7 +8427,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Runs without problems",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -8500,7 +8500,7 @@
      "tier": "runsWell",
      "build": "Test 7",
      "summary": "Plays after removing some game files and adding a fix line",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "Test 7",
@@ -8555,7 +8555,7 @@
      "tier": "runsWell",
      "build": "0.2.29",
      "summary": "Runs perfectly with the Japanese locale on",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     },
     {
      "device": "iPhone",
@@ -8580,7 +8580,7 @@
      "tier": "runsWell",
      "build": "public 0.1.0",
      "summary": "Steady 60 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.0",
@@ -8713,7 +8713,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.1.3",
      "summary": "About 30 FPS in light scenes, 20 in heavy ones",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -8749,7 +8749,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Works once one Windows file is added",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -8786,7 +8786,7 @@
      "tier": "runsWell",
      "build": "public 0.1.1",
      "summary": "Plays perfectly",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.1",
@@ -8805,7 +8805,7 @@
      "tier": "runsWell",
      "build": "public 0.2.0",
      "summary": "60 FPS at 720p",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     },
     {
      "device": "iPhone",
@@ -8837,7 +8837,7 @@
      "tier": "runsWell",
      "build": "public 0.2.0",
      "summary": "Works with the increased memory limit on",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.2.0",
@@ -8874,7 +8874,7 @@
      "tier": "runsWithProblems",
      "build": "public 0.2.0",
      "summary": "Runs at 20-30 FPS on any settings",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "retest": true,
@@ -8927,7 +8927,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "60 FPS at 1080p",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -8971,7 +8971,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Steady 60 FPS; the controller did not work",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -9007,7 +9007,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "Works",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -9026,7 +9026,7 @@
      "tier": "runsWell",
      "build": "public 0.1.3",
      "summary": "40-50 FPS on low graphics; controller works",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.3",
@@ -9224,7 +9224,7 @@
      "tier": "runsWell",
      "build": "public 0.1.1",
      "summary": "About 32 FPS",
-     "source": "games/README.md status table (player or the maintainer result)"
+     "source": "games/README.md status table (player or maintainer result)"
     }
    ],
    "lastGood": "public 0.1.1",

@@ -459,10 +459,10 @@ struct AutoTestSettingsView: View {
                         ForEach(AutoTest.minuteChoices, id: \.self) { Text("\($0) min").tag($0) }
                     }
                     .padPicker("tr-minutes", $minutes, AutoTest.minuteChoices)
-                    Button { choosingFolder = true } label: {
+                    Button { FolderPickIdentity.begin(); choosingFolder = true } label: {
                         LabeledContent("Save logs to", value: runner.folderName ?? "Madeira (Files)")
                     }
-                    .padRow("tr-folder") { choosingFolder = true }
+                    .padRow("tr-folder") { FolderPickIdentity.begin(); choosingFolder = true }
                 } header: { Text("Options") }
                 Section {
                     Button("Start Test Run (\(picked.count) game\(picked.count == 1 ? "" : "s"))") { startRun() }
@@ -481,6 +481,7 @@ struct AutoTestSettingsView: View {
             }
         }
         .navigationTitle("Test Run")
+        .onChange(of: choosingFolder) { _, now in if !now { FolderPickIdentity.end() } }
         .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { runner.setFolder(url) }
         }

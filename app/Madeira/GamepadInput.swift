@@ -231,7 +231,37 @@ final class GamepadInput: @unchecked Sendable {
     /// wineserver starts (ContentView.runWineFullSequence): the wineserver and
     /// the first Wine process read MADEIRA_HIDPAD to create the device and its
     /// registry entries. In XInput mode it only unsets that and logs.
+    /// pad-home-share: iOS keeps a controller's Home and Create/Share buttons for its own gestures (the Games overlay,
+    /// screenshots, recordings) and hands them on late. With env.MADEIRA_PAD_SYSTEM_GESTURES = 1 they reach the game at
+    /// once while it runs. Off by default: iOS's own gestures are then away until the game ends.
+    /// The idea is from BCD (thebcd69/bcd-games); written for Madeira 2026-12-24.
+    private static func systemButtons(_ controllers: [GCController], toGame: Bool) {
+        for pad in controllers.compactMap(\.extendedGamepad) {
+            for button in [pad.buttonHome, pad.buttonOptions].compactMap({ $0 }) {
+                button.preferredSystemGestureState = toGame ? .alwaysReceive : .enabled
+            }
+        }
+    }
+    @MainActor private var systemButtonsTaken = false
+    @MainActor private func takeSystemButtons() {
+        guard (MadeiraConfig.gameValue("env.MADEIRA_PAD_SYSTEM_GESTURES") ?? MadeiraConfig.get("env.MADEIRA_PAD_SYSTEM_GESTURES")) == "1"
+        else { return }
+        if !systemButtonsTaken { LogStore.shared.log("[pad-home-share] Home and Create/Share go to the game while it runs") }
+        systemButtonsTaken = true
+        Self.systemButtons(GCController.controllers(), toGame: true)
+    }
+    /// The game has ended (LibraryModel.finish): iOS gets its gestures back.
+    @MainActor func endPadSession() {
+        guard systemButtonsTaken else { return }
+        systemButtonsTaken = false
+        Self.systemButtons(GCController.controllers(), toGame: false)
+        LogStore.shared.log("[pad-home-share] Home and Create/Share are iOS's again")
+    }
+    /// A controller that joins while the game runs.
+    @MainActor func padJoined() { if systemButtonsTaken { Self.systemButtons(GCController.controllers(), toGame: true) } }
+
     @MainActor func beginPadSession() {
+        takeSystemButtons()
         Self.sessionIsSDLOnXInput = false
         Self.sessionIsXInputHID = false
         if ObeliskLinuxSession.shared.isGameSession {
@@ -647,6 +677,7 @@ final class GamepadInput: @unchecked Sendable {
     }
 
     @MainActor private func refreshControllers() {
+        padJoined()   // (pad-home-share)
         syncActive("refresh")
         // Capture the live profile on main. Re-fetching extendedGamepad on the
         // polling queue yielded stale axes on devices tested in the fork.

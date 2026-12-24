@@ -45,6 +45,8 @@ enum LogSummary {
         // 10 of 97 reports named one of these instead of the game).
         "unitycrashhandler64.exe", "unitycrashhandler32.exe", "pnkbstra.exe", "pnkbstrb.exe",
         "crashreportclient.exe", "crashpad_handler.exe", "werfault.exe",
+        // (game-end-names) a command prompt a game opens for a moment (World Tamer): never the game.
+        "cmd.exe",
     ]
 
     struct Process {
@@ -111,7 +113,7 @@ enum LogSummary {
         var messageBoxes: [MessageBox] = []
 
         var game: String? {
-            if let steamGame { return steamGame }
+            if let steamGame, !LogSummary.helperPrograms.contains(steamGame.lowercased()) { return steamGame }
             let names = processes.map(\.image)
             return names.last { !LogSummary.helperPrograms.contains($0.lowercased()) }
                 ?? target.flatMap { LogSummary.helperPrograms.contains($0.lowercased()) ? nil : $0 }

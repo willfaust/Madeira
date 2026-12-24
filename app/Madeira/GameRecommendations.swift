@@ -913,8 +913,11 @@ enum GameRecommendations {
     /// layout. Without these the game runs but ignores the touch controller.
     /// The game's Arxan protection needs no dearxan: start-up also needs the image
     /// low-alias for steamclient64 (#385).
+    /// Version 2 (dsr-totalphys): under 10 GB of RAM Madeira reports less than the 6 GB the game asks for, and it stops at
+    /// start with "The system does not meet the minimum memory requirement" (willfaust/Madeira#718, iPhone 14 Pro).
+    /// totalphys changes only the number the game reads. Off: delete the line.
     static let darkSoulsRemastered = GameRecommendation(
-        id: "dark-souls-remastered", title: "Dark Souls: Remastered", version: 1,
+        id: "dark-souls-remastered", title: "Dark Souls: Remastered", version: 2,
         config: """
         # Madeira's recommended settings for Dark Souls: Remastered.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -922,6 +925,10 @@ enum GameRecommendations {
         env.MADEIRA_PAD_EARLY_SLOT = 1
         env.MADEIRA_CONTROLS_XBOX_DEFAULT = 1
         env.MADEIRA_EC_HOOK_TRACE = 0
+        """,
+        smallRAMConfig: """
+        # The game asks for 6 GB of memory at the start and closes on a device that reports less.
+        totalphys = 8192
         """)
 
     /// Dark Souls III (Steam; tested on an iPhone Air, iOS 27.2, 2026-10). Its JIT
@@ -1351,6 +1358,37 @@ enum GameRecommendations {
         env.MADEIRA_DX_NATIVES_FROM = redist/directx9c: d3dx9_42,d3dcompiler_42
         """)
 
+    /// Professor Layton and the New World of Steam (Steam 3384600, Unreal Engine 5). (ue5-48gb-lists, Dec 23 2026) Its allocator
+    /// reserves one 48 GB block at start. In every stored run (225, 230, 235; iPhone18,3) that was refused
+    /// ("[jumbo-limits] ... size=0xc00000000 ... st=0xc0000017") and no frame followed. The only hole that large is the top
+    /// 48 GB, and FEX's arena takes 16 GB of it first; these lines hold it before the arena, which then gets 4 GB below. On a
+    /// shorter address map the hold declines by itself. LaytonGame.exe only starts the game, so Madeira waits for its child.
+    /// Not run on a device. Off: jumbo-first = 0.
+    static let professorLaytonNewWorld = GameRecommendation(
+        id: "professor-layton-new-world-of-steam", title: "Professor Layton and the New World of Steam", version: 1,
+        config: """
+        # Madeira's recommended settings for Professor Layton and the New World of Steam.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_WAIT_CHILDREN = 1
+        jumbo-mb = 49152
+        jumbo-first = 1
+        arena-mb = 4096
+        """)
+
+    /// MECCHA CHAMELEON (Steam 4704690, Unreal Engine 5, PenguinHotel-Win64-Shipping.exe). (ue5-48gb-lists, Dec 23 2026) The
+    /// same refused 48 GB block and no frame after it (227, iPhone18,3); see professorLaytonNewWorld. Not run on a device.
+    static let mecchaChameleon = GameRecommendation(
+        id: "meccha-chameleon", title: "MECCHA CHAMELEON", version: 1,
+        config: """
+        # Madeira's recommended settings for MECCHA CHAMELEON.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        jumbo-mb = 49152
+        jumbo-first = 1
+        arena-mb = 4096
+        """)
+
     /// SpaceEngine (Steam 314650, system\SpaceEngine.exe, OpenGL). (spaceengine-list, Dec 21 2026) On the default Zink
     /// OpenGL the game stops itself: `CRITICAL ERROR: Old OpenGL version (4.1 (Core Profile) Mesa 25.0.7)` (216 and an old
     /// IPA, iPad15,7). With WineMetalGL it gets `Renderer: A16 GPU (WineMetalGL)` and loads its catalogs (216 player log
@@ -1474,24 +1512,39 @@ enum GameRecommendations {
     /// Windows services first. Wine's C++ runtime is not forced: sen turned it on only after a
     /// JIT error. Off: env.MADEIRA_REC_ROCKET_LEAGUE = 0 in madeira.cfg (or Start: Normal in the game's settings).
     /// rocket-league-swap (Dec 21 2026, version 2): + the swap lines of Dawn of Defiance (a 5914 MB iPad was closed at 3287 MB in use with a
-    /// 0 MB swap file in the 219 run). Matched by program name (rocketleague.exe), so Steam and Epic both get it; Launcher.exe is not a key.
+    /// 0 MB swap file in the 219 run). Matched by program name (rocketleague.exe); Epic's copy is matched by its Epic app name (version 4 below).
     /// Off: delete the swap lines from the game's config.
     /// swap-late (Dec 23 2026, version 3): with those lines a 6 GB iPad loaded the game's 469,319 shaders in 168 s ("AccumLoadSeconds=(168.151)",
     /// 231) instead of 2.3 s, so players saw minutes of black. MADEIRA_SWAP_LATE loads into RAM first and moves blocks to the
     /// swap file when memory runs low. Not device-tested. Off: env.MADEIRA_SWAP_LATE = 0 in the game's config.
+    /// rocket-league-epic-list (Dec 24 2026, version 4): Epic's library entry is Launcher.exe, so versions 1 to 3 never reached an
+    /// Epic player: 235 and 236 reports say "a game without a list of its own" and end with "swap file 0 MB" on a 6 GB iPad.
+    /// GameRecommendationsApply.recommendation(for:) now knows the Epic copy. The swap lines go only to devices under 10 GB:
+    /// a 12 GB iPad played 634 s at 60 fps without them. swap-min-mb is 8, as Get Help sets it for this game. Not device-tested.
     static let rocketLeague = GameRecommendation(
-        id: "rocket-league", title: "Rocket League", version: 3,
+        id: "rocket-league", title: "Rocket League", version: 4,
         config: """
         # Madeira's recommended settings for Rocket League (player-reported, unproven by us).
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
         env.MADEIRA_EC_HOOK_TRACE = 0
+        """,
+        launchMode: "desktop", startServices: true, smallRAMConfig: """
         swap-mb = 8192
         swap-mode = 2
-        swap-min-mb = 1
+        swap-min-mb = 8
         swap-images = 1
         env.MADEIRA_SWAP_LATE = 1
-        """,
-        launchMode: "desktop", startServices: true)
+        """)
+
+    /// (rocket-league-epic-list) The same list for Epic's copy, without the Wine desktop start: every Epic run on record that drew
+    /// frames was started the normal way.
+    static let rocketLeagueEpicAppName = "Sugar"
+    static var rocketLeagueEpic: GameRecommendation {
+        var rec = rocketLeague
+        rec.launchMode = nil
+        rec.startServices = nil
+        return rec
+    }
 
     // MARK: memory-kill-lists (Dec 22 2026, thread "Keep games under 8 GB")
     // Two games whose player runs ended at the iOS memory limit with "swap file 0 MB" and that had no list. Each gets the
@@ -1965,7 +2018,7 @@ enum GameRecommendations {
                       ghostOfTsushima, godOfWar, horizonZeroDawn, horizonForbiddenWest, ratchetClankRiftApart, crysisRemastered,
                       crysis2Remastered, crysis3Remastered, rockstarLauncher, rockstarLauncherSetup, battleNet, battleNetSetup,
                       steamBigPicture, rocketLeague,
-                      darkSoulsRemastered, darkSoulsIII, falloutNewVegas, fallout3, blackOps1, blackOps2, blackOps3, borderlands2, residentEvilRequiemV4, residentEvilRequiemV5, residentEvilRequiemV6, residentEvilRequiemV7, residentEvilRequiemDemoV2, residentEvilRequiemDemoV3, residentEvilRequiemDemoV4, stateOfDecay2, nierAutomata, residentEvilVillage, viewfinder, peak, oriWillOfTheWisps, spaceEngine, robloxStudio, standard, melonLoader]
+                      darkSoulsRemastered, darkSoulsIII, falloutNewVegas, fallout3, blackOps1, blackOps2, blackOps3, borderlands2, residentEvilRequiemV4, residentEvilRequiemV5, residentEvilRequiemV6, residentEvilRequiemV7, residentEvilRequiemV8, residentEvilRequiemDemoV2, residentEvilRequiemDemoV3, residentEvilRequiemDemoV4, residentEvilRequiemDemoV5, stateOfDecay2, nierAutomata, residentEvilVillage, viewfinder, peak, oriWillOfTheWisps, spaceEngine, robloxStudio, standard, melonLoader]
         + steamTitles.map(\.list)
 
     // MARK: Recognising a game
@@ -2016,12 +2069,15 @@ enum GameRecommendations {
                 // lines of the game's own list. Copies from another store too: both program names belong to this game alone.
                 // Off: env.MADEIRA_RE9_LISTS_2 = 0 in madeira.cfg.
                 if MadeiraConfig.flag("MADEIRA_RE9_LISTS_2") {
+                    // (re9-wide-monitor, Dec 24 2026) version 8 and the Demo's version 5 add env.MADEIRA_WIDE_MONITOR = 1.
+                    // Off: env.MADEIRA_RE9_LISTS_3 = 0 in madeira.cfg (version 7 and the Demo's version 4 again).
+                    let wideMonitor = MadeiraConfig.flag("MADEIRA_RE9_LISTS_3")
                     if steamAppID == residentEvilRequiemAppID || steamFolder == "resident evil requiem biohazard requiem",
-                       isFolder || last == "re9.exe" { return residentEvilRequiemV7 }
+                       isFolder || last == "re9.exe" { return wideMonitor ? residentEvilRequiemV8 : residentEvilRequiemV7 }
                     if steamAppID == residentEvilRequiemDemoAppID || steamFolder == "resident evil requiem biohazard requiem - demo",
-                       isFolder || last == "re9demo.exe" { return residentEvilRequiemDemoV4 }
-                    if steamAppID == nil, last == "re9.exe" { return residentEvilRequiemV7 }
-                    if steamAppID == nil, last == "re9demo.exe" { return residentEvilRequiemDemoV4 }
+                       isFolder || last == "re9demo.exe" { return wideMonitor ? residentEvilRequiemDemoV5 : residentEvilRequiemDemoV4 }
+                    if steamAppID == nil, last == "re9.exe" { return wideMonitor ? residentEvilRequiemV8 : residentEvilRequiemV7 }
+                    if steamAppID == nil, last == "re9demo.exe" { return wideMonitor ? residentEvilRequiemDemoV5 : residentEvilRequiemDemoV4 }
                 }
                 if steamAppID == residentEvilRequiemAppID || steamFolder == "resident evil requiem biohazard requiem",
                    isFolder || last == "re9.exe" { return reservedSwap ? residentEvilRequiemV6 : residentEvilRequiemV5 }
@@ -2055,6 +2111,7 @@ enum GameRecommendations {
         // copy may use the same program name, so the folder decides. The library starts Dungeons.exe there (mcd2-xbox-launcher,
         // 0.2.235 log: "[compat] library launch Dungeons.exe"), which starts Dungeons-WinGDK-Shipping.exe.
         if last == "dungeons.exe" || last == "dungeons-wingdk-shipping.exe", parts.contains("minecraft dungeons ii") { return minecraftDungeons2 }
+        if let list = storeCopyList(last: last, parts: parts) { return list }
         guard last.hasSuffix(".exe") else {
             // A library Steam game: its App ID, or its install folder right under
             // steamapps\common (not a batch file inside it).
@@ -2190,6 +2247,31 @@ enum GameRecommendations {
         }
     }
 
+    /// (store-copy-lists, Dec 24 2026) Copies from another store whose first program has a name the tables do not know, so
+    /// the game's list never reached them. One rule per player log that shows it (fix store-copy-lists/README.md):
+    /// - Epic: Satisfactory\FactoryGameEGS.exe, TrackmaniaNext\UplayLaunch.exe, CitiesSkylines\dowser.exe.
+    /// - GOG: Batman Arkham City GOTY\Binaries\Win32\BatmanAC.exe (its list was for Steam copies only).
+    /// - Game Pass: C:\XboxGames\<game>\<program>, where the program can be a helper the installer took (F10.exe, UnityCrashHandler64.exe).
+    /// Launchers many games share (dowser.exe, UplayLaunch.exe) count only in the game's own folder.
+    /// Left out: Buckshot Roulette from Game Pass is a Unity version; its list has Godot's launch argument.
+    /// Off: env.MADEIRA_STORE_COPY_LISTS = 0 in madeira.cfg (these copies get the standard list again).
+    static func storeCopyList(last: String, parts: [String]) -> GameRecommendation? {
+        guard last.hasSuffix(".exe"), steamCommonFolder(parts) == nil, MadeiraConfig.flag("MADEIRA_STORE_COPY_LISTS") else { return nil }
+        switch last {
+        case "factorygameegs.exe", "factorygameegs-win64-shipping.exe": return satisfactoryEpic
+        case "batmanac.exe": return batmanArkhamCityGoty
+        case "uplaylaunch.exe" where parts.contains("trackmanianext"): return trackmania
+        case "dowser.exe" where parts.contains("citiesskylines"): return citiesSkylines
+        default: break
+        }
+        guard parts.count >= 3, parts[parts.count - 3] == "xboxgames" else { return nil }
+        switch parts[parts.count - 2] {
+        case "hades ii": return hadesII
+        case "hollow knight_ silksong": return hollowKnightSilksong
+        default: return nil
+        }
+    }
+
     /// The folder name right under steamapps\common, lowercased, or nil.
     static func steamCommonFolder(_ parts: [String]) -> String? {
         guard parts.count >= 3 else { return nil }
@@ -2294,6 +2376,12 @@ extension GameRecommendations {
                    programs: ["yakuzakiwami_r.exe"], steamPrograms: [], list: yakuzaKiwamiR),
         SteamTitle(appIDs: [3636770], folders: ["servant of the lake"],
                    programs: ["servantofthelake.exe"], steamPrograms: [], list: servantOfTheLake),
+        SteamTitle(appIDs: [3101040], folders: ["manosaba_game"],
+                   programs: ["manosaba.exe"], steamPrograms: [], list: magicalGirlWitchTrials),
+        SteamTitle(appIDs: [1568400], folders: ["sheepy a short adventure"],
+                   programs: ["sheepyashortadventure.exe"], steamPrograms: [], list: sheepy),
+        SteamTitle(appIDs: [1868180], folders: ["eohd"],
+                   programs: ["etrian odyssey.exe"], steamPrograms: [], list: etrianOdysseyHD),
         SteamTitle(appIDs: [3357650], folders: ["pragmata"],
                    programs: ["pragmata.exe"], steamPrograms: [], list: pragmata),
         SteamTitle(appIDs: [], folders: [],
@@ -2469,6 +2557,9 @@ extension GameRecommendations {
                    programs: ["dangan3win.exe"], steamPrograms: [], list: danganronpaV3),
         SteamTitle(appIDs: [1237320], folders: ["sonicfrontiers"],
                    programs: ["sonicfrontiers.exe"], steamPrograms: [], list: sonicFrontiers),
+        // (hifi-link-lists, Dec 24 2026) The Xbox copy is Hi-Fi-RUSH.exe too, in Hibiki\Binaries\WinGDK.
+        SteamTitle(appIDs: [1817230], folders: ["hi-fi rush"],
+                   programs: ["hi-fi-rush.exe"], steamPrograms: [], list: hiFiRush),
         SteamTitle(appIDs: [1162750], folders: ["songs of syx"],
                    programs: ["songsofsyx.exe"], steamPrograms: [], list: songsOfSyx),
         SteamTitle(appIDs: [1761390], folders: ["hatsune miku project diva mega mix plus"],
@@ -2500,7 +2591,7 @@ extension GameRecommendations {
         SteamTitle(appIDs: [], folders: [],
                    programs: ["innerspace.exe"], steamPrograms: [], list: innerSpace),
         SteamTitle(appIDs: [], folders: [],
-                   programs: ["emuera.exe"], steamPrograms: [], list: dotnetLargeHeap),
+                   programs: ["emuera.exe", "link's awakening dx hd.exe", "celeste64.exe"], steamPrograms: [], list: dotnetLargeHeap),
         // (cyberpunk-oversize-2gb) By program too, for copies outside Steam; its launcher is matched in `match`.
         SteamTitle(appIDs: [1091500], folders: ["cyberpunk 2077"],
                    programs: ["cyberpunk2077.exe"], steamPrograms: [], list: cyberpunk2077),
@@ -2540,6 +2631,10 @@ extension GameRecommendations {
                    programs: ["rsdragonwilds-win64-shipping.exe"], steamPrograms: [], list: runescapeDragonwilds),
         SteamTitle(appIDs: [34190], folders: [],
                    programs: [], steamPrograms: [], list: sonicSegaRacing),
+        SteamTitle(appIDs: [3384600], folders: ["professor layton and the new world of steam"],
+                   programs: ["laytongame.exe", "laytongame-win64-shipping.exe"], steamPrograms: [], list: professorLaytonNewWorld),
+        SteamTitle(appIDs: [4704690], folders: ["meccha chameleon"],
+                   programs: ["penguinhotel-win64-shipping.exe"], steamPrograms: [], list: mecchaChameleon),
     ]
 
     /// [cyberpunk-oversize-2gb] Cyberpunk 2077 (Steam App ID 1091500, Cyberpunk2077.exe; also the GOG copy). Our own list,
@@ -2686,14 +2781,19 @@ extension GameRecommendations {
     /// 2); not device-tested here. Version 2: mouse-look keeps turning at the screen edge on an iPad whose pointer
     /// iPadOS does not lock. CS2 turns SDL's relative mode on in a match but leaves its Windows arrow up, so the app
     /// followed the pointer's position, which stops at the edge (MADEIRA_POINTER_RAW_LOOK, HardwareInput.swift).
+    /// cs2-swap-late (Dec 24 2026, version 4): + the swap file, moved to only when memory runs low (MADEIRA_SWAP_LATE): an
+    /// iPhone19,4 run on 0.2.221 ended at 8189 of about 8191 MB with "swap file 0 MB". Not device-tested. Off: delete the three lines.
     static let counterStrike2 = GameRecommendation(
-        id: "counter-strike-2", title: "Counter-Strike 2", version: 3,
+        id: "counter-strike-2", title: "Counter-Strike 2", version: 4,
         config: """
         # Madeira's recommended settings for Counter-Strike 2.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
         env.MADEIRA_EC_HOOK_TRACE = 0
         pool-split = 1
         env.MADEIRA_POINTER_RAW_LOOK = 1
+        swap-mb = 8192
+        swap-mode = 2
+        env.MADEIRA_SWAP_LATE = 1
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -3300,6 +3400,49 @@ extension GameRecommendations {
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
         env.MADEIRA_EC_HOOK_TRACE = 0
         ignore-volatile-metadata = 1
+        """)
+
+    /// Magical Girl Witch Trials (Steam 3101040, manosaba.exe, Unity IL2CPP). witch-trials-ordering (Dec 23 2026), two runs in
+    /// a row on 0.3.0 (233), iPhone18,2: each ended in GameAssembly.dll on a worker thread, at another place, on a pointer
+    /// that was still empty; in the second run the memory held the right value a moment later ("memory now holds ... ->
+    /// DIFFERENT"). "Loaded volatile metadata for <GameAssembly.dll>: 227334 entries": in blocks with such entries FEX orders
+    /// only the listed accesses. ignore-volatile-metadata orders them all, as servantOfTheLake. That the order is the cause
+    /// is unproven, not device-tested. Off: drop the line.
+    static let magicalGirlWitchTrials = GameRecommendation(
+        id: "magical-girl-witch-trials", title: "Magical Girl Witch Trials", version: 1,
+        config: """
+        # Madeira's recommended settings for Magical Girl Witch Trials.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        ignore-volatile-metadata = 1
+        """)
+
+    /// Sheepy: A Short Adventure (Steam 1568400, NW.js). sheepy-no-sandbox (Dec 24 2026): 3 of 3 runs on 0.3.0 (233),
+    /// iPhone16,2, end at the start with "FATAL:sandbox.cc(62)] Check failed: result == SBOX_ALL_OK." (Chromium 110 and later
+    /// ends when the desktop for its sandbox can't be made; which step fails here is unproven). --no-sandbox skips that step.
+    /// The three lines are the ones its earlier list had. Not device-tested.
+    static let sheepy = GameRecommendation(
+        id: "sheepy-a-short-adventure", title: "Sheepy: A Short Adventure", version: 1,
+        config: """
+        # Madeira's recommended settings for Sheepy: A Short Adventure.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        pool-split = 1
+        """,
+        programArguments: "--no-sandbox")
+
+    /// Etrian Odyssey HD (Steam 1868180, folder EOHD). etrian-odyssey-list (Dec 24 2026): 0.3.0 (233), one player: without
+    /// these "[jit-pool] EXHAUSTED ... want=0x129c4000 ... FAILING the load" (a 310 MB game DLL); with them, from Get Help,
+    /// the next run drew 60 fps for about a minute (log 9E60F5C0).
+    static let etrianOdysseyHD = GameRecommendation(
+        id: "etrian-odyssey-hd", title: "Etrian Odyssey HD", version: 1,
+        config: """
+        # Madeira's recommended settings for Etrian Odyssey HD.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        pool-split = 1
         """)
 
     /// Demon Slayer -Kimetsu no Yaiba- The Hinokami Chronicles (Steam 1490890, APK.exe -> APK-Win64-Shipping.exe).
@@ -4540,6 +4683,12 @@ extension GameRecommendations {
         """,
         smallRAMConfig: satisfactorySmallRAMLines)
 
+    /// (store-copy-lists) The Epic copy, the one the lines above were tested on: the same lines under its own name.
+    static let satisfactoryEpic = GameRecommendation(
+        id: "satisfactory-epic", title: "Satisfactory", version: 1,
+        config: satisfactorySteam.config.replacingOccurrences(of: "Satisfactory (Steam)", with: "Satisfactory"),
+        smallRAMConfig: satisfactorySmallRAMLines)
+
     /// Satisfactory on a device with less than 10 GB of RAM: the swap file (broad coverage, down to Unreal's 64 KB
     /// reservations) takes the game's data and its pure-x64 images out of the memory iOS counts, and the game is
     /// told it has 768 MB of video memory (the automatic budget was 1024 MB on the 6 GB iPad and trimmed itself
@@ -4772,6 +4921,48 @@ extension GameRecommendations {
         d3d12-reserved-swap = 1
         d3d12-typed-uav-load = 1
         env.MADEIRA_D3D12_PERSISTENT_CULL_FIX = 1
+        env.MADEIRA_WARMER_SWEEP_CYCLES = 30
+        env.MADEIRA_DXGI_VMI_TRACE = 1
+        # The defaults this list was tested with (upstream's differ).
+        env.MADEIRA_FREE_DELAY_MS = 2000
+        env.MADEIRA_CTX_CPU_AREA = 2
+        env.MADEIRA_WAIT_CHILDREN = 1
+        env.MADEIRA_JIT_DUMP = 0
+        """)
+
+    /// (re9-wide-monitor, Dec 24 2026) Resident Evil Requiem version 8 = version 7 plus env.MADEIRA_WIDE_MONITOR = 1: at an iPad's
+    /// 1152x800 the Demo never got past looking up its screen (0.2.232, iPad13,16). That the size is why is likely, not proven.
+    /// Off: env.MADEIRA_RE9_LISTS_3 = 0, or env.MADEIRA_WIDE_MONITOR = 0 in the game's own settings. Not device-tested.
+    static let residentEvilRequiemV8 = GameRecommendation(
+        id: "resident-evil-requiem", title: "Resident Evil Requiem", version: 8,
+        config: """
+        # Madeira's recommended settings for Resident Evil Requiem.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        exe-window-mb = 576
+        pool = 896
+        pool-split = 1
+        pool-low = 1
+        pool-mid = 1
+        pool-pair-below = 1
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        env.MADEIRA_FEX_AVX = 1
+        env.MADEIRA_WG_64BIT = 1
+        env.MADEIRA_X64_API_BODIES = 0
+        swap-mb = 4096
+        swap-mode = 2
+        swap-images = 1
+        async-submit = 1
+        d3d12-pso-cached-blob = 1
+        d3d12-int-rt-noblend = 1
+        d3d12-binding-tier = 3
+        d3d12-fl-12-1 = 1
+        d3d12-tile-based = 0
+        d3d12-tiled-resources = 1
+        d3d12-reserved-swap = 1
+        d3d12-typed-uav-load = 1
+        env.MADEIRA_D3D12_PERSISTENT_CULL_FIX = 1
+        env.MADEIRA_WIDE_MONITOR = 1
         env.MADEIRA_WARMER_SWEEP_CYCLES = 30
         env.MADEIRA_DXGI_VMI_TRACE = 1
         # The defaults this list was tested with (upstream's differ).
@@ -5117,6 +5308,41 @@ extension GameRecommendations {
         env.MADEIRA_JIT_DUMP = 0
         """)
 
+    /// (re9-wide-monitor, Dec 24 2026) Resident Evil Requiem Demo version 5 = version 4 plus env.MADEIRA_WIDE_MONITOR = 1, as the
+    /// full game's version 8. Off: env.MADEIRA_RE9_LISTS_3 = 0 (version 4 again). Not device-tested.
+    static let residentEvilRequiemDemoV5 = GameRecommendation(
+        id: "resident-evil-requiem-demo", title: "Resident Evil Requiem Demo", version: 5,
+        config: """
+        # Madeira's recommended settings for Resident Evil Requiem Demo.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        env.MADEIRA_FEX_AVX = 1
+        env.MADEIRA_WG_64BIT = 1
+        env.MADEIRA_X64_API_BODIES = 0
+        swap-mb = 4096
+        swap-mode = 2
+        swap-images = 1
+        async-submit = 1
+        d3d12-pso-cached-blob = 1
+        d3d12-int-rt-noblend = 1
+        d3d12-binding-tier = 3
+        d3d12-fl-12-1 = 1
+        d3d12-tile-based = 0
+        d3d12-tiled-resources = 1
+        d3d12-reserved-swap = 1
+        d3d12-typed-uav-load = 1
+        env.MADEIRA_D3D12_PERSISTENT_CULL_FIX = 1
+        env.MADEIRA_WIDE_MONITOR = 1
+        env.MADEIRA_WARMER_SWEEP_CYCLES = 30
+        env.MADEIRA_DXGI_VMI_TRACE = 1
+        # The defaults this list was tested with (upstream's differ).
+        env.MADEIRA_FREE_DELAY_MS = 2000
+        env.MADEIRA_CTX_CPU_AREA = 2
+        env.MADEIRA_WAIT_CHILDREN = 1
+        env.MADEIRA_JIT_DUMP = 0
+        """)
+
     /// Life is Strange Remastered (Steam App ID 1265920). Ported on 2026-10-26 from the tested list for it in thebcd69's BCD
     /// (its version 1); not device-tested here.
     static let lifeIsStrangeRemastered = GameRecommendation(
@@ -5275,6 +5501,18 @@ extension GameRecommendations {
         env.MADEIRA_EC_HOOK_TRACE = 0
         pool-split = 1
         env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        """,
+        avx: true)
+
+    /// Hi-Fi RUSH (Steam App ID 1817230 and Game Pass, Hi-Fi-RUSH.exe). hifi-link-lists (Dec 24 2026): 235, iPhone19,3, log F6046C61 ends
+    /// after 10 s on "[illegal-x64] c000001d state.rip=144f4b1a1 ... c5 f8 10 05", an AVX instruction (vmovups), with "avx=0" at the
+    /// launch. The list turns AVX on. Not device-tested.
+    static let hiFiRush = GameRecommendation(
+        id: "hi-fi-rush", title: "Hi-Fi RUSH", version: 1,
+        config: """
+        # Madeira's recommended settings for Hi-Fi RUSH.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
         """,
         avx: true)
 
@@ -5592,7 +5830,7 @@ extension GameRecommendations {
 
 // MARK: BCD's tested lists (generated by build/tools/gen-bcd-recommendations.py; do not edit by hand)
 /// BCD's tested lists (https://github.com/thebcd69/bcd-games, recommended/recommendations.json version 102,
-/// 2026-12-14) for the games Madeira has no list of its own for: 43 of BCD's 451 lists. Searched after Madeira's own
+/// 2026-12-14) for the games Madeira has no list of its own for: 42 of BCD's 451 lists. Searched after Madeira's own
 /// lists and `steamTitles`, so those always win. Not yet tested on Madeira. Includes work from BCD by thebcd69
 /// (https://github.com/thebcd69/bcd-games); BCD Material under GPL-3.0 with BCD's terms (LICENSE-BCD.md).
 /// (ported-lists) Only complete lists BCD's notes do not mark untried; no trace lines; a list here is written
@@ -6015,17 +6253,6 @@ extension GameRecommendations {
             # Reset to Recommended, at the bottom of the game's settings, brings them back.
             env.MADEIRA_EC_HOOK_TRACE = 0
             env.MADEIRA_WOW_RWX_PLAIN = 1
-            """)),
-        SteamTitle(appIDs: [1568400], folders: ["sheepy a short adventure"],
-                   programs: ["sheepyashortadventure.exe"], steamPrograms: [],
-                   list: GameRecommendation(
-            id: "port-sheepy-a-short-adventure", title: "Sheepy: A Short Adventure", version: 1,
-            config: """
-            # Recommended settings for Sheepy: A Short Adventure; not yet tested on Madeira.
-            # Reset to Recommended, at the bottom of the game's settings, brings them back.
-            env.MADEIRA_EC_HOOK_TRACE = 0
-            env.MADEIRA_X64_IMAGE_NOCOPY = 1
-            pool-split = 1
             """)),
         SteamTitle(appIDs: [1382330], folders: ["p5s"],
                    programs: [], steamPrograms: [],

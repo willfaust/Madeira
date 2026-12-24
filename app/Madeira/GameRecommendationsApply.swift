@@ -105,6 +105,8 @@ extension GameRecommendations {
         // "unimplemented: ID3D12PipelineState::GetCachedBlob", then its DirectX Error box). Test builds only before.
         if entry.epicAppName == "5daeb974a22a435988892319b3a4f476" { return falloutNewVegasEpic }
         if entry.steamAppID == 1693980 { return deadSpace2023 }
+        // (rocket-league-epic-list) Epic starts Rocket League through Launcher.exe, a name the program table cannot hold.
+        if entry.epicAppName == rocketLeagueEpicAppName, rocketLeagueEnabled { return rocketLeagueEpic }
         let rec = recommendation(windowsPath: entry.windowsPath, steamAppID: entry.steamAppID)
         // (shared-configs) A game with only the standard list takes the settings other players
         // said work for it, once approved (SharedConfigs.swift). A list of its own always wins.

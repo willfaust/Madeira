@@ -564,6 +564,7 @@ struct ObeliskLinuxSteam {
         case 30: return "The Steam client in the installed Linux runtime is not one Madeira knows. Download the Linux runtime again in Settings › Runtimes › Wine Linux, then start \(title) again."
         case 33, 37: return "Steam did not take the saved sign-in. Sign in to Steam again in Madeira, then start \(title) again."
         case 34: return "Steam did not confirm in 90 seconds that this account is online and owns \(title). Check the connection and the signed-in account, then try again."
+        case 35: return "Steam's Linux client closed before it could sign in, so \(title) was not started. Restart Madeira and try once more. If it happens again, open Get Help: the log now names the step that failed."
         case 38: return "Steam did not hand out the ownership ticket for \(title). Try again in a few minutes."
         default: return "Steam could not start on the Linux engine (code \(code))."
         }
@@ -705,7 +706,6 @@ extension ObeliskLinuxSession {
         echo "[linux-game] install folder linked into drive_c" >&2
     fi
     cd "$(dirname "$exe")"
-    /opt/wine/bin/wineserver -p0
     # (linux-steam-start) A Steam game: Valve's own Linux client signs in beside the game and must say the account
     # owns it before the game starts; the game then starts through Proton's steam.exe, which leads to that client.
     if [ -f /home/user/.obelisk-steam ]; then
@@ -716,7 +716,8 @@ extension ObeliskLinuxSession {
         steam="$WINEPREFIX/drive_c/Program Files (x86)/Steam"
         mkdir -p "$steam" /home/user/.steam
         cp -u /opt/steam/steamclient.dll /opt/steam/steamclient64.dll "$steam/" || exit 4
-        ln -sfn /opt/steam/linux64 /home/user/.steam/sdk64
+        rm -rf /home/user/.steam/sdk64
+        ln -s /opt/steam/linux64 /home/user/.steam/sdk64
         export Steam3Master=127.0.0.1:41001 SteamClientService=127.0.0.1:41002
         state=/home/user/.obelisk-steam-status
         /home/user/.obelisk-steam-guest /opt/steam/linux64/steamclient.so "$app" /home/user/.obelisk-steam-auth "$state" "$stop_file" &
@@ -724,6 +725,8 @@ extension ObeliskLinuxSession {
         echo "[linux-game] stage=steam" >&2
         while [ ! -s "$state" ] && kill -0 "$guest" 2>/dev/null && [ ! -e "$stop_file" ]; do sleep 1; done
         rm -f /home/user/.obelisk-steam-auth
+        # (linux-steam-pipe) Valve's client can end the program without a word: say so for the app.
+        [ -s "$state" ] || [ -e "$stop_file" ] || echo "stopped 35" > "$state"
         if [ "$(cat "$state" 2>/dev/null)" != ready ]; then
             echo "[linux-game] Steam: $(cat "$state" 2>/dev/null || echo "no answer"); the game was not started" >&2
             /opt/wine/bin/wineserver -k
@@ -733,6 +736,9 @@ extension ObeliskLinuxSession {
         set -- "$exe" "$@"
         exe='C:\\windows\\system32\\steam.exe'
     fi
+    # (linux-steam-pipe) Only now: this server stays until a Windows program has come and gone. Started before the
+    # Steam part, it outlived a refused start, and the engine then never told the app that the session was over.
+    /opt/wine/bin/wineserver -p0
     /opt/wine/bin/wine "$exe" "$@" &
     game=$!
     set --

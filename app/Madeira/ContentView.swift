@@ -232,6 +232,8 @@ final class MetalBackedView: UIView {
     /// The present counter when the current library session started (see
     /// drawableAspect); LibraryModel.begin sets it.
     static var presentCountAtLaunch: UInt64 = 0
+    /// (no-input-hint) When a finger last came down on the game.
+    static var lastTouchDown = Date.distantPast
 
     /// The rect (view-local points) the guest surface occupies. The
     /// window-level host view gets THIS frame, not our full bounds, and touch
@@ -870,13 +872,28 @@ final class MetalBackedView: UIView {
         }
         return own
     }
+    /// touch-look-speed: with env.MADEIRA_TOUCH_ACCEL = 1 a quick swipe turns the camera further than a slow one over the
+    /// same distance: 1x up to 200 points a second, rising evenly to 2.5x at 1,200. Off by default: every swipe counts the
+    /// same. The idea and the figures are from BCD (thebcd69/bcd-games) and sky9662; written for Madeira 2026-12-24.
+    private var touchAccel = false
+    private var accelAt: TimeInterval = 0
+    static func touchGain(distance: CGFloat, seconds: TimeInterval) -> CGFloat {
+        guard distance > 0, seconds > 0, seconds < 0.25 else { return 1 }   // the first move after a rest counts as slow
+        let speed = distance / CGFloat(seconds)
+        return 1 + 1.5 * min(max((speed - 200) / 1000, 0), 1)
+    }
+    private func lookGain(_ t: UITouch, _ dx: CGFloat, _ dy: CGFloat) -> CGFloat {
+        guard touchAccel else { return 1 }
+        defer { accelAt = t.timestamp }
+        return Self.touchGain(distance: hypot(dx, dy), seconds: t.timestamp - accelAt)
+    }
     private var directRelLogged = false
     private func directRelativeMove(_ t: UITouch) {
         let p = t.location(in: self)
         let dx = p.x - directRelLast.x, dy = p.y - directRelLast.y
         directRelLast = p
         let tuning = MouseTuning.current
-        let sens = CGFloat(InputSettings.shared.sensRel * tuning.speed)
+        let sens = CGFloat(InputSettings.shared.sensRel * tuning.speed) * lookGain(t, dx, dy)
         relCarryX += dx * sens
         relCarryY += dy * sens * CGFloat(tuning.yFactor)
         let ix = Int32(max(-30000, min(30000, relCarryX)))
@@ -949,6 +966,9 @@ final class MetalBackedView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        Self.lastTouchDown = Date()   // (no-input-hint)
+        if TouchAutoHide.shared.hidden { TouchAutoHide.shared.shown() }   // (touch-auto-hide)
+        touchAccel = MadeiraConfig.flag("MADEIRA_TOUCH_ACCEL", fallback: false)   // (touch-look-speed)
         flushTapUp()   // tap-click-hold: a new finger never moves a held click
         if HardwareInput.shared.interceptTouches(touches, event, .began) { return }
         guard let touches = tmgFilter(touches, .began) else { return }
@@ -1079,7 +1099,7 @@ final class MetalBackedView: UIView {
          * for content-drag (finger-follows-world) feel. */
         if InputSettings.shared.relative || autoLook {
             let tuning = MouseTuning.current
-            let sens = CGFloat(InputSettings.shared.sensRel * tuning.speed)
+            let sens = CGFloat(InputSettings.shared.sensRel * tuning.speed) * lookGain(t, dx, dy)
             relCarryX += dx * sens
             relCarryY += dy * sens * CGFloat(tuning.yFactor)
             let ix = Int32(max(-30000, min(30000, relCarryX)))
@@ -1962,6 +1982,7 @@ struct ContentView: View {
         .background(GeometryReader { g in
             Color.clear.onChange(of: g.size) { _, _ in
                 if TouchControlsHost.followsScene { TouchControlsHost.attach() }
+                TouchControlsHost.refitWhenSettled()   // (controls-refit)
             }
         })
         .ignoresSafeArea()
@@ -4963,7 +4984,7 @@ struct ContentView: View {
                 if p.count == 2, p[0] >= 640, p[1] >= 360, p[0] <= 3840, p[1] <= 2160 { width = p[0]; height = p[1] }
             }
             // A Steam game's own Resolution (validated above) sizes its Dock desktop.
-            if let size = profile.map({ ResolutionChoices.effective($0.resolution) })?.split(separator: "x").compactMap({ Int($0) }), size.count == 2 {
+            if let size = profile.map({ $0.launchResolution })?.split(separator: "x").compactMap({ Int($0) }), size.count == 2 {
                 width = size[0]; height = size[1]
             }
             setenv("MADEIRA_EXE", "explorer.exe", 1)
@@ -5700,6 +5721,61 @@ final class TouchControlsModel: ObservableObject {
     }
 }
 
+/// touch-auto-hide: the touch controls go away after a time without a finger on them, and the next touch on the game brings
+/// them back. That touch still reaches the game. "Never" is the start value, and then no timer is made.
+/// Off for good, whatever is chosen: env.MADEIRA_TOUCH_AUTO_HIDE = 0. The idea is from BCD (thebcd69/bcd-games); written
+/// for Madeira 2026-12-24. Main thread.
+final class TouchAutoHide: ObservableObject {
+    static let shared = TouchAutoHide()
+    static let choices = [0, 5, 10, 30, 60]
+    static var enabled: Bool { MadeiraConfig.flag("MADEIRA_TOUCH_AUTO_HIDE") }
+    @Published private(set) var hidden = false
+    /// Seconds without a finger on a control; 0 is never.
+    @Published var seconds = UserDefaults.standard.integer(forKey: "touchAutoHideSeconds") {
+        didSet { UserDefaults.standard.set(seconds, forKey: "touchAutoHideSeconds"); shown() }
+    }
+    private var timer: Timer?
+    private var fingers = 0
+    /// Something wants the controls (a touch on the game, the menu, a changed choice): show them and count again.
+    func shown() {
+        if hidden { hidden = false }
+        count()
+    }
+    /// The controls' window had a touch; `down` fingers are still on it.
+    func touched(down: Int) {
+        guard seconds > 0 else { return }
+        fingers = down
+        count()
+    }
+    private func count() {
+        timer?.invalidate(); timer = nil
+        guard seconds > 0, fingers == 0, Self.enabled else { return }
+        let next = Timer(timeInterval: Double(seconds), repeats: false) { [weak self] _ in
+            guard let self, self.fingers == 0, self.seconds > 0 else { return }
+            // Only over a running game: the editor and the menus keep them.
+            if LibraryModel.shared.current != nil, !LibraryModel.shared.blocksGameplayTouch, !TouchControlsModel.shared.editing {
+                self.hidden = true
+            } else { self.count() }
+        }
+        RunLoop.main.add(next, forMode: .common)
+        timer = next
+    }
+}
+
+/// (touch-auto-hide) The choice, in both in-game menus.
+struct TouchAutoHidePicker: View {
+    @ObservedObject private var model = TouchAutoHide.shared
+    var body: some View {
+        if TouchAutoHide.enabled {
+            LabeledContent("Hide when not used") {
+                Picker("Hide when not used", selection: $model.seconds) {
+                    ForEach(TouchAutoHide.choices, id: \.self) { Text($0 == 0 ? L("Never") : "\($0) s").tag($0) }
+                }.labelsHidden()
+            }
+        }
+    }
+}
+
 /// Click-through EXCEPT where a control actually is.
 ///
 /// PassthroughWindow (the joystick pad's) returns nil unconditionally because it
@@ -5707,6 +5783,13 @@ final class TouchControlsModel: ObservableObject {
 /// lands on the hosting root view means empty space, and empty space belongs to
 /// the game underneath — mouse-look must keep working between the buttons.
 final class ControlsWindow: UIWindow {
+    override func sendEvent(_ event: UIEvent) {
+        if event.type == .touches, TouchAutoHide.shared.seconds > 0 {   // (touch-auto-hide)
+            let down = (event.touches(for: self) ?? []).filter { $0.phase != .ended && $0.phase != .cancelled }
+            TouchAutoHide.shared.touched(down: down.count)
+        }
+        super.sendEvent(event)
+    }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let m = TouchControlsModel.shared
         // Edit mode owns the whole screen: drags and the scale pinch must not
@@ -5731,6 +5814,7 @@ final class ControlsWindow: UIWindow {
                 (library.performance && library.performanceRect.contains(point)) {
                 return super.hitTest(point, with: event)
             }
+            if TouchAutoHide.shared.hidden { return nil }   // (touch-auto-hide) nothing is drawn: the game takes it
             guard m.hitsInteractive(point, in: bounds, topBar: false) else { return nil }
             return super.hitTest(point, with: event)
         }
@@ -5765,6 +5849,19 @@ enum TouchControlsHost {
     static func refreshOrientationLock() {
         guard followsScene, #available(iOS 26.0, *) else { return }
         hostController?.setNeedsUpdateOfPrefersInterfaceOrientationLocked()
+    }
+
+    /// controls-refit: while an iPhone Duo folds or unfolds, or a window is being resized, iOS can still give the old size
+    /// when the game's view changes, and the buttons stayed where they were. Looked at once more after it has settled, and
+    /// moved only when the sizes differ. Off: env.MADEIRA_CONTROLS_REFIT = 0. The idea is from BCD (thebcd69/bcd-games);
+    /// written for Madeira 2026-12-24.
+    static func refitWhenSettled() {
+        guard MadeiraConfig.flag("MADEIRA_CONTROLS_REFIT") else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            guard let window, let scene = window.windowScene, window.frame != scene.coordinateSpace.bounds else { return }
+            fputs("[controls-refit] the buttons' window had the size from before the change\n", stderr)
+            attach()
+        }
     }
 
     static func attach() {
@@ -5803,6 +5900,7 @@ struct TouchControlsOverlay: View {
     @ObservedObject private var m = TouchControlsModel.shared
     @ObservedObject private var library = LibraryModel.shared
     @ObservedObject private var zones = GestureZonesModel.shared
+    @ObservedObject private var autoHide = TouchAutoHide.shared
     @State private var pinchBase: Double?
     @GestureState private var pinching = false   // (hunt-game-fingers)
 
@@ -5835,7 +5933,7 @@ struct TouchControlsOverlay: View {
                         Color.clear.contentShape(editorCanvas(geo.size, top: geo.safeAreaInsets.top))
                             .onTapGesture { m.selected = nil; zones.selected = nil }
                     }
-                    if (m.visible || m.editing) && !library.blocksGameplayTouch {
+                    if (m.visible || m.editing) && !library.blocksGameplayTouch && !(autoHide.hidden && !m.editing) {
                         if GestureZonesModel.enabled {
                             GestureZonesLayer(screen: geo.size, editing: m.editing)
                         }
@@ -5864,12 +5962,13 @@ struct TouchControlsOverlay: View {
             .onChange(of: zones.padZoneIDs) { _, _ in configureGamepad(landscape: landscape) }
             .onChange(of: m.selected) { _, new in if new != nil { zones.selected = nil } }
             .onChange(of: m.editing) { _, _ in configureGamepad(landscape: landscape) }
-            .onChange(of: library.blocksGameplayTouch) { _, _ in configureGamepad(landscape: landscape) }
+            .onChange(of: library.blocksGameplayTouch) { _, _ in autoHide.shown(); configureGamepad(landscape: landscape) }
             .onDisappear { GamepadInput.shared.configureTouch(controls: []); TouchMouseGate.padOverlay = false }
         }
         .ignoresSafeArea()
         .statusBarHidden(library.current != nil)
         .persistentSystemOverlays(library.current != nil ? .hidden : .automatic)
+        .surpriseSpinner()   // the starting screen's spinners too (Surprises.swift)
     }
 
     /// The dismissal gesture must never take a control's drag on iOS 26.

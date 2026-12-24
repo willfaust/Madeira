@@ -56,9 +56,10 @@ enum TestDefaults {
     static let perLaunch: Set<String> = ["MADEIRA_DESKTOP", "MADEIRA_FASTSYNC", "MADEIRA_FASTSYNC_SEM", "MADEIRA_CPU_COUNT",
         "DXMT_D9_ANISO_LIMIT", "FEX_X87REDUCEDPRECISION", "MADEIRA_VDCFG_PATH", "MADEIRA_DINPUT_PAD", "MADEIRA_FEX_AVX",
         "MADEIRA_FRAMEGEN", "DXMT_ENABLE_NVEXT", "DXMT_WSI_MONITOR_IDENTITY", "DXMT_WSI_MODE_TABLE",
-        "MADEIRA_GPU_VENDOR", "MADEIRA_GPU_DEVICE", "MADEIRA_GPU_NAME"]
+        "MADEIRA_GPU_VENDOR", "MADEIRA_GPU_DEVICE", "MADEIRA_GPU_NAME", "MADEIRA_SESSION_HZ"]
     /// Plumbing a test default must never flip (same idea as KillList.neverKill).
-    static let never: Set<String> = ["MADEIRA_TEST_DEFAULTS", "MADEIRA_KILLLIST", "MADEIRA_ENV_LOCKED", "MADEIRA_CFG_GAME"]
+    static let never: Set<String> = ["MADEIRA_TEST_DEFAULTS", "MADEIRA_KILLLIST", "MADEIRA_ENV_LOCKED", "MADEIRA_CFG_GAME",
+                                     "MADEIRA_DOCK_CLIENT_SERVICE"]   // only the player turns it on (SteamService)
 
     /// A name this may set: MADEIRA_/FEX_/DXMT_ then capitals, digits and underscores; not plumbing, not per launch.
     static func safeName(_ name: String) -> Bool {
@@ -126,7 +127,15 @@ enum TestDefaults {
                             "MADEIRA_QPC_TIGHT_SYNC", "MADEIRA_MOUSE_POINTER_OWN", "MADEIRA_DINPUT_PAD_GUIDS", "MADEIRA_WOW_HOOK_CHAIN",
                             "MADEIRA_AUDIO_VOLUME", "MADEIRA_AUDIO_QPC", "MADEIRA_FOREGROUND_RETURN", "MADEIRA_KEY_REPEAT_STOP",
                             "MADEIRA_DINPUT_QUIET_ACQUIRE", "MADEIRA_INPUT_INTERNAL_SKIP", "MADEIRA_FEX_FIST_RANGE", "MADEIRA_FEX_SMC_LATE_STATE",
-                            "MADEIRA_FEX_TRAP_SIBLING", "MADEIRA_FEX_SMALL_REPAIRS", "MADEIRA_FEX_EARLY_TRAP", "MADEIRA_MEM_SMALL_REPAIRS"]
+                            "MADEIRA_FEX_TRAP_SIBLING", "MADEIRA_FEX_SMALL_REPAIRS", "MADEIRA_FEX_EARLY_TRAP", "MADEIRA_MEM_SMALL_REPAIRS",
+                            // (switches-238-defaults) New in 238: it changes how every file is asked about, in games that work today.
+                            "MADEIRA_XATTR_ONE_LIST",
+                            // (switches-238-defaults rev 2) Effect files: every shader after the first comes out different, also in games that work.
+                            "MADEIRA_FX_FRESH_SHADERS",
+                            // (switches-238-defaults rev 3) Where FEX's code tracker keeps its lists, in every game; on for the two games that froze.
+                            "MADEIRA_FEX_TRACKER_OWN_HEAP",
+                            // (switches-238-defaults rev 4) When VirtualProtect hands back the old protection, in every 32-bit program.
+                            "MADEIRA_WOW_OLDPROT_AFTER"]
     static func applyPublicOff(cfgLine: (String) -> String? = { MadeiraConfig.get($0) },
                                current: (String) -> String? = { getenv($0).map { String(cString: $0) } },
                                set: (String, String) -> Void = { setenv($0, $1, 0) }) {
@@ -232,15 +241,18 @@ enum TestDefaults {
         ("MADEIRA_QPC_SPIN_GAPS", "1", "steam:495420 steam:374320 steam:1718570 steam:2868840 steam:3607440 steam:2131650"),   // qpc-spin-relief-2 games
         ("MADEIRA_X64_IMAGE_AUTO_RUN", "1", "exe:P5R.exe exe:JWE.exe exe:jwe2.exe exe:NeedForSpeedHeat.exe steam:1222680 exe:SonicRacingCrossWorlds.exe exe:SonicRacingCrossWorldsSteam.exe steam:2486820 exe:Undisputed.exe steam:1451190 exe:Minecraft.Windows.exe"),   // x64-image-auto-run: Persona 5 Royal, Jurassic World Evolution 1 and 2; x64-image-auto-run-games: Need for Speed Heat, Sonic Racing: CrossWorlds, Undisputed, Minecraft for Windows
         ("MADEIRA_DXMT_DYN_KEEP_MB", "256", "exe:fifa.exe exe:fut12go.exe"),                                // FIFA 12
-        ("MADEIRA_EC_NATIVE_NOWRITE", "1", "exe:hades2.exe steam:1145350"),                                   // Hades II mods
+        // hades-vcruntime: the Game Pass copy of Hades brings Microsoft's vcruntime140.dll but no msvcp140.dll. Our msvcp140 then
+        // jumps to its own first byte and the game closes in a second (Crysis 3 Remastered's stop, same line in its list).
+        ("MADEIRA_APP_DLL_SHADOW", "vcruntime140.dll", "exe:Hades.exe"),                                       // Hades
+        ("MADEIRA_EC_NATIVE_NOWRITE", "1", "exe:hades2.exe steam:1145350 dir:XboxGames/Hades%20II"),                                   // Hades II mods
         ("MADEIRA_ICMP_CTX_FIX", "1", "exe:RobloxStudioBeta.exe exe:RobloxPlayerBeta.exe exe:RobloxStudioInstaller.exe"),   // Roblox
         // dxbc-slots-list: these games' Direct3D 12 shaders are DXBC (shader model 5) in player logs, and every such run drew
         // empty colour tables: the runtime binds buffers 29/30/16, the compiler reads 0/1/2. SMT V demo, Sonic Racing: CrossWorlds,
-        // Hi-Fi RUSH, Dead Space (2023), Resident Evil 7, Pacific Drive, Kena.
+        // Hi-Fi RUSH, Dead Space (2023), Resident Evil 7, Pacific Drive, Kena, Escape the Backrooms.
         // Candidates, same shaders but the black picture not proven to come from this: Dead Space, Resident Evil 7, Spider-Man Remastered, Elden Ring.
-        ("MADEIRA_D3D12_DXBC_SLOTS", "1", "exe:SonicRacingCrossWorlds.exe exe:SonicRacingCrossWorldsSteam.exe exe:SonicRacingCrossWorldsDemo.exe steam:2486820 steam:3601140 exe:SMT5V.exe exe:SMT5V-Win64-Shipping.exe steam:1875830 exe:Hi-Fi-RUSH.exe steam:1817230 exe:Dead%20Space.exe steam:1693980 exe:re7.exe steam:418370 exe:PenDriverPro.exe exe:PenDriverPro-Win64-Shipping.exe steam:1458140 exe:Kena.exe exe:Kena-Win64-Shipping.exe steam:1954200 exe:Spider-Man.exe steam:1817070 exe:eldenring.exe steam:1245620"),
-        ("MADEIRA_D3D12_ROOT_BUF_LEN", "1", "exe:SonicRacingCrossWorlds.exe exe:SonicRacingCrossWorldsSteam.exe exe:SonicRacingCrossWorldsDemo.exe steam:2486820 steam:3601140 exe:SMT5V.exe exe:SMT5V-Win64-Shipping.exe steam:1875830 exe:Hi-Fi-RUSH.exe steam:1817230 exe:Dead%20Space.exe steam:1693980 exe:re7.exe steam:418370 exe:PenDriverPro.exe exe:PenDriverPro-Win64-Shipping.exe steam:1458140 exe:Kena.exe exe:Kena-Win64-Shipping.exe steam:1954200 exe:Spider-Man.exe steam:1817070 exe:eldenring.exe steam:1245620"),
-        ("MADEIRA_D3D12_PLAIN_CUBE", "1", "exe:SonicRacingCrossWorlds.exe exe:SonicRacingCrossWorldsSteam.exe exe:SonicRacingCrossWorldsDemo.exe steam:2486820 steam:3601140 exe:SMT5V.exe exe:SMT5V-Win64-Shipping.exe steam:1875830 exe:Hi-Fi-RUSH.exe steam:1817230 exe:Dead%20Space.exe steam:1693980 exe:re7.exe steam:418370 exe:PenDriverPro.exe exe:PenDriverPro-Win64-Shipping.exe steam:1458140 exe:Kena.exe exe:Kena-Win64-Shipping.exe steam:1954200 exe:Spider-Man.exe steam:1817070 exe:eldenring.exe steam:1245620"),
+        ("MADEIRA_D3D12_DXBC_SLOTS", "1", "exe:SonicRacingCrossWorlds.exe exe:SonicRacingCrossWorldsSteam.exe exe:SonicRacingCrossWorldsDemo.exe steam:2486820 steam:3601140 exe:SMT5V.exe exe:SMT5V-Win64-Shipping.exe steam:1875830 exe:Hi-Fi-RUSH.exe steam:1817230 exe:Dead%20Space.exe steam:1693980 exe:re7.exe steam:418370 exe:PenDriverPro.exe exe:PenDriverPro-Win64-Shipping.exe steam:1458140 exe:Kena.exe exe:Kena-Win64-Shipping.exe steam:1954200 exe:Spider-Man.exe steam:1817070 exe:eldenring.exe steam:1245620 steam:1943950"),
+        ("MADEIRA_D3D12_ROOT_BUF_LEN", "1", "exe:SonicRacingCrossWorlds.exe exe:SonicRacingCrossWorldsSteam.exe exe:SonicRacingCrossWorldsDemo.exe steam:2486820 steam:3601140 exe:SMT5V.exe exe:SMT5V-Win64-Shipping.exe steam:1875830 exe:Hi-Fi-RUSH.exe steam:1817230 exe:Dead%20Space.exe steam:1693980 exe:re7.exe steam:418370 exe:PenDriverPro.exe exe:PenDriverPro-Win64-Shipping.exe steam:1458140 exe:Kena.exe exe:Kena-Win64-Shipping.exe steam:1954200 exe:Spider-Man.exe steam:1817070 exe:eldenring.exe steam:1245620 steam:1943950"),
+        ("MADEIRA_D3D12_PLAIN_CUBE", "1", "exe:SonicRacingCrossWorlds.exe exe:SonicRacingCrossWorldsSteam.exe exe:SonicRacingCrossWorldsDemo.exe steam:2486820 steam:3601140 exe:SMT5V.exe exe:SMT5V-Win64-Shipping.exe steam:1875830 exe:Hi-Fi-RUSH.exe steam:1817230 exe:Dead%20Space.exe steam:1693980 exe:re7.exe steam:418370 exe:PenDriverPro.exe exe:PenDriverPro-Win64-Shipping.exe steam:1458140 exe:Kena.exe exe:Kena-Win64-Shipping.exe steam:1954200 exe:Spider-Man.exe steam:1817070 exe:eldenring.exe steam:1245620 steam:1943950"),
         // roblox-installer-handoff: the installer starts Studio and exits; the session must go on with Studio.
         // + unity-short-map: Epic's starter exits after ~1 s (Graveyard Keeper). ONE row per name: the first row wins.
         ("MADEIRA_WAIT_CHILDREN", "1", "exe:RobloxStudioInstaller.exe exe:EOSBootstrapper.exe"),
@@ -251,7 +263,9 @@ enum TestDefaults {
         ("MADEIRA_DXMT_BC_ASTC", "1", "exe:SlimeRancher.exe steam:433340 exe:TheLongDrive.exe steam:1017180 exe:UltimateChickenHorse.exe steam:386940 exe:DREDGE.exe exe:F1_2013.exe exe:t6zm.exe exe:GH.exe exe:FSD-Win64-Shipping.exe steam:548430"),
         // (hunt-lists-drives) The Long Drive is 1017180; 1030300, here before, is Hollow Knight: Silksong.
         // dxmt-ring-trim: these logs held 160 to 580 MB of finished upload blocks.
-        ("MADEIRA_DXMT_RING_TRIM", "1", "exe:TheLongDrive.exe steam:1017180 exe:UltimateChickenHorse.exe steam:386940 exe:GH.exe exe:deadlock.exe steam:1422450 steam:1284190 steam:1313140 exe:BeamNG.drive.x64.exe steam:284160 exe:hoi4.exe exe:left4dead2.exe exe:MudRunner.exe exe:NieRAutomata.exe exe:oriwotw.exe steam:1057090 exe:PEAK.exe exe:hollow_knight.exe exe:SlimeRancher.exe steam:433340 exe:SlimeRancher2.exe exe:WaterparkSimulator.exe exe:BREACHLINE.exe exe:FSD-Win64-Shipping.exe steam:548430"),
+        // (ring-trim-list) Denshattack! held 2628 MB, The Wolf Among Us Remastered 1320 MB, Euro Truck Simulator 2 840 MB when iOS
+        // was about to end Madeira.
+        ("MADEIRA_DXMT_RING_TRIM", "1", "exe:TheLongDrive.exe steam:1017180 exe:UltimateChickenHorse.exe steam:386940 exe:GH.exe exe:deadlock.exe steam:1422450 steam:1284190 steam:1313140 exe:BeamNG.drive.x64.exe steam:284160 exe:hoi4.exe exe:left4dead2.exe exe:MudRunner.exe exe:NieRAutomata.exe exe:oriwotw.exe steam:1057090 exe:PEAK.exe exe:hollow_knight.exe exe:SlimeRancher.exe steam:433340 exe:SlimeRancher2.exe exe:WaterparkSimulator.exe exe:BREACHLINE.exe exe:FSD-Win64-Shipping.exe steam:548430 exe:Denshattack_Proto-Win64-Shipping.exe steam:2524850 exe:TheWolfAmongUsRemastered.exe steam:227300"),
         ("MADEIRA_SYSTEM_DPI_96", "1", "exe:portal2.exe steam:620"),                                          // Portal 2
         ("MADEIRA_FEX_SMC_CROSSPAGE", "1", "steam:108600 steam:641990 steam:1313140"),                        // Zomboid, Escapists 2, Cult of the Lamb
         // web-window: Bambu Studio's home page and sign-in, which need WebView2 (Discord report, POISON).
@@ -279,7 +293,7 @@ enum TestDefaults {
         // the same games: read a suspended thread's registers fresh
         ("MADEIRA_CTX_REFRESH_64", "1", "steam:5064170 exe:Go%20Next.exe exe:SeaOfStars.exe steam:1244090 exe:Annihilated.exe steam:2638080 exe:SonsOfTheForest.exe steam:1326470 exe:Drift%20Racing%20Online.exe steam:635260 exe:Totally%20Reliable%20Delivery%20Service.exe exe:AEONS_ECHO.exe steam:2832330"),
         // heap-tail-keep: 16384 rounds of one 256 KB buffer in its first seconds
-        ("MADEIRA_HEAP_TAIL_KEEP", "1", "exe:RocketLeague.exe steam:252950"),
+        ("MADEIRA_HEAP_TAIL_KEEP", "1", "exe:RocketLeague.exe steam:252950 dir:rocketleague/Binaries"),
         // late-winrt-classes: DataTransferManager and JsonArray were not found
         ("MADEIRA_LATE_WINRT_CLASSES", "1", "exe:Minecraft.Windows.exe"),
         // stack-low-alias: a PhysX DLL cuts a stack address to 32 bits
@@ -303,6 +317,40 @@ enum TestDefaults {
         ("MADEIRA_WG_AVC_REFUSE", "1", "exe:Yakuza5.exe steam:1105510"),
         // report-trace, log only: the games whose reports of Dec 2026 still have no proven cause
         ("MADEIRA_REPORT_TRACE", "1", "steam:307690 steam:1912410 steam:1551360 steam:4066520 steam:108600 steam:233860 steam:7670 steam:3192310 steam:34190 steam:21090 steam:322170 steam:3601140 steam:5471710 steam:2215260 steam:3905010 steam:21690 steam:264710 steam:5064170 steam:620 steam:1245620 steam:230290 steam:2486820 steam:1048290 steam:287700 exe:sdhdship.exe exe:ProjectZomboid64.exe exe:Samorost3.exe exe:kenshi_x64.exe exe:Bioshock.exe exe:Minecraft.Windows.exe exe:Microsoft%20Bubble.exe exe:X-Plane%2011%20Installer.exe exe:FarmingSimulator2019Game.exe exe:GeometryDash.exe exe:OPGG.exe exe:re9demo.exe exe:MyLittlePony_x64.exe exe:Go%20Next.exe exe:mgsvtpp.exe exe:Subnautica.exe exe:dirttown.exe exe:Scott.exe"),
+        // dxmt-query-watchdog: WRC 9, Counter-Strike: Source
+        ("DXMT_QUERY_TS_WATCHDOG", "1", "exe:wrc9.exe steam:1267540"),
+        // dxmt-modes-any-bpp: Crash Bandicoot N. Sane Trilogy
+        ("DXMT_MODE_LIST_ANY_BPP", "1", "steam:731490"),
+        // dxmt-rottr-backbuffer: Rise of the Tomb Raider
+        ("MADEIRA_ROTTR_BACKBUFFER", "1", "exe:ROTTR.exe"),
+        // wine-d3dx9-effect-compiler: Mini Ninjas
+        ("MADEIRA_D3DX9_EFFECT_COMPILER", "1", "exe:ninja.exe"),
+        // fex-callret-small: GTA V (both versions), Far Cry 3
+        ("MADEIRA_FEX_CALLRET_RESERVE_KB", "64", "steam:3240220 steam:271590 steam:220240"),
+        // ntdll-hint-storm: Spelunky 2
+        ("MADEIRA_HINT_STORM_N", "4096", "exe:spel2.exe steam:418530"),
+        // ntdll-wow-alloc-inside: The Binding of Isaac: Repentance
+        ("MADEIRA_WOW_ALLOC_INSIDE", "1", "exe:isaac-ng.exe steam:250900"),
+        // ntdll-x64-nocopy-dataimp: Poppy Playtime, The Witcher 3, Cyberpunk 2077
+        ("MADEIRA_X64_NOCOPY_DATAIMP", "1", "steam:1721470 steam:292030 steam:1091500 exe:REDprelauncher.exe"),
+        // ntdll-exe-window-small-main: Titanfall 2
+        ("MADEIRA_EXE_WINDOW_SMALL_MAIN", "titanfall2.exe", "exe:Titanfall2.exe"),
+        // win32u-report-hz: Hollow Knight: Silksong
+        ("MADEIRA_REPORT_HZ", "1", "steam:1030300 dir:XboxGames/Hollow%20Knight_%20Silksong"),
+        // ntdll-gl-empty-extensions: Far Cry 4
+        ("MADEIRA_GL_EMPTY_EXTENSIONS", "1", "exe:FarCry4.exe steam:298110"),
+        // ntdll-kill-reap: Far Cry 3, Far Cry 4
+        ("MADEIRA_KILL_REAP", "1", "steam:220240 steam:298110"),
+        // win32u-display-follow: Dying Light
+        ("MADEIRA_DISPLAY_FOLLOW_BORDERLESS", "1", "exe:DyingLightGame.exe"),
+        // dxmt-swap-retry-bgra8: LEGO City Undercover
+        ("MADEIRA_SWAP_RETRY_BGRA8", "1", "steam:578330 exe:LEGOLCUR_DX11.exe"),
+        // dxmt-d9-indexed-vertex-range: Resident Evil 4 (2005)
+        ("DXMT_D9_VB_RANGE_INDEXED", "1", "steam:254700 exe:bio4.exe"),
+        // apiset-older-off-line: Counter-Strike: Source
+        ("DXMT_D9_QUERY_LOST_MS", "5000", "steam:240"),
+        // switches-238-defaults rev 3 (fex-tracker-own-heap): Path of Exile 2, Potion Craft
+        ("MADEIRA_FEX_TRACKER_OWN_HEAP", "1", "steam:2694490 steam:1210320 exe:Potion%20Craft.exe"),
     ]
 
     /// (video-auto-games) Unreal games whose player logs show mfplay.dll missing. Off for one game: env.MADEIRA_OPTIN_DLLS = 0
@@ -313,7 +361,7 @@ enum TestDefaults {
         + "exe:RaccoonCh1-Win64-Shipping.exe steam:2504480 steam:2402790 exe:PenDriverPro-Win64-Shipping.exe steam:1458140 "      // Indigo Park, Thereafter, Pacific Drive
         + "exe:SandFall-Win64-Shipping.exe steam:1903340 exe:FSD-Win64-Shipping.exe steam:548430 "                                // Clair Obscur, Deep Rock Galactic
         + "exe:AC2-Win64-Shipping.exe steam:805550 exe:FFRS-Win64-Shipping.exe steam:3259780 "                                    // Assetto Corsa Competizione, FF Resonance
-        + "exe:Grip-Win64-Shipping.exe steam:396900 steam:1912410 exe:SAOFB-Win64-Shipping.exe steam:626690 "                     // GRIP, Minecraft Dungeons II, SAO Fatal Bullet
+        + "exe:Grip-Win64-Shipping.exe steam:396900 steam:1912410 dir:XboxGames/Minecraft%20Dungeons%20II exe:SAOFB-Win64-Shipping.exe steam:626690 "                     // GRIP, Minecraft Dungeons II, SAO Fatal Bullet
         + "steam:2453060 exe:MotorSlice-Win64-Shipping.exe exe:OAC-Win64-Shipping.exe steam:1977530 steam:1721470"               // Dreamcore, MotorSlice, One-armed cook, Poppy Playtime
 
     /// (video-auto-games) Unity 64-bit games that log "WindowsVideoMedia error 0xc00d36bb": the recipe tested on Silksong and

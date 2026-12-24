@@ -248,6 +248,16 @@ enum SteamRuntimeFiles {
             .replacingOccurrences(of: "\\\\", with: "\u{0}").replacingOccurrences(of: "\u{0}", with: "\\")
     }
 
+    /// (dock-client-switch-keys) Whether a client folder already in the registry may be replaced by Dock's own although
+    /// that folder still holds a Steam client. `switching`: the player chose another Steam client, so Dock's folder is
+    /// already the one in use. Otherwise only Madeira's own Steam Big Picture folder, whose client writes its path here
+    /// each time it runs. Both hives keep their .dock-setup-bak copy.
+    static func replaceable(_ value: String, switching: Bool) -> Bool {
+        if switching { return true }
+        let path = value.replacingOccurrences(of: "/", with: "\\").lowercased(), own = "c:\\program files\\steam big picture"
+        return path == own || path.hasPrefix(own + "\\")
+    }
+
     // Only fixed client-discovery paths are written. Never write user IDs,
     // licenses, login cache, tokens, or a value asserting ownership.
     // - stale: whether a value already there names a Steam client that is not
@@ -623,7 +633,7 @@ actor SteamRuntimeInstaller {
                 try fm.moveItem(at: root.appendingPathComponent(name), to: backup.appendingPathComponent(name))
                 moved.append(name)
             }
-            try await prepareFiles(prefix: prefix, progress: progress)
+            try await prepareFiles(prefix: prefix, switching: switching, progress: progress)
         } catch {
             // Restore the old client: anything prepare() already wrote under a moved name is
             // removed first. The backup folder is deleted only when every item is back.
@@ -669,7 +679,7 @@ actor SteamRuntimeInstaller {
         SteamRuntimeFiles.bringBackStats(root: prefix.appendingPathComponent("drive_c").appendingPathComponent(SteamRuntimeFiles.relativeRoot))
     }
 
-    private func prepareFiles(prefix: URL, progress: @Sendable (String) async -> Void) async throws {
+    private func prepareFiles(prefix: URL, switching: Bool = false, progress: @Sendable (String) async -> Void) async throws {
         guard !busy, wine_process_is_running() == 0, wineserver_is_running() == 0 else {
             throw SteamRuntimeFiles.Failure.activeSession
         }
@@ -740,7 +750,14 @@ actor SteamRuntimeInstaller {
         // A discovery value naming a C:\ folder (or a file in one) without steam.exe
         // points at no Steam client: an emulator's or a removed client's leftover.
         // Valve's steam.exe writes these with forward slashes ("c:/program files (x86)/steam").
+        // (dock-client-switch-keys) env.MADEIRA_DOCK_CLIENT_SWITCH_KEYS = 0: a folder with another client always stops the setup.
+        let replaceKeys = MadeiraConfig.flag("MADEIRA_DOCK_CLIENT_SWITCH_KEYS", fallback: true)
         let stale: (String) -> Bool = { raw in
+            if replaceKeys, SteamRuntimeFiles.replaceable(raw, switching: switching) {
+                SteamLog.event("[dock-client] a registry value named another Steam folder; Dock's replaces it: "
+                    + (SteamRuntimeFiles.replaceable(raw, switching: false) ? "Steam Big Picture" : "a folder of the player's"))
+                return true
+            }
             let value = SteamSignIn.flag("MADEIRA_APP_ODDS_236", default: true) ? raw.replacingOccurrences(of: "/", with: "\\") : raw
             guard value.lowercased().hasPrefix("c:\\") else { return false }
             var folder = drive.appendingPathComponent(value.dropFirst(3).replacingOccurrences(of: "\\", with: "/"))

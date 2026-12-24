@@ -19,6 +19,7 @@ enum LibraryPrefs {
     private static let realSuspendKey = "madeira.library.realSuspend"
     private static let gpuCardKey = "madeira.library.gpuCard"
     private static let japaneseKey = "madeira.library.japanese"
+    private static let steamServiceKey = "madeira.library.steamService"
 
     private static func dict<T>(_ key: String) -> [String: T] {
         (UserDefaults.standard.dictionary(forKey: key) as? [String: T]) ?? [:]
@@ -56,6 +57,12 @@ enum LibraryPrefs {
     static func realSuspend(_ windowsPath: String) -> Bool? { (dict(realSuspendKey) as [String: Bool])[windowsPath] }
     static func setRealSuspend(_ on: Bool?, for windowsPath: String) { store(on, realSuspendKey, windowsPath) }
 
+    /// (dock-client-service) "Steam's online service": the player turned it on and confirmed the warning (SteamService).
+    /// Only the game's own toggle writes it. It is not a config line and not in `sharedSwitches`, so a shared setup, a
+    /// recommended list, Get Help and auto-fix cannot turn it on.
+    static func steamService(_ windowsPath: String) -> Bool { (dict(steamServiceKey) as [String: Bool])[windowsPath] ?? false }
+    static func setSteamService(_ on: Bool, for windowsPath: String) { store(on ? true : nil, steamServiceKey, windowsPath) }
+
     /// The switches a shared setup carries (GameSetupShare.swift), by name; a switch
     /// that is off or unset is left out.
     static func sharedSwitches(_ windowsPath: String) -> [String: Any] {
@@ -85,7 +92,7 @@ enum LibraryPrefs {
     static func copyAll(from old: String, to new: String) {
         guard GameMover.keepsSettings, old.lowercased() != new.lowercased() else { return }
         let defaults = UserDefaults.standard
-        for key in [avxKey, vcrtKey, nvidiaKey, olderNvidiaKey, realSuspendKey, gpuCardKey, japaneseKey] {
+        for key in [avxKey, vcrtKey, nvidiaKey, olderNvidiaKey, realSuspendKey, gpuCardKey, japaneseKey, steamServiceKey] {
             var all = defaults.dictionary(forKey: key) ?? [:]
             all[new] = all[old]
             defaults.set(all, forKey: key)

@@ -626,6 +626,8 @@ enum LogTrail {
         // logged as an error, so every normal quit sent an "errors" report.
         let normalEnd = (why == "it closed by itself" || (why == "Quit game" && (wineDone || nextPlay))) && code.hasPrefix("exit code 0")
         LogStore.shared.log(line, level: normalEnd ? .info : .error)
+        // (game-log-tail) It quit by itself within 10 minutes and with no error: only its own log can say why.
+        if normalEnd, reason == nil, total < 600 { GameOwnLogs.logTail(windowsPath: windowsPath, started: Date().addingTimeInterval(-total)) }
         // (get-help) The game stopped by itself: a Windows error, an exit code other than 0, or no
         // window at all. Not when the player quit or stopped it (reason).
         // (stopped-smart) GetHelpCenter.verdict: also quiet for helper programs, installers and a game's own exit.
@@ -688,6 +690,18 @@ enum LogTrail {
         if folder.hasSuffix(".exe"), let cut = folder.lastIndex(of: "\\") { folder = String(folder[..<cut]) }
         guard !folder.isEmpty else { return nil }
         var best: (ago: Double, status: UInt32, name: String)?
+        // (game-end-names) A game's launcher that ended with an error while another program of the game, one that
+        // started later or ran longer, was running: the launcher is done, it is not how the game ended
+        // (Cyberpunk 2077: REDprelauncher.exe ended with -1 after 0.4 s, the game itself ran 131 s and ended with 0).
+        var longest: (name: String, lived: Double) = ("", 0)
+        for row in report.split(separator: "\n") {
+            let f = row.split(separator: "\t", maxSplits: 5, omittingEmptySubsequences: false)
+            let running = f.count == 4 && f[0] == "R"   // R <helper> <seconds it has run> <path>
+            guard running || (f.count == 6 && f[0] == "E"), f[1] == "0", let lived = Double(running ? f[2] : f[4]) else { continue }
+            let path = norm(String(f[f.count - 1]))
+            guard path.hasPrefix(folder + "\\"), lived > longest.lived else { continue }
+            longest = (String(path[path.index(after: path.lastIndex(of: "\\")!)...]), lived)
+        }
         for row in report.split(separator: "\n") {
             let f = row.split(separator: "\t", maxSplits: 5, omittingEmptySubsequences: false)
             // E <helper> <status hex> <seconds since the end> <seconds it lived> <path>
@@ -695,8 +709,10 @@ enum LogTrail {
                   let ago = Double(f[3]), ago <= seconds else { continue }
             let path = norm(String(f[5]))
             guard path.hasPrefix(folder + "\\") else { continue }
+            let name = String(path[path.index(after: path.lastIndex(of: "\\")!)...])
+            if name.contains("launcher"), !longest.name.contains("launcher"), let lived = Double(f[4]), longest.lived > lived { continue }
             if best == nil || ago < best!.ago {
-                best = (ago, status, String(path[path.index(after: path.lastIndex(of: "\\")!)...]))
+                best = (ago, status, name)
             }
         }
         guard let best else { return nil }
