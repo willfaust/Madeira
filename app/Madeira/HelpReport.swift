@@ -61,6 +61,26 @@ enum HelpReport {
     static let maxCrashLines = 80
     static let maxCrashBytes = 8_000
 
+    /// (report-rule-lines) What Get Help's log rules (fixbook/log-rules.json) look for and `keyTags` leaves out or
+    /// `lineWidth` cuts: the first `rulePerTag` lines with each of these go in a part of their own, up to
+    /// `ruleWidth` characters. Their bytes come out of the key lines' budget, so the report does not grow.
+    /// Off: env.MADEIRA_REPORT_RULE_LINES = 0 in madeira.cfg.
+    static let ruleTags: [String] = [
+        "[game-fixes-auto]", "[fixes] build", "[steam-start]", "[child-end]", "[child-ntdll]", "[child-desktop]",
+        "[hard-error-log]", "hooking api", "[wild-exec] #", "holds fexlock", "replace overlapping entry",
+        "module not found for forward", "unable to find an entry point", "no class object {",
+        "vulkan-off-icd", "unable to initialize vulkan", "dxvk: no adapters found", "is required for blending",
+        "video mode", "is not an adapter mode", "couldn't get screen dc", "[optin-dlls]", "[jumbo-fit]", "[jumbo-half]",
+        "[jumbo#", "[bigres] tid", "[short-map-wow]", "[heal-host-prot]", "[exe-window]", "first blocker in",
+        "[win-occupants]", "shares its section with another view", "[jit-copy] ml634", "[pool-child-reserve]",
+        "[pool-reserve-lend]", "[sc-cef]", "[woa-lost]", "(stalled", "[mem-bd]", "ios memory warning #",
+        "no steamutils011", "session-client-adapter", "[getctx-null]", "[pad-auto]", "patchlocation",
+        "m_pregiontogentableimmediate",
+    ]
+    static let rulePerTag = 6
+    static let ruleWidth = 600
+    static let maxRuleBytes = 8_000
+
     struct LogPart {
         var name = ""
         var key: [String] = []
@@ -68,12 +88,18 @@ enum HelpReport {
         /// (crash-capture) the "[crash-report]" block Wine writes at a crash, kept as written.
         var crash: [String] = []
         var crashDropped = 0
+        /// (report-rule-lines) lines with one of `ruleTags`, longer than a key line may be.
+        var rules: [String] = []
         var tailEndsAtExit = false
         var lines = 0
         var noise = 0
         var keyFound = 0
         var facts = LogSummary.Facts()
+        /// (engine-choice) "Wine Linux, picked by the player. Automatic uses Wine iOS for this game. ...": the run's own
+        /// [engine-choice] line (LogTrail.began), the newest one. nil in logs of builds without the choice.
+        var engine: String?
     }
+    static let engineMark = "[engine-choice] engine in this run: "
 
     private static let numbers = try! NSRegularExpression(
         pattern: #"0x[0-9A-Fa-f]+|\b(?=[0-9A-Fa-f]*[0-9])[0-9A-Fa-f]{4,}\b|[0-9]+"#)
@@ -97,7 +123,10 @@ enum HelpReport {
     static func read(_ url: URL) -> LogPart {
         var part = LogPart(name: url.lastPathComponent)
         let keepCrash = MadeiraConfig.flag("MADEIRA_REPORT_CRASH_BLOCK")   // 0: Get Help and shared logs treat Wine's [crash-report] lines like any other line (no Crash report section), as before
+        let keepRules = MadeiraConfig.flag("MADEIRA_REPORT_RULE_LINES")   // 0: Get Help reports have no "Lines the fix rules look for" part, as before
         var crashBytes = 0
+        var ruleBytes = 0
+        var ruleSeen: [String: Int] = [:]
         var reader = LogSummary.Reader()
         var entries: [(text: String, count: Int)] = []
         var index: [String: Int] = [:]
@@ -110,6 +139,7 @@ enum HelpReport {
         LogLines.forEach(in: url) { line in
             part.lines += 1
             reader.feed(line)
+            if let mark = line.range(of: engineMark) { part.engine = String(line[mark.upperBound...]); return }
             let lower = line.lowercased()
             if keepCrash, lower.contains("[crash-report]") {
                 if part.crash.count < maxCrashLines, crashBytes < maxCrashBytes {
@@ -123,6 +153,15 @@ enum HelpReport {
                 return
             }
             if noiseTags.contains(where: { lower.contains($0) }) { part.noise += 1; return }
+            if keepRules, ruleBytes < maxRuleBytes,
+               let tag = ruleTags.first(where: { lower.contains($0) && ruleSeen[$0, default: 0] < rulePerTag }) {
+                ruleSeen[tag, default: 0] += 1
+                let text = String(line.prefix(ruleWidth))
+                if ruleBytes + text.utf8.count < maxRuleBytes {
+                    part.rules.append(text)
+                    ruleBytes += text.utf8.count + 1
+                }
+            }
 
             if ring.count < tailCount { ring.append(clipped(line)) } else { ring[ringStart] = clipped(line); ringStart = (ringStart + 1) % tailCount }
             if endMarkers.contains(where: { lower.contains($0) }) {
@@ -151,7 +190,7 @@ enum HelpReport {
         // settings) and the end (how it failed).
         var bytes = key.reduce(0) { $0 + $1.utf8.count + 1 }
         var dropped = 0
-        while bytes > maxKeyBytes, key.count > keptFromStart + 2 {
+        while bytes > maxKeyBytes - ruleBytes, key.count > keptFromStart + 2 {
             bytes -= key[keptFromStart + 1].utf8.count + 1
             key.remove(at: keptFromStart + 1)
             dropped += 1
@@ -201,6 +240,8 @@ enum HelpReport {
         } else {
             out.append("Game in this report: none (no log yet)")
         }
+        // (engine-choice) The server's rules engine-picked-* read this line; keep its words in step with them.
+        if let engine = log?.engine { out.append("Engine in this run: " + clipped(engine)) }
         out.append("Personal details were replaced with <user>, <email>, <ip>, <steam-id>, <hidden> and similar markers.")
         out.append("")
         if let log, log.facts.sawSession {
@@ -223,6 +264,11 @@ enum HelpReport {
                 out.append("## Crash report (Wine's own block from the log, kept as written; backtrace entries marked (scan) are guesses)")
                 out += log.crash
                 if log.crashDropped > 0 { out.append("[crash-report] ... \(log.crashDropped) more lines left out here ...") }
+                out.append("")
+            }
+            if !log.rules.isEmpty {
+                out.append("## Lines the fix rules look for (kept longer than the key lines; some are in both)")
+                out += log.rules
                 out.append("")
             }
             out.append(log.tailEndsAtExit ? "## Last lines before Wine exited" : "## Last lines of the log")

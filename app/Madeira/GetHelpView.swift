@@ -615,6 +615,11 @@ struct PlainDetails: View {
         if !hard, helper, windowShown { return quiet("a helper program's exit code, window showed") }
         if !hard, windowShown, seconds >= 120 { return quiet("its own exit after \(Int(seconds)) s") }
         if !hard, noWindow, installerTitle { return quiet("installer-like entry, no window") }
+        // (eac-stop-words) 60105 = 0xEAC9: Easy Anti-Cheat's starter could not start (LogSummary.eacExitCode).
+        // Get Help has nothing to try for it, so the box says that instead.
+        if code == "exit code 60105" || code.hasPrefix("exit code 60105 ") {
+            return StopVerdict(crashed: true, words: String(format: L("%@ opens through Easy Anti-Cheat, which can't run on the Wine iOS engine, so the game stopped. It needs the Wine Linux engine."), title))
+        }
         let lead: String
         if winErr || wineCrash { lead = noWindow ? "%@ crashed before its window appeared." : "%@ crashed." }
         else if noWindow { lead = "%@ stopped before its window appeared." }
@@ -1916,7 +1921,8 @@ struct GetHelpSheet: View {
             Button("See What's Sent") { seeReport = true }.disabled(report == nil)
             Group {
                 if LogOutbox.enabled {
-                    Text("Your report and logs are sent to the Madeira team's server on Cloudflare, with all personal details taken out. If a game stops by itself, its logs are sent without asking; Settings > Logs > Send crash reports turns that off.")
+                    Text(LogOutbox.everyRunLine ? L("Your report and logs are sent to the Madeira team's server on Cloudflare, with all personal details taken out. The logs of every game you play and Madeira's own log are sent without asking; Settings > Logs > Send crash reports turns that off.")
+                                                : L("Your report and logs are sent to the Madeira team's server on Cloudflare, with all personal details taken out. If a game stops by itself, its logs are sent without asking; Settings > Logs > Send crash reports turns that off."))
                 } else {
                     Text("Your logs go to the Madeira team's server on Cloudflare, with all personal details taken out.")
                 }
@@ -1979,6 +1985,31 @@ struct GetHelpSheet: View {
         return s
     }
 
+    /// (engine-choice) The run in this report used an engine the player picked, and Automatic would have used the
+    /// other one: one button puts the game back on Automatic. Not for a game Madeira itself starts on Wine Linux
+    /// (Rocket League), where Get Help sends players to Wine iOS.
+    @State private var engineBack = false
+    private var offersAutomatic: Bool {
+        guard LibraryEntry.engineChoiceOn, let entry, let picked = entry.pickedEngine, !entry.defaultsToWineLinux,
+              picked != entry.automaticEngine else { return false }
+        return report?.contains("\nEngine in this run: \(LibraryEntry.engineName(picked)), picked by the player.") == true
+    }
+    @ViewBuilder private var engineBackRow: some View {
+        if engineBack {
+            Label("Engine is back on Automatic. Close Madeira completely and open it again before you play.", systemImage: "checkmark.circle.fill")
+                .font(.callout).foregroundStyle(.secondary).padding(.bottom, 12)
+        } else if offersAutomatic {
+            greyButton(L("Set Engine to Automatic"), "arrow.uturn.backward") {
+                guard var changed = entry else { return }
+                changed.pickEngine("auto")
+                model.save(changed)
+                engineBack = true
+                LogStore.shared.log("[engine-choice] \(changed.title): set to Automatic from Get Help")
+            }
+            .padding(.bottom, 12)
+        }
+    }
+
     @ViewBuilder private func walkthrough(_ answer: GetHelpCore.Answer) -> some View {
         let all = pages(answer)
         let index = min(page, all.count - 1)
@@ -1997,6 +2028,7 @@ struct GetHelpSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                 .padding(.bottom, answer.request_id == nil ? 12 : 6)
+                engineBackRow
                 // (works-now) The report is already with the team: nothing more to send.
                 if answer.request_id != nil {
                     Label("Sent to the Madeira team. You don't need to send anything else.", systemImage: "checkmark.circle.fill")

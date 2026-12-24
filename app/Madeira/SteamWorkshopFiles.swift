@@ -216,6 +216,12 @@ struct SteamWorkshopRecord: Equatable, Sendable {
         workshopFolder(steamApps).appendingPathComponent("downloads/madeira/\(appID)_\(itemID)", isDirectory: true)
     }
 
+    /// Where a new version of an installed item is downloaded before it replaces
+    /// the old one (SteamWorkshopUpdate).
+    static func updateFolder(appID: UInt32, itemID: UInt64, steamApps: URL) -> URL {
+        workshopFolder(steamApps).appendingPathComponent("downloads/madeira/\(appID)_\(itemID)_update", isDirectory: true)
+    }
+
     /// The record on disk, or an empty one. A record that does not read keeps
     /// nothing (Valve's client rebuilds it from the folders at its next start).
     static func read(appID: UInt32, steamApps: URL) -> SteamWorkshopRecord {
@@ -320,5 +326,67 @@ struct SteamWorkshopRecord: Equatable, Sendable {
     static func legacyFileName(_ item: SteamWorkshopItem) -> String {
         let name = SteamInstallFiles.safeFolderName(item.fileName)
         return name == "app" || name.isEmpty ? "\(item.id)_legacy.bin" : name
+    }
+}
+
+/// An update of an installed item: the new version is downloaded beside the old
+/// one and takes its place only when it is complete, so a cancelled or failed
+/// download leaves the installed version playable.
+/// env.MADEIRA_WORKSHOP_KEEP_OLD = 0: the old version is deleted first, as before.
+struct SteamWorkshopUpdate: Sendable {
+    let live: URL
+    let root: URL
+    let files: URL
+    let journal: URL
+    private var old: URL { root.appendingPathComponent("old", isDirectory: true) }
+
+    init(_ item: SteamWorkshopItem, appID: UInt32, steamApps: URL) {
+        live = SteamWorkshopRecord.itemFolder(appID: appID, itemID: item.id, steamApps: steamApps)
+        root = SteamWorkshopRecord.updateFolder(appID: appID, itemID: item.id, steamApps: steamApps)
+        let version = root.appendingPathComponent("\(item.content)_\(item.timeUpdated)", isDirectory: true)
+        files = version.appendingPathComponent("files", isDirectory: true)
+        journal = version.appendingPathComponent("journal", isDirectory: true)
+    }
+
+    /// The app ended between the two moves of `commit`: the old version goes back.
+    func recover() throws {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: old.path) else { return }
+        if fm.fileExists(atPath: live.path) {
+            try fm.removeItem(at: old)
+        } else {
+            try fm.createDirectory(at: live.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.moveItem(at: old, to: live)
+        }
+    }
+
+    /// Drops what an earlier, different version left half downloaded.
+    func prepare() throws {
+        let fm = FileManager.default
+        let version = files.deletingLastPathComponent().lastPathComponent
+        for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where name != version && name != "old" {
+            try? fm.removeItem(at: root.appendingPathComponent(name))
+        }
+        try fm.createDirectory(at: files, withIntermediateDirectories: true)
+    }
+
+    /// Puts the new version in place and runs `record`. If either fails, the old
+    /// version and the downloaded one are both back where they were.
+    func commit(record: () throws -> Void) throws {
+        let fm = FileManager.default
+        let had = fm.fileExists(atPath: live.path)
+        try fm.createDirectory(at: live.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if had { try fm.moveItem(at: live, to: old) }
+        var placed = false
+        do {
+            try fm.moveItem(at: files, to: live)
+            placed = true
+            try record()
+        } catch {
+            if placed { try? fm.moveItem(at: live, to: files) }
+            if had { try? fm.moveItem(at: old, to: live) }
+            throw error
+        }
+        try? fm.removeItem(at: root)
     }
 }

@@ -510,6 +510,9 @@ enum LogTrail {
             LogRuns.start(title: entry.title, store: dock ? "Madeira Dock" : "", windowsPath: entry.windowsPath, settings: RunLedger.settingsText(entry))
             LogRuns.began(title: entry.title)
         }
+        if ObeliskLinuxSession.bundledInThisBuild, entry.desktop != true {   // (engine-choice) read by HelpReport for the report's Engine line
+            LogStore.shared.log("[engine-choice] engine in this run: \(entry.engineWords(scan: true))")
+        }
         step("session")
         let config = GameProfile(windowsPath: entry.windowsPath).values
         let configWords = config.isEmpty ? "no game config" : "game config \(config.count) line(s): "
@@ -1113,7 +1116,9 @@ enum RunLedger {
     static func settingsText(_ e: LibraryEntry) -> String {
         guard settingsOn else { return "" }
         return ["\(e.bits)-bit", "controller \(e.controllerMode ?? "game's own")", "display \(e.resolution) \(e.display ?? "fit")",
-                "launch \(e.launchMode ?? "direct")", "fps mode \(e.fpsMode)"].joined(separator: " \u{B7} ")
+                "launch \(e.launchMode ?? "direct")", "fps mode \(e.fpsMode)",
+                // (engine-choice) which engine, and who chose it
+                "engine \(LibraryEntry.engineName(e.runsOnWineLinux ? "linux" : "ios")) \(e.pickedEngine == nil ? "automatic" : "picked")"].joined(separator: " \u{B7} ")
     }
 
     static func field(_ s: String) -> String {

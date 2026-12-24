@@ -777,6 +777,16 @@ enum SaveBackup {
     /// state (local.vdf) and web cookies under AppData\Local\Steam; never in a backup.
     static let skipped: Set<String> = ["madeira", "temp", "shadercache", "d3dscache", "nvidia", "microsoft",
                                        "cache", "caches", "crashdumps", "logs", "webcache", "steam", "htmlcache"]
+    /// (save-backup-deep) The names above hold saves further down: Saved Games\Remnant2\Steam\<id>. A folder goes only
+    /// directly under an AppData root, or anywhere under one when its name says cache or log. Documents and Saved Games
+    /// are the player's: all of them. Off: env.MADEIRA_SAVE_BACKUP_DEEP = 0 (these names are left out everywhere).
+    static let caches: Set<String> = ["temp", "shadercache", "d3dscache", "cache", "caches", "crashdumps", "logs", "webcache", "htmlcache"]
+    static func skips(_ rel: String, root: String, deep: Bool) -> Bool {
+        let name = (rel as NSString).lastPathComponent.lowercased()
+        guard deep else { return skipped.contains(name) }
+        guard root.hasPrefix("AppData") else { return false }
+        return (rel.contains("/") ? caches : skipped).contains(name)
+    }
     static let maxFile = 256 << 20
     static let maxTotal: UInt64 = 3_500 << 20
 
@@ -794,6 +804,7 @@ enum SaveBackup {
         try? fm.removeItem(at: out)
         let zip = try SaveZipWriter(url: out)
         var leftOut = 0
+        let deep = MadeiraConfig.flag("MADEIRA_SAVE_BACKUP_DEEP", fallback: true)
         for user in (try? fm.contentsOfDirectory(atPath: users.path)) ?? [] {
             for root in roots {
                 let base = "users/\(user)/\(root)"
@@ -804,13 +815,14 @@ enum SaveBackup {
                 while let rel = e.nextObject() as? String {
                     let type = e.fileAttributes?[.type] as? FileAttributeType
                     if type == .typeDirectory {
-                        if skipped.contains((rel as NSString).lastPathComponent.lowercased()) { e.skipDescendants() }
+                        if skips(rel, root: root, deep: deep) { e.skipDescendants() }
                         continue
                     }
                     guard type == .typeRegular else { continue }   // links are not followed
+                    if (rel as NSString).lastPathComponent.lowercased() == "local.vdf" { continue }   // Steam's sign-in, wherever it is
                     let size = (e.fileAttributes?[.size] as? NSNumber)?.intValue ?? 0
                     if size > maxFile || zip.offset + UInt64(size) > maxTotal || zip.count >= SaveZipWriter.maxEntries { leftOut += 1; continue }
-                    guard let data = try? Data(contentsOf: dir.appendingPathComponent(rel)) else { continue }
+                    guard let data = try? Data(contentsOf: dir.appendingPathComponent(rel)) else { leftOut += 1; continue }
                     try zip.add(name: base + "/" + rel, data: data)
                 }
             }

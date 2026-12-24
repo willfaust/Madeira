@@ -228,6 +228,37 @@ static void mbg_wrap(Class cls) {
             class_getName(cls));
 }
 
+/* swap-late (build/ntdll-unix/virtual_ios.c, env.MADEIRA_SWAP_LATE = 1): a no-copy buffer keeps the pages its
+ * memory has now, so that memory must be where it stays before Metal takes it. Installed by
+ * ios_swap_late_run when the first block is noted, so nothing is wrapped with the switch off.
+ * void * for the objects: ARC must not touch the +1 result it hands through. */
+extern void madeira_swap_late_pin(const void *ptr, size_t len);
+typedef void *(*mbg_nocopy_imp)(void *, SEL, void *, NSUInteger, NSUInteger, void *);
+static mbg_nocopy_imp mbg_nocopy_orig;
+
+static void *mbg_nocopy(void *self, SEL cmd, void *ptr, NSUInteger len, NSUInteger options, void *deallocator) {
+    madeira_swap_late_pin(ptr, len);
+    return mbg_nocopy_orig(self, cmd, ptr, len, options, deallocator);
+}
+
+/* 1 = every no-copy buffer goes through mbg_nocopy; 0 = no block may stay in RAM to move later. */
+int madeira_swap_late_wrap_metal(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        @autoreleasepool {
+            id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+            SEL sel = @selector(newBufferWithBytesNoCopy:length:options:deallocator:);
+            Class cls = object_getClass(device);
+            Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
+            if (!m) return;
+            mbg_nocopy_orig = (mbg_nocopy_imp)method_getImplementation(m);
+            if (!class_addMethod(cls, sel, (IMP)mbg_nocopy, method_getTypeEncoding(m)))
+                method_setImplementation(m, (IMP)mbg_nocopy);
+        }
+    });
+    return mbg_nocopy_orig != NULL;
+}
+
 /* Called once on the main thread, before a game starts. Returns the number of classes wrapped. */
 int madeira_metal_gate_install(void) {
     static dispatch_once_t once;

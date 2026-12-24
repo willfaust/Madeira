@@ -5,6 +5,9 @@
 // package pins, the build table and the words on each choice), taken from BCD 0.1.1023 app/Madeira/SteamRuntime.swift
 // and BCDDock.swift (https://github.com/thebcd69/bcd-games), GPL-3.0-only, and modified for Madeira in December 2026:
 // the change of build reuses Madeira's reseed (the player's folders stay in place). See LICENSE-BCD.md.
+// SteamWebHelper.extract (dock-web-helper) is adapted from the file-backed ZIP reader in iDeck, a fork of Madeira
+// (https://github.com/kuscholar/iDeck, app/Madeira/Steam64ClientInstaller.swift, GPL-3.0-or-later with the Madeira
+// Converter Exception), and shortened in December 2026.
 
 import Foundation
 import zlib
@@ -293,6 +296,187 @@ enum SteamRuntimeFiles {
     }
 }
 
+/// (dock-web-helper) Valve's web helper (steamwebhelper.exe and its Chromium) for a game that needs ISteamHTMLSurface.
+/// Company of Heroes 2 quits when that interface has no helper to talk to ("HtmlSurfaceManager initialization returned
+/// failure"), and Dock's Steam folder has none. It gets a folder of its own, because a helper loads tier0_s64.dll,
+/// vstdlib_s64.dll and SDL3.dll from its Steam folder and the January client's folder holds the 32-bit SDL3.dll; nothing
+/// in Dock's Steam folder changes. Dock starts it (build/dock-patches/0019-dock-web-helper.patch).
+/// Same rules as the client: Valve's own server, pinned size and SHA-256, nothing bundled, nothing modified.
+enum SteamWebHelper {
+    static let key = "env.MADEIRA_DOCK_WEB_HELPER"
+    /// Dock looks here first, then in Steam Big Picture's folder.
+    static let relativeRoot = "Program Files/Steam Web Helper"
+    static let programs = ["bin/cef/cef.win64/steamwebhelper.exe", "bin/cef/cef.win64/libcef.dll"]
+    static let required = programs + ["tier0_s64.dll", "vstdlib_s64.dll"]
+    static let stampName = "madeira-web-helper.txt"
+    static let maxFile = 512 * 1024 * 1024, maxTotal = 1024 * 1024 * 1024
+
+    /// The helper that belongs to each client build (Valve's win64 manifests 1769025840, 1788400362 and 1794536281, from
+    /// SteamTracking's history of ClientManifest/steam_client_win64). January 2026's is the nearest tracked manifest:
+    /// a week older than the client Dock installs.
+    static func packages(for build: Int) -> [SteamRuntimeFiles.Package] {
+        switch build {
+        case 202609: return [
+            .init(file: "bins_cef_win64.zip.0bad5abe29375d80e5bb0eedf714329369140164", bytes: 148_403_590,
+                  sha256: "e5e660226cc586c3cbc9a225f92e041664f228f83ef210574e39967c82c691cc"),
+            .init(file: "bins_webhelpers_win64.zip.b52cf5175007a1bd1ac619024f1cd31286c8da21", bytes: 3_673_293,
+                  sha256: "7ca680c1eb22789c990470c2be80489de3122e8b7f198155515f8b84683e723b")]
+            + SteamRuntimeFiles.september.packages
+        case 202611: return [
+            .init(file: "bins_cef_win64.zip.c5d42279d6cd6d180eafa9297eddcf77badc871a", bytes: 148_409_167,
+                  sha256: "2e6056fc7f8f23b7703b2e5dd4fd4cfdaf17942349afc58094e1c00f250ddcee"),
+            .init(file: "bins_webhelpers_win64.zip.68246d7b67427fae6b7dc9d6aafb56c2f89b4add", bytes: 3_680_781,
+                  sha256: "d4343a78e7807b0044fc1ceca69b13f5d934eb4f82e4f0d4068c9833651e6b08")]
+            + SteamRuntimeFiles.november.packages
+        default: return [
+            .init(file: "bins_cef_win64.zip.cc0e9449ba76316dea83c50e32b7e8d8147137d2", bytes: 148_388_557,
+                  sha256: "9bbcf750930bc5ec0ed57ac8d84b074d841ff3d5ed7ad8711bf8fb6aca880764"),
+            .init(file: "bins_webhelpers_win64.zip.64735748573f1bfb2fb2a3732d597c051a607866", bytes: 3_131_176,
+                  sha256: "17cc231d07e88a4cac10dee1f06afe33c62497d925d92963eb701ac8a14d4244"),
+            .init(file: "bins_win64.zip.60eb5927dc89e3352bfabaf26ffa7b94d5f67604", bytes: 62_591_361,
+                  sha256: "117d666a5a06474260bf0407e21ac52ebecbdbca55bb85ad7807bcf09757f293"),
+            .init(file: "steam_win64_steamrow.zip.6c2b08c4f476a955f1e851861d5783ed37eda89d", bytes: 2_664_573,
+                  sha256: "08ea755a96edeaca91f730fcabf64d8374503e307834bf255823bc8bac0f95ed")]
+        }
+    }
+    static func megabytes(_ build: Int) -> Int { (packages(for: build).reduce(0) { $0 + $1.bytes } + 999_999) / 1_000_000 }
+
+    /// What is kept of the packages: the helper's own folder, and the DLLs beside it that Chromium's process loads.
+    static func keeps(_ name: String) -> Bool {
+        let n = name.lowercased()
+        return n.hasPrefix("bin/cef/cef.win64/") || ["tier0_s64.dll", "vstdlib_s64.dll", "sdl3.dll"].contains(n)
+    }
+
+    /// The build whose helper is in the drive: 0 when there is none.
+    static func installed(drive: URL) -> Int {
+        let root = drive.appendingPathComponent(relativeRoot)
+        guard required.allSatisfy({ FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path) }),
+              let text = try? String(contentsOf: root.appendingPathComponent(stampName), encoding: .utf8) else { return 0 }
+        return Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+    }
+    /// Steam Big Picture's own copy, which the player's full Steam client put there.
+    static func bigPictureHas(drive: URL) -> Bool {
+        programs.allSatisfy { FileManager.default.fileExists(atPath: drive.appendingPathComponent("Program Files/Steam Big Picture/" + $0).path) }
+    }
+
+    /// Unpacks the kept files of one package under `root` in 64 KB pieces: libcef.dll alone is 220 MB, too much to hold.
+    /// Called only AFTER the whole archive's pinned SHA-256 has been checked. Every entry's local header, size and CRC must
+    /// agree; ZIP64, encryption, links and unsafe or repeated names are refused.
+    static func extract(_ archive: URL, into root: URL) throws -> [String] {
+        func need(_ condition: Bool) throws { if !condition { throw SteamRuntimeFiles.Failure.invalidPackage } }
+        let handle = try FileHandle(forReadingFrom: archive); defer { try? handle.close() }
+        let length = Int(try handle.seekToEnd())
+        try need(length >= 22 && length <= maxFile)
+        func read(_ offset: Int, _ count: Int) throws -> Data {
+            try need(offset >= 0 && count >= 0 && offset <= length && count <= length - offset)
+            if count == 0 { return Data() }
+            try handle.seek(toOffset: UInt64(offset))
+            guard let data = try handle.read(upToCount: count), data.count == count else { throw SteamRuntimeFiles.Failure.invalidPackage }
+            return Data(data)
+        }
+        func u16(_ d: Data, _ p: Int) -> Int { Int(d[p]) | Int(d[p + 1]) << 8 }
+        func u32(_ d: Data, _ p: Int) -> Int { u16(d, p) | u16(d, p + 2) << 16 }
+        let tailStart = length - min(length, 65557), tail = try read(tailStart, length - tailStart)
+        guard let end = stride(from: tail.count - 22, through: 0, by: -1)
+            .first(where: { u32(tail, $0) == 0x06054b50 && $0 + 22 + u16(tail, $0 + 20) == tail.count }) else {
+            throw SteamRuntimeFiles.Failure.invalidPackage
+        }
+        let count = u16(tail, end + 10), centralSize = u32(tail, end + 12), central = u32(tail, end + 16)
+        try need(u16(tail, end + 4) == 0 && u16(tail, end + 6) == 0 && u16(tail, end + 8) == count)
+        try need(centralSize <= 8 * 1024 * 1024 && central + centralSize == tailStart + end)
+        let table = try read(central, centralSize)
+        var cursor = 0, total = 0, seen = Set<String>(), written: [String] = []
+        for _ in 0..<count {
+            try Task.checkCancellation()
+            try need(cursor + 46 <= table.count && u32(table, cursor) == 0x02014b50)
+            let flags = u16(table, cursor + 8), method = u16(table, cursor + 10)
+            let crc = UInt32(u32(table, cursor + 16)), compressed = u32(table, cursor + 20), size = u32(table, cursor + 24)
+            let nameLength = u16(table, cursor + 28), local = u32(table, cursor + 42)
+            let next = cursor + 46 + nameLength + u16(table, cursor + 30) + u16(table, cursor + 32)
+            let kind = (u32(table, cursor + 38) >> 16) & 0xf000
+            try need(next <= table.count && flags & 1 == 0 && (method == 0 || method == 8))
+            try need(kind == 0 || kind == 0x8000 || kind == 0x4000)
+            guard let rawName = String(data: table.subdata(in: cursor + 46..<cursor + 46 + nameLength), encoding: .utf8) else {
+                throw SteamRuntimeFiles.Failure.invalidPackage
+            }
+            let normalized = rawName.replacingOccurrences(of: "\\", with: "/"), directory = normalized.hasSuffix("/")
+            let name = directory ? String(normalized.dropLast()) : normalized
+            try need(SteamRuntimeFiles.validPath(name) && seen.insert(name.lowercased()).inserted)
+            cursor = next
+            guard !directory, keeps(name) else { continue }
+            let header = try read(local, 30)
+            try need(u32(header, 0) == 0x04034b50 && u16(header, 6) == flags && u16(header, 8) == method && u16(header, 26) == nameLength)
+            let body = local + 30 + nameLength + u16(header, 28)
+            try need(size <= maxFile && body <= central && compressed <= central - body)
+            try need(try read(local + 30, nameLength) == Data(rawName.utf8))
+            total += size
+            try need(total <= maxTotal)
+            let file = try SteamRuntimeFiles.destination(name, under: root)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try need(!FileManager.default.fileExists(atPath: file.path)
+                     && FileManager.default.createFile(atPath: file.path, contents: nil))
+            let out = try FileHandle(forWritingTo: file); defer { try? out.close() }
+            var stream = z_stream(), sum = crc32(0, nil, 0), produced = 0, position = body, remaining = compressed
+            if method == 8 { try need(inflateInit2_(&stream, -15, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK) }
+            defer { if method == 8 { inflateEnd(&stream) } }
+            var ended = method == 0
+            func keep(_ data: Data) throws {
+                produced += data.count
+                try need(produced <= size)
+                sum = data.withUnsafeBytes { crc32(sum, $0.bindMemory(to: UInt8.self).baseAddress, UInt32(data.count)) }
+                try out.write(contentsOf: data)
+            }
+            var buffer = [UInt8](repeating: 0, count: 1 << 18)
+            while remaining > 0 {
+                try Task.checkCancellation()
+                var input = try read(position, min(1 << 16, remaining))
+                position += input.count; remaining -= input.count
+                if method == 0 { try keep(input); continue }
+                try need(!ended)
+                let inputCount = input.count
+                try input.withUnsafeMutableBytes { bytes in
+                    stream.next_in = bytes.bindMemory(to: UInt8.self).baseAddress
+                    stream.avail_in = UInt32(inputCount)
+                    var full = true
+                    while !ended && (stream.avail_in > 0 || full) {
+                        let status = buffer.withUnsafeMutableBufferPointer { room -> Int32 in
+                            stream.next_out = room.baseAddress; stream.avail_out = UInt32(room.count)
+                            return inflate(&stream, Z_NO_FLUSH)
+                        }
+                        let count = buffer.count - Int(stream.avail_out)
+                        full = stream.avail_out == 0
+                        if status == Z_BUF_ERROR && count == 0 && stream.avail_in == 0 { break }   // wants the next piece
+                        try need(status == Z_OK || status == Z_STREAM_END)
+                        if count > 0 { try keep(Data(buffer[0..<count])) }
+                        ended = status == Z_STREAM_END
+                    }
+                    try need(stream.avail_in == 0)
+                }
+            }
+            try need(ended && produced == size && UInt32(sum) == crc)
+            written.append(name)
+        }
+        try need(cursor == table.count)
+        return written
+    }
+
+    /// Puts a complete stage in place of Madeira's own earlier copy. A folder there without Madeira's stamp is never touched.
+    static func publish(stage: URL, build: Int, drive: URL) throws {
+        let fm = FileManager.default
+        guard required.allSatisfy({ fm.fileExists(atPath: stage.appendingPathComponent($0).path) }) else {
+            throw SteamRuntimeFiles.Failure.invalidPackage
+        }
+        try Data("\(build)\n".utf8).write(to: stage.appendingPathComponent(stampName))
+        let target = try SteamRuntimeFiles.destination(relativeRoot, under: drive)
+        if fm.fileExists(atPath: target.path) {
+            guard fm.fileExists(atPath: target.appendingPathComponent(stampName).path) else { throw SteamRuntimeFiles.Failure.conflict }
+            try fm.removeItem(at: target)
+        }
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.moveItem(at: stage, to: target)
+    }
+}
+
 #if canImport(CryptoKit)
 private final class SteamRuntimeRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -569,6 +753,46 @@ actor SteamRuntimeInstaller {
             try fm.moveItem(at: stage.appendingPathComponent(name), to: target)
         }
         await progress("Steam components are ready.")
+    }
+
+    /// (dock-web-helper) Downloads, checks and unpacks the web helper for `build` into its own folder. Nothing is replaced
+    /// until every package is verified and unpacked.
+    func prepareWebHelper(prefix: URL, build: Int, progress: @Sendable (String) async -> Void) async throws {
+        guard !busy, !reseeding, wine_process_is_running() == 0, wineserver_is_running() == 0 else {
+            throw SteamRuntimeFiles.Failure.activeSession
+        }
+        busy = true; defer { busy = false }
+        let fm = FileManager.default, drive = prefix.appendingPathComponent("drive_c")
+        guard fm.fileExists(atPath: drive.path) else { throw SteamRuntimeFiles.Failure.prefixMissing }
+        let stage = fm.temporaryDirectory.appendingPathComponent("madeira-webhelper-" + UUID().uuidString)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: stage) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil; configuration.urlCredentialStorage = nil
+        configuration.timeoutIntervalForRequest = 60; configuration.timeoutIntervalForResource = 3600
+        let session = URLSession(configuration: configuration, delegate: SteamRuntimeRedirects(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let packages = SteamWebHelper.packages(for: build)
+        var files: [String] = []
+        for (index, package) in packages.enumerated() {
+            try Task.checkCancellation()
+            await progress("Downloading Steam's web component (\(index + 1) of \(packages.count))…")
+            let url = URL(string: SteamRuntimeFiles.origin + package.file)!
+            let (temporary, response) = try await session.download(from: url)
+            defer { try? fm.removeItem(at: temporary) }
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  http.url?.host == url.host, http.url?.scheme == "https",
+                  (try temporary.resourceValues(forKeys: [.fileSizeKey])).fileSize == package.bytes,
+                  SteamRuntimeFiles.sha256(ofFile: temporary) == package.sha256 else {
+                SteamLog.event("[dock-web-helper] package \(index + 1) refused (HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0))")
+                throw SteamRuntimeFiles.Failure.invalidPackage
+            }
+            await progress("Unpacking Steam's web component…")
+            files += try SteamWebHelper.extract(temporary, into: stage)
+        }
+        guard wine_process_is_running() == 0, wineserver_is_running() == 0 else { throw SteamRuntimeFiles.Failure.activeSession }
+        try SteamWebHelper.publish(stage: stage, build: build, drive: drive)
+        SteamLog.event("[dock-web-helper] build \(build) in place: \(files.count) files, SDL3.dll \(files.contains { $0.lowercased() == "sdl3.dll" } ? "yes" : "no")")
     }
 
     private static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }

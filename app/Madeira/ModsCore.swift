@@ -868,6 +868,9 @@ struct ModGame {
 }
 
 final class ModStore {
+    /// (mods-plan-first) Where each original goes is on disk before any of them moves, so a Madeira closed in the middle
+    /// still knows them. Off: env.MADEIRA_MODS_PLAN_FIRST = 0 (written down after the last file, as before).
+    static var planFirst = true
     let folder: URL
     let game: ModGame
     private(set) var manifest: ModManifest
@@ -889,6 +892,31 @@ final class ModStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(manifest).write(to: manifestURL, options: .atomic)
+    }
+
+    /// Mods that show as off but have files in the game: turning them on or off was cut short.
+    var interrupted: [ModRecord] {
+        Self.planFirst ? manifest.mods.filter { mod in !mod.enabled && manifest.files.values.contains { $0.owners.contains(mod.id) } } : []
+    }
+
+    /// The original this file replaced never left the game's folder, or is back in it.
+    private func originalInPlace(_ state: ModDeployedFile) -> Bool {
+        guard Self.planFirst, let backup = state.backup else { return false }
+        return !FileManager.default.fileExists(atPath: backups.appendingPathComponent(backup).path)
+            && FileManager.default.fileExists(atPath: game.gameFolder.appendingPathComponent(state.path).path)
+    }
+
+    /// Names a backup for every original the mod will replace and saves that, before anything moves.
+    private func plan(_ list: [(String, String)], for id: String) throws {
+        let fm = FileManager.default
+        for (relative, inside) in list where manifest.files[relative.lowercased()] == nil {
+            let actual = ModPath.existing(relative, under: game.gameFolder)
+            let current = game.gameFolder.appendingPathComponent(actual)
+            let backup = fm.fileExists(atPath: current.path) ? UUID().uuidString + "-" + current.lastPathComponent : nil
+            manifest.files[relative.lowercased()] = ModDeployedFile(path: actual, backup: backup, owners: [id], sources: [id: inside])
+        }
+        try fm.createDirectory(at: backups, withIntermediateDirectories: true)
+        try save()
     }
 
     var mods: [ModRecord] { manifest.mods.sorted { $0.order < $1.order } }
@@ -970,14 +998,19 @@ final class ModStore {
         let list = try files(of: mod)
         guard !list.isEmpty else { throw ModError.noFiles }
         for (relative, _) in list { try guardFile(relative) }
+        for other in interrupted where other.id != id { try disable(other.id) }
         let fm = FileManager.default
         let orders = Dictionary(manifest.mods.map { ($0.id, $0.order) }, uniquingKeysWith: { a, _ in a })
         do {
+            if Self.planFirst { try plan(list.map { ($0.0, $0.1) }, for: id) }
             for (n, (relative, inside)) in list.enumerated() {
                 let key = relative.lowercased()
                 var state: ModDeployedFile
                 if let known = manifest.files[key] {
                     state = known
+                    if let backup = known.backup, originalInPlace(known), !manifest.mods.contains(where: { $0.enabled && known.owners.contains($0.id) }) {
+                        try fm.moveItem(at: game.gameFolder.appendingPathComponent(known.path), to: backups.appendingPathComponent(backup))
+                    }
                 } else {
                     let actual = ModPath.existing(relative, under: game.gameFolder)
                     state = ModDeployedFile(path: actual, backup: nil, owners: [], sources: [:])
@@ -1028,6 +1061,7 @@ final class ModStore {
             state.sources[id] = nil
             let target = game.gameFolder.appendingPathComponent(state.path)
             if state.owners.isEmpty {
+                if originalInPlace(state) { manifest.files[key] = nil; continue }
                 if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
                 if let backup = state.backup {
                     try fm.moveItem(at: backups.appendingPathComponent(backup), to: target)

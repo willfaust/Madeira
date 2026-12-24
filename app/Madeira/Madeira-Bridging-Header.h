@@ -20,6 +20,7 @@
 #import "MadeiraXodus.h"
 // madeira-bcd: the bundled prefix template, read by the Dock's Reset (DockReset.swift).
 #include "PrefixExtractor.h"
+#include "MadeiraTsoProbe.h"
 #include "CabinetReader.h"
 
 // Wine file-based logging (server_ios.c)

@@ -29,6 +29,21 @@ struct MadeiraApp: App {
         TestDefaults.apply()
         // (job N, part B) one [fixes] line: this build's fix switches, how many on and which off.
         TestDefaults.logFixes()
+        // (tso-probe) log only, off: env.MADEIRA_TSO_PROBE = 1 asks iOS once per install whether an app may turn on
+        // Apple's x86 memory ordering (MadeiraTsoProbe.c). Before Wine starts: it catches SIGSYS for the one call.
+        if MadeiraConfig.flag("MADEIRA_TSO_PROBE", fallback: false) {
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.path ?? ""
+            Thread.detachNewThread {
+                var buf = [CChar](repeating: 0, count: 8192)
+                let fails = madeira_tso_probe(docs, &buf, buf.count)
+                let text = String(cString: buf)
+                DispatchQueue.main.async {
+                    for line in text.split(separator: "\n") {
+                        LogStore.shared.log(String(line), level: fails == 0 ? .success : .error)
+                    }
+                }
+            }
+        }
         // [big-map] log only: mappings of 64 MB or more at app start (env.MADEIRA_BIG_MAP = 0 = off); compare with the pool request.
         StikJITHelper.logBigMappings("app start")
         // (dock-eac-offline-2) the Dock "Steam starts" default for Easy Anti-Cheat games; off: env.MADEIRA_DOCK_START_EAC_OFFLINE = 0.

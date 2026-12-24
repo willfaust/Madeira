@@ -172,6 +172,22 @@ final class MadeiraDockModel: ObservableObject {
         }
     }
 
+    /// (dock-web-helper) Downloads the web helper that belongs to the installed client. nil when it is in place, else why not.
+    func prepareWebHelper(build: Int) async -> String? {
+        guard !preparing else { return "Steam's components are being prepared. Try again when that is done." }
+        preparing = true; progress = "Starting…"
+        defer { preparing = false }
+        do {
+            try await SteamRuntimeInstaller.shared.prepareWebHelper(prefix: MadeiraDock.prefix, build: build) { text in
+                await MainActor.run { self.progress = text }
+            }
+            return nil
+        } catch {
+            SteamLog.event("[dock-web-helper] failed: \(error.localizedDescription)")
+            return error.localizedDescription
+        }
+    }
+
     /// (dock-client-reseed) Opt-in: replaces a client Dock does not support with the pinned build.
     func reseedClient(switching: Bool = false) {
         guard !preparing else { return }
@@ -337,6 +353,68 @@ private struct SteamClientNeedView: View {
                 }
             }
             .navigationTitle("Newer Steam client needed").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { done(false) }.disabled(dock.preparing) }
+            }
+        }
+        .interactiveDismissDisabled(dock.preparing)
+    }
+}
+
+/// (dock-web-helper) A game Play held because it needs Steam's web component, which is not in the drive yet.
+struct SteamWebHelperNeed: Identifiable {
+    let entry: LibraryEntry
+    let build: Int
+    var id: UUID { entry.id }
+}
+
+/// (dock-web-helper) Offers the download before the game starts: files can only be put in place while no session runs.
+struct SteamWebHelperNeedSheet: ViewModifier {
+    @Binding var need: SteamWebHelperNeed?
+    let play: (LibraryEntry) -> Void
+
+    func body(content: Content) -> some View {
+        content.sheet(item: $need) { item in
+            SteamWebHelperNeedView(title: item.entry.title, build: item.build) { start in
+                need = nil
+                if start { Task { @MainActor in play(item.entry) } }
+            }
+        }
+    }
+}
+
+private struct SteamWebHelperNeedView: View {
+    let title: String
+    let build: Int
+    let done: (Bool) -> Void
+    @ObservedObject private var dock = MadeiraDockModel.shared
+    @State private var failure: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("\(title) needs Steam's web component, which Madeira Dock doesn't have yet. Without it, the game closes while it starts.")
+                    Text("It comes from Valve's own server and takes about 400 MB on this device. Your games, saves and sign-in don't change.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section {
+                    if dock.preparing {
+                        HStack(spacing: 12) { ProgressView(); Text(dock.progress).foregroundStyle(.secondary) }
+                    } else {
+                        Button("Download and play (about \(SteamWebHelper.megabytes(build)) MB)") {
+                            failure = nil
+                            Task { @MainActor in
+                                if let why = await dock.prepareWebHelper(build: build) { failure = why } else { done(true) }
+                            }
+                        }
+                        Button("Play without it") { done(true) }
+                    }
+                } footer: {
+                    if let failure { Text(failure).foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle("Steam's web component needed").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { done(false) }.disabled(dock.preparing) }
             }

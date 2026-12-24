@@ -49,6 +49,8 @@ private struct XboxAccountPayload: Decodable {
 private struct XboxLibraryPayload: Codable {
     let subscription: String?
     let items: [XboxOwnedGame]
+    /// xbox-xsts-reason: optional Xbox tokens Xbox refused ("[xbox-auth] ..." codes, no tokens).
+    let notices: [String]?
 }
 
 private struct XboxManifestPayload: Decodable {
@@ -56,6 +58,53 @@ private struct XboxManifestPayload: Decodable {
     let launchExe: String
     let installBytes: UInt64
 }
+
+// BEGIN xbox-program-pick
+/// The installer names a game's program from MicrosoftGame.config, and when it can't read that it takes the
+/// first .exe it finds, which can be a helper (Hollow Knight: Silksong started UnityCrashHandler64.exe).
+/// A helper is swapped for the game's own program; any other pick is left alone.
+/// Off with `env.MADEIRA_XBOX_PROGRAM_PICK = 0`.
+enum XboxProgramPick {
+    static func isHelper(_ path: String) -> Bool {
+        let name = (path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path).lowercased()
+        return ["unitycrashhandler", "crashpad_handler", "crashreport", "unins", "vc_redist", "vcredist", "dxsetup"]
+            .contains(where: name.hasPrefix)
+    }
+
+    static func program(in folder: URL, picked: String) -> String {
+        guard SteamSignIn.flag("MADEIRA_XBOX_PROGRAM_PICK", default: true), isHelper(picked) else { return picked }
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
+        // A program the package keeps encrypted is on disk as "<name>.xodusenc".
+        let exes = names.map { $0.hasSuffix(".xodusenc") ? String($0.dropLast(9)) : $0 }
+            .filter { $0.lowercased().hasSuffix(".exe") && !isHelper($0) }
+        // 1. The game's own config, whatever its spelling (MicrosoftGame.Config) or text encoding.
+        if let config = names.first(where: { $0.lowercased() == "microsoftgame.config" }),
+           let data = try? Data(contentsOf: folder.appendingPathComponent(config)),
+           let text = String(data: data, encoding: data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) ? .utf16 : .utf8) {
+            for name in executables(text) where !isHelper(name) {
+                let plain = folder.appendingPathComponent(name).path
+                if FileManager.default.fileExists(atPath: plain) || FileManager.default.fileExists(atPath: plain + ".xodusenc") {
+                    return name
+                }
+            }
+        }
+        // 2. A Unity game's program sits next to a folder with its name and "_Data".
+        let folders = Set(names.map { $0.lowercased() })
+        if let unity = exes.first(where: { folders.contains($0.lowercased().dropLast(4) + "_data") }) { return unity }
+        // 3. The only program left.
+        return exes.count == 1 ? exes[0] : picked
+    }
+
+    /// The Name of every <Executable> in a MicrosoftGame.config, in order, with "/" separators.
+    static func executables(_ xml: String) -> [String] {
+        guard let tag = try? NSRegularExpression(pattern: #"<Executable\s[^>]*?\bName\s*=\s*(?:"([^"]+)"|'([^']+)')"#) else { return [] }
+        return tag.matches(in: xml, range: NSRange(xml.startIndex..., in: xml)).compactMap { match in
+            (Range(match.range(at: 1), in: xml) ?? Range(match.range(at: 2), in: xml))
+                .map { xml[$0].replacingOccurrences(of: "\\", with: "/") }
+        }
+    }
+}
+// END xbox-program-pick
 
 @MainActor final class XboxLibrary: ObservableObject {
     static let shared = XboxLibrary()
@@ -113,6 +162,7 @@ private struct XboxManifestPayload: Decodable {
         guard Self.enabled, !started else { return }
         started = true
         relockLeftovers()
+        repairPrograms()
         loadCache()
         ensureInitialized()
         syncAuthState()
@@ -241,6 +291,9 @@ private struct XboxManifestPayload: Decodable {
 
             if let data = json.data(using: .utf8) {
                 let payload = try JSONDecoder().decode(XboxLibraryPayload.self, from: data)
+                for notice in payload.notices ?? [] {
+                    LogStore.shared.log("[xbox-library] \(notice)", level: .error)
+                }
                 subscriptionName = payload.subscription
                 owned = payload.items
                 libraryUpdated = Date()
@@ -251,7 +304,9 @@ private struct XboxManifestPayload: Decodable {
             if interactive {
                 self.error = error.localizedDescription
             }
-            fputs("[xbox-library] \(error.localizedDescription)\n", stderr)
+            // xbox-xsts-reason: through LogStore, so the code reaches the logs players send
+            // (stderr reaches madeira-log.txt only while a game runs).
+            LogStore.shared.log("[xbox-library] \(error.localizedDescription)", level: .error)
         }
     }
 
@@ -518,7 +573,7 @@ private struct XboxManifestPayload: Decodable {
                     productId: nextId,
                     title: manifest.title.isEmpty ? game.title : manifest.title,
                     folder: folderRel,
-                    launchExe: manifest.launchExe,
+                    launchExe: XboxProgramPick.program(in: destURL, picked: manifest.launchExe),
                     installBytes: Int64(manifest.installBytes)
                 )
                 self.installed[nextId] = record
@@ -557,7 +612,7 @@ private struct XboxManifestPayload: Decodable {
 
     private func saveCache() {
         try? FileManager.default.createDirectory(at: Self.support, withIntermediateDirectories: true)
-        let payload = XboxLibraryPayload(subscription: subscriptionName, items: owned)
+        let payload = XboxLibraryPayload(subscription: subscriptionName, items: owned, notices: nil)
         if let data = try? JSONEncoder().encode(payload) {
             try? data.write(to: Self.cacheURL, options: .atomic)
         }
@@ -567,6 +622,23 @@ private struct XboxManifestPayload: Decodable {
         guard let data = try? Data(contentsOf: Self.installedURL),
               let records = try? JSONDecoder().decode([String: XboxInstalledGame].self, from: data) else { return }
         installed = records
+    }
+
+    /// (xbox-program-pick) Games already installed with a helper as their program get the right one.
+    private func repairPrograms() {
+        for (pid, record) in installed {
+            let folder = Self.drive.appendingPathComponent(record.folder, isDirectory: true)
+            let exe = XboxProgramPick.program(in: folder, picked: record.launchExe)
+            guard exe != record.launchExe else { continue }
+            var fixed = record
+            fixed.launchExe = exe
+            installed[pid] = fixed
+            // A program the player chose by hand stays.
+            if LibraryModel.shared.entries.contains(where: { $0.xboxProductID == pid && $0.relativePath == record.programPath }) {
+                LibraryModel.shared.save(LibraryModel.shared.xboxEntry(fixed))
+            }
+            saveInstalled()
+        }
     }
 
     private func saveInstalled() {

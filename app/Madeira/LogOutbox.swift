@@ -20,10 +20,16 @@ final class LogOutbox: NSObject, ObservableObject, URLSessionDataDelegate {
     /// may be about to start the same log again. So the check, the start of an upload and every delete take
     /// fileLock, and a log is marked free only after its files are gone. Off: env.MADEIRA_LOG_OUTBOX_GUARD = 0.
     private static var guardFiles: Bool { MadeiraConfig.flag("MADEIRA_LOG_OUTBOX_GUARD", fallback: true) }
+    /// (outbox-switch-off) "Send crash reports" off means nothing kept is sent: logs saved without a tap are deleted
+    /// here, waiting or on their way. What the player sent with a tap stays. Off: env.MADEIRA_LOG_OUTBOX_SWITCH_OFF = 0.
+    private static var obeysSwitch: Bool { MadeiraConfig.flag("MADEIRA_LOG_OUTBOX_SWITCH_OFF", fallback: true) }
+    static let automaticKinds: Set<String> = ["crash-report", "auto-logs", "run-logs", "run-logs-killed", "app-log"]
     /// (log-every-run) Every game run's log goes up, also runs that ended normally or were quit, and the
     /// whole app log of each Madeira session, at the next start. Off: env.MADEIRA_LOG_EVERY_RUN = 0
     /// (then only runs that crashed send, as in 215). Still needs Settings > Logs > Send crash reports on.
-    static var everyRun: Bool { autoSend && MadeiraConfig.flag("MADEIRA_LOG_EVERY_RUN", fallback: true) }
+    static var everyRun: Bool { autoSend && everyRunLine }
+    /// (send-logs-text) The line alone, for the texts that say what is sent.
+    static var everyRunLine: Bool { MadeiraConfig.flag("MADEIRA_LOG_EVERY_RUN", fallback: true) }
 
     struct Item: Codable {
         var id: String
@@ -131,6 +137,7 @@ final class LogOutbox: NSObject, ObservableObject, URLSessionDataDelegate {
     func kick() {
         guard Self.enabled else { return }
         DispatchQueue.global(qos: .utility).async { [self] in
+            if Self.obeysSwitch, !CrashReports.on { dropAutomatic() }
             trimDisk()
             let items = all().sorted { $0.created < $1.created }
             DispatchQueue.main.async { self.waiting = items.count }
@@ -140,6 +147,19 @@ final class LogOutbox: NSObject, ObservableObject, URLSessionDataDelegate {
                 if Self.guardFiles { sendIfThere(item.id) } else { send(item) }
             }
         }
+    }
+
+    private func dropAutomatic() {
+        let items = all().filter { Self.automaticKinds.contains($0.kind) }
+        for item in items { removeFiles(item) }
+        guard !items.isEmpty else { return }
+        let ids = Set(items.map(\.id))
+        // A running upload of one of them stops; its end finds no log and keeps nothing.
+        fileLock.lock(); let sessions = [session, fgSession]; fileLock.unlock()
+        for s in sessions {
+            s.getAllTasks { tasks in for t in tasks where ids.contains(t.taskDescription ?? "") { t.cancel() } }
+        }
+        LogStore.shared.log("[log-outbox] Send crash reports is off: \(items.count) saved log(s) deleted, not sent")
     }
 
     /// Reads the log again from disk (the caller's list may be old) and starts it while no delete can run.

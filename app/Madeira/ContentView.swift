@@ -523,7 +523,7 @@ final class MetalBackedView: UIView {
     private var dragPremoveToken = 0
     private static var dragPremoveLogged = 0
     private static func dragPremove() -> Double {
-        let raw = MadeiraConfig.gameValue("env.MADEIRA_DRAG_PREMOVE_MS") ?? MadeiraConfig.get("env.MADEIRA_DRAG_PREMOVE_MS")
+        let raw = MadeiraConfig.early("MADEIRA_DRAG_PREMOVE_MS", old: MadeiraConfig.gameValue("env.MADEIRA_DRAG_PREMOVE_MS") ?? MadeiraConfig.get("env.MADEIRA_DRAG_PREMOVE_MS"))   // (early-config-lines) the fix for Balatro is on in the environment only
         let ms = raw.flatMap(Double.init) ?? 0
         return max(0, min(ms, 300)) / 1000
     }
@@ -1754,7 +1754,8 @@ struct ContentView: View {
                 }
                 Button("Use Wine iOS for this game") {
                     var changed = entry
-                    changed.engine = "ios"
+                    // (engine-choice) back to Automatic where that is Wine iOS, else the player's own pick
+                    changed.pickEngine(changed.defaultEngine == "ios" ? "auto" : "ios")
                     library.save(changed)
                     Task { @MainActor in launchLibraryEntry(changed) }
                 }
@@ -1785,6 +1786,7 @@ struct ContentView: View {
                 }
             } message: { Text(library.steamNeeded?.message ?? "") }
             .modifier(SteamClientNeedSheet(need: $steamClientNeed) { launchLibraryEntry($0, again: true) })
+            .modifier(SteamWebHelperNeedSheet(need: $steamWebHelperNeed) { launchLibraryEntry($0, again: true) })
             // CS_DEBUGGED without a debugger (JIT enabled outside Madeira): offer Madeira's own request.
             .alert("Enable JIT", isPresented: Binding(get: { library.jitNotice != nil },
                                                       set: { if !$0 { library.jitNotice = nil } })) {
@@ -3098,6 +3100,9 @@ struct ContentView: View {
     @State private var clientNeedChecked: Set<Int> = []
     @State private var clientNeedRunning = false
     @State private var steamClientNeed: SteamClientNeed?
+    /// (dock-web-helper) Games already asked about Steam's web component in this app run, and the game held for it.
+    @State private var webHelperAsked: Set<Int> = []
+    @State private var steamWebHelperNeed: SteamWebHelperNeed?
 
     /// Play in the library (Library.swift): checks that a session can start,
     /// applies the entry's launch profile and runs the same full sequence as the
@@ -3141,6 +3146,7 @@ struct ContentView: View {
         // set to Wine iOS, and the player is told why before it starts (ObeliskLinuxSession.windowsEngineReason).
         if entry.runsOnWineLinux, let why = ObeliskLinuxSession.windowsEngineReason(for: entry) {
             entry.engine = "ios"
+            entry.engineBy = "madeira"   // (engine-choice) not the player's pick
             library.save(entry)
             LogStore.shared.log("[linux-auto-windows] \(entry.title): set to Wine iOS: \(why.log); off: env.MADEIRA_LINUX_AUTO_WINDOWS = 0")
             engineSwitched = EngineSwitch(entry: entry, message: why.player)
@@ -3151,8 +3157,12 @@ struct ContentView: View {
             guard ObeliskLinuxSession.bundled else {
                 library.error = "This build of Madeira has no Wine Linux engine. Set the game back to Wine iOS."; return
             }
+            // (engine-choice) a stored Wine Linux choice for a game that engine cannot start: say why.
+            if LibraryEntry.engineChoiceOn, let why = entry.wineLinuxBlocked {
+                library.error = why + " " + L("Set Engine back to Automatic in this game's page, Advanced › Launch."); return
+            }
             // (linux-default) first start without the runtime: offer the download instead of an error.
-            if entry.defaultsToWineLinux, !ObeliskLinuxSession.complete(ObeliskLinuxSession.runtimeState) {
+            if entry.defaultsToWineLinux || LibraryEntry.engineChoiceOn, !ObeliskLinuxSession.complete(ObeliskLinuxSession.runtimeState) {
                 linuxRuntimeNeeded = entry; return
             }
             guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { startWineLinuxEntry(entry) }) else { return }
@@ -3243,6 +3253,19 @@ struct ContentView: View {
                 }
                 return
             }
+            // (dock-web-helper) A game that needs ISteamHTMLSurface (Company of Heroes 2) and no web helper in the drive: offer
+            // the download before anything starts, once per game per app run. Off: env.MADEIRA_DOCK_WEB_HELPER = 0.
+            if !webHelperAsked.contains(appID), LibraryModel.sessionsThisRun == 0,
+               wine_process_is_running() == 0, wineserver_is_running() == 0, entry.wantsSteamWebHelper {
+                webHelperAsked.insert(appID)
+                let drive = MadeiraDock.drive, build = (SteamRuntimeFiles.installedBuild(drive: drive) ?? SteamRuntimeFiles.january).id
+                if SteamWebHelper.installed(drive: drive) != build, !SteamWebHelper.bigPictureHas(drive: drive) {
+                    LogStore.shared.log("[dock-web-helper] app=\(appID) needs Steam's web helper for build \(build), not in the drive: download offered")
+                    library.preparing = nil
+                    steamWebHelperNeed = SteamWebHelperNeed(entry: entry, build: build)
+                    return
+                }
+            }
             // madeira-bcd: the game's own options (AVX, NVIDIA, Wine's C++ runtime, its
             // config file) -- this path never reached BCDLaunch, so a Steam game ran without them.
             BCDLaunch.applyLibrary(entry)
@@ -3277,10 +3300,12 @@ struct ContentView: View {
     /// guest, its own Linux prefix is used, and it starts with its anti-cheat
     /// (LibraryEntry.wineLinuxEpicProgram). Only Epic games for now.
     private func startWineLinuxEntry(_ entry: LibraryEntry) {
-        if entry.isAddedByHand { startWineLinuxCustomEntry(entry); return }
+        // (engine-choice) GOG and itch.io games start like a game added by hand: no store sign-in is needed.
+        if entry.isAddedByHand || entry.gogProductID != nil || entry.itchGameID != nil { startWineLinuxCustomEntry(entry); return }
         if entry.eaOfferID != nil { startWineLinuxEAEntry(entry); return }
+        if ObeliskLinuxSteam.handles(entry.steamAppID) { startWineLinuxSteamEntry(entry); return }   // (linux-steam-start)
         guard let app = entry.epicAppName, let record = EpicLibrary.shared.installed[app] else {
-            library.error = "Wine Linux starts Epic games only for now."; return
+            library.error = "Wine Linux can't start this game yet. Set Engine back to Automatic."; return
         }
         guard !record.requiresOwnershipToken else {
             library.error = "This Epic game needs an ownership token, which Wine Linux does not pass yet."; return
@@ -3791,7 +3816,8 @@ struct ContentView: View {
             // limit whether it is used or not. Off by default. A pool line, pool-low and Dock's compact pool keep
             // their own size; a start without a library entry is not measured.
             do {
-                let fitOn = MadeiraConfig.flag("MADEIRA_POOL_FIT", fallback: false)
+                let fitOn = MadeiraConfig.early("MADEIRA_POOL_FIT", old: MadeiraConfig.flag("MADEIRA_POOL_FIT", fallback: false) ? "1" : "0")
+                    .map { !["0", "off", "no", "false"].contains($0.lowercased()) } ?? false   // (early-config-lines) the game's own line too
                 let poolLow = (MadeiraConfig.gameValue("pool-low") ?? MadeiraConfig.get("pool-low") ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines) == "1"
                 let fitKey = profile.flatMap { $0.desktop == true ? nil
@@ -4611,7 +4637,13 @@ struct ContentView: View {
             MadeiraDock.configure(game, launchOption: launchOption, arguments: unityArguments.text)
             // "Steam starts" (DockStartProgram): the chosen program takes the place of the
             // one Steam's launch entry names, or the kept launcher goes back. No session runs.
-            let program = DockStartProgram.chosen(game.id)
+            let picked = DockStartProgram.chosen(game.id)
+            let program = DockStartProgram.usable(picked, launcher: steamEntry?.program ?? "",
+                                                  keepLauncher: MadeiraConfig.flag("MADEIRA_DOCK_KEEP_LAUNCHER"))
+            if let picked, program == nil {
+                logStore.log("[dock-start-program] app=\(game.id) program=\(picked) not used: the game needs its own launcher "
+                             + "(off: env.MADEIRA_DOCK_KEEP_LAUNCHER = 0)")
+            }
             if let launcher = steamEntry?.program {
                 let outcome = DockStartProgram.apply(launcher: launcher, program: program, folder: installFolder,
                                                    dllLinks: MadeiraConfig.flag("MADEIRA_DOCK_START_DLL_LINKS"),
@@ -4779,6 +4811,50 @@ struct ContentView: View {
                 else { library.begin(.dockSession(title: game.name, width: width, height: height), remember: false, dock: game) }
             }
             runWineFullSequence(profile: profile)
+        }
+    }
+
+    /// (linux-steam-start) A Steam game under Wine Linux, only for ObeliskLinuxSteam.games. The program is Steam's own
+    /// default launch entry (the one that starts Easy Anti-Cheat), as on Wine iOS. As for Madeira Dock, the app's own
+    /// Steam connection closes first and the player's sign-in goes to Valve's client for this start only.
+    private func startWineLinuxSteamEntry(_ entry: LibraryEntry) {
+        guard let appID = entry.steamAppID, let added = ObeliskLinuxSteam.games[appID] else { return }
+        guard let installed = MadeiraDock.games(drive: MadeiraDock.drive).first(where: { $0.id == appID }), installed.installed else {
+            library.error = "Steam no longer lists this game as installed. Refresh the library and try again."; return
+        }
+        guard SteamSignIn.isSignedIn else { library.error = "Sign in to Steam in Madeira before starting this game."; return }
+        let folder = MadeiraDock.drive.appendingPathComponent(installed.library + "/common/" + installed.installDir, isDirectory: true)
+        Task { @MainActor in
+            guard let options = await SteamOwnedLibrary.shared.launchOptions(appID: appID),
+                  let choice = SteamDirectStart.choose(options, installFolder: folder) else {
+                library.error = "Steam's launch settings for \(entry.title) could not be read. Check the connection and try again."; return
+            }
+            let size = entry.resolution.split(separator: "x").compactMap { Int($0) }
+            var arguments = Self.splitLinuxArguments(choice.arguments + " " + LaunchArgumentText.plain(entry.arguments))
+            for argument in added where !arguments.contains(argument) { arguments.append(argument) }
+            var game = ObeliskLinuxGame(
+                key: "steam-\(appID)", title: entry.title, folder: folder, program: choice.program, arguments: arguments,
+                width: size.count == 2 ? size[0] : 1280, height: size.count == 2 ? size[1] : 720, arenaMB: 768)
+            game.steam = ObeliskLinuxSteam(appID: appID, workingFolder: choice.folder, envelope: Data())
+            if let problem = ObeliskLinuxSession.missing(for: game) { library.error = problem; return }
+            await SteamOwnedLibrary.shared.prepareDock()
+            do {
+                guard let signIn = SteamSignIn.credentialsForDock() else {
+                    throw DockError.message("Sign in to Steam in Madeira before starting this game.")
+                }
+                game.steam?.envelope = try MadeiraDock.envelope(account: signIn.accountName, token: signIn.refreshToken,
+                                                               steamID: MadeiraDock.subject(signIn.refreshToken), appID: appID)
+            } catch {
+                SteamOwnedLibrary.shared.dockEnded()
+                library.error = error.localizedDescription; return
+            }
+            logStore.log("[linux-steam] play app=\(appID) entry=\(choice.launchIndex.map { String($0) } ?? "-") program=\(choice.program) added=\(added.joined(separator: " ")); off: env.MADEIRA_LINUX_STEAM = 0")
+            ObeliskLinuxSession.shared.startGame(game, entry: entry)
+            game.steam = nil
+            if !ObeliskLinuxSession.shared.running {
+                SteamOwnedLibrary.shared.dockEnded()
+                library.error = ObeliskLinuxSession.shared.status
+            }
         }
     }
 
@@ -5268,6 +5344,9 @@ struct TouchControl: Codable, Identifiable, Equatable {
     /// (touch-rapid) Rapid fire: while held, a key or mouse button is pressed and released this
     /// many times a second (TouchRapidFire). nil = off; old layouts decode.
     var rapid: Double?
+    /// (touch-long-press) Seconds the finger must stay down before the button is held; a shorter
+    /// touch sends one tap when it lifts (TouchLongPress). nil = off; old layouts decode.
+    var longPress: Double?
 }
 
 // MARK: - Rapid fire (pure; also compiled by tests/host/check-touch-rapid.py)
@@ -5313,6 +5392,10 @@ enum ButtonStyleOptions {
 final class TouchControlsModel: ObservableObject {
     static let shared = TouchControlsModel()
     static let baseDiameter: CGFloat = 64
+    /// (shared-layout-keep) A library game's own layout is on screen (LibraryModel.begin to finish). It was written
+    /// over the shared layout file, which finish() alone put right: a Madeira closed with a game running kept that
+    /// game's buttons as everyone's. The file now stays the player's, and the game keeps its own in its entry.
+    static var holdsGameLayout = false
 
     @Published var controls: [TouchControl] = [] { didSet { save() } }
     @Published var visible = true               { didSet { save() } }
@@ -5324,6 +5407,7 @@ final class TouchControlsModel: ObservableObject {
             if !oldValue && editing { editBaseline = controls; editZoneBaseline = GestureZonesModel.shared.zones }
             if oldValue && !editing {
                 ControlPresetsModel.shared.editingEnded(baseline: editBaseline, zoneBaseline: editZoneBaseline)
+                if Self.holdsGameLayout { DispatchQueue.main.async { LibraryModel.shared.saveCurrentProfile() } }   // (shared-layout-keep) the edit is the game's at once
                 if offlineEdit { OfflineLayoutEdit.finish() }   // (layout-manager)
             }
         }
@@ -5378,7 +5462,7 @@ final class TouchControlsModel: ObservableObject {
     }
 
     private func save() {
-        guard !loading else { return }
+        guard !loading, !Self.holdsGameLayout else { return }
         guard let d = try? JSONEncoder().encode(Saved(controls: controls, visible: visible, layout: layoutID, haptics: hapticsEnabled))
         else { return }
         try? d.write(to: Self.url, options: .atomic)
@@ -5945,6 +6029,65 @@ struct TouchControlButton: View {
         guard wasDown else { return }
         if immediate { sendAll(down: false) } else { releaseAfterMinimumHold() }
     }
+    /// (touch-long-press) env.MADEIRA_TOUCH_LONG_PRESS = 0: the delay is not offered and saved ones act as plain buttons.
+    static var longPressEnabled: Bool { MadeiraConfig.flag("MADEIRA_TOUCH_LONG_PRESS", fallback: true) }
+    /// Buttons that can take a delay: keys, mouse buttons, scroll and controller buttons. Not sticks,
+    /// D-pad rollers or the keyboard button.
+    static func canLongPress(_ action: ControlAction) -> Bool {
+        guard longPressEnabled else { return false }
+        switch action {
+        case .key, .mouseLeft, .mouseRight, .mouseMiddle, .scrollUp, .scrollDown: return true
+        case .pad(let name): return TouchPadAction.latchable(name)
+        default: return false
+        }
+    }
+    private var longDelay: Double? { Self.canLongPress(control.action) ? TouchLongPress.delay(control.longPress) : nil }
+    @State private var long = TouchLongPress()
+    /// (touch-long-press) A key or mouse button with a delay. A latched one is let go by the next
+    /// touch at once; otherwise nothing is sent until the delay has passed (hold) or the lift (tap).
+    private func longPress(_ down: Bool, delay: Double) {
+        if down {
+            if latched {
+                latched = false
+                if rapidRunning { stopRapid(immediate: false) } else { sendAll(down: false) }
+                LogStore.shared.log("[ctl-latch] off action=\(control.action.label)")
+                return
+            }
+            let token = long.down()
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                if long.due(token) { startLongHold() }
+            }
+            return
+        }
+        switch long.up() {
+        case .none: break
+        case .tap:
+            pressNow()
+            releaseAfterMinimumHold(max(TouchLongPress.tapHold, Self.minimumHold))
+            LogStore.shared.log("[ctl-long] tap action=\(control.action.label)")
+        case .release:
+            if latched { break }                 // Latch keeps it down until the next touch
+            if rapidRunning { stopRapid(immediate: false) } else { releaseAfterMinimumHold() }
+        }
+    }
+    private func startLongHold() {
+        if m.hapticsEnabled { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+        if canLatch, control.latch == true { latched = true }
+        if let r = rapidRate { startRapid(r) } else { pressNow() }
+        LogStore.shared.log("[ctl-long] hold action=\(control.action.label)\(latched ? " latch" : "")")
+    }
+    private func pressNow() {
+        releaseHeldNow()                         // a release still held back from the last tap goes first
+        downAt = CACurrentMediaTime()
+        sendAll(down: true)
+    }
+    /// (touch-long-press) Forgets a touch being timed and lets go of a plain long hold. Called before
+    /// releaseLatch and stopRapid, which let go of a latched or repeating one.
+    private func cancelLong(_ action: ControlAction? = nil) {
+        guard long.cancel(), !latched, !rapidRunning else { return }
+        send(action ?? control.action, down: false)
+        if let e = extraAction { send(e, down: false) }
+    }
     /// (button-drag) Where the finger was at the last drag step, and the fraction of a mouse count not sent yet.
     @State private var dragLast: CGSize?
     @State private var dragCarryX = 0.0
@@ -6114,7 +6257,8 @@ struct TouchControlButton: View {
         .overlay {
             if let action = control.action.padName, !m.editing {
                 TouchPadSurface(control: control.id, action: action,
-                                latch: Self.padLatchEnabled && control.latch == true) { vector, down in
+                                latch: Self.padLatchEnabled && control.latch == true,
+                                longDelay: longDelay) { vector, down in
                     padVector = vector; isDown = down
                 }
             }
@@ -6122,6 +6266,7 @@ struct TouchControlButton: View {
         .onDisappear {
             if control.action.isPad { padVector = .zero; isDown = false }
             GyroTouchGate.shared.set(control.id, false)
+            cancelLong()                 // (touch-long-press) nor one being timed or held
             releaseLatch()
             stopRapid(immediate: true)   // (touch-rapid) nor a repeating one
             releaseHeldNow()             // never leave a key down behind a removed control
@@ -6129,19 +6274,21 @@ struct TouchControlButton: View {
         }
         // The app leaving the foreground or the screen changing must not leave a latched key down.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            releaseLatch(); stopRapid(immediate: true)
+            cancelLong(); releaseLatch(); stopRapid(immediate: true)
         }
-        .onChange(of: screen) { _, _ in releaseLatch(); stopRapid(immediate: true) }
-        .onChange(of: m.editing) { _, _ in releaseLatch(); stopRapid(immediate: true); if control.action.isPad { padVector = .zero; isDown = false } }
+        .onChange(of: screen) { _, _ in cancelLong(); releaseLatch(); stopRapid(immediate: true) }
+        .onChange(of: m.editing) { _, _ in cancelLong(); releaseLatch(); stopRapid(immediate: true); if control.action.isPad { padVector = .zero; isDown = false } }
         .onChange(of: screen) { _, _ in if control.action.isPad { padVector = .zero; isDown = false } }
         .onChange(of: control.action) { old, new in
+            cancelLong(old)
             if rapidRunning {            // (touch-rapid) the old action's repeat ends with it up
                 rapidRunning = false; rapidToken &+= 1; latched = false
                 if rapidPressed { rapidPressed = false; send(old, down: false); if let e = extraAction { send(e, down: false) } }
             } else if latched { latched = false; send(old, down: false); if let e = extraAction { send(e, down: false) } }
             if old.isPad || new.isPad { padVector = .zero; isDown = false }
         }
-        .onChange(of: control.rapid) { _, _ in releaseLatch(); stopRapid(immediate: true) }
+        .onChange(of: control.rapid) { _, _ in cancelLong(); releaseLatch(); stopRapid(immediate: true) }
+        .onChange(of: control.longPress) { _, _ in cancelLong(); releaseLatch(); stopRapid(immediate: true) }
         // A gyro button never stays on behind edit mode or a changed action.
         .onChange(of: m.editing) { _, _ in GyroTouchGate.shared.set(control.id, false) }
         .onChange(of: control.action) { _, _ in GyroTouchGate.shared.set(control.id, false) }
@@ -6252,9 +6399,10 @@ struct TouchControlButton: View {
             scrollToken &+= 1
             if down {
                 send(control.action, down: true)      // one notch a tap
-                scrollRepeat(scrollToken, after: 0.4)
+                scrollRepeat(scrollToken, after: longDelay ?? 0.4)   // (touch-long-press) or the button's own delay
             }
         case .key, .mouseLeft, .mouseRight, .mouseMiddle:
+            if let d = longDelay { longPress(down, delay: d); return }   // (touch-long-press)
             if canLatch, control.latch == true {
                 guard down else { return }         // the lift does nothing; the next tap lets go
                 latched.toggle()
@@ -6313,8 +6461,8 @@ struct TouchControlButton: View {
     }
 
     /// Lets go of the current press once it has been down for `minimumHold`.
-    private func releaseAfterMinimumHold() {
-        let left = Self.minimumHold - (CACurrentMediaTime() - downAt)
+    private func releaseAfterMinimumHold(_ minimum: Double = TouchControlButton.minimumHold) {
+        let left = minimum - (CACurrentMediaTime() - downAt)
         guard left > 0 else { sendAll(down: false); return }
         let token = holdToken &+ 1
         holdToken = token; heldAction = control.action
@@ -6817,6 +6965,7 @@ struct MappingPanel: View {
                     default: EmptyView()
                     }
                 }
+                if TouchControlButton.canLongPress(control.action) { longPressRow }
                 if MadeiraConfig.flag("MADEIRA_GYRO_BUTTONS"), !control.action.isPad, !control.action.isPadStick,
                    control.action.stickKeys == nil {
                     optionToggle("Gyro button (hold to aim)", control.gyroHold ?? false) { on in
@@ -6825,6 +6974,37 @@ struct MappingPanel: View {
                 }
             }
         }
+    }
+
+    /// (touch-long-press) The delay slider; all the way left is Off.
+    @ViewBuilder private var longPressRow: some View {
+        let delay = TouchLongPress.delay(control.longPress)
+        let shown = delay.map { String(format: "%.2f s", $0) } ?? "Off"
+        let scrolls = control.action == .scrollUp || control.action == .scrollDown
+        let note: LocalizedStringKey = scrolls
+            ? "A tap scrolls once. Hold this long and it keeps scrolling."
+            : "A quick tap sends one short press when you lift. Hold this long and it becomes a held press. Latch and Rapid fire start at the long press too."
+        HStack {
+            Text("Long press delay").font(hig ? .subheadline : .system(size: 12))
+            Slider(value: Binding<Double>(get: { delay ?? 0 }, set: { v in setLongPress(v) }),
+                   in: 0...TouchLongPress.maxDelay, step: TouchLongPress.step)
+                .accessibilityLabel("Long press delay")
+                .accessibilityValue(shown)
+            Text(shown)
+                .font(hig ? .subheadline.monospacedDigit() : .system(size: 12).monospacedDigit())
+                .frame(width: 52, alignment: .trailing)
+        }
+        .frame(minHeight: hig ? 44 : 0)
+        if delay != nil {
+            Text(note)
+                .font(hig ? .caption : .system(size: 10))
+                .foregroundStyle(captionStyle)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    private func setLongPress(_ seconds: Double) {
+        guard let i = m.index(of: control.id) else { return }
+        m.controls[i].longPress = TouchLongPress.delay((seconds * 20).rounded() / 20)
     }
 
     /// Whether any option below would show (no empty header when every switch is off).
@@ -6840,7 +7020,7 @@ struct MappingPanel: View {
         switch a { case .key, .mouseLeft, .mouseRight, .mouseMiddle: drag = TouchControlButton.dragEnabled; default: break }
         var rapid = false
         switch a { case .key, .mouseLeft, .mouseRight, .mouseMiddle: rapid = TouchControlButton.rapidEnabled; default: break }
-        return style || latch || gyro || drag || rapid
+        return style || latch || gyro || drag || rapid || TouchControlButton.canLongPress(a)
     }
 
     private func optionToggle(_ title: String, _ on: Bool, _ set: @escaping (Bool) -> Void) -> some View {

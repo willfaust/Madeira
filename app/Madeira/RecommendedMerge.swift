@@ -79,6 +79,33 @@ enum RecommendedMerge {
         return kept.joined(separator: "\n")
     }
 
+    /// (drg-tight-memory) `text` without the small-memory lines an earlier version of list `id` put there: from the block this
+    /// file added for that list, and, with `fromBase`, from the list's own text above Madeira's and Get Help's additions.
+    /// Only exact lines go. A line with another value, and everything under a Get Help header, stays.
+    static func retiring(_ lines: [String], id: String, versions: ClosedRange<Int>, fromBase: Bool, in text: String) -> (text: String, removed: Int) {
+        let gone = Set(lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+        guard !gone.isEmpty else { return (text, 0) }
+        let blocks = versions.map { "\(marker) (\(id)#\($0))" }
+        let base = GameRecommendations.splitAdded(text).base
+        var baseRows = fromBase ? base.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count - 1 : 0
+        if fromBase, base == text { baseRows += 1 }   // nothing was added: every row is the base
+        var ours = false, removed = 0
+        var out: [String] = []
+        for (i, raw) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init).enumerated() {
+            let t = raw.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix(marker) { ours = blocks.contains(t) } else if t.hasPrefix("#") && i >= baseRows { ours = false }
+            if gone.contains(t), i < baseRows || ours { removed += 1; continue }
+            out.append(raw)
+        }
+        // A block with nothing left in it goes too.
+        var kept: [String] = []
+        for (i, row) in out.enumerated() {
+            if removed > 0, blocks.contains(row), i + 1 >= out.count || out[i + 1].isEmpty || out[i + 1].hasPrefix("#") { continue }
+            kept.append(row)
+        }
+        return (removed == 0 ? text : kept.joined(separator: "\n"), removed)
+    }
+
     // MARK: - What Madeira remembers
 
     private static let mergedKey = "madeira.recommended.merged"        // path -> "<id>#<version>" last handled
@@ -95,8 +122,8 @@ enum RecommendedMerge {
     private static func dict<T>(_ key: String) -> [String: T] { (UserDefaults.standard.dictionary(forKey: key) as? [String: T]) ?? [:] }
 
     /// From GameRecommendationsApply for a game that keeps its own config. `alreadyAtThisVersion`:
-    /// Madeira wrote this very version into the file itself.
-    static func merge(_ rec: GameRecommendation, windowsPath: String, title: String, ownLines: String?, alreadyAtThisVersion: Bool) {
+    /// Madeira wrote this very version into the file itself. `writtenVersion`: the version of this list that wrote the file, if one did.
+    static func merge(_ rec: GameRecommendation, windowsPath: String, title: String, ownLines: String?, alreadyAtThisVersion: Bool, writtenVersion: Int? = nil) {
         guard enabled, rec.id != GameRecommendations.standard.id, !rec.id.hasPrefix("engine-"),
               !SharedConfigs.isShared(rec) else { return }
         let version = "\(rec.id)#\(rec.version)"
@@ -106,10 +133,32 @@ enum RecommendedMerge {
         lock.lock(); defer { lock.unlock() }
         var merged: [String: String] = dict(mergedKey)
         guard merged[path] != version else { return }
+        let before = merged[path]
         merged[path] = version
         UserDefaults.standard.set(merged, forKey: mergedKey)   // once per version, whatever happens next
-        if alreadyAtThisVersion { return }
         let file = GameProfile(windowsPath: windowsPath)
+        // (drg-tight-memory) The list no longer gives this device its small-memory lines: take an earlier version's back.
+        // Once: lines the player puts back later stay.
+        if let versions = rec.smallRAMWasForAllIn, rec.smallRAMLinesHere == nil, let extra = rec.smallRAMConfig,
+           (before?.split(separator: "#").last.flatMap { Int($0) } ?? 0) <= versions.upperBound {
+            let lines = extra.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            let cleaned = retiring(lines, id: rec.id, versions: versions,
+                                   fromBase: versions.contains(writtenVersion ?? 0), in: file.text)
+            if cleaned.removed > 0 {
+                file.text = cleaned.text
+                // Nothing to undo for them any more.
+                let gone = Set(lines)
+                let waiting = (UserDefaults.standard.array(forKey: pendingKey) as? [[String: Any]]) ?? []
+                UserDefaults.standard.set(waiting.compactMap { p -> [String: Any]? in
+                    guard (p["path"] as? String)?.lowercased() == path, let old = p["lines"] as? [String] else { return p }
+                    let left = old.filter { !gone.contains($0) }
+                    var q = p; q["lines"] = left
+                    return left.isEmpty ? nil : q
+                }, forKey: pendingKey)
+                LogStore.shared.log("[recommended-merge] \(title): \(version) took back \(cleaned.removed) small-memory line(s) this device does not need")
+            }
+        }
+        if alreadyAtThisVersion { return }
         let declined = Set((dict(declinedKey) as [String: [String]])[path] ?? [])
         let existing = file.text
         // Nothing of the player's own (an emptied config stays empty; only Madeira's or Get Help's additions

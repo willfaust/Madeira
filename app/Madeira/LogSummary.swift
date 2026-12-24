@@ -395,6 +395,10 @@ enum LogSummary {
         }
         problems += f.unhandled.map { "Unhandled exception: \($0)" }
         if let words = dockWords(f.dock) { problems.append("Madeira Dock: \(words)") }
+        // (eac-stop-words) Easy Anti-Cheat's starter gave up: exit code 60105 = 0xEAC9.
+        if let p = f.processes.last(where: { $0.exitCode == LogSummary.eacExitCode }) {
+            problems.append("\(p.image) stopped itself: \(LogSummary.eacStopWords)")
+        }
         for box in f.messageBoxes.suffix(2) {   // (error-box-report)
             problems.append("A program showed its own message box" + (box.title.isEmpty ? "" : " \"\(box.title)\"")
                             + ": \"\(box.text)\". If the game stopped there, this is the reason the game itself gave.")
@@ -413,7 +417,7 @@ enum LogSummary {
                     ? String(format: "Windows error 0x%08X", code)
                         + (CrashWords.oneLine(code).map { " (\(CrashWords.name(code) ?? "")). \($0)" }
                            ?? LogSummary.errorMeanings[code].map { " (\($0))" } ?? "")
-                    : "exit code \(code)"
+                    : "exit code \(code)" + (code == LogSummary.eacExitCode ? " (Easy Anti-Cheat could not start)" : "")
                 out.append("  \(p.image) ended itself with \(words)" + (p.endedAt.map { " around \($0)" } ?? ""))
             }
             if let asked = f.quitAsked { out.append("  Quit game was pressed at \(asked)") }
@@ -521,6 +525,12 @@ enum LogSummary {
     }
 
     // MARK: Helpers
+
+    /// (eac-stop-words) What Easy Anti-Cheat's starter (start_protected_game.exe, Back4Blood.exe, Halo's mcclauncher.exe)
+    /// ends with when it cannot start: 60105 = 0xEAC9. In the 231 logs of Back 4 Blood and Helldivers 2 it first asks for
+    /// ten pages at 0x700100000000 to 0x700A00000000, above the 512 GB (0x8000000000) an iOS app's addresses end at.
+    static let eacExitCode: UInt32 = 0xEAC9
+    static let eacStopWords = "Easy Anti-Cheat could not start. On the Wine iOS engine it needs memory addresses that iOS does not give apps. It can only run on the Wine Linux engine."
 
     /// What the common Windows error codes mean, in plain words.
     static let errorMeanings: [UInt32: String] = [

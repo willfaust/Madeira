@@ -89,7 +89,7 @@ enum SteamInstallFiles {
     /// resume journal and the records of the apps that own its shared depots
     /// (those describe the same folder). Only paths strictly inside
     /// `steamApps/common` are removed.
-    nonisolated static func delete(appID: Int, folderName: String, steamApps: URL) throws {
+    nonisolated static func delete(appID: Int, folderName: String, steamApps: URL, keepShared: Bool = true) throws {
         guard appID > 0, appID <= Int(UInt32.max), folderName == safeFolderName(folderName) else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
@@ -131,9 +131,23 @@ enum SteamInstallFiles {
                 shared.append(ownerURL)
             }
         }
+        // (steam-shared-folder) Two Steam games can name the same install folder: it stays while another game's record
+        // names it. Off: env.MADEIRA_STEAM_SHARED_FOLDER = 0 (it goes, as before).
+        var payload = [folder]
+        if keepShared {
+            let going = Set((shared + [recordURL]).map(\.lastPathComponent))
+            for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] {
+                guard name.hasPrefix("appmanifest_"), name.hasSuffix(".acf"), !going.contains(name),
+                      let other = Int(name.dropFirst("appmanifest_".count).dropLast(4)),
+                      let dir = record(appID: other, steamApps: root)?["installdir"]?.string,
+                      dir.caseInsensitiveCompare(folderName) == .orderedSame else { continue }
+                NSLog("[steam-uninstall] app %d: the folder is app %d's too, kept", appID, other)
+                payload = []
+            }
+        }
         // Missing targets are already removed; every other I/O failure is real.
         // Keep the primary install record until all payload/journal work succeeds.
-        for url in [folder, journal] + shared + [recordURL] {
+        for url in payload + [journal] + shared + [recordURL] {
             do { try fm.removeItem(at: url) }
             catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError { }
         }

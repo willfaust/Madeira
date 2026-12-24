@@ -105,6 +105,52 @@ enum TouchPadAction {
     }
 }
 
+/// touch-long-press (Dec 22 2026, Discord player Xann's "Long Pressed Delay"; the maintainer's go): a button
+/// with a delay set sends nothing while the finger has been down for less than the delay. Lifting
+/// before that sends one short tap; still down after it, the button is pressed and stays pressed until
+/// the lift. So every touch is either a tap or a hold, never both. Rapid fire and Latch start at the
+/// same point: a tap stays one press, the long press starts the repeating or the latch.
+/// Off: env.MADEIRA_TOUCH_LONG_PRESS = 0 hides the slider and saved ones act as plain buttons.
+struct TouchLongPress {
+    static let maxDelay = 1.5, step = 0.05
+    /// The shortest tap sent on the lift, whatever the minimum hold switches say: the press and the
+    /// release leave together here, so with no hold at all the game would never see it.
+    static let tapHold = 0.06
+    /// The stored delay in seconds, limited to the slider's range; nil = off.
+    static func delay(_ stored: Double?) -> Double? {
+        guard let d = stored, d.isFinite, d >= step / 2 else { return nil }
+        return min(maxDelay, max(step, d))
+    }
+
+    enum Lift { case none, tap, release }
+    private enum Phase { case idle, waiting, holding }
+    private var phase = Phase.idle
+    private var token = 0
+
+    /// Finger down. Returns the token to hand to `due` once the delay has passed.
+    mutating func down() -> Int { token &+= 1; phase = .waiting; return token }
+    /// The delay has passed. True: press the button now. False: lifted, cancelled or a newer touch.
+    mutating func due(_ t: Int) -> Bool {
+        guard phase == .waiting, t == token else { return false }
+        phase = .holding
+        return true
+    }
+    /// Finger up: send a short tap, release the hold, or nothing.
+    mutating func up() -> Lift {
+        defer { phase = .idle }
+        switch phase {
+        case .idle: return .none
+        case .waiting: return .tap
+        case .holding: return .release
+        }
+    }
+    /// Forgets the touch without a tap. True: the button was held and needs its release.
+    mutating func cancel() -> Bool {
+        defer { phase = .idle }
+        return phase == .holding
+    }
+}
+
 struct TouchGamepadState {
     private struct Hold { var control: UUID; var value: GamepadSample }
     private var allowed = Set<UUID>()
@@ -160,10 +206,12 @@ struct TouchPadSurface: UIViewRepresentable {
     let control: UUID
     let action: String
     var latch = false
+    /// (touch-long-press) Seconds the finger must stay down before the button is held; nil = at once.
+    var longDelay: Double?
     let changed: (CGSize, Bool) -> Void
     func makeUIView(context: Context) -> TouchPadView { TouchPadView() }
     func updateUIView(_ view: TouchPadView, context: Context) {
-        view.configure(control: control, action: action, latch: latch, changed: changed)
+        view.configure(control: control, action: action, latch: latch, longDelay: longDelay, changed: changed)
     }
     static func dismantleUIView(_ view: TouchPadView, coordinator: ()) { view.releaseAll() }
 }
@@ -179,6 +227,10 @@ final class TouchPadView: UIView {
     private var latch = false
     private var latched = false
     private let latchOwner = UUID()
+    /// (touch-long-press) The delay, the touch being timed and the hold owner of its press.
+    private var longDelay: Double?
+    private var long = TouchLongPress()
+    private var longOwner = UUID()
 
     init() {
         super.init(frame: .zero)
@@ -189,10 +241,12 @@ final class TouchPadView: UIView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     deinit { NotificationCenter.default.removeObserver(self) }
-    func configure(control: UUID, action: String, latch: Bool = false, changed: @escaping (CGSize, Bool) -> Void) {
+    func configure(control: UUID, action: String, latch: Bool = false, longDelay: Double? = nil,
+                   changed: @escaping (CGSize, Bool) -> Void) {
         let latch = latch && TouchPadAction.latchable(action)
-        if self.control != control || self.action != action || self.latch != latch { releaseAll() }
-        self.control = control; self.action = action; self.latch = latch; self.changed = changed
+        let longDelay = TouchPadAction.latchable(action) ? longDelay : nil
+        if self.control != control || self.action != action || self.latch != latch || self.longDelay != longDelay { releaseAll() }
+        self.control = control; self.action = action; self.latch = latch; self.longDelay = longDelay; self.changed = changed
     }
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -205,6 +259,9 @@ final class TouchPadView: UIView {
             GamepadInput.shared.touch(owner: finger.owner, control: control, value: nil)
         }
         fingers.removeAll()
+        if long.cancel() {
+            GamepadInput.shared.touch(owner: longOwner, control: control, value: nil)
+        }
         if latched {
             latched = false
             GamepadInput.shared.touch(owner: latchOwner, control: control, value: nil)
@@ -213,6 +270,7 @@ final class TouchPadView: UIView {
         }
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let delay = longDelay { beganLong(touches, delay: delay); return }
         if latch {
             // pad-latch: the first finger down flips it; lifts and further fingers do nothing.
             guard fingers.isEmpty, UIApplication.shared.applicationState == .active else { return }
@@ -229,7 +287,53 @@ final class TouchPadView: UIView {
         }
         update(touches)
     }
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { if !latch { update(touches) } }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { if !latch, longDelay == nil { update(touches) } }
+    /// (touch-long-press) The first finger is timed; further fingers do nothing. A latched button is let
+    /// go by the next touch at once.
+    private func beganLong(_ touches: Set<UITouch>, delay: Double) {
+        let first = fingers.isEmpty
+        for touch in touches { fingers[ObjectIdentifier(touch)] = Finger(owner: UUID(), start: .zero) }
+        guard first, UIApplication.shared.applicationState == .active else { return }
+        if latched {
+            latched = false
+            GamepadInput.shared.touch(owner: latchOwner, control: control, value: nil)
+            changed?(.zero, false)
+            LogStore.shared.log("[pad-latch] off pad=\(action)")
+            return
+        }
+        changed?(.zero, true)
+        let token = long.down()
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.long.due(token) else { return }
+            if self.latch {
+                self.latched = true
+                _ = self.long.cancel()          // the latch owns the press now; the lift does nothing
+                GamepadInput.shared.touch(owner: self.latchOwner, control: self.control, value: TouchPadAction.sample(self.action))
+            } else {
+                self.longOwner = UUID()
+                GamepadInput.shared.touch(owner: self.longOwner, control: self.control, value: TouchPadAction.sample(self.action))
+            }
+            if TouchControlsModel.shared.hapticsEnabled { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+            LogStore.shared.log("[ctl-long] hold pad=\(self.action)\(self.latch ? " latch" : "")")
+        }
+    }
+    /// (touch-long-press) `lifted` false: the system took the touch away, so no tap is sent.
+    private func finishLong(_ touches: Set<UITouch>, lifted: Bool) {
+        for touch in touches { fingers[ObjectIdentifier(touch)] = nil }
+        guard fingers.isEmpty else { return }
+        switch lifted ? long.up() : (long.cancel() ? .release : .none) {
+        case .none: break
+        case .release:
+            GamepadInput.shared.touch(owner: longOwner, control: control, value: nil)
+        case .tap:
+            let tap = UUID()                    // its own owner: the late release never ends a newer press
+            GamepadInput.shared.touch(owner: tap, control: control, value: TouchPadAction.sample(action))
+            GamepadInput.shared.touch(owner: tap, control: control, value: nil,
+                                      after: max(TouchLongPress.tapHold, GamepadInput.touchMinimumHold))
+            LogStore.shared.log("[ctl-long] tap pad=\(action)")
+        }
+        if !latched { changed?(.zero, false) }
+    }
     private func update(_ touches: Set<UITouch>) {
         guard UIApplication.shared.applicationState == .active else { interrupted(); return }
         for touch in touches {
@@ -251,6 +355,7 @@ final class TouchPadView: UIView {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches, lifted: false) }
     /// `lifted`: the finger came up by itself, so a short tap keeps its minimum hold; a cancelled one lets go now.
     private func finish(_ touches: Set<UITouch>, lifted: Bool) {
+        if longDelay != nil { finishLong(touches, lifted: lifted); return }
         if latch {
             for touch in touches { fingers[ObjectIdentifier(touch)] = nil }
             return            // a latched button stays down until the next tap

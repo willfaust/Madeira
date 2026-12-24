@@ -171,6 +171,7 @@ final class SteamWorkshopModel: ObservableObject {
             try await Task.detached(priority: .userInitiated) {
                 try? FileManager.default.removeItem(at: SteamWorkshopRecord.itemFolder(appID: appID, itemID: item.id, steamApps: steamApps))
                 try? FileManager.default.removeItem(at: SteamWorkshopRecord.journalFolder(appID: appID, itemID: item.id, steamApps: steamApps))
+                try? FileManager.default.removeItem(at: SteamWorkshopRecord.updateFolder(appID: appID, itemID: item.id, steamApps: steamApps))
                 var record = SteamWorkshopRecord.read(appID: appID, steamApps: steamApps)
                 guard record.entries[item.id] != nil else { return }
                 record.entries[item.id] = nil
@@ -237,13 +238,24 @@ final class SteamWorkshopModel: ObservableObject {
         let appID = item.appID
         guard let steamApps = steamApps(appID) else { jobs[item.id] = nil; return }
         jobs[item.id] = .active(SteamDownloadProgress())
-        let folder = SteamWorkshopRecord.itemFolder(appID: appID, itemID: item.id, steamApps: steamApps)
-        let journal = SteamWorkshopRecord.journalFolder(appID: appID, itemID: item.id, steamApps: steamApps)
+        var folder = SteamWorkshopRecord.itemFolder(appID: appID, itemID: item.id, steamApps: steamApps)
+        var journal = SteamWorkshopRecord.journalFolder(appID: appID, itemID: item.id, steamApps: steamApps)
+        let update = SteamWorkshopUpdate(item, appID: appID, steamApps: steamApps)
+        var staged = false
         let previous = SteamWorkshopRecord.read(appID: appID, steamApps: steamApps).entries[item.id]
         do {
+            try await Task.detached(priority: .userInitiated) { try update.recover() }.value
             // A new version replaces the item's files, as Valve's client does.
             if let previous, previous.installed, previous.manifest != item.content || item.content == 0 {
-                try? FileManager.default.removeItem(at: folder)
+                if SteamSignIn.flag("MADEIRA_WORKSHOP_KEEP_OLD", default: true), FileManager.default.fileExists(atPath: folder.path) {
+                    try await Task.detached(priority: .userInitiated) { try update.prepare() }.value
+                    folder = update.files
+                    journal = update.journal
+                    staged = true
+                    SteamLog.event("[steam-workshop] update app=\(appID) item=\(item.id): the old version stays until the new one is complete")
+                } else {
+                    try? FileManager.default.removeItem(at: folder)
+                }
             }
             let size: UInt64
             if item.content != 0 && item.fileURL.isEmpty {
@@ -258,6 +270,7 @@ final class SteamWorkshopModel: ObservableObject {
             }
             try Task.checkCancellation()
             let accountID = steam.workshopAccountID
+            let swap = staged
             try await Task.detached(priority: .userInitiated) {
                 var record = SteamWorkshopRecord.read(appID: appID, steamApps: steamApps)
                 var entry = record.entries[item.id] ?? SteamWorkshopRecord.Entry()
@@ -268,7 +281,9 @@ final class SteamWorkshopModel: ObservableObject {
                 entry.timeTouched = UInt32(Date().timeIntervalSince1970)
                 if entry.subscribedBy == 0 { entry.subscribedBy = accountID }
                 record.entries[item.id] = entry
-                try record.write(steamApps: steamApps)
+                let complete = record
+                if swap { try update.commit { try complete.write(steamApps: steamApps) } }
+                else { try complete.write(steamApps: steamApps) }
             }.value
             jobs[item.id] = nil
             SteamLog.event("[steam-workshop] installed app=\(appID) item=\(item.id) bytes=\(size) legacy=\(item.content == 0 || !item.fileURL.isEmpty ? 1 : 0)")

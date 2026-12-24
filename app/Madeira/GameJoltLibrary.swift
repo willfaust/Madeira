@@ -22,6 +22,8 @@ struct GameJoltInstalledGame: Codable, Identifiable, Sendable {
     var buildID: Int
     var version: String
     var installBytes: Int64
+    /// (store-update-keep) When its files were complete: what is newer is the player's.
+    var installedAt: Date? = nil
     var programPath: String { folder + "/" + launchExe }
 }
 
@@ -48,6 +50,7 @@ struct GameJoltInstalledGame: Codable, Identifiable, Sendable {
     private init() {
         guard let data = try? Data(contentsOf: Self.installedURL),
               let records = try? JSONDecoder().decode([Int: GameJoltInstalledGame].self, from: data) else { return }
+        if ItchLibrary.updateKeep { for record in records.values { ItchKeep.recover(LibraryModel.drive.appendingPathComponent(record.folder, isDirectory: true)) } }
         installed = records.filter { FileManager.default.fileExists(atPath: LibraryModel.drive.appendingPathComponent($0.value.programPath).path) }
     }
 
@@ -75,7 +78,11 @@ struct GameJoltInstalledGame: Codable, Identifiable, Sendable {
             let name = build.filename.lowercased()
             let isExe = name.hasSuffix(".exe")
             let fm = FileManager.default
-            let folder = Self.installRoot + "/" + ItchLibrary.safeName(game.title)
+            let keep = ItchLibrary.updateKeep, old = keep ? installed[id] : nil
+            let plain = Self.installRoot + "/" + ItchLibrary.safeName(game.title)
+            // Another installed game with the same title has this folder: this one gets its own.
+            let taken = keep && installed.values.contains { $0.id != id && $0.folder.caseInsensitiveCompare(plain) == .orderedSame }
+            let folder = old?.folder ?? (taken ? plain + " (\(id))" : plain)
             let target = LibraryModel.drive.appendingPathComponent(folder, isDirectory: true)
             try fm.createDirectory(at: Self.downloadsFolder, withIntermediateDirectories: true)
             if let free = ItchLibrary.freeSpace(at: URL.documentsDirectory), build.size > 0 {
@@ -97,9 +104,11 @@ struct GameJoltInstalledGame: Codable, Identifiable, Sendable {
             try Task.checkCancellation()
             status = "Unpacking…"
             let title = game.title
+            defer { if keep { ItchKeep.undo(target) } }   // (store-update-keep) nothing is there once finish() ran
             let bytes: Int64 = try await Task.detached(priority: .userInitiated) {
+                if keep { ItchKeep.recover(target) }
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if let unpacked = try ItchArchive.unpackAny(archive, to: target) {
+                if let unpacked = try ItchArchive.unpackAny(archive, to: target, keepOld: keep) {
                     try? fm.removeItem(at: archive)
                     if ItchProgram.find(in: target, title: title) == nil {
                         let inner = try ItchArchive.unpackInner(in: target)
@@ -111,16 +120,23 @@ struct GameJoltInstalledGame: Codable, Identifiable, Sendable {
                 guard isExe else { throw ItchArchiveError.notZip }
                 // An installer is not handled: the download must be the game.
                 if ItchSetup.kind(of: archive, fileName: build.filename) != nil { throw ItchInstallError.unsupportedFile(build.filename) }
-                if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
-                try fm.createDirectory(at: target, withIntermediateDirectories: true)
-                try fm.moveItem(at: archive, to: target.appendingPathComponent(ItchLibrary.safeName(build.filename)))
+                let staging = target.deletingLastPathComponent().appendingPathComponent("." + target.lastPathComponent + ".unpacking", isDirectory: true)
+                try? fm.removeItem(at: staging)
+                try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+                try fm.moveItem(at: archive, to: staging.appendingPathComponent(ItchLibrary.safeName(build.filename)))
+                try ItchKeep.replace(target, with: staging, keepOld: keep)
                 return build.size
             }.value
             guard let program = await Task.detached(priority: .utility, operation: { ItchProgram.find(in: target, title: title) }).value else {
                 throw ItchInstallError.noProgram
             }
-            let record = GameJoltInstalledGame(id: id, title: title, folder: folder, launchExe: program, buildID: build.id,
+            var record = GameJoltInstalledGame(id: id, title: title, folder: folder, launchExe: program, buildID: build.id,
                                                version: build.version, installBytes: bytes)
+            if keep {
+                record.installedAt = Date()
+                let kept = await Task.detached(priority: .userInitiated) { ItchKeep.finish(target, installed: old?.installedAt, oldProgram: old?.launchExe) }.value
+                if kept > 0 { ItchLog.event("[gamejolt] kept id=\(id) files=\(kept)") }
+            }
             installed[id] = record
             writeInstalled()
             await LibraryModel.shared.upsertGameJolt(title: title, programPath: record.programPath, installBytes: bytes, cover: game.cover)
@@ -142,7 +158,7 @@ struct GameJoltInstalledGame: Codable, Identifiable, Sendable {
         writeInstalled()
         LibraryModel.shared.removeGameJolt(programPath: record.programPath)
         let folder = LibraryModel.drive.appendingPathComponent(record.folder, isDirectory: true)
-        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: folder) }
+        Task.detached(priority: .utility) { ItchKeep.remove(folder) }
         ItchLog.event("[gamejolt] uninstalled id=\(id)")
     }
 }

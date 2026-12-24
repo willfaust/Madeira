@@ -401,6 +401,46 @@
         }
       }
     },
+    "Your report and logs are sent to the Madeira team's server on Cloudflare, with all personal details taken out. The logs of every game you play and Madeira's own log are sent without asking; Settings > Logs > Send crash reports turns that off.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dein Bericht und deine Logs gehen an den Server des Madeira-Teams bei Cloudflare, alle persönlichen Daten werden vorher entfernt. Die Logs jedes Spiels, das du spielst, und Madeiras eigenes Log werden ohne Nachfrage gesendet; das schaltest du unter Einstellungen > Logs > Absturzberichte senden ab."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tu informe y tus registros se envían al servidor del equipo de Madeira en Cloudflare, sin ningún dato personal. Los registros de cada juego que juegas y el registro propio de Madeira se envían sin preguntar; se desactiva en Ajustes > Registros > Enviar informes de fallos."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보고서와 로그는 모든 개인 정보를 제거한 뒤 Cloudflare에 있는 Madeira 팀 서버로 전송됩니다. 플레이하는 모든 게임의 로그와 Madeira 자체 로그는 묻지 않고 보냅니다. 설정 > 로그 > 충돌 보고 보내기에서 끌 수 있습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seu relatório e seus logs vão para o servidor da equipe do Madeira na Cloudflare, sem nenhum dado pessoal. Os logs de cada jogo que você joga e o log do próprio Madeira são enviados sem perguntar; desative em Ajustes > Logs > Enviar relatórios de falhas."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваш отчёт и журналы отправляются на сервер команды Madeira в Cloudflare без личных данных. Журналы каждой игры, в которую вы играете, и журнал самой Madeira отправляются без запроса; отключить: Настройки > Журналы > Отправлять отчёты о сбоях."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您的报告和日志会在删除所有个人信息后发送到 Madeira 团队在 Cloudflare 上的服务器。您玩的每个游戏的日志以及 Madeira 自身的日志会直接发送；可在“设置 > 日志 > 发送崩溃报告”中关闭。"
+          }
+        }
+      }
+    },
     "Your report and logs are sent to the Madeira team's server on Cloudflare, with all personal details taken out. If a game stops by itself, its logs are sent without asking; Settings > Logs > Send crash reports turns that off.": {
       "localizations": {
         "de": {
@@ -477,6 +517,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "Madeira 正在将本次运行的日志发送给 Madeira 团队。"
+          }
+        }
+      }
+    },
+    "When Madeira crashes, freezes or logs an error, a short report goes to the Madeira team's server on Cloudflare the next time it opens. The logs of every game you play and Madeira's own log go there too. Personal details are taken out first.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wenn Madeira abstürzt, einfriert oder einen Fehler protokolliert, geht beim nächsten Öffnen ein kurzer Bericht an den Server des Madeira-Teams bei Cloudflare. Auch die Logs jedes Spiels, das du spielst, und Madeiras eigenes Log gehen dorthin. Persönliche Daten werden vorher entfernt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cuando Madeira falla, se congela o registra un error, la próxima vez que se abre envía un informe breve al servidor del equipo de Madeira en Cloudflare. Los registros de cada juego que juegas y el registro propio de Madeira también van allí. Antes se quitan los datos personales."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira가 충돌하거나 멈추거나 오류를 기록하면 다음에 열 때 짧은 보고서가 Cloudflare에 있는 Madeira 팀 서버로 전송됩니다. 플레이하는 모든 게임의 로그와 Madeira 자체 로그도 같은 서버로 전송됩니다. 개인 정보는 먼저 제거됩니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quando o Madeira falha, trava ou registra um erro, um relatório curto vai para o servidor da equipe do Madeira na Cloudflare na próxima abertura. Os logs de cada jogo que você joga e o log do próprio Madeira também vão para lá. Os dados pessoais são removidos antes."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если Madeira аварийно завершается, зависает или записывает ошибку, при следующем запуске краткий отчёт отправляется на сервер команды Madeira в Cloudflare. Туда же отправляются журналы каждой игры, в которую вы играете, и журнал самой Madeira. Личные данные заранее удаляются."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira 崩溃、卡死或记录错误后，下次打开时会向 Madeira 团队在 Cloudflare 上的服务器发送简短报告。您玩的每个游戏的日志以及 Madeira 自身的日志也会发送到该服务器。个人信息会先被删除。"
           }
         }
       }
@@ -32121,6 +32201,686 @@
         }
       }
     },
+    "Engine": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Engine"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Motor"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "엔진"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Motor"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Движок"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "引擎"
+          }
+        }
+      }
+    },
+    "Set Engine to Automatic": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Engine auf Automatisch stellen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Poner el motor en Automático"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "엔진을 자동으로 설정"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Definir o motor como Automático"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вернуть движок на «Автоматически»"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将引擎设为自动"
+          }
+        }
+      }
+    },
+    "Engine is back on Automatic. Close Madeira completely and open it again before you play.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Engine steht wieder auf Automatisch. Schließe Madeira vollständig und öffne es erneut, bevor du spielst."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El motor vuelve a estar en Automático. Cierra Madeira por completo y ábrelo de nuevo antes de jugar."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "엔진이 다시 자동으로 설정되었습니다. 게임을 하기 전에 Madeira를 완전히 닫고 다시 여세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O motor voltou para Automático. Feche o Madeira por completo e abra-o de novo antes de jogar."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Движок снова выбирается автоматически. Полностью закройте Madeira и откройте снова, прежде чем играть."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "引擎已恢复为自动。请先完全关闭 Madeira 并重新打开，再开始游戏。"
+          }
+        }
+      }
+    },
+    "Set Engine back to Automatic in this game's page, Advanced › Launch.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stelle die Engine auf der Seite dieses Spiels unter Erweitert › Starten wieder auf Automatisch."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vuelve a poner el motor en Automático en la página de este juego, Avanzado › Iniciar."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 게임 페이지의 고급 › 실행에서 엔진을 다시 자동으로 설정하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volte o motor para Automático na página deste jogo, Avançado › Iniciar."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Верните движок на «Автоматически» на странице этой игры: Дополнительно › Запуск."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在此游戏页面的“高级 › 启动”中将引擎改回自动。"
+          }
+        }
+      }
+    },
+    "Steam games start through Madeira Dock, which runs only on Wine iOS, so Wine Linux can't start this game yet.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steam-Spiele starten über Madeira Dock, das nur mit Wine iOS läuft. Wine Linux kann dieses Spiel daher noch nicht starten."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los juegos de Steam se inician a través de Madeira Dock, que solo funciona con Wine iOS, así que Wine Linux aún no puede iniciar este juego."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steam 게임은 Wine iOS에서만 실행되는 Madeira Dock을 통해 시작되므로 Wine Linux로는 아직 이 게임을 시작할 수 없습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os jogos da Steam iniciam pelo Madeira Dock, que só funciona no Wine iOS, então o Wine Linux ainda não consegue iniciar este jogo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Игры Steam запускаются через Madeira Dock, который работает только на Wine iOS, поэтому Wine Linux пока не может запустить эту игру."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steam 游戏通过 Madeira Dock 启动，而它只能在 Wine iOS 上运行，因此 Wine Linux 目前无法启动此游戏。"
+          }
+        }
+      }
+    },
+    "Install the game first to choose its engine.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installiere zuerst das Spiel, um seine Engine zu wählen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instala primero el juego para elegir su motor."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "엔진을 선택하려면 먼저 게임을 설치하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instale o jogo primeiro para escolher o motor."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чтобы выбрать движок, сначала установите игру."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先安装游戏，再选择引擎。"
+          }
+        }
+      }
+    },
+    "Epic asks this game for an ownership check that Wine Linux can't pass on yet.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Epic verlangt für dieses Spiel einen Besitznachweis, den Wine Linux noch nicht weitergeben kann."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Epic pide para este juego una comprobación de propiedad que Wine Linux aún no puede transmitir."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Epic은 이 게임에 소유권 확인을 요구하는데, Wine Linux는 아직 이를 전달할 수 없습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A Epic exige deste jogo uma verificação de propriedade que o Wine Linux ainda não consegue repassar."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для этой игры Epic требует проверку владения, которую Wine Linux пока не умеет передавать."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Epic 要求此游戏进行所有权验证，而 Wine Linux 目前还无法传递该验证。"
+          }
+        }
+      }
+    },
+    "This is a 32-bit game. Wine Linux in this Madeira runs 64-bit games only.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dies ist ein 32-Bit-Spiel. Wine Linux in dieser Madeira-Version führt nur 64-Bit-Spiele aus."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este es un juego de 32 bits. Wine Linux en esta versión de Madeira solo ejecuta juegos de 64 bits."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 게임은 32비트 게임입니다. 이 Madeira의 Wine Linux는 64비트 게임만 실행합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este é um jogo de 32 bits. O Wine Linux neste Madeira só roda jogos de 64 bits."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это 32-битная игра. Wine Linux в этой версии Madeira запускает только 64-битные игры."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是 32 位游戏。此版本 Madeira 中的 Wine Linux 只能运行 64 位游戏。"
+          }
+        }
+      }
+    },
+    "Wine Linux needs the game in a folder of its own, not directly on C:.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für Wine Linux muss das Spiel in einem eigenen Ordner liegen, nicht direkt auf C:."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wine Linux necesita que el juego esté en su propia carpeta, no directamente en C:."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wine Linux를 사용하려면 게임이 C: 바로 아래가 아니라 별도의 폴더에 있어야 합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Wine Linux precisa que o jogo esteja em uma pasta própria, não diretamente em C:."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для Wine Linux игра должна лежать в отдельной папке, а не прямо на диске C:."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wine Linux 要求游戏位于单独的文件夹中，而不是直接放在 C: 下。"
+          }
+        }
+      }
+    },
+    "This device gives Madeira too little address space for Wine Linux.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieses Gerät gibt Madeira zu wenig Adressraum für Wine Linux."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este dispositivo da a Madeira muy poco espacio de direcciones para Wine Linux."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기가 Madeira에 제공하는 주소 공간이 Wine Linux를 실행하기에 부족합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este dispositivo dá ao Madeira pouco espaço de endereços para o Wine Linux."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это устройство выделяет Madeira слишком мало адресного пространства для Wine Linux."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备分配给 Madeira 的地址空间不足以运行 Wine Linux。"
+          }
+        }
+      }
+    },
+    "Madeira picks the engine that suits this game. Choose one yourself only to try something.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira wählt die Engine, die zu diesem Spiel passt. Wähle nur selbst eine, um etwas auszuprobieren."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira elige el motor adecuado para este juego. Elige uno tú mismo solo para probar algo."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira가 이 게임에 맞는 엔진을 선택합니다. 시험해 보고 싶을 때만 직접 선택하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Madeira escolhe o motor adequado para este jogo. Escolha um você mesmo só para testar algo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira выбирает движок, подходящий для этой игры. Выбирайте сами, только если хотите что-то проверить."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira 会为此游戏选择合适的引擎。仅在想尝试时才自行选择。"
+          }
+        }
+      }
+    },
+    "Your own pick. This game has Easy Anti-Cheat, which only Wine Linux can run, but Wine Linux is experimental and the game may still not start.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deine eigene Wahl. Dieses Spiel hat Easy Anti-Cheat, das nur Wine Linux ausführen kann. Wine Linux ist aber experimentell, und das Spiel startet vielleicht trotzdem nicht."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elección tuya. Este juego tiene Easy Anti-Cheat, que solo Wine Linux puede ejecutar, pero Wine Linux es experimental y puede que el juego siga sin iniciarse."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "직접 선택한 엔진입니다. 이 게임에는 Wine Linux에서만 실행되는 Easy Anti-Cheat가 있지만, Wine Linux는 실험적이어서 게임이 시작되지 않을 수 있습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escolha sua. Este jogo tem Easy Anti-Cheat, que só o Wine Linux consegue rodar, mas o Wine Linux é experimental e o jogo ainda pode não iniciar."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваш выбор. В этой игре есть Easy Anti-Cheat, который работает только в Wine Linux, но Wine Linux экспериментальный, и игра всё равно может не запуститься."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是你自己的选择。此游戏带有 Easy Anti-Cheat，只有 Wine Linux 能运行它，但 Wine Linux 仍属实验性质，游戏可能还是无法启动。"
+          }
+        }
+      }
+    },
+    "Not recommended for this game. This is your own pick: if the game doesn't start, set Engine back to Automatic.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für dieses Spiel nicht empfohlen. Das ist deine eigene Wahl: Wenn das Spiel nicht startet, stelle die Engine wieder auf Automatisch."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No recomendado para este juego. Es elección tuya: si el juego no se inicia, vuelve a poner el motor en Automático."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 게임에는 권장되지 않습니다. 직접 선택한 엔진이므로 게임이 시작되지 않으면 엔진을 다시 자동으로 설정하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não recomendado para este jogo. Esta é uma escolha sua: se o jogo não iniciar, volte o motor para Automático."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не рекомендуется для этой игры. Это ваш выбор: если игра не запускается, верните движок на «Автоматически»."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不建议用于此游戏。这是你自己的选择：如果游戏无法启动，请将引擎改回自动。"
+          }
+        }
+      }
+    },
+    "This is your own pick. Automatic uses the other engine for this game.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das ist deine eigene Wahl. Automatisch verwendet für dieses Spiel die andere Engine."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es elección tuya. Automático usa el otro motor para este juego."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "직접 선택한 엔진입니다. 자동은 이 게임에 다른 엔진을 사용합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta é uma escolha sua. Automático usa o outro motor para este jogo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это ваш выбор. В режиме «Автоматически» для этой игры используется другой движок."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是你自己的选择。自动模式会为此游戏使用另一个引擎。"
+          }
+        }
+      }
+    },
+    "Easy Anti-Cheat files were found in this game's folder. Only Wine Linux can run them; it is experimental.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Im Ordner dieses Spiels wurden Dateien von Easy Anti-Cheat gefunden. Nur Wine Linux kann sie ausführen; es ist experimentell."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se encontraron archivos de Easy Anti-Cheat en la carpeta de este juego. Solo Wine Linux puede ejecutarlos; es experimental."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 게임 폴더에서 Easy Anti-Cheat 파일이 발견되었습니다. Wine Linux에서만 실행할 수 있으며, Wine Linux는 실험적입니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Foram encontrados arquivos do Easy Anti-Cheat na pasta deste jogo. Só o Wine Linux consegue rodá-los; ele é experimental."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В папке этой игры найдены файлы Easy Anti-Cheat. Их может запускать только Wine Linux; он экспериментальный."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此游戏的文件夹中发现了 Easy Anti-Cheat 文件。只有 Wine Linux 能运行它们，而它仍属实验性质。"
+          }
+        }
+      }
+    },
+    "Wine Linux is made for 64-bit DirectX 11 and 12 games. The game gets its own Linux prefix, so settings and saves from Wine iOS are not there. Start options are not used.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wine Linux ist für 64-Bit-Spiele mit DirectX 11 und 12 gedacht. Das Spiel bekommt ein eigenes Linux-Präfix, daher fehlen dort Einstellungen und Spielstände aus Wine iOS. Startoptionen werden nicht verwendet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wine Linux está hecho para juegos de 64 bits con DirectX 11 y 12. El juego recibe su propio prefijo de Linux, así que los ajustes y partidas de Wine iOS no están ahí. Las opciones de inicio no se usan."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wine Linux는 64비트 DirectX 11 및 12 게임용입니다. 게임마다 별도의 Linux 프리픽스를 사용하므로 Wine iOS의 설정과 저장 데이터는 없습니다. 시작 옵션은 사용되지 않습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Wine Linux é feito para jogos de 64 bits com DirectX 11 e 12. O jogo recebe seu próprio prefixo Linux, então as configurações e os saves do Wine iOS não estão lá. As opções de início não são usadas."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wine Linux предназначен для 64-битных игр с DirectX 11 и 12. У игры будет свой префикс Linux, поэтому настроек и сохранений из Wine iOS там нет. Параметры запуска не используются."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wine Linux 适用于 64 位 DirectX 11 和 12 游戏。游戏会使用独立的 Linux 前缀，因此其中没有 Wine iOS 的设置和存档。启动选项不会生效。"
+          }
+        }
+      }
+    },
+    "Madeira has to restart before switching engines.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira muss vor dem Wechsel der Engine neu gestartet werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira debe reiniciarse antes de cambiar de motor."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "엔진을 바꾸려면 Madeira를 다시 시작해야 합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Madeira precisa ser reiniciado antes de trocar de motor."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перед сменой движка Madeira нужно перезапустить."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换引擎前需要重新启动 Madeira。"
+          }
+        }
+      }
+    },
     "Wine standard sync": {
       "localizations": {
         "de": {
@@ -47717,6 +48477,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "“获取帮助”暂时没有针对这个问题的修复。请重试，或到 Madeira Discord 询问。"
+          }
+        }
+      }
+    },
+    "%@ opens through Easy Anti-Cheat, which can't run on the Wine iOS engine, so the game stopped. It needs the Wine Linux engine.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ startet über Easy Anti-Cheat, das mit der Engine Wine iOS nicht laufen kann, daher wurde das Spiel beendet. Es braucht die Engine Wine Linux."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ se abre mediante Easy Anti-Cheat, que no puede ejecutarse con el motor Wine iOS, así que el juego se detuvo. Necesita el motor Wine Linux."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@은(는) Wine iOS 엔진에서 실행할 수 없는 Easy Anti-Cheat를 통해 열리므로 게임이 중지되었습니다. Wine Linux 엔진이 필요합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ abre pelo Easy Anti-Cheat, que não pode ser executado no motor Wine iOS, então o jogo parou. Ele precisa do motor Wine Linux."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ запускается через Easy Anti-Cheat, который не работает на движке Wine iOS, поэтому игра остановилась. Ей нужен движок Wine Linux."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 需要通过 Easy Anti-Cheat 启动，而它无法在 Wine iOS 引擎上运行，因此游戏已停止。它需要 Wine Linux 引擎。"
           }
         }
       }
