@@ -76,8 +76,9 @@
  *     at the coded display size (MADEIRA_WG_VIDEO_FORMAT can choose another,
  *     see the glue), which media_source.c turns into NV12 / YV12 / YUY2 /
  *     I420 / IYUV media types.  stream_enable accepts NV12, I420, YV12, YUY2,
- *     BGRx (RGB32), BGRA (ARGB32) and RGBA (ABGR32) at the native size, with
- *     a negative height meaning bottom-up rows, exactly as wg_format says.
+ *     UYVY, YVYU, BGRx (RGB32), BGRA (ARGB32), RGBA (ABGR32), BGR (RGB24, the
+ *     WM reader's default), RGB16 (565) and RGB15 (555) at the native size,
+ *     with a negative height meaning bottom-up rows, exactly as wg_format says.
  *     Frames are laid out the way GStreamer lays them out (4-byte aligned
  *     strides) because that is what wg_format_get_stride() / the PE side
  *     assume.  Decoded pictures come back in decode order and are re-ordered
@@ -149,11 +150,16 @@ enum mav_pixel_format
     MAV_PIX_UNKNOWN = 0,
     MAV_PIX_BGRA = 1,
     MAV_PIX_BGRx = 2,
+    MAV_PIX_BGR = 3,            /* 24-bit, B G R bytes: the WM reader's default output */
+    MAV_PIX_RGB15 = 4,          /* 16-bit x1r5g5b5, little-endian */
+    MAV_PIX_RGB16 = 5,          /* 16-bit r5g6b5, little-endian */
     MAV_PIX_RGBA = 6,
     MAV_PIX_I420 = 8,
     MAV_PIX_NV12 = 9,
+    MAV_PIX_UYVY = 11,
     MAV_PIX_YUY2 = 12,
     MAV_PIX_YV12 = 13,
+    MAV_PIX_YVYU = 14,
 };
 
 enum mav_status
@@ -181,7 +187,19 @@ enum mav_codec_kind
     MAV_CODEC_H264 = 4,
     MAV_CODEC_HEVC = 5,
     MAV_CODEC_WMA = 6,          /* soft-video: WMA 1/2/Pro/Lossless on libavcodec */
-    MAV_CODEC_SOFT_VIDEO = 7,   /* soft-video: WMV/VC-1/MPEG-1/2 on libavcodec */
+    MAV_CODEC_SOFT_VIDEO = 7,   /* soft-video: WMV/VC-1/MS-MPEG4/MPEG-1/2 on libavcodec */
+};
+
+/* Which Windows Media video a MAV_CODEC_SOFT_VIDEO stream is (wg_format's WMV
+ * formats, mapped by the glue); 0 for the others, which have none. */
+enum mav_wmv_format
+{
+    MAV_WMV_NONE = 0,
+    MAV_WMV_WMV1,
+    MAV_WMV_WMV2,
+    MAV_WMV_WMV3,
+    MAV_WMV_WMVA,
+    MAV_WMV_WVC1,
 };
 
 struct mav_output
@@ -211,7 +229,11 @@ struct mav_stream_info
     struct mav_output native;   /* audio: what the stream decodes to by default */
     struct mav_video_output vnative;   /* video: likewise */
     uint32_t profile, level;    /* H.264 */
-    uint32_t codec_data_len;    /* AAC: AudioSpecificConfig; H.264: avcC (if it fits) */
+    uint32_t version;           /* WMA: 1, 2, 3 (Pro) or 4 (Lossless) */
+    uint32_t block_align, depth;   /* WMA */
+    enum mav_wmv_format wmv;    /* soft-video */
+    uint32_t codec_data_len;    /* AAC: AudioSpecificConfig; H.264: avcC; WMA / WMV: the
+                                 * WAVEFORMATEX / BITMAPINFOHEADER extra bytes (if they fit) */
     uint8_t codec_data[64];
     uint64_t duration;          /* 100 ns, 0 when unknown */
 };
@@ -777,11 +799,16 @@ static const char *mav_pix_name( enum mav_pixel_format fmt )
     {
     case MAV_PIX_BGRA: return "bgra";
     case MAV_PIX_BGRx: return "bgrx";
+    case MAV_PIX_BGR:  return "bgr";
+    case MAV_PIX_RGB15: return "rgb15";
+    case MAV_PIX_RGB16: return "rgb16";
     case MAV_PIX_RGBA: return "rgba";
     case MAV_PIX_I420: return "i420";
     case MAV_PIX_NV12: return "nv12";
+    case MAV_PIX_UYVY: return "uyvy";
     case MAV_PIX_YUY2: return "yuy2";
     case MAV_PIX_YV12: return "yv12";
+    case MAV_PIX_YVYU: return "yvyu";
     default:           return "?";
     }
 }
@@ -818,7 +845,15 @@ static size_t mav_video_layout( enum mav_pixel_format fmt, uint32_t w, uint32_t 
         l->size = l->offset[2] + (size_t)l->stride[2] * l->chroma_height;
         break;
     case MAV_PIX_YUY2:
+    case MAV_PIX_UYVY:
+    case MAV_PIX_YVYU:
+    case MAV_PIX_RGB15:
+    case MAV_PIX_RGB16:
         l->stride[0] = MAV_ALIGN4( w * 2 );
+        l->size = (size_t)l->stride[0] * h;
+        break;
+    case MAV_PIX_BGR:
+        l->stride[0] = MAV_ALIGN4( w * 3 );
         l->size = (size_t)l->stride[0] * h;
         break;
     case MAV_PIX_BGRA:
@@ -1034,6 +1069,19 @@ static int mav_open_audio( struct mav_parser *p, struct mav_stream *s, AVStream 
         }
         snprintf( s->info.codec, sizeof(s->info.codec), "%s", codec->name );
         snprintf( s->info.backend, sizeof(s->info.backend), "libavcodec" );
+        if (s->info.kind == MAV_CODEC_WMA)
+        {
+            /* what wg_format describes a WMA stream by (the codec format) */
+            s->info.version = par->codec_id == AV_CODEC_ID_WMAV1 ? 1 : par->codec_id == AV_CODEC_ID_WMAV2 ? 2
+                              : par->codec_id == AV_CODEC_ID_WMAPRO ? 3 : 4;
+            s->info.block_align = par->block_align > 0 ? (uint32_t)par->block_align : 0;
+            s->info.depth = par->bits_per_coded_sample > 0 ? (uint32_t)par->bits_per_coded_sample : 16;
+            if (par->extradata && par->extradata_size <= (int)sizeof(s->info.codec_data))
+            {
+                memcpy( s->info.codec_data, par->extradata, par->extradata_size );
+                s->info.codec_data_len = par->extradata_size;
+            }
+        }
         s->info.native.rate = s->dec->sample_rate;
         s->info.native.channels = s->dec->ch_layout.nb_channels;
         s->info.native.channel_mask = mav_layout_mask( &s->dec->ch_layout );
@@ -1268,6 +1316,19 @@ static int mav_open_soft_video( struct mav_stream *s, AVStream *st, char *why, s
     return MAV_OK;
 }
 
+/* The Windows Media video wg_format names, or MAV_WMV_NONE. */
+static enum mav_wmv_format mav_wmv_format_of( const AVCodecParameters *par )
+{
+    switch (par->codec_id)
+    {
+    case AV_CODEC_ID_WMV1: return MAV_WMV_WMV1;
+    case AV_CODEC_ID_WMV2: return MAV_WMV_WMV2;
+    case AV_CODEC_ID_WMV3: return MAV_WMV_WMV3;
+    case AV_CODEC_ID_VC1:  return par->codec_tag == MKTAG('W','M','V','A') ? MAV_WMV_WMVA : MAV_WMV_WVC1;
+    default:               return MAV_WMV_NONE;
+    }
+}
+
 static int mav_open_video( struct mav_parser *p, struct mav_stream *s, AVStream *st, char *why, size_t why_size )
 {
     const AVCodecParameters *par = st->codecpar;
@@ -1283,6 +1344,9 @@ static int mav_open_video( struct mav_parser *p, struct mav_stream *s, AVStream 
     case AV_CODEC_ID_WMV2:
     case AV_CODEC_ID_WMV3:
     case AV_CODEC_ID_VC1:
+    case AV_CODEC_ID_MSMPEG4V1:
+    case AV_CODEC_ID_MSMPEG4V2:
+    case AV_CODEC_ID_MSMPEG4V3:
     case AV_CODEC_ID_MPEG1VIDEO:
     case AV_CODEC_ID_MPEG2VIDEO:
         if (!mav_soft_video_on())
@@ -1291,6 +1355,7 @@ static int mav_open_video( struct mav_parser *p, struct mav_stream *s, AVStream 
             return MAV_E_UNSUPPORTED;
         }
         s->info.kind = MAV_CODEC_SOFT_VIDEO;
+        s->info.wmv = mav_wmv_format_of( par );
         break;
     default:
         snprintf( why, why_size, "no decoder for it in this port" );
@@ -2209,21 +2274,24 @@ static void mav_convert_picture( struct mav_stream *s, const struct mav_vplanes 
     uint32_t cw = src->width < w ? src->width : w, ch = src->height < h ? src->height : h;
     uint32_t ccw = (cw + 1) / 2, cch = (ch + 1) / 2, x, y;
     int flip = s->vout.height < 0;
-    int yuv = s->vout.fmt == MAV_PIX_NV12 || s->vout.fmt == MAV_PIX_I420
-              || s->vout.fmt == MAV_PIX_YV12 || s->vout.fmt == MAV_PIX_YUY2;
+    int planar = s->vout.fmt == MAV_PIX_NV12 || s->vout.fmt == MAV_PIX_I420 || s->vout.fmt == MAV_PIX_YV12;
+    int packed = s->vout.fmt == MAV_PIX_YUY2 || s->vout.fmt == MAV_PIX_UYVY || s->vout.fmt == MAV_PIX_YVYU;
 
     if (cw < w || ch < h)
     {
-        /* black: Y 16 / chroma 128, or opaque RGB black */
-        if (s->vout.fmt == MAV_PIX_YUY2)
+        /* black: Y 16 / chroma 128, or RGB black (opaque where there is alpha) */
+        if (packed)
             for (y = 0; y < h; y++)
                 for (x = 0; x < l->stride[0] / 4; x++)
-                    memcpy( dst + (size_t)y * l->stride[0] + x * 4, "\x10\x80\x10\x80", 4 );
-        else if (yuv)
+                    memcpy( dst + (size_t)y * l->stride[0] + x * 4,
+                            s->vout.fmt == MAV_PIX_UYVY ? "\x80\x10\x80\x10" : "\x10\x80\x10\x80", 4 );
+        else if (planar)
         {
             memset( dst, 16, l->offset[1] );
             memset( dst + l->offset[1], 128, l->size - l->offset[1] );
         }
+        else if (s->vout.fmt == MAV_PIX_BGR || s->vout.fmt == MAV_PIX_RGB15 || s->vout.fmt == MAV_PIX_RGB16)
+            memset( dst, 0, l->size );
         else
             for (y = 0; y < h; y++)
                 for (x = 0; x < w; x++)
@@ -2255,19 +2323,27 @@ static void mav_convert_picture( struct mav_stream *s, const struct mav_vplanes 
         break;
     }
     case MAV_PIX_YUY2:
+    case MAV_PIX_UYVY:
+    case MAV_PIX_YVYU:
+    {
+        /* byte offsets of Y0, U, Y1, V in each 4-byte pair */
+        int y0 = s->vout.fmt == MAV_PIX_UYVY ? 1 : 0, y1 = y0 + 2;
+        int uo = s->vout.fmt == MAV_PIX_YUY2 ? 1 : s->vout.fmt == MAV_PIX_UYVY ? 0 : 3;
+        int vo = s->vout.fmt == MAV_PIX_YUY2 ? 3 : s->vout.fmt == MAV_PIX_UYVY ? 2 : 1;
         for (y = 0; y < ch; y++)
         {
             const uint8_t *yr = src->y + (size_t)y * src->y_stride, *uv = src->uv + (size_t)(y / 2) * src->uv_stride;
             uint8_t *o = DST_ROW( 0, y, h );
             for (x = 0; x < cw; x += 2)
             {
-                o[2 * x + 0] = yr[x];
-                o[2 * x + 1] = uv[x];
-                o[2 * x + 2] = x + 1 < cw ? yr[x + 1] : yr[x];
-                o[2 * x + 3] = uv[x + 1];
+                o[2 * x + y0] = yr[x];
+                o[2 * x + uo] = uv[x];
+                o[2 * x + y1] = x + 1 < cw ? yr[x + 1] : yr[x];
+                o[2 * x + vo] = uv[x + 1];
             }
         }
         break;
+    }
     case MAV_PIX_BGRA:
     case MAV_PIX_BGRx:
     case MAV_PIX_RGBA:
@@ -2287,6 +2363,41 @@ static void mav_convert_picture( struct mav_stream *s, const struct mav_vplanes 
                 o[4 * x + 1] = mav_clip8( (yy - c.gu * u - c.gv * v) >> 16 );
                 o[4 * x + bi] = mav_clip8( (yy + c.bu * u) >> 16 );
                 o[4 * x + 3] = 0xff;
+            }
+        }
+        break;
+    }
+    case MAV_PIX_BGR:
+    case MAV_PIX_RGB15:
+    case MAV_PIX_RGB16:
+    {
+        struct mav_yuv_coefs c;
+        mav_yuv_coefs( s->bt709, src->full_range, &c );
+        for (y = 0; y < ch; y++)
+        {
+            const uint8_t *yr = src->y + (size_t)y * src->y_stride, *uv = src->uv + (size_t)(y / 2) * src->uv_stride;
+            uint8_t *o = DST_ROW( 0, y, h );
+            for (x = 0; x < cw; x++)
+            {
+                int yy = (yr[x] - c.yoff) * c.y + 32768;
+                int u = uv[(x & ~1u)] - 128, v = uv[(x & ~1u) + 1] - 128;
+                uint8_t r = mav_clip8( (yy + c.rv * v) >> 16 );
+                uint8_t g = mav_clip8( (yy - c.gu * u - c.gv * v) >> 16 );
+                uint8_t b = mav_clip8( (yy + c.bu * u) >> 16 );
+                if (s->vout.fmt == MAV_PIX_BGR)
+                {
+                    o[3 * x] = b;
+                    o[3 * x + 1] = g;
+                    o[3 * x + 2] = r;
+                }
+                else
+                {
+                    uint16_t px = s->vout.fmt == MAV_PIX_RGB16
+                                  ? (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | b >> 3)
+                                  : (uint16_t)((r >> 3) << 10 | (g >> 3) << 5 | b >> 3);
+                    o[2 * x] = (uint8_t)px;
+                    o[2 * x + 1] = (uint8_t)(px >> 8);
+                }
             }
         }
         break;
