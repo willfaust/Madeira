@@ -239,3 +239,4 @@ app/Madeira/obelisk-guestfiles.stage/
 
 # build/webwindow/build.sh
 /app/Madeira/webwindow/
+/app/Madeira/nls/icudtl.dat

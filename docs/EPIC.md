@@ -36,6 +36,10 @@ keeps files that the installed and new manifests identify as unchanged. Repair
 checks every installed file's hash. Cancel removes a partial first install;
 it stops an update or repair without deleting the installed game.
 
+A file of 32 MB or more keeps what has arrived when its download stops, and Resume
+goes on from there. An update that Madeira was closed in the middle of comes back as
+paused. `env.MADEIRA_EPIC_DOWNLOAD_SAFE = 0`: as before.
+
 ### DLC
 
 Epic lists owned DLC that has files of its own as another asset of the account,
@@ -55,7 +59,10 @@ scheduling and permission. Uninstall removes the game directory and library
 entry, including saves that the game kept inside that directory.
 
 Play obtains a one-use exchange code just before launch. The code goes into the
-temporary arguments, not the saved game profile. The Wine argument log hides
+temporary arguments, not the saved game profile. When Epic cannot be
+reached, or its servers answer with an error of their own (HTTP 500 to 599;
+`env.MADEIRA_EPIC_OFFLINE_5XX = 0` leaves that out), a game Epic marks as playable
+offline starts without the code. The Wine argument log hides
 `-AUTH_PASSWORD` through the shared credential filter from #248. That filter also
 protects child-process and environment command-line logs. Games that require
 unsupported anti-cheat, another launcher,
