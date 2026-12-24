@@ -59,6 +59,10 @@ extern BOOL winios_pProcessEvents( DWORD mask ) __attribute__((weak));
 extern void winios_pSetCursor( HWND hwnd, HCURSOR cursor ) __attribute__((weak));
 extern void winios_pDestroyCursorIcon( HCURSOR cursor ) __attribute__((weak));
 extern void winios_pDestroyWindow( HWND hwnd ) __attribute__((weak));
+/* sysparams_ios.c, display-follow-borderless */
+extern int ios_display_follow_enabled(void);
+extern void ios_display_follow_window( HWND hwnd, UINT swp_flags, const RECT *visible );
+extern void ios_display_follow_window_gone( HWND hwnd );
 extern UINT winios_pShowWindow( HWND hwnd, INT cmd, RECT *rect, UINT swp ) __attribute__((weak));
 extern void winios_pWindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags,
                                       const struct window_rects *new_rects, struct window_surface *surface ) __attribute__((weak));
@@ -858,9 +862,21 @@ static int ios_dialog_onscreen_enabled(void)
     return on;
 }
 
+static int ios_dialog_clamped_enabled(void)
+{
+    static int on = -1;
+
+    if (on < 0)
+    {
+        const char *env = getenv( "MADEIRA_DIALOG_CLAMPED" );  /* Default on: a game-mode dialog placed at the limit of a window position (32767,32767) is moved to the centre of the screen; 0 = off. */
+        on = !(env && env[0] == '0' && !env[1]);
+    }
+    return on;
+}
+
 /* 1, with the new top-left corner in *x / *y, when the window {left,top,right,bottom}
- * is partly outside the screen and smaller than it both ways: centred on the
- * screen. 0 for a window on the screen, a tiny one, or one as large as the screen. */
+ * is partly outside the screen, or at the limit of a window position, and smaller
+ * than the screen both ways: centred on it. 0 for a window on the screen, a tiny one, or one as large as the screen. */
 static int ios_dialog_onscreen_target( int left, int top, int right, int bottom, int screen_left, int screen_top,
                                        int screen_right, int screen_bottom, int *x, int *y )
 {
@@ -869,6 +885,16 @@ static int ios_dialog_onscreen_target( int left, int top, int right, int bottom,
 
     if (w < 32 || h < 32 || w >= sw || h >= sh) return 0;
     if (left >= screen_left && top >= screen_top && right <= screen_right && bottom <= screen_bottom) return 0;
+    /* At the end of what a window position can hold on both axes (win32u clamps to -32768..32767): the program asked
+     * for a place that does not exist, so nobody parked it there. Unity's start window ("<game> Configuration",
+     * 470x438) sat at {32767,32767} in Yandere Simulator and Kokona Week and the game waited for its Play button.
+     * MADEIRA_DIALOG_CLAMPED=0 leaves such a window where it is. */
+    if (ios_dialog_clamped_enabled() && (left >= 32767 || left <= -32768) && (top >= 32767 || top <= -32768))
+    {
+        *x = screen_left + (sw - w) / 2;
+        *y = screen_top + (sh - h) / 2;
+        return 1;
+    }
     /* Wholly off the screen: left alone, a program may park a window there on purpose. */
     if (right <= screen_left || bottom <= screen_top || left >= screen_right || top >= screen_bottom) return 0;
     *x = screen_left + (sw - w) / 2;
@@ -921,7 +947,7 @@ static void ios_apply_offscreen_dialog(void)
     if ((fg = NtUserGetForegroundWindow()) != hwnd && !(get_window_long( hwnd, GWL_STYLE ) & WS_DISABLED))
         front = set_foreground_window( hwnd, FALSE, TRUE );
     if (__atomic_fetch_add( &said, 1, __ATOMIC_RELAXED ) < 16)
-        dprintf( 2, "[dlg-onscreen] hwnd=%p was at {%d,%d,%d,%d}, partly off the screen {%d,%d,%d,%d}: "
+        dprintf( 2, "[dlg-onscreen] hwnd=%p was at {%d,%d,%d,%d}, off the screen or partly off it {%d,%d,%d,%d}: "
                  "moved to %d,%d ok=%d (move %u of 2); foreground was %p, made it foreground ok=%d "
                  "(MADEIRA_DIALOG_ONSCREEN=0 disables)\n", hwnd,
                  (int)rect.left, (int)rect.top, (int)rect.right, (int)rect.bottom,
@@ -1709,6 +1735,7 @@ static void winios_drv_window_pos_changed( HWND hwnd, HWND insert_after, HWND ow
                                            const struct window_rects *new_rects, struct window_surface *surface )
 {
     ios_note_fullscreen_show( hwnd, swp_flags, &new_rects->visible );
+    if (ios_display_follow_enabled()) ios_display_follow_window( hwnd, swp_flags, &new_rects->visible );
 
     /* desktop mode, or a top-level window in game mode (Winios.m draws it
      * in its transparent game-mode overlay, never the desktop backdrop that
@@ -2876,6 +2903,13 @@ static BOOL load_desktop_driver( HWND hwnd )
  * Each entry point simply loads the real driver and chains to it.
  */
 
+/* display-follow-borderless: the monitor gets its size back before Winios.m's own pDestroyWindow runs */
+static void winios_drv_destroy_window( HWND hwnd )
+{
+    ios_display_follow_window_gone( hwnd );
+    if (winios_pDestroyWindow) winios_pDestroyWindow( hwnd );
+}
+
 static void load_display_driver(void)
 {
     USEROBJECTFLAGS flags;
@@ -2904,7 +2938,8 @@ static void load_display_driver(void)
          * and SET_USER_FUNC falls back to nulldrv_*. Real impls live
          * in app/Madeira/Winios/Winios.m and link in via Madeira.app. */
         if (winios_pCreateWindow)        winios_user_driver.pCreateWindow        = winios_drv_create_window;   /* [win-create] */
-        if (winios_pDestroyWindow)       winios_user_driver.pDestroyWindow       = winios_pDestroyWindow;
+        if (winios_pDestroyWindow)       winios_user_driver.pDestroyWindow       = ios_display_follow_enabled() ? winios_drv_destroy_window
+                                                                                                              : winios_pDestroyWindow;
         if (winios_pProcessEvents)       winios_user_driver.pProcessEvents       = winios_drv_process_events;
         if (winios_desktop_mode())       winios_user_driver.pSetCursor           = winios_drv_set_cursor;
         /* direct mode: inert (like winios_pSetCursor) until the app enables it */

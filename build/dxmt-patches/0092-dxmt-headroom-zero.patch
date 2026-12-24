@@ -1,0 +1,33 @@
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index 57d02f75..f8375b55 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -9585,9 +9585,9 @@ static NTSTATUS _madeira_ctl(void *args) {
+   case 7: {   /* ml2000: memory headroom for DXMT's automatic mip clamp.
+                * len = os_proc_available_memory() bytes (lowered to the memory
+                * cap, see madeira_ram_cap), ptr = phys_footprint
+-               * bytes (0 when task_info fails), ret = 1. ret stays 0 when the
+-               * limit is unknown (0 from os_proc_available_memory) and in
+-               * remote mode, where textures live on the other machine. No
++               * bytes (0 when task_info fails), ret = 1 for a known metric.
++               * ret stays 0 before the first usable sample and in remote mode,
++               * where textures live on the other machine. No
+                * pointer is read or written, which is why the wow64 entry may
+                * forward this op unchanged. */
+     task_vm_info_data_t vmi; mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
+@@ -9596,7 +9596,14 @@ static NTSTATUS _madeira_ctl(void *args) {
+     foot = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmi, &cnt) == KERN_SUCCESS
+                ? (uint64_t)vmi.phys_footprint : 0;
+     avail = madeira_avail_memory(foot);
+-    if (!avail) break;
++    /* headroom-zero. From the BCD fork by thebcd69 (tools/patch-winemetal-headroom-zero.py, GPL-3.0; see LICENSE-BCD.md), changed for Madeira 2026-12-24.
++     * Zero headroom after a valid local reading is pressure.
++     * Keep it distinct from an unavailable metric so auto clamp can recover. */
++    static atomic_bool headroom_measured;
++    if (avail)
++      atomic_store_explicit(&headroom_measured, true, memory_order_relaxed);
++    else if (!foot || !atomic_load_explicit(&headroom_measured, memory_order_relaxed))
++      break;
+     a->len = avail;
+     a->ptr = foot;
+     a->ret = 1;

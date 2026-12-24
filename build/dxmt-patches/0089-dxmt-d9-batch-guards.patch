@@ -1,0 +1,110 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index a48be36b..112556eb 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -555,7 +555,7 @@ MTLD3D9Device::MTLD3D9Device(
+ ) :
+     m_parent(parent),
+     m_isEx(isEx),
+-    m_multithread(behaviorFlags & D3DCREATE_MULTITHREADED),
++    m_multithread((behaviorFlags & D3DCREATE_MULTITHREADED) || env::getEnvVar("MADEIRA_D3D9_FORCE_MT") == "1"), // madeira [d9-batch]
+     m_metalDevice(std::move(metalDevice)),
+     m_dxmtQueue(std::make_unique<dxmt::CommandQueue>(m_metalDevice)),
+     m_internalCmdLib(m_metalDevice),
+@@ -10645,6 +10645,16 @@ MTLD3D9Device::ResolveBatchedDrawForChunk(
+   // every POSITIONT draw takes the generated path whatever is bound.
+   if (!decl || !rt0)
+     return false;
++  /* madeira [d9-batch], here and in FlushDrawBatch. From BCD 0.1.1024 tools/patch-dxmt-d9-batch-safety.py, copyright 2026 thebcd69 (BCD), GPL-3.0-only, additional terms in LICENSE-BCD.md; modified for Madeira 2026-12-23.
++   * Two threads of one game in here at once (Grim Dawn, The Witcher 2) can leave a draw without its state, or an index past
++   * the end of the list. Such an entry is skipped; it was a crash. No off line: whole entries take the same path as before.
++   * MADEIRA_D3D9_FORCE_MT=1 (off unless set) locks the device for every call as well. */
++  if (!bd.pod_snapshot || !bd.pod_snapshot->render_states || !bd.pod_snapshot->sampler_states) {
++    static std::atomic<uint32_t> null_pod{0};
++    if (null_pod.fetch_add(1, std::memory_order_relaxed) < 8)
++      Logger::warn("[d9-batch] a draw without its state was skipped");
++    return false;
++  }
+   // Read the flag the declaration derived at creation rather than rescanning
+   // its elements: this runs on every draw with a shader bound, outside the
+   // cluster cache, so the scan was the per-draw cost of a fixed property.
+@@ -11126,6 +11136,12 @@ MTLD3D9Device::FlushDrawBatch() {
+ 
+     for (auto &ref : ops) {
+       if (ref.kind == PendingOpRef::SetRef) {
++        if (ref.index >= ref_ops.size()) {
++          static std::atomic<uint32_t> oob_ref{0};
++          if (oob_ref.fetch_add(1, std::memory_order_relaxed) < 8)
++            Logger::warn(str::format("[d9-batch] SetRef past the end, skipped: index=", ref.index, " size=", ref_ops.size()));
++          continue;
++        }
+         // Apply the ref-state mutation onto the persistent encode-side
+         // mirror BEFORE any subsequent Draw reads it. The walker is the
+         // sole writer of m_encodeSideRefs; mutating mid-encoder is safe
+@@ -11135,6 +11151,12 @@ MTLD3D9Device::FlushDrawBatch() {
+         continue;
+       }
+       if (ref.kind == PendingOpRef::Draw) {
++        if (ref.index >= draws.size()) {
++          static std::atomic<uint32_t> oob_draw{0};
++          if (oob_draw.fetch_add(1, std::memory_order_relaxed) < 8)
++            Logger::warn(str::format("[d9-batch] Draw past the end, skipped: index=", ref.index, " size=", draws.size()));
++          continue;
++        }
+         auto &bd = draws[ref.index];
+         {
+           // Reset before every resolve. The record is reused across draws to
+@@ -11214,6 +11236,12 @@ MTLD3D9Device::FlushDrawBatch() {
+         prev_attachments.resolved_rt_count = res.resolved_rt_count;
+         prev_attachments.valid = true;
+       } else { // Blit
++        if (ref.index >= blits.size()) {
++          static std::atomic<uint32_t> oob_blit{0};
++          if (oob_blit.fetch_add(1, std::memory_order_relaxed) < 8)
++            Logger::warn(str::format("[d9-batch] Blit past the end, skipped: index=", ref.index, " size=", blits.size()));
++          continue;
++        }
+         auto &op = blits[ref.index];
+         switch (op.kind) {
+         case MTLD3D9Device::PendingBlitOp::Kind::Stretch:
+diff --git a/src/d3d9/unix/d3d9_native_glue.cpp b/src/d3d9/unix/d3d9_native_glue.cpp
+index e51dd200..d78623a7 100644
+--- a/src/d3d9/unix/d3d9_native_glue.cpp
++++ b/src/d3d9/unix/d3d9_native_glue.cpp
+@@ -1415,6 +1415,16 @@ remember_behavior_flags(void *device, DWORD flags) {
+   device_flags()[device] = flags;
+ }
+ 
++/* madeira [d9-batch]. From BCD 0.1.1024 tools/patch-dxmt-d9-batch-safety.py, copyright 2026 thebcd69 (BCD), GPL-3.0-only, additional terms in LICENSE-BCD.md; modified for Madeira 2026-12-23.
++ * MADEIRA_D3D9_FORCE_MT=1 (off unless set) keeps D3DCREATE_MULTITHREADED for the native device. */
++static bool d3d9_native_force_mt(void) {
++  static const bool enabled = [] {
++    const char *v = std::getenv("MADEIRA_D3D9_FORCE_MT");
++    return v && v[0] == '1' && v[1] == '\0';
++  }();
++  return enabled;
++}
++
+ /* IDirect3D9Ex::CreateDevice -- slot 16, sync */
+ HRESULT
+ d3d9_native_D3D9Ex_CreateDevice(d3d9_native_handle self, UINT adapter_idx, D3DDEVTYPE device_type,
+@@ -1433,7 +1443,8 @@ d3d9_native_D3D9Ex_CreateDevice(d3d9_native_handle self, UINT adapter_idx, D3DDE
+ 
+     IDirect3DDevice9 *created = nullptr;
+     HRESULT hr = _self->CreateDevice(adapter_idx, device_type, focus_window,
+-                                     flags & ~(DWORD)D3DCREATE_MULTITHREADED,
++                                     d3d9_native_force_mt() ? (flags | (DWORD)D3DCREATE_MULTITHREADED)
++                                                            : (flags & ~(DWORD)D3DCREATE_MULTITHREADED),
+                                      parameters, &created);
+     if (SUCCEEDED(hr) && created)
+       remember_behavior_flags(
+@@ -1467,7 +1478,8 @@ d3d9_native_D3D9Ex_CreateDeviceEx(d3d9_native_handle self, UINT adapter_idx, D3D
+     /* The SDK declares pFullscreenDisplayMode non-const while the runtime
+      * only reads it; d3d9_api.py describes it as the input it is. */
+     HRESULT hr = _self->CreateDeviceEx(adapter_idx, device_type, focus_window,
+-                                       flags & ~(DWORD)D3DCREATE_MULTITHREADED, parameters,
++                                       d3d9_native_force_mt() ? (flags | (DWORD)D3DCREATE_MULTITHREADED)
++                                                              : (flags & ~(DWORD)D3DCREATE_MULTITHREADED), parameters,
+                                        const_cast<D3DDISPLAYMODEEX *>(mode), &created);
+     if (SUCCEEDED(hr) && created)
+       remember_behavior_flags(static_cast<void *>(created), flags);

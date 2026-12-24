@@ -1,0 +1,85 @@
+diff --git a/src/d3d11/d3d11_resource.hpp b/src/d3d11/d3d11_resource.hpp
+index 550c3f40..1f375003 100644
+--- a/src/d3d11/d3d11_resource.hpp
++++ b/src/d3d11/d3d11_resource.hpp
+@@ -654,6 +654,9 @@ HRESULT ExtractEntireResourceViewDescription(const RESOURCE_DESC *pResourceDesc,
+   }
+ }
+ 
++/* madeira [tex-limit]: true when Direct3D 11 refuses a texture of this size (d3d11_resource_helper.cpp) */
++bool TextureOverLimit(D3D11_RESOURCE_DIMENSION Dimension, UINT Width, UINT Height, UINT Depth, UINT ArraySize);
++
+ template <typename TEXTURE_DESC>
+ HRESULT CreateMTLTextureDescriptor(MTLD3D11Device *pDevice,
+                                    const TEXTURE_DESC *pDesc,
+diff --git a/src/d3d11/d3d11_resource_helper.cpp b/src/d3d11/d3d11_resource_helper.cpp
+index 31e73daf..29adda3b 100644
+--- a/src/d3d11/d3d11_resource_helper.cpp
++++ b/src/d3d11/d3d11_resource_helper.cpp
+@@ -1,3 +1,4 @@
++#include <atomic>
+ #include "d3d11_device.hpp"
+ #include "d3d11_private.h"
+ #include "dxmt_format.hpp"
+@@ -299,6 +300,38 @@ HRESULT ExtractEntireResourceViewDescription<D3D11_TEXTURE3D_DESC1,
+   return S_OK;
+ }
+ 
++/* madeira [tex-limit]. From BCD 0.1.1024 tools/patch-dxmt-texture-limit.py and patch-dxmt-internal-texture-limit.py, copyright 2026 thebcd69 (BCD), GPL-3.0-only, additional terms in LICENSE-BCD.md; modified for Madeira 2026-12-23.
++ * Direct3D 11 answers E_INVALIDARG for a texture over its size limits. Metal ends the process for it. The refusals are
++ * logged. MADEIRA_DXMT_TEX_LIMIT=0: the size goes to Metal, as before. */
++bool
++TextureOverLimit(D3D11_RESOURCE_DIMENSION Dimension, UINT Width, UINT Height, UINT Depth, UINT ArraySize) {
++  bool over = false;
++  switch (Dimension) {
++  case D3D11_RESOURCE_DIMENSION_TEXTURE1D:
++    over = Width > D3D11_REQ_TEXTURE1D_U_DIMENSION || ArraySize > D3D11_REQ_TEXTURE1D_ARRAY_AXIS_DIMENSION;
++    break;
++  case D3D11_RESOURCE_DIMENSION_TEXTURE2D:
++    over = Width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || Height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
++           ArraySize > D3D11_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION;
++    break;
++  case D3D11_RESOURCE_DIMENSION_TEXTURE3D:
++    over = Width > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION || Height > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION ||
++           Depth > D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION;
++    break;
++  default:
++    break;
++  }
++  if (!over)
++    return false;
++  static const bool on = env::getEnvVar("MADEIRA_DXMT_TEX_LIMIT") != "0";
++  static std::atomic<unsigned> seen{0};
++  const unsigned n = ++seen;
++  if (n <= 8 || !(n & (n - 1)))
++    WARN("[tex-limit] ", on ? "refused " : "passed on (switch off) ", Width, "x", Height, "x", Depth, " array=", ArraySize,
++         " dimension=", (unsigned)Dimension, " #", n);
++  return on;
++}
++
+ HRESULT
+ CreateMTLTextureDescriptorInternal(
+     MTLD3D11Device *pDevice, D3D11_RESOURCE_DIMENSION Dimension, UINT Width,
+@@ -307,6 +340,8 @@ CreateMTLTextureDescriptorInternal(
+     DXGI_FORMAT Format, WMTTextureInfo *pDescOut) {
+   if (Width == 0 || Height == 0 || Depth == 0 || ArraySize == 0 || SampleCount == 0)
+     return E_INVALIDARG;
++  if (TextureOverLimit(Dimension, Width, Height, Depth, ArraySize))
++    return E_INVALIDARG;
+ 
+   if (Format == DXGI_FORMAT_NV12 && Nv12Enabled()) {
+     /* Video frames. Metal has no NV12, so this is one buffer-backed R8 texture
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index f5bfc0c9..29486b3d 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -521,6 +521,9 @@ public:
+   HRESULT
+   ResizeBuffersBase(UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT Format, UINT flags) {
+     /* BufferCount ignored */
++    /* madeira [tex-limit]: refuse before the old buffer is let go */
++    if (TextureOverLimit(D3D11_RESOURCE_DIMENSION_TEXTURE2D, Width, Height, 1, 1))
++      return DXGI_ERROR_INVALID_CALL;
+     if (Width == 0 || Height == 0) {
+       wsi::getWindowSize(hWnd, &desc_.Width, &desc_.Height);
+     } else {

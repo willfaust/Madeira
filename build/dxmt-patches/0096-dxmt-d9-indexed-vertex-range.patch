@@ -1,0 +1,106 @@
+diff --git a/src/d3d9/d3d9_buffer.cpp b/src/d3d9/d3d9_buffer.cpp
+index 50d42c17..4ec99a5b 100644
+--- a/src/d3d9/d3d9_buffer.cpp
++++ b/src/d3d9/d3d9_buffer.cpp
+@@ -170,6 +170,17 @@ d9vb::rangeRefreshEnabled() {
+   return enabled;
+ }
+ 
++bool
++d9vb::indexedRangeEnabled() {
++  static const bool enabled = [] {
++    const bool on = rangeRefreshEnabled() && env::getEnvVar("DXMT_D9_VB_RANGE_INDEXED") == "1";
++    if (on)
++      Logger::info("[d3d9-vertex-range] indexed draws too (DXMT_D9_VB_RANGE_INDEXED=1)");
++    return on;
++  }();
++  return enabled;
++}
++
+ MTLD3D9VertexBuffer::MTLD3D9VertexBuffer(
+     MTLD3D9Device *device, UINT size, DWORD usage, DWORD fvf, D3DPOOL pool, void *host_ptr, Rc<dxmt::Buffer> dxmt_buffer
+ ) :
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 112556eb..9189d849 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -7771,7 +7771,21 @@ MTLD3D9Device::DrawIndexedPrimitive(
+   const uint64_t ib_begin = std::min<uint64_t>(uint64_t(StartIndex) * ib_index_size, ib_size);
+   const uint64_t ib_end = std::min<uint64_t>(ib_begin + uint64_t(index_count) * ib_index_size, ib_size);
+   BatchedDraw draw{};
+-  draw.cap = BuildDrawCapture(static_cast<UINT>(ib_begin), static_cast<UINT>(ib_end));
++  // d9-indexed-vertex-range: when a large vertex buffer changed, read which vertices this draw's own
++  // indices name and store only those. Buffers written while locked keep the rules of refreshRange.
++  uint32_t vb_first = 0, vb_count = 0;
++  if (d9vb::indexedRangeEnabled() && ib_end - ib_begin == uint64_t(index_count) * ib_index_size &&
++      ib_end - ib_begin <= d9vb::kMaxIndexBytes) {
++    bool large = false;
++    for (uint32_t s = 0; s < D3D9_MAX_VERTEX_STREAMS && !large; ++s)
++      if (auto *vb = m_vertexBuffers[s].ptr())
++        large = vb->isDirty() && vb->size() >= d9vb::kMinIndexedBuffer;
++    const auto *indices = large ? static_cast<const char *>(m_indexBuffer->hostPointer()) : nullptr;
++    if (!indices || !d9vb::indexedVertices(indices + ib_begin, ib_end - ib_begin, uint32_t(ib_index_size),
++                                           BaseVertexIndex, vb_first, vb_count))
++      vb_first = vb_count = 0;
++  }
++  draw.cap = BuildDrawCapture(static_cast<UINT>(ib_begin), static_cast<UINT>(ib_end), vb_first, vb_count);
+   draw.type = BatchedDraw::kIndexed;
+   draw.primitive_type = PrimitiveType;
+   draw.vertex_or_index_count = index_count;
+diff --git a/src/d3d9/d3d9_vb_range.hpp b/src/d3d9/d3d9_vb_range.hpp
+index 840499d6..aa2e5908 100644
+--- a/src/d3d9/d3d9_vb_range.hpp
++++ b/src/d3d9/d3d9_vb_range.hpp
+@@ -13,6 +13,7 @@
+ 
+ #include <cstddef>
+ #include <cstdint>
++#include <cstring>
+ 
+ namespace dxmt {
+ namespace d9vb {
+@@ -27,6 +28,44 @@ constexpr uint8_t kMethodDefault = 0;
+ 
+ // The switch, read once (d3d9_buffer.cpp): off unless DXMT_D9_VB_RANGE=1.
+ bool rangeRefreshEnabled();
++// d9-indexed-vertex-range, read once: off unless DXMT_D9_VB_RANGE_INDEXED=1 (and DXMT_D9_VB_RANGE=1).
++bool indexedRangeEnabled();
++
++// The most index bytes an indexed draw may have to be scanned, and the smallest changed vertex buffer worth it.
++constexpr uint32_t kMaxIndexBytes = 16384;
++constexpr uint32_t kMinIndexedBuffer = 256 * 1024;
++
++// Which vertices an indexed draw reads: [first, first + count), from its own indices. Never from
++// MinVertexIndex/NumVertices, which games fill in wrongly. False (the whole mirrors, as before) for
++// an empty or partial range, a strip restart value, or a vertex before 0.
++// From BCD (https://github.com/thebcd69/bcd-games, tools/patch-dxmt-d9-indexed-vb.py), copyright 2026
++// thebcd69 (BCD), GPL-3.0-only, additional terms in LICENSE-BCD.md; modified for Madeira 2026-12-24.
++inline bool
++indexedVertices(const void *indices, uint64_t bytes, uint32_t width, int32_t base, uint32_t &first, uint32_t &count) {
++  if (!indices || !bytes || bytes > kMaxIndexBytes || (width != 2 && width != 4) || bytes % width)
++    return false;
++  uint32_t low = UINT32_MAX, high = 0;
++  for (uint32_t i = 0; i < bytes; i += width) {
++    uint32_t v = 0;
++    if (width == 2) {
++      uint16_t v16;
++      std::memcpy(&v16, static_cast<const char *>(indices) + i, 2);
++      v = v16;
++    } else {
++      std::memcpy(&v, static_cast<const char *>(indices) + i, 4);
++    }
++    if (v == (width == 2 ? 0xffffu : 0xffffffffu))
++      return false;
++    if (v < low) low = v;
++    if (v > high) high = v;
++  }
++  const int64_t begin = int64_t(base) + low, last = int64_t(base) + high;
++  if (begin < 0 || last >= INT32_MAX)
++    return false;
++  first = uint32_t(begin);
++  count = uint32_t(last - begin + 1);
++  return true;
++}
+ 
+ // Bytes of one element of each D3DDECLTYPE (FLOAT1 .. FLOAT16_4); 0 for any other value.
+ inline uint32_t

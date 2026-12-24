@@ -1,0 +1,25 @@
+diff --git a/src/dxgi/dxgi_output.cpp b/src/dxgi/dxgi_output.cpp
+index a57a5aa5..b0c5c3d1 100644
+--- a/src/dxgi/dxgi_output.cpp
++++ b/src/dxgi/dxgi_output.cpp
+@@ -394,8 +394,18 @@ public:
+         continue;
+ 
+       // Skip modes with incompatible formats
+-      if (devMode.bitsPerPixel != GetMonitorFormatBpp(EnumFormat))
+-        continue;
++      if (devMode.bitsPerPixel != GetMonitorFormatBpp(EnumFormat)) {
++        /* madeira [modes-any-bpp]. From BCD 0.1.1024 tools/patch-dxgi-modes-any-bpp.py, copyright 2026 thebcd69 (BCD), GPL-3.0-only, additional terms in LICENSE-BCD.md; modified for Madeira 2026-12-23.
++         * Crash Bandicoot N. Sane Trilogy takes the last entry of a mode list without looking whether there is one, and a
++         * 64-bit format has none here. DXMT_MODE_LIST_ANY_BPP=1 (off unless set) lists the screen's modes for it. */
++        static const bool any = env::getEnvVar("DXMT_MODE_LIST_ANY_BPP") == "1";
++        if (!any)
++          continue;
++        static std::atomic<unsigned> said{0};
++        if (said++ < 4)
++          WARN("[modes-any-bpp] ", devMode.width, "x", devMode.height, " with ", devMode.bitsPerPixel, " bits listed for format ",
++               (unsigned)EnumFormat);
++      }
+ 
+       if (pDesc != nullptr) {
+         DXGI_MODE_DESC1 mode = ConvertDisplayMode(devMode);

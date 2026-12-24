@@ -81,3 +81,39 @@ patches onto it (or drop a patch the new pin already covers).
 0054 dxmt-deferred-map (the storage of a linear texture mapped in a deferred context is not reused while the texture still uses it; source: fix dxmt-deferred-map/README.md)
 
 0055 dxgi-vram-32 (a 32-bit program sees at most 3 GB of video memory instead of the lower 32 bits; source: fix dxgi-vram-32/README.md)
+
+0080 dxmt-psize-topology (point size only for points; env.MADEIRA_D3D9_PSIZE_TOPOLOGY; from BCD by thebcd69, GPL-3.0; source: fix dxmt-psize-topology/README.md)
+
+0081 dxmt-unhandled-op (an unknown shader instruction does not end the game; env.MADEIRA_DXMT_UNHANDLED_OP; from BCD by thebcd69, GPL-3.0; source: fix dxmt-unhandled-op/README.md)
+
+0082 dxmt-tex-limit (texture sizes Metal cannot make are refused; env.MADEIRA_DXMT_TEX_LIMIT; from BCD by thebcd69, GPL-3.0; source: fix dxmt-tex-limit/README.md)
+
+0083 dxmt-swapchain-rotation (screen rotation calls answer as on a PC; env.MADEIRA_DXGI_SET_ROTATION; from BCD by thebcd69, GPL-3.0; source: fix dxmt-swapchain-rotation/README.md)
+
+0084 dxmt-local-share-nomach (a shared texture works inside the app when iOS gives no port; env.MADEIRA_D3D11_LOCAL_SHARE_NOMACH; from BCD by thebcd69, GPL-3.0; source: fix dxmt-local-share-nomach/README.md)
+
+0085 dxmt-blend-state-null (no crash on a blend state question without a description; no off line; from BCD by thebcd69, GPL-3.0; source: fix dxmt-blend-state-null/README.md)
+
+0086 dxmt-tiny-fullscreen (a tiny window is not taken for the screen size; env.MADEIRA_TINY_FULLSCREEN; from BCD by thebcd69, GPL-3.0; source: fix dxmt-tiny-fullscreen/README.md)
+
+0087 dxmt-d3d9-any-extent (direct3D 9 fullscreen accepts any sensible size; env.MADEIRA_D3D9_ANY_EXTENT; from BCD by thebcd69, GPL-3.0; source: fix dxmt-d3d9-any-extent/README.md)
+
+0088 dxmt-query-watchdog (a lost GPU answer does not stop the game; env.DXMT_QUERY_TS_WATCHDOG; from BCD by thebcd69, GPL-3.0; source: fix dxmt-query-watchdog/README.md)
+
+0089 dxmt-d9-batch-guards (direct3D 9 draw batches stay inside their buffers; env.MADEIRA_D3D9_FORCE_MT; from BCD by thebcd69, GPL-3.0; source: fix dxmt-d9-batch-guards/README.md)
+
+0090 dxmt-modes-any-bpp (screen sizes are listed whatever colour depth is asked; env.DXMT_MODE_LIST_ANY_BPP; from BCD by thebcd69, GPL-3.0; source: fix dxmt-modes-any-bpp/README.md)
+
+0091 dxmt-rottr-backbuffer (rise of the Tomb Raider: a broken window height is repaired; env.MADEIRA_ROTTR_BACKBUFFER; from BCD by thebcd69, GPL-3.0; source: fix dxmt-rottr-backbuffer/README.md)
+
+0092 dxmt-headroom-zero (no memory left counts as no memory left; no off line; from BCD by thebcd69, GPL-3.0; source: fix dxmt-headroom-zero/README.md)
+
+0093 dxmt-heap-untracked (direct3D 12 memory blocks without Metal tracking; heap-untracked; from BCD by thebcd69, GPL-3.0; source: fix dxmt-heap-untracked/README.md)
+
+0094 dxmt-residency-lock (one thread at a time changes the GPU memory list; env.MADEIRA_RESIDENCY_LOCK; from BCD by thebcd69, GPL-3.0; source: fix dxmt-residency-lock/README.md)
+
+0095 dxmt-swap-retry-bgra8 (LEGO City Undercover gets a normal window buffer; env.MADEIRA_SWAP_RETRY_BGRA8; from BCD by thebcd69, GPL-3.0; source: fix dxmt-swap-retry-bgra8/README.md)
+
+0096 dxmt-d9-indexed-vertex-range (Resident Evil 4 (2005): far less data copied per draw; env.DXMT_D9_VB_RANGE_INDEXED; from BCD by thebcd69, GPL-3.0; source: fix dxmt-d9-indexed-vertex-range/README.md)
+
+0097 pause-game (the in-game menu's Pause holds the game at its next picture; env.MADEIRA_PAUSE_GAME; the idea is from BCD by thebcd69; source: fix pause-game/README.md)

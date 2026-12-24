@@ -1,0 +1,147 @@
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index a87e567b..7948086e 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -403,6 +403,23 @@ ThreadCPUArea GetCPUArea() {
+ #endif
+ }
+ 
++// fex-no-cpu-area. From the BCD fork by thebcd69 (tools/patch-fex-ios-notify-nocpuarea.py, GPL-3.0; see LICENSE-BCD.md), changed for Madeira 2026-12-24.
++// A native ARM64 thread of an ARM64EC session (services.exe, cmd.exe, conhost.exe) has no CPU area (thread_ios.c, "NOT
++// setting cpu_area"), but the ARM64EC ntdll still calls these hooks for it, and each one read through the NULL area.
++// Such a thread is not emulated, so there is no thread state to ask for.
++inline bool HasCPUArea() {
++#ifdef FEX_IOS_HOST
++  const _TEB* Teb = IOSLoadTEB();
++#else
++  const _TEB* Teb = NtCurrentTeb();
++#endif
++  return !Teb || ThreadCPUArea(const_cast<_TEB*>(Teb)).Area != nullptr;
++}
++
++inline FEXCore::Core::InternalThreadState* CurrentThreadStateOrNull() {
++  return HasCPUArea() ? GetCPUArea().ThreadState() : nullptr;
++}
++
+ #ifdef FEX_IOS_HOST
+ /* iOS-Madeira ml259 PROBE (#44). The CEF thread (0098) executes FEX JIT with x28 == 0:
+  *   insn ldr x0,[x28,#0x658] faults with addr=0x658 -- the fault address IS the
+@@ -3053,6 +3070,9 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
+ }
+ 
+ NTSTATUS ResetToConsistentState(EXCEPTION_RECORD* Exception, CONTEXT* GuestContext, ARM64_NT_CONTEXT* NativeContext) {
++  if (!HasCPUArea()) { // fex-no-cpu-area: not emulated; Wine goes on with the exception as it is
++    return STATUS_SUCCESS;
++  }
+   bool Cont {};
+   if (Exception->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
+     const auto FaultAddress = static_cast<uint64_t>(Exception->ExceptionInformation[1]);
+@@ -3189,7 +3209,7 @@ static bool SkipReserveOnly() {
+ }
+ 
+ void NotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot, BOOL After, NTSTATUS Status) {
+-  if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !GetCPUArea().ThreadState()) {
++  if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !CurrentThreadStateOrNull()) {
+     return;
+   }
+ 
+@@ -3203,7 +3223,7 @@ void NotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot, BOOL
+ }
+ 
+ void NotifyMemoryFree(void* Address, SIZE_T Size, ULONG FreeType, BOOL After, NTSTATUS Status) {
+-  if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !GetCPUArea().ThreadState()) {
++  if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !CurrentThreadStateOrNull()) {
+     return;
+   }
+ 
+@@ -3225,7 +3245,7 @@ void NotifyMemoryFree(void* Address, SIZE_T Size, ULONG FreeType, BOOL After, NT
+ }
+ 
+ void NotifyMemoryProtect(void* Address, SIZE_T Size, ULONG NewProt, BOOL After, NTSTATUS Status) {
+-  if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !GetCPUArea().ThreadState()) {
++  if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !CurrentThreadStateOrNull()) {
+     return;
+   }
+ 
+@@ -3385,7 +3405,7 @@ NTSTATUS NotifyMapViewOfSection(void* Unk1, void* Address, void* Unk2, SIZE_T Si
+ }
+ 
+ void NotifyUnmapViewOfSection(void* Address, BOOL After, NTSTATUS Status) {
+-  if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !GetCPUArea().ThreadState()) {
++  if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !CurrentThreadStateOrNull()) {
+     return;
+   }
+ 
+@@ -3477,7 +3497,7 @@ static bool IosFlushSelfHoldsCodeLock() {
+ }
+ 
+ void FlushInstructionCacheHeavy(const void* Address, SIZE_T Size) {
+-  if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !GetCPUArea().ThreadState()) {
++  if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !CurrentThreadStateOrNull()) {
+     return;
+   }
+   if (IosFlushUnderOwnLock()) {
+@@ -3499,7 +3519,7 @@ void FlushInstructionCacheHeavy(const void* Address, SIZE_T Size) {
+ }
+ 
+ void BTCpu64FlushInstructionCache(const void* Address, SIZE_T Size) {
+-  if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !GetCPUArea().ThreadState()) {
++  if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !CurrentThreadStateOrNull()) {
+     return;
+   }
+   if (IosFlushUnderOwnLock()) {
+@@ -3521,7 +3541,7 @@ void BTCpu64FlushInstructionCache(const void* Address, SIZE_T Size) {
+ }
+ 
+ void BTCpu64NotifyMemoryDirty(void* Address, SIZE_T Size) {
+-  if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !GetCPUArea().ThreadState()) {
++  if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !CurrentThreadStateOrNull()) {
+     return;
+   }
+ 
+@@ -3570,7 +3590,7 @@ static bool* IosInLockedRWXReadSlot() {
+ }
+ 
+ void BTCpu64NotifyReadFile(HANDLE Handle, void* Address, SIZE_T Size, BOOL After, NTSTATUS Status) {
+-  auto* ThreadState = GetCPUArea().ThreadState();
++  auto* ThreadState = CurrentThreadStateOrNull();
+   bool* InLockedRead = IosInLockedRWXReadSlot();
+ 
+   if (After) {
+@@ -3803,7 +3823,7 @@ extern "C" uint32_t BTCpu64IosGuestContext(void* Teb, ARM64_NT_CONTEXT* Context,
+  * thread (same guest RIP and RSP), returns 0x100 | its x86 PF (bit 2) and AF (bit 4); else 0. Either way the saved
+  * value is used up, so it can never be applied to a later exception. */
+ extern "C" uint32_t BTCpu64IosRaisePfAf(uint64_t Pc, uint64_t Sp) {
+-  auto* Thread = GetCPUArea().ThreadState();
++  auto* Thread = CurrentThreadStateOrNull();
+   auto* FTD = Thread ? GetFrontendThreadData(Thread) : nullptr;
+   if (!FTD || !FTD->IosRaiseValid) {
+     return 0;
+@@ -3832,7 +3852,7 @@ extern "C" uint32_t BTCpu64IosRaisePfAf(uint64_t Pc, uint64_t Sp) {
+  * old/new instruction-breakpoint addresses (same logic as the disabled upstream block). Returns 1
+  * when done, 0 when there is no emulator thread state yet. */
+ extern "C" uint32_t BTCpu64IosDebugRegs(uint32_t Op, uint64_t* Regs) {
+-  auto* Thread = GetCPUArea().ThreadState();
++  auto* Thread = CurrentThreadStateOrNull();
+   if (!Thread || !Regs) {
+     return 0;
+   }
+@@ -3909,7 +3929,7 @@ extern "C" uint32_t BTCpu64IosCrashMailerData(uint32_t Op, void* Buf, uint32_t S
+     return 0;
+   }
+   if (Op == 0) {
+-    auto* Thread = GetCPUArea().ThreadState();
++    auto* Thread = CurrentThreadStateOrNull();
+     if (!Thread || Size < sizeof(IosCmFexThread)) {
+       return 0;
+     }
+@@ -4077,6 +4097,9 @@ static void IosTiLog(const char* msg) {
+ #endif
+ 
+ NTSTATUS ThreadInit() {
++  if (!HasCPUArea()) { // fex-no-cpu-area: no emulator state to build
++    return STATUS_SUCCESS;
++  }
+ #ifdef FEX_IOS_HOST
+   /* iOS-Madeira diagnostic: log entry to thread-init so we can confirm Wine
+    * is calling BTCpu64ThreadInit for the main x86_64 thread before the
