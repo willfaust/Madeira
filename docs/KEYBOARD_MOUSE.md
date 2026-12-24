@@ -292,6 +292,7 @@ and restart to enable the fixes again. The same switch is listed in Settings > A
 | `MADEIRA_POINTER_LOCK` | on | `0`: never lock the pointer; no lock button, Ctrl+Alt+P is sent to the program. |
 | `MADEIRA_POINTER_AUTOLOCK` | on | `0`: lock only by hand (Ctrl+Alt+P or the lock button). |
 | `MADEIRA_POINTER_LOCK_NOTICE` | on | `0`: no notice when iPadOS refuses the pointer lock. |
+| `MADEIRA_LOGI_SIDE_BUTTONS` | on | `0`: a Logitech mouse's side buttons stay as the mouse sends them (some only click on release), and Madeira never uses Bluetooth. |
 | `MADEIRA_POINTER_HIDDEN_ABSOLUTE` | off | `1` (a game's own config): the program's cursor follows the pointer's position even while the program hides it, and the pointer never locks by itself. For a game that draws its own cursor at the cursor position, where relative motion lags the pointer and stops short of the screen edges. |
 | `MADEIRA_POINTER_READER` | on | `0`: how the program reads the mouse is ignored; a program that shows its cursor follows the pointer's position even while it reads raw or hooked mouse motion. |
 | `MADEIRA_POINTER_RAW_LOOK` | off | `1` (a game's own config): while the program has raw mouse input registered at all, or a low-level mouse hook, it gets relative motion and the automatic lock, and its cursor is not drawn. For an SDL game that leaves its Windows cursor up during mouse-look (Counter-Strike 2's recommended settings). |
