@@ -271,15 +271,15 @@ static_assert(SM50_BINDING_INDEX_CONSTANT_BUFFER2 == 6 && SM50_BINDING_INDEX_ARG
  * and _ARGUMENT_TABLE (setup_binding_table2's defaults). airconv's reflection
  * (MTL_SHADER_REFLECTION::ConstanttBufferTableBindIndex / ArgumentBufferBindIndex)
  * still reports the pre-renumbering 29/30, so take only "has a table" from it. */
-/* d3d12-dxbc-slots (port of samuaz's step 81, Dec 21 2026): OFF unless the
- * game's own config has env.MADEIRA_D3D12_DXBC_SLOTS = 1. Off keeps the
- * reported 29/30 and the old re-homing exactly as before this fix. */
+/* d3d12-dxbc-slots (port of samuaz's step 81): on unless the game's own config
+ * has env.MADEIRA_D3D12_DXBC_SLOTS = 0. Off keeps the reported 29/30 and the old
+ * re-homing, numbers the compiler in this tree no longer declares. */
 static int mad_dxbc_slots_on(void)
 {
     static int on = -1;
     if (on < 0) {
         const char *v = getenv("MADEIRA_D3D12_DXBC_SLOTS");
-        on = (v && v[0] == '1') ? 1 : 0;
+        on = (v && v[0] == '1') ? 1 : 0;   /* build 236: OFF unless a game's own config has 1 */
         if (on) fprintf(stderr, "[madeira-ir] d3d12-dxbc-slots: on (env MADEIRA_D3D12_DXBC_SLOTS = 1): DXBC tables at "
                                 "SM50_BINDING_INDEX 0/1 (6/7 in a tessellation object function)\n");
     }
@@ -406,8 +406,8 @@ extern "C" int madeira_sm5_resolve_ia(const void *bc, size_t bclen,
  * compiled for a different layout, which is far worse than recompiling.
  * ------------------------------------------------------------------------- */
 #define MAD_SC_MAGIC   0x4353444du   /* "MDSC" */
-#define MAD_SC_VERSION (mad_dxbc_slots_on() ? 4u : 3u)   /* ml1083: tessellation fields appended; ml1146: v2 entries may hold range COUNTS without range data;
-                               d3d12-dxbc-slots: 4 while env.MADEIRA_D3D12_DXBC_SLOTS = 1 -- entries before it recorded table bind indices 29/30 the shaders do not declare; 3 when off, so existing caches stay */
+#define MAD_SC_VERSION (mad_dxbc_slots_on() ? 5u : 3u)   /* ml1083: tessellation fields appended; ml1146: v2 entries may hold range COUNTS without range data;
+                               d3d12-dxbc-slots: 5 unless env.MADEIRA_D3D12_DXBC_SLOTS = 0 -- entries before it recorded table bind indices 29/30 the shaders do not declare; 5, not 4: an instance step rate of 0 is compiled as 0 now; 3 when off, so existing caches stay */
 
 struct mad_sc_header {
     uint32_t magic, version;
