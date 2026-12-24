@@ -94,7 +94,6 @@ oversize-reserve-top	OFF	fix	ON-risky	1	moves every oversize reserve to top of a
 env.MADEIRA_CLOUD_PATTERN_FIX	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/SteamCloud.swift:488
 env.MADEIRA_DOCK_CLIENT_RESEED	OFF	pref		1	only shows a "Repair Steam client" button in Dock view	app/Madeira/MadeiraDockView.swift:226	off: preference (only shows a Repair Steam client button); the maintainer may turn it on
 env.MADEIRA_DOCK_OFFLINE_CELLULAR_WAIT	ON				SteamSignIn.flag default true: on unless 0	app/Madeira/MadeiraDock.swift:609
-env.MADEIRA_DUAL_NETWORK_LOG	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/SwiftSteam/Content/DualNetworkDownload.swift:32
 env.MADEIRA_FREE_GAME_SHEET	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/SteamGames.swift:517
 env.MADEIRA_ONBOARDING_TRANSLATE	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/Onboarding.swift:323
 env.MADEIRA_STEAM_LAYOUT_IMPORT	ON				MadeiraConfig.flag fallback true: on unless 0	app/Madeira/SteamLayoutImport.swift:12

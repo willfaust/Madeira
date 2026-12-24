@@ -1,0 +1,42 @@
+[package]
+name = "madeira_xodus"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+path = "src/lib.rs"
+
+[dependencies]
+xodus = { git = "https://github.com/xodus-gaming/xodus.git", features = ["key-chain-file"] }
+msixvc = { git = "https://github.com/xodus-gaming/xodus.git" }
+reqwest = { version = "0.13.5", features = ["json", "stream"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros", "time", "fs", "io-util"] }
+chrono = "0.4"
+base64 = "0.23"
+uuid = "1"
+futures-util = "0.3"
+quick-xml = "0.42"
+bergshamra = "=0.12.0"
+bergshamra-c14n = "=0.12.0"
+bergshamra-keys = "=0.12.0"
+bergshamra-dsig = "=0.12.0"
+bergshamra-enc = "=0.12.0"
+bergshamra-crypto = "=0.12.0"
+bergshamra-core = "=0.12.0"
+bergshamra-pkcs12 = "=0.12.0"
+bergshamra-transforms = "=0.12.0"
+bergshamra-xml = "=0.12.0"
+kryptering = "=0.7.1"
+
+[patch.crates-io]
+ntfs = { git = "https://github.com/xodus-gaming/ntfs.git" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

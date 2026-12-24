@@ -75,7 +75,12 @@ patches onto it (or drop a patch the new pin already covers).
 0072 fex-store-before-flags (off by default; source and credit: fix fex-store-before-flags/README.md)
 
 0077 fex-rpres-needs-afp (no switch of its own: only reached with env.MADEIRA_FEX_APPLE_FEATURES = 1; see fix fex-rpres-needs-afp/README.md)
+0079 fex-fast-locks (off by default; ported from MetalSharp-Wine e95950b27a by AxxzyWasTaken, MIT; source: fix fex-fast-locks/README.md)
 
 0076 dead-thread-codebuf (off by default, on in the Slay the Spire 2 list; source: fix dead-thread-codebuf/README.md)
 
 0073 fex-iosb-wow (off by default; Madeira's own, camhawk; see fix plutonium-start/README.md)
+
+0078 fex-compile-guard (off by default; ported from BCD 0.1.1024, GPL-3.0-only, LICENSE-BCD.md; source: fix fex-compile-guard/README.md)
+
+0083 fex-mingw-no-preserve-all (on; off by building FEX with -DMADEIRA_FEX_MINGW_PRESERVE_ALL=ON; after hitori-chan/proton-ge-custom and Broyojo/hadron, MIT; source: fix fex-mingw-no-preserve-all/README.md)

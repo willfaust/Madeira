@@ -9,7 +9,7 @@ import SwiftUI
 
 enum SettingsPages {
     enum Page: Hashable, CaseIterable {
-        case steam, gog, itch, gamejolt, epic, ea, runtimes, displayGraphics, memory, pointer, controllers, jit, signing, storage, saves, drives,
+        case steam, gog, itch, gamejolt, epic, ea, xbox, runtimes, displayGraphics, memory, pointer, controllers, jit, signing, storage, saves, drives,
              appearance, advanced, logs, credits
 
         var title: String {
@@ -20,6 +20,7 @@ enum SettingsPages {
             case .gamejolt: return "Game Jolt"
             case .epic: return "Epic Games"
             case .ea: return "EA app"
+            case .xbox: return "Xbox"
             case .runtimes: return "Runtimes"
             case .displayGraphics: return "Display and Graphics"
             case .memory: return "Memory and sync"
@@ -45,6 +46,7 @@ enum SettingsPages {
             case .gamejolt: return "link.badge.plus"
             case .epic: return "gamecontroller"
             case .ea: return "arrow.down.circle"
+            case .xbox: return "xbox.logo"
             case .runtimes: return "puzzlepiece.extension"
             case .displayGraphics: return "display"
             case .memory: return "memorychip"
@@ -75,6 +77,7 @@ enum SettingsPages {
             case .gamejolt: return rgb(0x2f7f6f)
             case .epic: return rgb(0x4a4b52)
             case .ea: return rgb(0xb0732a)
+            case .xbox: return rgb(0x107c10)
             case .runtimes: return rgb(0x6a5acd)
             case .displayGraphics: return rgb(0x2e8b57)
             case .memory: return rgb(0xc0574a)
@@ -98,6 +101,7 @@ enum SettingsPages {
             case .gamejolt: return L("Add a Game Jolt game by its link and download its Windows build.")
             case .epic: return L("Sign in to Epic Games to install your Epic games.")
             case .ea: return L("Sign in to the EA app to install your EA games.")
+            case .xbox: return L("Sign in to Xbox to install your Xbox & Game Pass PC games.")
             case .runtimes: return L("The extra Windows parts some games need to start.")
             case .displayGraphics: return L("How games are drawn, and their frame rate on this screen.")
             case .memory: return L("How games use this device's memory.")
@@ -124,6 +128,7 @@ enum SettingsPages {
             case .gamejolt: return GameJoltLibrary.enabled
             case .epic: return EpicLibrary.enabled
             case .ea: return EALibrary.enabled
+            case .xbox: return XboxLibrary.enabled
             case .controllers: return ControllersTab.enabled   // controllers-tab, env.MADEIRA_CONTROLLERS_TAB = 1
             case .signing: return SigningRefresh.enabled
             case .storage: return StorageUsage.enabled
@@ -141,7 +146,7 @@ enum SettingsPages {
         ("Games", [.displayGraphics, .memory, .pointer, .controllers, .runtimes]),
         ("Storage", [.storage, .saves, .drives]),
         ("This device", [.jit, .signing]),
-        ("Stores", [.steam, .gog, .itch, .gamejolt, .epic, .ea]),
+        ("Stores", [.steam, .gog, .itch, .gamejolt, .epic, .ea, .xbox]),
         ("Look", [.appearance]),
         ("Help", [.logs, .advanced]),
         ("About", [.credits]),
@@ -197,6 +202,7 @@ struct SettingsPageView: View {
                     case .gogSignIn: GOGSignInView()
                     case .epicSignIn: EpicSignInView()
                     case .eaSignIn: EASignInView()
+                    case .xboxSignIn: XboxSignInView()
                     case .dock: MadeiraDockView(start: startDock)
                     case .storageDelete: StorageConfirmSheet()
                     }
@@ -215,6 +221,7 @@ struct SettingsPageView: View {
         case .gamejolt: GameJoltSettingsSection()   // (gamejolt-library) off: env.MADEIRA_GAMEJOLT = 0
         case .epic: EpicSettingsSection(open: { sheet = $0 })
         case .ea: EASettingsSection(open: { sheet = $0 })
+        case .xbox: XboxSettingsSection(open: { sheet = $0 })
         case .runtimes:
             if ObeliskLinuxSession.bundled { ObeliskLinuxSettingsSection() }
             WineMonoSettingsSection()
@@ -386,6 +393,7 @@ struct SettingsCreditsSection: View {
             MadeiraCredit(name: "TheHadesc", handle: "TheHadesc", role: "Madeira Dock starts for games whose Steam launch entries do not start at zero, and a touch gamepad that survives the in-game keyboard")
             MadeiraCredit(name: "Twenty", handle: "User-8753102", role: "Wine Linux: the Obelisk Linux engine (LKD, FEX and Linux Wine) in Madeira, so games such as Rocket League run with Easy Anti-Cheat in its Linux mode")
             MadeiraCredit(name: "Zagrios", handle: "Zagrios", role: "Voile and voile-lkd, the Linux runtime that Wine Linux downloads and runs on")
+            MadeiraCredit(name: "Adventures", handle: "Blue7366", role: "Xbox Live library, Xodus integration, and Xbox GDK fixes")
         } header: { Text("Credits") } footer: {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Madeira is built on Wine, FEX-Emu, DXMT by Feifan He (3Shain) with the Direct3D 9 frontend by David Acevedo (dacevedo12), rpmalloc by Mattias Jansson, StikDebug, StikJIT and idevice. Thank you to everyone who contributes to these projects.")

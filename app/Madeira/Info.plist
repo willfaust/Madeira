@@ -75,6 +75,8 @@
 	<true/>
 	<key>MadeiraSigningAccountVersion</key>
 	<integer>1</integer>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Madeira uses Bluetooth to read the side buttons of a Logitech mouse, so games see them held down.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_remotepairing-pairable-host._tcp</string>

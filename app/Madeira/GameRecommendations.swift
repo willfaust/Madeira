@@ -945,7 +945,7 @@ enum GameRecommendations {
     /// version 2 adds the window-procedure trace (log only, at most 600 lines) so a player's log shows what
     /// the game's check was given (bo3-wndproc-pe, which is turned on for this game by its test row).
     static let blackOps3 = GameRecommendation(
-        id: "black-ops-3", title: "Call of Duty: Black Ops III", version: 3,
+        id: "black-ops-3", title: "Call of Duty: Black Ops III", version: 4,
         config: """
         # Madeira's recommended settings for Call of Duty: Black Ops III.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -962,6 +962,7 @@ enum GameRecommendations {
         env.MADEIRA_TERM_TRACE = 1
         env.MADEIRA_BLOCK_RING = 1
         env.MADEIRA_BLOCK_RING_FIRST = 1
+        env.MADEIRA_READ_RECORD = 1
         """)
     /// Horizon Forbidden West (Complete Edition, Steam 2420110), community builds
     /// 517-534 (2026-10-13/14). The game needs AVX. Memory it frees is released at
@@ -2186,8 +2187,10 @@ extension GameRecommendations {
                    programs: [], steamPrograms: ["batmanac.exe", "bmlauncher.exe"], list: batmanArkhamCityGoty),
         SteamTitle(appIDs: [3375780], folders: ["trails in the sky 1st chapter"],
                    programs: [], steamPrograms: ["sora_1st.exe"], list: trailsInTheSky1stChapter),
+        // (subnautica2-game-pass) The Xbox app's copy starts from Subnautica2.exe in C:\XboxGames and got only
+        // the standard list; its program is Subnautica2-WinGDK-Shipping.exe.
         SteamTitle(appIDs: [1962700], folders: ["subnautica2"],
-                   programs: [], steamPrograms: ["subnautica2-win64-shipping.exe"], list: subnautica2),
+                   programs: ["subnautica2.exe", "subnautica2-wingdk-shipping.exe"], steamPrograms: ["subnautica2-win64-shipping.exe"], list: subnautica2),
         SteamTitle(appIDs: [962130], folders: ["grounded"],
                    programs: [], steamPrograms: ["maine-win64-shipping.exe"], list: grounded),
         SteamTitle(appIDs: [526870], folders: ["satisfactory"],
@@ -2466,8 +2469,11 @@ extension GameRecommendations {
     /// v2 (wr-strip-noexec-rimworld, Dec 22 2026): RimWorld 1.7 is a .NET program (RimWorld.exe loads coreclr.dll), so it
     /// gets the two .NET lines Slay the Spire 2 and GOALS need here: a 16 GB region range instead of 256 GB, and no W^X.
     /// The 1.6 branch is a Unity game and ignores both. Delete the two DOTNET lines to turn them off.
+    /// v3 (rimworld-vulkan-list, Dec 22 2026): 1.7 draws only through Vulkan. With Vulkan off its start ends on "Unable to
+    /// find an entry point named 'vkGetInstanceProcAddr'" and 0xE0434352 (231, iPad16,8, log 65523D25), because
+    /// winevulkan.dll is not in the prefix. Off switch: put `vulkan = off` in the game's config. Not device-tested.
     static let rimWorld = GameRecommendation(
-        id: "rimworld", title: "RimWorld", version: 2,
+        id: "rimworld", title: "RimWorld", version: 3,
         config: """
         # Madeira's recommended settings for RimWorld.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -2475,6 +2481,7 @@ extension GameRecommendations {
         env.MADEIRA_ARIAL_FONT = 1
         env.DOTNET_GCRegionRange = 400000000
         env.DOTNET_EnableWriteXorExecute = 0
+        vulkan = moltenvk
         """,
         avx: false, nvidia: false, wineVCRT: false, display: "fit")
 

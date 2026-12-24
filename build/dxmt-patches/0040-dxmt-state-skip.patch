@@ -1,0 +1,201 @@
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 21ce01a..9b5c621 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -49,6 +49,7 @@
+ #include "util_env.hpp"
+ #include "util_flags.hpp"
+ #include "util_mullion_fix.hpp"
++#include "util_state_skip.hpp"   /* state-skip */
+ #include "util_math.hpp"
+ #include "util_win32_compat.h"
+ 
+@@ -2385,8 +2386,12 @@ public:
+     std::lock_guard<mutex_t> lock(mutex);
+ 
+     if (auto expected = com_cast<IMTLD3D11InputLayout>(pInputLayout)) {
++      if (MadeiraStateSkip() && state_.InputAssembler.InputLayout.ptr() == expected.ptr())
++        return; /* [state-skip]: the layout the context has changes no pipeline */
+       state_.InputAssembler.InputLayout = std::move(expected);
+     } else {
++      if (MadeiraStateSkip() && !state_.InputAssembler.InputLayout)
++        return; /* [state-skip] */
+       state_.InputAssembler.InputLayout = nullptr;
+     }
+     InvalidateRenderPipeline();
+@@ -2430,6 +2435,10 @@ public:
+     std::lock_guard<mutex_t> lock(mutex);
+ 
+     auto pBuffer = GetResourceCommon(pIndexBuffer);
++    /* [state-skip]: the buffer, format and offset the context has are bound already */
++    if (pBuffer && MadeiraStateSkip() && state_.InputAssembler.IndexBuffer.ptr() == pBuffer &&
++        state_.InputAssembler.IndexBufferFormat == Format && state_.InputAssembler.IndexBufferOffset == Offset)
++      return;
+     if (pBuffer && (pBuffer->bindFlags() & D3D11_BIND_INDEX_BUFFER) && ValidateIAHazard(pBuffer)) {
+       state_.InputAssembler.IndexBuffer = pBuffer;
+       EmitST([buffer = state_.InputAssembler.IndexBuffer->buffer()](ArgumentEncodingContext &enc) mutable {
+@@ -3449,6 +3458,12 @@ public:
+         should_invalidate_pipeline = true;
+       }
+     }
++    /* [state-skip]: the factor is encoded again only when it changes. The stencil reference goes with the
++     * depth-stencil state, which OMSetDepthStencilState marks. */
++    static constexpr float kOnes[4] = {1.0f, 1.0f, 1.0f, 1.0f};
++    const bool same_factor =
++        MadeiraStateSkip() &&
++        !memcmp(state_.OutputMerger.BlendFactor, BlendFactor ? BlendFactor : kOnes, sizeof(float[4]));
+     if (BlendFactor) {
+       memcpy(state_.OutputMerger.BlendFactor, BlendFactor, sizeof(float[4]));
+     } else {
+@@ -3464,7 +3479,8 @@ public:
+     if (should_invalidate_pipeline) {
+       InvalidateRenderPipeline();
+     }
+-    dirty_state.set(DirtyState::BlendFactorAndStencilRef);
++    if (!same_factor)
++      dirty_state.set(DirtyState::BlendFactorAndStencilRef);
+   }
+   void
+   STDMETHODCALLTYPE
+@@ -3491,6 +3507,10 @@ public:
+   OMSetDepthStencilState(ID3D11DepthStencilState *pDepthStencilState, UINT StencilRef) override {
+     std::lock_guard<mutex_t> lock(mutex);
+ 
++    /* [state-skip]: every pass starts with this state marked, so the one the context has is encoded already */
++    if (MadeiraStateSkip() && state_.OutputMerger.StencilRef == StencilRef &&
++        state_.OutputMerger.DepthStencilState == com_cast<IMTLD3D11DepthStencilState>(pDepthStencilState).ptr())
++      return;
+     if (auto expected = com_cast<IMTLD3D11DepthStencilState>(pDepthStencilState)) {
+       state_.OutputMerger.DepthStencilState = expected.ptr();
+     } else {
+@@ -3541,6 +3561,8 @@ public:
+         ERR("RSSetState: invalid ID3D11RasterizerState object.");
+       }
+     } else {
++      if (!state_.Rasterizer.RasterizerState && MadeiraStateSkip())
++        return; /* [state-skip]: the default state is encoded already */
+       if (state_.Rasterizer.RasterizerState) {
+         if (state_.Rasterizer.RasterizerState->IsScissorEnabled() != default_rasterizer_state->IsScissorEnabled()) {
+           dirty_state.set(DirtyState::Scissors);
+@@ -3914,6 +3936,8 @@ public:
+         D3D11_ASSERT(0 && "unexpected shader object");
+       }
+     } else {
++      if (!ShaderStage.Shader && MadeiraStateSkip())
++        return; /* [state-skip]: clearing an empty stage changes no pipeline */
+       ShaderStage.Shader = nullptr;
+     }
+ 
+@@ -4267,14 +4291,19 @@ public:
+         bool replaced = false;
+         auto &entry = VertexBuffers.bind(slot, {pVertexBuffer}, replaced, !pVertexBuffer->hazardsFree());
+         if (!replaced) {
++          bool changed = false;
+           if (pStrides && pStrides[slot - StartSlot] != entry.Stride) {
+             VertexBuffers.set_dirty(slot);
+             entry.Stride = pStrides[slot - StartSlot];
++            changed = true;
+           }
+           if (pOffsets && pOffsets[slot - StartSlot] != entry.Offset) {
+             VertexBuffers.set_dirty(slot);
+             entry.Offset = pOffsets[slot - StartSlot];
++            changed = true;
+           }
++          if (!changed && MadeiraStateSkip())
++            continue; /* [state-skip]: bound already at this offset and stride */
+           EmitST([=, offset = entry.Offset,
+                 stride = entry.Stride](ArgumentEncodingContext &enc) mutable {
+             enc.bindVertexBufferOffset(slot, offset, stride);
+diff --git a/src/dxmt/dxmt_resource_initializer.cpp b/src/dxmt/dxmt_resource_initializer.cpp
+index 2ad5e16..d6982bd 100644
+--- a/src/dxmt/dxmt_resource_initializer.cpp
++++ b/src/dxmt/dxmt_resource_initializer.cpp
+@@ -19,6 +19,9 @@
+ #include <memory>
+ #include "Metal.hpp"
+ #include "dxmt_resource_initializer.hpp"
++#include "util_state_skip.hpp"   /* state-skip */
++#include <cstring>
++#include <vector>
+ #include "dxmt_format.hpp"
+ #include "util_math.hpp"
+ #include <cstdint>
+@@ -788,7 +791,35 @@ ResourceInitializer::initDepthStencilWithData(
+     ALLOC_GPU(depth_buf, depth_bytes_per_image);
+     ALLOC_GPU(stencil_buf, stencil_bytes_per_image);
+ 
+-    for (auto row = 0u; row < height_sub; row++) {
++    /* [state-skip]: split the planes here and write each buffer once; a write is a call into the Metal side, and the
++     * loop below makes two for each texel. Mullion 75d828aa. */
++    const bool split_at_once = MadeiraStateSkip();
++    if (split_at_once) {
++      std::vector<float> depth_plane((size_t)width_sub * height_sub);
++      std::vector<uint8_t> stencil_plane(stencil_bytes_per_image);
++      for (auto row = 0u; row < height_sub; row++) {
++        auto src_data = static_cast<const uint8_t *>(ptr_add(data, row * row_pitch));
++        float *depth_row = depth_plane.data() + (size_t)row * width_sub;
++        uint8_t *stencil_row = stencil_plane.data() + row * stencil_bytes_per_row;
++        if (is_d24s8) {
++          for (auto x = 0u; x < width_sub; x++) {
++            uint32_t packed;
++            memcpy(&packed, src_data + x * 4, 4);
++            depth_row[x] = (float)(packed & 0xFFFFFF) / (float)(0xFFFFFF);
++            stencil_row[x] = (uint8_t)(packed >> 24);
++          }
++        } else {
++          for (auto x = 0u; x < width_sub; x++) {
++            memcpy(depth_row + x, src_data + x * 8, 4);
++            stencil_row[x] = src_data[x * 8 + 4];
++          }
++        }
++      }
++      depth_buf.updateContents(depth_buf_offset, depth_plane.data(), depth_bytes_per_image);
++      stencil_buf.updateContents(stencil_buf_offset, stencil_plane.data(), stencil_bytes_per_image);
++    }
++
++    for (auto row = 0u; !split_at_once && row < height_sub; row++) {
+       auto src_data = ptr_add(data, row * row_pitch);
+ 
+       if (is_d24s8) {
+diff --git a/src/util/util_state_skip.hpp b/src/util/util_state_skip.hpp
+new file mode 100644
+index 0000000..8b95ca7
+--- /dev/null
++++ b/src/util/util_state_skip.hpp
+@@ -0,0 +1,36 @@
++/*
++ * util_state_skip.hpp -- madeira [state-skip], env MADEIRA_DXMT_STATE_SKIP = 1.
++ *
++ * Direct3D 11 state that a game sets again without changing it is not encoded
++ * again: blend factor, depth-stencil state, empty shader stages, input layout,
++ * index and vertex buffers, the default rasterizer state. The initial data of a
++ * depth-stencil texture is split and written at once.
++ *
++ * Ported from Mullion by BOR1NG (Avery Felts, https://github.com/aaf2tbz),
++ * https://github.com/aaf2tbz/mullion commits 145cb76e, 79f6b6e1, cb7ecf22,
++ * 952ac851, 0b7b613f and 75d828aa. The off switch is Madeira's.
++ *
++ * Off by default (unset or anything but 1): as before. Read once per process.
++ *
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#pragma once
++
++#include "log/log.hpp"
++#include "util_env.hpp"
++
++namespace dxmt {
++
++inline bool
++MadeiraStateSkip() {
++  static const bool on = [] {
++    const bool v = env::getEnvVar("MADEIRA_DXMT_STATE_SKIP") == "1";
++    if (v)
++      Logger::info("[state-skip] on (MADEIRA_DXMT_STATE_SKIP=1)");
++    return v;
++  }();
++  return on;
++}
++
++} // namespace dxmt

@@ -82,14 +82,17 @@ extension GameRecommendations {
         """,
         olderNvidia: true)
 
-    /// (dead-space-pso-blob) Dead Space (2023): answer GetCachedBlob. Not device-tested.
+    /// (dead-space-pso-blob) Dead Space (2023): answer GetCachedBlob (the "DirectX Error" box is
+    /// gone in a player's build 221 log). Version 2 (dead-space-black-probe): the game draws but the
+    /// screen stays black; d3d12-black-probe logs where the picture is lost. Log lines only.
     static let deadSpace2023 = GameRecommendation(
-        id: "dead-space-2023", title: "Dead Space", version: 1,
+        id: "dead-space-2023", title: "Dead Space", version: 2,
         config: """
         # Madeira's recommended settings for Dead Space (2023).
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
         env.MADEIRA_EC_HOOK_TRACE = 0
         d3d12-pso-cached-blob = 1
+        d3d12-black-probe = 1
         """)
 
     /// A library entry's recommendation: the Desktop's is the standard list.

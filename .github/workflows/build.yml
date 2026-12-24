@@ -380,6 +380,12 @@ jobs:
           path: |
             app/Madeira/libmadeira_rppairing.a
             app/Madeira/legal/LICENSES-rppairing-crates.txt
+      - id: cache-xodus
+        uses: actions/cache@v4
+        with:
+          key: plan19-${{ steps.sdk.outputs.rust }}-xodus-${{ hashFiles('build/xodus-ios/**', '.cargo/**', 'rust-toolchain', 'rust-toolchain.toml') }}
+          path: |
+            app/Madeira/libmadeira_xodus.a
       - uses: actions/cache@v4
         with:
           key: plan19-${{ steps.sdk.outputs.key }}-wine-host-${{ steps.pins.outputs.wine }}-${{ hashFiles('tools/build/build-wine.sh', 'tools/build/setup-llvm-mingw.sh') }}

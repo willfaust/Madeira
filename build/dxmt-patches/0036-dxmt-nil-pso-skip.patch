@@ -1,0 +1,272 @@
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index a029b36..0acc06f 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -27,6 +27,7 @@
+ #include <atomic>
+ #include <cstdlib>
+ #include "d3d11_annotation.hpp"
++#include "util_env.hpp"   /* nil-pso-skip */
+ #include "d3d11_context.hpp"
+ #include "d3d11_device_child.hpp"
+ #include "d3d11_enumerable.hpp"
+@@ -71,6 +72,16 @@ inline unsigned int BCCensusFormatOf(ID3D11Resource *r) {
+ 
+ namespace dxmt {
+ 
++/* madeira [nil-pso-skip] (see winemetal_unix.c): env MADEIRA_DXMT_NIL_PSO_SKIP = 1. When a pipeline failed to build,
++ * send a nil SetPSO instead of none, so winemetal skips its draws; before, they ran with the previous pipeline or
++ * with none at all. Off by default: as before. Read once per process. */
++static bool
++MadeiraNilPsoSkip() {
++  static const bool on = env::getEnvVar("MADEIRA_DXMT_NIL_PSO_SKIP") == "1";
++  return on;
++}
++
++
+ /* ml869: with d3d11.noMeshShaders=1 a geometry-shader or tessellated draw is
+  * dropped before anything is encoded. ml754 skipped the mesh BINDINGS and
+  * ml867 the mesh PIPELINE COMPILE, but the mesh draw record itself still went
+@@ -5662,12 +5673,20 @@ public:
+       pso->GetPipeline(&GraphicsPipeline); // may block
+       enc.tess_num_output_control_point_element = GraphicsPipeline.NumControlPointOutputElement;
+       enc.tess_threads_per_patch = GraphicsPipeline.ThreadsPerPatch;
+-      if (!GraphicsPipeline.PipelineState)
++      if (!GraphicsPipeline.PipelineState) {
++        if (MadeiraNilPsoSkip()) { /* [nil-pso-skip] */
++          auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
++          cmd.type = WMTRenderCommandSetPSO;
++          cmd.pso = {};
++          render_encoder->last_pso_nil = 1;
++        }
+         return;
++      }
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+       cmd.type = WMTRenderCommandSetPSO;
+       cmd.pso = GraphicsPipeline.PipelineState;
+       render_encoder->last_pso = GraphicsPipeline.PipelineState;
++      render_encoder->last_pso_nil = 0;
+     });
+ 
+     cmdbuf_state = CommandBufferState::TessellationRenderPipelineReady;
+@@ -5709,12 +5728,20 @@ public:
+       render_encoder->use_geometry = 1;
+       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+       pso->GetPipeline(&GraphicsPipeline); // may block
+-      if (!GraphicsPipeline.PipelineState)
++      if (!GraphicsPipeline.PipelineState) {
++        if (MadeiraNilPsoSkip()) { /* [nil-pso-skip] */
++          auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
++          cmd.type = WMTRenderCommandSetPSO;
++          cmd.pso = {};
++          render_encoder->last_pso_nil = 1;
++        }
+         return;
++      }
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+       cmd.type = WMTRenderCommandSetPSO;
+       cmd.pso = GraphicsPipeline.PipelineState;
+       render_encoder->last_pso = GraphicsPipeline.PipelineState;
++      render_encoder->last_pso_nil = 0;
+     });
+ 
+     cmdbuf_state = CommandBufferState::GeometryRenderPipelineReady;
+@@ -5771,12 +5798,20 @@ public:
+     EmitST([pso = std::move(pipeline)](ArgumentEncodingContext& enc) {
+       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+       pso->GetPipeline(&GraphicsPipeline); // may block
+-      if (!GraphicsPipeline.PipelineState)
++      if (!GraphicsPipeline.PipelineState) {
++        if (MadeiraNilPsoSkip()) { /* [nil-pso-skip] */
++          auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
++          cmd.type = WMTRenderCommandSetPSO;
++          cmd.pso = {};
++          enc.currentRenderEncoder()->last_pso_nil = 1;
++        }
+         return;
++      }
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+       cmd.type = WMTRenderCommandSetPSO;
+       cmd.pso = GraphicsPipeline.PipelineState;
+       enc.currentRenderEncoder()->last_pso = GraphicsPipeline.PipelineState;
++      enc.currentRenderEncoder()->last_pso_nil = 0;
+     });
+ 
+     cmdbuf_state = CommandBufferState::RenderPipelineReady;
+@@ -5937,8 +5972,15 @@ public:
+                ArgumentEncodingContext &enc) {
+       MTL_COMPILED_COMPUTE_PIPELINE ComputePipeline;
+       pso->GetPipeline(&ComputePipeline); // may block
+-      if (!ComputePipeline.PipelineState)
++      if (!ComputePipeline.PipelineState) {
++        if (MadeiraNilPsoSkip()) { /* [nil-pso-skip] */
++          auto &cmd = enc.encodeComputeCommand<wmtcmd_compute_setpso>();
++          cmd.type = WMTComputeCommandSetPSO;
++          cmd.pso = {};
++          cmd.threadgroup_size = tg_size;
++        }
+         return;
++      }
+       auto &cmd = enc.encodeComputeCommand<wmtcmd_compute_setpso>();
+       cmd.type = WMTComputeCommandSetPSO;
+       cmd.pso = ComputePipeline.PipelineState;
+diff --git a/src/dxmt/dxmt_command.cpp b/src/dxmt/dxmt_command.cpp
+index 324fc77..84f8bf4 100644
+--- a/src/dxmt/dxmt_command.cpp
++++ b/src/dxmt/dxmt_command.cpp
+@@ -569,7 +569,12 @@ TileBarrierContext::dispatch() {
+     cmd_dispatch.width = kBarrierTileSize;
+     cmd_dispatch.height = kBarrierTileSize;
+ 
+-    if (auto pso_recover = ctx_.currentRenderEncoder()->last_pso) {
++    if (ctx_.currentRenderEncoder()->last_pso_nil) {
++      /* [nil-pso-skip]: put the nil back, so the draws of the failed pipeline stay skipped */
++      auto &cmd_recover = ctx_.encodeRenderCommand<wmtcmd_render_setpso>();
++      cmd_recover.type = WMTRenderCommandSetPSO;
++      cmd_recover.pso = {};
++    } else if (auto pso_recover = ctx_.currentRenderEncoder()->last_pso) {
+       auto &cmd_recover = ctx_.encodeRenderCommand<wmtcmd_render_setpso>();
+       cmd_recover.type = WMTRenderCommandSetPSO;
+       cmd_recover.pso = pso_recover;
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index 102e2a1..a49ee32 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -224,6 +224,7 @@ struct RenderEncoderData : EncoderData {
+   bool use_emulated_so = 0;
+   TileBarrierPSOKey tile_barrier_pso_key = {};
+   WMT::RenderPipelineState last_pso = {};
++  bool last_pso_nil = 0; /* [nil-pso-skip]: the last pipeline failed and a nil SetPSO went out (switch on only) */
+ };
+ 
+ struct ComputeEncoderData : EncoderData {
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index e9d14a6..1ba6706 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -3286,6 +3286,67 @@ static uint32_t wmt_compute_cmd_size(unsigned type, const struct wmtcmd_base *c,
+   }
+ }
+ 
++/* madeira [nil-pso-skip] Credit: icey9527 (https://github.com/icey9527/Madeira-15.6, commits aa80acc7 and c5fa0477,
++ * "winemetal: skip nil render/compute PSO and its draws (prevents AGXMetal13_3 deadlock)"; Madeira tree, LGPL-2.1),
++ * reworked for Madeira. A pipeline that failed to build reaches the encoder as a nil PSO (madeira-d3d12 variants, and
++ * D3D11 with the switch on, see d3d11_context_impl.cpp); Metal then draws with no pipeline, which can hang the GPU.
++ * env MADEIRA_DXMT_NIL_PSO_SKIP = 1: draws and dispatches after a nil SetPSO are skipped until the next real SetPSO
++ * in the same command list. Off by default (unset or anything but 1): as before. The nil SetPSO is logged either way.
++ * Unlike the original, a list with no SetPSO of its own still draws: Metal.hpp's one-command helpers (GS/TS argument
++ * marshal) send SetPSO and the draw as two separate lists. The wmtr (remote) route is not covered. */
++static int wmt_nil_pso_skip_on(void) {
++  static int on = -1;
++  if (on < 0) {
++    const char *e = getenv("MADEIRA_DXMT_NIL_PSO_SKIP");
++    int v = e && e[0] == '1' && e[1] == '\0';
++    if (v)
++      fprintf(stderr, "[nil-pso-skip] on (MADEIRA_DXMT_NIL_PSO_SKIP=1)\n");
++    on = v;
++  }
++  return on;
++}
++
++static void wmt_nil_pso_note(int compute) {
++  static unsigned seen[2];
++  if (seen[compute]++ < 8)
++    fprintf(stderr, "[nil-pso-skip] nil %s PSO (%s)\n", compute ? "compute" : "render",
++            wmt_nil_pso_skip_on() ? "its draws skipped" : "switch off, encoded as before");
++}
++
++static int wmt_render_cmd_is_draw(uint32_t type) {
++  switch ((enum WMTRenderCommandType)type) {
++  case WMTRenderCommandDraw:
++  case WMTRenderCommandDrawIndexed:
++  case WMTRenderCommandDrawIndirect:
++  case WMTRenderCommandDrawIndexedIndirect:
++  case WMTRenderCommandDrawMeshThreadgroups:
++  case WMTRenderCommandDrawMeshThreadgroupsIndirect:
++  case WMTRenderCommandDXMTGeometryDraw:
++  case WMTRenderCommandDXMTGeometryDrawIndexed:
++  case WMTRenderCommandDXMTGeometryDrawIndirect:
++  case WMTRenderCommandDXMTGeometryDrawIndexedIndirect:
++  case WMTRenderCommandDXMTTessellationMeshDraw:
++  case WMTRenderCommandDXMTTessellationMeshDrawIndexed:
++  case WMTRenderCommandDXMTTessellationMeshDrawIndirect:
++  case WMTRenderCommandDXMTTessellationMeshDrawIndexedIndirect:
++  case WMTRenderCommandDispatchThreadsPerTile:
++    return 1;
++  default:
++    return 0;
++  }
++}
++
++static int wmt_compute_cmd_is_dispatch(uint32_t type) {
++  switch ((enum WMTComputeCommandType)type) {
++  case WMTComputeCommandDispatch:
++  case WMTComputeCommandDispatchThreads:
++  case WMTComputeCommandDispatchIndirect:
++    return 1;
++  default:
++    return 0;
++  }
++}
++
+ static NTSTATUS
+ _MTLComputeCommandEncoder_encodeCommands(void *obj) {
+   struct unixcall_generic_obj_cmd_noret *params = obj;
+@@ -3327,7 +3388,12 @@ _MTLComputeCommandEncoder_encodeCommands(void *obj) {
+   wmt_census_batch(next, 1);
+   id<MTLComputeCommandEncoder> encoder = (id<MTLComputeCommandEncoder>)params->encoder;
+   MTLSize threadgroup_size = {0, 0, 0};
++  BOOL nil_pso = NO; /* [nil-pso-skip] only ever YES with the switch on */
+   while (next) {
++    if (nil_pso && wmt_compute_cmd_is_dispatch(next->type)) {
++      next = next->next.ptr;
++      continue;
++    }
+     switch ((enum WMTComputeCommandType)next->type) {
+     default:
+       assert(!next->type && "unhandled compute command type");
+@@ -3353,6 +3419,15 @@ _MTLComputeCommandEncoder_encodeCommands(void *obj) {
+     }
+     case WMTComputeCommandSetPSO: {
+       struct wmtcmd_compute_setpso *body = (struct wmtcmd_compute_setpso *)next;
++      if (!body->pso) {
++        wmt_nil_pso_note(1);
++        if (wmt_nil_pso_skip_on()) {
++          nil_pso = YES;
++          break;
++        }
++      } else {
++        nil_pso = NO;
++      }
+       [encoder setComputePipelineState:(id<MTLComputePipelineState>)body->pso];
+       threadgroup_size.width = body->threadgroup_size.width;
+       threadgroup_size.height = body->threadgroup_size.height;
+@@ -3495,7 +3570,12 @@ _MTLRenderCommandEncoder_encodeCommands(void *obj) {
+   wmt_shadow_batch(next);
+   wmt_census_batch(next, 0);
+   id<MTLRenderCommandEncoder> encoder = (id<MTLRenderCommandEncoder>)params->encoder;
++  BOOL nil_pso = NO; /* [nil-pso-skip] only ever YES with the switch on */
+   while (next) {
++    if (nil_pso && wmt_render_cmd_is_draw(next->type)) {
++      next = next->next.ptr;
++      continue;
++    }
+     switch ((enum WMTRenderCommandType)next->type) {
+     default:
+       assert(!next->type && "unhandled render command type");
+@@ -3614,6 +3694,15 @@ _MTLRenderCommandEncoder_encodeCommands(void *obj) {
+     }
+     case WMTRenderCommandSetPSO: {
+       struct wmtcmd_render_setpso *body = (struct wmtcmd_render_setpso *)next;
++      if (!body->pso) {
++        wmt_nil_pso_note(0);
++        if (wmt_nil_pso_skip_on()) {
++          nil_pso = YES;
++          break;
++        }
++      } else {
++        nil_pso = NO;
++      }
+       [encoder setRenderPipelineState:(id<MTLRenderPipelineState>)body->pso];
+       break;
+     }

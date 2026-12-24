@@ -502,8 +502,12 @@ enum UnrealIniSeed {
         guard !users.isEmpty else {
             LogStore.shared.log("[ue-ini-seed] \(label) project=\(seed.project) not written: no user folder in the prefix", level: .error); return
         }
-        for user in users {
-            let folder = drive.appendingPathComponent(user).appendingPathComponent("AppData/Local/\(seed.project)/Saved/Config/\(seed.platform)", isDirectory: true)
+        // (subnautica2-game-pass) The Xbox app's build of an Unreal game reads Saved/Config/WinGDK instead of Windows.
+        // Written only when that build is installed: XboxGames/<game>/<project>/Binaries/WinGDK.
+        let gdk = GameConfigFolders.matches("XboxGames/*/\(seed.project)/Binaries/WinGDK", drive: drive)
+            .contains { fm.fileExists(atPath: drive.appendingPathComponent($0).path) }
+        for (user, platform) in users.flatMap({ user in (gdk ? [seed.platform, "WinGDK"] : [seed.platform]).map { (user, $0) } }) {
+            let folder = drive.appendingPathComponent(user).appendingPathComponent("AppData/Local/\(seed.project)/Saved/Config/\(platform)", isDirectory: true)
             let file = folder.appendingPathComponent("Engine.ini")
             // What the game saved last time, in the log: "missing" = this start applies its first settings.
             let saved = fm.contents(atPath: folder.appendingPathComponent("GameUserSettings.ini").path)
@@ -525,11 +529,11 @@ enum UnrealIniSeed {
                     LogStore.shared.log("[ue-ini-seed] \(label) \(user) not written: text did not encode", level: .error); continue
                 }
                 if data == old {
-                    LogStore.shared.log("[ue-ini-seed] \(label) \(user)/.../\(seed.project)/Saved/Config/\(seed.platform)/Engine.ini already has \(seed.pairs.count) settings")
+                    LogStore.shared.log("[ue-ini-seed] \(label) \(user)/.../\(seed.project)/Saved/Config/\(platform)/Engine.ini already has \(seed.pairs.count) settings")
                     continue
                 }
                 try data.write(to: file, options: .atomic)
-                LogStore.shared.log("[ue-ini-seed] \(label) wrote \(seed.pairs.count) [SystemSettings] lines to \(user)/AppData/Local/\(seed.project)/Saved/Config/\(seed.platform)/Engine.ini (was \(old == nil ? "missing" : "present"))")
+                LogStore.shared.log("[ue-ini-seed] \(label) wrote \(seed.pairs.count) [SystemSettings] lines to \(user)/AppData/Local/\(seed.project)/Saved/Config/\(platform)/Engine.ini (was \(old == nil ? "missing" : "present"))")
             } catch {
                 LogStore.shared.log("[ue-ini-seed] \(label) \(user) not written: \(error.localizedDescription)", level: .error)
             }

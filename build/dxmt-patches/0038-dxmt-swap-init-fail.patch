@@ -1,0 +1,84 @@
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index 4a5138e..270f49f 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -120,7 +120,7 @@ public:
+   MTLD3D11SwapChain(
+       IDXGIFactory1 *pFactory, MTLD3D11Device *pDevice, IMTLDXGIDevice *pDXGIDevice,
+        HWND hWnd, const DXGI_SWAP_CHAIN_DESC1 *pDesc,
+-      const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *pFullscreenDesc
++      const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *pFullscreenDesc, HRESULT &initial
+   ) :
+       MTLDXGISubObject(pDevice),
+       factory_(pFactory),
+@@ -206,8 +206,22 @@ public:
+     if (desc_.BufferUsage & DXGI_USAGE_UNORDERED_ACCESS)
+       backbuffer_desc_.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
+ 
+-    // FIXME: check HRESULT!
+-    ResizeBuffers(0, desc_.Width, desc_.Height, DXGI_FORMAT_UNKNOWN, desc_.Flags);
++    /* swap-init-fail. From BCD 0.1.1024 tools/patch-dxmt-swap-init.py, copyright 2026 thebcd69 (BCD), GPL-3.0-only,
++     * additional terms in LICENSE-BCD.md; modified for Madeira 2026-12-22. A chain without its back buffer must not
++     * reach the game: with env.MADEIRA_SWAP_INIT_FAIL = 1 creation answers the error. Unset or 0: as before, but the
++     * failure is logged. */
++    initial = ResizeBuffers(0, desc_.Width, desc_.Height, DXGI_FORMAT_UNKNOWN, desc_.Flags);
++    if (FAILED(initial)) {
++      const bool report = env::getEnvVar("MADEIRA_SWAP_INIT_FAIL") == "1";
++      static std::atomic<unsigned> failed{0};
++      if (failed.fetch_add(1, std::memory_order_relaxed) < 8)
++        WARN("[swap-init] back buffer creation failed: format=", uint32_t(desc_.Format), " size=", desc_.Width, "x",
++             desc_.Height, " samples=", desc_.SampleDesc.Count, " hr=", uint32_t(initial),
++             report ? "; the game gets the error" : "; the game gets the chain anyway (env.MADEIRA_SWAP_INIT_FAIL = 1 answers the error)");
++      if (report)
++        return;
++      initial = S_OK;
++    }
+     if (!fullscreen_desc_.Windowed)
+       EnterFullscreenMode(nullptr);
+   };
+@@ -261,6 +275,11 @@ public:
+   STDMETHODCALLTYPE
+   GetBuffer(UINT buffer_idx, REFIID riid, void **surface) final {
+     if (buffer_idx == 0) {
++      if (!backbuffer_ && env::getEnvVar("MADEIRA_SWAP_INIT_FAIL") == "1") {   /* swap-init-fail: a later resize can fail too */
++        if (surface)
++          *surface = nullptr;
++        return DXGI_ERROR_INVALID_CALL;
++      }
+       return backbuffer_->QueryInterface(riid, surface);
+     } else {
+       ERR("Non zero-index buffer is not supported");
+@@ -1312,17 +1331,29 @@ CreateSwapChain(
+   }
+   if (env::getEnvVar("DXMT_METALFX_SPATIAL_SWAPCHAIN") == "1") {
+     if (pDevice->GetMTLDevice().supportsFXSpatialScaler()) {
+-      *ppSwapChain = new MTLD3D11SwapChain<true>(
+-          pFactory, pDevice, layer_factory.ptr(), hWnd, pDesc, pFullscreenDesc
++      HRESULT initial = S_OK;
++      auto *swap = new MTLD3D11SwapChain<true>(
++          pFactory, pDevice, layer_factory.ptr(), hWnd, pDesc, pFullscreenDesc, initial
+       );
++      if (FAILED(initial)) {
++        swap->Release();
++        return initial;
++      }
++      *ppSwapChain = swap;
+       return S_OK;
+     } else {
+       WARN("MetalFX spatial scaler is not supported on this device");
+     }
+   }
+-  *ppSwapChain = new MTLD3D11SwapChain<false>(
+-      pFactory, pDevice, layer_factory.ptr(), hWnd, pDesc, pFullscreenDesc
++  HRESULT initial = S_OK;
++  auto *swap = new MTLD3D11SwapChain<false>(
++      pFactory, pDevice, layer_factory.ptr(), hWnd, pDesc, pFullscreenDesc, initial
+   );
++  if (FAILED(initial)) {
++    swap->Release();
++    return initial;
++  }
++  *ppSwapChain = swap;
+   return S_OK;
+ };
+ 

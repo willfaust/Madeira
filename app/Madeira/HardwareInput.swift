@@ -834,6 +834,10 @@ final class HardwareInput: ObservableObject {
     /// Read once from madeira.cfg (env.MADEIRA_MOUSE_ROUTING); restart to apply.
     static let mouseRoutingEnabled = flag("MADEIRA_MOUSE_ROUTING", defaultOn: true)
 
+    /// MADEIRA_LOGI_SIDE_BUTTONS=0: the side buttons of a Logitech mouse stay as the mouse sends them; Madeira asks
+    /// a Logitech mouse for the real side-button press and release over Bluetooth otherwise. Restart to apply.
+    static let logiSideButtonsEnabled = mouseRoutingEnabled && flag("MADEIRA_LOGI_SIDE_BUTTONS", defaultOn: true)
+
     /// MADEIRA_TOUCH_AS_FINGER=1 (opt-in, off by default): a tap that looks like a
     /// synthesised AssistiveTouch / AirDroid click is NOT dropped while a mouse is
     /// active; it runs the finger path at the tap's own place instead of waiting for
@@ -1019,6 +1023,16 @@ final class HardwareInput: ObservableObject {
     private var rawProfiles: [ObjectIdentifier: GCMouseInput] = [:]
     private var rawButtons = RawMouseButtons<ObjectIdentifier>()
     private var buttonPoller: DispatchSourceTimer?
+    /// Real press and release of a Logitech mouse's side buttons. Reports on mouseQueue.
+    private lazy var logiSideButtons = LogiSideButtons(queue: mouseQueue) { [weak self] id, held in
+        guard let self else { return }
+        if let held {
+            self.rawButtons.attach(id, held: [])
+            self.deliverRawButtons(self.rawButtons.sample(id, held: held), source: "hidpp")
+        } else {
+            self.deliverRawButtons(self.rawButtons.detach(id), source: "hidpp")
+        }
+    }
     private var rawButtonTraceCount = 0
     private var lastButtonSampleLog: CFTimeInterval = 0
     private let motionLock = NSLock()
@@ -1162,7 +1176,7 @@ final class HardwareInput: ObservableObject {
         let cur = GCMouse.current
         log("inventory(\(why)): mice=\(mice.count) current=\(cur != nil) "
             + "keyboard=\(GCKeyboard.coalesced != nil) path=\(mousePath.rawValue) "
-            + "gcDelta=\(gcDeltaSeen) uikit=\(uikitSeen)")
+            + "gcDelta=\(gcDeltaSeen) uikit=\(uikitSeen) names=\(mice.map { $0.vendorName ?? "?" })")
         for (i, m) in mice.enumerated() { attachMouse(m, why: "\(why)/mice[\(i)]") }
         if let cur, !mice.contains(where: { $0 === cur }) { attachMouse(cur, why: "\(why)/current") }
         attachKeyboard(GCKeyboard.coalesced)
@@ -1520,6 +1534,7 @@ final class HardwareInput: ObservableObject {
             self?.scrolled(wheel.dx, wheel.dy, flush: true)
         }
         noteMousePresent()
+        if Self.logiSideButtonsEnabled, LogiSideButtons.isLogitech(mouse.vendorName) { logiSideButtons.start() }
         if fresh {
             log("mouse connected: \(mouse.vendorName ?? "mouse") via=\(why) "
                 + "current=\(GCMouse.current === mouse) right=\(m.rightButton != nil) "
@@ -2151,6 +2166,10 @@ final class HardwareInput: ObservableObject {
         PointerLock.resetRetries()
         lockRefusedShown = false
         lockRefusedHint = false
+        // The mouse's name and side button state, inside this game's own log.
+        if Self.logiSideButtonsEnabled {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.inventory("game+15s") }
+        }
     }
 
     /// PointerLock: a request has stood for `LockRefusedNotice.settle` seconds.
