@@ -1281,6 +1281,8 @@ with tempfile.TemporaryDirectory() as t:
     assert any("connect refused" in l and "no enabled demuxer recognised the stream" in l for l in lines), lines
     assert any("connect container=mp4 stream=0 video codec=h264 backend=stub-video 320x240 fps=30/1 out=nv12" in l for l in lines), lines
     assert any("connect container=mp4 codec=aac layer=0 rate=44100 channels=2 mask=0x3 out=f32" in l and "stream=1 backend=stub-aac" in l for l in lines), lines
+    assert any(l.endswith("stream 0: first picture delivered (nv12 320x240)") for l in lines), lines
+    assert any(l.endswith("stream 1: first audio buffer delivered") for l in lines), lines
     assert any("connect refused (mov,mp4,m4a,3gp,3g2,mj2, compressed_out=0): container disabled by MADEIRA_WG_VIDEO=0" in l for l in lines), lines
     assert any("connect refused (mov,mp4,m4a,3gp,3g2,mj2, compressed_out=1): compressed output requested" in l for l in lines), lines
     assert any("video codec h264 (codec id 27" in l and "stub: unexpected codec data" in l for l in lines), lines
