@@ -1,0 +1,2346 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 Madeira contributors
+// Madeira Converter Exception: see LICENSE-EXCEPTION.md
+
+use std::collections::{HashMap, HashSet};
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use base64::Engine as _;
+use futures_util::{StreamExt, TryStreamExt, stream};
+use msixvc::streaming;
+use msixvc::xvd::{SegmentFile, XvdFile};
+use serde::{Deserialize, Serialize};
+use tokio::fs::OpenOptions;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
+use tokio::runtime::Runtime;
+use uuid::Uuid;
+use xodus::XBOX_LIVE_PACKAGES_PC;
+use xodus::api::displaycatalog::find_products_by_id;
+use xodus::licensing::splicense::SPLicense;
+use xodus::models::live::{DAProperty, ExchangeUserTokenOutcome};
+use xodus::models::packagespc::{PackageDetails, PackageResponse};
+use xodus::models::secrets::{LegacyToken, Token, User};
+use xodus::models::soap;
+use xodus::models::xgameruntime::xuser::{MSATokenRequest, MSATokenResponse};
+use xodus::proto::xodus::XodusMessageType;
+use xodus::tokens::TokenManager;
+use xodus::tokens::backend::MemoryBackend;
+use xodus::tokens::store::{TokenBackend, TokenStoreError};
+
+const CLIENT_ID: &str = "000000004424da1f";
+const USER_AUTH_SCOPE: &str = "scope=service::user.auth.xboxlive.com::MBI_SSL&api-version=2.0";
+const LICENSING_HOSTING_APP: &str = "{d6d5a677-0872-4ab0-9442-bb792fce85c5}";
+const XML_MAGIC: u32 = 0x58445358;
+
+pub type MadeiraXodusProgressCallback = extern "C" fn(
+    context: *mut c_void,
+    done_bytes: u64,
+    total_bytes: u64,
+    status: *const c_char,
+);
+
+struct FileTokenBackend {
+    path: PathBuf,
+    map: Mutex<HashMap<String, String>>,
+}
+
+impl FileTokenBackend {
+    fn new(path: PathBuf) -> Self {
+        let map = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<HashMap<String, String>>(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            path,
+            map: Mutex::new(map),
+        }
+    }
+
+    fn flush(&self, map: &HashMap<String, String>) -> Result<(), TokenStoreError> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        let bytes = serde_json::to_vec(map)?;
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, &self.path)?;
+        Ok(())
+    }
+}
+
+impl TokenBackend for FileTokenBackend {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, TokenStoreError> {
+        let guard = self.map.lock().unwrap();
+        match guard.get(key) {
+            Some(b64) => {
+                let decoded = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| TokenStoreError::Io(std::io::Error::other(e.to_string())))?;
+                Ok(Some(decoded))
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn set(&self, key: &str, value: &[u8]) -> Result<(), TokenStoreError> {
+        let mut guard = self.map.lock().unwrap();
+        guard.insert(
+            key.to_string(),
+            base64::engine::general_purpose::STANDARD.encode(value),
+        );
+        self.flush(&guard)
+    }
+
+    fn remove(&self, key: &str) -> Result<(), TokenStoreError> {
+        let mut guard = self.map.lock().unwrap();
+        guard.remove(key);
+        self.flush(&guard)
+    }
+}
+
+struct XodusState {
+    rt: Runtime,
+    client: reqwest::Client,
+    tokens: TokenManager,
+    backend: Arc<FileTokenBackend>,
+    tcp_port: u16,
+    ipc_key: String,
+    initialized: AtomicBool,
+}
+
+static STATE: OnceLock<XodusState> = OnceLock::new();
+
+fn cstr_opt(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    unsafe { CStr::from_ptr(ptr) }
+        .to_str()
+        .ok()
+        .map(|s| s.to_string())
+}
+
+fn set_err(out: *mut *mut c_char, msg: impl AsRef<str>) {
+    if out.is_null() {
+        return;
+    }
+    let clean = msg.as_ref().replace('\0', " ");
+    if let Ok(c) = CString::new(clean) {
+        unsafe { *out = c.into_raw() };
+    }
+}
+
+fn to_c_string(s: impl AsRef<str>) -> *mut c_char {
+    let clean = s.as_ref().replace('\0', " ");
+    CString::new(clean)
+        .map(|c| c.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+fn state() -> Result<&'static XodusState, String> {
+    STATE
+        .get()
+        .ok_or_else(|| "Xodus has not been initialized".to_string())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn madeira_xodus_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        unsafe {
+            let _ = CString::from_raw(s);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn madeira_xodus_init(
+    home_dir: *const c_char,
+    runtime_dir: *const c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    if let Some(home) = cstr_opt(home_dir) {
+        // SAFETY: called once during app startup before spawning worker threads.
+        unsafe { std::env::set_var("HOME", home) };
+    }
+
+    if let Some(existing) = STATE.get() {
+        if existing.initialized.load(Ordering::SeqCst) {
+            return 0;
+        }
+    }
+
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            set_err(error, format!("Failed to create Tokio runtime: {e}"));
+            return -1;
+        }
+    };
+
+    if let Err(e) = xodus::secrets::init_secrets() {
+        set_err(error, format!("Failed to initialize token store: {e}"));
+        return -1;
+    }
+
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    let token_path = cstr_opt(runtime_dir)
+        .map(|d| PathBuf::from(d).join("xodus-tokens.json"))
+        .unwrap_or_else(|| {
+            let home = cstr_opt(home_dir).unwrap_or_else(|| ".".to_string());
+            PathBuf::from(home).join("xodus-tokens.json")
+        });
+    let backend = Arc::new(FileTokenBackend::new(token_path));
+    let tokens = TokenManager::new(backend.clone(), Arc::new(MemoryBackend::default()));
+
+    rt.block_on(async {
+        xodus::tokens::device::ensure_device_credentials(&client, &tokens).await;
+    });
+
+    if let Some(dir) = cstr_opt(runtime_dir) {
+        let sock_path = format!("{dir}/xodus.sock");
+        let _ = std::fs::remove_file(&sock_path);
+        let svc_client = client.clone();
+        let svc_tokens = tokens.clone();
+        rt.spawn(async move {
+            if let Ok(listener) = UnixListener::bind(&sock_path) {
+                loop {
+                    if let Ok((stream, _)) = listener.accept().await {
+                        let c = svc_client.clone();
+                        let t = svc_tokens.clone();
+                        tokio::spawn(async move {
+                            handle_service_connection(stream, c, t).await;
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    // camhawk (Madeira): the bridge answers only callers that send this
+    // per-run key (passed to the game's Wine process in MADEIRA_XBOX_IPC_KEY),
+    // so other apps on the device cannot ask it for the player's Xbox tokens.
+    let ipc_key = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let tcp_port = rt.block_on(async {
+        if let Ok(listener) = TcpListener::bind("127.0.0.1:0").await {
+            let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+            let tcp_client = client.clone();
+            let tcp_tokens = tokens.clone();
+            let tcp_backend = backend.clone();
+            let tcp_key = ipc_key.clone();
+            tokio::spawn(async move {
+                loop {
+                    if let Ok((stream, _)) = listener.accept().await {
+                        let c = tcp_client.clone();
+                        let t = tcp_tokens.clone();
+                        let b = tcp_backend.clone();
+                        let k = tcp_key.clone();
+                        tokio::spawn(async move {
+                            handle_tcp_bridge(stream, c, t, b, k).await;
+                        });
+                    }
+                }
+            });
+            port
+        } else {
+            0
+        }
+    });
+
+    let _ = STATE.set(XodusState {
+        rt,
+        client,
+        tokens,
+        backend,
+        tcp_port,
+        ipc_key,
+        initialized: AtomicBool::new(true),
+    });
+
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn madeira_xodus_is_signed_in() -> i32 {
+    let Ok(st) = state() else { return 0 };
+    if st.tokens.get_user().is_ok() && st.tokens.get_user_sts_token().is_ok() {
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn madeira_xodus_tcp_port() -> u16 {
+    state().map(|st| st.tcp_port).unwrap_or(0)
+}
+
+/// camhawk (Madeira): per-run key the token bridge requires. Free with madeira_xodus_string_free.
+#[unsafe(no_mangle)]
+pub extern "C" fn madeira_xodus_ipc_key() -> *mut c_char {
+    match state() {
+        Ok(st) if st.tcp_port != 0 => to_c_string(st.ipc_key.clone()),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+#[derive(Serialize)]
+struct AccountJson {
+    puid: String,
+    username: String,
+    gamertag: Option<String>,
+    xuid: Option<String>,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn madeira_xodus_account_json() -> *mut c_char {
+    let Ok(st) = state() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(user) = st.tokens.get_user() else {
+        return std::ptr::null_mut();
+    };
+    let gamertag = st
+        .backend
+        .get("xbox-gamertag")
+        .ok()
+        .flatten()
+        .and_then(|b| String::from_utf8(b).ok())
+        .filter(|s| !s.is_empty());
+    let xuid = st
+        .backend
+        .get("xbox-xuid")
+        .ok()
+        .flatten()
+        .and_then(|b| String::from_utf8(b).ok())
+        .filter(|s| !s.is_empty());
+    let payload = AccountJson {
+        puid: user.puid,
+        username: user.username,
+        gamertag,
+        xuid,
+    };
+    serde_json::to_string(&payload)
+        .map(to_c_string)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn madeira_xodus_sign_out() {
+    if let Ok(st) = state() {
+        let _ = st.tokens.remove_persistent();
+        let _ = st.backend.remove("xbox-gamertag");
+        let _ = st.backend.remove("xbox-xuid");
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn madeira_xodus_login_url(market: *const c_char) -> *mut c_char {
+    let mkt = cstr_opt(market).unwrap_or_else(|| "en-US".to_string());
+    let url = format!(
+        "https://login.live.com/ppsecure/InlineLogin.srf?id=80604&scid=3&mkt={mkt}&Platform=Windows10&clientid={CLIENT_ID}&hosted=1"
+    );
+    to_c_string(url)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn madeira_xodus_exchange_da_token(
+    da_json: *const c_char,
+    finish: i32,
+    inline_auth_url: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let st = match state() {
+        Ok(s) => s,
+        Err(e) => {
+            set_err(error, e);
+            return -1;
+        }
+    };
+
+    let Some(json_str) = cstr_opt(da_json) else {
+        set_err(error, "Empty DAProperty JSON");
+        return -1;
+    };
+
+    let prop: DAProperty = match serde_json::from_str(&json_str) {
+        Ok(p) => p,
+        Err(e) => {
+            set_err(error, format!("Invalid login payload: {e}"));
+            return -1;
+        }
+    };
+
+    let device_token = match st.tokens.get_device_sts_token() {
+        Ok(Token::Legacy(t)) => t,
+        _ => {
+            set_err(error, "Missing device STS token");
+            return -1;
+        }
+    };
+
+    let username = prop.username.clone();
+    let puid = prop.puid.clone();
+    let inline_ft = prop.sts_inline_flow_token.clone();
+    let user_token = xodus::models::secrets::LegacyToken {
+        key_name: None,
+        token: prop.da_token,
+        binary_secret: None,
+        tpm_key: None,
+        lifetime: soap::Timestamp {
+            id: None,
+            created: prop.da_start_time,
+            expires: prop.da_expires,
+        },
+    };
+
+    let mut scopes = vec![(
+        USER_AUTH_SCOPE.to_string(),
+        Some(soap::PolicyReference::token_broker()),
+    )];
+    if finish != 0 {
+        scopes.push(("http://Passport.NET/tb".to_string(), None));
+    }
+
+    let outcome = st.rt.block_on(async {
+        xodus::api::live::exchange_user_token(
+            &st.client,
+            user_token,
+            username.clone(),
+            device_token,
+            Some(inline_ft),
+            None,
+            CLIENT_ID,
+            &scopes,
+        )
+        .await
+    });
+
+    match outcome {
+        Ok(ExchangeUserTokenOutcome::Fault(Some(pp))) => {
+            if let Some(url) = pp.inline_auth_url {
+                if !inline_auth_url.is_null() {
+                    unsafe { *inline_auth_url = to_c_string(url) };
+                }
+                return 1;
+            }
+            set_err(error, "Account sign-in fault without inline auth URL");
+            -1
+        }
+        Ok(ExchangeUserTokenOutcome::Fault(None)) => {
+            set_err(error, "Account sign-in returned a fault");
+            -1
+        }
+        Ok(ExchangeUserTokenOutcome::Issued(body)) => {
+            let issued_tokens = match body {
+                soap::BodyContent::RequestSecurityTokenResponseCollection(col) => {
+                    col.security_tokens
+                }
+                soap::BodyContent::RequestSecurityTokenResponse(tok) => vec![*tok],
+                _ => vec![],
+            };
+            for tok in issued_tokens {
+                let address = tok.applies_to.endpoint_reference.address.clone();
+                let converted: Token = tok.into();
+                let key = if let Token::Legacy(ref legacy) = converted {
+                    legacy.key_name.clone().unwrap_or(address)
+                } else {
+                    address
+                };
+                if let Err(e) = st.tokens.save_user_token(key, converted) {
+                    set_err(error, format!("Failed to save user token: {e}"));
+                    return -1;
+                }
+            }
+            if let Err(e) = st.tokens.save_user(&User { puid, username }) {
+                set_err(error, format!("Failed to save user profile: {e}"));
+                return -1;
+            }
+            // Fetch Xbox Gamertag & XUID right after login so UI shows Gamertag instead of email.
+            if let (Ok(Token::Legacy(dev_tok)), Ok(Token::Legacy(usr_tok))) =
+                (st.tokens.get_device_sts_token(), st.tokens.get_user_sts_token())
+            {
+                let xsts_live = st.rt.block_on(async {
+                    xodus::api::xbox::run(&st.client, dev_tok, usr_tok, "http://xboxlive.com").await
+                });
+                if let Ok(val) = serde_json::to_value(&xsts_live) {
+                    if let Some(xui) = val.get("DisplayClaims").and_then(|d| d.get("xui")).and_then(|x| x.as_array()).and_then(|a| a.first()) {
+                        if let Some(gtg) = xui.get("gtg").and_then(|v| v.as_str()) {
+                            let _ = st.backend.set("xbox-gamertag", gtg.as_bytes());
+                        }
+                        if let Some(xid) = xui.get("xid").and_then(|v| v.as_str()) {
+                            let _ = st.backend.set("xbox-xuid", xid.as_bytes());
+                        }
+                    }
+                }
+            }
+            0
+        }
+        Err(e) => {
+            set_err(error, format!("Token exchange failed: {e}"));
+            -1
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryResponseJson {
+    subscription: Option<String>,
+    items: Vec<LibraryItemJson>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryItemJson {
+    product_id: String,
+    title: String,
+    cover: Option<String>,
+    wide: Option<String>,
+    is_game_pass: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CollectionsResponse {
+    #[serde(default)]
+    items: Vec<CollectionItem>,
+    continuation_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CollectionItem {
+    product_id: Option<String>,
+    product_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SiglEntry {
+    id: Option<String>,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn madeira_xodus_fetch_library(
+    market: *const c_char,
+    out_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let st = match state() {
+        Ok(s) => s,
+        Err(e) => {
+            set_err(error, e);
+            return -1;
+        }
+    };
+
+    let mkt = cstr_opt(market).unwrap_or_else(|| "US".to_string());
+
+    let dev_token = match st.tokens.get_device_sts_token() {
+        Ok(Token::Legacy(t)) => t,
+        _ => {
+            set_err(error, "Missing device STS token");
+            return -1;
+        }
+    };
+    let user_token = match st.tokens.get_user_sts_token() {
+        Ok(Token::Legacy(t)) => t,
+        _ => {
+            set_err(error, "Not signed in to Xbox");
+            return -1;
+        }
+    };
+
+    let result: Result<LibraryResponseJson, String> = st.rt.block_on(async {
+        let xsts_live = xodus::api::xbox::run(
+            &st.client,
+            dev_token.clone(),
+            user_token.clone(),
+            "http://xboxlive.com",
+        )
+        .await;
+        let mut xuid = String::new();
+        if let Ok(val) = serde_json::to_value(&xsts_live) {
+            if let Some(xui) = val.get("DisplayClaims").and_then(|d| d.get("xui")).and_then(|x| x.as_array()).and_then(|a| a.first()) {
+                if let Some(gtg) = xui.get("gtg").and_then(|v| v.as_str()) {
+                    let _ = st.backend.set("xbox-gamertag", gtg.as_bytes());
+                }
+                if let Some(xid) = xui.get("xid").and_then(|v| v.as_str()) {
+                    xuid = xid.to_string();
+                    let _ = st.backend.set("xbox-xuid", xid.as_bytes());
+                }
+            }
+        }
+        let live_auth_header = xodus::api::xbox::get_xsts_auth_header(xsts_live);
+
+        let xsts_mp = xodus::api::xbox::run(
+            &st.client,
+            dev_token.clone(),
+            user_token.clone(),
+            "http://mp.microsoft.com",
+        )
+        .await;
+        let mp_auth_header = xodus::api::xbox::get_xsts_auth_header(xsts_mp);
+
+        let mut owned_ids = HashSet::<String>::new();
+        let mut gp_ids = HashSet::<String>::new();
+        let mut subscription_name: Option<String> = None;
+        let mut has_pc_gamepass = false;
+        let mut license_sources_ok = false;
+
+        let match_gp_sub = |pid: &str| -> Option<(&'static str, bool)> {
+            xodus::models::xbox::subscriptions::GAMEPASS_SUBS
+                .iter()
+                .find(|sub| sub.id.eq_ignore_ascii_case(pid))
+                .map(|sub| {
+                    // CFQ7TTC0K6L8 is legacy Console-only; all other tiers include PC games.
+                    let pc_eligible = !sub.id.eq_ignore_ascii_case("CFQ7TTC0K6L8");
+                    (sub.name, pc_eligible)
+                })
+        };
+
+        let mut record_pid = |pid: String, is_sub_hint: bool| {
+            if let Some((name, pc_eligible)) = match_gp_sub(&pid) {
+                if subscription_name.is_none() || pc_eligible {
+                    subscription_name = Some(name.to_string());
+                }
+                if pc_eligible {
+                    has_pc_gamepass = true;
+                }
+            } else if is_sub_hint && !pid.is_empty() {
+                // Unknown Game Pass / subscription SKU returned by Subscription/Pass query
+                if subscription_name.is_none() {
+                    subscription_name = Some("Xbox Game Pass".to_string());
+                }
+                has_pc_gamepass = true;
+            } else if !pid.is_empty() {
+                owned_ids.insert(pid);
+            }
+        };
+
+        // 1a. Xbox Inventory API (owned games & active subscriptions; requires http://xboxlive.com XSTS)
+        for item_type in ["Game", "Subscription"] {
+            let is_sub = item_type == "Subscription";
+            let mut cont_token: Option<String> = None;
+            for _page in 0..20 {
+                let mut url = format!(
+                    "https://inventory.xboxlive.com/users/me/inventory?itemType={item_type}&availability=Available&pageSize=200"
+                );
+                if let Some(tok) = &cont_token {
+                    url.push_str("&continuationToken=");
+                    for b in tok.bytes() {
+                        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') {
+                            url.push(b as char);
+                        } else {
+                            url.push_str(&format!("%{:02X}", b));
+                        }
+                    }
+                }
+                let Ok(resp) = st
+                    .client
+                    .get(&url)
+                    .header("Authorization", &live_auth_header)
+                    .header("x-xbl-contract-version", "4")
+                    .send()
+                    .await
+                else {
+                    break;
+                };
+                let status = resp.status();
+                if !status.is_success() {
+                    eprintln!("[xbox-library] inventory({item_type}) HTTP {status}");
+                    break;
+                }
+                license_sources_ok = true;
+                let Ok(json) = resp.json::<serde_json::Value>().await else {
+                    break;
+                };
+                if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
+                    for item in items {
+                        if let Some(pid) = item.get("productId").and_then(|v| v.as_str()) {
+                            record_pid(pid.to_string(), is_sub);
+                        }
+                    }
+                }
+                cont_token = json
+                    .get("pagingInfo")
+                    .and_then(|p| p.get("continuationToken"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+                if cont_token.is_none() {
+                    break;
+                }
+            }
+        }
+
+        // 1b. Collections v8.0 publisherQuery (owned licensed PC games & active Game Pass subscriptions; requires http://mp.microsoft.com XSTS)
+        if !xuid.is_empty() && !mp_auth_header.is_empty() {
+            let mut cont_token: Option<String> = None;
+            for _page in 0..20 {
+                let mut body = serde_json::json!({
+                    "beneficiaries": [{ "identityType": "xuid", "identityValue": xuid }],
+                    "productTypes": ["Game", "Pass", "Application", "Durable"],
+                    "validityType": "Valid",
+                    "includeDuplicates": false
+                });
+                if let Some(tok) = &cont_token {
+                    body["continuationToken"] = serde_json::Value::String(tok.clone());
+                }
+                let Ok(resp) = st
+                    .client
+                    .post("https://collections.mp.microsoft.com/v8.0/collections/publisherQuery")
+                    .header("Authorization", &mp_auth_header)
+                    .header("Content-Type", "application/json")
+                    .json(&body)
+                    .send()
+                    .await
+                else {
+                    break;
+                };
+                let status = resp.status();
+                if !status.is_success() {
+                    eprintln!("[xbox-library] collections v8 publisherQuery HTTP {status}");
+                    break;
+                }
+                license_sources_ok = true;
+                let Ok(parsed) = resp.json::<CollectionsResponse>().await else {
+                    break;
+                };
+                for item in parsed.items {
+                    if let Some(pid) = item.product_id {
+                        let is_pass = item
+                            .product_type
+                            .as_deref()
+                            .map(|t| t.eq_ignore_ascii_case("Pass"))
+                            .unwrap_or(false);
+                        record_pid(pid, is_pass);
+                    }
+                }
+                cont_token = parsed.continuation_token.filter(|s| !s.is_empty());
+                if cont_token.is_none() {
+                    break;
+                }
+            }
+        }
+
+        // 1c. Collections v7.0 b2bLicense fallback (requires http://mp.microsoft.com XSTS)
+        if !mp_auth_header.is_empty() {
+            if let Ok(resp) = st
+                .client
+                .post("https://collections.mp.microsoft.com/v7.0/collections/b2bLicense")
+                .header("Authorization", &mp_auth_header)
+                .header("Content-Type", "application/json")
+                .body(r#"{"validityType":"Valid","productTypes":["Game","Pass","Application"]}"#)
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    license_sources_ok = true;
+                    if let Ok(parsed) = resp.json::<CollectionsResponse>().await {
+                        for item in parsed.items {
+                            if let Some(pid) = item.product_id {
+                                let is_pass = item
+                                    .product_type
+                                    .as_deref()
+                                    .map(|t| t.eq_ignore_ascii_case("Pass"))
+                                    .unwrap_or(false);
+                                record_pid(pid, is_pass);
+                            }
+                        }
+                    }
+                } else {
+                    eprintln!("[xbox-library] collections v7 b2bLicense HTTP {}", resp.status());
+                }
+            }
+        }
+
+        // 1d. TitleHub PC title history — only used as a fallback if license APIs didn't respond,
+        // so users don't see expired/unlicensed past-played games when they have no active license.
+        if !license_sources_ok && !xuid.is_empty() {
+            let url = format!(
+                "https://titlehub.xboxlive.com/users/xuid({xuid})/titles/titlehistory/decoration/ProductId"
+            );
+            if let Ok(resp) = st
+                .client
+                .get(&url)
+                .header("Authorization", &live_auth_header)
+                .header("x-xbl-contract-version", "2")
+                .header("Accept-Language", "en-US")
+                .send()
+                .await
+            {
+                let status = resp.status();
+                if status.is_success() {
+                    if let Ok(json) = resp.json::<serde_json::Value>().await {
+                        if let Some(titles) = json.get("titles").and_then(|v| v.as_array()) {
+                            for t in titles {
+                                let is_pc = t
+                                    .get("devices")
+                                    .and_then(|v| v.as_array())
+                                    .map(|devs| {
+                                        devs.iter().any(|d| {
+                                            matches!(d.as_str(), Some("PC") | Some("Win32"))
+                                        })
+                                    })
+                                    .unwrap_or(false);
+                                if is_pc {
+                                    if let Some(pid) = t.get("productId").and_then(|v| v.as_str()) {
+                                        record_pid(pid.to_string(), false);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    eprintln!("[xbox-library] titlehub HTTP {status}");
+                }
+            }
+        }
+
+        // 2. Game Pass PC catalog — fetched in full if the account has a PC-eligible Game Pass subscription
+        if has_pc_gamepass {
+            let sigl_url = format!(
+                "https://catalog.gamepass.com/sigls/v2?id=fdd9e2a7-0fee-49f6-ad69-4354098401ff&language=en-US&market={mkt}"
+            );
+            if let Ok(resp) = st.client.get(&sigl_url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(entries) = resp.json::<Vec<SiglEntry>>().await {
+                        for entry in entries {
+                            if let Some(id) = entry.id {
+                                if !owned_ids.contains(&id) {
+                                    gp_ids.insert(id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut all_ids: Vec<(String, bool)> = owned_ids.into_iter().map(|id| (id, false)).collect();
+        for id in gp_ids {
+            all_ids.push((id, true));
+        }
+
+        let mut out = Vec::new();
+        let chunks: Vec<Vec<(String, bool)>> = all_ids.chunks(20).map(|c| c.to_vec()).collect();
+        let mut fetches = stream::iter(chunks.into_iter().map(|chunk| {
+            let client = st.client.clone();
+            let mkt = mkt.clone();
+            async move {
+                let big_ids: Vec<&str> = chunk.iter().map(|(id, _)| id.as_str()).collect();
+                let gp_map: HashMap<&str, bool> =
+                    chunk.iter().map(|(id, gp)| (id.as_str(), *gp)).collect();
+                let url = format!(
+                    "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={}&market={mkt}&languages=en,neutral",
+                    big_ids.join(",")
+                );
+                let Ok(resp) = client.get(&url).send().await else {
+                    return Vec::new();
+                };
+                let Ok(json) = resp.json::<serde_json::Value>().await else {
+                    return Vec::new();
+                };
+                let Some(products) = json.get("Products").and_then(|v| v.as_array()) else {
+                    return Vec::new();
+                };
+                let mut chunk_out = Vec::new();
+                for prod in products {
+                    let Some(pid) = prod.get("ProductId").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let is_gp = *gp_map.get(pid).unwrap_or(&false);
+                    // Only include Games (skip add-ons/consumables/subscriptions that aren't playable games)
+                    let kind = prod
+                        .get("ProductKind")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Game");
+                    if !kind.eq_ignore_ascii_case("Game") {
+                        continue;
+                    }
+                    // For owned items, verify there is a PC/Windows package if platform metadata is present
+                    if !is_gp {
+                        let mut saw_any_platform = false;
+                        let mut has_windows = false;
+                        if let Some(skus) = prod
+                            .get("DisplaySkuAvailabilities")
+                            .and_then(|v| v.as_array())
+                        {
+                            for sku in skus {
+                                if let Some(pkgs) = sku
+                                    .get("Sku")
+                                    .and_then(|s| s.get("Properties"))
+                                    .and_then(|p| p.get("Packages"))
+                                    .and_then(|p| p.as_array())
+                                {
+                                    for pkg in pkgs {
+                                        if let Some(plats) = pkg
+                                            .get("PlatformDependencies")
+                                            .and_then(|p| p.as_array())
+                                        {
+                                            for plat in plats {
+                                                if let Some(pname) = plat
+                                                    .get("PlatformName")
+                                                    .and_then(|v| v.as_str())
+                                                {
+                                                    saw_any_platform = true;
+                                                    if pname.starts_with("Windows.") {
+                                                        has_windows = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if saw_any_platform && !has_windows {
+                            continue;
+                        }
+                    }
+                    let localized = prod
+                        .get("LocalizedProperties")
+                        .and_then(|v| v.as_array())
+                        .and_then(|a| a.first());
+                    let title = localized
+                        .and_then(|l| l.get("ProductTitle"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(pid)
+                        .to_string();
+
+                    let mut cover: Option<String> = None;
+                    let mut wide: Option<String> = None;
+                    if let Some(images) = localized
+                        .and_then(|l| l.get("Images"))
+                        .and_then(|v| v.as_array())
+                    {
+                        for img in images {
+                            let purpose = img
+                                .get("ImagePurpose")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let Some(uri) = img.get("Uri").and_then(|v| v.as_str()) else {
+                                continue;
+                            };
+                            let full_uri = if uri.starts_with("//") {
+                                format!("https:{uri}")
+                            } else {
+                                uri.to_string()
+                            };
+                            if cover.is_none()
+                                && (purpose == "BoxArt" || purpose == "Poster" || purpose == "Tile")
+                            {
+                                cover = Some(full_uri.clone());
+                            }
+                            if wide.is_none()
+                                && (purpose == "SuperHeroArt"
+                                    || purpose == "BrandedKeyArt"
+                                    || purpose == "TitledHeroArt")
+                            {
+                                wide = Some(full_uri);
+                            }
+                        }
+                    }
+
+                    chunk_out.push(LibraryItemJson {
+                        product_id: pid.to_string(),
+                        title,
+                        cover,
+                        wide,
+                        is_game_pass: is_gp,
+                    });
+                }
+                chunk_out
+            }
+        }))
+        .buffer_unordered(8);
+
+        while let Some(mut items) = fetches.next().await {
+            out.append(&mut items);
+        }
+
+        Ok(LibraryResponseJson {
+            subscription: subscription_name,
+            items: out,
+        })
+    });
+
+    match result {
+        Ok(items) => match serde_json::to_string(&items) {
+            Ok(json) => {
+                if !out_json.is_null() {
+                    unsafe { *out_json = to_c_string(json) };
+                }
+                0
+            }
+            Err(e) => {
+                set_err(error, format!("Failed to serialize library: {e}"));
+                -1
+            }
+        },
+        Err(e) => {
+            set_err(error, e);
+            -1
+        }
+    }
+}
+
+async fn resolve_content_id(
+    client: &reqwest::Client,
+    product: &str,
+    market: &str,
+) -> Result<String, String> {
+    let catalog = find_products_by_id(
+        client,
+        product.to_string(),
+        market.to_string(),
+        vec!["en".to_string(), "neutral".to_string()],
+    )
+    .await
+    .map_err(|e| format!("DisplayCatalog lookup failed: {e}"))?;
+
+    for availability in &catalog.product.display_sku_availabilities {
+        for package in &availability.sku.properties.packages {
+            if package
+                .platform_dependencies
+                .iter()
+                .any(|dep| dep.platform_name == "Windows.Desktop")
+            {
+                if let Some(cid) = &package.content_id {
+                    return Ok(cid.clone());
+                }
+            }
+        }
+    }
+
+    Err("No Windows.Desktop package found for this title".to_string())
+}
+
+async fn fetch_package_details(
+    client: &reqwest::Client,
+    tokens: &TokenManager,
+    content_id: &str,
+) -> Result<PackageDetails, String> {
+    let dev_token = match tokens.get_device_sts_token() {
+        Ok(Token::Legacy(t)) => t,
+        _ => return Err("Missing device STS token".to_string()),
+    };
+    let user_token = match tokens.get_user_sts_token() {
+        Ok(Token::Legacy(t)) => t,
+        _ => return Err("Not signed in to Xbox".to_string()),
+    };
+
+    let xsts = xodus::api::xbox::run(client, dev_token, user_token, "http://update.xboxlive.com").await;
+    let resp = client
+        .get(format!("{XBOX_LIVE_PACKAGES_PC}/GetBasePackage/{content_id}"))
+        .header("x-xbl-contract-version", "3")
+        .header("Authorization", xodus::api::xbox::get_xsts_auth_header(xsts))
+        .send()
+        .await
+        .map_err(|e| format!("GetBasePackage failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("GetBasePackage returned HTTP {}", resp.status()));
+    }
+
+    let pkg: PackageResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid PackageResponse: {e}"))?;
+
+    match pkg {
+        PackageResponse::Found(details) => Ok(details),
+        PackageResponse::NotFound { .. } => Err("Package not found on Xbox Live".to_string()),
+    }
+}
+
+async fn fetch_splicense(
+    client: &reqwest::Client,
+    tokens: &TokenManager,
+    content_id: &str,
+    market: &str,
+) -> Result<(xodus::licensing::splicense::DeviceKey, SPLicense), String> {
+    let dev_token = match tokens.get_device_sts_token() {
+        Ok(Token::Legacy(t)) => t,
+        _ => return Err("Missing device STS token".to_string()),
+    };
+    let user = tokens
+        .get_user()
+        .map_err(|_| "Not signed in to Xbox".to_string())?;
+    let user_token = match tokens.get_user_sts_token() {
+        Ok(Token::Legacy(t)) => t,
+        _ => return Err("Missing user STS token".to_string()),
+    };
+
+    let scope = format!(
+        "scope=service::www.microsoft.com::mbi_ssl&uaid={}&clientid={LICENSING_HOSTING_APP}",
+        Uuid::new_v4().to_string().to_uppercase()
+    );
+
+    let ms_device_token = xodus::api::live::exchange_device_token(
+        client,
+        dev_token.clone(),
+        LICENSING_HOSTING_APP,
+        &scope,
+        Some(soap::PolicyReference::token_broker()),
+    )
+    .await
+    .map_err(|e| format!("Device license exchange failed: {e}"))?;
+
+    let ms_user_outcome = xodus::api::live::exchange_user_token(
+        client,
+        user_token,
+        user.username,
+        dev_token,
+        None,
+        Some("Silent".to_string()),
+        LICENSING_HOSTING_APP,
+        &[(scope, Some(soap::PolicyReference::token_broker()))],
+    )
+    .await
+    .map_err(|e| format!("User license exchange failed: {e}"))?;
+
+    let ms_device_token = match Token::from(ms_device_token) {
+        Token::Compact(c) | Token::DelegatedCompact(c) => c,
+        Token::Legacy(_) => return Err("Unsupported device token".to_string()),
+    };
+
+    let ms_user_token = match ms_user_outcome {
+        ExchangeUserTokenOutcome::Fault(_) => return Err("License token exchange fault".to_string()),
+        ExchangeUserTokenOutcome::Issued(
+            soap::BodyContent::RequestSecurityTokenResponseCollection(mut col),
+        ) => Token::from(col.security_tokens.remove(0)),
+        ExchangeUserTokenOutcome::Issued(soap::BodyContent::RequestSecurityTokenResponse(tok)) => {
+            Token::from(*tok)
+        }
+        _ => return Err("Unexpected license token response".to_string()),
+    };
+
+    let ms_user_token = match ms_user_token {
+        Token::Compact(c) | Token::DelegatedCompact(c) => c,
+        Token::Legacy(_) => return Err("Unsupported user license token".to_string()),
+    };
+
+    let (_content, game_license) = xodus::licensing::content::get_license_content(
+        client,
+        ms_device_token,
+        ms_user_token,
+        user.puid,
+        content_id.to_string(),
+        market.to_string(),
+    )
+    .await
+    .map_err(|e| format!("Failed to acquire content license: {e}"))?;
+
+    let game_splicense = SPLicense::parse_base64(&game_license.splicense_block)
+        .map_err(|e| format!("Invalid game SPLicense: {e}"))?;
+    let dev_license = tokens
+        .get_device_license()
+        .map_err(|_| "Missing device license".to_string())?;
+    let device_splicense = SPLicense::parse_base64(&dev_license.splicense)
+        .map_err(|e| format!("Invalid device SPLicense: {e}"))?;
+    let key = device_splicense
+        .encrypted_device_key
+        .ok_or_else(|| "Missing encrypted device key".to_string())?
+        .derive_device_key();
+
+    Ok((key, game_splicense))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallManifestJson {
+    title: String,
+    launch_exe: String,
+    install_bytes: u64,
+}
+
+fn find_launch_exe(root: &Path) -> Option<String> {
+    let config_path = root.join("MicrosoftGame.config");
+    if let Ok(xml) = std::fs::read_to_string(&config_path) {
+        if let Some(pos) = xml.find("Executable") {
+            let slice = &xml[pos..];
+            if let Some(name_pos) = slice.find("Name=\"") {
+                let after = &slice[name_pos + 6..];
+                if let Some(end) = after.find('"') {
+                    return Some(after[..end].replace('\\', "/"));
+                }
+            }
+        }
+    }
+    // Fallback: first top-level .exe (a keep-encrypted one is stored as "<name>.xodusenc").
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let plain = name.strip_suffix(LOCKED_SUFFIX).unwrap_or(name);
+            if Path::new(plain).extension().and_then(|e| e.to_str()).eq_some_ignore_ascii_case("exe") {
+                return Some(plain.to_string());
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// xbox-launch-unlock: licence-keeping launch for keep_encrypted files.
+//
+// Follows the Xodus project's own design (xodus-cli `run`, GPL-3.0,
+// https://github.com/xodus-gaming/xodus): files the package marks
+// KEEP_ENCRYPTED_ON_DISK stay encrypted after install, and are decrypted only
+// when the game is started, with a content licence fetched through the
+// player's own signed-in Xbox account at that moment. Xodus hands the
+// decrypted copies to a patched Wine as in-memory files; Madeira's Wine has no
+// such patch, so the copy is written next to the locked file for the session
+// and deleted when it ends (or at the next app start after a crash).
+// Written for Madeira by camhawk. GPL-3.0-or-later, like the rest of this file.
+// ---------------------------------------------------------------------------
+
+/// A keep_encrypted file is stored as "<name>.xodusenc"; "<name>" exists only while unlocked.
+const LOCKED_SUFFIX: &str = ".xodusenc";
+/// What install kept encrypted, so a launch knows what to unlock.
+const SIDECAR_NAME: &str = ".xodus-keep-encrypted.json";
+/// What the current launch unlocked, so it can be removed again.
+const UNLOCKED_MARKER: &str = ".xodus-unlocked";
+/// The MSIXVC header install keeps (encryption sections, content id).
+const HEADER_CACHE: &str = ".xodus-streaming.msixvc";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeepEncryptedSidecar {
+    version: u32,
+    product_id: String,
+    content_id: String,
+    files: Vec<KeepEncryptedFile>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct KeepEncryptedFile {
+    /// Relative path with "/" separators, without the locked suffix.
+    path: String,
+    offset: u64,
+    length: u64,
+}
+
+/// A package path ("Dir\\Game.exe") as a path relative to the install folder.
+fn package_rel_path(name: &str) -> String {
+    name.replace('\\', "/").trim_start_matches('/').to_string()
+}
+
+fn locked_path(plain: &Path) -> PathBuf {
+    let mut s = plain.as_os_str().to_os_string();
+    s.push(LOCKED_SUFFIX);
+    PathBuf::from(s)
+}
+
+fn read_sidecar(dir: &Path) -> Option<KeepEncryptedSidecar> {
+    let bytes = std::fs::read(dir.join(SIDECAR_NAME)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Removes every unlocked copy in `dir`: the files the marker lists and any
+/// sidecar file whose plain copy sits next to its locked one. Only a path that
+/// has a "<path>.xodusenc" sibling inside `dir` is ever deleted.
+fn relock_dir(dir: &Path) -> Result<usize, String> {
+    let mut rels: Vec<String> = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(dir.join(UNLOCKED_MARKER)) {
+        rels.extend(text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()));
+    }
+    if let Some(sidecar) = read_sidecar(dir) {
+        rels.extend(sidecar.files.into_iter().map(|f| f.path));
+    }
+    let mut removed = 0usize;
+    let mut failed: Option<String> = None;
+    for rel in rels {
+        if rel.split('/').any(|c| c == "..") || rel.starts_with('/') {
+            continue;
+        }
+        let plain = dir.join(&rel);
+        if !locked_path(&plain).is_file() {
+            continue;
+        }
+        match std::fs::remove_file(&plain) {
+            Ok(()) => removed += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => failed = Some(format!("Could not remove unlocked copy {rel}: {e}")),
+        }
+    }
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    let _ = std::fs::remove_file(dir.join(UNLOCKED_MARKER));
+    Ok(removed)
+}
+
+/// Decrypts the first page of a locked file in memory and returns its first two bytes.
+async fn locked_file_magic(
+    xvd: &XvdFile,
+    locked: &Path,
+    file: &KeepEncryptedFile,
+    key: [u8; 32],
+) -> Result<[u8; 2], String> {
+    let seg = SegmentFile {
+        offset: file.offset,
+        length: file.length.min(4096),
+        data_hashs: vec![],
+        keep_encrypted: true,
+    };
+    let mut input = tokio::fs::File::open(locked)
+        .await
+        .map_err(|e| format!("Failed to open {}: {e}", file.path))?;
+    let mut page: Vec<u8> = Vec::with_capacity(4096);
+    xvd.mount_mem_fd(&mut input, &mut page, &seg, key, |_, _| {})
+        .await
+        .map_err(|e| format!("Failed to decrypt {}: {e}", file.path))?;
+    if page.len() < 2 {
+        return Err(format!("{} is empty", file.path));
+    }
+    Ok([page[0], page[1]])
+}
+
+/// Fetches the content key for `content_id` with the signed-in account's licence.
+async fn launch_content_key(
+    st: &XodusState,
+    content_id: &str,
+    market: &str,
+) -> Result<[u8; 32], String> {
+    let (dev_key, game_splicense) = fetch_splicense(&st.client, &st.tokens, content_id, market).await?;
+    let (_, content_key) = game_splicense
+        .content_keys
+        .into_iter()
+        .next()
+        .ok_or_else(|| "Missing content key in SPLicense".to_string())?;
+    let full_key = content_key
+        .unpack(&dev_key)
+        .map_err(|e| format!("Failed to unpack content key: {e}"))?;
+    Ok(*full_key)
+}
+
+/// Before a launch: fetches the game's licence through the signed-in Xbox
+/// account and decrypts each keep_encrypted file next to its locked copy.
+/// A folder with no sidecar has nothing kept encrypted and returns 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn madeira_xodus_prepare_launch(
+    game_dir: *const c_char,
+    market: *const c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let Some(dir) = cstr_opt(game_dir) else {
+        set_err(error, "Missing game folder");
+        return -1;
+    };
+    let dir = PathBuf::from(dir);
+    let mkt = cstr_opt(market).unwrap_or_else(|| "US".to_string());
+    // Leftovers of an earlier session first.
+    if let Err(e) = relock_dir(&dir) {
+        set_err(error, e);
+        return -1;
+    }
+    let Some(sidecar) = read_sidecar(&dir) else {
+        return 0;
+    };
+    if sidecar.files.is_empty() {
+        return 0;
+    }
+    let st = match state() {
+        Ok(s) => s,
+        Err(e) => {
+            set_err(error, e);
+            return -1;
+        }
+    };
+
+    let res: Result<usize, String> = st.rt.block_on(async {
+        let mut header = tokio::fs::File::open(dir.join(HEADER_CACHE))
+            .await
+            .map_err(|e| format!("The game's package header is missing ({e}); reinstall the game"))?;
+        let xvd = XvdFile::parse(&mut header)
+            .await
+            .map_err(|e| format!("Failed to parse the game's package header: {e}"))?;
+        let content_id = xvd.content_id().to_string();
+        if !sidecar.content_id.is_empty() && !sidecar.content_id.eq_ignore_ascii_case(&content_id) {
+            return Err("The game's package header does not match its install; reinstall the game".to_string());
+        }
+
+        let key = launch_content_key(st, &content_id, &mkt)
+            .await
+            .map_err(|e| format!("Xbox licence check failed: {e}"))?;
+
+        // The marker lists every copy before it is written, so a crash part-way
+        // still leaves a list for relock_dir.
+        let listing: String = sidecar.files.iter().map(|f| format!("{}\n", f.path)).collect();
+        std::fs::write(dir.join(UNLOCKED_MARKER), listing)
+            .map_err(|e| format!("Failed to write {UNLOCKED_MARKER}: {e}"))?;
+
+        for file in &sidecar.files {
+            if file.path.split('/').any(|c| c == "..") {
+                return Err(format!("Refusing unsafe path {}", file.path));
+            }
+            let plain = dir.join(&file.path);
+            let locked = locked_path(&plain);
+            let seg = SegmentFile {
+                offset: file.offset,
+                length: file.length,
+                data_hashs: vec![],
+                keep_encrypted: true,
+            };
+            let mut input = tokio::fs::File::open(&locked)
+                .await
+                .map_err(|e| format!("Locked file {} is missing: {e}; reinstall the game", file.path))?;
+            let mut output = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&plain)
+                .await
+                .map_err(|e| format!("Failed to create {}: {e}", file.path))?;
+            xvd.mount_mem_fd(&mut input, &mut output, &seg, key, |_, _| {})
+                .await
+                .map_err(|e| format!("Failed to decrypt {}: {e}", file.path))?;
+            output
+                .flush()
+                .await
+                .map_err(|e| format!("Failed to write {}: {e}", file.path))?;
+            if file.path.to_ascii_lowercase().ends_with(".exe") {
+                use std::io::Read as _;
+                let mut magic = [0u8; 2];
+                std::fs::File::open(&plain)
+                    .and_then(|mut f| f.read_exact(&mut magic))
+                    .map_err(|e| format!("Failed to read {}: {e}", file.path))?;
+                if &magic != b"MZ" {
+                    return Err(format!(
+                        "{} did not decrypt to a Windows program (licence or package mismatch)",
+                        file.path
+                    ));
+                }
+            }
+        }
+        Ok(sidecar.files.len())
+    });
+
+    match res {
+        Ok(_) => 0,
+        Err(e) => {
+            let _ = relock_dir(&dir);
+            set_err(error, e);
+            -1
+        }
+    }
+}
+
+/// After a session (and at app start): deletes the unlocked copies. Idempotent.
+#[unsafe(no_mangle)]
+pub extern "C" fn madeira_xodus_finish_launch(
+    game_dir: *const c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let Some(dir) = cstr_opt(game_dir) else {
+        set_err(error, "Missing game folder");
+        return -1;
+    };
+    match relock_dir(Path::new(&dir)) {
+        Ok(n) => n as i32,
+        Err(e) => {
+            set_err(error, e);
+            -1
+        }
+    }
+}
+
+trait EqIgnoreAsciiExt {
+    fn eq_some_ignore_ascii_case(&self, other: &str) -> bool;
+}
+impl EqIgnoreAsciiExt for Option<&str> {
+    fn eq_some_ignore_ascii_case(&self, other: &str) -> bool {
+        self.map(|s| s.eq_ignore_ascii_case(other)).unwrap_or(false)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn madeira_xodus_install_game(
+    product_id: *const c_char,
+    destination: *const c_char,
+    market: *const c_char,
+    progress: Option<MadeiraXodusProgressCallback>,
+    context: *mut c_void,
+    cancel_flag: *const i32,
+    out_manifest_json: *mut *mut c_char,
+    error: *mut *mut c_char,
+) -> i32 {
+    let st = match state() {
+        Ok(s) => s,
+        Err(e) => {
+            set_err(error, e);
+            return -1;
+        }
+    };
+
+    let Some(pid) = cstr_opt(product_id) else {
+        set_err(error, "Missing product_id");
+        return -1;
+    };
+    let Some(dest) = cstr_opt(destination) else {
+        set_err(error, "Missing destination");
+        return -1;
+    };
+    let mkt = cstr_opt(market).unwrap_or_else(|| "US".to_string());
+    let ctx_usize = context as usize;
+    let cancel_usize = cancel_flag as usize;
+
+    let report = |done: u64, total: u64, status: &str| {
+        if let Some(cb) = progress {
+            if let Ok(c) = CString::new(status) {
+                cb(ctx_usize as *mut c_void, done, total, c.as_ptr());
+            }
+        }
+    };
+
+    let is_cancelled = || -> bool {
+        if cancel_usize == 0 {
+            return false;
+        }
+        unsafe { std::ptr::read_volatile(cancel_usize as *const i32) != 0 }
+    };
+
+    let res: Result<InstallManifestJson, String> = st.rt.block_on(async {
+        report(0, 0, "Resolving Xbox package...");
+        let content_id = resolve_content_id(&st.client, &pid, &mkt).await?;
+        let pkg = fetch_package_details(&st.client, &st.tokens, &content_id).await?;
+        let file = pkg
+            .package_files
+            .iter()
+            .find(|p| p.file_name.ends_with(".msixvc"))
+            .ok_or_else(|| "No .msixvc file found in package".to_string())?;
+        let cdn_root = file
+            .cdn_root_paths
+            .first()
+            .ok_or_else(|| "Missing CDN root path".to_string())?;
+        let url = format!("{cdn_root}{}", file.relative_url);
+
+        report(0, 0, "Reading MSIXVC metadata...");
+        let out_path = Path::new(&dest);
+        std::fs::create_dir_all(out_path).map_err(|e| format!("Failed to create destination: {e}"))?;
+        let cache_path = out_path.join(".xodus-streaming-tmp.msixvc");
+        let final_path = out_path.join(".xodus-streaming.msixvc");
+
+        let http_file = streaming::HttpRead::open(st.client.clone(), &url, None::<fn(u64, u64)>)
+            .await
+            .map_err(|e| format!("Failed to open MSIXVC stream: {e}"))?;
+        let total_stream_len = http_file.len();
+
+        let mut remote_file = streaming::PrefixCacheFile::new(http_file, total_stream_len, cache_path.clone())
+            .await
+            .map_err(|e| format!("Failed to cache MSIXVC header: {e}"))?;
+        let remote_xvd = XvdFile::parse(&mut remote_file)
+            .await
+            .map_err(|e| format!("Failed to parse XVD header: {e}"))?;
+
+        let mut rfiles: HashMap<String, SegmentFile> = HashMap::new();
+        let pkg_files = remote_xvd
+            .parse_user_package_files(&mut remote_file)
+            .await
+            .map_err(|e| format!("Failed to parse package files: {e}"))?;
+        for (k, v) in &pkg_files {
+            if k == "SegmentMetadata.bin" {
+                rfiles = remote_xvd
+                    .parse_segment_metadata(&mut remote_file, v)
+                    .await
+                    .map_err(|e| format!("Failed to parse segment metadata: {e}"))?;
+            }
+        }
+        let ntfs_files = remote_xvd
+            .parse_ntfs_segment_metadata(&mut remote_file, !rfiles.is_empty())
+            .await
+            .map_err(|e| format!("Failed to parse NTFS metadata: {e}"))?;
+        rfiles.extend(ntfs_files);
+
+        report(0, 0, "Acquiring Xbox content license...");
+        let (dev_key, game_splicense) =
+            fetch_splicense(&st.client, &st.tokens, &remote_xvd.content_id().to_string(), &mkt).await?;
+        let (_, content_key) = game_splicense
+            .content_keys
+            .into_iter()
+            .next()
+            .ok_or_else(|| "Missing content key in SPLicense".to_string())?;
+        let full_key = content_key
+            .unpack(&dev_key)
+            .map_err(|e| format!("Failed to unpack content key: {e}"))?;
+
+        let total_bytes: u64 = rfiles.values().map(|v| v.length).sum();
+        // xbox-launch-unlock: files kept encrypted on disk (as upstream Xodus) and where they sit in the package.
+        let mut kept: Vec<KeepEncryptedFile> = rfiles
+            .iter()
+            .filter(|(_, v)| v.keep_encrypted)
+            .map(|(n, v)| KeepEncryptedFile {
+                path: package_rel_path(n),
+                offset: v.offset,
+                length: v.length,
+            })
+            .collect();
+        kept.sort_by(|a, b| a.path.cmp(&b.path));
+        let content_id = remote_xvd.content_id().to_string();
+        let done_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        report(0, total_bytes, "Downloading & extracting...");
+
+        let remote_xvd_ref = &remote_xvd;
+        let jobs: Vec<(String, SegmentFile)> = rfiles
+            .into_iter()
+            .map(|(n, v)| {
+                (
+                    n,
+                    SegmentFile {
+                        offset: v.offset,
+                        length: v.length,
+                        data_hashs: vec![],
+                        keep_encrypted: v.keep_encrypted,
+                    },
+                )
+            })
+            .collect();
+
+        stream::iter(jobs.into_iter().map(Ok::<_, String>))
+            .try_for_each_concurrent(4, |(name, seg)| {
+                let client = st.client.clone();
+                let url = url.clone();
+                let done_bytes = done_bytes.clone();
+                async move {
+                    if is_cancelled() {
+                        return Err("Download cancelled".to_string());
+                    }
+                    // xbox-launch-unlock: a keep_encrypted file is stored locked as "<name>.xodusenc".
+                    let plain_file = out_path.join(package_rel_path(&name));
+                    let target_file = if seg.keep_encrypted { locked_path(&plain_file) } else { plain_file };
+                    if let Some(parent) = target_file.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("Failed to create directory for {name}: {e}"))?;
+                    }
+                    let mut max_pos_reported = 0u64;
+                    let mut last_err: Option<String> = None;
+                    for attempt in 1..=3u32 {
+                        if is_cancelled() {
+                            let _ = std::fs::remove_file(&target_file);
+                            return Err("Download cancelled".to_string());
+                        }
+                        let mut fout = OpenOptions::new()
+                            .create(true)
+                            .write(true)
+                            .truncate(true)
+                            .open(&target_file)
+                            .await
+                            .map_err(|e| format!("Failed to open {name}: {e}"))?;
+                        let cb = |pos: u64, _| {
+                            if pos > max_pos_reported {
+                                let delta = pos - max_pos_reported;
+                                max_pos_reported = pos;
+                                let current = done_bytes.fetch_add(delta, Ordering::Relaxed) + delta;
+                                report(current, total_bytes, "Downloading & extracting...");
+                            }
+                        };
+                        match remote_xvd_ref
+                            .download_file_http(&client, &url, &mut fout, &seg, *full_key, cb)
+                            .await
+                        {
+                            Ok(_) => {
+                                fout.flush()
+                                    .await
+                                    .map_err(|e| format!("Failed to flush {name}: {e}"))?;
+                                last_err = None;
+                                break;
+                            }
+                            Err(e) => {
+                                last_err = Some(format!("{e}"));
+                                drop(fout);
+                                let _ = std::fs::remove_file(&target_file);
+                                if attempt < 3 {
+                                    tokio::time::sleep(std::time::Duration::from_millis(
+                                        500 * attempt as u64,
+                                    ))
+                                    .await;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(err) = last_err {
+                        return Err(format!("Failed to extract {name}: {err}"));
+                    }
+                    Ok(())
+                }
+            })
+            .await?;
+
+        if is_cancelled() {
+            return Err("Download cancelled".to_string());
+        }
+
+        let _ = std::fs::remove_file(&final_path);
+        let _ = std::fs::rename(&cache_path, &final_path);
+
+        // xbox-launch-unlock: what launch has to unlock (madeira_xodus_prepare_launch).
+        let _ = std::fs::remove_file(out_path.join(UNLOCKED_MARKER));
+        if kept.is_empty() {
+            let _ = std::fs::remove_file(out_path.join(SIDECAR_NAME));
+        } else {
+            let sidecar = KeepEncryptedSidecar {
+                version: 1,
+                product_id: pid.clone(),
+                content_id: content_id.clone(),
+                files: kept.clone(),
+            };
+            let bytes = serde_json::to_vec_pretty(&sidecar)
+                .map_err(|e| format!("Failed to write {SIDECAR_NAME}: {e}"))?;
+            std::fs::write(out_path.join(SIDECAR_NAME), bytes)
+                .map_err(|e| format!("Failed to write {SIDECAR_NAME}: {e}"))?;
+        }
+
+        let launch_exe = find_launch_exe(out_path).unwrap_or_else(|| "gamelaunchhelper.exe".to_string());
+        let launch_rel = package_rel_path(&launch_exe);
+        if let Some(locked_exe) = kept.iter().find(|f| f.path.eq_ignore_ascii_case(&launch_rel)) {
+            // The program stays locked: check its first page decrypts to MZ in memory only.
+            let magic = locked_file_magic(
+                &remote_xvd,
+                &locked_path(&out_path.join(&locked_exe.path)),
+                locked_exe,
+                *full_key,
+            )
+            .await?;
+            if &magic != b"MZ" {
+                return Err(format!(
+                    "Launch executable '{launch_exe}' did not decrypt to a Windows PE executable (got {:02X} {:02X}); package may be corrupted",
+                    magic[0], magic[1]
+                ));
+            }
+            return Ok(InstallManifestJson {
+                title: String::new(),
+                // The package's own spelling: the unlocked copy is written under it.
+                launch_exe: locked_exe.path.clone(),
+                install_bytes: total_bytes,
+            });
+        }
+        let launch_path = out_path.join(&launch_exe);
+        let meta = std::fs::metadata(&launch_path)
+            .map_err(|e| format!("Extracted launch executable '{launch_exe}' is missing: {e}"))?;
+        if meta.len() < 64 {
+            return Err(format!(
+                "Extracted launch executable '{launch_exe}' is empty or truncated ({} bytes)",
+                meta.len()
+            ));
+        }
+        let mut magic = [0u8; 2];
+        {
+            use std::io::Read as _;
+            let mut f = std::fs::File::open(&launch_path)
+                .map_err(|e| format!("Failed to read launch executable '{launch_exe}': {e}"))?;
+            f.read_exact(&mut magic)
+                .map_err(|e| format!("Failed to read PE header of '{launch_exe}': {e}"))?;
+        }
+        if &magic != b"MZ" {
+            return Err(format!(
+                "Extracted launch executable '{launch_exe}' is not a valid Windows PE executable (got {:02X} {:02X} instead of MZ; package may still be encrypted or corrupted)",
+                magic[0], magic[1]
+            ));
+        }
+        Ok(InstallManifestJson {
+            title: String::new(),
+            launch_exe,
+            install_bytes: total_bytes,
+        })
+    });
+
+    match res {
+        Ok(manifest) => match serde_json::to_string(&manifest) {
+            Ok(json) => {
+                if !out_manifest_json.is_null() {
+                    unsafe { *out_manifest_json = to_c_string(json) };
+                }
+                0
+            }
+            Err(e) => {
+                set_err(error, format!("Failed to serialize manifest: {e}"));
+                -1
+            }
+        },
+        Err(e) => {
+            set_err(error, e);
+            -1
+        }
+    }
+}
+
+fn encode_ipc_message(magic: u32, msg_type: u16, body: Vec<u8>) -> Vec<u8> {
+    let mut buffer = Vec::with_capacity(8 + body.len());
+    buffer.extend(magic.to_le_bytes());
+    buffer.extend(msg_type.to_le_bytes());
+    buffer.extend((body.len() as u16).to_le_bytes());
+    buffer.extend(body);
+    buffer
+}
+
+async fn handle_service_connection(
+    mut socket: UnixStream,
+    client: reqwest::Client,
+    tokens: TokenManager,
+) {
+    let Ok(Token::Legacy(device_token)) = tokens.get_device_sts_token() else {
+        return;
+    };
+    loop {
+        let mut read_magic = [0u8; 4];
+        if socket.read_exact(&mut read_magic).await.is_err() {
+            return;
+        }
+        let magic = u32::from_le_bytes(read_magic);
+        if magic != XML_MAGIC {
+            return;
+        }
+        let Ok(msg_type_raw) = socket.read_u16_le().await else {
+            return;
+        };
+        let Ok(msg_size) = socket.read_u16_le().await else {
+            return;
+        };
+        let mut buf = vec![0u8; msg_size as usize];
+        if socket.read_exact(&mut buf).await.is_err() {
+            return;
+        }
+        let msg_type = XodusMessageType::try_from(msg_type_raw as i32).unwrap_or_default();
+        let reply_body = handle_xml_message(&client, &tokens, &device_token, msg_type, buf)
+            .await
+            .unwrap_or_default();
+        let packet = encode_ipc_message(XML_MAGIC, msg_type as u16 + 1, reply_body);
+        if socket.write_all(&packet).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn handle_xml_message(
+    client: &reqwest::Client,
+    tokens: &TokenManager,
+    device_token: &LegacyToken,
+    message_type: XodusMessageType,
+    buffer: Vec<u8>,
+) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+    match message_type {
+        XodusMessageType::Ping => Ok(buffer),
+        XodusMessageType::MsaTokenRequest => {
+            let xml_str = std::str::from_utf8(&buffer)?;
+            let req = quick_xml::de::from_str::<MSATokenRequest>(xml_str)?;
+            let Token::Legacy(user_sts) = tokens.get_user_sts_token()? else {
+                return Ok(vec![]);
+            };
+            let scope = if req.msa_full_trust {
+                "service::user.auth.xboxlive.com::MBI_SSL"
+            } else {
+                "xboxlive.signin"
+            };
+            let device_token_resp = xodus::api::live::exchange_device_token(
+                client,
+                device_token.clone(),
+                "{28C08266-F973-4AE6-FFE4-409B249F138F}",
+                "scope=service::user.auth.xboxlive.com::MBI_SSL",
+                Some(soap::PolicyReference::token_broker()),
+            )
+            .await;
+
+            let ms_device_rps_token =
+                if let Some((Token::Compact(ms_device_token), Ok(lifetime))) =
+                    device_token_resp.ok().map(|t| {
+                        let expiry = chrono::DateTime::parse_from_rfc3339(&t.lifetime.expires);
+                        (t.into(), expiry)
+                    })
+                {
+                    Some((ms_device_token, lifetime.timestamp()))
+                } else {
+                    None
+                };
+
+            let user_token = xodus::api::live::exchange_user_token(
+                client,
+                user_sts,
+                "USERNAME".to_string(),
+                device_token.clone(),
+                None,
+                Some("Silent".to_string()),
+                &req.client_id,
+                &[
+                    (
+                        format!("scope={scope}&api-version=2.0&clientid={}", req.client_id),
+                        Some(soap::PolicyReference::token_broker()),
+                    ),
+                    ("http://Passport.NET/tb".to_string(), None),
+                ],
+            )
+            .await?;
+
+            match user_token {
+                ExchangeUserTokenOutcome::Issued(
+                    soap::BodyContent::RequestSecurityTokenResponseCollection(mut collection),
+                ) => {
+                    if let Some(sts) = collection.security_tokens.pop() {
+                        let address = sts.applies_to.endpoint_reference.address.clone();
+                        let sts: Token = sts.into();
+                        let address = if let Token::Legacy(legacy) = &sts {
+                            legacy.key_name.clone().unwrap_or(address)
+                        } else {
+                            address
+                        };
+                        let _ = tokens.save_user_token(address, sts);
+                    }
+                    let token = collection.security_tokens.remove(0);
+                    let expiry = chrono::DateTime::parse_from_rfc3339(&token.lifetime.expires)?;
+                    let Token::Compact(user_token) = Token::from(token) else {
+                        return Ok(vec![]);
+                    };
+                    let payload = MSATokenResponse {
+                        token: user_token,
+                        expiry: expiry.timestamp(),
+                        device_expiry: ms_device_rps_token.as_ref().map(|(_, r)| *r).unwrap_or(0),
+                        device_rps: ms_device_rps_token
+                            .map(|(t, _)| t)
+                            .unwrap_or_default(),
+                    };
+                    let payload = quick_xml::se::to_string(&payload)?;
+                    Ok(payload.into_bytes())
+                }
+                _ => Ok(vec![]),
+            }
+        }
+        _ => Err("Unimplemented Xodus message type".into()),
+    }
+}
+
+fn relying_party_for_url(url: &str) -> &'static str {
+    let lower = url.to_ascii_lowercase();
+    if lower.contains("licensing.xboxlive.com") {
+        "http://licensing.xboxlive.com"
+    } else if lower.contains("mp.microsoft.com") || lower.contains("playfabapi.com") {
+        "http://xboxlive.com"
+    } else {
+        "http://xboxlive.com"
+    }
+}
+
+fn encode_ts_path(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+async fn get_xbl_auth_and_xuid(
+    client: &reqwest::Client,
+    tokens: &TokenManager,
+    backend: &FileTokenBackend,
+) -> Result<(String, String), String> {
+    let xuid = backend
+        .get("xbox-xuid")
+        .ok()
+        .flatten()
+        .and_then(|b| String::from_utf8(b).ok())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "ERR no xuid\n".to_string())?;
+    let (Token::Legacy(dev), Token::Legacy(usr)) = (
+        tokens.get_device_sts_token().map_err(|_| "ERR not signed in\n".to_string())?,
+        tokens.get_user_sts_token().map_err(|_| "ERR not signed in\n".to_string())?,
+    ) else {
+        return Err("ERR not signed in\n".to_string());
+    };
+    let xsts = xodus::api::xbox::run(client, dev, usr, "http://xboxlive.com").await;
+    let hdr = xodus::api::xbox::get_xsts_auth_header(xsts);
+    if hdr.is_empty() {
+        return Err("ERR empty xsts\n".to_string());
+    }
+    Ok((xuid, hdr))
+}
+
+async fn handle_tcp_bridge(
+    stream: TcpStream,
+    client: reqwest::Client,
+    tokens: TokenManager,
+    backend: Arc<FileTokenBackend>,
+    key: String,
+) {
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+    let mut line = String::new();
+    while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+        let full = line.trim();
+        // camhawk (Madeira): every line must start with "<key> "; otherwise drop the connection.
+        let trimmed = match full.split_once(' ') {
+            Some((k, rest)) if k.len() == key.len()
+                && k.bytes().zip(key.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0 => rest,
+            _ => {
+                let _ = write_half.write_all(b"ERR unauthorized\n").await;
+                break;
+            }
+        };
+        let reply = if let Some(url) = trimmed.strip_prefix("XSTS ") {
+            match (tokens.get_device_sts_token(), tokens.get_user_sts_token()) {
+                (Ok(Token::Legacy(dev)), Ok(Token::Legacy(usr))) => {
+                    let rp = relying_party_for_url(url);
+                    let xsts = xodus::api::xbox::run(&client, dev, usr, rp).await;
+                    let hdr = xodus::api::xbox::get_xsts_auth_header(xsts);
+                    if hdr.is_empty() {
+                        "ERR empty xsts\n".to_string()
+                    } else {
+                        format!("OK {hdr}\n")
+                    }
+                }
+                _ => "ERR not signed in\n".to_string(),
+            }
+        } else if let Some(scope) = trimmed.strip_prefix("MSA ") {
+            match (tokens.get_device_sts_token(), tokens.get_user_sts_token()) {
+                (Ok(Token::Legacy(dev)), Ok(Token::Legacy(usr))) => {
+                    let sc = if scope.is_empty() { "xboxlive.signin" } else { scope };
+                    let outcome = xodus::api::live::exchange_user_token(
+                        &client,
+                        usr,
+                        "USERNAME".to_string(),
+                        dev,
+                        None,
+                        Some("Silent".to_string()),
+                        "{28C08266-F973-4AE6-FFE4-409B249F138F}",
+                        &[(
+                            format!("scope={sc}&api-version=2.0"),
+                            Some(soap::PolicyReference::token_broker()),
+                        )],
+                    )
+                    .await;
+                    match outcome {
+                        Ok(ExchangeUserTokenOutcome::Issued(
+                            soap::BodyContent::RequestSecurityTokenResponseCollection(mut col),
+                        )) if !col.security_tokens.is_empty() => {
+                            let tok = Token::from(col.security_tokens.remove(0));
+                            if let Token::Compact(t) = tok {
+                                format!("OK {t}\n")
+                            } else {
+                                "ERR non-compact token\n".to_string()
+                            }
+                        }
+                        _ => "ERR msa exchange failed\n".to_string(),
+                    }
+                }
+                _ => "ERR not signed in\n".to_string(),
+            }
+        } else if let Some(scid) = trimmed.strip_prefix("GSAVE_LIST ") {
+            let scid = scid.trim();
+            if scid.is_empty() {
+                "ERR bad scid\n".to_string()
+            } else {
+                match get_xbl_auth_and_xuid(&client, &tokens, &backend).await {
+                    Ok((xuid, hdr)) => {
+                        let list_url = format!(
+                            "https://titlestorage.xboxlive.com/connectedstorage/users/xuid({xuid})/scids/{scid}"
+                        );
+                        match client
+                            .get(&list_url)
+                            .header("Authorization", &hdr)
+                            .header("x-xbl-contract-version", "107")
+                            .header("Accept", "application/json, */*")
+                            .send()
+                            .await
+                        {
+                            Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
+                                "OK\n".to_string()
+                            }
+                            Ok(resp) if resp.status().is_success() => {
+                                use base64::Engine as _;
+                                let val: serde_json::Value =
+                                    resp.json().await.unwrap_or(serde_json::Value::Null);
+                                let mut items = Vec::new();
+                                if let Some(arr) = val.get("blobs").and_then(|v| v.as_array()) {
+                                    for item in arr {
+                                        let Some(fname) =
+                                            item.get("fileName").and_then(|v| v.as_str())
+                                        else {
+                                            continue;
+                                        };
+                                        let cloud_ts = item
+                                            .get("clientFileTime")
+                                            .and_then(|v| v.as_str())
+                                            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                                            .map(|dt| dt.timestamp())
+                                            .unwrap_or(0);
+                                        let container = fname
+                                            .strip_suffix(",savedgame")
+                                            .or_else(|| fname.strip_suffix(",SAVEDGAME"))
+                                            .unwrap_or(fname)
+                                            .trim_matches('/');
+                                        if container.is_empty() {
+                                            continue;
+                                        }
+                                        let enc_fname = encode_ts_path(fname);
+                                        let atoms_url = format!(
+                                            "https://titlestorage.xboxlive.com/connectedstorage/users/xuid({xuid})/scids/{scid}/{enc_fname}"
+                                        );
+                                        if let Ok(aresp) = client
+                                            .get(&atoms_url)
+                                            .header("Authorization", &hdr)
+                                            .header("x-xbl-contract-version", "107")
+                                            .header("Accept", "application/json, */*")
+                                            .send()
+                                            .await
+                                            && aresp.status().is_success()
+                                        {
+                                            let aval: serde_json::Value =
+                                                aresp.json().await.unwrap_or(serde_json::Value::Null);
+                                            if let Some(atoms) =
+                                                aval.get("atoms").and_then(|v| v.as_object())
+                                            {
+                                                for (atom_name, atom_id_val) in atoms {
+                                                    if let Some(atom_id) = atom_id_val.as_str() {
+                                                        let rel = format!("{container}/{atom_name}");
+                                                        let b64_rel = base64::engine::general_purpose::STANDARD
+                                                            .encode(rel.as_bytes());
+                                                        let b64_atom = base64::engine::general_purpose::STANDARD
+                                                            .encode(atom_id.as_bytes());
+                                                        items.push(format!("{b64_rel}|{b64_atom}|{cloud_ts}"));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if items.is_empty() {
+                                    "OK\n".to_string()
+                                } else {
+                                    format!("OK {}\n", items.join(" "))
+                                }
+                            }
+                            Ok(resp) => format!("ERR http {}\n", resp.status().as_u16()),
+                            Err(_) => "ERR network\n".to_string(),
+                        }
+                    }
+                    Err(e) => e,
+                }
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("GSAVE_GET ") {
+            let mut parts = rest.splitn(2, ' ');
+            let scid = parts.next().unwrap_or("").trim();
+            let b64_atom = parts.next().unwrap_or("").trim();
+            use base64::Engine as _;
+            match base64::engine::general_purpose::STANDARD.decode(b64_atom) {
+                Ok(atom_bytes) if !scid.is_empty() => {
+                    let atom_id = String::from_utf8_lossy(&atom_bytes);
+                    let enc_atom = encode_ts_path(&atom_id);
+                    match get_xbl_auth_and_xuid(&client, &tokens, &backend).await {
+                        Ok((xuid, hdr)) => {
+                            let url = format!(
+                                "https://titlestorage.xboxlive.com/connectedstorage/users/xuid({xuid})/scids/{scid}/{enc_atom}"
+                            );
+                            match client
+                                .get(&url)
+                                .header("Authorization", &hdr)
+                                .header("x-xbl-contract-version", "107")
+                                .header("Accept", "application/json, */*")
+                                .send()
+                                .await
+                            {
+                                Ok(resp) if resp.status().is_success() => {
+                                    match resp.bytes().await {
+                                        Ok(bytes) => format!(
+                                            "OK {}\n",
+                                            base64::engine::general_purpose::STANDARD.encode(&bytes)
+                                        ),
+                                        Err(_) => "ERR read\n".to_string(),
+                                    }
+                                }
+                                Ok(resp) => format!("ERR http {}\n", resp.status().as_u16()),
+                                Err(_) => "ERR network\n".to_string(),
+                            }
+                        }
+                        Err(e) => e,
+                    }
+                }
+                _ => "ERR bad args\n".to_string(),
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("GSAVE_SYNC_CONTAINER ") {
+            // Format: GSAVE_SYNC_CONTAINER <scid> <b64_container> <local_ts> [<b64_blob>=<b64_data> ...]
+            let mut parts = rest.split_whitespace();
+            let scid = parts.next().unwrap_or("");
+            let b64_container = parts.next().unwrap_or("");
+            let local_ts: i64 = parts.next().unwrap_or("0").parse().unwrap_or(0);
+            use base64::Engine as _;
+            match base64::engine::general_purpose::STANDARD.decode(b64_container) {
+                Ok(cbytes) if !scid.is_empty() => {
+                    let container = String::from_utf8_lossy(&cbytes).to_string();
+                    let container_file = format!("{container},savedgame");
+                    match get_xbl_auth_and_xuid(&client, &tokens, &backend).await {
+                        Ok((xuid, hdr)) => {
+                            // 1. Conflict check: don't overwrite a strictly newer Xbox cloud save
+                            let list_url = format!(
+                                "https://titlestorage.xboxlive.com/connectedstorage/users/xuid({xuid})/scids/{scid}"
+                            );
+                            let mut conflict = false;
+                            if let Ok(lresp) = client
+                                .get(&list_url)
+                                .header("Authorization", &hdr)
+                                .header("x-xbl-contract-version", "107")
+                                .header("Accept", "application/json, */*")
+                                .send()
+                                .await
+                                && lresp.status().is_success()
+                            {
+                                let lval: serde_json::Value =
+                                    lresp.json().await.unwrap_or(serde_json::Value::Null);
+                                if let Some(arr) = lval.get("blobs").and_then(|v| v.as_array()) {
+                                    for item in arr {
+                                        if item.get("fileName").and_then(|v| v.as_str())
+                                            == Some(container_file.as_str())
+                                        {
+                                            let cloud_ts = item
+                                                .get("clientFileTime")
+                                                .and_then(|v| v.as_str())
+                                                .and_then(|s| {
+                                                    chrono::DateTime::parse_from_rfc3339(s).ok()
+                                                })
+                                                .map(|dt| dt.timestamp())
+                                                .unwrap_or(0);
+                                            if cloud_ts > local_ts && local_ts > 0 {
+                                                conflict = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if conflict {
+                                "ERR conflict\n".to_string()
+                            } else {
+                                // 2. Best-effort lock acquisition
+                                let lock_id = Uuid::new_v4().to_string();
+                                let lock_url = format!(
+                                    "https://titlestorage.xboxlive.com/connectedstorage/users/xuid({xuid})/scids/{scid}/lock"
+                                );
+                                let _ = client
+                                    .put(&lock_url)
+                                    .header("Authorization", &hdr)
+                                    .header("x-xbl-contract-version", "107")
+                                    .header("Content-Type", "application/json")
+                                    .json(&serde_json::json!({ "lockId": lock_id }))
+                                    .send()
+                                    .await;
+
+                                // 3. Upload each atom and build atoms map
+                                let mut atoms_map = serde_json::Map::new();
+                                let mut upload_err: Option<String> = None;
+                                for pair in parts {
+                                    let Some((b64_name, b64_data)) = pair.split_once('=') else {
+                                        continue;
+                                    };
+                                    let Ok(nbytes) =
+                                        base64::engine::general_purpose::STANDARD.decode(b64_name)
+                                    else {
+                                        continue;
+                                    };
+                                    let Ok(dbytes) =
+                                        base64::engine::general_purpose::STANDARD.decode(b64_data)
+                                    else {
+                                        continue;
+                                    };
+                                    let blob_name = String::from_utf8_lossy(&nbytes).to_string();
+                                    let atom_id = Uuid::new_v4().to_string();
+                                    let atom_url = format!(
+                                        "https://titlestorage.xboxlive.com/connectedstorage/users/xuid({xuid})/scids/{scid}/{atom_id}"
+                                    );
+                                    match client
+                                        .put(&atom_url)
+                                        .header("Authorization", &hdr)
+                                        .header("x-xbl-contract-version", "107")
+                                        .header("Content-Type", "application/octet-stream")
+                                        .body(dbytes)
+                                        .send()
+                                        .await
+                                    {
+                                        Ok(r) if r.status().is_success() => {
+                                            atoms_map.insert(
+                                                blob_name,
+                                                serde_json::Value::String(atom_id),
+                                            );
+                                        }
+                                        Ok(r) => {
+                                            upload_err = Some(format!(
+                                                "ERR atom http {}\n",
+                                                r.status().as_u16()
+                                            ));
+                                            break;
+                                        }
+                                        Err(_) => {
+                                            upload_err = Some("ERR atom network\n".to_string());
+                                            break;
+                                        }
+                                    }
+                                }
+
+                                let reply = if let Some(err) = upload_err {
+                                    err
+                                } else {
+                                    let enc_c = encode_ts_path(&container_file);
+                                    let manifest_url = format!(
+                                        "https://titlestorage.xboxlive.com/connectedstorage/users/xuid({xuid})/scids/{scid}/{enc_c}"
+                                    );
+                                    let now_iso = chrono::Utc::now()
+                                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                                    let body = serde_json::json!({
+                                        "atoms": atoms_map,
+                                        "displayName": container,
+                                        "clientFileTime": now_iso,
+                                    });
+                                    match client
+                                        .put(&manifest_url)
+                                        .header("Authorization", &hdr)
+                                        .header("x-xbl-contract-version", "107")
+                                        .header("Content-Type", "application/json")
+                                        .json(&body)
+                                        .send()
+                                        .await
+                                    {
+                                        Ok(r) if r.status().is_success() => "OK\n".to_string(),
+                                        Ok(r) => format!("ERR manifest http {}\n", r.status().as_u16()),
+                                        Err(_) => "ERR manifest network\n".to_string(),
+                                    }
+                                };
+
+                                // 4. Best-effort lock release
+                                let _ = client
+                                    .delete(&lock_url)
+                                    .header("Authorization", &hdr)
+                                    .header("x-xbl-contract-version", "107")
+                                    .send()
+                                    .await;
+
+                                reply
+                            }
+                        }
+                        Err(e) => e,
+                    }
+                }
+                _ => "ERR bad args\n".to_string(),
+            }
+        } else {
+            "ERR unknown command\n".to_string()
+        };
+        if write_half.write_all(reply.as_bytes()).await.is_err() {
+            break;
+        }
+        line.clear();
+    }
+}

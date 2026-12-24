@@ -1,0 +1,200 @@
+/*
+ * Xbox Game runtime Library
+ *  GDK Component: XNetworking
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+ */
+
+#include "../private.h"
+#include <atomic>
+#include <cstring>
+
+class XNetworkingImpl : public IXNetworkingImpl2
+{
+public:
+    HRESULT WINAPI QueryInterface( REFIID iid, void **out ) noexcept override
+    {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+
+        if ( iid == __uuidof( IUnknown ) ||
+             iid == __uuidof( IInspectable ) ||
+             iid == __uuidof( IAgileObject ) ||
+             iid == __uuidof( IXNetworkingImpl ) ||
+             iid == __uuidof( IXNetworkingImpl2 ) )
+        {
+            AddRef();
+            *out = static_cast<IXNetworkingImpl2 *>(this);
+            return S_OK;
+        }
+
+        FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( &iid ) );
+        return E_NOINTERFACE;
+    }
+
+    ULONG WINAPI AddRef() noexcept override
+    {
+        return static_cast<ULONG>(++ref);
+    }
+
+    ULONG WINAPI Release() noexcept override
+    {
+        return static_cast<ULONG>(--ref);
+    }
+
+    HRESULT WINAPI XNetworkingQueryPreferredLocalUdpMultiplayerPort( UINT16 *preferredLocalUdpMultiplayerPort ) override
+    {
+        if (!preferredLocalUdpMultiplayerPort) return E_POINTER;
+        *preferredLocalUdpMultiplayerPort = 3074;
+        return S_OK;
+    }
+
+    HRESULT WINAPI XNetworkingQueryPreferredLocalUdpMultiplayerPortAsync( XAsyncBlock *asyncBlock ) override
+    {
+        if (!asyncBlock) return E_INVALIDARG;
+        HRESULT hr = ::XAsyncBegin( asyncBlock, nullptr, reinterpret_cast<const void *>(this), "XNetworkingPort",
+            []( XAsyncOp op, const XAsyncProviderData *data ) -> HRESULT
+            {
+                if (op == XAsyncOp::DoWork)
+                {
+                    ::XAsyncComplete( data->async, S_OK, sizeof( UINT16 ) );
+                }
+                else if (op == XAsyncOp::GetResult)
+                {
+                    if (data->bufferSize < sizeof( UINT16 )) return E_NOT_SUFFICIENT_BUFFER;
+                    *static_cast<UINT16 *>(data->buffer) = 3074;
+                }
+                return S_OK;
+            } );
+        if (FAILED( hr )) return hr;
+        return ::XAsyncSchedule( asyncBlock, 0 );
+    }
+
+    HRESULT WINAPI XNetworkingQueryPreferredLocalUdpMultiplayerPortAsyncResult( XAsyncBlock *asyncBlock, UINT16 *preferredLocalUdpMultiplayerPort ) override
+    {
+        if (!preferredLocalUdpMultiplayerPort) return E_POINTER;
+        return ::XAsyncGetResult( asyncBlock, reinterpret_cast<const void *>(this), sizeof( UINT16 ), preferredLocalUdpMultiplayerPort, nullptr );
+    }
+
+    HRESULT WINAPI XNetworkingRegisterPreferredLocalUdpMultiplayerPortChanged( XTaskQueueHandle queue, void *context, XNetworkingPreferredLocalUdpMultiplayerPortChangedCallback *callback, XTaskQueueRegistrationToken *token ) override
+    {
+        if (!token) return E_POINTER;
+        token->token = ++nextToken;
+        return S_OK;
+    }
+
+    BOOLEAN WINAPI XNetworkingUnregisterPreferredLocalUdpMultiplayerPortChanged( XTaskQueueRegistrationToken token, BOOLEAN wait ) override
+    {
+        return TRUE;
+    }
+
+    HRESULT WINAPI XNetworkingQuerySecurityInformationForUrlAsync( const char *url, XAsyncBlock *asyncBlock ) override
+    {
+        if (!asyncBlock) return E_INVALIDARG;
+        HRESULT hr = ::XAsyncBegin( asyncBlock, nullptr, reinterpret_cast<const void *>(this), "XNetworkingSecUrl",
+            []( XAsyncOp op, const XAsyncProviderData *data ) -> HRESULT
+            {
+                if (op == XAsyncOp::DoWork) ::XAsyncComplete( data->async, E_NOTIMPL, 0 );
+                return S_OK;
+            } );
+        if (FAILED( hr )) return hr;
+        return ::XAsyncSchedule( asyncBlock, 0 );
+    }
+
+    HRESULT WINAPI XNetworkingQuerySecurityInformationForUrlAsyncResultSize( XAsyncBlock *asyncBlock, SIZE_T *securityInformationBufferByteCount ) override
+    {
+        if (securityInformationBufferByteCount) *securityInformationBufferByteCount = 0;
+        return E_NOTIMPL;
+    }
+
+    HRESULT WINAPI XNetworkingQuerySecurityInformationForUrlAsyncResult( XAsyncBlock *asyncBlock, SIZE_T securityInformationBufferByteCount, SIZE_T *securityInformationBufferByteCountUsed, UINT8 *securityInformationBuffer, XNetworkingSecurityInformation **securityInformation ) override
+    {
+        if (securityInformationBufferByteCountUsed) *securityInformationBufferByteCountUsed = 0;
+        if (securityInformation) *securityInformation = nullptr;
+        return E_NOTIMPL;
+    }
+
+    HRESULT WINAPI XNetworkingQuerySecurityInformationForUrlUtf16Async( const WCHAR *url, XAsyncBlock *asyncBlock ) override
+    {
+        return XNetworkingQuerySecurityInformationForUrlAsync( nullptr, asyncBlock );
+    }
+
+    HRESULT WINAPI XNetworkingQuerySecurityInformationForUrlUtf16AsyncResultSize( XAsyncBlock *asyncBlock, SIZE_T *securityInformationBufferByteCount ) override
+    {
+        if (securityInformationBufferByteCount) *securityInformationBufferByteCount = 0;
+        return E_NOTIMPL;
+    }
+
+    HRESULT WINAPI XNetworkingQuerySecurityInformationForUrlUtf16AsyncResult( XAsyncBlock *asyncBlock, SIZE_T securityInformationBufferByteCount, SIZE_T *securityInformationBufferByteCountUsed, UINT8 *securityInformationBuffer, XNetworkingSecurityInformation **securityInformation ) override
+    {
+        if (securityInformationBufferByteCountUsed) *securityInformationBufferByteCountUsed = 0;
+        if (securityInformation) *securityInformation = nullptr;
+        return E_NOTIMPL;
+    }
+
+    HRESULT WINAPI XNetworkingVerifyServerCertificate( void *requestHandle, const XNetworkingSecurityInformation *securityInformation ) override
+    {
+        return S_OK;
+    }
+
+    HRESULT WINAPI XNetworkingGetConnectivityHint( XNetworkingConnectivityHint *connectivityHint ) override
+    {
+        if (!connectivityHint) return E_POINTER;
+        std::memset( connectivityHint, 0, sizeof( *connectivityHint ) );
+        connectivityHint->connectivityLevel = XNetworkingConnectivityLevelHint::InternetAccess;
+        connectivityHint->connectivityCost = XNetworkingConnectivityCostHint::Unrestricted;
+        connectivityHint->ianaInterfaceType = 6;
+        connectivityHint->networkInitialized = TRUE;
+        return S_OK;
+    }
+
+    HRESULT WINAPI XNetworkingRegisterConnectivityHintChanged( XTaskQueueHandle queue, void *context, XNetworkingConnectivityHintChangedCallback *callback, XTaskQueueRegistrationToken *token ) override
+    {
+        if (!token) return E_POINTER;
+        token->token = ++nextToken;
+        return S_OK;
+    }
+
+    BOOLEAN WINAPI XNetworkingUnregisterConnectivityHintChanged( XTaskQueueRegistrationToken token, BOOLEAN wait ) override
+    {
+        return TRUE;
+    }
+
+    HRESULT WINAPI XNetworkingQueryConfigurationSetting( XNetworkingConfigurationSetting configurationSetting, UINT64 *value ) override
+    {
+        if (!value) return E_POINTER;
+        *value = 0;
+        return S_OK;
+    }
+
+    HRESULT WINAPI XNetworkingSetConfigurationSetting( XNetworkingConfigurationSetting configurationParameter, UINT64 value ) override
+    {
+        return S_OK;
+    }
+
+    HRESULT WINAPI XNetworkingQueryStatistics( XNetworkingStatisticsType statisticsType, XNetworkingStatisticsBuffer *statisticsBuffer ) override
+    {
+        if (!statisticsBuffer) return E_POINTER;
+        std::memset( statisticsBuffer, 0, sizeof( *statisticsBuffer ) );
+        return S_OK;
+    }
+
+private:
+    std::atomic<LONG> ref{ 1 };
+    std::atomic<uint64_t> nextToken{ 1 };
+};
+
+static XNetworkingImpl x_networking_impl_instance;
+IXNetworkingImpl2 *x_networking_impl = &x_networking_impl_instance;

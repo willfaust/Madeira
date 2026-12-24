@@ -1,0 +1,20 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 884a140..6654cc5 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -275,7 +275,14 @@ unset(CMAKE_REQUIRED_FLAGS)
+ if (HAS_CLANG_PRESERVE_ALL)
+   message(STATUS "Clang version ${CMAKE_CXX_COMPILER_VERSION}")
+   set(CLANG_MINIMUM_VERSION 22.1)
+-  if (MINGW AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS ${CLANG_MINIMUM_VERSION})
++  # Madeira: ported from hitori-chan/proton-ge-custom 592688a72782 (patches/fex-m3/0005) and
++  # Broyojo/hadron patches/fex 0007. clang 22.1 and later still places a local over the save slot of a
++  # callee-saved register in a Windows AArch64 preserve_all function, so x87 handlers that call normal
++  # code (FSIN, FCOS, FPTAN, FPATAN, F2XM1, FYL2X, FYL2XP1) return with x27 or x19 changed. On ARM64EC
++  # those are the guest's RBX and R12.
++  # Off switch: -DMADEIRA_FEX_MINGW_PRESERVE_ALL=ON restores the old version check.
++  option(MADEIRA_FEX_MINGW_PRESERVE_ALL "Allow clang::preserve_all on MinGW (old behaviour)" OFF)
++  if (MINGW AND (NOT MADEIRA_FEX_MINGW_PRESERVE_ALL OR CMAKE_CXX_COMPILER_VERSION VERSION_LESS ${CLANG_MINIMUM_VERSION}))
+     message(STATUS "Ignoring broken clang::preserve_all support")
+     set(HAS_CLANG_PRESERVE_ALL FALSE)
+   else()

@@ -1,0 +1,394 @@
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Arm64ECFastLocks.h b/FEXCore/Source/Interface/Core/Dispatcher/Arm64ECFastLocks.h
+new file mode 100644
+index 00000000..fea08d91
+--- /dev/null
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Arm64ECFastLocks.h
+@@ -0,0 +1,122 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++/* madeira [fex-fast-locks] rev=fex-fast-locks-1
++ *
++ * An x64 program that takes or gives back a critical section nobody else holds normally leaves the JIT for Wine's
++ * RtlEnterCriticalSection / RtlLeaveCriticalSection and comes back. These stubs do that uncontended case in the
++ * dispatcher, without leaving. Everything else (held, recursive, waited for, odd pointer, fault) goes to Wine's own
++ * function with nothing changed yet.
++ *
++ * Ported from FastLeaf_EnterCS / FastLeaf_LeaveCS in MetalSharp's FEX, MetalSharp-Wine commit e95950b27a, by
++ * AxxzyWasTaken (MIT, Arm64ECFastLeaves.h). Changed for Madeira: the TEB comes from the TSD slot (iOS clobbers x18),
++ * the way back is the dispatcher's own L1 probe (no call-ret stack on iOS), the return goes through the caller's
++ * suspend check instead of a second one here, and unaligned sections go to Wine.
++ * OFF unless env.MADEIRA_FEX_FAST_LOCKS = 1. */
++
++#include <CodeEmitter/Emitter.h>
++#include <FEXCore/Core/SignalDelegator.h>
++
++#include <cstddef>
++#include <cstdint>
++
++namespace FEXCore::CPU {
++
++struct Arm64ECFastLockOffsets {
++  uint32_t TebTsdOffset {};     // TEB pointer, from TPIDRRO_EL0 & ~7
++  size_t StateRIP {};           // CpuStateFrame::State.rip
++  size_t ExitFunctionEC {};     // CpuStateFrame::Pointers.ExitFunctionEC
++};
++
++/* Register use, on entry from a block exit (ExitFunction in BranchOps.cpp):
++ *   x0 = guest RCX (the section), x9 = Wine's native function, x23 = guest RSP ([x23] = guest return address),
++ *   x28 = STATE, sp = emulator stack.
++ * x8 = guest RAX (0 = STATUS_SUCCESS on success). x10-x13 are the emitter's scratch registers. NZCV is dead at a call. */
++inline Arm64ECFastLockAddresses
++EmitArm64ECFastLocks(ARMEmitter::Emitter& Emit, const Arm64ECFastLockOffsets& Offsets, ARMEmitter::BackwardLabel* ReturnToGuest) {
++  using namespace ARMEmitter;
++
++  // RTL_CRITICAL_SECTION. LockCount is -1 when free and 0 when held with nobody waiting (Wine's encoding).
++  constexpr uint32_t LockCount = 0x08;
++  constexpr uint32_t RecursionCount = 0x0c;
++  constexpr uint32_t OwningThread = 0x10;
++  constexpr uint32_t TEB_UNIQUE_THREAD = 0x48; // ClientId.UniqueThread
++
++  constexpr auto State = XReg::x28;
++  constexpr auto GuestRSP = XReg::x23;
++  constexpr auto Section = XReg::x0;
++
++  Arm64ECFastLockAddresses Addrs {};
++  BackwardLabel Fallback;
++  ForwardLabel LostRace;
++
++  // Wine's own function, exactly as a block exit without the fast path calls it.
++  (void)Emit.Bind(&Fallback);
++  Addrs.Fallback = Emit.GetCursorAddress<uint64_t>();
++  Emit.add(Size::i64Bit, Reg::rsp, GuestRSP.R(), 0);
++  Emit.ldr(XReg::x11, State, Offsets.ExitFunctionEC);
++  Emit.br(XReg::x11);
++
++  // Every field used sits in one 4 KB page, so only the first access and the first store can fault, both before
++  // anything was changed. LockCount has to be aligned for the atomic.
++  const auto CheckPointer = [&]() {
++    Emit.tst(Size::i64Bit, Section.R(), 7);
++    (void)Emit.b(Condition::CC_NE, &Fallback);
++    Emit.and_(Size::i64Bit, Reg::r10, Section.R(), 0xfff);
++    Emit.cmp(Size::i64Bit, Reg::r10, 0x1000 - (OwningThread + 8));
++    (void)Emit.b(Condition::CC_HI, &Fallback);
++  };
++
++  const auto Return = [&]() {
++    Emit.movz(Size::i64Bit, Reg::r8, 0); // STATUS_SUCCESS
++    Emit.ldr<IndexType::POST>(XReg::x9, GuestRSP, 8);
++    Emit.str(XReg::x9, State, Offsets.StateRIP);
++    (void)Emit.b(ReturnToGuest);
++  };
++
++  Addrs.EnterCS = Emit.GetCursorAddress<uint64_t>();
++  CheckPointer();
++  Emit.add(Size::i64Bit, Reg::r10, Section.R(), LockCount);
++  Emit.movn(Size::i32Bit, Reg::r11, 0); // expected: free
++  Addrs.EnterCSFaultPC = Emit.GetCursorAddress<uint64_t>();
++  Emit.casal(WReg::w11, WReg::zr, Reg::r10);
++  Emit.cmn(Size::i32Bit, Reg::r11, 1);
++  (void)Emit.b(Condition::CC_NE, &Fallback);
++  Emit.mrs(XReg::x12, SystemRegister::TPIDRRO_EL0);
++  Emit.and_(Size::i64Bit, Reg::r12, Reg::r12, ~7ULL);
++  Emit.ldr(XReg::x12, XReg::x12, Offsets.TebTsdOffset);
++  Emit.ldr(WReg::w12, XReg::x12, TEB_UNIQUE_THREAD); // ULongToHandle(GetCurrentThreadId())
++  Emit.str(XReg::x12, Section, OwningThread);
++  Emit.movz(Size::i32Bit, Reg::r11, 1);
++  Emit.str(WReg::w11, Section, RecursionCount);
++  Return();
++
++  Addrs.LeaveCS = Emit.GetCursorAddress<uint64_t>();
++  CheckPointer();
++  Addrs.LeaveCSFaultPC = Emit.GetCursorAddress<uint64_t>();
++  Emit.ldr(WReg::w11, Section, RecursionCount);
++  Emit.cmp(Size::i32Bit, Reg::r11, 1);
++  (void)Emit.b(Condition::CC_NE, &Fallback);
++  Emit.ldr(WReg::w12, Section, LockCount);
++  (void)Emit.cbnz(Size::i32Bit, Reg::r12, &Fallback);
++  Emit.ldr(XReg::x13, Section, OwningThread);
++  Addrs.LeaveCSStoreFaultPC = Emit.GetCursorAddress<uint64_t>();
++  Emit.str(WReg::zr, Section, RecursionCount);
++  Emit.str(XReg::zr, Section, OwningThread);
++  Emit.add(Size::i64Bit, Reg::r10, Section.R(), LockCount);
++  Emit.movn(Size::i32Bit, Reg::r11, 0);
++  Emit.casal(WReg::w12, WReg::w11, Reg::r10); // w12 is 0: held, nobody waiting
++  (void)Emit.cbnz(Size::i32Bit, Reg::r12, &LostRace);
++  Return();
++
++  // Somebody started waiting in between. The section is still ours: put it back as it was, and Wine's function
++  // releases it and wakes the waiter.
++  (void)Emit.Bind(&LostRace);
++  Emit.str(XReg::x13, Section, OwningThread);
++  Emit.movz(Size::i32Bit, Reg::r11, 1);
++  Emit.str(WReg::w11, Section, RecursionCount);
++  (void)Emit.b(&Fallback);
++
++  return Addrs;
++}
++
++} // namespace FEXCore::CPU
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+index f2e24894..cea0b58a 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+@@ -13,6 +13,7 @@
+ #include "Common/VectorRegType.h"
+ #include "Interface/Context/Context.h"
+ #include "Interface/Core/CPUBackend.h"
++#include "Interface/Core/Dispatcher/Arm64ECFastLocks.h"
+ #include "Interface/Core/Dispatcher/Dispatcher.h"
+ #include "Interface/Core/IosProfMap.h"
+ #include "Interface/Core/LookupCache.h"
+@@ -45,6 +46,12 @@
+ // Set by ARM64EC/Module.cpp before the dispatcher is emitted, once every thread's frame carries
+ // PEB->EcCodeBitMap (CpuStateFrame::IosEcCodeBitMap): the loop top's EC code check loads it from there.
+ extern "C" uint32_t IosEcCodeBitMapCached = 0;
++
++// madeira [fex-fast-locks]: set by ARM64EC/Module.cpp before the dispatcher is emitted. The targets are Wine's native
++// RtlEnterCriticalSection / RtlLeaveCriticalSection; 0 = not found, no block uses the stub.
++extern "C" uint64_t IosFastLocksEnabled = 0;
++extern "C" uint64_t IosFastEnterCSTarget = 0;
++extern "C" uint64_t IosFastLeaveCSTarget = 0;
+ #endif
+ 
+ namespace FEXCore::CPU {
+@@ -157,6 +164,9 @@ void Dispatcher::EmitDispatcher() {
+   ARMEmitter::BiDirectionalLabel LoopTop {};
+ 
+ #ifdef ARCHITECTURE_arm64ec
++#ifdef FEX_IOS_HOST
++  ARMEmitter::BackwardLabel EnterECReturn {}; // [fex-fast-locks]: enter the block for x9, which State.rip already holds
++#endif
+   (void)b(&LoopTop);
+ 
+   AbsoluteLoopTopAddressEnterECFillSRA = GetCursorAddress<uint64_t>();
+@@ -207,6 +217,7 @@ void Dispatcher::EmitDispatcher() {
+    * DllMain at unix_calls=4523 (same shape as the dispatcher-guard regression
+    * in feedback_fex_dispatcher_guard_regression.md). Reverted. The host-PC
+    * leak needs a different angle. */
++  (void)Bind(&EnterECReturn);
+   if (IosEcReturnWithRet) {
+     // An L1 hit is a block compiled for this address, never ARM64EC code: enter it with RET, which pops the
+     // predictor entry the guest CALL pushed when it left the JIT with BLR. The trap flag, a miss and an
+@@ -969,6 +980,18 @@ void Dispatcher::EmitDispatcher() {
+     }
+   }
+ 
++#if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
++  if (IosFastLocksEnabled) {
++    FastLocks = EmitArm64ECFastLocks(*this,
++                                     {
++                                       .TebTsdOffset = IosTebTsdOffset,
++                                       .StateRIP = offsetof(FEXCore::Core::CpuStateFrame, State.rip),
++                                       .ExitFunctionEC = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ExitFunctionEC),
++                                     },
++                                     &EnterECReturn);
++  }
++#endif
++
+   (void)Bind(&l_CTX);
+   dc64(reinterpret_cast<uintptr_t>(CTX));
+   (void)Bind(&l_Sleep);
+@@ -3213,6 +3236,10 @@ void Dispatcher::InitThreadPointers(FEXCore::Core::InternalThreadState* Thread)
+     Ptrs.F64FPREMHandler = F64FPREMHandlerAddress;
+     Ptrs.F64FPREM1Handler = F64FPREM1HandlerAddress;
+     Ptrs.SplitAtomicHandler = SplitAtomicHandlerAddress;
++#if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
++    Thread->CurrentFrame->IosFastEnterCS = FastLocks.EnterCS;
++    Thread->CurrentFrame->IosFastLeaveCS = FastLocks.LeaveCS;
++#endif
+ 
+     // Fill in the fallback handlers
+     InterpreterOps::FillFallbackIndexPointers(Ptrs.FallbackHandlerPointers, &ABIPointers[0]);
+@@ -3263,6 +3290,7 @@ SignalDelegatorConfig Dispatcher::MakeSignalDelegatorConfig() const {
+ 
+     .SRAGPRMapping = GetSRAGPRMapping(),
+     .SRAFPRMapping = GetSRAFPRMapping(),
++    .FastLocks = FastLocks,
+   };
+ }
+ 
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
+index 96e2c091..3a1e3de9 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
+@@ -5,6 +5,7 @@
+ #include "Interface/Core/Interpreter/InterpreterOps.h"
+ 
+ #include <FEXCore/Config/Config.h>
++#include <FEXCore/Core/SignalDelegator.h>
+ #include <FEXCore/fextl/memory.h>
+ 
+ #include <array>
+@@ -91,6 +92,7 @@ private:
+   uint64_t GuestSignal_SIGSEGV {};
+   uint64_t GuestSignal_SynchronousFault {};
+ 
++  Arm64ECFastLockAddresses FastLocks {}; // [fex-fast-locks]
+   uint64_t PauseReturnInstruction {};
+   std::array<uint64_t, FallbackABI::FABI_UNKNOWN> ABIPointers {};
+   /**  @} */
+diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+index 52f313ae..1132f110 100644
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -20,6 +20,12 @@ $end_info$
+ 
+ #include <cstdlib>
+ 
++#if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
++// madeira [fex-fast-locks]: Dispatcher.cpp
++extern "C" uint64_t IosFastEnterCSTarget;
++extern "C" uint64_t IosFastLeaveCSTarget;
++#endif
++
+ namespace FEXCore::CPU {
+ 
+ DEF_OP(CallbackReturn) {
+@@ -114,17 +120,29 @@ DEF_OP(ExitFunction) {
+   if (IsInlineConstant(Op->NewRIP, &NewRIP) || IsInlineEntrypointOffset(Op->NewRIP, &NewRIP)) {
+ #ifdef ARCHITECTURE_arm64ec
+     if (NewRIP < EC_CODE_BITMAP_MAX_ADDRESS && RtlIsEcCode(NewRIP)) {
++      size_t ExitPointer = offsetof(FEXCore::Core::CpuStateFrame, Pointers.ExitFunctionEC);
++#ifdef FEX_IOS_HOST
++      // madeira [fex-fast-locks]: a program that patches the exported x64 entry never gets here with this target.
++      if (NewRIP == IosFastEnterCSTarget) {
++        ExitPointer = offsetof(FEXCore::Core::CpuStateFrame, IosFastEnterCS);
++      } else if (NewRIP == IosFastLeaveCSTarget) {
++        ExitPointer = offsetof(FEXCore::Core::CpuStateFrame, IosFastLeaveCS);
++      }
++#endif
+       if (CallRetStackUsed()) {
+         str(REG_CALLRET_SP, STATE_PTR(CpuStateFrame, State.callret_sp));
+       }
+-      add(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::rsp, StaticRegisters[X86State::REG_RSP], 0);
++      if (ExitPointer == offsetof(FEXCore::Core::CpuStateFrame, Pointers.ExitFunctionEC)) {
++        // The fast lock stubs run on the emulator stack and only switch when they leave.
++        add(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::rsp, StaticRegisters[X86State::REG_RSP], 0);
++      }
+       if (Op->PatchSiteAddress) {
+         InsertGuestPatchableMove(RelocationTypes::RELOC_GUEST_PATCHABLE_RIP_MOVE, EC_CALL_CHECKER_PC_REG, NewRIP, Op->PatchSiteAddress,
+                                  Op->PatchSiteSize);
+       } else {
+         InsertGuestRIPMove(EC_CALL_CHECKER_PC_REG, NewRIP);
+       }
+-      ldr(TMP2, STATE_PTR(CpuStateFrame, Pointers.ExitFunctionEC));
++      ldr(TMP2, STATE.R(), ExitPointer);
+ #ifdef FEX_IOS_HOST
+       if (Op->Hint == IR::BranchHint::Call && IosEcReturnWithRet) {
+         // Push the return-address predictor entry the RET in EnterEC pops (IosEcReturnWithRet in
+diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
+index 10cc9fc7..b007e8d5 100644
+--- a/FEXCore/include/FEXCore/Core/CoreState.h
++++ b/FEXCore/include/FEXCore/Core/CoreState.h
+@@ -559,6 +559,12 @@ struct CpuStateFrame {
+    * null when the ring is off. Published to the thread's TEB at 0x1710 (the
+    * ActivityId field, unused by Wine) so the fault reporters can dump it. */
+   uint64_t* IosBlockRing {};
++
++#if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
++  // madeira [fex-fast-locks]: this process's EnterCS / LeaveCS stubs; only blocks compiled with the switch on read them.
++  uint64_t IosFastEnterCS {};
++  uint64_t IosFastLeaveCS {};
++#endif
+ };
+ 
+ #if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
+diff --git a/FEXCore/include/FEXCore/Core/SignalDelegator.h b/FEXCore/include/FEXCore/Core/SignalDelegator.h
+index 4386f0c9..7c22bdf4 100644
+--- a/FEXCore/include/FEXCore/Core/SignalDelegator.h
++++ b/FEXCore/include/FEXCore/Core/SignalDelegator.h
+@@ -22,6 +22,17 @@ namespace Core {
+   };
+ } // namespace Core
+ 
++// madeira [fex-fast-locks]: the stubs of Dispatcher/Arm64ECFastLocks.h. All 0 while the switch is off.
++struct Arm64ECFastLockAddresses {
++  uint64_t Fallback {};
++  uint64_t EnterCS {};
++  uint64_t LeaveCS {};
++  // The instructions that can fault on a bad section, before anything was changed: the frontend sends them to Fallback.
++  uint64_t EnterCSFaultPC {};
++  uint64_t LeaveCSFaultPC {};
++  uint64_t LeaveCSStoreFaultPC {};
++};
++
+ struct SignalDelegatorConfig {
+   using SRAIndexMapping = std::array<uint8_t, 16>;
+ 
+@@ -53,6 +64,8 @@ struct SignalDelegatorConfig {
+   // SRA index mapping.
+   SRAIndexMapping SRAGPRMapping;
+   SRAIndexMapping SRAFPRMapping;
++
++  Arm64ECFastLockAddresses FastLocks {};
+ };
+ 
+ class SignalDelegator {
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 579fc904..c4c7cdca 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -105,6 +105,10 @@ extern "C" char IosFfsNoBypass[];
+ uint32_t IosFfsPeekFixup = 1; /* uint32_t, not bool: a 1-byte global here broke an lld adrp/ldr pair before (see IosTebTsdImportFound). MADEIRA_FFS_PEEK_FIXUP=0 turns it off */
+ /* Defined in FEXCore Arm64Emitter.cpp; read when the dispatcher and blocks are emitted. */
+ extern "C" uint32_t IosEcReturnWithRet;
++/* madeira [fex-fast-locks]: defined in FEXCore Dispatcher.cpp; read when the dispatcher and blocks are emitted. */
++extern "C" uint64_t IosFastLocksEnabled;
++extern "C" uint64_t IosFastEnterCSTarget;
++extern "C" uint64_t IosFastLeaveCSTarget;
+ 
+ /* 2026-09-23: defined in Module.S inside `#ifdef FEX_IOS_HOST`. Referencing it
+  * from this TU (which only compiles when the define is set) makes a build whose
+@@ -2297,6 +2301,10 @@ NTSTATUS ProcessInit() {
+     const char* LeanOpt = getenv("MADEIRA_FEX_EC_EXIT_LEAN");
+     IosEcExitLean = !HostFeatures.SupportsAFP && !(LeanOpt && strcmp(LeanOpt, "0") == 0);
+     LogMan::Msg::IFmt("FEX: ec-exit-lean-v3 madeira-cmp enabled={} afp={} (jit exit translates, in-pool fast-out, L1 all ways)", IosEcExitLean != 0, HostFeatures.SupportsAFP);
++    /* madeira [fex-fast-locks]: OFF by default; MADEIRA_FEX_FAST_LOCKS=1 turns it on. Wine only, because the stubs know
++     * Wine's LockCount values. The targets are found just before InitCore. */
++    const char* FastLocksOpt = getenv("MADEIRA_FEX_FAST_LOCKS");
++    IosFastLocksEnabled = FastLocksOpt && strcmp(FastLocksOpt, "1") == 0 && IsWine && HostFeatures.SupportsAtomics;
+     const char* FfsPeekOpt = getenv("MADEIRA_FFS_PEEK_FIXUP");
+     IosFfsPeekFixup = (FfsPeekOpt && strcmp(FfsPeekOpt, "0") == 0) ? 0 : 1;
+     LogMan::Msg::IFmt("FEX: ffs-peek enabled={}", IosFfsPeekFixup);
+@@ -2402,6 +2410,23 @@ NTSTATUS ProcessInit() {
+     IosCallRetStackElided = !(CallRetOpt && strcmp(CallRetOpt, "0") == 0);
+     LogMan::Msg::IFmt("FEX: callret-elide-v1 madeira-cmp enabled={}", IosCallRetStackElided != 0);
+   }
++#endif
++#ifdef FEX_IOS_HOST
++  {
++    /* madeira [fex-fast-locks] rev=fex-fast-locks-1: take and give back a critical section nobody else holds inside the
++     * JIT (FEXCore Dispatcher/Arm64ECFastLocks.h). Set before InitCore, which emits the stubs. */
++    const auto NativeOf = [NtDll](const char* Name) -> uint64_t {
++      const uint64_t Offset = reinterpret_cast<uint64_t>(GetProcAddress(NtDll, Name)) - NtDllBase;
++      const uint64_t Dest = NtDllRedirectionLUT && Offset < NtDllRedirectionLUTSize ? NtDllRedirectionLUT[Offset] : 0;
++      return Dest && RtlIsEcCode(NtDllBase + Dest) ? NtDllBase + Dest : 0;
++    };
++    if (IosFastLocksEnabled) {
++      IosFastEnterCSTarget = NativeOf("RtlEnterCriticalSection");
++      IosFastLeaveCSTarget = NativeOf("RtlLeaveCriticalSection");
++    }
++    LogMan::Msg::IFmt("[fex-fast-locks] rev=fex-fast-locks-1 enabled={} enter={:#x} leave={:#x}", IosFastLocksEnabled, IosFastEnterCSTarget,
++                      IosFastLeaveCSTarget);
++  }
+ #endif
+   CTX->InitCore();
+   Exception::HandlerConfig.emplace(*CTX);
+@@ -2671,6 +2696,17 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
+     return true;
+   }
+ 
++#ifdef FEX_IOS_HOST
++  // madeira [fex-fast-locks]: a fast lock stub faulted on the section before changing anything. Let Wine's own function
++  // do the access, so the program sees the same fault, or the same handled write to a code page, as without the stubs.
++  if (const auto& FastLocks = SignalDelegator->GetConfig().FastLocks;
++      FastLocks.Fallback && (NativeContext->Pc == FastLocks.EnterCSFaultPC || NativeContext->Pc == FastLocks.LeaveCSFaultPC ||
++                             NativeContext->Pc == FastLocks.LeaveCSStoreFaultPC)) {
++    NativeContext->Pc = FastLocks.Fallback;
++    return true;
++  }
++#endif
++
+   // MADEIRA fex-code-read-safe (MetalSharp FEX 0150 port): a page of code another thread locked or freed while this one
+   // was translating it. The translator takes it as not executable, and the program gets the execute fault it would have
+   // had. Passed on, the program's handler ran on top of the translation in progress, on its stack and with its locks

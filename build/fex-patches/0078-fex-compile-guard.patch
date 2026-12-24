@@ -1,0 +1,104 @@
+diff --git a/FEXCore/Source/Interface/Core/CPUBackend.cpp b/FEXCore/Source/Interface/Core/CPUBackend.cpp
+index 55e842c..b7d6332 100644
+--- a/FEXCore/Source/Interface/Core/CPUBackend.cpp
++++ b/FEXCore/Source/Interface/Core/CPUBackend.cpp
+@@ -440,6 +440,29 @@ namespace CPU {
+   }
+ 
+ #ifdef FEX_IOS_HOST
++  // madeira [fex-compile-guard]: see CPUBackend.h. Read on the first compile of the process.
++  static bool IosCompileGuardOn() {
++    static const bool On = [] {
++      const char* E = getenv("MADEIRA_FEX_COMPILE_GUARD");
++      return E && E[0] == '1';
++    }();
++    return On;
++  }
++
++  CPUBackend::IosCompileScope::IosCompileScope(CPUBackend& Backend)
++    : Held {IosCompileGuardOn() ? &Backend : nullptr} {
++    if (Held) {
++      IosMigrateLockGuard g {Held->IosMigrateLock};
++      Held->IosCompileDepth.fetch_add(1, std::memory_order_relaxed);
++    }
++  }
++
++  CPUBackend::IosCompileScope::~IosCompileScope() {
++    if (Held) {
++      Held->IosCompileDepth.fetch_sub(1, std::memory_order_release);
++    }
++  }
++
+   /* iOS-Madeira ml460 (#75): remote-migrate a PARKED thread off a stale
+    * generation. Runs on the SWEEPER's thread; the caller has verified under
+    * the Dekker gate that the owner is outside emitted code (InSimulation==0)
+@@ -456,6 +479,9 @@ namespace CPU {
+       fextl::shared_ptr<CodeBuffer> KeepAlive;
+       {
+         IosMigrateLockGuard g {IosMigrateLock};
++        if (IosCompileDepth.load(std::memory_order_acquire)) {
++          return -2; // [fex-compile-guard]: the owner is compiling; a later sweep retries
++        }
+         KeepAlive = CurrentCodeBuffer;
+       }
+       if (!KeepAlive || KeepAlive == LatestBuf) {
+@@ -463,6 +489,9 @@ namespace CPU {
+       }
+       auto lk = KeepAlive->LookupCache->AcquireWriteLock();
+       IosMigrateLockGuard g {IosMigrateLock};
++      if (IosCompileDepth.load(std::memory_order_acquire)) {
++        return -2; // [fex-compile-guard]: the owner is compiling; a later sweep retries
++      }
+       if (CurrentCodeBuffer != KeepAlive) {
+         continue; // owner-side state moved between the peek and the locks; retry
+       }
+diff --git a/FEXCore/Source/Interface/Core/CPUBackend.h b/FEXCore/Source/Interface/Core/CPUBackend.h
+index 9bfc099..6734004 100644
+--- a/FEXCore/Source/Interface/Core/CPUBackend.h
++++ b/FEXCore/Source/Interface/Core/CPUBackend.h
+@@ -163,6 +163,21 @@ namespace CPU {
+      * the sweeper). Lock order where nested: LookupCache write lock, THEN
+      * IosMigrateLock. SharedCodeBufferManager::LatestMutex is never held around either. */
+     mutable std::atomic<uint64_t> IosMigrateLock {0};   /* ml1035: holds the owner's TEB|1 */
++    /* madeira [fex-compile-guard] rev=fex-compile-guard-1 (ported from BCD 0.1.1024 FEX commit 2ad1c47a5, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see
++     * LICENSE-BCD.md; modified for Madeira 2026-12-22: opt-in).
++     * InSimulation only covers emitted code. While this scope is alive the owner is compiling and uses its current
++     * generation and lookup cache from C++, so the sweeper leaves the thread alone. env.MADEIRA_FEX_COMPILE_GUARD = 1. */
++    class IosCompileScope {
++    public:
++      explicit IosCompileScope(CPUBackend& Backend);
++      ~IosCompileScope();
++      IosCompileScope(const IosCompileScope&) = delete;
++      IosCompileScope& operator=(const IosCompileScope&) = delete;
++
++    private:
++      CPUBackend* Held; // null when the switch is off
++    };
++    std::atomic<uint32_t> IosCompileDepth {0};
+     // Returns 1 = migrated, 0 = nothing to do, -1 = skipped (signal frames
+     // in flight), -2 = raced out. Caller must have established via the sweep
+     // gate that this thread is outside emitted code (InSimulation == 0).
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index c67ef06..c0b901d 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -1995,6 +1995,9 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+   }
+ 
+   auto Thread = Frame->Thread;
++#ifdef FEX_IOS_HOST
++  FEXCore::CPU::CPUBackend::IosCompileScope CompileScope {*Thread->CPUBackend}; // madeira [fex-compile-guard]
++#endif
+   FEXCORE_PROFILE_SCOPED("CompileBlock");
+ #ifdef FEX_IOS_HOST
+   // fex-spin-park: a thread's first block is compiled (or found) on that thread, through its own lookup cache.
+@@ -3353,6 +3356,9 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+ uintptr_t ContextImpl::CompileSingleStep(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP) {
+   FEXCORE_PROFILE_SCOPED("CompileSingleStep");
+   auto Thread = Frame->Thread;
++#ifdef FEX_IOS_HOST
++  FEXCore::CPU::CPUBackend::IosCompileScope CompileScope {*Thread->CPUBackend}; // madeira [fex-compile-guard]
++#endif
+ 
+   static_cast<ContextImpl*>(Thread->CTX)->SyscallHandler->PreCompile();
+ 

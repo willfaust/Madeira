@@ -5291,6 +5291,12 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
 #ifdef WINE_IOS
     if ((unsigned int)exit_code == 0xE0000008u && handle == NtCurrentProcess())
         ios_term_oom_record( NtCurrentTeb() );
+    if (handle == NtCurrentProcess() || !handle)
+    {
+        /* madeira [read-record] (env.MADEIRA_READ_RECORD = 1, per game; log only): file.c */
+        extern void ios_read_record_dump( unsigned int exit_code );
+        ios_read_record_dump( exit_code );
+    }
     {
         static int term_log_count = 0;
         /* iOS-Madeira [term-stack] (task#29): also fire on ANY nonzero exit_code

@@ -1,0 +1,797 @@
+diff --git a/src/d3d9/unix/d3d9_batch.inc b/src/d3d9/unix/d3d9_batch.inc
+new file mode 100644
+index 0000000..bf2e9fa
+--- /dev/null
++++ b/src/d3d9/unix/d3d9_batch.inc
+@@ -0,0 +1,131 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++ * Madeira Converter Exception, see LICENSE-MADEIRA.md.
++ *
++ * Included once, after the generated unix entry declarations. Only the
++ * WoW64 init slot accepts these packets. Method dispatch still goes through
++ * the ordinary unix entries, including their handle and array checks.
++ */
++#include <string.h>
++#include "d3d9shim_batch.h"
++
++static int d9b_constants(uint32_t *data, uint32_t first, uint32_t count,
++                         uint32_t limit, uint32_t base, uint32_t vectors,
++                         uint32_t *used)
++{
++    if (*data || !count || count > D9B_PER_SET || first >= limit ||
++        count > limit - first || count > vectors - *used)
++        return 0;
++    /* The whole packet is inside the window. Only inline float values stay
++     * in guest memory during this synchronous call. Never accept a pointer
++     * from the record, even if it happens to be inside the window. */
++    *data = base + *used * 4u * sizeof(float);
++    *used += count;
++    return 1;
++}
++
++static NTSTATUS d9b_dispatch(struct d9b_packet *p)
++{
++    const uint64_t device = p->device;
++    const uint32_t count = p->count, vectors = p->vectors;
++    const uint32_t base = (uint32_t)((uintptr_t)p->constants - ios_wow_base());
++    struct d9b_record local[D9B_COMMANDS];
++    uint32_t used = 0, draws = 0;
++
++    if (!device || !count || count > D9B_COMMANDS || vectors > D9B_VECTORS)
++        return STATUS_INVALID_PARAMETER;
++
++    /* Validate every record before making the first call. A callback may
++     * change the original packet, so never re-read its method, handles,
++     * counts or array offsets while executing the validated sequence. */
++    memcpy(local, p->commands, count * sizeof(*local));
++    for (uint32_t i = 0; i < count; ++i) {
++        struct d9b_record *r = &local[i];
++        if (r->reserved)
++            return STATUS_INVALID_PARAMETER;
++        switch (r->op) {
++#define D9B_CHECK(name) case D3D9OP_Device9Ex_##name: \
++            if (r->args.name.self != device) return STATUS_INVALID_PARAMETER; \
++            break;
++            D9B_METHODS(D9B_CHECK)
++#undef D9B_CHECK
++        default:
++            return STATUS_INVALID_PARAMETER;
++        }
++        if (r->op == D3D9OP_Device9Ex_DrawIndexedPrimitive) {
++            const struct d3d9_Device9Ex_DrawIndexedPrimitive_params *d = &r->args.DrawIndexedPrimitive;
++            if (++draws > D9B_DRAWS || d->primitive_type != D3DPT_TRIANGLELIST ||
++                !d->vertex_count || !d->primitive_count)
++                return STATUS_INVALID_PARAMETER;
++        } else if (r->op == D3D9OP_Device9Ex_SetVertexShaderConstantF) {
++            struct d3d9_Device9Ex_SetVertexShaderConstantF_params *s = &r->args.SetVertexShaderConstantF;
++            if (!d9b_constants(&s->data, s->reg_idx, s->count, 256, base, vectors, &used))
++                return STATUS_INVALID_PARAMETER;
++        } else if (r->op == D3D9OP_Device9Ex_SetPixelShaderConstantF) {
++            struct d3d9_Device9Ex_SetPixelShaderConstantF_params *s = &r->args.SetPixelShaderConstantF;
++            if (!d9b_constants(&s->data, s->reg_idx, s->count, 224, base, vectors, &used))
++                return STATUS_INVALID_PARAMETER;
++        }
++    }
++    if (used != vectors)
++        return STATUS_INVALID_PARAMETER;
++
++    NTSTATUS status = STATUS_SUCCESS;
++    uint32_t completed = 0, failed_op = 0;
++    int32_t hr = 0;
++    for (; completed < count; ++completed) {
++        struct d9b_record *r = &local[completed];
++        int32_t result;
++        switch (r->op) {
++#define D9B_CALL(name) case D3D9OP_Device9Ex_##name: \
++            r->args.name.ret = E_FAIL; \
++            status = _d3d9_Device9Ex_##name(&r->args.name); \
++            result = r->args.name.ret; \
++            break;
++            D9B_METHODS(D9B_CALL)
++#undef D9B_CALL
++        default:
++            return STATUS_INVALID_PARAMETER; /* excluded by the first pass */
++        }
++        if (status != STATUS_SUCCESS || result < 0) {
++            failed_op = r->op;
++            hr = result;
++            break;
++        }
++    }
++    p->completed = completed;
++    p->failed_op = failed_op;
++    p->hr = hr;
++    p->seal = D9B_DONE;
++    return status;
++}
++
++static NTSTATUS d9b_entry(void *arg)
++{
++    struct d3d9_init_params init;
++    if (!D3D9_IN_WINDOW(arg, sizeof(init)))
++        return STATUS_INVALID_PARAMETER;
++    memcpy(&init, arg, sizeof(init));
++    if (init.api_hash != D9B_PACKET) {
++        int query = init.native_hash == D9B_QUERY &&
++                    init.api_hash == D3D9SHIM_API_HASH &&
++                    init.api_version == D3D9SHIM_API_VERSION &&
++                    init.ptr_size == 4 && init.op_count == D3D9SHIM_OP_COUNT;
++        NTSTATUS status = _d3d9_init(&init);
++        if (query && status == STATUS_SUCCESS && init.status == D3D9SHIM_INIT_OK &&
++            init.native_hash == D3D9SHIM_API_HASH)
++            init.native_hash = D9B_ACK;
++        memcpy(arg, &init, sizeof(init));
++        return status;
++    }
++
++    /* Clear any previous completion before rejecting a truncated or
++     * unaligned packet, provided the result fields themselves are in range. */
++    if (!D3D9_IN_WINDOW(arg, offsetof(struct d9b_packet, commands)))
++        return STATUS_INVALID_PARAMETER;
++    memset((unsigned char *)arg + offsetof(struct d9b_packet, completed), 0,
++           offsetof(struct d9b_packet, commands) - offsetof(struct d9b_packet, completed));
++    if ((uintptr_t)arg % _Alignof(struct d9b_packet) ||
++        !D3D9_IN_WINDOW(arg, sizeof(struct d9b_packet)))
++        return STATUS_INVALID_PARAMETER;
++    return d9b_dispatch(arg);
++}
+diff --git a/src/d3d9/unix/d3d9_unix_table.c b/src/d3d9/unix/d3d9_unix_table.c
+index 12c831c..de3962b 100644
+--- a/src/d3d9/unix/d3d9_unix_table.c
++++ b/src/d3d9/unix/d3d9_unix_table.c
+@@ -30,14 +30,9 @@
+ #include "d3d9_unix_glue.h"
+ 
+ /* WOW64_DESIGN.md 7.4 rule 3: both tables the same length, the 32-bit
+- * variant at the SAME index as its 64-bit twin.  Here they are the same
+- * FUNCTIONS as well, and that is a property of the wire format rather than
+- * a shortcut: a parameter block's pointer fields are uint32_t, so a block
+- * can only have been written by a 32-bit caller and there is exactly one
+- * correct way to read one.  A _32 variant would have nothing to do
+- * differently.  The 64-bit table is present because load_builtin_unixlib
+- * binds a PAIR; _d3d9_init refuses any caller whose pointer width is not 4,
+- * so the 64-bit table can be entered but never lies about the result. */
++ * variant at the SAME index as its 64-bit twin. Only the WoW64 init
++ * slot handles the optional batch protocol. All ordinary calls keep
++ * their generated entries and the API hash remains unchanged. */
+ 
+ /* Defined in d3d9_unix.c, one per slot. */
+ extern NTSTATUS _d3d9_init(void *args);
+@@ -365,6 +360,8 @@ extern NTSTATUS _d3d9_arena_register(void *args);
+ extern NTSTATUS _d3d9_window_state(void *args);
+ extern NTSTATUS _d3d9_create_interface(void *args);
+ 
++#include "d3d9_batch.inc"
++
+ const void *const dxmt_d3d9_unix_call_funcs[D3D9SHIM_OP_COUNT] = {
+     /*   0 */ (const void *)_d3d9_init,
+     /*   1 */ (const void *)_d3d9_D3D9Ex_QueryInterface,
+@@ -693,7 +690,7 @@ const void *const dxmt_d3d9_unix_call_funcs[D3D9SHIM_OP_COUNT] = {
+ };
+ 
+ const void *const dxmt_d3d9_unix_call_wow64_funcs[D3D9SHIM_OP_COUNT] = {
+-    /*   0 */ (const void *)_d3d9_init,
++    /*   0 */ (const void *)d9b_entry,
+     /*   1 */ (const void *)_d3d9_D3D9Ex_QueryInterface,
+     /*   2 */ (const void *)_d3d9_D3D9Ex_AddRef,
+     /*   3 */ (const void *)_d3d9_D3D9Ex_Release,
+diff --git a/src/d3d9shim/d3d9shim_batch.h b/src/d3d9shim/d3d9shim_batch.h
+new file mode 100644
+index 0000000..d59de31
+--- /dev/null
++++ b/src/d3d9shim/d3d9shim_batch.h
+@@ -0,0 +1,54 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++ * NFS World experiment. Madeira Converter Exception, see LICENSE-MADEIRA.md.
++ * Only the WoW64 table gains the extension. The ordinary init request
++ * carries a capability probe in the otherwise output-only native_hash.
++ * Old receivers overwrite the probe with the API hash, leaving batching off.
++ */
++#ifndef MADEIRA_D3D9SHIM_BATCH_H
++#define MADEIRA_D3D9SHIM_BATCH_H
++
++#include "d3d9shim_ops.h"
++
++#define D9B_QUERY  0x4e46535142415401ull
++#define D9B_ACK    0x4e46534142415401ull
++#define D9B_PACKET 0x4e46535042415401ull
++#define D9B_DONE   0x4e465301u
++#define D9B_COMMANDS 128u
++#define D9B_DRAWS 8u
++#define D9B_VECTORS 640u
++#define D9B_PER_SET 32u
++
++/* A closed set. Only the two constant setters have pointer fields.
++ * Their data fields are zero on the wire. Vectors follow in command
++ * order. No guest address or lifetime is borrowed from the application. */
++#define D9B_METHODS(X) \
++    X(SetRenderState) X(SetSamplerState) X(SetTextureStageState) \
++    X(SetTexture) X(SetVertexDeclaration) X(SetIndices) X(SetStreamSource) \
++    X(SetVertexShader) X(SetPixelShader) \
++    X(SetVertexShaderConstantF) X(SetPixelShaderConstantF) \
++    X(DrawIndexedPrimitive)
++
++struct d9b_record {
++    uint32_t op, reserved;
++    union {
++#define D9B_ARG(name) struct d3d9_Device9Ex_##name##_params name;
++        D9B_METHODS(D9B_ARG)
++#undef D9B_ARG
++    } args;
++};
++
++struct d9b_packet {
++    uint64_t magic, device;
++    uint32_t count, vectors;
++    uint32_t completed, failed_op;
++    int32_t hr;
++    uint32_t seal;
++    struct d9b_record commands[D9B_COMMANDS];
++    float constants[D9B_VECTORS][4];
++};
++
++_Static_assert(sizeof(struct d9b_record) == 48, "d3d9 batch record");
++_Static_assert(offsetof(struct d9b_packet, commands) == 40, "d3d9 batch header");
++_Static_assert(sizeof(struct d9b_packet) == 16424, "d3d9 batch wire size");
++
++#endif
+diff --git a/src/d3d9shim/d3d9shim_batch.inc b/src/d3d9shim/d3d9shim_batch.inc
+new file mode 100644
+index 0000000..877b599
+--- /dev/null
++++ b/src/d3d9shim/d3d9shim_batch.inc
+@@ -0,0 +1,312 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++ * Madeira Converter Exception, see LICENSE-MADEIRA.md.
++ * Included by d3d9shim_main.c. Keep phase 1's generated shadow updates.
++ * Each non-queued unix call is an ordering barrier, including final Release.
++ */
++#include "d3d9shim_batch.h"
++
++enum { D9B_STREAM = 1, D9B_INDEX = 2, D9B_DECL = 4,
++       D9B_BOUND = D9B_STREAM | D9B_INDEX | D9B_DECL };
++
++static struct {
++    struct d9b_packet packet;
++    struct d3d9shim_device *device;
++    CRITICAL_SECTION lock;
++    DWORD owner;
++    unsigned int draws, mapped, recording, busy, stopped, known;
++    unsigned int frames, candidates, sent, batches, calls;
++} d9b;
++static int d9b_ready, d9b_profile;
++
++/* The explicit control run needs the same device lifetime as the batch run.
++ * With no variable set, even nfsw.exe stays on the stock path. */
++int d3d9shim_nfsw_profile(void) { return d9b_profile; }
++
++/* Madeira port (credit: ssbert8, https://github.com/ssbert8/Madeira commit 41f72cbd, GPL-3.0-or-later):
++ * env MADEIRA_NFSW_BATCH = 1 batches, = c is the synchronous control run (the original's 0),
++ * = 0 or unset is the stock path (rule-18 off line). */
++static int d9b_requested(uint32_t ptr_size)
++{
++    WCHAR path[MAX_PATH];
++    char flag[2];
++    DWORD n;
++    if (D3D9SHIM_PHASE != 1 || ptr_size != 4 ||
++        GetEnvironmentVariableA("MADEIRA_NFSW_BATCH", flag, sizeof(flag)) != 1 ||
++        (flag[0] != 'c' && flag[0] != '1'))
++        return 0;
++    n = GetModuleFileNameW(NULL, path, MAX_PATH);
++    if (n < 8 || n >= MAX_PATH || (n > 8 && path[n-9] != '\\' && path[n-9] != '/'))
++        return 0;
++    if (_wcsicmp(path + n - 8, L"nfsw.exe")) return 0;
++    d9b_profile = 1;
++    if (flag[0] == 'c') d9b_trace("[nfsw-batch] control=1 enabled=0");
++    return flag[0] == '1';
++}
++
++static void d9b_enable(void)
++{
++    InitializeCriticalSection(&d9b.lock);
++    d9b.packet.magic = D9B_PACKET;
++    d9b_ready = 1;
++    d9b_trace("[nfsw-batch] negotiated=1");
++}
++
++/* One delivery attempt, even on arena exhaustion. A prefix of the packet
++ * may have completed. An earlier command may already have returned D3D_OK. */
++static int d9b_send(void)
++{
++    struct d9b_packet *p = &d9b.packet;
++    LONG rc;
++    char msg[196];
++
++    if (!p->count) return 1;
++    p->seal = p->completed = p->failed_op = 0;
++    p->hr = 0;
++    d9b.busy = 1;
++    rc = __wine_unix_call_dispatcher(__wine_unixlib_handle, D3D9OP_init, p);
++    d9b.busy = 0;
++    if (rc || p->seal != D9B_DONE || p->hr < 0 || p->failed_op || p->completed != p->count) {
++        d9b.stopped = 1;
++        snprintf(msg, sizeof(msg), "[nfsw-batch] disabled op=%u completed=%u/%u hr=%08x status=%08x",
++                 p->failed_op, p->completed, p->count, (unsigned)p->hr, (unsigned)rc);
++        d9b_trace(msg);
++    } else {
++        d9b.calls++;
++        d9b.batches += d9b.draws != 0;
++        d9b.sent += d9b.draws;
++    }
++    p->count = p->vectors = d9b.draws = 0;
++    return !d9b.stopped;
++}
++
++void d3d9shim_batch_device(struct d3d9shim_device *dev)
++{
++    if (!d9b_ready) return;
++    EnterCriticalSection(&d9b.lock);
++    if (d9b.device || !dev || !dev->hdr.native || dev->multithreaded || dev->can_software_vp ||
++        !dev->can_hardware_vp || dev->vs_const_f_count != 256) {
++        if (!d9b.busy) d9b_send();
++        d9b.stopped = 1;
++        d9b_trace("[nfsw-batch] disabled on unsupported or additional device");
++    } else if (!d9b.stopped) {
++        d9b.device = dev;
++        d9b.packet.device = dev->hdr.native;
++        d9b.owner = GetCurrentThreadId();
++        d9b_trace("[nfsw-batch] enabled=1 limit=8");
++    }
++    LeaveCriticalSection(&d9b.lock);
++}
++
++static int d9b_draw_ok(const struct d3d9_Device9Ex_DrawIndexedPrimitive_params *p)
++{
++    struct d3d9shim_device *dev = d9b.device;
++    struct d3d9shim_object *v = dev->stream_buffers[0], *i = dev->index_buffer;
++    const struct d3d9shim_impl *vb, *ib;
++    unsigned int j, width, stride = dev->stream_strides[0];
++    int64_t first = (int32_t)p->base_vertex_idx + (int64_t)p->min_vertex_idx;
++
++    d9b.candidates++;
++    if (p->primitive_type != D3DPT_TRIANGLELIST || !p->vertex_count || !p->primitive_count ||
++        d9b.known != D9B_BOUND || !v || !i || !v->native || !i->native ||
++        !dev->vertex_declaration || !dev->vertex_declaration->native ||
++        dev->vertex_declaration->kind != D3D9SHIM_KIND_VERTEXDECL ||
++        !stride || stride > 256 || first < 0 ||
++        v->kind != D3D9SHIM_KIND_VERTEXBUFFER || i->kind != D3D9SHIM_KIND_INDEXBUFFER)
++        return 0;
++    for (j = 1; j < D3D9_MAX_VERTEX_STREAMS; j++)
++        if (dev->stream_buffers[j]) return 0;
++    vb = D3D9SHIM_IMPL(v);
++    ib = D3D9SHIM_IMPL(i);
++    width = ib->batch_index_format == D3DFMT_INDEX16 ? 2 :
++            ib->batch_index_format == D3DFMT_INDEX32 ? 4 : 0;
++    /* World also streams transient geometry through a 768 KiB buffer.
++     * Leave that path synchronous, as well as unknown buffer sizes. */
++    return width && vb->batch_bytes != 768u * 1024u &&
++           dev->stream_offsets[0] + ((uint64_t)first + p->vertex_count) * stride <= vb->batch_bytes &&
++           ((uint64_t)p->start_idx + 3ull * p->primitive_count) * width <= ib->batch_bytes;
++}
++
++/* The normal phase-1 shadow can still refer to the bindings from before a
++ * UP draw, or to a recorded state block. Wait for explicit rebinds. */
++static void d9b_bound(unsigned int op, const void *block)
++{
++    if (d9b.recording) return;
++    if (op == D3D9OP_Device9Ex_SetStreamSource) {
++        const struct d3d9_Device9Ex_SetStreamSource_params *p = block;
++        if (!p->stream_idx && SUCCEEDED(p->ret)) d9b.known |= D9B_STREAM;
++    } else if (op == D3D9OP_Device9Ex_SetIndices) {
++        if (SUCCEEDED(((const struct d3d9_Device9Ex_SetIndices_params *)block)->ret))
++            d9b.known |= D9B_INDEX;
++    } else if (op == D3D9OP_Device9Ex_SetVertexDeclaration) {
++        if (SUCCEEDED(((const struct d3d9_Device9Ex_SetVertexDeclaration_params *)block)->ret))
++            d9b.known |= D9B_DECL;
++    }
++}
++
++/* Return 1 when queued, 0 to use the original path, -1 if this packet failed.
++ * Only generated calls with an HRESULT and a fixed argument layout qualify. */
++static int d9b_append(unsigned int op, void *block, unsigned int size)
++{
++    struct d9b_packet *p = &d9b.packet;
++    struct d9b_record *r;
++    uint64_t self;
++    uint32_t first = 0, count = 0, source = 0, limit = 0;
++    int32_t *result;
++
++    switch (op) {
++#define D9B_CASE(name) case D3D9OP_Device9Ex_##name: \
++        if (size != sizeof(struct d3d9_Device9Ex_##name##_params)) return 0; \
++        result = &((struct d3d9_Device9Ex_##name##_params *)block)->ret; break;
++        D9B_METHODS(D9B_CASE)
++#undef D9B_CASE
++    default: return 0;
++    }
++    memcpy(&self, block, sizeof(self));
++    if (self != p->device) return 0;
++    if (op == D3D9OP_Device9Ex_SetSamplerState &&
++        ((const struct d3d9_Device9Ex_SetSamplerState_params *)block)->state > D3DSAMP_DMAPOFFSET)
++        return 0;
++    if (op == D3D9OP_Device9Ex_SetStreamSource &&
++        ((const struct d3d9_Device9Ex_SetStreamSource_params *)block)->stream_idx >= D3D9_MAX_VERTEX_STREAMS)
++        return 0;
++    if (op == D3D9OP_Device9Ex_DrawIndexedPrimitive && !d9b_draw_ok(block))
++        return 0;
++    if (op == D3D9OP_Device9Ex_SetVertexShaderConstantF) {
++        const struct d3d9_Device9Ex_SetVertexShaderConstantF_params *c = block;
++        first = c->reg_idx; count = c->count; source = c->data; limit = 256;
++    } else if (op == D3D9OP_Device9Ex_SetPixelShaderConstantF) {
++        const struct d3d9_Device9Ex_SetPixelShaderConstantF_params *c = block;
++        first = c->reg_idx; count = c->count; source = c->data; limit = 224;
++    }
++    if (limit && (!source || !count || count > D9B_PER_SET || first > limit - count ||
++                  source > UINT32_MAX - count * 16u))
++        return 0;
++    if (p->count == D9B_COMMANDS || count > D9B_VECTORS - p->vectors)
++        if (!d9b_send()) return 0;
++    r = &p->commands[p->count++];
++    r->op = op;
++    r->reserved = 0;
++    memcpy(&r->args, block, size);
++    if (count) {
++        memcpy(&p->constants[p->vectors], (const void *)(uintptr_t)source, count * 16u);
++        p->vectors += count;
++        if (op == D3D9OP_Device9Ex_SetVertexShaderConstantF)
++            r->args.SetVertexShaderConstantF.data = 0;
++        else
++            r->args.SetPixelShaderConstantF.data = 0;
++    }
++    if (op == D3D9OP_Device9Ex_DrawIndexedPrimitive && ++d9b.draws == D9B_DRAWS) {
++        if (!d9b_send()) return -1;
++    }
++    *result = D3D_OK;
++    d9b_bound(op, block);
++    return 1;
++}
++
++static void d9b_report(void)
++{
++    char msg[196];
++    if (++d9b.frames != 120) return;
++    snprintf(msg, sizeof(msg),
++             "[nfsw-batch] presents=120 candidates=%u grouped=%u drawPackets=%u packets=%u",
++             d9b.candidates, d9b.sent, d9b.batches, d9b.calls);
++    d9b_trace(msg);
++    d9b.frames = d9b.candidates = d9b.sent = d9b.batches = d9b.calls = 0;
++}
++
++/* The device is single-threaded, but a second thread can still show up.
++ * Drain once, then leave all subsequent calls on the original path. */
++static int d9b_route(unsigned int op, void *block, unsigned int size)
++{
++    int queued = 0;
++    EnterCriticalSection(&d9b.lock);
++    if (d9b.stopped || !d9b.device) goto out;
++    if (d9b.busy) {
++        d9b.stopped = 1;
++        goto out;
++    }
++    if (GetCurrentThreadId() != d9b.owner) {
++        d9b_send();
++        d9b.stopped = 1;
++        d9b_trace("[nfsw-batch] disabled on thread change");
++        goto out;
++    }
++    if (!d9b.mapped && !d9b.recording && d9b.device->in_scene)
++        queued = d9b_append(op, block, size);
++    if (!queued) {
++        /* Even a late error must not swallow a Release, Unlock or Reset. */
++        d9b_send();
++        switch (op) {
++        case D3D9OP_Device9Ex_Present:
++        case D3D9OP_Device9Ex_PresentEx:
++        case D3D9OP_SwapChain9Ex_Present:
++            d9b_report();
++            break;
++        case D3D9OP_Device9Ex_BeginStateBlock:
++            d9b.recording = 1;
++            d9b.known = 0;
++            break;
++        case D3D9OP_StateBlock9_Apply:
++            d9b.known = 0;
++            break;
++        case D3D9OP_Device9Ex_DrawPrimitiveUP:
++            d9b.known &= ~D9B_STREAM;
++            break;
++        case D3D9OP_Device9Ex_DrawIndexedPrimitiveUP:
++            d9b.known &= ~(D9B_STREAM | D9B_INDEX);
++            break;
++        case D3D9OP_Device9Ex_SetFVF:
++            d9b.known &= ~D9B_DECL;
++            break;
++        case D3D9OP_Device9Ex_SetStreamSourceFreq:
++            if (size == sizeof(struct d3d9_Device9Ex_SetStreamSourceFreq_params) &&
++                ((const struct d3d9_Device9Ex_SetStreamSourceFreq_params *)block)->frequency == 1)
++                break;
++            /* fall through */
++        case D3D9OP_Device9Ex_Release:
++        case D3D9OP_Device9Ex_Reset:
++        case D3D9OP_Device9Ex_ResetEx:
++            /* The shim cannot reconstruct all bindings after these calls. */
++            d9b.stopped = 1;
++            d9b.device = NULL;
++            d9b_trace("[nfsw-batch] disabled on device or stream state change");
++            break;
++        }
++    }
++out:
++    LeaveCriticalSection(&d9b.lock);
++    return queued;
++}
++
++static void d9b_result(unsigned int op, const void *block)
++{
++    int change;
++    switch (op) {
++    case D3D9OP_Device9Ex_SetStreamSource:
++    case D3D9OP_Device9Ex_SetIndices:
++    case D3D9OP_Device9Ex_SetVertexDeclaration:
++        EnterCriticalSection(&d9b.lock);
++        d9b_bound(op, block);
++        LeaveCriticalSection(&d9b.lock);
++        return;
++    case D3D9OP_Device9Ex_EndStateBlock:
++        if (FAILED(((const struct d3d9_Device9Ex_EndStateBlock_params *)block)->ret)) return;
++        change = 0;
++        break;
++#define D9B_MAP(name, dir) case D3D9OP_##name: \
++        if (FAILED(((const struct d3d9_##name##_params *)block)->ret)) return; \
++        change = dir; break;
++    D9B_MAP(VertexBuffer9_Lock, 1)
++    D9B_MAP(VertexBuffer9_Unlock, -1)
++    D9B_MAP(IndexBuffer9_Lock, 1)
++    D9B_MAP(IndexBuffer9_Unlock, -1)
++#undef D9B_MAP
++    default: return;
++    }
++    EnterCriticalSection(&d9b.lock);
++    if (!change) d9b.recording = 0;
++    else if (change > 0) d9b.mapped++;
++    else if (d9b.mapped) d9b.mapped--;
++    else d9b.stopped = 1;
++    LeaveCriticalSection(&d9b.lock);
++}
+diff --git a/src/d3d9shim/d3d9shim_custom.c b/src/d3d9shim/d3d9shim_custom.c
+index abab447..72b6c44 100644
+--- a/src/d3d9shim/d3d9shim_custom.c
++++ b/src/d3d9shim/d3d9shim_custom.c
+@@ -156,6 +156,7 @@ d3d9shim_custom_create_device(IDirect3D9Ex *iface, UINT adapter_idx,
+     else
+         d3d9shim_window_push(device_window, 0);
+ 
++    d3d9shim_batch_device(is_ex ? NULL : dev);
+     *device_out = dev;
+     return hr;
+ }
+diff --git a/src/d3d9shim/d3d9shim_main.c b/src/d3d9shim/d3d9shim_main.c
+index fe467cb..13d84da 100644
+--- a/src/d3d9shim/d3d9shim_main.c
++++ b/src/d3d9shim/d3d9shim_main.c
+@@ -201,6 +201,18 @@ extern LONG (WINAPI *__wine_unix_call_dispatcher)(d3d9shim_unixlib_handle_t,
+                                                   unsigned int, void *);
+ extern LONG WINAPI __wine_init_unix_call(void);
+ 
++/* The PE stderr stream may not reach Madeira's session log. */
++__declspec(dllimport) int __cdecl __wine_dbg_output(const char *text);
++
++static void d9b_trace(const char *message)
++{
++    char line[208];
++    snprintf(line, sizeof(line), "%s\n", message);
++    __wine_dbg_output(line);
++}
++
++#include "d3d9shim_batch.inc"
++
+ static LONG transport_state;   /* 0 = untried, 1 = ready, -1 = failed */
+ 
+ int
+@@ -231,6 +243,8 @@ d3d9shim_transport_init(void)
+     params.api_version = D3D9SHIM_API_VERSION;
+     params.ptr_size = (uint32_t)sizeof(void *);
+     params.op_count = D3D9SHIM_OP_COUNT;
++    int probe = d9b_requested(params.ptr_size);
++    if (probe) params.native_hash = D9B_QUERY;
+     status = __wine_unix_call_dispatcher(__wine_unixlib_handle, D3D9OP_init,
+                                          &params);
+     if (status || params.status != D3D9SHIM_INIT_OK) {
+@@ -249,6 +263,8 @@ d3d9shim_transport_init(void)
+         transport_state = -1;
+         return 0;
+     }
++    if (probe && params.native_hash == D9B_ACK) d9b_enable();
++    else if (probe) d9b_trace("[nfsw-batch] no native support, using synchronous calls");
+     transport_state = 1;
+     d3d9shim_arena_init();
+     return 1;
+@@ -261,10 +277,14 @@ d3d9shim_native_call(unsigned int slot, void *block, unsigned int size)
+ {
+     LONG status;
+ 
+-    (void)size;
+     if (transport_state != 1 && !d3d9shim_transport_init())
+         return 1;
+ 
++    if (d9b_ready) {
++        int queued = d9b_route(slot, block, size);
++        if (queued) return queued < 0 ? 1u : 0u;
++    }
++
+     /* Remember what is in flight so d3d9shim_obj_from_native() can find the
+      * new object's parent device without a second crossing. */
+     d3d9shim_obj_note_call(slot, block);
+@@ -280,6 +300,8 @@ d3d9shim_native_call(unsigned int slot, void *block, unsigned int size)
+     if (status)
+         return (uint32_t)status ? (uint32_t)status : 1u;
+ 
++    if (d9b_ready) d9b_result(slot, block);
++
+     /* No shadow update here.  The generated deferred bodies apply the shadow
+      * on BOTH arms -- the phase-2 arm before the ring append, the phase-1 arm
+      * after a successful synchronous call -- so doing it again for every
+diff --git a/src/d3d9shim/d3d9shim_object.c b/src/d3d9shim/d3d9shim_object.c
+index fe6c19d..9451831 100644
+--- a/src/d3d9shim/d3d9shim_object.c
++++ b/src/d3d9shim/d3d9shim_object.c
+@@ -434,13 +434,23 @@ obj_release_locked(struct d3d9shim_object *obj)
+ 
+     ref = (ULONG)(--obj->refcount);
+     if (ref == 0) {
++        struct d3d9shim_object *release_last = NULL;
++
+         if (impl->flags & D3D9SHIM_F_DEVICE_CHILD) {
+             struct d3d9shim_object *dev = device_field(obj);
+ 
+-            if (dev && dev != obj)
+-                obj_release_locked(dev);
++            if (dev && dev != obj) {
++                if (d3d9shim_nfsw_profile())
++                    release_last = dev;
++                else
++                    obj_release_locked(dev);
++            }
+         }
++        /* Destroying the device can also free a bound child. Finish our
++         * work on the child before dropping its public device reference. */
+         obj_maybe_destroy(impl);
++        if (release_last)
++            obj_release_locked(release_last);
+     }
+     return ref;
+ }
+@@ -527,11 +537,16 @@ obj_destroy(struct d3d9shim_impl *impl)
+             drop_child(&impl->o.swapchain.back_buffers[i]);
+     }
+     if (obj->kind == D3D9SHIM_KIND_DEVICE) {
+-        for (i = 0; i < D3D9SHIM_MAX_SWAPCHAINS; i++)
+-            drop_child(&impl->o.device.swapchains[i]);
+-        for (i = 0; i < D3D_MAX_SIMULTANEOUS_RENDERTARGETS; i++)
+-            drop_child(&impl->o.device.render_targets[i]);
+-        drop_child(&impl->o.device.depth_stencil);
++        if (d3d9shim_nfsw_profile()) {
++            /* Break the swapchain/back-buffer cycle before releasing it. */
++            d3d9shim_device_invalidate_children(&impl->o.device);
++        } else {
++            for (i = 0; i < D3D9SHIM_MAX_SWAPCHAINS; i++)
++                drop_child(&impl->o.device.swapchains[i]);
++            for (i = 0; i < D3D_MAX_SIMULTANEOUS_RENDERTARGETS; i++)
++                drop_child(&impl->o.device.render_targets[i]);
++            drop_child(&impl->o.device.depth_stencil);
++        }
+         for (i = 0; i < D3D9SHIM_MAX_TEXTURE_SLOTS; i++)
+             drop_child(&impl->o.device.textures[i]);
+         for (i = 0; i < D3D9_MAX_VERTEX_STREAMS; i++)
+@@ -545,6 +560,8 @@ obj_destroy(struct d3d9shim_impl *impl)
+             struct d3d9shim_object *parent = impl->o.device.d3d9;
+ 
+             impl->o.device.d3d9 = NULL;
++            if (d3d9shim_nfsw_profile())
++                obj->parent = NULL; /* The public drop can free the interface. */
+             obj_release_locked(parent);
+         }
+     }
+@@ -654,10 +671,23 @@ create_wrapper(unsigned int kind, uint64_t handle)
+     impl = obj_alloc_nolock(kind, handle, receiver, flags);
+     if (!impl)
+         return NULL;
++    if (kind == D3D9SHIM_KIND_VERTEXBUFFER && note_op() == D3D9OP_Device9Ex_CreateVertexBuffer)
++        impl->batch_bytes = ((const struct d3d9_Device9Ex_CreateVertexBuffer_params *)block)->size;
++    if (kind == D3D9SHIM_KIND_INDEXBUFFER && note_op() == D3D9OP_Device9Ex_CreateIndexBuffer) {
++        const struct d3d9_Device9Ex_CreateIndexBuffer_params *p = block;
++        impl->batch_bytes = p->size;
++        impl->batch_index_format = p->format;
++    }
+     set_device_field(&impl->o.hdr, device);
+     set_usage(&impl->o.hdr, usage);
+     if (type_value)
+         impl->o.hdr.type_value = type_value;
++    /* The allocator set the initial public count before we knew the
++     * device. Apply the same 0 -> 1 edge as a subsequent acquisition. */
++    if ((flags & D3D9SHIM_F_DEVICE_CHILD) && d3d9shim_nfsw_profile()) {
++        impl->o.hdr.refcount = 0;
++        obj_addref_locked(&impl->o.hdr);
++    }
+     return &impl->o.hdr;
+ }
+ 
+@@ -872,9 +902,15 @@ adopt_child(struct d3d9shim_object *container, unsigned int kind,
+             impl->o.surface.container = container;
+         else if (child->kind == D3D9SHIM_KIND_VOLUME)
+             impl->o.volume.container = container;
++        /* obj_destroy drops one non-device container pin per wrapper,
++         * even when a render target and back buffer alias each other. */
++        if (d3d9shim_nfsw_profile() && !(extra_flags & D3D9SHIM_F_SUBRESOURCE)
++            && container->kind != D3D9SHIM_KIND_DEVICE
++            && container->kind != D3D9SHIM_KIND_D3D9)
++            d3d9shim_obj_addref_private(container);
+     }
+     d3d9shim_obj_addref_private(child);
+-    if (!(D3D9SHIM_IMPL(child)->flags & D3D9SHIM_F_SUBRESOURCE))
++    if (!d3d9shim_nfsw_profile() && !(D3D9SHIM_IMPL(child)->flags & D3D9SHIM_F_SUBRESOURCE))
+         d3d9shim_obj_addref_private(container);
+     return child;
+ }
+diff --git a/src/d3d9shim/d3d9shim_object.h b/src/d3d9shim/d3d9shim_object.h
+index 95fcbe7..57f7951 100644
+--- a/src/d3d9shim/d3d9shim_object.h
++++ b/src/d3d9shim/d3d9shim_object.h
+@@ -118,6 +118,8 @@ struct d3d9shim_impl {
+     uint32_t                       flags;
+     uint32_t                       sublevel_slots; /* allocated entries */
+     struct d3d9shim_device_extra * extra;        /* devices only */
++    uint32_t                       batch_bytes;  /* vertex or index buffer size */
++    uint32_t                       batch_index_format;
+     HDC                            gdi_dc;       /* surfaces only: GetDC */
+     HANDLE                         gdi_bitmap;
+ };
+@@ -169,6 +171,8 @@ struct d3d9shim_device_extra *d3d9shim_extra(struct d3d9shim_device *dev);
+ const void *d3d9shim_kind_vtbl(unsigned int kind);
+ 
+ /* ---- d3d9shim_main.c (transport) --------------------------------------- */
++int   d3d9shim_nfsw_profile(void);
++void  d3d9shim_batch_device(struct d3d9shim_device *dev);
+ int   d3d9shim_transport_init(void);
+ int   d3d9shim_transport_ready(void);
+ void  d3d9shim_trace(const char *msg);
+diff --git a/src/d3d9shim/gen_d3d9_thunks.py b/src/d3d9shim/gen_d3d9_thunks.py
+index b42796c..26cec4f 100644
+--- a/src/d3d9shim/gen_d3d9_thunks.py
++++ b/src/d3d9shim/gen_d3d9_thunks.py
+@@ -1698,26 +1698,24 @@ def emit_unix_table_c():
+ #include "d3d9_unix_glue.h"
+ 
+ /* WOW64_DESIGN.md 7.4 rule 3: both tables the same length, the 32-bit
+- * variant at the SAME index as its 64-bit twin.  Here they are the same
+- * FUNCTIONS as well, and that is a property of the wire format rather than
+- * a shortcut: a parameter block's pointer fields are uint32_t, so a block
+- * can only have been written by a 32-bit caller and there is exactly one
+- * correct way to read one.  A _32 variant would have nothing to do
+- * differently.  The 64-bit table is present because load_builtin_unixlib
+- * binds a PAIR; _d3d9_init refuses any caller whose pointer width is not 4,
+- * so the 64-bit table can be entered but never lies about the result. */
++ * variant at the SAME index as its 64-bit twin. Only the WoW64 init
++ * slot handles the optional batch protocol. All ordinary calls keep
++ * their generated entries and the API hash remains unchanged. */
+ 
+ /* Defined in d3d9_unix.c, one per slot. */""")
+     for i, (opname, it, m) in enumerate(OPS):
+         o.append("extern NTSTATUS _d3d9_%s(void *args);" % op_symbol(it, m))
+         del opname, i
+     o.append("")
++    o.append('#include "d3d9_batch.inc"')
++    o.append("")
+     for table in ("dxmt_d3d9_unix_call_funcs", "dxmt_d3d9_unix_call_wow64_funcs"):
+         o.append("const void *const %s[D3D9SHIM_OP_COUNT] = {" % table)
+         for i, (opname, it, m) in enumerate(OPS):
+-            o.append("    /* %3d */ (const void *)_d3d9_%s,"
+-                     % (i, op_symbol(it, m)))
+-            del opname
++            entry = "_d3d9_" + op_symbol(it, m)
++            if table == "dxmt_d3d9_unix_call_wow64_funcs" and opname == "D3D9OP_init":
++                entry = "d9b_entry"
++            o.append("    /* %3d */ (const void *)%s," % (i, entry))
+         o.append("};")
+         o.append("")
+     o.append("""_Static_assert(sizeof(dxmt_d3d9_unix_call_funcs)
