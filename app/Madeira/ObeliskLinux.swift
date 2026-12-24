@@ -1277,7 +1277,7 @@ struct ObeliskLinuxSettingsSection: View {
         } header: {
             Text("Wine Linux · Experimental")
         } footer: {
-            Text("Wine Linux runs a game in a Linux environment (Obelisk's engine: LKD, FEX and Linux Wine), with its anti-cheat, from its own Linux prefix. Choose it per game in Game details › Engine. Madeira has to restart before switching engines.")
+            Text("Wine Linux runs a game in a Linux environment (Obelisk's engine: LKD, FEX and Linux Wine), with its anti-cheat, from its own Linux prefix. For an installed Epic Games or EA app game that uses Easy Anti-Cheat, open the game's page, then Epic Games or EA app, then Engine. For a game added by hand it is in Advanced › Launch › Engine. Steam, GOG and itch.io games can't use Wine Linux yet, so their pages don't show Engine. Madeira has to restart before switching engines.")
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
             if case .success(let url) = result { runtime.install(file: url) }

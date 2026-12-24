@@ -807,7 +807,7 @@ enum AutoTuneCore {
    ],
    "none": [
     "MADEIRA_HEAL_HOST_PAGE_PROT=0",
-    "^(?:Madeira build|Build): Madeira Nightly 0\\.2\\.(?:219|2[2-9][0-9])\\b"
+    "^(?:Madeira build|Build): (?:Madeira(?: Nightly)? |v)(?:0\\.2\\.(?:219|2[2-9][0-9])\\b|0\\.3\\.\\d+ \\((?:219|2[2-9][0-9])\\))"
    ],
    "lines": [
     {
@@ -1199,7 +1199,7 @@ enum AutoTuneCore {
    "all": [
     "\\[heal-host-prot\\] ml-erE251 wr-strip [^\\n]*4K-page prot=3 host-page prot=7",
     "\\[wr-strip\\] mprotect\\([^)]*, 7\\) FAILED errno=13",
-    "^(?:Madeira build|Build): Madeira Nightly 0\\.2\\.(?:219|2[2-9][0-9])\\b"
+    "^(?:Madeira build|Build): (?:Madeira(?: Nightly)? |v)(?:0\\.2\\.(?:219|2[2-9][0-9])\\b|0\\.3\\.\\d+ \\((?:219|2[2-9][0-9])\\))"
    ],
    "none": [
     "\\[game-cfg\\][^\\n]*MADEIRA_WR_STRIP_NOEXEC=1",

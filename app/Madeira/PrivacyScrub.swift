@@ -59,6 +59,12 @@ enum PrivacyScrub {
         Rule("container", hints: ["/containers/"],
              #"(?:/private)?/var/mobile/Containers/(?:Data|Shared/AppGroup|Bundle)/(?:Application/|PluginKitPlugin/)?[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"#,
              "<app>", caseInsensitive: true),
+        // RULE user-folder-space: a user folder whose name holds a space or an apostrophe
+        // (C:\users\First Last\AppData); only before a folder every profile has, so a
+        // sentence that names a path is left alone
+        Rule("user-folder-space", hints: ["users", "/home/"],
+             #"((?:[/\\]users[/\\]+|/home/))(?!(?:mobile|steamuser|crossover|wineuser|shared|public|default|default user|all users|<user>)[/\\])[^/\\"\r\n:]{1,64}(?=[/\\]+(?:AppData|Application Data|Local Settings|Documents|My Documents|Desktop|Downloads|Saved Games|Library|Pictures|Music|Videos|OneDrive|Temp)(?:[/\\"'\s]|$))"#,
+             "$1<user>", caseInsensitive: true),
         // RULE unix-home
         Rule("unix-home", hints: ["/users/", "/home/"],
              #"(/(?:Users|home)/)(?!(?:mobile|steamuser|crossover|wineuser|Shared|Public|Default)(?=[/"'\s]|$))[^/\\\s"':]+"#,
@@ -83,11 +89,35 @@ enum PrivacyScrub {
         Rule("jwt", hints: ["eyj"],
              #"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+"#,
              "<token>"),
+        // The next three run before secret-field, which stops at the first space: a store's
+        // display name may hold spaces, commas or an apostrophe (-epicusername=First Last).
+        // RULE epic-name: up to the closing quote, the next -epic... argument, the next URL field or the line's end.
+        // It also finishes a line an older version cut short (-epicusername=<hidden> Last)
+        Rule("epic-name", hints: ["epic"],
+             #"(epic(?:user|display)name=\\*"?)(?!<[a-z-]+>(?:\\*"|\s+[-/+]|&|\s*$))(?!\\*"|\s|&|$)[^"\r\n]*?(?=\\*"|\s+-epic[a-z]+=|&[a-z_]+=|\s*$)"#,
+             "$1<hidden>", caseInsensitive: true),
+        // RULE quoted-argument: "-name=First Last", quoted around the whole argument
+        Rule("quoted-argument", hints: ["\"-", "\"/"],
+             #"("[-/]{1,2}[A-Za-z_-]*(?:password|passwd|token|secret|username|user_name|userid|user_id|accountid|account_id|accountname|account_name|personaname|persona_name|displayname|display_name|nickname)[=:])(?!<[a-z-]+>\\*"|\\*")[^"\r\n]*?(?=\\*")"#,
+             "$1<hidden>", caseInsensitive: true),
+        // RULE argv-line: one argument on a line of its own, "[WineProc] argv[7] = -name=First Last"
+        Rule("argv-line", hints: ["argv["],
+             #"(argv\[[0-9]+\] = [-/+]{1,2}[A-Za-z_-]*(?:password|passwd|token|secret|username|user_name|userid|user_id|accountid|account_id|accountname|account_name|personaname|persona_name|displayname|display_name|nickname)[=:])(?!<[a-z-]+>\s*$)[^\s"].*$"#,
+             "$1<hidden>", caseInsensitive: true),
+        // RULE player-name: a game's own line, "PlayerName=First Last PlayerID=..." (Rocket League)
+        Rule("player-name", hints: ["player"],
+             #"(player_?name=[ \t]*\\*"?)(?!<[a-z-]+>)(?!\\*"|\s|$)[^"\r\n]*?(?=\\*"|\s+[A-Za-z_]+=|&[a-z_]+=|\s*$)"#,
+             "$1<hidden>", caseInsensitive: true),
+        // RULE epic-id: an Epic account id where the text around it says so (Rocket League prints it on many lines);
+        // other 32-digit values (file hashes, asset ids) stay
+        Rule("epic-id", hints: ["epic", "for player '", "user=(", "registered key for ", "save data ", "into eos "],
+             #"(Epic\||for player '|PlayerID '|User=\(|/identities/|/epic/friends/v[0-9]+/|SaveDataEpic[/\\]+[A-Za-z_]+[/\\]+|Registered key for |uploading save data |into EOS )[0-9a-f]{32}(?![0-9a-f])"#,
+             "$1<epic-id>", caseInsensitive: true),
         // RULE secret-field: key=value, key: value, "key": "value", "key" "value" (Steam's .vdf files), -key=value
         Rule("secret-field", hints: ["pass", "token", "secret", "user", "account", "persona", "display", "steamid", "steam_id",
                                      "appleid", "apple_id", "email", "cookie", "session", "ticket", "apikey", "api_key",
                                      "authorization", "exchange", "refresh", "epicuid"],
-             #"((?:^|[^A-Za-z0-9])"?[A-Za-z_-]*(?:password|passwd|token|secret|username|user_name|userid|user_id|epicuid|accountid|account_id|accountname|account_name|personaname|persona_name|displayname|display_name|steamid|steam_id|appleid|apple_id|email|cookie|sessionid|session_id|ticket|apikey|api_key|authorization|exchangecode|exchange_code)"?(?:\s*[=:]\s*"?|"\s+"))(?!(?:\d{1,4}|true|false|yes|no|none|null|nil|ok|unused|empty|<[a-z-]+>)(?=[\s"&,;)]|$))(?:(?<=")[^"\r\n]+|[^\s"&,;)]+)"#,
+             #"((?:^|[^A-Za-z0-9])"?[A-Za-z_-]*(?:password|passwd|token|secret|username|user_name|userid|user_id|epicuid|accountid|account_id|accountname|account_name|personaname|persona_name|displayname|display_name|steamid|steam_id|appleid|apple_id|email|cookie|sessionid|session_id|ticket|apikey|api_key|authorization|exchangecode|exchange_code)\\*"?(?:\s*[=:]\s*\\*"?|"\s+"))(?!\\+")(?!(?:\d{1,4}|true|false|yes|no|none|null|nil|ok|unused|empty|<[a-z-]+>)(?=[\s"\\&,;)]|$))(?:(?<=")[^"\r\n]+|[^\s"&,;)]+)"#,
              "$1<hidden>", caseInsensitive: true),
         // RULE steam-login
         Rule("steam-login", hints: ["logging in user", "logged in as", "signed in as"],

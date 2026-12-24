@@ -425,6 +425,9 @@ struct LibraryEntry: Codable, Identifiable {
     /// licence, the EA app's environment and Madeira's stand-in for the EA app's
     /// local service (EALibrary.prepareLaunch).
     var eaOfferID: String?
+    /// An Xbox / Xodus game (XboxLibrary.swift): its Microsoft Store product id.
+    /// `relativePath` is then its program inside C:\XboxGames.
+    var xboxProductID: String?
     /// An Epic game with an official way to start without anti-cheat
     /// (epicAntiCheatOffProgram): nil or true starts that program.
     /// The anti-cheat cannot run in Wine on iOS, so on is the default.
@@ -1674,7 +1677,8 @@ final class LibraryModel: ObservableObject {
             next.firstIndex(where: { entry.gogProductID != nil && $0.gogProductID == entry.gogProductID }) ??
             next.firstIndex(where: { entry.itchGameID != nil && $0.itchGameID == entry.itchGameID }) ??
             next.firstIndex(where: { entry.epicAppName != nil && $0.epicAppName == entry.epicAppName }) ??
-            next.firstIndex(where: { entry.eaOfferID != nil && $0.eaOfferID == entry.eaOfferID }) {
+            next.firstIndex(where: { entry.eaOfferID != nil && $0.eaOfferID == entry.eaOfferID }) ??
+            next.firstIndex(where: { entry.xboxProductID != nil && $0.xboxProductID == entry.xboxProductID }) {
             // A copy of the game taken before it was last started (a game page left open, a
             // list's snapshot) must not take the time it was played back: the newer time stays.
             if let stored = next[i].lastPlayed, stored > (entry.lastPlayed ?? .distantPast) {
@@ -3028,6 +3032,8 @@ struct LibraryCardButtonStyle: ButtonStyle {
     @Published var epicSignIn = false
     @Published var eaGame: Game<String>?
     @Published var eaSignIn = false
+    @Published var xboxGame: Game<String>?
+    @Published var xboxSignIn = false
     /// A Steam game's sheet to open from Search: the Steam section opens it (its sheet is its own).
     @Published var steamGame: Game<Int>?
 }
@@ -3610,6 +3616,7 @@ struct LibraryDetail: View {
             case .binds: return "Controller binds"
             case .epic: return "Epic Games"
             case .ea: return "EA app"
+            case .xbox: return "Xbox"
             case .assist: return "Gyro aim & turbo"
             case .mouse: return "Mouse"
             case .gog: return "GOG"
@@ -3633,6 +3640,7 @@ struct LibraryDetail: View {
             case .binds: return "keyboard"
             case .epic: return "shippingbox"
             case .ea: return "shippingbox"
+            case .xbox: return "xbox.logo"
             case .assist: return "gyroscope"
             case .mouse: return "computermouse"
             case .gog: return "bag"
@@ -3652,7 +3660,7 @@ struct LibraryDetail: View {
             case .controls: return L("Controller mode, binds and the touch buttons.")
             case .launch: return L("How the game starts.")
             case .compatibility: return LibraryDetail.pageA ? L("Madeira sets these for you. Change one only if you see its problem.") : L("Fixes for games that crash or won't start.")
-            case .steam, .gog, .itch, .epic, .ea: return L("This game in its store.")
+            case .steam, .gog, .itch, .epic, .ea, .xbox: return L("This game in its store.")
             case .cloud: return L("Saves kept in Steam Cloud.")
             case .workshop: return L("Steam Workshop items for this game.")
             case .achievements: return L("Your achievements in this game.")
@@ -3674,7 +3682,7 @@ struct LibraryDetail: View {
         case mouse
         /// An Epic or EA game's store page (repair, version, cloud saves, uninstall): on the
         /// details page itself before the rebuild, a page like Steam's, GOG's and itch.io's now.
-        case epic, ea
+        case epic, ea, xbox
         /// The game's mods (ModsView.swift), above Advanced.
         case mods
     }
@@ -3727,7 +3735,7 @@ struct LibraryDetail: View {
     private var pageGroups: [[Page]] {
         let launch = entry.usesLaunchOptions || entry.desktop != true
         let steam: [Page] = entry.steamAppID == nil ? (entry.gogProductID != nil ? [.gog] : entry.itchGameID != nil ? [.itch]
-                                                      : entry.epicAppName != nil ? [.epic] : entry.eaOfferID != nil ? [.ea] : [])
+                                                      : entry.epicAppName != nil ? [.epic] : entry.eaOfferID != nil ? [.ea] : entry.xboxProductID != nil ? [.xbox] : [])
             : (SteamOwnedLibrary.cloudEnabled ? [.steam, .cloud, .achievements] : [.steam, .achievements])
                 + (SteamOwnedLibrary.workshopEnabled && Self.showsWorkshop(entry.steamAppID) ? [.workshop] : [])
         // (game-page-a) the maintainer's pick A, Dec 11: Display, Controls, Fixes; Launch, Library details and Settings
@@ -3791,6 +3799,7 @@ struct LibraryDetail: View {
                     EpicCloudSection(appName: appName)
                 }
             case .ea: EAEntrySection(entry: $entry) { leaving = true; closePage() }
+            case .xbox: XboxEntrySection(entry: $entry) { leaving = true; closePage() }
             case .binds:
                 // These pages are several Sections: a .toolbar on them is added once per Section and
                 // per row, so the bar showed 5 to 7 Resets (the maintainer, 0.2.83; Apple forums thread 762965,
@@ -5413,7 +5422,7 @@ struct MadeiraCredit: View {
 /// MADEIRA_RUNTIME_SETTINGS=0 hides this section.
 /// A sheet opened from Settings; LibraryView presents it from the Form itself.
 enum SettingsSheet: String, Identifiable {
-    case allSettings, steamSignIn, gogSignIn, epicSignIn, eaSignIn, dock
+    case allSettings, steamSignIn, gogSignIn, epicSignIn, eaSignIn, xboxSignIn, dock
     /// (storage-screen) The confirm sheet of Settings > Storage (StorageManager.swift).
     case storageDelete
     var id: String { rawValue }
@@ -8594,6 +8603,7 @@ extension LibraryDetail {
         case .itch?: return "itch.io"
         case .epic?: return "Epic Games"
         case .ea?: return "EA app"
+        case .xbox?: return "Xbox"
         default: return nil
         }
     }
@@ -8609,6 +8619,7 @@ extension LibraryDetail {
         case .itch: return Color(red: 0.72, green: 0.26, blue: 0.23)
         case .epic: return Color(red: 0.29, green: 0.29, blue: 0.32)
         case .ea: return Color(red: 0.69, green: 0.45, blue: 0.16)
+        case .xbox: return Color(red: 0.06, green: 0.49, blue: 0.06)
         case .library, .iniFiles, .mods, .advanced: return Color(uiColor: .systemGray)
         }
     }

@@ -62,7 +62,7 @@ struct GameSetup {
     static let localKeys: Set<String> = [
         "id", "title", "relativePath", "bits", "coverFile", "steamID", "lastPlayed", "graphicsAPI",
         "folderBytes", "metadataChecked", "metadataRevision", "desktop", "steamAppID",
-        "steamMetadataInstall", "gogProductID", "itchGameID", "epicAppName", "eaOfferID",
+        "steamMetadataInstall", "gogProductID", "itchGameID", "epicAppName", "eaOfferID", "xboxProductID",
         "config", "avx", "reportNVIDIA", "controlLayout", "workingDirectory", "liveLogs",
         "loadedDirectX",   // (dx-pill) what this device's last run loaded
     ]

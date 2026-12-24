@@ -2664,6 +2664,7 @@ struct ContentView: View {
             case .gogSignIn: GOGSignInView()
             case .epicSignIn: EpicSignInView()
             case .eaSignIn: EASignInView()
+            case .xboxSignIn: XboxSignInView()
             case .dock: MadeiraDockView { startDock($0, compactPool: $1) }
             case .allSettings: AllSettingsView()
             case .storageDelete: EmptyView()
@@ -3398,7 +3399,7 @@ struct ContentView: View {
     /// (EpicLibrary.launchArguments), for this launch only. An EA game first gets its
     /// licence, the EA app's environment and Madeira's stand-in for the EA app's local
     /// service (EALibrary.prepareLaunch); every other launch starts without that environment.
-    private func startLibraryEntry(_ entry: LibraryEntry, epicReady: Bool = false, eaReady: Bool = false) {
+    private func startLibraryEntry(_ entry: LibraryEntry, epicReady: Bool = false, eaReady: Bool = false, xboxReady: Bool = false) {
         guard !EpicCloud.shared.isBusy else {
             library.error = "Wait for Epic Cloud save sync to finish before starting a game."
             return
@@ -3407,11 +3408,26 @@ struct ContentView: View {
         if !epicReady, !eaReady, let program = StikJITHelper.fixedBaseProgram(at: LibraryModel.drive.appendingPathComponent(entry.relativePath)),
            library.holdForFixedBase(entry, programs: [program], dock: false) { return }
         if entry.eaOfferID == nil { EALibrary.clearEnvironment() }
+        if entry.xboxProductID == nil { XboxLibrary.clearEnvironment() } else { XboxLibrary.shared.prepareLaunch(entry) }
+        // xbox-launch-unlock: an Xbox game's licence is checked with the player's Xbox account on every Play,
+        // and only then are its encrypted files unlocked for this session (XboxLibrary.unlockForLaunch).
+        if let product = entry.xboxProductID, !xboxReady {
+            Task { @MainActor in
+                do {
+                    try await XboxLibrary.shared.unlockForLaunch(entry)
+                    startLibraryEntry(entry, epicReady: epicReady, eaReady: eaReady, xboxReady: true)
+                } catch {
+                    LogStore.shared.log("[xbox-launch] product=\(product) not started: \(error.localizedDescription)", level: .error)
+                    library.error = "This Xbox game was not started because its licence could not be checked with your Xbox account: \(error.localizedDescription)"
+                }
+            }
+            return
+        }
         if let offer = entry.eaOfferID, !eaReady {
             Task { @MainActor in
                 do {
                     try await EALibrary.shared.prepareLaunch(entry)
-                    startLibraryEntry(entry, epicReady: epicReady, eaReady: true)
+                    startLibraryEntry(entry, epicReady: epicReady, eaReady: true, xboxReady: xboxReady)
                 } catch {
                     LogStore.shared.log("[ea-launch] offer=\(offer) not started: \(error.localizedDescription)", level: .error)
                     library.error = "This EA game could not be prepared: \(error.localizedDescription)"
@@ -3424,7 +3440,7 @@ struct ContentView: View {
                 do {
                     let arguments = try await EpicLibrary.shared.launchArguments(appName: app)
                     LibraryEntry.setTransientArguments(arguments, for: entry.id)
-                    startLibraryEntry(entry, epicReady: true)
+                    startLibraryEntry(entry, epicReady: true, xboxReady: xboxReady)
                 } catch {
                     LogStore.shared.log("[epic-launch] app=\(app) not started: no sign-in arguments", level: .error)
                     library.error = "This Epic game could not get its sign-in from Epic: \(error.localizedDescription)"

@@ -91,6 +91,7 @@ struct MadeiraApp: App {
                     SharedConfigs.refresh()                       // (shared-configs) approved settings from other players (SharedConfigs.swift)
                     RemoteRecs.refresh()                          // (remote-recs) newest game lists from the Get Help server (RemoteRecs.swift)
                     RemoteRunStatus.refresh()                     // (remote-run-status) newest "Will it run?" ratings (RemoteRunStatus.swift)
+                    DiscordLink.shared.renewIfDue()               // (discord-link) linked players only, at most weekly (DiscordLink.swift)
                     KillList.refresh()                            // (kill-list) newest signed list of switches to keep off (KillList.swift)
                     IPadTestHooks.exportAtStart()                 // (ipad-test-hooks) iPad test build only (SavesAndShortcuts.swift)
                 }
@@ -99,6 +100,7 @@ struct MadeiraApp: App {
                 // else madeira://play?exe=... (Home Screen shortcuts, SavesAndShortcuts.swift).
                 .onOpenURL { url in
                     if IPadTestHooks.handle(url) { return }   // (ipad-test-hooks) iPad test build only
+                    if DiscordLink.shared.handle(url) { return }   // (discord-link) madeira://discord-link?..., back from Discord
                     if JITNetworkShortcut.shared.handle(url) || GameSetupInbox.shared.handle(url) { return }
                     ShortcutRouter.shared.handle(url)
                 }

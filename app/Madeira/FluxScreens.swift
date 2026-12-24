@@ -132,6 +132,7 @@ struct FluxStoresRoot<Classic: View>: View {
     @ObservedObject private var gog = GOGLibrary.shared
     @ObservedObject private var itch = ItchLibrary.shared
     @ObservedObject private var ea = EALibrary.shared
+    @ObservedObject private var xbox = XboxLibrary.shared
     @ObservedObject private var readyGames = NewLookGames.shared
     @Environment(\.dynamicTypeSize) private var typeSize
 

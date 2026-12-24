@@ -935,7 +935,6 @@ struct SteamSettingsSection: View {
     @State private var region = SteamDownloadRegion.chosen
     /// Settings › Steam › Downloads from PCs on this network (SteamLANSetting).
     @State private var lanOn = SteamLANSetting.enabled
-    @State private var dualNetOn = DualNetworkDownload.enabled
     /// steam-multi-account: Settings › Steam › Several Steam accounts (off by default).
     @State private var multiAccountOn = SteamAccounts.enabled
     /// A fixed PC address; "" finds the PC through Steam.
@@ -994,10 +993,6 @@ struct SteamSettingsSection: View {
                 Toggle("Downloads from PCs on this network", isOn: $lanOn)
                     .onChange(of: lanOn) { _, value in SteamLANSetting.enabled = value }
                     .padToggle("steam-lan", $lanOn)
-                Toggle("Use Wi-Fi and cellular together", isOn: $dualNetOn)
-                    .onChange(of: dualNetOn) { _, value in UserDefaults.standard.set(value, forKey: "dualNetworkDownload") }
-                    .padToggle("steam-dual-network", $dualNetOn)
-                Text("Downloads use mobile data as well as Wi-Fi.").font(.footnote).foregroundStyle(.secondary)
                 if lanOn {
                     LabeledContent("PC address") {
                         TextField("Automatic", text: $lanHost)

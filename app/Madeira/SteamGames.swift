@@ -580,6 +580,10 @@ struct SteamGamesSection: View {
         if EALibrary.enabled && EALibrary.shared.signedIn {
             await EALibrary.shared.refreshLibrary(interactive: true)
         }
+        // The Xbox section refreshes with the same pull (XboxGames.swift).
+        if XboxLibrary.enabled && XboxLibrary.shared.signedIn {
+            await XboxLibrary.shared.refreshLibrary(interactive: true)
+        }
     }
 
     /// Sort by data from the Steam games' library entries.
