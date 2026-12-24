@@ -109,8 +109,8 @@ with tempfile.TemporaryDirectory(prefix="madeira-eco-native-") as t:
             check(res[val][0] == ["0", "-1", "1"] and res[val][1] == "",
                   "MADEIRA_ECO_NATIVE=%r: no QoS call, no line, env read once (%s)" % (val, res[val][0]))
         check(res["1"][0] == ["2", str(0x11), "1"], "MADEIRA_ECO_NATIVE=1: both helpers move to QOS_CLASS_UTILITY (%s)" % res["1"][0])
-        check(res["1"][1].count("[eco-native] madeira-bcd pool-warmer thread at utility QoS") == 1
-              and res["1"][1].count("[eco-native] madeira-bcd wine-stale-heal thread at utility QoS") == 1,
+        check(res["1"][1].count("[eco-native] madeira-cmp pool-warmer thread at utility QoS") == 1
+              and res["1"][1].count("[eco-native] madeira-cmp wine-stale-heal thread at utility QoS") == 1,
               "one [eco-native] line per thread")
 
 warm = func_body(virt, "static void *ios_pool_warmer_thread( void *arg )")

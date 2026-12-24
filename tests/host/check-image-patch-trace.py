@@ -123,6 +123,24 @@ int main(int argc, char **argv)
         for (i = 0; i < 16; i++) assert(!pthread_join(threads[i], NULL));
         assert(reads == 128);
     }
+    else if (!strcmp(argv[1], "wide"))
+    {
+        /* image-patch-wide: "2" logs a 40-byte range (first 16 bytes compared), caps at 160 lines;
+         * a range over 4096 bytes is still skipped. */
+        record(pe + 1, 40, PAGE_EXECUTE_READWRITE, 0);
+        record(pe, 5000, PAGE_EXECUTE_READWRITE, 0);
+        for (i = 0; i < 200; i++) record(pe + 7, 5, PAGE_EXECUTE_READ, 0);
+    }
+    else if (!strcmp(argv[1], "rw"))
+    {
+        /* image-patch-wide-2: "3" also logs read-write / read-only (no execute) protects; execute-only
+         * (no read right) and PAGE_GUARD are still skipped. "2" logs only the execute one. */
+        record(pe + 1, 40, PAGE_READWRITE, 0);
+        record(pe + 2, 8, PAGE_READONLY, 0);
+        record(pe + 3, 8, PAGE_EXECUTE, 0);
+        record(pe + 4, 8, PAGE_READWRITE | PAGE_GUARD, 0);
+        record(pe + 5, 8, PAGE_EXECUTE_READ, 0);
+    }
     else if (!strcmp(argv[1], "off"))
     {
         record(pe + 7, 5, PAGE_EXECUTE_READ, 0);
@@ -194,5 +212,32 @@ with tempfile.TemporaryDirectory() as directory:
         else:
             assert all(l.endswith("MATCH") for l in lines), lines
 
+    env["MADEIRA_IMAGE_PATCH_TRACE"] = "2"
+    result = subprocess.run([str(exe), "wide"], capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stderr
+    lines = result.stderr.splitlines()
+    assert len(lines) == 160 and all(l.startswith("[image-patch]") for l in lines), len(lines)
+    assert "rva=0x1 len=40" in lines[0] and "pe=" + "e9" * 16 + " " in lines[0], lines[0]
+    assert all("len=5000" not in l for l in lines), lines[:3]
+    env["MADEIRA_IMAGE_PATCH_TRACE"] = "1"
+    result = subprocess.run([str(exe), "wide"], capture_output=True, text=True, env=env)
+    assert result.returncode == 0 and len(result.stderr.splitlines()) == 64, result.stderr[-300:]
+    assert "len=40" not in result.stderr
+
+    env["MADEIRA_IMAGE_PATCH_TRACE"] = "3"
+    result = subprocess.run([str(exe), "rw"], capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stderr
+    lines = result.stderr.splitlines()
+    assert len(lines) == 3, lines
+    assert "rva=0x1 len=40 prot=0x4 " in lines[0] and "rva=0x2 len=8 prot=0x2 " in lines[1], lines
+    assert "rva=0x5 len=8 prot=0x20 " in lines[2], lines
+    result = subprocess.run([str(exe), "wide"], capture_output=True, text=True, env=env)
+    assert result.returncode == 0 and len(result.stderr.splitlines()) == 160, result.stderr[-300:]
+    env["MADEIRA_IMAGE_PATCH_TRACE"] = "2"
+    result = subprocess.run([str(exe), "rw"], capture_output=True, text=True, env=env)
+    assert result.returncode == 0 and len(result.stderr.splitlines()) == 1 and "prot=0x20 " in result.stderr, result.stderr
+
+print("PASS: image-patch-wide-2: 3 also logs read-write/read-only protects (wide limits); 2 still execute only")
+print("PASS: image-patch-wide: 2 logs ranges up to 4096 bytes (first 16 compared), 160-line cap; 1 unchanged")
 print("PASS: production tracer is read-only, optional, bounded and owner-aware; safe failed/partial reads, "
       "short requests, overflow, concurrent 64-line cap, image bytes and errno preserved")

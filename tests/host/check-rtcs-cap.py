@@ -104,7 +104,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert verdicts[300:303] == [1, 1, 1], 'another thread keeps its own budget'
     assert all(verdicts[303:403]), 'only [rtcs] pre lines are capped'
     assert sum(verdicts[403:]) == 10
-    assert len(notes) == 1 and "NOTE 2 [rtcs-cap] madeira-bcd v1: 290 '[rtcs] pre' lines left out" in notes[0], notes
+    assert len(notes) == 1 and "NOTE 2 [rtcs-cap] madeira-cmp v1: 290 '[rtcs] pre' lines left out" in notes[0], notes
     assert '(304 seen, 290 left out; 10 per second per thread kept;' in notes[0]  # 303 + the line that prints it
     assert 'MADEIRA_RTCS_LOG=all prints every line' in notes[0]
 

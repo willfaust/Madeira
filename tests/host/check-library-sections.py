@@ -2,16 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright 2026 125hz
 # Madeira Converter Exception: see LICENSE-EXCEPTION.md
-"""The library page's sections (app/Madeira/Library.swift and SteamGames.swift), on the host.
+"""The stores' game sections (app/Madeira/SteamGames.swift, NewLook.swift), on the host.
 
-Source checks that the library page is laid out as the fork's sectioned library:
-Steam (the games being downloaded and the games Steam installed, collapsed by the
-title), its Not installed group (folding on its own), then Other games (the
-games you added, with Add a game); one grid without the Steam section; the
-texts; the collapse switch MADEIRA_LIBRARY_COLLAPSE and the remembered states;
-search and layout apply to every section; pull to refresh; the log line.
-The rules behind the groups and the sort are compiled and run by
-check-steam-games.py.
+One UI (Nov 10): the old sectioned library page (Steam, the store sections, Other games, the store
+tabs, Group by and the zoomable grid) went with the old look. Each store's own section is now the
+content of that store's page on the Stores tab, and the games you added are the Other games page.
+Source checks: every store's page shows its section; Other games (Add a Game File, the empty text,
+the grid); the Steam section (sign-in card, downloading on top, Not installed, the installed games
+folded under it, its texts); pull to refresh; the log line.
+The rules behind the groups and the sort are compiled and run by check-steam-games.py.
 """
 from pathlib import Path
 import re, sys
@@ -35,111 +34,71 @@ def between(text, start, end):
 
 library = (app / 'Library.swift').read_text()
 games = (app / 'SteamGames.swift').read_text()
-docs = (root / 'docs/LIBRARY.md').read_text()
+look = (app / 'NewLook.swift').read_text()
 steam_docs = (root / 'docs/STEAM_LIBRARY.md').read_text()
 
 view = between(library, 'struct LibraryView: View {', 'struct ExecutableBrowser: View {')
-page = between(view, '    private var library: some View {', '    private func cells(')
+store_page = between(look, 'struct NewLookStorePage: View {', 'struct NewLookOverlays: ViewModifier {')
 section = between(games, 'struct SteamGamesSection: View {', 'struct SteamSignInCard: View {')
 body = between(section, '    var body: some View {', '    private func cell(')
 
-# ------------------------------------------------------------------ order of the page
-steam_at = page.index('SteamGamesSection(search: search, layout: layout, sort: sort, width: viewport.size.width,')
-others_at = page.index('LibrarySectionHeader(title: L("Other games")')
-# The Desktop button is LibraryView.desktopButton (both grids show it).
-require(page.index('desktopButton') < steam_at < others_at and 'Label("Desktop", systemImage: "desktopcomputer")' in view,
-        'page order: Desktop, then Steam, then Other games')
-require('let steamFirst = MadeiraDock.enabled && SteamGamesSection.hasInstalled' in page[:steam_at]
-        and 'part: .installed, open: { selected = $0 })' in page[steam_at:others_at]
-        and 'if SteamGamesSection.shown {' in page[steam_at:others_at],
-        'Other games is a section exactly when the Steam section is shown; installed Steam games come first')
-require('part: steamFirst ? .notInstalled : .all, open: { selected = $0 })' in page[others_at:]
-        and 'if MadeiraDock.enabled && tab.shows(.steam) {' in page[others_at:],
-        'Not installed follows Other games; with nothing installed the whole Steam section does')
-single = page[others_at:]
-require('ContentUnavailableView("Make yourself at home"' in single and single.count('cells(entries, width: viewport.size.width)') == 2,
-        'without the Steam section: one grid of the games you added, or the empty-library message')
-require('.refreshable { await SteamGamesSection.refresh() }' in page, 'pull down on the library refreshes the Steam section')
+# ------------------------------------------------------------------ a store's page
+content = between(store_page, '@ViewBuilder private var content: some View {', '    /// Other games: the games you added')
+require('case .steam: SteamGamesSection(search: "", layout: "cards", width: width, part: .all, open: open)' in content
+        and all(f'case .{case}: {name}GamesSection(search: "", layout: "cards", width: width, open: open)' in content
+                for case, name in (('epic', 'Epic'), ('gog', 'GOG'), ('itch', 'Itch'), ('ea', 'EA')))
+        and 'case .other: otherGames' in content,
+        "a store's page shows that store's own section; Other games has its own list")
+require('NewLookScrollPage(refresh: { await SteamGamesSection.refresh() }, maxWidth: StoreGridMatch.on ? .infinity : 1100) { width in\n                NewLookStorePage(store: store,' in library   # store-grid-match
+        and 'NewLookScrollPage(refresh: { await SteamGamesSection.refresh() }, top: lookTop[.library, default: 0])' in library,
+        "pull down on the Library and on a store's page refreshes the stores")
 
 # ------------------------------------------------------------------ Other games
-others = between(page, 'LibrarySectionHeader(title: L("Other games")', '} else if model.entries.filter(')
-require('count: entries.count' in others and 'collapsed: SteamGamesSection.collapsible ? $hideOthers : nil' in others,
-        'Other games: count and a collapsible title (MADEIRA_LIBRARY_COLLAPSE)')
-require('Label("Add a game"' not in others and '{ EmptyView() }' in others and 'browser = true' in page,
-        'Other games: no Add a game button of its own; the + in the navigation bar opens the executable browser')
-require('"Copy a game\'s folder into Madeira › wine › drive_c with the Files app, then tap + and choose its .exe."' in others
-        and 'L("No other games match your search.")' in others, 'Other games: empty and no-match texts')
-require(others.index('if hideOthers && SteamGamesSection.collapsible {') < others.index('} else if entries.isEmpty {')
-        < others.index('cells(entries, width: viewport.size.width)'), 'Other games: collapsed, empty, then the games')
-require('@AppStorage("madeiraLibraryHideOthers") private var hideOthers = false' in view, 'Other games: remembered collapsed state')
-entries = between(view, 'private var entries: [LibraryEntry] {', 'var body: some View {')
-require('$0.desktop != true' in entries and '$0.steamAppID == nil' in entries
-        and 'localizedCaseInsensitiveContains(search)' in entries,
-        'Other games: the games you added (no Steam game, no desktop), filtered by the search')
-require('LibraryCells(items: items, layout: layout, width: viewportWidth)' in view, "Other games: the library's layout")
+others = between(store_page, '    private var otherGames: some View {', '\n}\n')
+require('NewLookSheetButton(id: "og-add", title: L("Add a Game File"), symbol: "plus", filled: true, action: add)' in others,
+        'Other games: Add a Game File opens the executable browser')
+require('"Copy a game\'s folder into Madeira › wine › drive_c with the Files app, then tap Add a Game File and choose its .exe."' in others
+        and others.index('if games.isEmpty {') < others.index('LazyVGrid('), 'Other games: the empty text, else the grid of covers')
+require('readyGames.all.filter { $0.id.hasPrefix(NewLookStore.other.prefix) }' in others
+        and '.padItem("og-" + game.id, cornerRadius: 16, grid: "other") { open(game.entry) }' in others,
+        "Other games: the games you added, each opening its page; the controller's highlight walks the grid")
+added = between(look, '@MainActor static func added() -> [LibraryEntry] {', '\n    }\n')
+require('entry.desktop != true' in added and 'entry.steamAppID == nil' in added and 'entry.listedInLibrary' in added,
+        'Other games: the games you added (no store game, no desktop)')
 
 # ------------------------------------------------------------------ Steam and Not installed
-require('LibrarySectionHeader(title: "Steam", count: installed.count,' in body and
-        'collapsed: collapsible ? $hideInstalled : nil)' in body, 'Steam: installed count and a collapsible title')
+require('LibrarySectionHeader(title: "Steam", count: installed.count,' in body, 'Steam: the title with the installed count')
 require('if steam.refreshing { ProgressView().accessibilityLabel("Refreshing Steam library") }' in body,
         'Steam: a progress indicator while the library refreshes')
-require('@AppStorage("madeiraLibraryHideInstalled") private var hideInstalled = false' in section and
-        '@AppStorage("madeiraSteamShowUninstalled") private var showUninstalled = true' in section,
-        'Steam: remembered states (installed shown, Not installed open by default)')
-require('static var collapsible: Bool { MadeiraConfig.flag("MADEIRA_LIBRARY_COLLAPSE") }' in section,
-        'MADEIRA_LIBRARY_COLLAPSE (on by default) makes the titles collapsible')
+require('@AppStorage("madeiraSteamShowUninstalled") private var showUninstalled = true' in section
+        and '@AppStorage("madeiraNewLookSteamShowInstalled") private var showInstalled = false' in section,
+        'Steam: remembered states (Not installed open, the installed games folded away at first)')
+require('static var collapsible: Bool { false }' in section, "a store's page always shows its games: the titles do not collapse")
 order = [body.index('LibrarySectionHeader(title: "Steam"'), body.index('SteamSignInCard { showSignIn = true }'),
-         body.index('if hideInstalled && collapsible {'),
-         body.index('LibraryCells(items: groups.downloading + installed, layout: layout, width: width)'),
+         body.index('LibraryCells(items: top, layout: layout, width: width)'),
          body.index('"Pull down to load your Steam library."'), body.index('Text("Not installed").font(.headline)'),
          body.index('LibraryCells(items: groups.notInstalled, layout: layout, width: width)')]
-require(order == sorted(order), 'Steam order: title, sign-in, downloading + installed, empty text, Not installed')
+require(order == sorted(order), 'Steam order: title, sign-in, downloading, empty text, Not installed')
+require('let fold = part == .all' in body and 'let top = fold ? groups.downloading : groups.downloading + installed' in body,
+        "Steam's page: what is downloading on top, the installed games folded below (the Library tab has them)")
 require('"No Windows games were found in this Steam library."' in body, 'Steam: empty-library text')
-require('} else if signedIn && !steam.refreshing && groups.notInstalled.isEmpty && search.isEmpty {' in body,
+require('} else if signedIn && !steam.refreshing && groups.notInstalled.isEmpty && installed.isEmpty && search.isEmpty {' in body,
         'Steam: the empty text only when signed in, loaded, nothing owned to install and no search')
 require('if part != .installed && signedIn && !groups.notInstalled.isEmpty {' in body and 'if showUninstalled {' in body
         and '.accessibilityValue(showUninstalled ? "Shown" : "Hidden")' in body,
-        'Not installed: signed in, folds on its own, not with the Steam title')
+        'Not installed: signed in, folds on its own')
 require('let items = SteamGamesRules.items(installed: model.games, owned: owned, search: search)' in body and
         'SteamGamesRules.groups(items, downloading: Set(steam.downloads.keys))' in body and
         'SteamGamesRules.sorted(groups.installed, by: sort, recorded: recorded)' in body,
-        "Steam: the search, the groups and the library's Sort by apply")
+        'Steam: the groups and the order of the installed games')
 card = between(games, 'struct SteamSignInCard: View {', '// MARK: - Artwork')
 require('"Sign in to Steam"' in card and '"See your Steam games here and install them without leaving Madeira."' in card,
         'the sign-in card')
-cell = between(games, 'struct SteamGameCell: View {', '/// Progress, speed and the state of one download.')
-require('if list && dense {' in cell and '} else if list {' in cell, "Steam cards: the library's list and compact list rows")
 require('SteamGamesSection.shown' in view and '[library-sections] native-steam=' in view, 'log line [library-sections]')
 require(re.search(r'\[library-sections\][^"]*\\\((?!SteamOwnedLibrary\.enabled|SteamGamesSection\.)', view) is None,
         'the log line has flags only')
 
-# ------------------------------------------------------------------ store tabs
-tabs = between(library, 'enum LibraryStoreTab: String, CaseIterable, Identifiable {', 'struct LibraryStoreTabBar: View {')
-bar = between(library, 'struct LibraryStoreTabBar: View {', 'struct LibraryCells<Item: Identifiable, Cell: View>: View {')
-grid_page = (root / 'app/Madeira/LibraryGridPage.swift').read_text()
-grid_build = between(grid_page, '@MainActor static func build(_ inputs: Inputs)', 'private mutating func append(')
-require('static var enabled: Bool { MadeiraConfig.flag("MADEIRA_LIBRARY_TABS") }' in tabs
-        and 'guard enabled else { return [] }' in tabs and 'return tabs.count < 2 ? [] : [.all] + tabs' in tabs,
-        'store tabs: only the shown sections, none with fewer than two, MADEIRA_LIBRARY_TABS=0 turns them off')
-require('guard let tab = LibraryStoreTab(rawValue: stored), tabs.contains(tab) else { return .all }' in tabs,
-        'store tabs: a tab that is no longer offered shows All')
-require('.pickerStyle(.segmented)' in bar and 'ViewThatFits(in: .horizontal) {' in bar
-        and 'ScrollView(.horizontal, showsIndicators: false) {' in bar,
-        'store tabs: the system segmented control, capsules that scroll when it does not fit')
-require('group == "platform" ? LibraryStoreTab.available(' in view
-        and page.index('LibraryStoreTabBar(tabs: storeTabs, selection: $storeTab)') < page.index('desktopButton'),
-        'store tabs: at the top of the page, with Group by Platform only')
-require(all(f'tab.shows(.{t})' in page for t in ('steam', 'other', 'gog', 'itch', 'epic', 'ea')),
-        'store tabs: each section shows on its tab and on All')
-require(grid_build.index('page.append(.fixed(.storeTabs), spacing: 0)') < grid_build.index('page.append(.fixed(.desktop)')
-        and all(f'tab.shows(.{t})' in grid_build for t in ('steam', 'other')) and 'where tab.shows(store.tab)' in grid_build
-        and 'tabs = i.tabs; tab = i.tab' in grid_page,
-        'store tabs: the zoomable grid shows the same tabs and sections, and rebuilds when the tab changes')
-require('MADEIRA_LIBRARY_TABS' in docs, 'docs/LIBRARY.md: the store tabs and their switch')
-
 # ------------------------------------------------------------------ docs
-require('MADEIRA_LIBRARY_COLLAPSE' in docs and '**Other games**' in docs and '**Not installed**' in docs,
-        'docs/LIBRARY.md: the sections and the switch')
 require('Pull down' in steam_docs, 'docs/STEAM_LIBRARY.md: pull down to refresh')
 
 if failures:

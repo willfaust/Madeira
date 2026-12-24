@@ -15,7 +15,7 @@ body = source[start:source.index('\n}', start) + 2]
 call = 'if (!ptr) ios_fex_arena_census( start, end, size, align_mask );'
 assert source.count(call) == 1
 assert source.index('static BYTE get_page_vprot(') < start < source.index(call)
-site = source[source.index(call) - 120:source.index(call) + 230]
+site = source[source.index(call) - 120:source.index(call) + 400]   # batch 3 (202): the va-occupant-trace call sits between the census call and the TRACE line
 assert '#ifdef WINE_IOS' in site and 'got mem with map_free_area' in site
 assert 'get_page_vprot( (void *)p )' in body
 for mutation in ('mprotect(', 'munmap(', 'VirtualFree(', 'malloc(', 'calloc(', 'mach_vm_read', '->base['):

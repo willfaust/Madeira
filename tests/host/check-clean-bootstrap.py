@@ -10,6 +10,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[2]
 server = (root / 'build/wineserver/build.sh').read_text()
+stamped_base = 'libwineserver.base-stamp' in server
 fresh_base = '# Full builds must not reuse objects from a different Wine protocol revision.' in server
 before_flags = server.split('mkdir -p "$OBJ_DIR"', 1)[1].split('CC_FLAGS=(', 1)[0]
 selection = before_flags + server[server.index('PATCHED_FILES=('):server.index('echo "=== Building kill wrapper')]
@@ -48,7 +49,7 @@ ar() { touch "$2"; }
     print('PASS: a partial first build refuses an incomplete base')
     app.write_bytes(b'previous base')
     assert run().returncode == 0
-    if fresh_base:
+    if fresh_base or stamped_base:
         assert trace.read_text().splitlines() == ['atom', 'new_server_source']
         assert app.read_bytes() == b'previous base'
         print('PASS: protocol-sensitive builds preserve the old app archive and compile a fresh base')

@@ -157,6 +157,7 @@ struct mad_device {
     obj_handle_t retire_q[256]; unsigned retire_head, nretire;
     HANDLE retire_wake, retire_thread;
     volatile LONG retire_quit;
+    DWORD fence_tid, retire_tid;   /* ml-erE342: the workers' thread ids */
 };
 typedef struct { UINT64 serial; void *fence; UINT64 value; obj_handle_t cbs[16]; unsigned ncbs; } fjob;
 

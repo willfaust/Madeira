@@ -73,6 +73,18 @@ require('urls(for: .documentDirectory' in owned and '"Steam Cloud Backups"' in o
 require('$0.kind == .cloudOnly' in owned[owned.index('func resolveCloud'):owned.index('private func download(')],
         "keeping this device's side leaves a missing save missing instead of uploading nothing")
 
+begun = upload.index('.cloudClientBeginFileUpload')
+stored = upload.index('SteamCloudUploadBlock.alreadyStored(result: reply.eresult, blocks: answer.blocks.count)')
+require('MadeiraConfig.flag("MADEIRA_STEAM_CLOUD_DEDUPE")' in owned
+        and begun < stored < upload.index('SteamCloudTransfer.send(file') < upload.index('.cloudClientCommitFileUpload')
+        and 'if Self.cloudDedupe, SteamCloudUploadBlock.alreadyStored' in upload,
+        'a save whose content Steam already stores is counted before anything is sent or committed')
+require('blocks == 0 && [0, 1, 29].contains(result)' in cloud,
+        'only an answer with no blocks and no other refusal counts as already stored')
+require('MadeiraConfig.flag("MADEIRA_STEAM_CLOUD_RESUME")' in owned
+        and 'cloudCutOff' in owned[owned.index('func checkCloud('):owned.index('private func upload(_ appID: Int')],
+        'a check cut off by a game start is not kept as a failure')
+
 # ------------------------------------------------------------------ Swift
 main = r'''
 import Foundation
@@ -281,9 +293,58 @@ main = main.replace('exit(failed == 0 ? 0 : 1)', '''check(ReadFailureProbe.sha1(
       "read failure after a successful chunk discards the partial digest")
 exit(failed == 0 ? 0 : 1)''')
 
+# Linux has no CryptoKit: a small SHA-1 with the calls the production code makes (Insecure.SHA1: init, update(data:),
+# finalize(), hash(data:)). On Apple platforms the real CryptoKit is imported instead.
+CRYPTOKIT_SHIM = r"""
+enum Insecure {
+    struct SHA1 {
+        private var h: [UInt32] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0]
+        private var pending = [UInt8]()
+        private var length: UInt64 = 0
+        init() {}
+        private mutating func block(_ b: ArraySlice<UInt8>) {
+            var w = [UInt32](repeating: 0, count: 80)
+            let base = b.startIndex
+            for i in 0..<16 { w[i] = (UInt32(b[base + 4*i]) << 24) | (UInt32(b[base + 4*i + 1]) << 16) | (UInt32(b[base + 4*i + 2]) << 8) | UInt32(b[base + 4*i + 3]) }
+            for i in 16..<80 { let v = w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16]; w[i] = (v << 1) | (v >> 31) }
+            var a = h[0], b2 = h[1], c = h[2], d = h[3], e = h[4]
+            for i in 0..<80 {
+                let f: UInt32, k: UInt32
+                switch i {
+                case 0..<20: f = (b2 & c) | (~b2 & d); k = 0x5A827999
+                case 20..<40: f = b2 ^ c ^ d; k = 0x6ED9EBA1
+                case 40..<60: f = (b2 & c) | (b2 & d) | (c & d); k = 0x8F1BBCDC
+                default: f = b2 ^ c ^ d; k = 0xCA62C1D6
+                }
+                let t = ((a << 5) | (a >> 27)) &+ f &+ e &+ k &+ w[i]
+                e = d; d = c; c = (b2 << 30) | (b2 >> 2); b2 = a; a = t
+            }
+            h[0] = h[0] &+ a; h[1] = h[1] &+ b2; h[2] = h[2] &+ c; h[3] = h[3] &+ d; h[4] = h[4] &+ e
+        }
+        mutating func update(data: Data) {
+            length += UInt64(data.count)
+            pending.append(contentsOf: data)
+            while pending.count >= 64 { block(pending[0..<64]); pending.removeFirst(64) }
+        }
+        func finalize() -> [UInt8] {
+            var copy = self
+            var tail = copy.pending
+            tail.append(0x80)
+            while tail.count % 64 != 56 { tail.append(0) }
+            let bits = copy.length * 8
+            for i in (0..<8).reversed() { tail.append(UInt8((bits >> (UInt64(i) * 8)) & 0xff)) }
+            var at = 0
+            while at < tail.count { copy.block(tail[at..<at + 64]); at += 64 }
+            return copy.h.flatMap { v in [UInt8(v >> 24), UInt8((v >> 16) & 0xff), UInt8((v >> 8) & 0xff), UInt8(v & 0xff)] }
+        }
+        static func hash(data: Data) -> [UInt8] { var s = SHA1(); s.update(data: data); return s.finalize() }
+    }
+}
+"""
+
 with tempfile.TemporaryDirectory() as tmp:
     src = Path(tmp) / 'main.swift'
-    src.write_text('import Foundation\nimport CryptoKit\n' + compare + '\n' + plan + '\n' + state + '\n' + fault_probe + '\n' + main.replace('import Foundation\n', '', 1))
+    src.write_text('import Foundation\n#if canImport(CryptoKit)\nimport CryptoKit\n#else\n' + CRYPTOKIT_SHIM + '#endif\n' + compare + '\n' + plan + '\n' + state + '\n' + fault_probe + '\n' + main.replace('import Foundation\n', '', 1))
     out = Path(tmp) / 'cloud'
     build = subprocess.run([SWIFTC, '-O', str(src), str(app / 'ExternalStorage.swift'), str(app / 'SteamKeyValues.swift'), '-o', str(out)], capture_output=True, text=True)
     if build.returncode != 0:

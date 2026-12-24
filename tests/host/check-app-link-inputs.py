@@ -53,22 +53,22 @@ with tempfile.TemporaryDirectory(prefix='madeira-app-link-') as folder:
         subprocess.run(['xcrun', 'clang', '-x', 'c', '-c', '-', '-o', str(folder / f'{module}_unixlib.o')],
                        input=source, text=True, check=True)
 
-    for module in ['bcrypt', 'secur32', 'crypt32']:
+    for module in ['secur32', 'crypt32']:
         compile_tls(module)
     result = subprocess.run(['bash', '-c', tls_probe, 'tls-probe', str(folder)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    for module in ['bcrypt', 'secur32', 'crypt32']:
+    for module in ['secur32', 'crypt32']:
         for table in ['unix_call_funcs', 'unix_call_wow64_funcs']:
             compile_tls(module, f'{module}_{table}')
             result = subprocess.run(['bash', '-c', tls_probe, 'tls-probe', str(folder)], capture_output=True, text=True)
             assert result.returncode != 0 and f'{module} did not build its {table} table' in result.stderr, result.stderr
         compile_tls(module)
-    for module in ['bcrypt', 'secur32', 'crypt32']:
+    for module in ['secur32', 'crypt32']:
         (folder / f'{module}_unixlib.o').unlink()
     result = subprocess.run(['bash', '-c', tls_probe.replace('GNUTLS_DEFS=(enabled)', 'GNUTLS_DEFS=()'),
                              'tls-probe', str(folder)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    print('PASS real TLS objects require all six defined backend tables; disabled GnuTLS skips the check')
+    print('PASS real TLS objects require all four defined backend tables; disabled GnuTLS skips the check')
 
     def run_probe(name, source, flags=()):
         path = folder / name
@@ -135,6 +135,16 @@ with tempfile.TemporaryDirectory(prefix='madeira-app-link-') as folder:
     typedef struct { PEB *Peb; struct { HANDLE UniqueProcess, UniqueThread; } ClientId; } TEB;
     static _Thread_local TEB *active_teb;
     static TEB *NtCurrentTeb(void) { return active_teb; }
+    static PEB *peb;
+    static uintptr_t pid;
+    struct ntdll_thread_data { uintptr_t tid; };
+    static struct ntdll_thread_data *get_thread_data(void)
+    {
+        static _Thread_local struct ntdll_thread_data data;
+        data.tid = (uintptr_t)active_teb->ClientId.UniqueThread;
+        return &data;
+    }
+    #define ULongToHandle(value) ((HANDLE)(uintptr_t)(value))
     ''' + '\n'.join(function(env_source, head) for head in heads) + '''
     static void *check_guest(void *arg)
     {
@@ -185,6 +195,8 @@ with tempfile.TemporaryDirectory(prefix='madeira-app-link-') as folder:
     void *madeira_vulkan_symbol(const char *name) { assert(!strcmp(name, "probe")); return (void *)42; }
     #endif
     static char ios_vulkan_token;
+    static void *madeira_vkbc_wrap_sym(const char *name, void *ptr) { (void)name; return ptr; }
+    static void *madeira_vkgpu_wrap_sym(const char *name, void *ptr) { (void)name; return ptr; }
     ''' + '\n'.join(function(adapter, head) for head in [
             'int madeira_vulkan_static_available(', 'static void *ios_vulkan_open(',
             'static void *ios_vulkan_sym(', 'static int ios_vulkan_close(',

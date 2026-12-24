@@ -18,16 +18,26 @@ source = root / 'app/Madeira/SteamRuntime.swift'
 text = source.read_text()
 assert 'static let origin = "https://client-update.akamai.steamstatic.com/"' in text
 pins = re.findall(r'Package\(file: "([^"]+)", bytes: ([0-9_]+),\s*sha256: "([0-9a-f]+)"\)', text)
-assert len(pins) == 3 and all(len(s) == 64 and int(b.replace('_', '')) > 0 and '/' not in f for f, b, s in pins), pins
+# (dock-client-choice) January's three packages, then two each for the September and November builds.
+assert len(pins) == 7 and len(set(pins)) == 7 and all(len(s) == 64 and int(b.replace('_', '')) > 0 and '/' not in f for f, b, s in pins), pins
 client = re.search(r'static let clientSHA256 = "([0-9a-f]{64})"', text).group(1)
 layouts = root / 'madeira-dock/src/client_layout.c'
 if layouts.exists():
     assert f'"{client}"' in layouts.read_text(), 'the pinned client DLL is not a build the Dock host supports'
     print('PASS: pinned client DLL is a build the pinned Dock host supports')
+    # (dock-client-choice) every build the app can install has an exact Dock layout with the same id.
+    table = dict(re.findall(r'"([0-9a-f]{64})",\s*(20\d{4}),', layouts.read_text()))
+    chosen = re.findall(r'static let (\w+) = Build\(id: (20\d{4}),.*?clientSHA256: (?:"([0-9a-f]{64})"|clientSHA256)\)', text, re.S)
+    assert [c[0] for c in chosen] == ['january', 'september', 'november'], chosen
+    for name, build_id, sha in chosen:
+        assert table.get(sha or client) == build_id, f'{name}: no Dock layout {build_id} for its client DLL'
+    assert 'static let builds = [january, september, november]' in text
+    assert 'choice ? build(id: UserDefaults.standard.integer(forKey: buildKey)) : january' in text, 'the switch off must mean January'
+    print('PASS: the January, September and November builds each match a Dock layout; January is the default')
 else:
     print('SKIP: madeira-dock not checked out; client pin cross-check not run')
 assert 'url?.host == "client-update.akamai.steamstatic.com"' in text and 'url?.scheme == "https"' in text
-print('PASS: three pinned packages from one HTTPS Valve host; redirects stay on it')
+print('PASS: seven pinned packages from one HTTPS Valve host; redirects stay on it')
 with tempfile.TemporaryDirectory(prefix='madeira-runtime-') as tmp:
     tmp = Path(tmp)
     (tmp/'module.modulemap').write_text('module zlib [system] { header "/usr/include/zlib.h" export * link "z" }')

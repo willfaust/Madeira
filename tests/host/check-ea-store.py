@@ -52,12 +52,16 @@ for path in sources:
 
 library = (app / 'Library.swift').read_text()
 require('var eaOfferID: String?' in library, 'library entries record their EA offer')
-require(library.count('$0.eaOfferID == nil') >= 2,
+# One UI (Nov 10): the store's games are listed on its Stores page (NewLook.swift) and its
+# settings on its Settings page (SettingsPages.swift); Other games is the added() list.
+pages_ui = (app / 'SettingsPages.swift').read_text()
+newlook_ui = (app / 'NewLook.swift').read_text()
+require('&& entry.eaOfferID == nil' in newlook_ui[newlook_ui.index('@MainActor static func added() -> [LibraryEntry] {'):],
         'Other games: no EA game (it is listed in the EA app section)')
-require('case .eaSignIn: EASignInView()' in library and 'eaSignIn' in library[library.index('enum SettingsSheet'):],
+require('case .eaSignIn: EASignInView()' in pages_ui and 'eaSignIn' in library[library.index('enum SettingsSheet'):],
         'Settings: the EA sign-in sheet')
-require('EASettingsSection(open: { settingsSheet = $0 })' in library, 'Settings: the EA app section')
-require('EAGamesSection(search: search' in library, 'Library: the EA app section')
+require('case .ea: EASettingsSection(open: { sheet = $0 })' in pages_ui, 'Settings: the EA app section')
+require('case .ea: EAGamesSection(search: ""' in newlook_ui, 'Stores: the EA app page lists its games')
 require('EAEntrySection(entry: $entry)' in library, 'Game details: the EA app section')
 require('if !EALibrary.shared.signedIn {' in library, 'Play: an EA game needs the sign-in')
 require('entry.eaOfferID != nil && $0.eaOfferID == entry.eaOfferID' in library, 'save: one entry per EA game')
@@ -73,6 +77,15 @@ catalog = (app / 'ConfigCatalog.generated.swift').read_text()
 require('key: "env.MADEIRA_EA"' in catalog, 'Settings › All settings lists env.MADEIRA_EA')
 ea = '\n'.join(path.read_text() for path in sources)
 require(re.search(r'\b(Epic|GOG)[A-Z]\w*', ea) is None, 'EA code stands on its own (no Epic or GOG store types)')
+games = (app / 'EAGames.swift').read_text()
+titles = re.search(r'static let antiCheatTable: \[\(prefix: String, note: String\)\] = \[(.*?)\n    \]', games, re.S)
+listed = re.findall(r'\(\s*"([^"]+)",\s*"[^"]+"\s*\)', titles.group(1)) if titles else []
+require(all(name in listed for name in ('Battlefield 2042', 'Battlefield 6', 'EA SPORTS FC', 'skate.')),
+        'EA games: the anti-cheat list names the games the EA page says cannot run, and skate.')
+require(games.count('EAGamesRules.hasAntiCheat(title: item.title)') >= 2 and 'func titleRow(' in games,
+        'EA games: a game with the anti-cheat of EA gets a warning sign by its title and a note in its sheet')
+require('SteamSignIn.flag("MADEIRA_EA_ANTICHEAT_WARNING", default: true)' in games,
+        'EA games: the warning has an off switch (env.MADEIRA_EA_ANTICHEAT_WARNING = 0)')
 
 # The environment an EA game gets, and that it is the list that is cleared.
 lib = (app / 'EALibrary.swift').read_text()

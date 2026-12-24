@@ -27,6 +27,7 @@ def function(source, signature):
     return body[:body.index('\n}\n') + 3]
 
 sweep = function(virt, 'static unsigned ios_warmer_sweep_cycles( void )')
+lean = function(virt, 'static int ios_lean_diag_virtual( void )')   # diag-quiet-defaults: the sweep asks it
 name = function(srv, 'static void ios_xp_name_native( pthread_t pt, uint64_t tid )')
 warmer = function(virt, 'static void *ios_pool_warmer_thread( void *arg )')
 
@@ -44,7 +45,8 @@ static void wine_log_write( const char *fmt, ... )
 {
     va_list ap; va_start( ap, fmt ); vsnprintf( last, sizeof(last), fmt, ap ); va_end( ap ); lines++;
 }
-''' + sweep + name + r'''
+unsigned long long ios_last_footprint_mb;   /* 0: below the 2400 MB lean threshold */
+''' + lean + sweep + name + r'''
 int main( int argc, char **argv )
 {
     unsigned want = (unsigned)atoi( argv[1] ), c, walks = 0, inventories = 0;

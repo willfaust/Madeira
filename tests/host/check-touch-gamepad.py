@@ -44,6 +44,35 @@ assert(up.ry == 32767 && up.rx == 0)
 let diagonal = TouchPadAction.sample("LS", x: 1, y: 1)
 assert(diagonal.lx == 23170 && diagonal.ly == 23170)
 assert(TouchPadAction.sample("LS", x: .nan, y: 1) == GamepadSample())
+// touch-pad-min-hold: a 10 ms tap stays down 50 ms more, a long press and sticks not at all
+assert(TouchPadAction.minimumHold(nil) == 0.06 && TouchPadAction.minimumHold("0") == 0 && TouchPadAction.minimumHold(" 100 ") == 0.1)
+assert(TouchPadAction.minimumHold("-5") == 0.06 && TouchPadAction.minimumHold("9999") == 0.06 && TouchPadAction.minimumHold("x") == 0.06)
+assert(abs(TouchPadAction.remainingHold("A", held: 0.01, minimum: 0.06) - 0.05) < 1e-9)
+assert(TouchPadAction.remainingHold("A", held: 0.2, minimum: 0.06) == 0 && TouchPadAction.remainingHold("A", held: 0.01, minimum: 0) == 0)
+assert(TouchPadAction.remainingHold("LS", held: 0.01, minimum: 0.06) == 0 && TouchPadAction.remainingHold("RT", held: 0, minimum: 0.06) == 0.06)
+state.configure([a])                                  // a held-back release of tap 1 leaves tap 2 down
+state.update(owner: owner1, control: a, value: TouchPadAction.sample("A"))
+state.update(owner: owner2, control: a, value: TouchPadAction.sample("A"))
+state.update(owner: owner1, control: a, value: nil)
+assert(state.sample.buttons == 0x1000)
+state.configure([a])                                  // layout change let go already; the late release does nothing
+state.update(owner: owner2, control: a, value: nil)
+assert(state.sample == GamepadSample())
+// touch-dpad8: eight sectors, diagonals hold two D-pad bits, dead zone is neutral
+assert(TouchPadAction.supported("D8"))
+assert(TouchPadAction.sample("D8", x: 0, y: 1).buttons == 1)
+assert(TouchPadAction.sample("D8", x: 1, y: 1).buttons == 1 | 8)
+assert(TouchPadAction.sample("D8", x: 1, y: 0).buttons == 8)
+assert(TouchPadAction.sample("D8", x: 1, y: -1).buttons == 2 | 8)
+assert(TouchPadAction.sample("D8", x: 0, y: -1).buttons == 2)
+assert(TouchPadAction.sample("D8", x: -1, y: -1).buttons == 2 | 4)
+assert(TouchPadAction.sample("D8", x: -1, y: 0).buttons == 4)
+assert(TouchPadAction.sample("D8", x: -1, y: 1).buttons == 1 | 4)
+assert(TouchPadAction.sample("D8", x: 0.9, y: 0.3).buttons == 8)        // 71.6 deg: right, not diagonal
+assert(TouchPadAction.sample("D8", x: 0.1, y: 0.1).buttons == 0)        // inside the dead zone
+assert(TouchPadAction.sample("D8", x: .nan, y: 1) == GamepadSample())
+let d8 = TouchPadAction.sample("D8", x: 1, y: 1)
+assert(d8.lx == 0 && d8.ly == 0 && d8.lt == 0)                          // buttons only, no stick
 assert(GamepadSample.axis(-2) == -32768 && GamepadSample.axis(2) == 32767)
 var physical = GamepadSample(buttons: 0x1000, lt: 37, lx: 1000, ly: 2000)
 assert(GamepadSample.merge(physical: physical, touch: GamepadSample()) == physical)

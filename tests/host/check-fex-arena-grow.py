@@ -54,7 +54,7 @@ check(re.search(r'getenv\( "MADEIRA_WOW_ARENA_HOLD_GB" \);\s*/\* GB at the top',
       and 'hold = (w && w[0] >= \'1\' && w[0] <= \'9\' && gb) ? (ULONG_PTR)gb << 30 : 0;' in src,
       'the tail hold is sized by MADEIRA_WOW_ARENA_HOLD_GB (default 3) and only while a guest window is held')
 
-view = src[src.index('static NTSTATUS map_view('):]
+view = src[src.index('static NTSTATUS map_view_ex('):]
 hook = view.index('ios_fex_arena_grow( view_size )')
 fail = view.index('return STATUS_NO_MEMORY;', hook)
 check(fail - hook < 1200 and 'fex_arena_request_is_own( (void *)limit_low, (void *)limit_high )' in view[hook - 200:hook],

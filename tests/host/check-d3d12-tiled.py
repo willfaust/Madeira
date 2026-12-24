@@ -79,10 +79,10 @@ for slot in ("g_device_vtbl.CreateReservedResource             = device_CreateRe
     check("vtable: " + slot.split("=")[0].strip(), slot in SRC)
 mk = cut("static HRESULT mad_create_reserved(struct mad_device *d, const D3D12_RESOURCE_DESC *desc, REFIID riid, void **out, const char *api) {")
 check("reserved resources: refused above the cap with E_OUTOFMEMORY, before anything is allocated",
-      mk.index("if (bytes > g_tiled_cap)") < mk.index("mad_create_resource(d, D3D12_HEAP_TYPE_DEFAULT, desc, riid, out)") and "return E_OUTOFMEMORY;" in mk)
+      mk.index("if (bytes > g_tiled_cap)") < mk.index("mad_create_resource_ex(d, D3D12_HEAP_TYPE_DEFAULT, desc, riid, out, NULL, 0, 1)") and "return E_OUTOFMEMORY;" in mk)
 check("reserved resources: a NULL out is the documented capability test (S_FALSE)", "if (!out) return S_FALSE;" in mk)
 check("reserved resources: backed as a committed resource in a DEFAULT heap",
-      "hr = mad_create_resource(d, D3D12_HEAP_TYPE_DEFAULT, desc, riid, out);" in mk)
+      "hr = mad_create_resource_ex(d, D3D12_HEAP_TYPE_DEFAULT, desc, riid, out, NULL, 0, 1);" in mk)
 check("reserved resources: marked as reserved (GetResourceTiling answers only for them)",
       "((struct mad_resource *)*out)->reserved_bytes = bytes;" in mk)
 gt = cut("static void STDMETHODCALLTYPE device_GetResourceTiling(ID3D12Device10 *This, ID3D12Resource *res, UINT *total,")

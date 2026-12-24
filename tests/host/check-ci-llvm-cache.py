@@ -55,11 +55,17 @@ with tempfile.TemporaryDirectory(prefix='madeira-ci-llvm-') as tmp:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'archive\n')
     fex_helper = root / 'tools/build/build-fex-ios.sh'
+    # ml-erE282: a real build applies build/fex-patches first; a cache hit skips it.
+    apply = fixture / 'build/fex-patches/apply.sh'
+    apply.parent.mkdir(parents=True)
+    apply.write_text('#!/bin/sh\necho fex-patches >> "$TRACE"\n')
     result = subprocess.run(['bash', str(fex_helper)], env=env, capture_output=True)
     assert result.returncode == 0 and not trace.exists()
     (fex / libraries[-1]).unlink()
     assert subprocess.run(['bash', str(fex_helper)], env=env, capture_output=True).returncode != 0
     assert trace.exists(), 'a missing FEX archive must request a real build'
+    assert trace.read_text().splitlines()[:2] == ['fex-patches', 'unexpected-build'], \
+        'a real FEX build must apply build/fex-patches before cmake'
     trace.unlink()
 
     output = fixture / 'app/Madeira/libdxmt_combined.a'
@@ -81,8 +87,16 @@ with tempfile.TemporaryDirectory(prefix='madeira-ci-llvm-') as tmp:
     (gnutls / 'obj').mkdir(parents=True)
     script = gnutls / 'build.sh'
     script.write_text((root / 'build/gnutls-ios/build.sh').read_text())
-    for stage in ['gmp', 'nettle', 'gnutls']:
-        (gnutls / 'obj' / (stage + '.done')).touch()
+    src = gnutls / 'src'
+    src.mkdir()
+    hashes = {}
+    for name in ['nettle-3.10.2.tar.gz', 'gnutls-3.8.13.tar.xz']:
+        (src / name).write_bytes(name.encode())
+        hashes[name] = hashlib.sha256((src / name).read_bytes()).hexdigest()
+    (src / 'SHA256SUMS').write_text(''.join(value + '  ' + name + '\n' for name, value in hashes.items()))
+    (gnutls / 'obj/gmp.done').touch()
+    (gnutls / 'obj/nettle.done').write_text(hashes['nettle-3.10.2.tar.gz'] + '\n')
+    (gnutls / 'obj/gnutls.done').write_text(hashes['gnutls-3.8.13.tar.xz'] + ':' + hashes['nettle-3.10.2.tar.gz'] + '\n')
     prefix = fixture / 'toolchains/gnutls-ios/lib'
     prefix.mkdir(parents=True)
     for lib in ['gmp', 'nettle', 'hogweed', 'gnutls']:

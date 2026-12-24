@@ -29,8 +29,10 @@ helpers = ''.join(function(signature) for signature in (
     'static int ios_pool_best_fit(',
     'static int ios_pool_keep_big(',
     'static int ios_pool_free_put(',
+    'static __thread int ios_pool_under_vmutex;',   # pool-grace-no-sleep-locked: + ios_pool_grace_steps
     'static size_t ios_pool_alloc_range_ex(',
     'static size_t ios_pool_alloc_range_tagged(',
+    'static size_t ios_pool_alloc_range_vm(',   # pool-grace-no-sleep-locked: the image site calls it
     'static size_t ios_pool_low_image_range(',
     'static int ios_pool_ledger_holds(',
     'static int ios_tail_carve_scan(',
@@ -42,10 +44,10 @@ helpers = ''.join(function(signature) for signature in (
 image_copy = source[source.index('size_t image_alloc = (image_size + page_size - 1)'):]
 image_copy = image_copy[:image_copy.index('/* Copy ENTIRE PE image')]
 assert image_copy.count('ios_pool_low_image_range( alloc_size )') == 1
-allocation = ('offset = ios_pool_alloc_range_tagged(alloc_size, jit_pool_size - ios_jit_tail_reserved, image_tag);\n'
+allocation = ('offset = ios_pool_alloc_range_vm(alloc_size, jit_pool_size - ios_jit_tail_reserved, image_tag); /* ml-er5 */\n'
               '                if (offset == (size_t)-1) offset = ios_pool_low_image_range( alloc_size );\n'
               '                if (offset == (size_t)-1 && ios_pool_recycle_code_range( alloc_size ))\n'
-              '                    offset = ios_pool_alloc_range_tagged(alloc_size, jit_pool_size - ios_jit_tail_reserved, image_tag);')
+              '                    offset = ios_pool_alloc_range_vm(alloc_size, jit_pool_size - ios_jit_tail_reserved, image_tag); /* ml-er5 */')
 assert allocation in image_copy, 'the overflow runs only after normal image allocation fails'
 assert source.count('ios_pool_low_image_range( alloc_size )') == 1, 'anonymous RWX must retain its old path'
 assert source.count('ios_pool_recycle_code_range( alloc_size )') == 1, 'only the image failure path may transfer code ranges'
@@ -74,6 +76,7 @@ struct ios_pool_free { size_t off, size; time_t freed_at; int advised; uint64_t 
 struct ios_pool_alloc { size_t off, size; void *peb; uint64_t tag; };
 static struct ios_pool_free ios_pool_freelist[IOS_POOL_FREE_MAX];
 static struct ios_pool_alloc ios_pool_ledger[IOS_POOL_LEDGER_MAX];
+static size_t ios_pool_full_lost;   /* ml-erE020 */
 static int ios_pool_free_count, ios_pool_ledger_count, ios_pool_last_alloc_reused;
 static __thread int ios_pool_last_same_image;
 static size_t jit_pool_offset, ios_jit_hole_off_eff, ios_jit_hole_end_eff;

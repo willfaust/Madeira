@@ -36,7 +36,10 @@ for header in ['    var windowsPath:', '    var startsSteamGameDirectly:',
                '    var launchRelativePath:', '    var launchWindowsPath:',
                '    static func hostURL(ofWindowsPath']:
     swift += block(library, header) + '\n'
+# (epic-program-1) launchRelativePath also asks for the game's own program override.
+swift += block(library, '    static func epicProgramOverride(') + '\n    var config: String? = nil\n'
 swift += '}\nenum BCDLaunch {\n' + block(bcd, '    static func isUnityIL2CPP(') + '\n}\n'
+swift += '\nstruct GameProfile { let windowsPath: String; var text: String { "" } }\n'
 swift += r'''
 let fm = FileManager.default
 let drive = LibraryEntry.hostDrive

@@ -239,7 +239,7 @@ assert unhold.index('mach_vm_deallocate(') < unhold.index('ios_va_release_note()
 drop = body('static void ios_sc_pa_drop_hold(void)')
 assert drop.index('mach_vm_deallocate(') < drop.index('ios_va_release_note();')
 exe = body('static int ios_exe_win_claim( const void *addr, size_t size )')
-assert exe.count('ios_va_release_note();') == 2 and exe.count('vm_deallocate(') == 2
+assert exe.count('ios_va_release_note();') == 3 and exe.count('vm_deallocate(') == 3
 walk = body('static void *ios_ml1027_place( size_t size, int prot )')
 assert walk.index('if (ios_place_proven_full( size, t0 ))') < walk.index('mach_vm_region_recurse(')
 assert 'largest gap "' in walk and 'walk %llu ms)' in walk
