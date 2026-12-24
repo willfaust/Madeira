@@ -1,0 +1,111 @@
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index 7e89598c..04ddc971 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -1077,8 +1077,32 @@ static bool IosMbFaultRipEnabled() {
+   return Enabled;
+ }
+ 
++// madeira [fex-restart-safe] rev=1: EmitJITCode starts over through LongJump when a block does not fit its buffer or a branch
++// does not reach. SetJump was not marked returns_twice, so the compiler reused a stack slot across the restart: in the shipped
++// 0.2.234 xtajit64.dll the slot that holds IR is overwritten with the end of the pending jump thunk list, and a restart after
++// that would compile from a wrong pointer. env.MADEIRA_FEX_RESTART_SAFE = 1 uses the copy built around SetJumpReturnsTwice.
++// Unset or 0: the copy built around plain SetJump, as before.
++static bool FexRestartSafeEnabled() {
++  static const bool Enabled = [] {
++    const char* Env = getenv("MADEIRA_FEX_RESTART_SAFE");
++    const bool On = Env && Env[0] == '1' && Env[1] == '\0';
++    if (On) {
++      LogMan::Msg::IFmt("[fex-restart-safe] rev=1 on: code emission restarts keep their locals (MADEIRA_FEX_RESTART_SAFE)");
++    }
++    return On;
++  }();
++  return Enabled;
++}
++
+ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size, bool SingleInst, const FEXCore::IR::IRListView* IR,
+                                                    FEXCore::Core::DebugData* DebugData, bool CheckTF) {
++  return FexRestartSafeEnabled() ? EmitJITCodeImpl<true>(Entry, Size, SingleInst, IR, DebugData, CheckTF) :
++                                   EmitJITCodeImpl<false>(Entry, Size, SingleInst, IR, DebugData, CheckTF);
++}
++
++template<bool RestartSafe>
++CPUBackend::CompiledCode Arm64JITCore::EmitJITCodeImpl(uint64_t Entry, uint64_t Size, bool SingleInst, const FEXCore::IR::IRListView* IR,
++                                                       FEXCore::Core::DebugData* DebugData, bool CheckTF) {
+   FEXCORE_PROFILE_SCOPED("Arm64::EmitJITCode");
+ 
+   const auto PrevNumAllocations = Relocations.size();
+@@ -1091,7 +1115,13 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+ 
+   // Prepare restart via long jump in case branch encoding fails.
+   // This uses UncheckedLongJump since we don't implement std::longjmp in WoA setups
+-  switch (static_cast<RestartOptions::Control>(FEXCore::UncheckedLongJump::SetJump(ThreadState->RestartJump))) {
++  uint64_t Restart;
++  if constexpr (RestartSafe) {
++    Restart = FEXCore::UncheckedLongJump::SetJumpReturnsTwice(ThreadState->RestartJump);
++  } else {
++    Restart = FEXCore::UncheckedLongJump::SetJump(ThreadState->RestartJump);
++  }
++  switch (static_cast<RestartOptions::Control>(Restart)) {
+   case RestartOptions::Control::Incoming:
+     // Nothing
+     break;
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index e3aa3f6f..95ede710 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -53,6 +53,10 @@ public:
+   [[nodiscard]]
+   CPUBackend::CompiledCode EmitJITCode(uint64_t Entry, uint64_t Size, bool SingleInst, const FEXCore::IR::IRListView* IR,
+                                        FEXCore::Core::DebugData* DebugData, bool CheckTF) override;
++  // madeira [fex-restart-safe]: the body, built with and without returns_twice on SetJump (JIT.cpp).
++  template<bool RestartSafe>
++  CPUBackend::CompiledCode EmitJITCodeImpl(uint64_t Entry, uint64_t Size, bool SingleInst, const FEXCore::IR::IRListView* IR,
++                                           FEXCore::Core::DebugData* DebugData, bool CheckTF);
+ 
+   [[nodiscard]]
+   CPUBackend::CompiledCode LoadCachedCode(std::span<const uint8_t> HostBytes) override;
+diff --git a/FEXCore/Source/Utils/LongJump.cpp b/FEXCore/Source/Utils/LongJump.cpp
+index 4f3f3bdd..6d73a060 100644
+--- a/FEXCore/Source/Utils/LongJump.cpp
++++ b/FEXCore/Source/Utils/LongJump.cpp
+@@ -37,6 +37,12 @@ FEX_DEFAULT_VISIBILITY FEX_NAKED uint64_t SetJump(JumpBuf& Buffer) {
+                    : "memory");
+ }
+ 
++// madeira [fex-restart-safe]: a plain branch, so the link register and the stack SetJump saves are the caller's.
++[[nodiscard]]
++FEX_DEFAULT_VISIBILITY FEX_NAKED uint64_t SetJumpReturnsTwice(JumpBuf& Buffer) {
++  __asm volatile("b %0" ::"S"(&SetJump));
++}
++
+ [[noreturn]]
+ FEX_DEFAULT_VISIBILITY FEX_NAKED void LongJump(const JumpBuf& Buffer, uint64_t Value) {
+   __asm volatile(R"(
+@@ -112,6 +118,12 @@ FEX_DEFAULT_VISIBILITY FEX_NAKED uint64_t SetJump(JumpBuf& Buffer) {
+                    : "memory");
+ }
+ 
++// madeira [fex-restart-safe]: a plain branch, so the return address and the stack SetJump saves are the caller's.
++[[nodiscard]]
++FEX_DEFAULT_VISIBILITY FEX_NAKED uint64_t SetJumpReturnsTwice(JumpBuf& Buffer) {
++  __asm volatile("jmp %P0" ::"i"(&SetJump));
++}
++
+ [[noreturn]]
+ FEX_DEFAULT_VISIBILITY FEX_NAKED void LongJump(const JumpBuf& Buffer, uint64_t Value) {
+   __asm volatile(R"(
+diff --git a/FEXCore/include/FEXCore/Utils/LongJump.h b/FEXCore/include/FEXCore/Utils/LongJump.h
+index df8e4b7b..4e6df8ec 100644
+--- a/FEXCore/include/FEXCore/Utils/LongJump.h
++++ b/FEXCore/include/FEXCore/Utils/LongJump.h
+@@ -34,6 +34,9 @@ struct JumpBuf {
+ #endif
+ 
+ [[nodiscard]] FEX_DEFAULT_VISIBILITY uint64_t SetJump(JumpBuf& Buffer);
++// madeira [fex-restart-safe]: SetJump itself, declared returns_twice (after MetalSharp FEX patch 0144 by Avery Felts, MIT), so the
++// compiler keeps every value that is still needed after a restart in a stack slot of its own.
++[[nodiscard]] __attribute__((returns_twice)) FEX_DEFAULT_VISIBILITY uint64_t SetJumpReturnsTwice(JumpBuf& Buffer);
+ [[noreturn]] FEX_DEFAULT_VISIBILITY void LongJump(const JumpBuf& Buffer, uint64_t Value);
+ FEX_DEFAULT_VISIBILITY void ManuallyLoadJumpBuf(const JumpBuf& Buffer, uint64_t Value, uint64_t* GPRs, __uint128_t* FPRs, uint64_t* PC);
+ } // namespace FEXCore::UncheckedLongJump

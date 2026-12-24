@@ -1,0 +1,48 @@
+diff --git a/src/d3d11/d3d11_pipeline_cache.cpp b/src/d3d11/d3d11_pipeline_cache.cpp
+index 014ccfa..9449404 100644
+--- a/src/d3d11/d3d11_pipeline_cache.cpp
++++ b/src/d3d11/d3d11_pipeline_cache.cpp
+@@ -334,6 +334,18 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+   std::unordered_map<ManagedShader, std::unique_ptr<MTLCompiledComputePipeline>> pipelines_cs_;
+   dxmt::mutex mutex_cs_;
+ 
++  /* madeira [dxmt-compile-join], after protium's dxmt 0009 (github.com/0xLeathery/protium, LGPL-2.1-or-later):
++   * scheduler_ is declared before the maps above, so it was destroyed after them, and a device released
++   * while pipelines were compiling freed them under a running worker. This member is last, so it goes first
++   * and joins the workers while every map is still there. env.MADEIRA_D3D11_COMPILE_JOIN = 0: as before. */
++  struct StopWorkersFirst {
++    task_scheduler<ThreadpoolWork *> &scheduler;
++    ~StopWorkersFirst() {
++      if (env::getEnvVar("MADEIRA_D3D11_COMPILE_JOIN") == "1")
++        scheduler.stop();
++    }
++  } stop_workers_first_{scheduler_};
++
+   CachedSM50Shader *CreateShader(const void *pBytecode,
+                                  uint32_t BytecodeLength) {
+     auto sha1 = Sha1HashState::compute(pBytecode, BytecodeLength);
+diff --git a/src/dxmt/dxmt_tasks.hpp b/src/dxmt/dxmt_tasks.hpp
+index 6762d47..4ceaf23 100644
+--- a/src/dxmt/dxmt_tasks.hpp
++++ b/src/dxmt/dxmt_tasks.hpp
+@@ -21,6 +21,9 @@ public:
+   task_scheduler();
+   ~task_scheduler();
+ 
++  /* joins the workers, which first finish what they are running; later calls do nothing */
++  void stop();
++
+   uint64_t
+   get_running_threads() {
+     return running.load(std::memory_order_relaxed);
+@@ -56,6 +59,10 @@ template <typename Task> task_scheduler<Task>::task_scheduler() {
+ }
+ 
+ template <typename Task> task_scheduler<Task>::~task_scheduler() {
++  stop();
++}
++
++template <typename Task> void task_scheduler<Task>::stop() {
+   destroyed.store(true);
+   worker_cond_.notify_all();
+ 

@@ -31,6 +31,7 @@
 #define HIDPAD_KIND_NONE      0
 #define HIDPAD_KIND_DUALSENSE 1
 #define HIDPAD_KIND_GENERIC   2
+#define HIDPAD_KIND_XINPUT    3   /* pad-xinput-hid: the HID half of an Xbox 360 pad that stays on XInput */
 
 /* GUID_DEVINTERFACE_HID, lower case as setupapi writes it. */
 #define HIDPAD_HID_INTERFACE_GUID "{4d1e55b2-f16f-11cf-88cb-001111000030}"
@@ -86,6 +87,20 @@ static const struct hidpad_identity hidpad_identities[] =
           "HID_DEVICE" },
         "{4d616465-6972-6148-4944-47454e000001}",
         "Madeira", "Madeira Gamepad", "",
+    },
+    {
+        /* pad-xinput-hid: what Windows shows for an XInput pad besides XInput
+         * itself: a HID device whose path holds "IG_". Unity's older input
+         * lists the raw input HID devices first and asks XInput only for one
+         * whose path holds that mark, so with no such device it finds no pad.
+         * Player 1 stays on XInput; the reports are the generic ones. */
+        HIDPAD_KIND_XINPUT, "xinput-hid", 0x045e, 0x028e, 0x0114,
+        "HID\\VID_045E&PID_028E&IG_00", "9&4d616465&0&0000",
+        { "HID\\VID_045E&PID_028E&REV_0114&IG_00", "HID\\VID_045E&PID_028E&IG_00",
+          "HID\\VID_045E&UP:0001_U:0005", "HID_DEVICE_SYSTEM_GAME", "HID_DEVICE_UP:0001_U:0005",
+          "HID_DEVICE" },
+        "{4d616465-6972-6148-4944-584249000001}",
+        "Microsoft", "Controller (XBOX 360 For Windows)", "",
     },
 };
 

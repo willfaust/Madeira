@@ -1,0 +1,178 @@
+diff --git a/src/nvapi/nvapi.cpp b/src/nvapi/nvapi.cpp
+index bbe99c8..11de8e9 100644
+--- a/src/nvapi/nvapi.cpp
++++ b/src/nvapi/nvapi.cpp
+@@ -3,9 +3,13 @@
+ #include "com/com_pointer.hpp"
+ #include "log/log.hpp"
+ #include "nvapi_lite_common.h"
++#include "util_env.hpp"
+ #include "util_string.hpp"
+ #include "winemetal.h"
+ #include "wsi_monitor.hpp"
++#include <atomic>
++#include <cstdlib>
++#include <cstring>
+ #include <string>
+ #define __NVAPI_EMPTY_SAL
+ #include "nvapi.h"
+@@ -28,6 +32,50 @@ CopyShortString(NvAPI_ShortString dst, const std::string &src) {
+   dst[size] = '\0';
+ }
+ 
++/*
++ * nvapi-null-gpu. From BCD 0.1.1024 (dxmt 1cafdfa, a599cfb, 114bdc5), copyright 2026 thebcd69 (BCD), GPL-3.0-only,
++ * additional terms in LICENSE-BCD.md; modified for Madeira 2026-12-23 (behind a switch).
++ * The Last of Us Part I asks for its GPU's performance data with a null physical GPU handle and
++ * stops when that is refused. MADEIRA_NVAPI_NULL_GPU=1: a null handle names the first GPU. A call
++ * with a handle is answered as before.
++ */
++static bool
++NullGpuOn() {
++  static const bool on = env::getEnvVar("MADEIRA_NVAPI_NULL_GPU") == "1";
++  return on;
++}
++
++static NvPhysicalGpuHandle
++NullHandleGpu(NvPhysicalGpuHandle handle, const char *call) {
++  if (handle || !NullGpuOn())
++    return handle;
++  auto devices = WMT::CopyAllDevices();
++  if (devices.count() == 0)
++    return handle;
++  static std::atomic<unsigned> logged{0};
++  if (logged.fetch_add(1, std::memory_order_relaxed) < 16)
++    Logger::info(str::format("[nvapi-null-gpu] ", call, " with a null handle: answered for the first GPU"));
++  return (NvPhysicalGpuHandle)devices.object(0).registryID();
++}
++
++/* MADEIRA_NVAPI_DEVICE_ID (hexadecimal, e.g. 2544): the PCI device id GetPCIIdentifiers reports; 0 when unset */
++static NvU32
++PciDeviceId() {
++  static const NvU32 id = []() -> NvU32 {
++    std::string text = env::getEnvVar("MADEIRA_NVAPI_DEVICE_ID");
++    if (text.empty())
++      return 0;
++    char *end = nullptr;
++    unsigned long value = strtoul(text.c_str(), &end, 16);
++    if (*end || !value || value > 0xffff) {
++      Logger::info(str::format("[nvapi-null-gpu] MADEIRA_NVAPI_DEVICE_ID=", text, " is not a 16-bit hexadecimal id: ignored"));
++      return 0;
++    }
++    return (NvU32)value;
++  }();
++  return id;
++}
++
+ /*
+  * Driver 581.57 (branch r580_00), the same driver the display adapter's registry
+  * entry names; titles that check for a minimum driver accept it
+@@ -582,6 +630,7 @@ NvAPI_GPU_GetAllClockFrequencies(__in NvPhysicalGpuHandle hPhysicalGPU,
+ 
+ NVAPI_INTERFACE
+ NvAPI_GPU_GetArchInfo(NvPhysicalGpuHandle hPhysicalGpu, NV_GPU_ARCH_INFO *pGpuArchInfo) {
++  hPhysicalGpu = NullHandleGpu(hPhysicalGpu, "GPU_GetArchInfo");
+   if (!hPhysicalGpu || !pGpuArchInfo)
+     return NVAPI_INVALID_ARGUMENT;
+ 
+@@ -608,6 +657,7 @@ NvAPI_GPU_GetArchInfo(NvPhysicalGpuHandle hPhysicalGpu, NV_GPU_ARCH_INFO *pGpuAr
+ 
+ NVAPI_INTERFACE
+ NvAPI_GPU_GetGpuCoreCount(NvPhysicalGpuHandle hPhysicalGpu, NvU32 *pCount) {
++  hPhysicalGpu = NullHandleGpu(hPhysicalGpu, "GPU_GetGpuCoreCount");
+   if (!hPhysicalGpu || !pCount)
+     return NVAPI_INVALID_ARGUMENT;
+ 
+@@ -618,6 +668,7 @@ NvAPI_GPU_GetGpuCoreCount(NvPhysicalGpuHandle hPhysicalGpu, NvU32 *pCount) {
+ 
+ NVAPI_INTERFACE
+ NvAPI_GPU_GetBusId(NvPhysicalGpuHandle hPhysicalGpu, NvU32 *pBusId) {
++  hPhysicalGpu = NullHandleGpu(hPhysicalGpu, "GPU_GetBusId");
+   if (!hPhysicalGpu || !pBusId)
+     return NVAPI_INVALID_ARGUMENT;
+ 
+@@ -626,6 +677,7 @@ NvAPI_GPU_GetBusId(NvPhysicalGpuHandle hPhysicalGpu, NvU32 *pBusId) {
+ 
+ NVAPI_INTERFACE
+ NvAPI_GPU_GetBusType(NvPhysicalGpuHandle hPhysicalGpu, NV_GPU_BUS_TYPE *pBusType) {
++  hPhysicalGpu = NullHandleGpu(hPhysicalGpu, "GPU_GetBusType");
+   if (!hPhysicalGpu || !pBusType)
+     return NVAPI_INVALID_ARGUMENT;
+ 
+@@ -634,6 +686,7 @@ NvAPI_GPU_GetBusType(NvPhysicalGpuHandle hPhysicalGpu, NV_GPU_BUS_TYPE *pBusType
+ 
+ NVAPI_INTERFACE
+ NvAPI_GPU_GetMemoryInfo(NvPhysicalGpuHandle hPhysicalGpu, NV_DISPLAY_DRIVER_MEMORY_INFO *pMemoryInfo) {
++  hPhysicalGpu = NullHandleGpu(hPhysicalGpu, "GPU_GetMemoryInfo");
+   if (!hPhysicalGpu || !pMemoryInfo)
+     return NVAPI_INVALID_ARGUMENT;
+ 
+@@ -642,6 +695,7 @@ NvAPI_GPU_GetMemoryInfo(NvPhysicalGpuHandle hPhysicalGpu, NV_DISPLAY_DRIVER_MEMO
+ 
+ NVAPI_INTERFACE
+ NvAPI_GPU_GetMemoryInfoEx(NvPhysicalGpuHandle hPhysicalGpu, NV_GPU_MEMORY_INFO_EX *pMemoryInfo) {
++  hPhysicalGpu = NullHandleGpu(hPhysicalGpu, "GPU_GetMemoryInfoEx");
+   if (!hPhysicalGpu || !pMemoryInfo)
+     return NVAPI_INVALID_ARGUMENT;
+ 
+@@ -752,10 +806,37 @@ NvAPI_D3D_SetVerticalSyncMode(IUnknown *pDev, NVAPI_VSYNC_MODE vsyncMode) {
+ 
+ NVAPI_INTERFACE
+ NvAPI_GPU_GetPstates20(NvPhysicalGpuHandle hPhysicalGpu, NV_GPU_PERF_PSTATES20_INFO *pPstatesInfo) {
++  bool nullHandle = !hPhysicalGpu;
++  hPhysicalGpu = NullHandleGpu(hPhysicalGpu, "GPU_GetPstates20");
+   if (!hPhysicalGpu || !pPstatesInfo)
+     return NVAPI_INVALID_ARGUMENT;
+ 
+-  return NVAPI_NO_IMPLEMENTATION;
++  /* a call with a handle is answered as before */
++  if (!nullHandle)
++    return NVAPI_NO_IMPLEMENTATION;
++
++  /* nvapi-null-gpu: one P0 state with the clocks GetAllClockFrequencies reports */
++  NvU32 version = pPstatesInfo->version;
++  size_t size;
++  if (version == NV_GPU_PERF_PSTATES20_INFO_VER1)
++    size = sizeof(NV_GPU_PERF_PSTATES20_INFO_V1);
++  else if (version == NV_GPU_PERF_PSTATES20_INFO_VER2 || version == NV_GPU_PERF_PSTATES20_INFO_VER3)
++    size = sizeof(NV_GPU_PERF_PSTATES20_INFO_V2);
++  else
++    return NVAPI_INCOMPATIBLE_STRUCT_VERSION;
++  memset(pPstatesInfo, 0, size);
++  pPstatesInfo->version = version;
++  pPstatesInfo->numPstates = 1;
++  pPstatesInfo->numClocks = 2;
++  auto &p0 = pPstatesInfo->pstates[0];
++  p0.pstateId = NVAPI_GPU_PERF_PSTATE_P0;
++  p0.clocks[0].domainId = NVAPI_GPU_PUBLIC_CLOCK_GRAPHICS;
++  p0.clocks[0].typeId = NVAPI_GPU_PERF_PSTATE20_CLOCK_TYPE_SINGLE;
++  p0.clocks[0].data.single.freq_kHz = 2520000;
++  p0.clocks[1].domainId = NVAPI_GPU_PUBLIC_CLOCK_MEMORY;
++  p0.clocks[1].typeId = NVAPI_GPU_PERF_PSTATE20_CLOCK_TYPE_SINGLE;
++  p0.clocks[1].data.single.freq_kHz = 10501000;
++  return NVAPI_OK;
+ }
+ 
+ NVAPI_INTERFACE
+@@ -949,11 +1030,12 @@ NvAPI_GPU_GetPCIIdentifiers(
+ ) {
+   if (!pDeviceId || !pSubSystemId || !pRevisionId || !pExtDeviceId)
+     return NVAPI_INVALID_ARGUMENT;
++  hPhysicalGpu = NullHandleGpu(hPhysicalGpu, "GPU_GetPCIIdentifiers");
+   if (!FindDevice(uint64_t(hPhysicalGpu)))
+     return NVAPI_EXPECTED_PHYSICAL_GPU_HANDLE;
+ 
+   // vendor 0x10DE in the low word, device id 0
+-  *pDeviceId = 0x10DE;
++  *pDeviceId = 0x10DE | (PciDeviceId() << 16);
+   *pSubSystemId = 0;
+   *pRevisionId = 0;
+   *pExtDeviceId = 0;
+@@ -995,6 +1077,7 @@ NvAPI_GPU_GetThermalSettings(
+  */
+ NVAPI_INTERFACE
+ NvAPI_GPU_GetPhysicalFrameBufferSize(NvPhysicalGpuHandle hPhysicalGpu, NvU32 *pSize) {
++  hPhysicalGpu = NullHandleGpu(hPhysicalGpu, "GPU_GetPhysicalFrameBufferSize");
+   if (!hPhysicalGpu || !pSize)
+     return NVAPI_INVALID_ARGUMENT;
+ 

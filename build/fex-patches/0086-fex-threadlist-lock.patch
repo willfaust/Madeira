@@ -1,0 +1,73 @@
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index c4c7cdc..f60c3f7 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1985,6 +1985,29 @@ static bool IosFreeBefore = false;
+ static bool IosEcTeardownCtx = false;
+ // fex-threadterm-clear-area (ported from BCD 0.1.1023 tools/patch-fex-ios-threadterm-clear-area.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in). env.MADEIRA_FEX_THREADTERM_CLEAR_AREA = 1 turns it on; unset or 0: off.
+ static bool IosThreadTermClearArea = false;
++// madeira [fex-threadlist-lock]: the memory notifications walk Threads with only CodeInvalidationMutex held (taking
++// ThreadCreationMutex there deadlocked, see NotifyMemoryAlloc), while a thread that ended removed itself, and freed its
++// state, under ThreadCreationMutex alone: the walk could use a freed entry. The list now changes under both.
++// env.MADEIRA_FEX_THREADLIST_LOCK = 1 turns it on; unset or 0: off (a thread's start and end then wait for a running compile
++// or invalidation).
++static bool IosThreadListLock = false;
++class IosThreadListScope {
++public:
++  IosThreadListScope() {
++    auto& Mutex = CTX->GetCodeInvalidationMutex();
++    Held = IosThreadListLock && !Mutex.IosHeldExclusiveByThisThread() && !FEXCore::Utils::WritePriorityMutex::IosEmissionLocksHeldBySelf();
++    if (Held) {
++      Mutex.lock();
++    }
++  }
++  ~IosThreadListScope() {
++    if (Held) {
++      CTX->GetCodeInvalidationMutex().unlock();
++    }
++  }
++private:
++  bool Held;
++};
+ // fex-flush-selfshared (ported from BCD 0.1.1023 tools/patch-fex-ios-flush-selfshared.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21: opt-in). env.MADEIRA_FEX_FLUSH_SELFSHARED = 1 turns it on; unset or 0: off.
+ static bool IosFlushSelfShared = false;
+ NTSTATUS ProcessInit() {
+@@ -2027,6 +2050,10 @@ NTSTATUS ProcessInit() {
+       const char* E = getenv("MADEIRA_FEX_THREADTERM_CLEAR_AREA"); // madeira [fex-threadterm-clear-area]
+       IosThreadTermClearArea = E && E[0] == '1';
+     }
++    {
++      const char* E = getenv("MADEIRA_FEX_THREADLIST_LOCK"); // madeira [fex-threadlist-lock]
++      IosThreadListLock = E && E[0] == '1';
++    }
+     {
+       const char* E = getenv("MADEIRA_FEX_FLUSH_SELFSHARED"); // madeira [fex-flush-selfshared]
+       IosFlushSelfShared = E && E[0] == '1';
+@@ -4379,7 +4406,14 @@ NTSTATUS ThreadInit() {
+ 
+   {
+     auto ThreadTID = GetCurrentThreadId();
+-    Threads.emplace(ThreadTID, Thread);
++    {
++      std::unique_lock CreationLock {ThreadCreationMutex, std::defer_lock}; // madeira [fex-threadlist-lock]: same order as ThreadTerm
++      if (IosThreadListLock) {
++        CreationLock.lock();
++      }
++      IosThreadListScope ListLock;
++      Threads.emplace(ThreadTID, Thread);
++    }
+     if (StatAllocHandler) {
+       Thread->ThreadStats = StatAllocHandler->AllocateSlot(ThreadTID);
+     }
+@@ -4552,7 +4586,10 @@ NTSTATUS ThreadTerm(HANDLE Thread, LONG ExitCode) {
+       return STATUS_SUCCESS;
+     }
+ 
+-    Threads.erase(it);
++    {
++      IosThreadListScope ListLock; // madeira [fex-threadlist-lock]: no invalidation finds this state after this
++      Threads.erase(it);
++    }
+     if (StatAllocHandler) {
+       StatAllocHandler->DeallocateSlot(CPUArea.ThreadState()->ThreadStats);
+     }

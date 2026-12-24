@@ -31,6 +31,162 @@ use xodus::tokens::TokenManager;
 use xodus::tokens::backend::MemoryBackend;
 use xodus::tokens::store::{TokenBackend, TokenStoreError};
 
+/// Xbox sign-in token (XSTS) for one relying party, without Xodus's panics.
+/// xodus::api::xbox::run does the same three steps but panics (expect / panic!("TODO")) when Xbox
+/// or Microsoft says no, and a panic inside our extern "C" functions aborts the app: that was the
+/// 0.2.234 "crashes after Xbox sign-in / refresh" (crash reports: panic_nounwind under
+/// xodus::api::xbox::run <- madeira_xodus_fetch_library). Here every refusal comes back as an Err
+/// whose text is a plain message for the player plus the code ([xbox-auth] ...), never a token or
+/// account detail. Steps 2 and 3 use xodus's own request structs and endpoints, so the requests
+/// are the same as before. (camhawk, Dec 23)
+const XERR_NO_PROFILE: u64 = 2148916233;
+const XERR_COUNTRY: u64 = 2148916235;
+const XERR_ADULT_VERIFY: u64 = 2148916236;
+const XERR_AGE_VERIFY: u64 = 2148916237;
+const XERR_CHILD: u64 = 2148916238;
+
+fn xerr_player_text(xerr: u64) -> &'static str {
+    // Meanings: Microsoft Q&A "What kind of XErr is displayed during XSTS authentication?"
+    // (learn.microsoft.com/answers/questions/583869).
+    match xerr {
+        XERR_NO_PROFILE => "This Microsoft account has no Xbox profile yet. Sign in once at xbox.com to make one, then refresh.",
+        XERR_COUNTRY => "Xbox isn't available for this account's country or region.",
+        XERR_ADULT_VERIFY | XERR_AGE_VERIFY => "Xbox needs an age check on this account. Sign in at xbox.com and finish it, then refresh.",
+        XERR_CHILD => "This is a child account. An adult has to add it to a Microsoft family group first.",
+        _ => "Xbox refused the sign-in.",
+    }
+}
+
+async fn xsts_safe(
+    client: &reqwest::Client,
+    dev: LegacyToken,
+    usr: LegacyToken,
+    relying_party: &str,
+) -> Result<(String, Option<serde_json::Value>), String> {
+    let client = client.clone();
+    let rp = relying_party.to_string();
+    // Own task: exchange_user_token still has unwraps inside Xodus; a panic there becomes an Err.
+    let joined = tokio::spawn(async move { xsts_steps(&client, dev, usr, &rp).await }).await;
+    match joined {
+        Ok(r) => r,
+        Err(e) => Err(format!(
+            "Xbox sign-in failed. Sign out of Xbox in Madeira and sign in again. [xbox-auth] rp={relying_party} stage=panic {}",
+            if e.is_panic() { "panic" } else { "cancelled" }
+        )),
+    }
+}
+
+async fn xsts_steps(
+    client: &reqwest::Client,
+    dev: LegacyToken,
+    usr: LegacyToken,
+    rp: &str,
+) -> Result<(String, Option<serde_json::Value>), String> {
+    let again = "Your Xbox sign-in ran out or was cancelled. Sign out of Xbox in Madeira and sign in again.";
+    // 1. Microsoft account -> Xbox user ticket (same call as xodus::api::xbox::run).
+    let outcome = xodus::api::live::exchange_user_token(
+        client,
+        usr,
+        "USERNAME".to_string(),
+        dev,
+        None,
+        Some("Silent".to_string()),
+        "000000004424da1f",
+        &[(
+            "scope=service::user.auth.xboxlive.com::mbi_ssl&api-version=2.0&clientid=000000004424da1f&ssoappgroup=none".to_owned(),
+            Some(soap::PolicyReference::token_broker()),
+        )],
+    )
+    .await
+    .map_err(|_| format!("Couldn't reach Microsoft sign-in. Check the connection and refresh. [xbox-auth] rp={rp} stage=msa net"))?;
+    let ticket: Token = match outcome {
+        ExchangeUserTokenOutcome::Fault(pp) => {
+            let code = pp.and_then(|p| p.req_status).unwrap_or_else(|| "none".into());
+            let code: String = code.chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect();
+            return Err(format!("{again} [xbox-auth] rp={rp} stage=msa fault={code}"));
+        }
+        ExchangeUserTokenOutcome::Issued(soap::BodyContent::RequestSecurityTokenResponseCollection(mut c)) => {
+            if c.security_tokens.is_empty() {
+                return Err(format!("{again} [xbox-auth] rp={rp} stage=msa empty"));
+            }
+            c.security_tokens.remove(0).into()
+        }
+        ExchangeUserTokenOutcome::Issued(soap::BodyContent::RequestSecurityTokenResponse(t)) => (*t).into(),
+        _ => return Err(format!("{again} [xbox-auth] rp={rp} stage=msa other")),
+    };
+    let ticket = match ticket {
+        Token::Compact(t) => t,
+        Token::DelegatedCompact(t) => format!("d={t}"),
+        Token::Legacy(_) => return Err(format!("{again} [xbox-auth] rp={rp} stage=msa legacy")),
+    };
+
+    // 2. Xbox user token.
+    let body = xodus::models::xbox::UserAuthRequest {
+        relying_party: "http://auth.xboxlive.com".to_string(),
+        token_type: "JWT".to_string(),
+        properties: xodus::models::xbox::UserAuthProperties {
+            auth_method: "RPS".to_string(),
+            site_name: "user.auth.xboxlive.com".to_string(),
+            rps_ticket: ticket,
+        },
+    };
+    let user = xbox_auth_post(client, "https://user.auth.xboxlive.com/user/authenticate", &body, rp, "user").await?;
+
+    // 3. XSTS for the relying party.
+    let body = xodus::models::xbox::XstsRequest {
+        relying_party: Some(rp.to_string()),
+        token_type: Some("JWT".to_string()),
+        properties: xodus::models::xbox::XstsPropertyBag {
+            user_tokens: Some(vec![user.token]),
+            sandbox_id: Some("RETAIL".to_string()),
+            delegation_token: None,
+            service_token: None,
+        },
+    };
+    let xsts = xbox_auth_post(client, "https://xsts.auth.xboxlive.com/xsts/authorize", &body, rp, "xsts").await?;
+    let claims = serde_json::to_value(&xsts).ok();
+    let Some(uhs) = xsts.user_hash() else {
+        return Err(format!("Xbox refused the sign-in. [xbox-auth] rp={rp} stage=xsts no-xui"));
+    };
+    Ok((format!("XBL3.0 x={uhs};{}", xsts.token), claims))
+}
+
+async fn xbox_auth_post<B: Serialize>(
+    client: &reqwest::Client,
+    url: &str,
+    body: &B,
+    rp: &str,
+    stage: &str,
+) -> Result<xodus::models::xbox::XstsResponse, String> {
+    let resp = client
+        .post(url)
+        .header("Content-Type", "application/json")
+        .header("x-xbl-contract-version", "1")
+        .json(body)
+        .send()
+        .await
+        .map_err(|_| format!("Couldn't reach Xbox. Check the connection and refresh. [xbox-auth] rp={rp} stage={stage} net"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        // Xbox puts the reason in the JSON body as XErr (no account data in it).
+        let xerr = resp
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("XErr").and_then(|x| x.as_u64()));
+        let code = xerr.map(|x| x.to_string()).unwrap_or_else(|| "none".into());
+        let text = match (xerr, status.as_u16()) {
+            (Some(x), _) => xerr_player_text(x),
+            (None, 401) | (None, 403) => "Xbox refused the sign-in. Sign out of Xbox in Madeira and sign in again.",
+            _ => "Xbox sign-in isn't answering right now. Try again in a bit.",
+        };
+        return Err(format!("{text} [xbox-auth] rp={rp} stage={stage} http={} xerr={code}", status.as_u16()));
+    }
+    resp.json::<xodus::models::xbox::XstsResponse>()
+        .await
+        .map_err(|_| format!("Xbox sign-in sent an answer Madeira can't read. [xbox-auth] rp={rp} stage={stage} parse"))
+}
+
 const CLIENT_ID: &str = "000000004424da1f";
 const USER_AUTH_SCOPE: &str = "scope=service::user.auth.xboxlive.com::MBI_SSL&api-version=2.0";
 const LICENSING_HOSTING_APP: &str = "{d6d5a677-0872-4ab0-9442-bb792fce85c5}";
@@ -471,9 +627,9 @@ pub extern "C" fn madeira_xodus_exchange_da_token(
                 (st.tokens.get_device_sts_token(), st.tokens.get_user_sts_token())
             {
                 let xsts_live = st.rt.block_on(async {
-                    xodus::api::xbox::run(&st.client, dev_tok, usr_tok, "http://xboxlive.com").await
+                    xsts_safe(&st.client, dev_tok, usr_tok, "http://xboxlive.com").await
                 });
-                if let Ok(val) = serde_json::to_value(&xsts_live) {
+                if let Ok((_, Some(val))) = xsts_live {
                     if let Some(xui) = val.get("DisplayClaims").and_then(|d| d.get("xui")).and_then(|x| x.as_array()).and_then(|a| a.first()) {
                         if let Some(gtg) = xui.get("gtg").and_then(|v| v.as_str()) {
                             let _ = st.backend.set("xbox-gamertag", gtg.as_bytes());
@@ -498,6 +654,9 @@ pub extern "C" fn madeira_xodus_exchange_da_token(
 struct LibraryResponseJson {
     subscription: Option<String>,
     items: Vec<LibraryItemJson>,
+    /// Optional token refusals ([xbox-auth] codes) for the app log; the list still loads.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notices: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -562,15 +721,15 @@ pub extern "C" fn madeira_xodus_fetch_library(
     };
 
     let result: Result<LibraryResponseJson, String> = st.rt.block_on(async {
-        let xsts_live = xodus::api::xbox::run(
+        let (live_auth_header, live_claims) = xsts_safe(
             &st.client,
             dev_token.clone(),
             user_token.clone(),
             "http://xboxlive.com",
         )
-        .await;
+        .await?;
         let mut xuid = String::new();
-        if let Ok(val) = serde_json::to_value(&xsts_live) {
+        if let Some(val) = live_claims {
             if let Some(xui) = val.get("DisplayClaims").and_then(|d| d.get("xui")).and_then(|x| x.as_array()).and_then(|a| a.first()) {
                 if let Some(gtg) = xui.get("gtg").and_then(|v| v.as_str()) {
                     let _ = st.backend.set("xbox-gamertag", gtg.as_bytes());
@@ -581,16 +740,36 @@ pub extern "C" fn madeira_xodus_fetch_library(
                 }
             }
         }
-        let live_auth_header = xodus::api::xbox::get_xsts_auth_header(xsts_live);
 
-        let xsts_mp = xodus::api::xbox::run(
+        // Optional: without it the library falls back to the inventory list only.
+        let mut notices: Vec<String> = Vec::new();
+        let mp_auth_header = xsts_safe(
             &st.client,
             dev_token.clone(),
             user_token.clone(),
             "http://mp.microsoft.com",
         )
-        .await;
-        let mp_auth_header = xodus::api::xbox::get_xsts_auth_header(xsts_mp);
+        .await
+        .map(|(h, _)| h)
+        .map_err(|e| notices.push(e));
+        // Nightly 1 used licensing.xboxlive.com for the same collections calls; try it if mp is refused.
+        let mp_auth_header = match mp_auth_header {
+            Ok(h) if !h.is_empty() => h,
+            _ => match xsts_safe(
+                &st.client,
+                dev_token.clone(),
+                user_token.clone(),
+                "http://licensing.xboxlive.com",
+            )
+            .await
+            {
+                Ok((h, _)) => h,
+                Err(e) => {
+                    notices.push(e);
+                    String::new()
+                }
+            },
+        };
 
         let mut owned_ids = HashSet::<String>::new();
         let mut gp_ids = HashSet::<String>::new();
@@ -973,6 +1152,7 @@ pub extern "C" fn madeira_xodus_fetch_library(
         Ok(LibraryResponseJson {
             subscription: subscription_name,
             items: out,
+            notices,
         })
     });
 
@@ -1041,11 +1221,11 @@ async fn fetch_package_details(
         _ => return Err("Not signed in to Xbox".to_string()),
     };
 
-    let xsts = xodus::api::xbox::run(client, dev_token, user_token, "http://update.xboxlive.com").await;
+    let (update_hdr, _) = xsts_safe(client, dev_token, user_token, "http://update.xboxlive.com").await?;
     let resp = client
         .get(format!("{XBOX_LIVE_PACKAGES_PC}/GetBasePackage/{content_id}"))
         .header("x-xbl-contract-version", "3")
-        .header("Authorization", xodus::api::xbox::get_xsts_auth_header(xsts))
+        .header("Authorization", update_hdr)
         .send()
         .await
         .map_err(|e| format!("GetBasePackage failed: {e}"))?;
@@ -1964,8 +2144,12 @@ async fn get_xbl_auth_and_xuid(
     ) else {
         return Err("ERR not signed in\n".to_string());
     };
-    let xsts = xodus::api::xbox::run(client, dev, usr, "http://xboxlive.com").await;
-    let hdr = xodus::api::xbox::get_xsts_auth_header(xsts);
+    let (hdr, _) = xsts_safe(client, dev, usr, "http://xboxlive.com")
+        .await
+        .map_err(|e| {
+            eprintln!("[xbox-bridge] {e}");
+            "ERR xsts refused\n".to_string()
+        })?;
     if hdr.is_empty() {
         return Err("ERR empty xsts\n".to_string());
     }
@@ -1997,12 +2181,13 @@ async fn handle_tcp_bridge(
             match (tokens.get_device_sts_token(), tokens.get_user_sts_token()) {
                 (Ok(Token::Legacy(dev)), Ok(Token::Legacy(usr))) => {
                     let rp = relying_party_for_url(url);
-                    let xsts = xodus::api::xbox::run(&client, dev, usr, rp).await;
-                    let hdr = xodus::api::xbox::get_xsts_auth_header(xsts);
-                    if hdr.is_empty() {
-                        "ERR empty xsts\n".to_string()
-                    } else {
-                        format!("OK {hdr}\n")
+                    match xsts_safe(&client, dev, usr, rp).await {
+                        Ok((hdr, _)) if !hdr.is_empty() => format!("OK {hdr}\n"),
+                        Ok(_) => "ERR empty xsts\n".to_string(),
+                        Err(e) => {
+                            eprintln!("[xbox-bridge] {e}");
+                            "ERR xsts refused\n".to_string()
+                        }
                     }
                 }
                 _ => "ERR not signed in\n".to_string(),

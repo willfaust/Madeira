@@ -381,6 +381,7 @@ static const char IOS_DEVICE_NAME[] = "ios-null";
  * second concurrent stream we'd need a table. Not worried about that
  * for the Tier-1 silent driver. */
 struct ios_stream {
+    void *owner;                 /* audio-own-streams: PEB of the process that made it */
     int valid;
     int started;
     /* Wine 11.22 timer thread bookkeeping (see the top of the file): start has
@@ -412,6 +413,7 @@ struct ios_stream {
     BYTE *ring;
     _Atomic uint64_t write_pos;  /* frames produced by the game (monotonic) */
     _Atomic uint64_t play_pos;   /* frames consumed by the RT callback */
+    UINT32 rate_frac;            /* audio-mix-rate: play position below one frame, in 1/dev_rate; RT callback only */
     /* ml1230: what the RT callback asked of this stream and could not get.
      * Written by the RT callback only (relaxed), read by the timer loop. */
     _Atomic uint64_t st_short;     /* stream frames the device asked for and the ring did not have */
@@ -454,7 +456,18 @@ struct ios_stream {
  * through inputProcRefCon. */
 #define IOS_MAX_STREAMS 16
 static struct ios_stream *g_streams[IOS_MAX_STREAMS];
-static pthread_mutex_t g_streams_lock;   /* ml739: init at process_attach */
+static pthread_mutex_t g_streams_lock = PTHREAD_MUTEX_INITIALIZER;   /* audio-own-streams: shared by every process, so no attach may init it again */
+
+extern void *ios_jit_current_peb(void);   /* virtual_ios.c */
+
+/* audio-own-streams: every Windows program of the session shares this table. mmdevapi calls process_detach
+ * whenever ONE of them exits, and that used to drop the streams of all the others: the game went silent for good
+ * when its launcher closed. */
+static int ios_audio_own_streams_on(void)
+{
+    const char *e = getenv("MADEIRA_AUDIO_OWN_STREAMS");   /* 0: a program that exits ends the sound of every program, as before; unset/1: only its own */
+    return !(e && e[0] == '0' && !e[1]);
+}
 
 /* ml1026: ONE RemoteIO endpoint per process, with every live client mixed
  * into it.
@@ -800,6 +813,37 @@ static void ios_build_mix_gains(struct ios_stream *s, UINT32 mask)
 
 /* ------------------- Tier-2: RemoteIO real output ------------------- */
 
+/* audio-mix-rate, on unless env.MADEIRA_AUDIO_MIX_EXACT = 0. Read once before any render pass, never on the RT thread.
+ * 1. The shared endpoint is stereo and at least 44.1 kHz. It used to copy the first client's format for the rest of
+ *    the session, so after a mono client every later one lost its right channel, and after an 11 or 22 kHz client all
+ *    sound was reduced to that rate.
+ * 2. A client at another rate keeps the fraction of a frame between passes (each pass rounded up and lost it, so it
+ *    ran up to one frame a pass fast), and its samples are interpolated. */
+static _Atomic int g_mix_rate_on = 1;
+static void ios_mix_rate_init(void)
+{
+    const char *e = getenv("MADEIRA_AUDIO_MIX_EXACT");   /* 0: the output copies the first program's rate and channels and other rates run slightly fast, as before; unset/1: stereo, 44.1 kHz or more, exact speed */
+    atomic_store_explicit(&g_mix_rate_on, !(e && e[0] == '0' && !e[1]), memory_order_relaxed);
+}
+
+/* channel c of one ring frame as float */
+static inline float ios_ring_sample(const struct ios_stream *s, const BYTE *fr, UINT32 c)
+{
+    float v;
+    if (s->is_float) {
+        memcpy(&v, fr + (size_t)c * 4, 4);
+    } else if (s->sample_bits == 16) {
+        int16_t i16;
+        memcpy(&i16, fr + (size_t)c * 2, 2);
+        v = (float)i16 * (1.0f / 32768.0f);
+    } else {   /* 32-bit signed integer */
+        int32_t i32;
+        memcpy(&i32, fr + (size_t)c * 4, 4);
+        v = (float)i32 * (1.0f / 2147483648.0f);
+    }
+    return v;
+}
+
 /* Core Audio real-time thread. Ring + atomics ONLY — no Wine calls, no
  * locks, no allocation, no logging. Underrun = silence (WASAPI-correct:
  * padding drains to 0 and the position clock pauses at write_pos). */
@@ -812,7 +856,8 @@ static void ios_mix_stream(struct ios_stream *s, float *out, UInt32 nframes,
 {
     UINT32 cap = s->buffer_frames, sch = s->channels, fb = s->frame_bytes;
     UINT32 mch = sch > 12 ? 12 : sch;   /* channels with a gain; the rest are dropped (ml1227: 12) */
-    uint64_t play, wr, avail, need, want;
+    uint64_t play, wr, avail, need, want, limit, frac = 0;
+    int exact = 0;
     UInt32 f;
 
     if (!s->started || !s->mixable || !s->ring || !cap || !sch || !fb) return;
@@ -831,37 +876,38 @@ static void ios_mix_stream(struct ios_stream *s, float *out, UInt32 nframes,
 
     /* frames of THIS stream that cover nframes of device time */
     if (s->sample_rate == dev_rate) need = nframes;
+    else if (atomic_load_explicit(&g_mix_rate_on, memory_order_relaxed)) {
+        exact = 1;
+        frac = s->rate_frac;
+        need = (frac + (uint64_t)nframes * s->sample_rate) / dev_rate;
+    }
     else need = ((uint64_t)nframes * s->sample_rate + dev_rate - 1) / dev_rate;
     want = need;
     if (avail < need) need = avail;
+    /* the last output frame can lie inside a frame that only the next pass uses up */
+    limit = exact ? avail : need;
+    if (exact) s->rate_frac = need < want ? 0 : (UINT32)((frac + (uint64_t)nframes * s->sample_rate) % dev_rate);
 
     for (f = 0; f < nframes; f++)
     {
-        uint64_t sidx = (s->sample_rate == dev_rate)
-                        ? (uint64_t)f
-                        : ((uint64_t)f * s->sample_rate) / dev_rate;
-        const BYTE *fr;
-        float l = 0.0f, r = 0.0f;
+        uint64_t at = frac + (uint64_t)f * s->sample_rate;   /* frac is 0 unless exact */
+        uint64_t sidx = (s->sample_rate == dev_rate) ? (uint64_t)f : at / dev_rate;
+        const BYTE *fr, *fr2 = NULL;
+        float l = 0.0f, r = 0.0f, t = 0.0f;
         UINT32 c;
 
-        if (sidx >= need) break;
+        if (sidx >= limit) break;
         fr = s->ring + (size_t)((play + sidx) % cap) * fb;
+        if (exact && sidx + 1 < avail) {   /* between two samples of the client */
+            t = (float)(at % dev_rate) / (float)dev_rate;
+            fr2 = s->ring + (size_t)((play + sidx + 1) % cap) * fb;
+        }
 
         /* Fold every client channel into the stereo bus with the gains
          * ios_build_mix_gains chose at create_stream. */
         for (c = 0; c < mch; c++) {
-            float v;
-            if (s->is_float) {
-                memcpy(&v, fr + (size_t)c * 4, 4);
-            } else if (s->sample_bits == 16) {
-                int16_t i16;
-                memcpy(&i16, fr + (size_t)c * 2, 2);
-                v = (float)i16 * (1.0f / 32768.0f);
-            } else {   /* 32-bit signed integer */
-                int32_t i32;
-                memcpy(&i32, fr + (size_t)c * 4, 4);
-                v = (float)i32 * (1.0f / 2147483648.0f);
-            }
+            float v = ios_ring_sample(s, fr, c);
+            if (fr2) v += (ios_ring_sample(s, fr2, c) - v) * t;
             /* Playport (Kao953 fork, audio 0291): a NaN or infinity from a game's mixer would
              * pass the full-scale clamp below (every comparison with NaN is false) and reach
              * the speaker as noise; make it silence. env.MADEIRA_PP_OFF = audio-nan or all. */
@@ -975,6 +1021,10 @@ static int ios_dev_create_locked(const struct ios_stream *s)
 
     g_dev.rate = s->sample_rate ? s->sample_rate : 48000;
     g_dev.channels = s->channels >= 2 ? 2 : 1;
+    if (atomic_load_explicit(&g_mix_rate_on, memory_order_relaxed)) {   /* audio-mix-rate */
+        if (g_dev.rate < 44100) g_dev.rate = 48000;
+        g_dev.channels = 2;
+    }
     ios_audio_gain_init();   /* MADEIRA_AUDIO_GAIN: read once, when the first endpoint is made */
 
     desc.componentType = kAudioUnitType_Output;
@@ -1467,9 +1517,43 @@ static void ios_audio_free_scratch(BYTE *scratch, int is_guest)
 static NTSTATUS ios_process_attach(void *args) {
     LOG_FN_CALL(0, "process_attach");
     (void)args;
-    pthread_mutex_init(&g_streams_lock, NULL);
     if (!g_timebase.denom) mach_timebase_info(&g_timebase);
     return STATUS_SUCCESS;
+}
+
+/* Take streams out of the table and off the endpoint: only those of the program with this PEB, or all of them.
+ *
+ * Stop the hardware, but do NOT free. release_stream joins a stream's own timer thread before freeing it; here we
+ * have no handle to join, and freeing while that thread may still be looping is a use-after-free. The process is
+ * going away, so leaving the memory is the safe trade. */
+static void ios_end_streams(void *peb, int all, const char *why)
+{
+    int i, ended = 0, kept = 0;
+    for (i = 0; i < IOS_MAX_STREAMS; i++) {
+        struct ios_stream *s;
+        pthread_mutex_lock(&g_streams_lock);
+        s = g_streams[i];
+        if (s && !all && s->owner != peb) { s = NULL; kept++; }   /* another program's client */
+        else g_streams[i] = NULL;
+        pthread_mutex_unlock(&g_streams_lock);
+        if (!s) continue;
+        s->valid = 0;
+        s->started = 0;
+        ios_dev_detach(s);
+        ended++;
+    }
+    if (all) return;
+    if (ended) ios_dev_stop_if_idle();
+    if (ended || kept)
+        fprintf(stderr, "[ios-astream] own-streams: a program %s, %d of its streams ended, %d of other programs kept\n",
+                why, ended, kept);
+}
+
+/* process_exit_wrapper (server_ios.c): a program that crashed or was ended never sends process_detach, so its
+ * streams would hold their slots, and the endpoint, until Madeira closes. */
+void ios_audio_process_ended(void *peb)
+{
+    if (peb && ios_audio_own_streams_on()) ios_end_streams(peb, 0, "ended");
 }
 
 static NTSTATUS ios_process_detach(void *args) {
@@ -1477,25 +1561,7 @@ static NTSTATUS ios_process_detach(void *args) {
     /* ml739: tear down whatever is still registered. Previously this freed the
      * singleton's scratch buffer only; with a stream per client anything still
      * live at process detach has to be disposed individually. */
-    {
-        int i;
-        for (i = 0; i < IOS_MAX_STREAMS; i++) {
-            struct ios_stream *s;
-            pthread_mutex_lock(&g_streams_lock);
-            s = g_streams[i];
-            g_streams[i] = NULL;
-            pthread_mutex_unlock(&g_streams_lock);
-            if (!s) continue;
-            /* Stop the hardware, but do NOT free. release_stream joins a
-             * stream's own timer thread before freeing it; here we have no
-             * handle to join, and freeing while that thread may still be
-             * looping is a use-after-free. The process is going away, so
-             * leaving the memory is the safe trade. */
-            s->valid = 0;
-            s->started = 0;
-            ios_dev_detach(s);
-        }
-    }
+    ios_end_streams(ios_jit_current_peb(), !ios_audio_own_streams_on(), "closed its sound");
     return STATUS_SUCCESS;
 }
 
@@ -1619,6 +1685,7 @@ static NTSTATUS ios_create_stream(void *args) {
                 p->fmt ? (unsigned)p->fmt->nSamplesPerSec : 0u, p->fmt ? (unsigned)p->fmt->wBitsPerSample : 0u,
                 p->fmt ? (unsigned)p->fmt->nBlockAlign : 0u);
     }
+    s->owner = ios_jit_current_peb();
     s->valid = 1;
     s->started = 0;
     s->start_mach = 0;
@@ -1644,6 +1711,7 @@ static NTSTATUS ios_create_stream(void *args) {
     atomic_store(&s->write_pos, 0);
     atomic_store(&s->play_pos, 0);
     ios_audio_clock_guard_init();   /* bcd-audio-clock-guard-1: read the switch before any render pass */
+    ios_mix_rate_init();
     atomic_store(&s->pos_reported, 0);
     atomic_store(&s->pos_last_src, -1);
     s->fb_frames = 0;

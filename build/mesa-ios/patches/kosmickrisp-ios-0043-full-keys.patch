@@ -1,0 +1,121 @@
+[kk-full-keys] From Hadron 0087-0089 (David Andrews) and Mesa merge request 47559 (Sercan Firat), MIT, reworked.
+
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 392d2bf..52b0bae 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -239,8 +239,37 @@ has_static_depth_stencil_state(const struct vk_graphics_pipeline_state *state)
+       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK));
+ }
+ 
++/* [kk-full-keys] The shader keys below left out state that the shaders are
++ * compiled from, so with the disk cache a pipeline could be served the shaders
++ * or the render pipeline of another one that differs only there.
++ * MADEIRA_KK_FULL_KEYS=1 hashes that state too. Unset or 0: as before. */
++static bool
++kk_full_keys(void)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("MADEIRA_KK_FULL_KEYS");
++      int v = e && e[0] == '1' && !e[1];
++      if (v)
++         fprintf(stderr, "[kk-full-keys] on\n");
++      on = v;
++   }
++   return on;
++}
++
++/* Lowering decisions that the keys below have to hold */
++static bool
++kk_is_possible_both_depth_clip_clamp(
++   const struct vk_graphics_pipeline_state *state, bool enabled);
++
+ struct kk_vs_key {
+    bool is_points;
++   /* [kk-full-keys] kk_lower_hw_vs adds the viewport Z transform emulation */
++   bool full_keys;
++   bool disabled_depth_clamp_clip;
++   /* Points, lines or triangles: the class is stored with the vertex shader
++    * and goes into the render pipeline */
++   uint8_t topology_class;
+    struct vk_vertex_input_state vi;
+ };
+ 
+@@ -252,6 +281,13 @@ kk_populate_vs_key(struct kk_vs_key *key,
+    key->is_points =
+       (state->ia->primitive_topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST);
+    key->vi = *state->vi;
++   if (kk_full_keys()) {
++      key->full_keys = true;
++      key->disabled_depth_clamp_clip =
++         kk_is_possible_both_depth_clip_clamp(state, false);
++      key->topology_class =
++         u_reduced_prim(vk_topology_to_mesa(state->ia->primitive_topology));
++   }
+ }
+ 
+ struct kk_fs_key {
+@@ -266,6 +302,22 @@ struct kk_fs_key {
+    bool dynamic_input_attachment_map;
+    uint8_t depth_input_att;
+    uint8_t stencil_input_att;
++   /* [kk-full-keys] all zero when the switch is off */
++   uint8_t color_attachment_count;
++   bool alpha_to_coverage_enable;
++   bool alpha_to_one_enable;
++   bool has_ial;
++   bool has_cal;
++   /* Whether the state copied above was there: none isn't the same as zero */
++   bool has_cb;
++   bool has_ds;
++   bool has_ms;
++   /* kk_lower_fs adds the combined depth clamp and clip emulation */
++   bool combined_depth_clamp_clip;
++   /* Lowered into the shader by msl_nir_lower_input_attachments, and the
++    * color map also places the outputs, blend and render targets */
++   struct vk_input_attachment_location_state ial;
++   struct vk_color_attachment_location_state cal;
+ };
+ 
+ static void
+@@ -304,6 +356,25 @@ kk_populate_fs_key(struct kk_fs_key *key,
+       state->ial ? state->ial->stencil_att : MESA_VK_ATTACHMENT_NO_INDEX;
+    key->dynamic_input_attachment_map =
+       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_INPUT_ATTACHMENT_MAP);
++
++   if (kk_full_keys()) {
++      key->color_attachment_count = state->rp->color_attachment_count;
++      if (state->ms) {
++         key->alpha_to_coverage_enable = state->ms->alpha_to_coverage_enable;
++         key->alpha_to_one_enable = state->ms->alpha_to_one_enable;
++      }
++      key->has_cb = state->cb != NULL;
++      key->has_ds = has_static_depth_stencil_state(state);
++      key->has_ms = state->ms != NULL;
++      key->has_ial = state->ial != NULL;
++      if (state->ial)
++         key->ial = *state->ial;
++      key->has_cal = state->cal != NULL;
++      if (state->cal)
++         key->cal = *state->cal;
++      key->combined_depth_clamp_clip =
++         kk_is_possible_both_depth_clip_clamp(state, true);
++   }
+ }
+ 
+ enum kk_feature_key {
+@@ -340,7 +411,12 @@ kk_hash_graphics_state(struct vk_physical_device *device,
+       _mesa_blake3_update(&blake3_ctx, &key, sizeof(key));
+    }
+ 
+-   if (stages & VK_SHADER_STAGE_FRAGMENT_BIT) {
++   /* [kk-full-keys] The vertex shader holds the render pipeline, and with it
++    * the attachment formats, blend and depth/stencil state, even when the
++    * pipeline has no fragment shader (depth-only passes). */
++   if ((stages & VK_SHADER_STAGE_FRAGMENT_BIT) ||
++       ((stages & VK_SHADER_STAGE_VERTEX_BIT) && state->rp && state->mv &&
++        kk_full_keys())) {
+       struct kk_fs_key key;
+       kk_populate_fs_key(&key, state);
+       _mesa_blake3_update(&blake3_ctx, &key, sizeof(key));

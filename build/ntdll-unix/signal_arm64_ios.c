@@ -4154,7 +4154,17 @@ static void *ios_mach_exception_thread( void *arg )
         mach_msg_type_number_t neon_count = ARM_NEON_STATE64_COUNT;
         int have_neon = (thread_get_state(thread, ARM_NEON_STATE64,
                                           (thread_state_t)&neon_state, &neon_count) == KERN_SUCCESS);
-        if (kr == KERN_SUCCESS)
+        extern int ios_swap_late_fault( uintptr_t addr, int protection );
+        if (req->exception == EXC_BAD_ACCESS &&
+            ios_swap_late_fault( (uintptr_t)req->code[1], req->code[0] == KERN_PROTECTION_FAILURE ))
+        {
+            /* swap-late (virtual_ios.c): a store into a block on its way to the swap file. The move was
+             * called off; retry the store. Before everything else, because the handlers below would take
+             * the read-only page for a guest protection, or store to it from this thread. */
+            handled = 1;
+            if (kr == KERN_SUCCESS) thread_set_state( thread, ARM_THREAD_STATE64, (thread_state_t)&state, count );
+        }
+        else if (kr == KERN_SUCCESS)
         {
             uintptr_t fault_addr = (uintptr_t)req->code[1];
             ios_force_write_av = 0;   /* [lse-fex] never carried over from an earlier message */
@@ -16178,6 +16188,60 @@ static int ios_subfloor_backing_probe( uintptr_t real, unsigned bytes, int need_
     return 1;
 }
 
+/* LDXR/LDAXR and STXR/STLXR on a serviced low address. STXR succeeds only if the word still holds what this thread's
+ * LDXR read (compare-and-swap on the backing), as the ml1284 path does for alias pages. Keyed by the stack pointer:
+ * no LL/SC loop moves it, and no two threads share one. Returns 1 when the instruction was handled.
+ * env.MADEIRA_SUBFLOOR_EXCL=0 = the old plain load and always-successful store, with which two threads
+ * could both take the same lock. */
+static int ios_subfloor_exclusive( ucontext_t *ctx, uint32_t insn, uintptr_t real )
+{
+    static struct { uint64_t sp, addr, val; } mon[64];
+    static volatile int lock;
+    static unsigned next;
+    static int on = -1;
+    const unsigned size = insn >> 30, nbytes = 1u << size;
+    const uint64_t sp = SP_sig( ctx );
+    const int is_ld = (insn & 0x3FFF7C00) == 0x085F7C00, is_st = (insn & 0x3FE07C00) == 0x08007C00;
+    uint64_t v = 0;
+    int i, ok = 0;
+
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_SUBFLOOR_EXCL" );
+        on = !(e && e[0] == '0');
+    }
+    if (!on || (!is_ld && !is_st) || (real & (nbytes - 1))) return 0;
+    while (__sync_lock_test_and_set( &lock, 1 )) ;
+    for (i = 0; i < 64; i++) if (mon[i].sp == sp) break;
+    if (is_ld)
+    {
+        if (i == 64) i = next++ & 63;
+        memcpy( &v, (const void *)real, nbytes );
+        mon[i].sp = sp; mon[i].addr = real; mon[i].val = v;
+        if ((insn & 31) != 31) REGn_sig( insn & 31, ctx ) = v;
+    }
+    else
+    {
+        const unsigned rs = (insn >> 16) & 31;
+        if (i < 64 && mon[i].addr == real)
+        {
+            uint64_t e = mon[i].val;
+            v = ios_get_reg( ctx, insn & 31 );
+            switch (size)
+            {
+            case 0:  { uint8_t  x = e; ok = __atomic_compare_exchange_n( (uint8_t  *)real, &x, (uint8_t)v,  0, 5, 5 ); break; }
+            case 1:  { uint16_t x = e; ok = __atomic_compare_exchange_n( (uint16_t *)real, &x, (uint16_t)v, 0, 5, 5 ); break; }
+            case 2:  { uint32_t x = e; ok = __atomic_compare_exchange_n( (uint32_t *)real, &x, (uint32_t)v, 0, 5, 5 ); break; }
+            default: { uint64_t x = e; ok = __atomic_compare_exchange_n( (uint64_t *)real, &x, v,           0, 5, 5 ); break; }
+            }
+        }
+        if (i < 64) mon[i].sp = 0;
+        if (rs != 31) REGn_sig( rs, ctx ) = !ok;
+    }
+    __sync_lock_release( &lock );
+    return 1;
+}
+
 static int ios_subfloor_service( ucontext_t *ctx, void *fault_addr, const char *via, void *peb )
 {
     uint64_t addr = (uint64_t)(uintptr_t)fault_addr;
@@ -16333,8 +16397,9 @@ static int ios_subfloor_service( ucontext_t *ctx, void *fault_addr, const char *
     {
         char claimed = 0;
 
-        ok = ios_emulate_load( ctx, insn, real );
-        if (ok) claimed = 'L';
+        ok = ios_subfloor_exclusive( ctx, insn, real );
+        if (ok) claimed = is_write ? 'R' : 'L';
+        if (!ok) { ok = ios_emulate_load( ctx, insn, real ); if (ok) claimed = 'L'; }
         if (!ok) { ok = ios_emulate_store_rel( ctx, insn, real ); if (ok) claimed = 'R'; }
         if (!ok) { ok = ios_emulate_store( ctx, insn, real );     if (ok) claimed = 'S'; }
 
@@ -17260,12 +17325,10 @@ static void bus_handler( int signal, siginfo_t *siginfo, void *sigcontext )
                         if (hwant >= 0 && (hwant & PROT_WRITE) && (hwant & PROT_EXEC) && errno == EACCES &&
                             host_prot >= 0 && !(rbi.max_protection & VM_PROT_EXECUTE))
                         {
-                            static int wr_noexec = -1;
-                            if (wr_noexec < 0)
-                            {
-                                const char *e = getenv( "MADEIRA_WR_STRIP_NOEXEC" );
-                                wr_noexec = (e && e[0] == '1' && !e[1]) ? 1 : 0;
-                            }
+                            /* Read every time (duet-research): the app stays open between games, and a value kept
+                             * from an earlier game left this off for the one it is written for. Rare path. */
+                            const char *e = getenv( "MADEIRA_WR_STRIP_NOEXEC" );
+                            int wr_noexec = e && e[0] == '1' && !e[1];
                             if (wr_noexec && !mprotect( hp, WR_HPAGE, hwant & ~PROT_EXEC ))
                             {
                                 ++wr_healed;

@@ -53,6 +53,7 @@ typedef struct tagCLASS
     struct list  entry;         /* Entry in class list */
     struct dce  *dce;           /* Opaque pointer to class DCE */
     HICON        icon_internal; /* internal small icon, derived from hIcon */
+    DWORD        pid;           /* process that registered it; class_list is shared by all of them */
     const shared_object_t *shared; /* class object in session shared memory */
 } CLASS;
 
@@ -846,6 +847,24 @@ static UINT_PTR get_class_instance( CLASS *class )
     return instance;
 }
 
+static int ios_builtin_per_process_enabled(void);
+
+/* [class-own-process] On Windows every process has its own class list. Here GetClassInfo gave a later
+ * program the first program's window procedure for a control both register (SysListView32, BUTTON),
+ * and "class does not exist" once that first program had ended. Look only at the caller's classes.
+ * Needs the builtin classes of every process in the list, so it follows
+ * MADEIRA_BUILTIN_CLASS_PER_PROCESS. env.MADEIRA_CLASS_OWN_PROCESS=0 = the old shared search. */
+static int ios_class_own_process(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_CLASS_OWN_PROCESS" );
+        on = !(e && e[0] == '0') && ios_builtin_per_process_enabled();
+    }
+    return on;
+}
+
 static CLASS *find_class( HINSTANCE module, UNICODE_STRING *name )
 {
     ULONG_PTR instance = (UINT_PTR)module;
@@ -863,6 +882,8 @@ static CLASS *find_class( HINSTANCE module, UNICODE_STRING *name )
      * makes the corruption survivable + loud rather than fatal. */
     unsigned walked = 0;
     extern int dprintf(int fd, const char *fmt, ...);
+    const int own = ios_class_own_process();
+    const DWORD pid = GetCurrentProcessId();
 
     user_lock();
     LIST_FOR_EACH_ENTRY( class, &class_list, CLASS, entry )
@@ -875,6 +896,7 @@ static CLASS *find_class( HINSTANCE module, UNICODE_STRING *name )
                          "corrupt (cyclic?), bailing to avoid user_lock hang\n" );
             break;
         }
+        if (own && class->pid != pid) continue;
         {
             UINT_PTR class_instance = get_class_instance( class );
             if (!class_name_matches( class, name )) continue;
@@ -1003,6 +1025,7 @@ ATOM WINAPI NtUserRegisterClassExWOW( const WNDCLASSEXW *wc, UNICODE_STRING *nam
            wc->hbrBackground, wc->style, wc->cbClsExtra, wc->cbWndExtra, class );
 
     class->icon_internal = icon_internal;
+    class->pid           = GetCurrentProcessId();
     class->shared        = shared;
 
     if (is_local_class( class )) list_add_head( &class_list, &class->entry );

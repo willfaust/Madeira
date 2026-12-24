@@ -1,0 +1,291 @@
+diff --git a/src/hold.c b/src/hold.c
+index 4d40759..cd67949 100644
+--- a/src/hold.c
++++ b/src/hold.c
+@@ -98,7 +98,7 @@ bool sh_hold_poll(struct sh_hold *hold, const struct sh_observer *o)
+         if (!Process32FirstW(snapshot, &process)) break;
+         do {
+             uint32_t pid = process.th32ProcessID, parent = process.th32ParentProcessID;
+-            if (!pid || pid == hold->self) continue;
++            if (!pid || pid == hold->self || (hold->ignore && pid == hold->ignore)) continue;
+             struct sh_hold_entry *entry = find_entry(hold, pid);
+             if (entry) {
+                 entry->last_seen_ms = now;
+diff --git a/src/hold.h b/src/hold.h
+index 77d5b12..2f31a70 100644
+--- a/src/hold.h
++++ b/src/hold.h
+@@ -28,6 +28,7 @@ struct sh_hold {
+     uint64_t polled_at;
+     bool holding;
+     uint32_t self;
++    uint32_t ignore;                  /* dock-web-helper: a child of this host that is not the game's, or 0 */
+     const wchar_t *listed;            /* MADEIRA_DOCK_KEEP_ALIVE's image names, or NULL */
+     wchar_t windows_dir[MAX_PATH];
+ };
+diff --git a/src/launch.c b/src/launch.c
+index e226b52..d88ebb6 100644
+--- a/src/launch.c
++++ b/src/launch.c
+@@ -9,6 +9,7 @@
+ #include "hold.h"
+ #include "scm.h"
+ #include "validation.h"
++#include "webhelper.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -316,6 +317,38 @@ static bool wide_flag(const wchar_t *name, wchar_t expected)
+     return GetEnvironmentVariableW(name, value, 4) == 1 && value[0] == expected;
+ }
+ 
++/* dock-web-helper: starts Valve's web helper and waits, bounded, until it
++ * serves this host. Valve's client keeps being served meanwhile. Whatever
++ * happens the launch goes on; false only for a malformed callback.
++ */
++static bool web_helper_bring_up(struct sh_web_helper *helper, HMODULE module, const struct sh_api *api,
++                                const struct sh_observer *o, int32_t pipe)
++{
++    if (!sh_web_helper_start(helper, module, o)) return true;
++    uint64_t begin = o->now_ms();
++    int32_t code = 0;
++    while (!InterlockedCompareExchange(&interrupted, 0, 0)) {
++        for (unsigned batch = 0; batch < 64; ++batch) {
++            struct sh_callback cb = {0};
++            if (!api->get_callback(pipe, &cb)) break;
++            bool valid = cb.id > 0 && cb.size >= 0 && (!cb.size || cb.data);
++            api->free_callback(pipe);
++            if (!valid) return false;
++        }
++        if (sh_web_helper_ready()) {
++            o->event("web-helper-ready-ms", (int32_t)(o->now_ms() - begin));
++            return true;
++        }
++        if (!sh_web_helper_alive(helper, &code)) return true;   /* its exit code is reported at the end */
++        if (o->now_ms() - begin >= SH_WEB_HELPER_WAIT_MS) {
++            o->event("web-helper-late", 1);
++            return true;
++        }
++        o->sleep_ms(50);
++    }
++    return true;
++}
++
+ /* Returns 0 once every started job reported success, or at once when the
+  * first request started none (already prepared), otherwise 49 (or 12 for a
+  * malformed callback). Only numeric results are reported: no paths.
+@@ -784,6 +817,7 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+     uint64_t dock_view_last = 0;
+     struct sh_friends friends;
+     bool friends_started = false;
++    struct sh_web_helper web_helper = {0};   /* dock-web-helper; declared here so every `goto done` finds it set */
+     /* ml1990: the public app sets MADEIRA_STEAM_HOST_CEG=1 only for an app
+      * whose depot manifests flag CustomExecutable files, and records them in
+      * the manifest's CheckGuid block. Failure never launches the game.
+@@ -850,6 +884,10 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+         o->event("launch-steamapi-probe", dock_probe_last);
+     }
+     SetConsoleCtrlHandler(on_control, TRUE);
++    if (sh_web_helper_wanted() && !web_helper_bring_up(&web_helper, module, api, o, pipe)) {   /* needs the published pid; before the game asks */
++        result = SH_CALLBACK_INVALID;
++        goto done;
++    }
+     uint64_t gameid = appid;
+     uint64_t call = ((launch_fn)(*(void ***)manager)[2])(manager, &gameid, launch_option, 0, user_arguments);
+     o->event("launch-request-submitted", call != 0);
+@@ -903,6 +941,7 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+     enum sh_keep_alive_mode keep_mode = sh_keep_alive_mode(keep_length ? keep_value : NULL);
+     static struct sh_hold hold;
+     sh_hold_init(&hold, keep_mode == SH_KEEP_ALIVE_OFF ? NULL : keep_value);
++    hold.ignore = web_helper.pid;   /* dock-web-helper: Dock's own child, not the game's */
+     uint64_t held_since = 0;
+     bool held = false;
+     result = 44;
+@@ -1069,6 +1108,7 @@ int sh_launch(HMODULE module, void *engine, void *client_user,
+     }
+ done:
+     if (friends_started) sh_friends_end(&friends);
++    sh_web_helper_end(&web_helper, o);
+     view_mirror_restore(&dock_view);   /* dock-steam-views: before the 64-bit restore below (the same key without Wow6432Node) */
+     SetConsoleCtrlHandler(on_control, FALSE);
+     bool restored = true;
+diff --git a/src/webhelper.c b/src/webhelper.c
+new file mode 100644
+index 0000000..15aba7a
+--- /dev/null
++++ b/src/webhelper.c
+@@ -0,0 +1,124 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++ * Copyright 2026 camhawk
++ * Madeira Converter Exception: see LICENSE-EXCEPTION.md
++ * dock-web-helper: see webhelper.h.
++ */
++#include "webhelper.h"
++#include <stdio.h>
++#include <wchar.h>
++
++#define ROOT_MAX 260
++#define COMMAND_MAX 4096
++
++bool sh_web_helper_wanted(void)
++{
++    wchar_t value[4] = {0};
++    return GetEnvironmentVariableW(L"MADEIRA_DOCK_WEB_HELPER", value, 4) == 1 && value[0] == L'1';
++}
++
++static bool is_file(const wchar_t *path)
++{
++    DWORD a = GetFileAttributesW(path);
++    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
++}
++
++/* The helper and the browser library beside it, both under this Steam folder. */
++static bool helper_in(const wchar_t *root, wchar_t *program, size_t cap)
++{
++    wchar_t library[ROOT_MAX + 64];
++    int n = swprintf(program, cap, L"%ls\\bin\\cef\\cef.win64\\steamwebhelper.exe", root);
++    int m = swprintf(library, ROOT_MAX + 64, L"%ls\\bin\\cef\\cef.win64\\libcef.dll", root);
++    return n > 0 && m > 0 && is_file(program) && is_file(library);
++}
++
++static bool client_folder(HMODULE client, wchar_t *root)
++{
++    DWORD n = GetModuleFileNameW(client, root, ROOT_MAX);
++    if (!n || n >= ROOT_MAX) return false;
++    wchar_t *slash = wcsrchr(root, L'\\');
++    if (!slash) return false;
++    *slash = 0;
++    return true;
++}
++
++bool sh_web_helper_start(struct sh_web_helper *helper, HMODULE client, const struct sh_observer *o)
++{
++    static const wchar_t *const roots[] = {L"C:\\Program Files\\Steam Web Helper", L"C:\\Program Files\\Steam Big Picture"};
++    wchar_t steam[ROOT_MAX], root[ROOT_MAX], program[ROOT_MAX + 64], cache[ROOT_MAX + 32], logs[ROOT_MAX + 8];
++    static wchar_t command[COMMAND_MAX];
++    int32_t source = helper_in(roots[0], program, ROOT_MAX + 64) ? 1 : helper_in(roots[1], program, ROOT_MAX + 64) ? 2 : 0;
++    if (!source || !client_folder(client, steam)) {
++        o->event("web-helper-missing", 1);
++        return false;
++    }
++    wcscpy(root, roots[source - 1]);
++    o->event("web-helper-source", source);   /* 1: the folder Madeira downloads it to, 2: Steam Big Picture's */
++    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", cache, ROOT_MAX);
++    if (!n || n >= ROOT_MAX - 32) wcscpy(cache, root);
++    wcscat(cache, L"\\Steam");
++    CreateDirectoryW(cache, NULL);
++    wcscat(cache, L"\\htmlcache");
++    swprintf(logs, ROOT_MAX + 8, L"%ls\\logs", root);
++    CreateDirectoryW(logs, NULL);
++    /* The switches steam.exe itself passes (the strings are in Valve's
++     * chromehtml.dll). --disable-features must be there: Madeira's own
++     * additions for this program are spliced into that list. */
++    int length = swprintf(command, COMMAND_MAX,
++        L"\"%ls\" -nocrashdialog \"-lang=en_US\" \"-cachedir=%ls\" \"-steampid=%lu\" \"-buildid=0\" \"-steamid=0\""
++        L" \"-logdir=%ls\" \"-uimode=7\" \"-startcount=0\" \"-steamuniverse=Public\" \"-realm=Global\""
++        L" \"-clientui=%ls\\clientui\" \"-steampath=%ls\\steam.exe\" \"-launcher=0\""
++        L" --valve-enable-site-isolation --enable-smooth-scrolling --password-store=basic"
++        L" \"--log-file=%ls\\cef_log.txt\" --disable-quick-menu"
++        L" \"--disable-features=SpareRendererForSitePerProcess,DcheckIsFatal\"",
++        program, cache, (unsigned long)GetCurrentProcessId(), logs, root, steam, logs);
++    if (length <= 0 || length >= COMMAND_MAX) {
++        o->event("web-helper-start-error", ERROR_FILENAME_EXCED_RANGE);
++        return false;
++    }
++    STARTUPINFOW startup = {.cb = sizeof(startup)};
++    PROCESS_INFORMATION process = {0};
++    if (!CreateProcessW(program, command, NULL, NULL, FALSE, 0, NULL, root, &startup, &process)) {
++        o->event("web-helper-start-error", (int32_t)GetLastError());
++        return false;
++    }
++    CloseHandle(process.hThread);
++    helper->process = process.hProcess;
++    helper->pid = process.dwProcessId;
++    o->event("web-helper-started", (int32_t)process.dwProcessId);
++    return true;
++}
++
++bool sh_web_helper_ready(void)
++{
++    wchar_t name[80];
++    swprintf(name, 80, L"SteamChrome_MasterStream_spid%lu_mem-IPCWrapper", (unsigned long)GetCurrentProcessId());
++    HANDLE section = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
++    if (!section) return false;
++    CloseHandle(section);
++    return true;
++}
++
++bool sh_web_helper_alive(const struct sh_web_helper *helper, int32_t *code)
++{
++    if (WaitForSingleObject(helper->process, 0) != WAIT_OBJECT_0) return true;
++    DWORD status = 0;
++    GetExitCodeProcess(helper->process, &status);
++    *code = (int32_t)status;
++    return false;
++}
++
++void sh_web_helper_end(struct sh_web_helper *helper, const struct sh_observer *o)
++{
++    int32_t code = 0;
++    if (!helper->process) return;
++    if (!sh_web_helper_alive(helper, &code)) o->event("web-helper-exited", code);
++    else {
++        /* Without steam.exe nothing tells it to quit; a helper left behind
++         * would make the next host refuse to start. */
++        TerminateProcess(helper->process, 0);
++        WaitForSingleObject(helper->process, 5000);
++        o->event("web-helper-ended", 1);
++    }
++    CloseHandle(helper->process);
++    helper->process = NULL;
++}
+diff --git a/src/webhelper.h b/src/webhelper.h
+new file mode 100644
+index 0000000..7ad216b
+--- /dev/null
++++ b/src/webhelper.h
+@@ -0,0 +1,31 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++ * Copyright 2026 camhawk
++ * Madeira Converter Exception: see LICENSE-EXCEPTION.md */
++#ifndef MADEIRA_STEAM_HOST_WEBHELPER_H
++#define MADEIRA_STEAM_HOST_WEBHELPER_H
++#include <windows.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include "probe.h"
++/* dock-web-helper: Valve's web helper for a game that needs ISteamHTMLSurface.
++ * The game's own copy of steamclient opens the shared section
++ * "SteamChrome_MasterStream_spid<ActiveProcess pid>_mem-IPCWrapper"; only
++ * steamwebhelper.exe creates it, and only steam.exe starts that program. Dock
++ * has no steam.exe, so ISteamHTMLSurface::Init fails and a game that insists on
++ * it (Company of Heroes 2) quits. Here Dock starts Valve's own, unmodified
++ * steamwebhelper.exe as steam.exe does, with its own process id as -steampid.
++ * On only with MADEIRA_DOCK_WEB_HELPER=1; 0 or unset starts nothing.
++ * A helper that is missing, fails or is late never stops the game's launch.
++ */
++#define SH_WEB_HELPER_WAIT_MS 45000ULL
++struct sh_web_helper { HANDLE process; uint32_t pid; };
++bool sh_web_helper_wanted(void);
++/* client: the module steamclient64.dll was loaded as, for -steampath. The helper is taken from
++ * the folder Madeira downloads it to, else from Steam Big Picture's. */
++bool sh_web_helper_start(struct sh_web_helper *helper, HMODULE client, const struct sh_observer *o);
++/* The stream exists: the helper serves this host's process id. */
++bool sh_web_helper_ready(void);
++/* False once the helper ended by itself; *code is then its exit code. */
++bool sh_web_helper_alive(const struct sh_web_helper *helper, int32_t *code);
++void sh_web_helper_end(struct sh_web_helper *helper, const struct sh_observer *o);
++#endif
+diff --git a/tools/build.sh b/tools/build.sh
+index 2e4034e..e91526a 100644
+--- a/tools/build.sh
++++ b/tools/build.sh
+@@ -15,7 +15,7 @@ for arch in x86_64 i686; do
+     [[ -x "$compiler" ]] || { echo "Missing cross compiler: $compiler" >&2; exit 1; }
+     "$compiler" -std=c11 -O2 -Wall -Wextra -Werror -Wno-cast-function-type \
+         -static -Wl,--strip-all -o "$output/dockhost-$arch.exe" \
+-        src/main.c src/probe.c src/session.c src/launch.c src/validation.c src/auth.c src/client_layout.c src/scm.c src/friends.c src/friends_format.c src/hold.c -ladvapi32 -luser32
++        src/main.c src/probe.c src/session.c src/launch.c src/validation.c src/auth.c src/client_layout.c src/scm.c src/friends.c src/friends_format.c src/hold.c src/webhelper.c -ladvapi32 -luser32
+ done
+ echo "Built x86-64 and i386 probes in $output"
+ # Staging is explicit: experimental probes are not a new default launch route.

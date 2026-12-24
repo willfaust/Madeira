@@ -81,6 +81,15 @@ patches onto it (or drop a patch the new pin already covers).
 
 0073 fex-iosb-wow (off by default; Madeira's own, camhawk; see fix plutonium-start/README.md)
 
+0080 fex-int-av (off by default; FEX PR 6247 by Sean LaPlante, MIT; source: fix fex-int-av/README.md)
+
 0078 fex-compile-guard (off by default; ported from BCD 0.1.1024, GPL-3.0-only, LICENSE-BCD.md; source: fix fex-compile-guard/README.md)
 
 0083 fex-mingw-no-preserve-all (on; off by building FEX with -DMADEIRA_FEX_MINGW_PRESERVE_ALL=ON; after hitori-chan/proton-ge-custom and Broyojo/hadron, MIT; source: fix fex-mingw-no-preserve-all/README.md)
+
+0081 fex-lookup-unmark-first (on; off env.MADEIRA_FEX_LOOKUP_UNMARK_FIRST = 0; after Broyojo/hadron, MIT; source: fix fex-lookup-unmark-first/README.md)
+
+0082 fex-heap-owner (off by default; after Broyojo/hadron, MIT; source: fix fex-heap-owner/README.md)
+
+0085 fex-restart-safe (off by default; on env.MADEIRA_FEX_RESTART_SAFE = 1; after MetalSharp FEX patch 0144 by Avery Felts, MIT; source: fix fex-setjump-returns-twice/README.md)
+0086 fex-threadlist-lock (off by default; Madeira's own; source: fix fex-threadlist-lock/README.md)

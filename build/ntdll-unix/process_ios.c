@@ -1845,23 +1845,32 @@ static WCHAR *child_swap_replace( const WCHAR *str, int len, int pos, int old_le
  * <exe name> (any directory, ASCII case ignored). GTA V's PlayGTAV.exe starts
  * GTA5_Enhanced.exe with its own fixed arguments and there is no
  * commandline.txt to edit easily on the device, so this is how a game file
- * passes e.g. "GTA5_Enhanced.exe -scDebugLogging". Returns the arguments to
+ * passes e.g. "GTA5_Enhanced.exe -scDebugLogging". A name with spaces goes in
+ * double quotes: "Buckshot Roulette.exe" <arguments>
+ * (env.MADEIRA_CHILD_ARGS_QUOTED = 0 turns the quotes off). Returns the arguments to
  * append, or NULL when `spec` does not name this image. */
 static const char *child_extra_args( const char *spec, const WCHAR *image, int image_len )
 {
-    char name[64];
+    const char *quoted = getenv( "MADEIRA_CHILD_ARGS_QUOTED" );   /* 0: no quotes, the name ends at the first space */
+    char name[64], end = ' ';
     int n = 0;
 
     if (!spec) return NULL;
     while (*spec == ' ') spec++;
-    while (spec[n] && spec[n] != ' ' && n < (int)sizeof(name) - 1)
+    if (*spec == '"' && !(quoted && quoted[0] == '0'))   /* child-args-quoted: a name with spaces, "Buckshot Roulette.exe" <arguments> */
+    {
+        end = '"';
+        spec++;
+    }
+    while (spec[n] && spec[n] != end && n < (int)sizeof(name) - 1)
     {
         char c = spec[n];
         name[n++] = (c >= 'A' && c <= 'Z') ? c + 32 : c;
     }
-    if (!n || (spec[n] && spec[n] != ' ')) return NULL;
+    if (!n || (spec[n] && spec[n] != end)) return NULL;
     name[n] = 0;
     spec += n;
+    if (end == '"' && *spec++ != '"') return NULL;   /* no closing quote */
     while (*spec == ' ') spec++;
     if (!*spec || !ios_image_name_is( image, image_len, name )) return NULL;
     return spec;

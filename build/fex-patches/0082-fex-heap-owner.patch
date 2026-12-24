@@ -1,0 +1,54 @@
+diff --git a/Source/Windows/Common/Allocator.cpp b/Source/Windows/Common/Allocator.cpp
+index d535bde..a1246a8 100644
+--- a/Source/Windows/Common/Allocator.cpp
++++ b/Source/Windows/Common/Allocator.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include <array>
+ #include <chrono>
++#include <cstdlib>
+ #include <libloaderapi.h>
+ #include <sysinfoapi.h>
+ #include <synchapi.h>
+@@ -13,6 +14,9 @@
+ #include <winnt.h>
+ #include <wine/debug.h>
+ 
++// madeira [fex-heap-owner]: defined in External/rpmalloc/rpmalloc/rpmalloc.c
++extern "C" int ios_rpm_release_clears_owner;
++
+ namespace FEX::Windows::Allocator {
+ void SetupHooks(HMODULE ntdll) {
+   FEXCore::Allocator::HookPtrs Ptrs {};
+@@ -25,5 +29,9 @@ void SetupHooks(HMODULE ntdll) {
+   SYSTEM_INFO system_info {};
+   GetSystemInfo(&system_info);
+   FEXCore::Allocator::SetupHooks(system_info.dwPageSize, Ptrs);
++
++  // madeira [fex-heap-owner]: 1 clears a released heap's owner (see heap_release in rpmalloc.c); unset/0: as before
++  const char* HeapOwner = std::getenv("MADEIRA_FEX_HEAP_OWNER");
++  ios_rpm_release_clears_owner = HeapOwner && HeapOwner[0] == '1';
+ }
+ } // namespace FEX::Windows::Allocator
+diff --git a/External/rpmalloc/rpmalloc/rpmalloc.c b/External/rpmalloc/rpmalloc/rpmalloc.c
+index ac25fcc..b794de5 100644
+--- a/External/rpmalloc/rpmalloc/rpmalloc.c
++++ b/External/rpmalloc/rpmalloc/rpmalloc.c
+@@ -2579,8 +2579,17 @@ heap_allocate(int first_class) {
+ 	return heap;
+ }
+ 
++/* madeira [fex-heap-owner] rev=fex-heap-owner-1, after Broyojo/hadron's "Clear a heap's owner when it is
++ * released" (MIT). A released heap keeps the TEB address of the thread that ended. Wine gives a TEB address
++ * to a later thread, which then frees blocks of this heap as if they were its own, without atomics, while
++ * the thread that took the heap from the queue allocates from the same pages.
++ * Set once from env.MADEIRA_FEX_HEAP_OWNER = 1 at process start (Source/Windows/Common/Allocator.cpp). */
++int ios_rpm_release_clears_owner;
++
+ static inline void
+ heap_release(heap_t* heap) {
++	if (ios_rpm_release_clears_owner)
++		__atomic_store_n(&heap->owner_thread, 0, __ATOMIC_RELEASE); /* before the heap can be taken from the queue */
+ 	heap_lock_acquire();
+ 	if (heap->prev)
+ 		heap->prev->next = heap->next;

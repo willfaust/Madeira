@@ -2395,7 +2395,7 @@ dependencies = [
 [[package]]
 name = "msixvc"
 version = "0.1.0"
-source = "git+https://github.com/xodus-gaming/xodus.git#35c8fe22a3beca9875dbc338a87171e384baabbd"
+source = "git+https://github.com/xodus-gaming/xodus.git#a2cca7c30ddb93d1f9869e08c4b3e9260d3839c8"
 dependencies = [
  "aes 0.9.4",
  "bitflags",
@@ -2420,7 +2420,7 @@ dependencies = [
 [[package]]
 name = "msixvc-common"
 version = "0.1.0"
-source = "git+https://github.com/xodus-gaming/xodus.git#35c8fe22a3beca9875dbc338a87171e384baabbd"
+source = "git+https://github.com/xodus-gaming/xodus.git#a2cca7c30ddb93d1f9869e08c4b3e9260d3839c8"
 dependencies = [
  "bitflags",
  "bytes",
@@ -4814,7 +4814,7 @@ dependencies = [
 [[package]]
 name = "xodus"
 version = "0.1.0"
-source = "git+https://github.com/xodus-gaming/xodus.git#35c8fe22a3beca9875dbc338a87171e384baabbd"
+source = "git+https://github.com/xodus-gaming/xodus.git#a2cca7c30ddb93d1f9869e08c4b3e9260d3839c8"
 dependencies = [
  "aes 0.9.4",
  "aes-keywrap",
