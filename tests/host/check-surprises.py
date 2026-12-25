@@ -6,6 +6,7 @@ that every place that shows the app's spinner has its off switch and leaves prog
 """
 from pathlib import Path
 import re, shutil, subprocess, sys, tempfile
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -20,7 +21,7 @@ def check(condition, label):
 
 
 source = (app / 'Surprises.swift').read_text(encoding='utf-8')
-project = (app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+project = main_project((app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 check(project.count('A1005B01 /* Surprises.swift in Sources */') == 2 and
       project.count('A2005B01 /* Surprises.swift */') == 3, 'Surprises.swift is in the app target')
 check('MadeiraConfig.flag("MADEIRA_NEW_YEAR_SPINNER")' in source, 'env.MADEIRA_NEW_YEAR_SPINNER = 0 keeps the normal spinner')

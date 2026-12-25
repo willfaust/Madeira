@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -35,7 +36,7 @@ if not snow_path.exists():
 snow = snow_path.read_text()
 grid = (app / 'RunStatus.swift').read_text()
 library = (app / 'Library.swift').read_text()
-project = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text()
+project = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text())
 
 # 2. Source checks.
 check('MadeiraConfig.flag("MADEIRA_CHRISTMAS_LOOK")' in snow, 'the off line env.MADEIRA_CHRISTMAS_LOOK is read')

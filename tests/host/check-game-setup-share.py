@@ -12,6 +12,7 @@ GameSetupShare.swift above "MARK: Views" on synthetic setups.
 """
 from pathlib import Path
 import argparse, os, plistlib, shutil, subprocess, sys, tempfile
+from targets import main_project
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--require-swift', action='store_true')
@@ -33,7 +34,7 @@ source = (app / 'GameSetupShare.swift').read_text(encoding='utf-8')
 library = (app / 'Library.swift').read_text(encoding='utf-8')
 madeira_app = (app / 'MadeiraApp.swift').read_text(encoding='utf-8')
 prefs = (app / 'LibraryPrefs.swift').read_text(encoding='utf-8')
-project = (app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+project = main_project((app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 info = plistlib.loads((app / 'Info.plist').read_bytes())
 
 check('Button("Share Setup"' in library and 'Button("Apply Shared Setup"' in library,

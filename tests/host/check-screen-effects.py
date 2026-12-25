@@ -10,6 +10,7 @@
 """
 from pathlib import Path
 import argparse, re, shutil, subprocess, sys, tempfile
+from targets import main_project
 
 args = argparse.ArgumentParser()
 args.add_argument('--require-swift', action='store_true')
@@ -32,7 +33,7 @@ def read(p):
 
 
 engine, core, ui, lib = (read(app / n) for n in ('ScreenEffectsEngine.m', 'ScreenEffects.swift', 'ScreenEffectsUI.swift', 'Library.swift'))
-project = read(root / 'app/Madeira.xcodeproj/project.pbxproj')
+project = main_project(read(root / 'app/Madeira.xcodeproj/project.pbxproj'))
 for name in ('ScreenEffects.swift', 'ScreenEffectsUI.swift', 'ScreenEffectsEngine.m'):
     check(sum(name in line for line in project.splitlines()) == 4, f'{name} is in the app target')
 check('#include "ScreenEffectsEngine.h"' in read(app / 'Madeira-Bridging-Header.h'), 'Swift sees the engine')

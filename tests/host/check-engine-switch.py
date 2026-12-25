@@ -9,6 +9,7 @@ needs UIKit and is not compiled here. SKIP without swiftc; --require-swift makes
 """
 from pathlib import Path
 import shutil, subprocess, sys, tempfile
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -25,7 +26,7 @@ def check(condition, label):
 
 engines, library, linux, content, trail = read('GameEngines.swift'), read('Library.swift'), read('ObeliskLinux.swift'), read('ContentView.swift'), read('LogTrail.swift')
 catalog = (root / 'build/tools/gen-config-catalog.py').read_text(encoding='utf-8')
-project = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+project = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 check('MadeiraConfig.flag("MADEIRA_ENGINE_SWITCH", fallback: true)' in engines and '"env.MADEIRA_ENGINE_SWITCH"' in catalog, 'the switch is read and in the catalog')
 check(sum('GameEngines.swift' in line for line in project.splitlines()) == 4, 'GameEngines.swift is in the Xcode project (4 lines)')
 check(content.index('if let outside = entry.outsideEngine {') < content.index('if entry.runsOnWineLinux, let why = ObeliskLinuxSession.windowsEngineReason'),

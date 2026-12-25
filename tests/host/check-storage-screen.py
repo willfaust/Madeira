@@ -2,12 +2,13 @@
 # storage-screen (Nov 26 2026): source checks only (no Swift compiler on the host).
 from pathlib import Path
 import re, sys
+from targets import main_project
 root = Path(__file__).resolve().parents[2] / 'app'
 src = (root / 'Madeira' / 'StorageManager.swift').read_text(encoding='utf-8')
 lib = (root / 'Madeira' / 'Library.swift').read_text(encoding='utf-8')
 sp = (root / 'Madeira' / 'SettingsPages.swift').read_text(encoding='utf-8')
 cv = (root / 'Madeira' / 'ContentView.swift').read_text(encoding='utf-8')
-pbx = (root / 'Madeira.xcodeproj' / 'project.pbxproj').read_text(encoding='utf-8')
+pbx = main_project((root / 'Madeira.xcodeproj' / 'project.pbxproj').read_text(encoding='utf-8'))
 failed = False
 def check(ok, what):
     global failed

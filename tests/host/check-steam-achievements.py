@@ -14,6 +14,7 @@ Valve's binary KeyValues format.
 """
 from pathlib import Path
 import argparse, os, shutil, struct, subprocess, sys, tempfile
+from targets import main_project
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--require-swift', action='store_true')
@@ -34,7 +35,7 @@ def check(condition, label):
 source = (app / 'SteamAchievements.swift').read_text(encoding='utf-8')
 library = (app / 'Library.swift').read_text(encoding='utf-8')
 madeira_app = (app / 'MadeiraApp.swift').read_text(encoding='utf-8')
-project = (app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+project = main_project((app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 
 check('case .achievements: if let appID = entry.steamAppID { SteamAchievementsSection(appID: appID) }' in library and
       '[.steam, .cloud, .achievements] : [.steam, .achievements]' in library, 'Steam games have an Achievements page')

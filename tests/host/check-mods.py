@@ -24,6 +24,7 @@ byte for byte as it was, the guards, plugins.txt, Fallout.ini and BepInEx.
 """
 from pathlib import Path
 import argparse, json, re, shutil, subprocess, sys, tempfile
+from targets import main_project
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--require-swift', action='store_true')
@@ -45,7 +46,7 @@ core = (app / 'ModsCore.swift').read_text(encoding='utf-8')
 archive = (app / 'ModsArchive.swift').read_text(encoding='utf-8')
 view = (app / 'ModsView.swift').read_text(encoding='utf-8')
 library = (app / 'Library.swift').read_text(encoding='utf-8')
-project = (app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+project = main_project((app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 strings = json.loads((app / 'Localizable.xcstrings').read_text(encoding='utf-8'))['strings']
 
 # 1. The row on Game details, above Advanced, on the ring.

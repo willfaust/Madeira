@@ -12,12 +12,13 @@ Optional: pass real log files to print what the pill would say for each.
 """
 from pathlib import Path
 import shutil, subprocess, sys, tempfile
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
 src = app / 'DirectXPill.swift'
 lib = (app / 'Library.swift').read_text(encoding='utf-8')
-proj = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+proj = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 failures = 0
 
 

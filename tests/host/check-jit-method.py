@@ -4,10 +4,11 @@
 from pathlib import Path
 import plistlib
 import re
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / "app/Madeira"
-project = (root / "app/Madeira.xcodeproj/project.pbxproj").read_text()
+project = main_project((root / "app/Madeira.xcodeproj/project.pbxproj").read_text())
 stik = (app / "StikJITHelper.swift").read_text()
 setup = (app / "JITSetup.swift").read_text()
 host = (app / "JITBuiltInHost.swift").read_text()
@@ -147,7 +148,7 @@ require(helper_plist["CFBundlePackageType"] == "XPC!" and "EXAppExtensionAttribu
         and 'productType = "com.apple.product-type.app-extension";' in project
         and "dstSubfolderSpec = 13;" in project[project.index("/* Embed JIT Helper */ = {"):],
         "the helper is a classic app extension in PlugIns, as LiveContainer's LiveProcess")
-project = (root / "app/Madeira.xcodeproj/project.pbxproj").read_text()
+project = main_project((root / "app/Madeira.xcodeproj/project.pbxproj").read_text())
 helper_source = (root / "app/MadeiraJITHelper/MadeiraJITHelper.swift").read_text()
 require(project.count('PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER)";') == 2
         and project.count('PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER).JITHelper";') == 2

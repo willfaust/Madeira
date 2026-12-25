@@ -10,6 +10,7 @@ sheet take the highlight; the system's own focus never gets the pad; a touch hid
 """
 from pathlib import Path
 import re, sys
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -26,7 +27,7 @@ def require(condition, label):
 pad = (app / 'PadHighlight.swift').read_text()
 library = (app / 'Library.swift').read_text()
 gamepad = (app / 'GamepadInput.swift').read_text()
-project = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text()
+project = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text())
 
 require('MenuPad.swift' not in project and not (app / 'MenuPad.swift').exists() and 'MenuPad.' not in library,
         'the old ring is gone: MenuPad.swift is not in the app target')

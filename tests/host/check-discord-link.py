@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # Host check for discord-link (Settings > Link Discord). Run from the repo root.
 import re, sys
+from targets import main_project
 bad = 0
 def check(c, m):
     global bad
     print(('ok   ' if c else 'FAIL ') + m); bad += (not c)
 read = lambda p: open(p, encoding='utf-8').read()
 v, app, look = read('app/Madeira/DiscordLink.swift'), read('app/Madeira/MadeiraApp.swift'), read('app/Madeira/NewLook.swift')
-pbx, plist = read('app/Madeira.xcodeproj/project.pbxproj'), read('app/Madeira/Info.plist')
+pbx, plist = main_project(read('app/Madeira.xcodeproj/project.pbxproj')), read('app/Madeira/Info.plist')
 check('MadeiraConfig.flag("MADEIRA_DISCORD_LINK")' in v, 'off switch env.MADEIRA_DISCORD_LINK = 0')
 check('if DiscordLink.enabled { DiscordLinkSection() }' in look, 'Settings row')
 check(app.index('DiscordLink.shared.handle(url)') < app.index('ShortcutRouter.shared.handle(url)'), 'the way back is read before the play addresses')

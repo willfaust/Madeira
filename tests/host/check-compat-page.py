@@ -10,6 +10,7 @@ Usage: python3 tests/host/check-compat-page.py [repo root]
 4. With swiftc on the path: the page's own search and its pick of a result, run on the real list.
 """
 import json, os, re, shutil, subprocess, sys, tempfile
+from targets import main_project
 
 root = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", ".."))
 fails = 0
@@ -29,7 +30,7 @@ def read(rel):
 page = read("app/Madeira/CompatibilityPage.swift")
 settings = read("app/Madeira/SettingsPages.swift")
 status = read("app/Madeira/RunStatus.swift")
-project = read("app/Madeira.xcodeproj/project.pbxproj")
+project = main_project(read("app/Madeira.xcodeproj/project.pbxproj"))
 
 # 1. in the app
 ok(project.count("/* CompatibilityPage.swift in Sources */") == 2 and project.count("/* CompatibilityPage.swift */") == 3,

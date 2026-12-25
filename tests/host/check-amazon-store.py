@@ -15,6 +15,7 @@ Needs swiftc, openssl and python3; without swiftc only part 1 runs.
 """
 from pathlib import Path
 import base64, hashlib, json, lzma, os, re, shutil, struct, subprocess, sys, tempfile
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -31,7 +32,7 @@ def require(condition, label):
 read = lambda name: (app / name).read_text(encoding='utf-8')
 adapted = ['SwiftAmazon/AmazonAuth.swift', 'SwiftAmazon/AmazonAPI.swift', 'SwiftAmazon/AmazonManifest.swift']
 sources = adapted + ['AmazonLibrary.swift', 'AmazonGames.swift']
-project = (app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text()
+project = main_project((app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text())
 for name in sources:
     text = read(name)
     require(text.startswith('// SPDX-License-Identifier: GPL-3.0-or-later'), f'{name}: licence header')

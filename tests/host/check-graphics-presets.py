@@ -15,6 +15,7 @@ unsafe paths are refused, off = 0 hides every preset.
 """
 from pathlib import Path
 import argparse, shutil, subprocess, sys, tempfile
+from targets import main_project
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--require-swift', action='store_true')
@@ -33,7 +34,7 @@ def check(cond, what):
 
 gp = (app / 'GraphicsPresets.swift').read_text(encoding='utf-8')
 lib = (app / 'Library.swift').read_text(encoding='utf-8')
-project = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+project = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 catalog = (root / 'build/tools/gen-config-catalog.py').read_text(encoding='utf-8')
 
 check(sum('GraphicsPresets.swift' in line for line in project.splitlines()) == 4, 'GraphicsPresets.swift is in the app target')

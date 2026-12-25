@@ -19,6 +19,7 @@ of GameIniFiles.swift and UnityPlayerPrefs.swift above "MARK: Views" on syntheti
 """
 from pathlib import Path
 import argparse, shutil, subprocess, sys, tempfile
+from targets import main_project
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--require-swift', action='store_true')
@@ -41,7 +42,7 @@ helpers = (app / 'IniSettingHelp.swift').read_text(encoding='utf-8')
 unity = (app / 'UnityPlayerPrefs.swift').read_text(encoding='utf-8')
 folders = (app / 'game-config-folders.txt').read_text(encoding='utf-8')
 library = (app / 'Library.swift').read_text(encoding='utf-8')
-project = (app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+project = main_project((app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 
 check('case .iniFiles: return "Settings files"' in library and
       'case .iniFiles: GameIniFilesSection(windowsPath: entry.windowsPath, gameFolder: iniGameFolder)' in library,

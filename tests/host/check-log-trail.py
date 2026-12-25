@@ -13,6 +13,7 @@ Python and run.
 """
 from pathlib import Path
 import re, sys
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -34,7 +35,7 @@ madeira_app = (app / 'MadeiraApp.swift').read_text()
 pages = (app / 'SettingsPages.swift').read_text()
 bridge_m = (app / 'WineProcessBridge.m').read_text()
 bridge_h = (app / 'WineProcessBridge.h').read_text()
-project = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text()
+project = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text())
 
 require(project.count('A1000E71 /* LogTrail.swift in Sources */') == 2 and project.count('A2000E71 /* LogTrail.swift */') == 3,
         'LogTrail.swift is in the app target')

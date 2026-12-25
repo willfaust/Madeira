@@ -16,13 +16,14 @@ that a failure).
 """
 from pathlib import Path
 import json, os, re, shutil, subprocess, sys, tempfile, zipfile
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
 view = (app / 'LogsView.swift').read_text(encoding='utf-8')
 pages = (app / 'SettingsPages.swift').read_text(encoding='utf-8')
 library = (app / 'Library.swift').read_text(encoding='utf-8')
-project = (app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+project = main_project((app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 strings = json.loads((app / 'Localizable.xcstrings').read_text(encoding='utf-8'))['strings']
 failures = 0
 

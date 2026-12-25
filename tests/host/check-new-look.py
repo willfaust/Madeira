@@ -12,6 +12,7 @@ Source checks only (no Swift compiler here); the PC's typecheck and the build co
 """
 from pathlib import Path
 import json, os, re, struct, sys
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -29,7 +30,7 @@ look = (app / 'NewLook.swift').read_text(encoding='utf-8')
 pad = (app / 'PadHighlight.swift').read_text(encoding='utf-8')
 library = (app / 'Library.swift').read_text(encoding='utf-8')
 pages = (app / 'SettingsPages.swift').read_text(encoding='utf-8')
-project = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+project = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 catalog = json.loads((app / 'Localizable.xcstrings').read_text(encoding='utf-8'))['strings']
 
 # 1. In the app.

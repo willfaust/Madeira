@@ -227,6 +227,8 @@ harness = r'''
 #include <math.h>
 typedef uint32_t UINT32; typedef unsigned UINT; typedef long LONG; typedef uint64_t UINT64; typedef uint8_t UINT8; typedef uint16_t UINT16;
 typedef int DXGI_FORMAT; typedef void *obj_handle_t;
+#define WMTMarkDirty(ptr, len) ((void)0)          /* (madeira_d3d12.c, on one memory) */
+#define WMTReadback(buffer, offset, dst, len) ((void)0)
 typedef struct { int x; } SRWLOCK, CRITICAL_SECTION;
 #define SRWLOCK_INIT { 0 }
 static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; }

@@ -4,11 +4,12 @@ Text checks on GameFixToggles.swift, Library.swift and the catalog. Off: env.MAD
 Optional: --manifest builds/<N>/manifest.tsv also checks every row's switch is in that build's list (in_ipa = yes)."""
 import re, sys
 from pathlib import Path
+from targets import main_project
 root = Path(__file__).resolve().parents[2]
 ft = (root / 'app/Madeira/GameFixToggles.swift').read_text()
 lib = (root / 'app/Madeira/Library.swift').read_text()
 cat = (root / 'app/Madeira/ConfigCatalog.generated.swift').read_text()
-pbx = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text()
+pbx = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text())
 bad = 0
 def check(ok, t):
     global bad

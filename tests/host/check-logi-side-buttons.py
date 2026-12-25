@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -109,7 +110,7 @@ check(re.search(r'if Self\.logiSideButtonsEnabled, LogiSideButtons\.isLogitech\(
 check('<key>NSBluetoothAlwaysUsageDescription</key>' in (app / 'Info.plist').read_text(),
       'Info.plist has the Bluetooth usage text (iOS ends the app without it)')
 check('forInfoDictionaryKey: "NSBluetoothAlwaysUsageDescription"' in source, 'the code checks for that text first')
-check((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text().count('LogiSideButtons.swift') == 6,
+check(main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text()).count('LogiSideButtons.swift') == 6,
       'the Xcode project compiles LogiSideButtons.swift')
 check('MADEIRA_LOGI_SIDE_BUTTONS' in (root / 'docs/KEYBOARD_MOUSE.md').read_text(), 'docs')
 for f in failures:

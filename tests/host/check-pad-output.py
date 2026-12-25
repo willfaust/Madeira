@@ -22,6 +22,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from targets import main_project, main_source
 
 root = Path(__file__).resolve().parents[2]
 
@@ -322,13 +323,13 @@ need('_retryAt' in pad and 'RUMBLE_GIVE_UP' in pad, 'PadOutput.m must back off a
 need('dispatch_get_main_queue' in pad and 'atomic_flag_test_and_set' in pad,
      'PadOutput.m must coalesce the notify into one main-thread pass')
 
-proj = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text()
+proj = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text())
 need(proj.count('PadOutput.m in Sources') == 2, 'PadOutput.m must be a build file and in the Sources phase')
 need('path = PadOutput.m;' in proj and 'path = PadOutput.h;' in proj, 'PadOutput file references missing')
 bridge = (root / 'app/Madeira/Madeira-Bridging-Header.h').read_text()
 need('#import "PadOutput.h"' in bridge, 'bridging header must import PadOutput.h')
 
-swift = (root / 'app/Madeira/GamepadInput.swift').read_text()
+swift = main_source((root / 'app/Madeira/GamepadInput.swift').read_text())
 need('madeira_pad_output_configure(' in swift and 'madeira_pad_output_set_slot(Int32(i), controllers[i])' in swift
      and 'madeira_pad_output_set_active(' in swift, 'GamepadInput.swift must drive PadOutput')
 # four exits (the HID mode's non-PlayStation pad takes XInput, ml2100) and the definition

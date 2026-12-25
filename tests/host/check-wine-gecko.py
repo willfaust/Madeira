@@ -11,6 +11,7 @@ download.
 """
 from pathlib import Path
 import re, sys
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -18,7 +19,7 @@ gecko = (app / 'WineGecko.swift').read_text(encoding='utf-8')
 bridge = (app / 'WineProcessBridge.m').read_text(encoding='utf-8')
 main = (app / 'MadeiraApp.swift').read_text(encoding='utf-8')
 library = (app / 'Library.swift').read_text(encoding='utf-8')
-pbx = (app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+pbx = main_project((app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 failures = 0
 
 # Wine's dlls/appwiz.cpl/addons.c: GECKO_VERSION, and GECKO_ARCH/GECKO_SHA for

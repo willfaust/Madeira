@@ -13,6 +13,7 @@ archive goes through the same steps; nothing in an archive is run.
 """
 from pathlib import Path
 import argparse, hashlib, importlib.util, json, re, shutil, subprocess, sys, tempfile, zipfile
+from targets import main_project
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--require-swift', action='store_true')
@@ -33,7 +34,7 @@ def check(condition, label):
 read = lambda path: path.read_text(encoding='utf-8')
 core, card, page = read(app / 'AspectMods.swift'), read(app / 'AspectModsView.swift'), read(app / 'ModsView.swift')
 archive, library = read(app / 'ModsArchive.swift'), read(app / 'Library.swift')
-project = read(app.parent / 'Madeira.xcodeproj/project.pbxproj')
+project = main_project(read(app.parent / 'Madeira.xcodeproj/project.pbxproj'))
 data = json.loads(read(app / 'aspect-mods.json'))
 mods = data['mods']
 spec = importlib.util.spec_from_file_location('gen', root / 'build/tools/gen-aspect-mods.py')

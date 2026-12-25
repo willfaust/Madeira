@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -31,7 +32,7 @@ core = (app / 'GetHelp.swift').read_text()
 view = (app / 'GetHelpView.swift').read_text()
 lib = (app / 'Library.swift').read_text()
 trail = (app / 'LogTrail.swift').read_text()
-pbx = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text()
+pbx = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text())
 catalog = (app / 'ConfigCatalog.generated.swift').read_text()
 strings = json.loads((app / 'Localizable.xcstrings').read_text(encoding='utf-8'))['strings']
 failures = []

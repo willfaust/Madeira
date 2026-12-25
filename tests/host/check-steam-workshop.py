@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -34,7 +35,7 @@ downloader = (app / 'SwiftSteam/Content/DepotDownloader.swift').read_text(encodi
 protocol = (app / 'SwiftSteam/Core/SteamProtocol.swift').read_text(encoding='utf-8')
 session = (app / 'SwiftSteam/Core/SteamSession.swift').read_text(encoding='utf-8')
 appinfo = (app / 'SwiftSteam/Library/SteamAppInfo.swift').read_text(encoding='utf-8')
-project = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+project = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 doc = (root / 'docs/STEAM_WORKSHOP.md').read_text(encoding='utf-8')
 
 # Source checks.

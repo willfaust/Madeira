@@ -6,8 +6,9 @@ and HWND reuse. Native GPU acquisition is tested separately.
 """
 from pathlib import Path
 import subprocess,tempfile
+from targets import main_source
 root=Path(__file__).resolve().parents[2]
-s=(root/'app/Madeira/Winios/Winios.m').read_text()
+s=main_source((root/'app/Madeira/Winios/Winios.m').read_text())
 def block(head):
  a=s.index(head+' {');b=s.index('{',a);n=1;e=b+1
  while n:n+=(s[e]=='{')-(s[e]=='}');e+=1

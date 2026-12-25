@@ -6,6 +6,7 @@
 Heroes 2). The production unpacker and publish step run on made-up packages; the rest is read from the source."""
 from pathlib import Path
 import os, re, shutil, struct, subprocess, sys, tempfile, zipfile, random
+from targets import main_source
 root = Path(__file__).resolve().parents[2]
 SWIFTC = os.environ.get('SWIFTC') or shutil.which('swiftc') or str(Path.home() / '.local/share/swiftly/bin/swiftc')
 failures = 0
@@ -15,7 +16,7 @@ def check(ok, label):
     failures += 0 if ok else 1
 app = root / 'app/Madeira'
 runtime = (app / 'SteamRuntime.swift').read_text()
-content = (app / 'ContentView.swift').read_text()
+content = main_source((app / 'ContentView.swift').read_text())
 patch = (root / 'build/dock-patches/0019-dock-web-helper.patch').read_text()
 catalog = (root / 'build/tools/gen-config-catalog.py').read_text()
 

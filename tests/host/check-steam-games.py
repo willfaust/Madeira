@@ -22,6 +22,7 @@ Synthetic data only: no Steam, Wine or credentials.
 """
 from pathlib import Path
 import os, re, shutil, subprocess, sys, tempfile
+from targets import main_project, main_source
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -39,9 +40,9 @@ def require(condition, label):
 games = (app / 'SteamGames.swift').read_text()
 owned_source = (app / 'SteamOwnedLibrary.swift').read_text()
 fetcher = (app / 'SwiftSteam/Library/SteamLibraryFetcher.swift').read_text()
-dock = (app / 'MadeiraDock.swift').read_text()
-library = (app / 'Library.swift').read_text()
-project = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text()
+dock = main_source((app / 'MadeiraDock.swift').read_text())
+library = main_source((app / 'Library.swift').read_text())
+project = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text())
 rules = games[games.index('// MARK: - Rules'):games.index('// MARK: - Model')]
 
 # ------------------------------------------------------------------ static
@@ -50,7 +51,7 @@ require(games.startswith('// SPDX-License-Identifier: GPL-3.0-or-later\n// Copyr
         'SteamGames.swift: GPL-3.0-or-later, Copyright 2026 125hz, Converter Exception')
 require('/* SteamGames.swift in Sources */,' in project and 'path = "SteamGames.swift"' in project,
         'SteamGames.swift is built by the Xcode project')
-content_view = (app / 'ContentView.swift').read_text()
+content_view = main_source((app / 'ContentView.swift').read_text())
 # One UI (Nov 10): a store's games are on its page in the Stores tab (NewLook.swift), and a game
 # opens the game's page pushed in that tab.
 newlook_ui = (app / 'NewLook.swift').read_text()

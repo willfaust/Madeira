@@ -13,6 +13,7 @@ the kill list's "0" stays (overwrite 0); env.MADEIRA_TEST_DEFAULTS = 0 = nothing
 """
 from pathlib import Path
 import argparse, importlib.util, os, re, shutil, subprocess, sys, tempfile
+from targets import main_project
 
 ap = argparse.ArgumentParser(); ap.add_argument('--require-swift', action='store_true'); args = ap.parse_args()
 root = Path(__file__).resolve().parents[2]
@@ -26,7 +27,7 @@ td = (app / 'TestDefaults.swift').read_text(encoding='utf-8')
 cc = (app / 'ConfigCatalog.swift').read_text(encoding='utf-8')
 ma = (app / 'MadeiraApp.swift').read_text(encoding='utf-8')
 wb = (app / 'WineProcessBridge.m').read_text(encoding='utf-8')
-pbx = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+pbx = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 gen_src = (root / 'build/tools/gen-config-catalog.py').read_text(encoding='utf-8')
 
 check(sum('TestDefaults.swift' in l for l in pbx.splitlines()) == 4, 'TestDefaults.swift is in the app target')

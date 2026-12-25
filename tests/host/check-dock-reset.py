@@ -32,6 +32,7 @@ DockReset.swift against synthetic prefixes:
 """
 from pathlib import Path
 import argparse, os, re, shutil, subprocess, sys, tarfile, tempfile
+from targets import main_project
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--require-swift', action='store_true')
@@ -57,7 +58,7 @@ dock = (app / 'MadeiraDock.swift').read_text(encoding='utf-8')
 screen = (app / 'DockStartScreen.swift').read_text(encoding='utf-8')
 library = (app / 'Library.swift').read_text(encoding='utf-8')
 bridging = (app / 'Madeira-Bridging-Header.h').read_text(encoding='utf-8')
-project = (app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+project = main_project((app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 catalog = (app / 'ConfigCatalog.generated.swift').read_text(encoding='utf-8')
 
 # ------------------------------------------------------------------ source checks

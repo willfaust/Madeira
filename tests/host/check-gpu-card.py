@@ -14,6 +14,7 @@ stubs and runs them.
 """
 from pathlib import Path
 import re, shutil, subprocess, sys, tempfile
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -23,7 +24,7 @@ prefs = (app / 'LibraryPrefs.swift').read_text(encoding='utf-8')
 library = (app / 'Library.swift').read_text(encoding='utf-8')
 content = (app / 'ContentView.swift').read_text(encoding='utf-8')
 bridge = (app / 'WineProcessBridge.m').read_text(encoding='utf-8')
-pbx = (app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+pbx = main_project((app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 sysparams = (root / 'build/win32u-unix/sysparams_ios.c').read_text(encoding='utf-8')
 failures = 0
 

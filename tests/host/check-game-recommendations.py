@@ -32,6 +32,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from targets import main_project
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--require-swift', action='store_true')
@@ -45,7 +46,7 @@ prefs = (app / 'LibraryPrefs.swift').read_text()
 content = (app / 'ContentView.swift').read_text()
 profiles = (app / 'GameProfiles.swift').read_text()
 catalog = (app / 'ConfigCatalog.generated.swift').read_text()
-project = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text()
+project = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text())
 
 
 def block(source, start, end):

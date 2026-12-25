@@ -11,6 +11,7 @@ or credentials.
 """
 import os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
+from targets import main_project
 
 ROOT = Path(__file__).resolve().parents[2]
 failures = 0
@@ -24,7 +25,7 @@ session = (ROOT / 'app/Madeira/DockGameSession.swift').read_text(encoding='utf-8
 content = (ROOT / 'app/Madeira/ContentView.swift').read_text(encoding='utf-8')
 dock = (ROOT / 'app/Madeira/MadeiraDock.swift').read_text(encoding='utf-8')
 docs = (ROOT / 'docs/MADEIRA_DOCK.md').read_text(encoding='utf-8')
-pbx = (ROOT / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+pbx = main_project((ROOT / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 
 # --- static -------------------------------------------------------------------------------
 check('DockGameSession.decide(prefix:' in content and 'MadeiraDock.prefix' in content,

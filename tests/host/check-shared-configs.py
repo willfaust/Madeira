@@ -9,6 +9,7 @@ unsafe lines or another format are refused, the recommendation text keeps the
 standard list first, and (with CryptoKit) only the server's signature passes."""
 import argparse, base64, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
+from targets import main_project
 
 ap = argparse.ArgumentParser(); ap.add_argument('--require-swift', action='store_true'); args = ap.parse_args()
 R = Path(__file__).resolve().parents[2]
@@ -20,7 +21,7 @@ def check(ok, what):
     print(('ok   ' if ok else 'FAIL ') + what)
     fails += 0 if ok else 1
 
-pbx = (R / 'app' / 'Madeira.xcodeproj' / 'project.pbxproj').read_text()
+pbx = main_project((R / 'app' / 'Madeira.xcodeproj' / 'project.pbxproj').read_text())
 gen = (app / 'ConfigCatalog.generated.swift').read_text()
 check(pbx.count('SharedConfigs.swift') == pbx.count('SharedConfigsView.swift') == pbx.count('GetHelp.swift') == 6,
       'SharedConfigs.swift and SharedConfigsView.swift are in the Xcode project (file, build file, group, sources)')

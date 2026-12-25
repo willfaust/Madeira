@@ -6,6 +6,7 @@
 Not a Swift compile: that runs on the laptop or build thread."""
 from pathlib import Path
 import sys
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -18,7 +19,7 @@ def require(ok, label):
 
 api = (app / 'SwiftGameJolt/GameJoltAPI.swift').read_text()
 lib = (app / 'GameJoltLibrary.swift').read_text()
-proj = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text()
+proj = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text())
 for name, text in (('GameJoltAPI', api), ('GameJoltLibrary', lib)):
     require(text.startswith('// SPDX-License-Identifier: GPL-3.0-or-later'), name + ': licence header')
     require(proj.count(name + '.swift') >= 4, name + ': in the Xcode project (file, group, sources)')

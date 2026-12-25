@@ -5,13 +5,14 @@ folders the bridge links from. Wiring by text; the behaviour is compiled and run
 PE files as the DLLs. Needs swiftc, clang and gcab for the second part (--require-swift fails without them)."""
 from pathlib import Path
 import os, re, shutil, struct, subprocess, sys, tempfile
+from targets import main_source
 APP = Path(__file__).resolve().parents[2] / "app/Madeira"
 bad = 0
 def req(ok, what):
     global bad
     print(("ok   " if ok else "FAIL ") + what); bad += not ok
 red = (APP / "VCRedist.swift").read_text(encoding="utf-8")
-view = (APP / "ContentView.swift").read_text(encoding="utf-8")
+view = main_source((APP / "ContentView.swift").read_text(encoding="utf-8"))
 lists = (APP / "GameRecommendations.swift").read_text(encoding="utf-8")
 req(view.count("DXNativesFromGame.prepare(") == 1 and view.index("DXNativesFromGame.prepare(") < view.index('setenv("MADEIRA_DOCK_INSTALLS_SESSION"'),
     "called once, before the session starts")

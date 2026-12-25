@@ -25,6 +25,7 @@ or the switch off take out only that link; a launcher's own real data folder is 
 """
 from pathlib import Path
 import argparse, shutil, subprocess, sys, tempfile
+from targets import main_project
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--require-swift', action='store_true')
@@ -45,7 +46,7 @@ def check(condition, label):
 source = (app / 'DockStartProgram.swift').read_text(encoding='utf-8')
 content = (app / 'ContentView.swift').read_text(encoding='utf-8')
 games = (app / 'SteamGames.swift').read_text(encoding='utf-8')
-project = (app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+project = main_project((app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 
 # ------------------------------------------------------------------ source checks
 start = content[content.index('    private func startDock('):]

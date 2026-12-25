@@ -11,6 +11,7 @@ Apple's model itself runs only on a device with iOS 26.
 """
 from pathlib import Path
 import re, shutil, subprocess, sys, tempfile
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -29,7 +30,7 @@ def read(p):
 
 
 engine, header, swift, lib = (read(app / n) for n in ('VideoFrames.m', 'VideoFrames.h', 'VideoFrames.swift', 'Library.swift'))
-project = read(root / 'app/Madeira.xcodeproj/project.pbxproj')
+project = main_project(read(root / 'app/Madeira.xcodeproj/project.pbxproj'))
 for name in ('VideoFrames.swift', 'VideoFrames.m'):
     check(sum(f'/* {name} ' in line for line in project.splitlines()) == 4, f'{name} is in the app target')
 check(all(f'{n}.framework in Frameworks' in project for n in ('VideoToolbox', 'CoreMedia', 'CoreVideo', 'IOSurface')), 'the frameworks are linked')

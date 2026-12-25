@@ -14,6 +14,7 @@ this way); its translations use %1$@, %2$@... so the words can move.
 """
 from pathlib import Path
 import json, re, sys
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -28,7 +29,7 @@ def check(condition, label):
 
 
 catalog = json.loads((app / 'Localizable.xcstrings').read_text(encoding='utf-8'))
-project = (app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+project = main_project((app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 languages = ['de', 'es', 'ko', 'pt-BR', 'ru', 'zh-Hans']
 
 check(project.count('A1009C03 /* Localizable.xcstrings in Resources */') == 2 and

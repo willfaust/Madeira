@@ -7,6 +7,7 @@ installed client lacks (Path of Exile 2: No SteamUtils011). The production finde
 Optional: check-dock-client-need.py <steam_api64.dll> <steamclient64.dll> also prints the answer for real files."""
 from pathlib import Path
 import os, shutil, subprocess, sys, tempfile
+from targets import main_source
 root = Path(__file__).resolve().parents[2]
 SWIFTC = os.environ.get('SWIFTC') or shutil.which('swiftc') or str(Path.home() / '.local/share/swiftly/bin/swiftc')
 failures = 0
@@ -16,7 +17,7 @@ def check(ok, label):
     failures += 0 if ok else 1
 app = root / 'app/Madeira'
 runtime = (app / 'SteamRuntime.swift').read_text()
-content = (app / 'ContentView.swift').read_text()
+content = main_source((app / 'ContentView.swift').read_text())
 view = (app / 'MadeiraDockView.swift').read_text()
 check('choiceEnabled && MadeiraConfig.flag("MADEIRA_DOCK_CLIENT_NEED", fallback: true)' in runtime, 'off switch env.MADEIRA_DOCK_CLIENT_NEED, and off with the client choice')
 start = content.index('if SteamRuntimeFiles.needEnabled, !clientNeedChecked.contains(appID)')

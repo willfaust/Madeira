@@ -9,11 +9,12 @@ it and drop it. Synthetic: reads the Swift sources only.
 """
 from pathlib import Path
 import json, sys
+from targets import main_source
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
 library = (app / 'Library.swift').read_text()
-content = (app / 'ContentView.swift').read_text()
+content = main_source((app / 'ContentView.swift').read_text())
 shortcuts = (app / 'SavesAndShortcuts.swift').read_text()
 strings = json.loads((app / 'Localizable.xcstrings').read_text())['strings']
 failed = 0

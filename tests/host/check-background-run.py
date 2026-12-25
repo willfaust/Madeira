@@ -27,20 +27,21 @@ import os
 import shutil
 import subprocess
 import tempfile
+from targets import main_project, main_source
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--require-swift', action='store_true')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
-run_src = (app / 'BackgroundRun.swift').read_text()
+run_src = main_source((app / 'BackgroundRun.swift').read_text())
 driver = (root / 'build/ntdll-unix/audio_null_ios.c').read_text()
 plist = (app / 'Info.plist').read_text()
 bridging = (app / 'Madeira-Bridging-Header.h').read_text()
-madeira_app = (app / 'MadeiraApp.swift').read_text()
+madeira_app = main_source((app / 'MadeiraApp.swift').read_text())
 catalog = (app / 'ConfigCatalog.generated.swift').read_text()
 gen = (root / 'build/tools/gen-config-catalog.py').read_text()
-project = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text()
+project = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text())
 failures = 0
 
 

@@ -14,6 +14,7 @@ default, madeira.cfg `pool` still winning, and no built Dock binary tracked.
 """
 from pathlib import Path
 import os, re, shutil, subprocess, sys, tempfile
+from targets import main_source
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
 SWIFTC = os.environ.get('SWIFTC') or shutil.which('swiftc') or str(Path.home() / '.local/share/swiftly/bin/swiftc')
@@ -27,17 +28,17 @@ def require(condition, label):
         failures += 1
 
 
-dock = (app / 'MadeiraDock.swift').read_text()
+dock = main_source((app / 'MadeiraDock.swift').read_text())
 # (hunt-launch-end) startFailed only clears what startDock set, for a session that never ran.
 def without_start_failed(text):
     if 'func startFailed() {' not in text: return text
     head, tail = text.split('    func startFailed() {', 1)
     body, rest = tail.split('\n    }\n', 1)
     return head + rest if 'setenv(' not in body.replace('unsetenv(', '') else text
-view = without_start_failed((app / 'MadeiraDockView.swift').read_text())
+view = without_start_failed(main_source((app / 'MadeiraDockView.swift').read_text()))
 runtime = (app / 'SteamRuntime.swift').read_text()
-content = (app / 'ContentView.swift').read_text()
-installers = (app / 'DockInstallers.swift').read_text()
+content = main_source((app / 'ContentView.swift').read_text())
+installers = main_source((app / 'DockInstallers.swift').read_text())
 
 # ------------------------------------------------------------------ static
 for name, text in [('MadeiraDock.swift', dock), ('MadeiraDockView.swift', view), ('SteamRuntime.swift', runtime),

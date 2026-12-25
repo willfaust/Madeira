@@ -3,6 +3,7 @@
 With swiftc on PATH the app's real server (WebWindowCore.swift) also runs and is spoken to."""
 import plistlib, re, shutil, socket, struct, subprocess, sys, tempfile
 from pathlib import Path
+from targets import main_project
 
 R = Path(__file__).resolve().parents[2]
 bad = 0
@@ -13,7 +14,7 @@ def check(ok, what):
     bad += not ok
 
 cpp, core, app = read("build/webwindow/madeira_webview2.cpp"), read("app/Madeira/WebWindowCore.swift"), read("app/Madeira/WebWindow.swift")
-bridge, pbx = read("app/Madeira/WineProcessBridge.m"), read("app/Madeira.xcodeproj/project.pbxproj")
+bridge, pbx = read("app/Madeira/WineProcessBridge.m"), main_project(read("app/Madeira.xcodeproj/project.pbxproj"))
 
 # off = as before
 begin = bridge[bridge.index("static void madeira_web_window_begin("):bridge.index("/* web-window end */")]

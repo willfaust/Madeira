@@ -99,6 +99,7 @@ else:
 #include <time.h>
 typedef long LONG; typedef unsigned long DWORD; typedef uint64_t UINT64; typedef int64_t LONG64;
 typedef uint64_t obj_handle_t;
+static int mad_gc_pending(obj_handle_t cb) { (void)cb; return 0; }   /* (madeira_gpu_copy.h, on one memory) */
 #define WINAPI
 #define INFINITE 0xffffffffu
 typedef struct { pthread_mutex_t m; } CRITICAL_SECTION;

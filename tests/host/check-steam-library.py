@@ -51,6 +51,7 @@ import tempfile
 import threading
 import zipfile
 import zlib
+from targets import main_project, main_source
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -89,8 +90,8 @@ library_swift = [
     'SwiftSteam/Library/SteamLibraryFetcher.swift', 'SwiftSteam/Install/AppManifestWriter.swift']
 c_files = ['SwiftSteam/chunk_zip.c', 'SwiftSteam/chunk_zip.h', 'SwiftSteam/lzma_shim.c', 'SwiftSteam/lzma_shim.h',
            'SwiftSteam/zstd_edu.c', 'SwiftSteam/zstd_edu.h']
-project = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text()
-sources = {p: (app / p).read_text() for p in library_swift}
+project = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text())
+sources = {p: main_source((app / p).read_text()) for p in library_swift}
 for path, text in sources.items():
     head = text.split('\n', 3)
     require(head[0] == '// SPDX-License-Identifier: GPL-3.0-or-later' and head[1].startswith('// Copyright 2026 ')
@@ -173,7 +174,7 @@ require('if #available(iOS 26.0, *), Self.continuedEnabled { submitContinued() }
 owned_text = sources['SteamOwnedLibrary.swift']
 require('SteamDownloadBackground.shared.downloadStarted(appID: appID' in owned_text and 'SteamDownloadBackground.shared.progress(progress)' in owned_text
         and 'outcome: outcome, queueEmpty: queue.isEmpty)' in owned_text, 'every download reports its start, progress and outcome')
-content_view = (app / 'ContentView.swift').read_text()
+content_view = main_source((app / 'ContentView.swift').read_text())
 require(content_view.count('SteamOwnedLibrary.shared.sessionChanged(active: true)') == 1,
         'a session start pauses downloads and closes the Steam connection (one call, in runWineFullSequence)')
 # Madeira Dock: the app's own connection is logged off (socket closed) before the one-use sign-in
@@ -187,7 +188,7 @@ require(dock_start.count('SteamSignIn.credentialsForDock()') == 1 and dock_start
         'the sign-in is read and written once, after the connection closed')
 require('SteamOwnedLibrary.shared.dockEnded()' in dock_start[:dock_start.index('Task { @MainActor in')],
         'a failed Dock start gives the connection back')
-dock_view = (app / 'MadeiraDockView.swift').read_text()
+dock_view = main_source((app / 'MadeiraDockView.swift').read_text())
 watch = block(dock_view, 'func watchReport()')
 require(watch.index('MadeiraDock.cleanup()') < watch.index('SteamOwnedLibrary.shared.dockEnded()'),
         "the connection may come back only when the Dock host's report or session is over")
@@ -205,7 +206,7 @@ require(suspend.index('isSuspended = true') < suspend.index('await disconnectGra
         'suspend: no reconnect from here on, log off, then wait for the socket to close')
 require('if self.isSuspended {' in session_source and 'eMsg: .clientLogOff' in session_source[session_source.index('if self.isSuspended {'):],
         'a logon that completes after suspend() logs straight off again')
-runtime = (app / 'SteamRuntime.swift').read_text()
+runtime = main_source((app / 'SteamRuntime.swift').read_text())
 relative_root = re.search(r'static let relativeRoot = "([^"]+)"', runtime).group(1)
 require(sources['SteamInstall.swift'].count(f'"{relative_root}/steamapps"') == 1,
         "downloads go into Madeira Dock's own Steam library folder (SteamRuntimeFiles.relativeRoot + /steamapps)")
@@ -214,7 +215,7 @@ require('SteamLog.event("[steam-depot] install begin' in downloader and 'depot-k
 require(not re.search(r'LibraryFlags|MADEIRA_STEAM_[A-Z_]+', downloader), 'the downloader has no switches of its own')
 require('app.installDepots(ownedDLC: ownedDLC)' in downloader and 'dlcAppID: dlcApps[plan.depotID]' in downloader,
         "installs take the account's owned DLC depots and record their DLC app")
-dock = (app / 'MadeiraDock.swift').read_text()
+dock = main_source((app / 'MadeiraDock.swift').read_text())
 require('static func validate(_ game: DockGame' in dock and 'game.installed' in dock, "Dock's validation reads the install record (StateFlags)")
 
 if failures:

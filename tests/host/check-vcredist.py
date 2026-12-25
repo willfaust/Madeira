@@ -21,6 +21,7 @@ Skips the compiled part without swiftc or a C compiler unless --require-swift.
 """
 from pathlib import Path
 import hashlib, os, re, shutil, subprocess, sys, tempfile, urllib.request
+from targets import main_project
 
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "app/Madeira"
@@ -40,7 +41,7 @@ onboarding = (APP / "Onboarding.swift").read_text(encoding="utf-8")
 library = (APP / "Library.swift").read_text(encoding="utf-8")
 bridge = (APP / "WineProcessBridge.m").read_text(encoding="utf-8")
 header = (APP / "Madeira-Bridging-Header.h").read_text(encoding="utf-8")
-project = (ROOT / "app/Madeira.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
+project = main_project((ROOT / "app/Madeira.xcodeproj/project.pbxproj").read_text(encoding="utf-8"))
 catalog = (APP / "ConfigCatalog.generated.swift").read_text(encoding="utf-8")
 
 # ------------------------------------------------------------------ static: the pins

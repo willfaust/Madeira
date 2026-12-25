@@ -16,6 +16,7 @@ the before/after deflated size of each.
 """
 from pathlib import Path
 import re, sys, zlib
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -25,7 +26,7 @@ report = (app / 'HelpReport.swift').read_text(encoding='utf-8')
 summary = (app / 'LogSummary.swift').read_text(encoding='utf-8')
 store = (app / 'LogStore.swift').read_text(encoding='utf-8')
 trail = (app / 'LogTrail.swift').read_text(encoding='utf-8')
-proj = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+proj = main_project((root / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 failures = 0
 
 

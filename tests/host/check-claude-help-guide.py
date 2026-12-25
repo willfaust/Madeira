@@ -17,6 +17,7 @@ Checks:
 """
 from pathlib import Path
 import re, sys
+from targets import main_project
 
 root = Path(__file__).resolve().parents[2]
 app = root / 'app/Madeira'
@@ -36,7 +37,7 @@ guide = guide_path.read_text(encoding='utf-8')
 helper = (app / 'ClaudeHelp.swift').read_text(encoding='utf-8')
 library = (app / 'Library.swift').read_text(encoding='utf-8')
 main = (app / 'MadeiraApp.swift').read_text(encoding='utf-8')
-project = (app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+project = main_project((app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8'))
 catalog = (app / 'ConfigCatalog.generated.swift').read_text(encoding='utf-8')
 
 size = len(guide.encode('utf-8'))
