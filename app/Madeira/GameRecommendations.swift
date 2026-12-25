@@ -2838,6 +2838,7 @@ extension GameRecommendations {
         env.MADEIRA_WG_VIDEO_FORMAT = rgb32
         env.MADEIRA_DXVA2_RENDER_TARGET = 1
         env.MADEIRA_MF_DISCARD_COPY = 1
+        env.MADEIRA_WG_VIDEO_AHEAD = 1
         """,
         avx: false, nvidia: false, wineVCRT: false, display: "fit")
 

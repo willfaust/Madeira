@@ -2030,6 +2030,10 @@ static void mav_queue_push( struct mav_stream *s, AVPacket *pkt )
 
 static int mav_queue_over( const struct mav_stream *s, unsigned int num, unsigned int den )
 {
+    /* madeira: MADEIRA_WG_BACKPRESSURE=0 never waits, as before pull request 631 */
+    static int off = -1;
+    if (off < 0) { const char *v = getenv( "MADEIRA_WG_BACKPRESSURE" ); off = v && v[0] == '0' && !v[1]; }
+    if (off) return 0;
     return s->queue_count > MAV_QUEUE_SOFT_PACKETS / den * num || s->queue_bytes > MAV_QUEUE_SOFT_BYTES / den * num;
 }
 
@@ -2795,8 +2799,8 @@ static int mav_video_next( struct mav_parser *p, struct mav_stream *s )
  * here each decoded video stream gets a worker, started at its first request,
  * that keeps up to MAV_AHEAD_SLOTS - 1 pictures ready.  It demuxes under the
  * parser lock like any reader and decodes and converts without it
- * (mav_heavy_begin); a request pops a ready picture.  MADEIRA_WG_VIDEO_AHEAD=0
- * decodes on demand again.
+ * (mav_heavy_begin); a request pops a ready picture.  Off unless MADEIRA_WG_VIDEO_AHEAD=1:
+ * otherwise pictures are decoded on demand.
  */
 static int mav_ahead_free_slot( const struct mav_stream *s )
 {

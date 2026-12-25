@@ -1239,8 +1239,12 @@ OVERLAY = {
     "eco-qos": {"title": "Eco QoS class", "kind": "choice", "note": "The QoS class guest threads run at while eco is on.",
                 "choices": [("", "Utility (default)"), ("background", "Background"), ("initiated", "User initiated")]},
     "env.MADEIRA_WG_VIDEO_AHEAD": {"title": "Media: decode video ahead (32-bit programs)",
-                "note": "0 decodes a movie's video on the thread that asks for it, as before; by default each video stream "
-                        "decodes ahead on a thread of its own, so the audio is not held up behind a picture."},
+                "kind": "bool", "default": "0",
+                "note": "Off by default. 1: each video stream of a movie decodes ahead on a thread of its own, so the sound is not held "
+                        "up behind a picture (Senren*Banka). 0: on the thread that asks for it."},
+    "env.MADEIRA_WG_BACKPRESSURE": {"title": "Media: a slow movie reader holds the file reader back", "kind": "bool", "default": "1",
+                "note": "On by default. When a movie's picture is read more slowly than its sound, the reader waits after 16 MB "
+                        "instead of dropping pictures after 64 MB. 0: as before."},
     "env.MADEIRA_WG_COMPRESSED": {"title": "Media: compressed WMV/WMA samples (32-bit programs)",
                 "note": "0 refuses the WM reader's compressed samples of an ASF again; by default an application that "
                         "decodes them itself (KiriKiri's movie plugin, through the WMV/WMA decoder DMOs) gets the file's packets."},

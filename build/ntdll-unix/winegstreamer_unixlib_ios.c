@@ -2278,11 +2278,12 @@ static BOOL wg_video_switch_on(void)
 
 /* Each decoded video stream decodes ahead on a thread of its own, so a request
  * for another stream on the same thread is not held up behind a picture
- * (mav_ahead_main).  0 decodes on the requesting thread, as before. */
+ * (mav_ahead_main).  Off unless the game's settings say 1: it changes how every
+ * MP4 plays too, and those work (Madeira's own change to pull request 631). */
 static BOOL wg_video_ahead_switch_on(void)
 {
     const char *v = getenv( "MADEIRA_WG_VIDEO_AHEAD" );
-    return !(v && v[0] == '0' && !v[1]);
+    return v && v[0] == '1' && !v[1];
 }
 
 /* The WM reader's compressed samples of an ASF's WMV / WMA streams, for an
@@ -2323,8 +2324,8 @@ static void wgp_configure(void)
     if (!wg_compressed_switch_on())
         mav_log( "compressed ASF output disabled by MADEIRA_WG_COMPRESSED=0" );
     mav_allow_video_ahead( wg_video_ahead_switch_on() );
-    if (!wg_video_ahead_switch_on())
-        mav_log( "video decode-ahead disabled by MADEIRA_WG_VIDEO_AHEAD=0: video decodes on the requesting thread" );
+    if (wg_video_ahead_switch_on())
+        mav_log( "video decodes ahead on a thread of its own (MADEIRA_WG_VIDEO_AHEAD=1)" );
 
 #ifdef __APPLE__
     mav_configure( video, &mav_apple_video_backend, &mav_apple_audio_backend, native );

@@ -99,6 +99,8 @@ core = (root / "build/ntdll-unix/wg_parser_av_ios.c").read_text()
 glue = (root / "build/ntdll-unix/winegstreamer_unixlib_ios.c").read_text()
 assert "static void *mav_ahead_main( void *arg )" in core and "mav_heavy_begin( p, s )" in core
 assert 'getenv( "MADEIRA_WG_VIDEO_AHEAD" )' in glue and "mav_allow_video_ahead(" in glue
+ahead = function(glue, "static BOOL wg_video_ahead_switch_on(void)")
+assert "return v && v[0] == '1' && !v[1];" in ahead, "decode-ahead is off without the game's line"
 print("PASS: the media source asks for every stream on one single-thread queue, and the parser decodes video ahead "
       "(MADEIRA_WG_VIDEO_AHEAD)")
 
@@ -106,6 +108,6 @@ print("PASS: the media source asks for every stream on one single-thread queue, 
 lists = (root / "app/Madeira/GameRecommendations.swift").read_text()
 senren = lists[lists.index("static let senrenBanka = GameRecommendation("):]
 senren = [line.strip() for line in senren[:senren.index('""",')].split("\n")]
-for line in ["env.MADEIRA_WG_VIDEO_FORMAT = rgb32", "env.MADEIRA_DXVA2_RENDER_TARGET = 1", "env.MADEIRA_MF_DISCARD_COPY = 1"]:
+for line in ["env.MADEIRA_WG_VIDEO_FORMAT = rgb32", "env.MADEIRA_DXVA2_RENDER_TARGET = 1", "env.MADEIRA_MF_DISCARD_COPY = 1", "env.MADEIRA_WG_VIDEO_AHEAD = 1"]:
     assert line in senren, line
 print("PASS: Senren Banka's recommended settings have RGB32 pictures and both switches")

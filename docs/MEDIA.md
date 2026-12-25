@@ -130,7 +130,7 @@ stream gets a worker at its first request:
   on, and it starts no new one until they are done.
 
 Each such stream logs `decoding ahead on a thread of its own` once.
-`MADEIRA_WG_VIDEO_AHEAD=0` decodes on the requesting thread again.
+It is off unless a game's settings hold `env.MADEIRA_WG_VIDEO_AHEAD = 1`.
 
 **The video renderer on DXMT.** A Media Foundation movie reaches the EVR
 through Wine's sample copier and the EVR mixer, both on Direct3D 9 surfaces
@@ -161,7 +161,7 @@ The EVR takes NV12, the default native format, but DXMT's d3d9 has no NV12
 surface for its allocator (`MADEIRA_MF_SYSMEM_FALLBACK` covers Direct3D 11
 only). A 32-bit game that plays its movie through a media session and the EVR
 therefore needs `env.MADEIRA_WG_VIDEO_FORMAT = rgb32` as well. Senren Banka
-needs all three lines, and its recommended settings have them.
+needs all three lines, and its recommended settings have them, with decode-ahead.
 
 The PE half of winegstreamer is Wine's but for `wm_reader.c` (above). Wine's configure
 disables the module when GStreamer is missing, so a PE build tree has to be
@@ -184,7 +184,8 @@ Environment variables (`env.NAME = value` in `madeira.cfg`):
 | `MADEIRA_WG_SOFT_VIDEO` | on | `0`: ASF (WMV/WMA) and MPEG-1/2 files are refused at connect. |
 | `MADEIRA_WG_WMV_TRANSFORM` | on | `0`: every video `wg_transform` but H.264's is refused at create again, so the WMVideo Decoder DMO/MFT cannot be created, as before. Read once per process. WMA is unaffected. |
 | `MADEIRA_WG_COMPRESSED` | on | `0`: a compressed-output parser refuses an ASF, as before: the WM reader's compressed samples are not available (see above). |
-| `MADEIRA_WG_VIDEO_AHEAD` | on | `0`: video is decoded on the thread that asks for it, as before; a Media Foundation movie's audio then waits behind each picture (see above). |
+| `MADEIRA_WG_VIDEO_AHEAD` | off | `1`: each video stream decodes ahead on a thread of its own (see above). Without it video is decoded on the thread that asks for it, and a Media Foundation movie's audio waits behind each picture. |
+| `MADEIRA_WG_BACKPRESSURE` | on | `0`: a stream that is read too slowly drops packets at the hard limits, as before, and nothing waits (see above). |
 | `MADEIRA_DXVA2_RENDER_TARGET` | `0` | `1`: DXVA2's video processor targets are render targets and a scaled blit is filtered, for a movie that plays as a black window with sound (see above). |
 | `MADEIRA_WG_VIDEO_FORMAT` | `nv12` | Native format a video stream reports: `nv12`, `i420`, `yv12`, `yuy2`, `rgb32`, `argb32` or `abgr32`. |
 | `MADEIRA_D3D11_NO_VIDEO_DEVICE` | off (unless CPU video is selected) | `1`: refuse only D3D11 devices requested with VIDEO_SUPPORT; ordinary rendering still uses Metal. `0`: keep the video device. |
