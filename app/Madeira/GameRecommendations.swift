@@ -2424,6 +2424,8 @@ extension GameRecommendations {
                    programs: ["norestforthewicked.exe"], steamPrograms: [], list: noRestForTheWicked),
         SteamTitle(appIDs: [641990], folders: ["the escapists 2"],
                    programs: ["theescapists2.exe"], steamPrograms: [], list: escapists2),
+        SteamTitle(appIDs: [1044620], folders: ["aokana"],
+                   programs: ["aokana.exe"], steamPrograms: [], list: aokana),
         SteamTitle(appIDs: [105600], folders: ["terraria"],
                    programs: ["terraria.exe"], steamPrograms: [], list: terraria),
         SteamTitle(appIDs: [294100], folders: ["rimworld"],
@@ -2836,6 +2838,21 @@ extension GameRecommendations {
         env.MADEIRA_WG_VIDEO_FORMAT = rgb32
         env.MADEIRA_DXVA2_RENDER_TARGET = 1
         env.MADEIRA_MF_DISCARD_COPY = 1
+        """,
+        avx: false, nvidia: false, wineVCRT: false, display: "fit")
+
+    /// Aokana - Four Rhythms Across the Blue (Steam App ID 1044620). Device-tested on an iPad Air M3 (2026-12-26, 0.1.3).
+    /// A 32-bit Unity game on its own old mono.dll, as The Escapists 2, and the same two lines. Without them its stores into
+    /// Mono's code memory were 10.5 million faults in two minutes (42 s of handler time): the title screen repeated one piece
+    /// of sound, and after New Game the thread that plays sound jumped to 0xb003c20e (c0000005, Unity's crash handler).
+    static let aokana = GameRecommendation(
+        id: "aokana", title: "Aokana - Four Rhythms Across the Blue", version: 1,
+        config: """
+        # Madeira's recommended settings for Aokana - Four Rhythms Across the Blue.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_WOW_RWX_PLAIN = 1
+        env.MADEIRA_SMC_HOT_PAGE = 0
         """,
         avx: false, nvidia: false, wineVCRT: false, display: "fit")
 
