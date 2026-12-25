@@ -48,6 +48,20 @@ development identity.
 The current native DXMT build targets iOS 18.0, so the packaged application
 also uses iOS 18.0 as its effective deployment target.
 
+## The App Store target
+
+The same app without JIT, on an engine that runs in a web view
+(`docs/WEB_ENGINE.md`), is the target `MadeiraAppStore` of the same project:
+
+```sh
+./tools/build-appstore-ipa.sh        # -> dist/MadeiraAppStore.ipa
+```
+
+It has an app id of its own (`com.willfaust.madeira-appstore`), so both can be
+installed. Its Wine, FEX and DXMT are apart from the submodules
+(`engine/setup.sh`), and neither build needs anything of the other.
+`engine/README.md` has the steps one by one, and the tests.
+
 ## Re-running the build
 
 Toolchains and expensive native build outputs are cached under their existing
