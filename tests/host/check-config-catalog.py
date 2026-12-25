@@ -35,7 +35,7 @@ if swiftc:
     with tempfile.TemporaryDirectory() as directory:
         models = os.path.join(directory, "ConfigModels.swift")
         with open(models, "w") as output:
-            output.write(model[start:end])
+            output.write("import Foundation\n" + model[start:end])
         result = subprocess.run([swiftc, "-typecheck", models,
                                  os.path.join(R, "app/Madeira/ConfigCatalog.generated.swift")])
         print(("ok   " if result.returncode == 0 else "FAIL ") + "production Swift catalog type-check")
