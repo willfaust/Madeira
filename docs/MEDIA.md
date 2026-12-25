@@ -50,12 +50,21 @@ Environment variables (`env.NAME = value` in `madeira.cfg`):
 
 | Variable | Default | Effect |
 |---|---|---|
+| `MADEIRA_MF_CPU_VIDEO` | off | `1`: default to the 64-bit parser, ARGB32 video and the DXMT CPU-backed sample fallback. Nonempty individual settings below take precedence. |
 | `MADEIRA_WG_64BIT` | WMA only | `0`: 64-bit processes get the stub table again; `1`: their `wg_parser` too (see above). |
 | `MADEIRA_WG_PARSER` | on | `0`: `wg_parser_create` returns `STATUS_NOT_IMPLEMENTED` again, as before this series; quartz and the MF source then fail the way they did. The WMA decoder is unaffected. |
 | `MADEIRA_WG_VIDEO` | on | `0`: MP3/WAV only; an MP4/MOV is refused at connect. |
 | `MADEIRA_WG_VIDEO_FORMAT` | `nv12` | Native format a video stream reports: `nv12`, `i420`, `yv12`, `yuy2`, `rgb32`, `argb32` or `abgr32`. |
+| `MADEIRA_D3D11_NO_VIDEO_DEVICE` | off (unless CPU video is selected) | `1`: refuse only D3D11 devices requested with VIDEO_SUPPORT; ordinary rendering still uses Metal. `0`: keep the video device. |
 | `MADEIRA_WMA_SEARCH` | on | `0`: keep the WMA v1/v2 decoder at the bit rate and flags it opened with; no search over other candidates when a bit-reservoir stream fails. A packet that fails is concealed with silence of its length and the next one is decoded as usual. (An xWMA stream still opens at the rate libavformat's xWMA table normalises to.) |
 | `MADEIRA_WMA_DUMP` | off | Set: write each WMA decoder's input to `wma-dump-<n>.bin` in the Documents folder, for reproducing a decode failure on a host. |
+
+Set the compatibility option in a game's own config when its Media Foundation
+client needs CPU-backed samples. For example, use
+`env.MADEIRA_MF_CPU_VIDEO = 1` and, if needed,
+`env.MADEIRA_WG_VIDEO_FORMAT = nv12` to override only the format.
+The launch bridge expands the option before Wine starts; it does not replace
+the existing individual settings or change the default for other games.
 
 Log tags: `[wma]` for the decoder, `[wg-parser]` for the parser; both are
 rate-limited per process (`MADEIRA_DIAG=1` lifts the `[wma]` cap).
