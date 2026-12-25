@@ -8,7 +8,7 @@ Compiles the C part of WineProcessBridge.m (which locale a game gets, what it ex
 names, the app's choice and what it is kept as, and the catalog from the sources.
 """
 from pathlib import Path
-import os, re, shutil, subprocess, sys, tempfile
+import hashlib, os, re, shutil, subprocess, sys, tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / 'app/Madeira'
@@ -94,6 +94,13 @@ else:
 
 for page in re.findall(r'"\w[\w-]*",\s+"\w+\.UTF-8", \{[^}]*\},\s*(\d+),', part):
     check((APP / f'nls/extra/c_{page}.nls').exists(), f'nls/extra has code page {page}')
+
+project = (ROOT / 'app/Madeira.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+notices = (ROOT / 'THIRD-PARTY-NOTICES.md').read_text(encoding='utf-8')
+for folder, font in sorted(set(re.findall(r'"(fonts-\w+)", "([\w-]+\.otf)"', part))):
+    path = APP / folder / font
+    check(path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() in notices, f'{folder}/{font} is the file the notices name')
+    check(any((APP / folder).glob('LICENSE-*.txt')) and f'/* {folder} in Resources */,' in project, f'{folder} has its licence and is in the app')
 
 names = bridge[bridge.index('madeira_game_locale_font_names(const struct madeira_game_locale *l)\n{'):]
 names = names[:names.index('\n}\n')]

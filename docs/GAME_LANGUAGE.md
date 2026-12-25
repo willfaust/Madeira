@@ -42,7 +42,7 @@ there was only a Japanese switch, still means `ja`.
 |---|---|
 | Locale | `LC_ALL` is `ja_JP.UTF-8`, `zh_CN.UTF-8` or `zh_TW.UTF-8`: Wine's system and user locale are that language, so the ANSI and OEM code pages are 932, 936 or 950. An `env.LC_ALL` of the same language already in the game's config is kept (for `zh-TW`, also Hong Kong's and Macau's). |
 | Code page tables | `env.MADEIRA_NLS_EXTRA = 1`: Wine's `c_932.nls`, `c_936.nls` and `c_950.nls` (and the other tables, plus `c_10000.nls`, Mac Roman, which Wine's font code asks for when it reads font names) are loaded from the app's `nls/extra` folder. |
-| Font | The bundled **Noto Sans JP** (Japanese) is copied into the prefix's `C:\windows\Fonts`. |
+| Font | The bundled **Noto Sans JP** (Japanese) or **Noto Sans SC** (Chinese) is copied into the prefix's `C:\windows\Fonts`. Both are under the SIL Open Font License 1.1. One Chinese font serves both languages: Noto Sans SC has every Chinese character of GBK and of Big5. |
 | Font names | `HKCU\Software\Wine\Fonts\Replacements` maps the language's Windows fonts onto it, by their English and their own names. Japanese: MS Gothic, MS PGothic, MS UI Gothic, MS Mincho, MS PMincho, Meiryo, Yu Gothic, Yu Mincho (ＭＳ ゴシック, ＭＳ 明朝 …). Chinese: SimSun, NSimSun, SimHei, Microsoft YaHei, DengXian, KaiTi, FangSong, MingLiU, PMingLiU, Microsoft JhengHei, DFKai-SB (宋体, 黑体, 微软雅黑, 新細明體, 標楷體 …). A replacement only applies while no real font of that name is installed, so a game that brings its own fonts keeps them. |
 
 The font and the font names stay in the prefix once written. Other games only
@@ -59,4 +59,6 @@ The log shows `[game-locale]` lines for each step.
   A game that lays out half-width Latin text in fixed columns can show it slightly
   misaligned. If a game needs the real metrics, installing a fixed-pitch font (for
   example IPAGothic) into `C:\windows\Fonts` takes precedence over the mapping.
+- Traditional Chinese is drawn with the mainland forms of a few characters, since the
+  font is the Simplified Chinese one.
 - Text inside the game's own images is not affected.
