@@ -532,7 +532,7 @@ enum LogTrail {
             + "memory \(Memory.footprintMB) MB in use, \(Memory.availableMB) MB left | JIT \(jit) | "
             + "thermal \(DeviceLoadDiagnostics.thermalName(process.thermalState)), low power \(process.isLowPowerModeEnabled ? 1 : 0) | "
             + "controller \(pads.isEmpty ? "none" : pads.joined(separator: ", ")), touch controls \(entry.touchControls ? "on" : "off") | "
-            + "resolution \(entry.resolution), fps mode \(entry.fpsMode)")
+            + "resolution \(ResolutionChoices.resolve(entry.resolution)), fps mode \(entry.fpsMode)")
     }
 
     /// One start or quit step, in seconds since Play.
@@ -1160,7 +1160,7 @@ enum RunLedger {
     /// "32-bit · controller keys · display 1408x648 fit · launch desktop · fps 1": the Game details settings.
     static func settingsText(_ e: LibraryEntry) -> String {
         guard settingsOn else { return "" }
-        return ["\(e.bits)-bit", "controller \(e.controllerMode ?? "game's own")", "display \(e.resolution) \(e.display ?? "fit")",
+        return ["\(e.bits)-bit", "controller \(e.controllerMode ?? "game's own")", "display \(ResolutionChoices.resolve(e.resolution)) \(e.display ?? "fit")",
                 "launch \(e.launchMode ?? "direct")", "fps mode \(e.fpsMode)",
                 // (engine-choice) which engine, and who chose it
                 "engine \(e.outsideEngine?.info.name ?? LibraryEntry.engineName(e.runsOnWineLinux ? "linux" : "ios")) \(e.pickedEngine == nil ? "automatic" : "picked")"].joined(separator: " \u{B7} ")
