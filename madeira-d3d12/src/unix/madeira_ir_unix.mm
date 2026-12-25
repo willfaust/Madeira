@@ -120,6 +120,10 @@ static void ir_load_once(void) {
     if (g_ir.handle) goto bind;
 #endif
     @autoreleasepool {
+#ifdef MADEIRA_MSC_FRAMEWORK   /* the App Store target: a framework, as an app's own libraries have to be there (engine/bundle.sh) */
+        NSString *base = [[NSBundle mainBundle] privateFrameworksPath];
+        NSString *p = [base stringByAppendingPathComponent:@"metalirconverter.framework/metalirconverter"];
+#else
         NSString *base = [[NSBundle mainBundle] bundlePath];
         NSString *p = [base stringByAppendingPathComponent:@"d3d12/libmetalirconverter.dylib"];
         /* msc-4.0.3: env.MADEIRA_MSC_403 = 1 (game's own config) loads Apple's
@@ -137,6 +141,7 @@ static void ir_load_once(void) {
                 if (g_ir.handle) p = p403;
             }
         }
+#endif
         if (!g_ir.handle)
             g_ir.handle = dlopen([p UTF8String], RTLD_NOW | RTLD_LOCAL);
         if (!g_ir.handle) {

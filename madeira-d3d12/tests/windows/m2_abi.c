@@ -238,7 +238,8 @@ int main(void) {
         if (FAILED(ID3D12GraphicsCommandList_Close(list))) { cycles_ok = 0; break; }
         ID3D12CommandQueue_ExecuteCommandLists(queue, 1, lists);
         if (FAILED(ID3D12CommandQueue_Signal(queue, fence, n))) { cycles_ok = 0; break; }
-        if (ID3D12Fence_GetCompletedValue(fence) != n) { cycles_ok = 0; break; }
+        /* (Signal is on the GPU's timeline: it returns before the fence advances) */
+        if (FAILED(ID3D12Fence_SetEventOnCompletion(fence, n, NULL)) || ID3D12Fence_GetCompletedValue(fence) != n) { cycles_ok = 0; break; }
     }
     CHECK(cycles_ok && ID3D12Fence_GetCompletedValue(fence) == 46,
           "four more record/close/execute/signal cycles");
@@ -378,6 +379,9 @@ int main(void) {
         pd.VS.pShaderBytecode = tri_vs_dxil; pd.VS.BytecodeLength = sizeof tri_vs_dxil;
         pd.PS.pShaderBytecode = tri_ps_dxil; pd.PS.BytecodeLength = sizeof tri_ps_dxil;
         pd.NumRenderTargets = 1;
+        /* (a zeroed description writes no channel and no sample) */
+        pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        pd.SampleMask = 0xffffffffu;
         pd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
         pd.SampleDesc.Count = 1;
         pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
@@ -530,8 +534,14 @@ int main(void) {
         cpd.VS.pShaderBytecode = cube_vs_dxil; cpd.VS.BytecodeLength = sizeof cube_vs_dxil;
         cpd.PS.pShaderBytecode = cube_ps_dxil; cpd.PS.BytecodeLength = sizeof cube_ps_dxil;
         cpd.NumRenderTargets = 1;
+        /* (a zeroed description writes no channel and no sample) */
+        cpd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        cpd.SampleMask = 0xffffffffu;
         cpd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
         cpd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+        cpd.DepthStencilState.DepthEnable = TRUE;
+        cpd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+        cpd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
         cpd.SampleDesc.Count = 1;
         cpd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         ID3D12PipelineState *cpso = NULL;
@@ -722,6 +732,9 @@ int main(void) {
         tpd.VS.pShaderBytecode = tex_vs_dxil; tpd.VS.BytecodeLength = sizeof tex_vs_dxil;
         tpd.PS.pShaderBytecode = tex_ps_dxil; tpd.PS.BytecodeLength = sizeof tex_ps_dxil;
         tpd.NumRenderTargets = 1;
+        /* (a zeroed description writes no channel and no sample) */
+        tpd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        tpd.SampleMask = 0xffffffffu;
         tpd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
         tpd.SampleDesc.Count = 1;
         tpd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
@@ -812,6 +825,7 @@ int main(void) {
             svd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
             svd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
             svd.Texture2D.MipLevels = 1;
+            svd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;   /* (0 reads red into every channel) */
             ID3D12Device_CreateShaderResourceView(dev, srctex, &svd, sh);
 
             D3D12_SAMPLER_DESC smd; ZeroMemory(&smd, sizeof smd);

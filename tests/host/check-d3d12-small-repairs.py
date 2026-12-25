@@ -57,6 +57,7 @@ rp = func(s, 'static void STDMETHODCALLTYPE list_BeginRenderPass(ID3D12GraphicsC
 loop = rp[rp.index('        if (!mad_rp_slots_on())'):]; loop = loop[:loop.index('else h[i].ptr = 0;\n        }\n') + len('else h[i].ptr = 0;\n        }\n')]
 base = PRE + r"""
 #define d3d12_log(...) ((void)0)
+#define WMTMarkDirty(p, n) ((void)0)
 #define InterlockedExchange( p, v ) __sync_lock_test_and_set( p, v )
 #define InterlockedDecrement( p ) __sync_sub_and_fetch( p, 1 )
 #define InterlockedIncrement( p ) __sync_add_and_fetch( p, 1 )

@@ -39,6 +39,9 @@ typedef enum { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_DESCRIPTOR_HEAP_TYP
 typedef struct { D3D12_DESCRIPTOR_HEAP_TYPE Type; UINT NumDescriptors, Flags, NodeMask; } D3D12_DESCRIPTOR_HEAP_DESC;
 static ID3D12DescriptorHeapVtbl g_heap_vtbl; static IID IID_ID3D12DescriptorHeap;
 #define d3d12_log(...) ((void)0)
+#define mad_gc_heap_add(h) ((void)0)
+#define mad_gc_heap_remove(h) ((void)0)
+#define WMTMarkDirty(p, n) ((void)0)
 #define EnterCriticalSection(x) ((void)0)
 #define LeaveCriticalSection(x) ((void)0)
 #define InterlockedIncrement(p) __sync_add_and_fetch(p, 1)

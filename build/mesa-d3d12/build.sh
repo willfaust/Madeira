@@ -18,7 +18,7 @@ REPO_ROOT="$(cd "$BUILD_DIR/../.." && pwd)"
 MINGW="${MADEIRA_MINGW:-$REPO_ROOT/toolchains/llvm-mingw-20260421-ucrt-macos-universal}"
 CACHE="$REPO_ROOT/toolchains/mesa-d3d12"
 WORK="$BUILD_DIR/work"
-OUT="$REPO_ROOT/app/Madeira/x86_64-opengl"
+OUT="${OPENGL_OUT:-$REPO_ROOT/app/Madeira/x86_64-opengl}" # (OPENGL_OUT: the web engine's, engine/README.md)
 
 MESA_VERSION=26.2.4
 MESA_URL="https://archive.mesa3d.org/mesa-$MESA_VERSION.tar.xz"

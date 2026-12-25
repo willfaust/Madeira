@@ -42,6 +42,12 @@
  * the D3D12 path inherits the working local/remote split rather than growing a
  * second transport, which the design asks for explicitly. */
 #include "winemetal.h"
+#ifndef DXMT_WASM
+/* (Only where Wine runs as WebAssembly do the CPU and the GPU have a memory
+ * each, and winemetal has these: madeira_gpu_copy.h.) */
+#define WMTMarkDirty(ptr, len) ((void)0)
+#define WMTReadback(buffer, offset, dst, len) ((void)0)
+#endif
 
 #include "madeira_d3d12_stubs.h"
 #include "madeira_ir_abi.h"
@@ -3295,6 +3301,7 @@ static void mad_capture_drain(struct mad_device *d, UINT64 frame, int final) {
     AcquireSRWLockExclusive(&g_cap_lock);
     for (i = 0; i < n0 && i < g_ncapbufs; i++) {
         struct mad_capbuf *c = &g_capbufs[i];
+        WMTReadback(c->buf, 0, c->cpu, c->bytes);
         int thumb = !strcmp(c->kind, "rt") || !strcmp(c->kind, "depth") || !strcmp(c->kind, "stencil") || !strcmp(c->kind, "uav");
         if (thumb) mad_sheet_add(c, frame);
         if (!thumb || g_cap_raw) {
@@ -3691,6 +3698,9 @@ static int mad_pso_lazy_on(void) {   /* madeira-bcd: madeira.cfg pso-lazy (defau
     return on;
 }
 static int mad_upload_swap_on(void) {   /* ml1154: madeira.cfg upload-swap (default 1) */
+#ifdef DXMT_WASM
+    return 0;   /* the guest has no file tier, and the GPU's memory is not the guest's anyway */
+#endif
     static int on = -1;
     if (on < 0) { on = mad_cfg_int_pe("upload-swap", 1) ? 1 : 0;
                   d3d12_log("[madeira-d3d12] ml1154 upload-swap = %d (%s)\n", on, on ? "CPU-visible buffers >= 8 MB live on file-backed storage, off the jetsam footprint" : "Metal-owned storage"); }
@@ -5126,6 +5136,7 @@ static int exec_arg_slot(struct mad_exec *e, obj_handle_t *buf, UINT64 *off) {
     return exec_arg_slot_for(e, e->rs, e->root, (const UINT32 (*)[64])e->consts, buf, off,
                              (e->pso && e->pso->has_root_off) ? e->pso->root_off : NULL, e->pso);
 }
+#include "madeira_gpu_copy.h"   /* where the GPU has a copy of shared memory: mad_gc_* */
 /* ml1008: take one zeroed slot from the per-list argument ring, handing back
  * the buffer, the offset, a CPU pointer and the slot's GPU address. Factored out
  * of exec_arg_slot_for because the DXBC backend needs two tables per dispatch
@@ -7797,6 +7808,7 @@ static void mad_skin_dumpcap(const struct mad_skcap *c, const unsigned char *gpu
 static void mad_skin_print(const struct mad_skcap *c) {
     const unsigned char *p = g_sk_cpu + c->off;
     UINT32 hash = 0x811c9dc5u; UINT i;
+    WMTReadback(g_sk_buf, c->off, g_sk_cpu + c->off, c->len);
     if (c->snap) mad_skin_cmp(c, p);       /* madeira-bcd 485 */
     if (c->dump) mad_skin_dumpcap(c, p);   /* madeira-bcd skin-dump */
     if (InterlockedIncrement(&g_skin_win_caps) > MAD_SKIN_WIN_CAPS || InterlockedIncrement(&g_skin_cap_lines) > MAD_SKIN_CAP_BUDGET) return;
@@ -8949,6 +8961,7 @@ static void mad_capture_flush(struct mad_device *d) {
     unsigned i, j;
     g_cap_kinds = 0; g_k9_n = 0;
     if (!d->ncap) return;
+    WMTReadback(d->cap_buf, 0, d->cap_cpu, 65536);
     for (i = 0; i < d->ncap; i++) {
         const unsigned char *p = d->cap_cpu + d->cap[i].off;
         char line[900]; int n = snprintf(line, sizeof line, "[cap-data] %s:", d->cap[i].label);
@@ -10212,6 +10225,7 @@ static int mad_bc_upload_decoded(struct mad_exec *e, const struct mad_cmd *c) {
     for (z = 0; z < cd; z++)
         mad_bcn_decode_image((const uint8_t *)b->cpu + c->u.bt.off + (UINT64)z * c->u.bt.row * c->u.bt.rows, c->u.bt.row,
                              (uint8_t *)bi.memory.ptr + (size_t)z * slice_bytes, dst_pitch, cw, ch, kind);
+    WMTMarkDirty(bi.memory.ptr, slice_bytes * cd);
     memset(&k, 0, sizeof k);
     k.type = WMTBlitCommandCopyFromBufferToTexture;
     k.src = stage; k.src_offset = 0;
@@ -10312,12 +10326,14 @@ static void exec_copy(struct mad_exec *e, const struct mad_cmd *c) {
                 cp.copy_length = c->u.fill.len - o < MAD_FILLPAT_BYTES ? c->u.fill.len - o : MAD_FILLPAT_BYTES;
                 MTLBlitCommandEncoder_encodeCommands(e->benc, (const struct wmtcmd_base *)&cp);
             }
+            mad_gc_gpu_wrote(e->cb, c->u.fill.res, c->u.fill.off, c->u.fill.len);
             return;
         }
         memset(&k, 0, sizeof k);
         k.type = WMTBlitCommandFillBuffer;
         k.buffer = c->u.fill.res->buffer; k.offset = c->u.fill.off; k.length = c->u.fill.len; k.value = c->u.fill.byte;
         MTLBlitCommandEncoder_encodeCommands(e->benc, (const struct wmtcmd_base *)&k);
+        mad_gc_gpu_wrote(e->cb, c->u.fill.res, c->u.fill.off, c->u.fill.len);
         return;
     }
     case MC_WBI: {   /* WriteBufferImmediate (write-buffer-immediate), see list_WriteBufferImmediate */
@@ -10332,6 +10348,7 @@ static void exec_copy(struct mad_exec *e, const struct mad_cmd *c) {
         k.dst = c->u.wbi.res->buffer; k.dst_offset = c->u.wbi.off;
         k.copy_length = 4;
         MTLBlitCommandEncoder_encodeCommands(e->benc, (const struct wmtcmd_base *)&k);
+        mad_gc_gpu_wrote(e->cb, c->u.wbi.res, c->u.wbi.off, 4);
         return;
     }
     case MC_FILL_TEX: {   /* texture UAV clear, copied from a pattern buffer in row bands */
@@ -10385,6 +10402,7 @@ static void exec_copy(struct mad_exec *e, const struct mad_cmd *c) {
         k.dst = c->u.bb.dst->buffer; k.dst_offset = c->u.bb.doff;
         k.copy_length = c->u.bb.len;
         MTLBlitCommandEncoder_encodeCommands(e->benc, (const struct wmtcmd_base *)&k);
+        mad_gc_gpu_wrote(e->cb, c->u.bb.dst, c->u.bb.doff, c->u.bb.len);
         return;
     }
     case MC_COPY_B2T: {
@@ -10417,6 +10435,7 @@ static void exec_copy(struct mad_exec *e, const struct mad_cmd *c) {
         k.bytes_per_row = c->u.bt.row; k.bytes_per_image = c->u.bt.row * c->u.bt.rows;
         k.options = mad_aspect_opt(c->u.bt.tex, c->u.bt.plane);
         MTLBlitCommandEncoder_encodeCommands(e->benc, (const struct wmtcmd_base *)&k);
+        mad_gc_gpu_wrote(e->cb, c->u.bt.buf, c->u.bt.off, (UINT64)c->u.bt.row * c->u.bt.rows * (c->u.bt.d ? c->u.bt.d : 1));
         return;
     }
     case MC_COPY_T2T: {
@@ -10472,6 +10491,7 @@ static void exec_indirect_probe(struct mad_exec *e, const struct mad_cmd *c) {
     if (g_iprobe[slot].pso == p && g_iprobe[slot].pending) {
         const UINT32 *w = (const UINT32 *)(d->k_ring_cpu + g_iprobe[slot].off);
         LONG m = InterlockedIncrement(&said);
+        WMTReadback(d->k_ring, g_iprobe[slot].off, d->k_ring_cpu + g_iprobe[slot].off, 32);
         d3d12_log("[probe] %s '%s' first record: %u %u %u %u %u (%lu ms old)%s\n",
                   g_iprobe[slot].kind == MC_DISPATCH_INDIRECT ? "dispatch" : g_iprobe[slot].kind == MC_DRAW_INDEXED_INDIRECT ? "draw-indexed" : "draw",
                   p->vs_name, w[0], w[1], w[2], g_iprobe[slot].kind == MC_DISPATCH_INDIRECT ? 0 : w[3],
@@ -10483,6 +10503,7 @@ static void exec_indirect_probe(struct mad_exec *e, const struct mad_cmd *c) {
     g_iprobe[slot].pso = p; g_iprobe[slot].off = off; g_iprobe[slot].t = now; g_iprobe[slot].kind = (int)c->kind; g_iprobe[slot].pending = 1;
     ReleaseSRWLockExclusive(&g_iprobe_lock);
     memset(d->k_ring_cpu + off, 0xff, 32);   /* 0xffffffff = never written */
+    WMTMarkDirty(d->k_ring_cpu + off, 32);
     if (!e->cenc) {
         if (e->renc) InterlockedIncrement(&g_pass_end_dispatch);
         exec_end(e);
@@ -10591,6 +10612,7 @@ static void mad_ic_collect(struct mad_device *d) {
     while (g_icp_head < g_icp_n) {
         struct mad_ic_pend *pd = &g_icp[g_icp_head];
         if (!mad_ticket_done(d, pd->ticket)) break;
+        WMTReadback(g_icc[pd->chunk].buf, pd->off, g_icc[pd->chunk].cpu + pd->off, (UINT64)pd->count * pd->stride);
         mad_ic_add(pd->frame, pd->pso, pd->name, pd->kind, (const UINT32 *)(g_icc[pd->chunk].cpu + pd->off), pd->count, pd->stride / 4, (int)pd->trunc);
         g_icc[pd->chunk].refs--;
         g_icp_head++;
@@ -11161,6 +11183,7 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
     e.q = q; e.l = l; e.cb = cb;
     e.vis_prev = ~(UINT64)0;   /* ml1088 */
     l->ring_q = q; l->ring_batch = q->batches + 1;   /* ml1061: the batch this replay belongs to */
+    const unsigned ring_from = l->ring_used;
     e.topo = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
     if (mad_blend_default_on()) { e.blend[0] = e.blend[1] = e.blend[2] = e.blend[3] = 1.0f; e.has_blend = 1; }   /* blend-default */
     if (g_skin_now) mad_skin_begin(&e);   /* madeira-bcd skin-check */
@@ -11383,6 +11406,7 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
     }
     /* madeira-bcd ring-share: the chunks this replay wrote belong to the open batch now;
      * mad_queue_flush retires them with its serial, and the list keeps none. */
+    mad_gc_rings(l, ring_from);
     if (e.sk) mad_skin_end(&e);   /* madeira-bcd skin-check */
     if (l->nrings && q->device->gpu_event && mad_ring_share_on()) mad_ring_park(q, l);
 }
@@ -11813,6 +11837,7 @@ static void mad_cb_retire(struct mad_device *d, obj_handle_t cb) {
     QueryPerformanceCounter(&t1); QueryPerformanceFrequency(&fq);
     mad_perf_cb(cb, (double)(t1.QuadPart - t0.QuadPart) / (double)fq.QuadPart);
     InterlockedIncrement(&g_cb_retired);
+    mad_gc_fetch(cb);        /* and what the GPU copied there */
     mad_vis_retire(d, cb);   /* ml1088: query results reach the readback buffers before any fence advances */
     if (MTLCommandBuffer_status(cb) == WMTCommandBufferStatusError) {
         InterlockedIncrement(&g_cb_errors);
@@ -11873,6 +11898,7 @@ static void mad_queue_flush(struct mad_queue *q) {
             serial = (UINT64)InterlockedIncrement64(&sd->gpu_serial);
             MTLCommandBuffer_encodeSignalEvent(q->open_cb, sd->gpu_event, serial);
         }
+        mad_gc_flush();
         mad_vis_flush(q, q->open_cb);            /* ml1099: under fence_lock, so the pending list is in SERIAL order (Astra) */
         MTLCommandBuffer_commit(q->open_cb);
         if (serial) { q->last_serial = serial; InterlockedExchange64(&sd->gpu_serial_committed, (LONG64)serial); }
@@ -11951,6 +11977,7 @@ static int mad_fence_early_on(void) {
 static int mad_vis_job_pending(struct mad_device *d, const obj_handle_t *cbs, unsigned ncbs) {
     unsigned k, j;
     int hit = 0;
+    for (j = 0; j < ncbs; j++) if (mad_gc_pending(cbs[j])) return 1;   /* copies for the CPU to read, likewise */
     EnterCriticalSection(&d->vis_lock);
     for (k = 0; k < d->nvis_pending && !hit; k++)
         for (j = 0; j < ncbs; j++)
@@ -13924,6 +13951,7 @@ static int mad_tv_probe(struct mad_device *d) {
     if (dst && bs.memory.ptr && bd.memory.ptr) {
         for (i = 0; i < 256; i++) ((unsigned char *)bs.memory.ptr)[i] = (unsigned char)i;
         memset(bd.memory.ptr, 0xff, 64);
+        WMTMarkDirty(bs.memory.ptr, 256); WMTMarkDirty(bd.memory.ptr, 64);
         for (i = 0; i < 4; i++) {
             memset(&ti, 0, sizeof ti);
             ti.pixel_format = t[i].pf; ti.width = 8; ti.height = 1; ti.depth = 1; ti.array_length = 1;
@@ -13952,6 +13980,7 @@ static int mad_tv_probe(struct mad_device *d) {
             MTLCommandBuffer_waitUntilCompleted(cb);
             ran = MTLCommandBuffer_status(cb) != WMTCommandBufferStatusError;
         }
+        WMTReadback(dst, 0, bd.memory.ptr, 64);
         o = (const UINT32 *)bd.memory.ptr;
         if (ran) {
             if ((made & 3) == 3 && o[0] == 0x07060504u && o[1] == 0x0b0a0908u && o[2] == 0x17161514u) mask |= 1;
@@ -14232,6 +14261,7 @@ static obj_handle_t mad_tvs_view_x(struct mad_device *d, struct mad_resource *r,
     }
     if (dbytes != bytes) mad_tvs_x3_sync(t->dst, (const unsigned char *)r->cpu + byte_off, (UINT32)(len / bytes), 1);
     else memcpy(t->dst, (const unsigned char *)r->cpu + byte_off, (size_t)len);
+    WMTMarkDirty(t->dst, dbytes != bytes ? len / bytes * dbytes : len);
     t->r = r; t->src = (const unsigned char *)r->cpu + byte_off; t->len = (UINT32)len; t->k = 0; t->x3 = dbytes != bytes;
     t->seen = now;
     *rec = t;
@@ -14277,9 +14307,10 @@ static int mad_tvs_cmp(struct mad_tvs *t, LONG *n) {
     g_tvs_cmp++; g_tvs_cmp_bytes += t->len;
     if (t->x3) {   /* typed-view-rgb32: element by element, 12 bytes of the source at 16 in the copy */
         if (!mad_tvs_x3_sync(t->dst, t->src, t->len / 12, 0)) return 0;
+        WMTMarkDirty(t->dst, (UINT64)(t->len / 12) * 16);
         (*n)++; return 1;
     }
-    if (memcmp(t->dst, t->src, t->len)) { memcpy(t->dst, t->src, t->len); (*n)++; return 1; }
+    if (memcmp(t->dst, t->src, t->len)) { memcpy(t->dst, t->src, t->len); WMTMarkDirty(t->dst, t->len); (*n)++; return 1; }
     return 0;
 }
 /* At every ExecuteCommandLists, before its lists are replayed. While there are
@@ -15122,6 +15153,7 @@ static void mad_ffc_poll(void) {
         if (q->win != prev_win) { prev_win = q->win; memset(prev, 0, sizeof prev); }
         if (st == WMTCommandBufferStatusCompleted) {
             struct mad_ffc_counts k; unsigned i; int slot = -1, first = 0;
+            WMTReadback(q->buf, 0, q->cpu, (UINT64)q->w * q->h * 4);
             mad_ffc_count((const UINT32 *)q->cpu, q->w, q->h, &k);
             for (i = 0; i < MAD_FFC_WATCH; i++) if (prev[i].r == q->r) { slot = (int)i; break; }
             if (slot < 0) for (i = 0; i < MAD_FFC_WATCH; i++) if (!prev[i].r) { slot = (int)i; prev[i].r = q->r; first = 1; break; }
@@ -15280,10 +15312,12 @@ static void STDMETHODCALLTYPE device_CreateConstantBufferView(ID3D12Device *This
         struct mad_device *nd = (struct mad_device *)This;
         memset(e, 0, sizeof *e);
         if (nd && nd->null_gpu) { e->gpu_va = nd->null_gpu; e->metadata = 65536; }
+        mad_gc_desc(e, 1);
         return;
     }
     if (g_view_census && mad_vc_on()) mad_vc_cbv((struct mad_device *)This, desc->BufferLocation, desc->SizeInBytes);   /* madeira-bcd view-census */
     mad_set_buffer_descriptor(e, desc->BufferLocation, desc->SizeInBytes);
+    mad_gc_desc(e, 1);
 }
 
 /* UAV counters (append/consume buffers, IncrementCounter) for the DXBC
@@ -15465,6 +15499,7 @@ static void STDMETHODCALLTYPE device_CopyDescriptorsSimple(ID3D12Device *This, U
     if (g_sd_state > 0) mad_dg_write((const void *)dst.ptr, n, "CopyDescriptorsSimple");   /* madeira-bcd: desc-guard */
     mad_uw_copy(dst.ptr, src.ptr, n, type);
     memmove((void *)dst.ptr, (const void *)src.ptr, (size_t)n * mad_descriptor_stride(type));
+    if (type <= D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) mad_gc_desc((const void *)dst.ptr, n);
 }
 
 static void STDMETHODCALLTYPE device_CopyDescriptors(ID3D12Device *This,
@@ -15484,6 +15519,7 @@ static void STDMETHODCALLTYPE device_CopyDescriptors(ID3D12Device *This,
             uintptr_t to = dsts[di].ptr + (size_t)dpos * stride, from = srcs[si].ptr + (size_t)spos * stride;
             mad_uw_copy(to, from, take, type);
             memmove((void *)to, (const void *)from, (size_t)take * stride);
+            if (type <= D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) mad_gc_desc((const void *)to, take);
         }
         dpos += take; spos += take;
         if (dpos >= dlen) { di++; dpos = 0; }
@@ -15711,6 +15747,7 @@ static void STDMETHODCALLTYPE list_ResolveQueryData(ID3D12GraphicsCommandList *T
         if (r->cpu && offset + (UINT64)count * 8 <= r->size) {
             UINT64 now = mad_qts_now_ns(); UINT i;
             for (i = 0; i < count; i++) { UINT64 v = now + i; memcpy((char *)r->cpu + offset + (UINT64)i * 8, &v, 8); }
+            WMTMarkDirty((char *)r->cpu + offset, (UINT64)count * 8);
             if (InterlockedIncrement(&said_ts) <= 2)
                 d3d12_log("[madeira-d3d12] query-timestamps: %u timestamp(s) resolved to %llu ns and on\n", count, (unsigned long long)now);
         }
@@ -15720,8 +15757,10 @@ static void STDMETHODCALLTYPE list_ResolveQueryData(ID3D12GraphicsCommandList *T
     /* Written immediately rather than at execution: a constant is the same
      * value whenever it lands, and the destination is a readback buffer the
      * CPU owns. */
-    if (r->cpu && offset + (UINT64)count * each <= r->size)
+    if (r->cpu && offset + (UINT64)count * each <= r->size) {
         memset((char *)r->cpu + offset, 0, (size_t)(count * each));
+        WMTMarkDirty((char *)r->cpu + offset, count * each);
+    }
 }
 
 /* ml1088: the batch-side machinery. */
@@ -15738,6 +15777,7 @@ static obj_handle_t mad_vis_chunk(struct mad_exec *e, struct mad_vis_batch *v, U
         if (!mad_grow((void **)&v->chunks, &v->ccap, v->nchunks + 1, sizeof *v->chunks)) return 0;
         if (!mad_ring_chunk_get(e->q->device, &c)) return 0;
         memset(c.cpu, 0, MAD_ARG_RING_BYTES);   /* the GPU adds to what is there */
+        WMTMarkDirty(c.cpu, MAD_ARG_RING_BYTES);
         v->chunks[v->nchunks++] = c;
     }
     if (cpu_out) *cpu_out = (unsigned char *)v->chunks[idx].cpu + (size_t)(slot % MAD_VIS_SLOTS) * 8;
@@ -15805,6 +15845,7 @@ static void mad_vis_complete(struct mad_device *d, struct mad_vis_batch *v) {
     unsigned k, j;
     static unsigned said_nocpu;
     MTLCommandBuffer_waitUntilCompleted(v->cb);
+    for (k = 0; k < v->nchunks; k++) WMTReadback(v->chunks[k].buf, 0, v->chunks[k].cpu, MAD_ARG_RING_BYTES);
     /* ml1092: a query's value is PUBLISHED at its End, in program order with
      * the resolves, so "End Q7 (37) / Resolve / reuse Q7, End (0) / Resolve"
      * delivers 37 then 0 -- the old two-pass form delivered 0 twice (Astra's
@@ -15828,6 +15869,7 @@ static void mad_vis_complete(struct mad_device *d, struct mad_vis_batch *v) {
                 if (g_occlusion_visible > 0) val = (r->type == D3D12_QUERY_TYPE_BINARY_OCCLUSION) ? 1u : (1u << 20);   /* ml1103 */
                 out[j] = (r->type == D3D12_QUERY_TYPE_BINARY_OCCLUSION) ? (val ? 1u : 0u) : val;
             }
+            WMTMarkDirty(out, (UINT64)r->count * 8);
             LeaveCriticalSection(&r->heap->lock);
             InterlockedExchangeAdd(&g_vis_resolved, (LONG)r->count);
         } else if (said_nocpu++ < 4)
@@ -16200,14 +16242,14 @@ static HRESULT STDMETHODCALLTYPE res_Map(ID3D12Resource *This, UINT sub,
         if (data) *data = NULL;
         return E_INVALIDARG;
     }
-    InterlockedIncrement(&r->mapped);
+    if (InterlockedIncrement(&r->mapped) == 1) mad_gc_mapped(r, read_range);
     if (data) *data = r->cpu;
     return S_OK;
 }
 static void STDMETHODCALLTYPE res_Unmap(ID3D12Resource *This, UINT sub, const D3D12_RANGE *written) {
     struct mad_resource *r = (struct mad_resource *)This;
     (void)sub; (void)written;
-    if (r->mapped) InterlockedDecrement(&r->mapped);
+    if (r->mapped && !InterlockedDecrement(&r->mapped)) mad_gc_unmapped(r);
 }
 static D3D12_GPU_VIRTUAL_ADDRESS STDMETHODCALLTYPE res_GetGPUVirtualAddress(ID3D12Resource *This) {
     struct mad_resource *r = (struct mad_resource *)This;
@@ -16975,6 +17017,7 @@ static ULONG STDMETHODCALLTYPE heap_Release(ID3D12DescriptorHeap *T) {
          * storage has no such reader. */
         if (h->type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) mad_uw_overwrite((uintptr_t)h->cpu, h->count);
         free(h->slots);
+        if (h->buffer) mad_gc_heap_remove(h);
         if (!h->buffer) free(h->cpu);
         else if (h->dev_ref) mad_buf_retire(h->owner, h->buffer);   /* d3d12-desc-free: released once the GPU is done */
         {
@@ -17292,6 +17335,7 @@ static HRESULT device_CreateRootSignature_impl(ID3D12Device *This, UINT node,
                 if (!cached && mad_note_sampler(dd, smp) && share) mad_smp_cache_put(dd, &si, smp);
                 ok++;
             }
+            WMTMarkDirty(tab, bi.length);
             mad_resident(dd, r->stab);
             r->stab_gpu = bi.gpu_address;
             r->stab_cpu = tab;
@@ -17909,6 +17953,7 @@ static HRESULT STDMETHODCALLTYPE device_CreateDescriptorHeap(ID3D12Device *This,
         h->cpu = (struct mad_descriptor *)bi.memory.ptr;
         h->gpu_address = bi.gpu_address;
         if (h->cpu) memset(h->cpu, 0, (size_t)bi.length);
+        mad_gc_heap_add(h);
         if (g_sd_state < 0) mad_sync_diag_load();   /* madeira-bcd: desc-guard watches shader-visible heaps */
         if (g_sd_state > 0 && g_desc_guard) mad_dg_register(h);   /* watches the buffer for good: it is kept */
         else if (mad_desc_free_on()) {
@@ -18385,6 +18430,27 @@ static void STDMETHODCALLTYPE device_CreateSampler(ID3D12Device *This,
      * that the application may overwrite would need a lifetime story that this
      * milestone does not have. */
 }
+
+/* The views above, and what they wrote told (madeira_gpu_copy.h). */
+#ifdef DXMT_WASM
+static void STDMETHODCALLTYPE device_CreateUnorderedAccessView_gc(ID3D12Device *This, ID3D12Resource *res, ID3D12Resource *counter,
+        const D3D12_UNORDERED_ACCESS_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h) {
+    device_CreateUnorderedAccessView(This, res, counter, desc, h);
+    mad_gc_desc((const void *)h.ptr, 1);
+}
+static void STDMETHODCALLTYPE device_CreateShaderResourceView_gc(ID3D12Device *This, ID3D12Resource *res,
+        const D3D12_SHADER_RESOURCE_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h) {
+    device_CreateShaderResourceView(This, res, desc, h);
+    mad_gc_desc((const void *)h.ptr, 1);
+}
+static void STDMETHODCALLTYPE device_CreateSampler_gc(ID3D12Device *This, const D3D12_SAMPLER_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h) {
+    device_CreateSampler(This, desc, h);
+    mad_gc_desc((const void *)h.ptr, 1);
+}
+#define MAD_GC_VIEW(f) f##_gc
+#else
+#define MAD_GC_VIEW(f) f
+#endif
 
 /* ---- pipeline state -------------------------------------------------------
  *
@@ -21876,6 +21942,7 @@ static obj_handle_t mad_fill_pattern16(struct mad_device *d, const UINT32 v[4]) 
         if (buf && bi.memory.ptr) {
             UINT32 *w = (UINT32 *)bi.memory.ptr; UINT64 k;
             for (k = 0; k < MAD_FILLPAT_BYTES / 4; k++) w[k] = v[k & 3];
+            WMTMarkDirty(w, MAD_FILLPAT_BYTES);
             mad_resident(d, buf);
             memcpy(d->fillpat[d->nfillpat].value, v, 16); d->fillpat[d->nfillpat].buf = buf; d->nfillpat++;
             d3d12_log("[madeira-d3d12] ml1151 UAV clear value %#x %#x %#x %#x: exact pattern buffer %u of %u\n",
@@ -21914,6 +21981,7 @@ static obj_handle_t mad_list_fill_pattern16(struct mad_list *l, const UINT32 v[4
     if (!buf || !bi.memory.ptr) { if (buf) NSObject_release(buf); return 0; }
     w = (UINT32 *)bi.memory.ptr;
     for (k = 0; k < MAD_FILLPAT_BYTES / 4; k++) w[k] = v[k & 3];
+    WMTMarkDirty(w, MAD_FILLPAT_BYTES);
     memcpy(l->fillown[l->nfillown].value, v, 16); l->fillown[l->nfillown++].buf = buf;
     return buf;
 }
@@ -23950,7 +24018,7 @@ static void build_vtables(void) {
     g_memheap_vtbl.GetDevice               = memheap_GetDevice;
     g_memheap_vtbl.GetDesc                 = memheap_GetDesc;
     g_device_vtbl.CreateConstantBufferView = (void *)device_CreateConstantBufferView;
-    g_device_vtbl.CreateUnorderedAccessView = (void *)device_CreateUnorderedAccessView;
+    g_device_vtbl.CreateUnorderedAccessView = (void *)MAD_GC_VIEW(device_CreateUnorderedAccessView);
     g_device_vtbl.CopyDescriptors = (void *)device_CopyDescriptors;
     g_device_vtbl.CopyDescriptorsSimple = (void *)device_CopyDescriptorsSimple;
     g_device_vtbl.GetCopyableFootprints = (void *)device_GetCopyableFootprints;
@@ -23993,8 +24061,8 @@ static void build_vtables(void) {
     g_device_vtbl.CreateDescriptorHeap = (void *)device_CreateDescriptorHeap;
     g_device_vtbl.CreateRenderTargetView = (void *)device_CreateRenderTargetView;
     g_device_vtbl.CreateDepthStencilView = (void *)device_CreateDepthStencilView;
-    g_device_vtbl.CreateShaderResourceView = (void *)device_CreateShaderResourceView;
-    g_device_vtbl.CreateSampler = (void *)device_CreateSampler;
+    g_device_vtbl.CreateShaderResourceView = (void *)MAD_GC_VIEW(device_CreateShaderResourceView);
+    g_device_vtbl.CreateSampler = (void *)MAD_GC_VIEW(device_CreateSampler);
     g_device_vtbl.GetDescriptorHandleIncrementSize = (void *)device_GetDescriptorHandleIncrementSize;
     g_device_vtbl.CreateGraphicsPipelineState = (void *)device_CreateGraphicsPipelineState;
     g_device_vtbl.CheckFeatureSupport = (void *)device_CheckFeatureSupport_logged;
@@ -24619,6 +24687,7 @@ static void mad_vt_present(struct mad_device *d, UINT64 presents) {
             for (x = 0; x < b->w && n < (int)sizeof line - 16; x++) n += snprintf(line + n, sizeof line - (size_t)n, " %.4g", row[x]);
         }
         if (ready && b->mslot >= 0 && g_vt_mcpu) {   /* the game's memory against the GPU's own copy */
+            WMTReadback(g_vt_mbuf, 0, g_vt_mcpu, MAD_VT_MSLOTS * MAD_VT_MSLOT_BYTES);
             const unsigned char *m = g_vt_mcpu + (size_t)b->mslot * MAD_VT_MSLOT_BYTES;
             unsigned diff = 0, k; int same = -1;
             for (y = 0; y < b->h; y++)

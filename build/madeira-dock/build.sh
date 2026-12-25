@@ -21,7 +21,7 @@ REPO_ROOT="$(cd "$DIR/../.." && pwd)"
 SRC="$REPO_ROOT/madeira-dock"
 MINGW="${LLVM_MINGW:-$REPO_ROOT/toolchains/llvm-mingw-20260421-ucrt-macos-universal/bin}"
 CC="$MINGW/x86_64-w64-mingw32-clang"
-OUT="$REPO_ROOT/app/Madeira/arm64ec-windows"
+OUT="${DOCK_OUT:-$REPO_ROOT/app/Madeira/arm64ec-windows}" # (DOCK_OUT: the web engine's, engine/guest/build-programs.sh)
 
 [ -f "$SRC/src/main.c" ] || { echo "madeira-dock is missing: git submodule update --init madeira-dock" >&2; exit 1; }
 [ -x "$CC" ] || { echo "missing cross compiler: $CC (set LLVM_MINGW)" >&2; exit 1; }
