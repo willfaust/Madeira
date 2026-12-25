@@ -24,7 +24,7 @@ check('[.launch]' in top and '[.library, .iniFiles]' in top, 'Advanced holds the
 fx = lib[lib.index('@ViewBuilder private var fixesPage'):]; fx = fx[:fx.index('private func compatLabel')]
 cp = lib[lib.index('@ViewBuilder private var compatibilityPage'):]; cp = cp[:cp.index('// MARK: (game-page-a)')]
 for setter in ['LibraryPrefs.setAVX', 'LibraryPrefs.setNvidia', 'LibraryPrefs.setOlderNvidia', 'LibraryPrefs.setWineVCRT',
-               'LibraryPrefs.setJapanese', 'LibraryPrefs.setRealSuspend', 'LibraryPrefs.setGPUCard', 'entry.largeReservations',
+               'LibraryPrefs.setGameLocale', 'LibraryPrefs.setRealSuspend', 'LibraryPrefs.setGPUCard', 'entry.largeReservations',
                'entry.x87Precision', 'entry.cpuCount', 'entry.anisotropyLimit', 'entry.fastSync', 'entry.semaphoreFastPath']:
     check(setter in fx, 'Fixes keeps every Compatibility setting: ' + setter)
 check(fx.count('.padItem("gx-') >= cp.count('.padItem("gx-'), 'every Fixes control has a pad highlight')

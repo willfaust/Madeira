@@ -1963,8 +1963,18 @@ OVERLAY = {
                         "others) get their code page. 0: turn it off; such a request then fails as in older builds "
                         "(GetCPInfo and MultiByteToWideChar return an error). Logged as [nls-extra]; [nls-missing] names a "
                         "table that was not found. Read at every request."},
+    "env.MADEIRA_GAME_LOCALE": {"category": "Wine core (ntdll)", "title": "Windows language", "kind": "choice", "default": "",
+                "choices": [("", "Automatic (default)"), ("ja", "Japanese"), ("zh-CN", "Chinese (Simplified)"),
+                            ("zh-TW", "Chinese (Traditional)")],
+                "note": "Unset: Windows' language follows the device's. Otherwise the game runs with that system and user "
+                        "locale (LC_ALL) and its ANSI and OEM code page (932, 936 or 950), with the extra code page tables "
+                        "(env.MADEIRA_NLS_EXTRA), and a font of that language is installed in C:\\windows\\Fonts with the "
+                        "language's Windows fonts (MS Gothic, SimSun, Microsoft YaHei, PMingLiU and others) mapped onto it. "
+                        "For Japanese and Chinese games whose text shows as squares or gibberish or overlaps, or that do not "
+                        "start: choose the language of the game's text. Game details › Compatibility › Windows language sets "
+                        "it for one game. Logged as [game-locale]. Read at session start."},
     "env.MADEIRA_JAPANESE": {"category": "Wine core (ntdll)", "title": "Japanese locale and fonts", "kind": "bool", "default": "0",
-                "note": "Default off. 1: the game runs with a Japanese system and user locale (LC_ALL = ja_JP.UTF-8, ANSI and OEM code page 932) and the extra code page tables (env.MADEIRA_NLS_EXTRA), and a Japanese font (Noto Sans JP) is installed in C:\\windows\\Fonts with MS Gothic, MS PGothic, MS UI Gothic, MS Mincho, Meiryo and Yu Gothic mapped onto it. For Japanese games and visual novels whose text shows as squares or gibberish, or that do not start. Game details › Compatibility › Japanese locale sets it for one game. Logged as [japanese]. Read at session start."},
+                "note": "Default off. 1: the same as env.MADEIRA_GAME_LOCALE = ja, which wins when both are set. Read at session start."},
     "env.MADEIRA_ALIAS_RELEASE": {"category": "Memory & JIT pool", "title": "Drop a released arena's code copies", "kind": "bool",
                 "default": "0",
                 "note": "Default off. 1: anonymous memory the game made executable (copied into the JIT pool) follows the game's "

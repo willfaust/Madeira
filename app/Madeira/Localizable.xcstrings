@@ -49961,42 +49961,82 @@
         }
       }
     },
-    "Japanese locale": {
+    "Windows language": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Japanische Region"
+            "value": "Windows-Sprache"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Región japonesa"
+            "value": "Idioma de Windows"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "일본어 로캘"
+            "value": "Windows 언어"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Região japonesa"
+            "value": "Idioma do Windows"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Японская локаль"
+            "value": "Язык Windows"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "日语区域"
+            "value": "Windows 语言"
+          }
+        }
+      }
+    },
+    "For Japanese and Chinese games whose text shows as squares or gibberish or overlaps, or that do not start": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für japanische und chinesische Spiele, deren Text als Kästchen oder Kauderwelsch erscheint oder überlappt oder die nicht starten"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para juegos japoneses y chinos cuyo texto sale como cuadros o símbolos raros o se superpone, o que no arrancan"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "글자가 네모나 깨진 문자로 보이거나 겹치는, 또는 시작되지 않는 일본어·중국어 게임용"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para jogos japoneses e chineses cujo texto aparece como quadrados ou símbolos estranhos ou se sobrepõe, ou que não iniciam"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для японских и китайских игр, которые не запускаются или текст которых показывается квадратами или кракозябрами либо накладывается"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "适用于文字显示为方块或乱码、叠在一起，或无法启动的日文和中文游戏"
           }
         }
       }
@@ -50441,42 +50481,42 @@
         }
       }
     },
-    "Text shows as squares or gibberish": {
+    "Text shows as squares or gibberish, or overlaps": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Text erscheint als Kästchen oder Kauderwelsch"
+            "value": "Text erscheint als Kästchen oder Kauderwelsch oder überlappt"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "El texto sale como cuadros o símbolos raros"
+            "value": "El texto sale como cuadros o símbolos raros, o se superpone"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "글자가 네모나 깨진 문자로 보임"
+            "value": "글자가 네모나 깨진 문자로 보이거나 겹침"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "O texto aparece como quadrados ou símbolos estranhos"
+            "value": "O texto aparece como quadrados ou símbolos estranhos, ou se sobrepõe"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Текст показывается квадратами или кракозябрами"
+            "value": "Текст показывается квадратами или кракозябрами либо накладывается"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "文字显示为方块或乱码"
+            "value": "文字显示为方块或乱码，或叠在一起"
           }
         }
       }

@@ -699,34 +699,82 @@ static void madeira_ensure_locallow(NSString *prefix)
     ws_log( "[profile] users/%s/AppData/LocalLow %s", name, made ? "created" : "could NOT be created" );
 }
 
-/* Japanese locale (Game details › Compatibility › Japanese locale, or
- * env.MADEIRA_JAPANESE = 1 in madeira.cfg or the game's own config).
+/* Windows language (Game details › Compatibility › Windows language, or
+ * env.MADEIRA_GAME_LOCALE = ja, zh-CN or zh-TW in madeira.cfg or the game's own
+ * config; env.MADEIRA_JAPANESE = 1 is the older way to write ja).
  *
- * Japanese games -- visual novels above all -- keep their text in Shift-JIS
- * (code page 932) and ask GDI for MS Gothic / MS Mincho / MS UI Gothic. On a
- * phone set to another language Wine runs them with an English or European
- * ANSI code page, so their text turns into mojibake or squares, and some stop
- * at start-up because a file name or a script does not convert. This mode:
- *  - gives Wine a Japanese system and user locale (LC_ALL = ja_JP.UTF-8, so
- *    ANSI and OEM code page 932), exported in wine_process_thread;
- *  - turns on env.MADEIRA_NLS_EXTRA, which supplies c_932.nls (and the other
- *    CJK tables) from the bundle's nls/extra folder;
- *  - installs a Japanese font (the bundle's fonts-ja/NotoSansJP-Regular.otf,
- *    SIL OFL 1.1) into C:\windows\Fonts, and maps the Windows Japanese font
- *    names onto it with HKCU\Software\Wine\Fonts\Replacements. A replacement
- *    only applies while no real font of that name is installed, so a game that
- *    ships or installs the real MS Gothic keeps it.
+ * Wine takes its locale from the device. A game made for another language then
+ * runs on the wrong ANSI code page:
+ *  - Japanese games -- visual novels above all -- keep their text in Shift-JIS
+ *    (code page 932) and ask GDI for MS Gothic / MS Mincho / MS UI Gothic: their
+ *    text turns into mojibake or squares, and some stop at start-up because a
+ *    file name or a script does not convert;
+ *  - Chinese games keep theirs in GBK (936) or Big5 (950), with the same result.
+ *    One that keeps its text in Unicode can still ask the code page how wide a
+ *    character is: Summer Pockets (Siglus) drew every Chinese character half a
+ *    character after the last one, on top of it, until Wine ran as zh-CN.
+ * This mode:
+ *  - gives Wine that system and user locale (LC_ALL), exported in
+ *    wine_process_thread;
+ *  - turns on env.MADEIRA_NLS_EXTRA, which supplies the code page's table from
+ *    the bundle's nls/extra folder;
+ *  - installs a font of that language (SIL OFL 1.1) into C:\windows\Fonts, and
+ *    maps the Windows font names of that language onto it with
+ *    HKCU\Software\Wine\Fonts\Replacements. A replacement only applies while no
+ *    real font of that name is installed, so a game that ships or installs the
+ *    real MS Gothic or SimSun keeps it.
  * The font and the registry values are written here, before the wineserver
  * reads the registry (wineserver_start → madeira_seed_prefix_if_needed). They
  * stay in the prefix afterwards; other games only see them when they ask for
- * one of those Japanese names or draw Japanese text. Log tag [japanese]. */
-static int madeira_japanese_on(void)
+ * one of those names or draw text of that language. Log tag [game-locale]. */
+struct madeira_game_locale {
+    const char *id;          /* env.MADEIRA_GAME_LOCALE */
+    const char *lc_all;
+    const char *keep[3];     /* an LC_ALL of the config's own that starts like this is kept */
+    int code_page;
+    const char *font_dir;    /* in the bundle */
+    const char *font_file;
+    const char *font_family;
+};
+
+static const struct madeira_game_locale madeira_game_locales[] = {
+    { "ja",    "ja_JP.UTF-8", { "ja" },             932, "fonts-ja", "NotoSansJP-Regular.otf", "Noto Sans JP" },
+    /* One font for both: Noto Sans SC has every character of GBK and Big5. */
+    { "zh-CN", "zh_CN.UTF-8", { "zh_CN", "zh_SG" }, 936, "fonts-zh", "NotoSansSC-Regular.otf", "Noto Sans SC" },
+    { "zh-TW", "zh_TW.UTF-8", { "zh_TW", "zh_HK", "zh_MO" }, 950, "fonts-zh", "NotoSansSC-Regular.otf", "Noto Sans SC" },
+};
+
+/* The game's chosen locale, or NULL to follow the device. */
+static const struct madeira_game_locale *madeira_game_locale(void)
 {
-    const char *e = getenv("MADEIRA_JAPANESE");
-    char v[16];
-    if (e && *e) return e[0] == '1';
-    if (madeira_cfg_get("env.MADEIRA_JAPANESE", v, sizeof v) && v[0]) return v[0] == '1';
-    return 0;
+    const char *id = getenv("MADEIRA_GAME_LOCALE"), *ja = getenv("MADEIRA_JAPANESE");
+    char v[32], w[16];
+    if (!(id && *id) && madeira_cfg_get("env.MADEIRA_GAME_LOCALE", v, sizeof v)) id = v;
+    if (!(id && *id)) {
+        if (!(ja && *ja) && madeira_cfg_get("env.MADEIRA_JAPANESE", w, sizeof w)) ja = w;
+        if (!ja || ja[0] != '1') return NULL;
+        id = "ja";
+    }
+    for (unsigned i = 0; i < sizeof madeira_game_locales / sizeof *madeira_game_locales; i++)
+        if (!strcasecmp(id, madeira_game_locales[i].id)) return &madeira_game_locales[i];
+    return NULL;
+}
+
+/* Wine's system and user locale (the ANSI and OEM code page follow it) and the extra code
+ * page tables. An LC_ALL of the same language that the config already chose (ja_JP.SJIS,
+ * zh_HK.UTF-8 ...) is kept. */
+static void madeira_export_game_locale(void)
+{
+    const struct madeira_game_locale *l = madeira_game_locale();
+    const char *lc = getenv("LC_ALL");
+    int kept = 0;
+    if (!l) return;
+    for (unsigned i = 0; lc && i < sizeof l->keep / sizeof *l->keep && l->keep[i]; i++)
+        if (!strncmp(lc, l->keep[i], strlen(l->keep[i]))) kept = 1;
+    if (!kept) setenv("LC_ALL", l->lc_all, 1);
+    setenv("LANG", getenv("LC_ALL"), 1);
+    setenv("MADEIRA_NLS_EXTRA", "1", 1);
+    fprintf(stderr, "[game-locale] %s: LC_ALL=%s MADEIRA_NLS_EXTRA=1, code page %d\n", l->id, getenv("LC_ALL"), l->code_page);
 }
 
 static NSString *madeira_reg_escape(NSString *s)
@@ -743,32 +791,10 @@ static NSString *madeira_reg_escape(NSString *s)
     return out;
 }
 
-static void madeira_japanese_prefix(NSString *prefix)
+/* The Windows fonts of a language, by their English and their own names. */
+static NSArray<NSString *> *madeira_game_locale_font_names(const struct madeira_game_locale *l)
 {
-    if (!madeira_japanese_on()) return;
-    extern void ws_log(const char *fmt, ...);
-    NSFileManager *fm = [NSFileManager defaultManager];
-
-    /* 1. the font, into C:\windows\Fonts (copied again when the bundled file changed size) */
-    static NSString *const fontFile = @"NotoSansJP-Regular.otf";
-    static NSString *const family = @"Noto Sans JP";
-    NSString *src = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:
-                     [@"fonts-ja" stringByAppendingPathComponent:fontFile]];
-    NSString *fontsDir = [prefix stringByAppendingPathComponent:@"drive_c/windows/Fonts"];
-    NSString *dst = [fontsDir stringByAppendingPathComponent:fontFile];
-    unsigned long long srcSize = [[fm attributesOfItemAtPath:src error:nil] fileSize];
-    if (!srcSize) {
-        ws_log("[japanese] fonts-ja/%s missing from the bundle; Japanese text needs a font the game brings", fontFile.UTF8String);
-    } else if ([[fm attributesOfItemAtPath:dst error:nil] fileSize] != srcSize) {
-        [fm createDirectoryAtPath:fontsDir withIntermediateDirectories:YES attributes:nil error:nil];
-        [fm removeItemAtPath:dst error:nil];
-        NSError *err = nil;
-        BOOL ok = [fm copyItemAtPath:src toPath:dst error:&err];
-        ws_log("[japanese] %s %s C:\\windows\\Fonts", fontFile.UTF8String, ok ? "copied to" : "could NOT be copied to");
-    }
-
-    /* 2. the Windows Japanese font names → the bundled family (user.reg, HKCU) */
-    NSArray<NSString *> *names = @[
+    if (!strcmp(l->id, "ja")) return @[
         @"MS Gothic", @"MS PGothic", @"MS UI Gothic", @"MS Mincho", @"MS PMincho",
         @"\uFF2D\uFF33 \u30B4\u30B7\u30C3\u30AF",          /* ＭＳ ゴシック */
         @"\uFF2D\uFF33 \uFF30\u30B4\u30B7\u30C3\u30AF",    /* ＭＳ Ｐゴシック */
@@ -778,9 +804,48 @@ static void madeira_japanese_prefix(NSString *prefix)
         @"Yu Gothic", @"Yu Gothic UI", @"Yu Mincho",
         @"\u6E38\u30B4\u30B7\u30C3\u30AF", @"\u6E38\u660E\u671D",   /* 游ゴシック, 游明朝 */
     ];
+    /* zh-CN and zh-TW: both sets, a game of one often names a font of the other. */
+    return @[
+        @"SimSun", @"NSimSun", @"SimHei", @"Microsoft YaHei", @"Microsoft YaHei UI", @"DengXian",
+        @"KaiTi", @"KaiTi_GB2312", @"FangSong", @"FangSong_GB2312",
+        @"\u5B8B\u4F53", @"\u65B0\u5B8B\u4F53", @"\u9ED1\u4F53",    /* 宋体, 新宋体, 黑体 */
+        @"\u5FAE\u8F6F\u96C5\u9ED1", @"\u7B49\u7EBF",             /* 微软雅黑, 等线 */
+        @"\u6977\u4F53", @"\u4EFF\u5B8B",                         /* 楷体, 仿宋 */
+        @"MingLiU", @"PMingLiU", @"MingLiU_HKSCS", @"Microsoft JhengHei", @"Microsoft JhengHei UI", @"DFKai-SB",
+        @"\u7D30\u660E\u9AD4", @"\u65B0\u7D30\u660E\u9AD4",       /* 細明體, 新細明體 */
+        @"\u5FAE\u8EDF\u6B63\u9ED1\u9AD4", @"\u6A19\u6977\u9AD4", /* 微軟正黑體, 標楷體 */
+    ];
+}
+
+static void madeira_game_locale_prefix(NSString *prefix)
+{
+    const struct madeira_game_locale *l = madeira_game_locale();
+    if (!l) return;
+    extern void ws_log(const char *fmt, ...);
+    NSFileManager *fm = [NSFileManager defaultManager];
+
+    /* 1. the font, into C:\windows\Fonts (copied again when the bundled file changed size) */
+    NSString *fontFile = @(l->font_file), *family = @(l->font_family);
+    NSString *src = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:
+                     [@(l->font_dir) stringByAppendingPathComponent:fontFile]];
+    NSString *fontsDir = [prefix stringByAppendingPathComponent:@"drive_c/windows/Fonts"];
+    NSString *dst = [fontsDir stringByAppendingPathComponent:fontFile];
+    unsigned long long srcSize = [[fm attributesOfItemAtPath:src error:nil] fileSize];
+    if (!srcSize) {
+        ws_log("[game-locale] %s/%s missing from the bundle; %s text needs a font the game brings", l->font_dir, l->font_file, l->id);
+    } else if ([[fm attributesOfItemAtPath:dst error:nil] fileSize] != srcSize) {
+        [fm createDirectoryAtPath:fontsDir withIntermediateDirectories:YES attributes:nil error:nil];
+        [fm removeItemAtPath:dst error:nil];
+        NSError *err = nil;
+        BOOL ok = [fm copyItemAtPath:src toPath:dst error:&err];
+        ws_log("[game-locale] %s %s C:\\windows\\Fonts", fontFile.UTF8String, ok ? "copied to" : "could NOT be copied to");
+    }
+
+    /* 2. the language's Windows font names → the bundled family (user.reg, HKCU) */
+    NSArray<NSString *> *names = madeira_game_locale_font_names(l);
     NSString *regPath = [prefix stringByAppendingPathComponent:@"user.reg"];
     NSString *reg = [NSString stringWithContentsOfFile:regPath encoding:NSUTF8StringEncoding error:nil];
-    if (!reg.length) { ws_log("[japanese] user.reg not readable yet; font names not mapped this time"); return; }
+    if (!reg.length) { ws_log("[game-locale] user.reg not readable yet; font names not mapped this time"); return; }
     NSMutableArray<NSString *> *lines = [[reg componentsSeparatedByString:@"\n"] mutableCopy];
     NSString *header = @"[software\\\\wine\\\\fonts\\\\replacements]";
     NSInteger start = -1;
@@ -813,7 +878,7 @@ static void madeira_japanese_prefix(NSString *prefix)
     NSString *text = [lines componentsJoinedByString:@"\n"];
     if (![text hasSuffix:@"\n"]) text = [text stringByAppendingString:@"\n"];
     BOOL ok = [text writeToFile:regPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    ws_log("[japanese] %u Japanese font names %s %s in user.reg", added, ok ? "mapped to" : "could NOT be mapped to",
+    ws_log("[game-locale] %u %s font names %s %s in user.reg", added, l->id, ok ? "mapped to" : "could NOT be mapped to",
            family.UTF8String);
 }
 
@@ -1101,7 +1166,7 @@ void madeira_seed_prefix_if_needed(const char *prefix_path) {
         /* ml581: see madeira_undo_appdata_skeleton() above. */
         madeira_undo_appdata_skeleton( prefix );
         madeira_ensure_locallow( prefix );
-        madeira_japanese_prefix( prefix );
+        madeira_game_locale_prefix( prefix );
         madeira_arial_font_prefix( prefix );
         madeira_core_fonts_prefix( prefix );
     }
@@ -3821,17 +3886,7 @@ static void *wine_process_thread(void *arg) {
                 }
                 madeira_env_drop_off_values();   /* [off-values] after both exports, so the last line for a switch counts */
                 madeira_mem_breakdown_start();   /* mem-breakdown: after the game's own lines, so its env line counts */
-                /* Japanese locale (madeira_japanese_prefix above): Wine's system and user
-                 * locale ja-JP (ANSI/OEM code page 932) and the extra code page tables. A
-                 * Japanese LC_ALL the config already chose (ja_JP.SJIS, ...) is kept. */
-                if (madeira_japanese_on()) {
-                    const char *lc = getenv("LC_ALL");
-                    if (!lc || strncmp(lc, "ja", 2)) setenv("LC_ALL", "ja_JP.UTF-8", 1);
-                    setenv("LANG", getenv("LC_ALL"), 1);
-                    setenv("MADEIRA_NLS_EXTRA", "1", 1);
-                    fprintf(stderr, "[japanese] LC_ALL=%s MADEIRA_NLS_EXTRA=1: Japanese system locale, code page 932\n",
-                            getenv("LC_ALL"));
-                }
+                madeira_export_game_locale();   /* [game-locale] after the game's own lines, so its LC_ALL is seen */
                 {   /* Audio with other apps (the session became active above, mixing): default on,
                      * so a Discord voice call or music keeps playing while a game runs.
                      * MADEIRA_AUDIO_MIX=0 (madeira.cfg or the game's config, exported above):

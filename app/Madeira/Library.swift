@@ -4583,11 +4583,16 @@ struct LibraryDetail: View {
                 compatLabel(L("Wine's C++ runtime"), L("Instead of the game's msvcp/vcruntime"))
             }
             .padItem("gx-vcrt", cornerRadius: 12, inset: -6) { let on = !bcd.wineVCRT; bcd.wineVCRT = on; LibraryPrefs.setWineVCRT(on, for: entry.windowsPath) }
-            // Japanese locale (LibraryPrefs.japanese, BCDLaunch.applyExtras, WineProcessBridge.m).
-            Toggle(isOn: Binding(get: { bcd.japanese }, set: { on in bcd.japanese = on; LibraryPrefs.setJapanese(on, for: entry.windowsPath) })) {
-                compatLabel(L("Japanese locale"), L("For Japanese games and visual novels whose text shows as squares or gibberish, or that do not start"))
+            // Windows language (LibraryPrefs.GameLocale, BCDLaunch.applyGameLocale, WineProcessBridge.m).
+            Picker(selection: Binding(get: { bcd.gameLocale }, set: { v in bcd.gameLocale = v; LibraryPrefs.setGameLocale(v, for: entry.windowsPath) })) {
+                Text("Automatic").tag(LibraryPrefs.GameLocale?.none)
+                ForEach(LibraryPrefs.GameLocale.allCases, id: \.self) { Text(verbatim: $0.name).tag(Optional($0)) }
+            } label: {
+                compatLabel(L("Windows language"), L("For Japanese and Chinese games whose text shows as squares or gibberish or overlaps, or that do not start"))
             }
-            .padItem("gx-japanese", cornerRadius: 12, inset: -6) { let on = !bcd.japanese; bcd.japanese = on; LibraryPrefs.setJapanese(on, for: entry.windowsPath) }
+            .padItem("gx-locale", cornerRadius: 12, inset: -6) {
+                let v = padNext(LibraryPrefs.GameLocale.choices, after: bcd.gameLocale); bcd.gameLocale = v; LibraryPrefs.setGameLocale(v, for: entry.windowsPath)
+            }
             // madeira-bcd: MADEIRA_REAL_SUSPEND for this game (BCDLaunch.realSuspend).
             Picker(selection: Binding(get: { bcd.realSuspend.map { $0 ? 1 : 2 } ?? 0 },
                                       set: { v in bcd.realSuspend = v == 0 ? nil : v == 1; LibraryPrefs.setRealSuspend(bcd.realSuspend, for: entry.windowsPath) })) {
@@ -4629,7 +4634,7 @@ struct LibraryDetail: View {
 
     /// Fixes' row value: how many of its switches are on, and the auto-fix lines when there are any.
     private var fixesOnSummary: String? {
-        let n = [bcd.avx, bcd.nvidia, bcd.olderNvidia, bcd.wineVCRT, bcd.japanese, bcd.realSuspend == true,
+        let n = [bcd.avx, bcd.nvidia, bcd.olderNvidia, bcd.wineVCRT, bcd.gameLocale != nil, bcd.realSuspend == true,
                  entry.largeReservations == true, !AutoTune.addedLines(entry.windowsPath).isEmpty].filter { $0 }.count
         return n == 0 ? nil : String(format: L("%d on"), n)
     }
@@ -4798,10 +4803,15 @@ struct LibraryDetail: View {
                 fixLabel(L("Error about msvcp or the C++ runtime"), L("Wine's C++ runtime"))
             }
             .padItem("gx-vcrt", cornerRadius: 12, inset: -6) { let on = !bcd.wineVCRT; bcd.wineVCRT = on; LibraryPrefs.setWineVCRT(on, for: entry.windowsPath) }
-            Toggle(isOn: Binding(get: { bcd.japanese }, set: { on in bcd.japanese = on; LibraryPrefs.setJapanese(on, for: entry.windowsPath) })) {
-                fixLabel(L("Text shows as squares or gibberish"), L("Japanese locale"))
+            Picker(selection: Binding(get: { bcd.gameLocale }, set: { v in bcd.gameLocale = v; LibraryPrefs.setGameLocale(v, for: entry.windowsPath) })) {
+                Text("Automatic").tag(LibraryPrefs.GameLocale?.none)
+                ForEach(LibraryPrefs.GameLocale.allCases, id: \.self) { Text(verbatim: $0.name).tag(Optional($0)) }
+            } label: {
+                fixLabel(L("Text shows as squares or gibberish, or overlaps"), L("Windows language"))
             }
-            .padItem("gx-japanese", cornerRadius: 12, inset: -6) { let on = !bcd.japanese; bcd.japanese = on; LibraryPrefs.setJapanese(on, for: entry.windowsPath) }
+            .padItem("gx-locale", cornerRadius: 12, inset: -6) {
+                let v = padNext(LibraryPrefs.GameLocale.choices, after: bcd.gameLocale); bcd.gameLocale = v; LibraryPrefs.setGameLocale(v, for: entry.windowsPath)
+            }
             Picker(selection: Binding(get: { bcd.realSuspend.map { $0 ? 1 : 2 } ?? 0 },
                                       set: { v in bcd.realSuspend = v == 0 ? nil : v == 1; LibraryPrefs.setRealSuspend(bcd.realSuspend, for: entry.windowsPath) })) {
                 Text("Automatic").tag(0)
@@ -5011,7 +5021,7 @@ struct LibraryDetail: View {
         if bcd.gpuCard.isEmpty, bcd.olderNvidia { switches.append("Older NVIDIA card") }
         if !bcd.gpuCard.isEmpty { switches.append("Graphics card: \(bcd.gpuCard)") }
         if bcd.wineVCRT { switches.append("Wine's C++ runtime") }
-        if bcd.japanese { switches.append("Japanese locale") }
+        if let locale = bcd.gameLocale { switches.append("Windows language: \(locale.rawValue)") }
         if !switches.isEmpty { lines.append("# Switches on: " + switches.joined(separator: ", ")) }
         let config = bcd.configText.trimmingCharacters(in: .whitespacesAndNewlines)
         lines.append(config.isEmpty ? "# No config lines of its own" : config)
@@ -5425,7 +5435,8 @@ struct SteamServiceSection: View {
 /// madeira-bcd: a game's own options as the fork stores them (LibraryDetail):
 /// LibraryPrefs' switches and the GameProfiles.swift file's lines.
 struct BCDGameValues {
-    var avx = false, nvidia = false, olderNvidia = false, wineVCRT = false, japanese = false
+    var avx = false, nvidia = false, olderNvidia = false, wineVCRT = false
+    var gameLocale: LibraryPrefs.GameLocale? = nil
     var gpuCard = ""
     var realSuspend: Bool? = nil, unityIL2CPP = false
     var configText = ""
@@ -5436,7 +5447,7 @@ struct BCDGameValues {
         olderNvidia = LibraryPrefs.olderNvidia(windowsPath)
         gpuCard = LibraryPrefs.gpuCard(windowsPath) ?? ""
         wineVCRT = LibraryPrefs.wineVCRT(windowsPath)
-        japanese = LibraryPrefs.japanese(windowsPath)
+        gameLocale = LibraryPrefs.gameLocale(windowsPath)
         realSuspend = LibraryPrefs.realSuspend(windowsPath)
         configText = GameProfile(windowsPath: windowsPath).text
     }

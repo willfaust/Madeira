@@ -55,9 +55,10 @@ Wine's server runs as a thread instead of a separate program.
   on-screen touch controls.
 - **Keyboard, mouse and trackpad** passed through to games as real input.
 - **Video and audio** for cutscenes and music, through FFmpeg, VideoToolbox and AudioToolbox.
-- **Japanese locale** per game, for Japanese games and visual novels whose text
-  shows as squares or gibberish or that do not start: Shift-JIS (code page 932)
-  and a bundled Japanese font ([details](docs/JAPANESE.md)).
+- **Windows language** per game, for Japanese and Chinese games and visual novels
+  whose text shows as squares or gibberish or overlaps, or that do not start: the
+  language's code page (Shift-JIS, GBK or Big5) and a bundled font
+  ([details](docs/GAME_LANGUAGE.md)).
 
 ## Requirements
 
