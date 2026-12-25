@@ -1238,6 +1238,15 @@ OVERLAY = {
     "eco": { "note": 'Runs guest threads at a lower iOS QoS class so the system favours efficiency and saves power; can cost speed. Class chosen by eco-qos.',"title": "Eco scheduling"},
     "eco-qos": {"title": "Eco QoS class", "kind": "choice", "note": "The QoS class guest threads run at while eco is on.",
                 "choices": [("", "Utility (default)"), ("background", "Background"), ("initiated", "User initiated")]},
+    "env.MADEIRA_WG_VIDEO_AHEAD": {"title": "Media: decode video ahead (32-bit programs)",
+                "note": "0 decodes a movie's video on the thread that asks for it, as before; by default each video stream "
+                        "decodes ahead on a thread of its own, so the audio is not held up behind a picture."},
+    "env.MADEIRA_WG_COMPRESSED": {"title": "Media: compressed WMV/WMA samples (32-bit programs)",
+                "note": "0 refuses the WM reader's compressed samples of an ASF again; by default an application that "
+                        "decodes them itself (KiriKiri's movie plugin, through the WMV/WMA decoder DMOs) gets the file's packets."},
+    "env.MADEIRA_WG_WMV_TRANSFORM": {"title": "Media: WMV video decoder",
+                "note": "0 refuses the Windows Media video transform again, as before: the WMVideo Decoder DMO and MFT cannot be "
+                        "created. By default they decode WMV1/2/3, WMVA and WVC1 with libavcodec. WMA is unaffected."},
     "env.MADEIRA_WG_VIDEO": {"title": "Media: MP4 video (32-bit programs)",
                 "note": "0 limits the media parser to MP3/WAV; by default MP4 with H.264/HEVC video decodes through VideoToolbox."},
     "env.MADEIRA_WOW_RWX_PLAIN": {"category": "Memory & JIT pool", "note": "Unset: a 32-bit window's anonymous RWX memory is plain read/write to the host once Wine Mono's libmono-2.0-x86.dll is mapped there (ml1279/ml1282). 1: in every 32-bit window. 0: never (stores go through the JIT pool's alias, and FEX's Mono bridge stays off)."},
@@ -3307,6 +3316,8 @@ OVERLAY.setdefault('env.MADEIRA_D3DX_HRESULT', {'category': 'Wine libraries', 't
     'note': '(wine-d3dx-hresult) On by default. 0 turns it off. Some D3DX calls left the result variable unwritten; a game that reads it sees rubbish (BioShock; that this is its stop is unproven). The variable is always written.', 'sources': ['wine/dlls/d3dx11_43/async.c', 'wine/dlls/d3dx9_36/d3dx10_compiler.c']})
 OVERLAY.setdefault('env.MADEIRA_MF_KEEP_NODE', {'category': 'Wine libraries', 'title': 'Videos fall back to normal memory', 'kind': 'bool', 'default': '1',
     'note': '(wine-mf-session-keep-node) On by default. 0 turns it off. When a video had no format the GPU path takes, the whole video failed. It falls back to normal memory.', 'sources': ['wine/dlls/mf/session.c']})
+OVERLAY.setdefault('env.MADEIRA_DXVA2_RENDER_TARGET', {'category': 'Wine libraries', 'title': 'Direct3D 9 videos: black picture with sound', 'kind': 'bool', 'default': '0',
+    'note': 'Off by default. 1: the surfaces a Media Foundation movie is drawn to (Wine\'s DXVA2 video processor, for the EVR) are render targets, and a picture that is scaled to the window is filtered. For a Direct3D 9 game whose movie plays as a black window with sound, like Senren Banka. Such a game usually needs env.MADEIRA_WG_VIDEO_FORMAT = rgb32 too.', 'sources': ['wine/dlls/dxva2/main.c']})
 OVERLAY.setdefault('env.MADEIRA_MF_DISCARD_COPY', {'category': 'Wine libraries', 'title': 'Direct3D 9 videos: no read-back', 'kind': 'bool', 'default': '0',
     'note': '(wine-mf-discard-copy) Off by default. Each video picture was first read back from the GPU although it was about to be overwritten. The read-back is left out.', 'sources': ['wine/dlls/mfplat/buffer.c']})
 OVERLAY.setdefault('env.MADEIRA_XATTR_ONE_LIST', {'category': 'Wine libraries', 'title': 'Folder listings: ask for attributes once', 'kind': 'bool', 'default': '1',
