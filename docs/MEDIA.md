@@ -161,7 +161,7 @@ The EVR takes NV12, the default native format, but DXMT's d3d9 has no NV12
 surface for its allocator (`MADEIRA_MF_SYSMEM_FALLBACK` covers Direct3D 11
 only). A 32-bit game that plays its movie through a media session and the EVR
 therefore needs `env.MADEIRA_WG_VIDEO_FORMAT = rgb32` as well. Senren Banka
-needs all three lines.
+needs all three lines, and its recommended settings have them.
 
 The PE half of winegstreamer is Wine's but for `wm_reader.c` (above). Wine's configure
 disables the module when GStreamer is missing, so a PE build tree has to be

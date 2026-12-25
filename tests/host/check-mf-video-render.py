@@ -16,6 +16,7 @@ audio ran short every few seconds. These are the checks that the causes stay fix
    for a plain write-only lock.
 5. Wine's media source asks for every stream on one work queue, which has one thread: the
    reason our parser decodes video ahead on a worker (wg_parser_av_ios.c, MADEIRA_WG_VIDEO_AHEAD).
+6. Senren Banka's recommended settings turn on what it needs: 2, 4 and RGB32 pictures.
 """
 from pathlib import Path
 import re, sys
@@ -100,3 +101,11 @@ assert "static void *mav_ahead_main( void *arg )" in core and "mav_heavy_begin( 
 assert 'getenv( "MADEIRA_WG_VIDEO_AHEAD" )' in glue and "mav_allow_video_ahead(" in glue
 print("PASS: the media source asks for every stream on one single-thread queue, and the parser decodes video ahead "
       "(MADEIRA_WG_VIDEO_AHEAD)")
+
+# ---- 6. the game's settings ---------------------------------------------------------
+lists = (root / "app/Madeira/GameRecommendations.swift").read_text()
+senren = lists[lists.index("static let senrenBanka = GameRecommendation("):]
+senren = [line.strip() for line in senren[:senren.index('""",')].split("\n")]
+for line in ["env.MADEIRA_WG_VIDEO_FORMAT = rgb32", "env.MADEIRA_DXVA2_RENDER_TARGET = 1", "env.MADEIRA_MF_DISCARD_COPY = 1"]:
+    assert line in senren, line
+print("PASS: Senren Banka's recommended settings have RGB32 pictures and both switches")
