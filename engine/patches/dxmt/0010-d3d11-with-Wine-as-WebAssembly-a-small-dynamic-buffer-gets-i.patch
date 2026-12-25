@@ -1,0 +1,76 @@
+d3d11 with Wine as WebAssembly: a small dynamic buffer gets its page when it's written often
+
+Each had room for a 16 KB page of contents from the start. Most are written
+once: a big level has 50,000 of a few hundred bytes, 800 MB of the app's memory.
+Two contents at first, then eight, then the page.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/src/dxmt/dxmt_buffer.cpp b/src/dxmt/dxmt_buffer.cpp
+index c3140f36f5f6e665a341d1bedfcc6cfaff54a7f0..f00fe24dcb9f3897f6c5cc15029bfb6a3a50c160 100644
+--- a/src/dxmt/dxmt_buffer.cpp
++++ b/src/dxmt/dxmt_buffer.cpp
+@@ -12,7 +12,7 @@ namespace dxmt {
+ 
+ std::atomic_uint64_t global_buffer_seq = {0};
+ 
+-BufferAllocation::BufferAllocation(WMT::Device device, const WMTBufferInfo &info, Flags<BufferAllocationFlag> flags) :
++BufferAllocation::BufferAllocation(WMT::Device device, const WMTBufferInfo &info, Flags<BufferAllocationFlag> flags, uint32_t names) :
+     info_(info),
+     flags_(flags) {
+   // (sub)allocate a minimum of 256B buffer so that texture can be created
+@@ -22,6 +22,10 @@ BufferAllocation::BufferAllocation(WMT::Device device, const WMTBufferInfo &info
+     suballocation_size_ = align(info_.length, 16);
+     suballocation_count_ = DXMT_PAGE_SIZE / suballocation_size_;
+     info_.length = DXMT_PAGE_SIZE;
++    if (names < suballocation_count_) {
++      suballocation_count_ = names;
++      info_.length = suballocation_size_ * names;
++    }
+   }
+   if (flags_.test(BufferAllocationFlag::CpuPlaced)) {
+     placed_buffer = wsi::aligned_malloc(info_.length, DXMT_PAGE_SIZE);
+@@ -194,7 +198,14 @@ Buffer::allocate(Flags<BufferAllocationFlag> flags, const char *site) {
+   info.length = length_;
+   info.options = options;
+   {
+-    auto *ba = new BufferAllocation(device_, info, flags);
++    /* MADEIRA: a page for the contents of a small dynamic buffer only once the
++     * game writes it again and again. Most are written once: Unreal Engine has a
++     * constant buffer for every object of a level, 50,000 in a big one, some
++     * hundred bytes each and a 16 KB page for it: 800 MB. (Metal takes no more
++     * for a small buffer than its size.) Two at first, as a buffer made empty
++     * is filled with WRITE_DISCARD, which is its second content. */
++    const uint32_t made = allocated_.fetch_add(1, std::memory_order_relaxed);
++    auto *ba = new BufferAllocation(device_, info, flags, made == 0 ? 2 : made == 1 ? 8 : UINT32_MAX);
+     ba->census_site_ = site;                       /* ml683 */
+     buf_site_add((uint64_t)(uintptr_t)site, ba->census_bytes_);
+     return ba;
+diff --git a/src/dxmt/dxmt_buffer.hpp b/src/dxmt/dxmt_buffer.hpp
+index a217acf1eecda78db65363bd78655e70c9c13fce..1a268f1af746521b10126a38cdb6c823c504d53c 100644
+--- a/src/dxmt/dxmt_buffer.hpp
++++ b/src/dxmt/dxmt_buffer.hpp
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <atomic>
+ 
+ #include "Metal.hpp"
+ #include "dxmt_deptrack.hpp"
+@@ -117,7 +118,8 @@ public:
+   EncoderDepKey depkey;
+ 
+ private:
+-  BufferAllocation(WMT::Device device, const WMTBufferInfo &info, Flags<BufferAllocationFlag> flags);
++  // names: how many of the buffer's contents, one after the other, it may have room for (SuballocateFromOnePage)
++  BufferAllocation(WMT::Device device, const WMTBufferInfo &info, Flags<BufferAllocationFlag> flags, uint32_t names);
+   ~BufferAllocation();
+ 
+   BufferAllocation(const BufferAllocation &) = delete;
+@@ -180,6 +182,7 @@ public:
+ private:
+   void prepareAllocationViews(BufferAllocation *allocation);
+ 
++  std::atomic_uint32_t allocated_ = 0; // allocations made so far (allocate)
+   uint64_t length_;
+ 
+   Rc<BufferAllocation> current_;

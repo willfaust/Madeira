@@ -1,0 +1,77 @@
+setupapi: don't write DLLs a prefix has already
+
+A prefix whose Windows files are another directory's, layered under it, got
+copies of them all with each update; they're registered as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/dlls/setupapi/fakedll.c b/dlls/setupapi/fakedll.c
+index 9daef65c5b2997d6ab830002cef275daef8a442e..01e064eb1d0e0703c1790b2074edfc0364c06f8f 100644
+--- a/dlls/setupapi/fakedll.c
++++ b/dlls/setupapi/fakedll.c
+@@ -481,6 +481,28 @@ done:
+     return NULL;
+ }
+ 
++/* whether a file has these contents already: it needn't be written, which on a
++ * prefix whose files are another directory's, layered, would copy them all */
++static BOOL has_contents( const WCHAR *name, const void *data, SIZE_T size )
++{
++    HANDLE h = CreateFileW( name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL );
++    LARGE_INTEGER file_size;
++    BYTE buffer[16384];
++    SIZE_T pos = 0;
++    DWORD count;
++
++    if (h == INVALID_HANDLE_VALUE) return FALSE;
++    if (!GetFileSizeEx( h, &file_size ) || file_size.QuadPart != size) pos = ~(SIZE_T)0;
++    while (pos < size)
++    {
++        if (!ReadFile( h, buffer, min( sizeof(buffer), size - pos ), &count, NULL ) || !count) break;
++        if (memcmp( buffer, (const BYTE *)data + pos, count )) break;
++        pos += count;
++    }
++    CloseHandle( h );
++    return pos == size;
++}
++
+ /* create the fake dll destination file */
+ static HANDLE create_dest_file( const WCHAR *name, BOOL delete )
+ {
+@@ -956,7 +978,8 @@ static int install_fake_dll( WCHAR *dest, WCHAR *file, BOOL delete, struct list
+     destname[len] = 0;
+     if (!add_handled_dll( destname )) ret = -1;
+ 
+-    if (ret != -1)
++    if (ret != -1 && !delete && has_contents( dest, data, size )) register_fake_dll( dest, data, size, delay_copy );
++    else if (ret != -1)
+     {
+         HANDLE h = create_dest_file( dest, delete );
+ 
+@@ -995,6 +1018,12 @@ static void delay_copy_files( struct list *delay_copy )
+             continue;
+         }
+ 
++        if (has_contents( copy->dest, data, size ))
++        {
++            free( copy );
++            continue;
++        }
++
+         h = create_dest_file( copy->dest, FALSE );
+         if (h && h != INVALID_HANDLE_VALUE)
+         {
+@@ -1115,6 +1144,13 @@ BOOL create_fake_dll( const WCHAR *name, const WCHAR *source )
+ 
+     add_handled_dll( filename );
+ 
++    if (!delete && wcscmp( source, L"*" ) && (buffer = load_fake_dll( source, &size )) && has_contents( name, buffer, size ))
++    {
++        register_fake_dll( name, buffer, size, &delay_copy );
++        delay_copy_files( &delay_copy );
++        return TRUE;
++    }
++
+     if (!(h = create_dest_file( name, delete ))) return TRUE;  /* not a fake dll */
+     if (h == INVALID_HANDLE_VALUE) return FALSE;
+ 

@@ -1,0 +1,345 @@
+winemetal, Wine as WebAssembly: only public interfaces, and the app's own caches
+
+- DXMT_NO_PRIVATE_API (the iOS build) also leaves out the bootstrap server,
+  Mach ports for textures and events, and the developer HUD's class; cache.c's
+  stand-in gets the name the call table wants.
+- The folders Direct3D 12 keeps its shader cache and pipeline archives in are
+  the app's (wmt_files.m), and DXMT's own shader cache goes to the app's
+  caches by default: they were asked for by paths that only the guest has.
+- What the overlay asks of Direct3D 12 is polled four times a second, not
+  twice a frame.
+- The schema's notes: the 151 slots, and how the two memories are kept alike.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/src/winemetal/unix/cache.c b/src/winemetal/unix/cache.c
+index 02fc84446c6cc076c82e6a21f800ed4856e0d30e..6fff275d3a1814ea44afed05700eba3a28a5a419 100644
+--- a/src/winemetal/unix/cache.c
++++ b/src/winemetal/unix/cache.c
+@@ -311,7 +311,7 @@ _WMTSetMetalShaderCachePath(void *obj) {
+ #else
+ 
+ int
+-WMTSetMetalShaderCachePath(void *obj) {
++_WMTSetMetalShaderCachePath(void *obj) {
+   struct unixcall_setmetalcachepath *params = obj;
+   params->ret_success = 0;
+   return 0;
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index f2a7e584b69d4e6fcf286a311645212f70c92278..38187d3b9f9f0e1ef13a2ac317e0a86741992561 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -4443,8 +4443,12 @@ _NSString_alloc_init(void *obj) {
+ static NTSTATUS
+ _DeveloperHUDProperties_instance(void *obj) {
+   struct unixcall_generic_obj_ret *params = obj;
++#ifdef DXMT_NO_PRIVATE_API /* (as where the class isn't there: messages to nil) */
++  params->ret = 0;
++#else
+   params->ret =
+       (obj_handle_t)((id(*)(id, SEL))objc_msgSend)(objc_lookUpClass("_CADeveloperHUDProperties"), @selector(instance));
++#endif
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -6247,19 +6251,23 @@ _MTLDevice_newSharedTexture(void *obj) {
+   struct WMTTextureInfo *info = params->info.ptr;
+ 
+   if (info->mach_port) {
++#ifdef DXMT_NO_PRIVATE_API /* (a port to a texture comes from another process: there's none) */
++    params->ret = 0;
++#else
+     MTLSharedTextureHandle *handle = [[MTLSharedTextureHandle alloc] initWithMachPort:info->mach_port];
+     id<MTLTexture> ret = [device newSharedTextureWithHandle:handle];
+     extract_texture_descriptor(ret, info);
+     params->ret = (obj_handle_t)ret;
+     info->gpu_resource_id = [ret gpuResourceID]._impl;
+     [handle release];
++#endif
+   } else {
+     MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
+     fill_texture_descriptor(desc, info);
+     id<MTLTexture> ret = [device newSharedTextureWithDescriptor:desc];
+     params->ret = (obj_handle_t)ret;
+     info->gpu_resource_id = [ret gpuResourceID]._impl;
+-#if TARGET_OS_IOS
++#if TARGET_OS_IOS || defined(DXMT_NO_PRIVATE_API)
+     /* An iOS app cannot bootstrap-register the port, so the caller could only
+      * fail the creation (Crysis Remastered then crashed on the views it never
+      * got). Without a port DXMT keeps the texture unshared (ml866). */
+@@ -6275,6 +6283,7 @@ _MTLDevice_newSharedTexture(void *obj) {
+   return STATUS_SUCCESS;
+ }
+ 
++#ifndef DXMT_NO_PRIVATE_API
+ /* Private API to register a mach port with the bootstrap server */
+ extern kern_return_t bootstrap_register2(mach_port_t bp, name_t service_name, mach_port_t sp, int flags);
+ 
+@@ -6343,6 +6352,34 @@ _MTLDevice_newSharedEventWithMachPort(void *obj) {
+   return STATUS_SUCCESS;
+ }
+ 
++#else /* DXMT_NO_PRIVATE_API: nothing is shared with other processes */
++
++static NTSTATUS
++_WMTBootstrapRegister(void *obj) {
++  return STATUS_UNSUCCESSFUL;
++}
++
++static NTSTATUS
++_WMTBootstrapLookUp(void *obj) {
++  return STATUS_UNSUCCESSFUL;
++}
++
++static NTSTATUS
++_MTLSharedEvent_createMachPort(void *obj) {
++  struct unixcall_mtlsharedevent_createmachport *params = obj;
++  params->ret_mach_port = 0;
++  return STATUS_SUCCESS;
++}
++
++static NTSTATUS
++_MTLDevice_newSharedEventWithMachPort(void *obj) {
++  struct unixcall_mtldevice_newsharedeventwithmachport *params = obj;
++  params->ret_event = 0;
++  return STATUS_SUCCESS;
++}
++
++#endif
++
+ static NTSTATUS
+ _MTLDevice_registryID(void *obj) {
+   struct unixcall_generic_obj_uint64_ret *params = obj;
+diff --git a/src/winemetal/wasm/SCHEMA-NOTES.md b/src/winemetal/wasm/SCHEMA-NOTES.md
+index 466d01126d5b5d1b921847ed096cb002587aa2aa..becef739fc4d61a399b0912bf6e21a6a90b2569b 100644
+--- a/src/winemetal/wasm/SCHEMA-NOTES.md
++++ b/src/winemetal/wasm/SCHEMA-NOTES.md
+@@ -1,6 +1,6 @@
+ # winemetal PE->unix marshalling schema: notes
+ 
+-`schema.json` describes all 141 slots (indices 0..140) of `__wine_unix_call_funcs[]` in
++`schema.json` describes all 151 slots (indices 0..150) of `__wine_unix_call_funcs[]` in
+ `unix/winemetal_unix.c` (`dxmt_winemetal_unix_call_funcs` on iOS). The slot number is the ABI.
+ The file also has 106 `structs` entries (the pointees, 4 linked-list descriptors and every
+ `wmtcmd_*` variant), `unix_pointers_to_pe`, `pe_pointers_retained_by_unix` and `helpers`
+@@ -10,7 +10,8 @@ x86-64 PE guest because every field has a fixed width.
+ ## How complete it is
+ - Every slot has: params struct and size, pointers (direction, length expression, nested
+   pointees), `returns_needed`, `returns_fields`, `async_ok`, `ntstatus_used`, and `blocking` /
+-  `thread_affinity` where they apply. Slot 83 is the NULL slot.
++  `thread_affinity` where they apply. Slots 83 and 141 to 144 are NULL slots; the guest uses 141 to 144 for calls of its own
++  (`wmt_dirty.h`): where the log of written ranges is, WMTReadback, WMTD3DCall, WMTWatchBuffer.
+ - Each pointer's direction and length was read from both sides: the PE fill code
+   (`winemetal_thunks.c`, `airconv_thunks.c`) and the unix code that reads or writes it
+   (`winemetal_unix.c`, `cache.c`, `airconv/dxbc_converter.cpp`, `madeira_ir_unix.mm`).
+@@ -21,10 +22,11 @@ x86-64 PE guest because every field has a fixed width.
+ - Lengths not in params use helpers: `reflection_of(shader)` (88), `wmt_const_size(type)` (98).
+ 
+ ## Counts
+-- `returns_needed`: **103 true / 38 false**.
+-- `async_ok` (fire-and-forget on an ordered per-guest-thread queue): **35**. That is the 38 minus
+-  13 (blocking wait), 83 (NULL) and 109 (never returns).
+-- 56 calls carry pointers; 56 are scalar/handle-only but need a reply. Sync calls per frame:
++- `async_ok` (fire-and-forget on an ordered per-guest-thread queue): calls whose result nobody
++  needs, **and** that no other thread relies on. Such a call may sit in its thread's batch until
++  the thread makes one that waits. So these wait although they return nothing: 73, 103, 104 and
++  the residency sets' 130, 131, 132, 134 (another thread's commit needs them done).
++- 59 calls carry pointers; the rest are scalar/handle-only but need a reply. Sync calls per frame:
+   10, 11, 30/31/32 (per encoder), 67 (nextDrawable), 66 (drawable texture), 14/16 polls.
+ - 10, 11, 30-32 return handles the guest does not branch on: with guest-allocated handle ids
+   they go async, leaving ~2-3 round trips/frame. Heavy traffic (36-38, 12, 33, 47, 107, 0/1) is
+@@ -35,20 +37,25 @@ x86-64 PE guest because every field has a fixed width.
+ **1. GPU-shared / mapped memory. The main blocker.**
+ - 18 `newBuffer` with input `info->memory != NULL`: `newBufferWithBytesNoCopy`, so the PE's
+   page-aligned memory becomes the GPU buffer for its whole lifetime.
+-- 18 with input NULL (and 140 always): the reply's `info->memory = [buffer contents]` is a unix
+-  pointer. The PE writes through it and reads GPU results back with no further calls.
+-- Recommended: return a guest-side shadow of `length` bytes, plus a shadow-to-handle registry
+-  (the `wmt_remote_client.h` approach).
+-- Flush dirty shadow pages to app memory at **12 commit**, including `madeira_ctl` op 1 sources
+-  (which are contents pointers).
+-- Copy GPU-written buffers back at the readback points: **13**, **14** once it reports
+-  completed, **126**, and optionally a reached **16** value.
+-- GPU writers to track: `visibility_buffer` (32), blit texture->buffer / buffer->buffer `dst`
+-  (36), and UAVs. For UAVs, conservatively read back every mapped buffer the command buffer used.
+-- Better, if WASM memory can be exposed as page-aligned host pages: true zero-copy NoCopy.
++- 18 with input NULL (and 140 when the heap is shared): the reply's `info->memory = [buffer
++  contents]` is a unix pointer. The PE writes through it and reads GPU results back with no
++  further calls.
++- Here the two are different memories. The guest keeps a shadow of the buffer (the caller's memory,
++  or its own), and the app holds the buffer as long as the shadow lives.
++- **CPU to GPU:** each **12 commit** carries what was written since the last commit of any thread:
++  - the ranges the Windows side marks (`WMTMarkDirty`), when it has *finished* writing them: a
++    range marked when it is handed out may go, half written, with another thread's commit, and the
++    rest never;
++  - the pages that changed of buffers it has watched (`WMTWatchBuffer`), for memory a program
++    writes without saying where or when: Direct3D 12's mapped upload heaps, Direct3D 9's directly
++    mapped buffers. This costs a checksum over the whole buffer at each commit: prefer marks.
++  - `WINEMETAL_DIRTY=hash` compares everything, `=check` also reports what changed unmarked.
++- **GPU to CPU:** nothing comes over by itself. Whoever reads memory the GPU wrote calls
++  `WMTReadback` first, once the work has completed: staging maps, visibility results, Direct3D
++  12's READBACK heaps (madeira-d3d12/src/pe/madeira_gpu_copy.h), Direct3D 9's readbacks.
+ 
+ **2. Unix pointers returned to PE** (`unix_pointers_to_pe`):
+-- 18/140 `memory` (see 1). 77 `SM50_COMPILED_BITCODE.Data`, valid until 78: DXMT only passes it
++- 18/140 `memory` (see 1). 77 and 148 `SM50_COMPILED_BITCODE.Data`, valid until 78 and 149: DXMT only passes it
+   back as `native_ptr` to 114. Copy `Size` bytes to the guest and rewrite `Data`, or keep it
+   opaque, record it, and let 114 pass it through unserialized.
+ - All `obj_handle_t` / `sm50_*_t` values are opaque and can pass through verbatim.
+@@ -64,6 +71,8 @@ refuse unknown types.
+ - 37 compute: SetBytes (7) carries `bytes[length]`.
+ - 38 render: SetFragmentBytes (11) `bytes[length]`, SetViewports (13) `viewports[viewport_count]`
+   (48 B each), SetScissorRects (14) `scissor_rects[rect_count]` (32 B each). 26-28 are unused.
++- 41, 42 and 44 are reserved render commands and 9 to 12 reserved blit commands: refused.
++- DXSO compile args (147): as the SM50 ones; variant 1 `elements[num_elements]` (20 B).
+ - SM50 compile args (76/81/82/84/85): `next` @0, `type` u32 @8. Variant 1 `elements[num_elements]`
+   (16 B), variant 4 `elements[num_elements]` (20 B), variant 8
+   `vertex_bytecode[vertex_bytecode_size]`.
+@@ -83,8 +92,9 @@ refuse unknown types.
+   clamped to the end of guest memory.
+ - 138: depends on the op (`cases`).
+ 
+-**7. Callbacks:** 104 later calls `NtSetEvent(event_handle)` from the listener runloop; the app
+-posts a completion message that the guest turns into SetEvent.
++**7. Callbacks:** 104 later calls `NtSetEvent(event_handle)` from the listener's run loop, which 109
++runs on a thread of DXMT's until 110. The app runs the loop on a thread of its own; the guest's
++109 asks for the events that are due (`WMTW_CALL_EVENTS`) and sets them itself.
+ 
+ **8. Blocking calls:**
+ - Never run these on a shared FIFO: 13 (GPU completion), 67 (up to ~1 s), 126 (timeout), and
+@@ -113,8 +123,11 @@ posts a completion message that the guest turns into SetEvent.
+ - Debug PE asserts `status == 0` on every call, so return the real status for sync calls.
+ 
+ **13. Host OS resources:**
+-- 72: a Wine HWND resolved via macdrv; map it to the app's own view/layer. 120-124: Mach ports
+-  and the bootstrap namespace (fine in-process, private API). 127 dlopens the converter.
++- 72: a Wine HWND resolved via `macdrv_functions`; the app maps it to a layer of its own. 120-124:
++  Mach ports and the bootstrap namespace, private API: left out of the iOS build
++  (`DXMT_NO_PRIVATE_API`). 127 dlopens the converter.
++- 138's ops 11 and 20 name a folder in the guest: the app has one of its own for it
++  (`wmt_files.m`). Ops 4 and 5 (probes of the native engine) end in the guest.
+ 
+ **Direction guidance:** treat every `out` pointee as `inout` (96, 99, 101 and some 127 outputs
+ are written partly/conditionally); copy-in-then-copy-back never returns garbage.
+diff --git a/src/winemetal/wasm/wmt_app.c b/src/winemetal/wasm/wmt_app.c
+index c9930b0ef40bd9d35d71fb46647ebdeedc6eb660..6b59b144b5787804288d1073af7dff6165a80027 100644
+--- a/src/winemetal/wasm/wmt_app.c
++++ b/src/winemetal/wasm/wmt_app.c
+@@ -557,11 +557,21 @@ static int32_t serve_one(const uint8_t *req, uint32_t len, uint8_t *resp, uint32
+   } else if (h->call != WMTW_CALL_SYNC) {
+     if (h->call >= WMTW_CALLS || !dxmt_winemetal_unix_call_funcs[h->call] || !h->nreg) return -38;
+     uint32_t vret = h->flags & WMTW_VRET ? h->flags >> 8 : ~0u;
++    int done = 0; /* (run already) */
+     name_await(h->call, where[0], regs[0].len);
+     vname_resolve(h->call, where[0], regs[0].len, vret);
+     if (h->call == 138 && h->nreg > 1 && regs[1].len >= 8) { /* (madeira_ctl: some ops' pointee starts with an object) */
+-      const uint32_t op = ((const struct madeira_ctl_args *)where[0])->op;
++      struct madeira_ctl_args *ctl = (void *)where[0];
++      const uint32_t op = ctl->op;
+       if (op == 3 || op == 9 || op == 24) vname_resolve(138, where[1], 8, ~0u);
++      if (op == 11 || op == 20) { /* (a folder: the app's own; winemetal_unix.c remembers its name) */
++        const char *dir = where[1][regs[1].len - 1] ? NULL : wmt_cache_dir((const char *)where[1]);
++        ctl->ptr = (uint64_t)(uintptr_t)dir;
++        ((wmt_entry)dxmt_winemetal_unix_call_funcs[138])(ctl);
++        ctl->ptr = (uint64_t)(uintptr_t)where[1];
++        free((void *)dir);
++        done = 1;
++      }
+     }
+     struct timespec t0, t1;
+     clock_gettime(CLOCK_MONOTONIC, &t0);
+@@ -629,7 +639,7 @@ static int32_t serve_one(const uint8_t *req, uint32_t len, uint8_t *resp, uint32
+         ((wmt_entry)dxmt_winemetal_unix_call_funcs[33])(&e);
+       }
+     }
+-    if (skip) status = 0;
++    if (skip || done) status = 0;
+     else if (h->call == 109) status = -1; /* (the guest asks for WMTW_CALL_EVENTS instead) */
+     else if (h->call == 110 && listener_early(110, where[0])) status = 0;
+     else status = ((wmt_entry)dxmt_winemetal_unix_call_funcs[h->call])(where[0]);
+@@ -722,6 +732,10 @@ static int32_t serve_d3d(const uint8_t *req, uint8_t *resp, uint32_t cap) {
+   return (int32_t)((struct wmtw_resp *)resp)->len;
+ }
+ 
++/* DXMT's shader caches: in the app's caches (cache.c: elsewhere there's no
++ * place for them on iOS), unless the app says otherwise. */
++__attribute__((constructor)) static void wmt_app_init(void) { setenv("DXMT_IOS_CACHE_DIR", "1", 0); }
++
+ /* A message: requests one after another (a thread's batched calls, then the
+  * one it waits for), run in order -> the last one's response. */
+ int32_t wmt_app_serve(const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t cap) {
+diff --git a/src/winemetal/wasm/wmt_app.h b/src/winemetal/wasm/wmt_app.h
+index 0ba4c235a7603da652bbbcd76e64e8b55a3dc453..20fb77d0272a32733170f8d877311250025aba9b 100644
+--- a/src/winemetal/wasm/wmt_app.h
++++ b/src/winemetal/wasm/wmt_app.h
+@@ -9,5 +9,7 @@ int32_t wmt_app_serve(const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t
+ void wmt_name_set(uint64_t name, uint64_t obj, int is_pool);
+ uint64_t wmt_name_get(uint64_t name);
+ void wmt_name_forget_pool(uint64_t name); /* (if it names a pool) */
++/* The app's folder for one the guest names (wmt_files.m; malloc'ed), or NULL. */
++const char *wmt_cache_dir(const char *guest);
+ /* calls run, bytes of shared buffers synced (for logging) */
+ extern uint64_t wmt_app_calls, wmt_app_synced;
+diff --git a/src/winemetal/wasm/wmt_files.m b/src/winemetal/wasm/wmt_files.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..d95bf7dad1463544c793e1762c2b4950a84357e4
+--- /dev/null
++++ b/src/winemetal/wasm/wmt_files.m
+@@ -0,0 +1,31 @@
++// Folders the guest names for the app to keep files in: Direct3D 12's shader
++// cache and pipeline archives (madeira_ctl's ops 20 and 11). In the native
++// engine they are in the Windows prefix, which is not here: the files go under
++// the app's caches instead, and never through the guest's file system.
++// (compiled with ARC)
++#import <Foundation/Foundation.h>
++#import "wmt_app.h"
++
++// A guest path .../Madeira/<kind>/<...> -> the app's folder for it, made; NULL: not one of those
++const char *wmt_cache_dir(const char *guest) {
++  @autoreleasepool {
++    const char *at = guest ? strstr(guest, "/Madeira/") : NULL;
++    NSArray<NSString *> *parts = at ? [@(at + 9) componentsSeparatedByString:@"/"] : nil;
++    if (parts.count < 2 || [parts containsObject:@".."]) return NULL;
++    const char *over = getenv("WMT_CACHE_DIR");
++    NSString *base = over ? @(over) : NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
++    if (!base) return NULL;
++    NSString *kind = [[base stringByAppendingPathComponent:@"Direct3D 12"] stringByAppendingPathComponent:parts[0]];
++    NSString *dir = [kind stringByAppendingPathComponent:[[parts subarrayWithRange:NSMakeRange(1, parts.count - 1)] componentsJoinedByString:@"/"]];
++    NSFileManager *fm = NSFileManager.defaultManager;
++    if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) return NULL;
++    // (a shader cache is a converter's: another's is of no more use)
++    static dispatch_once_t once;
++    if ([parts[0] isEqualToString:@"ShaderCache"])
++      dispatch_once(&once, ^{
++        for (NSString *other in [fm contentsOfDirectoryAtPath:kind error:nil])
++          if (![other isEqualToString:parts[1]]) [fm removeItemAtPath:[kind stringByAppendingPathComponent:other] error:nil];
++      });
++    return strdup(dir.fileSystemRepresentation);
++  }
++}
+diff --git a/src/winemetal/wasm/wmt_guest.c b/src/winemetal/wasm/wmt_guest.c
+index cbff9c2ef17ad754c653e94267d8a9cef83ff1c7..e6186254da0bc183b8c5935ba75e3fea397b0a44 100644
+--- a/src/winemetal/wasm/wmt_guest.c
++++ b/src/winemetal/wasm/wmt_guest.c
+@@ -1356,7 +1356,20 @@ static NTSTATUS wm_138(void *args) {
+   const void *p = (const void *)(uintptr_t)params->ptr;
+   const size_t at = offsetof(struct madeira_ctl_args, ptr);
+   switch (params->op) {
+-  case 0: case 6: case 7: case 8: break; /* (no pointer: 7's is a number, 8's an object) */
++  case 0: case 6: { /* (what the app's overlay asked for, polled at each present: four times a second will do) */
++    static uint64_t asked[2];
++    static uint32_t mode; /* (6 is a setting: as last heard; 0 a request, taken once) */
++    const uint64_t t = now_us();
++    uint64_t *at = &asked[params->op == 6], last = __atomic_load_n(at, __ATOMIC_RELAXED);
++    if (t - last < 250000 || !__atomic_compare_exchange_n(at, &last, t, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
++      params->ret = params->op == 6 ? __atomic_load_n(&mode, __ATOMIC_RELAXED) : 0;
++      return STATUS_SUCCESS;
++    }
++    NTSTATUS st = wm_send(&m);
++    if (!st && params->op == 6) __atomic_store_n(&mode, params->ret, __ATOMIC_RELAXED);
++    return st;
++  }
++  case 7: case 8: break; /* (no pointer: 7's is a number, 8's an object) */
+   case 1: if (p) wm_fix(&m, 0, at, wm_reg(&m, p, params->len, WMTW_IN)); break;
+   case 2: if (p) wm_fix(&m, 0, at, wm_reg(&m, p, params->len, WMTW_IN | WMTW_OUT)); break;
+   case 3: if (p) wm_fix(&m, 0, at, wm_reg(&m, p, 24, WMTW_IN | WMTW_OUT)); break;

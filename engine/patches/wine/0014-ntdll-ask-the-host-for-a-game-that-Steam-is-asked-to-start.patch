@@ -1,0 +1,61 @@
+ntdll: ask the host for a game that Steam is asked to start
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
+index a00444ea3b6a3dd2b5bfecc215522a15ba03f76b..d4bf631f5f27de50d00f9dcd7690b1578fa6e02c 100644
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -636,6 +636,41 @@ static NTSTATUS alloc_handle_list( const PS_ATTRIBUTE *handles_attr, obj_handle_
+     return STATUS_SUCCESS;
+ }
+ 
++#if defined(__linux__) && defined(__x86_64__)
++#define FEXWASM_SYSCALL_STEAM_RUN 0x4657441e /* (App ID) -> 0: the host starts it */
++
++/* In a session with Steam's own client inside another program
++ * (MADEIRA_DOCK_SESSION), a game that starts steam.exe with steam://run/<App ID>
++ * would only get a second client that updates itself: the host is asked to start
++ * that game after this session. MADEIRA_DOCK_STEAM_RUN=0: steam.exe starts. */
++static BOOL host_runs_steam_app( const RTL_USER_PROCESS_PARAMETERS *params )
++{
++    static const char * const prefixes[] = { "steam://rungameid/", "steam://run/" };
++    const char *session = getenv( "MADEIRA_DOCK_SESSION" ), *enabled = getenv( "MADEIRA_DOCK_STEAM_RUN" );
++    char path[MAX_PATH * 3], line[2048], *p = NULL, *end;
++    const char *name;
++    unsigned long long app;
++    unsigned int i;
++    int len;
++
++    if (!session || strcmp( session, "1" ) || (enabled && !strcmp( enabled, "0" ))) return FALSE;
++    if (!params->ImagePathName.Buffer || !params->CommandLine.Buffer) return FALSE;
++    len = ntdll_wcstoumbs( params->ImagePathName.Buffer, params->ImagePathName.Length / sizeof(WCHAR), path, sizeof(path) - 1, FALSE );
++    path[max( len, 0 )] = 0;
++    name = strrchr( path, '\\' );
++    if (strcasecmp( name ? name + 1 : path, "steam.exe" )) return FALSE;
++    len = ntdll_wcstoumbs( params->CommandLine.Buffer, params->CommandLine.Length / sizeof(WCHAR), line, sizeof(line) - 1, FALSE );
++    line[max( len, 0 )] = 0;
++    for (i = 0; i < ARRAY_SIZE(prefixes) && !p; i++)
++        if ((p = strcasestr( line, prefixes[i] ))) p += strlen( prefixes[i] );
++    if (!p || *p < '0' || *p > '9') return FALSE;
++    app = strtoull( p, &end, 10 );
++    if (!app || app > 0xffffffff || (*end && !strchr( " \t\"/", *end ))) return FALSE;
++    return !syscall( FEXWASM_SYSCALL_STEAM_RUN, (unsigned int)app );
++}
++#endif
++
++
+ /**********************************************************************
+  *           NtCreateUserProcess  (NTDLL.@)
+  */
+@@ -715,6 +750,10 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
+     TRACE( "%s image %s cmdline %s parent %p machine %x\n", debugstr_us( &path ),
+            debugstr_us( &params->ImagePathName ), debugstr_us( &params->CommandLine ), parent, machine );
+ 
++#if defined(__linux__) && defined(__x86_64__)
++    if (host_runs_steam_app( params )) return STATUS_ACCESS_DENIED;
++#endif
++
+     unixdir = get_unix_curdir( params );
+ 
+     InitializeObjectAttributes( &attr, &path, OBJ_CASE_INSENSITIVE, 0, 0 );

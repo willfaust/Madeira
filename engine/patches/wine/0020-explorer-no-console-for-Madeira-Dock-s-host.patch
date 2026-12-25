@@ -1,0 +1,22 @@
+explorer: no console for Madeira Dock's host
+
+It writes a report, and a conhost.exe for it took memory for nobody.
+---
+diff --git a/programs/explorer/desktop.c b/programs/explorer/desktop.c
+index 43b584791aec223367a6c1cf018c239bb691043a..2bec7753b55f7e23802c68ad442077e542d7f3af 100644
+--- a/programs/explorer/desktop.c
++++ b/programs/explorer/desktop.c
+@@ -1310,8 +1310,11 @@ void manage_desktop( WCHAR *arg )
+         memset( &si, 0, sizeof(si) );
+         si.cb = sizeof(si);
+         TRACE( "starting %s\n", debugstr_w(cmdline) );
+-        /* (a game by itself, WINEFEXWASM_NOSERVICES: no console window over its picture) */
+-        if (CreateProcessW( NULL, cmdline, NULL, NULL, FALSE, alone ? CREATE_NO_WINDOW : 0, NULL, NULL, &si, &pi ))
++        /* (a game by itself, WINEFEXWASM_NOSERVICES: no console window over its picture; and
++         * Madeira Dock's host, which writes a report, none at all: a conhost.exe for nobody) */
++        if (CreateProcessW( NULL, cmdline, NULL, NULL, FALSE,
++                            !alone ? 0 : GetEnvironmentVariableW( L"MADEIRA_DOCK_SESSION", NULL, 0 ) ? DETACHED_PROCESS : CREATE_NO_WINDOW,
++                            NULL, NULL, &si, &pi ))
+         {
+             CloseHandle( pi.hThread );
+             CloseHandle( pi.hProcess );

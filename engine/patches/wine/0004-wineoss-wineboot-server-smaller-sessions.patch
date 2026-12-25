@@ -1,0 +1,71 @@
+wineoss, wineboot, server: smaller sessions
+
+At most 2 s of audio buffer. WINEFEXWASM_NOSERVICES=1: no services.exe, and the
+desktop stays while nothing else holds it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/dlls/wineoss.drv/oss.c b/dlls/wineoss.drv/oss.c
+index 4f59e380c11f7688337b048bd732c2dd00d27dc8..f9490f2bc5bf8edb34c26c759770d197405c92cd 100644
+--- a/dlls/wineoss.drv/oss.c
++++ b/dlls/wineoss.drv/oss.c
+@@ -605,6 +605,17 @@ static NTSTATUS oss_create_stream(void *args)
+     }
+ 
+     stream->bufsize_frames = muldiv(params->duration, params->fmt->nSamplesPerSec, 10000000);
++#if defined(__linux__) && defined(__x86_64__)
++    /* (fexwasm: at most 2 s of audio. One game asked for an hour's buffer, 3 GB,
++     * which this then silenced page by page through the guest's pager; and
++     * for 55 s ones, 37 MB, over and over) */
++    if(stream->bufsize_frames > 2 * params->fmt->nSamplesPerSec){
++        ERR("a buffer of %u frames (duration %s, period %s, %u Hz, %u channels, %u bytes a frame, share %d, flags %x): 2 s instead\n",
++            stream->bufsize_frames, wine_dbgstr_longlong(params->duration), wine_dbgstr_longlong(params->period),
++            (unsigned)params->fmt->nSamplesPerSec, params->fmt->nChannels, params->fmt->nBlockAlign, params->share, (unsigned)params->flags);
++        stream->bufsize_frames = 2 * params->fmt->nSamplesPerSec;
++    }
++#endif
+     if(params->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
+         stream->bufsize_frames -= stream->bufsize_frames % stream->period_frames;
+     size = stream->bufsize_frames * params->fmt->nBlockAlign;
+diff --git a/programs/wineboot/wineboot.c b/programs/wineboot/wineboot.c
+index 7c814d19826686bee092774b968b46d3b140b2ad..43e5bcffb98fca2bf4c8d944839f29f8325008c5 100644
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -1897,7 +1897,11 @@ int __cdecl main( int argc, char *argv[] )
+     if (init || (kill && !restart))
+     {
+         ProcessRunKeys( HKEY_LOCAL_MACHINE, L"RunServices", FALSE, FALSE );
+-        start_services_process();
++        /* (fexwasm: WINEFEXWASM_NOSERVICES=1 leaves services.exe, and the
++         * driver hosts it starts, out: each Wine process costs 100-300 MB of
++         * the one WebContent process a game shares with them) */
++        if (!GetEnvironmentVariableW( L"WINEFEXWASM_NOSERVICES", NULL, 0 )) start_services_process();
++        else WINE_ERR( "services.exe not started (WINEFEXWASM_NOSERVICES)\n" );
+     }
+     if (init || update) update_wineprefix( update );
+ 
+diff --git a/server/winstation.c b/server/winstation.c
+index 4329f9f4384aa79adf72f73924ac8a479c8f8e40..bd3b275c23d10eb749e277c0bd1f0daaab1f995b 100644
+--- a/server/winstation.c
++++ b/server/winstation.c
+@@ -21,6 +21,7 @@
+ #include "config.h"
+ 
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <stdarg.h>
+ #include <sys/types.h>
+ 
+@@ -450,6 +451,12 @@ static void remove_desktop_user( struct desktop *desktop, struct thread *thread
+     assert( desktop->users > 0 );
+     desktop->users--;
+ 
++    /* (fexwasm: WINEFEXWASM_NOSERVICES=1, the phone's one desktop stays: with
++     * no services holding it, the wineboot a new program runs first left the
++     * desktop's explorer alone for the second before the program attached, and
++     * it closed; the program's own explorer then had no input) */
++    if (getenv( "WINEFEXWASM_NOSERVICES" )) return;
++
+     /* if we have one remaining user, it has to be the manager of the desktop window */
+     if ((process = get_top_window_owner( desktop )) && desktop->users == process->running_threads && !desktop->close_timeout)
+         desktop->close_timeout = add_timeout_user( -TICKS_PER_SEC, close_desktop_timeout, desktop );

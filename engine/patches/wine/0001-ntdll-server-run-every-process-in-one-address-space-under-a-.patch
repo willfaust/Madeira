@@ -1,0 +1,1213 @@
+ntdll, server: run every process in one address space, under a guest kernel
+
+For Wine as x86-64 Linux code translated to WebAssembly (Madeira's web
+engine). Processes start with posix_spawn, not fork.
+WINE_SHARED_ADDRESS_SPACE: all of them share one address space, so free areas
+are asked of the guest kernel, and the page that points to the syscall
+dispatcher goes through each thread's TEB. Large anonymous memory can go above
+4 GB, where the kernel pages it. The server says what it wrote to shared
+memory, for a kernel that copies it. --disable-preloader.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/configure b/configure
+index ed9c961efcc87da5ce9c046bcd51f9e608ec893c..07c9445973ccdc824a10b17259d0d2177fc90f9e 100755
+--- a/configure
++++ b/configure
+@@ -918,6 +918,7 @@ enable_archs
+ enable_win16
+ enable_win64
+ enable_tests
++enable_preloader
+ enable_build_id
+ enable_maintainer_mode
+ enable_sast
+@@ -2541,6 +2542,8 @@ Optional Features:
+   --enable-win64          build a Win64 emulator on AMD64 (won't run Win32
+                           binaries)
+   --disable-tests         do not build the regression tests
++  --disable-preloader     do not build or use the preloader (a host that
++                          reserves the address space itself)
+   --enable-build-id       include .buildid section in output objects
+   --enable-maintainer-mode
+                           enable maintainer-specific build rules
+@@ -4276,6 +4279,12 @@ then :
+   enableval=$enable_tests;
+ fi
+ 
++# Check whether --enable-preloader was given.
++if test ${enable_preloader+y}
++then :
++  enableval=$enable_preloader;
++fi
++
+ # Check whether --enable-build-id was given.
+ if test ${enable_build_id+y}
+ then :
+@@ -9705,18 +9714,18 @@ then :
+ fi
+ if test "$enable_largefile,$enable_year2038" != no,no
+ then :
+-  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for $CPPFLAGS option for large files" >&5
+-printf %s "checking for $CPPFLAGS option for large files... " >&6; }
++  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for $CC option to enable large file support" >&5
++printf %s "checking for $CC option to enable large file support... " >&6; }
+ if test ${ac_cv_sys_largefile_opts+y}
+ then :
+   printf %s "(cached) " >&6
+ else case e in #(
+-  e) ac_save_CPPFLAGS=$CPPFLAGS
++  e) ac_save_CC="$CC"
+   ac_opt_found=no
+-  for ac_opt in "none needed" "-D_FILE_OFFSET_BITS=64" "-D_LARGE_FILES=1"; do
++  for ac_opt in "none needed" "-D_FILE_OFFSET_BITS=64" "-D_LARGE_FILES=1" "-n32"; do
+     if test x"$ac_opt" != x"none needed"
+ then :
+-  CPPFLAGS="$ac_save_CPPFLAGS $ac_opt"
++  CC="$ac_save_CC $ac_opt"
+ fi
+     cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+ /* end confdefs.h.  */
+@@ -9745,12 +9754,12 @@ then :
+   if test x"$ac_opt" = x"none needed"
+ then :
+   # GNU/Linux s390x and alpha need _FILE_OFFSET_BITS=64 for wide ino_t.
+-	 CPPFLAGS="$CPPFLAGS -DFTYPE=ino_t"
++	 CC="$CC -DFTYPE=ino_t"
+ 	 if ac_fn_c_try_compile "$LINENO"
+ then :
+ 
+ else case e in #(
+-  e) CPPFLAGS="$CPPFLAGS -D_FILE_OFFSET_BITS=64"
++  e) CC="$CC -D_FILE_OFFSET_BITS=64"
+ 	    if ac_fn_c_try_compile "$LINENO"
+ then :
+   ac_opt='-D_FILE_OFFSET_BITS=64'
+@@ -9766,7 +9775,7 @@ fi
+ rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext
+     test $ac_opt_found = no || break
+   done
+-  CPPFLAGS=$ac_save_CPPFLAGS
++  CC="$ac_save_CC"
+ 
+   test $ac_opt_found = yes || ac_cv_sys_largefile_opts="support not detected" ;;
+ esac
+@@ -9790,14 +9799,16 @@ printf "%s\n" "#define _FILE_OFFSET_BITS 64" >>confdefs.h
+ 
+ printf "%s\n" "#define _LARGE_FILES 1" >>confdefs.h
+  ;; #(
++  "-n32") :
++    CC="$CC -n32" ;; #(
+   *) :
+     as_fn_error $? "internal error: bad value for \$ac_cv_sys_largefile_opts" "$LINENO" 5 ;;
+ esac
+ 
+ if test "$enable_year2038" != no
+ then :
+-  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for $CPPFLAGS option for timestamps after 2038" >&5
+-printf %s "checking for $CPPFLAGS option for timestamps after 2038... " >&6; }
++  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for $CC option for timestamps after 2038" >&5
++printf %s "checking for $CC option for timestamps after 2038... " >&6; }
+ if test ${ac_cv_sys_year2038_opts+y}
+ then :
+   printf %s "(cached) " >&6
+@@ -21223,7 +21234,7 @@ WINELOADER_PROGRAMS="wine"
+ 
+ case $host_os in
+   linux*)
+-    if test $HOST_ARCH != unknown
++    if test $HOST_ARCH != unknown -a "x$enable_preloader" != xno
+     then
+       wine_use_preloader=yes
+     fi
+diff --git a/configure.ac b/configure.ac
+index f63669df1920a2a0dccfcec871ba4ecd335d992e..776fdf6346cf7ffa9300afd5a9de8e2aa2a04278 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -20,6 +20,7 @@ AC_ARG_ENABLE(archs, AS_HELP_STRING([--enable-archs={i386,x86_64,arm,aarch64}],[
+ AC_ARG_ENABLE(win16, AS_HELP_STRING([--disable-win16],[do not include Win16 support]))
+ AC_ARG_ENABLE(win64, AS_HELP_STRING([--enable-win64],[build a Win64 emulator on AMD64 (won't run Win32 binaries)]))
+ AC_ARG_ENABLE(tests, AS_HELP_STRING([--disable-tests],[do not build the regression tests]))
++AC_ARG_ENABLE(preloader, AS_HELP_STRING([--disable-preloader],[do not build or use the preloader (a host that reserves the address space itself)]))
+ AC_ARG_ENABLE(build-id, AS_HELP_STRING([--enable-build-id],[include .buildid section in output objects]))
+ AC_ARG_ENABLE(maintainer-mode, AS_HELP_STRING([--enable-maintainer-mode],[enable maintainer-specific build rules]))
+ AC_ARG_ENABLE(sast,  AS_HELP_STRING([--enable-sast],[enable static application security testing using Clang]))
+@@ -2082,7 +2083,7 @@ AC_SUBST(WINELOADER_PROGRAMS,"wine")
+ 
+ case $host_os in
+   linux*)
+-    if test $HOST_ARCH != unknown
++    if test $HOST_ARCH != unknown -a "x$enable_preloader" != xno
+     then
+       wine_use_preloader=yes
+     fi
+diff --git a/dlls/ntdll/unix/env.c b/dlls/ntdll/unix/env.c
+index bebf5224d4684690a3bae7989e1009afa36b4fcd..91fb7ca98e3dc1e92f231596b279a0825000adcf 100644
+--- a/dlls/ntdll/unix/env.c
++++ b/dlls/ntdll/unix/env.c
+@@ -1934,6 +1934,10 @@ static RTL_USER_PROCESS_PARAMETERS *build_initial_params( void **module )
+         }
+     }
+ 
++    /* (an exe not at its base is relocated later, as when it is a child's:
++     * in a shared address space every game's exe is, its base being above
++     * 4 GB, and start.exe would be a whole extra process for each) */
++    if (status == STATUS_IMAGE_NOT_AT_BASE) status = STATUS_SUCCESS;
+     if (status)  /* try launching it through start.exe */
+     {
+         static const char *args[] = { "start.exe", "/exec" };
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index ccda16cc14bacd32332006aa63a51745499a65ef..4016b4baa917ddbe50f2167f296371bebf419c13 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -500,6 +500,66 @@ NTSTATUS exec_wineloader( char **argv, int socketfd, const struct pe_image_info
+ }
+ 
+ 
++/***********************************************************************
++ *           spawn_wineloader
++ *
++ * Starts the loader as exec_wineloader would exec it, but with posix_spawn:
++ * a host where fork can't copy the address space (x86-64 code run as
++ * WebAssembly, where processes share one memory) runs the child in the
++ * parent's memory until it execs. extra_env: one more NAME=value, or NULL.
++ * Returns 0 or an errno.
++ */
++int spawn_wineloader( pid_t *pid, char **argv, int socketfd, const struct pe_image_info *pe_info,
++                      const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attr, const char *extra_env )
++{
++    static char noexec[] = "WINELOADERNOEXEC=1";
++    WORD machine = pe_info->machine;
++    ULONGLONG res_start = pe_info->base;
++    ULONGLONG res_end = pe_info->base + pe_info->map_size;
++    char preloader_reserve[64], socket_env[64];
++    const char *add[4];
++    size_t n = 0, i, j, count = 0;
++    char **envp, *loader;
++    int ret = ENOEXEC;
++
++    if (pe_info->wine_fakedll) res_start = res_end = 0;
++    if (pe_info->image_flags & IMAGE_FLAGS_ComPlusNativeReady) machine = native_machine;
++
++    snprintf( socket_env, sizeof(socket_env), "WINESERVERSOCKET=%u", socketfd );
++    snprintf( preloader_reserve, sizeof(preloader_reserve), "WINEPRELOADRESERVE=%x%08x-%x%08x",
++             (UINT)(res_start >> 32), (UINT)res_start, (UINT)(res_end >> 32), (UINT)res_end );
++    add[count++] = socket_env;
++    add[count++] = preloader_reserve;
++    add[count++] = noexec;
++    if (extra_env) add[count++] = extra_env;
++
++    /* the environment, with the added variables replacing any of the same name */
++    while (environ[n]) n++;
++    if (!(envp = malloc( (n + count + 1) * sizeof(*envp) ))) return ENOMEM;
++    for (i = j = 0; i < n; i++)
++    {
++        size_t k, len = strcspn( environ[i], "=" );
++        for (k = 0; k < count; k++) if (!strncmp( environ[i], add[k], len ) && add[k][len] == '=') break;
++        if (k == count) envp[j++] = environ[i];
++    }
++    for (i = 0; i < count; i++) envp[j++] = (char *)add[i];
++    envp[j] = NULL;
++
++    if ((loader = get_alternate_wineloader( machine )))
++    {
++        argv[1] = loader;
++        ret = posix_spawn( pid, loader, actions, attr, argv + 1, envp );
++    }
++    if (ret)
++    {
++        argv[1] = strdup( wineloader );
++        ret = posix_spawn( pid, argv[1], actions, attr, argv + 1, envp );
++    }
++    free( envp );
++    return ret;
++}
++
++
+ /***********************************************************************
+  *           exec_wineserver
+  *
+diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
+index 9b7b5a04ef23e5ea7532555a308260ff90a95bc3..a8db74c09237725fe230f6ebd6a12b17ca5ad3a7 100644
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -65,6 +65,7 @@
+ #include "winternl.h"
+ #include "winioctl.h"
+ #include "ddk/ntddk.h"
++#include <spawn.h>
+ #include "unix_private.h"
+ #include "wine/condrv.h"
+ #include "wine/server.h"
+@@ -397,14 +398,48 @@ static BOOL is_unix_console_handle( HANDLE handle )
+ }
+ 
+ 
++/* the child's stdin and stdout, as set_stdio_fd does it (-1: /dev/null) */
++static void add_stdio_actions( posix_spawn_file_actions_t *actions, int stdin_fd, int stdout_fd )
++{
++    if (stdin_fd == -1) posix_spawn_file_actions_addopen( actions, 0, "/dev/null", O_RDWR, 0 );
++    else if (stdin_fd != 0) posix_spawn_file_actions_adddup2( actions, stdin_fd, 0 );
++    if (stdout_fd == -1) posix_spawn_file_actions_addopen( actions, 1, "/dev/null", O_RDWR, 0 );
++    else if (stdout_fd != 1) posix_spawn_file_actions_adddup2( actions, stdout_fd, 1 );
++    if (stdin_fd > 1) posix_spawn_file_actions_addclose( actions, stdin_fd );
++    if (stdout_fd > 1 && stdout_fd != stdin_fd) posix_spawn_file_actions_addclose( actions, stdout_fd );
++}
++
++static NTSTATUS spawn_error_status( int err )
++{
++    switch (err)
++    {
++    case EPERM:
++    case EACCES: return STATUS_ACCESS_DENIED;
++    case ENOENT: return STATUS_OBJECT_NAME_NOT_FOUND;
++    case EMFILE:
++    case ENFILE: return STATUS_TOO_MANY_OPENED_FILES;
++    case ENOEXEC:
++    case EINVAL: return STATUS_INVALID_IMAGE_FORMAT;
++    default:     return STATUS_NO_MEMORY;
++    }
++}
++
+ /***********************************************************************
+  *           spawn_process
++ *
++ * Processes are spawned, not forked: a host where fork can't copy the
++ * address space (x86-64 code run as WebAssembly, processes sharing one
++ * memory) runs a posix_spawn child in its parent's memory until it execs.
+  */
+ static NTSTATUS spawn_process( const RTL_USER_PROCESS_PARAMETERS *params, int socketfd,
+                                int unixdir, char *winedebug, const struct pe_image_info *pe_info )
+ {
+     NTSTATUS status = STATUS_SUCCESS;
+-    int stdin_fd = -1, stdout_fd = -1;
++    int stdin_fd = -1, stdout_fd = -1, err;
++    posix_spawn_file_actions_t actions;
++    posix_spawnattr_t attr;
++    sigset_t sigdef;
++    short flags = POSIX_SPAWN_SETSIGDEF;
+     pid_t pid;
+     char **argv;
+ 
+@@ -416,47 +451,35 @@ static NTSTATUS spawn_process( const RTL_USER_PROCESS_PARAMETERS *params, int so
+         isatty(1) && is_unix_console_handle( params->hStdOutput ))
+         stdout_fd = 1;
+ 
+-    if (!(pid = fork()))  /* child */
++    posix_spawn_file_actions_init( &actions );
++    posix_spawnattr_init( &attr );
++    sigemptyset( &sigdef );
++    sigaddset( &sigdef, SIGPIPE );
++    posix_spawnattr_setsigdefault( &attr, &sigdef );
++    if ((peb->ProcessParameters && params->ProcessGroupId != peb->ProcessParameters->ProcessGroupId) ||
++        params->ConsoleHandle == CONSOLE_HANDLE_ALLOC ||
++        params->ConsoleHandle == CONSOLE_HANDLE_ALLOC_NO_WINDOW ||
++        params->ConsoleHandle == NULL)
+     {
+-        if (!(pid = fork()))  /* grandchild */
+-        {
+-            if ((peb->ProcessParameters && params->ProcessGroupId != peb->ProcessParameters->ProcessGroupId) ||
+-                params->ConsoleHandle == CONSOLE_HANDLE_ALLOC ||
+-                params->ConsoleHandle == CONSOLE_HANDLE_ALLOC_NO_WINDOW ||
+-                params->ConsoleHandle == NULL)
+-            {
+-                setsid();
+-                set_stdio_fd( -1, -1 );  /* close stdin and stdout */
+-            }
+-            else set_stdio_fd( stdin_fd, stdout_fd );
+-
+-            if (stdin_fd != -1 && stdin_fd != 0) close( stdin_fd );
+-            if (stdout_fd != -1 && stdout_fd != 1) close( stdout_fd );
+-
+-            if (winedebug) putenv( winedebug );
+-            if (unixdir != -1)
+-            {
+-                fchdir( unixdir );
+-                close( unixdir );
+-            }
+-            argv = build_argv( &params->CommandLine, 2 );
+-
+-            exec_wineloader( argv, socketfd, pe_info );
+-            _exit(1);
+-        }
+-
+-        _exit(pid == -1);
++        flags |= POSIX_SPAWN_SETSID;
++        add_stdio_actions( &actions, -1, -1 );  /* no stdin and stdout */
++        if (stdin_fd > 1) posix_spawn_file_actions_addclose( &actions, stdin_fd );
++        if (stdout_fd > 1 && stdout_fd != stdin_fd) posix_spawn_file_actions_addclose( &actions, stdout_fd );
+     }
+-
+-    if (pid != -1)
++    else add_stdio_actions( &actions, stdin_fd, stdout_fd );
++    if (unixdir != -1)
+     {
+-        /* reap child */
+-        pid_t wret;
+-        do {
+-            wret = waitpid(pid, NULL, 0);
+-        } while (wret < 0 && errno == EINTR);
++        posix_spawn_file_actions_addfchdir_np( &actions, unixdir );
++        posix_spawn_file_actions_addclose( &actions, unixdir );
+     }
+-    else status = STATUS_NO_MEMORY;
++    posix_spawnattr_setflags( &attr, flags );
++
++    argv = build_argv( &params->CommandLine, 2 );
++    if ((err = spawn_wineloader( &pid, argv, socketfd, pe_info, &actions, &attr, winedebug )))
++        status = spawn_error_status( err );
++    free( argv );
++    posix_spawnattr_destroy( &attr );
++    posix_spawn_file_actions_destroy( &actions );
+ 
+     if (stdin_fd != -1 && stdin_fd != 0) close( stdin_fd );
+     if (stdout_fd != -1 && stdout_fd != 1) close( stdout_fd );
+@@ -469,51 +492,26 @@ static NTSTATUS spawn_process( const RTL_USER_PROCESS_PARAMETERS *params, int so
+  */
+ NTSTATUS WINAPI __wine_unix_spawnvp( char * const argv[], int wait )
+ {
++    posix_spawnattr_t attr;
++    sigset_t sigdef;
+     pid_t pid, wret;
+-    int fd[2], status, err;
+-
+-#ifdef HAVE_PIPE2
+-    if (pipe2( fd, O_CLOEXEC ) == -1)
+-#endif
+-    {
+-        if (pipe(fd) == -1) return STATUS_TOO_MANY_OPENED_FILES;
+-        fcntl( fd[0], F_SETFD, FD_CLOEXEC );
+-        fcntl( fd[1], F_SETFD, FD_CLOEXEC );
+-    }
+-
+-    if (!(pid = fork()))
+-    {
+-        /* in child */
+-        close( fd[0] );
+-        signal( SIGPIPE, SIG_DFL );
+-        if (!wait)
+-        {
+-            if (!(pid = fork())) execvp( argv[0], argv ); /* in grandchild */
+-            if (pid > 0) _exit(0); /* exit child if fork succeeded */
+-        }
+-        else execvp( argv[0], argv );
+-
+-        err = errno_to_status( errno );
+-        write( fd[1], &err, sizeof(err) );
+-        _exit(1);
+-    }
+-    close( fd[1] );
+-
+-    if (pid != -1)
+-    {
+-        while (pid != (wret = waitpid( pid, &status, 0 )))
+-            if (wret == -1 && errno != EINTR) break;
+-
+-        if (read( fd[0], &err, sizeof(err) ) <= 0)  /* if we read something, exec or second fork failed */
+-        {
+-            if (pid == wret && WIFEXITED(status)) err = WEXITSTATUS(status);
+-            else err = 255;  /* abnormal exit with an abort or an interrupt */
+-        }
+-    }
+-    else err = errno_to_status( errno );
+-
+-    close( fd[0] );
+-    return err;
++    int status, err;
++
++    /* spawned, not forked (see spawn_process) */
++    posix_spawnattr_init( &attr );
++    sigemptyset( &sigdef );
++    sigaddset( &sigdef, SIGPIPE );
++    posix_spawnattr_setsigdefault( &attr, &sigdef );
++    posix_spawnattr_setflags( &attr, POSIX_SPAWN_SETSIGDEF );
++    err = posix_spawnp( &pid, argv[0], NULL, &attr, argv, environ );
++    posix_spawnattr_destroy( &attr );
++    if (err) return errno_to_status( err );
++    if (!wait) return STATUS_SUCCESS;
++
++    while (pid != (wret = waitpid( pid, &status, 0 )))
++        if (wret == -1 && errno != EINTR) break;
++    if (pid == wret && WIFEXITED(status)) return WEXITSTATUS(status);
++    return 255;  /* abnormal exit with an abort or an interrupt */
+ }
+ 
+ 
+@@ -558,24 +556,20 @@ NTSTATUS wow64_wine_spawnvp( void *args )
+ /***********************************************************************
+  *           fork_and_exec
+  *
+- * Fork and exec a new Unix binary, checking for errors.
++ * Start a new Unix binary, checking for errors (spawned, not forked: see
++ * spawn_process).
+  */
+ static NTSTATUS fork_and_exec( OBJECT_ATTRIBUTES *attr, const char *unix_name, int unixdir,
+                                const RTL_USER_PROCESS_PARAMETERS *params )
+ {
+-    pid_t pid;
+-    int fd[2], stdin_fd = -1, stdout_fd = -1;
+-    char **argv;
++    posix_spawn_file_actions_t actions;
++    posix_spawnattr_t sattr;
++    sigset_t sigdef;
++    short flags = POSIX_SPAWN_SETSIGDEF;
++    int stdin_fd = -1, stdout_fd = -1, err;
+     NTSTATUS status = STATUS_SUCCESS;
+-
+-#ifdef HAVE_PIPE2
+-    if (pipe2( fd, O_CLOEXEC ) == -1)
+-#endif
+-    {
+-        if (pipe(fd) == -1) return STATUS_TOO_MANY_OPENED_FILES;
+-        fcntl( fd[0], F_SETFD, FD_CLOEXEC );
+-        fcntl( fd[1], F_SETFD, FD_CLOEXEC );
+-    }
++    char **argv;
++    pid_t pid;
+ 
+     if (wine_server_handle_to_fd( params->hStdInput, FILE_READ_DATA, &stdin_fd, NULL ) &&
+         isatty(0) && is_unix_console_handle( params->hStdInput ))
+@@ -585,69 +579,35 @@ static NTSTATUS fork_and_exec( OBJECT_ATTRIBUTES *attr, const char *unix_name, i
+         isatty(1) && is_unix_console_handle( params->hStdOutput ))
+         stdout_fd = 1;
+ 
+-    if (!(pid = fork()))  /* child */
++    posix_spawn_file_actions_init( &actions );
++    posix_spawnattr_init( &sattr );
++    sigemptyset( &sigdef );
++    sigaddset( &sigdef, SIGPIPE );
++    posix_spawnattr_setsigdefault( &sattr, &sigdef );
++    if ((peb->ProcessParameters && params->ProcessGroupId != peb->ProcessParameters->ProcessGroupId) ||
++        params->ConsoleHandle == CONSOLE_HANDLE_ALLOC ||
++        params->ConsoleHandle == CONSOLE_HANDLE_ALLOC_NO_WINDOW ||
++        params->ConsoleHandle == NULL)
+     {
+-        if (!(pid = fork()))  /* grandchild */
+-        {
+-            close( fd[0] );
+-
+-            if ((peb->ProcessParameters && params->ProcessGroupId != peb->ProcessParameters->ProcessGroupId) ||
+-                params->ConsoleHandle == CONSOLE_HANDLE_ALLOC ||
+-                params->ConsoleHandle == CONSOLE_HANDLE_ALLOC_NO_WINDOW ||
+-                params->ConsoleHandle == NULL)
+-            {
+-                setsid();
+-                set_stdio_fd( -1, -1 );  /* close stdin and stdout */
+-            }
+-            else set_stdio_fd( stdin_fd, stdout_fd );
+-
+-            if (stdin_fd != -1 && stdin_fd != 0) close( stdin_fd );
+-            if (stdout_fd != -1 && stdout_fd != 1) close( stdout_fd );
+-
+-            /* Reset signals that we previously set to SIG_IGN */
+-            signal( SIGPIPE, SIG_DFL );
+-
+-            argv = build_argv( &params->CommandLine, 0 );
+-            if (unixdir != -1)
+-            {
+-                fchdir( unixdir );
+-                close( unixdir );
+-            }
+-            execv( unix_name, argv );
+-        }
+-
+-        if (pid <= 0)  /* grandchild if exec failed or child if fork failed */
+-        {
+-            switch (errno)
+-            {
+-            case EPERM:
+-            case EACCES: status = STATUS_ACCESS_DENIED; break;
+-            case ENOENT: status = STATUS_OBJECT_NAME_NOT_FOUND; break;
+-            case EMFILE:
+-            case ENFILE: status = STATUS_TOO_MANY_OPENED_FILES; break;
+-            case ENOEXEC:
+-            case EINVAL: status = STATUS_INVALID_IMAGE_FORMAT; break;
+-            default:     status = STATUS_NO_MEMORY; break;
+-            }
+-            write( fd[1], &status, sizeof(status) );
+-            _exit(1);
+-        }
+-        _exit(0); /* child if fork succeeded */
++        flags |= POSIX_SPAWN_SETSID;
++        add_stdio_actions( &actions, -1, -1 );  /* close stdin and stdout */
++        if (stdin_fd > 1) posix_spawn_file_actions_addclose( &actions, stdin_fd );
++        if (stdout_fd > 1 && stdout_fd != stdin_fd) posix_spawn_file_actions_addclose( &actions, stdout_fd );
+     }
+-    close( fd[1] );
+-
+-    if (pid != -1)
++    else add_stdio_actions( &actions, stdin_fd, stdout_fd );
++    if (unixdir != -1)
+     {
+-        /* reap child */
+-        pid_t wret;
+-        do {
+-            wret = waitpid(pid, NULL, 0);
+-        } while (wret < 0 && errno == EINTR);
+-        read( fd[0], &status, sizeof(status) );  /* if we read something, exec or second fork failed */
++        posix_spawn_file_actions_addfchdir_np( &actions, unixdir );
++        posix_spawn_file_actions_addclose( &actions, unixdir );
+     }
+-    else status = STATUS_NO_MEMORY;
++    posix_spawnattr_setflags( &sattr, flags );
++
++    argv = build_argv( &params->CommandLine, 0 );
++    if ((err = posix_spawn( &pid, unix_name, &actions, &sattr, argv, environ ))) status = spawn_error_status( err );
++    free( argv );
++    posix_spawnattr_destroy( &sattr );
++    posix_spawn_file_actions_destroy( &actions );
+ 
+-    close( fd[0] );
+     if (stdin_fd != -1 && stdin_fd != 0) close( stdin_fd );
+     if (stdout_fd != -1 && stdout_fd != 1) close( stdout_fd );
+     return status;
+diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
+index 740df80341f34f94994e773e58399b109f6c00cb..a2c172d00f6bda79e18ca808b2bea10ebaa3c653 100644
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -506,6 +506,7 @@ struct amd64_thread_data
+     void                **instrumentation_callback; /* 0330 */
+     DWORD                 fs;            /* 0338 WOW TEB selector */
+     DWORD                 mxcsr;         /* 033c Unix-side mxcsr register */
++    void                 *syscall_dispatcher; /* 0340 the process's, for a shared address space */
+ };
+ 
+ C_ASSERT( sizeof(struct amd64_thread_data) <= sizeof(((struct ntdll_thread_data *)0)->cpu_data) );
+@@ -514,6 +515,14 @@ C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct amd64_thread_data, fra
+ C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct amd64_thread_data, instrumentation_callback ) == 0x330 );
+ C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct amd64_thread_data, fs ) == 0x338 );
+ C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct amd64_thread_data, mxcsr ) == 0x33c );
++C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct amd64_thread_data, syscall_dispatcher ) == 0x340 );
++
++/* In a shared address space (WINE_SHARED_ADDRESS_SPACE: every process in one
++ * address space, as under a guest kernel that has only one memory for all of
++ * them), the dispatcher pointer page at 7ffe1000 is the same for everyone:
++ * it points to a stub there that jumps through the thread's TEB instead. */
++static BOOL shared_address_space;
++static void *syscall_dispatcher_ptr;
+ 
+ static inline struct amd64_thread_data *amd64_thread_data(void)
+ {
+@@ -545,7 +554,16 @@ void set_process_instrumentation_callback( void *callback )
+ 
+     server_enter_uninterrupted_section( &instrumentation_callback_mutex, &sigset );
+     old = InterlockedExchangePointer( &instrumentation_callback, callback );
+-    if (!old && callback)      InterlockedExchangePointer( ptr, __wine_syscall_dispatcher_instrumentation );
++    if (shared_address_space)
++    {
++        /* (this thread and the ones made from now on; the page stays as it is) */
++        if (!old != !callback)
++        {
++            syscall_dispatcher_ptr = callback ? (void *)__wine_syscall_dispatcher_instrumentation : (void *)__wine_syscall_dispatcher;
++            amd64_thread_data()->syscall_dispatcher = syscall_dispatcher_ptr;
++        }
++    }
++    else if (!old && callback) InterlockedExchangePointer( ptr, __wine_syscall_dispatcher_instrumentation );
+     else if (old && !callback) InterlockedExchangePointer( ptr, __wine_syscall_dispatcher );
+     server_leave_uninterrupted_section( &instrumentation_callback_mutex, &sigset );
+ }
+@@ -2793,6 +2811,7 @@ NTSTATUS signal_alloc_thread( TEB *teb )
+         else thread_data->fs = fs32_sel;
+     }
+     thread_data->frame_size = frame_size;
++    thread_data->syscall_dispatcher = syscall_dispatcher_ptr;
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -2843,8 +2862,17 @@ void signal_init_process(void)
+ 
+     /* sneak in a syscall dispatcher pointer at a fixed address (7ffe1000) */
+     ptr = (char *)user_shared_data + page_size;
++    syscall_dispatcher_ptr = __wine_syscall_dispatcher;
++    shared_address_space = getenv( "WINE_SHARED_ADDRESS_SPACE" ) != NULL;
+     anon_mmap_fixed( ptr, page_size, PROT_READ | PROT_WRITE, 0 );
+-    *(void **)ptr = __wine_syscall_dispatcher;
++    if (shared_address_space)
++    {
++        static const BYTE stub[] = { 0x65, 0xff, 0x24, 0x25, 0x40, 0x03, 0x00, 0x00 }; /* jmp *%gs:0x340 */
++        *(void **)ptr = (char *)ptr + 8;
++        memcpy( (char *)ptr + 8, stub, sizeof(stub) );
++        mprotect( ptr, page_size, PROT_READ | PROT_EXEC );
++    }
++    else *(void **)ptr = __wine_syscall_dispatcher;
+ 
+     xstate_extended_features = user_shared_data->XState.EnabledFeatures & ~(UINT64)3;
+ 
+diff --git a/dlls/ntdll/unix/syscall.c b/dlls/ntdll/unix/syscall.c
+index dea2cbb37277d921f313e72562b2008f138ae25f..d4169c2e8e8802fb4705c40ce1f13b8a59d53b81 100644
+--- a/dlls/ntdll/unix/syscall.c
++++ b/dlls/ntdll/unix/syscall.c
+@@ -229,12 +229,20 @@ static void stub_syscall( const char *name )
+ #define SYSCALL_STUB(name) static void name(void) { stub_syscall( #name ); }
+ ALL_SYSCALL_STUBS
+ 
++#if defined(__linux__) && defined(__x86_64__)
++/* (the PE side's allocations may go in paged memory, not Wine's own, such as
++ * stacks and TEBs: virtual.c map_paged_view) */
++#define NtAllocateVirtualMemory pe_NtAllocateVirtualMemory
++#define NtAllocateVirtualMemoryEx pe_NtAllocateVirtualMemoryEx
++#endif
+ static void * const syscalls[] =
+ {
+ #define SYSCALL_ENTRY(id,name,args) name,
+     ALL_SYSCALLS
+ #undef SYSCALL_ENTRY
+ };
++#undef NtAllocateVirtualMemory
++#undef NtAllocateVirtualMemoryEx
+ 
+ static BYTE syscall_args[ARRAY_SIZE(syscalls)] =
+ {
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+index 1958807d3fcfa816c210196e7c6eb84affae25ea..5098937ca49adf0ece57b4f06d3be83de5abc20e 100644
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -1207,7 +1207,7 @@ NTSTATUS init_thread_stack( TEB *teb, ULONG_PTR limit, SIZE_T reserve_size, SIZE
+     NTSTATUS status;
+ 
+     /* kernel stack */
+-    if ((status = virtual_alloc_thread_stack( &stack, limit_4g, 0, kernel_stack_size, kernel_stack_size, FALSE )))
++    if ((status = virtual_alloc_thread_stack( &stack, virtual_limit_above_4g(), 0, kernel_stack_size, kernel_stack_size, FALSE )))
+         return status;
+     thread_data->kernel_stack = stack.DeallocationStack;
+ 
+@@ -1218,7 +1218,7 @@ NTSTATUS init_thread_stack( TEB *teb, ULONG_PTR limit, SIZE_T reserve_size, SIZE
+             ((get_machine_context_size( main_image_info.Machine ) + 7) & ~7) + sizeof(ULONG64);
+ 
+         /* 64-bit stack */
+-        if ((status = virtual_alloc_thread_stack( &stack, limit_4g, 0, 0x40000, 0x40000, TRUE ))) return status;
++        if ((status = virtual_alloc_thread_stack( &stack, virtual_limit_above_4g(), 0, 0x40000, 0x40000, TRUE ))) return status;
+         cpu = (WOW64_CPURESERVED *)(((ULONG_PTR)stack.StackBase - cpusize) & ~15);
+         cpu->Machine = main_image_info.Machine;
+ 
+@@ -1249,7 +1249,7 @@ NTSTATUS init_thread_stack( TEB *teb, ULONG_PTR limit, SIZE_T reserve_size, SIZE
+         const SIZE_T chpev2_stack_size = 0x40000;
+ 
+         /* emulator stack */
+-        if ((status = virtual_alloc_thread_stack( &stack, limit_4g, 0, chpev2_stack_size, chpev2_stack_size, FALSE )))
++        if ((status = virtual_alloc_thread_stack( &stack, virtual_limit_above_4g(), 0, chpev2_stack_size, chpev2_stack_size, FALSE )))
+             return status;
+ 
+         cpu_area = stack.DeallocationStack;
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+index 51e2e4f98a895e04ffc611a6d82ca86af9ac57dd..57f4501b386522daf88790cb1abdb131ecb3c139 100644
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -23,6 +23,7 @@
+ 
+ #include <pthread.h>
+ #include <signal.h>
++#include <spawn.h>
+ #include "unixlib.h"
+ #include "wine/unixlib.h"
+ #include "wine/server.h"
+@@ -56,6 +57,7 @@ static const BOOL is_win64 = (sizeof(void *) > sizeof(int));
+ 
+ static const ULONG_PTR limit_2g = (ULONG_PTR)1 << 31;
+ static const ULONG_PTR limit_4g = (ULONG_PTR)((ULONGLONG)1 << 32);
++extern ULONG_PTR virtual_limit_above_4g(void);
+ 
+ static inline BOOL is_machine_64bit( WORD machine )
+ {
+@@ -116,6 +118,7 @@ struct ntdll_thread_data
+     PRTL_THREAD_START_ROUTINE start;         /* thread entry point */
+     void                     *param;         /* thread entry point parameter */
+     void                     *jmp_buf;       /* setjmp buffer for exception handling */
++    BOOL                      pe_alloc;      /* fexwasm: an allocation the PE side asked for (virtual.c map_paged_view) */
+ };
+ 
+ C_ASSERT( sizeof(struct ntdll_thread_data) <= sizeof(((TEB *)0)->GdiTebBatch) );
+@@ -129,6 +132,17 @@ C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct ntdll_thread_data, sys
+ C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct ntdll_thread_data, syscall_trace ) == 0x21c );
+ #endif
+ 
++#if defined(__linux__) && defined(__x86_64__)
++/* NtAllocateVirtualMemory type flag from unix-side callers: data that may go
++ * in paged memory (virtual.c map_paged_view; win32u's dib.c has its own copy) */
++#define MEM_FEXWASM_PAGEABLE 0x00000080
++/* (the syscall table's entries for the PE side's allocations: virtual.c) */
++extern NTSTATUS WINAPI pe_NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR zero_bits,
++                                                   SIZE_T *size_ptr, ULONG type, ULONG protect );
++extern NTSTATUS WINAPI pe_NtAllocateVirtualMemoryEx( HANDLE process, PVOID *ret, SIZE_T *size_ptr, ULONG type,
++                                                     ULONG protect, MEM_EXTENDED_PARAMETER *parameters, ULONG count );
++#endif
++
+ static inline struct ntdll_thread_data *ntdll_get_thread_data(void)
+ {
+     return (struct ntdll_thread_data *)&NtCurrentTeb()->GdiTebBatch;
+@@ -212,6 +226,9 @@ extern void *create_startup_info( const UNICODE_STRING *nt_image, ULONG process_
+                                   const struct pe_image_info *pe_info, DWORD *info_size );
+ extern char *get_alternate_wineloader( WORD machine );
+ extern NTSTATUS exec_wineloader( char **argv, int socketfd, const struct pe_image_info *pe_info );
++extern int spawn_wineloader( pid_t *pid, char **argv, int socketfd, const struct pe_image_info *pe_info,
++                             const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attr,
++                             const char *extra_env );
+ extern NTSTATUS load_builtin( const struct pe_image_info *image_info, UNICODE_STRING *nt_name,
+                               ANSI_STRING *exp_name, USHORT machine, SECTION_IMAGE_INFORMATION *info,
+                               void **module, SIZE_T *size, ULONG_PTR limit_low, ULONG_PTR limit_high, off_t offset );
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 781598fced1d6dcd76692478b5733c2bde989234..42c07baa3e918e1e47b11b8b9056d6d8a230ade1 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -203,6 +203,17 @@ static struct file_view *arm64ec_view;
+ ULONG_PTR user_space_wow_limit = 0;
+ struct _KUSER_SHARED_DATA *user_shared_data = (void *)0x7ffe0000;
+ 
++#if defined(__linux__) && !defined(__i386__)
++/* WINE_SHARED_ADDRESS_SPACE: all processes in one address space (x86-64
++ * code translated to WebAssembly, with one memory for all of them) */
++static BOOL shared_address_space;
++#define FEXWASM_SYSCALL_FIND_FREE 0x46574402
++/* and paged memory there (the guest kernel's pager): addresses from 4 GB up,
++ * which Wine's own address space leaves out, for big data (map_paged_view) */
++#define FEXWASM_SYSCALL_PAGED 0x46574403
++static void *paged_space_start, *paged_space_end;
++#endif
++
+ /* TEB allocation blocks */
+ static void *teb_block;
+ static void **next_free_teb;
+@@ -747,6 +758,22 @@ static void mmap_init( const struct preload_info *preload_info )
+ #else
+ 
+     if (preload_info) return;
++    /* processes that share one address space (x86-64 code run as WebAssembly
++     * in one memory) can't each reserve these; allocations look for space */
++#ifdef __linux__
++    if (getenv( "WINE_SHARED_ADDRESS_SPACE" ))
++    {
++        long end;
++        shared_address_space = TRUE;
++        if ((end = syscall( FEXWASM_SYSCALL_PAGED, 0, 0 )) > 0)
++        {
++            /* (1 MB up: flat code trusts a checked base plus a small displacement) */
++            paged_space_start = (void *)(((UINT_PTR)1 << 32) + 0x100000);
++            paged_space_end = (void *)end;
++        }
++        return;
++    }
++#endif
+     /* if we don't have a preloader, try to reserve the space now */
+     reserve_area( (void *)0x000000010000, (void *)0x000068000000 );
+     reserve_area( (void *)0x00007f000000, (void *)0x00007fff0000 );
+@@ -1546,6 +1573,16 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
+ {
+     while (start && base <= start && (char*)start + size <= (char*)end)
+     {
++#if defined(__linux__) && !defined(__i386__)
++        if (shared_address_space && step)
++        {
++            /* other processes' mappings are in the way too: the guest kernel
++             * knows where the next free range is */
++            long ret = syscall( FEXWASM_SYSCALL_FIND_FREE, base, end, start, size, step );
++            if (ret == -1) return NULL;
++            start = (void *)ret;
++        }
++#endif
+         if (anon_mmap_tryfixed( start, size, unix_prot, 0 ) != MAP_FAILED) return start;
+         TRACE( "Found free area is already mapped, start %p.\n", start );
+         if (errno != EEXIST)
+@@ -1573,10 +1610,24 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
+  */
+ static void *map_free_area( void *base, void *end, size_t size, int top_down, int unix_prot, size_t align_mask )
+ {
+-    struct wine_rb_entry *first = find_view_inside_range( &base, &end, top_down );
++    struct wine_rb_entry *first;
+     ptrdiff_t step = top_down ? -(align_mask + 1) : (align_mask + 1);
+     void *start;
+ 
++#if defined(__linux__) && !defined(__i386__)
++    if (shared_address_space)
++    {
++        /* (fexwasm) the guest kernel sees every mapping, ours included: one
++         * search over the whole range and one mmap, not a search for each gap
++         * between our views (a game's main thread made ~1000 a second, each a
++         * round trip to the kernel); the walk below if that finds nothing */
++        start = top_down ? ROUND_ADDR( (char *)end - size, align_mask ) : ROUND_ADDR( (char *)base + align_mask, align_mask );
++        if (start && start >= base && (char *)start + size <= (char *)end &&
++            (start = try_map_free_area( base, end, step, start, size, unix_prot )))
++            return start;
++    }
++#endif
++    first = find_view_inside_range( &base, &end, top_down );
+     if (top_down)
+     {
+         start = ROUND_ADDR( (char *)end - size, align_mask );
+@@ -2307,7 +2358,13 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
+             goto done;
+         }
+ 
+-        if (start > address_space_start || end < host_addr_space_limit || top_down)
++        if (start > address_space_start || end < host_addr_space_limit || top_down
++#if defined(__linux__) && !defined(__i386__)
++            /* (the guest kernel would put a big anonymous mapping in its paged
++             * range, which is only for data: views look for room here) */
++            || shared_address_space
++#endif
++            )
+         {
+             if (!(ptr = map_free_area( start, end, host_size, top_down, unix_prot, align_mask )))
+                 return STATUS_NO_MEMORY;
+@@ -2773,7 +2830,14 @@ static void *get_host_addr_space_limit(void)
+     flags |= MAP_FIXED_NOREPLACE;
+ #endif
+ 
+-    while (addr >> 32)
++    /* (down to 2 GB, not 4 GB: a host may give a process less than 4 GB,
++     * such as x86-64 code run as WebAssembly with a memory per process) */
++#ifdef __linux__
++    /* (in a shared address space, what's above 4 GB is paged memory, only
++     * for data: paged_space_start) */
++    if (getenv( "WINE_SHARED_ADDRESS_SPACE" )) addr = (UINT_PTR)1 << 31;
++#endif
++    while (addr >> 31)
+     {
+         void *ret = mmap( (void *)addr, host_page_size, PROT_NONE, flags, -1, 0 );
+         if (ret != MAP_FAILED)
+@@ -3569,6 +3633,18 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
+ 
+     res = map_view( &view, base, size, alloc_type, vprot, limit_low, limit_high, 0 );
+     if (res) goto done;
++#if defined(__linux__) && defined(__x86_64__)
++    if (paged_space_end && size >= (8 << 20)) /* (big section views stay below 4 GB: which, and whose file) */
++    {
++        char link[64], path[256];
++        ssize_t n;
++        snprintf( link, sizeof(link), "/proc/self/fd/%d", unix_handle );
++        n = readlink( link, path, sizeof(path) - 1 );
++        path[n > 0 ? n : 0] = 0;
++        ERR( "section %p: %p bytes at %p (offset %s, flags %x, vprot %x) from %s\n", handle, (void *)size, view->base,
++             wine_dbgstr_longlong(offset.QuadPart), sec_flags, vprot, n > 0 ? path : "?" );
++    }
++#endif
+ 
+     TRACE( "handle=%p size=%lx offset=%s\n", handle, size, wine_dbgstr_longlong(offset.QuadPart) );
+     res = map_file_into_view( view, unix_handle, 0, size, offset.QuadPart, vprot, needs_close );
+@@ -3695,6 +3771,10 @@ void virtual_init(void)
+     /* try to find space in a reserved area for the views and pages protection table */
+ #ifdef _WIN64
+     pages_vprot_size = ((size_t)host_addr_space_limit >> page_shift >> pages_vprot_shift) + 1;
++#if defined(__linux__) && !defined(__i386__)
++    if (paged_space_end > host_addr_space_limit)
++        pages_vprot_size = ((size_t)paged_space_end >> page_shift >> pages_vprot_shift) + 1;
++#endif
+     size = 2 * view_block_size + pages_vprot_size * sizeof(*pages_vprot);
+ #else
+     size = 2 * view_block_size + (1U << (32 - page_shift));
+@@ -4354,6 +4434,18 @@ NTSTATUS virtual_clear_tls_index( ULONG index )
+ }
+ 
+ 
++/***********************************************************************
++ *           virtual_limit_above_4g
++ *
++ * The lower limit for allocations that should stay out of the low 4 GB
++ * (kernel stacks), or 0 when the host address space doesn't go above it.
++ */
++ULONG_PTR virtual_limit_above_4g(void)
++{
++    return (ULONG_PTR)host_addr_space_limit > limit_4g ? limit_4g : 0;
++}
++
++
+ /***********************************************************************
+  *           virtual_alloc_thread_stack
+  */
+@@ -4365,6 +4457,16 @@ NTSTATUS virtual_alloc_thread_stack( INITIAL_TEB *stack, ULONG_PTR limit_low, UL
+     sigset_t sigset;
+     SIZE_T size;
+ 
++#if defined(__linux__) && defined(__x86_64__)
++    static int stacks_made;
++    /* (fexwasm, one shared memory: a thread's whole stack is writable memory
++     * the guest kernel counts as in use and zeroes on reuse. One game asks 11.5 MB
++     * for every thread that doesn't say, 60 of them: past the first thread's,
++     * such a default stack is held to 4 MB, four times Windows' own) */
++    if (!reserve_size && shared_address_space && stacks_made++ &&
++        main_image_info.MaximumStackSize > (4 << 20))
++        reserve_size = 4 << 20;
++#endif
+     if (!reserve_size) reserve_size = main_image_info.MaximumStackSize;
+     if (!commit_size) commit_size = main_image_info.CommittedStackSize;
+ 
+@@ -5068,6 +5170,54 @@ void virtual_set_large_address_space(void)
+  *
+  * NtAllocateVirtualMemory[Ex] implementation.
+  */
++#if defined(__linux__) && !defined(__i386__)
++/***********************************************************************
++ *           map_paged_view
++ *
++ * Maps a new view of data (not code, and not a stack: the translated code
++ * takes those as flat) in the paged range, if the guest kernel wants
++ * it there (big, or its flat memory is full). Only for the PE side's own
++ * allocations (pe_NtAllocateVirtualMemory): Wine's are stacks, TEBs with
++ * their signal stacks, and such. And a unix-side commit of 16 MB or more
++ * (data: stacks don't come this way): a game's audio asks for ~3 GB
++ * once, which can't fit below 4 GB, and the game then called a null
++ * pointer; and 37 MB over and over. virtual_mutex must be held.
++ */
++static NTSTATUS map_paged_view( struct file_view **view_ret, size_t size, unsigned int alloc_type,
++                                unsigned int vprot, ULONG_PTR limit_low, ULONG_PTR limit_high,
++                                size_t align_mask )
++{
++    void *ptr;
++    NTSTATUS status;
++
++    const BOOL unix_big = (alloc_type & MEM_COMMIT) && size >= (16 << 20);
++    const char *why = !ntdll_get_thread_data()->pe_alloc && !unix_big ? "not the PE side's" :
++                      (vprot & VPROT_EXEC) ? "executable" : (vprot & VPROT_WRITEWATCH) ? "write-watched" :
++                      (vprot & VPROT_PLACEHOLDER) ? "a placeholder" :
++                      (limit_low || (limit_high && limit_high < (ULONG_PTR)paged_space_end - 1)) ? "limited" : NULL;
++
++    if (!paged_space_end || size < granularity_mask + 1) return STATUS_NO_MEMORY;
++    if (why)
++    {
++        /* (a big one that the kernel would have put above 4 GB: which, and why not) */
++        if (size >= (8 << 20) && syscall( FEXWASM_SYSCALL_PAGED, 1, size ) == 1)
++            ERR( "%p bytes stay below 4 GB: %s\n", (void *)size, why );
++        return STATUS_NO_MEMORY;
++    }
++    if (syscall( FEXWASM_SYSCALL_PAGED, 1, size ) != 1) return STATUS_NO_MEMORY;
++
++    if (!(ptr = map_free_area( paged_space_start, paged_space_end, ROUND_SIZE( 0, size, host_page_mask ),
++                               alloc_type & MEM_TOP_DOWN, get_unix_prot( vprot ) & ~PROT_EXEC, align_mask )))
++    {
++        ERR( "no room in paged memory for %p bytes (align %p)\n", (void *)size, (void *)align_mask );
++        return STATUS_NO_MEMORY;
++    }
++    TRACE( "got paged mem %p-%p\n", ptr, (char *)ptr + size );
++    if ((status = create_view( view_ret, ptr, size, vprot ))) unmap_area( ptr, size );
++    return status;
++}
++#endif
++
+ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG type, ULONG protect,
+                                          ULONG_PTR limit_low, ULONG_PTR limit_high,
+                                          ULONG_PTR align, ULONG attributes )
+@@ -5135,8 +5285,19 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
+ 
+             if (vprot & VPROT_WRITECOPY) status = STATUS_INVALID_PAGE_PROTECTION;
+             else if (is_dos_memory) status = allocate_dos_memory( &view, vprot );
++#if defined(__linux__) && !defined(__i386__)
++            else if (!base && !map_paged_view( &view, size, type, vprot, limit_low, limit_high,
++                                               align ? align - 1 : granularity_mask ))
++                status = STATUS_SUCCESS;
++#endif
+             else status = map_view( &view, base, size, type, vprot, limit_low, limit_high,
+                                     align ? align - 1 : granularity_mask );
++#if defined(__linux__) && defined(__x86_64__)
++            /* (a big one below 4 GB with paging on: to see which stay flat, and why) */
++            if (status == STATUS_SUCCESS && paged_space_end && size >= (8 << 20) && view->base < paged_space_start)
++                ERR( "%p bytes at %p below 4 GB (base %p, type %x, pe_alloc %d, vprot %x, limits %p %p)\n", (void *)size, view->base,
++                     base, (int)type, ntdll_get_thread_data()->pe_alloc, vprot, (void *)limit_low, (void *)limit_high );
++#endif
+ 
+             if (status == STATUS_SUCCESS)
+             {
+@@ -5202,11 +5363,37 @@ NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR z
+ 
+     TRACE("%p %p %08lx %x %08x\n", process, *ret, *size_ptr, type, protect );
+ 
++#if defined(__linux__) && defined(__x86_64__)
++    /* (fexwasm: a huge one from the unix side: whose (one game asks ~3 GB)) */
++    if (*size_ptr >= ((SIZE_T)256 << 20) && !ntdll_get_thread_data()->pe_alloc)
++    {
++        void *ra = __builtin_return_address( 0 );
++        Dl_info info;
++        if (dladdr( ra, &info ))
++            ERR( "%p bytes (type %x) asked from %s %s+%#lx (%p)\n", (void *)*size_ptr, (int)type, info.dli_fname,
++                 info.dli_sname ? info.dli_sname : "", (unsigned long)((char *)ra - (char *)(info.dli_sname ? info.dli_saddr : info.dli_fbase)), ra );
++        else ERR( "%p bytes (type %x) asked from %p\n", (void *)*size_ptr, (int)type, ra );
++    }
++#endif
+     if (!*size_ptr) return STATUS_INVALID_PARAMETER;
+     if (zero_bits > 21 && zero_bits < 32) return STATUS_INVALID_PARAMETER_3;
+     if (zero_bits > 32 && zero_bits < granularity_mask) return STATUS_INVALID_PARAMETER_3;
+ #ifndef _WIN64
+     if (!is_old_wow64() && zero_bits >= 32) return STATUS_INVALID_PARAMETER_3;
++#endif
++#if defined(__linux__) && defined(__x86_64__)
++    /* (fexwasm: a unix-side caller's data that may go in paged memory like
++     * the PE side's: win32u's DIB bits; see map_paged_view) */
++    if (type & MEM_FEXWASM_PAGEABLE)
++    {
++        NTSTATUS status;
++        BOOL was = ntdll_get_thread_data()->pe_alloc;
++
++        ntdll_get_thread_data()->pe_alloc = TRUE;
++        status = NtAllocateVirtualMemory( process, ret, zero_bits, size_ptr, type & ~MEM_FEXWASM_PAGEABLE, protect );
++        ntdll_get_thread_data()->pe_alloc = was;
++        return status;
++    }
+ #endif
+     if (type & ~type_mask) return STATUS_INVALID_PARAMETER;
+ 
+@@ -5388,6 +5575,34 @@ NTSTATUS WINAPI NtAllocateVirtualMemoryEx( HANDLE process, PVOID *ret, SIZE_T *s
+ }
+ 
+ 
++#if defined(__linux__) && defined(__x86_64__)
++/* The syscalls' entries (syscall.c): allocations the PE side asks for, which
++ * may go in paged memory (map_paged_view). */
++NTSTATUS WINAPI pe_NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR zero_bits,
++                                            SIZE_T *size_ptr, ULONG type, ULONG protect )
++{
++    NTSTATUS status;
++
++    ntdll_get_thread_data()->pe_alloc = TRUE;
++    status = NtAllocateVirtualMemory( process, ret, zero_bits, size_ptr, type, protect );
++    ntdll_get_thread_data()->pe_alloc = FALSE;
++    return status;
++}
++
++NTSTATUS WINAPI pe_NtAllocateVirtualMemoryEx( HANDLE process, PVOID *ret, SIZE_T *size_ptr, ULONG type,
++                                              ULONG protect, MEM_EXTENDED_PARAMETER *parameters,
++                                              ULONG count )
++{
++    NTSTATUS status;
++
++    ntdll_get_thread_data()->pe_alloc = TRUE;
++    status = NtAllocateVirtualMemoryEx( process, ret, size_ptr, type, protect, parameters, count );
++    ntdll_get_thread_data()->pe_alloc = FALSE;
++    return status;
++}
++#endif
++
++
+ /***********************************************************************
+  *             NtFreeVirtualMemory   (NTDLL.@)
+  *             ZwFreeVirtualMemory   (NTDLL.@)
+@@ -6435,6 +6650,9 @@ static NTSTATUS unmap_view_of_section( HANDLE process, PVOID addr, ULONG flags )
+ 
+     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+     if (!(view = find_view( addr, 0 )) || is_view_valloc( view )) goto done;
++#if defined(__linux__) && defined(__x86_64__)
++    if (paged_space_end && view->size >= (8 << 20)) ERR( "unmapping section view %p (%p bytes)\n", view->base, (void *)view->size );
++#endif
+ 
+     if (flags & MEM_PRESERVE_PLACEHOLDER && !(view->protect & VPROT_PLACEHOLDER))
+     {
+diff --git a/server/fd.c b/server/fd.c
+index 4c0aa36d359173e37f9bdd5f631e800d2cf19215..11beeb8beb9e18e13c05175b21948ec990d148cf 100644
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -418,6 +418,11 @@ static void set_user_shared_data_time(void)
+     atomic_store_ulong(&user_shared_data->TickCount.LowPart, tick_count);
+     atomic_store_long(&user_shared_data->TickCount.High1Time, tick_count >> 32);
+     atomic_store_ulong(&user_shared_data->TickCountLowDeprecated, tick_count);
++    shared_mark_dirty( &user_shared_data->TickCountLowDeprecated, sizeof(user_shared_data->TickCountLowDeprecated) );
++    shared_mark_dirty( &user_shared_data->InterruptTime, sizeof(user_shared_data->InterruptTime) );
++    shared_mark_dirty( &user_shared_data->SystemTime, sizeof(user_shared_data->SystemTime) );
++    shared_mark_dirty( &user_shared_data->TimeZoneBias, sizeof(user_shared_data->TimeZoneBias) );
++    shared_mark_dirty( &user_shared_data->TickCount, sizeof(user_shared_data->TickCount) );
+ }
+ 
+ void set_current_time(void)
+diff --git a/server/file.h b/server/file.h
+index e1485e4d5fcd961e4f43064b5fb496d6ac51d197..e6dd9e087764d964a9517354fc26083c50798160 100644
+--- a/server/file.h
++++ b/server/file.h
+@@ -213,8 +213,16 @@ extern struct obj_locator get_shared_object_locator( volatile void *object_shm )
+         while(0);                                                       \
+         assert( __seq == __obj->seq );                                  \
+         WriteRelease64( &__obj->seq, __end );                           \
++        shared_mark_dirty( __obj, sizeof(*__obj) );                     \
+     } while(0)
+ 
++/* Hosts where processes don't really share memory (x86-64 code run as
++ * WebAssembly, one memory per process) copy the server's writes to the
++ * session memory and the user shared data out to the clients; this tells
++ * them what was written. Nothing happens on other hosts. */
++extern void shared_mark_dirty( const volatile void *ptr, size_t size );
++extern void shared_dirty_log_init(void);
++
+ /* device functions */
+ 
+ extern struct object *create_named_pipe_device( struct object *root, const struct unicode_str *name,
+diff --git a/server/mapping.c b/server/mapping.c
+index 69cd0a7451b4f1c3bc92a364dc3d2c077f9760af..dae4c926d6397dfe3f6cba3722cdc9378b070055 100644
+--- a/server/mapping.c
++++ b/server/mapping.c
+@@ -28,6 +28,9 @@
+ #include <sys/types.h>
+ #include <sys/stat.h>
+ #include <sys/mman.h>
++#ifdef __linux__
++#include <sys/syscall.h>
++#endif
+ #include <unistd.h>
+ #ifdef HAVE_LINUX_MEMFD_H
+ # include <linux/memfd.h>
+@@ -1357,6 +1360,35 @@ struct mapping *create_session_mapping( struct object *root, const struct unicod
+     return create_mapping( root, name, attr, size, SEC_COMMIT, 0, access, sd );
+ }
+ 
++/* see shared_mark_dirty in file.h */
++#define FEXWASM_SYSCALL_DIRTY_LOG 0x46574401
++static struct
++{
++    unsigned int count, overflow;
++    unsigned long long ranges[512][2];  /* address, size */
++} dirty_log;
++static int dirty_log_on;
++
++void shared_dirty_log_init(void)
++{
++#ifdef __linux__
++    if (!dirty_log_on)
++        dirty_log_on = !syscall( FEXWASM_SYSCALL_DIRTY_LOG, &dirty_log, ARRAY_SIZE(dirty_log.ranges) );
++#endif
++}
++
++void shared_mark_dirty( const volatile void *ptr, size_t size )
++{
++    if (!dirty_log_on) return;
++    if (dirty_log.count < ARRAY_SIZE(dirty_log.ranges))
++    {
++        dirty_log.ranges[dirty_log.count][0] = (ULONG_PTR)ptr;
++        dirty_log.ranges[dirty_log.count][1] = size;
++        dirty_log.count++;
++    }
++    else dirty_log.overflow = 1;
++}
++
+ void set_session_mapping( struct mapping *mapping )
+ {
+     int unix_fd = get_unix_fd( mapping->fd );
+@@ -1378,6 +1410,7 @@ void set_session_mapping( struct mapping *mapping )
+ 
+     shared_session = tmp;
+     session_mapping = mapping;
++    shared_dirty_log_init();
+     list_add_tail( &session.blocks, &block->entry );
+ }
+ 
+@@ -1510,6 +1543,7 @@ struct object *create_user_data_mapping( struct object *root, const struct unico
+                                     SEC_COMMIT, 0, FILE_READ_DATA | FILE_WRITE_DATA, sd ))) return NULL;
+     ptr = mmap( NULL, mapping->size, PROT_WRITE, MAP_SHARED, get_unix_fd( mapping->fd ), 0 );
+     if (ptr != MAP_FAILED) user_shared_data = ptr;
++    shared_dirty_log_init();
+     return &mapping->obj;
+ }
+ 
+diff --git a/server/user.c b/server/user.c
+index e87b30b07e029c5ea0559316598b7df676ebbd5f..7cd5912200c84dee3d96e7a46e4fe81512df6bb8 100644
+--- a/server/user.c
++++ b/server/user.c
+@@ -97,6 +97,7 @@ static const user_entry_t *alloc_user_entry( struct obj_locator locator, unsigne
+     entry->pid = get_process_id( current->process );
+     entry->id = locator.id;
+     WriteRelease64( &entry->uniq, MAKELONG(type, generation) );
++    shared_mark_dirty( entry, sizeof(*entry) );
+     return entry;
+ }
+ 
+@@ -108,6 +109,7 @@ static void free_user_entry( user_entry_t *entry )
+     WriteRelease64( &entry->uniq, MAKELONG(0, entry->generation) );
+     entry->offset = freelist;
+     freelist = index;
++    shared_mark_dirty( entry, sizeof(*entry) );
+ }
+ 
+ /* allocate a user handle for a given object */

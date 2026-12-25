@@ -1,0 +1,152 @@
+dxgi, util: the native build without Windows' own features
+
+The video budget's events, the factory methods that x64 hooks can patch, the
+swap chains that present through Vulkan and user32's monitor and mode list are
+for the Windows DLLs; DXMT_NATIVE leaves them out.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/src/dxgi/dxgi_adapter.cpp b/src/dxgi/dxgi_adapter.cpp
+index cf65d39829634e93abccf95f965996179fd27fb4..a3f035d11f3e77958db597503309d970969a05c4 100644
+--- a/src/dxgi/dxgi_adapter.cpp
++++ b/src/dxgi/dxgi_adapter.cpp
+@@ -20,6 +20,7 @@ namespace dxmt {
+ 
+ Com<IDXGIOutput> CreateOutput(IMTLDXGIAdapter *pAadapter, HMONITOR monitor, DxgiOptions &options);
+ 
++#ifndef DXMT_NATIVE /* (Windows events and threads: the guest's dxgi.dll has them) */
+ /* madeira-bcd: video-memory budget events (tools/patch-dxgi-budget-events.py),
+  * opt-in with env.MADEIRA_DXGI_BUDGET_EVENTS = 1. The budget below already
+  * shrinks near the app's memory limit (winemetal ml1075); these events make a
+@@ -181,6 +182,13 @@ static void madeira_budget_queried(uint64_t budget, uint64_t usage) {
+                              usage >> 20, " MB"));
+ }
+ 
++#else
++static bool madeira_budget_events_switch() { return false; }
++static HRESULT madeira_budget_register(obj_handle_t, HANDLE, DWORD *) { return E_NOTIMPL; }
++static bool madeira_budget_unregister(DWORD) { return false; }
++static void madeira_budget_queried(uint64_t, uint64_t) {}
++#endif
++
+ LUID GetAdapterLuid(WMT::Device device) {
+     // NOTE: use big-endian registryID, be consistent with MVK
+   return std::bit_cast<LUID>(__builtin_bswap64(device.registryID()));
+diff --git a/src/dxgi/dxgi_factory.cpp b/src/dxgi/dxgi_factory.cpp
+index 5a47e002aabcdc359e96284a6fa042a595c52fc5..6bf765d572f9c76a2c4cdec7520a49766e36757b 100644
+--- a/src/dxgi/dxgi_factory.cpp
++++ b/src/dxgi/dxgi_factory.cpp
+@@ -8,10 +8,12 @@
+ #include "util_string.hpp"
+ #include "wsi_window.hpp"
+ #include "Metal.hpp"
++#ifndef DXMT_NATIVE
+ /* madeira x64 graphics factory: the header madeira_d3d12 uses for its own x64
+  * entries (madeira-d3d12/src/pe in the Madeira tree, which this submodule sits
+  * in, as winemetal's unix side finds build/madeira_cfg.h). */
+ #include "../../../madeira-d3d12/src/pe/madeira_graphics_entry.h"
++#endif
+ #include <atomic>
+ 
+ namespace dxmt {
+@@ -20,12 +22,18 @@ Com<IMTLDXGIAdapter> CreateAdapter(WMT::Device Device,
+                                    IDXGIFactory2 *pFactory, Config &config);
+ LUID GetAdapterLuid(WMT::Device device);
+ 
++#ifndef DXMT_NATIVE
+ bool VkSwapChainEnabled();
+ HRESULT CreateVkSwapChain(IDXGIFactory1 *pFactory, IUnknown *pDevice,
+                           IDXGIVkSwapChainFactory *pVkFactory, HWND hWnd,
+                           const DXGI_SWAP_CHAIN_DESC1 *pDesc,
+                           const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *pFullscreenDesc,
+                           IDXGIOutput *pRestrictToOutput, IDXGISwapChain1 **ppSwapChain);
++#else
++static bool VkSwapChainEnabled() { return false; }
++static HRESULT CreateVkSwapChain(IDXGIFactory1 *, IUnknown *, IDXGIVkSwapChainFactory *, HWND, const DXGI_SWAP_CHAIN_DESC1 *,
++                                 const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *, IDXGIOutput *, IDXGISwapChain1 **) { return E_NOTIMPL; }
++#endif
+ 
+ class MTLDXGIFactory : public MTLDXGIObject<IDXGIFactory7> {
+ 
+@@ -368,6 +376,7 @@ private:
+ };
+ 
+ 
++#ifndef DXMT_NATIVE
+ /* madeira x64 graphics factory begin */
+ class MTLDXGIHookFactory : public MTLDXGIFactory {
+ public:
+@@ -427,22 +436,26 @@ MTLDXGIHookFactory::CreateSwapChainForComposition(IUnknown *device,
+   return MTLDXGIFactory::CreateSwapChainForComposition(device, desc, restrict_output, out);
+ }
+ /* madeira x64 graphics factory end */
++#endif
+ 
+ extern "C" HRESULT __stdcall CreateDXGIFactory2(UINT Flags, REFIID riid,
+                                                 void **ppFactory) {
+   try {
+-    const bool patchable = mad_x64_graphics_entry_enabled();
+     MTLDXGIFactory* factory;
++#ifndef DXMT_NATIVE
++    const bool patchable = mad_x64_graphics_entry_enabled();
+     if (patchable) {
+       auto* hook_factory = new MTLDXGIHookFactory(Flags);
+       hook_factory->InitializeEntries();
+       factory = hook_factory;
+-    } else {
++    } else
++#endif
+       factory = new MTLDXGIFactory(Flags);
+-    }
++#ifndef DXMT_NATIVE
+     static std::atomic<bool> noted{false};
+     if (patchable && !noted.exchange(true))
+       Logger::info("[graphics-entry] x64 patchable DXGI factory methods enabled (PE entries)");
++#endif
+     HRESULT hr = factory->QueryInterface(riid, ppFactory);
+     factory->Release();
+ 
+diff --git a/src/util/wsi_monitor_headless.cpp b/src/util/wsi_monitor_headless.cpp
+index c6615b3f5f8f60f73c04fbb34bd0219841cd6807..c7d6b0104d088b754bc81babd2145fe3e6796df7 100644
+--- a/src/util/wsi_monitor_headless.cpp
++++ b/src/util/wsi_monitor_headless.cpp
+@@ -76,9 +76,9 @@ static void getScreenSize(uint32_t *w, uint32_t *h) {
+  * DXGI_OUTPUT_DESC::Monitor -- so both sides always agree. Unset, this is the
+  * upstream sentinel exactly. */
+ HMONITOR getDefaultMonitor() {
+-#ifndef DXMT_MADEIRA
+-  /* The native frontend (DXMT_MADEIRA) has no user32 boundary and always
+-   * uses the internal singleton. */
++#if !defined(DXMT_MADEIRA) && !defined(DXMT_NATIVE)
++  /* The native builds (DXMT_MADEIRA is one) have no user32 boundary and
++   * always use the internal singleton. */
+   static const bool useIdentity = madeiraSwitch("DXMT_WSI_MONITOR_IDENTITY");
+   if (useIdentity) {
+     HMONITOR monitor = ::MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+@@ -154,6 +154,7 @@ static bool getSyntheticDisplayMode(uint32_t modeNumber, WsiMode *pMode) {
+   return true;
+ }
+ 
++#ifndef DXMT_NATIVE
+ /* MADEIRA (2026-09-16): DXMT_WSI_MODE_TABLE, opt-in. The list above is
+  * "640x480, 800x600 and whatever you are already running" -- three entries
+  * at most -- while the iOS win32u virtual monitor offers a full mode table
+@@ -183,12 +184,17 @@ static bool getUser32DisplayMode(uint32_t modeNumber, WsiMode *pMode) {
+   pMode->interlaced = (dm.dmDisplayFlags & DM_INTERLACED) != 0;
+   return true;
+ }
++#endif
+ 
+ bool getDisplayMode(HMONITOR hMonitor, uint32_t modeNumber, WsiMode *pMode) {
+   if (hMonitor != getDefaultMonitor() || !pMode)
+     return false;
++#ifndef DXMT_NATIVE
+   static const bool useUser32Modes = madeiraSwitch("DXMT_WSI_MODE_TABLE");
+-  return useUser32Modes ? getUser32DisplayMode(modeNumber, pMode) : getSyntheticDisplayMode(modeNumber, pMode);
++  if (useUser32Modes)
++    return getUser32DisplayMode(modeNumber, pMode);
++#endif
++  return getSyntheticDisplayMode(modeNumber, pMode);
+ }
+ #else
+ /* MADEIRA (WOW64_DESIGN.md section 8.2(d)): below the Win32 boundary

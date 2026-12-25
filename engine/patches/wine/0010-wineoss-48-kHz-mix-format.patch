@@ -1,0 +1,22 @@
+wineoss: 48 kHz mix format
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/dlls/wineoss.drv/oss.c b/dlls/wineoss.drv/oss.c
+index f9490f2bc5bf8edb34c26c759770d197405c92cd..816e9828ccd9a4666529c76cfe86c0cad03563bb 100644
+--- a/dlls/wineoss.drv/oss.c
++++ b/dlls/wineoss.drv/oss.c
+@@ -1221,10 +1221,11 @@ static NTSTATUS oss_get_mix_format(void *args)
+             WARN("Some Windows applications behave badly with an odd number of channels (%u)!\n", fmt->Format.nChannels);
+     }
+ 
++    /* (48 kHz: what devices play, so that it's not converted once more) */
+     if(ai.max_rate == 0)
+-        fmt->Format.nSamplesPerSec = 44100;
++        fmt->Format.nSamplesPerSec = 48000;
+     else
+-        fmt->Format.nSamplesPerSec = min(ai.max_rate, 44100);
++        fmt->Format.nSamplesPerSec = min(ai.max_rate, 48000);
+     if(fmt->Format.nSamplesPerSec < ai.min_rate)
+         fmt->Format.nSamplesPerSec = ai.min_rate;
+ 

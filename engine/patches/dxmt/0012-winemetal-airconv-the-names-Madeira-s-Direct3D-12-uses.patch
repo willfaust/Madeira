@@ -1,0 +1,41 @@
+winemetal, airconv: the names Madeira's Direct3D 12 uses
+---
+diff --git a/src/airconv/airconv_public.h b/src/airconv/airconv_public.h
+index c6f0bb8c5195e8fc4b84b82e97400f74e1e8f1ce..1083c80da275dccc691ccf70a1d6809a81ea8a06 100644
+--- a/src/airconv/airconv_public.h
++++ b/src/airconv/airconv_public.h
+@@ -55,6 +55,19 @@ struct MTL_SM50_RANGE_INFO {
+   uint32_t IsConstantBufferTable; /* 1 = belongs to the table at ConstanttBufferTableBindIndex */
+ };
+ 
++/* What later versions of DXMT number a converted shader's tables with. This one still has 16, 20, 21
++ * and 27 to 30, which is what Madeira's Direct3D 12 binds unless env.MADEIRA_D3D12_DXBC_SLOTS = 1;
++ * its sources need the names for the other case. */
++enum SM50_BINDING_INDEX : uint32_t {
++  SM50_BINDING_INDEX_CONSTANT_BUFFER = 0,
++  SM50_BINDING_INDEX_ARGUMENT_TABLE = 1,
++  SM50_BINDING_INDEX_VERTEX_BUFFER = 2,
++  SM50_BINDING_INDEX_INDEX_BUFFER = 3,
++  SM50_BINDING_INDEX_DRAW_ARGUMENTS = 4,
++  SM50_BINDING_INDEX_CONSTANT_BUFFER2 = 6,
++  SM50_BINDING_INDEX_ARGUMENT_TABLE2 = 7,
++};
++
+ enum MTL_SM50_SHADER_ARGUMENT_FLAG : uint32_t {
+   MTL_SM50_SHADER_ARGUMENT_BUFFER = 1 << 0,
+   MTL_SM50_SHADER_ARGUMENT_TEXTURE = 1 << 1,
+diff --git a/src/winemetal/winemetal.h b/src/winemetal/winemetal.h
+index aad997fd2a7ab37537b5d9e282b1313187f766d6..d615cf87112cf4c00198af7f751f3b8e4b16d938 100644
+--- a/src/winemetal/winemetal.h
++++ b/src/winemetal/winemetal.h
+@@ -1964,6 +1964,10 @@ MTLDevice_newRenderPipelineStateVD(obj_handle_t device, const struct WMTRenderPi
+ 
+ /* ml880: residency sets (slots 129-132). */
+ WINEMETAL_API obj_handle_t MTLDevice_newResidencySet(obj_handle_t device, uint64_t initial_capacity);
++/* Madeira's Direct3D 12 calls these by the names they have in the DXMT of Madeira's other engine. */
++#define MadeiraMTLDevice_newResidencySet MTLDevice_newResidencySet
++#define MadeiraMTLDevice_heapTextureSizeAndAlign MTLDevice_heapTextureSizeAndAlign
++#define MadeiraMTLDevice_heapBufferSizeAndAlign MTLDevice_heapBufferSizeAndAlign
+ WINEMETAL_API void MTLResidencySet_addAllocation(obj_handle_t set, obj_handle_t allocation);
+ WINEMETAL_API void MTLResidencySet_commit(obj_handle_t set);
+ /* ml1050: staged like addAllocation; takes effect at the next commit. */

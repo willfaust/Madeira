@@ -1,0 +1,243 @@
+xinput: controllers of the host
+
+Under a guest kernel that has the host's controllers, XInput reads and
+rumbles them through NtQuerySystemInformation, for 32-bit programs too,
+without a HID device or the services one needs.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+index 22f8b49622097907d5a11396541c9aba22f753f8..d906c74169f75e123cb28922c2192dded36c55cb 100644
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -3988,6 +3988,24 @@ NTSTATUS WINAPI NtQuerySystemInformation( SYSTEM_INFORMATION_CLASS class,
+         break;
+     }
+ 
++    case SystemWineHostGamepadInformation:  /* 1001 */
++    {
++#if defined(__linux__) && defined(__x86_64__)
++        struct wine_host_gamepad *pad = info;
++        static int host = -1; /* (a guest kernel, fexwasm, has the controllers) */
++
++        len = sizeof(*pad);
++        if (host == -1) host = getenv( "WINE_SHARED_ADDRESS_SPACE" ) != NULL;
++        if (!host) ret = STATUS_INVALID_INFO_CLASS;
++        else if (size < len) ret = STATUS_INFO_LENGTH_MISMATCH;
++        else if (pad->set_motors) syscall( 0x4657441c, pad->index, pad->left_motor | pad->right_motor << 16 );
++        else if (syscall( 0x4657441b, pad->index, &pad->packet )) pad->connected = 0;
++#else
++        ret = STATUS_INVALID_INFO_CLASS;
++#endif
++        break;
++    }
++
+     default:
+ 	FIXME( "(0x%08x,%p,0x%08x,%p) stub\n", class, info, size, ret_size );
+ 
+diff --git a/dlls/wow64/system.c b/dlls/wow64/system.c
+index 335fed158c596b73ed37d9b580b96fb0982622c0..915f3be5c498f05bc0871fdd057f1d4bb97d1560 100644
+--- a/dlls/wow64/system.c
++++ b/dlls/wow64/system.c
+@@ -335,6 +335,7 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
+     case SystemProcessorBrandString:  /* char[] */
+     case SystemProcessorFeaturesInformation:  /* SYSTEM_PROCESSOR_FEATURES_INFORMATION */
+     case SystemWineVersionInformation:  /* char[] */
++    case SystemWineHostGamepadInformation:  /* struct wine_host_gamepad */
+         return NtQuerySystemInformation( class, ptr, len, retlen );
+ 
+     case SystemCpuInformation:  /* SYSTEM_CPU_INFORMATION */
+diff --git a/dlls/xinput1_3/main.c b/dlls/xinput1_3/main.c
+index c1ad48e3fc465610946c102e3257f767ca238108..8ae6984d1f84b49e8780ad409a06ab25e71c4acc 100644
+--- a/dlls/xinput1_3/main.c
++++ b/dlls/xinput1_3/main.c
+@@ -296,6 +296,57 @@ static BOOL controller_check_caps(struct xinput_controller *controller, HANDLE d
+     return TRUE;
+ }
+ 
++/* Controllers of a host that aren't HID devices here (SystemWineHostGamepadInformation):
++ * read when they're asked for, no thread. */
++static BOOL host_gamepads(void)
++{
++    static int host = -1;
++    struct wine_host_gamepad pad = {0};
++
++    if (host == -1) host = !NtQuerySystemInformation(SystemWineHostGamepadInformation, &pad, sizeof(pad), NULL);
++    return host;
++}
++
++static BOOL host_read(struct xinput_controller *controller, struct wine_host_gamepad *pad)
++{
++    memset(pad, 0, sizeof(*pad));
++    pad->index = controller - controllers;
++    if (NtQuerySystemInformation(SystemWineHostGamepadInformation, pad, sizeof(*pad), NULL) || !pad->connected) return FALSE;
++
++    controller->state.dwPacketNumber = pad->packet;
++    controller->state.Gamepad.wButtons = pad->buttons;
++    controller->state.Gamepad.bLeftTrigger = pad->left_trigger;
++    controller->state.Gamepad.bRightTrigger = pad->right_trigger;
++    controller->state.Gamepad.sThumbLX = pad->lx;
++    controller->state.Gamepad.sThumbLY = pad->ly;
++    controller->state.Gamepad.sThumbRX = pad->rx;
++    controller->state.Gamepad.sThumbRY = pad->ry;
++
++    /* (an Xbox 360 controller's) */
++    controller->caps.Type = XINPUT_DEVTYPE_GAMEPAD;
++    controller->caps.SubType = XINPUT_DEVSUBTYPE_GAMEPAD;
++    controller->caps.Flags = pad->rumble ? XINPUT_CAPS_FFB_SUPPORTED : 0;
++    controller->caps.Gamepad.wButtons = 0xf3ff;
++    controller->caps.Gamepad.bLeftTrigger = controller->caps.Gamepad.bRightTrigger = 0xff;
++    controller->caps.Gamepad.sThumbLX = controller->caps.Gamepad.sThumbLY = 0xffc0;
++    controller->caps.Gamepad.sThumbRX = controller->caps.Gamepad.sThumbRY = 0xffc0;
++    controller->caps.Vibration.wLeftMotorSpeed = controller->caps.Vibration.wRightMotorSpeed = pad->rumble ? 0xff : 0;
++    return TRUE;
++}
++
++static BOOL host_disabled; /* (XInputEnable) */
++
++static void host_set_motors(struct xinput_controller *controller, const XINPUT_VIBRATION *state)
++{
++    struct wine_host_gamepad pad = {0};
++
++    pad.index = controller - controllers;
++    pad.set_motors = 1;
++    pad.left_motor = state->wLeftMotorSpeed;
++    pad.right_motor = state->wRightMotorSpeed;
++    NtQuerySystemInformation(SystemWineHostGamepadInformation, &pad, sizeof(pad), NULL);
++}
++
+ static DWORD HID_set_state(struct xinput_controller *controller, XINPUT_VIBRATION *state)
+ {
+     ULONG report_len = controller->hid.caps.OutputReportByteLength;
+@@ -313,6 +364,12 @@ static DWORD HID_set_state(struct xinput_controller *controller, XINPUT_VIBRATIO
+     update_buzz = (controller->vibration.wRightMotorSpeed != state->wRightMotorSpeed);
+     controller->vibration.wRightMotorSpeed = state->wRightMotorSpeed;
+ 
++    if (host_gamepads())
++    {
++        if (!host_disabled && (update_rumble || update_buzz)) host_set_motors(controller, state);
++        return ERROR_SUCCESS;
++    }
++
+     if (!controller->enabled) return ERROR_SUCCESS;
+     if (!update_rumble && !update_buzz) return ERROR_SUCCESS;
+ 
+@@ -346,6 +403,11 @@ static void controller_enable(struct xinput_controller *controller)
+     XINPUT_VIBRATION state = controller->vibration;
+     BOOL ret;
+ 
++    if (host_gamepads())
++    {
++        host_set_motors(controller, &state);
++        return;
++    }
+     if (controller->enabled) return;
+     if (controller->caps.Flags & XINPUT_CAPS_FFB_SUPPORTED) HID_set_state(controller, &state);
+     controller->enabled = TRUE;
+@@ -361,6 +423,11 @@ static void controller_disable(struct xinput_controller *controller)
+ {
+     XINPUT_VIBRATION state = {0};
+ 
++    if (host_gamepads())
++    {
++        host_set_motors(controller, &state);
++        return;
++    }
+     if (!controller->enabled) return;
+     if (controller->caps.Flags & XINPUT_CAPS_FFB_SUPPORTED) HID_set_state(controller, &state);
+     controller->enabled = FALSE;
+@@ -766,11 +833,21 @@ static BOOL WINAPI start_update_thread_once( INIT_ONCE *once, void *param, void
+ static void start_update_thread(void)
+ {
+     static INIT_ONCE init_once = INIT_ONCE_STATIC_INIT;
+-    InitOnceExecuteOnce(&init_once, start_update_thread_once, NULL, NULL);
++    if (!host_gamepads()) InitOnceExecuteOnce(&init_once, start_update_thread_once, NULL, NULL);
+ }
+ 
+ static BOOL controller_lock(struct xinput_controller *controller)
+ {
++    struct wine_host_gamepad pad;
++
++    if (host_gamepads())
++    {
++        EnterCriticalSection(&controller->crit);
++        if (host_read(controller, &pad)) return TRUE;
++        LeaveCriticalSection(&controller->crit);
++        return FALSE;
++    }
++
+     if (!controller->device) return FALSE;
+ 
+     EnterCriticalSection(&controller->crit);
+@@ -814,6 +891,7 @@ void WINAPI DECLSPEC_HOTPATCH XInputEnable(BOOL enable)
+     value (sent to XInputSetState) to the controller and allow messages to
+     be sent */
+     start_update_thread();
++    host_disabled = !enable;
+ 
+     for (index = 0; index < XUSER_MAX_COUNT; index++)
+     {
+@@ -1118,6 +1196,16 @@ DWORD WINAPI DECLSPEC_HOTPATCH XInputGetDSoundAudioDeviceGuids(DWORD index, GUID
+ DWORD WINAPI DECLSPEC_HOTPATCH XInputGetBatteryInformation(DWORD index, BYTE type, XINPUT_BATTERY_INFORMATION* battery)
+ {
+     static int once;
++    struct wine_host_gamepad pad;
++
++    if (host_gamepads())
++    {
++        if (index >= XUSER_MAX_COUNT || !battery) return ERROR_BAD_ARGUMENTS;
++        if (!host_read(&controllers[index], &pad)) return ERROR_DEVICE_NOT_CONNECTED;
++        battery->BatteryType = type == BATTERY_DEVTYPE_GAMEPAD ? pad.battery_type : BATTERY_TYPE_DISCONNECTED;
++        battery->BatteryLevel = type == BATTERY_DEVTYPE_GAMEPAD ? pad.battery_level : 0;
++        return ERROR_SUCCESS;
++    }
+ 
+     if (!once++) FIXME("index %lu, type %u, battery %p.\n", index, type, battery);
+ 
+@@ -1142,6 +1230,13 @@ DWORD WINAPI DECLSPEC_HOTPATCH XInputGetCapabilitiesEx(DWORD unk, DWORD index, D
+ 
+     if (flags & XINPUT_FLAG_GAMEPAD && controllers[index].caps.SubType != XINPUT_DEVSUBTYPE_GAMEPAD)
+         ret = ERROR_DEVICE_NOT_CONNECTED;
++    else if (host_gamepads())
++    {
++        caps->Capabilities = controllers[index].caps;
++        caps->VendorId = 0x045e;
++        caps->ProductId = 0x028e;
++        caps->VersionNumber = 0x0114;
++    }
+     else if (!HidD_GetAttributes(controllers[index].device, &attr))
+         ret = ERROR_DEVICE_NOT_CONNECTED;
+     else
+diff --git a/include/winternl.h b/include/winternl.h
+index a3b6781c63dbe4b01c47ed42d877535fa2c2e639..b8b5e700362aed7fcd91ff1138dadca07d2d8594 100644
+--- a/include/winternl.h
++++ b/include/winternl.h
+@@ -2305,9 +2305,28 @@ typedef enum _SYSTEM_INFORMATION_CLASS {
+     SystemHandleCountInformation = 253,
+ #ifdef __WINESRC__
+     SystemWineVersionInformation = 1000,
++    SystemWineHostGamepadInformation = 1001,
+ #endif
+ } SYSTEM_INFORMATION_CLASS, *PSYSTEM_INFORMATION_CLASS;
+ 
++#ifdef __WINESRC__
++/* SystemWineHostGamepadInformation: a controller of a host that isn't a HID
++ * device here (a guest kernel's), as XInput has it. In: index, and with
++ * set_motors the motors; out: the rest. The same for 32-bit callers. */
++struct wine_host_gamepad
++{
++    ULONG  index;
++    ULONG  set_motors;
++    USHORT left_motor, right_motor;
++    ULONG  packet, connected;
++    USHORT buttons;
++    BYTE   left_trigger, right_trigger;
++    SHORT  lx, ly, rx, ry;
++    BYTE   battery_type, battery_level;
++    USHORT rumble; /* it has motors */
++};
++#endif
++
+ typedef struct _SYSTEM_CODEINTEGRITY_INFORMATION
+ {
+     ULONG Length;

@@ -1,0 +1,53 @@
+ntdll: views of a section in one place, with one address space for all
+
+The guest kernel says where a section already is, or puts it somewhere; each
+process's view is that memory, not a copy of its own.
+---
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index b54ebc712cef29c61a0701d4275b015a6160ec90..b7839d784f0c34919baaba27496662debc807961 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -213,6 +213,9 @@ static BOOL shared_address_space;
+ #define FEXWASM_SYSCALL_PAGED 0x46574403
+ /* (address, size): code there changed. x86 needs no call for it, but what translates it does. */
+ #define FEXWASM_SYSCALL_CODE_CHANGED 0x46574404
++/* (fd, offset, size, highest address or 0, write) -> where the view goes, or 0: memory that
++ * processes share is in one place for all of them, not a copy for each */
++#define FEXWASM_SYSCALL_SHARE_VIEW 0x46574405
+ static void *paged_space_start, *paged_space_end;
+ #endif
+ 
+@@ -3642,6 +3645,23 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
+ 
+     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+ 
++#if defined(__linux__) && !defined(__i386__)
++    if (shared_address_space && !base && !limit_low && !(alloc_type & (MEM_TOP_DOWN | MEM_REPLACE_PLACEHOLDER)) &&
++        !(sec_flags & (SEC_RESERVE | SEC_LARGE_PAGES)) && (protect == PAGE_READWRITE || protect == PAGE_READONLY))
++    {
++        long ptr = syscall( FEXWASM_SYSCALL_SHARE_VIEW, unix_handle, (long)offset.QuadPart, size,
++                            limit_high, protect == PAGE_READWRITE );
++        if (ptr > 0)
++        {
++            if ((res = create_view( &view, (void *)ptr, size, vprot )))
++            {
++                munmap( (void *)ptr, size );
++                goto done;
++            }
++            goto mapped;
++        }
++    }
++#endif
+     res = map_view( &view, base, size, alloc_type, vprot, limit_low, limit_high, 0 );
+     if (res) goto done;
+ #if defined(__linux__) && defined(__x86_64__)
+@@ -3659,6 +3679,9 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
+ 
+     TRACE( "handle=%p size=%lx offset=%s\n", handle, size, wine_dbgstr_longlong(offset.QuadPart) );
+     res = map_file_into_view( view, unix_handle, 0, size, offset.QuadPart, vprot, needs_close );
++#if defined(__linux__) && !defined(__i386__)
++mapped:
++#endif
+     if (res == STATUS_SUCCESS)
+     {
+         /* file mappings must always be accessible */

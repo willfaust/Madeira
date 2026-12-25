@@ -1,0 +1,60 @@
+Hooks for the wasm backend: what paged memory needs
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 25fdd08624b26b5538dcac4225048a9bd8341a91..8b09a0f28d396386b08194f825069991e1ce25e9 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -128,6 +128,11 @@ static volatile uint64_t g_cb_real_compiles = 0;
+ extern "C" void IosMaybeSweepCodeBuffers(FEXCore::Core::InternalThreadState* CallerThread);
+ #endif
+ 
++namespace FEXCore::IR {
++// fexwasm's paged memory: guest state complete at every instruction (see GenerateIR)
++bool PreciseState = false;
++} // namespace FEXCore::IR
++
+ namespace FEXCore::Context {
+ ContextImpl::ContextImpl(const FEXCore::HostFeatures& Features)
+   : HostFeatures {Features}
+@@ -999,9 +1004,12 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+         // It is potentially correctness bearing in that sense, but that is a
+         // side effect here and (if that behaviour is required) we should handle
+         // that more explicitly later.
+-        Thread->OpDispatcher->FlushRegisterCache(true);
++        // (fexwasm's paged memory, IR::PreciseState: a full flush, so at the
++        // start of every instruction the guest state is all in its places,
++        // and every instruction marked: its code may leave there and restart)
++        Thread->OpDispatcher->FlushRegisterCache(!FEXCore::IR::PreciseState);
+ 
+-        if (ExtendedDebugInfo || Thread->OpDispatcher->CanHaveSideEffects(TableInfo, DecodedInfo)) {
++        if (ExtendedDebugInfo || FEXCore::IR::PreciseState || Thread->OpDispatcher->CanHaveSideEffects(TableInfo, DecodedInfo)) {
+           Thread->OpDispatcher->_GuestOpcode(InstAddress - GuestRIP);
+         }
+ 
+diff --git a/FEXCore/Source/Interface/IR/Passes/x87StackOptimizationPass.cpp b/FEXCore/Source/Interface/IR/Passes/x87StackOptimizationPass.cpp
+index 24e49a0aa7b17fe267a65575e41bbc5efd10418e..5dd6259d5e7648a3a4688f4dcf90406b6009ffe9 100644
+--- a/FEXCore/Source/Interface/IR/Passes/x87StackOptimizationPass.cpp
++++ b/FEXCore/Source/Interface/IR/Passes/x87StackOptimizationPass.cpp
+@@ -29,6 +29,9 @@
+ // registers.
+ // Once in a slow path, we won't return to the fast pass until the beginning of the following block.
+ 
++namespace FEXCore::IR {
++extern bool PreciseState; // (Core.cpp)
++}
+ namespace FEXCore::IR {
+ 
+ // FIXME(pmatos): copy from OpcodeDispatcher.h
+@@ -379,7 +382,9 @@ inline void X87StackOptimization::InvalidateCachedRegs() {
+ }
+ 
+ inline void X87StackOptimization::Reset() {
+-  SlowPath = false;
++  // (fexwasm's paged memory, IR::PreciseState: an exit can come between any two
++  // instructions, so the stack lives in the context at each: the slow path)
++  SlowPath = FEXCore::IR::PreciseState;
+   StackData.clear();
+   InvalidateCaches();
+ }

@@ -1,0 +1,51 @@
+WasmLocal: 32-byte accesses at a negative displacement
+
+Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
+---
+diff --git a/unittests/ASM/WasmLocal/avx_negoffset.asm b/unittests/ASM/WasmLocal/avx_negoffset.asm
+new file mode 100644
+index 0000000000000000000000000000000000000000..4880f999c690195c283930eecb3637137c75278a
+--- /dev/null
++++ b/unittests/ASM/WasmLocal/avx_negoffset.asm
+@@ -0,0 +1,41 @@
++%ifdef CONFIG
++{
++  "HostFeatures": ["AVX"],
++  "RegData": {
++    "RAX": "0x4080000040000000",
++    "RBX": "0x4180000041600000",
++    "RCX": "0x4140000041200000",
++    "XMM0": ["0x400000003f800000", "0x4080000040400000", "0x40c0000040a00000", "0x4100000040e00000"],
++    "XMM1": ["0x4080000040000000", "0x4100000040c00000", "0x4140000041200000", "0x4180000041600000"],
++    "XMM2": ["0x4000000040000000", "0x4000000040000000", "0x4000000040000000", "0x4000000040000000"],
++    "XMM3": ["0x4080000040000000", "0x4100000040c00000", "0x4140000041200000", "0x4180000041600000"]
++  }
++}
++%endif
++; 32-byte accesses at a negative displacement (FEX's AVX128 splits them into
++; LoadMemPair/StoreMemPair with a signed offset), as FMOD's AVX mixer does
++; them: vaddps ymm, ymm, [rdx - 0x20]; vmovups [rdx - 0x20], ymm
++
++mov rdx, 0xe0000040
++
++; 1.0 .. 8.0 at rdx - 0x20
++mov rax, 0x400000003f800000
++mov [rdx - 0x20], rax
++mov rax, 0x4080000040400000
++mov [rdx - 0x18], rax
++mov rax, 0x40c0000040a00000
++mov [rdx - 0x10], rax
++mov rax, 0x4100000040e00000
++mov [rdx - 0x8], rax
++
++vmovups ymm0, [rdx - 0x20]
++vaddps ymm1, ymm0, [rdx - 0x20]
++vbroadcastss ymm2, [rdx - 0x1c]
++vmovups [rdx - 0x20], ymm1
++vmovups ymm3, [rdx - 0x20]
++
++mov rax, [rdx - 0x20]
++mov rbx, [rdx - 0x8]
++mov rcx, [rdx - 0x10]
++
++hlt

@@ -1,0 +1,195 @@
+ASM tests: UPX decompressor idioms (flags across returns, CF tricks)
+
+Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
+---
+diff --git a/unittests/ASM/WasmLocal/upx_flags.asm b/unittests/ASM/WasmLocal/upx_flags.asm
+new file mode 100644
+index 0000000000000000000000000000000000000000..5bf5bc1a99c94abb11b5985ba8dea0ce4437d0d7
+--- /dev/null
++++ b/unittests/ASM/WasmLocal/upx_flags.asm
+@@ -0,0 +1,43 @@
++%ifdef CONFIG
++{
++  "RegData": {
++    "RAX": "0x1",
++    "RBX": "0x2",
++    "RCX": "0x80000000",
++    "RDX": "0x0",
++    "RSI": "0x1004",
++    "RDI": "0x1003",
++    "RBP": "0xffffffffffffffff",
++    "R8":  "0x1",
++    "R9":  "0x1",
++    "R10": "0x3"
++  }
++}
++%endif
++; the flag idioms of UPX's NRV decompressor (packed DLLs, e.g. CODEX64):
++; sub rsi, -4 adds 4 and sets CF (a borrow); adc ebx, ebx shifts it in
++mov rsi, 0x1000
++mov ebx, 0x80000000
++sub rsi, -4
++adc ebx, ebx
++mov eax, 0
++adc eax, 0
++; add ecx, ecx: CF from bit 31
++mov ecx, 0x40000000
++add ecx, ecx
++mov edx, 0
++adc edx, 0
++; cmp rbp, -4 / ja: -1 is above -4
++mov rbp, -1
++mov r8d, 0
++cmp rbp, -4
++seta r8b
++lea rdi, [rsi+rbp]
++; add ebx, ebx with ebx = 0x80000001: CF=1 and result 2, then adc
++mov ebx, 0x80000001
++add ebx, ebx
++mov r9d, 0
++adc r9d, 0
++; jb after add with carry (loop of the decoder)
++mov r10d, 3
++hlt
+diff --git a/unittests/ASM/WasmLocal/upx_getbit.asm b/unittests/ASM/WasmLocal/upx_getbit.asm
+new file mode 100644
+index 0000000000000000000000000000000000000000..3b437da2704c4122d7acb92d781e619335061a43
+--- /dev/null
++++ b/unittests/ASM/WasmLocal/upx_getbit.asm
+@@ -0,0 +1,35 @@
++%ifdef CONFIG
++{
++  "RegData": {
++    "R8":  "0xa5a5a53c",
++    "RBX": "0x3c3c3c80",
++    "RCX": "0x0"
++  }
++}
++%endif
++; UPX's NRV decompressor: getbit returns its bit in CF (through rep ret),
++; which the caller shifts in with adc (flags live across a return)
++lea rsi, [rel data]
++xor ebx, ebx
++xor r8d, r8d
++mov ecx, 40
++again:
++call getbit
++adc r8d, r8d
++dec ecx
++jnz again
++hlt
++
++getbit:
++add ebx, ebx
++jnz .done
++mov ebx, [rsi]
++sub rsi, -4
++adc ebx, ebx
++.done:
++rep ret
++
++align 8
++data:
++dd 0xA5A5A5A5
++dd 0x3C3C3C3C
+diff --git a/unittests/ASM/WasmLocal/upx_ops.asm b/unittests/ASM/WasmLocal/upx_ops.asm
+new file mode 100644
+index 0000000000000000000000000000000000000000..dec0b887a0d3ab080d84daee219f7da6eaa33dfe
+--- /dev/null
++++ b/unittests/ASM/WasmLocal/upx_ops.asm
+@@ -0,0 +1,95 @@
++%ifdef CONFIG
++{
++  "RegData": {
++    "RAX": "0x1",
++    "RBX": "0x2",
++    "RCX": "0x3",
++    "RDX": "0x4",
++    "RBP": "0xffffffffffffffff",
++    "RSI": "0x5",
++    "RDI": "0x6",
++    "R8":  "0x1",
++    "R9":  "0x0",
++    "R10": "0x1",
++    "R11": "0x1",
++    "R12": "0x1",
++    "R13": "0x0"
++  }
++}
++%endif
++; more of UPX's NRV decompressor: CF from sar through movsxd; adc after cmp
++; with a sign-extended immediate; ZF from xor -1; CF from sub; and getbit
++; reached by popping a call's return address and calling it through r11
++
++; sar eax, 1 -> CF = the bit shifted out; movsxd keeps flags
++mov eax, 3
++sar eax, 1
++movsxd rbp, eax
++mov r8d, 0
++adc r8d, 0            ; 1
++; cmp rbp, -0x500 with rbp = -1: not below -> CF = 0; adc ecx, 2 -> 2
++mov rbp, -1
++mov ecx, 0
++cmp rbp, -0x500
++adc ecx, 2
++mov r13d, ecx
++sub r13d, 2           ; 0
++; with rbp = -0x600: below -> CF = 1 -> 3
++mov rbp, -0x600
++mov ecx, 0
++cmp rbp, -0x500
++adc ecx, 2            ; 3
++mov rbp, -1
++; xor eax, -1 with eax = -1 -> 0, ZF
++mov eax, -1
++xor eax, -1
++mov r9d, 7
++jne .skip1
++mov r9d, 0
++.skip1:
++; sub eax, 3 with eax = 2 -> borrow
++mov eax, 2
++mov r10d, 0
++sub eax, 3
++jae .skip2
++mov r10d, 1
++.skip2:
++; the stub's trick: call pushes getbit's address, the callee pops it into r11
++xor ebx, ebx
++lea rsi, [rel bitdata]
++call grab
++; getbit: bits from [rsi] one at a time, in CF
++getbit:
++add ebx, ebx
++jz .refill
++rep ret
++.refill:
++mov ebx, [rsi]
++sub rsi, -4
++adc ebx, ebx
++rep ret
++grab:
++cld
++pop r11
++; two bits through r11: the first word's top bits are 1, 0
++xor eax, eax
++call r11
++adc eax, eax
++call r11
++adc eax, eax          ; 0b10 = 2
++mov r12d, 0
++cmp eax, 2
++jne .bad
++mov r12d, 1
++.bad:
++mov r11d, 1
++mov eax, 1
++mov ebx, 2
++mov edx, 4
++mov esi, 5
++mov edi, 6
++hlt
++
++align 4
++bitdata:
++dd 0x80000000

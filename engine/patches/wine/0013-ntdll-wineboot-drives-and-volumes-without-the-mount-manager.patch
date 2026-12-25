@@ -1,0 +1,88 @@
+ntdll, wineboot: drives and volumes without the mount manager
+
+Without its services a session had no drive letters (GetLogicalDrives) and
+no volume information. wineboot makes the links and ntdll answers for a
+disk as the mount manager would. A file's creation time is its change time
+where that's earlier, as fexwasm's kernel gives it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index d413bbbc0ab2cc4e13807c22da6f5268757c4127..a354654bf179273565be7029951736bd5613dc55 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -1974,7 +1974,10 @@ static inline void get_file_times( const struct stat *st, LARGE_INTEGER *mtime,
+     creation->QuadPart += st->__st_birthtim.tv_nsec / 100;
+ #endif
+ #else
+-    *creation = *mtime;
++    /* a file changed or made since it was last written: Linux's stat has no
++     * creation time, and fexwasm's kernel gives it as the change time */
++    *creation = mtime->QuadPart < ctime->QuadPart ? *mtime : *ctime;
++    if (ctime->QuadPart < mtime->QuadPart) *ctime = *mtime;
+ #endif
+ }
+ 
+@@ -2438,7 +2441,17 @@ static NTSTATUS get_mountmgr_fs_info( HANDLE handle, int fd, struct mountmgr_uni
+     InitializeObjectAttributes( &attr, &string, 0, NULL, NULL );
+     status = server_open_file_object( &mountmgr, GENERIC_READ | SYNCHRONIZE, &attr,
+                                       FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT );
+-    if (status) return status;
++    if (status)
++    {
++        /* a session without the driver (WINEFEXWASM_NOSERVICES): what it says of a disk without a serial number file */
++        if (letter == -1 || size < sizeof(*drive) + sizeof(WCHAR) || !getenv( "WINEFEXWASM_NOSERVICES" )) return status;
++        drive->type = letter < 2 ? DRIVE_REMOVABLE : DRIVE_FIXED;
++        drive->fs_type = MOUNTMGR_FS_TYPE_NTFS;
++        drive->serial = (DWORD)('A' + letter) << 24;
++        drive->label_offset = sizeof(*drive);
++        *(WCHAR *)(drive + 1) = 0;
++        return STATUS_SUCCESS;
++    }
+ 
+     status = sync_ioctl( mountmgr, IOCTL_MOUNTMGR_QUERY_UNIX_DRIVE, drive, sizeof(*drive), drive, size );
+     NtClose( mountmgr );
+diff --git a/programs/wineboot/wineboot.c b/programs/wineboot/wineboot.c
+index 3944706dba1be090d9948569646c8dee490852b2..2c8ea1780327bce39ef9b10aa95621d5cc2f41c4 100644
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -1633,6 +1633,30 @@ static void update_user_profile(void)
+     LocalFree(sid);
+ }
+ 
++/* The drives' names (QueryDosDevice, GetLogicalDrives), which the mount manager
++ * makes when it runs: as it numbers them, so that they stay when it's started
++ * later on. */
++static void create_drive_links(void)
++{
++    WCHAR root[] = L"A:\\", link[] = L"\\DosDevices\\A:", device[32];
++    unsigned int volume = 1, floppy = 0;
++    UNICODE_STRING name, target;
++    OBJECT_ATTRIBUTES attr;
++    HANDLE handle;
++
++    for (WCHAR letter = 'A'; letter <= 'Z'; letter++)
++    {
++        root[0] = link[ARRAY_SIZE(link) - 3] = letter;
++        if (GetDriveTypeW( root ) <= DRIVE_NO_ROOT_DIR) continue;
++        if (letter < 'C') swprintf( device, ARRAY_SIZE(device), L"\\Device\\Floppy%u", floppy++ );
++        else swprintf( device, ARRAY_SIZE(device), L"\\Device\\HarddiskVolume%u", volume++ );
++        RtlInitUnicodeString( &name, link );
++        RtlInitUnicodeString( &target, device );
++        InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE | OBJ_OPENIF | OBJ_PERMANENT, 0, NULL );
++        if (!NtCreateSymbolicLinkObject( &handle, SYMBOLIC_LINK_ALL_ACCESS, &attr, &target )) NtClose( handle );
++    }
++}
++
+ /* execute rundll32 on the wine.inf file if necessary */
+ static void update_wineprefix( BOOL force )
+ {
+@@ -1904,7 +1928,7 @@ int __cdecl main( int argc, char *argv[] )
+          * driver hosts it starts, out: each Wine process costs 100-300 MB of
+          * the one WebContent process a game shares with them) */
+         if (!GetEnvironmentVariableW( L"WINEFEXWASM_NOSERVICES", NULL, 0 )) start_services_process();
+-        else WINE_ERR( "services.exe not started (WINEFEXWASM_NOSERVICES)\n" );
++        else create_drive_links();
+     }
+     if (init || update) update_wineprefix( update );
+ 

@@ -1,0 +1,77 @@
+msvcrt: remember what __RTDynamicCast found
+
+Each dynamic_cast walked the class hierarchy comparing mangled names.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/dlls/msvcrt/cpp.c b/dlls/msvcrt/cpp.c
+index c8537bda8f48dcd887e81b2b39aa25b0ce8b2f2f..aafb1f8cd64e1666d0d30a422956330b45335fdc 100644
+--- a/dlls/msvcrt/cpp.c
++++ b/dlls/msvcrt/cpp.c
+@@ -793,6 +793,32 @@ const type_info* CDECL __RTtypeid(void *cppobj)
+  *  This function is usually called by compiler generated code as a result
+  *  of using one of the C++ dynamic cast statements.
+  */
++/* fexwasm: dynamic_cast is hot in some games (~8% of its main
++ * thread, translated), and each one walks the object's class hierarchy
++ * comparing mangled names, under a __TRY. What a cast found, (the object's
++ * locator, the destination type) -> the matching base (or none), is kept;
++ * an entry carries a check of all three, so a thread that reads one while
++ * another writes it can only miss. */
++struct dyncast_entry
++{
++    const rtti_object_locator  *locator;
++    const type_info            *dst;
++    const rtti_base_descriptor *desc;
++    UINT_PTR                    check;
++};
++static struct dyncast_entry dyncast_cache[1024];
++
++static inline UINT_PTR dyncast_check( const void *locator, const void *dst, const void *desc )
++{
++    return ((UINT_PTR)locator * 0x9e3779b97f4a7c15ull) ^ ((UINT_PTR)dst * 31) ^ ((UINT_PTR)desc * 131) ^ 1;
++}
++
++static inline struct dyncast_entry *dyncast_slot( const void *locator, const void *dst )
++{
++    UINT_PTR h = (((UINT_PTR)locator >> 3) * 0x9e3779b97f4a7c15ull) ^ ((UINT_PTR)dst >> 3);
++    return &dyncast_cache[(h >> 20) & (ARRAY_SIZE(dyncast_cache) - 1)];
++}
++
+ void* CDECL __RTDynamicCast(void *cppobj, int unknown,
+                                    type_info *src, type_info *dst,
+                                    int do_throw)
+@@ -801,6 +827,17 @@ void* CDECL __RTDynamicCast(void *cppobj, int unknown,
+ 
+     if (!cppobj) return NULL;
+ 
++    {
++        const rtti_object_locator *obj_locator = get_obj_locator( cppobj );
++        const struct dyncast_entry *e = dyncast_slot( obj_locator, dst );
++        const rtti_object_locator *l = e->locator;
++        const type_info *d = e->dst;
++        const rtti_base_descriptor *desc = e->desc;
++
++        if (l == obj_locator && d == dst && e->check == dyncast_check( l, d, desc ) && (desc || !do_throw))
++            return desc ? get_this_pointer( &desc->offsets, (char *)cppobj - obj_locator->base_class_offset ) : NULL;
++    }
++
+     TRACE("obj: %p unknown: %d src: %p %s dst: %p %s do_throw: %d)\n",
+           cppobj, unknown, src, dbgstr_type_info(src), dst, dbgstr_type_info(dst), do_throw);
+ 
+@@ -836,6 +873,15 @@ void* CDECL __RTDynamicCast(void *cppobj, int unknown,
+                 break;
+             }
+         }
++        {
++            struct dyncast_entry *e = dyncast_slot( obj_locator, dst );
++            const rtti_base_descriptor *desc = i < obj_bases->array_len ? rtti_rva( base_array->bases[i], base ) : NULL;
++            e->check = 0;
++            e->locator = obj_locator;
++            e->dst = dst;
++            e->desc = desc;
++            e->check = dyncast_check( obj_locator, dst, desc );
++        }
+         /* VC++ sets do_throw to 1 when the result of a dynamic_cast is assigned
+          * to a reference, since references cannot be NULL.
+          */

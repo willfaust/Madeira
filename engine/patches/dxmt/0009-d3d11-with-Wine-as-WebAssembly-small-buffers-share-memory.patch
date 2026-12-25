@@ -1,0 +1,99 @@
+d3d11 with Wine as WebAssembly: small buffers share memory
+
+What a game writes to (Map) was a VirtualAlloc for each buffer: a 16 KB page
+of the device's for a few hundred bytes, and under 64 KB it can't be paged
+out of the web view. A big level makes 10,000 of them. Small ones come from
+16 MB blocks now: 150 MB less of the web view's 2 GB in such a level.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/src/d3d11/remote/d3d_guest.cpp b/src/d3d11/remote/d3d_guest.cpp
+index c5bb231cd1d837a8bf7a33a560598b952f6f9b58..7a7b65965bc37a58ee475affd4b1ccac1e609231 100644
+--- a/src/d3d11/remote/d3d_guest.cpp
++++ b/src/d3d11/remote/d3d_guest.cpp
+@@ -286,6 +286,57 @@ template <class I, class... More> struct Obj : public I {
+   }
+ };
+ 
++// Memory for what a game writes to (Map), zeroed, 64-byte aligned. Most
++// buffers are small and a big game has tens of thousands: a VirtualAlloc each
++// took a 16 KB page of the device's for a few hundred bytes, and one under
++// 64 KB can't be paged out of the web view (Wine's map_paged_view): some
++// 300 MB of its 2 GB. Small ones share 16 MB blocks, which always can.
++struct MapMemory {
++  static constexpr uint32_t BLOCK_BYTES = 16 << 20, SMALL = 32 << 10, CLASSES = 19;
++  struct Free { Free *next; };
++  Spin lock;
++  Free *free[CLASSES] = {};
++  uint8_t *at = nullptr, *end = nullptr;
++  // 64, 96, 128, 192, ... 32768 bytes
++  static uint32_t Class(size_t n) {
++    uint32_t c = 0;
++    while (Bytes(c) < n) c++;
++    return c;
++  }
++  static size_t Bytes(uint32_t c) { return (c & 1 ? (size_t)96 : (size_t)64) << (c / 2); }
++  uint8_t *Get(size_t n) {
++    if (n > SMALL) return static_cast<uint8_t *>(VirtualAlloc(nullptr, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
++    const uint32_t c = Class(n);
++    const size_t bytes = Bytes(c);
++    Free *f;
++    {
++      Held h(lock);
++      if ((f = free[c])) free[c] = f->next;
++      else {
++        if ((size_t)(end - at) < bytes) { // (what's left of the old block, at most 32 KB, stays unused)
++          at = static_cast<uint8_t *>(VirtualAlloc(nullptr, BLOCK_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
++          end = at ? at + BLOCK_BYTES : nullptr;
++          if (!at) return nullptr;
++        }
++        uint8_t *p = at;
++        at += bytes;
++        return p; // (never used: zero)
++      }
++    }
++    memset(f, 0, bytes);
++    return reinterpret_cast<uint8_t *>(f);
++  }
++  void Put(uint8_t *p, size_t n) {
++    if (!p) return;
++    if (n > SMALL) { VirtualFree(p, 0, MEM_RELEASE); return; }
++    const uint32_t c = Class(n);
++    Free *f = reinterpret_cast<Free *>(p);
++    Held h(lock);
++    f->next = free[c];
++    free[c] = f;
++  }
++} g_mapmem;
++
+ // Resources: what Map needs
+ struct Mapped { uint8_t *mem = nullptr, *sent = nullptr; uint32_t size = 0, row = 0, slice = 0, type = 0; };
+ struct ResInfo {
+@@ -316,15 +367,15 @@ struct ResInfo {
+       m.row = rb;
+       m.slice = rb * r;
+       m.size = m.slice * s;
+-      m.mem = static_cast<uint8_t *>(VirtualAlloc(nullptr, m.size + 64, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
++      m.mem = g_mapmem.Get((size_t)m.size + 64);
+       if (!m.mem) return nullptr;
+     }
+     return &m;
+   }
+   void Free() {
+     for (uint32_t i = 0; i < nmaps; i++) {
+-      if (maps[i].mem) VirtualFree(maps[i].mem, 0, MEM_RELEASE);
+-      if (maps[i].sent) VirtualFree(maps[i].sent, 0, MEM_RELEASE);
++      g_mapmem.Put(maps[i].mem, (size_t)maps[i].size + 64);
++      g_mapmem.Put(maps[i].sent, (size_t)maps[i].size + 64);
+     }
+     delete[] maps;
+     maps = nullptr;
+@@ -895,7 +946,7 @@ struct Ctx final : public Obj<ID3D11DeviceContext1, ID3D11DeviceContext> {
+     r.put(a, sizeof a);
+     r.put(m->mem, m->size);
+     g_st.mapbytes[type] += m->size;
+-    if ((type == D3D11_MAP_WRITE_NO_OVERWRITE || keep) && !m->sent) m->sent = static_cast<uint8_t *>(VirtualAlloc(nullptr, m->size + 64, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
++    if ((type == D3D11_MAP_WRITE_NO_OVERWRITE || keep) && !m->sent) m->sent = g_mapmem.Get((size_t)m->size + 64);
+     if (m->sent) memcpy(m->sent, m->mem, m->size); // (what the app has)
+   }
+   // WRITE_NO_OVERWRITE: the game adds to the buffer anywhere and doesn't say

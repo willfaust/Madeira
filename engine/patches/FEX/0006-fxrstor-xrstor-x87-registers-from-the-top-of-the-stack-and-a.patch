@@ -1,0 +1,46 @@
+fxrstor, xrstor: x87 registers from the top of the stack, and as doubles
+
+fxsave stores them from the top of the stack in 80 bits. The restore put
+them back by register number, and with reduced precision (doubles) without
+converting them, so only an empty stack came back right.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+index b3c70bdcfa4ce044983eaa20f5516246c03b44ce..d06d28f7c715d0cd2a52ca621fc63888d8fd9d27 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+@@ -3231,10 +3231,8 @@ void OpDispatchBuilder::RestoreX87State(Ref MemBase) {
+   auto NewFCW = _LoadMemGPR(OpSize::i16Bit, MemBase, OpSize::i16Bit);
+   _StoreContextGPR(OpSize::i16Bit, NewFCW, offsetof(FEXCore::Core::CPUState, FCW));
+ 
+-  {
+-    auto NewFSW = _LoadMemGPR(OpSize::i16Bit, MemBase, Constant(2), OpSize::i16Bit, MemOffsetType::SXTX, 1);
+-    ReconstructX87StateFromFSW_Helper(NewFSW);
+-  }
++  auto NewFSW = _LoadMemGPR(OpSize::i16Bit, MemBase, Constant(2), OpSize::i16Bit, MemOffsetType::SXTX, 1);
++  Ref Top = ReconstructX87StateFromFSW_Helper(NewFSW);
+ 
+   {
+     // Abridged FTW
+@@ -3242,10 +3240,16 @@ void OpDispatchBuilder::RestoreX87State(Ref MemBase) {
+     _StoreContextGPR(OpSize::i8Bit, NewFTW, offsetof(FEXCore::Core::CPUState, AbridgedFTW));
+   }
+ 
+-  for (uint32_t i = 0; i < Core::CPUState::NUM_MMS; i += 2) {
+-    auto MMRegs = LoadMemPairFPR(OpSize::i128Bit, MemBase, i * 16 + 32);
+-    _StoreContextFPR(OpSize::i128Bit, MMRegs.Low, MMBaseOffset() + i * 16);
+-    _StoreContextFPR(OpSize::i128Bit, MMRegs.High, MMBaseOffset() + (i + 1) * 16);
++  // As SaveX87State stores them: from the top of the stack, always 80-bit.
++  auto SevenConst = Constant(7);
++  const auto StoreSize = ReducedPrecisionMode ? OpSize::i64Bit : OpSize::i128Bit;
++  for (uint32_t i = 0; i < Core::CPUState::NUM_MMS; ++i) {
++    Ref data = _LoadMemFPR(OpSize::i128Bit, MemBase, Constant(16 * i + 32), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++    if (ReducedPrecisionMode) {
++      data = _F80CVT(OpSize::i64Bit, data);
++    }
++    _StoreContextFPRIndexed(data, Top, StoreSize, MMBaseOffset(), IR::OpSizeToSize(OpSize::i128Bit));
++    Top = _And(OpSize::i32Bit, Add(OpSize::i32Bit, Top, 1), SevenConst);
+   }
+ }
+ 

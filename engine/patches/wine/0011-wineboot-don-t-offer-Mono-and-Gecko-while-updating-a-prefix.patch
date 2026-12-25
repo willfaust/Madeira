@@ -1,0 +1,56 @@
+wineboot: don't offer Mono and Gecko while updating a prefix
+
+Registering mscoree and mshtml started the installers' windows and waited
+for them. wineboot says so in WINEBOOT_UPDATING, which its children
+inherit (WINEDLLOVERRIDES is read from the Unix environment, which a
+Windows program can't change for its children).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/dlls/mscoree/mscoree_main.c b/dlls/mscoree/mscoree_main.c
+index 2b9f78a39556db71b2b7ee92c4350e0f1dd3ed6e..fc4c0a84f931689163f2593672f198c40d82b513 100644
+--- a/dlls/mscoree/mscoree_main.c
++++ b/dlls/mscoree/mscoree_main.c
+@@ -775,6 +775,8 @@ static BOOL invoke_appwiz(void)
+     static const WCHAR argsW[] =
+         {' ','a','p','p','w','i','z','.','c','p','l',' ','i','n','s','t','a','l','l','_','m','o','n','o',0};
+ 
++    if (GetEnvironmentVariableW(L"WINEBOOT_UPDATING", NULL, 0)) return FALSE;
++
+     len = GetSystemDirectoryW(app, MAX_PATH - ARRAY_SIZE(controlW));
+     memcpy(app+len, controlW, sizeof(controlW));
+ 
+diff --git a/dlls/mshtml/nsembed.c b/dlls/mshtml/nsembed.c
+index 62e1922cf6c063ed041b101a4018ae0168b51a1a..c3e0a9cda871a8f934fd73f3604b599b2546c476 100644
+--- a/dlls/mshtml/nsembed.c
++++ b/dlls/mshtml/nsembed.c
+@@ -413,6 +413,8 @@ static BOOL install_wine_gecko(void)
+     static const WCHAR controlW[] = L"\\control.exe";
+     static const WCHAR argsW[] = L" appwiz.cpl install_gecko";
+ 
++    if (GetEnvironmentVariableW(L"WINEBOOT_UPDATING", NULL, 0)) return FALSE;
++
+     len = GetSystemDirectoryW(app, MAX_PATH-ARRAY_SIZE(controlW));
+     memcpy(app+len, controlW, sizeof(controlW));
+ 
+diff --git a/programs/wineboot/wineboot.c b/programs/wineboot/wineboot.c
+index 43e5bcffb98fca2bf4c8d944839f29f8325008c5..3944706dba1be090d9948569646c8dee490852b2 100644
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -1660,6 +1660,8 @@ static void update_wineprefix( BOOL force )
+         HANDLE process;
+         DWORD count = 0;
+ 
++        /* registering mscoree and mshtml mustn't stop at an offer to download Mono and Gecko */
++        SetEnvironmentVariableW( L"WINEBOOT_UPDATING", L"1" );
+         if ((process = start_rundll32( inf_path, L"PreInstall", IMAGE_FILE_MACHINE_TARGET_HOST )))
+         {
+             HWND hwnd = show_wait_window();
+@@ -1685,6 +1687,7 @@ static void update_wineprefix( BOOL force )
+             }
+             DestroyWindow( hwnd );
+         }
++        SetEnvironmentVariableW( L"WINEBOOT_UPDATING", NULL );
+         install_root_pnp_devices();
+         update_user_profile();
+ 

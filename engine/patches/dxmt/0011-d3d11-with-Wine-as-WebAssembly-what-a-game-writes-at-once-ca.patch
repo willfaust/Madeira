@@ -1,0 +1,203 @@
+d3d11 with Wine as WebAssembly: what a game writes at once can be longer than a block
+
+A Map of more than 32 MB went as one block, which the channel to the app doesn't
+take, and nobody was told: the app runs blocks by number and waited for that one
+for good, and the game with it. Such writes go in pieces of 8 MB now, a block that
+can't be sent is said, with an empty one in its place, and the app says what a
+question waits for after 5 s.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/src/d3d11/remote/d3d_app.cpp b/src/d3d11/remote/d3d_app.cpp
+index 14b603a4b7131331590a0d81878aa7b032e6bdc6..1f1291b4d227ccf6c6a34a04d3e62edf717ec435 100644
+--- a/src/d3d11/remote/d3d_app.cpp
++++ b/src/d3d11/remote/d3d_app.cpp
+@@ -5,6 +5,7 @@
+ #include <d3d11_4.h>
+ #include <dxgi1_6.h>
+ #include <algorithm>
++#include <atomic>
+ #include <condition_variable>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -51,6 +52,10 @@ struct Session {
+   uint32_t results = 0;
+   bool wanted = false; // (a query is being waited for: flush for it)
+ 
++  // what the thread is doing, for whoever waits long: the record's op (0: nothing), and since when
++  std::atomic<uint32_t> at_op{0};
++  std::atomic<uint64_t> at_since{0};
++
+   // (the thread's own)
+   std::vector<IUnknown *> obj;
+   std::vector<ID3D11Device1 *> dev;
+@@ -116,6 +121,8 @@ struct Session {
+       if (r->len < sizeof *r || r->len > (size_t)(end - p) || r->len % 8) { SAY("a record (op %u) of %u bytes with %zu left: the rest of its block is lost", r->op, r->len, (size_t)(end - p)); break; }
+       const bool last = p + r->len >= end;
+       recs++;
++      at_since.store(NowUs(), std::memory_order_relaxed);
++      at_op.store(r->op, std::memory_order_relaxed);
+       if (r->op < DC_SETCB) Device(r, reinterpret_cast<const uint32_t *>(r + 1), last ? a : nullptr);
+       else if (ID3D11DeviceContext1 *c = r->ctx < ctx.size() ? ctx[r->ctx] : nullptr) Context(c, r, reinterpret_cast<const uint32_t *>(r + 1), last ? a : nullptr);
+       else if (bad++ < 60) SAY("op %u on context %u: there's none", r->op, r->ctx);
+@@ -471,9 +478,9 @@ struct Session {
+       D3D11_MAPPED_SUBRESOURCE m1 = {};
+       const HRESULT hr = c->Map(t, u[1], (D3D11_MAP)u[2], 0, &m1);
+       if (FAILED(hr) || !m1.pData) { Failed("map of texture", u[0], hr); break; }
+-      const auto *from = reinterpret_cast<const uint8_t *>(u + 6);
++      const auto *from = reinterpret_cast<const uint8_t *>(u + 8);
+       for (uint32_t z = 0; z < u[4]; z++)
+-        for (uint32_t y = 0; y < u[3]; y++, from += u[5]) memcpy(static_cast<uint8_t *>(m1.pData) + (size_t)z * m1.DepthPitch + (size_t)y * m1.RowPitch, from, u[5]);
++        for (uint32_t y = 0; y < u[3]; y++, from += u[5]) memcpy(static_cast<uint8_t *>(m1.pData) + (size_t)(u[7] + z) * m1.DepthPitch + (size_t)(u[6] + y) * m1.RowPitch, from, u[5]);
+       c->Unmap(t, u[1]);
+       break;
+     }
+@@ -541,7 +548,9 @@ struct Session {
+       const uint64_t t0 = NowUs();
+       void *pool = objc_autoreleasePoolPush();
+       Run(w.data.get(), w.len, w.answer);
++      at_op.store(~0u, std::memory_order_relaxed); // (its queries)
+       Resolve(false);
++      at_op.store(0, std::memory_order_relaxed);
+       objc_autoreleasePoolPop(pool);
+       busy += NowUs() - t0;
+       blocks++;
+@@ -613,7 +622,7 @@ extern "C" __attribute__((visibility("default"))) int32_t d3d_app_serve(const ui
+     r->len = (uint32_t)(sizeof *r + n * sizeof(d3dw_result));
+     return (int32_t)r->len;
+   }
+-  if (b->len > len - sizeof *b || !b->seq) return -22;
++  if (b->len > len - sizeof *b || !b->seq) { SAY("block %llu of %u bytes in a request of %u: refused", (unsigned long long)b->seq, b->len, len); return -22; }
+   Work w = {std::unique_ptr<uint8_t[]>(new uint8_t[b->len + 8]), b->len, nullptr};
+   memcpy(w.data.get(), b + 1, b->len);
+   Answer a = {resp, cap};
+@@ -628,7 +637,15 @@ extern "C" __attribute__((visibility("default"))) int32_t d3d_app_serve(const ui
+   s->waited = std::max(s->waited, s->queued);
+   s->work.notify_all();
+   if (b->kind == D3DW_CALL) {
+-    s->done.wait(l, [&] { return a.done; });
++    // (a question nobody answers stops the game: it's said what the thread is at, or which block never came)
++    for (uint32_t n = 1; !s->done.wait_for(l, std::chrono::seconds(5), [&] { return a.done; }); n++) {
++      if (n > 3 && n % 12) continue;
++      const uint32_t op = s->at_op.load(std::memory_order_relaxed);
++      if (op) SAY("block %llu's question has waited %u s: the thread is at op %u of block %llu for %.1f s; %zu blocks wait", (unsigned long long)b->seq, 5 * n, op, (unsigned long long)s->next,
++                  (NowUs() - s->at_since.load(std::memory_order_relaxed)) / 1e6, s->queue.size());
++      else SAY("block %llu's question has waited %u s: block %llu hasn't come; %zu later ones wait, the first %llu", (unsigned long long)b->seq, 5 * n, (unsigned long long)s->next, s->queue.size(),
++               (unsigned long long)(s->queue.empty() ? 0 : s->queue.begin()->first));
++    }
+     return (int32_t)a.len;
+   }
+   *r = {};
+diff --git a/src/d3d11/remote/d3d_guest.cpp b/src/d3d11/remote/d3d_guest.cpp
+index 7a7b65965bc37a58ee475affd4b1ccac1e609231..6b3fa3f77232f5709901682ca6f5bcfc9753a53b 100644
+--- a/src/d3d11/remote/d3d_guest.cpp
++++ b/src/d3d11/remote/d3d_guest.cpp
+@@ -135,7 +135,15 @@ int32_t Send(Block *b, void *resp = nullptr, uint32_t cap = 0) {
+   g_st.blocks++;
+   g_st.bytes += b->len;
+   if (resp) { g_st.calls++; g_st.call_us += us; } else g_st.send_us += us;
+-  if (n < (resp ? (int32_t)sizeof(d3dw_reply) : 0)) Say("block %llu (%u bytes): the app said %d", (unsigned long long)reinterpret_cast<d3dw_block *>(b->data())->seq, b->len, n);
++  if (n < (resp ? (int32_t)sizeof(d3dw_reply) : 0)) {
++    auto *h = reinterpret_cast<d3dw_block *>(b->data());
++    Say("block %llu (%u bytes): the app said %d", (unsigned long long)h->seq, b->len, n);
++    // (the app runs blocks by number: one that never comes stops the game. An empty one in its place)
++    if (!resp && h->len) {
++      h->len = 0;
++      WMTD3DCall(b->data(), sizeof *h, nullptr, 0);
++    }
++  }
+   else if (resp) {
+     const auto *rp = static_cast<const d3dw_reply *>(resp);
+     if ((LONG)(rp->frames - (uint32_t)g_frames) > 0) g_frames = (LONG)rp->frames;
+@@ -928,19 +936,40 @@ struct Ctx final : public Obj<ID3D11DeviceContext1, ID3D11DeviceContext> {
+     m->type = 0;
+     if (type == D3D11_MAP_READ) return;
+     if (i->dim != D3D11_RESOURCE_DIMENSION_BUFFER) {
+-      Rec r(DC_WRITET, n, 24 + m->size);
+-      const uint32_t a[6] = {Id(p), sub, type, m->row ? m->slice / m->row : 0, m->slice ? m->size / m->slice : 0, m->row};
+-      r.put(a, sizeof a);
+-      r.put(m->mem, m->size);
+-      g_st.mapbytes[type]  += m->size;
++      const uint32_t rows = m->row ? m->slice / m->row : 0, slices = m->slice ? m->size / m->slice : 0;
++      g_st.mapbytes[type] += m->size;
++      if (m->size <= PIECE) {
++        Rec r(DC_WRITET, n, 32 + m->size);
++        const uint32_t a[8] = {Id(p), sub, type, rows, slices, m->row, 0, 0};
++        r.put(a, sizeof a);
++        r.put(m->mem, m->size);
++        return;
++      }
++      // (in pieces of rows. After the first one of a WRITE_DISCARD, the same memory: the app's Map takes NO_OVERWRITE for it)
++      const uint32_t step = PIECE / m->row ? PIECE / m->row : 1;
++      for (uint32_t z = 0; z < slices; z++)
++        for (uint32_t y = 0; y < rows; y += step) {
++          const uint32_t k = rows - y < step ? rows - y : step;
++          Rec r(DC_WRITET, n, 32 + k * m->row);
++          const uint32_t a[8] = {Id(p), sub, type == D3D11_MAP_WRITE_DISCARD && (y || z) ? (uint32_t)D3D11_MAP_WRITE_NO_OVERWRITE : type, k, 1, m->row, y, z};
++          r.put(a, sizeof a);
++          r.put(m->mem + (size_t)z * m->slice + (size_t)y * m->row, k * m->row);
++        }
+       return;
+     }
+     if (type == D3D11_MAP_WRITE_NO_OVERWRITE && m->sent) { Changed(p, m, type); return; }
+     // (a big one written anew, WRITE_DISCARD: games fill the same buffer every
+     // frame with nearly the same; what changed goes, the app has the rest)
+     static const uint32_t keep_from = EnvNum("D3DW_KEEP", 32) << 10;
+-    const bool keep = type == D3D11_MAP_WRITE_DISCARD && keep_from && m->size >= keep_from;
++    const bool keep = type == D3D11_MAP_WRITE_DISCARD && keep_from && m->size >= keep_from && m->size <= PIECE;
+     if (keep && m->sent && Changed(p, m, type)) return;
++    if (m->size > PIECE) { // (longer than a block may be, or nearly: a level's 40 MB in one was never sent, and the game waited for good)
++      Pieces(p, m, type, 0, m->size);
++      g_st.mapbytes[type] += m->size;
++      if (type == D3D11_MAP_WRITE_NO_OVERWRITE && !m->sent) m->sent = g_mapmem.Get((size_t)m->size + 64);
++      if (m->sent) memcpy(m->sent, m->mem, m->size);
++      return;
++    }
+     Rec r(DC_WRITE, n, 24 + m->size);
+     const uint32_t a[6] = {Id(p), type, 1, keep, 0, m->size};
+     r.put(a, sizeof a);
+@@ -949,6 +978,16 @@ struct Ctx final : public Obj<ID3D11DeviceContext1, ID3D11DeviceContext> {
+     if ((type == D3D11_MAP_WRITE_NO_OVERWRITE || keep) && !m->sent) m->sent = g_mapmem.Get((size_t)m->size + 64);
+     if (m->sent) memcpy(m->sent, m->mem, m->size); // (what the app has)
+   }
++  // [off, off + len) of what the game wrote, a record for every PIECE (after a WRITE_DISCARD's first, the same memory goes on)
++  void Pieces(ID3D11Resource *p, Mapped *m, uint32_t type, uint32_t off, uint32_t len) {
++    for (uint32_t o = 0; o < len; o += PIECE) {
++      const uint32_t k = len - o < PIECE ? len - o : PIECE;
++      Rec r(DC_WRITE, n, 24 + k);
++      const uint32_t a[6] = {Id(p), type == D3D11_MAP_WRITE_DISCARD && o ? (uint32_t)D3D11_MAP_WRITE_NO_OVERWRITE : type, 1, 0, off + o, k};
++      r.put(a, sizeof a);
++      r.put(m->mem + off + o, k);
++    }
++  }
+   // WRITE_NO_OVERWRITE: the game adds to the buffer anywhere and doesn't say
+   // where. What differs from what the app has goes, in pieces of 64 bytes
+   // (those of a piece that don't differ are the same there: no harm).
+@@ -969,6 +1008,14 @@ struct Ctx final : public Obj<ID3D11DeviceContext1, ID3D11DeviceContext> {
+     if (runs[2 * k - 2] + runs[2 * k - 1] > m->size) runs[2 * k - 1] = m->size - runs[2 * k - 2];
+     for (uint32_t i = 0; i < k; i++) bytes += D3DW_ALIGN(runs[2 * i + 1]);
+     if (discard && bytes > m->size / 4 * 3) return false;
++    if (bytes > PIECE) { // (WRITE_NO_OVERWRITE: a WRITE_DISCARD's buffer is smaller)
++      for (uint32_t i = 0; i < k; i++) {
++        Pieces(p, m, type, runs[2 * i], runs[2 * i + 1]);
++        memcpy(m->sent + runs[2 * i], m->mem + runs[2 * i], runs[2 * i + 1]);
++      }
++      g_st.mapbytes[type] += bytes;
++      return true;
++    }
+     Rec r(DC_WRITE, n, 16 + 8 * k + bytes);
+     const uint32_t a[4] = {Id(p), type, k, discard ? 2u : 0u};
+     r.put(a, sizeof a);
+diff --git a/src/d3d11/remote/d3dw.h b/src/d3d11/remote/d3dw.h
+index a7baf75fe5bad2bc065ea914d4497f107ce70301..beebc35b6ee6333ca617e3a36810b31ffaa75df2 100644
+--- a/src/d3d11/remote/d3dw.h
++++ b/src/d3d11/remote/d3dw.h
+@@ -133,7 +133,7 @@ enum d3dw_op {
+   DC_WRITE,  /* a buffer's Unmap: id, type (D3D11_MAP), nruns, keep; nruns x {off, len}, bytes of each (8-aligned).
+               * keep 1: the whole buffer, and the app keeps a copy; 2 (WRITE_DISCARD): what changed since the last
+               * of these, the rest from that copy */
+-  DC_WRITET, /* a texture's: id, sub, type, rows, slices, rowbytes; bytes, tightly */
++  DC_WRITET, /* a texture's: id, sub, type, rows, slices, rowbytes, the first row, the first slice; bytes, tightly */
+   DC_READ,   /* call: id, sub, flags -> hr, d3dw_read, bytes */
+   DC_DISCARD, /* id, view */
+   DC_CLEARVIEW, /* id, nrects; 4 floats, rects */

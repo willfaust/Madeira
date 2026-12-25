@@ -1,0 +1,277 @@
+winemetal, Wine as WebAssembly: 32-bit programs' calls, and 32-bit DLLs
+
+- winemetal.so has a call table for them too. Most calls take the 64-bit
+  functions as they are; the shader compilers' are converted first, by the
+  thunks DXMT has for its native unix side, which gen_guest.py takes from
+  there. The shadows of buffers come from Wine, where they can be addressed.
+- build-win32-wasm.txt: a cross file for the DLLs. With pe_only, the shim for
+  a native Direct3D 9 frontend isn't built: there's none behind it.
+- A 32-bit build's argument buffers are marked as written like the others'.
+
+Built only: nothing runs 32-bit code there yet.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/build-win32-wasm.txt b/build-win32-wasm.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..1862b64f886a99e9157bb268fe3fb0128d03089c
+--- /dev/null
++++ b/build-win32-wasm.txt
+@@ -0,0 +1,18 @@
++# 32-bit Windows DLLs for Wine translated to WebAssembly (with -Dpe_only=true).
++# The compiler comes from PATH: Madeira's engine/guest/build-graphics.sh puts
++# the llvm-mingw its Wine is built with there.
++[binaries]
++c = 'i686-w64-mingw32-clang'
++cpp = 'i686-w64-mingw32-clang++'
++ar = 'i686-w64-mingw32-ar'
++strip = 'i686-w64-mingw32-strip'
++windres = 'i686-w64-mingw32-windres'
++
++[properties]
++needs_exe_wrapper = true
++
++[host_machine]
++system = 'windows'
++cpu_family = 'x86'
++cpu = 'x86'
++endian = 'little'
+diff --git a/src/dxmt/dxmt_command_queue.hpp b/src/dxmt/dxmt_command_queue.hpp
+index a6076e43d0c50fe64b1d01ff1c8bd03446363d2a..3dd1b9367aaf29e260da24c5c2a66795332ad5fd 100644
+--- a/src/dxmt/dxmt_command_queue.hpp
++++ b/src/dxmt/dxmt_command_queue.hpp
+@@ -412,6 +412,8 @@ public:
+   std::tuple<void *, WMT::Buffer, uint64_t, uint64_t>
+   AllocateArgumentBufferGpu(uint64_t seq, size_t size) {
+     auto [block, offset] = argbuf_allocator.allocate(seq, cpu_coherent.signaledValue(), size, 64);
++    if (block.mapped_address)
++      argbuf_written_.push_back({ptr_add(block.mapped_address, offset), block.buffer.handle, offset, size});
+     return {ptr_add(block.mapped_address, offset), block.buffer, offset, block.gpu_address};
+   }
+ 
+diff --git a/src/meson.build b/src/meson.build
+index a49733f7b4632b6d9b7f4ce6d70a1b4309deba3b..ec635a15b2762b2c1a51ea62e6ede8085e1eb9ce 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -34,7 +34,8 @@ endif
+ # from the native build the same way the line above includes the frontend
+ # there. build-pe.sh installs the shim AS d3d9.dll and the emulated frontend
+ # as d3d9-emulated.dll, which is the A/B pair madeira-d3d9.txt selects between.
+-if not dxmt_native
++# (Nor is it for Wine as WebAssembly: there's no native frontend behind it.)
++if not dxmt_native and not get_option('pe_only')
+ subdir('d3d9shim')
+ endif
+ 
+diff --git a/src/winemetal/wasm/.gitignore b/src/winemetal/wasm/.gitignore
+index 6892bc379a6bdd4141e18c10a6cf3716d34049f3..94ef1b5b5051caa06b3dbe048d519ab20a4e97f4 100644
+--- a/src/winemetal/wasm/.gitignore
++++ b/src/winemetal/wasm/.gitignore
+@@ -1,3 +1,4 @@
+ winemetal.so
+ wmt_guest_calls.h
+ wmt_sizes.h
++wmt_guest_wow64.h
+diff --git a/src/winemetal/wasm/SCHEMA-NOTES.md b/src/winemetal/wasm/SCHEMA-NOTES.md
+index becef739fc4d61a399b0912bf6e21a6a90b2569b..b1d6376a6351c35e42ba650111c819da144a1066 100644
+--- a/src/winemetal/wasm/SCHEMA-NOTES.md
++++ b/src/winemetal/wasm/SCHEMA-NOTES.md
+@@ -17,8 +17,11 @@ x86-64 PE guest because every field has a fixed width.
+   (`winemetal_unix.c`, `cache.c`, `airconv/dxbc_converter.cpp`, `madeira_ir_unix.mm`).
+ - Checked against the remote-metal prior art (`wmt_remote_pack.h`, `rmetald.m`). Both agree on
+   the wmtcmd nested pointers and on `binary_archives_for_lookup` (an array of handles).
+-- Handlers were read from the **local** path (`!wmtr_enabled()`). 64-bit table only: the wow64
+-  table uses different SM50 param structs and refuses 127-140.
++- Handlers were read from the **local** path (`!wmtr_enabled()`). The schema is the
++  64-bit table. A 32-bit program's calls (`__wine_unix_call_wow64_funcs`) come in through the same
++  functions, as its structures are laid out alike, except the shader compilers' (converted first,
++  by DXMT's thunks: `gen_guest.py --wow64`) and 127-140, which are Direct3D 12's: 64-bit only.
++  What they get back must be below 4 GB: buffers' shadows then come from `NtAllocateVirtualMemory`.
+ - Lengths not in params use helpers: `reflection_of(shader)` (88), `wmt_const_size(type)` (98).
+ 
+ ## Counts
+diff --git a/src/winemetal/wasm/build_guest.sh b/src/winemetal/wasm/build_guest.sh
+index b94005a8c2b897ab141ac326f322bafbc6204e09..f8054a2955b3c682bb61d7d3ff281556baf74bfe 100755
+--- a/src/winemetal/wasm/build_guest.sh
++++ b/src/winemetal/wasm/build_guest.sh
+@@ -10,12 +10,13 @@ W=$PWD
+ . ../../../../../guest/env.sh
+ cd "$W"
+ python3 gen_guest.py > wmt_guest_calls.h
++python3 gen_guest.py --wow64 > wmt_guest_wow64.h
+ python3 gen_guest.py --sizes > wmt_sizes.h
+ X=(--target=$T --sysroot="$S" -resource-dir="$RD" -m64 -O2 -fPIC -shared -fuse-ld=lld -nostdlib)
+-# Wine's ntdll.so has the one function it needs from there
++# what it needs of Wine's ntdll.so
+ STUB=$(mktemp -d)
+ trap 'rm -f "$STUB/ntdll.c" "$STUB/ntdll.so"; rmdir "$STUB"' EXIT
+-echo '__attribute__((ms_abi)) int NtSetEvent(void *h, void *p) { return 0; }' > "$STUB/ntdll.c"
++for f in NtSetEvent NtAllocateVirtualMemory NtFreeVirtualMemory NtQuerySystemInformation; do echo "int $f(void) { return 0; }"; done > "$STUB/ntdll.c"
+ "$L/clang" "${X[@]}" -Wl,-soname,ntdll.so "$STUB/ntdll.c" -o "$STUB/ntdll.so"
+ "$L/clang" "${X[@]}" -DWINEMETAL_API= -I.. -I../../airconv -I"$ROOT/madeira-d3d12/src" -Wall -Wno-unused-function \
+   wmt_guest.c -o "$OUT" -L"$S/usr/lib" -L"$S/lib" "$STUB/ntdll.so" -lc
+diff --git a/src/winemetal/wasm/gen_guest.py b/src/winemetal/wasm/gen_guest.py
+index 53a13cd0ad955cdde8033f4dfd2062e297183a2e..8e71e094d1ce804dd31d2b109db32648d0301d85 100644
+--- a/src/winemetal/wasm/gen_guest.py
++++ b/src/winemetal/wasm/gen_guest.py
+@@ -8,6 +8,7 @@ pointers the app hands out, op-dependent params). Slots 83 and 141 to 144 are
+ empty in DXMT's table; the guest uses the latter for calls of its own.
+ 
+   python3 gen_guest.py > wmt_guest_calls.h
++  python3 gen_guest.py --wow64 > wmt_guest_wow64.h   (32-bit programs' calls, from DXMT's own)
+   python3 gen_guest.py --sizes > wmt_sizes.h   (the structs' sizes, checked by both sides' compilers)
+ """
+ import json
+@@ -174,6 +175,39 @@ if sys.argv[1:] == ['--sizes']:
+     sys.stdout.write('\n'.join(out) + '\n')
+     sys.exit()
+ names = {}
++if sys.argv[1:] == ['--wow64']:
++    unix = open(os.path.join(HERE, '..', 'unix', 'winemetal_unix.c')).read()
++    # winemetal.dll's calls of the shader compilers
++    thunks = open(os.path.join(HERE, '..', 'airconv_thunks.c')).read()
++    emit(0, re.sub(r'^#(define WIN_EXPORT|include .*)\n', '', thunks, flags=re.M).rstrip())
++    emit(0, '')
++    # the shader compilers' 32-bit thunks: the stretch from the first to their end
++    a = unix.index('static NTSTATUS\nthunk32_SM50Initialize(')
++    b = unix.index('#endif /* DXMT_NATIVE */', a)
++    emit(0, unix[a:b].rstrip())
++    emit(0, '')
++    # their places: DXMT's own 32-bit table says which slots have one
++    table = re.search(r'__wine_unix_call_wow64_funcs\[\] = \{(.*?)\n\};', unix, re.S).group(1)
++    slots = re.findall(r'^\s*&?(\w+)\s*,', re.sub(r'/\*.*?\*/', '', table, flags=re.S), re.M)
++    assert len(slots) == len(S['calls'])
++    emit(0, 'const unixlib_entry_t __wine_unix_call_wow64_funcs[] = {')
++    for i, t in enumerate(slots):
++        c = S['calls'][i]
++        if t.startswith('thunk32_'):
++            f = t
++        elif i in OWN:
++            f = OWN[i]
++        elif i in (18, 138):
++            f = f'wow_{i}'
++        elif t.endswith('_wow64'):
++            f = 'wow_refused'
++        else:
++            f = 'NULL' if t == 'NULL' else ('wm_' if i in MANUAL else 'wc_') + str(i)
++        what = "(the guest's own)" if i in OWN else c['name']
++        emit(1, f'{f}, /* {i} {what} */')
++    emit(0, '};')
++    sys.stdout.write('\n'.join(out) + '\n')
++    sys.exit()
+ for c in S['calls']:
+     i = c['index']
+     if c['params'] is None and i not in MANUAL:
+diff --git a/src/winemetal/wasm/wmt_guest.c b/src/winemetal/wasm/wmt_guest.c
+index e6186254da0bc183b8c5935ba75e3fea397b0a44..a6dc80bda1db32a4ef6c9eb138e8167113bf8632 100644
+--- a/src/winemetal/wasm/wmt_guest.c
++++ b/src/winemetal/wasm/wmt_guest.c
+@@ -377,6 +377,32 @@ static NTSTATUS wm_send(struct wm *m) {
+   return resp->status;
+ }
+ 
++/* ---- a 32-bit Windows program's memory ---- */
++
++/* Wine's 64-bit unix side serves 32-bit programs too (__wine_unix_call_wow64_funcs,
++ * below): what it gives them has to be where they can address it, and Wine has
++ * to know of it. wow_limit: the highest such address, 0 in a 64-bit program. */
++#define NT(ret) __attribute__((ms_abi)) extern ret
++NT(NTSTATUS) NtSetEvent(void *handle, void *prev);
++NT(NTSTATUS) NtAllocateVirtualMemory(void *process, void **at, uintptr_t zero_bits, size_t *size, uint32_t type, uint32_t protect);
++NT(NTSTATUS) NtFreeVirtualMemory(void *process, void **at, size_t *size, uint32_t type);
++NT(NTSTATUS) NtQuerySystemInformation(uint32_t what, void *info, uint32_t size, uint32_t *got);
++static uintptr_t wow_limit;
++static void wow_init(void) {
++  if (wow_limit) return;
++  struct { uint32_t n[6]; uintptr_t granularity; void *lowest, *highest; uintptr_t affinity; uint8_t cpus; } info = { 0 }; /* (SYSTEM_BASIC_INFORMATION) */
++  NtQuerySystemInformation(62, &info, sizeof info, NULL); /* (SystemEmulationBasicInformation) */
++  wow_limit = (uintptr_t)info.highest | 0x7fffffff; /* (as win32u has it) */
++}
++static uint8_t *low_map(size_t n) {
++  void *p = NULL;
++  return NtAllocateVirtualMemory((void *)-1, &p, wow_limit, &n, 0x3000 /* reserve, commit */, 4 /* read, write */) ? NULL : p;
++}
++static void low_unmap(void *p) {
++  size_t n = 0;
++  NtFreeVirtualMemory((void *)-1, &p, &n, 0x8000 /* release */);
++}
++
+ /* ---- GPU-shared buffers: the guest's shadows of their contents ---- */
+ 
+ struct shadow {
+@@ -575,7 +601,7 @@ static uint8_t *pool_take(uint64_t pages) {
+ static int pool_put(uint8_t *mem, uint64_t pages) {
+   if (pages >= POOL_PAGES) return 0;
+   pthread_mutex_lock(&pool_lock);
+-  int kept = pool_bytes + pages * PAGE <= POOL_MAX;
++  int kept = pool_bytes + pages * PAGE <= POOL_MAX || wow_limit; /* (a 32-bit program's come from arenas Wine knows whole) */
+   if (kept) {
+     memcpy(mem, &pool[pages], sizeof(uint8_t *));
+     pool[pages] = mem;
+@@ -600,9 +626,9 @@ static uint8_t *arena_take(uint64_t pages) {
+   pthread_mutex_lock(&pool_lock);
+   if (!arena_at || n > (uint64_t)(arena_end - arena_at)) {
+     void *hint = wm_arena == 2 ? (void *)0x100100000ull : NULL;
+-    uint8_t *c = mmap(hint, ARENA_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+-    if (c == MAP_FAILED) { pthread_mutex_unlock(&pool_lock); return NULL; }
+-    if (arena_at && arena_at < arena_end) munmap(arena_at, arena_end - arena_at); /* (the last one's rest, never used) */
++    uint8_t *c = wow_limit ? low_map(ARENA_BYTES) : mmap(hint, ARENA_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    if (!c || c == MAP_FAILED) { pthread_mutex_unlock(&pool_lock); return NULL; }
++    if (arena_at && arena_at < arena_end && !wow_limit) munmap(arena_at, arena_end - arena_at); /* (the last one's rest, never used) */
+     arena_at = c;
+     arena_end = c + ARENA_BYTES;
+     arena_chunks++;
+@@ -624,8 +650,8 @@ static uint8_t *shadow_add(uint64_t handle, void *caller, uint64_t len, uint32_t
+        there asks for it (the guest kernel's mmap); GPU buffers' shadows
+        filled a game's flat memory. Small ones, hot, stay below.) */
+     void *hint = pages * PAGE >= (1u << 20) ? (void *)0x100100000ull : NULL;
+-    mem = mmap(hint, pages * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+-    if (mem == MAP_FAILED) return NULL;
++    mem = wow_limit ? low_map(pages * PAGE) : mmap(hint, pages * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    if (!mem || mem == MAP_FAILED) return NULL;
+   }
+   uint64_t *sums = malloc(pages * 8 + 8);
+   if (!sums) return NULL;
+@@ -1214,7 +1240,10 @@ static NTSTATUS wm_1(void *args) {
+   NTSTATUS st = wm_post(&m); /* (a release can wait: the object lives a little longer) */
+   if (gone.handle) {
+     uint64_t pages = (gone.len + PAGE - 1) / PAGE;
+-    if (gone.owned && !(wm_pool && pool_put(gone.mem, pages))) munmap(gone.mem, pages * PAGE);
++    if (gone.owned && !((wm_pool || wow_limit) && pool_put(gone.mem, pages))) {
++      if (wow_limit) low_unmap(gone.mem);
++      else munmap(gone.mem, pages * PAGE);
++    }
+     free(gone.sums);
+   }
+   return st;
+@@ -1422,7 +1451,6 @@ static NTSTATUS wm_138(void *args) {
+ /* 109: a listener's run loop, in the app; here, the Windows events it's time
+  * to set, until the listener is destroyed (call 110). ntdll.so's NtSetEvent:
+  * the thread is one of Wine's. */
+-__attribute__((ms_abi)) extern NTSTATUS NtSetEvent(void *handle, void *prev);
+ static NTSTATUS wm_109(void *args) {
+   const uint64_t listener = ((struct unixcall_generic_obj_noret *)args)->handle;
+   if (!listener) return STATUS_SUCCESS;
+@@ -1451,6 +1479,22 @@ static NTSTATUS wm_watch(void *args) {
+ 
+ #include "wmt_guest_calls.h"
+ 
++/* ---- 32-bit programs' calls ---- */
++
++/* A 32-bit winemetal.dll's params and what they point at are laid out as a
++ * 64-bit one's (each pointer has 8 bytes, the high four 0), but for the
++ * shader compilers': those are converted, by DXMT's own thunks for its native
++ * unix side, which call the compilers' functions: here, winemetal.dll's way to
++ * the 64-bit calls above. (gen_guest.py --wow64 takes both from DXMT's
++ * sources, winemetal_unix.c and airconv_thunks.c.) */
++#define WINE_UNIX_CALL(code, args) __wine_unix_call_funcs[code](args)
++#define UInt32ToPtr(v) ((void *)(uintptr_t)(uint32_t)(v))
++#define STATUS_NOT_IMPLEMENTED ((NTSTATUS)0xC0000002)
++static NTSTATUS wow_refused(void *args) { (void)args; return STATUS_NOT_IMPLEMENTED; } /* (Direct3D 12's: 64-bit only) */
++static NTSTATUS wow_18(void *args) { wow_init(); return wm_18(args); }
++static NTSTATUS wow_138(void *args) { return ((struct madeira_ctl_args *)args)->op == 7 ? wm_138(args) : STATUS_NOT_IMPLEMENTED; }
++#include "wmt_guest_wow64.h"
++
+ __attribute__((constructor)) static void wm_init(void) {
+   pthread_key_create(&t_end, thread_end);
+   const char *t = getenv("WINEMETAL_TRACE");

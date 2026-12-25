@@ -1,0 +1,264 @@
+nsi: the network's tables without the driver, in a session without services
+
+GetAdaptersAddresses and the like asked nsiproxy.sys, which brought services.exe
+and a winedevice.exe for as long as the session lasted: 100 MB beside a game. A
+64-bit program asks the driver's unix side itself now (WINEFEXWASM_NOSERVICES); a
+request for changes stays pending. Echoes still start the driver.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/dlls/iphlpapi/iphlpapi_main.c b/dlls/iphlpapi/iphlpapi_main.c
+index fe2de41c4a38b622bc03096f1252947f488395d4..6696ba40710395c576dc0c1252bbc770746671b2 100644
+--- a/dlls/iphlpapi/iphlpapi_main.c
++++ b/dlls/iphlpapi/iphlpapi_main.c
+@@ -38,6 +38,7 @@
+ #include "netiodef.h"
+ #include "icmpapi.h"
+ #include "psapi.h"
++#include "winsvc.h"
+ 
+ #include "wine/nsi.h"
+ #include "wine/debug.h"
+@@ -5143,6 +5144,23 @@ BOOL WINAPI IcmpCloseHandle( HANDLE handle )
+     return TRUE;
+ }
+ 
++/* Without services (WINEFEXWASM_NOSERVICES) nsi.dll does without the driver, but echoes need it: it's started for them. */
++static BOOL start_nsi_driver(void)
++{
++    SC_HANDLE manager, service;
++    BOOL ret = FALSE;
++
++    if (!GetEnvironmentVariableW( L"WINEFEXWASM_NOSERVICES", NULL, 0 )) return FALSE;
++    if (!(manager = OpenSCManagerW( NULL, NULL, SC_MANAGER_CONNECT ))) return FALSE;
++    if ((service = OpenServiceW( manager, L"nsiproxy", SERVICE_START )))
++    {
++        ret = StartServiceW( service, 0, NULL ) || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING;
++        CloseServiceHandle( service );
++    }
++    CloseServiceHandle( manager );
++    return ret;
++}
++
+ /***********************************************************************
+  *    IcmpCreateFile (IPHLPAPI.@)
+  */
+@@ -5158,6 +5176,9 @@ HANDLE WINAPI IcmpCreateFile( void )
+ 
+     data->nsi_device = CreateFileW( L"\\\\.\\Nsi", 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                                     FILE_FLAG_OVERLAPPED, NULL );
++    if (data->nsi_device == INVALID_HANDLE_VALUE && start_nsi_driver())
++        data->nsi_device = CreateFileW( L"\\\\.\\Nsi", 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
++                                        FILE_FLAG_OVERLAPPED, NULL );
+     if (data->nsi_device == INVALID_HANDLE_VALUE)
+     {
+         HeapFree( GetProcessHeap(), 0, data );
+diff --git a/dlls/nsi/Makefile.in b/dlls/nsi/Makefile.in
+index d9871843ebd05eb13fc24dddbee3b30a04c39aa5..a61f980a66ea4890632b27789a067ff4654df73f 100644
+--- a/dlls/nsi/Makefile.in
++++ b/dlls/nsi/Makefile.in
+@@ -1,6 +1,15 @@
+ MODULE    = nsi.dll
+ IMPORTLIB = nsi
++UNIXLIB   = nsi.so
+ DELAYIMPORTS = sechost
++UNIX_LIBS = $(PROCSTAT_LIBS)
++PARENTSRC = ../nsiproxy.sys
+ 
+ SOURCES = \
+-	nsi.c
++	icmp_echo.c \
++	ip.c \
++	ndis.c \
++	nsi.c \
++	tcp.c \
++	udp.c \
++	unixlib.c
+diff --git a/dlls/nsi/nsi.c b/dlls/nsi/nsi.c
+index dd4ba4eb099112ad141bd088104ba3a3f6fff86b..58fb7c5d271e74c19e758352e89cdda64a2b51d9 100644
+--- a/dlls/nsi/nsi.c
++++ b/dlls/nsi/nsi.c
+@@ -17,6 +17,8 @@
+  * License along with this library; if not, write to the Free Software
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
+ #include "winsock2.h"
+ #include "winternl.h"
+ #include "ws2ipdef.h"
+@@ -27,6 +29,7 @@
+ #include "winsvc.h"
+ #include "wine/nsi.h"
+ #include "wine/debug.h"
++#include "wine/unixlib.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(nsi);
+ 
+@@ -48,6 +51,58 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, void *reserved)
+     return TRUE;
+ }
+ 
++/* In a session without services (WINEFEXWASM_NOSERVICES), questions go to the
++ * driver's unix side from here (unixlib.c), without the driver: it would bring
++ * services.exe and a winedevice.exe, 100 MB, for as long as the session lasts.
++ * 64-bit programs only; for the others the driver is started. */
++enum unix_calls /* (nsiproxy.sys/nsi.c __wine_unix_call_funcs) */
++{
++    unix_enumerate_all_ex = 4,
++    unix_get_all_parameters_ex,
++    unix_get_parameter_ex,
++};
++
++static BOOL without_driver(void)
++{
++#ifdef _WIN64
++    static int state; /* 1: yes, -1: no */
++
++    if (!state)
++        state = GetEnvironmentVariableW( L"WINEFEXWASM_NOSERVICES", NULL, 0 ) && !__wine_init_unix_call() ? 1 : -1;
++    return state > 0;
++#else
++    return FALSE;
++#endif
++}
++
++static DWORD call_unix( enum unix_calls code, void *params )
++{
++    NTSTATUS status = WINE_UNIX_CALL( code, params );
++    return status ? RtlNtStatusToDosError( status ) : ERROR_SUCCESS;
++}
++
++/* What the driver tells of changes nobody hears of without it: a request for them stays pending. */
++static DWORD wait_for_no_change( struct nsi_request_change_notification_ex *params )
++{
++    static HANDLE never;
++
++    if (!never)
++    {
++        HANDLE event = CreateEventW( NULL, TRUE, FALSE, NULL );
++        if (InterlockedCompareExchangePointer( &never, event, NULL )) CloseHandle( event );
++    }
++    if (!params->ovr)
++    {
++        WaitForSingleObject( never, INFINITE );
++        return ERROR_SUCCESS;
++    }
++    params->ovr->Internal = STATUS_PENDING;
++    params->ovr->InternalHigh = 0;
++    if (params->ovr->hEvent) ResetEvent( params->ovr->hEvent );
++    if (params->handle) *params->handle = never;
++    return ERROR_IO_PENDING;
++}
++
+ /* Without the services a prefix usually has running (WINEFEXWASM_NOSERVICES), the driver is started when it's first asked for. */
+ static BOOL start_nsi_driver(void)
+ {
+@@ -144,6 +199,13 @@ DWORD WINAPI NsiCancelChangeNotification( OVERLAPPED *ovr )
+     TRACE( "%p.\n", ovr );
+ 
+     if (!ovr) return ERROR_NOT_FOUND;
++    if (without_driver())
++    {
++        if (InterlockedCompareExchange64( (LONG64 *)&ovr->Internal, STATUS_CANCELLED, STATUS_PENDING ) != STATUS_PENDING)
++            return ERROR_NOT_FOUND;
++        if (ovr->hEvent) SetEvent( ovr->hEvent );
++        return ERROR_SUCCESS;
++    }
+     if (!CancelIoEx(  get_nsi_device( TRUE ), ovr ))
+         err = GetLastError();
+ 
+@@ -185,10 +247,12 @@ DWORD WINAPI NsiEnumerateObjectsAllParameters( DWORD unk, DWORD unk2, const NPI_
+ DWORD WINAPI NsiEnumerateObjectsAllParametersEx( struct nsi_enumerate_all_ex *params )
+ {
+     DWORD out_size, received, err = ERROR_SUCCESS;
+-    HANDLE device = get_nsi_device( FALSE );
++    HANDLE device;
+     struct nsiproxy_enumerate_all in;
+     BYTE *out, *ptr;
+ 
++    if (without_driver()) return call_unix( unix_enumerate_all_ex, params );
++    device = get_nsi_device( FALSE );
+     if (device == INVALID_HANDLE_VALUE) return GetLastError();
+ 
+     out_size = sizeof(DWORD) +
+@@ -265,13 +329,15 @@ DWORD WINAPI NsiGetAllParameters( DWORD unk, const NPI_MODULEID *module, DWORD t
+ 
+ DWORD WINAPI NsiGetAllParametersEx( struct nsi_get_all_parameters_ex *params )
+ {
+-    HANDLE device = get_nsi_device( FALSE );
++    HANDLE device;
+     struct nsiproxy_get_all_parameters *in;
+     ULONG in_size = FIELD_OFFSET( struct nsiproxy_get_all_parameters, key[params->key_size] ), received;
+     ULONG out_size = params->rw_size + params->dynamic_size + params->static_size;
+     DWORD err = ERROR_SUCCESS;
+     BYTE *out, *ptr;
+ 
++    if (without_driver()) return call_unix( unix_get_all_parameters_ex, params );
++    device = get_nsi_device( FALSE );
+     if (device == INVALID_HANDLE_VALUE) return GetLastError();
+ 
+     in = malloc( in_size );
+@@ -334,11 +400,13 @@ DWORD WINAPI NsiGetParameter( DWORD unk, const NPI_MODULEID *module, DWORD table
+ 
+ DWORD WINAPI NsiGetParameterEx( struct nsi_get_parameter_ex *params )
+ {
+-    HANDLE device = get_nsi_device( FALSE );
++    HANDLE device;
+     struct nsiproxy_get_parameter *in;
+     ULONG in_size = FIELD_OFFSET( struct nsiproxy_get_parameter, key[params->key_size] ), received;
+     DWORD err = ERROR_SUCCESS;
+ 
++    if (without_driver()) return call_unix( unix_get_parameter_ex, params );
++    device = get_nsi_device( FALSE );
+     if (device == INVALID_HANDLE_VALUE) return GetLastError();
+ 
+     in = malloc( in_size );
+@@ -375,7 +443,7 @@ DWORD WINAPI NsiRequestChangeNotification( DWORD unk, const NPI_MODULEID *module
+ 
+ DWORD WINAPI NsiRequestChangeNotificationEx( struct nsi_request_change_notification_ex *params )
+ {
+-    HANDLE device = get_nsi_device( TRUE );
++    HANDLE device;
+     struct nsiproxy_request_notification *in;
+     ULONG in_size = sizeof(struct nsiproxy_get_parameter), received;
+     OVERLAPPED overlapped, *ovr;
+@@ -386,6 +454,8 @@ DWORD WINAPI NsiRequestChangeNotificationEx( struct nsi_request_change_notificat
+ 
+     if (params->unk) FIXME( "unknown parameter %#lx.\n", params->unk );
+ 
++    if (without_driver()) return wait_for_no_change( params );
++    device = get_nsi_device( TRUE );
+     if (device == INVALID_HANDLE_VALUE) return GetLastError();
+ 
+     in = malloc( in_size );
+diff --git a/dlls/nsi/unixlib.c b/dlls/nsi/unixlib.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..5fd9d9be82cf4edd82003b0dbea17f350373e829
+--- /dev/null
++++ b/dlls/nsi/unixlib.c
+@@ -0,0 +1,24 @@
++/*
++ * The driver's unix side (nsiproxy.sys), for nsi.dll to ask itself: see
++ * nsi.c without_driver
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++#include "../nsiproxy.sys/nsi.c"

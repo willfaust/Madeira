@@ -1,0 +1,527 @@
+win32u, ntdll: tell the host about windows, the cursor and programs
+
+The display driver passes child windows, visibility, cursor images and
+positions and the desktop's size to the guest kernel's host, and takes
+mouse, keys, text and window requests from it. ntdll says which program a
+process is and the full exit code it ends with.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
+index a8db74c09237725fe230f6ebd6a12b17ca5ad3a7..a00444ea3b6a3dd2b5bfecc215522a15ba03f76b 100644
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -919,6 +919,25 @@ done:
+ }
+ 
+ 
++#if defined(__linux__) && defined(__x86_64__)
++#define FEXWASM_SYSCALL_PROCESS 0x46574419 /* (Windows pid, UTF-8 path, length) */
++#define FEXWASM_SYSCALL_STATUS  0x4657441d /* (exit code): all 32 bits of it */
++
++/* A guest kernel (fexwasm) learns which program each of its processes is, and
++ * how it ends: its host shows that. */
++void tell_kernel_process(void)
++{
++    const UNICODE_STRING *path = &peb->ProcessParameters->ImagePathName;
++    char buffer[MAX_PATH * 3];
++    int len;
++
++    if (!getenv( "WINE_SHARED_ADDRESS_SPACE" ) || !path->Buffer) return;
++    len = ntdll_wcstoumbs( path->Buffer, path->Length / sizeof(WCHAR), buffer, sizeof(buffer), FALSE );
++    if (len > 0) syscall( FEXWASM_SYSCALL_PROCESS, GetCurrentProcessId(), buffer, len );
++}
++#endif
++
++
+ /******************************************************************************
+  *              NtTerminateProcess  (NTDLL.@)
+  */
+@@ -937,6 +956,9 @@ NTSTATUS WINAPI NtTerminateProcess( HANDLE handle, LONG exit_code )
+     SERVER_END_REQ;
+     if (self)
+     {
++#if defined(__linux__) && defined(__x86_64__)
++        if (getenv( "WINE_SHARED_ADDRESS_SPACE" )) syscall( FEXWASM_SYSCALL_STATUS, exit_code );
++#endif
+         if (!handle) process_exiting = TRUE;
+         else if (process_exiting) exit_process( exit_code );
+         else abort_process( exit_code );
+diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
+index c04328c85695c6b1ad2996956a0922e42dc268d3..a58ae86bf0729e8ba7c572e3f9fcf43cdd40c865 100644
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -1748,6 +1748,9 @@ void server_init_process_done(void)
+      * send exceptions to the debugger before the create process event that
+      * is sent by init_process_done */
+     signal_init_process();
++#if defined(__linux__) && defined(__x86_64__)
++    tell_kernel_process();
++#endif
+     thread_data->syscall_table = KeServiceDescriptorTable;
+     thread_data->syscall_trace = TRACE_ON(syscall);
+ 
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+index 57f4501b386522daf88790cb1abdb131ecb3c139..da213ddd402d7d594a6fa5ae85e847237ec65440 100644
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -255,6 +255,7 @@ extern int wine_server_receive_fd( obj_handle_t *handle );
+ extern void process_exit_wrapper( int status ) DECLSPEC_NORETURN;
+ extern size_t server_init_process(void);
+ extern void server_init_process_done(void);
++extern void tell_kernel_process(void);
+ extern void server_init_thread( void *entry_point, BOOL *suspend );
+ extern int server_pipe( int fd[2] );
+ 
+diff --git a/dlls/win32u/wasmdrv.c b/dlls/win32u/wasmdrv.c
+index 44f520fd74d4e9698a15c1cfc1b43bc093969955..b70faf3b511c9cc91648b43d3fd64197c1f4de2e 100644
+--- a/dlls/win32u/wasmdrv.c
++++ b/dlls/win32u/wasmdrv.c
+@@ -51,17 +51,42 @@ WINE_DEFAULT_DEBUG_CHANNEL(wasmdrv);
+ 
+ #ifdef __linux__
+ 
+-#define FEXWASM_SYS_PRESENT   0x46574410 /* (hwnd, struct wasm_present *) */
+-#define FEXWASM_SYS_FRAME     0x46574411 /* (hwnd, struct wasm_frame *) */
+-#define FEXWASM_SYS_DESTROY   0x46574412 /* (hwnd) */
+-#define FEXWASM_SYS_INPUT     0x46574413 /* (struct wasm_input *, max) -> count */
+-#define FEXWASM_SYS_INPUT_FD  0x46574414 /* (eventfd): readable while input waits */
++#define FEXWASM_SYS_PRESENT    0x46574410 /* (hwnd, struct wasm_present *) */
++#define FEXWASM_SYS_FRAME      0x46574411 /* (hwnd, struct wasm_frame *) */
++#define FEXWASM_SYS_DESTROY    0x46574412 /* (hwnd) */
++#define FEXWASM_SYS_INPUT      0x46574413 /* (struct wasm_input *, max) -> count */
++#define FEXWASM_SYS_INPUT_FD   0x46574414 /* (eventfd): readable while input waits */
++#define FEXWASM_SYS_VISIBLE    0x46574415 /* (hwnd, visible): a parent was shown or hidden */
++#define FEXWASM_SYS_GEOMETRY   0x46574416 /* (hwnd, struct wasm_frame *): a parent moved */
++#define FEXWASM_SYS_CURSOR     0x46574417 /* (struct wasm_cursor *) */
++#define FEXWASM_SYS_CURSOR_POS 0x46574418 /* (x, y): a program moved the cursor itself, or it's clipped */
++#define FEXWASM_SYS_SCREEN     0x4657441a /* (width, height): the desktop's size now */
+ 
+ struct wasm_present { INT x, y, w, h, surf_w, surf_h, stride, pad; UINT64 bits; };
+-struct wasm_frame { INT vx, vy, vw, vh, cx, cy, cw, ch, visible; UINT swp; UINT64 insert_after; };
+-struct wasm_input { UINT type; INT x, y; UINT flags, data; }; /* type 0 mouse (x, y in pixels), 1 key (x = VK) */
++struct wasm_frame
++{
++    INT    vx, vy, vw, vh, cx, cy, cw, ch, visible;
++    UINT   swp;
++    UINT64 insert_after;
++    UINT   pid, style, root, depth; /* root: the top-level window a child is in, 0 for a top-level one */
++};
++/* bits: w * h BGRA, straight alpha; null: hidden, or with w the same image shown again */
++struct wasm_cursor { UINT id; INT w, h, hot_x, hot_y, shown; UINT64 bits; };
++/* what the host asks: type and what its fields are */
++struct wasm_input { UINT type; INT x, y; UINT flags, data; };
++enum
++{
++    INPUT_EV_MOUSE,      /* x, y (pixels, or a motion without MOUSEEVENTF_ABSOLUTE), flags, data: the wheel's */
++    INPUT_EV_KEY,        /* x: VK, flags */
++    INPUT_EV_TEXT,       /* x: a Unicode scalar, y: its VK on a US keyboard or 0, flags: 1 with Shift */
++    INPUT_EV_CLOSE,      /* the desktop closes, and the session with it */
++    INPUT_EV_FOREGROUND, /* x: a window to bring to the front */
++    INPUT_EV_RESTORE,    /* x: a minimized window to restore */
++    INPUT_EV_SIZE,       /* x: a window, y, data: the client size it gets */
++};
+ 
+ static UINT width = 1024, height = 768;
++static BOOL desktop_mode; /* (the app shows a desktop; else a game's picture, and its small windows over it) */
+ static struct user_driver_funcs wasm_driver;
+ 
+ static void wasm_surface_set_clip( struct window_surface *surface, const RECT *rects, UINT count )
+@@ -107,6 +132,14 @@ static BOOL wasm_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *surfa
+     BITMAPINFO *info = (BITMAPINFO *)buffer;
+     struct window_surface *previous = *window_surface;
+ 
++    /* A window as large as the screen is the game's own: it draws with Metal,
++     * and what GDI has of it is never shown. */
++    if (!desktop_mode)
++    {
++        RECT screen = get_virtual_screen_rect( 0, MDT_DEFAULT );
++        if (surface_rect->right - surface_rect->left >= screen.right - screen.left &&
++            surface_rect->bottom - surface_rect->top >= screen.bottom - screen.top) return FALSE;
++    }
+     if (previous && previous->funcs == &wasm_surface_funcs && EqualRect( &previous->rect, surface_rect )) return TRUE;
+ 
+     memset( info, 0, sizeof(*info) );
+@@ -123,24 +156,108 @@ static BOOL wasm_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *surfa
+     return TRUE;
+ }
+ 
++/* A window's rectangles on the screen. WindowPosChanged gives a child's in its
++ * parent; the app's layers are each on the screen. The visible and client
++ * rectangles keep the sizes given. */
++static BOOL screen_rects( HWND hwnd, const struct window_rects *given, struct window_rects *rects )
++{
++    struct window_rects screen, parent;
++    HWND ancestor = NtUserGetAncestor( hwnd, GA_PARENT );
++    UINT raw_dpi = 0;
++
++    if (given && (!ancestor || ancestor == get_desktop_window()))
++    {
++        *rects = *given;
++        return TRUE;
++    }
++    if (!get_win_monitor_dpi( hwnd, &raw_dpi ) || !raw_dpi) return FALSE;
++    if (!get_window_rects( hwnd, COORDS_SCREEN, &screen, raw_dpi )) return FALSE;
++    *rects = screen;
++    if (!given) return TRUE;
++    if (!get_window_rects( hwnd, COORDS_PARENT, &parent, raw_dpi )) return FALSE;
++    *rects = *given;
++    OffsetRect( &rects->window, screen.window.left - parent.window.left, screen.window.top - parent.window.top );
++    OffsetRect( &rects->client, screen.client.left - parent.client.left, screen.client.top - parent.client.top );
++    OffsetRect( &rects->visible, screen.visible.left - parent.visible.left, screen.visible.top - parent.visible.top );
++    return TRUE;
++}
++
++static void fill_frame( struct wasm_frame *f, HWND hwnd, const struct window_rects *rects )
++{
++    const RECT *v = &rects->visible, *c = &rects->client;
++    HWND desktop = get_desktop_window(), cur = hwnd, parent;
++
++    memset( f, 0, sizeof(*f) );
++    f->vx = v->left;
++    f->vy = v->top;
++    f->vw = v->right - v->left;
++    f->vh = v->bottom - v->top;
++    f->cx = c->left;
++    f->cy = c->top;
++    f->cw = c->right - c->left;
++    f->ch = c->bottom - c->top;
++    f->pid = GetCurrentProcessId();
++    f->style = get_window_long( hwnd, GWL_STYLE );
++    while (f->depth < 16 && (parent = NtUserGetAncestor( cur, GA_PARENT )) && parent != desktop && parent != cur)
++    {
++        f->root = HandleToUlong( parent );
++        f->depth++;
++        cur = parent;
++    }
++}
++
++/* A parent that moves, or is shown or hidden, tells its children nothing. */
++static void refresh_children( HWND hwnd, BOOL geometry )
++{
++    HWND *children;
++    ULONG capacity = 128, count, i;
++    NTSTATUS status;
++
++    for (;;)
++    {
++        if (!(children = malloc( capacity * sizeof(*children) ))) return;
++        if (!(status = NtUserBuildHwndList( 0, hwnd, TRUE, TRUE, 0, capacity, children, &count ))) break;
++        free( children );
++        if (status != STATUS_BUFFER_TOO_SMALL || count <= capacity) return;
++        capacity = count;
++    }
++    for (i = 0; i + 1 < count; i++) /* (the list ends with HWND_BOTTOM) */
++    {
++        struct window_rects rects;
++        struct wasm_frame f;
++
++        if (geometry && screen_rects( children[i], NULL, &rects ))
++        {
++            fill_frame( &f, children[i], &rects );
++            syscall( FEXWASM_SYS_GEOMETRY, children[i], &f );
++        }
++        syscall( FEXWASM_SYS_VISIBLE, children[i], is_window_visible( children[i] ) );
++    }
++    free( children );
++}
++
+ static void wasm_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags,
+                                    const struct window_rects *new_rects, struct window_surface *surface )
+ {
+-    const RECT *v = &new_rects->visible, *c = &new_rects->client;
++    struct window_rects rects = *new_rects;
+     struct wasm_frame f;
++    BOOL geometry = !(swp_flags & SWP_NOMOVE) || !(swp_flags & SWP_NOSIZE) || (swp_flags & SWP_FRAMECHANGED);
+ 
+-    f.vx = v->left;
+-    f.vy = v->top;
+-    f.vw = v->right - v->left;
+-    f.vh = v->bottom - v->top;
+-    f.cx = c->left;
+-    f.cy = c->top;
+-    f.cw = c->right - c->left;
+-    f.ch = c->bottom - c->top;
+-    f.visible = (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_VISIBLE) && !IsRectEmpty( v ) && !(swp_flags & SWP_HIDEWINDOW);
++    if (hwnd == get_desktop_window())
++    {
++        syscall( FEXWASM_SYS_SCREEN, (int)(new_rects->window.right - new_rects->window.left),
++                 (int)(new_rects->window.bottom - new_rects->window.top) );
++        return;
++    }
++    if (!screen_rects( hwnd, new_rects, &rects )) return;
++    fill_frame( &f, hwnd, &rects );
++    if (!desktop_mode && f.depth) return;
++    /* (with its parents' visibility: a hidden browser's child stays hidden) */
++    f.visible = is_window_visible( hwnd ) && !IsRectEmpty( &rects.visible ) && !(swp_flags & SWP_HIDEWINDOW);
+     f.swp = swp_flags;
+     f.insert_after = (UINT_PTR)insert_after;
+     syscall( FEXWASM_SYS_FRAME, hwnd, &f );
++    if (desktop_mode && (geometry || (swp_flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)))) refresh_children( hwnd, geometry );
+ }
+ 
+ static void wasm_DestroyWindow( HWND hwnd )
+@@ -148,50 +265,190 @@ static void wasm_DestroyWindow( HWND hwnd )
+     syscall( FEXWASM_SYS_DESTROY, hwnd );
+ }
+ 
++/* The cursor's image as straight-alpha BGRA. */
++static UINT *cursor_bits( HCURSOR cursor, struct wasm_cursor *c )
++{
++    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
++    BITMAPINFO *info = (BITMAPINFO *)buffer;
++    ICONINFO icon = {0};
++    UINT *color = NULL, *mask = NULL;
++    BITMAP bm;
++    BOOL alpha = FALSE;
++    int i, rows;
++    HDC hdc;
++
++    if (!NtUserGetIconInfo( cursor, &icon, NULL, NULL, NULL, 0 )) return NULL;
++    hdc = NtGdiCreateCompatibleDC( 0 );
++    if (!NtGdiExtGetObjectW( icon.hbmColor ? icon.hbmColor : icon.hbmMask, sizeof(bm), &bm )) goto done;
++    c->w = bm.bmWidth;
++    c->h = icon.hbmColor ? bm.bmHeight : bm.bmHeight / 2; /* (monochrome: the AND mask above the XOR one) */
++    c->hot_x = icon.xHotspot;
++    c->hot_y = icon.yHotspot;
++    if (c->w <= 0 || c->h <= 0 || c->w > 256 || c->h > 256) goto done;
++    memset( info, 0, sizeof(buffer) );
++    info->bmiHeader.biSize = sizeof(info->bmiHeader);
++    info->bmiHeader.biWidth = c->w;
++    info->bmiHeader.biPlanes = 1;
++    info->bmiHeader.biBitCount = 32;
++    info->bmiHeader.biCompression = BI_RGB;
++    if (!(color = calloc( c->w * c->h, 4 )) || !(mask = calloc( c->w * c->h * 2, 4 ))) goto done;
++    if (icon.hbmColor)
++    {
++        info->bmiHeader.biHeight = -c->h;
++        NtGdiGetDIBitsInternal( hdc, icon.hbmColor, 0, c->h, color, info, DIB_RGB_COLORS, c->w * c->h * 4, sizeof(buffer) );
++        for (i = 0; i < c->w * c->h && !alpha; i++) alpha = (color[i] & 0xff000000) != 0;
++    }
++    if (!alpha)
++    {
++        rows = icon.hbmColor ? c->h : c->h * 2;
++        info->bmiHeader.biHeight = -rows;
++        NtGdiGetDIBitsInternal( hdc, icon.hbmMask, 0, rows, mask, info, DIB_RGB_COLORS, c->w * rows * 4, sizeof(buffer) );
++        for (i = 0; i < c->w * c->h; i++)
++        {
++            BOOL and = (mask[i] & 0xffffff) != 0;
++            if (icon.hbmColor) color[i] = (color[i] & 0xffffff) | (and ? 0 : 0xff000000);
++            else if (mask[c->w * c->h + i] & 0xffffff) color[i] = 0xffffffff; /* white (and what would invert) */
++            else color[i] = and ? 0 : 0xff000000;
++        }
++    }
++    free( mask );
++    mask = NULL;
++    if (icon.hbmColor) NtGdiDeleteObjectApp( icon.hbmColor );
++    if (icon.hbmMask) NtGdiDeleteObjectApp( icon.hbmMask );
++    NtGdiDeleteObjectApp( hdc );
++    return color;
++
++done:
++    free( color );
++    free( mask );
++    if (icon.hbmColor) NtGdiDeleteObjectApp( icon.hbmColor );
++    if (icon.hbmMask) NtGdiDeleteObjectApp( icon.hbmMask );
++    NtGdiDeleteObjectApp( hdc );
++    return NULL;
++}
++
++static void wasm_SetCursor( HWND hwnd, HCURSOR cursor )
++{
++    static HCURSOR last;
++    struct wasm_cursor c = { .id = HandleToUlong( cursor ), .shown = cursor != 0 };
++    UINT *bits = NULL;
++
++    if (cursor && cursor != last && (bits = cursor_bits( cursor, &c )))
++    {
++        c.bits = (UINT_PTR)bits;
++        last = cursor;
++    }
++    syscall( FEXWASM_SYS_CURSOR, &c );
++    free( bits );
++}
++
++static BOOL wasm_SetCursorPos( INT x, INT y )
++{
++    syscall( FEXWASM_SYS_CURSOR_POS, x, y );
++    return TRUE;
++}
++
++/* Where the server has the cursor after a motion: clipped, and for a relative
++ * one only it knows. */
++static void tell_cursor_pos(void)
++{
++    struct object_lock lock = OBJECT_LOCK_INIT;
++    const desktop_shm_t *desktop_shm;
++    NTSTATUS status;
++    int x = 0, y = 0;
++
++    while ((status = get_shared_desktop( &lock, &desktop_shm )) == STATUS_PENDING)
++    {
++        x = desktop_shm->cursor.x;
++        y = desktop_shm->cursor.y;
++    }
++    if (!status) syscall( FEXWASM_SYS_CURSOR_POS, x, y );
++}
++
+ /* (input goes to the desktop window's desktop: with no window, the server
+  * wants the winstation's input desktop, which may not be set, and drops it) */
+ static void post_mouse( int x, int y, UINT flags, UINT data )
+ {
+-    INPUT input;
+-
+     /* (straight to the server, absolute coordinates are pixels: SendInput's
+      * 0..65535 scaling happens before it) */
+-    input.type           = INPUT_MOUSE;
+-    input.mi.dx          = x;
+-    input.mi.dy          = y;
+-    input.mi.mouseData   = data;
+-    input.mi.dwFlags     = flags | MOUSEEVENTF_ABSOLUTE;
+-    input.mi.time        = 0;
+-    input.mi.dwExtraInfo = 0;
+-    if (TRACE_ON(wasmdrv))
+-    {
+-        NTSTATUS status = send_hardware_message( NtUserGetDesktopWindow(), 0, &input, 0 );
+-        POINT pt = {0};
+-        NtUserGetCursorPos( &pt );
+-        TRACE( "mouse %d,%d flags %#x -> %#x, cursor now %d,%d, screen %dx%d virtual %dx%d\n", x, y, flags, (int)status,
+-               (int)pt.x, (int)pt.y, NtUserGetSystemMetrics( SM_CXSCREEN ), NtUserGetSystemMetrics( SM_CYSCREEN ),
+-               NtUserGetSystemMetrics( SM_CXVIRTUALSCREEN ), NtUserGetSystemMetrics( SM_CYVIRTUALSCREEN ) );
+-        return;
+-    }
++    INPUT input = { .type = INPUT_MOUSE };
++
++    input.mi.dx        = x;
++    input.mi.dy        = y;
++    input.mi.mouseData = data;
++    input.mi.dwFlags   = flags;
+     send_hardware_message( NtUserGetDesktopWindow(), 0, &input, 0 );
++    if (flags & MOUSEEVENTF_MOVE) tell_cursor_pos();
++    TRACE( "mouse %d,%d flags %#x data %d\n", x, y, flags, (int)data );
+ }
+ 
+ /* (to the foreground window: the server gives a key to the focus of the named
+  * window's thread, and the desktop window's is the desktop thread's own) */
++static void send_key( INPUT *input )
++{
++    HWND to = NtUserGetForegroundWindow();
++    send_hardware_message( to ? to : NtUserGetDesktopWindow(), 0, input, 0 );
++}
++
+ static void post_key( UINT vk, UINT flags )
+ {
+-    INPUT input;
++    INPUT input = { .type = INPUT_KEYBOARD };
+     UINT scan = NtUserMapVirtualKeyEx( vk, MAPVK_VK_TO_VSC_EX, NtUserGetKeyboardLayout( 0 ) );
+-    HWND to = NtUserGetForegroundWindow();
+ 
+-    if (scan & 0xe000) flags |= KEYEVENTF_EXTENDEDKEY; /* (arrows, the nav cluster, ...) */
+-    memset( &input, 0, sizeof(input) );
+-    input.type       = INPUT_KEYBOARD;
++    /* (the arrows and the keys above them share scan codes with the numeric
++     * keypad, which the table names first; the app never means the keypad's) */
++    if ((scan & 0xe000) || (vk >= VK_PRIOR && vk <= VK_DOWN) || vk == VK_INSERT || vk == VK_DELETE)
++        flags |= KEYEVENTF_EXTENDEDKEY;
+     input.ki.wVk     = vk;
+     input.ki.wScan   = scan & 0xff;
+     input.ki.dwFlags = flags;
+-    TRACE( "key %#x flags %#x to %p\n", vk, flags, to );
+-    send_hardware_message( to ? to : NtUserGetDesktopWindow(), 0, &input, 0 );
++    send_key( &input );
++}
++
++/* A character typed or pasted: as keys if a US keyboard has it, for programs
++ * that read those, else as itself. */
++static void post_text( UINT scalar, UINT vk, BOOL shift )
++{
++    INPUT input = { .type = INPUT_KEYBOARD };
++    WCHAR units[2];
++    int i, count = 1;
++
++    if (vk)
++    {
++        if (vk >= 'A' && vk <= 'Z' && (NtUserGetKeyState( VK_CAPITAL ) & 1)) shift = !shift;
++        if (shift) post_key( VK_SHIFT, 0 );
++        post_key( vk, 0 );
++        post_key( vk, KEYEVENTF_KEYUP );
++        if (shift) post_key( VK_SHIFT, KEYEVENTF_KEYUP );
++        return;
++    }
++    if (scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff)) return;
++    units[0] = scalar;
++    if (scalar > 0xffff)
++    {
++        units[0] = 0xd800 + ((scalar - 0x10000) >> 10);
++        units[1] = 0xdc00 + ((scalar - 0x10000) & 0x3ff);
++        count = 2;
++    }
++    for (i = 0; i < count; i++)
++    {
++        input.ki.wScan = units[i];
++        input.ki.dwFlags = KEYEVENTF_UNICODE;
++        send_key( &input );
++        input.ki.dwFlags |= KEYEVENTF_KEYUP;
++        send_key( &input );
++    }
++}
++
++static void size_window( HWND hwnd, int w, int h )
++{
++    struct window_rects rects;
++
++    if (w <= 0 || h <= 0 || !get_window_rects( hwnd, COORDS_SCREEN, &rects, get_thread_dpi() )) return;
++    NtUserSetWindowPos( hwnd, 0, rects.window.left - rects.client.left, rects.window.top - rects.client.top,
++                        w + (rects.window.right - rects.window.left) - (rects.client.right - rects.client.left),
++                        h + (rects.window.bottom - rects.window.top) - (rects.client.bottom - rects.client.top),
++                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS );
+ }
+ 
+ static BOOL wasm_ProcessEvents( DWORD mask )
+@@ -204,8 +461,17 @@ static BOOL wasm_ProcessEvents( DWORD mask )
+     {
+         for (i = 0; i < n; i++)
+         {
+-            if (ev[i].type == 0) post_mouse( ev[i].x, ev[i].y, ev[i].flags, ev[i].data );
+-            else post_key( ev[i].x, ev[i].flags );
++            HWND hwnd = UlongToHandle( ev[i].x );
++            switch (ev[i].type)
++            {
++            case INPUT_EV_MOUSE: post_mouse( ev[i].x, ev[i].y, ev[i].flags, ev[i].data ); break;
++            case INPUT_EV_KEY: post_key( ev[i].x, ev[i].flags ); break;
++            case INPUT_EV_TEXT: post_text( ev[i].x, ev[i].y, ev[i].flags & 1 ); break;
++            case INPUT_EV_CLOSE: NtUserPostMessage( get_desktop_window(), WM_CLOSE, 0, 0 ); break;
++            case INPUT_EV_FOREGROUND: NtUserSetForegroundWindow( hwnd ); break;
++            case INPUT_EV_RESTORE: NtUserPostMessage( hwnd, WM_SYSCOMMAND, SC_RESTORE, 0 ); break;
++            case INPUT_EV_SIZE: size_window( hwnd, ev[i].y, ev[i].data ); break;
++            }
+         }
+         any = TRUE;
+     }
+@@ -242,8 +508,8 @@ static UINT wasm_UpdateDisplayDevices( const struct gdi_device_manager *manager,
+     DEVMODEW mode = { .dmSize = sizeof(mode) };
+ 
+     TRACE( "%ux%u\n", width, height );
+-    manager->add_gpu( "fexwasm", &pci_id, NULL, param );
+-    manager->add_source( "fexwasm0", DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE, 96, param );
++    manager->add_gpu( "Madeira", &pci_id, NULL, param );
++    manager->add_source( "madeira0", DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE, 96, param );
+     manager->add_monitor( &monitor, param );
+     mode.dmFields = DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+     mode.dmBitsPerPel = 32;
+@@ -266,12 +532,15 @@ BOOL wasm_display_driver_install(void)
+         width = w;
+         height = h;
+     }
++    desktop_mode = (env = getenv( "MADEIRA_DESKTOP" )) && *env == '1';
+     wasm_driver.pCreateWindowSurface  = wasm_CreateWindowSurface;
+     wasm_driver.pWindowPosChanged     = wasm_WindowPosChanged;
+     wasm_driver.pDestroyWindow        = wasm_DestroyWindow;
+     wasm_driver.pProcessEvents        = wasm_ProcessEvents;
+     wasm_driver.pCreateDesktop        = wasm_CreateDesktop;
+     wasm_driver.pUpdateDisplayDevices = wasm_UpdateDisplayDevices;
++    wasm_driver.pSetCursor            = wasm_SetCursor;
++    wasm_driver.pSetCursorPos         = wasm_SetCursorPos;
+     __wine_set_user_driver( &wasm_driver, WINE_GDI_DRIVER_VERSION );
+     return TRUE;
+ }

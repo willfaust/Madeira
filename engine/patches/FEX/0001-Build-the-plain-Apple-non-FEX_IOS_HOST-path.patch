@@ -1,0 +1,65 @@
+Build the plain Apple (non-FEX_IOS_HOST) path
+
+Guard the ExitToX64 block, the rpmalloc guard macro and the VirtualQuery
+diagnostic so FEXCore builds for macOS and iOS as a static library outside
+the ARM64EC DLL build.
+
+Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
+---
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 8ee0552a6139cf91bcacaf49ca3dabd20df5b9d5..25fdd08624b26b5538dcac4225048a9bd8341a91 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -1459,6 +1459,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+    * entry happened). Key on the entry COUNTER in the static capture buffer instead, and print the
+    * full captured entry state; x16/x17 are the interesting ones since a `br` through an IP register
+    * is the most plausible way to arrive with LR=0. */
++#ifdef FEX_IOS_HOST
+   /* iOS-Madeira ml316: report ExitToX64 FFS bypasses (native short-circuit of an EC target
+    * reached via its x64 fast-forward sequence -- preserves the x4/x5 varargs contract that
+    * the emulation round trip destroys; see Module.S). Same change-detection pattern as
+@@ -1490,6 +1491,8 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+     }
+   }
+ 
++#endif
++
+   /* iOS-Madeira: refuse to compile obviously-invalid guest RIPs. After a
+    * NULL-vtable virtual call (`call [rax+8]` with rax=0), control flow
+    * lands at RIP=0x8, which then loops compiling thousands of garbage
+diff --git a/FEXCore/Source/Utils/AllocatorHooks.cpp b/FEXCore/Source/Utils/AllocatorHooks.cpp
+index 8d48401204f7fb6b613fe55a8e712283e16a5987..7a4994d69ecc9326f96db9f1afcbfa09541f0295 100644
+--- a/FEXCore/Source/Utils/AllocatorHooks.cpp
++++ b/FEXCore/Source/Utils/AllocatorHooks.cpp
+@@ -17,6 +17,11 @@
+ #else
+ #include <malloc.h>
+ #endif
++
++// Madeira defines this only with ENABLE_FEX_ALLOCATOR; the Apple fallback path uses it too.
++#ifndef IOS_RPM_GUARD
++#define IOS_RPM_GUARD() ((void)0)
++#endif
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <string.h>
+diff --git a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+index 3d63fa254bbaa851c65d3f4823f7a455bbb18169..89bb1b722153082b4673f42e714dadd8ed3e2523 100644
+--- a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
++++ b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+@@ -704,6 +704,7 @@ static void IosLogUnimplementedCASPAL(uint32_t Size, uint64_t* GPRs, uint32_t Ad
+    * which we DUAL-MAP (RW alias + RX alias). Aliased mappings are exactly where atomics
+    * can fault despite correct alignment. Report what the region actually is, so "guest
+    * data in a dual-mapped pool page" is distinguishable from ordinary private memory. */
++#ifdef _WIN32
+   MEMORY_BASIC_INFORMATION mbi {};
+   const char* type = "?";
+   if (VirtualQuery(reinterpret_cast<LPCVOID>(GPRs[AddressReg]), &mbi, sizeof(mbi))) {
+@@ -714,6 +715,7 @@ static void IosLogUnimplementedCASPAL(uint32_t Size, uint64_t* GPRs, uint32_t Ad
+                     Size, AddressReg, GPRs[AddressReg], GPRs[AddressReg] & 15,
+                     (GPRs[AddressReg] & 15) ? "yes" : "no", mbi.BaseAddress, mbi.RegionSize,
+                     mbi.Protect, type, mbi.State);
++#endif
+ }
+ 
+ static bool HandleCASPAL(uint32_t Instr, uint64_t* GPRs, uint32_t* StrictSplitLockMutex) {

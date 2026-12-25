@@ -1,0 +1,22 @@
+Hooks for the wasm backend: each instruction of 32-bit code marked
+
+With MixedModes, _GuestOpcode for every one, so that a trap in the middle of
+a unit (a division by zero) knows its RIP.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 8661f6d23a1b85eba703b08df748710a797a79ba..f85c06c6bc6c6f626b69f7516ffb789bc5c7f228 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -1013,7 +1013,9 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+         // and every instruction marked: its code may leave there and restart)
+         Thread->OpDispatcher->FlushRegisterCache(!FEXCore::IR::PreciseState);
+ 
+-        if (ExtendedDebugInfo || FEXCore::IR::PreciseState || Thread->OpDispatcher->CanHaveSideEffects(TableInfo, DecodedInfo)) {
++        // (and with MixedModes every one of 32-bit code: any may trap, as a division)
++        if (ExtendedDebugInfo || FEXCore::IR::PreciseState || (FEXCore::IR::MixedModes && !Config.Is64BitMode) ||
++            Thread->OpDispatcher->CanHaveSideEffects(TableInfo, DecodedInfo)) {
+           Thread->OpDispatcher->_GuestOpcode(InstAddress - GuestRIP);
+         }
+ 

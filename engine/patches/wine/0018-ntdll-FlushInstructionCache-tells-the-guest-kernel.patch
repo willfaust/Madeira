@@ -1,0 +1,29 @@
+ntdll: FlushInstructionCache tells the guest kernel
+
+x86 has nothing to do there, but a translator of the code keeps what it made of
+the old one: the kernel has the threads drop it.
+---
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 44e6c4073f6fddac9cdd3e1ccd8a9bcebd837cb6..b54ebc712cef29c61a0701d4275b015a6160ec90 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -211,6 +211,8 @@ static BOOL shared_address_space;
+ /* and paged memory there (the guest kernel's pager): addresses from 4 GB up,
+  * which Wine's own address space leaves out, for big data (map_paged_view) */
+ #define FEXWASM_SYSCALL_PAGED 0x46574403
++/* (address, size): code there changed. x86 needs no call for it, but what translates it does. */
++#define FEXWASM_SYSCALL_CODE_CHANGED 0x46574404
+ static void *paged_space_start, *paged_space_end;
+ #endif
+ 
+@@ -7166,7 +7168,9 @@ NTSTATUS WINAPI NtSetInformationVirtualMemory( HANDLE process,
+ NTSTATUS WINAPI NtFlushInstructionCache( HANDLE handle, const void *addr, SIZE_T size )
+ {
+ #if defined(__x86_64__) || defined(__i386__)
+-    /* no-op */
++#ifdef FEXWASM_SYSCALL_CODE_CHANGED
++    if (handle == GetCurrentProcess()) syscall( FEXWASM_SYSCALL_CODE_CHANGED, addr, size );
++#endif
+ #elif defined(HAVE___CLEAR_CACHE)
+     if (handle == GetCurrentProcess())
+     {

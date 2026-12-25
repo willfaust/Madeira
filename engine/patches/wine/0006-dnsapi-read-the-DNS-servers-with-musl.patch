@@ -1,0 +1,61 @@
+dnsapi: read the DNS servers with musl
+
+Its res_init does nothing, so GetAdaptersAddresses had no servers to
+report and failed.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/dlls/dnsapi/libresolv.c b/dlls/dnsapi/libresolv.c
+index 53c7736af04545ecf86b2be0ab8941f214f0ce5a..bbe13a8d174c3e3551b395c468af4f6937bb0497 100644
+--- a/dlls/dnsapi/libresolv.c
++++ b/dlls/dnsapi/libresolv.c
+@@ -43,6 +43,9 @@
+ #ifdef HAVE_NETDB_H
+ # include <netdb.h>
+ #endif
++#ifdef HAVE_ARPA_INET_H
++# include <arpa/inet.h>
++#endif
+ 
+ #include "ntstatus.h"
+ #include "windef.h"
+@@ -58,11 +61,39 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dnsapi);
+ 
++#if defined(__linux__) && !defined(__GLIBC__)
++/* musl's res_init() does nothing, and its resolver reads the file for each
++ * query: without this there are no servers to report, and iphlpapi's
++ * GetAdaptersAddresses() fails. */
++static void read_resolv_conf(void)
++{
++    char line[256], *addr, *saveptr;
++    FILE *file;
++
++    if (!(file = fopen( "/etc/resolv.conf", "r" ))) return;
++    while (_res.nscount < MAXNS && fgets( line, sizeof(line), file ))
++    {
++        struct sockaddr_in *sin = &_res.nsaddr_list[_res.nscount];
++
++        if (!(addr = strtok_r( line, " \t\r\n", &saveptr )) || strcmp( addr, "nameserver" )) continue;
++        if (!(addr = strtok_r( NULL, " \t\r\n", &saveptr ))) continue;
++        if (inet_pton( AF_INET, addr, &sin->sin_addr ) != 1) continue;
++        sin->sin_family = AF_INET;
++        sin->sin_port = htons( 53 );
++        _res.nscount++;
++    }
++    fclose( file );
++}
++#endif
++
+ /* call res_init() just once because of a bug in Mac OS X 10.4 */
+ /* call once per thread on systems that have per-thread _res */
+ static void init_resolver( void )
+ {
+     if (!(_res.options & RES_INIT)) res_init();
++#if defined(__linux__) && !defined(__GLIBC__)
++    if (!_res.nscount) read_resolv_conf();
++#endif
+ }
+ 
+ static unsigned long map_options( DWORD options )

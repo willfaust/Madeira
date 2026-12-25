@@ -1,0 +1,64 @@
+win32u: the display adapter Direct3D names
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index b8bde1a9bd629d4fea111683eebf50dca37bb187..da413c1cb0fde3b726fdc439715e451d1cbca31b 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -1708,6 +1708,7 @@ static void add_gpu( const char *name, const struct pci_id *pci_id, const GUID *
+     char buffer[4096];
+     KEY_VALUE_PARTIAL_INFORMATION *value = (void *)buffer;
+     struct gpu_info *vulkan_gpu = NULL, *opengl_gpu = NULL;
++    const char *chosen;
+     ULONGLONG memory = 0;
+     struct gpu *gpu;
+     unsigned int i;
+@@ -1741,7 +1742,9 @@ static void add_gpu( const char *name, const struct pci_id *pci_id, const GUID *
+     if (!pci_id->vendor && !pci_id->device && vulkan_gpu) pci_id = &vulkan_gpu->pci_id;
+     if (!pci_id->vendor && !pci_id->device && opengl_gpu) pci_id = &opengl_gpu->pci_id;
+ 
+-    name = gpu_device_name( pci_id->vendor, pci_id->device, name );
++    /* (MADEIRA_GPU_NAME: the host's name for the card, as Direct3D has it) */
++    if ((chosen = getenv( "MADEIRA_GPU_NAME" )) && *chosen) name = chosen;
++    else name = gpu_device_name( pci_id->vendor, pci_id->device, name );
+     if (!strcmp( name, "Wine Adapter" ) && vulkan_gpu) name = vulkan_gpu->name;
+     if (!strcmp( name, "Wine Adapter" ) && opengl_gpu) name = opengl_gpu->name;
+     RtlUTF8ToUnicodeN( gpu->name, sizeof(gpu->name) - sizeof(WCHAR), &len, name, strlen( name ) );
+diff --git a/dlls/win32u/wasmdrv.c b/dlls/win32u/wasmdrv.c
+index b70faf3b511c9cc91648b43d3fd64197c1f4de2e..513708369ca7c84507a95162812007ae5a5d22d4 100644
+--- a/dlls/win32u/wasmdrv.c
++++ b/dlls/win32u/wasmdrv.c
+@@ -500,15 +500,30 @@ static BOOL wasm_CreateDesktop( const WCHAR *name, UINT w, UINT h )
+     return TRUE;
+ }
+ 
++/* The card Direct3D names (the host's settings for DXMT): the one chosen for
++ * the program (MADEIRA_GPU_VENDOR, MADEIRA_GPU_DEVICE), NVIDIA's with NVAPI,
++ * else Apple's. */
++static void get_adapter( struct pci_id *id )
++{
++    const char *vendor = getenv( "MADEIRA_GPU_VENDOR" ), *device = getenv( "MADEIRA_GPU_DEVICE" );
++    const char *nvapi = getenv( "DXMT_ENABLE_NVEXT" );
++
++    if (vendor && device && sscanf( vendor, "%hx", &id->vendor ) == 1 && sscanf( device, "%hx", &id->device ) == 1 && id->vendor)
++        return;
++    id->vendor = nvapi && *nvapi == '1' ? 0x10de : 0x106b;
++    id->device = nvapi && *nvapi == '1' ? 0x2544 : 0x0001;
++}
++
+ /* One monitor, of the configured size. */
+ static UINT wasm_UpdateDisplayDevices( const struct gdi_device_manager *manager, void *param )
+ {
+-    struct pci_id pci_id = { .vendor = 0x1002, .device = 0x67df };
++    struct pci_id pci_id = { 0 };
+     struct gdi_monitor monitor = { .rc_monitor = { 0, 0, width, height }, .rc_work = { 0, 0, width, height } };
+     DEVMODEW mode = { .dmSize = sizeof(mode) };
+ 
+     TRACE( "%ux%u\n", width, height );
+-    manager->add_gpu( "Madeira", &pci_id, NULL, param );
++    get_adapter( &pci_id );
++    manager->add_gpu( "Madeira Display", &pci_id, NULL, param );
+     manager->add_source( "madeira0", DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE, 96, param );
+     manager->add_monitor( &monitor, param );
+     mode.dmFields = DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;

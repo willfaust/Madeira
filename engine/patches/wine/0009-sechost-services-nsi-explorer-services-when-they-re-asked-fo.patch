@@ -1,0 +1,193 @@
+sechost, services, nsi, explorer: services when they're asked for
+
+Windows' services take 250 MB, which a game run by itself seldom has a use
+for. With WINEFEXWASM_NOSERVICES the first program that opens the service
+manager starts it, and only the services asked for run; asking about the
+network starts its driver. Explorer opens no console window over a game.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/dlls/nsi/Makefile.in b/dlls/nsi/Makefile.in
+index 71b23fd19e0b7ac5e4458e30ed1ed825f152d617..d9871843ebd05eb13fc24dddbee3b30a04c39aa5 100644
+--- a/dlls/nsi/Makefile.in
++++ b/dlls/nsi/Makefile.in
+@@ -1,5 +1,6 @@
+ MODULE    = nsi.dll
+ IMPORTLIB = nsi
++DELAYIMPORTS = sechost
+ 
+ SOURCES = \
+ 	nsi.c
+diff --git a/dlls/nsi/nsi.c b/dlls/nsi/nsi.c
+index 14be842871a9e9a205c52a530ab62d8423ac7afb..dd4ba4eb099112ad141bd088104ba3a3f6fff86b 100644
+--- a/dlls/nsi/nsi.c
++++ b/dlls/nsi/nsi.c
+@@ -24,6 +24,7 @@
+ #include "netioapi.h"
+ #include "iptypes.h"
+ #include "netiodef.h"
++#include "winsvc.h"
+ #include "wine/nsi.h"
+ #include "wine/debug.h"
+ 
+@@ -47,6 +48,23 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, void *reserved)
+     return TRUE;
+ }
+ 
++/* Without the services a prefix usually has running (WINEFEXWASM_NOSERVICES), the driver is started when it's first asked for. */
++static BOOL start_nsi_driver(void)
++{
++    SC_HANDLE manager, service;
++    BOOL ret = FALSE;
++
++    if (!GetEnvironmentVariableW( L"WINEFEXWASM_NOSERVICES", NULL, 0 )) return FALSE;
++    if (!(manager = OpenSCManagerW( NULL, NULL, SC_MANAGER_CONNECT ))) return FALSE;
++    if ((service = OpenServiceW( manager, L"nsiproxy", SERVICE_START )))
++    {
++        ret = StartServiceW( service, 0, NULL ) || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING;
++        CloseServiceHandle( service );
++    }
++    CloseServiceHandle( manager );
++    return ret;
++}
++
+ static inline HANDLE get_nsi_device( BOOL async )
+ {
+     HANDLE *cached_device = async ? &nsi_device_async : &nsi_device;
+@@ -56,6 +74,9 @@ static inline HANDLE get_nsi_device( BOOL async )
+     {
+         device = CreateFileW( L"\\\\.\\Nsi", 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                               async ? FILE_FLAG_OVERLAPPED : 0, NULL );
++        if (device == INVALID_HANDLE_VALUE && start_nsi_driver())
++            device = CreateFileW( L"\\\\.\\Nsi", 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
++                                  async ? FILE_FLAG_OVERLAPPED : 0, NULL );
+         if (device != INVALID_HANDLE_VALUE
+             && InterlockedCompareExchangePointer( cached_device, device, INVALID_HANDLE_VALUE ) != INVALID_HANDLE_VALUE)
+             CloseHandle( device );
+diff --git a/dlls/sechost/service.c b/dlls/sechost/service.c
+index 474d977ac5edb6ad944b6ae5a7643571c9194f5e..58c76d68b63878159e20a36f8df941520701cc27 100644
+--- a/dlls/sechost/service.c
++++ b/dlls/sechost/service.c
+@@ -264,6 +264,38 @@ SC_HANDLE WINAPI DECLSPEC_HOTPATCH OpenSCManagerA( const char *machine, const ch
+     return ret;
+ }
+ 
++/* WINEFEXWASM_NOSERVICES: wineboot didn't start services.exe, for its processes
++ * take memory that a game run by itself seldom has a use for. The first
++ * program that wants the service manager starts it; it runs the services that
++ * are asked for, and none by itself. */
++static BOOL start_services_on_demand(void)
++{
++    static const WCHAR started_event[] = SVCCTL_STARTED_EVENT;
++    STARTUPINFOW si = { .cb = sizeof(si) };
++    PROCESS_INFORMATION pi;
++    HANDLE handles[2], mutex;
++    BOOL ret = FALSE;
++
++    if (!GetEnvironmentVariableW( L"WINEFEXWASM_NOSERVICES", NULL, 0 )) return FALSE;
++    if (!(mutex = CreateMutexW( NULL, FALSE, L"__wine_services_on_demand" ))) return FALSE;
++    WaitForSingleObject( mutex, INFINITE );
++    handles[0] = CreateEventW( NULL, TRUE, FALSE, started_event );
++    if (!WaitForSingleObject( handles[0], 0 )) ret = TRUE;
++    else if (CreateProcessW( L"C:\\windows\\system32\\services.exe", NULL, NULL, NULL, FALSE, DETACHED_PROCESS,
++                             NULL, L"C:\\windows\\system32", &si, &pi ))
++    {
++        TRACE( "services.exe started\n" );
++        CloseHandle( pi.hThread );
++        handles[1] = pi.hProcess;
++        ret = !WaitForMultipleObjects( 2, handles, FALSE, 60000 );
++        CloseHandle( pi.hProcess );
++    }
++    CloseHandle( handles[0] );
++    ReleaseMutex( mutex );
++    CloseHandle( mutex );
++    return ret;
++}
++
+ /******************************************************************************
+  *     OpenSCManagerW   (sechost.@)
+  */
+@@ -272,8 +304,11 @@ SC_HANDLE WINAPI DECLSPEC_HOTPATCH OpenSCManagerW( const WCHAR *machine, const W
+     SC_RPC_HANDLE handle = NULL;
+     DWORD err;
+ 
++    BOOL retried = FALSE;
++
+     TRACE( "%s %s %#lx\n", debugstr_w(machine), debugstr_w(database), access );
+ 
++retry:
+     __TRY
+     {
+         err = svcctl_OpenSCManagerW( machine, database, access, &handle );
+@@ -284,6 +319,12 @@ SC_HANDLE WINAPI DECLSPEC_HOTPATCH OpenSCManagerW( const WCHAR *machine, const W
+     }
+     __ENDTRY
+ 
++    if (!handle && err == RPC_S_SERVER_UNAVAILABLE && !machine && !retried && start_services_on_demand())
++    {
++        retried = TRUE;
++        goto retry;
++    }
++
+     SetLastError( err );
+     return handle;
+ }
+diff --git a/programs/explorer/desktop.c b/programs/explorer/desktop.c
+index ce70c5dd79dd41836deb5014c4fcf3d48b04f55d..43b584791aec223367a6c1cf018c239bb691043a 100644
+--- a/programs/explorer/desktop.c
++++ b/programs/explorer/desktop.c
+@@ -1204,7 +1204,7 @@ void manage_desktop( WCHAR *arg )
+     WCHAR *cmdline = NULL, *driver = NULL;
+     WCHAR *p = arg;
+     const WCHAR *name = NULL;
+-    BOOL enable_shell, enable_launchers, show_systray, no_tray_items;
++    BOOL enable_shell, enable_launchers, show_systray, no_tray_items, alone;
+     void (WINAPI *pShellDDEInit)( BOOL ) = NULL;
+     HMODULE shell32;
+     HANDLE thread;
+@@ -1239,6 +1239,7 @@ void manage_desktop( WCHAR *arg )
+         if (!get_default_desktop_size( name, &width, &height )) width = height = 0;
+     }
+ 
++    alone = cmdline && GetEnvironmentVariableW( L"WINEFEXWASM_NOSERVICES", NULL, 0 );
+     enable_shell = name ? get_default_enable_shell( name ) : FALSE;
+     enable_launchers = get_default_enable_launchers();
+     show_systray = get_default_show_systray( name );
+@@ -1309,15 +1310,19 @@ void manage_desktop( WCHAR *arg )
+         memset( &si, 0, sizeof(si) );
+         si.cb = sizeof(si);
+         TRACE( "starting %s\n", debugstr_w(cmdline) );
+-        if (CreateProcessW( NULL, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi ))
++        /* (a game by itself, WINEFEXWASM_NOSERVICES: no console window over its picture) */
++        if (CreateProcessW( NULL, cmdline, NULL, NULL, FALSE, alone ? CREATE_NO_WINDOW : 0, NULL, NULL, &si, &pi ))
+         {
+             CloseHandle( pi.hThread );
+             CloseHandle( pi.hProcess );
+         }
+     }
+ 
+-    desktopshellbrowserwindow_init();
+-    shellwindows_init();
++    if (!alone) /* (it would start the services, for nobody) */
++    {
++        desktopshellbrowserwindow_init();
++        shellwindows_init();
++    }
+ 
+     /* Ideally we would set the window of an IShellView here, but we never
+        actually create one, so the desktop window itself will have to do. */
+diff --git a/programs/services/services.c b/programs/services/services.c
+index 0830a75016bea380e1c40759262f9d1a800ecc01..eaebce578216fc350fec6a42617c525cc174ad2e 100644
+--- a/programs/services/services.c
++++ b/programs/services/services.c
+@@ -1317,7 +1317,9 @@ int __cdecl main(int argc, char *argv[])
+         return err;
+     if ((err = RPC_Init()) == ERROR_SUCCESS)
+     {
+-        scmdatabase_autostart_services(active_database);
++        /* (started on demand, sechost: only the services that are asked for) */
++        if (!GetEnvironmentVariableW(L"WINEFEXWASM_NOSERVICES", NULL, 0))
++            scmdatabase_autostart_services(active_database);
+         process_monitor_thread = CreateThread(NULL, 0, process_monitor_thread_proc, NULL, 0, NULL);
+         SetEvent(started_event);
+         WaitForSingleObject(exit_event, INFINITE);

@@ -1,0 +1,18 @@
+ntdll: blocks from 32 KB up may go above 4 GB
+
+The guest kernel says when: some allocators take thousands of them.
+---
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index b7839d784f0c34919baaba27496662debc807961..bde1ca240fb6ea23d01ee0ac48bddcfc3eb19618 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -5230,7 +5230,8 @@ static NTSTATUS map_paged_view( struct file_view **view_ret, size_t size, unsign
+                       (vprot & VPROT_PLACEHOLDER) ? "a placeholder" :
+                       (limit_low || (limit_high && limit_high < (ULONG_PTR)paged_space_end - 1)) ? "limited" : NULL;
+ 
+-    if (!paged_space_end || size < granularity_mask + 1) return STATUS_NO_MEMORY;
++    /* (half a granule and up: some allocators take thousands of 32 KB blocks, each a view) */
++    if (!paged_space_end || size < (granularity_mask + 1) / 2) return STATUS_NO_MEMORY;
+     if (why)
+     {
+         /* (a big one that the kernel would have put above 4 GB: which, and why not) */

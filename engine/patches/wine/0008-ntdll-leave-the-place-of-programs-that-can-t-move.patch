@@ -1,0 +1,28 @@
+ntdll: leave the place of programs that can't move
+
+With every process in one address space only one image can be at an
+address: a relocatable program doesn't take one below 256 MB, where 32-bit
+programs without relocations have to be.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 42c07baa3e918e1e47b11b8b9056d6d8a230ade1..44e6c4073f6fddac9cdd3e1ccd8a9bcebd837cb6 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -3412,6 +3412,15 @@ static NTSTATUS map_image_view( struct file_view **view_ret, struct pe_image_inf
+     {
+         base = wine_server_get_ptr( image_info->base );
+         if ((ULONG_PTR)base != image_info->base) base = NULL;
++#if defined(__linux__) && !defined(__i386__)
++        /* (fexwasm: one address space for all processes, so one image at each
++         * address. A 32-bit .exe without relocations has to go where it was
++         * linked for, nearly always 0x400000: those that can move, such as
++         * our own, leave that place to it) */
++        if (shared_address_space && image_info->base < 0x10000000 &&
++            (image_info->image_flags & IMAGE_FLAGS_ImageDynamicallyRelocated))
++            base = NULL;
++#endif
+     }
+     if (base)
+     {

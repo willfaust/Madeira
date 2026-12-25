@@ -1,0 +1,354 @@
+Hooks for the wasm backend: 32-bit and 64-bit code in one thread
+
+MixedModes, off by default: far jumps, calls, returns and iret load CS from
+descriptor tables in guest memory and may change the mode; 32-bit code is
+entered with the upper halves of its registers clear. 64-bit code can load
+and read FS and GS selectors and call the 32-bit syscall table (int 0x80,
+its number marked). Each mode still has a context of its own.
+And jmp and call to a constant ptr16:32, which 32-bit mode lacked.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 8b09a0f28d396386b08194f825069991e1ce25e9..8661f6d23a1b85eba703b08df748710a797a79ba 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -131,6 +131,10 @@ extern "C" void IosMaybeSweepCodeBuffers(FEXCore::Core::InternalThreadState* Cal
+ namespace FEXCore::IR {
+ // fexwasm's paged memory: guest state complete at every instruction (see GenerateIR)
+ bool PreciseState = false;
++// fexwasm: a thread runs 32-bit and 64-bit code (Wine's WoW64), each mode's
++// units from a context of its own; far transfers go between them. The segment
++// arrays then point at tables in guest memory.
++bool MixedModes = false;
+ } // namespace FEXCore::IR
+ 
+ namespace FEXCore::Context {
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index 16d98403daa5123d437260c024f3fdd0861d2019..19ed070f1789dad2e34e9552c6785d753c881370 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -30,6 +30,7 @@ $end_info$
+ #include <cstdint>
+ 
+ namespace FEXCore::IR {
++extern bool MixedModes; // (Core.cpp)
+ 
+ using X86Tables::OpToIndex;
+ 
+@@ -51,10 +52,12 @@ void OpDispatchBuilder::SyscallOp(OpcodeArgs, bool IsSyscallInst) {
+   };
+ 
+   const auto OSABI = CTX->SyscallHandler->GetOSABI();
+-  if (OSABI == FEXCore::HLE::SyscallOSABI::OS_LINUX64) {
++  // (int 0x80 is the 32-bit ABI's from either mode)
++  const bool Compat = MixedModes && !IsSyscallInst;
++  if (OSABI == FEXCore::HLE::SyscallOSABI::OS_LINUX64 && !Compat) {
+     NumArguments = GPRIndexes_64.size();
+     GPRIndexes = &GPRIndexes_64;
+-  } else if (OSABI == FEXCore::HLE::SyscallOSABI::OS_LINUX32) {
++  } else if (OSABI == FEXCore::HLE::SyscallOSABI::OS_LINUX32 || Compat) {
+     NumArguments = GPRIndexes_32.size();
+     GPRIndexes = &GPRIndexes_32;
+   } else if (OSABI == FEXCore::HLE::SyscallOSABI::OS_GENERIC) {
+@@ -78,6 +81,13 @@ void OpDispatchBuilder::SyscallOp(OpcodeArgs, bool IsSyscallInst) {
+   for (size_t i = 0; i < NumArguments; ++i) {
+     Arguments[i] = LoadGPRRegister(GPRIndexes->at(i));
+   }
++  if (Compat) {
++    // 32-bit arguments, and the number marked: the 32-bit table's.
++    for (auto& Argument : Arguments) {
++      Argument = _Bfe(OpSize::i64Bit, 32, 0, Argument);
++    }
++    Arguments[0] = _Or(OpSize::i64Bit, Arguments[0], _Constant(0x8000'0000));
++  }
+ 
+   if (IsSyscallInst) {
+     // If this is the `Syscall` instruction rather than `int 0x80` then we need to do some additional work.
+@@ -98,7 +108,9 @@ void OpDispatchBuilder::SyscallOp(OpcodeArgs, bool IsSyscallInst) {
+ 
+   // Generic ABI doesn't store result in RAX.
+   if (OSABI != FEXCore::HLE::SyscallOSABI::OS_GENERIC) {
+-    StoreGPRRegister(X86State::REG_RAX, SyscallOp);
++    // (32-bit registers have clear upper halves)
++    Ref Result = Compat && !Is64BitMode ? _Bfe(OpSize::i64Bit, 32, 0, SyscallOp) : SyscallOp;
++    StoreGPRRegister(X86State::REG_RAX, Result);
+   }
+ 
+   if (Op->TableInfo->Flags & X86Tables::InstFlags::FLAGS_BLOCK_END) {
+@@ -183,7 +195,9 @@ void OpDispatchBuilder::IRETOp(OpcodeArgs) {
+     return;
+   }
+ 
+-  const auto GPRSize = GetGPROpSize();
++  // (in 64-bit mode without REX.W the frame's members are 32-bit)
++  const bool Narrow = MixedModes && Is64BitMode && !(Op->Flags & X86Tables::DecodeFlags::FLAG_REX_WIDENING);
++  const auto GPRSize = Narrow ? OpSize::i32Bit : GetGPROpSize();
+ 
+   Ref SP = _RMWHandle(LoadGPRRegister(X86State::REG_RSP));
+ 
+@@ -192,7 +206,7 @@ void OpDispatchBuilder::IRETOp(OpcodeArgs) {
+   // CS (lower 16 used)
+   auto NewSegmentCS = Pop(GPRSize, SP);
+   _StoreContextGPR(OpSize::i16Bit, NewSegmentCS, offsetof(FEXCore::Core::CPUState, cs_idx));
+-  UpdatePrefixFromSegment(NewSegmentCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX);
++  Ref Descriptor = UpdatePrefixFromSegment(NewSegmentCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX);
+ 
+   // eflags (lower 16 used)
+   SetPackedRFLAG(false, Pop(GPRSize, SP));
+@@ -206,6 +220,7 @@ void OpDispatchBuilder::IRETOp(OpcodeArgs) {
+     auto NewSegmentSS = Pop(GPRSize, SP);
+     _StoreContextGPR(OpSize::i16Bit, NewSegmentSS, offsetof(FEXCore::Core::CPUState, ss_idx));
+     UpdatePrefixFromSegment(NewSegmentSS, FEXCore::X86Tables::DecodeFlags::FLAG_SS_PREFIX);
++    ClearUpperGPRsFor32Bit(Descriptor);
+   } else {
+     // Store the stack in 32-bit mode
+     StoreGPRRegister(X86State::REG_RSP, SP);
+@@ -375,7 +390,7 @@ void OpDispatchBuilder::PUSHSegmentOp(OpcodeArgs, uint32_t SegmentReg) {
+   const auto DstSize = OpSizeFromDst(Op);
+ 
+   Ref Src {};
+-  if (!Is64BitMode) {
++  if (!Is64BitMode || MixedModes) {
+     switch (SegmentReg) {
+     case FEXCore::X86Tables::DecodeFlags::FLAG_ES_PREFIX: {
+       Src = _LoadContextGPR(SrcSize, offsetof(FEXCore::Core::CPUState, es_idx));
+@@ -928,6 +943,9 @@ void OpDispatchBuilder::JUMPAbsoluteOp(OpcodeArgs) {
+ }
+ 
+ void OpDispatchBuilder::JUMPFARIndirectOp(OpcodeArgs) {
++  // (REX.W: a 64-bit offset)
++  const auto RIPSize = MixedModes && (Op->Flags & X86Tables::DecodeFlags::FLAG_REX_WIDENING) ? OpSize::i64Bit : OpSize::i32Bit;
++
+   // Calculate flags early.
+   CalculateDeferredFlags();
+ 
+@@ -936,13 +954,13 @@ void OpDispatchBuilder::JUMPFARIndirectOp(OpcodeArgs) {
+   // This uses ModRM to determine its location
+   // No way to use this effectively in multiblock
+   Ref Src = MakeSegmentAddress(Op, Op->Dest);
+-  AddressMode SrcCS = {.Base = Src, .Offset = 4, .AddrSize = OpSize::i64Bit};
+-  auto RIPOffset = _LoadMemGPRAutoTSO(OpSize::i32Bit, Src, OpSize::i8Bit);
++  AddressMode SrcCS = {.Base = Src, .Offset = IR::OpSizeToSize(RIPSize), .AddrSize = OpSize::i64Bit};
++  auto RIPOffset = _LoadMemGPRAutoTSO(RIPSize, Src, OpSize::i8Bit);
+   auto NewSegmentCS = _LoadMemGPRAutoTSO(OpSize::i16Bit, SrcCS, OpSize::i8Bit);
+ 
+   // Set up the new CSSegment.
+   _StoreContextGPR(OpSize::i16Bit, NewSegmentCS, offsetof(FEXCore::Core::CPUState, cs_idx));
+-  UpdatePrefixFromSegment(NewSegmentCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX);
++  ClearUpperGPRsFor32Bit(UpdatePrefixFromSegment(NewSegmentCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX));
+ 
+   // Store the new RIP
+   ExitFunction(RIPOffset);
+@@ -956,9 +974,10 @@ void OpDispatchBuilder::CALLFARIndirectOp(OpcodeArgs) {
+ 
+   BlockSetRIP = true;
+ 
++  const auto RIPSize = MixedModes ? SrcSize : OpSize::i32Bit;
+   Ref Src = MakeSegmentAddress(Op, Op->Dest);
+-  AddressMode SrcCS = {.Base = Src, .Offset = 4, .AddrSize = OpSize::i64Bit};
+-  auto RIPOffset = _LoadMemGPRAutoTSO(OpSize::i32Bit, Src, OpSize::i8Bit);
++  AddressMode SrcCS = {.Base = Src, .Offset = IR::OpSizeToSize(RIPSize), .AddrSize = OpSize::i64Bit};
++  auto RIPOffset = _LoadMemGPRAutoTSO(RIPSize, Src, OpSize::i8Bit);
+   auto NewSegmentCS = _LoadMemGPRAutoTSO(OpSize::i16Bit, SrcCS, OpSize::i8Bit);
+   auto CurrentCS = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, cs_idx));
+ 
+@@ -972,12 +991,33 @@ void OpDispatchBuilder::CALLFARIndirectOp(OpcodeArgs) {
+ 
+   // Set up the new CSSegment.
+   _StoreContextGPR(OpSize::i16Bit, NewSegmentCS, offsetof(FEXCore::Core::CPUState, cs_idx));
+-  UpdatePrefixFromSegment(NewSegmentCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX);
++  ClearUpperGPRsFor32Bit(UpdatePrefixFromSegment(NewSegmentCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX));
+ 
+   // Store the new RIP
+   ExitFunction(RIPOffset);
+ }
+ 
++// ptr16:32, 32-bit mode only.
++void OpDispatchBuilder::FARDirectOp(OpcodeArgs, bool Call) {
++  // Calculate flags early.
++  CalculateDeferredFlags();
++
++  BlockSetRIP = true;
++  const uint64_t Target = Op->Src[0].Literal();
++  auto NewSegmentCS = Constant(Target >> 32);
++
++  if (Call) {
++    Push(OpSize::i32Bit, _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, cs_idx)));
++    Push(OpSize::i32Bit, GetRelocatedPC(Op));
++  }
++
++  _StoreContextGPR(OpSize::i16Bit, NewSegmentCS, offsetof(FEXCore::Core::CPUState, cs_idx));
++  UpdatePrefixFromSegment(NewSegmentCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX);
++
++  // Store the new RIP
++  ExitFunction(Constant(Target & 0xFFFF'FFFF));
++}
++
+ void OpDispatchBuilder::RETFARIndirectOp(OpcodeArgs) {
+   const auto GPRSize = GetGPROpSize();
+   const auto SrcSize = Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_REX_WIDENING ? OpSize::i64Bit : OpSize::i32Bit;
+@@ -995,7 +1035,7 @@ void OpDispatchBuilder::RETFARIndirectOp(OpcodeArgs) {
+   StoreGPRRegister(X86State::REG_RSP, SP);
+ 
+   _StoreContextGPR(OpSize::i16Bit, NewSegmentCS, offsetof(FEXCore::Core::CPUState, cs_idx));
+-  UpdatePrefixFromSegment(NewSegmentCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX);
++  ClearUpperGPRsFor32Bit(UpdatePrefixFromSegment(NewSegmentCS, FEXCore::X86Tables::DecodeFlags::FLAG_CS_PREFIX));
+ 
+   // Store the new RIP
+   ExitFunction(NewRIP);
+@@ -1284,7 +1324,7 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
+       break;
+     case FEXCore::X86State::REG_RBP: // GS
+     case FEXCore::X86State::REG_R13: // GS
+-      if (!Is64BitMode) {
++      if (!Is64BitMode || MixedModes) {
+         _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, gs_idx));
+         UpdatePrefixFromSegment(Src, FEXCore::X86Tables::DecodeFlags::FLAG_GS_PREFIX);
+       } else {
+@@ -1294,7 +1334,7 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
+       break;
+     case FEXCore::X86State::REG_RSP: // FS
+     case FEXCore::X86State::REG_R12: // FS
+-      if (!Is64BitMode) {
++      if (!Is64BitMode || MixedModes) {
+         _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, fs_idx));
+         UpdatePrefixFromSegment(Src, FEXCore::X86Tables::DecodeFlags::FLAG_FS_PREFIX);
+       } else {
+@@ -1326,7 +1366,7 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
+       break;
+     case FEXCore::X86State::REG_RBP: // GS
+     case FEXCore::X86State::REG_R13: // GS
+-      if (Is64BitMode) {
++      if (Is64BitMode && !MixedModes) {
+         Segment = Constant(0);
+       } else {
+         Segment = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, gs_idx));
+@@ -1334,7 +1374,7 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
+       break;
+     case FEXCore::X86State::REG_RSP: // FS
+     case FEXCore::X86State::REG_R12: // FS
+-      if (Is64BitMode) {
++      if (Is64BitMode && !MixedModes) {
+         Segment = Constant(0);
+       } else {
+         Segment = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, fs_idx));
+@@ -4209,7 +4249,7 @@ void OpDispatchBuilder::CheckLegacySegmentWrite(Ref NewNode, uint32_t SegmentReg
+ #endif
+ }
+ 
+-void OpDispatchBuilder::UpdatePrefixFromSegment(Ref Segment, uint32_t SegmentReg) {
++Ref OpDispatchBuilder::UpdatePrefixFromSegment(Ref Segment, uint32_t SegmentReg) {
+   // Use BFE to extract the selector index in bits [15,3] of the segment register.
+   // In some cases the upper 16-bits of the 32-bit GPR contain garbage to ignore.
+   auto GDT = _Bfe(OpSize::i32Bit, 1, 2, Segment);
+@@ -4217,6 +4257,7 @@ void OpDispatchBuilder::UpdatePrefixFromSegment(Ref Segment, uint32_t SegmentReg
+   auto SegmentOffset = _And(OpSize::i32Bit, Segment, _Constant(0xfff8));
+   Ref SegmentBase = _LoadContextGPRIndexed(GDT, OpSize::i64Bit, offsetof(FEXCore::Core::CPUState, segment_arrays[0]), 8);
+   Ref NewSegment = _LoadMemGPR(OpSize::i64Bit, SegmentBase, SegmentOffset, OpSize::i8Bit, MemOffsetType::UXTW, 1);
++  Ref Descriptor = NewSegment;
+   CheckLegacySegmentWrite(NewSegment, SegmentReg);
+ 
+   // Extract the 32-bit base from the GDT segment.
+@@ -4239,13 +4280,28 @@ void OpDispatchBuilder::UpdatePrefixFromSegment(Ref Segment, uint32_t SegmentReg
+     _StoreContextGPR(OpSize::i32Bit, NewSegment, offsetof(FEXCore::Core::CPUState, ds_cached));
+     break;
+   case FEXCore::X86Tables::DecodeFlags::FLAG_FS_PREFIX:
+-    _StoreContextGPR(OpSize::i32Bit, NewSegment, offsetof(FEXCore::Core::CPUState, fs_cached));
++    // (64-bit mode reads all of the base)
++    _StoreContextGPR(MixedModes ? OpSize::i64Bit : OpSize::i32Bit, NewSegment, offsetof(FEXCore::Core::CPUState, fs_cached));
+     break;
+   case FEXCore::X86Tables::DecodeFlags::FLAG_GS_PREFIX:
+-    _StoreContextGPR(OpSize::i32Bit, NewSegment, offsetof(FEXCore::Core::CPUState, gs_cached));
++    _StoreContextGPR(MixedModes ? OpSize::i64Bit : OpSize::i32Bit, NewSegment, offsetof(FEXCore::Core::CPUState, gs_cached));
+     break;
+   default: break; // Do nothing
+   }
++  return Descriptor;
++}
++
++// A far transfer out of 64-bit code, to the code segment with this
++// descriptor: 32-bit code finds the upper halves of its registers clear.
++void OpDispatchBuilder::ClearUpperGPRsFor32Bit(Ref Descriptor) {
++  if (!MixedModes || !Is64BitMode) {
++    return;
++  }
++  // All ones if the descriptor's L bit is set: the target is 64-bit code too.
++  auto Mask = _Or(OpSize::i64Bit, _Sbfe(OpSize::i64Bit, 1, 53, Descriptor), _Constant(0xFFFF'FFFF));
++  for (uint32_t Reg = X86State::REG_RAX; Reg <= X86State::REG_RDI; ++Reg) {
++    StoreGPRRegister(Reg, _And(OpSize::i64Bit, LoadGPRRegister(Reg), Mask));
++  }
+ }
+ 
+ uint64_t OpDispatchBuilder::CalcAddress(const X86Tables::DecodedOp& Op, const X86Tables::DecodedOperand& Operand, bool IsLoad) {
+@@ -4795,7 +4851,7 @@ void OpDispatchBuilder::INTOp(OpcodeArgs) {
+     if (CTX->HostFeatures.HostType == FEXCore::HostFeatures::HostTypeEnum::Linux) {
+       constexpr uint8_t SYSCALL_LITERAL = 0x80;
+       if (Literal == SYSCALL_LITERAL) {
+-        if (Is64BitMode) [[unlikely]] {
++        if (Is64BitMode && !MixedModes) [[unlikely]] {
+           LogMan::Msg::EFmt("[Unsupported] Trying to execute 32-bit syscall from a 64-bit process.");
+           UnhandledOp(Op);
+           return;
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index c663454744759a4e5741c7e909ed36eb0a8589dc..6fb6ad4543a35351eebef7f882ddf252e4a78b34 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -392,6 +392,7 @@ public:
+   void JUMPAbsoluteOp(OpcodeArgs);
+   void JUMPFARIndirectOp(OpcodeArgs);
+   void CALLFARIndirectOp(OpcodeArgs);
++  void FARDirectOp(OpcodeArgs, bool Call);
+   void RETFARIndirectOp(OpcodeArgs);
+   void TESTOp(OpcodeArgs, uint32_t SrcIndex);
+   void ARPLOp(OpcodeArgs);
+@@ -1492,7 +1493,9 @@ private:
+   Ref AppendSegmentOffset(Ref Value, uint32_t Flags, uint32_t DefaultPrefix = 0, bool Override = false);
+   Ref GetSegment(uint32_t Flags, uint32_t DefaultPrefix = FEXCore::X86Tables::DecodeFlags::FLAG_NO_PREFIX, bool Override = false);
+ 
+-  void UpdatePrefixFromSegment(Ref Segment, uint32_t SegmentReg);
++  // Returns the segment's descriptor.
++  Ref UpdatePrefixFromSegment(Ref Segment, uint32_t SegmentReg);
++  void ClearUpperGPRsFor32Bit(Ref Descriptor);
+ 
+   Ref LoadGPRRegister(uint32_t GPR, IR::OpSize Size = OpSize::iInvalid, uint8_t Offset = 0, bool AllowUpperGarbage = false);
+   void StoreGPRRegister(uint32_t GPR, const Ref Src, IR::OpSize Size = OpSize::iInvalid, uint8_t Offset = 0);
+diff --git a/FEXCore/Source/Interface/Core/X86Tables/BaseTables.cpp b/FEXCore/Source/Interface/Core/X86Tables/BaseTables.cpp
+index 53ae7e273a16f76980df4ee192de7b6db0b68d7c..7246b63488ab59144370445c1516147d960042b0 100644
+--- a/FEXCore/Source/Interface/Core/X86Tables/BaseTables.cpp
++++ b/FEXCore/Source/Interface/Core/X86Tables/BaseTables.cpp
+@@ -129,7 +129,7 @@ constexpr std::array<X86InstInfo[2], ENTRY_MAX> Primary_ArchSelect_LUT = {{
+   },
+   // ENTRY_9A
+   {
+-    {"CALLF",  TYPE_INST, FLAGS_NONE, 0, { .OpDispatch = nullptr } },
++    {"CALLF",  TYPE_INST, FLAGS_SETS_RIP | FLAGS_BLOCK_END, 6, { .OpDispatch = &IR::OpDispatchBuilder::Bind<&IR::OpDispatchBuilder::FARDirectOp, true> } },
+     {"", TYPE_INVALID, FLAGS_NONE, 0, { .OpDispatch = nullptr } },
+   },
+   // ENTRY_A0
+@@ -174,7 +174,7 @@ constexpr std::array<X86InstInfo[2], ENTRY_MAX> Primary_ArchSelect_LUT = {{
+   },
+   // ENTRY_EA
+   {
+-    {"JMPF",   TYPE_INST, FLAGS_NONE, 0, { .OpDispatch = nullptr } },
++    {"JMPF",   TYPE_INST, FLAGS_SETS_RIP | FLAGS_BLOCK_END, 6, { .OpDispatch = &IR::OpDispatchBuilder::Bind<&IR::OpDispatchBuilder::FARDirectOp, false> } },
+     {"", TYPE_INVALID, FLAGS_NONE, 0, { .OpDispatch = nullptr } },
+   },
+ }};
+@@ -325,6 +325,8 @@ const std::array<X86InstInfo, MAX_PRIMARY_TABLE_SIZE> BaseOps = []() consteval {
+     {0x98, 1, X86InstInfo{"CDQE",   TYPE_INST, FLAGS_SF_DST_RAX | FLAGS_SF_SRC_RAX,     0}},
+     {0x99, 1, X86InstInfo{"CQO",    TYPE_INST, FLAGS_SF_DST_RDX | FLAGS_SF_SRC_RAX,     0}},
+ 
++    {0x9A, 1, X86InstInfo{"", TYPE_ARCH_DISPATCHER, FLAGS_NONE, 0, { .Indirect = Primary_ArchSelect_LUT[ENTRY_9A] }}},
++
+     // These three are all X87 instructions
+     {0x9B, 1, X86InstInfo{"FWAIT",  TYPE_INST, FLAGS_NONE,                              0}},
+     {0x9C, 1, X86InstInfo{"PUSHF",  TYPE_INST, GenFlagsSameSize(SIZE_64BITDEF),         0}},
+@@ -382,6 +384,7 @@ const std::array<X86InstInfo, MAX_PRIMARY_TABLE_SIZE> BaseOps = []() consteval {
+ 
+     {0xE8, 1, X86InstInfo{"CALL",   TYPE_INST, GenFlagsSameSize(SIZE_64BITDEF) | FLAGS_SETS_RIP | FLAGS_SRC_SEXT | FLAGS_DISPLACE_SIZE_DIV_2 | FLAGS_BLOCK_END | FLAGS_CALL , 4}},
+     {0xE9, 1, X86InstInfo{"JMP",    TYPE_INST, GenFlagsSameSize(SIZE_64BITDEF) | FLAGS_SETS_RIP | FLAGS_SRC_SEXT | FLAGS_DISPLACE_SIZE_DIV_2 | FLAGS_BLOCK_END , 4}},
++    {0xEA, 1, X86InstInfo{"", TYPE_ARCH_DISPATCHER, FLAGS_NONE, 0, { .Indirect = Primary_ArchSelect_LUT[ENTRY_EA] }}},
+     {0xEB, 1, X86InstInfo{"JMP",    TYPE_INST, GenFlagsSameSize(SIZE_64BITDEF) | FLAGS_SETS_RIP | FLAGS_SRC_SEXT | FLAGS_BLOCK_END ,                             1}},
+ 
+     // Should just throw GP

@@ -240,3 +240,8 @@ app/Madeira/obelisk-guestfiles.stage/
 # build/webwindow/build.sh
 /app/Madeira/webwindow/
 /app/Madeira/nls/icudtl.dat
+
+# The web engine (engine/README.md): its Wine, FEX and DXMT (engine/setup.sh) and build products
+engine/deps/
+engine/out/
+dist/MadeiraAppStore*

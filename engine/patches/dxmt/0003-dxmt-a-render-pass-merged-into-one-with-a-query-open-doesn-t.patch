@@ -1,0 +1,35 @@
+dxmt: a render pass merged into one with a query open doesn't count for it
+
+Passes with the same attachments are merged. When an occlusion query ended
+with the first one, the second one's draws had no visibility mode of their own
+(theirs starts as "disabled", which wasn't said), and after the merge they
+went on counting into the query. A pass after one that left counting on now
+says what its first draw wants.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/src/dxmt/dxmt_occlusion_query.hpp b/src/dxmt/dxmt_occlusion_query.hpp
+index 7a1ec752555133501b1f969dcf76cf682244da04..9b92b09c369f55cd2ec4e0eb6494328bc90031fb 100644
+--- a/src/dxmt/dxmt_occlusion_query.hpp
++++ b/src/dxmt/dxmt_occlusion_query.hpp
+@@ -15,7 +15,7 @@ public:
+   beginEncoder() {
+     assert(!within_encoder);
+     assert(!current_data_is_dirty);
+-    assert(!~previous_offset);
++    assert(previous_offset == ~0uLL || previous_offset == ~1uLL); // (see endEncoder)
+     within_encoder = true;
+   }
+ 
+@@ -46,7 +46,10 @@ public:
+   endEncoder() {
+     assert(within_encoder);
+     within_encoder = false;
+-    previous_offset = ~0uLL;
++    // The next render pass may be merged into this one: if counting is still on
++    // here, its first draw has to say so again, or that it's off.
++    if (previous_offset != ~0uLL)
++      previous_offset = ~1uLL;
+     if (current_data_is_dirty) {
+       next_offset++;
+       current_data_is_dirty = false;

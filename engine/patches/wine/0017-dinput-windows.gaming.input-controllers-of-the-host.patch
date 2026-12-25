@@ -1,0 +1,1257 @@
+dinput, windows.gaming.input: controllers of the host
+
+The joystick is Madeira's (joystick_ios.c, by 125hz) and the gamepads too;
+both read the controller xinput1_3 does.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/dlls/dinput/Makefile.in b/dlls/dinput/Makefile.in
+index 70aa575a837596a5ee06e72a6288a6ada06918a1..5505051d731d72f2eeaacbac73690411e66e2081 100644
+--- a/dlls/dinput/Makefile.in
++++ b/dlls/dinput/Makefile.in
+@@ -16,5 +16,6 @@ SOURCES = \
+ 	dinput_classes.idl \
+ 	dinput_main.c \
+ 	joystick_hid.c \
++	joystick_host.c \
+ 	keyboard.c \
+ 	mouse.c
+diff --git a/dlls/dinput/dinput.c b/dlls/dinput/dinput.c
+index f851e17a24484a9cebdf6790380bedfe341aeb7f..b6a1e5f8cee79bf3e85164962d74891e25f81ca6 100644
+--- a/dlls/dinput/dinput.c
++++ b/dlls/dinput/dinput.c
+@@ -282,6 +282,7 @@ static HRESULT WINAPI dinput7_CreateDeviceEx( IDirectInput7W *iface, const GUID
+ 
+     if (IsEqualGUID( &GUID_SysKeyboard, guid )) hr = keyboard_create_device( impl, guid, &device );
+     else if (IsEqualGUID( &GUID_SysMouse, guid )) hr = mouse_create_device( impl, guid, &device );
++    else if (IsEqualGUID( &host_joystick_guid, guid )) hr = host_joystick_create_device( impl, guid, &device );
+     else hr = hid_joystick_create_device( impl, guid, &device );
+ 
+     if (FAILED(hr)) return hr;
+@@ -372,6 +373,11 @@ static HRESULT WINAPI dinput8_EnumDevices( IDirectInput8W *iface, DWORD type, LP
+ 
+     if (device_class == DI8DEVCLASS_ALL || device_class == DI8DEVCLASS_GAMECTRL)
+     {
++        /* the host's controller, if it has one of its own (joystick_host.c), then HID devices */
++        hr = host_joystick_enum_device( type, flags, &instance, impl->dwVersion, 0 );
++        if (hr == DI_OK && try_enum_device( device_type, callback, &instance, context, flags ) == DIENUM_STOP)
++            return DI_OK;
++
+         do
+         {
+             hr = hid_joystick_enum_device( type, flags, &instance, impl->dwVersion, i++ );
+diff --git a/dlls/dinput/dinput_private.h b/dlls/dinput/dinput_private.h
+index 0609b816b3b556f367e904a8cb1f23a8d70c332c..bff79ca463e1eb02571b2c85355d8f0e6e6b0ce8 100644
+--- a/dlls/dinput/dinput_private.h
++++ b/dlls/dinput/dinput_private.h
+@@ -56,6 +56,9 @@ extern HRESULT keyboard_enum_device( DWORD type, DWORD flags, DIDEVICEINSTANCEW
+ extern HRESULT keyboard_create_device( struct dinput *dinput, const GUID *guid, IDirectInputDevice8W **out );
+ extern HRESULT hid_joystick_enum_device( DWORD type, DWORD flags, DIDEVICEINSTANCEW *instance, DWORD version, int index );
+ extern HRESULT hid_joystick_create_device( struct dinput *dinput, const GUID *guid, IDirectInputDevice8W **out );
++extern HRESULT host_joystick_enum_device( DWORD type, DWORD flags, DIDEVICEINSTANCEW *instance, DWORD version, int index );
++extern HRESULT host_joystick_create_device( struct dinput *dinput, const GUID *guid, IDirectInputDevice8W **out );
++extern const GUID host_joystick_guid;
+ 
+ struct DevicePlayer {
+     GUID instance_guid;
+diff --git a/dlls/dinput/joystick_host.c b/dlls/dinput/joystick_host.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e47e4f9aec3e438f9d7b03a3ff3db2f43a21e93a
+--- /dev/null
++++ b/dlls/dinput/joystick_host.c
+@@ -0,0 +1,774 @@
++/*
++ * DirectInput joystick backed by a controller of the host
++ *
++ * Copyright 2026 125hz
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* A host whose controllers aren't HID devices here (a guest kernel's:
++ * SystemWineHostGamepadInformation, which xinput1_3 reads too) has nothing for
++ * joystick_hid.c to find. This is player 1's as a joystick, with the objects
++ * Windows' own DirectInput device of an XInput controller has:
++ *
++ *   X, Y          left stick
++ *   Rx, Ry        right stick
++ *   Z             both triggers, left - right, centred when neither is pressed
++ *   POV 0         d-pad, as an 8-way hat
++ *   buttons 0..9  A B X Y LB RB Back Start LThumb RThumb
++ *
++ * (host_logical_triggers says why Z is combined.) Without the device id by
++ * which games tell that a DirectInput device is an XInput one, a game that
++ * reads both would see two controllers: it's there with MADEIRA_DINPUT_PAD=1
++ * only. No force feedback. */
++
++#include <stdarg.h>
++#include <stdlib.h>
++#include <string.h>
++#include <math.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "winternl.h"
++#include "winuser.h"
++#include "wingdi.h"
++#include "winerror.h"
++#include "winreg.h"
++#include "hidusage.h"
++#include "dinput.h"
++#include "xinput.h"
++
++#include "dinput_private.h"
++#include "device_private.h"
++
++/* last, so it only defines the one GUID below */
++#include "initguid.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(dinput);
++
++static const struct dinput_device_vtbl host_joystick_vtbl;
++
++/* A stable instance GUID. Games persist the instance GUID they were bound to
++ * and call CreateDevice with it on the next run, so it must not change from
++ * session to session — which also means it must not be derived from anything
++ * about the pad, since the same pad can be a different GameController object
++ * after a re-pair. There is exactly one of these devices, so a constant is
++ * both sufficient and the only stable choice. */
++DEFINE_GUID( host_joystick_guid, 0x9e573edc, 0x7734, 0x11d2, 0x8d, 0x4a, 0x23, 0x90, 0x3f, 0xb6, 0xbd, 0xf7 );
++
++/* guidProduct is the PIDVID form: {0000<pid><vid>-0000-0000-0000-504944564944}
++ * (device.c dinput_pidvid_guid). There is no USB device under this, so the IDs
++ * are ours to choose, and the choice matters in one specific way: a family of
++ * DirectInput games filters Microsoft's vendor ID (0x045e) out of their own
++ * device enumeration, on the assumption that such a device is already visible
++ * through XInput and would otherwise be seen twice. Claiming 0x045e here would
++ * make exactly the games this file exists for ignore the device. 0x1209 is the
++ * pid.codes vendor ID, allocated for projects with no USB-IF membership, which
++ * is what this is. */
++#define HOST_JOYSTICK_VID 0x1209
++#define HOST_JOYSTICK_PID 0x4d47
++
++/* MADEIRA_DINPUT_PAD=1: the joystick is there. Otherwise EnumDevices and
++ * CreateDevice fail as they do without any device. */
++static BOOL host_joystick_disabled( void )
++{
++    static int disabled = -1;
++
++    if (disabled == -1)
++    {
++        const char *e = getenv( "MADEIRA_DINPUT_PAD" );
++        disabled = !e || e[0] != '1';
++        TRACE( "%s\n", disabled ? "hidden" : "shown" );
++    }
++    return disabled;
++}
++
++/* The four XInput user slots, as in XUSER_MAX_COUNT. Only slot 0 is exposed:
++ * see host_joystick_enum_device. */
++#define HOST_JOYSTICK_USER 0
++
++/* Object indices. Their ORDER IS THE WIRE FORMAT of device_state: device.c
++ * enum_objects_count/enum_objects_init take dwOfs straight from the instance
++ * below and index object_properties[] by the index passed to the callback, so
++ * these three things — array order, index, dwOfs — must agree. Values are
++ * LONGs packed from offset 0 and buttons are bytes packed after them, which is
++ * how joystick_hid.c lays its state out too (value_ofs/button_ofs there). */
++enum host_object_index
++{
++    HOST_OBJ_X = 0,
++    HOST_OBJ_Y,
++    HOST_OBJ_Z,
++    HOST_OBJ_RX,
++    HOST_OBJ_RY,
++    HOST_OBJ_POV,
++    HOST_OBJ_BUTTON_0,
++    HOST_OBJ_COUNT = HOST_OBJ_BUTTON_0 + 10,
++};
++#define HOST_VALUE_COUNT  (HOST_OBJ_POV + 1)        /* objects stored as LONG */
++#define HOST_VALUE_OFS(i) ((i) * sizeof(LONG))
++#define HOST_BUTTON_OFS(i) (HOST_VALUE_COUNT * sizeof(LONG) + (i))
++
++struct host_joystick
++{
++    struct dinput_device base;
++    DWORD user_index;
++    DWORD last_trace_ms;   /* GetCurrentTime() at the last host_joystick_trace, 0 = never */
++};
++
++static inline struct host_joystick *impl_from_IDirectInputDevice8W( IDirectInputDevice8W *iface )
++{
++    return CONTAINING_RECORD( CONTAINING_RECORD( iface, struct dinput_device, IDirectInputDevice8W_iface ),
++                              struct host_joystick, base );
++}
++
++/* TRUE when a pad is connected in that slot and `state` was filled. See
++ * xinput1_3/main.c host_read. */
++static BOOL host_pad_state( DWORD index, XINPUT_STATE *state )
++{
++    struct wine_host_gamepad pad = { .index = index };
++
++    memset( state, 0, sizeof(*state) );
++    if (index >= XUSER_MAX_COUNT) return FALSE;
++    if (NtQuerySystemInformation( SystemWineHostGamepadInformation, &pad, sizeof(pad), NULL ) || !pad.connected) return FALSE;
++    state->dwPacketNumber = pad.packet;
++    state->Gamepad.wButtons = pad.buttons;
++    state->Gamepad.bLeftTrigger = pad.left_trigger;
++    state->Gamepad.bRightTrigger = pad.right_trigger;
++    state->Gamepad.sThumbLX = pad.lx;
++    state->Gamepad.sThumbLY = pad.ly;
++    state->Gamepad.sThumbRX = pad.rx;
++    state->Gamepad.sThumbRY = pad.ry;
++    return TRUE;
++}
++
++/* The object table.
++ *
++ * It holds a POINTER to each guidType rather than the GUID itself, and the
++ * DIDEVICEOBJECTINSTANCEW is assembled from a row on demand. GUID_XAxis and
++ * friends are `extern const GUID` from dxguid, so their VALUES are not
++ * compile-time constants and a static array of DIDEVICEOBJECTINSTANCEW cannot
++ * be initialised with them — their ADDRESSES are. (mouse.c sidesteps this by
++ * building its instances in an automatic array on every call; a row plus one
++ * stack instance is the same idea without the 10 KB memcpy per enumeration.) */
++struct host_object
++{
++    const GUID *guid;
++    DWORD dwOfs;
++    DWORD dwType;
++    DWORD dwFlags;
++    USAGE usage_page;
++    USAGE usage;
++    const WCHAR *name;
++};
++
++static const struct host_object host_objects[HOST_OBJ_COUNT] =
++{
++#define HOST_AXIS( ofs_index, type_index, guid, usage, name )                                  \
++    { guid, HOST_VALUE_OFS( ofs_index ), DIDFT_ABSAXIS | DIDFT_MAKEINSTANCE( type_index ),     \
++      DIDOI_ASPECTPOSITION, HID_USAGE_PAGE_GENERIC, usage, name }
++    /* The names are the ones joystick_hid.c's object_usage_to_string produces
++     * for the same usages, because some games match objects by name. */
++    HOST_AXIS( HOST_OBJ_X,  0, &GUID_XAxis,  HID_USAGE_GENERIC_X,  L"X Axis" ),
++    HOST_AXIS( HOST_OBJ_Y,  1, &GUID_YAxis,  HID_USAGE_GENERIC_Y,  L"Y Axis" ),
++    HOST_AXIS( HOST_OBJ_Z,  2, &GUID_ZAxis,  HID_USAGE_GENERIC_Z,  L"Z Axis" ),
++    HOST_AXIS( HOST_OBJ_RX, 3, &GUID_RxAxis, HID_USAGE_GENERIC_RX, L"X Rotation" ),
++    HOST_AXIS( HOST_OBJ_RY, 4, &GUID_RyAxis, HID_USAGE_GENERIC_RY, L"Y Rotation" ),
++#undef HOST_AXIS
++    { &GUID_POV, HOST_VALUE_OFS( HOST_OBJ_POV ), DIDFT_POV | DIDFT_MAKEINSTANCE( 0 ),
++      0, HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_HATSWITCH, L"Hat Switch" },
++#define HOST_BUTTON( n, name )                                                                 \
++    { &GUID_Button, HOST_BUTTON_OFS( n ), DIDFT_PSHBUTTON | DIDFT_MAKEINSTANCE( n ),           \
++      0, HID_USAGE_PAGE_BUTTON, (n) + 1, name }
++    HOST_BUTTON( 0, L"Button 0" ), HOST_BUTTON( 1, L"Button 1" ), HOST_BUTTON( 2, L"Button 2" ),
++    HOST_BUTTON( 3, L"Button 3" ), HOST_BUTTON( 4, L"Button 4" ), HOST_BUTTON( 5, L"Button 5" ),
++    HOST_BUTTON( 6, L"Button 6" ), HOST_BUTTON( 7, L"Button 7" ), HOST_BUTTON( 8, L"Button 8" ),
++    HOST_BUTTON( 9, L"Button 9" ),
++#undef HOST_BUTTON
++};
++
++static void host_object_instance( const struct host_object *object, DIDEVICEOBJECTINSTANCEW *instance )
++{
++    memset( instance, 0, sizeof(*instance) );
++    instance->dwSize = sizeof(*instance);
++    instance->guidType = *object->guid;
++    instance->dwOfs = object->dwOfs;
++    instance->dwType = object->dwType;
++    instance->dwFlags = object->dwFlags;
++    instance->wUsagePage = object->usage_page;
++    instance->wUsage = object->usage;
++    lstrcpynW( instance->tszName, object->name, MAX_PATH );
++}
++
++/* Button order: the one an XInput pad has when winebus.sys reports it as HID,
++ * so a game's stock mapping for that controller lands where it expects. */
++static const WORD host_button_mask[10] =
++{
++    XINPUT_GAMEPAD_A,
++    XINPUT_GAMEPAD_B,
++    XINPUT_GAMEPAD_X,
++    XINPUT_GAMEPAD_Y,
++    XINPUT_GAMEPAD_LEFT_SHOULDER,
++    XINPUT_GAMEPAD_RIGHT_SHOULDER,
++    XINPUT_GAMEPAD_BACK,
++    XINPUT_GAMEPAD_START,
++    XINPUT_GAMEPAD_LEFT_THUMB,
++    XINPUT_GAMEPAD_RIGHT_THUMB,
++};
++
++/* ---------------------------------------------------------------- scaling
++ *
++ * Same two functions as joystick_hid.c scale_value/scale_axis_value, on the
++ * same struct object_properties, so DIPROP_RANGE / DIPROP_DEADZONE /
++ * DIPROP_SATURATION behave identically on this device and on a HID one. They
++ * are duplicated rather than exported because they are four lines each and
++ * exporting them would put a HID-shaped signature (struct hid_value_caps) into
++ * a header shared with a device that has no HID under it.
++ *
++ * Neither of them is handed a pre-scaled value: they take the object's RAW
++ * logical value and the logical range host_init_object_properties declared for
++ * it, and produce the app's physical range. That split is what makes
++ * DIPROP_RANGE work at all — the app can change range_min/range_max at any
++ * time and the next sample picks it up, because nothing downstream of these
++ * two functions knows about ranges. */
++
++static LONG host_scale_value( LONG value, const struct object_properties *properties )
++{
++    LONG log_min = properties->logical_min, log_max = properties->logical_max;
++    LONG phy_min = properties->range_min, phy_max = properties->range_max;
++
++    if (log_min > value || log_max < value) return -1; /* invalid / null value */
++    return phy_min + MulDiv( value - log_min, phy_max - phy_min, log_max - log_min );
++}
++
++static LONG host_scale_axis_value( LONG value, const struct object_properties *properties )
++{
++    LONG log_ctr, log_min = properties->logical_min, log_max = properties->logical_max;
++    LONG phy_ctr, phy_min = properties->range_min, phy_max = properties->range_max;
++
++    if (phy_min == 0) phy_ctr = phy_max >> 1;
++    else phy_ctr = round( (phy_min + phy_max) / 2.0 );
++    if (log_min == 0) log_ctr = log_max >> 1;
++    else log_ctr = round( (log_min + log_max) / 2.0 );
++
++    value -= log_ctr;
++    if (value <= 0)
++    {
++        log_max = MulDiv( log_min - log_ctr, properties->deadzone, 10000 );
++        log_min = MulDiv( log_min - log_ctr, properties->saturation, 10000 );
++        phy_max = phy_ctr;
++    }
++    else
++    {
++        log_min = MulDiv( log_max - log_ctr, properties->deadzone, 10000 );
++        log_max = MulDiv( log_max - log_ctr, properties->saturation, 10000 );
++        phy_min = phy_ctr;
++    }
++
++    if (value <= log_min) return phy_min;
++    if (value >= log_max) return phy_max;
++    return phy_min + MulDiv( value - log_min, phy_max - phy_min, log_max - log_min );
++}
++
++/* XInput -> logical. NOTHING here is pre-scaled into the app's range: each
++ * function returns the object's RAW logical value, in the logical range that
++ * host_init_object_properties declares for that object, and the scaling above
++ * is the only place a physical range, a dead zone or a saturation is applied.
++ *
++ * ml761: this is where the first version was wrong, and the way it was wrong
++ * is worth writing down because it is not visible from the axis that broke.
++ * Every axis was converted to an UNSIGNED 0..65535 logical value and declared
++ * as such — fine for a stick, where XInput 0 lands on the declared centre
++ * 32767, and silently fatal for a trigger, where XInput 0 (RELEASED) landed on
++ * logical 0. scale_axis_value saturates that to phy_min, so a released trigger
++ * read as a FULLY DEFLECTED axis — 0 with dinput's default 0..65535 range,
++ * -1000 with an app range of -1000..1000. A 2008 DINPUT8 title that maps "the
++ * third axis" to camera yaw, as titles of that era do, therefore spun the
++ * camera at full rate forever and the right stick could not out-vote it. The
++ * XInput slot was all zeros throughout, which is exactly the state that
++ * triggers the bug, and is why the log looked innocent.
++ *
++ * Sticks are SHORT and stay SHORT. The Y axes are negated because XInput
++ * counts up as positive and DirectInput counts down as positive; the negation
++ * is clamped because -(-32768) does not fit. */
++static LONG host_logical_stick( SHORT value )
++{
++    return value;
++}
++
++static LONG host_logical_stick_inverted( SHORT value )
++{
++    if (value == -32768) return 32767;
++    return -(LONG)value;
++}
++
++/* Z IS THE COMBINED TRIGGER AXIS, not the left trigger.
++ *
++ * This is the XUSB controller's DirectInput contract, and following it is
++ * the only way a trigger axis can rest at the CENTRE of the app's range
++ * instead of at one end of it. Windows' XUSB DirectInput device reports one Z
++ * axis carrying (left - right), centred when both are released; a game written
++ * against DirectInput in that era reads Z expecting exactly that. Two separate
++ * trigger axes are the MODERN (XInput / raw-HID) view, and a program that
++ * wants it has XInput, which this port has had all along.
++ *
++ * So there is no Rz object at all. An Rz declared as a separate right trigger
++ * would rest at a range extreme for the same reason Z did, and would reproduce
++ * the same spin in any title that happened to map it.
++ *
++ * 0..255 each, so the difference is -255..255; x128 spreads it over the same
++ * -32640..32640 a stick uses, which keeps one logical range for every axis. */
++static LONG host_logical_triggers( BYTE left, BYTE right )
++{
++    return ((LONG)left - (LONG)right) * 128;
++}
++
++/* The d-pad as a hat: 0..7 clockwise from north, and 8 — outside the logical
++ * range — for centred, which host_scale_value turns into the -1 (0xffffffff)
++ * DirectInput uses for "no direction". */
++static LONG host_logical_pov( WORD buttons )
++{
++    BOOL up    = !!(buttons & XINPUT_GAMEPAD_DPAD_UP);
++    BOOL down  = !!(buttons & XINPUT_GAMEPAD_DPAD_DOWN);
++    BOOL left  = !!(buttons & XINPUT_GAMEPAD_DPAD_LEFT);
++    BOOL right = !!(buttons & XINPUT_GAMEPAD_DPAD_RIGHT);
++
++    /* opposite pairs cancel, as a physical hat cannot report both */
++    if (up && down) up = down = FALSE;
++    if (left && right) left = right = FALSE;
++
++    if (up && right) return 1;
++    if (down && right) return 3;
++    if (down && left) return 5;
++    if (up && left) return 7;
++    if (up) return 0;
++    if (right) return 2;
++    if (down) return 4;
++    if (left) return 6;
++    return 8;
++}
++
++static void host_logical_state( const XINPUT_GAMEPAD *pad, LONG values[HOST_VALUE_COUNT], BYTE buttons[10] )
++{
++    UINT i;
++
++    values[HOST_OBJ_X]   = host_logical_stick( pad->sThumbLX );
++    values[HOST_OBJ_Y]   = host_logical_stick_inverted( pad->sThumbLY );
++    values[HOST_OBJ_Z]   = host_logical_triggers( pad->bLeftTrigger, pad->bRightTrigger );
++    values[HOST_OBJ_RX]  = host_logical_stick( pad->sThumbRX );
++    values[HOST_OBJ_RY]  = host_logical_stick_inverted( pad->sThumbRY );
++    values[HOST_OBJ_POV] = host_logical_pov( pad->wButtons );
++
++    for (i = 0; i < ARRAY_SIZE(host_button_mask); ++i)
++        buttons[i] = (pad->wButtons & host_button_mask[i]) ? 0x80 : 0x00;
++}
++
++/* ---------------------------------------------------------------- device */
++
++HRESULT host_joystick_enum_device( DWORD type, DWORD flags, DIDEVICEINSTANCEW *instance, DWORD version, int index )
++{
++    XINPUT_STATE state;
++    BOOL override;
++    DWORD size;
++
++    TRACE( "type %#lx, flags %#lx, instance %p, version %#lx, index %d\n", type, flags, instance, version, index );
++
++    /* ONE device, always slot 0. Two reasons, both about a phone rather than a
++     * desk: the app publishes one pad at a time, and a DirectInput game that
++     * finds several game controllers usually presents a device picker, which
++     * is a modal dialog nobody can dismiss without the controller the dialog
++     * is there to choose. */
++    if (index != 0) return DIERR_DEVICENOTREG;
++
++    /* Opt-in (MADEIRA_DINPUT_PAD=1): see host_joystick_disabled. Checked before the
++     * pad-connected probe below so the kill switch works even with no
++     * controller paired (a game that only checks "did EnumDevices find
++     * anything" should see the same nothing either way). */
++    if (host_joystick_disabled()) return DIERR_DEVICENOTREG;
++
++    /* CONNECTED ONLY, RE-CHECKED EVERY TIME. host_pad_state is TRUE only when
++     * the host slot reports a pad, so a session with no controller enumerates
++     * no joystick at all and a game sees what it would see on a PC with
++     * nothing plugged in. There is deliberately no caching: this runs on every
++     * EnumDevices (and on every CreateDevice, which goes through here), so a
++     * controller paired halfway through a session is picked up by the next
++     * enumeration and one that goes away stops being offered. */
++    if (!host_pad_state( HOST_JOYSTICK_USER, &state )) return DIERR_DEVICENOTREG;
++
++    size = instance->dwSize;
++    memset( instance, 0, size );
++    instance->dwSize = size;
++    instance->guidInstance = host_joystick_guid;
++    instance->guidProduct = dinput_pidvid_guid;
++    instance->guidProduct.Data1 = MAKELONG( HOST_JOYSTICK_VID, HOST_JOYSTICK_PID );
++    instance->guidFFDriver = GUID_NULL;     /* no force feedback: see the header comment */
++    if (version >= 0x0800) instance->dwDevType = DI8DEVTYPE_GAMEPAD | (DI8DEVTYPEGAMEPAD_STANDARD << 8);
++    else instance->dwDevType = DIDEVTYPE_JOYSTICK | (DIDEVTYPEJOYSTICK_GAMEPAD << 8);
++    instance->wUsagePage = HID_USAGE_PAGE_GENERIC;
++    instance->wUsage = HID_USAGE_GENERIC_GAMEPAD;
++    lstrcpynW( instance->tszInstanceName, L"Gamepad", MAX_PATH );
++    lstrcpynW( instance->tszProductName, L"Madeira Gamepad", MAX_PATH );
++
++    /* Honour the same HKCU\Software\Wine\DirectInput\Joysticks disable list
++     * the HID path honours, so a title that has to be told to ignore a pad can
++     * be told in the usual place. */
++    if (device_instance_is_disabled( instance, &override )) return DIERR_DEVICENOTREG;
++
++    return DI_OK;
++}
++
++static BOOL host_try_enum_object( struct dinput_device *impl, const DIPROPHEADER *filter, DWORD flags,
++                                 enum_object_callback callback, UINT index,
++                                 const DIDEVICEOBJECTINSTANCEW *instance, void *data )
++{
++    if (flags != DIDFT_ALL && !(flags & DIDFT_GETTYPE( instance->dwType ))) return DIENUM_CONTINUE;
++
++    switch (filter->dwHow)
++    {
++    case DIPH_DEVICE:
++        return callback( impl, index, NULL, instance, data );
++    case DIPH_BYOFFSET:
++        if (filter->dwObj != instance->dwOfs) return DIENUM_CONTINUE;
++        return callback( impl, index, NULL, instance, data );
++    case DIPH_BYUSAGE:
++        if (filter->dwObj != (DWORD)MAKELONG( instance->wUsage, instance->wUsagePage )) return DIENUM_CONTINUE;
++        return callback( impl, index, NULL, instance, data );
++    case DIPH_BYID:
++        if ((filter->dwObj & 0x00ffffff) != (instance->dwType & 0x00ffffff)) return DIENUM_CONTINUE;
++        return callback( impl, index, NULL, instance, data );
++    }
++
++    return DIENUM_CONTINUE;
++}
++
++static HRESULT host_joystick_enum_objects( IDirectInputDevice8W *iface, const DIPROPHEADER *filter,
++                                          DWORD flags, enum_object_callback callback, void *context )
++{
++    struct host_joystick *impl = impl_from_IDirectInputDevice8W( iface );
++    DIDEVICEOBJECTINSTANCEW instance;
++    DWORD i;
++    BOOL ret;
++
++    for (i = 0; i < ARRAY_SIZE(host_objects); ++i)
++    {
++        host_object_instance( host_objects + i, &instance );
++        ret = host_try_enum_object( &impl->base, filter, flags, callback, i, &instance, context );
++        if (ret != DIENUM_CONTINUE) return DIENUM_STOP;
++    }
++
++    return DIENUM_CONTINUE;
++}
++
++/* Same shape as joystick_hid.c init_object_properties, with the caps a HID
++ * descriptor would have carried written out instead of read out. */
++static BOOL host_init_object_properties( struct dinput_device *device, UINT index, struct hid_value_caps *caps,
++                                        const DIDEVICEOBJECTINSTANCEW *instance, void *data )
++{
++    struct object_properties *properties;
++
++    if (index == -1) return DIENUM_STOP;
++    properties = device->object_properties + index;
++
++    properties->saturation = 10000;
++    properties->deadzone = 0;
++    properties->granularity = 1;
++    properties->range_min = 0;
++
++    if (instance->dwType & DIDFT_AXIS)
++    {
++        /* SIGNED, and this is the whole ml761 fix. Every axis this device has
++         * is centred at rest — the two sticks by construction, Z because it
++         * carries (left trigger - right trigger) — so the logical range that
++         * describes them is the SIGNED one the values actually live in, and
++         * logical 0 is the centre of it.
++         *
++         * scale_axis_value derives the centre from the declared range:
++         *   log_ctr = round((log_min + log_max) / 2.0) = round(-0.5) = -1
++         * so a resting axis (logical 0) is one LSB above centre and maps to
++         * phy_ctr — 32767 for dinput's default 0..65535 range, 0 for an app
++         * range of -1000..1000, and the centre of whatever else the app sets
++         * through DIPROP_RANGE. That is the property the device must have and
++         * the first version did not: at rest, EVERY axis reads the centre of
++         * the app-configured range, whatever that range is.
++         *
++         * It is also exactly the arithmetic joystick_hid.c performs on a
++         * winebus-backed pad, on the same struct object_properties, which is
++         * why DIPROP_RANGE / DIPROP_DEADZONE / DIPROP_SATURATION behave the
++         * same on both. */
++        properties->bit_size = 16;
++        properties->logical_min = -32768;
++        properties->logical_max = 32767;
++        properties->range_max = 65535;
++    }
++    else /* the hat */
++    {
++        /* 0..7 clockwise from north. An idle hat is reported as logical 8,
++         * OUTSIDE this range, which is what makes host_scale_value return -1
++         * (0xffffffff), DirectInput's "no direction". */
++        properties->bit_size = 8;
++        properties->logical_min = 0;
++        properties->logical_max = 7;
++        /* 36000 - 36000/8: eight positions, the last at 315.00 degrees, which
++         * is what joystick_hid.c computes from a hat's logical range. */
++        properties->range_max = 36000 - 36000 / 8;
++    }
++
++    return DIENUM_CONTINUE;
++}
++
++/* Object names for the trace below, index-aligned with enum host_object_index
++ * (buttons are excluded here: they get one combined bitmask, not one line each). */
++static const char *const host_trace_axis_name[HOST_VALUE_COUNT] = { "X", "Y", "Z", "RX", "RY", "POV" };
++
++/* Everything a device report about "which object is the game reading for its
++ * camera, and what does it read at rest" needs, in one place, rate-limited.
++ * Called only from host_joystick_sample, which is called only from
++ * host_joystick_poll (device.c's dinput_device_Poll refuses to call vtbl->poll
++ * unless status == STATUS_ACQUIRED) and from host_joystick_acquire itself
++ * (device.c latches status to STATUS_ACQUIRED before calling vtbl->acquire) —
++ * so "while a device is acquired" is automatic, not something this function
++ * has to check on its own.
++ *
++ * Four kinds of line, each a stable grep target:
++ *
++ *   [dinput] state      the value GetDeviceState/GetDeviceData hand the app:
++ *                        exactly what host_joystick_sample just wrote into
++ *                        device_state, i.e. AFTER DIPROP_RANGE/DEADZONE/
++ *                        SATURATION scaling (host_scale_axis_value/host_scale_value).
++ *   [dinput] raw         the XINPUT_GAMEPAD fields that produced it, so a
++ *                        wrong-object bug can be told apart from a wrong-sign
++ *                        or wrong-scaling one.
++ *   [dinput] app set     the app's current range/deadzone/saturation for each
++ *                        axis/POV object, one line per object. SetProperty
++ *                        itself is handled entirely by device.c's generic
++ *                        code with no per-device vtbl hook to log from (see
++ *                        the header comment on get_property in the vtbl
++ *                        below), so this reads the effective values back out
++ *                        of object_properties instead of intercepting the
++ *                        call — same information, one second staler at most.
++ *   [dinput] app format   the app's DIDATAFORMAT. dinput_device_init_user_format
++ *                        (device.c) matches device_format[i] into
++ *                        user_format[i] at the SAME index i, and device_format
++ *                        was built from host_objects in host_object_index order,
++ *                        so user_format.rgodf[HOST_OBJ_X] etc. is exactly the
++ *                        offset the app's SetDataFormat put that object at —
++ *                        DIDFT_OPTIONAL still set means the app's format never
++ *                        matched it at all. */
++static void host_joystick_trace( struct host_joystick *impl, const XINPUT_GAMEPAD *pad,
++                                const LONG scaled[HOST_VALUE_COUNT], const BYTE buttons[10] )
++{
++    const DIDATAFORMAT *user_format = &impl->base.user_format;
++    static LONG trace_on = -1, calls, blocks;
++    DWORD btn = 0;
++    UINT i;
++
++    /* Opt-in (MADEIRA_DINPUT_TRACE=1) and limited by a PROCESS-wide call
++     * counter: the per-device millisecond limiter never engaged for a title
++     * that re-creates its device constantly, and 260,000 trace lines in one
++     * session cost more than the input path itself. One block per 512 samples,
++     * at most 200 blocks per process. */
++    if (trace_on < 0) { const char *t = getenv( "MADEIRA_DINPUT_TRACE" ); trace_on = (t && t[0] == '1'); }
++    if (!trace_on) return;
++    if ((InterlockedIncrement( &calls ) & 511) != 1) return;
++    if (InterlockedIncrement( &blocks ) > 200) return;
++    (void)impl->last_trace_ms;
++
++    for (i = 0; i < ARRAY_SIZE(host_button_mask); ++i) if (buttons[i]) btn |= 1u << i;
++
++    ERR( "[dinput] state x=%ld y=%ld z=%ld rx=%ld ry=%ld pov=%ld btn=0x%03lx\n",
++           scaled[HOST_OBJ_X], scaled[HOST_OBJ_Y], scaled[HOST_OBJ_Z],
++           scaled[HOST_OBJ_RX], scaled[HOST_OBJ_RY], scaled[HOST_OBJ_POV], btn );
++    ERR( "[dinput] raw lx=%d ly=%d rx=%d ry=%d lt=%u rt=%u buttons=0x%04x\n",
++           pad->sThumbLX, pad->sThumbLY, pad->sThumbRX, pad->sThumbRY,
++           pad->bLeftTrigger, pad->bRightTrigger, pad->wButtons );
++
++    for (i = 0; i < HOST_VALUE_COUNT; ++i)
++    {
++        const struct object_properties *p = impl->base.object_properties + i;
++        ERR( "[dinput] app set range obj=%s min=%ld max=%ld deadzone=%lu saturation=%lu\n",
++               host_trace_axis_name[i], p->range_min, p->range_max, p->deadzone, p->saturation );
++    }
++
++    if (!user_format->rgodf)
++        ERR( "[dinput] app format: SetDataFormat not called yet\n" );
++    else
++    {
++        ERR( "[dinput] app format dwDataSize=%lu dwNumObjs=%lu\n",
++               user_format->dwDataSize, user_format->dwNumObjs );
++        for (i = 0; i < HOST_VALUE_COUNT; ++i)
++        {
++            const DIOBJECTDATAFORMAT *obj = user_format->rgodf + i;
++            if (obj->dwType & DIDFT_OPTIONAL)
++                ERR( "[dinput] app format obj=%s unset\n", host_trace_axis_name[i] );
++            else
++                ERR( "[dinput] app format obj=%s ofs=%lu\n", host_trace_axis_name[i], obj->dwOfs );
++        }
++    }
++}
++
++/* Sample the pad into device_state, and queue one event per object that moved.
++ *
++ * This is the whole "buffered from polling at Poll()/GetDeviceState() time"
++ * story: there is no report thread and no read_event, so dinput_main.c's input
++ * thread skips this device entirely (it requires both read_event and
++ * vtbl->read), and every sample happens on the caller's thread inside
++ * dinput_device_Poll — which device.c calls at the top of BOTH GetDeviceState
++ * and GetDeviceData. A game that only ever calls GetDeviceState therefore
++ * needs no Poll of its own, and a game that uses a buffered device gets its
++ * events generated at the moment it asks for them. */
++static void host_joystick_sample( struct host_joystick *impl, BOOL queue )
++{
++    IDirectInputDevice8W *iface = &impl->base.IDirectInputDevice8W_iface;
++    LONG values[HOST_VALUE_COUNT], scaled[HOST_VALUE_COUNT], value, old_value;
++    XINPUT_STATE state;
++    BYTE buttons[10];
++    DWORD time, seq;
++    UINT i;
++
++    if (!host_pad_state( impl->user_index, &state ))
++    {
++        /* Unplugged. Everything the core does about it keys off status, and
++         * GetDeviceState/GetDeviceData/Poll all turn STATUS_UNPLUGGED into
++         * DIERR_INPUTLOST — which is the error a game is written to handle by
++         * re-Acquiring, so a controller that comes back is picked up again. */
++        EnterCriticalSection( &impl->base.crit );
++        impl->base.status = STATUS_UNPLUGGED;
++        LeaveCriticalSection( &impl->base.crit );
++        return;
++    }
++
++    host_logical_state( &state.Gamepad, values, buttons );
++
++    EnterCriticalSection( &impl->base.crit );
++    time = GetCurrentTime();
++    seq = impl->base.dinput->evsequence++;
++
++    for (i = 0; i < HOST_VALUE_COUNT; ++i)
++    {
++        const struct object_properties *properties = impl->base.object_properties + i;
++        if (host_objects[i].dwType & DIDFT_AXIS) value = host_scale_axis_value( values[i], properties );
++        else value = host_scale_value( values[i], properties );
++
++        old_value = *(LONG *)(impl->base.device_state + host_objects[i].dwOfs);
++        *(LONG *)(impl->base.device_state + host_objects[i].dwOfs) = value;
++        scaled[i] = value;
++        if (queue && old_value != value) queue_event( iface, i, value, time, seq );
++    }
++
++    for (i = 0; i < ARRAY_SIZE(buttons); ++i)
++    {
++        UINT index = HOST_OBJ_BUTTON_0 + i;
++        BYTE old_button = impl->base.device_state[host_objects[index].dwOfs];
++
++        impl->base.device_state[host_objects[index].dwOfs] = buttons[i];
++        if (queue && old_button != buttons[i]) queue_event( iface, index, buttons[i], time, seq );
++    }
++
++    LeaveCriticalSection( &impl->base.crit );
++
++    /* Outside the lock: this only reads object_properties/user_format for a
++     * TRACE, and holding the device lock across it would serialise every
++     * Poll()/GetDeviceState() in the app against a debug print once a second
++     * for no benefit. See host_joystick_trace for why "while acquired" needs no
++     * extra check here. */
++    host_joystick_trace( impl, &state.Gamepad, scaled, buttons );
++}
++
++static HRESULT host_joystick_poll( IDirectInputDevice8W *iface )
++{
++    struct host_joystick *impl = impl_from_IDirectInputDevice8W( iface );
++    host_joystick_sample( impl, TRUE );
++    return DI_OK;
++}
++
++static HRESULT host_joystick_acquire( IDirectInputDevice8W *iface )
++{
++    struct host_joystick *impl = impl_from_IDirectInputDevice8W( iface );
++    XINPUT_STATE state;
++
++    if (!host_pad_state( impl->user_index, &state )) return DIERR_INPUTLOST;
++    /* Prime device_state without queueing: the buttons a player happens to be
++     * holding at Acquire time are state, not events. */
++    host_joystick_sample( impl, FALSE );
++    return DI_OK;
++}
++
++static HRESULT host_joystick_unacquire( IDirectInputDevice8W *iface )
++{
++    return DI_OK;
++}
++
++HRESULT host_joystick_create_device( struct dinput *dinput, const GUID *guid, IDirectInputDevice8W **out )
++{
++    static const DIPROPHEADER filter =
++    {
++        .dwSize = sizeof(filter),
++        .dwHeaderSize = sizeof(filter),
++        .dwHow = DIPH_DEVICE,
++    };
++    struct host_joystick *impl;
++    HRESULT hr;
++
++    TRACE( "dinput %p, guid %s, out %p\n", dinput, debugstr_guid( guid ), out );
++
++    *out = NULL;
++    if (!IsEqualGUID( &host_joystick_guid, guid )) return DIERR_DEVICENOTREG;
++
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
++    dinput_device_init( &impl->base, &host_joystick_vtbl, guid, dinput );
++    impl->base.crit.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": struct host_joystick*->base.crit");
++    impl->user_index = HOST_JOYSTICK_USER;
++
++    if (FAILED(hr = host_joystick_enum_device( 0, 0, &impl->base.instance, dinput->dwVersion, 0 ))) goto failed;
++    impl->base.caps.dwDevType = impl->base.instance.dwDevType;
++    /* dinput_device_init already set DIDC_ATTACHED | DIDC_EMULATED
++     * (device.c). DIDC_POLLEDDEVICE is the honest answer for a device with no
++     * report thread, and the flag games check before calling Poll(). */
++    impl->base.caps.dwFlags |= DIDC_POLLEDDEVICE;
++    impl->base.caps.dwFirmwareRevision = 100;
++    impl->base.caps.dwHardwareRevision = 100;
++    impl->base.dwCoopLevel = DISCL_NONEXCLUSIVE | DISCL_BACKGROUND;
++
++    /* counts dwAxes/dwButtons/dwPOVs and builds device_format from the table */
++    if (FAILED(hr = dinput_device_init_device_format( &impl->base.IDirectInputDevice8W_iface ))) goto failed;
++    host_joystick_enum_objects( &impl->base.IDirectInputDevice8W_iface, &filter, DIDFT_AXIS | DIDFT_POV,
++                               host_init_object_properties, NULL );
++
++    *out = &impl->base.IDirectInputDevice8W_iface;
++    return DI_OK;
++
++failed:
++    IDirectInputDevice_Release( &impl->base.IDirectInputDevice8W_iface );
++    return hr;
++}
++
++static const struct dinput_device_vtbl host_joystick_vtbl =
++{
++    NULL,                       /* destroy: nothing owned beyond what the core frees
++                                 * (device.c dinput_device_internal_release frees
++                                 * object_properties, data_queue, the formats and impl) */
++    host_joystick_poll,
++    NULL,                       /* read: no report thread, nothing to read from */
++    host_joystick_acquire,
++    host_joystick_unacquire,
++    host_joystick_enum_objects,
++    NULL,                       /* get_property: the core answers every property this device has */
++    NULL,                       /* get_effect_info      \                                        */
++    NULL,                       /* create_effect         |  no force feedback: the device does   */
++    NULL,                       /* send_force_feedback…  |  not claim DIDC_FORCEFEEDBACK and     */
++    NULL,                       /* send_device_gain      |  guidFFDriver is GUID_NULL            */
++    NULL,                       /* enum_created_effect… /                                        */
++};
+diff --git a/dlls/dinput8/Makefile.in b/dlls/dinput8/Makefile.in
+index 1b288a1dce24b5b0e0e62cc5afcb5179f76cae7c..762b79c833ddaca6b046f0d9c84dab947d3b22cf 100644
+--- a/dlls/dinput8/Makefile.in
++++ b/dlls/dinput8/Makefile.in
+@@ -17,5 +17,6 @@ SOURCES = \
+ 	dinput8.idl \
+ 	dinput_main.c \
+ 	joystick_hid.c \
++	joystick_host.c \
+ 	keyboard.c \
+ 	mouse.c
+diff --git a/dlls/windows.gaming.input/main.c b/dlls/windows.gaming.input/main.c
+index 39c0540aacedc4009ce826f16e0309047ae9054a..09ddcc1e65bc39c64892002400f4456e1de2e43a 100644
+--- a/dlls/windows.gaming.input/main.c
++++ b/dlls/windows.gaming.input/main.c
+@@ -42,6 +42,10 @@ HINSTANCE windows_gaming_input;
+ 
+ DEFINE_GUID( GUID_DEVINTERFACE_WINEXINPUT,0x6c53d5fd,0x6480,0x440f,0xb6,0x18,0x47,0x67,0x50,0xc5,0xe1,0xa6 );
+ 
++/* controllers of the host (provider.c) */
++extern void madeira_host_pads_poll( void );
++extern BOOL madeira_host_pads_wait( void );
++
+ static LRESULT CALLBACK devnotify_wndproc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
+ {
+     DEV_BROADCAST_DEVICEINTERFACE_W *iface;
+@@ -95,6 +99,7 @@ static void initialize_providers( void )
+     }
+ 
+     SetupDiDestroyDeviceInfoList( set );
++    madeira_host_pads_poll();
+ }
+ 
+ static DWORD WINAPI monitor_thread_proc( void *param )
+@@ -132,7 +137,7 @@ static DWORD WINAPI monitor_thread_proc( void *param )
+             TranslateMessage( &msg );
+             DispatchMessageW( &msg );
+         }
+-    } while (!MsgWaitForMultipleObjectsEx( 0, NULL, INFINITE, QS_ALLINPUT, MWMO_ALERTABLE ));
++    } while (madeira_host_pads_wait());
+ 
+     UnregisterDeviceNotification( devnotify );
+     DestroyWindow( hwnd );
+diff --git a/dlls/windows.gaming.input/provider.c b/dlls/windows.gaming.input/provider.c
+index e8ce9ae0b50df7dd7b93fde908c7b45acb20271f..7d06ab032f310864b7c75e900015690675c2d2e0 100644
+--- a/dlls/windows.gaming.input/provider.c
++++ b/dlls/windows.gaming.input/provider.c
+@@ -834,3 +834,373 @@ void provider_remove( const WCHAR *device_path )
+         IGameControllerProvider_Release( provider );
+     }
+ }
++
++/* Controllers that only XInput has (a host's that isn't a HID device here:
++ * xinput1_3's host_gamepads) as gamepads, with MADEIRA_WGI_HOST_PADS=1: this
++ * DLL takes only HID devices otherwise. The monitor thread looks for them
++ * twice a second. */
++struct madeira_xstate          /* XINPUT_STATE */
++{
++    DWORD packet;
++    WORD buttons;
++    BYTE left_trigger;
++    BYTE right_trigger;
++    SHORT lx;
++    SHORT ly;
++    SHORT rx;
++    SHORT ry;
++};
++
++struct madeira_xvibration      /* XINPUT_VIBRATION */
++{
++    WORD left_motor;
++    WORD right_motor;
++};
++
++typedef DWORD (WINAPI *madeira_xget_fn)( DWORD index, struct madeira_xstate *state );
++typedef DWORD (WINAPI *madeira_xset_fn)( DWORD index, struct madeira_xvibration *vibration );
++
++static madeira_xget_fn madeira_xget;
++static madeira_xset_fn madeira_xset;
++static BOOL madeira_host_pads_on;
++
++static BOOL WINAPI madeira_host_pads_init( INIT_ONCE *once, void *param, void **context )
++{
++    WCHAR value[8];
++    DWORD len = GetEnvironmentVariableW( L"MADEIRA_WGI_HOST_PADS", value, ARRAY_SIZE(value) );
++    HMODULE xinput;
++
++    if (!len || len >= ARRAY_SIZE(value) || wcscmp( value, L"1" )) return TRUE;
++    if (!(xinput = LoadLibraryW( L"xinput1_4.dll" )))
++    {
++        ERR( "[wgi-host] MADEIRA_WGI_HOST_PADS=1, but xinput1_4.dll did not load (error %lu)\n", GetLastError() );
++        return TRUE;
++    }
++    madeira_xget = (madeira_xget_fn)GetProcAddress( xinput, "XInputGetState" );
++    madeira_xset = (madeira_xset_fn)GetProcAddress( xinput, "XInputSetState" );
++    madeira_host_pads_on = madeira_xget != NULL;
++    ERR( "[wgi-host] XInput pads %s as Windows.Gaming.Input gamepads (MADEIRA_WGI_HOST_PADS=1)\n",
++         madeira_host_pads_on ? "are published" : "are NOT published (no XInputGetState)" );
++    return TRUE;
++}
++
++static BOOL madeira_host_pads_enabled( void )
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    InitOnceExecuteOnce( &once, madeira_host_pads_init, NULL, NULL );
++    return madeira_host_pads_on;
++}
++
++/* A thumbstick value as the [0, 1] axis gamepad.c expects. */
++static DOUBLE madeira_host_axis( SHORT value )
++{
++    DOUBLE v = value < 0 ? value / 32768. : value / 32767.;
++    return (v + 1.) / 2.;
++}
++
++/* XINPUT_STATE to what gamepad.c reads: LeftThumbstickX = 2 * axes[1] - 1,
++ * LeftThumbstickY = 2 * axes[0] - 1 (up positive, as in XInput),
++ * RightThumbstickX = 2 * axes[3] - 1, RightThumbstickY = 2 * axes[2] - 1,
++ * the triggers axes[4] and axes[5], buttons 0-9 A B X Y LB RB View Menu LS RS,
++ * the d-pad in switches[0]. */
++static void madeira_host_state( const struct madeira_xstate *in, struct WineGameControllerState *out )
++{
++    static const WORD bits[10] = { 0x1000, 0x2000, 0x4000, 0x8000, 0x0100, 0x0200, 0x0020, 0x0010, 0x0040, 0x0080 };
++    static const GameControllerSwitchPosition hat[16] =   /* index: up 1, down 2, left 4, right 8 */
++    {
++        GameControllerSwitchPosition_Center, GameControllerSwitchPosition_Up,
++        GameControllerSwitchPosition_Down, GameControllerSwitchPosition_Center,
++        GameControllerSwitchPosition_Left, GameControllerSwitchPosition_UpLeft,
++        GameControllerSwitchPosition_DownLeft, GameControllerSwitchPosition_Left,
++        GameControllerSwitchPosition_Right, GameControllerSwitchPosition_UpRight,
++        GameControllerSwitchPosition_DownRight, GameControllerSwitchPosition_Right,
++        GameControllerSwitchPosition_Center, GameControllerSwitchPosition_Up,
++        GameControllerSwitchPosition_Down, GameControllerSwitchPosition_Center,
++    };
++    UINT i;
++
++    memset( out, 0, sizeof(*out) );
++    out->axes[0] = madeira_host_axis( in->ly );
++    out->axes[1] = madeira_host_axis( in->lx );
++    out->axes[2] = madeira_host_axis( in->ry );
++    out->axes[3] = madeira_host_axis( in->rx );
++    out->axes[4] = in->left_trigger / 255.;
++    out->axes[5] = in->right_trigger / 255.;
++    for (i = 0; i < ARRAY_SIZE(bits); i++) out->buttons[i] = (in->buttons & bits[i]) != 0;
++    out->switches[0] = hat[in->buttons & 0xf];
++}
++
++struct host_provider
++{
++    IWineGameControllerProvider IWineGameControllerProvider_iface;
++    IGameControllerProvider IGameControllerProvider_iface;
++    LONG ref;
++    DWORD index;
++    struct WineGameControllerVibration vibration;
++};
++
++static inline struct host_provider *host_impl_from_IWineGameControllerProvider( IWineGameControllerProvider *iface )
++{
++    return CONTAINING_RECORD( iface, struct host_provider, IWineGameControllerProvider_iface );
++}
++
++static HRESULT WINAPI host_provider_QueryInterface( IWineGameControllerProvider *iface, REFIID iid, void **out )
++{
++    struct host_provider *impl = host_impl_from_IWineGameControllerProvider( iface );
++
++    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) ||
++        IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IAgileObject ) ||
++        IsEqualGUID( iid, &IID_IWineGameControllerProvider ))
++    {
++        IInspectable_AddRef( (*out = &impl->IWineGameControllerProvider_iface) );
++        return S_OK;
++    }
++
++    if (IsEqualGUID( iid, &IID_IGameControllerProvider ))
++    {
++        IInspectable_AddRef( (*out = &impl->IGameControllerProvider_iface) );
++        return S_OK;
++    }
++
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI host_provider_AddRef( IWineGameControllerProvider *iface )
++{
++    struct host_provider *impl = host_impl_from_IWineGameControllerProvider( iface );
++    return InterlockedIncrement( &impl->ref );
++}
++
++static ULONG WINAPI host_provider_Release( IWineGameControllerProvider *iface )
++{
++    struct host_provider *impl = host_impl_from_IWineGameControllerProvider( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++    if (!ref) free( impl );
++    return ref;
++}
++
++static HRESULT WINAPI host_provider_GetIids( IWineGameControllerProvider *iface, ULONG *iid_count, IID **iids )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI host_provider_GetRuntimeClassName( IWineGameControllerProvider *iface, HSTRING *class_name )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI host_provider_GetTrustLevel( IWineGameControllerProvider *iface, TrustLevel *trust_level )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI host_provider_get_NonRoamableId( IWineGameControllerProvider *iface, HSTRING *value )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI host_provider_get_DisplayName( IWineGameControllerProvider *iface, HSTRING *value )
++{
++    static const WCHAR name[] = L"Controller (Xbox 360 For Windows)";
++    return WindowsCreateString( name, wcslen( name ), value );
++}
++
++static HRESULT WINAPI host_provider_get_Type( IWineGameControllerProvider *iface, WineGameControllerType *value )
++{
++    *value = WineGameControllerType_Gamepad;
++    return S_OK;
++}
++
++static HRESULT WINAPI host_provider_get_AxisCount( IWineGameControllerProvider *iface, INT32 *value )
++{
++    *value = 6;
++    return S_OK;
++}
++
++static HRESULT WINAPI host_provider_get_ButtonCount( IWineGameControllerProvider *iface, INT32 *value )
++{
++    *value = 10;
++    return S_OK;
++}
++
++static HRESULT WINAPI host_provider_get_SwitchCount( IWineGameControllerProvider *iface, INT32 *value )
++{
++    *value = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI host_provider_get_State( IWineGameControllerProvider *iface, struct WineGameControllerState *out )
++{
++    struct host_provider *impl = host_impl_from_IWineGameControllerProvider( iface );
++    struct madeira_xstate state = {0};
++
++    if (!madeira_xget || madeira_xget( impl->index, &state )) memset( &state, 0, sizeof(state) );
++    madeira_host_state( &state, out );
++    out->timestamp = GetTickCount64();
++    return S_OK;
++}
++
++static HRESULT WINAPI host_provider_get_Vibration( IWineGameControllerProvider *iface, struct WineGameControllerVibration *out )
++{
++    struct host_provider *impl = host_impl_from_IWineGameControllerProvider( iface );
++    *out = impl->vibration;
++    return S_OK;
++}
++
++static HRESULT WINAPI host_provider_put_Vibration( IWineGameControllerProvider *iface, struct WineGameControllerVibration value )
++{
++    struct host_provider *impl = host_impl_from_IWineGameControllerProvider( iface );
++    struct madeira_xvibration motors = { value.rumble, value.buzz };
++
++    if (!memcmp( &impl->vibration, &value, sizeof(value) )) return S_OK;
++    impl->vibration = value;
++    if (madeira_xset) madeira_xset( impl->index, &motors );
++    return S_OK;
++}
++
++static HRESULT WINAPI host_provider_get_ForceFeedbackMotor( IWineGameControllerProvider *iface, IForceFeedbackMotor **value )
++{
++    *value = NULL;
++    return S_OK;
++}
++
++static const struct IWineGameControllerProviderVtbl host_wine_provider_vtbl =
++{
++    host_provider_QueryInterface,
++    host_provider_AddRef,
++    host_provider_Release,
++    /* IInspectable methods */
++    host_provider_GetIids,
++    host_provider_GetRuntimeClassName,
++    host_provider_GetTrustLevel,
++    /* IWineGameControllerProvider methods */
++    host_provider_get_NonRoamableId,
++    host_provider_get_DisplayName,
++    host_provider_get_Type,
++    host_provider_get_AxisCount,
++    host_provider_get_ButtonCount,
++    host_provider_get_SwitchCount,
++    host_provider_get_State,
++    host_provider_get_Vibration,
++    host_provider_put_Vibration,
++    host_provider_get_ForceFeedbackMotor,
++};
++
++DEFINE_IINSPECTABLE_( host_game_provider, IGameControllerProvider, struct host_provider,
++                      host_impl_from_IGameControllerProvider, IGameControllerProvider_iface,
++                      &impl->IWineGameControllerProvider_iface )
++
++static HRESULT WINAPI host_game_provider_get_FirmwareVersionInfo( IGameControllerProvider *iface, GameControllerVersionInfo *value )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI host_game_provider_get_HardwareProductId( IGameControllerProvider *iface, UINT16 *value )
++{
++    *value = 0x028e;   /* Xbox 360 Controller */
++    return S_OK;
++}
++
++static HRESULT WINAPI host_game_provider_get_HardwareVendorId( IGameControllerProvider *iface, UINT16 *value )
++{
++    *value = 0x045e;   /* Microsoft */
++    return S_OK;
++}
++
++static HRESULT WINAPI host_game_provider_get_HardwareVersionInfo( IGameControllerProvider *iface, GameControllerVersionInfo *value )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI host_game_provider_get_IsConnected( IGameControllerProvider *iface, boolean *value )
++{
++    *value = TRUE;
++    return S_OK;
++}
++
++static const struct IGameControllerProviderVtbl host_game_provider_vtbl =
++{
++    host_game_provider_QueryInterface,
++    host_game_provider_AddRef,
++    host_game_provider_Release,
++    /* IInspectable methods */
++    host_game_provider_GetIids,
++    host_game_provider_GetRuntimeClassName,
++    host_game_provider_GetTrustLevel,
++    /* IGameControllerProvider methods */
++    host_game_provider_get_FirmwareVersionInfo,
++    host_game_provider_get_HardwareProductId,
++    host_game_provider_get_HardwareVendorId,
++    host_game_provider_get_HardwareVersionInfo,
++    host_game_provider_get_IsConnected,
++};
++
++static struct host_provider *madeira_host_providers[4];
++
++/* On the monitor thread: one provider per connected XInput slot. */
++void madeira_host_pads_poll( void )
++{
++    DWORD i;
++
++    if (!madeira_host_pads_enabled()) return;
++    for (i = 0; i < ARRAY_SIZE(madeira_host_providers); i++)
++    {
++        struct madeira_xstate state;
++        BOOL connected = !madeira_xget( i, &state );
++        struct host_provider *impl;
++
++        EnterCriticalSection( &provider_cs );
++        impl = madeira_host_providers[i];
++        if (connected == (impl != NULL))
++        {
++            LeaveCriticalSection( &provider_cs );
++            continue;
++        }
++        if (connected)
++        {
++            if (!(impl = calloc( 1, sizeof(*impl) )))
++            {
++                LeaveCriticalSection( &provider_cs );
++                continue;
++            }
++            impl->IWineGameControllerProvider_iface.lpVtbl = &host_wine_provider_vtbl;
++            impl->IGameControllerProvider_iface.lpVtbl = &host_game_provider_vtbl;
++            impl->ref = 1;
++            impl->index = i;
++        }
++        madeira_host_providers[i] = connected ? impl : NULL;
++        LeaveCriticalSection( &provider_cs );
++
++        if (connected)
++        {
++            ERR( "[wgi-host] XInput slot %lu connected: a Windows.Gaming.Input gamepad\n", i );
++            manager_on_provider_created( &impl->IGameControllerProvider_iface );
++        }
++        else
++        {
++            ERR( "[wgi-host] XInput slot %lu disconnected: its gamepad is removed\n", i );
++            manager_on_provider_removed( &impl->IGameControllerProvider_iface );
++            IGameControllerProvider_Release( &impl->IGameControllerProvider_iface );
++        }
++    }
++}
++
++/* The monitor thread's wait: as before without host pads; with them, a poll at
++ * least every 500 ms. FALSE ends the thread, as a failed wait did before. */
++BOOL madeira_host_pads_wait( void )
++{
++    static DWORD last_poll;
++    BOOL on = madeira_host_pads_enabled();
++    DWORD ret = MsgWaitForMultipleObjectsEx( 0, NULL, on ? 500 : INFINITE, QS_ALLINPUT, MWMO_ALERTABLE );
++
++    if (on && (ret == WAIT_TIMEOUT || GetTickCount() - last_poll >= 500))
++    {
++        last_poll = GetTickCount();
++        madeira_host_pads_poll();
++    }
++    return ret == WAIT_OBJECT_0 || (on && ret == WAIT_TIMEOUT);
++}

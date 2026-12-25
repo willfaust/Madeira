@@ -1,0 +1,447 @@
+d3d9 with Wine as WebAssembly: say what's written, fetch what the GPU writes
+
+- The rings' spans are marked dirty when their writer seals the ring at a
+  command buffer's end, not when they are handed out: another thread may
+  commit in between.
+- A directly mapped buffer is watched (WMTWatchBuffer) while it is locked and
+  for a few commits after.
+- Readbacks fetch the GPU's bytes first.
+- A texture mirror's Metal buffer, which only the backing pool wants, is a
+  small private one: the GPU never reads it.
+- winemetal: WMTWatchBuffer names the buffer; winebuild may come from PATH.
+  The unix side's hooks into its host have weak defaults (wmt_host.c).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+diff --git a/src/d3d9/d3d9_buffer.cpp b/src/d3d9/d3d9_buffer.cpp
+index 5c2fc193a07426d7ab054a7b1a99919f453fdc7d..ccb50ebbfa738b8d222e245d3d2fe3a45913587e 100644
+--- a/src/d3d9/d3d9_buffer.cpp
++++ b/src/d3d9/d3d9_buffer.cpp
+@@ -127,6 +127,7 @@ lockDirect(
+   if (!(flags & D3DLOCK_NOOVERWRITE)) {
+     const bool keep = !(flags & D3DLOCK_DISCARD);
+     Rc<BufferAllocation> old = dynamic->immediateName();
++    WMTWatchBuffer(old->buffer().handle, 0);
+     const void *old_ptr = dynamic->immediateMappedMemory();
+     HRESULT hr = renameDynamicBuffer(device, dynamic, current_seq, coherent_seq);
+     if (FAILED(hr))
+@@ -134,6 +135,10 @@ lockDirect(
+     if (keep && old_ptr && dynamic->immediateMappedMemory())
+       std::memcpy(dynamic->immediateMappedMemory(), old_ptr, size);
+   }
++  // (Wine as WebAssembly: the application writes this memory, and doesn't say
++  // truthfully where; until it's unlocked, and a little longer. Elsewhere a
++  // no-op, as above.)
++  WMTWatchBuffer(dynamic->immediateName()->buffer().handle, 1);
+   *out = dynamic->immediateMappedMemory();
+   return *out ? D3D_OK : D3DERR_INVALIDCALL;
+ }
+@@ -456,6 +461,8 @@ MTLD3D9VertexBuffer::Unlock() {
+   // lifetime both, so anything finalised at Unlock can already be stale.
+   if (m_lockCount.decrement() == 0)
+     m_writeLocked = false;
++  if (m_direct && !m_writeLocked)
++    WMTWatchBuffer(m_dynamic->immediateName()->buffer().handle, 0);
+   return D3D_OK;
+ }
+ 
+@@ -854,6 +861,8 @@ MTLD3D9IndexBuffer::Unlock() {
+     // refreshRange: no lock without NOOVERWRITE is held any more.
+     m_renameEachStore = false;
+   }
++  if (m_direct && !m_writeLocked)
++    WMTWatchBuffer(m_dynamic->immediateName()->buffer().handle, 0);
+   return D3D_OK;
+ }
+ 
+diff --git a/src/d3d9/d3d9_cube_texture.cpp b/src/d3d9/d3d9_cube_texture.cpp
+index f73501f867546ad983771d71d44445c1a7e45769..c46441fdbf5e1e7efe69338b31bcd76c5932730f 100644
+--- a/src/d3d9/d3d9_cube_texture.cpp
++++ b/src/d3d9/d3d9_cube_texture.cpp
+@@ -170,6 +170,12 @@ MTLD3D9CubeTexture::ensureMirror() {
+     binfo.length = total_bytes;
+     binfo.options = (WMTResourceOptions)(WMTResourceCPUCacheModeDefaultCache | WMTResourceStorageModeShared);
+     binfo.memory.set(m_mirrorBacking);
++#ifdef DXMT_WASM
++    // (a buffer the GPU never reads needs no copy of the backing over there)
++    binfo.length = DXMT_PAGE_SIZE;
++    binfo.options = WMTResourceStorageModePrivate;
++    binfo.memory.set(nullptr);
++#endif
+     m_mirrorBuffer = m_device->metalDevice().newBuffer(binfo);
+     if (m_mirrorBuffer == nullptr) {
+       guest_free(m_mirrorBacking);
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 6da73054b7d46d469e3811eeb744b4c46b18eba9..2fd49903744300aee010db059e49aec55f108f9a 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -1005,9 +1005,9 @@ MTLD3D9Device::commitCurrentChunkTimed(unsigned reason) {
+   // they are sealed here directly rather than emitted; their OS thread can
+   // change across calls under D3DCREATE_MULTITHREADED, so they are serialised
+   // by the device lock rather than pinned to one thread id.
+-  m_dxmtQueue->CurrentChunk()->emitcc([this](ArgumentEncodingContext &) { m_constRingResolve.seal_latest(); });
+-  m_constRing.seal_latest();
+-  m_uploadRing.seal_latest();
++  m_dxmtQueue->CurrentChunk()->emitcc([this](ArgumentEncodingContext &) { sealRing(m_constRingResolve); });
++  sealRing(m_constRing);
++  sealRing(m_uploadRing);
+   m_dxmtQueue->CommitCurrentChunk();
+   // The allocations renamed into this command buffer become recyclable once it
+   // retires, so the pressure this counter tracks is now the next one's to carry.
+@@ -1654,7 +1654,7 @@ MTLD3D9Device::readbackSurfaceMirrors(MTLD3D9Surface *const *surfaces, size_t co
+     FlushDrawBatch();
+     flushOpenWork();
+     const uint64_t coherent = m_cachedSignaled.load(std::memory_order_acquire);
+-    auto span = tryRingAllocate(m_uploadRing, m_currentCmdSeq, coherent, bytes, 16);
++    auto span = tryRingAllocate(m_uploadRing, m_currentCmdSeq, coherent, bytes, 16, true);
+     if (!span) {
+       if (copies.size() == 1)
+         return false;
+@@ -1715,6 +1715,7 @@ MTLD3D9Device::readbackSurfaceMirrors(MTLD3D9Surface *const *surfaces, size_t co
+     }
+     // No allocation/trim is allowed between completion and these copies: the
+     // ring span must remain owned until every CPU mirror has been populated.
++    ringReadback(span, bytes);
+     for (const auto &copy : copies)
+       std::memcpy(copy.surface->cpuPtr(), static_cast<const char *>(span.host) + copy.offset, copy.bytes);
+     if (copies.size() > 1) {
+@@ -5022,6 +5023,10 @@ MTLD3D9Device::GetRenderTargetData(IDirect3DSurface9 *pRenderTarget, IDirect3DSu
+               newest = i;
+           }
+           if (newest >= 0) {
++            WMTReadback(
++                st.buffer.handle, static_cast<uint64_t>(newest) * kLateSlotStride,
++                static_cast<uint8_t *>(st.backing) + static_cast<size_t>(newest) * kLateSlotStride, total_bytes
++            );
+             std::memcpy(
+                 dst_base, static_cast<const uint8_t *>(st.backing) + static_cast<size_t>(newest) * kLateSlotStride,
+                 total_bytes
+@@ -5087,7 +5092,7 @@ MTLD3D9Device::GetRenderTargetData(IDirect3DSurface9 *pRenderTarget, IDirect3DSu
+     }
+   }
+   uint64_t coherent_id = m_cachedSignaled.load(std::memory_order_acquire);
+-  auto span = tryRingAllocate(m_uploadRing, m_currentCmdSeq, coherent_id, total_bytes, 16);
++  auto span = tryRingAllocate(m_uploadRing, m_currentCmdSeq, coherent_id, total_bytes, 16, true);
+   if (!span)
+     return D3DERR_OUTOFVIDEOMEMORY;
+   const uint64_t block_offset = span.offset;
+@@ -5124,6 +5129,7 @@ MTLD3D9Device::GetRenderTargetData(IDirect3DSurface9 *pRenderTarget, IDirect3DSu
+ 
+   // The ring block is laid out at the mirror's row pitch, so the copy out
+   // is one contiguous span.
++  ringReadback(span, total_bytes);
+   const uint8_t *src_base = static_cast<const uint8_t *>(span.host);
+   std::memcpy(dst_base, src_base, total_bytes);
+   // Record the level-0 dirty region so a later UpdateTexture that sources this
+@@ -5220,7 +5226,7 @@ MTLD3D9Device::frontBufferReadback(MTLD3D9SwapChain *chain, IDirect3DSurface9 *p
+   const uint32_t src_pitch = src_w * bpp;
+   const size_t total_bytes = static_cast<size_t>(src_pitch) * src_h;
+   uint64_t coherent_id = m_cachedSignaled.load(std::memory_order_acquire);
+-  auto span = tryRingAllocate(m_uploadRing, m_currentCmdSeq, coherent_id, total_bytes, 16);
++  auto span = tryRingAllocate(m_uploadRing, m_currentCmdSeq, coherent_id, total_bytes, 16, true);
+   if (!span)
+     return D3DERR_OUTOFVIDEOMEMORY;
+   const uint64_t block_offset = span.offset;
+@@ -5298,6 +5304,7 @@ MTLD3D9Device::frontBufferReadback(MTLD3D9SwapChain *chain, IDirect3DSurface9 *p
+   // reads a 2- or 4-byte source pixel and writes a 4-byte BGRA8 one.
+   const uint32_t dst_bpp = D3DFormatBytesPerPixel(dd.Format);
+   uint8_t *dst_base = static_cast<uint8_t *>(dst->cpuPtr());
++  ringReadback(span, total_bytes);
+   const uint8_t *src_base = static_cast<const uint8_t *>(span.host);
+   // Anything the source doesn't cover stays deterministic: DXVK
+   // zero-clears the destination buffer when the extents mismatch.
+diff --git a/src/d3d9/d3d9_device.hpp b/src/d3d9/d3d9_device.hpp
+index ca4d316a70fe52ead8db7b7e54c4d9a374fc404f..db97986b29b0bf16000572a7e2c24b5d33a0aefd 100644
+--- a/src/d3d9/d3d9_device.hpp
++++ b/src/d3d9/d3d9_device.hpp
+@@ -2185,9 +2185,12 @@ public:
+   // Deliberately does NOT hand blocks back to the allocator to make room: the
+   // address space that just failed is fragmented, and memory released into it
+   // may not come back.
++  // gpu_writes: the span is for a copy from the GPU, read with ringReadback.
+   template <typename Ring>
+   RingBlockSpan
+-  tryRingAllocate(Ring &ring, uint64_t seq_id, uint64_t coherent_id, size_t size, size_t alignment) {
++  tryRingAllocate(
++      Ring &ring, uint64_t seq_id, uint64_t coherent_id, size_t size, size_t alignment, bool gpu_writes = false
++  ) {
+     RingBlockSpan span;
+     if (size == 0)
+       return span;
+@@ -2198,6 +2201,10 @@ public:
+         span.handle = block.buffer.handle;
+         span.offset = offset;
+         span.gpu_address = block.gpu_address + offset;
++#ifdef DXMT_WASM
++        if (!gpu_writes)
++          ringWrites(ring).push_back({span.host, size});
++#endif
+         return span;
+       }
+       if (attempt != 0)
+@@ -2215,6 +2222,40 @@ public:
+     return span;
+   }
+ 
++  // Seals a ring at a command buffer's end, on the ring's writer thread. Under
++  // Wine as WebAssembly the GPU's copy of the blocks is refreshed from what is
++  // marked dirty, at the next commit of any thread: so the spans are marked
++  // here, when they have been written, not when they are handed out.
++  template <typename Ring>
++  void
++  sealRing(Ring &ring) {
++#ifdef DXMT_WASM
++    auto &writes = ringWrites(ring);
++    for (auto &w : writes)
++      WMTMarkDirty(w.first, w.second);
++    writes.clear();
++#endif
++    ring.seal_latest();
++  }
++  // What the GPU wrote into a span, for the CPU to read (one memory: nothing to do).
++  static void
++  ringReadback(const RingBlockSpan &span, size_t size) {
++    WMTReadback(span.handle, span.offset, span.host, size);
++  }
++#ifdef DXMT_WASM
++  using RingWrites = std::vector<std::pair<const void *, size_t>>;
++  RingWrites &
++  ringWrites(const void *ring) {
++    return ring == &m_constRing ? m_ringWrites[0] : ring == &m_uploadRing ? m_ringWrites[1] : m_ringWrites[2];
++  }
++  template <typename Ring>
++  RingWrites &
++  ringWrites(const Ring &ring) {
++    return ringWrites(static_cast<const void *>(&ring));
++  }
++  RingWrites m_ringWrites[3]; // (each its ring's writer's, as the ring is)
++#endif
++
+   // Synchronous GPU -> host-mirror readback for a lockable render
+   // target's LockRect: drain queued draws, blit the surface's texture
+   // into an m_uploadRing block, wait for retirement, memcpy into the
+diff --git a/src/d3d9/d3d9_texture.cpp b/src/d3d9/d3d9_texture.cpp
+index 6e298edc6b72776e979aafffe6e6c57d07dfab1c..00fa3d9994325b8544957198071b58ab94f1b399 100644
+--- a/src/d3d9/d3d9_texture.cpp
++++ b/src/d3d9/d3d9_texture.cpp
+@@ -280,6 +280,12 @@ MTLD3D9Texture::ensureMirror() {
+     // readbackSurfaceMirror copies GPU texels back into the CPU backing.
+     binfo.options = (WMTResourceOptions)(WMTResourceCPUCacheModeDefaultCache | WMTResourceStorageModeShared);
+     binfo.memory.set(m_mirrorBacking);
++#ifdef DXMT_WASM
++    // (a buffer the GPU never reads needs no copy of the backing over there)
++    binfo.length = DXMT_PAGE_SIZE;
++    binfo.options = WMTResourceStorageModePrivate;
++    binfo.memory.set(nullptr);
++#endif
+     m_mirrorBuffer = m_device->metalDevice().newBuffer(binfo);
+     if (m_mirrorBuffer == nullptr) {
+       guest_free(m_mirrorBacking);
+diff --git a/src/winemetal/meson.build b/src/winemetal/meson.build
+index 5ffc05ce893dc6fcf341c657af74503297b0b497..dab1a1e84005dcb2c5acec1214ac34c78532c6f8 100644
+--- a/src/winemetal/meson.build
++++ b/src/winemetal/meson.build
+@@ -22,7 +22,8 @@ if wine_build_path != ''
+   )
+   lib_ntdll = cc.find_library('ntdll', dirs : [ join_paths(wine_build_path, 'dlls/ntdll', windows_builtin_install_dir)], static: true)
+   lib_dbghelp = cc.find_library('dbghelp', dirs : [ join_paths(wine_build_path, 'dlls/dbghelp', windows_builtin_install_dir) ])
+-  winebuild = join_paths(wine_build_path, 'tools/winebuild/winebuild')
++  # (or one in PATH: a cross build of Wine has none of its own)
++  winebuild = find_program(join_paths(wine_build_path, 'tools/winebuild/winebuild'), 'winebuild')
+ elif wine_install_path != ''
+   if not wine_install_path.startswith('/')
+     wine_install_path = join_paths(meson.project_source_root(), wine_install_path)
+diff --git a/src/winemetal/wasm/schema.json b/src/winemetal/wasm/schema.json
+index 3e43014676a99c05feb740f87426d3c1c9050cd3..c18b48f94dcdea2fe8758cfeccc3bfb5db584f60 100644
+--- a/src/winemetal/wasm/schema.json
++++ b/src/winemetal/wasm/schema.json
+@@ -3610,7 +3610,7 @@
+    "ntstatus_used": false,
+    "async_ok": false,
+    "pointers": [],
+-   "special": "Left NULL in DXMT's table (the DXSO calls keep the numbers of the tree they come from). The guest's own call: WMTWatchMemory."
++   "special": "Left NULL in DXMT's table (the DXSO calls keep the numbers of the tree they come from). The guest's own call: WMTWatchBuffer."
+   },
+   {
+    "index": 145,
+diff --git a/src/winemetal/wasm/wmt_app.c b/src/winemetal/wasm/wmt_app.c
+index 370f1fd08054391d1534bf6197b20cc4008b9b83..c9930b0ef40bd9d35d71fb46647ebdeedc6eb660 100644
+--- a/src/winemetal/wasm/wmt_app.c
++++ b/src/winemetal/wasm/wmt_app.c
+@@ -376,8 +376,7 @@ static void name_await(uint32_t call, const uint8_t *p, uint32_t len) {
+ uint64_t wmt_app_vmisses;
+ 
+ /* the objects for the names in params (but the one at skip: a name being given) */
+-/* (called after each call, when the app has it: to look at a frame's render passes) */
+-__attribute__((weak)) void frame_dump_after(uint32_t call, const void *params);
++void frame_dump_after(uint32_t call, const void *params); /* (wmt_host.c) */
+ 
+ static _Atomic uint32_t vmiss_by_call[WMTW_CALLS];
+ static void vname_resolve(uint32_t call, uint8_t *p, uint32_t len, uint32_t skip) {
+@@ -648,7 +647,7 @@ static int32_t serve_one(const uint8_t *req, uint32_t len, uint8_t *resp, uint32
+       }
+     }
+     clock_gettime(CLOCK_MONOTONIC, &t1);
+-    if (frame_dump_after) frame_dump_after(h->call, where[0]); /* (the app's --app:dump=N: Sources/FrameDump.m) */
++    frame_dump_after(h->call, where[0]);
+     ((struct wmtw_resp *)resp)->us = (uint32_t)((t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000);
+     wmt_app_calls++;
+     if (vret != ~0u && vret + 8 <= regs[0].len) { /* (the guest's name for what it made) */
+diff --git a/src/winemetal/wasm/wmt_dirty.h b/src/winemetal/wasm/wmt_dirty.h
+index af059f0c6bb645a8f71d6ad3d9ad0046b9778ab4..19adfd75e271de96c900ce738748b417a879153d 100644
+--- a/src/winemetal/wasm/wmt_dirty.h
++++ b/src/winemetal/wasm/wmt_dirty.h
+@@ -17,9 +17,9 @@
+ #define WMT_D3D_ROOM 128
+ struct wmt_d3d { uint64_t req, len, resp, cap; int64_t ret; };
+ #define WMT_READBACK_CALL 142
+-/* WMTWatchMemory: shared memory that someone writes without saying so */
++/* WMTWatchBuffer: a buffer whose memory someone writes without saying so */
+ #define WMT_WATCH_CALL 144
+-struct wmt_watch { uint64_t ptr, on; };
++struct wmt_watch { uint64_t buffer, on; };
+ struct wmt_readback { uint64_t buffer, offset, dst, length; };
+ #define WMT_DIRTY_MAX 16384
+ 
+diff --git a/src/winemetal/wasm/wmt_guest.c b/src/winemetal/wasm/wmt_guest.c
+index dcd35262003ef5698a0bc7861e4f5bf4a43a9e74..cbff9c2ef17ad754c653e94267d8a9cef83ff1c7 100644
+--- a/src/winemetal/wasm/wmt_guest.c
++++ b/src/winemetal/wasm/wmt_guest.c
+@@ -11,7 +11,7 @@
+  * each commit (call 12), sends what DXMT's Windows side says it wrote there
+  * (wmt_dirty.h; WINEMETAL_DIRTY=hash: the pages that changed, by checksum,
+  * instead). Memory a program writes on its own (Direct3D 12's mapped upload
+- * heaps) is watched: its pages are always compared (WMTWatchMemory). What the
++ * heaps) is watched: its pages are always compared (WMTWatchBuffer). What the
+  * GPU writes comes back when the Windows side asks for it (WMTReadback).
+  */
+ #include <stddef.h>
+@@ -389,7 +389,7 @@ struct shadow {
+   uint32_t options, index; /* (how and when it was made: for WINEMETAL_DIRTY=check's reports) */
+   uint32_t logged, lastLogged; /* (how many commits logged a range in it, and the last one) */
+   uint8_t recyclable; /* a plain small buffer of ours: see recycle_put */
+-  uint8_t watch; /* WMTWatchMemory: 1 its pages are compared at each commit, 2 at the next one, and no more */
++  uint8_t watch; /* WMTWatchBuffer: its pages are compared at each commit (WATCH_ON), or at this many more */
+   uint64_t gpu_address;
+ };
+ static pthread_mutex_t sh_lock = PTHREAD_MUTEX_INITIALIZER;
+@@ -698,6 +698,8 @@ static int covers(const struct range *r, uint32_t n, uint64_t a, uint64_t b) {
+ }
+ static uint64_t commits;
+ static uint32_t nwatched; /* (shadows with watch set) */
++#define WATCH_ON 255
++#define WATCH_LAST 3 /* (once it's off: programs write a little past their unlock, and another thread's commit may come first) */
+ static void shadow_check(struct wm *m, const struct range *r, uint32_t n) {
+   static uint32_t reports;
+   static uint64_t missedAll, partialAll, lastTime;
+@@ -774,7 +776,7 @@ static void shadow_flush(struct wm *m) {
+       if (!s->watch) continue;
+       left--;
+       shadow_hash(m, s);
+-      if (s->watch == 2) { s->watch = 0; nwatched--; }
++      if (s->watch != WATCH_ON && !--s->watch) nwatched--;
+     }
+   }
+   if (!wm_hash && !overflow && n) {
+@@ -1191,7 +1193,11 @@ static NTSTATUS wm_1(void *args) {
+   pthread_mutex_lock(&sh_lock);
+   struct shadow *s = shadow_find(*(uint64_t *)args);
+   if (s && --s->refs == 0) {
+-    nwatched -= s->watch != 0;
++    if (s->watch) { /* (what was written last goes nowhere: a kept one sends itself whole, next time) */
++      s->watch = 0;
++      nwatched--;
++      memset(s->sums, 0xff, (s->len + PAGE - 1) / PAGE * 8);
++    }
+     gone = *s;
+     sh_remove(s);
+     kept = recycle_put(&gone, &drop); /* (see recycle_put: not released, kept for reuse) */
+@@ -1418,19 +1424,14 @@ static NTSTATUS wm_109(void *args) {
+   }
+ }
+ 
+-/* 144 (WMTWatchMemory): the shadow that holds this memory is compared, page
+- * by page, at each commit from now on; or (on: 0) at the next one still */
++/* 144 (WMTWatchBuffer): a buffer's shadow is compared, page by page, at each
++ * commit from now on; or (on: 0) at the next few still */
+ static NTSTATUS wm_watch(void *args) {
+   const struct wmt_watch *p = args;
+   pthread_mutex_lock(&sh_lock);
+-  for (uint32_t i = 0; i < nshadows; i++) {
+-    struct shadow *s = &shadows[i];
+-    const uint64_t lo = (uint64_t)(uintptr_t)s->mem;
+-    if (p->ptr < lo || p->ptr >= lo + s->len) continue;
+-    if (p->on) { nwatched += !s->watch; s->watch = 1; s->recyclable = 0; }
+-    else if (s->watch) s->watch = 2;
+-    break;
+-  }
++  struct shadow *s = shadow_find(p->buffer);
++  if (s && p->on) { nwatched += !s->watch; s->watch = WATCH_ON; }
++  else if (s && s->watch) s->watch = WATCH_LAST;
+   pthread_mutex_unlock(&sh_lock);
+   return STATUS_SUCCESS;
+ }
+diff --git a/src/winemetal/wasm/wmt_host.c b/src/winemetal/wasm/wmt_host.c
+index 4b24ca35869fe53c72f9185c8e67e8d0da91cd6d..9ed33818867fcab746701bebf51fd72c82821fbf 100644
+--- a/src/winemetal/wasm/wmt_host.c
++++ b/src/winemetal/wasm/wmt_host.c
+@@ -35,6 +35,10 @@ WEAK void madeira_swap_overlay_stats(unsigned long long *file_mb, unsigned long
+   if (donor_guarded) *donor_guarded = 0;
+ }
+ 
++/* after each of the guest's calls (its number in winemetal's table, its params):
++ * for looking at a frame's passes */
++WEAK void frame_dump_after(uint32_t call, const void *params) { (void)call; (void)params; }
++
+ /* counters and probes of the native engine's wineserver and exception handler */
+ WEAK volatile int ios_exc_msg_count;
+ WEAK volatile long long ios_srv_wait_us, ios_srv_wait_req_us;
+diff --git a/src/winemetal/winemetal.h b/src/winemetal/winemetal.h
+index 10ac066c9d158957c146f27d125fbde426e8b3a5..aad997fd2a7ab37537b5d9e282b1313187f766d6 100644
+--- a/src/winemetal/winemetal.h
++++ b/src/winemetal/winemetal.h
+@@ -2006,11 +2006,11 @@ WINEMETAL_API void WMTMarkDirty(const void *ptr, uint64_t len);
+  * elsewhere the CPU sees the GPU's writes already, and it does nothing. */
+ WINEMETAL_API void WMTReadback(obj_handle_t buffer, uint64_t offset, void *dst, uint64_t length);
+ 
+-/* Wine as WebAssembly: from now on (on: 0, no longer) the CPU may write the
+- * GPU-shared buffer memory that ptr is in without a WMTMarkDirty (a program
+- * with a Direct3D 12 upload heap mapped): each commit compares its pages with
+- * what the GPU has. Elsewhere nothing. */
+-WINEMETAL_API void WMTWatchMemory(const void *ptr, int on);
++/* Wine as WebAssembly: from now on (on: 0, no longer) the CPU may write a
++ * GPU-shared buffer's memory without a WMTMarkDirty (a program with a Direct3D
++ * 12 upload heap mapped): each commit compares its pages with what the GPU
++ * has. Elsewhere nothing. */
++WINEMETAL_API void WMTWatchBuffer(obj_handle_t buffer, int on);
+ WINEMETAL_API void MTLCommandQueue_addResidencySet(obj_handle_t queue, obj_handle_t set);
+ 
+ /* ml927 (slot 133): a geometry-shader pipeline through the Metal Shader
+diff --git a/src/winemetal/winemetal_thunks.c b/src/winemetal/winemetal_thunks.c
+index a44c96bba5de03b2c15a185a027bfb4678b5ec04..889d246986e26f7ec0634558c28aa968c2a6e8e6 100644
+--- a/src/winemetal/winemetal_thunks.c
++++ b/src/winemetal/winemetal_thunks.c
+@@ -72,9 +72,9 @@ WMTReadback(obj_handle_t buffer, uint64_t offset, void *dst, uint64_t length) {
+   if (buffer && dst && length) WINE_UNIX_CALL(WMT_READBACK_CALL, &p);
+ }
+ WINEMETAL_API void
+-WMTWatchMemory(const void *ptr, int on) {
+-  struct wmt_watch p = { (uint64_t)(uintptr_t)ptr, on != 0 };
+-  if (ptr) WINE_UNIX_CALL(WMT_WATCH_CALL, &p);
++WMTWatchBuffer(obj_handle_t buffer, int on) {
++  struct wmt_watch p = { buffer, on != 0 };
++  if (buffer) WINE_UNIX_CALL(WMT_WATCH_CALL, &p);
+ }
+ #else
+ WINEMETAL_API void
+@@ -90,8 +90,8 @@ WMTReadback(obj_handle_t buffer, uint64_t offset, void *dst, uint64_t length) {
+   (void)length;
+ }
+ WINEMETAL_API void
+-WMTWatchMemory(const void *ptr, int on) {
+-  (void)ptr;
++WMTWatchBuffer(obj_handle_t buffer, int on) {
++  (void)buffer;
+   (void)on;
+ }
+ #endif
