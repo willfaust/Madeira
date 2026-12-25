@@ -3121,6 +3121,101 @@ static void madeira_publish_host_probe(void)
     dprintf(STDERR_FILENO, "[WineProc] FEX host feature probe: %s\n", buf);
 }
 
+/* [av-compat] These launch settings use the engine switches that are already
+ * supported by the pinned FEX, Wine and DXMT. Keep a copy of their incoming
+ * values (including an empty string), as global/game config export below may
+ * replace them. Restore them on both launch failure and normal session exit. */
+static const char *const madeira_av_compat_keys[] = {
+    "MADEIRA_FEX_INDEPENDENT_DENORMALS", "MADEIRA_MF_CPU_VIDEO",
+    "FEX_HOSTFEATURES", "MADEIRA_WG_64BIT", "MADEIRA_WG_VIDEO_FORMAT",
+    "MADEIRA_D3D11_NO_VIDEO_DEVICE",
+};
+enum { madeira_av_compat_count = sizeof(madeira_av_compat_keys) / sizeof(madeira_av_compat_keys[0]) };
+
+static int madeira_av_compat_save(char *saved[madeira_av_compat_count])
+{
+    for (size_t i = 0; i < madeira_av_compat_count; i++) {
+        const char *v = getenv(madeira_av_compat_keys[i]);
+        saved[i] = v ? strdup(v) : NULL;
+        if (v && !saved[i]) {
+            for (size_t j = 0; j < i; j++) free(saved[j]);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void madeira_av_compat_restore(char *saved[madeira_av_compat_count])
+{
+    for (size_t i = 0; i < madeira_av_compat_count; i++) {
+        if (saved[i]) setenv(madeira_av_compat_keys[i], saved[i], 1);
+        else unsetenv(madeira_av_compat_keys[i]);
+        free(saved[i]);
+    }
+}
+
+/* FEX's enum parser accepts either a comma-separated list of names or a
+ * numeric mask. Do not rewrite a numeric mask or an explicit custom FEX
+ * config: those expert configurations keep their own host feature policy.
+ * For named lists, do not override either AFP choice. */
+static void madeira_av_compat_afp(const char *probe)
+{
+    const char *denormals = getenv("MADEIRA_FEX_INDEPENDENT_DENORMALS");
+    if (!denormals || strcmp(denormals, "1") || madeira_env_is_locked("FEX_HOSTFEATURES")) return;
+    int afp = 0;
+    for (const char *p = probe; p && *p; ) {
+        const char *end = strchr(p, ',');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if (len == 5 && !memcmp(p, "AFP=1", 5)) afp = 1;
+        if (len == 5 && !memcmp(p, "AFP=0", 5)) return;
+        if (!end) break;
+        p = end + 1;
+    }
+    if (!afp) return;
+    const char *custom = getenv("FEX_APP_CONFIG");
+    if (custom && *custom) return;
+    const char *features = getenv("FEX_HOSTFEATURES");
+    if (!features || !*features) {
+        setenv("FEX_HOSTFEATURES", "enableafp", 1);
+        return;
+    }
+    /* from_chars in FEX accepts a leading decimal number even when the rest
+     * is not numeric. Empty list elements also stop its named-list parser. */
+    if (*features >= '0' && *features <= '9') return;
+    for (const char *p = features; ; ) {
+        const char *end = strchr(p, ',');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if (!len || (len == 9 && !memcmp(p, "enableafp", 9)) ||
+                    (len == 10 && !memcmp(p, "disableafp", 10))) return;
+        if (!end) break;
+        p = end + 1;
+    }
+    size_t len = strlen(features);
+    char *expanded = (char *)malloc(len + sizeof(",enableafp"));
+    if (!expanded) return;
+    memcpy(expanded, features, len);
+    memcpy(expanded + len, ",enableafp", sizeof(",enableafp"));
+    setenv("FEX_HOSTFEATURES", expanded, 1);
+    free(expanded);
+}
+
+static void madeira_av_compat_apply(const char *probe)
+{
+    madeira_av_compat_afp(probe);
+    const char *cpu_video = getenv("MADEIRA_MF_CPU_VIDEO");
+    if (!cpu_video || strcmp(cpu_video, "1")) return;
+    static const struct { const char *key, *value; } defaults[] = {
+        { "MADEIRA_WG_64BIT", "1" },
+        { "MADEIRA_WG_VIDEO_FORMAT", "argb32" },
+        { "MADEIRA_D3D11_NO_VIDEO_DEVICE", "1" },
+    };
+    for (size_t i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++) {
+        const char *v = getenv(defaults[i].key);
+        if ((!v || !*v) && !madeira_env_is_locked(defaults[i].key))
+            setenv(defaults[i].key, defaults[i].value, 1);
+    }
+}
+
 /* Decode Windows argument quoting before Wine rebuilds its command line from
  * argv. Based on Wine's CommandLineToArgvW non-executable argument rules:
  * backslashes escape quotes only when immediately followed by a quote.
@@ -3175,6 +3270,15 @@ static void *wine_process_thread(void *arg) {
          * thread_ios.c — default QoS costs tens of ms of sleep leeway). */
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
         LOG("Wine process thread started");
+
+        char *av_compat_saved[madeira_av_compat_count];
+        if (!madeira_av_compat_save(av_compat_saved)) {
+            dprintf(STDERR_FILENO, "[av-compat] unable to save the launch environment\n");
+            wine_launched_process_did_exit((int)0xc0000017); /* STATUS_NO_MEMORY */
+            g_wine_running = 0;
+            wineserver_stop();
+            return NULL;
+        }
 
         /* ml588: seeding itself now happens in wineserver_start(), BEFORE the
          * server loads the registry. Kept here as a safety net for any path
@@ -4430,6 +4534,7 @@ static void *wine_process_thread(void *arg) {
                                                    extra_argv, sizeof(extra_argv) / sizeof(extra_argv[0]));
         if (extra_argc < 0) {
             dprintf(STDERR_FILENO, "[WineProc] launch rejected: invalid or oversized arguments (parser=%d)\n", extra_argc);
+            madeira_av_compat_restore(av_compat_saved);
             wine_launched_process_did_exit((int)0xc000000d); /* STATUS_INVALID_PARAMETER */
             g_wine_running = 0;
             wineserver_stop();
@@ -4538,7 +4643,10 @@ static void *wine_process_thread(void *arg) {
          * this process's guest window before its first TEB, and hand FEX's
          * WOW64 module the host features it cannot query itself. */
         ios_main_image_i386 = is_i386_target ? 1 : 0;
+        /* [av-compat] An incomplete probe must not reuse an earlier session. */
+        unsetenv("FEX_MADEIRA_HOSTPROBE");
         madeira_publish_host_probe();   /* both FEX modules read it (A12/A13: FlagM, FlagM2) */
+        madeira_av_compat_apply(getenv("FEX_MADEIRA_HOSTPROBE"));
 
         if (setjmp(wine_ios_exit_jmpbuf) == 0) {
             __wine_main(argc, argv);
@@ -4610,6 +4718,7 @@ static void *wine_process_thread(void *arg) {
             }
         }
 
+        madeira_av_compat_restore(av_compat_saved);
         g_wine_running = 0;
         /* ml1184: these belong to the launch that just ended; a later session in this app
          * run gets its own from its game, or madeira.cfg's. */
