@@ -19,7 +19,7 @@ are, unmodified, inside a single iOS app.
 > quickly. Expect rough edges.
 
 <p align="center">
-  <img src="docs/assets/screenshots/tour.webp" alt="Madeira in motion: the library, the stores, the settings, then real gameplay on an iPad" width="100%">
+  <img src="docs/assets/screenshots/tour.webp" alt="Madeira in motion: the library, the stores, the settings, then twelve games being played and many more. Gameplay recorded by EmuByte, bouza, New_Latverian, Brian, Laio, Link, Uker and danielvolt." width="100%">
 </p>
 
 <p align="center">
