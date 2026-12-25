@@ -102,6 +102,12 @@ struct SteamCloudPaths: Sendable {
     var externalLibraryRoot: URL? = nil
     var externalLibraryID: String? = nil
 
+    #if MADEIRA_WEB_ENGINE
+    /// The user Wine runs as, whose name its account and profile have (USER in
+    /// engine/host/Launch.swift).
+    static let wineUser = "madeira"
+
+    #endif
     /// The Windows user folder games write to. A prefix can hold several
     /// folders under users (the template's, earlier builds'). Games find theirs
     /// through the profile the registry names (ProfileList's
@@ -119,8 +125,12 @@ struct SteamCloudPaths: Sendable {
             return users.appendingPathComponent(match, isDirectory: true)
         }
         if let url = find(profileName(prefix: drive.deletingLastPathComponent())) { return (url, own.count, "profile") }
+        #if !MADEIRA_WEB_ENGINE
         if let url = find(getenv("USER").map { String(cString: $0) }) { return (url, own.count, "env") }
         if let entry = getpwuid(getuid()), let url = find(String(cString: entry.pointee.pw_name)) { return (url, own.count, "passwd") }
+        #else
+        if let url = find(wineUser) { return (url, own.count, "user") }
+        #endif
         func changed(_ name: String) -> Date {
             let appData = users.appendingPathComponent(name + "/AppData", isDirectory: true)
             return (try? appData.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
@@ -322,6 +332,7 @@ enum ProfileUnification {
             + (collisions > 0 ? " (older copies in Files › Madeira › Profile Merge Backups; Steam Cloud record reset)" : ""),
             level: .success)
     }
+    #if !MADEIRA_WEB_ENGINE
 
     /// The account name Wine uses (ntdll's set_home_dir): $USER, else the passwd name.
     static func unixUser() -> String? {   // (hunt-save-restore) SaveBackup.restore asks too
@@ -330,6 +341,9 @@ enum ProfileUnification {
         if let slash = name.lastIndex(where: { $0 == "/" || $0 == "\\" }) { name = String(name[name.index(after: slash)...]) }
         return name.isEmpty || name == "." || name == ".." ? nil : name
     }
+    #else
+    static func unixUser() -> String? { SteamCloudPaths.wineUser }
+    #endif
 
     /// `users\\<old>` followed by `\\` or `"` becomes `users\\<new>` (.reg text,
     /// backslashes doubled), without regard to case. Written via a temporary file;

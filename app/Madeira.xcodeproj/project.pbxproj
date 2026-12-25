@@ -319,6 +319,272 @@
 		33A1199863C98CF2679931F9 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6D1BE8A3B1F0B4C1A8E2D9F0 /* Foundation.framework */; };
 		A1005C0F /* SteamWorkshopFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005C0F /* SteamWorkshopFiles.swift */; };
 		A1005C0E /* SteamWorkshop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005C0E /* SteamWorkshop.swift */; };
+		009E657475BF36B18264A5A6 /* RunStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F2B /* RunStatus.swift */; };
+		00F8E8C85F04B8E32F90A9AD /* AmbientGlow.metal in Sources */ = {isa = PBXBuildFile; fileRef = A2000904 /* AmbientGlow.metal */; };
+		01CD80D6F14D1CDC4C0F2628 /* AmazonGames.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2A3A202 /* AmazonGames.swift */; };
+		0344BD196C0416E3C223ECF5 /* LogOutbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FE1 /* LogOutbox.swift */; };
+		03773EF2594C210FFA42F255 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000002 /* ContentView.swift */; };
+		0410870F38CAA137C7FD1F09 /* Launch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96B14457CD1C927D10859D13 /* Launch.swift */; };
+		04DC4BFAF5C1AA0038301EF4 /* WineSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFAAC27456A94B15CB6638BC /* WineSession.swift */; };
+		051270F4A7D66AFF53EDE7FD /* AmazonManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2A3A205 /* AmazonManifest.swift */; };
+		0572B3C4A886CA3F441359A7 /* Surprises.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005B01 /* Surprises.swift */; };
+		05E11EE16C5C8B19F6E3BC05 /* InteractionFrameRate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000972 /* InteractionFrameRate.swift */; };
+		06891E64C1E0FC70E2FC320D /* GetHelpView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E82 /* GetHelpView.swift */; };
+		071AE266AA64764E15133910 /* SteamMessageCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000606 /* SteamMessageCodec.swift */; };
+		07F08A8B621417428765C84E /* SteamTokenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000515 /* SteamTokenStore.swift */; };
+		0ADD7EC7A965025A623CC778 /* GalaxySupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006A0A /* GalaxySupport.swift */; };
+		0B550FE6BBCBF546D306D137 /* GuestDisplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000401 /* GuestDisplay.swift */; };
+		0C492CEBA985915DEA414DA4 /* libxxhash.a in Frameworks */ = {isa = PBXBuildFile; fileRef = D26A0AFB8B2B14B79B376A58 /* libxxhash.a */; };
+		0D0FF963F033018C0F3C4561 /* GetHelpFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E90 /* GetHelpFiles.swift */; };
+		0E31F9CE83350B50E896098F /* LogTrail.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E71 /* LogTrail.swift */; };
+		0F1F0144433A391B8DC3E295 /* BackgroundRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2008B01 /* BackgroundRun.swift */; };
+		0FC411033A219FBCDB23C023 /* EALicense.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006B06 /* EALicense.swift */; };
+		10C254C6D9EF9C173949D181 /* StorageManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FF1 /* StorageManager.swift */; };
+		11923809ED6FBCE653F63A80 /* AmazonLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2A3A201 /* AmazonLibrary.swift */; };
+		1228966208BA38C4E17C5BA5 /* PadKeyboardMouse.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000260 /* PadKeyboardMouse.swift */; };
+		12CB0D11469395B54A441344 /* SteamAuthAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000512 /* SteamAuthAPI.swift */; };
+		12EBA00D183BBFC994AC53A1 /* LogsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200CA04 /* LogsView.swift */; };
+		132BDDF9C4028CA64BBB6CBF /* Magnifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F7D /* Magnifier.swift */; };
+		13B7AB8F5FC824FA364632CE /* GOGAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006A03 /* GOGAPI.swift */; };
+		13E2AF46872D7640CC35F2BB /* TestDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2TD0001 /* TestDefaults.swift */; };
+		15D7D796C4905091C7AF81FA /* fonts-ja in Resources */ = {isa = PBXBuildFile; fileRef = A20009A1 /* fonts-ja */; };
+		1775C7A88B4CBA8AD78F9049 /* GameIniFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000990 /* GameIniFiles.swift */; };
+		19C81F1C38D81DD65B5DF5A3 /* libJemallocLibs.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 68B7E40A2B1D11B99291BAD8 /* libJemallocLibs.a */; };
+		1B0B985D26D6CF3C6902B2B3 /* SteamCredentialAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000513 /* SteamCredentialAuth.swift */; };
+		1C6E4101156AEE1039C3C83B /* LibraryCoverCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000963 /* LibraryCoverCache.swift */; };
+		1E7E85B0041495C7A504B6E5 /* SteamAchievements.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2009C04 /* SteamAchievements.swift */; };
+		1FEF62631AD6A1714BE48C14 /* MadeiraDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000520 /* MadeiraDock.swift */; };
+		201DA06E42E56B153B051796 /* ScreenEffectsUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2SFX0002 /* ScreenEffectsUI.swift */; };
+		21219A2AAB290A274A53DE72 /* AutoTuneCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000001 /* AutoTuneCore.swift */; };
+		21720E45E225813361F747FC /* SteamError.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000516 /* SteamError.swift */; };
+		21AED820BA1A1D07B4969C38 /* EAFormats.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006B04 /* EAFormats.swift */; };
+		229A25AE8152CCE77A83176C /* XboxLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F11 /* XboxLibrary.swift */; };
+		2305777021F0A5076494D933 /* FluxScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F1B /* FluxScreens.swift */; };
+		23B163569FD508497DF3217C /* BatchMove.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FD2 /* BatchMove.swift */; };
+		23F7898EB15D10712B2359E7 /* DepotDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200060A /* DepotDownloader.swift */; };
+		25CC1838D1F4611875EAA889 /* SettingsPages.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20007A1 /* SettingsPages.swift */; };
+		262DAAACF1573523756B9078 /* EAGames.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006B02 /* EAGames.swift */; };
+		26C957737012734C1F5A5B40 /* GalaxyListener.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006A09 /* GalaxyListener.swift */; };
+		272AB969B791CB7E3EFB7184 /* EADownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006B05 /* EADownloader.swift */; };
+		27B841EC6F448D18D1611F0B /* GestureZones.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F01 /* GestureZones.swift */; };
+		2994074F661FA1920DA5067A /* RecommendedMerge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F90 /* RecommendedMerge.swift */; };
+		2996EBF5E1BD2D3A8FF3E3BA /* HardwareInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000203 /* HardwareInput.swift */; };
+		2A93F8A51EA034CF8FB8D6C3 /* TouchRing.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F7C /* TouchRing.swift */; };
+		2CBEA0EAF62A726BE221A8B4 /* WebWindowCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E9B /* WebWindowCore.swift */; };
+		2EE0AA740E52366877897F44 /* d3d12 in Resources */ = {isa = PBXBuildFile; fileRef = A20000D1 /* d3d12 */; };
+		2F66CB53B3CDE5FB3B9EC9BA /* UnityPlayerPrefs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2E1A003 /* UnityPlayerPrefs.swift */; };
+		31AAE976D9F73C6784AC6CBD /* SteamSignInView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000511 /* SteamSignInView.swift */; };
+		32D562AC28B83D8768DA82BC /* SteamDownloadRegion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000B01 /* SteamDownloadRegion.swift */; };
+		32DEC00165E349EF28819B65 /* legal in Resources */ = {isa = PBXBuildFile; fileRef = A20000F1 /* legal */; };
+		332D7D6C86AB3BA360997911 /* ModsCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D501 /* ModsCore.swift */; };
+		335CA84A4F8DD183E8A47B42 /* SteamRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000523 /* SteamRuntime.swift */; };
+		35D06582112FA56D69B39533 /* CoreVideo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000302 /* CoreVideo.framework */; };
+		38180B33C90A696DC9C9ADDA /* VCRedist.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000712 /* VCRedist.swift */; };
+		3962CD33950EE375274F3250 /* host_ui.m in Sources */ = {isa = PBXBuildFile; fileRef = 30CDA1A23B62895E6689686C /* host_ui.m */; };
+		3A15B216B7B8F5612C048F7E /* Winios.m in Sources */ = {isa = PBXBuildFile; fileRef = A2000070 /* Winios.m */; };
+		3A259F0BD0D07D0CA73D4613 /* SteamLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000519 /* SteamLog.swift */; };
+		3A2E38FE1F3CD33BA9866D45 /* TouchGamepad.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000245 /* TouchGamepad.swift */; };
+		3AB866DD042740F687957F50 /* LogiSideButtons.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000205 /* LogiSideButtons.swift */; };
+		3B32A741861534425CC7F822 /* run-status.json in Resources */ = {isa = PBXBuildFile; fileRef = B200CA12 /* run-status.json */; };
+		3BA4EAE2F379AFC15D87CBF8 /* lzma_shim.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000610 /* lzma_shim.c */; };
+		3C59DD8EDD1F03EDFD5A6A1E /* WebKitTuning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65C76D31755BCEB3FDF6A7FD /* WebKitTuning.swift */; };
+		3C8DDD17D8C328F16AF54F44 /* ScreenEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2SFX0001 /* ScreenEffects.swift */; };
+		3E3CB8610ADBBD6B2CF61336 /* GameEngines.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200E5C1 /* GameEngines.swift */; };
+		40B231D50641429AAF5930BE /* SteamOwnedLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000601 /* SteamOwnedLibrary.swift */; };
+		41AA925B6C5ACB3917C7435F /* GameJoltAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2009F01 /* GameJoltAPI.swift */; };
+		42CBEFA4A7884966518BF49D /* GameRecommendationsApply.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000912 /* GameRecommendationsApply.swift */; };
+		441D69CFE8DDA2B3D3D7CCF6 /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D227FFE79A9E12D0ECE9D1E5 /* WebKit.framework */; };
+		44703723B96025263A7CA10E /* SteamProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000607 /* SteamProtocol.swift */; };
+		449A95FF8F8E0DCDC564DF3D /* Translator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0874EB0C1ACECF8E58AD071 /* Translator.swift */; };
+		458D71EE0F36CD0AEBD22D7D /* PadOutput.m in Sources */ = {isa = PBXBuildFile; fileRef = A2000247 /* PadOutput.m */; };
+		48F427B34FFDBC907E783327 /* HelpReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200CA03 /* HelpReport.swift */; };
+		4A2E3421A10B340A86B1C934 /* SteamInstall.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000600 /* SteamInstall.swift */; };
+		4AA05830639052610662B2DE /* SharedConfigs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F5C /* SharedConfigs.swift */; };
+		4BA893DF0EBC9DADBE07BA78 /* GOGGalaxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006A06 /* GOGGalaxy.swift */; };
+		4BE58F639867A1A546870500 /* SteamProtoMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000517 /* SteamProtoMessages.swift */; };
+		4DA0564EF9DDB15A5F9ACC93 /* BulkGameActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FC3 /* BulkGameActions.swift */; };
+		4E65C2186B400C98445847FB /* GameFixToggles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2FT0001 /* GameFixToggles.swift */; };
+		4F89854D21808587A5A2B75C /* Channels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7FBEA4E31D86CB72714BD57 /* Channels.swift */; };
+		50B6DBF8D69E062A32496111 /* DockFriends.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F0A002 /* DockFriends.swift */; };
+		519A098E29B8CCE04CAF3372 /* ItchArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2007B03 /* ItchArchive.swift */; };
+		5201B0869DE542BFA9E7C30E /* licenses in Resources */ = {isa = PBXBuildFile; fileRef = A20000D2 /* licenses */; };
+		53C7F1636091EE737BF706BB /* SteamCloud.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000700 /* SteamCloud.swift */; };
+		54A177EB9868F0D9A02B63ED /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000055 /* libsqlite3.tbd */; };
+		557AE951BDA854F658D9E3B8 /* SharedConfigsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F5D /* SharedConfigsView.swift */; };
+		56407BF02C4C1C03F80E26A9 /* BattleNet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2BA7701 /* BattleNet.swift */; };
+		56AA138407E1550835A5EFB1 /* NewLook.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F00A01 /* NewLook.swift */; };
+		588E1B05E9861F38E5735C17 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000400 /* Library.swift */; };
+		5D12C23D27AAC99483F5B846 /* LogPattern.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000200 /* LogPattern.swift */; };
+		5F34B436C63350EDD35AE43F /* RemoteRunStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018100 /* RemoteRunStatus.swift */; };
+		60638110C36581906B398A10 /* GamepadInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000243 /* GamepadInput.swift */; };
+		607CBEEA4E9311D0BCC805E5 /* net_host.c in Sources */ = {isa = PBXBuildFile; fileRef = E7C08D406B72976414250234 /* net_host.c */; settings = {COMPILER_FLAGS = "-fno-modules"; }; };
+		607EB7EA4BBFDAD6CD533143 /* SteamLibraryFetcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200060D /* SteamLibraryFetcher.swift */; };
+		61011E378EFFCDBEE752B81E /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000052 /* Metal.framework */; };
+		6183A030D4443350042A8168 /* StandIns.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F3D85CA627B424B40A21439 /* StandIns.swift */; };
+		61B691D70AEBA78FEEFCCA27 /* VersionLine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FF2 /* VersionLine.swift */; };
+		6205B5B4303746A2116A81D3 /* libc++.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000016 /* libc++.tbd */; };
+		62B5D9B7FF3E6F11ECAA0EF6 /* FPSOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000202 /* FPSOverlay.swift */; };
+		641904FBCFD1041B07F900BA /* GOGInstallScript.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006A0B /* GOGInstallScript.swift */; };
+		642912C8DC906B9735582A80 /* ExternalDrives.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000920 /* ExternalDrives.swift */; };
+		6522B5843B23EB512E9E4C7A /* host_audio.m in Sources */ = {isa = PBXBuildFile; fileRef = 02730F10CBDD5E766C3F8719 /* host_audio.m */; };
+		65286C5F47731EC3B8A6A6C2 /* GalaxyService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006A08 /* GalaxyService.swift */; };
+		65A27C8D4EFD68D2421DD8B3 /* BatchUninstall.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FD1 /* BatchUninstall.swift */; };
+		65E7E490574BED07CC11E9F6 /* aspect-mods.json in Resources */ = {isa = PBXBuildFile; fileRef = B200CAA1 /* aspect-mods.json */; };
+		6689770199F2DDDBEBDA0526 /* libFEXCore_Base.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 1273F755AAA3C283DF6F3475 /* libFEXCore_Base.a */; };
+		66F1410DEE49DC449EBBA66F /* PrefixExtractor.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000041 /* PrefixExtractor.c */; };
+		6B4BFA391E073187773442CB /* chunk_zip.c in Sources */ = {isa = PBXBuildFile; fileRef = A200060F /* chunk_zip.c */; };
+		6E89CB9632B341F88F67DB12 /* AutoTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000071 /* AutoTest.swift */; };
+		6FFDBAF05E0C20B7143BF389 /* SteamWorkshopFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005C0F /* SteamWorkshopFiles.swift */; };
+		705D1D7EA1682F0DB4DFD74B /* GOGCloud.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F7B /* GOGCloud.swift */; };
+		70B9B6DD75580A81A88A575A /* DeferredMainWork.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000973 /* DeferredMainWork.swift */; };
+		73AE63372E2D9DCE3A886996 /* LayoutShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2009C7A /* LayoutShare.swift */; };
+		7617A4962BEA17044AFDF714 /* IniSettingHelp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2E1A001 /* IniSettingHelp.swift */; };
+		76AE8FD49B5B61CE63F5303C /* SteamDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000518 /* SteamDevice.swift */; };
+		790DA00936D3A153FA31D918 /* DepotManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200060B /* DepotManifest.swift */; };
+		79765CA3BBF0DA5CC3CE25B5 /* libfmt.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 58376972CA5EAB287172BD15 /* libfmt.a */; };
+		7B9E4E9A5993AA71FF7BF573 /* MadeiraApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000001 /* MadeiraApp.swift */; };
+		7D163A7185ED508C8A22320F /* StandIns.c in Sources */ = {isa = PBXBuildFile; fileRef = DF61E1430B8DA57399F5C2C4 /* StandIns.c */; };
+		7D363AA6BF12C47FD5FA75B7 /* SteamSignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000510 /* SteamSignIn.swift */; };
+		7D3E45A07AF9B2C1A1A8EC69 /* GOGDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006A04 /* GOGDownloader.swift */; };
+		7F0CDE80C397FA6953CF70AF /* PhonePointer.m in Sources */ = {isa = PBXBuildFile; fileRef = C2000F01 /* PhonePointer.m */; };
+		810B5165F6DF0068E3B4216F /* SteamAppInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200060C /* SteamAppInfo.swift */; };
+		819CD8F54BFFB85D7394AC48 /* MadeiraIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000001 /* MadeiraIntents.swift */; };
+		82C21DB9C730A7DDB4B8145E /* EAService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006B07 /* EAService.swift */; };
+		83274157567E50CA7B988E5A /* EpicFormats.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E04 /* EpicFormats.swift */; };
+		84996DD1397E5AC669D31567 /* EpicAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E03 /* EpicAPI.swift */; };
+		875520BAD197E965D80F30C8 /* itch_7z.c in Sources */ = {isa = PBXBuildFile; fileRef = A2007B30 /* itch_7z.c */; };
+		8855A9E4A366F5CDF2C2E13D /* DockStartScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000650 /* DockStartScreen.swift */; };
+		888F9046F6616CF706CCA6C5 /* VideoToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000300 /* VideoToolbox.framework */; };
+		8892D177FE5EC174E769D76F /* SteamCMSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000616 /* SteamCMSession.swift */; };
+		8D86B2921BF1CF4B8F749666 /* KillList.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FD7 /* KillList.swift */; };
+		8F18A9E087C331A1D3D799FA /* WineGecko.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2007D03 /* WineGecko.swift */; };
+		8F82AA0F6889878B10639F21 /* ClaudeHelp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200CA01 /* ClaudeHelp.swift */; };
+		901729DA8A5CD8FBB9413281 /* ItchAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2007B02 /* ItchAPI.swift */; };
+		9017EF03526AB400C158335C /* DiscordLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = D15C0002 /* DiscordLink.swift */; };
+		912D9ECA86DC7EDB95AC79B7 /* ChristmasSnow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005B03 /* ChristmasSnow.swift */; };
+		920783E4915E727CF8F76667 /* VideoFrames.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2VFR0001 /* VideoFrames.swift */; };
+		941B753CE1B632DC90F1FE67 /* libfexwasm.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 0916052CB7C84073B5B93018 /* libfexwasm.a */; };
+		943F8C091332EAA07A54680E /* LibraryKeyBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000FB1000000000000212A /* LibraryKeyBar.swift */; };
+		962ABD6E1C0AC699A81EDE0E /* GOGLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006A01 /* GOGLibrary.swift */; };
+		991B89FBC961839D6D8B15EE /* AmazonAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2A3A203 /* AmazonAuth.swift */; };
+		994309F793BF93D7FD6C1AC2 /* DockStartProgram.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000542 /* DockStartProgram.swift */; };
+		99847179748F76846B8EFBAB /* LiquidMetal.metal in Sources */ = {isa = PBXBuildFile; fileRef = A2000900 /* LiquidMetal.metal */; };
+		9A2929BDE99893B536FEBD20 /* MadeiraConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000077 /* MadeiraConfig.swift */; };
+		9AEBC5020B840BAD7C50106E /* ScreenEffectsEngine.m in Sources */ = {isa = PBXBuildFile; fileRef = A2SFX0003 /* ScreenEffectsEngine.m */; };
+		9BEFB35AAC02D934586B0C8F /* liblzma.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000615 /* liblzma.tbd */; };
+		9CA7F6AEC4630C663A7654BE /* EALibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006B01 /* EALibrary.swift */; };
+		9CF6424BCB6D3B3E3254C9A3 /* CompatibilityPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200CA7B /* CompatibilityPage.swift */; };
+		9D4F808B3B245D6080D010C9 /* EpicLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E01 /* EpicLibrary.swift */; };
+		9E0D96790DD8565D09FDDEE5 /* SteamLANPeer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000660 /* SteamLANPeer.swift */; };
+		A0F652C490AA806738CDA03E /* LibraryBCD.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000213 /* LibraryBCD.swift */; };
+		A31C929E7024C193DF999514 /* PadMacros.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F5A /* PadMacros.swift */; };
+		A3954F87DE321265922A6A77 /* AspectMods.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D5A1 /* AspectMods.swift */; };
+		A4B11FA2BCAD8FC7F9803666 /* JITPoolMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000980 /* JITPoolMeter.swift */; };
+		A4D71A9114FB98A0B2C769A1 /* RecommendedMergeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F91 /* RecommendedMergeView.swift */; };
+		A689800086718171889959D2 /* WiniosCursor.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000281 /* WiniosCursor.c */; };
+		A77804217D00875D8FBA99CD /* SavesAndShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000710 /* SavesAndShortcuts.swift */; };
+		A96853D91AB3EC504CD394A4 /* SteamKeyValues.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000522 /* SteamKeyValues.swift */; };
+		AA7C70B32B3E1E399DBCE9D7 /* SteamWorkshop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005C0E /* SteamWorkshop.swift */; };
+		ABADEADBD21392E171656E03 /* libFEXCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = C8051CD65D0F4D71F12C5206 /* libFEXCore.a */; };
+		AE0695DCE80F05CF3660C076 /* GOGCloudSaves.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F7A /* GOGCloudSaves.swift */; };
+		AE834B26C4CFFA3C3C212C90 /* LogSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000978 /* LogSummary.swift */; };
+		AF474E733A51B4890B7FC4FF /* DockGameSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000715 /* DockGameSession.swift */; };
+		AF9FDDF7FD26FC2B837D6D20 /* LogSlim.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FA1 /* LogSlim.swift */; };
+		AFA10ED11747464222AC8810 /* ControllersSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2009C8B /* ControllersSettings.swift */; };
+		AFE6905DAE64CD2162E9F442 /* EpicCloudSaves.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E07 /* EpicCloudSaves.swift */; };
+		B1C90EA9DB01E970F23B1DC4 /* SessionInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200F004 /* SessionInput.swift */; };
+		B229F54606BC1D9A1E04AA27 /* MadeiraIsland.png in Resources */ = {isa = PBXBuildFile; fileRef = B2F00A03 /* MadeiraIsland.png */; };
+		B66BD83C022A409C93841DFF /* libdxmt_d3d11.a in Frameworks */ = {isa = PBXBuildFile; fileRef = F8F46FE5FA769DE56916747D /* libdxmt_d3d11.a */; };
+		B7B6933D4E1F0701C760FCC6 /* FluxLook.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F1A /* FluxLook.swift */; };
+		B82D0A0CF2F05AC2AC5E59AC /* Give-to-Claude-with-log-and-cfg.txt in Resources */ = {isa = PBXBuildFile; fileRef = 12C14C72822E5CA0C59195E1 /* Give-to-Claude-with-log-and-cfg.txt */; };
+		B84C4DF28E2AC6AF0D2FC358 /* RemoteRecs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FE2 /* RemoteRecs.swift */; };
+		BC9D4037FE34C79C4D725506 /* ModsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D503 /* ModsView.swift */; };
+		BDB99F3018EDEE7D86C65221 /* GraphicsPresets.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2GP0001 /* GraphicsPresets.swift */; };
+		BE461A2D45265B26F5E37338 /* SteamLayoutImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018101 /* SteamLayoutImport.swift */; };
+		BEAE743B4E088A71521BA27E /* GameSetupShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2009C01 /* GameSetupShare.swift */; };
+		BF3B28A35943E49638E00C47 /* CrashReportsCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FC1 /* CrashReportsCore.swift */; };
+		C031E9D1407E72692817CFBD /* GalaxyWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006A07 /* GalaxyWire.swift */; };
+		C19A098D2B88D380D9632523 /* ConfigCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000540 /* ConfigCatalog.swift */; };
+		C3F529BF2D7A1299404FDC46 /* cacert.pem in Resources */ = {isa = PBXBuildFile; fileRef = A2000094 /* cacert.pem */; };
+		C4B996F987246CD1A3F340A2 /* GameProfiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000208 /* GameProfiles.swift */; };
+		C7017B185E1D978D296D38A3 /* AppManifestWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200060E /* AppManifestWriter.swift */; };
+		C72B6D7700207322940F24A9 /* libsoftfloat_3e.a in Frameworks */ = {isa = PBXBuildFile; fileRef = E5D3E6C05EC6A01CEBE9CFC8 /* libsoftfloat_3e.a */; };
+		C8D4EBFBDE275B77C9FE4DE3 /* LicenseListBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000604 /* LicenseListBox.swift */; };
+		C9101E2C2885970E55EFAD3B /* DockReset.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000913 /* DockReset.swift */; };
+		CA454D7C8C6752B3FCA8AB19 /* ItchLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2007B04 /* ItchLibrary.swift */; };
+		CACB4840FA6DF08F6E4E849D /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 6F6E3F3D829D089D6D8E6BA1 /* PrivacyInfo.xcprivacy */; };
+		CD447F66B7D1669F56193849 /* ExternalStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000921 /* ExternalStorage.swift */; };
+		CD4E637B29521BC2470E6003 /* EpicCloud.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E06 /* EpicCloud.swift */; };
+		CF1A5579776CBE1920F1A61C /* LogStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000003 /* LogStore.swift */; };
+		CF3C6348D267CE8C5AC0F380 /* GameRecommendations.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000911 /* GameRecommendations.swift */; };
+		D06B1D68BF73F7B630159000 /* CrashReports.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FC2 /* CrashReports.swift */; };
+		D0872BE289860EB0A93DC1CE /* SteamQRAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000514 /* SteamQRAuth.swift */; };
+		D155C0769337AE969986B045 /* EAAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006B03 /* EAAPI.swift */; };
+		D19940DAAF9C950F2B45240D /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000301 /* CoreMedia.framework */; };
+		D2B8606E0C5812EF4B38352D /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000035 /* IOKit.framework */; };
+		D2CFC21ADD94E2F06DDB41D5 /* ConfigCatalog.generated.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9241DE3F1B70D49B8E65CC3F /* ConfigCatalog.generated.swift */; };
+		D47903CC763EB96C359A4CD1 /* Onboarding.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000530 /* Onboarding.swift */; };
+		D4A8732299BD389405D03AFD /* WineMono.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000711 /* WineMono.swift */; };
+		D4DBAD53B1302E9FECE7F2BD /* Network.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5845DFCBDEA641DC4C93A417 /* Network.framework */; };
+		D5073143DDE4CC11F6D68827 /* PadAssist.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F51 /* PadAssist.swift */; };
+		D51433E2C6EDDE2F846205FC /* DesktopKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F00C0A /* DesktopKeys.swift */; };
+		D904B96D63D3C98C23EEF604 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5ABFDFD193ED02A9E0AF05B2 /* AVFoundation.framework */; };
+		D91F9EB34D795E685EF480D7 /* ContentDecryptor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000609 /* ContentDecryptor.swift */; };
+		DBB3CA52666E0DD2E164C4D8 /* ItchGames.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2007B05 /* ItchGames.swift */; };
+		DC90244A6A9909BABF694405 /* SteamConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000605 /* SteamConnection.swift */; };
+		DCC43F5B8AC8F832389C86E2 /* SteamDownloadBackground.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000602 /* SteamDownloadBackground.swift */; };
+		DD12C8E8C32C3D2FCB550EF4 /* TouchControlPresets.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000246 /* TouchControlPresets.swift */; };
+		DE4CE4A85BC71FFFED861B7C /* CabinetReader.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000713 /* CabinetReader.c */; };
+		DFB260731AC044651D36EAE0 /* AudioToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000303 /* AudioToolbox.framework */; };
+		E042AE141D3F32DFA8817E2E /* MetalBackgroundGate.m in Sources */ = {isa = PBXBuildFile; fileRef = A2008B02 /* MetalBackgroundGate.m */; };
+		E0CBCA9F83A0E3E9A4189D14 /* EngineCalls.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6EE4DB38D9100FA1628E618 /* EngineCalls.swift */; };
+		E0F5C03D7AF7EBB24217D54E /* SessionSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2000001 /* SessionSummary.swift */; };
+		E1EEE9FB2A76AA10A93B2F0C /* channel_file.c in Sources */ = {isa = PBXBuildFile; fileRef = E5530E1E4CBBD676F34F024E /* channel_file.c */; };
+		E21EBCC69FED8C83B4DA762D /* LibraryCoverSpot.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000977 /* LibraryCoverSpot.swift */; };
+		E2740CDB5822852F14538FBD /* GetHelp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E81 /* GetHelp.swift */; };
+		E3FC5F43190AEF1543F228CD /* AspectModsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D5A2 /* AspectModsView.swift */; };
+		E558B123539B138786BD3C84 /* PageServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EAE897D7106A3B8EFD60FA9 /* PageServer.swift */; };
+		E5E91E972A416A243B5B91F9 /* MetalFX.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000054 /* MetalFX.framework */; };
+		E663A619A8F293EFE97492DA /* WebWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E9A /* WebWindow.swift */; };
+		E98012A4970C53CA39206DEB /* LogTail.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000201 /* LogTail.swift */; };
+		E999D5F684909F74A650C65C /* AutoTune.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000002 /* AutoTune.swift */; };
+		E9CEB72461CAC0A35224CDA4 /* libz.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000042 /* libz.tbd */; };
+		EA5624DFB3D73A85F42E9D2D /* libcephes_128bit.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 8AC1604171FA1730AEF14040 /* libcephes_128bit.a */; };
+		EB4FAA02DC8AF10A88828CC4 /* EpicGames.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E02 /* EpicGames.swift */; };
+		EBE09FF7F59DAF6F9BC9F90D /* game-config-folders.txt in Resources */ = {isa = PBXBuildFile; fileRef = B2E1A002 /* game-config-folders.txt */; };
+		EBF8C644FA83D43126806754 /* CMServerList.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000603 /* CMServerList.swift */; };
+		EC6AEDC34D265BE3DD675E98 /* host_fs.c in Sources */ = {isa = PBXBuildFile; fileRef = BE883EAAE040CB25A55B0340 /* host_fs.c */; };
+		ECCA817C7032052A202ED9B4 /* ShakeDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005B02 /* ShakeDetector.swift */; };
+		ED04966B83F2BFCC8D614DFE /* GPUCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2007C01 /* GPUCards.swift */; };
+		ED1679A8149676EC6C6F6E5D /* GOGSetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006A05 /* GOGSetup.swift */; };
+		EEF74A849FABF2C5085C2844 /* GameJoltLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2009F02 /* GameJoltLibrary.swift */; };
+		EF26E3F57938C9B94704E231 /* MadeiraDockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000521 /* MadeiraDockView.swift */; };
+		EF2B5FB024530608BB003102 /* WiniosGamepad.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000244 /* WiniosGamepad.c */; };
+		EF33407A5B2F2CEDE798949A /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000053 /* QuartzCore.framework */; };
+		F01F474D02DF76CB0ED78AB6 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A2009C03 /* Localizable.xcstrings */; };
+		F06157517C3B3C8A0340195E /* GameScreenshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F5B /* GameScreenshot.swift */; };
+		F15227554141B87F6FEAD1BA /* PrivacyScrub.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200CA02 /* PrivacyScrub.swift */; };
+		F24067FDAD8EC357C06090CF /* SteamGames.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000531 /* SteamGames.swift */; };
+		F2CE0BE320724F2B22EDED77 /* WinePrefix.m in Sources */ = {isa = PBXBuildFile; fileRef = B630792557E7D342DC58F397 /* WinePrefix.m */; };
+		F5815EF6B6B1187AEA4F6A22 /* EpicDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E05 /* EpicDownloader.swift */; };
+		F5DB0B207561C1D5FD7EAC3A /* GOGGames.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006A02 /* GOGGames.swift */; };
+		F5F5F576DF6188F22028034A /* LibraryPrefs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000914 /* LibraryPrefs.swift */; };
+		F602F916C15EEC358F55B428 /* DirectXPill.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000D71 /* DirectXPill.swift */; };
+		F7194635949DAF2B1515DD8E /* IOSDisplayShim.m in Sources */ = {isa = PBXBuildFile; fileRef = A2000050 /* IOSDisplayShim.m */; };
+		F749614060271FF45A9428B5 /* SteamSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000608 /* SteamSession.swift */; };
+		F7847E209A6256CE61B31BE2 /* VideoFrames.m in Sources */ = {isa = PBXBuildFile; fileRef = A2VFR0002 /* VideoFrames.m */; };
+		F8240E6FB24381A57AD00C0F /* XboxGames.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F12 /* XboxGames.swift */; };
+		F842F754E75522D2D8A62915 /* IOSurface.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000703 /* IOSurface.framework */; };
+		F8B9C1965F7974D334EDFF42 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A2000910 /* Assets.xcassets */; };
+		F9C8AA75A444AEF1217CF5EF /* zstd_edu.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000611 /* zstd_edu.c */; };
+		FB5BDCD79A3D4BB44D387C83 /* CoreFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A2000304 /* CoreFoundation.framework */; };
+		FC93BE06011201CE5168B259 /* AmazonAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2A3A204 /* AmazonAPI.swift */; };
+		FCDC5292EBE71D0284B94FCF /* LiquidMetalSkin.metal in Sources */ = {isa = PBXBuildFile; fileRef = A2000903 /* LiquidMetalSkin.metal */; };
+		FE971D31324C1E7F3148AC42 /* ModsArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200D502 /* ModsArchive.swift */; };
+		FEB1108D89A37A27CE9681DC /* PadHighlight.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F00A02 /* PadHighlight.swift */; };
+		FF29460E25AAA6B783B80B16 /* prefix-template.tar.gz in Resources */ = {isa = PBXBuildFile; fileRef = 2C5537B49F7085B0B41B0BBA /* prefix-template.tar.gz */; };
+		FF6C3F0973394BA2314084B1 /* libdxmt_combined.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 52E896A66CB7A589EC474A8C /* libdxmt_combined.a */; };
+		FF717F36605A3C533875FA12 /* DockInstallers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000524 /* DockInstallers.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -712,6 +978,39 @@
 		6D1BE8A3B1F0B4C1A8E2D9F0 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		A2005C0F /* SteamWorkshopFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SteamWorkshopFiles.swift; sourceTree = "<group>"; };
 		A2005C0E /* SteamWorkshop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SteamWorkshop.swift; sourceTree = "<group>"; };
+		02730F10CBDD5E766C3F8719 /* host_audio.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; name = host_audio.m; path = host/audio/host_audio.m; sourceTree = "<group>"; };
+		0916052CB7C84073B5B93018 /* libfexwasm.a */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = archive.ar; name = libfexwasm.a; path = out/ios/libfexwasm.a; sourceTree = "<group>"; };
+		1273F755AAA3C283DF6F3475 /* libFEXCore_Base.a */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = archive.ar; name = libFEXCore_Base.a; path = "deps/FEX/build-ios/FEXCore/Source/libFEXCore_Base.a"; sourceTree = "<group>"; };
+		12C14C72822E5CA0C59195E1 /* Give-to-Claude-with-log-and-cfg.txt */ = {isa = PBXFileReference; includeInIndex = 1; path = "Give-to-Claude-with-log-and-cfg.txt"; sourceTree = "<group>"; };
+		1EAE897D7106A3B8EFD60FA9 /* PageServer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = PageServer.swift; path = host/PageServer.swift; sourceTree = "<group>"; };
+		2C5537B49F7085B0B41B0BBA /* prefix-template.tar.gz */ = {isa = PBXFileReference; includeInIndex = 1; path = "prefix-template.tar.gz"; sourceTree = "<group>"; };
+		30CDA1A23B62895E6689686C /* host_ui.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; name = host_ui.m; path = host/ui/host_ui.m; sourceTree = "<group>"; };
+		4F3D85CA627B424B40A21439 /* StandIns.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StandIns.swift; sourceTree = "<group>"; };
+		52E896A66CB7A589EC474A8C /* libdxmt_combined.a */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = archive.ar; name = libdxmt_combined.a; path = out/ios/libdxmt_combined.a; sourceTree = "<group>"; };
+		58376972CA5EAB287172BD15 /* libfmt.a */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = archive.ar; name = libfmt.a; path = "deps/FEX/build-ios/External/fmt/libfmt.a"; sourceTree = "<group>"; };
+		5845DFCBDEA641DC4C93A417 /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Network.framework; path = System/Library/Frameworks/Network.framework; sourceTree = SDKROOT; };
+		5ABFDFD193ED02A9E0AF05B2 /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
+		65C76D31755BCEB3FDF6A7FD /* WebKitTuning.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WebKitTuning.swift; path = host/WebKitTuning.swift; sourceTree = "<group>"; };
+		68B7E40A2B1D11B99291BAD8 /* libJemallocLibs.a */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = archive.ar; name = libJemallocLibs.a; path = "deps/FEX/build-ios/FEXCore/Source/libJemallocLibs.a"; sourceTree = "<group>"; };
+		6F6E3F3D829D089D6D8E6BA1 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; includeInIndex = 1; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		8AC1604171FA1730AEF14040 /* libcephes_128bit.a */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = archive.ar; name = libcephes_128bit.a; path = "deps/FEX/build-ios/External/cephes/libcephes_128bit.a"; sourceTree = "<group>"; };
+		8DD6C65C0D3BA0420A40D049 /* MadeiraAppStore.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MadeiraAppStore.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		9241DE3F1B70D49B8E65CC3F /* ConfigCatalog.generated.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ConfigCatalog.generated.swift; sourceTree = "<group>"; };
+		96B14457CD1C927D10859D13 /* Launch.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = Launch.swift; path = host/Launch.swift; sourceTree = "<group>"; };
+		B630792557E7D342DC58F397 /* WinePrefix.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = WinePrefix.m; sourceTree = "<group>"; };
+		B6EE4DB38D9100FA1628E618 /* EngineCalls.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = EngineCalls.swift; path = host/EngineCalls.swift; sourceTree = "<group>"; };
+		BE883EAAE040CB25A55B0340 /* host_fs.c */ = {isa = PBXFileReference; includeInIndex = 1; name = host_fs.c; path = host/fs/host_fs.c; sourceTree = "<group>"; };
+		C0874EB0C1ACECF8E58AD071 /* Translator.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = Translator.swift; path = host/Translator.swift; sourceTree = "<group>"; };
+		C7FBEA4E31D86CB72714BD57 /* Channels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = Channels.swift; path = host/Channels.swift; sourceTree = "<group>"; };
+		C8051CD65D0F4D71F12C5206 /* libFEXCore.a */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = archive.ar; name = libFEXCore.a; path = "deps/FEX/build-ios/FEXCore/Source/libFEXCore.a"; sourceTree = "<group>"; };
+		D227FFE79A9E12D0ECE9D1E5 /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
+		D26A0AFB8B2B14B79B376A58 /* libxxhash.a */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = archive.ar; name = libxxhash.a; path = "deps/FEX/build-ios/External/xxhash/cmake_unofficial/libxxhash.a"; sourceTree = "<group>"; };
+		DF61E1430B8DA57399F5C2C4 /* StandIns.c */ = {isa = PBXFileReference; includeInIndex = 1; path = StandIns.c; sourceTree = "<group>"; };
+		E5530E1E4CBBD676F34F024E /* channel_file.c */ = {isa = PBXFileReference; includeInIndex = 1; name = channel_file.c; path = host/channel/channel_file.c; sourceTree = "<group>"; };
+		E5D3E6C05EC6A01CEBE9CFC8 /* libsoftfloat_3e.a */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = archive.ar; name = libsoftfloat_3e.a; path = "deps/FEX/build-ios/External/SoftFloat-3e/libsoftfloat_3e.a"; sourceTree = "<group>"; };
+		E7C08D406B72976414250234 /* net_host.c */ = {isa = PBXFileReference; includeInIndex = 1; name = net_host.c; path = host/net/net_host.c; sourceTree = "<group>"; };
+		EFAAC27456A94B15CB6638BC /* WineSession.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WineSession.swift; path = host/WineSession.swift; sourceTree = "<group>"; };
+		F8F46FE5FA769DE56916747D /* libdxmt_d3d11.a */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = archive.ar; name = libdxmt_d3d11.a; path = out/ios/libdxmt_d3d11.a; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -774,6 +1073,40 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C904F69B187AF7AB601D9735 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				941B753CE1B632DC90F1FE67 /* libfexwasm.a in Frameworks */,
+				ABADEADBD21392E171656E03 /* libFEXCore.a in Frameworks */,
+				B66BD83C022A409C93841DFF /* libdxmt_d3d11.a in Frameworks */,
+				441D69CFE8DDA2B3D3D7CCF6 /* WebKit.framework in Frameworks */,
+				D904B96D63D3C98C23EEF604 /* AVFoundation.framework in Frameworks */,
+				D4DBAD53B1302E9FECE7F2BD /* Network.framework in Frameworks */,
+				6689770199F2DDDBEBDA0526 /* libFEXCore_Base.a in Frameworks */,
+				79765CA3BBF0DA5CC3CE25B5 /* libfmt.a in Frameworks */,
+				EA5624DFB3D73A85F42E9D2D /* libcephes_128bit.a in Frameworks */,
+				0C492CEBA985915DEA414DA4 /* libxxhash.a in Frameworks */,
+				C72B6D7700207322940F24A9 /* libsoftfloat_3e.a in Frameworks */,
+				6205B5B4303746A2116A81D3 /* libc++.tbd in Frameworks */,
+				19C81F1C38D81DD65B5DF5A3 /* libJemallocLibs.a in Frameworks */,
+				D2B8606E0C5812EF4B38352D /* IOKit.framework in Frameworks */,
+				E9CEB72461CAC0A35224CDA4 /* libz.tbd in Frameworks */,
+				FF6C3F0973394BA2314084B1 /* libdxmt_combined.a in Frameworks */,
+				61011E378EFFCDBEE752B81E /* Metal.framework in Frameworks */,
+				EF33407A5B2F2CEDE798949A /* QuartzCore.framework in Frameworks */,
+				E5E91E972A416A243B5B91F9 /* MetalFX.framework in Frameworks */,
+				54A177EB9868F0D9A02B63ED /* libsqlite3.tbd in Frameworks */,
+				9BEFB35AAC02D934586B0C8F /* liblzma.tbd in Frameworks */,
+				F842F754E75522D2D8A62915 /* IOSurface.framework in Frameworks */,
+				888F9046F6616CF706CCA6C5 /* VideoToolbox.framework in Frameworks */,
+				D19940DAAF9C950F2B45240D /* CoreMedia.framework in Frameworks */,
+				35D06582112FA56D69B39533 /* CoreVideo.framework in Frameworks */,
+				DFB260731AC044651D36EAE0 /* AudioToolbox.framework in Frameworks */,
+				FB5BDCD79A3D4BB44D387C83 /* CoreFoundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -785,6 +1118,9 @@
 				B4000001 /* MadeiraJITHelper */,
 				A4000004 /* Libraries */,
 				A4000003 /* Products */,
+				F54BFEBABCF04A4769873D09 /* Frameworks */,
+				AA8AC33ACE3BA9698D724EA2 /* MadeiraAppStore */,
+				3CB116721D5C929B67CF056F /* Engine */,
 			);
 			sourceTree = "<group>";
 		};
@@ -1092,6 +1428,7 @@
 				D80FB04E72418784BED70CF4 /* MadeiraMemoryHost.appex */,
 				A2000009 /* Madeira.app */,
 				B2000022 /* MadeiraJITHelper.appex */,
+				8DD6C65C0D3BA0420A40D049 /* MadeiraAppStore.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -1161,6 +1498,61 @@
 			path = MadeiraMemoryHost;
 			sourceTree = "<group>";
 		};
+		3CB116721D5C929B67CF056F /* Engine */ = {
+			isa = PBXGroup;
+			children = (
+				EFAAC27456A94B15CB6638BC /* WineSession.swift */,
+				96B14457CD1C927D10859D13 /* Launch.swift */,
+				B6EE4DB38D9100FA1628E618 /* EngineCalls.swift */,
+				C7FBEA4E31D86CB72714BD57 /* Channels.swift */,
+				C0874EB0C1ACECF8E58AD071 /* Translator.swift */,
+				1EAE897D7106A3B8EFD60FA9 /* PageServer.swift */,
+				65C76D31755BCEB3FDF6A7FD /* WebKitTuning.swift */,
+				E5530E1E4CBBD676F34F024E /* channel_file.c */,
+				BE883EAAE040CB25A55B0340 /* host_fs.c */,
+				30CDA1A23B62895E6689686C /* host_ui.m */,
+				02730F10CBDD5E766C3F8719 /* host_audio.m */,
+				E7C08D406B72976414250234 /* net_host.c */,
+				0916052CB7C84073B5B93018 /* libfexwasm.a */,
+				C8051CD65D0F4D71F12C5206 /* libFEXCore.a */,
+				F8F46FE5FA769DE56916747D /* libdxmt_d3d11.a */,
+				1273F755AAA3C283DF6F3475 /* libFEXCore_Base.a */,
+				58376972CA5EAB287172BD15 /* libfmt.a */,
+				8AC1604171FA1730AEF14040 /* libcephes_128bit.a */,
+				D26A0AFB8B2B14B79B376A58 /* libxxhash.a */,
+				E5D3E6C05EC6A01CEBE9CFC8 /* libsoftfloat_3e.a */,
+				68B7E40A2B1D11B99291BAD8 /* libJemallocLibs.a */,
+				52E896A66CB7A589EC474A8C /* libdxmt_combined.a */,
+			);
+			name = Engine;
+			path = ../engine;
+			sourceTree = "<group>";
+		};
+		AA8AC33ACE3BA9698D724EA2 /* MadeiraAppStore */ = {
+			isa = PBXGroup;
+			children = (
+				B630792557E7D342DC58F397 /* WinePrefix.m */,
+				9241DE3F1B70D49B8E65CC3F /* ConfigCatalog.generated.swift */,
+				6F6E3F3D829D089D6D8E6BA1 /* PrivacyInfo.xcprivacy */,
+				2C5537B49F7085B0B41B0BBA /* prefix-template.tar.gz */,
+				12C14C72822E5CA0C59195E1 /* Give-to-Claude-with-log-and-cfg.txt */,
+				4F3D85CA627B424B40A21439 /* StandIns.swift */,
+				DF61E1430B8DA57399F5C2C4 /* StandIns.c */,
+			);
+			name = MadeiraAppStore;
+			path = MadeiraAppStore;
+			sourceTree = "<group>";
+		};
+		F54BFEBABCF04A4769873D09 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				D227FFE79A9E12D0ECE9D1E5 /* WebKit.framework */,
+				5ABFDFD193ED02A9E0AF05B2 /* AVFoundation.framework */,
+				5845DFCBDEA641DC4C93A417 /* Network.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -1223,6 +1615,26 @@
 			productReference = B2000022 /* MadeiraJITHelper.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		A30D359F626C50977BC3AD07 /* MadeiraAppStore */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 06CE94939DB139931B02537B /* Build configuration list for PBXNativeTarget "MadeiraAppStore" */;
+			buildPhases = (
+				E631922CE5755E21144B71B4 /* Sources */,
+				C904F69B187AF7AB601D9735 /* Frameworks */,
+				6B51500280CEFC406586EFBD /* Resources */,
+				CD2428351406D10F40F9ED88 /* Bundle the engine */,
+				1A84BA4BC978C09B1DC0937B /* Bundle Wine Mono */,
+				54262FDF5C5F49F6B3D3CC62 /* Sign bundled dylibs */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MadeiraAppStore;
+			productName = MadeiraAppStore;
+			productReference = 8DD6C65C0D3BA0420A40D049 /* MadeiraAppStore.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -1265,6 +1677,7 @@
 				A5000001 /* Madeira */,
 				0EE299295F380151C9B3BFFA /* MadeiraMemoryHost */,
 				B5000001 /* MadeiraJITHelper */,
+				A30D359F626C50977BC3AD07 /* MadeiraAppStore */,
 			);
 		};
 /* End PBXProject section */
@@ -1311,6 +1724,27 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		6B51500280CEFC406586EFBD /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				15D7D796C4905091C7AF81FA /* fonts-ja in Resources */,
+				32DEC00165E349EF28819B65 /* legal in Resources */,
+				CACB4840FA6DF08F6E4E849D /* PrivacyInfo.xcprivacy in Resources */,
+				2EE0AA740E52366877897F44 /* d3d12 in Resources */,
+				5201B0869DE542BFA9E7C30E /* licenses in Resources */,
+				FF29460E25AAA6B783B80B16 /* prefix-template.tar.gz in Resources */,
+				C3F529BF2D7A1299404FDC46 /* cacert.pem in Resources */,
+				F01F474D02DF76CB0ED78AB6 /* Localizable.xcstrings in Resources */,
+				F8B9C1965F7974D334EDFF42 /* Assets.xcassets in Resources */,
+				B82D0A0CF2F05AC2AC5E59AC /* Give-to-Claude-with-log-and-cfg.txt in Resources */,
+				3B32A741861534425CC7F822 /* run-status.json in Resources */,
+				65E7E490574BED07CC11E9F6 /* aspect-mods.json in Resources */,
+				EBE09FF7F59DAF6F9BC9F90D /* game-config-folders.txt in Resources */,
+				B229F54606BC1D9A1E04AA27 /* MadeiraIsland.png in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1374,6 +1808,63 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "set -e\n[ \"$PLATFORM_NAME\" = iphoneos ] || exit 0\n# Madeira.app/Frameworks, which the JIT helper (PlugIns/MadeiraJITHelper.appex) loads\n# through @executable_path/../../Frameworks: sideloaders re-sign the app's own\n# Frameworks folder, and left an ad-hoc framework inside the helper unsigned.\nSRC=\"$SRCROOT/Frameworks/StikJIT.xcframework/ios-arm64/StikJIT.framework\"\nDST=\"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/StikJIT.framework\"\nrm -rf \"$DST\"\nmkdir -p \"$(dirname \"$DST\")\"\nditto \"$SRC\" \"$DST\"\n# The framework ships without an Info.plist, which an app's embedded framework needs.\nif [ ! -f \"$DST/Info.plist\" ]; then\n  P=\"$DST/Info.plist\"\n  /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string StikJIT' -c \"Add :CFBundleIdentifier string $PRODUCT_BUNDLE_IDENTIFIER.StikJIT\" -c 'Add :CFBundleName string StikJIT' -c 'Add :CFBundlePackageType string FMWK' -c 'Add :CFBundleInfoDictionaryVersion string 6.0' -c 'Add :CFBundleShortVersionString string 1.0' -c 'Add :CFBundleVersion string 1' -c 'Add :CFBundleSupportedPlatforms array' -c 'Add :CFBundleSupportedPlatforms:0 string iPhoneOS' -c 'Add :MinimumOSVersion string 26.0' \"$P\" >/dev/null\n  plutil -convert binary1 \"$P\"\nfi\nif [ -n \"$EXPANDED_CODE_SIGN_IDENTITY\" ] && [ \"$CODE_SIGNING_ALLOWED\" != \"NO\" ]; then\n  codesign --force --sign \"$EXPANDED_CODE_SIGN_IDENTITY\" --timestamp=none \"$DST\"\nfi\n";
+		};
+		1A84BA4BC978C09B1DC0937B /* Bundle Wine Mono */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle Wine Mono";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\n# Copy Wine Mono into the app (build/wine-mono/bundle.sh; inputs from build/wine-mono/fetch.sh,\n# see docs/BUILDING.md). Without build/wine-mono/wine-mono-<ver> the app is built without Mono.\nbash \"$SRCROOT/../build/wine-mono/bundle.sh\" \"$CODESIGNING_FOLDER_PATH/wine-mono\"\n";
+		};
+		54262FDF5C5F49F6B3D3CC62 /* Sign bundled dylibs */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Sign bundled dylibs";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# Licence texts bundled with the converter must match their sources (staged by\n# build/madeira-d3d12/fetch-converter.sh); stale copies fail the build.\nfor pair in COPYING:LICENSE-MADEIRA-GPL-3.0.txt LICENSE-EXCEPTION.md:LICENSE-MADEIRA-EXCEPTION.txt; do\n  src=\"$SRCROOT/../${pair%%:*}\"; dst=\"$CODESIGNING_FOLDER_PATH/licenses/${pair##*:}\"\n  if [ ! -f \"$dst\" ] || ! cmp -s \"$src\" \"$dst\"; then echo \"error: bundled ${pair##*:} is missing or stale; run build/stage-licenses.sh\"; exit 1; fi\ndone\n# A loose dylib copied as a resource is sealed by the bundle\n# signature but is not itself re-signed, and dyld will not load code\n# whose own signature does not match. Sign each one with whatever identity\n# this configuration resolved to, rather than hardcoding one:\n# d3d12/ (Metal Shader Converter) and gl/ (Mesa OSMesa + MoltenVK).\nfor DYLIB in \"$CODESIGNING_FOLDER_PATH\"/d3d12/*.dylib \"$CODESIGNING_FOLDER_PATH\"/gl/*.dylib; do\n  [ -f \"$DYLIB\" ] || continue\n  if [ -n \"$EXPANDED_CODE_SIGN_IDENTITY\" ] && [ \"$CODE_SIGNING_ALLOWED\" != \"NO\" ]; then\n    codesign --force --sign \"$EXPANDED_CODE_SIGN_IDENTITY\" --timestamp=none \"$DYLIB\"\n  else\n    codesign --force --sign - \"$DYLIB\"\n  fi\ndone\n";
+		};
+		CD2428351406D10F40F9ED88 /* Bundle the engine */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle the engine";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\n# The engine's page (Engine) and the guest's files (Guest): engine/bundle.sh.\nbash \"$SRCROOT/../engine/bundle.sh\" \"$CODESIGNING_FOLDER_PATH\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -1637,6 +2128,238 @@
 			buildActionMask = 2147483647;
 			files = (
 				A30972F13DC1D583109676F1 /* MemoryHost.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E631922CE5755E21144B71B4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				04DC4BFAF5C1AA0038301EF4 /* WineSession.swift in Sources */,
+				0410870F38CAA137C7FD1F09 /* Launch.swift in Sources */,
+				E0CBCA9F83A0E3E9A4189D14 /* EngineCalls.swift in Sources */,
+				4F89854D21808587A5A2B75C /* Channels.swift in Sources */,
+				449A95FF8F8E0DCDC564DF3D /* Translator.swift in Sources */,
+				E558B123539B138786BD3C84 /* PageServer.swift in Sources */,
+				3C59DD8EDD1F03EDFD5A6A1E /* WebKitTuning.swift in Sources */,
+				E1EEE9FB2A76AA10A93B2F0C /* channel_file.c in Sources */,
+				EC6AEDC34D265BE3DD675E98 /* host_fs.c in Sources */,
+				3962CD33950EE375274F3250 /* host_ui.m in Sources */,
+				6522B5843B23EB512E9E4C7A /* host_audio.m in Sources */,
+				607CBEEA4E9311D0BCC805E5 /* net_host.c in Sources */,
+				F2CE0BE320724F2B22EDED77 /* WinePrefix.m in Sources */,
+				1FEF62631AD6A1714BE48C14 /* MadeiraDock.swift in Sources */,
+				EF26E3F57938C9B94704E231 /* MadeiraDockView.swift in Sources */,
+				8855A9E4A366F5CDF2C2E13D /* DockStartScreen.swift in Sources */,
+				AE834B26C4CFFA3C3C212C90 /* LogSummary.swift in Sources */,
+				D47903CC763EB96C359A4CD1 /* Onboarding.swift in Sources */,
+				C19A098D2B88D380D9632523 /* ConfigCatalog.swift in Sources */,
+				D2CFC21ADD94E2F06DDB41D5 /* ConfigCatalog.generated.swift in Sources */,
+				F24067FDAD8EC357C06090CF /* SteamGames.swift in Sources */,
+				901729DA8A5CD8FBB9413281 /* ItchAPI.swift in Sources */,
+				519A098E29B8CCE04CAF3372 /* ItchArchive.swift in Sources */,
+				875520BAD197E965D80F30C8 /* itch_7z.c in Sources */,
+				CA454D7C8C6752B3FCA8AB19 /* ItchLibrary.swift in Sources */,
+				DBB3CA52666E0DD2E164C4D8 /* ItchGames.swift in Sources */,
+				962ABD6E1C0AC699A81EDE0E /* GOGLibrary.swift in Sources */,
+				F5DB0B207561C1D5FD7EAC3A /* GOGGames.swift in Sources */,
+				13B7AB8F5FC824FA364632CE /* GOGAPI.swift in Sources */,
+				7D3E45A07AF9B2C1A1A8EC69 /* GOGDownloader.swift in Sources */,
+				ED1679A8149676EC6C6F6E5D /* GOGSetup.swift in Sources */,
+				641904FBCFD1041B07F900BA /* GOGInstallScript.swift in Sources */,
+				4BA893DF0EBC9DADBE07BA78 /* GOGGalaxy.swift in Sources */,
+				C031E9D1407E72692817CFBD /* GalaxyWire.swift in Sources */,
+				65286C5F47731EC3B8A6A6C2 /* GalaxyService.swift in Sources */,
+				26C957737012734C1F5A5B40 /* GalaxyListener.swift in Sources */,
+				0ADD7EC7A965025A623CC778 /* GalaxySupport.swift in Sources */,
+				9CA7F6AEC4630C663A7654BE /* EALibrary.swift in Sources */,
+				262DAAACF1573523756B9078 /* EAGames.swift in Sources */,
+				D155C0769337AE969986B045 /* EAAPI.swift in Sources */,
+				21AED820BA1A1D07B4969C38 /* EAFormats.swift in Sources */,
+				272AB969B791CB7E3EFB7184 /* EADownloader.swift in Sources */,
+				0FC411033A219FBCDB23C023 /* EALicense.swift in Sources */,
+				82C21DB9C730A7DDB4B8145E /* EAService.swift in Sources */,
+				99847179748F76846B8EFBAB /* LiquidMetal.metal in Sources */,
+				FCDC5292EBE71D0284B94FCF /* LiquidMetalSkin.metal in Sources */,
+				00F8E8C85F04B8E32F90A9AD /* AmbientGlow.metal in Sources */,
+				40B231D50641429AAF5930BE /* SteamOwnedLibrary.swift in Sources */,
+				53C7F1636091EE737BF706BB /* SteamCloud.swift in Sources */,
+				642912C8DC906B9735582A80 /* ExternalDrives.swift in Sources */,
+				CD447F66B7D1669F56193849 /* ExternalStorage.swift in Sources */,
+				A77804217D00875D8FBA99CD /* SavesAndShortcuts.swift in Sources */,
+				D4A8732299BD389405D03AFD /* WineMono.swift in Sources */,
+				8F18A9E087C331A1D3D799FA /* WineGecko.swift in Sources */,
+				9D4F808B3B245D6080D010C9 /* EpicLibrary.swift in Sources */,
+				EB4FAA02DC8AF10A88828CC4 /* EpicGames.swift in Sources */,
+				84996DD1397E5AC669D31567 /* EpicAPI.swift in Sources */,
+				83274157567E50CA7B988E5A /* EpicFormats.swift in Sources */,
+				F5815EF6B6B1187AEA4F6A22 /* EpicDownloader.swift in Sources */,
+				AFE6905DAE64CD2162E9F442 /* EpicCloudSaves.swift in Sources */,
+				CD4E637B29521BC2470E6003 /* EpicCloud.swift in Sources */,
+				AF474E733A51B4890B7FC4FF /* DockGameSession.swift in Sources */,
+				38180B33C90A696DC9C9ADDA /* VCRedist.swift in Sources */,
+				DE4CE4A85BC71FFFED861B7C /* CabinetReader.c in Sources */,
+				25CC1838D1F4611875EAA889 /* SettingsPages.swift in Sources */,
+				DCC43F5B8AC8F832389C86E2 /* SteamDownloadBackground.swift in Sources */,
+				0F1F0144433A391B8DC3E295 /* BackgroundRun.swift in Sources */,
+				4A2E3421A10B340A86B1C934 /* SteamInstall.swift in Sources */,
+				D91F9EB34D795E685EF480D7 /* ContentDecryptor.swift in Sources */,
+				23F7898EB15D10712B2359E7 /* DepotDownloader.swift in Sources */,
+				9E0D96790DD8565D09FDDEE5 /* SteamLANPeer.swift in Sources */,
+				790DA00936D3A153FA31D918 /* DepotManifest.swift in Sources */,
+				C7017B185E1D978D296D38A3 /* AppManifestWriter.swift in Sources */,
+				6B4BFA391E073187773442CB /* chunk_zip.c in Sources */,
+				3BA4EAE2F379AFC15D87CBF8 /* lzma_shim.c in Sources */,
+				F9C8AA75A444AEF1217CF5EF /* zstd_edu.c in Sources */,
+				EBF8C644FA83D43126806754 /* CMServerList.swift in Sources */,
+				C8D4EBFBDE275B77C9FE4DE3 /* LicenseListBox.swift in Sources */,
+				DC90244A6A9909BABF694405 /* SteamConnection.swift in Sources */,
+				071AE266AA64764E15133910 /* SteamMessageCodec.swift in Sources */,
+				44703723B96025263A7CA10E /* SteamProtocol.swift in Sources */,
+				F749614060271FF45A9428B5 /* SteamSession.swift in Sources */,
+				8892D177FE5EC174E769D76F /* SteamCMSession.swift in Sources */,
+				810B5165F6DF0068E3B4216F /* SteamAppInfo.swift in Sources */,
+				607EB7EA4BBFDAD6CD533143 /* SteamLibraryFetcher.swift in Sources */,
+				A96853D91AB3EC504CD394A4 /* SteamKeyValues.swift in Sources */,
+				335CA84A4F8DD183E8A47B42 /* SteamRuntime.swift in Sources */,
+				FF717F36605A3C533875FA12 /* DockInstallers.swift in Sources */,
+				994309F793BF93D7FD6C1AC2 /* DockStartProgram.swift in Sources */,
+				C9101E2C2885970E55EFAD3B /* DockReset.swift in Sources */,
+				7D363AA6BF12C47FD5FA75B7 /* SteamSignIn.swift in Sources */,
+				31AAE976D9F73C6784AC6CBD /* SteamSignInView.swift in Sources */,
+				12CB0D11469395B54A441344 /* SteamAuthAPI.swift in Sources */,
+				1B0B985D26D6CF3C6902B2B3 /* SteamCredentialAuth.swift in Sources */,
+				D0872BE289860EB0A93DC1CE /* SteamQRAuth.swift in Sources */,
+				07F08A8B621417428765C84E /* SteamTokenStore.swift in Sources */,
+				21720E45E225813361F747FC /* SteamError.swift in Sources */,
+				4BE58F639867A1A546870500 /* SteamProtoMessages.swift in Sources */,
+				76AE8FD49B5B61CE63F5303C /* SteamDevice.swift in Sources */,
+				3A259F0BD0D07D0CA73D4613 /* SteamLog.swift in Sources */,
+				7B9E4E9A5993AA71FF7BF573 /* MadeiraApp.swift in Sources */,
+				3A2E38FE1F3CD33BA9866D45 /* TouchGamepad.swift in Sources */,
+				27B841EC6F448D18D1611F0B /* GestureZones.swift in Sources */,
+				DD12C8E8C32C3D2FCB550EF4 /* TouchControlPresets.swift in Sources */,
+				EF2B5FB024530608BB003102 /* WiniosGamepad.c in Sources */,
+				2996EBF5E1BD2D3A8FF3E3BA /* HardwareInput.swift in Sources */,
+				A689800086718171889959D2 /* WiniosCursor.c in Sources */,
+				60638110C36581906B398A10 /* GamepadInput.swift in Sources */,
+				1228966208BA38C4E17C5BA5 /* PadKeyboardMouse.swift in Sources */,
+				D5073143DDE4CC11F6D68827 /* PadAssist.swift in Sources */,
+				03773EF2594C210FFA42F255 /* ContentView.swift in Sources */,
+				CF1A5579776CBE1920F1A61C /* LogStore.swift in Sources */,
+				9A2929BDE99893B536FEBD20 /* MadeiraConfig.swift in Sources */,
+				5D12C23D27AAC99483F5B846 /* LogPattern.swift in Sources */,
+				E98012A4970C53CA39206DEB /* LogTail.swift in Sources */,
+				62B5D9B7FF3E6F11ECAA0EF6 /* FPSOverlay.swift in Sources */,
+				A0F652C490AA806738CDA03E /* LibraryBCD.swift in Sources */,
+				ED04966B83F2BFCC8D614DFE /* GPUCards.swift in Sources */,
+				F5F5F576DF6188F22028034A /* LibraryPrefs.swift in Sources */,
+				1775C7A88B4CBA8AD78F9049 /* GameIniFiles.swift in Sources */,
+				BEAE743B4E088A71521BA27E /* GameSetupShare.swift in Sources */,
+				1E7E85B0041495C7A504B6E5 /* SteamAchievements.swift in Sources */,
+				8F82AA0F6889878B10639F21 /* ClaudeHelp.swift in Sources */,
+				C4B996F987246CD1A3F340A2 /* GameProfiles.swift in Sources */,
+				CF3C6348D267CE8C5AC0F380 /* GameRecommendations.swift in Sources */,
+				42CBEFA4A7884966518BF49D /* GameRecommendationsApply.swift in Sources */,
+				588E1B05E9861F38E5735C17 /* Library.swift in Sources */,
+				E21EBCC69FED8C83B4DA762D /* LibraryCoverSpot.swift in Sources */,
+				70B9B6DD75580A81A88A575A /* DeferredMainWork.swift in Sources */,
+				05E11EE16C5C8B19F6E3BC05 /* InteractionFrameRate.swift in Sources */,
+				1C6E4101156AEE1039C3C83B /* LibraryCoverCache.swift in Sources */,
+				0B550FE6BBCBF546D306D137 /* GuestDisplay.swift in Sources */,
+				66F1410DEE49DC449EBBA66F /* PrefixExtractor.c in Sources */,
+				F7194635949DAF2B1515DD8E /* IOSDisplayShim.m in Sources */,
+				3A15B216B7B8F5612C048F7E /* Winios.m in Sources */,
+				E042AE141D3F32DFA8817E2E /* MetalBackgroundGate.m in Sources */,
+				458D71EE0F36CD0AEBD22D7D /* PadOutput.m in Sources */,
+				7F0CDE80C397FA6953CF70AF /* PhonePointer.m in Sources */,
+				6FFDBAF05E0C20B7143BF389 /* SteamWorkshopFiles.swift in Sources */,
+				AA7C70B32B3E1E399DBCE9D7 /* SteamWorkshop.swift in Sources */,
+				41AA925B6C5ACB3917C7435F /* GameJoltAPI.swift in Sources */,
+				EEF74A849FABF2C5085C2844 /* GameJoltLibrary.swift in Sources */,
+				56407BF02C4C1C03F80E26A9 /* BattleNet.swift in Sources */,
+				11923809ED6FBCE653F63A80 /* AmazonLibrary.swift in Sources */,
+				01CD80D6F14D1CDC4C0F2628 /* AmazonGames.swift in Sources */,
+				991B89FBC961839D6D8B15EE /* AmazonAuth.swift in Sources */,
+				FC93BE06011201CE5168B259 /* AmazonAPI.swift in Sources */,
+				051270F4A7D66AFF53EDE7FD /* AmazonManifest.swift in Sources */,
+				50B6DBF8D69E062A32496111 /* DockFriends.swift in Sources */,
+				943F8C091332EAA07A54680E /* LibraryKeyBar.swift in Sources */,
+				229A25AE8152CCE77A83176C /* XboxLibrary.swift in Sources */,
+				E663A619A8F293EFE97492DA /* WebWindow.swift in Sources */,
+				2CBEA0EAF62A726BE221A8B4 /* WebWindowCore.swift in Sources */,
+				F8240E6FB24381A57AD00C0F /* XboxGames.swift in Sources */,
+				AFA10ED11747464222AC8810 /* ControllersSettings.swift in Sources */,
+				3E3CB8610ADBBD6B2CF61336 /* GameEngines.swift in Sources */,
+				B1C90EA9DB01E970F23B1DC4 /* SessionInput.swift in Sources */,
+				D51433E2C6EDDE2F846205FC /* DesktopKeys.swift in Sources */,
+				BDB99F3018EDEE7D86C65221 /* GraphicsPresets.swift in Sources */,
+				3C8DDD17D8C328F16AF54F44 /* ScreenEffects.swift in Sources */,
+				201DA06E42E56B153B051796 /* ScreenEffectsUI.swift in Sources */,
+				920783E4915E727CF8F76667 /* VideoFrames.swift in Sources */,
+				9AEBC5020B840BAD7C50106E /* ScreenEffectsEngine.m in Sources */,
+				F7847E209A6256CE61B31BE2 /* VideoFrames.m in Sources */,
+				13E2AF46872D7640CC35F2BB /* TestDefaults.swift in Sources */,
+				4E65C2186B400C98445847FB /* GameFixToggles.swift in Sources */,
+				32D562AC28B83D8768DA82BC /* SteamDownloadRegion.swift in Sources */,
+				3AB866DD042740F687957F50 /* LogiSideButtons.swift in Sources */,
+				819CD8F54BFFB85D7394AC48 /* MadeiraIntents.swift in Sources */,
+				6E89CB9632B341F88F67DB12 /* AutoTest.swift in Sources */,
+				132BDDF9C4028CA64BBB6CBF /* Magnifier.swift in Sources */,
+				2A93F8A51EA034CF8FB8D6C3 /* TouchRing.swift in Sources */,
+				705D1D7EA1682F0DB4DFD74B /* GOGCloud.swift in Sources */,
+				AE0695DCE80F05CF3660C076 /* GOGCloudSaves.swift in Sources */,
+				F06157517C3B3C8A0340195E /* GameScreenshot.swift in Sources */,
+				A31C929E7024C193DF999514 /* PadMacros.swift in Sources */,
+				E0F5C03D7AF7EBB24217D54E /* SessionSummary.swift in Sources */,
+				7617A4962BEA17044AFDF714 /* IniSettingHelp.swift in Sources */,
+				2F66CB53B3CDE5FB3B9EC9BA /* UnityPlayerPrefs.swift in Sources */,
+				332D7D6C86AB3BA360997911 /* ModsCore.swift in Sources */,
+				A3954F87DE321265922A6A77 /* AspectMods.swift in Sources */,
+				E3FC5F43190AEF1543F228CD /* AspectModsView.swift in Sources */,
+				FE971D31324C1E7F3148AC42 /* ModsArchive.swift in Sources */,
+				BC9D4037FE34C79C4D725506 /* ModsView.swift in Sources */,
+				73AE63372E2D9DCE3A886996 /* LayoutShare.swift in Sources */,
+				12EBA00D183BBFC994AC53A1 /* LogsView.swift in Sources */,
+				F15227554141B87F6FEAD1BA /* PrivacyScrub.swift in Sources */,
+				48F427B34FFDBC907E783327 /* HelpReport.swift in Sources */,
+				56AA138407E1550835A5EFB1 /* NewLook.swift in Sources */,
+				FEB1108D89A37A27CE9681DC /* PadHighlight.swift in Sources */,
+				0E31F9CE83350B50E896098F /* LogTrail.swift in Sources */,
+				0344BD196C0416E3C223ECF5 /* LogOutbox.swift in Sources */,
+				AF9FDDF7FD26FC2B837D6D20 /* LogSlim.swift in Sources */,
+				F602F916C15EEC358F55B428 /* DirectXPill.swift in Sources */,
+				B7B6933D4E1F0701C760FCC6 /* FluxLook.swift in Sources */,
+				2305777021F0A5076494D933 /* FluxScreens.swift in Sources */,
+				009E657475BF36B18264A5A6 /* RunStatus.swift in Sources */,
+				5F34B436C63350EDD35AE43F /* RemoteRunStatus.swift in Sources */,
+				9CF6424BCB6D3B3E3254C9A3 /* CompatibilityPage.swift in Sources */,
+				0572B3C4A886CA3F441359A7 /* Surprises.swift in Sources */,
+				BE461A2D45265B26F5E37338 /* SteamLayoutImport.swift in Sources */,
+				2994074F661FA1920DA5067A /* RecommendedMerge.swift in Sources */,
+				A4D71A9114FB98A0B2C769A1 /* RecommendedMergeView.swift in Sources */,
+				E2740CDB5822852F14538FBD /* GetHelp.swift in Sources */,
+				21219A2AAB290A274A53DE72 /* AutoTuneCore.swift in Sources */,
+				E999D5F684909F74A650C65C /* AutoTune.swift in Sources */,
+				4AA05830639052610662B2DE /* SharedConfigs.swift in Sources */,
+				B84C4DF28E2AC6AF0D2FC358 /* RemoteRecs.swift in Sources */,
+				8D86B2921BF1CF4B8F749666 /* KillList.swift in Sources */,
+				ECCA817C7032052A202ED9B4 /* ShakeDetector.swift in Sources */,
+				912D9ECA86DC7EDB95AC79B7 /* ChristmasSnow.swift in Sources */,
+				557AE951BDA854F658D9E3B8 /* SharedConfigsView.swift in Sources */,
+				4DA0564EF9DDB15A5F9ACC93 /* BulkGameActions.swift in Sources */,
+				65A27C8D4EFD68D2421DD8B3 /* BatchUninstall.swift in Sources */,
+				10C254C6D9EF9C173949D181 /* StorageManager.swift in Sources */,
+				61B691D70AEBA78FEEFCCA27 /* VersionLine.swift in Sources */,
+				23B163569FD508497DF3217C /* BatchMove.swift in Sources */,
+				06891E64C1E0FC70E2FC320D /* GetHelpView.swift in Sources */,
+				0D0FF963F033018C0F3C4561 /* GetHelpFiles.swift in Sources */,
+				9017EF03526AB400C158335C /* DiscordLink.swift in Sources */,
+				BF3B28A35943E49638E00C47 /* CrashReportsCore.swift in Sources */,
+				D06B1D68BF73F7B630159000 /* CrashReports.swift in Sources */,
+				A4B11FA2BCAD8FC7F9803666 /* JITPoolMeter.swift in Sources */,
+				6183A030D4443350042A8168 /* StandIns.swift in Sources */,
+				7D163A7185ED508C8A22320F /* StandIns.c in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1934,6 +2657,120 @@
 			};
 			name = Release;
 		};
+		184EAF2D61702BF0FACAD835 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = MadeiraAppStore/MadeiraAppStore.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 5;
+				DEVELOPMENT_TEAM = V8NU3FX3TL;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"MADEIRA_WEB_ENGINE=1",
+					"MADEIRA_SIDELOAD=$(MADEIRA_SIDELOAD)",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/MadeiraAppStore",
+					"$(SRCROOT)/Madeira",
+					"$(SRCROOT)/Madeira/Winios",
+					"$(SRCROOT)/../engine/host",
+				);
+				INFOPLIST_FILE = MadeiraAppStore/Info.plist;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../engine/deps/FEX/build-ios/FEXCore/Source",
+					"$(SRCROOT)/../engine/deps/FEX/build-ios/External/fmt",
+					"$(SRCROOT)/../engine/deps/FEX/build-ios/External/cephes",
+					"$(SRCROOT)/../engine/deps/FEX/build-ios/External/xxhash/cmake_unofficial",
+					"$(SRCROOT)/../engine/deps/FEX/build-ios/External/SoftFloat-3e",
+					"$(SRCROOT)/../engine/out/ios",
+				);
+				MADEIRA_BUNDLE_IDENTIFIER = "com.willfaust.madeira-appstore";
+				MADEIRA_CONDITIONS_0 = "";
+				MADEIRA_CONDITIONS_1 = SIDELOAD;
+				MADEIRA_SIDELOAD = 1;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER)";
+				PRODUCT_MODULE_NAME = Madeira;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) MADEIRA_WEB_ENGINE $(MADEIRA_CONDITIONS_$(MADEIRA_SIDELOAD))";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "Madeira/Madeira-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		33F6CC4EE4E43636A9F04C08 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = MadeiraAppStore/MadeiraAppStore.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 5;
+				DEVELOPMENT_TEAM = V8NU3FX3TL;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"MADEIRA_WEB_ENGINE=1",
+					"MADEIRA_SIDELOAD=$(MADEIRA_SIDELOAD)",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/MadeiraAppStore",
+					"$(SRCROOT)/Madeira",
+					"$(SRCROOT)/Madeira/Winios",
+					"$(SRCROOT)/../engine/host",
+				);
+				INFOPLIST_FILE = MadeiraAppStore/Info.plist;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../engine/deps/FEX/build-ios/FEXCore/Source",
+					"$(SRCROOT)/../engine/deps/FEX/build-ios/External/fmt",
+					"$(SRCROOT)/../engine/deps/FEX/build-ios/External/cephes",
+					"$(SRCROOT)/../engine/deps/FEX/build-ios/External/xxhash/cmake_unofficial",
+					"$(SRCROOT)/../engine/deps/FEX/build-ios/External/SoftFloat-3e",
+					"$(SRCROOT)/../engine/out/ios",
+				);
+				MADEIRA_BUNDLE_IDENTIFIER = "com.willfaust.madeira-appstore";
+				MADEIRA_CONDITIONS_0 = "";
+				MADEIRA_CONDITIONS_1 = SIDELOAD;
+				MADEIRA_SIDELOAD = 1;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER)";
+				PRODUCT_MODULE_NAME = Madeira;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) MADEIRA_WEB_ENGINE $(MADEIRA_CONDITIONS_$(MADEIRA_SIDELOAD))";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "Madeira/Madeira-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -1969,6 +2806,15 @@
 			buildConfigurations = (
 				20DB4D976DC9DB0FDA8A45B1 /* Debug */,
 				C5C1E7F676D4547D9175288D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		06CE94939DB139931B02537B /* Build configuration list for PBXNativeTarget "MadeiraAppStore" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				33F6CC4EE4E43636A9F04C08 /* Release */,
+				184EAF2D61702BF0FACAD835 /* Debug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -141,9 +141,12 @@ int winios_window_census(struct winios_census_window *out, int max);
 
 #endif
 
+#if !MADEIRA_WEB_ENGINE
 /* ml649: runtime diagnostic switch (defined in ntdll-unix/virtual_ios.c, which
  * links into the same Mach-O). Default OFF = quiet/fast. Toggling live lets
  * loud and quiet be compared inside ONE run, same scene, same thermal state —
  * something two separate builds can never give you. */
 void madeira_set_diag_enabled(int on);
 int  madeira_get_diag_enabled(void);
+
+#endif

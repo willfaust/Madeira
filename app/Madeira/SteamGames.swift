@@ -2094,8 +2094,10 @@ struct SteamEntrySection: View {
                     Text("For a game whose launcher closes Madeira when it starts the game (Fallout: New Vegas): pick the game's own program.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                #if !MADEIRA_WEB_ENGINE
                 Toggle("Smaller JIT pool (512 MB) for this launch", isOn: $dock.compactPool)
                     .padToggle("st-compact-pool", $dock.compactPool)
+                #endif
                 // The game's One-time installs choice (Madeira Dock, DockInstallers).
                 if DockInstallers.choiceEnabled, dock.installPrograms[appID] != nil {
                     let runInstalls = Binding(get: { dock.installRunNext[appID] ?? true },

@@ -932,25 +932,46 @@ struct EALicenseInfo: Equatable {
 /// values are the ones Madeira's own Wine answers with, and a file in Documents
 /// (`madeira-ea-hardware.json`) can replace any of them after a device test.
 struct EAHardwareProfile: Codable, Equatable {
+    #if !MADEIRA_WEB_ENGINE
     var boardManufacturer = "Apple Inc."
     var boardSerial = "None"
     var biosManufacturer = "Apple Inc."
+    #else
+    var boardManufacturer = "Intel Corporation"
+    var boardSerial = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+    var biosManufacturer = "The Wine Project"
+    #endif
     /// Wine's Win32_BIOS answers "Serial number" whatever the machine.
     var biosSerial = "Serial number"
     /// Win32_OperatingSystem.InstallDate: the creation time of C:\ in WMI's form.
     var osInstallDate = "20260101000000.000000+000"
     /// Win32_OperatingSystem.SerialNumber: the prefix's ProductId.
     var osSerial = "12345-oem-0000001-54321"
+    #if !MADEIRA_WEB_ENGINE
     /// GetVolumeInformation's serial for C:, 8 hex digits; without mountmgr it is 0.
     var volumeSerial = "00000000"
+    #else
+    /// GetVolumeInformation's serial for C:, 8 hex digits (Wine: the drive's letter).
+    var volumeSerial = "43000000"
+    #endif
     /// Win32_VideoController.PNPDeviceID; the hash takes it up to its last backslash.
     var gpuPNPDeviceID = "PCI\\VEN_106B&DEV_0001&SUBSYS_00000000&REV_00\\00000000"
     var cpuManufacturer = "GenuineIntel"
+    #if !MADEIRA_WEB_ENGINE
     var cpuBrand = "Unknown ARM CPU"
+    #else
+    var cpuBrand = "Apple Firestorm (M1)"
+    #endif
     var cpuEAX: UInt32 = 0x000A_0661
+    #if !MADEIRA_WEB_ENGINE
     var cpuECX: UInt32 = 0x82D8_230F
     var cpuEDX: UInt32 = 0x2F8B_FBF3
     var hostname = "iPad"
+    #else
+    var cpuECX: UInt32 = 0xBCD8_330D
+    var cpuEDX: UInt32 = 0x278B_FBF3
+    var hostname = "MADEIRA"
+    #endif
     var diskSerial = "None"
     var macAddress: String?
 
@@ -1008,6 +1029,7 @@ struct EAHardwareProfile: Codable, Equatable {
         return String(format: "%04d%02d%02d%02d%02d%02d.%06d+000", c.year ?? 1970, c.month ?? 1, c.day ?? 1,
                       c.hour ?? 0, c.minute ?? 0, c.second ?? 0, milliseconds * 1000)
     }
+    #if !MADEIRA_WEB_ENGINE
 
     /// The processor's CPUID(1) ECX as FEX reports it on this host: AVX and what comes
     /// with it only when the game runs with AVX on (env.MADEIRA_FEX_AVX = 1).
@@ -1015,6 +1037,7 @@ struct EAHardwareProfile: Codable, Equatable {
         let base: UInt32 = 0x82D8_230F
         return avx ? base | 1 << 12 | 1 << 26 | 1 << 27 | 1 << 28 | 1 << 29 : base
     }
+    #endif
 }
 
 /// The `pc_sign` value EA's sign-in page asks the EA app for: a base64url JSON

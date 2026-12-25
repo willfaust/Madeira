@@ -177,12 +177,23 @@ final class ProMotionIntent {
     private func applyDisplaySync(now: CFTimeInterval) {
         guard !displaySyncApplied, now - armedAt >= 1 else { return }
         displaySyncApplied = true
+        #if !MADEIRA_WEB_ENGINE
         let layer = MetalHostView.shared.metalLayer
         let sel = NSSelectorFromString("setDisplaySyncEnabled:")
         guard layer.responds(to: sel) else { return }
         let on = MadeiraConfig.flag("MADEIRA_DISPLAY_SYNC", fallback: false)
         layer.perform(sel, with: NSNumber(value: on))
         LogStore.shared.log("[promote] game layer displaySyncEnabled=\(on ? "true (env.MADEIRA_DISPLAY_SYNC = 1)" : "false (default; env.MADEIRA_DISPLAY_SYNC = 1 keeps display sync)")")
+        #else
+        #if SIDELOAD   // (an interface Apple doesn't document: docs/WEB_ENGINE.md)
+        let layer = MetalHostView.shared.metalLayer
+        let sel = NSSelectorFromString("setDisplaySyncEnabled:")
+        guard layer.responds(to: sel) else { return }
+        let on = MadeiraConfig.flag("MADEIRA_DISPLAY_SYNC", fallback: false)
+        layer.perform(sel, with: NSNumber(value: on))
+        LogStore.shared.log("[promote] game layer displaySyncEnabled=\(on ? "true (env.MADEIRA_DISPLAY_SYNC = 1)" : "false (default; env.MADEIRA_DISPLAY_SYNC = 1 keeps display sync)")")
+        #endif
+        #endif
     }
 
     @objc private func tick(_ sender: CADisplayLink) {
@@ -682,7 +693,9 @@ struct FPSOverlay: View {
                         .foregroundColor(stalledFor >= 2 ? .red : fpsColor)
                     pacingPill
                     capturePill
+                    #if !MADEIRA_WEB_ENGINE
                     ecoPill
+                    #endif
                     fencePill
                     memoryPill
                     thermalPill
@@ -716,7 +729,9 @@ struct FPSOverlay: View {
                         .frame(width: 56, alignment: .trailing)
                     pacingPill
                     capturePill
+                    #if !MADEIRA_WEB_ENGINE
                     ecoPill
+                    #endif
                     fencePill
                     memoryPill
                     thermalPill
@@ -798,6 +813,7 @@ struct FPSOverlay: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { captureFlash = false }
             }
     }
+    #if !MADEIRA_WEB_ENGINE
 
     /// ml1133: ECO. The SoC clamps the CPU clock once ~250 J of CPU energy has
     /// been spent above ~2.3 W, and a loading screen at full clock spends nearly
@@ -817,6 +833,7 @@ struct FPSOverlay: View {
                 madeira_set_eco(ecoOn ? 1 : 0)
             }
     }
+    #endif
 
     /// ml1136: GPU encoder-sync mode, switchable live for in-place A/B tests.
     /// F1 = every encoder waits for the one before (accurate, default),

@@ -574,6 +574,7 @@ enum LogSummary {
     static let eacStopWords = "Easy Anti-Cheat could not start. On the Wine iOS engine it needs memory addresses that iOS does not give apps. It can only run on the Wine Linux engine."
 
     /// What the common Windows error codes mean, in plain words.
+    #if !MADEIRA_WEB_ENGINE
     static let errorMeanings: [UInt32: String] = [
         0xC0000005: "a crash: the program used memory it may not",
         0xC000001D: "an instruction this CPU lacks: try Game details > Compatibility > AVX and AVX2",
@@ -585,6 +586,19 @@ enum LogSummary {
         0xC0000017: "out of memory",
         0xC000041D: "a crash inside a window callback",
     ]
+    #else
+    static let errorMeanings: [UInt32: String] = [
+        0xC0000005: "a crash: the program used memory it may not",
+        0xC000001D: "an instruction this CPU lacks",
+        0xC0000135: "a DLL it needs is missing: see Missing DLLs",
+        0xC0000142: "a DLL failed to start",
+        0xC0000409: "the program stopped itself after finding damaged memory",
+        0xC0000374: "damaged memory (heap corruption)",
+        0xC00000FD: "a stack overflow",
+        0xC0000017: "out of memory",
+        0xC000041D: "a crash inside a window callback",
+    ]
+    #endif
 
     static func mb(_ bytes: UInt64) -> UInt64 { (bytes >> 20) + (bytes & ((1 << 20) - 1) >= 1 << 19 ? 1 : 0) }
 

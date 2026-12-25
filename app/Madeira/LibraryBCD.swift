@@ -44,6 +44,7 @@ enum SteamService {
 enum BCDLaunch {
     /// The switches every launch of a game applies. Everything is set or unset, so a
     /// previous launch's choice never leaks into this one.
+    #if !MADEIRA_WEB_ENGINE
     static func applyExtras(avx: Bool, wineVCRT: Bool, nvidia: Bool, olderNvidia: Bool = false, card: GPUCard? = nil,
                             profile: GameProfile?) {
         if avx { setenv("MADEIRA_FEX_AVX", "1", 1) } else { unsetenv("MADEIRA_FEX_AVX") }
@@ -93,6 +94,56 @@ enum BCDLaunch {
         if dxmtExtra.isEmpty { unsetenv("MADEIRA_DXMT_EXTRA") }
         else { setenv("MADEIRA_DXMT_EXTRA", dxmtExtra.joined(separator: ";"), 1)   /* DXMT splits on ";" */ }
     }
+    #else
+    static func applyExtras(wineVCRT: Bool, nvidia: Bool, olderNvidia: Bool = false, card: GPUCard? = nil,
+                            profile: GameProfile?) {
+        applyJapanese(false)   // applyLibrary turns it on for a game that has it
+        if wineVCRT { setenv("MADEIRA_WINE_VCRT", "1", 1) } else { unsetenv("MADEIRA_WINE_VCRT") }
+        var dxmtExtra: [String] = []
+        if nvidia {
+            setenv("DXMT_ENABLE_NVEXT", "1", 1)
+            // The same GeForce RTX 3060 (10DE:2544) win32u registers as the
+            // display adapter (sysparams_ios.c, ios_virtual_gpu_ids); merged
+            // into DXMT_CONFIG by ContentView.
+            dxmtExtra.append("dxgi.customDeviceId=2544")
+            // DXGI's output carries user32's monitor handle and user32's mode
+            // list, so a game can find its monitor on the adapter. Default-on
+            // in this fork until the build 222 switch to upstream, where both
+            // became 32-bit-only switches; Ghost of Tsushima has said "No
+            // installed graphics card ... monitor connected to it" on every
+            // launch since (logs 2026-10-01 16:15 / 16:16 / 17:04; 2026-09-28
+            // ran with both). A game file's env.NAME = 0 still wins.
+            setenv("DXMT_WSI_MONITOR_IDENTITY", "1", 1)
+            setenv("DXMT_WSI_MODE_TABLE", "1", 1)
+        } else {
+            unsetenv("DXMT_ENABLE_NVEXT")
+            unsetenv("DXMT_WSI_MONITOR_IDENTITY")
+            unsetenv("DXMT_WSI_MODE_TABLE")
+        }
+        // "Older NVIDIA card (Direct3D 9)": after the NVIDIA ids, so its D3D9 ids win.
+        if olderNvidia { dxmtExtra += D3D9Identity.olderNvidia.options }
+        // "Graphics card the game sees" (GPUCards.swift): the same card in DXGI,
+        // Direct3D 9, NVAPI and Windows' adapter. applyLibrary turns both NVIDIA
+        // switches off when one is chosen, so nothing above names another card.
+        if let card {
+            let metalName = MTLCreateSystemDefaultDevice()?.name
+            dxmtExtra += GPUCards.dxmtOptions(card, metalName: metalName)
+            for (name, value) in GPUCards.environment(card, metalName: metalName) {
+                if let value { setenv(name, value, 1) } else { unsetenv(name) }
+            }
+        } else {
+            for name in GPUCards.identityNames { unsetenv(name) }
+        }
+        // The game's own settings (GameProfiles.swift).
+        if let p = profile, p.hasSettings, let u = p.url {
+            setenv("MADEIRA_CFG_GAME", u.path, 1)
+        } else {
+            unsetenv("MADEIRA_CFG_GAME")
+        }
+        if dxmtExtra.isEmpty { unsetenv("MADEIRA_DXMT_EXTRA") }
+        else { setenv("MADEIRA_DXMT_EXTRA", dxmtExtra.joined(separator: ";"), 1)   /* DXMT splits on ";" */ }
+    }
+    #endif
 
     /// "Japanese locale" (Game details › Compatibility): MADEIRA_JAPANESE, read by
     /// WineProcessBridge.m before the wineserver starts (the font and the Japanese font
@@ -106,7 +157,11 @@ enum BCDLaunch {
         } else {
             unsetenv("MADEIRA_JAPANESE")
             if let lc = getenv("LC_ALL"), String(cString: lc).hasPrefix("ja") {
+                #if !MADEIRA_WEB_ENGINE
                 unsetenv("LC_ALL"); unsetenv("LANG"); unsetenv("MADEIRA_NLS_EXTRA")
+                #else
+                unsetenv("LC_ALL"); unsetenv("LANG")
+                #endif
             }
         }
     }
@@ -117,6 +172,7 @@ enum BCDLaunch {
         applyVCRTArm64(entry)
         SteamService.apply(windowsPath: entry.windowsPath, steamAppID: entry.steamAppID)
         if entry.desktop == true {
+            #if !MADEIRA_WEB_ENGINE
             applyExtras(avx: false, wineVCRT: false, nvidia: false, profile: nil)
             // (hunt-game-start) Its page has the same switches. ContentView.reassertBCDSwitches sets the others again and
             // exportBCDDesktopProfile its settings file; these two were set nowhere.
@@ -129,6 +185,9 @@ enum BCDLaunch {
                 }
                 applyJapanese(LibraryPrefs.japanese(path))
             }
+            #else
+            applyExtras(wineVCRT: false, nvidia: false, profile: nil)
+            #endif
             return
         }
         let path = entry.windowsPath
@@ -137,8 +196,13 @@ enum BCDLaunch {
         let card = GPUCards.card(LibraryPrefs.gpuCard(path))
         let nvidia = card == nil && LibraryPrefs.nvidia(path)
         let olderNvidia = card == nil && LibraryPrefs.olderNvidia(path)
+        #if !MADEIRA_WEB_ENGINE
         applyExtras(avx: LibraryPrefs.avx(path), wineVCRT: LibraryPrefs.wineVCRT(path),
                     nvidia: nvidia, olderNvidia: olderNvidia, card: card, profile: profile)
+        #else
+        applyExtras(wineVCRT: LibraryPrefs.wineVCRT(path),
+                    nvidia: nvidia, olderNvidia: olderNvidia, card: card, profile: profile)
+        #endif
         applyJapanese(LibraryPrefs.japanese(path))
         if let appID = entry.steamAppID {
             if let card { D3D9Identity.syncGamePrefs(appID: appID, card: card) }
@@ -146,12 +210,20 @@ enum BCDLaunch {
         }
         let program = path.split(separator: "\\").last.map(String.init) ?? path
         let cardLog = card.map { $0.id + " " + $0.vendorHex + ":" + $0.deviceHex } ?? "-"
+        #if !MADEIRA_WEB_ENGINE
         LogStore.shared.log("[compat] library launch \(program): avx=\(LibraryPrefs.avx(path) ? 1 : 0) "
                             + "wine-vcrt=\(LibraryPrefs.wineVCRT(path) ? 1 : 0) nvidia=\(nvidia ? 1 : 0) "
                             + "older-nvidia=\(olderNvidia ? 1 : 0) gpu-card=\(cardLog) "
                             + "japanese=\(LibraryPrefs.japanese(path) ? 1 : 0) "
                             + "game-config=\(profile.hasSettings ? 1 : 0)")
+        #else
+        LogStore.shared.log("[bcd] library launch \(program): wine-vcrt=\(LibraryPrefs.wineVCRT(path) ? 1 : 0) nvidia=\(nvidia ? 1 : 0) "
+                            + "older-nvidia=\(olderNvidia ? 1 : 0) gpu-card=\(cardLog) "
+                            + "japanese=\(LibraryPrefs.japanese(path) ? 1 : 0) "
+                            + "game-config=\(profile.hasSettings ? 1 : 0)")
+        #endif
     }
+    #if !MADEIRA_WEB_ENGINE
 
     /// "Pause threads fully" (Game details › Compatibility): MADEIRA_REAL_SUSPEND for
     /// this session, or nil to leave it unset. Without it a Wine SuspendThread only
@@ -178,6 +250,7 @@ enum BCDLaunch {
         if let entry, entry.desktop != true, isUnityIL2CPP(entry) { return ("1", "Unity IL2CPP game (GameAssembly.dll)") }
         return nil
     }
+    #endif
 
     /// The ARM64 Visual C++ runtime marker (env.MADEIRA_VCRT_ARM64_KEY, written by
     /// build/ntdll-unix/server_ios.c) for an Unreal Engine game. Its bootstrap program

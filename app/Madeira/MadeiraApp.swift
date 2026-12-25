@@ -13,9 +13,11 @@ struct MadeiraApp: App {
     /// (JITAllocator.c), so a fixed-base program over ~730 MB (Civilization VII) can load. Off
     /// otherwise: this is then exactly SwiftUI's own main().
     @MainActor static func main() {
+        #if !MADEIRA_WEB_ENGINE
         if madeira_main_stack_move_wanted() != 0 {
             _ = madeira_run_on_new_stack { MainActor.assumeIsolated { runDefaultAppMain(MadeiraApp.self) } }
         }
+        #endif
         runDefaultAppMain(MadeiraApp.self)
     }
 
@@ -27,8 +29,12 @@ struct MadeiraApp: App {
         // (test-defaults) internal test builds (Info.plist MadeiraTestBuild = 1): queued fixes start ON, at the lowest
         // priority (after the kill list; any config line wins). Public builds: nothing. TestDefaults.swift.
         TestDefaults.apply()
+        #if MADEIRA_WEB_ENGINE
+        EngineDefaults.apply()
+        #endif
         // (job N, part B) one [fixes] line: this build's fix switches, how many on and which off.
         TestDefaults.logFixes()
+        #if !MADEIRA_WEB_ENGINE
         // (tso-probe) log only, off: env.MADEIRA_TSO_PROBE = 1 asks iOS once per install whether an app may turn on
         // Apple's x86 memory ordering (MadeiraTsoProbe.c). Before Wine starts: it catches SIGSYS for the one call.
         if MadeiraConfig.flag("MADEIRA_TSO_PROBE", fallback: false) {
@@ -44,6 +50,7 @@ struct MadeiraApp: App {
                 }
             }
         }
+        #endif
         // [big-map] log only: mappings of 64 MB or more at app start (env.MADEIRA_BIG_MAP = 0 = off); compare with the pool request.
         StikJITHelper.logBigMappings("app start")
         // (dock-eac-offline-2) the Dock "Steam starts" default for Easy Anti-Cheat games; off: env.MADEIRA_DOCK_START_EAC_OFFLINE = 0.
@@ -52,11 +59,13 @@ struct MadeiraApp: App {
         DockStartProgram.eacEntryEnabled = { MadeiraConfig.flag("MADEIRA_DOCK_EAC_ENTRY") }
         // (stock-apple-stage3) Its log line, and a new install's Library defaults (never over a set value).
         StockApple.stage3Start()
+        #if !MADEIRA_WEB_ENGINE
         // [main-stack-move] crash guard (JITAllocator.c): still alive a few seconds after opening, so the
         // next start may move the stack again. Logs what the move did when it was asked for.
         let msmNote = String(cString: madeira_stack_move_note())
         if msmNote != "off" { LogStore.shared.log("[main-stack-move] \(msmNote)", level: msmNote.hasPrefix("moved") ? .success : .error) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { madeira_stack_move_survived() }
+        #endif
         // A TV or AirPlay screen: watch its scene directly (MadeiraApp.swift ExternalDisplay).
         ExternalDisplay.watch()
         // Opt-in iPhone pointer experiments (PhonePointer.m): before any scene exists.
@@ -72,14 +81,20 @@ struct MadeiraApp: App {
         // ml1172: read the screen on the main thread; library entries, whose
         // default Resolution comes from it, are also made on other threads.
         _ = ResolutionChoices.screen
+        #if !MADEIRA_WEB_ENGINE
         // A sign-in an installer left goes into the Keychain before anything else runs
         // (SigningRefresh.swift), only while the refresh is switched on.
         // With the refresh off nothing would ever take it in: it is deleted, not left in a plain file.
         if SigningRefresh.enabled { SigningAccountStore.takeIn() } else if MadeiraConfig.flag("MADEIRA_HELP_SIGNING_TIDY") { SigningAccountStore.discardHandoff() }
         // Files of a Wine Linux start that iOS ended before the engine took them (ObeliskLinux.swift).
         if MadeiraConfig.flag("MADEIRA_LINUX_START_TIDY") { ObeliskLinuxSession.removeGameArguments() }
+        #endif
         // Use one profile before Wine or Steam Cloud reads the prefix.
         ProfileUnification.run()
+        #if MADEIRA_WEB_ENGINE
+        // WebKit's settings for the engine, before the first web view (engine/host/WebKitTuning.swift).
+        WebKitTuning.apply()
+        #endif
         // Games and downloads keep going when Madeira leaves the screen (BackgroundRun.swift).
         BackgroundRun.shared.start()
         // Read the cached library before the first grid page is built.

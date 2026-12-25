@@ -1072,12 +1072,21 @@ enum DockInstallers {
     /// and start a Windows service of its own (DockGameSession.isMicrosoftKey; the game session's
     /// service manager decision reads this).
     private(set) static var thirdPartyInstalls = 0
+    #if !MADEIRA_WEB_ENGINE
     nonisolated static let restartWords = "To start the game, restart Madeira: swipe it away in the app switcher, open it again and start the game."
+    #else
+    nonisolated static let restartWords = "Play again to start the game."
+    #endif
     /// What the starting screen says once the installs ended, until the session has closed (the
     /// wineserver writes the registry to disk as it stops; Madeira asks for the restart then).
+    #if !MADEIRA_WEB_ENGINE
     nonisolated static let closingWords = "This session now closes. Madeira asks you to restart it when it has; wait for that."
     /// The starting screen once it offers Close Madeira (LibraryModel.installsRestartReady).
     nonisolated static let closeWords = "The installs are saved. Tap Close Madeira (the round arrow below), then open Madeira again and start the game."
+    #else
+    nonisolated static let closingWords = "This session now closes. Then play again to start the game."
+    nonisolated static let closeWords = closingWords
+    #endif
     /// madeira-bcd: the game's lines a session of one-time installs runs without. Social Club's
     /// layout 2 (env.MADEIRA_SC_PA_POOLS) and RDR2's hold (env.MADEIRA_RDR2_VA_HOLD) take the
     /// 4 GB slots 32-bit programs run in, so the Visual C++ setups' second 32-bit process could
@@ -1135,12 +1144,14 @@ enum DockInstallers {
         setenv("MADEIRA_CFG_GAME", copy.path, 1)
         return dropped
     }
+    #if !MADEIRA_WEB_ENGINE
     /// This start runs installers and turns madsync off for its session.
     private(set) static var serverSync = false
     /// The lines this start's session gets for a shared launcher its game's install script runs,
     /// whether its installer runs now or the launcher is installed (sharedLauncherInstallers).
     /// Empty for other games, and when MADEIRA_DOCK_INSTALLERS=0.
     private(set) static var launcherSessionEnv: [String: String] = [:]
+    #endif
     /// This start's plan in words (the Dock sheet's status), nil when there is nothing to say.
     private(set) static var note: String?
     /// When poll first read the batch's end: the host starts next. nil before, and
@@ -1159,6 +1170,7 @@ enum DockInstallers {
     nonisolated static func flag(_ name: String) -> Bool { SteamSignIn.flag(name, default: true) }
     nonisolated static var enabled: Bool { flag("MADEIRA_DOCK_INSTALLERS") }   // 0: Dock starts run no install-script programs
     nonisolated static var choiceEnabled: Bool { enabled && flag("MADEIRA_DOCK_INSTALL_CHOICE") }   // 0: no per-game choice, every start runs what is pending
+    #if !MADEIRA_WEB_ENGINE
 
     /// Whether madeira.cfg selects madsync, as the engine reads it (madeira_cfg_sync_engine
     /// in build/madeira_cfg.h): only inproc-sync set to 1/on/true/yes; unset is fastsync,
@@ -1167,6 +1179,7 @@ enum DockInstallers {
         guard let value = MadeiraConfig.get("inproc-sync") else { return false }
         return ["1", "on", "true", "yes"].contains(value)
     }
+    #endif
 
     // MARK: Finding programs
 
@@ -1416,6 +1429,7 @@ enum DockInstallers {
         process.executable.split(separator: "\\").last?.lowercased() == "installermessage.exe"
     }
 
+    #if !MADEIRA_WEB_ENGINE
     nonisolated static var bundleHas32Bit: Bool { bundled("i386-windows") }
     nonisolated static var bundleHasMsiexec: Bool {
         ["aarch64-windows", "arm64ec-windows", "i386-windows"].contains { bundled($0 + "/msiexec.exe") }
@@ -1431,6 +1445,10 @@ enum DockInstallers {
         guard let root = Bundle.main.resourceURL else { return false }
         return FileManager.default.fileExists(atPath: root.appendingPathComponent(relative).path)
     }
+    #else
+    nonisolated static var bundleHas32Bit: Bool { GuestFiles.wine("ntdll.dll", bits: 32) != nil }
+    nonisolated static var bundleHasMsiexec: Bool { GuestFiles.wine("msiexec.exe") != nil }
+    #endif
 
     // MARK: The choice
 
@@ -1574,6 +1592,7 @@ enum DockInstallers {
     /// Called right before a Dock start, while no session runs (the registry is on disk).
     /// Records the previous batch's results, plans the game's programs and writes the batch.
     /// `others`: the prefix's other Dock games (a reset's shared installs, applyRequest).
+    #if !MADEIRA_WEB_ENGINE
     static func prepare(_ game: DockGame, drive: URL, prefix: URL, others: [DockGame] = [],
                         has32Bit: Bool = DockInstallers.bundleHas32Bit, hasMsiexec: Bool = DockInstallers.bundleHasMsiexec,
                         fusionSource: URL? = Bundle.main.resourceURL?.appendingPathComponent("i386-windows/fusion.dll")) {
@@ -1750,6 +1769,156 @@ enum DockInstallers {
             LogStore.shared.log("[dock-installers] app=\(app) this session runs only the one-time installs; the game starts after Madeira is restarted (MADEIRA_DOCK_INSTALL_SEPARATE=0: in the same session)")
         }
     }
+    #else
+    static func prepare(_ game: DockGame, drive: URL, prefix: URL, others: [DockGame] = [],
+                        has32Bit: Bool = DockInstallers.bundleHas32Bit, hasMsiexec: Bool = DockInstallers.bundleHasMsiexec,
+                        fusionSource: URL? = GuestFiles.wine("fusion.dll", bits: 32)) {
+        script = nil; note = nil; finishedAt = nil; logged = []; runningSince = nil; installsOnly = false
+        allSucceeded = false; thirdPartyInstalls = 0
+        let app = game.id
+        let batchFile = drive.appendingPathComponent(scriptName)
+        try? FileManager.default.removeItem(at: batchFile)
+        absorbResults(reason: "next-start", drive: drive, prefix: prefix)
+        try? FileManager.default.removeItem(at: drive.appendingPathComponent(resultName))
+        // madeira-bcd: a Vulkan loader an installer wrote into system32 goes back out, so the
+        // session links Madeira's stand-in (DockReset.restoreStandIn).
+        if flag("MADEIRA_DOCK_VULKAN_STANDIN"),   // 0: a Vulkan loader an installer wrote stays in system32
+           let moved = DockReset.restoreStandIn(drive: drive, documents: prefix.deletingLastPathComponent(),
+                                                standIn: GuestFiles.wine("vulkan-1.dll")) {
+            LogStore.shared.log("[dock-installers] C:\\" + moved.replacingOccurrences(of: "/", with: "\\") +
+                                " (an installer's Vulkan loader) moved to Documents/madeira-reset-backup; this session links Madeira's stand-in")
+        }
+        guard enabled else {
+            LogStore.shared.log("[dock-installers] app=\(app) off (MADEIRA_DOCK_INSTALLERS=0)"); return
+        }
+        let defaultKey = flag("MADEIRA_INSTALL_DEFAULT_KEY")
+        let skipDotNet = flag("MADEIRA_INSTALL_SKIP_DOTNET")   // 0: .NET Framework setups run too
+        let skipMessage = flag("MADEIRA_INSTALL_SKIP_MESSAGE")   // 0: Capcom's codec message window runs too
+        let skipDirectX = flag("MADEIRA_INSTALL_SKIP_DIRECTX")   // 0: the DirectX redistributable runs too
+        let skipLauncher = flag("MADEIRA_INSTALL_SKIP_LAUNCHER")   // 0: a shared launcher's installer runs again when the launcher is in the prefix
+        let (found, scripts) = Self.found(game, drive: drive, defaultKey: defaultKey)
+        // A Record as done / Reset request saved since the last start, before the plan reads
+        // the registry.
+        applyRequest(game, found: found, prefix: prefix, drive: drive, others: others)
+        // The scripts' "Registry" values, as Valve's client writes them when it installs the
+        // game: missing ones are added, a path that follows the install folder is corrected,
+        // and any other value the prefix already has stays.
+        if flag("MADEIRA_DOCK_INSTALL_REGISTRY") {   // 0: the install scripts' Registry values are not written
+            let values = registryValues(game, drive: drive)
+            if !values.isEmpty {
+                do {
+                    let written = try SteamInstallRegistry.write(values, prefix: prefix)
+                    LogStore.shared.log("[dock-installers] app=\(app) registry values=\(values.count) written=\(written)")
+                } catch {
+                    LogStore.shared.log("[dock-installers] app=\(app) registry values not written: \(error.localizedDescription)", level: .error)
+                }
+            }
+        }
+        guard !found.isEmpty else {
+            LogStore.shared.log("[dock-installers] app=\(app) scripts=\(scripts) programs=0"); return
+        }
+        let registry = [SteamInstallRun.Hive.machine: "system.reg", .user: "user.reg"].mapValues {
+            (try? String(contentsOf: prefix.appendingPathComponent($0), encoding: .utf8)) ?? ""
+        }
+        let items = DockInstallScripts.plan(found,
+                                            done: { DockInstallScripts.marked($0, in: registry[$0.hive] ?? "") },
+                                            exists: { resolve($0, drive: drive) != nil },
+                                            runnable: { runnable($0, drive: drive, has32Bit: has32Bit, hasMsiexec: hasMsiexec,
+                                                                 skipDotNet: skipDotNet, skipDirectX: skipDirectX,
+                                                                 skipMessage: skipMessage) },
+                                            provided: { skipLauncher && installsPresentLauncher($0, drive: drive) })
+        // A shared launcher already in the prefix: its installer's run is recorded done for this
+        // game, as Valve's client would after running it, so later starts see it done.
+        let provided = items.filter { $0.status == .provided }.map(\.process.run)
+        if !provided.isEmpty {
+            do {
+                let written = try SteamInstallScripts.mark(provided, prefix: prefix)
+                LogStore.shared.log("[dock-installers] app=\(app) programs=\(provided.map { DockInstallScripts.label($0) }.joined(separator: ",")) " +
+                                    "skipped: the launcher it installs is already in the prefix (recorded as done, values=\(written))")
+            } catch {
+                LogStore.shared.log("[dock-installers] app=\(app) a provided program not recorded: \(error.localizedDescription)", level: .error)
+            }
+        }
+        // ml2020: a publisher's program the script installed (or installs now), by its record's
+        // key: the game session's service-manager decision (DockGameSession) reads the count.
+        thirdPartyInstalls = items.filter { [.done, .provided, .pending, .limit].contains($0.status)
+                                            && !DockGameSession.isMicrosoftKey($0.process.run.key) }.count
+        var pending = items.filter { $0.status == .pending }.map(\.process)
+        var ledger = DockInstallLedger.load(prefix: prefix)
+        // Programs the game's last batch started but never saw exit (absorbResults).
+        let unfinished = Set(ledger.unfinishedRuns(app))
+        // The game's One-time installs choice: absent or "Run at next start" runs the pending
+        // programs at this start, after which the choice becomes Skip (unless some wait for a
+        // later start); Skip starts the game without them. MADEIRA_DOCK_INSTALL_CHOICE=0 ignores it.
+        let choiceOn = flag("MADEIRA_DOCK_INSTALL_CHOICE")
+        let skipped = choiceOn && !ledger.runsNext(app) && !pending.isEmpty
+        if skipped {
+            LogStore.shared.log("[dock-installers] app=\(app) choice=skip pending=\(pending.count)")
+            pending = []
+        } else if choiceOn && !pending.isEmpty && !items.contains(where: { $0.status == .limit }) {
+            ledger.runNext[String(app)] = false
+            LogStore.shared.log("[dock-installers] app=\(app) choice=run pending=\(pending.count); the next start skips them")
+        }
+        // Installers expect a service manager, and a Dock session has started none before the
+        // host; msiexec's custom actions use the same RPC server. So the batch starts it first.
+        let services: DockInstallServices = flag("MADEIRA_DOCK_INSTALL_SCM")
+            ? .start(MadeiraDock.executable) : .off
+        if !pending.isEmpty {
+            do {
+                let text = DockInstallScripts.batch(pending, resultFile: "C:\\" + resultName, services: services)
+                try Data(text.utf8).write(to: batchFile, options: .atomic)
+                script = "C:\\" + scriptName
+                installsOnly = flag("MADEIRA_DOCK_INSTALL_SEPARATE")   // 0: the host follows the installers in the same session
+            } catch {
+                LogStore.shared.log("[dock-installers] app=\(app) batch not written: \(error.localizedDescription)", level: .error)
+            }
+        }
+        ledger.session = script != nil ? pending.map(\.run) : []
+        ledger.sessionApp = ledger.session.isEmpty ? 0 : app
+        do { try ledger.save(prefix: prefix) }
+        catch { LogStore.shared.log("[dock-installers] app=\(app) ledger not saved: \(error.localizedDescription)", level: .error) }
+        for item in items {
+            let run = item.process.run
+            let recorded = DockInstallScripts.recorded(run, in: registry[run.hive] ?? "").map { String($0) } ?? "-"
+            let file = item.process.executable.split(separator: "\\").last.map(String.init) ?? ""
+            let lastRun: String = item.status != .done && unfinished.contains(run.name) ? " last-run=unfinished" : ""
+            LogStore.shared.log("[dock-installers] app=\(app) program=\(DockInstallScripts.label(run)) file=\(file) " +
+                                "status=\(item.status.rawValue)\(item.reason.map { " reason=" + $0.replacingOccurrences(of: " ", with: "-") } ?? "") " +
+                                "key=\(run.hive == .machine ? "HKLM" : "HKCU")\\\(run.key) recorded=\(recorded) minimum=\(run.value)\(lastRun)")
+        }
+        if skipped {
+            note = "One-time installs skipped. To run them, choose Run at next start under One-time installs."
+        } else {
+            note = DockInstallScripts.note(items)
+            if installsOnly {
+                note = (note.map { $0 + " " } ?? "") + "This start runs only them; afterwards play again to start the game."
+            }
+        }
+        // Those still not recorded and not run again now are named in the note, so an
+        // installer that did its work but never closed can be recorded with Record as done.
+        let stillUnfinished = items.filter { item in
+            item.status != .done && unfinished.contains(item.process.run.name) && !pending.contains(item.process)
+        }.map { DockInstallScripts.label($0.process.run) }
+        if !stillUnfinished.isEmpty {
+            let names = stillUnfinished.joined(separator: ", ")
+            let words = "Last run did not finish: \(names) (its installer never closed). If it installed, choose Record as done under One-time installs."
+            note = (note.map { $0 + " " } ?? "") + words
+            LogStore.shared.log("[dock-installers] app=\(app) unfinished=\(stillUnfinished.joined(separator: ",")): the last batch started it and saw no exit status")
+        }
+        if script != nil && flag("MADEIRA_DOTNET_FUSION") {
+            LogStore.shared.log("[dock-installers] app=\(app) dotnet-fusion=\(placeDotNetFusion(drive: drive, source: fusionSource))")
+        }
+        LogStore.shared.log("[dock-installers] app=\(app) scripts=\(scripts) programs=\(found.count) pending=\(pending.count) " +
+                            "done=\(items.filter { $0.status == .done }.count) missing=\(items.filter { $0.status == .missing }.count) " +
+                            "third-party=\(thirdPartyInstalls) " +
+                            "unsupported=\(items.filter { $0.status == .unsupported }.count) default-key=\(defaultKey ? 1 : 0) " +
+                            "services-step=\(script == nil ? "-" : services == .off ? "off" : "start") " +
+                            "installs-only=\(installsOnly ? 1 : 0)")
+        if installsOnly {
+            LogStore.shared.log("[dock-installers] app=\(app) this session runs only the one-time installs; the next Play starts the game (MADEIRA_DOCK_INSTALL_SEPARATE=0: in the same session)")
+        }
+    }
+    #endif
 
     /// An installer with a managed step (DirectX setup's is one) loads fusion.dll from the
     /// .NET 2.0 framework folder through mscoree. Wine normally gets that file from its Mono
@@ -1856,8 +2025,13 @@ enum DockInstallers {
         let total = max(results.total, results.exits.count), succeeded = results.exits.count - failed.count
         if logged.insert("end").inserted {
             finishedAt = Date()
+            #if !MADEIRA_WEB_ENGINE
             LogStore.shared.log("[dock-installers] end succeeded=\(succeeded) failed=\(failed.count) of=\(total); " +
                                 (installsOnly ? "the session ends, the game starts after a restart" : "the host starts next"))
+            #else
+            LogStore.shared.log("[dock-installers] end succeeded=\(succeeded) failed=\(failed.count) of=\(total); " +
+                                (installsOnly ? "the session ends, the game starts with the next Play" : "the host starts next"))
+            #endif
         }
         allSucceeded = total > 0 && succeeded == total
         return "One-time installs finished: \(succeeded) of \(total) succeeded." + failures
@@ -1866,6 +2040,7 @@ enum DockInstallers {
     /// madeira-bcd: the batch ended and every program in it succeeded (poll).
     private(set) static var allSucceeded = false
 
+    #if !MADEIRA_WEB_ENGINE
     /// madeira-bcd: the "Restart Madeira" alert after a session of one-time installs, in the
     /// owner's words (2026-10-12): all succeeded, or the count and the failed programs. `ended`
     /// is poll's text, nil when the batch never ended.
@@ -1873,4 +2048,12 @@ enum DockInstallers {
         if allSucceeded { return "One-time installs completed successfully. Close Madeira and open it again to play the game." }
         return (ended ?? "One-time installs ended.") + "\nClose Madeira and open it again to play the game."
     }
+    #else
+    /// madeira-bcd: what a session of one-time installs ended with: all succeeded, or the count
+    /// and the failed programs. `ended` is poll's text, nil when the batch never ended.
+    static func finishedNotice(_ ended: String?) -> String {
+        if allSucceeded { return "One-time installs completed successfully. Play again to start the game." }
+        return (ended ?? "One-time installs ended.") + "\nPlay again to start the game."
+    }
+    #endif
 }

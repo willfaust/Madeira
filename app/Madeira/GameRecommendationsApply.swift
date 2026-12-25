@@ -199,19 +199,31 @@ extension GameRecommendations {
     /// The line under Reset to Recommended. `desktop`: the Desktop entry's page.
     static func note(_ rec: GameRecommendation?, desktop: Bool = false) -> String {
         guard let rec else { return "Madeira has no recommended settings for this game yet; resetting empties this game's config." }
+        #if !MADEIRA_WEB_ENGINE
         let lines = GameProfile.parse(rec.fileText).count
+        #endif
         if rec.id == standard.id {
+            #if !MADEIRA_WEB_ENGINE
             return (desktop ? "Madeira recommends its standard settings for the Desktop: "
                             : "Madeira has no list for this game yet, so it recommends its standard settings: ")
                 + "\(lines) config line\(lines == 1 ? "" : "s") (the emulator's code-patch report off, without which many games "
                 + "close at start). Resetting replaces "
                 + (desktop ? "the Desktop's" : "this game's") + " config with them."
+            #else
+            return (desktop ? "Madeira's standard settings for the Desktop are its defaults. "
+                            : "Madeira has no list for this game yet; its standard settings are its defaults. ")
+                + "Resetting takes out what \(desktop ? "the Desktop's" : "this game's") config changes."
+            #endif
         }
+        #if !MADEIRA_WEB_ENGINE
         if SharedConfigs.isShared(rec) {
             return "Settings other players said work for \(rec.title), approved by Madeira: \(lines) config lines. "
                 + "Resetting replaces this game's config with them."
         }
         let summary = rec.switchSummary
+        #else
+        let lines = GameProfile.parse(rec.fileText).count, summary = rec.switchSummary
+        #endif
         let switches = summary.isEmpty ? "" : "; " + summary
         if isPorted(rec) {   // (ported-lists)
             return "Suggested settings for \(rec.title), not yet tested on Madeira: \(lines) config lines\(switches). Resetting replaces this game's config and these switches with them."
@@ -319,7 +331,9 @@ extension GameRecommendations {
             return false
         }
         if kind != .updated && switches {
+            #if !MADEIRA_WEB_ENGINE
             if let on = rec.avx { LibraryPrefs.setAVX(on, for: windowsPath) }
+            #endif
             if let on = rec.nvidia { LibraryPrefs.setNvidia(on, for: windowsPath) }
             if let on = rec.olderNvidia { LibraryPrefs.setOlderNvidia(on, for: windowsPath) }
             if let on = rec.wineVCRT { LibraryPrefs.setWineVCRT(on, for: windowsPath) }
@@ -339,8 +353,10 @@ extension GameRecommendations {
 
     /// The switches a library entry keeps itself.
     private static func takeEntryFields(_ rec: GameRecommendation, _ entry: inout LibraryEntry) {
+        #if !MADEIRA_WEB_ENGINE
         if let on = rec.fastSync { entry.fastSync = on }
         if let on = rec.semaphoreFastPath { entry.semaphoreFastPath = on }
+        #endif
         if let mode = rec.fpsMode { entry.fpsMode = mode }
         if let size = rec.resolution {
             // This screen's shape at 720 lines; a screen whose default has them keeps its own.

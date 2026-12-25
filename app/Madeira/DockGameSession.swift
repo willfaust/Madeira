@@ -209,6 +209,10 @@ enum DockGameSession {
         var parts = key.split(whereSeparator: { $0 == "\\" || $0 == "/" }).map { $0.lowercased() }
         if parts.first == "software" { parts.removeFirst() }
         if parts.first == "wow6432node" { parts.removeFirst() }
+        #if MADEIRA_WEB_ENGINE
+        // Valve's records of the same redistributables, for every game that comes with them.
+        if parts.starts(with: ["valve", "steam", "apps", "commonredist"]) { return true }
+        #endif
         return parts.first == "microsoft"
     }
 
@@ -287,10 +291,12 @@ enum DockGameSession {
         }
         return largest.flatMap { machine($0.url) }
     }
+    #if !MADEIRA_WEB_ENGINE
 
     /// Whether this session runs under server sync instead of madsync because it starts the
     /// service manager. `MADEIRA_DOCK_GAME_SCM_SERVER_SYNC=0` keeps madsync.
     static func serverSyncOff(_ decision: Decision, madsyncConfigured: Bool) -> Bool {
         decision.on && madsyncConfigured && MadeiraConfig.flag("MADEIRA_DOCK_GAME_SCM_SERVER_SYNC")   // 0: a session that starts the service manager keeps madsync
     }
+    #endif
 }

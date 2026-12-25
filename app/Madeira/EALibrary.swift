@@ -165,7 +165,11 @@ struct EAInstalledGame: Codable, Sendable {
 
     /// The machine as the sign-in describes it (the device's own GPU, no AVX).
     private func signInProfile() -> EAHardwareProfile {
+        #if !MADEIRA_WEB_ENGINE
         EAHardware.profile(drive: Self.drive, gpuVendor: Self.appleVendor, gpuDevice: 0x0001, avx: false)
+        #else
+        EAHardware.profile(drive: Self.drive, gpuVendor: Self.appleVendor, gpuDevice: 0x0001)
+        #endif
     }
 
     /// EA's login page for this device (a fresh challenge each time).
@@ -505,11 +509,19 @@ struct EAInstalledGame: Codable, Sendable {
             handle(error, context: "launch id=\(id)", report: false)
             throw error
         }
+        #if !MADEIRA_WEB_ENGINE
         // The GPU Madeira's Wine reports (build/win32u-unix/sysparams_ios.c): the NVIDIA
         // card the game's setting picks, otherwise the device's own.
         let nvidia = LibraryPrefs.nvidia(entry.windowsPath)
         let profile = EAHardware.profile(drive: Self.drive, gpuVendor: nvidia ? Self.nvidiaVendor : Self.appleVendor,
                                          gpuDevice: nvidia ? 0x2544 : 0x0001, avx: LibraryPrefs.avx(entry.windowsPath))
+        #else
+        // The GPU Madeira's Wine reports (win32u's wasmdrv.c): the card chosen for the
+        // game, or NVIDIA's with its switch, otherwise the device's own.
+        let card = GPUCards.card(LibraryPrefs.gpuCard(entry.windowsPath)), nvidia = LibraryPrefs.nvidia(entry.windowsPath)
+        let profile = EAHardware.profile(drive: Self.drive, gpuVendor: card?.vendor ?? (nvidia ? Self.nvidiaVendor : Self.appleVendor),
+                                         gpuDevice: card?.device ?? (nvidia ? 0x2544 : 0x0001))
+        #endif
         let folder = Self.drive.appendingPathComponent(record.folder, isDirectory: true)
         let activation = EALicense.activation(gameFolder: folder)
         if activation.required {

@@ -1,0 +1,70 @@
+Madeira third-party notices (shipped in every built package)
+
+The full list, with where each part comes from, is legal/THIRD-PARTY-NOTICES.md
+in this app; the texts are here and in legal/LICENSES.
+
+Madeira itself: GPL-3.0-or-later (LICENSE-MADEIRA-GPL-3.0.txt) with the
+Madeira Converter Exception, version 1 (LICENSE-MADEIRA-EXCEPTION.txt).
+Steam sign-in, owned library and downloads (SwiftSteam): derived from
+Jfishin's Madeira Steam client and used with his permission; GPL-3.0-or-later
+with the exception, (C) 2026 Jfishin, 125hz.
+
+Linked into the app's program:
+- FEX-Emu (fork): MIT (FEX-MIT.txt); Madeira's modifications GPL-3.0-or-later
+  with the exception. With {fmt} (MIT), xxHash (BSD-2-Clause), Cephes and
+  Berkeley SoftFloat 3e (BSD-3-Clause).
+- DXMT (fork): MIT (DXMT-MIT.txt); Madeira's modifications GPL-3.0-or-later
+  with the exception. LLVM 15: Apache-2.0 with LLVM exception
+  (LLVM-Apache-2.0-with-exception.txt).
+  DXMT's Direct3D 9 frontend and DXSO shader translator, written by David
+  Acevedo and imported from dacevedo12/dxmt tag v0.4-d3d9 (that tree's
+  licence notice: Copyright (c) 2023-2026 Feifan He for CodeWeavers):
+  LGPL-2.1-or-later (LGPL-2.1.txt), as received. Source: the dxmt submodule of
+  the Madeira repository; its LICENSE-MADEIRA.md lists the files.
+- Zstandard educational decoder: (C) Meta Platforms, Inc. and affiliates;
+  BSD-3-Clause selected from its BSD / GPL-2.0 dual licence (ZSTD-BSD.txt).
+- liblzma, zlib and SQLite are the iOS SDK's own, linked dynamically.
+
+Files of their own, in Guest:
+- Wine 11.4 (fork): LGPL-2.1-or-later (LGPL-2.1.txt), Madeira's modifications
+  too, (C) 2026 Will Faust. Source: the wine submodule. The libraries Wine
+  brings keep their own licences (wine/libs in its source).
+- musl 1.2.5: MIT (musl-MIT.txt). LLVM's compiler-rt and libunwind: as LLVM.
+- FreeType 2.13.3: used under the GPL, version 3. Portions of this software are
+  copyright The FreeType Project (www.freetype.org).
+- GnuTLS 3.8.9: LGPL-2.1-or-later (LGPL-2.1.txt). Inside it Nettle and Hogweed
+  3.10.1 and GMP 6.3.0: LGPL-3.0-or-later (LGPL-3.0.txt), selected from their
+  LGPL-3.0-or-later / GPL-2.0-or-later. Their sources with SHA-256 sums: the
+  Madeira repository, build/gnutls-ios/src; built by engine/guest/build-gnutls.sh,
+  which has the one change (the order of GnuTLS's ciphers).
+- DXMT and madeira-d3d12 as above.
+- Madeira Dock (dockhost.exe): GPL-3.0-or-later with the exception, (C) 2026
+  125hz. Source: the madeira-dock submodule. The notices of its linked
+  LLVM/MinGW-w64 runtime are in dock-notices.txt beside it.
+- In a build with OpenGL: Mesa 26.2.4 (MIT and others) and Microsoft's DXIL
+  validator (Microsoft's terms); their texts are in
+  Guest/root/opt/wine/share/licenses/opengl.
+
+Loaded when it is needed:
+- Apple Metal Shader Converter (Frameworks/metalirconverter.framework): Apple
+  proprietary, under the agreement in d3d12/METAL-SHADER-CONVERTER-AGREEMENT.txt
+  (section 2.B: distribution solely for shader conversion). Its headers:
+  Apache-2.0 (d3d12/LICENSE-metal-shader-converter-headers.txt).
+
+Noto Sans JP (fonts-ja): SIL OFL 1.1, text beside it.
+
+Only in a build made with build/wine-mono/fetch.sh (else the app downloads it
+from WineHQ when the user asks):
+- Wine Mono 11.0.0, unmodified except mscorlib.dll (GC.Collect with
+  GCCollectionMode.Optimized returns; build/wine-mono/bundle.sh): Mono (LGPL or
+  MIT X11 per part), FNA (Ms-PL and MIT), FAudio, FNA3D, MojoShader and SDL3
+  (zlib), winforms, wpf, monoDX, System.Speech and Wine Mono's own code (MIT);
+  details in wine-mono/COPYING. Source: wine-mono-11.0.0-src.tar.xz from
+  https://dl.winehq.org/wine/wine-mono/11.0.0/ (SHA-256
+  c504cb0b91ce09b72869e063844ce114564d4ac340479a82aa6789f51510e520).
+
+LGPL notice: this application uses the LGPL-licensed libraries above. Their
+complete corresponding source, and the application's own source and build
+scripts, are in the Madeira repository; engine/README.md and BUILDING.md there
+say how to build it with modified versions of them. Reverse engineering the
+combined work for debugging such modifications is permitted.

@@ -5,6 +5,7 @@
 import Foundation
 import Darwin
 import Network
+#if !MADEIRA_WEB_ENGINE
 
 /// JIT pool size of a Dock session. A Dock session runs no desktop Steam
 /// client (no Chromium helper fan-out), so it can live with a smaller pool.
@@ -19,6 +20,7 @@ enum DockPerformancePolicy {
         dock && compact ? min(standard, compactPoolMB) : standard
     }
 }
+#endif
 
 enum DockError: LocalizedError {
     case message(String)
@@ -157,7 +159,11 @@ enum MadeiraDock {
     /// `env.MADEIRA_DOCK = 0` hides Dock. Without a built dockhost.exe it is hidden too.
     static var enabled: Bool { SteamSignIn.flag("MADEIRA_DOCK", default: true) && bundled }
     static var bundled: Bool {
+        #if !MADEIRA_WEB_ENGINE
         Bundle.main.url(forResource: "dockhost", withExtension: "exe", subdirectory: "arm64ec-windows") != nil
+        #else
+        GuestFiles.program("dockhost.exe") != nil
+        #endif
     }
     static let executable = "C:\\windows\\system32\\dockhost.exe"
 
@@ -736,6 +742,7 @@ enum MadeiraDock {
         }
         // Never let a stale environment choose the PC cached-account test path.
         unsetenv("MADEIRA_STEAM_HOST_ACCOUNT"); unsetenv("MADEIRA_STEAM_HOST_STEAMID")
+        #if !MADEIRA_WEB_ENGINE
         // Valve's client unloads DLLs while it starts and the loader can map a different
         // DLL of the same size at the same address. The engine's opt-in image-retire
         // switch (MADEIRA_JIT_IMAGE_RETIRE, off for every other session) gives that DLL
@@ -764,6 +771,7 @@ enum MadeiraDock {
         let connectTimeout = SteamSignIn.flag("MADEIRA_DOCK_CONNECT_TIMEOUT", default: true)
         if connectTimeout, getenv("MADEIRA_CONNECT_TIMEOUT_MS") == nil { setenv("MADEIRA_CONNECT_TIMEOUT_MS", "10000", 1) }
         SteamLog.event("[dock-launch] connect-timeout=\(connectTimeout ? 1 : 0)")
+        #endif
         DockOffline.configure(appID: game.id)
     }
 
@@ -786,12 +794,21 @@ enum MadeiraDock {
 
     /// Set on the main actor right before a Dock launch; read (and cleared) once by the
     /// launch worker, so only that launch sees it.
+    #if !MADEIRA_WEB_ENGINE
     nonisolated(unsafe) private static var launchRequest: (dock: Bool, compact: Bool) = (false, false)
     static func requestLaunch(compactPool: Bool) { launchRequest = (true, compactPool) }
     static func takeLaunchRequest() -> (dock: Bool, compact: Bool) {
         defer { launchRequest = (false, false) }
         return launchRequest
     }
+    #else
+    nonisolated(unsafe) private static var launchRequest = false
+    static func requestLaunch() { launchRequest = true }
+    static func takeLaunchRequest() -> Bool {
+        defer { launchRequest = false }
+        return launchRequest
+    }
+    #endif
 }
 
 /// Offline play for Steam games started through Madeira Dock.

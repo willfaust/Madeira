@@ -158,18 +158,25 @@ static void my_release_win_data(struct macdrv_win_data *data) {
 }
 
 static int madeira_desktop_mode(void) {
+#if !MADEIRA_WEB_ENGINE
     static int desk = -1;
     if (desk < 0) {
         const char *d = getenv("MADEIRA_DESKTOP");
         desk = d && *d == '1';
     }
     return desk;
+#else
+    const char *d = getenv("MADEIRA_DESKTOP");   /* (each launch's own) */
+    return d && *d == '1';
+#endif
 }
 
 // Winios.m compositor: per-window CAMetalLayer inside the window's
 // compositor layer (desktop mode only).
 extern CAMetalLayer *winios_metal_layer_for_hwnd(void *hwnd);
+#if !MADEIRA_WEB_ENGINE
 extern CAMetalLayer *winios_vulkan_layer_for_hwnd(void *hwnd);
+#endif
 // Game sessions: the window a swapchain presents from is the game's own;
 // Winios.m's game-mode window overlay must not draw its GDI bits.
 extern void winios_note_game_metal_hwnd(void *hwnd);
@@ -235,6 +242,7 @@ static void my_view_release_metal_view(macdrv_metal_view v) {
     if (v) CFBridgingRelease((CFTypeRef)v);
 }
 
+#if !MADEIRA_WEB_ENGINE
 /* Vulkan uses the same retain contract as DXMT, with client-pixel geometry
  * for desktop compositor layers.
  * NULL HWND is only a native presentation-support probe, not a window. */
@@ -254,6 +262,7 @@ void madeira_vulkan_layer_release(void *layer) {
     my_view_release_metal_view((macdrv_metal_view)layer);
 }
 
+#endif
 static void my_on_main_thread(dispatch_block_t b) {
     if ([NSThread isMainThread]) b();
     else dispatch_async(dispatch_get_main_queue(), b);

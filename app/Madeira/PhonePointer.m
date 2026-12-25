@@ -22,6 +22,15 @@
 // Neither changes where iOS sends the mouse; with AssistiveTouch off an iPhone
 // still delivers nothing (HardwareInput raises its AssistiveTouch hint).
 // madeira_phone_pointer_status() describes what was applied, for the log.
+//
+// Both use interfaces Apple doesn't document: a build of the App Store target
+// with MADEIRA_SIDELOAD=0
+// has neither.
+
+#if MADEIRA_WEB_ENGINE && !MADEIRA_SIDELOAD
+void madeira_phone_pointer_setup(void) {}
+const char *madeira_phone_pointer_status(void) { return "not in this build"; }
+#else
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -103,3 +112,4 @@ const char *madeira_phone_pointer_status(void)
 {
     return g_phone_pointer_status;
 }
+#endif

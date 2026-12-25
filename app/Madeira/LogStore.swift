@@ -184,6 +184,7 @@ final class LogStore: ObservableObject {
         }
         tail?.start()
 
+        #if !MADEIRA_WEB_ENGINE
         // Also accept programmatic logs from Swift/ObjC code via existing
         // C callbacks (kept for compatibility with code that doesn't write
         // to the log file).
@@ -201,6 +202,17 @@ final class LogStore: ObservableObject {
             // the app; pulled logs never contained them.
             LogStore.shared.appendToFile(message, level: .info)
         }
+        #else
+        // The engine's log, DXMT's and what C code of the app prints go to stderr: into the file.
+        // (line by line, so a crash loses nothing)
+        let log = open(logFileURL.path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        if log >= 0 {
+            dup2(log, STDERR_FILENO)
+            dup2(log, STDOUT_FILENO)
+            close(log)
+            setvbuf(stdout, nil, _IOLBF, 0)
+        }
+        #endif
 
         // madeira-bcd: the HUD logged thermal transitions only while it was on
         // screen, so build 442's GTA V gameplay at ~34 fps with the P cores at
@@ -331,7 +343,9 @@ final class LogStore: ObservableObject {
 
     /// Called from tail-file callback (background queue) or C callback.
     private func handleRawLine(_ raw: String) {
+        #if !MADEIRA_WEB_ENGINE
         JITPoolMeter.note(raw)   // the overlay's JIT memory, also while the live log is hidden
+        #endif
         stateLock.lock(); let suppressed = displaySuppressed; stateLock.unlock()
         if suppressed { return }
         // Filter out lines we never want in UI (excessive byte spam, etc.)
@@ -394,9 +408,11 @@ final class LogStore: ObservableObject {
         if raw.contains("SysCall  NtQueryPerformanceCounter") { return true }
         if raw.contains("SysRet   NtWriteFile") { return true }
         if raw.contains("SysRet   NtQueryPerformanceCounter") { return true }
+        #if !MADEIRA_WEB_ENGINE
         // Drop verbose IR dispatch (already silenced in FEX, but defensive)
         if raw.contains("[iOS] Arm64JIT: Dispatching Op") { return true }
         if raw.contains("[iOS] Decoder:") { return true }
+        #endif
         return false
     }
 

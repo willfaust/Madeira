@@ -88,9 +88,15 @@ import Foundation
     private func registerService() {
         guard wineserver_is_running() == 0, wine_process_is_running() == 0 else { return }
         let drive = LibraryModel.drive
+        #if !MADEIRA_WEB_ENGINE
         guard let target = GOGSetup.hostURL(Self.serviceWindowsPath, drive: drive),
               let bundled = Bundle.main.url(forResource: "madeira-galaxy-service", withExtension: "exe", subdirectory: "aarch64-windows")
         else { return }
+        #else
+        guard let target = GOGSetup.hostURL(Self.serviceWindowsPath, drive: drive),
+              let bundled = GuestFiles.program("madeira-galaxy-service.exe")
+        else { return }
+        #endif
         let fm = FileManager.default
         do {
             let data = try Data(contentsOf: bundled)

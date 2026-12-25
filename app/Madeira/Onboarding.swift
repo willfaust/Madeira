@@ -45,13 +45,20 @@ enum OnboardingRules {
     static var enabled: Bool { MadeiraConfig.flag("MADEIRA_ONBOARDING") }
 
     enum Step: String, CaseIterable {
+        #if !MADEIRA_WEB_ENGINE
         case welcome, localDevVPN = "localdevvpn", jit, signIn = "sign-in", dockClient = "dock-client",
              wineMono = "wine-mono", vcRedist = "vc-redist", gameParts = "game-parts", done
+        #else
+        case welcome, signIn = "sign-in", dockClient = "dock-client",
+             wineMono = "wine-mono", vcRedist = "vc-redist", gameParts = "game-parts", done
+        #endif
 
         /// The revision whose setup first had this page.
         var introduced: Int {
             switch self {
+            #if !MADEIRA_WEB_ENGINE
             case .localDevVPN: return 2
+            #endif
             case .wineMono: return 3
             case .vcRedist: return 4
             case .gameParts: return 3
@@ -69,6 +76,7 @@ enum OnboardingRules {
     /// device last saw, after an update) only the pages added after it are offered.
     /// With `merged` (env.MADEIRA_GET_GAME_PARTS, on by default) the Wine Mono and Visual C++ pages
     /// are one page, `.gameParts`, placed where the first of them was; 0 keeps the two separate pages.
+    #if !MADEIRA_WEB_ENGINE
     static func steps(signIn: Bool, dock: Bool, localDevVPN: Bool = false, wineMono: Bool = false,
                       vcRedist: Bool = false, since: Int = 0, merged: Bool = false) -> [Step] {
         var list: [Step] = [.welcome]
@@ -94,11 +102,32 @@ enum OnboardingRules {
         out.insert(.gameParts, at: done)
         return out
     }
+    #else
+    static func steps(signIn: Bool, dock: Bool, wineMono: Bool = false,
+                      vcRedist: Bool = false, since: Int = 0, merged: Bool = false) -> [Step] {
+        var list: [Step] = [.welcome]
+        if signIn || dock { list.append(.signIn) }
+        if dock { list.append(.dockClient) }
+        if wineMono { list.append(.wineMono) }
+        if vcRedist { list.append(.vcRedist) }
+        list.append(.done)
+        let shown = since > 0 ? list.filter { $0 == .welcome || $0 == .done || $0.introduced > since } : list
+        guard merged, let first = shown.firstIndex(where: { $0 == .wineMono || $0 == .vcRedist }) else { return shown }
+        var out = shown.filter { $0 != .wineMono && $0 != .vcRedist }
+        out.insert(.gameParts, at: first)
+        return out
+    }
+    #endif
 
     /// Whether there is anything to set up between the welcome and done pages.
     static func hasSetup(_ steps: [Step]) -> Bool {
+        #if !MADEIRA_WEB_ENGINE
         steps.contains(.jit) || steps.contains(.signIn) || steps.contains(.dockClient) || steps.contains(.wineMono)
             || steps.contains(.vcRedist) || steps.contains(.gameParts)
+        #else
+        steps.contains(.signIn) || steps.contains(.dockClient) || steps.contains(.wineMono)
+            || steps.contains(.vcRedist) || steps.contains(.gameParts)
+        #endif
     }
 
     /// Whether setup opens by itself when the library appears.
@@ -135,10 +164,15 @@ enum OnboardingRules {
     /// 0 on a new install, and on one that finished setup before revisions (revision 1).
     static var seen: Int { UserDefaults.standard.integer(forKey: OnboardingRules.revisionKey) }
 
+    #if !MADEIRA_WEB_ENGINE
     /// LocalDevVPN was missing when setup opened, so its page is offered. Fixed for that
     /// run of setup: installing it on the way does not renumber the steps.
     private var offerLocalDevVPN = false
     /// The same for Wine Mono: offered when this device had none when setup opened.
+    #else
+    /// Wine Mono: offered when this device had none when setup opened. Fixed for that run of
+    /// setup: installing it on the way does not renumber the steps.
+    #endif
     private var offerWineMono = !WineMonoModel.available
     /// The same for the Visual C++ runtime (VCRedist.swift): offered, when its switch is on,
     /// while the device does not hold the pinned runtime.
@@ -153,10 +187,16 @@ enum OnboardingRules {
     @Published private(set) var since = 0
     var steps: [Step] { steps(since: since) }
     private func steps(since: Int) -> [Step] {
+        #if !MADEIRA_WEB_ENGINE
         let list = OnboardingRules.steps(signIn: SteamSignIn.isEnabled, dock: MadeiraDock.enabled, localDevVPN: offerLocalDevVPN,
                               wineMono: offerWineMono, vcRedist: offerVCRedist, since: since,
                               merged: MadeiraConfig.flag("MADEIRA_GET_GAME_PARTS"))
         return OnboardingRules.addingLinuxRuntime(list, offer: offerLinuxRuntime)
+        #else
+        return OnboardingRules.steps(signIn: SteamSignIn.isEnabled, dock: MadeiraDock.enabled,
+                              wineMono: offerWineMono, vcRedist: offerVCRedist, since: since,
+                              merged: MadeiraConfig.flag("MADEIRA_GET_GAME_PARTS"))
+        #endif
     }
     private static func vcRedistOffered() -> Bool {
         guard VCRedistModel.enabled else { return false }
@@ -186,7 +226,9 @@ enum OnboardingRules {
     private func open(reason: String, since: Int) {
         // Never over a running session.
         guard available, LibraryModel.shared.current == nil, wine_process_is_running() == 0 else { return }
+        #if !MADEIRA_WEB_ENGINE
         offerLocalDevVPN = !LocalDevVPN.isInstalled
+        #endif
         offerWineMono = !WineMonoModel.available
         offerVCRedist = Self.vcRedistOffered()
         offerLinuxRuntime = Self.linuxRuntimeOffered()
@@ -229,8 +271,10 @@ enum OnboardingRules {
 
 struct OnboardingView: View {
     @ObservedObject private var model = OnboardingModel.shared
+    #if !MADEIRA_WEB_ENGINE
     @ObservedObject private var jit = JITCoordinator.shared
     @ObservedObject private var pairing = OnDevicePairing.shared
+    #endif
     @ObservedObject private var signIn = SteamSignInModel.shared
     @ObservedObject private var dock = MadeiraDockModel.shared
     @ObservedObject private var shortcut = JITNetworkShortcut.shared
@@ -248,16 +292,19 @@ struct OnboardingView: View {
     @ObservedObject private var xaudio = XAudio2Model.shared
     @State private var wantXAudio = false
     @State private var showPartDetails = false
+    #if !MADEIRA_WEB_ENGINE
     @State private var importingPairingFile = false
     @State private var pairingImportError: String?
     @State private var jitPath: JITSetupPath?
     /// Asked again whenever Madeira comes back to the front (from the App Store, say).
     @State private var localDevVPNInstalled = LocalDevVPN.isInstalled
     @Environment(\.scenePhase) private var scenePhase
+    #endif
     /// iOS Reduce Motion: steps change with a quick fade (they changed instantly before) and their parts fade, not grow
     /// (env.MADEIRA_REDUCE_MOTION = 0 restores the current animations).
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var fadeOnly: Bool { reduceMotion && MadeiraConfig.flag("MADEIRA_REDUCE_MOTION") }
+    #if !MADEIRA_WEB_ENGINE
 
     enum JITSetupPath: String {
         case onDevice = "in-app", pairingFile = "pairing-file", stikDebug = "stikdebug"
@@ -265,6 +312,7 @@ struct OnboardingView: View {
         case shortcut
     }
 
+    #endif
     private var device: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
 
     var body: some View {
@@ -277,8 +325,10 @@ struct OnboardingView: View {
                     }
                     switch model.step {
                     case .welcome: welcome
+                    #if !MADEIRA_WEB_ENGINE
                     case .localDevVPN: localDevVPNPage
                     case .jit: jitPage
+                    #endif
                     case .signIn: signInPage
                     case .dockClient: dockClientPage
                     case .wineMono: wineMonoPage
@@ -288,14 +338,17 @@ struct OnboardingView: View {
                     }
                 }
                 .padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
+                #if !MADEIRA_WEB_ENGINE
                 .animation(fadeOnly ? .easeInOut(duration: 0.15) : .default, value: jitPath)
                 .animation(fadeOnly ? .easeInOut(duration: 0.15) : .default, value: pairing.phase)
+                #endif
                 .animation(fadeOnly ? .easeInOut(duration: 0.15) : nil, value: model.step)
             }
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         }
         .interactiveDismissDisabled()
         .sheet(isPresented: $showSignIn) { SteamSignInView() }
+        #if !MADEIRA_WEB_ENGINE
         .fileImporter(isPresented: $importingPairingFile,
                       allowedContentTypes: [.propertyList, .data]) { result in
             switch result {
@@ -311,15 +364,22 @@ struct OnboardingView: View {
                 LogStore.shared.log("[onboarding] pairing import failed")
             }
         }
+        #endif
         .onAppear {
+            #if !MADEIRA_WEB_ENGINE
             jit.refreshPairingStatus()
+            #endif
             signIn.refresh()
             dock.refresh()
+            #if !MADEIRA_WEB_ENGINE
             localDevVPNInstalled = LocalDevVPN.isInstalled
+            #endif
         }
+        #if !MADEIRA_WEB_ENGINE
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { localDevVPNInstalled = LocalDevVPN.isInstalled }
         }
+        #endif
     }
 
     /// (onboarding-translate) The helpers take a String, which SwiftUI shows as it is: look the
@@ -380,8 +440,10 @@ struct OnboardingView: View {
             let pages = model.steps
             let offered: [LocalizedStringKey] = {
                 var o: [LocalizedStringKey] = []
+                #if !MADEIRA_WEB_ENGINE
                 if pages.contains(.localDevVPN) { o.append("Install LocalDevVPN, which Madeira enables JIT through.") }
                 if pages.contains(.jit) { o.append("Choose how Madeira enables JIT.") }
+                #endif
                 if pages.contains(.signIn) { o.append("Sign in to Steam in Madeira.") }
                 if pages.contains(.dockClient) { o.append("Download Valve's Steam client components for Madeira Dock.") }
                 if pages.contains(.wineMono) { o.append("Download Wine Mono, for games built on .NET Framework.") }
@@ -394,6 +456,7 @@ struct OnboardingView: View {
             secondary("Skip setup") { model.skip() }
         }
     }
+    #if !MADEIRA_WEB_ENGINE
 
     /// LocalDevVPN first, offered only when it was missing: every JIT way reaches this
     /// device through it. LocalDevVPN.isInstalled asks iOS whether an app handles
@@ -640,6 +703,7 @@ struct OnboardingView: View {
             }
         }
     }
+    #endif
 
     private var signInPage: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -891,9 +955,11 @@ struct OnboardingView: View {
     private var donePage: some View {
         VStack(alignment: .leading, spacing: 18) {
             header("You're all set", symbol: "checkmark.seal.fill")
+            #if !MADEIRA_WEB_ENGINE
             if model.steps.contains(.jit) {
                 Text("You can change the JIT method or import a pairing file from Settings › JIT.")
             }
+            #endif
             if model.steps.contains(.dockClient) {
                 Text("Settings › Steam › Madeira Dock lists the Steam games installed in Madeira's drive_c and starts them.")
             }
@@ -906,7 +972,11 @@ struct OnboardingView: View {
             if model.steps.contains(.gameParts) {
                 Text("Settings › .NET Framework downloads or removes Wine Mono.")
             }
+            #if !MADEIRA_WEB_ENGINE
             Text("You can run this setup again from Settings › JIT or Settings › Steam.").foregroundStyle(.secondary)
+            #else
+            Text("You can run this setup again from Settings › Steam.").foregroundStyle(.secondary)
+            #endif
             primary("Go to your library", symbol: "square.grid.2x2.fill") { model.finish() }
         }
     }

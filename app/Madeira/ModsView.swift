@@ -73,7 +73,9 @@ struct ModsPage: View {
                 Text("Made by other players and downloaded from their GitHub project. Madeira hasn't tested every one: if the game stops starting, remove it here.")
             }
         }
+        #if !MADEIRA_WEB_ENGINE
         WCPSection(game: game)   // wcp-import: hidden with env.MADEIRA_WCP_IMPORT = 0
+        #endif
         Section {
             if listed.isEmpty {
                 Text("Mods add to or change a game's files. Add one below; you can turn it off or remove it at any time, and the game's own files come back.")

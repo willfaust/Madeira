@@ -24,7 +24,11 @@ enum SettingsPages {
             case .xbox: return "Xbox"
             case .runtimes: return "Runtimes"
             case .displayGraphics: return "Display and Graphics"
+            #if !MADEIRA_WEB_ENGINE
             case .memory: return "Memory and sync"
+            #else
+            case .memory: return "Memory"
+            #endif
             case .pointer: return "Pointer and touch"
             case .controllers: return "Controllers"
             case .jit: return "JIT"
@@ -152,6 +156,7 @@ enum SettingsPages {
 
     /// The Settings tab's rows, in short groups, games first. Signing in to a store is also on
     /// the Stores tab, so the stores come lower down.
+    #if !MADEIRA_WEB_ENGINE
     static let groups: [(String?, [Page])] = [
         ("Games", [.compatibility, .displayGraphics, .memory, .pointer, .controllers, .runtimes]),
         ("Storage", [.storage, .saves, .drives]),
@@ -161,6 +166,16 @@ enum SettingsPages {
         ("Help", [.logs, .advanced]),
         ("About", [.credits]),
     ]
+    #else
+    static let groups: [(String?, [Page])] = [
+        ("Games", [.displayGraphics, .memory, .pointer, .controllers, .runtimes]),
+        ("Storage", [.storage, .saves, .drives]),
+        ("Stores", [.steam, .gog, .itch, .gamejolt, .epic, .ea, .amazon]),
+        ("Look", [.appearance]),
+        ("Help", [.logs, .advanced]),
+        ("About", [.credits]),
+    ]
+    #endif
 }
 
 /// One page. Its sheets hang off its own Form, never off a page the navigation has covered.
@@ -235,7 +250,9 @@ struct SettingsPageView: View {
         case .amazon: AmazonSettingsSection(open: { sheet = $0 })
         case .xbox: XboxSettingsSection(open: { sheet = $0 })
         case .runtimes:
+            #if !MADEIRA_WEB_ENGINE
             if ObeliskLinuxSession.bundled { ObeliskLinuxSettingsSection() }
+            #endif
             WineMonoSettingsSection()
             if DotNet10Model.enabled { DotNet10SettingsSection() }
             if VCRedistModel.enabled { VCRedistSettingsSection() }
@@ -245,7 +262,9 @@ struct SettingsPageView: View {
             WineGeckoSettingsSection()
         case .displayGraphics:
             // The Direct3D and Vulkan pickers first, then the display rate, then In games (moved from Appearance).
+            #if !MADEIRA_WEB_ENGINE
             if GraphicsSettings.shown { GraphicsSettings(refresh: refresh) }
+            #endif
             DefaultResolutionSection()
             if LibraryView.runtimeSettingsShown { DisplayRateSettings() }
         Section {
@@ -257,11 +276,19 @@ struct SettingsPageView: View {
         } header: { Text("In games") } footer: {
             Text("Glass is the system's Liquid Glass. Solid draws each button as a plain opaque disc; a game's Opacity slider still fades them. Landscape turns the phone sideways when a game starts, even with the rotation lock on, and back to free rotation when it ends; a game's Display settings can override it.")
         }
+        #if !MADEIRA_WEB_ENGINE
         case .memory: RuntimeMemorySyncSettings(open: { sheet = $0 }, refresh: refresh)
+        #else
+        case .memory: RuntimeMemorySettings(open: { sheet = $0 }, refresh: refresh)
+        #endif
         case .pointer: Section("Pointer") { LibraryPointerSettings() }
         case .controllers: ControllersSettingsPage()
+        #if !MADEIRA_WEB_ENGINE
         case .jit: JITSettingsSection()
         case .signing: SigningSettingsSection()
+        #else
+        case .jit, .signing: EmptyView()
+        #endif
         case .storage: StorageSection(open: { sheet = $0 })      // StorageManager.swift (storage-screen)
         case .saves: SavesSection()
         case .drives: ExternalDrivesSection()

@@ -130,6 +130,7 @@ enum EAHardware {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("madeira-ea-hardware.json")
     }
 
+    #if !MADEIRA_WEB_ENGINE
     /// The profile for a game: its graphics card choice and AVX switch, as Madeira's Wine
     /// and FEX will report them, then the overrides file.
     static func profile(drive: URL, gpuVendor: UInt16, gpuDevice: UInt16, avx: Bool) -> EAHardwareProfile {
@@ -150,6 +151,27 @@ enum EAHardware {
         }
         return profile
     }
+    #else
+    /// The profile for a game: its graphics card, as Madeira's Wine will report it, then
+    /// the overrides file.
+    static func profile(drive: URL, gpuVendor: UInt16, gpuDevice: UInt16) -> EAHardwareProfile {
+        var profile = EAHardwareProfile()
+        if let created = (try? drive.resourceValues(forKeys: [.creationDateKey]))?.creationDate {
+            profile.osInstallDate = EAHardwareProfile.wmiDate(created)
+        }
+        profile.gpuPNPDeviceID = String(format: "PCI\\VEN_%04X&DEV_%04X&SUBSYS_00000000&REV_00\\00000000", gpuVendor, gpuDevice)
+        if let url = overridesURL, let data = try? Data(contentsOf: url),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            var dictionary = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(profile))) as? [String: Any] ?? [:]
+            for (key, value) in json where dictionary[key] != nil { dictionary[key] = value }
+            if let merged = try? JSONSerialization.data(withJSONObject: dictionary),
+               let decoded = try? JSONDecoder().decode(EAHardwareProfile.self, from: merged) {
+                profile = decoded
+            }
+        }
+        return profile
+    }
+    #endif
 }
 
 final class EAAPI: @unchecked Sendable {

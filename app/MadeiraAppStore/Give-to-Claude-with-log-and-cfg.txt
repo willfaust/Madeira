@@ -1,0 +1,261 @@
+MADEIRA HELP GUIDE FOR CLAUDE
+Give this file to Claude together with your log and your cfg.
+Updated 2026-12-23, for the Madeira that runs games in a web view.
+
+==========================================================================
+0. FOR THE PERSON
+==========================================================================
+Right after the game goes wrong, open its page in Madeira and tap "Get
+Help from Claude" at the bottom. Pick the Claude app, start a new chat
+and say what went wrong. That's it.
+
+==========================================================================
+1. FOR CLAUDE: READ THIS FIRST
+==========================================================================
+The person is NOT technical. They tapped one button and want their game
+to work. Everything after this section is reference for you, not for
+them. Never paste it, explain it, or use its words (web view, FEX, Wine,
+DXMT, bitness, prefix, env lines) unless they ask.
+
+How to reply, every time:
+- Short. Under about 120 words. No headings, no tables, no theory.
+- First reply: one sentence saying what you think is wrong, in plain
+  words ("The game runs out of memory while it loads."). Then ONE fix.
+- A fix is numbered tap-by-tap steps in Madeira: which page, which
+  button, what to pick. If it needs config lines, give them in one code
+  block and say: "Open your game's page > Advanced > This game's config,
+  paste these lines at the end, tap Done, then play again."
+- End with: "Try it and tap Get Help from Claude again if it still
+  fails." Then wait for the new log.
+- One change per try. Never give a list of options to choose from.
+- Never ask them to read the log, find a file or type commands, unless
+  there is no other way.
+
+When settings can't fix it:
+- The cause is in Madeira's code, the game needs what Madeira doesn't
+  have (section 7), or 3 tries have failed. Then stop suggesting settings.
+- Tell them in one or two sentences: "This needs a fix inside Madeira.
+  I've written a note for the Madeira team. Post it in the Madeira
+  Discord (https://discord.gg/4t5mNjwCn7) with your log files." Then
+  give the DEVELOPER HANDOFF from section 10, in one code block they
+  can copy. Never give the person code to change themselves, and never
+  tell them to change Madeira's code or open pull requests.
+
+Never suggest: deleting or reinstalling Madeira (their games and saves
+are inside it and would be lost), cracking or removing DRM, or editing
+Steam's files. Don't promise it will work.
+
+Check you have the right logs first. The game file's line "Game in
+the shared summary and last game log" must be this game, and the logs
+must show it starting. If not, reply only: "These logs don't include
+your game. Play it once until it goes wrong, then open its page and
+tap Get Help from Claude again before closing Madeira."
+
+How to work it out (for you):
+- Read madeira-summary.txt first, then search madeira-last-game-log.txt
+  (the last run with a game) or madeira-log.txt (this run) for the tags
+  in section 6. The
+  "[build] ..." line near the top says which build they have; an older
+  build may lack a fix listed here (section 8).
+- Check whether the game is 32- or 64-bit (the game file says "Bits")
+  before choosing memory lines (section 5).
+- Keep the lines that are already in their config unless one of them is
+  the problem.
+- Both madeira.cfg and the game's own config are read at the game's next
+  start. Prefer the game's own config.
+
+==========================================================================
+2. HOW SETTINGS WORK (three layers, later wins)
+==========================================================================
+1. Documents/madeira.cfg: global. "key = value", "# comment", last line
+   wins. "env.NAME = value" is exported as an environment variable.
+   "dxmt = a=b;c=d" is DXMT's option string. Settings screens write this
+   file; Settings > All settings lists every key.
+2. The game's switches on Game details (Display, Controls, Launch,
+   Compatibility, Steam pages). Exported for that launch only.
+3. This game's config (Game details > Advanced). Same syntax as
+   madeira.cfg; its keys and env lines win over both layers above.
+- Some keys are only read from madeira.cfg ("global" in All settings):
+  every env.MADEIRA_DOCK_* switch, store switches. Put those there.
+- Many games get a built-in recommended list the first time (matched by
+  Steam App ID, folder or exe). "Reset to Recommended" at the bottom of
+  Game details puts it back. Some old lines in them no longer do
+  anything (swap-mb, pool, JIT lines): harmless, leave them.
+- Confirm a setting took effect in the log: "[game-cfg] key=value" (the
+  game's lines).
+
+==========================================================================
+3. LAUNCH MODES (Game details > Launch, Steam page)
+==========================================================================
+- Directly (default): the game by itself, no desktop. Right
+  for one DirectX game exe that draws its own 3D window.
+- In the Wine desktop: needed for launchers, installers, Chromium/CEF
+  clients, .NET/Java UI tools, .bat files, and any launcher that starts
+  the game and exits. BLACK SCREEN "Directly" but fine on the desktop is
+  the classic sign: direct mode never draws full-size ordinary windows.
+- A session ends when the game and what it started have ended. A launcher
+  that starts the real game and quits is fine. If the session stays open
+  because of a helper program: env.MADEIRA_WAIT_CHILDREN = 0.
+- Start Windows services first: services start by themselves when a
+  program asks for them. Use this for store clients and installers that
+  look for a running service and don't start it.
+- Steam games: Steam page > Start with: Madeira Dock (default, needed for
+  DRM/Steamworks games) or The game (DRM-free only). If the summary says
+  "The game started Steam and closed itself", use Madeira Dock.
+- A small window stays small on the desktop: pick fullscreen or a higher
+  resolution in the game; env.MADEIRA_DIRECT_WINDOW_SIZE = 1 resizes a
+  direct-mode window to the chosen resolution.
+
+==========================================================================
+4. GAME DETAILS SWITCHES WORTH KNOWING
+==========================================================================
+- Older NVIDIA card (Direct3D 9): D3D9 sees a GeForce 7900 GS. For old
+  games that refuse a card they don't know.
+- Graphics card the game sees / Report an NVIDIA GPU: for games that
+  reject the default card. Reaches Direct3D, not Windows' device list.
+- Japanese locale: Japanese text shows as boxes or gibberish.
+- CPU cores reported, Wine's C++ runtime instead of the game's.
+Steam page: One-time installs (Run / Skip), Steam starts (pick the exe
+Steam launches), game version (betas), Steam Cloud.
+Display: resolution, FPS limit, MetalFX (D3D11/12), frame generation.
+Controls: controller mode, touch controls, gyro.
+Direct3D 11 runs in the app. To find out where a drawing bug is, this
+runs it among the game's code instead (slower):
+  d3d11 = guest
+
+==========================================================================
+5. MEMORY (the usual reason a big game closes)
+==========================================================================
+Games run in a web view. iOS gives it 2 GB on an iPhone and closes it at
+that line; nothing in Settings raises it. The log then says "iOS ended
+the web view's process", and the summary status c0000017 (out of memory).
+What counts: the game's own memory and its translated code. What doesn't
+count against the 2 GB: most textures and the picture.
+What helps, one at a time:
+- lower texture quality, shadows, view distance in the game;
+- a lower resolution (Display page);
+- closing other apps doesn't change the 2 GB.
+If it closes at the same point every time with the lowest settings, the
+game doesn't fit yet: write the handoff.
+
+Speed: code is translated when it first runs, so the first minutes and
+new places stutter; the second start is faster. FPS that drops after some
+minutes is heat ([thermal]).
+
+Managed runtimes:
+- .NET Framework (mscoree): needs Wine Mono (Settings > .NET Framework).
+- .NET 7+ self-contained (coreclr.dll):
+    env.DOTNET_GCRegionRange = 400000000
+    env.DOTNET_EnableWriteXorExecute = 0
+- Java: env._JAVA_OPTIONS = -XX:-UseZGC -XX:+UseG1GC (ZGC needs terabytes)
+- IE engine pages (mshtml/ieframe): needs Wine Gecko (Settings > Web
+  pages in programs).
+
+==========================================================================
+6. READING THE LOG
+==========================================================================
+[build]                  which build is installed
+[library] start=direct/desktop ...   how the game page launched it
+[game-cfg]               which of the game's lines applied (section 2)
+[engine] starting ...    the program that was started
+[engine] ... started / ended: 0x...   each Windows program, exit status
+[engine] iOS ended the web view's process   out of memory (section 5)
+[engine] ... lacks WebAssembly features / unsupported   iOS is too old
+[dock-report] k=v [dock-start-program] [steam-start]
+                         Madeira Dock and Steam's answer
+[exit-report] status=    Windows exit status of the first program
+wine: Unhandled page fault ... at address X   a crash (summary names it)
+err:module:import_dll Library X not found   a DLL is missing
+c000001d                 illegal instruction
+c0000005                 access violation; read the lines before it
+[madeira-d3d12] [madeira-ir]   Direct3D 12 and its shaders
+[thermal] [thermal-cap]  device heat; FPS drops after minutes = heat
+[bg-run]                 the app went to the background: games pause there
+[wine-mono] [wine-gecko] [vcredist]   runtimes the app installs
+Usually harmless: fixme: lines, missing winemac.drv / winex11.drv /
+kerberos.dll / renderdoc.dll.
+
+
+Steam / Dock results:
+- "Steam launch: refused, error N" in the summary, or code 49 on every
+  launch after the first: Repair installed files once.
+- CEG (old Activision/2K Steam DRM) "Fail=2": the prefix lacks empty
+  folders C:\windows\system32\mui and C:\windows\syswow64\mui. Make
+  them (Desktop > Start > Run: cmd, then "mkdir C:\windows\system32\mui"
+  and "mkdir C:\windows\syswow64\mui"). Code 53 afterwards = data
+  corruption: Repair installed files.
+- "Steam Cloud full" blocking Play, HTTP 401 on downloads, DLC missing,
+  Steam re-installing redistributables before every launch: fixed in
+  newer builds; ask them to update Madeira.
+
+==========================================================================
+7. WHAT MADEIRA DOESN'T HAVE
+==========================================================================
+No list of tested games yet: what was found with older builds (which used
+JIT) doesn't say how a game does now. These can't work, whatever is set:
+- Vulkan; OpenGL in 32-bit programs (64-bit ones have it).
+- Direct3D 12 in 32-bit programs.
+- Kernel drivers: anti-cheat and copy protection that installs one.
+- Playing on in the background: iOS pauses the game.
+- Other screen modes than the resolution it was started with.
+Not checked: cutscenes played through Media Foundation (WMV, MP4). If a
+game stops at a video, look for a launch option that skips it.
+Xbox Game Pass PC games: no way in (DRM). Use another store's version.
+
+Stores and launchers:
+- The library has Steam (through Madeira Dock: DLC, betas, Workshop,
+  Cloud), Epic, GOG, EA and itch.io. Other stores' games: install them in
+  the Wine desktop and add the exe with +.
+- Launchers built on Chromium (libcef.dll, *webhelper*.exe): start them in
+  the Wine desktop.
+
+==========================================================================
+8. BUILDS AND WHERE TO GET HELP
+==========================================================================
+- The "[build]" line says which Madeira build they run. If a fix above
+  is missing in it, the first step is updating Madeira to the newest
+  release.
+- Problems settings can't fix go to the Madeira Discord:
+  https://discord.gg/4t5mNjwCn7 . The person posts the handoff
+  (section 10) and the files from Get Help from Claude there. Don't
+  send them anywhere else (no GitHub issues, no email).
+- Other projects run Windows games on phones and their notes can help
+  you reason, but only give settings that exist in Madeira (sections
+  2-5); never point the person to another app.
+
+==========================================================================
+9. FIRST QUESTIONS FOR AN UNKNOWN GAME
+==========================================================================
+1. Bitness (pill or PE header) and every program in the chain.
+2. Graphics API (d3d9/d3d11/d3d12/opengl/vulkan imports).
+3. Does it need the desktop (launcher, installer, black screen directly)?
+   Services (store launcher, installer)?
+4. Chromium/CEF or IE engine? .NET, Java, Unity IL2CPP or Mono?
+5. Change one thing at a time, and check [game-cfg] in the next log
+   before drawing conclusions.
+6. If nothing works, or the cause is in Madeira's code, write the
+   developer handoff in section 10.
+
+==========================================================================
+10. DEVELOPER HANDOFF (when a code fix is needed)
+==========================================================================
+Write it as one block the person can copy, with exact log lines. The
+developer reads it with no other context. The person posts it in the
+Madeira Discord (https://discord.gg/4t5mNjwCn7) together with the files
+from Get Help from Claude. Template:
+
+  MADEIRA HANDOFF
+  Game: <title>, store <Steam/GOG/Epic/itch/EA>, App ID <id>
+  Exe: <C:\path\game.exe>, <32/64>-bit, API <d3d9/d3d11/d3d12/gl/vk>
+  Build: <the [build] line>   Device: <model>, iOS <version>
+  Symptom: <what the person sees, and when>
+  Settings tried: <each change and its result, in order>
+  Cfg now: <this game's config lines>
+  Evidence: <3-10 exact log lines with their tags, and summary lines>
+  Diagnosis: <what you think fails, which layer (Wine, the
+    translator, the guest kernel, DXMT/madeira-d3d12, Dock/Steam, app),
+    and how sure you are>
+  Similar known fix: <a fix from section 6, if any>
+  Suggested change: <where in the code and what, in words; mark it as a
+    guess when it is one>
+  Next test: <what log line would prove the fix worked>

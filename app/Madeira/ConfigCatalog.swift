@@ -103,15 +103,24 @@ struct AllSettingsView: View {
             List {
 
                 Section {
+                    #if !MADEIRA_WEB_ENGINE
                     Text("Every other option Madeira reads from madeira.cfg. JIT pool, video memory, the swap tier, the sync engine and eco mode are in Settings › Memory & sync; the Direct3D 9/12 routes, the Vulkan driver and windowed mode in Settings › Display and Graphics. Most options are read when Madeira starts, so close it from the app switcher after a change. Default leaves the option out of the file. Swipe left on a row to reset it.")
                         .font(.footnote).foregroundStyle(.secondary)
+                    #else
+                    Text("Every other option Madeira reads from madeira.cfg. Video memory is in Settings › Memory.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    #endif
                     if changed {
                         Text("Restart Madeira (close it from the app switcher) for changes to apply.").font(.footnote).foregroundStyle(.orange)
                     }
                 }
                 ForEach(ConfigCatalog.categories, id: \.self) { category in
                     let options = ConfigCatalog.generated.filter {
+                        #if !MADEIRA_WEB_ENGINE
                         $0.category == category && !RuntimeMemorySyncSettings.featuredKeys.contains($0.key) && matches($0)
+                        #else
+                        $0.category == category && !RuntimeMemorySettings.featuredKeys.contains($0.key) && matches($0)
+                        #endif
                     }
                     if !options.isEmpty {
                         Section(category) {

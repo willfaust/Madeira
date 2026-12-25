@@ -100,6 +100,11 @@ final class GamepadInput: @unchecked Sendable {
     /// The game's own lines come first (MadeiraConfig.gameValue), so a game's
     /// config or its recommended settings choose its mode.
     static let padModeKey = "env.MADEIRA_PAD_MODE"
+    #if MADEIRA_WEB_ENGINE
+    /// The engine gives Windows controllers through XInput alone (engine/host/ui):
+    /// a player taken off it for a HID device would have no controller at all.
+    static let hidPads = false
+    #endif
     static func configuredPadMode() -> (value: String, source: String) {
         if let v = MadeiraConfig.gameValue(padModeKey) { return (v.lowercased(), "game") }
         if let v = MadeiraConfig.get(padModeKey), !v.isEmpty { return (v.lowercased(), "cfg") }
@@ -290,6 +295,7 @@ final class GamepadInput: @unchecked Sendable {
         unsetenv("MADEIRA_HIDPAD"); unsetenv("MADEIRA_HIDPAD_NAME")
         // An earlier session in this app run may have taken player 1 off XInput.
         queue.async { [self] in hidActive = false; hidKeepsXInput = false }
+        #if !MADEIRA_WEB_ENGINE
         // pad-xinput-hid: XInput as always, plus the HID device ("IG_" in its path) Windows shows for such a pad.
         if mode.value == "xinput-hid", Self.enabled {
             setenv("MADEIRA_HIDPAD", "xinput-hid", 1)
@@ -304,6 +310,13 @@ final class GamepadInput: @unchecked Sendable {
             beginPadOutput(xinput: output.xinput && Self.enabled, hid: false, value: output.value)
             return
         }
+        #else
+        guard Self.hidPads, ["hid", "dualsense", "generic"].contains(mode.value) else {
+            LogStore.shared.log("[hid-pad] ml2100 session mode=xinput source=\(mode.source)\(mode.value == "xinput" ? "" : " (\(mode.value) is not there yet)")")
+            beginPadOutput(xinput: output.xinput && Self.enabled, hid: false, value: output.value)
+            return
+        }
+        #endif
         guard Self.enabled else {
             LogStore.shared.log("[hid-pad] ml2100 session mode=\(mode.value) ignored: MADEIRA_XINPUT=0 turns every controller off")
             beginPadOutput(xinput: false, hid: false, value: output.value)

@@ -1,11 +1,19 @@
+#if !MADEIRA_WEB_ENGINE
 #import "JITAllocator.h"
 #import "FEXBridge.h"
 #import "WineServerBridge.h"
 #import "WineProcessBridge.h"
+#else
+// The engine: channels, the guest's files, windows, input and sound, the translator.
+#import "../../engine/host/Engine-Bridging.h"
+#import "WinePrefix.h"
+#endif
 #import "IOSDisplayShim.h"
 #import "Winios/Winios.h"
 #import "Winios/WiniosCursor.h"
+#if !MADEIRA_WEB_ENGINE
 #import "MemoryHostTest.h"
+#endif
 // ml2106: rumble / DualSense output to the physical pad (PadOutput.m)
 #import "PadOutput.h"
 // Steam content decoders (liblzma shim, zstd decoder, zip chunks), used by the owned library's downloads.
@@ -14,8 +22,10 @@
 #import "SwiftItch/itch_7z.h"
 // wcp-import: .wcp (xz tar) unpack and DLL kind (SwiftWCP/wcp_untar.c).
 #import "SwiftWCP/wcp_untar.h"
+#if !MADEIRA_WEB_ENGINE
 // On-device remote pairing for Built-in StikJIT (build/rppairing-ios, JITPairing.swift).
 #import "MadeiraRPPairing.h"
+#endif
 // Xbox / Xodus auth, library, and MSIXVC downloader (build/xodus-ios, XboxLibrary.swift).
 #import "MadeiraXodus.h"
 // madeira-bcd: the bundled prefix template, read by the Dock's Reset (DockReset.swift).
@@ -25,6 +35,7 @@
 #include "ScreenEffectsEngine.h"
 #include "VideoFrames.h"
 
+#if !MADEIRA_WEB_ENGINE
 // Wine file-based logging (server_ios.c)
 void wine_log_set_file(const char *path);
 
@@ -51,6 +62,7 @@ int madeira_audio_check(void);
 // percent of one core, 0 = off (returns once every held thread runs again).
 void madeira_bg_cpu_cap(int percent);
 void madeira_bg_cpu_stats(double *cpu_s, double *wall_s, double *held_s);
+#endif
 // Metal command buffers off the main thread wait while Madeira is inactive
 // (Winios/MetalBackgroundGate.m). Returns the number of classes wrapped.
 int madeira_metal_gate_install(void);
@@ -73,12 +85,14 @@ int madeira_frame_times_us(uint32_t *out, int max, uint32_t window_ms, uint32_t 
 // ml1174: GPU busy time for the performance overlay (winemetal_unix.c). While
 // enabled, each committed command buffer adds its GPU time (union) on completion.
 void madeira_gpu_meter_enable(int on);
+#if !MADEIRA_WEB_ENGINE
 /// ml2021: swap tier figures for the performance overlay (virtual_ios.c): file-backed MB,
 /// MB served from the donor pool, the pool's registered size, takes the guard refused.
 void madeira_swap_overlay_stats(unsigned long long *file_mb, unsigned long long *donor_mb, unsigned long long *donor_pool_mb,
                                 unsigned long long *donor_guarded);
 /// swap-disk-overlay: MB the swap file really occupies on storage (st_blocks), 0 with the tier off (virtual_ios.c).
 unsigned long long madeira_swap_disk_mb(void);
+#endif
 double madeira_gpu_meter_busy_seconds(void);
 uint64_t madeira_gpu_meter_cmdbufs(void);
 // (gpu-meter-vk) The same figure for every way a game draws: DXMT and Direct3D 12 (winemetal's meter above), or
@@ -88,6 +102,7 @@ double madeira_gpu_total_busy_seconds(void);
 uint64_t madeira_gpu_total_cmdbufs(void);
 // ml1098: ask the D3D12 runtime to capture the next N frames (winemetal_unix.c)
 void madeira_capture_request(int frames);
+#if !MADEIRA_WEB_ENGINE
 // ml1133: ECO switch (ntdll unix sync.c). 1 = every guest thread drops to a
 // low QoS class (efficiency cores, lower clocks) to save the SoC burst budget.
 void madeira_set_eco(int on);
@@ -95,6 +110,7 @@ int madeira_get_eco(void);
 // (heat-hold) Seconds iOS has kept the fast cores back under load: withheld, or pinned at their lowest clock
 // (server_ios.c, from the [xp] sampler). 0 when it does not, or when the sampler is off.
 int madeira_cpu_clamped_seconds(void);
+#endif
 // ml1136: live GPU encoder-sync mode (winemetal_unix.c): 1, 5, 6; 7 = mode 0 (no fences).
 // The D3D12 runtime applies it at the next Present, for lists that start after that.
 void madeira_set_fence_mode(int mode);
@@ -124,6 +140,7 @@ int madeira_dxmt_has_40_cap(void);
 /* ml526: startup phase timeline (Winios.m) */
 void winios_phase(const char *name);
 
+#if !MADEIRA_WEB_ENGINE
 /* madeira-d3d12: M1 shader-converter canary, compiled into libdxmt.
  * Returns the number of failed checks; 0 means the gate passed. Output goes to
  * stderr, which is already captured into madeira-log.txt. */
@@ -136,6 +153,7 @@ int madeira_d3d12_canary_run_log(const char *fixture_dir, const char *dylib_path
                                  void (*sink)(const char *), const char *log_path,
                                  const char *build_id);
 
+#endif
 /* PhonePointer.m: opt-in iPhone pointer experiments (env.MADEIRA_PHONE_HOVER,
  * env.MADEIRA_PHONE_IPAD_IDIOM). Setup runs in MadeiraApp.init; the status says
  * what was applied, for the [hwinput] log. */

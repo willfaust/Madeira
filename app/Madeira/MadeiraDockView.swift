@@ -270,11 +270,16 @@ final class MadeiraDockModel: ObservableObject {
                 if DockInstallers.installsOnly, running, !offered, let finished = DockInstallers.finishedAt,
                    Date().timeIntervalSince(finished) >= 45 {
                     offered = true
+                    #if !MADEIRA_WEB_ENGINE
                     let ended = DockInstallers.poll(drive: MadeiraDock.drive) ?? "One-time installs finished."
                     status = ended + "\n" + DockInstallers.restartWords
                     LogStore.shared.log("[dock-installers] the session still runs 45 s after the installs ended (a program they started); the restart is offered now")
                     LibraryModel.shared.restartNotice = DockInstallers.restartNotice(ended)
                     LibraryModel.shared.installsRestartReady = true
+                    #else
+                    LogStore.shared.log("[dock-installers] the session still runs 45 s after the installs ended (a program they started): ending it")
+                    WineSession.shared.stop()
+                    #endif
                 }
                 // A start that runs installs first starts the host from the same cmd. If that host died at
                 // its start (the session itself keeps running), no field ever appears: say so, after 2 min.
@@ -290,6 +295,7 @@ final class MadeiraDockModel: ObservableObject {
                     }
                 } else { hostWaited = 0 }
                 if started && idle >= 5 {
+                    #if !MADEIRA_WEB_ENGINE
                     if DockInstallers.installsOnly {
                         // madeira-bcd: a session of one-time installs ends after its batch, and the
                         // game starts in the next app run (DockInstallers.installsOnly). The
@@ -303,6 +309,20 @@ final class MadeiraDockModel: ObservableObject {
                         status = "Madeira Dock stopped before reporting a result. Export the log."
                         LogStore.shared.log("[madeira-dock] session ended without a host result", level: .error)
                     }
+                    #else
+                    if DockInstallers.installsOnly {
+                        // madeira-bcd: a session of one-time installs ends after its batch, and the
+                        // game starts in the next app run (DockInstallers.installsOnly). The
+                        // wineserver has stopped by now, so the registry is on disk.
+                        let ended = DockInstallers.poll(drive: MadeiraDock.drive) ?? "One-time installs ended."
+                        status = ended + "\n" + DockInstallers.restartWords
+                        LogStore.shared.log("[dock-installers] the installs-only session ended; the game starts with the next Play")
+                        LibraryModel.shared.error = DockInstallers.finishedNotice(DockInstallers.poll(drive: MadeiraDock.drive))
+                    } else {
+                        status = "Madeira Dock stopped before reporting a result. Export the log."
+                        LogStore.shared.log("[madeira-dock] session ended without a host result", level: .error)
+                    }
+                    #endif
                     break
                 }
             }
@@ -513,7 +533,9 @@ struct MadeiraDockView: View {
                         }
                         .disabled(!game.installed || !dock.clientInstalled || !signIn.signedIn || dock.preparing)
                     }
+                    #if !MADEIRA_WEB_ENGINE
                     Toggle("Smaller JIT pool (512 MB) for this launch", isOn: $dock.compactPool)
+                    #endif
                 } header: { Text("Installed games") } footer: {
                     Text("Games Steam's client has installed in this prefix. Only Steam's default launch option is used.")
                 }

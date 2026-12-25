@@ -42,6 +42,7 @@ final class MetalHostView: UIView {
         metalLayer.device = MTLCreateSystemDefaultDevice()
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = true
+        #if !MADEIRA_WEB_ENGINE
         // 2026-07-03 MeloNX trick: displaySyncEnabled is macOS-public but
         // exists as PRIVATE API on iOS. Disabling it takes our presents out
         // of the display-sync scheduling machinery — the thing that has been
@@ -76,6 +77,44 @@ final class MetalHostView: UIView {
             LogStore.shared.log("MetalLayer: ml651 nominalFPS=\(hz) (was hardcoded 60; "
                                 + "display link asks preferred=120)")
         }
+        #else
+        #if SIDELOAD   // (interfaces Apple doesn't document: docs/WEB_ENGINE.md)
+        // 2026-07-03 MeloNX trick: displaySyncEnabled is macOS-public but
+        // exists as PRIVATE API on iOS. Disabling it takes our presents out
+        // of the display-sync scheduling machinery — the thing that has been
+        // silently dropping them (presentedTime==0 on all but occasional
+        // frames) at our sub-1Hz game present cadence. MeloNX (shipping
+        // Switch emulator) sets exactly this pair on its layer.
+        // ml2021 A/B (env.MADEIRA_DISPLAY_SYNC = 1): leave the layer in display-sync
+        // scheduling. Log 74 ran a 32-bit title with the 120 Hz link honoured (the link
+        // itself ticked at 120 Hz) and still parked 18-72 ms a frame in nextDrawable with
+        // the GPU idle; a layer taken OUT of display sync is one of the two remaining
+        // suspects for drawables that come back late (the other is MADEIRA_PROMOTE_KICK).
+        let syncSel = NSSelectorFromString("setDisplaySyncEnabled:")
+        if MadeiraConfig.flag("MADEIRA_DISPLAY_SYNC", fallback: false) {
+            LogStore.shared.log("MetalLayer: displaySyncEnabled left on (env.MADEIRA_DISPLAY_SYNC = 1)")
+        } else if metalLayer.responds(to: syncSel) {
+            metalLayer.perform(syncSel, with: NSNumber(value: false))
+            LogStore.shared.log("MetalLayer: displaySyncEnabled=false (private API, MeloNX pattern)")
+        }
+        /* ml651: was hardcoded 60, which contradicted everything around it —
+         * FPSOverlay asks the display link for CAFrameRateRange(preferred: 120)
+         * while this declared the surface a 60Hz one. Track the screen instead.
+         *
+         * ⚠️ HYPOTHESIS, NOT A DIAGNOSIS. displaySyncEnabled=false directly above
+         * takes our presents out of display-sync scheduling, so this nominal
+         * value may well be inert. It is one line and it removes a genuine
+         * contradiction; if the A/B shows nothing, the cap is elsewhere and we
+         * have eliminated it rather than argued about it. */
+        let fpsSel = NSSelectorFromString("setNominalFramesPerSecond:")
+        if metalLayer.responds(to: fpsSel) {
+            let hz = UIScreen.main.maximumFramesPerSecond
+            metalLayer.perform(fpsSel, with: hz as NSNumber)
+            LogStore.shared.log("MetalLayer: ml651 nominalFPS=\(hz) (was hardcoded 60; "
+                                + "display link asks preferred=120)")
+        }
+        #endif
+        #endif
         UIApplication.shared.isIdleTimerDisabled = true
         // Set once so DXMT's swapchain setup never blocks on a zero-sized
         // layer. After this, DXMT's setProps is the ONLY drawableSize
@@ -772,6 +811,11 @@ final class MetalBackedView: UIView {
     private let F_RDOWN: UInt32 = 0x8, F_RUP: UInt32 = 0x10
     private let F_WHEEL: UInt32 = 0x800, F_ABS: UInt32 = 0x8000
 
+    #if MADEIRA_WEB_ENGINE
+    /// Whether a finger moves the pointer as on a trackpad. Without a desktop
+    /// one is the pointer, where it touches, unless Relative was chosen.
+    private var usesTrackpad: Bool { desktopMode || InputSettings.shared.relative }
+    #endif
     private var desktopMode: Bool {
         guard let v = getenv("MADEIRA_DESKTOP") else { return false }
         return v.pointee == 49  // '1'
@@ -948,7 +992,11 @@ final class MetalBackedView: UIView {
     private func tmgFilter(_ touches: Set<UITouch>, _ phase: UITouch.Phase) -> Set<UITouch>? {
         if phase == .began {
             _ = TouchMouseGate.mode   // logs the mode once
+            #if !MADEIRA_WEB_ENGINE
             guard TouchMouseGate.suppressing(touchpad: touchPointerMode, desktop: desktopMode) else { return touches }
+            #else
+            guard TouchMouseGate.suppressing(touchpad: touchPointerMode, desktop: usesTrackpad) else { return touches }
+            #endif
             let direct = touches.filter { $0.type == .direct }
             guard !direct.isEmpty else { return touches }
             for t in direct { tmgSwallowed.insert(ObjectIdentifier(t)) }
@@ -973,6 +1021,7 @@ final class MetalBackedView: UIView {
         if HardwareInput.shared.interceptTouches(touches, event, .began) { return }
         guard let touches = tmgFilter(touches, .began) else { return }
         if touchPointerMode { touchModeBegan(touches); return }
+        #if !MADEIRA_WEB_ENGINE
         guard desktopMode else {
             guard let t = directBegan(touches) else { return }   // (hunt-game-fingers)
             if directRelTouch != nil { return }   // a second finger never steals the camera
@@ -997,6 +1046,14 @@ final class MetalBackedView: UIView {
             }
             return
         }
+        #else
+        guard usesTrackpad else {
+            guard let t = touches.first else { return }
+            let (x, y) = mapTouch(t)
+            postSurfaceTouchDown(x, y)
+            return
+        }
+        #endif
         let now = Date().timeIntervalSinceReferenceDate
         let active = activeTouches(event)
         touchGeneration += 1
@@ -1040,6 +1097,7 @@ final class MetalBackedView: UIView {
         if HardwareInput.shared.interceptTouches(touches, event, .moved) { return }
         guard let touches = tmgFilter(touches, .moved) else { return }
         if touchPointerMode { touchModeMoved(touches, event); return }
+        #if !MADEIRA_WEB_ENGINE
         guard desktopMode else {
             if let d = directRelTouch { if touches.contains(d) { directRelativeMove(d) }; return }
             guard let t = directTouch(touches) else { return }   // (hunt-game-fingers)
@@ -1048,6 +1106,14 @@ final class MetalBackedView: UIView {
             postSurfaceTouchMove(x, y)
             return
         }
+        #else
+        guard usesTrackpad else {
+            guard let t = touches.first else { return }
+            let (x, y) = mapTouch(t)
+            postSurfaceTouchMove(x, y)
+            return
+        }
+        #endif
         let active = activeTouches(event)
         if twoFingerActive {
             guard active.count >= 2 else { return }
@@ -1125,6 +1191,7 @@ final class MetalBackedView: UIView {
         if HardwareInput.shared.interceptTouches(touches, event, .ended) { return }
         guard let touches = tmgFilter(touches, .ended) else { return }
         if touchPointerMode { touchModeEnded(touches, event); return }
+        #if !MADEIRA_WEB_ENGINE
         guard desktopMode else {
             guard let t = directTouch(touches, lifted: true) else { return }   // (hunt-game-fingers)
             if let d = directRelTouch { if touches.contains(d) { directRelTouch = nil; relCarryX = 0; relCarryY = 0 }; return }
@@ -1137,6 +1204,14 @@ final class MetalBackedView: UIView {
             postSurfaceTouchUp(x, y)
             return
         }
+        #else
+        guard usesTrackpad else {
+            guard let t = touches.first else { return }
+            let (x, y) = mapTouch(t)
+            postSurfaceTouchUp(x, y)
+            return
+        }
+        #endif
         let now = Date().timeIntervalSinceReferenceDate
         if twoFingerActive {
             if activeTouches(event).isEmpty {
@@ -1177,6 +1252,7 @@ final class MetalBackedView: UIView {
         if HardwareInput.shared.interceptTouches(touches, event, .cancelled) { return }
         guard let touches = tmgFilter(touches, .cancelled) else { return }
         if touchPointerMode { touchModeCancelled(touches); return }
+        #if !MADEIRA_WEB_ENGINE
         guard desktopMode else {
             guard let t = directTouch(touches, lifted: true) else { return }   // (hunt-game-fingers)
             if let d = directRelTouch { if touches.contains(d) { directRelTouch = nil; relCarryX = 0; relCarryY = 0 }; return }
@@ -1189,6 +1265,14 @@ final class MetalBackedView: UIView {
             postSurfaceTouchUp(x, y)
             return
         }
+        #else
+        guard usesTrackpad else {
+            guard let t = touches.first else { return }
+            let (x, y) = mapTouch(t)
+            postSurfaceTouchUp(x, y)
+            return
+        }
+        #endif
         fputs("[trackpad] CANCELLED (dragActive=\(dragActive))\n", stderr)
         touchGeneration += 1
         if dragActive { postPointer(F_LUP); dragActive = false }
@@ -1662,9 +1746,15 @@ final class InputSettings: ObservableObject {
     /// the finger is, hold or move to drag. Checked before `relative`; the
     /// library's pointer picker keeps the two mutually exclusive.
     @Published var touchMode = false { didSet { save() } }
+    #if !MADEIRA_WEB_ENGINE
     /// ml649: heavy diagnostics. Default OFF so the shipped default is the fast
     /// path; flip it on only when a run needs to be explainable.
     @Published var diagnostics = false { didSet { madeira_set_diag_enabled(diagnostics ? 1 : 0); save() } }
+    #else
+    /// Extended logging: Wine's warnings and what the engine does, for a run that has to
+    /// be explained (engine/host/Launch.swift). Off by default: it takes time.
+    @Published var diagnostics = false { didSet { save() } }
+    #endif
     /// Hardware mouse gain (HardwareInput): counts per reported unit. 1.0 passes
     /// the device's deltas through unchanged.
     @Published var sensMouse: Double = 1.0 { didSet { save() } }
@@ -1704,7 +1794,9 @@ final class InputSettings: ObservableObject {
             commandIsControl = j["commandIsControl"] as? Bool ?? false
         }
         loading = false
+        #if !MADEIRA_WEB_ENGINE
         madeira_set_diag_enabled(diagnostics ? 1 : 0)   // push the restored value down
+        #endif
     }
 
     private func save() {
@@ -1733,12 +1825,14 @@ struct ContentView: View {
     }
     @State private var devSheet: SettingsSheet?
     @StateObject private var logStore = LogStore.shared
+    #if !MADEIRA_WEB_ENGINE
     @StateObject private var jitCoordinator = JITCoordinator.shared
     @State private var jitStatus: JITStatus = .unknown
     /// Play without JIT: the start that waits for Enable JIT (jitReadyForLaunch).
     @State private var launchAfterJIT: (() -> Void)?
     @State private var entitlements: EntitlementStatus?
     @State private var debuggerAttached = isDebuggerAttached()
+    #endif
     @ObservedObject private var input = InputSettings.shared
     @State private var pointerPanel = false
     @State private var desktopSizeTick = 0   // ml1157: bumps after a Resolution pick
@@ -1751,6 +1845,7 @@ struct ContentView: View {
     @ObservedObject private var obeliskLinux = ObeliskLinuxSession.shared
     /// "Use New Interface" (actionButtons) applies at the next start.
     @State private var showFrontendRestart = false
+    #if !MADEIRA_WEB_ENGINE
 
     enum JITStatus {
         case unknown
@@ -1759,6 +1854,7 @@ struct ContentView: View {
         case mappingOnly
         case unavailable
     }
+    #endif
 
     var body: some View {
         /* ml658: was NavigationView, which is deprecated and — the reason this
@@ -1773,6 +1869,7 @@ struct ContentView: View {
         // Sessions and the developer screen keep it.
         ContentNavigation(stack: !(library.enabled && library.current == nil)) {
             Group {
+                #if !MADEIRA_WEB_ENGINE
                 if library.enabled && library.current != nil {
                     sessionBody
                         .navigationBarHidden(true)
@@ -1782,6 +1879,16 @@ struct ContentView: View {
                 } else {
                     developerBody
                 }
+                #else
+                if library.enabled && library.current != nil {
+                    sessionBody
+                        .navigationBarHidden(true)
+                } else if library.enabled {
+                    LibraryView(play: { launchLibraryEntry($0) }, enableJIT: {}, startDock: { game, _ in startDock(game) })
+                } else {
+                    developerBody
+                }
+                #endif
             }
             .navigationTitle("Madeira")
             .navigationBarTitleDisplayMode(.inline)
@@ -1793,6 +1900,7 @@ struct ContentView: View {
             // progressive blur (as in the App Store), with no hard edge.
             .toolbarBackground(library.enabled && !Self.systemScrollEdge ? .visible : .automatic, for: .navigationBar)
         }
+            #if !MADEIRA_WEB_ENGINE
             // A second session cannot start in this process; offer to close Madeira.
             .alert(library.restartEntry != nil && MadeiraConfig.flag("MADEIRA_SWIPE_AWAY") ? "Ready to Start" : "Restart Madeira", isPresented: Binding(get: { library.restartNotice != nil },
                                                             set: { if !$0 { library.restartNotice = nil } })) {
@@ -1852,6 +1960,7 @@ struct ContentView: View {
             } message: { item in
                 Text(item.message)
             }
+            #endif
             .alert("This game needs Steam", isPresented: Binding(get: { library.steamNeeded != nil },
                                                                  set: { if !$0 { library.steamNeeded = nil } })) {
                 if let hint = library.steamNeeded, hint.canSwitch {
@@ -1863,6 +1972,7 @@ struct ContentView: View {
             } message: { Text(library.steamNeeded?.message ?? "") }
             .modifier(SteamClientNeedSheet(need: $steamClientNeed) { launchLibraryEntry($0, again: true) })
             .modifier(SteamWebHelperNeedSheet(need: $steamWebHelperNeed) { launchLibraryEntry($0, again: true) })
+            #if !MADEIRA_WEB_ENGINE
             // CS_DEBUGGED without a debugger (JIT enabled outside Madeira): offer Madeira's own request.
             .alert("Enable JIT", isPresented: Binding(get: { library.jitNotice != nil },
                                                       set: { if !$0 { library.jitNotice = nil } })) {
@@ -1870,6 +1980,7 @@ struct ContentView: View {
                 Button("Later", role: .cancel) { library.jitNotice = nil }
             } message: { Text(library.jitNotice ?? "") }
             .sheet(isPresented: $jitCoordinator.showSetup) { JITSetupView() }
+            #endif
             // A Steam game's saves may not be the latest (cloudClear).
             .alert(library.cloudNotice?.title ?? "Steam Cloud", isPresented: Binding(get: { library.cloudNotice != nil },
                                                                                      set: { if !$0 { library.cloudNotice = nil } })) {
@@ -1896,11 +2007,18 @@ struct ContentView: View {
                 if library.enabled && library.current == nil { MetalHostView.shared.isHidden = true }
             }
             .onAppear {
+                #if !MADEIRA_WEB_ENGINE
                 jit_install_trap_handler()
                 entitlements = EntitlementStatus.check()
                 logEntitlementStatus()
+                #endif
                 logStore.log("[build] \(BuildStamp.text)")
                 if let id = GetHelp.playerID { logStore.log("[player-id] \(id)") }
+                #if MADEIRA_WEB_ENGINE
+                #if DEBUG
+                startFromCommandLine()
+                #endif
+                #endif
                 DeviceDiagnostics.logStartup()
                 DockOffline.begin()
                 FrontendChoice.logStartup()
@@ -2004,9 +2122,13 @@ struct ContentView: View {
             // placeholder (MetalHostView.shared), so SwiftUI content laid "on
             // top" of the strip is covered — these rows must be siblings above
             // it, never overlays on it.
+            #if !MADEIRA_WEB_ENGINE
             if let ents = entitlements {
                 entitlementBadges(ents)
             }
+            #else
+            deviceRow
+            #endif
             HStack(spacing: 6) {
                 FPSOverlay()
                 Spacer()
@@ -2181,6 +2303,7 @@ struct ContentView: View {
         HoldKeyView(label: label, vk: vk)
     }
 
+    #if !MADEIRA_WEB_ENGINE
     private func entitlementBadges(_ ents: EntitlementStatus) -> some View {
         HStack(spacing: 8) {
             // Live debugger/JIT state, not the (macOS-only, never granted on
@@ -2250,6 +2373,27 @@ struct ContentView: View {
             logStore.log("  Tip: Use GetMoreRam to add increased-memory-limit", level: .info)
         }
     }
+    #else
+    /// The device and the build, over the developer interface.
+    private var deviceRow: some View {
+        HStack(spacing: 8) {
+            Text(deviceInfo)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            Spacer()
+            if BuildStamp.visible {
+                Text(BuildStamp.text)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(Color(.systemGray2))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+        }
+        .padding(.horizontal)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+    }
+    #endif
 
     private var actionButtons: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -2264,6 +2408,7 @@ struct ContentView: View {
                 }
                 Button("All settings") { devSheet = .allSettings }
                     .buttonStyle(.bordered)
+                #if !MADEIRA_WEB_ENGINE
                 Button("Enable JIT") {
                     enableJIT()
                 }
@@ -2537,6 +2682,22 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.green)
+                #else
+                Button("Steam (Windows client)") {
+                    // The client itself, from the prefix, on a desktop: C:\\steam-launch.bat starts it.
+                    let (deskW, deskH) = configuredDesktopSize(default: (1024, 768))
+                    guard prepareSteamLaunch() else { return }
+                    setenv("MADEIRA_EXE", "explorer.exe", 1)
+                    setenv("MADEIRA_ARGS", "/desktop=shell,\(deskW)x\(deskH) cmd /c C:\\steam-launch.bat", 1)
+                    setenv("MADEIRA_DESKTOP", "1", 1)
+                    setenv("MADEIRA_SCREEN_W", String(deskW), 1)
+                    setenv("MADEIRA_SCREEN_H", String(deskH), 1)
+                    winios_display_mode_changed(Int32(deskW), Int32(deskH))
+                    runWineFullSequence()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                #endif
 
                 resolutionPicker
 
@@ -2565,8 +2726,13 @@ struct ContentView: View {
                     // screen with no bars.
                     let (deskW, deskH) = configuredDesktopSize(default: ResolutionChoices.defaultSize())
                     setenv("MADEIRA_EXE", "explorer.exe", 1)
+                    #if !MADEIRA_WEB_ENGINE
                     setenv("MADEIRA_ARGS",
                            "/desktop=shell,\(deskW)x\(deskH) C:\\windows\\system32\\services.exe", 1)
+                    #else
+                    setenv("MADEIRA_ARGS",
+                           "/desktop=shell,\(deskW)x\(deskH)", 1)
+                    #endif
                     setenv("MADEIRA_DESKTOP", "1", 1)
                     setenv("MADEIRA_SCREEN_W", String(deskW), 1)
                     setenv("MADEIRA_SCREEN_H", String(deskH), 1)
@@ -2576,6 +2742,7 @@ struct ContentView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.mint)
 
+                #if !MADEIRA_WEB_ENGINE
                 // ml741: Stray (UE4). Launch the shipping binary DIRECTLY rather
                 // than Stray.exe -- the launcher builds its child's command line
                 // itself and passed only "Hk_project", so Unreal picked its
@@ -2713,6 +2880,15 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.blue)
+                #else
+                Button("Wine configuration") {
+                    setenv("MADEIRA_EXE", "winecfg.exe", 1)
+                    unsetenv("MADEIRA_ARGS")
+                    setenv("MADEIRA_DESKTOP", "1", 1)
+                    runWineFullSequence()
+                }
+                .buttonStyle(.bordered)
+                #endif
 
                 Button("Clear Log") {
                     logStore.clear()
@@ -2745,12 +2921,17 @@ struct ContentView: View {
             case .eaSignIn: EASignInView()
             case .amazonSignIn: AmazonSignInView()
             case .xboxSignIn: XboxSignInView()
+            #if !MADEIRA_WEB_ENGINE
             case .dock: MadeiraDockView { startDock($0, compactPool: $1) }
+            #else
+            case .dock: MadeiraDockView { game, _ in startDock(game) }
+            #endif
             case .allSettings: AllSettingsView()
             case .storageDelete: EmptyView()
             }
         }
     }
+    #if !MADEIRA_WEB_ENGINE
 
     private func runTriangleTest() {
         logStore.log("D3D11 triangle test: full sequence", level: .info)
@@ -2760,6 +2941,7 @@ struct ContentView: View {
         // build's WineProcessBridge.m pointing at triangle.exe.
         runWineFullSequence()
     }
+    #endif
 
     private var logConsole: some View {
         let entries = logStore.entries.sorted(by: { $0.lastTimestamp > $1.lastTimestamp })
@@ -2818,6 +3000,7 @@ struct ContentView: View {
         ContentView.hhmmss.string(from: date)
     }
 
+    #if !MADEIRA_WEB_ENGINE
     private var statusColor: Color {
         switch jitStatus {
         case .unknown: return .gray
@@ -2838,6 +3021,7 @@ struct ContentView: View {
         }
     }
 
+    #endif
     private var deviceInfo: String {
         var sysinfo = utsname()
         uname(&sysinfo)
@@ -2857,6 +3041,7 @@ struct ContentView: View {
         case .debug: return .gray
         }
     }
+    #if !MADEIRA_WEB_ENGINE
 
     private func runJITTest() {
         jitStatus = .testing
@@ -3052,6 +3237,9 @@ struct ContentView: View {
         }
         return false
     }
+    #else
+    private func jitReadyForLaunch(inLibrary: Bool, entry: UUID? = nil, then launch: (() -> Void)? = nil) -> Bool { true }
+    #endif
 
     /// Whether a Steam game may start as far as its Steam Cloud saves go. If a sync
     /// is running, the last check failed or never ran, or saves wait for a choice,
@@ -3133,9 +3321,14 @@ struct ContentView: View {
         }
         if let exe = ShortcutRouter.shared.pendingExe {
             ShortcutRouter.shared.pendingExe = nil
+            #if !MADEIRA_WEB_ENGINE
             _ = NextSteamApp.take(); _ = NextLibraryGame.take()
             launchShortcut(exe); return
+            #else
+            launchShortcut(exe)
+            #endif
         }
+        #if !MADEIRA_WEB_ENGINE
         guard LibraryModel.sessionsThisRun == 0 else { return }
         let heldGame = NextLibraryGame.take()
         if let appID = NextSteamApp.take() {
@@ -3151,6 +3344,7 @@ struct ContentView: View {
         }
         LogStore.shared.log("[session-once] starting \(entry.title), which Play asked for before the restart")
         launchLibraryEntry(entry)
+        #endif
     }
 
     /// A Home Screen shortcut starts a game that is in the library, by its Windows
@@ -3253,6 +3447,7 @@ struct ContentView: View {
             }
             return
         }
+        #if !MADEIRA_WEB_ENGINE
         // (linux-auto-windows) a game set to Wine Linux on a device or config Wine Linux cannot serve is
         // set to Wine iOS, and the player is told why before it starts (ObeliskLinuxSession.windowsEngineReason).
         if entry.runsOnWineLinux, let why = ObeliskLinuxSession.windowsEngineReason(for: entry) {
@@ -3282,6 +3477,7 @@ struct ContentView: View {
             startWineLinuxEntry(entry)
             return
         }
+        #endif
         // A Steam game starts through Madeira Dock with its own launch profile (SteamGames.swift),
         // unless its Game details page chose "The game": then its own program starts below, like
         // any library game (SteamDirectStart).
@@ -3383,7 +3579,11 @@ struct ContentView: View {
             // config file) -- this path never reached BCDLaunch, so a Steam game ran without them.
             ModInstaller.restoreConfigLines(entry)   // (hunt-mods-files) before the config is read
             BCDLaunch.applyLibrary(entry)
+            #if !MADEIRA_WEB_ENGINE
             startDock(game, compactPool: MadeiraDockModel.shared.compactPool, profile: entry)
+            #else
+            startDock(game, profile: entry)
+            #endif
             return
         }
         if let appID = entry.steamAppID {
@@ -3394,6 +3594,7 @@ struct ContentView: View {
             LogStore.shared.log("[steam-start] app=\(appID) direct source=\(entry.steamProgramSource ?? "-") " +
                                 "args=\(entry.launchArguments.isEmpty ? 0 : 1) folder=\(entry.steamWorkingWindowsPath == nil ? "program" : "steam")")
         }
+        #if !MADEIRA_WEB_ENGINE
         // One Wine session per app run (see LibraryModel.sessionsThisRun). First, so a start
         // stopped from the starting screen, whose game may still be closing, says to restart.
         if LibraryModel.sessionsThisRun > 0, MadeiraConfig.flag("MADEIRA_ONE_SESSION_PER_RUN") {
@@ -3413,6 +3614,7 @@ struct ContentView: View {
         if !signInFirst {
             guard jitReadyForLaunch(inLibrary: true, entry: entry.id, then: { startLibraryEntry(asStored(entry)) }) else { return }   // (hunt2-held-start)
         }
+        #endif
         startLibraryEntry(entry)
     }
 
@@ -3430,6 +3632,7 @@ struct ContentView: View {
         return entry
     }
 
+    #if !MADEIRA_WEB_ENGINE
     /// ADR-0036: an Epic game under Wine Linux. Its install folder is mounted read-only in the
     /// guest, its own Linux prefix is used, and it starts with its anti-cheat
     /// (LibraryEntry.wineLinuxEpicProgram). Only Epic games for now.
@@ -3554,6 +3757,76 @@ struct ContentView: View {
     }
 
     /// The rest of Play, with JIT on: checks the entry's launch profile and starts it.
+    #else
+    #if DEBUG
+    /// A debug build started with MADEIRA_RUN (a path under drive_c, or "desktop") starts that
+    /// program at once, with MADEIRA_RUN_ARGS; several, with | between them, one after the other.
+    /// dock:ID is an installed Steam game, through Madeira Dock.
+    /// MADEIRA_RUN_SIZE=1024x768 is its screen; MADEIRA_RUN_KEYS=VK.S.EVERY.N presses a
+    /// key S seconds after the start, N times. MADEIRA_RUN_TURNS=DX.MOVES.S.EVERY.N turns the
+    /// camera: S seconds after the start MOVES relative mouse moves of DX, N times, the other way each time.
+    private func startFromCommandLine() {
+        guard let paths = getenv("MADEIRA_RUN").map({ String(cString: $0).split(separator: "|").map(String.init) }), !paths.isEmpty else { return }
+        unsetenv("MADEIRA_RUN")
+        library.enabled = true
+        OnboardingModel.shared.presented = false
+        let keys = (getenv("MADEIRA_RUN_KEYS").map { String(cString: $0) } ?? "").split(separator: ".").compactMap { Int32($0) }
+        if keys.count == 4 {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(Int(keys[1])))
+                for _ in 0..<keys[3] {
+                    winios_post_key(keys[0], 1)
+                    try? await Task.sleep(for: .milliseconds(100))
+                    winios_post_key(keys[0], 0)
+                    logStore.log("[run] key \(keys[0])")
+                    try? await Task.sleep(for: .seconds(Int(keys[2])))
+                }
+            }
+        }
+        // (so that each run turns the same way, back and forth)
+        let turn = (getenv("MADEIRA_RUN_TURNS").map { String(cString: $0) } ?? "").split(separator: ".").compactMap { Int32($0) }
+        if turn.count == 5 {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(Int(turn[2])))
+                for n in 0..<turn[4] {
+                    logStore.log("[run] turn \(n + 1)")
+                    for _ in 0..<turn[1] {
+                        winios_pointer(n % 2 == 0 ? turn[0] : -turn[0], 0, 0x1, 0)
+                        try? await Task.sleep(for: .milliseconds(16))
+                    }
+                    try? await Task.sleep(for: .seconds(Int(turn[3])))
+                }
+            }
+        }
+        Task { @MainActor in
+            for path in paths {
+                try? await Task.sleep(for: .seconds(1))
+                if path.hasPrefix("dock:") { // (an installed Steam game, by its number)
+                    let id = Int(path.dropFirst(5))
+                    guard let game = MadeiraDock.games(drive: MadeiraDock.drive).first(where: { $0.id == id }) else {
+                        logStore.log("[run] no \(path)", level: .error)
+                        continue
+                    }
+                    startDock(game, profile: library.entries.first { $0.steamAppID == id })
+                    try? await Task.sleep(for: .seconds(2))
+                    while library.current != nil || wineserver_is_running() != 0 { try? await Task.sleep(for: .milliseconds(200)) }
+                    continue
+                }
+                var entry = LibraryEntry(title: (path as NSString).lastPathComponent, relativePath: path, bits: 64)
+                entry.arguments = getenv("MADEIRA_RUN_ARGS").map { String(cString: $0) } ?? ""
+                if path == "desktop" { entry.relativePath = "windows/system32/explorer.exe"; entry.desktop = true }
+                if let size = getenv("MADEIRA_RUN_SIZE") { entry.resolution = String(cString: size) }
+                entry.configureLaunch()
+                library.begin(entry, remember: false)
+                runWineFullSequence(profile: entry)
+                while library.current != nil || wineserver_is_running() != 0 { try? await Task.sleep(for: .milliseconds(200)) }
+            }
+        }
+    }
+    #endif
+
+    /// The rest of Play: checks the entry's launch profile and starts it.
+    #endif
     /// An Epic game first gets Epic's sign-in arguments with a fresh one-use code
     /// (EpicLibrary.launchArguments), for this launch only. An EA game first gets its
     /// licence, the EA app's environment and Madeira's stand-in for the EA app's local
@@ -3694,7 +3967,9 @@ struct ContentView: View {
     static func reassertBCDSwitches(_ entry: LibraryEntry) {
         let path = entry.windowsPath
         var on: [String] = []
+        #if !MADEIRA_WEB_ENGINE
         if LibraryPrefs.avx(path) { setenv("MADEIRA_FEX_AVX", "1", 1); on.append("avx") }
+        #endif
         if LibraryPrefs.wineVCRT(path) { setenv("MADEIRA_WINE_VCRT", "1", 1); on.append("wine-vcrt") }
         let card = GPUCards.card(LibraryPrefs.gpuCard(path))
         if LibraryPrefs.nvidia(path), card == nil {
@@ -3736,6 +4011,7 @@ struct ContentView: View {
     /// to prepare code pages. Detach happens after Wine finishes + recovery.
     /// `profile` is a library entry whose launch profile applies to this run.
     private func runWineFullSequence(profile: LibraryEntry? = nil) {
+        #if !MADEIRA_WEB_ENGINE
         guard !ObeliskLinuxSession.shared.requiresRestart else {
             logStore.log("Restart Madeira before switching from the Linux test to Wine iOS.", level: .error)
             if profile != nil { LibraryModel.shared.launchFailed("Restart Madeira before switching back to Wine iOS.") }
@@ -3747,6 +4023,7 @@ struct ContentView: View {
             if profile != nil { LibraryModel.shared.launchFailed() }
             return
         }
+        #endif
         // Steam downloads wait for the session, and the app's own Steam connection closes
         // before Valve's client signs in with the same account (SteamOwnedLibrary).
         SteamOwnedLibrary.shared.sessionChanged(active: true)
@@ -3777,6 +4054,7 @@ struct ContentView: View {
         }
 
         logStore.log("Running full Wine sequence...")
+        #if !MADEIRA_WEB_ENGINE
         // Stop on the starting screen ends the library's session at once; this start must not go on to Wine then.
         let sessionID = LibraryModel.shared.current
         func stopped() -> Bool {
@@ -3785,7 +4063,9 @@ struct ContentView: View {
         }
         DeviceDiagnostics.logLaunch()
         MadeiraExtensionProbe.runIfRequested()   /* ml1310: env.MADEIRA_EXT_PROBE = 1 only */
+        #endif
 
+        #if !MADEIRA_WEB_ENGINE
         // Start a main thread heartbeat to diagnose hang
         var heartbeatCount = 0
         let heartbeat = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
@@ -3795,11 +4075,17 @@ struct ContentView: View {
 
         // Pause UI flushing — prevents ALL SwiftUI re-renders during Wine execution,
         // so zero main thread hang time accumulates while debugger is attached
+        #else
+        // The log's lines are shown again when the session is over: a session
+        // writes many, and each would redraw the interface.
+        #endif
         logStore.uiPaused = true
+        #if !MADEIRA_WEB_ENGINE
 
         // Suppress os_log from wineserver — hundreds of messages/sec cause os_log buffer
         // contention that blocks the main thread RunLoop, triggering iOS hang detection
         ws_log_quiet = 1
+        #endif
 
         DispatchQueue.global(qos: .userInitiated).async {
             // A library entry's launch profile (executable, arguments, x87
@@ -3827,6 +4113,7 @@ struct ContentView: View {
                 GameOnlyProbes.apply(nil)               // (game-only-probes) clears a library launch's probe switches
             }
 
+            #if !MADEIRA_WEB_ENGINE
             // [exe-window-auto] A library launch (not Dock) measures the game's own fixed-base
             // exe too, so the window is widened before the pool is placed. METAPHOR.exe (333 MB,
             // base 0x140000000) got "failed to create main module c0000018" without this.
@@ -4000,7 +4287,13 @@ struct ContentView: View {
                 setenv("MADEIRA_WX", v, 1)
                 logStore.log("W^X override: MADEIRA_WX=\(v) via madeira.cfg wx")
             }
+            #else
+            // In a Dock session Valve's client gives each game it starts its own Steam
+            // identity: the launch publishes none (engine/host/Launch.swift).
+            if MadeiraDock.takeLaunchRequest() { setenv("MADEIRA_DOCK_SESSION", "1", 1) } else { unsetenv("MADEIRA_DOCK_SESSION") }
+            #endif
 
+            #if !MADEIRA_WEB_ENGINE
             // ml727: wine-mono backpatcher bridge A/B. Documents/madeira-mono-bridge.txt
             // == "1" sets MADEIRA_WINEMONO_BRIDGE, which arms FEX's Mono code-patching
             // optimisation for wine-mono (recognised since ml712 but activation left
@@ -4033,6 +4326,9 @@ struct ContentView: View {
 
             // ml744: DXMT options passthrough. Documents/madeira-dxmt.txt is copied
             // verbatim into DXMT_CONFIG, which the renderer's config parser reads as
+            #else
+            // DXMT options: madeira.cfg's `dxmt` goes into DXMT_CONFIG, which the renderer's config parser reads as
+            #endif
             // inline "key=value" lines, so options can be tried without a rebuild.
             // d3d11.mipClampBC=N is the one that matters for memory: this GPU cannot
             // sample BC, so those textures are expanded to uncompressed and cost 2-8x
@@ -4102,6 +4398,7 @@ struct ContentView: View {
             }
             // Unset otherwise, so a previous session's options in this app process do not apply.
             if !dxmtOptions.isEmpty { setenv("DXMT_CONFIG", dxmtOptions.joined(separator: ";"), 1) } else { unsetenv("DXMT_CONFIG") }
+            #if !MADEIRA_WEB_ENGINE
             // ml1255: DXMT reads the variable into a MAX_PATH buffer (util_env.cpp
             // getEnvVar); from a longer value it gets nothing, and every option is lost.
             let dxmtLength = dxmtOptions.joined(separator: ";").utf16.count
@@ -4588,6 +4885,25 @@ struct ContentView: View {
                 heartbeat.invalidate()
                 if wine_process_is_running() == 0 { LibraryModel.shared.launchFailed() }
             }
+            #else
+
+            startWineserver()
+            // Ready within tens of milliseconds, or seconds for a prefix that's new.
+            let asked = CFAbsoluteTimeGetCurrent()
+            while wineserver_is_ready() == 0, wineserver_is_running() != 0, CFAbsoluteTimeGetCurrent() - asked < 60 {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            logStore.log(String(format: "[launch] ready after %.0f ms", (CFAbsoluteTimeGetCurrent() - asked) * 1000))
+            winios_phase("wine-start")
+            startWineProcess()
+            let started = CFAbsoluteTimeGetCurrent()
+            while wine_process_is_running() != 0 { Thread.sleep(forTimeInterval: 0.25) }
+            logStore.log(String(format: "The session ended after %.1f s", CFAbsoluteTimeGetCurrent() - started))
+            DispatchQueue.main.async {
+                logStore.uiPaused = false
+                LibraryModel.shared.launchFailed()   // (only one that never got under way)
+            }
+            #endif
         }
     }
 
@@ -4602,6 +4918,7 @@ struct ContentView: View {
     /// show in the library, and the session gets the full-screen game view.
     /// `profile` is a Steam game's library entry (its Game details page): the
     /// session then takes that entry's display, performance and on-screen settings.
+    #if !MADEIRA_WEB_ENGINE
     private func startDock(_ game: DockGame, compactPool: Bool, profile: LibraryEntry? = nil) {
         guard !ObeliskLinuxSession.shared.requiresRestart else {
             library.restartNotice = "Restart Madeira before switching from Linux to Wine iOS."
@@ -5009,7 +5326,194 @@ struct ContentView: View {
             runWineFullSequence(profile: profile)
         }
     }
+    #else
+    private func startDock(_ game: DockGame, profile: LibraryEntry? = nil) {
+        let inLibrary = library.enabled
+        guard cloudClear(game.id, name: game.name, retry: { startDock(game, profile: asStoredForDock(profile)) }) else { return }
+        // A second Start meanwhile would fail below and delete the first one's sign-in transfer.
+        guard !dockStarting else {
+            logStore.log("[madeira-dock] app \(game.id): a start is already getting ready; this one is ignored")
+            return
+        }
+        guard wine_process_is_running() == 0, wineserver_is_running() == 0, !inLibrary || library.current == nil else {
+            logStore.log("[madeira-dock] a session is already running", level: .error)
+            if inLibrary { library.error = "A session is already running." }
+            return
+        }
+        func fail(_ error: Error) {
+            MadeiraDock.cleanup()
+            SteamOwnedLibrary.shared.dockEnded()
+            MadeiraDockModel.shared.status = error.localizedDescription
+            logStore.log("[madeira-dock] not started: \(error.localizedDescription)", level: .error)
+            if inLibrary { library.error = error.localizedDescription }
+        }
+        do {
+            try MadeiraDock.validate(game, drive: MadeiraDock.drive)
+            try profile?.validate()
+            guard SteamSignIn.isSignedIn else { throw DockError.message("Sign in to Steam in Madeira before starting Dock.") }
+        } catch { fail(error); return }
+        // Only one sign-in of the account may be online: the app's own Steam connection
+        // (library, playtime, downloads) logs off and its socket closes before the sign-in
+        // is handed to Valve's client, and it stays off until the Dock session has ended
+        // (SteamOwnedLibrary.prepareDock / dockEnded, SteamConnectionGate).
+        dockStarting = true
+        Task { @MainActor in
+            defer { dockStarting = false }
+            // Resolve the original config.launch key before closing the native connection.
+            // A filtered launch array can start at 1 (or have gaps); its offset is not the key.
+            // Without a choice (no configuration to be had, or no entry whose .exe is on disk:
+            // a launcher started through a .bat, say) it is key 0, which every Dock start
+            // used before; Dock stops at once if Steam names that entry missing.
+            let options = await SteamOwnedLibrary.shared.launchOptions(appID: game.id)
+            let installFolder = MadeiraDock.drive.appendingPathComponent(game.library + "/common/" + game.installDir)
+            let branch = SteamInstallFiles.betaKey(appID: game.id, steamApps: MadeiraDock.drive.appendingPathComponent(game.library))
+            let steamEntry = options.flatMap { SteamDirectStart.choose($0, installFolder: installFolder, branch: branch) }
+            if let branch { LogStore.shared.log("[madeira-dock] branch \(branch) launch entry \(steamEntry?.launchIndex.map { String($0) } ?? "none")") }
+            var chosen = steamEntry?.launchIndex
+            // (dock-eac-entry-2) Halo MCC: ask Valve's client for the game's own no-EAC launch entry (DockStartProgram.eacOfflineEntry).
+            // Off: env.MADEIRA_DOCK_EAC_ENTRY = 0.
+            if let list = options, DockStartProgram.eacOfflineEntry[game.id] != nil {
+                // Only Windows entries outside beta branches may be picked (same filter as SteamDirectStart.choose).
+                let entries = list.filter { $0.betaKey.isEmpty && ($0.oslist.isEmpty || $0.oslist.lowercased().contains("windows")) }
+                    .map { (index: $0.index, executable: $0.executable) }
+                let described = list.map { "\($0.index.map { String($0) } ?? "-"):\($0.executable) args=\($0.arguments.isEmpty ? "-" : $0.arguments) type=\($0.type.isEmpty ? "-" : $0.type)" }
+                if let index = DockStartProgram.eacOfflineEntryIndex(game.id, entries: entries) {
+                    chosen = index
+                    LogStore.shared.log("[dock-eac-entry] app=\(game.id) launch option \(index) (the game without Easy Anti-Cheat, offline only); entries: \(described.joined(separator: " | ")) (env.MADEIRA_DOCK_EAC_ENTRY = 0 turns it off)")
+                } else {
+                    LogStore.shared.log("[dock-eac-entry] app=\(game.id) no entry used (switch off or no entry names the game exe); entries: \(described.joined(separator: " | "))")
+                }
+            }
+            // (dock-launch-entry-fallback) With no entry that is an .exe on disk (tModLoader: its only
+            // non-beta Windows entry is start-tModLoader.bat), the default was entry 0, which can be a
+            // beta-branch entry whose program is not installed (Steam: "missing executable ...
+            // tModLoader.exe", launch-client-error=28). Take the best Windows entry outside beta
+            // branches instead. Off: env.MADEIRA_DOCK_LAUNCH_FALLBACK = 0.
+            if chosen == nil, MadeiraConfig.flag("MADEIRA_DOCK_LAUNCH_FALLBACK"),
+               let list = options, let alternative = SteamDirectStart.dockFallbackIndex(list) {
+                chosen = alternative
+                LogStore.shared.log("[dock-launch-fallback] app=\(game.id) no entry was an .exe on disk: launch option \(alternative) (Windows, not a beta branch)")
+            }
+            let launchOption = chosen ?? 0
+            LogStore.shared.log("[madeira-dock] launch option \(launchOption)\(chosen == nil ? " (none chosen: the default)" : "")")
+            await SteamOwnedLibrary.shared.prepareDock()
+            do {
+                // The launch state may have changed while the connection closed.
+                guard wine_process_is_running() == 0, wineserver_is_running() == 0,
+                      !inLibrary || library.current == nil else {
+                    throw DockError.message("The launch state changed. Try again.")
+                }
+                guard let signIn = SteamSignIn.credentialsForDock() else {
+                    throw DockError.message("Sign in to Steam in Madeira before starting Dock.")
+                }
+                try MadeiraDock.writeHandoff(account: signIn.accountName, token: signIn.refreshToken, appID: game.id)
+            } catch { fail(error); return }
+            // unity-dock-allocator: -systemallocator for a Unity game that needs it (env.MADEIRA_UNITY_SYSTEM_ALLOCATOR).
+            let unityArguments = LibraryEntry.dockArguments(LaunchArgumentText.plain(profile?.arguments ?? ""), folder: installFolder,
+                                                            program: DockStartProgram.chosen(game.id) ?? steamEntry?.program,
+                                                            own: profile?.ownLine(LibraryEntry.unityAllocatorKey))
+            if let note = unityArguments.note {
+                LogStore.shared.log("[unity-system-allocator] \(note) (off: env.MADEIRA_UNITY_SYSTEM_ALLOCATOR = 0)")
+            }
+            MadeiraDock.configure(game, launchOption: launchOption, arguments: unityArguments.text)
+            // "Steam starts" (DockStartProgram): the chosen program takes the place of the
+            // one Steam's launch entry names, or the kept launcher goes back. No session runs.
+            let picked = DockStartProgram.chosen(game.id)
+            let program = DockStartProgram.usable(picked, launcher: steamEntry?.program ?? "",
+                                                  keepLauncher: MadeiraConfig.flag("MADEIRA_DOCK_KEEP_LAUNCHER"))
+            if let picked, program == nil {
+                logStore.log("[dock-start-program] app=\(game.id) program=\(picked) not used: the game needs its own launcher "
+                             + "(off: env.MADEIRA_DOCK_KEEP_LAUNCHER = 0)")
+            }
+            if let launcher = steamEntry?.program {
+                let outcome = DockStartProgram.apply(launcher: launcher, program: program, folder: installFolder,
+                                                   dllLinks: MadeiraConfig.flag("MADEIRA_DOCK_START_DLL_LINKS"),
+                                                   unityData: MadeiraConfig.flag("MADEIRA_DOCK_START_UNITY_DATA"))
+                if case .failed(let why) = outcome {
+                    logStore.log("[dock-start-program] app=\(game.id) launcher=\(launcher) program=\(program ?? "steam") failed: \(why)", level: .error)
+                } else if outcome != .unchanged || program != nil {
+                    logStore.log("[dock-start-program] app=\(game.id) launcher=\(launcher) program=\(program ?? "steam") \(outcome)")
+                }
+            } else if program != nil {
+                logStore.log("[dock-start-program] app=\(game.id) program=\(program ?? "") not used: Steam's launch entry is not known", level: .error)
+            }
+            // The game's one-time installs (its Steam install script) run first, in the same
+            // session. No session runs yet, so the registry files can be read and written.
+            // madeira-bcd: they run in a session of their own (DockInstallers.installsOnly), and
+            // a Reset takes out what they installed; the other games share those installs.
+            DockInstallers.prepare(game, drive: MadeiraDock.drive, prefix: MadeiraDock.prefix,
+                                   others: MadeiraDock.games(drive: MadeiraDock.drive))
+            if DockInstallers.installsOnly {
+                // No host runs in this session: nothing will take the sign-in transfer.
+                MadeiraDock.cleanup()
+                logStore.log("[madeira-dock] app \(game.id): this session runs only the one-time installs; the next start runs the host")
+                // The launch leaves out the game's address-space holds (DockInstallers.applyInstallSessionConfig).
+                setenv("MADEIRA_DOCK_INSTALLS_SESSION", "1", 1)
+            } else {
+                unsetenv("MADEIRA_DOCK_INSTALLS_SESSION")
+            }
+            // ml2020: a launcher's own automatic-start service needs a service manager in the
+            // game session, which the host starts when asked (DockGameSession: the game's
+            // MADEIRA_DOCK_GAME_SCM, else the prefix's system.reg decides). Decided here, before
+            // the session, because such a session must also leave madsync (below).
+            let scm = DockGameSession.decide(prefix: MadeiraDock.prefix,
+                                             gameConfig: profile.map { GameProfile(windowsPath: $0.windowsPath).text },
+                                             thirdPartyInstalls: DockInstallers.thirdPartyInstalls)
+            setenv("MADEIRA_DOCK_GAME_SCM", scm.exported, 1)
+            logStore.log(scm.logLine)
+            // What this game's own lines have written before it starts, with no session running yet.
+            UnrealIniSeed.write(prefix: MadeiraDock.prefix, gameConfig: profile.map { GameProfile(windowsPath: $0.windowsPath).text } ?? "",
+                                label: "app=\(game.id)", game: "steam:\(game.id)")
+            // The game's own registry seeds (env.MADEIRA_REG_SEED), still with no session running.
+            let seedEntry: String = profile?.gameConfigText ?? ""
+            let seedFile: String = profile.map { GameProfile(windowsPath: $0.windowsPath).text } ?? ""
+            RegistrySeed.apply(configText: seedEntry + "\n" + seedFile, prefix: MadeiraDock.prefix, app: game.id)
+            // (dx-natives-from-game) Microsoft's d3dx DLLs out of the game's own DirectX folder; nothing unless its config names one.
+            DXNativesFromGame.prepare(game: MadeiraDock.drive.appendingPathComponent(game.library + "/common/" + game.installDir, isDirectory: true),
+                                      gameConfig: seedFile, label: "app=\(game.id)")
+            // madeira-game-cfg-seed: values in the game's own .cfg file; nothing unless the game's config sets env.MADEIRA_GAME_CFG_SEED.
+            GameCfgSeed.write(folder: MadeiraDock.drive.appendingPathComponent(game.library + "/common/" + game.installDir, isDirectory: true),
+                              user: SteamCloudPaths.userFolder(drive: MadeiraDock.prefix.appendingPathComponent("drive_c", isDirectory: true))?.url,
+                              gameConfig: seedFile, label: "app=\(game.id)")
 
+            // ml1185: without desktop-size or a game's Resolution, this screen's shape
+            // (ml1172's default: 1408x648 on a 19.5:9 iPhone, 1152x800 on an 11-inch
+            // iPad), as every library entry defaults to; a fixed 1280x720 left bars
+            // above and below on an iPad.
+            var (width, height) = ResolutionChoices.defaultSize()
+            if let txt = MadeiraConfig.get("desktop-size") {
+                let p = txt.lowercased().split(separator: "x").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+                if p.count == 2, p[0] >= 640, p[1] >= 360, p[0] <= 3840, p[1] <= 2160 { width = p[0]; height = p[1] }
+            }
+            // A Steam game's own Resolution (validated above) sizes its Dock desktop.
+            if let size = profile?.resolution.split(separator: "x").compactMap({ Int($0) }), size.count == 2 {
+                width = size[0]; height = size[1]
+            }
+            setenv("MADEIRA_EXE", "explorer.exe", 1)
+            setenv("MADEIRA_ARGS", MadeiraDock.launchArguments(width: width, height: height, installers: DockInstallers.script,
+                                                               host: !DockInstallers.installsOnly), 1)
+            setenv("MADEIRA_DESKTOP", "1", 1)
+            setenv("MADEIRA_SCREEN_W", String(width), 1)
+            setenv("MADEIRA_SCREEN_H", String(height), 1)
+            // The compositor and touch mapping read the published size
+            // (winios_screen_size), which a program's display-mode change moves;
+            // start this session from its own desktop size, not a previous one.
+            winios_display_mode_changed(Int32(width), Int32(height))
+            MadeiraDock.requestLaunch()
+            if !DockInstallers.installsOnly {
+                logStore.log("[madeira-dock] starting the host for app \(game.id); Valve's client authenticates and authorizes the launch")
+            }
+            MadeiraDockModel.shared.watchReport()
+            if inLibrary {
+                if let profile { library.begin(profile, dock: game) }
+                else { library.begin(.dockSession(title: game.name, width: width, height: height), remember: false, dock: game) }
+            }
+            runWineFullSequence(profile: profile)
+        }
+    }
+    #endif
+
+    #if !MADEIRA_WEB_ENGINE
     /// (linux-steam-start) A Steam game under Wine Linux, only for ObeliskLinuxSteam.games. The program is Steam's own
     /// default launch entry (the one that starts Easy Anti-Cheat), as on Wine iOS. As for Madeira Dock, the app's own
     /// Steam connection closes first and the player's sign-in goes to Valve's client for this start only.
@@ -5053,6 +5557,7 @@ struct ContentView: View {
             }
         }
     }
+    #endif
 
     /// ml589: locate an installed Steam inside the prefix and (re)generate
     /// C:\steam-launch.bat to match. Returns false, having logged the reason,
@@ -5084,10 +5589,12 @@ struct ContentView: View {
         }) else {
             logStore.log("Steam is not installed in this prefix.", level: .error)
             logStore.log("  Searched: Program Files (x86)\\Steam and Program Files\\Steam", level: .info)
+            #if !MADEIRA_WEB_ENGINE
             logStore.log("  Valve's SteamSetup.exe cannot be used to install it here: the", level: .info)
             logStore.log("  installer AND the Steam.exe it lays down are 32-bit x86, and this", level: .info)
             logStore.log("  build runs x86-64 only (ARM64EC + FEX, no 32-bit emulator).", level: .info)
             logStore.log("  Copy an existing 64-bit Steam folder into the prefix instead.", level: .info)
+            #endif
             return false
         }
 
@@ -5105,7 +5612,9 @@ struct ContentView: View {
         let bat = """
         @echo off\r
         rem Generated by Madeira (ml589) — do not hand-edit; rewritten every launch.\r
+        #if !MADEIRA_WEB_ENGINE
         start "" "C:\\windows\\system32\\services.exe"\r
+        #endif
         cd /d "\(winDir)"\r
         "\(winDir)\\steam.exe" -no-cef-sandbox -cef-disable-gpu -console -nocrashmonitor\(pinFlags) -cef-disable-features=SegmentationPlatform,OptimizationTargetPrediction,OptimizationHints\r
         """
@@ -5221,6 +5730,7 @@ struct ContentView: View {
         }
     }
 
+    #if !MADEIRA_WEB_ENGINE
     private func testDualMapping() {
         logStore.log("Testing dual-mapped memory properties...")
 
@@ -5266,7 +5776,9 @@ struct ContentView: View {
         jit_region_destroy(region)
         logStore.log("Region destroyed. Dual mapping test complete.")
     }
+    #endif
 }
+#if !MADEIRA_WEB_ENGINE
 
 struct SetupGuideView: View {
     @Environment(\.dismiss) private var dismiss
@@ -5343,6 +5855,7 @@ struct SetupGuideView: View {
         .padding(.vertical, 2)
     }
 }
+#endif
 
 // ============================================================================
 // ml643 — LANDSCAPE TOUCH CONTROLS (pass 1: overlay, editor, persistence)

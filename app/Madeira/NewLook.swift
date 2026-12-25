@@ -1435,6 +1435,7 @@ struct NewLookStatusPill: View {
     @ObservedObject private var starter = NewLookJITStart.shared
     @State private var memory: Bool?
     var body: some View {
+        #if !MADEIRA_WEB_ENGINE
         let on = jit.enabled
         let starting = starter.starting && !on
         HStack(spacing: 8) {
@@ -1459,6 +1460,9 @@ struct NewLookStatusPill: View {
             }
         }
         .task { memory = EntitlementStatus.check().increasedMemory }
+        #else
+        EmptyView()   // (nothing to turn on)
+        #endif
     }
 
     /// On and off differ by the symbol's shape as well as its color (Apple rulebook 4.2: never by color alone).
@@ -2289,6 +2293,7 @@ struct NewLookSettingsList: View {
     var body: some View {
         NewLookListPage(top: top, topID: jit.enabled ? "set-status" : "status") {
             Section {
+                #if !MADEIRA_WEB_ENGINE
                 // JIT off: the row is the button that starts it (status sits next to what it
                 // describes: Apple rulebook 11.27).
                 if jit.enabled {
@@ -2305,6 +2310,7 @@ struct NewLookSettingsList: View {
                     .disabled(starter.starting)
                     .padItem("status", cornerRadius: 12, inset: -6) { starter.start(enableJIT) }
                 }
+                #endif
                 if let memory { LabeledContent(L("Memory+"), value: memory ? L("On") : L("Off")) }
                 // (signing-expiry-warning) Only for a copy whose signing runs out weekly.
                 if SigningRefresh.warningEnabled, SigningRefresh.shared.weekly {
@@ -2316,9 +2322,13 @@ struct NewLookSettingsList: View {
                 // (stock-apple-stage3) The Library's bolt button has the same two: Enable JIT and Memory+.
                 if StockApple.jitBolt { Text(L("Performance")) }
             } footer: {
+                #if !MADEIRA_WEB_ENGINE
                 // Each technical word is said in plain ones (Apple rulebook 16.5).
                 Text(L("JIT lets games run fast. Madeira needs it to play.") + " "
                      + L("Memory+ lets games use more of this device's memory. It depends on how this copy of Madeira was signed."))
+                #else
+                Text(L("Memory+ lets games use more of this device's memory. It depends on how this copy of Madeira was signed."))
+                #endif
             }
             ForEach(Array((listsPages ? SettingsPages.groups : []).enumerated()), id: \.offset) { _, group in
                 let pages = group.1.filter(\.shown)

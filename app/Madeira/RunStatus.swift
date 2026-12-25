@@ -534,6 +534,9 @@ struct FluxGridPage: View {
 
     enum StoreFilter: String, CaseIterable {
         case all, steam, epic, gog, xbox, other
+        #if MADEIRA_WEB_ENGINE
+        static let allCases: [StoreFilter] = [.all, .steam, .epic, .gog, .other]   // (no Xbox library here)
+        #endif
         var name: String {
             switch self {
             case .all: return L("All")

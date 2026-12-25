@@ -38,6 +38,7 @@
 /* The window census struct is shared with Swift through this header;
  * including it here keeps both sides' definitions the same. */
 #include "Winios.h"
+#if !MADEIRA_WEB_ENGINE
 #include "VulkanLayerGeometry.h"
 
 /* csops syscall — CS_DEBUGGED is the flag StikDebug JIT rides on. Declared by
@@ -50,6 +51,7 @@
 #define CS_OPS_STATUS 0
 #endif
 extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+#endif
 
 /* Wine-side typedefs we need without pulling in the whole win32u
  * headers (which collide with Apple framework types in Obj-C).
@@ -111,6 +113,7 @@ static double winios_now_mono(void) {
     return (double)mach_absolute_time() * tb.numer / tb.denom / 1e9;
 }
 
+#if !MADEIRA_WEB_ENGINE
 static unsigned winios_thread_count(void) {
     thread_act_array_t list; mach_msg_type_number_t n = 0;
     if (task_threads(mach_task_self(), &list, &n) != KERN_SUCCESS) return 0;
@@ -128,6 +131,7 @@ static unsigned winios_resident_mb(void) {
 }
 
 
+#endif
 /* ml526: startup phase timeline.
  *
  * Steam takes ~33s from the desktop's first present to the login window, and we
@@ -152,6 +156,7 @@ void winios_phase(const char *name)
     first = wph_t0;
     pthread_mutex_unlock( &wph_lock );
     dprintf(STDERR_FILENO, "[phase] %-22s t+%7.3fs rev=ml526\n", name ? name : "(null)", now - first);
+#if !MADEIRA_WEB_ENGINE
 }
 
 /* ml522: is the debugger relationship still alive?
@@ -409,6 +414,7 @@ void winios_freeze_watch_start(void) {
         pthread_detach(sup);
     else
         dprintf(STDERR_FILENO, "[freeze] supervisor FAILED to start rev=ml525\n");
+#endif
 }
 
 static os_log_t winios_log(void) {
@@ -894,8 +900,10 @@ void winios_pWindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
 extern void winios_drv_post_mouse(int x, int y, unsigned int flags, unsigned int mouse_data, void *hwnd);
 extern void winios_drv_post_key(unsigned short vk, unsigned int flags);
 extern void winios_drv_post_text(unsigned int scalar, unsigned short vk, int shift);
+#if !MADEIRA_WEB_ENGINE
 extern void winios_dump_window_tree(void);
 extern void ios_dump_all_thread_stacks(void);
+#endif
 extern int winios_drv_size_game_window(void *hwnd, int width, int height);
 extern void winios_screen_size(int *w, int *h);
 
@@ -1145,6 +1153,7 @@ BOOL winios_pProcessEvents(DWORD mask) {
     if ((cnt++ % 240) == 0 && !quiet) {
         fprintf(stderr, "[winios] pProcessEvents called n=%u\n", cnt); fflush(stderr);
     }
+#if !MADEIRA_WEB_ENGINE
     /* Desktop debugging: dump the full window tree every ~5s. Runs on
      * this wine thread (valid TEB — the dump walks win32u internals).
      * Off unless MADEIRA_DESKTOP_TREE_DUMP=1: it walked every window of every desktop session
@@ -1160,6 +1169,7 @@ BOOL winios_pProcessEvents(DWORD mask) {
             winios_dump_window_tree();
         }
     }
+#endif
     return winios_drain_input();
 }
 
@@ -1181,7 +1191,9 @@ static NSMutableDictionary<NSNumber *, CALayer *> *g_layers;
 static NSMutableDictionary<NSNumber *, NSValue *> *g_px_rects;  /* hwnd → last px rect */
 static NSMutableDictionary<NSNumber *, NSValue *> *g_surf_sizes; /* hwnd → surface px size */
 static NSMutableDictionary<NSNumber *, CAMetalLayer *> *g_metal_layers; /* hwnd → Metal layer */
+#if !MADEIRA_WEB_ENGINE
 static NSHashTable<CAMetalLayer *> *g_vulkan_layers; /* weak identities; main thread only */
+#endif
 static NSMutableDictionary<NSNumber *, NSValue *> *g_client_rects;      /* hwnd → client px rect */
 static NSNumber *g_game_input_key;       /* HWND using the fullscreen game layer */
 static BOOL g_game_input_hidden;
@@ -1750,6 +1762,7 @@ static void winios_ensure_compositor(void) {
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(NSNotification *note) { winios_layout_compositor(); }];
     }
+#if !MADEIRA_WEB_ENGINE
     /* Wedged-thread triage: sample every thread's stack every 20s from
      * an app-side timer — keeps firing even when all wine threads are
      * stuck (unlike the tree dump, which rides wine's event drain). */
@@ -1762,6 +1775,7 @@ static void winios_ensure_compositor(void) {
         dispatch_source_set_event_handler(stack_timer, ^{ ios_dump_all_thread_stacks(); });
         dispatch_resume(stack_timer);
     }
+#endif
 }
 
 /* desktop-zorder: Wine's window order (driver_ios.c winios_drv_note_order; the
@@ -1934,13 +1948,17 @@ static void winios_place_metal_layer(NSNumber *key) {
     if (!wv || !cv) return;
     CGRect w = wv.CGRectValue, c = cv.CGRectValue;
     CGFloat s = g_px_to_pt;
+#if !MADEIRA_WEB_ENGINE
     BOOL vulkan = [g_vulkan_layers containsObject:ml];
     if (vulkan) ml.affineTransform = CGAffineTransformIdentity;
+#endif
     ml.frame = CGRectMake((c.origin.x - w.origin.x) * s,
                           (c.origin.y - w.origin.y) * WINIOS_PX_TO_PT_Y,
                           c.size.width * s, c.size.height * WINIOS_PX_TO_PT_Y);
     winios_desktop_fit(key, ml, c);
+#if !MADEIRA_WEB_ENGINE
     if (vulkan) madeira_vulkan_layer_geometry(ml, ml.frame, c.size);
+#endif
 }
 
 /* madeira-bcd: A HIDDEN WINDOW PRESENTS SLOWLY. A desktop window's swapchain
@@ -1973,7 +1991,13 @@ static unsigned long long winios_hidden_present_interval_ns(void) {
  * MADEIRA_FPS_COUNT_HIDDEN=1 counts them again. The launch checks keep
  * madeira_frame_count (any window's first frame). */
 static _Atomic unsigned long long g_hidden_layer_frames;
+#if !MADEIRA_WEB_ENGINE
 extern uint64_t madeira_frame_count(void);
+#else
+/* Frames presented, any window's (DXMT's count). */
+extern uint64_t madeira_get_present_count(void);
+uint64_t madeira_frame_count(void) { return madeira_get_present_count(); }
+#endif
 uint64_t madeira_shown_frame_count(void) {
     static _Atomic unsigned long long last;   /* never goes back: a hidden drawable is counted before its present */
     const char *e = getenv("MADEIRA_FPS_COUNT_HIDDEN");   /* 1: the FPS readouts count hidden windows' presents too (as before 2026-10-26) */
@@ -2238,6 +2262,7 @@ CAMetalLayer *winios_metal_layer_for_hwnd(void *hwnd) {
             winios_metal_hud_pick();
             winios_swap_layer_note(key, "metal layer created");
         }
+#if !MADEIRA_WEB_ENGINE
         result = ml;
     };
     if ([NSThread isMainThread]) make();
@@ -2262,6 +2287,7 @@ CAMetalLayer *winios_vulkan_layer_for_hwnd(void *hwnd) {
         fprintf(stderr, "[vk-layer] hwnd=%p client=%.0fx%.0f point-frame=%.1fx%.1f scale=%.1f\n",
                 hwnd, ml.bounds.size.width, ml.bounds.size.height,
                 ml.frame.size.width, ml.frame.size.height, (double)ml.contentsScale);
+#endif
         result = ml;
     };
     if ([NSThread isMainThread]) make();
@@ -3155,6 +3181,7 @@ void winios_pDestroyCursorIcon(HCURSOR cursor) {
     /* nothing to release; we never allocated anything for the cursor */
 }
 
+#if !MADEIRA_WEB_ENGINE
 /* Hooks the engine's win32u / wineserver look up as weak symbols for features
  * this app does not implement: a direct-cursor clip rectangle and warp report
  * and the desktop compositor's window lineage (the tiny-swapchain-window table
@@ -3197,3 +3224,5 @@ unsigned winios_swapchain_slot_generation(int index) {
 void winios_window_lineage(HWND hwnd, HWND root, int depth) {
     (void)hwnd; (void)root; (void)depth;
 }
+
+#endif

@@ -131,18 +131,38 @@ struct GameRecommendation: Equatable {
         if let extra = phoneLinesHere {
             text += extra.hasSuffix("\n") ? extra : extra + "\n"
         }
+        #if MADEIRA_WEB_ENGINE
+        return Self.withoutNativeOptions(text)
+        #else
         return text
+        #endif
     }
+    #if MADEIRA_WEB_ENGINE
+
+    /// The lists are for the native engine; its options that this one doesn't have stay out of a game's file.
+    private static func withoutNativeOptions(_ text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false).filter { line in
+            guard !line.trimmingCharacters(in: .whitespaces).hasPrefix("#"), let equals = line.firstIndex(of: "=") else { return true }
+            let key = line[..<equals].trimmingCharacters(in: .whitespaces)
+            let ours = !key.hasPrefix("env.") || ["env.MADEIRA_", "env.DXMT_", "env.FEX_"].contains { key.hasPrefix($0) }
+            return !ours || ConfigCatalog.keys.contains(key)
+        }.joined(separator: "\n")
+    }
+    #endif
 
     /// A short list of the switches it sets, for Game details.
     var switchSummary: String {
         var parts: [String] = []
+        #if !MADEIRA_WEB_ENGINE
         if let avx { parts.append("AVX \(avx ? "on" : "off")") }
+        #endif
         if let nvidia { parts.append("NVIDIA \(nvidia ? "on" : "off")") }
         if let olderNvidia { parts.append("older NVIDIA card \(olderNvidia ? "on" : "off")") }
         if let wineVCRT { parts.append("Wine's C++ runtime \(wineVCRT ? "on" : "off")") }
+        #if !MADEIRA_WEB_ENGINE
         if fastSync == false { parts.append("fast synchronization off") }
         if let semaphoreFastPath { parts.append("fast semaphore waits \(semaphoreFastPath ? "on" : "off")") }
+        #endif
         if let fpsMode {
             let label = [1: "60", 3: "30", 4: "40", 0: "display maximum", 2: "uncapped"][fpsMode] ?? "\(fpsMode)"
             parts.append("FPS limit \(label)")

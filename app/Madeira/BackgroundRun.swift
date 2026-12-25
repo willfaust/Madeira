@@ -4,7 +4,9 @@
 
 import AVFoundation
 import UIKit
+#if !MADEIRA_WEB_ENGINE
 import UserNotifications
+#endif
 
 // Madeira keeps running when you switch apps or lock the screen.
 //
@@ -50,6 +52,7 @@ import UserNotifications
 @MainActor final class BackgroundRun {
     static let shared = BackgroundRun()
 
+    #if !MADEIRA_WEB_ENGINE
     /// Minutes a running game keeps going after Madeira leaves the screen. 0: iOS pauses it within seconds, as before.
     static var gameMinutes: Double { minutes(MadeiraConfig.gameValue("background-run") ?? MadeiraConfig.get("background-run"), default: 10) }
     /// Minutes a download keeps going after Madeira leaves the screen. 0: iOS's short grace period, then the download pauses.
@@ -67,19 +70,29 @@ import UserNotifications
         return min(max(0, v), 525_600)   // (hunt-launch-end) "inf" is a number to Double: at most a year, so Int() holds it
     }
 
+    #endif
     /// A download (or other work) that wants to keep going in the background.
     struct Token: Hashable { fileprivate let id: Int }
 
+    #if !MADEIRA_WEB_ENGINE
     private struct Hold {
         let name: String
         let expiration: () -> Void
         var system: UIBackgroundTaskIdentifier
         var since: Date?            // when it began counting in the background
     }
+    #else
+    private struct Hold {
+        let name: String
+        let expiration: () -> Void
+        var system: UIBackgroundTaskIdentifier
+    }
+    #endif
 
     private var holds: [Int: Hold] = [:]
     private var nextID = 1
     private var started = false
+    #if !MADEIRA_WEB_ENGINE
     private var inBackground = false
     private var keeping = false          // our endpoint runs to keep Madeira going
     private var gameSince: Date?         // a game was running when Madeira left the screen
@@ -88,8 +101,10 @@ import UserNotifications
     private var activatedSession = false // we made the audio session active (no game session)
     private var changedCategory = false  // we made it mix with other apps' audio
     private var ticks = 0
+    #endif
 
     private func log(_ line: String) { LogStore.shared.log("[bg-run] " + line) }
+    #if !MADEIRA_WEB_ENGINE
 
     private var gameRunning: Bool { wine_process_is_running() != 0 }
     // WSD owns Linux audio; do not deactivate its shared AVAudioSession when
@@ -97,6 +112,7 @@ import UserNotifications
     private var linuxGameRunning: Bool {
         ObeliskLinuxSession.shared.isGameSession && ObeliskLinuxSession.shared.running
     }
+    #endif
 
     /// Called once at app start.
     func start() {
@@ -109,14 +125,31 @@ import UserNotifications
             log("Metal background gate: \(madeira_metal_gate_install()) command buffer class(es)")
         }
         let nc = NotificationCenter.default
+        #if !MADEIRA_WEB_ENGINE
         nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.leaving() }
         }
         nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.enteredBackground() }
         }
+        #else
+        nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            _ = madeira_audio_background(0, 1, 1)
+        }
+        #endif
         nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            #if !MADEIRA_WEB_ENGINE
             MainActor.assumeIsolated { self?.becameActive() }
+            #else
+            _ = madeira_audio_background(0, 0, 0)
+            // (the output can have stopped without a word: check that it renders)
+            _ = madeira_audio_check()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                MainActor.assumeIsolated {
+                    if UIApplication.shared.applicationState == .active, madeira_audio_check() != 0 { self?.log("game audio had stopped; restarted") }
+                }
+            }
+            #endif
         }
         nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
             let ended = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
@@ -131,15 +164,22 @@ import UserNotifications
     func beginTask(_ name: String, expiration: @escaping () -> Void) -> Token {
         let id = nextID
         nextID += 1
+        #if !MADEIRA_WEB_ENGINE
         var hold = Hold(name: name, expiration: expiration, system: .invalid, since: inBackground ? Date() : nil)
         hold.system = UIApplication.shared.beginBackgroundTask(withName: "Madeira " + name) { [weak self] in
             MainActor.assumeIsolated { self?.systemExpired(id) }
         }
         holds[id] = hold
         if inBackground { keepGoing() }
+        #else
+        holds[id] = Hold(name: name, expiration: expiration, system: UIApplication.shared.beginBackgroundTask(withName: "Madeira " + name) { [weak self] in
+            MainActor.assumeIsolated { self?.expired(id) }
+        })
+        #endif
         return Token(id: id)
     }
 
+    #if !MADEIRA_WEB_ENGINE
     func endTask(_ token: Token) {
         guard let hold = holds.removeValue(forKey: token.id) else { return }
         if hold.system != .invalid { UIApplication.shared.endBackgroundTask(hold.system) }
@@ -201,6 +241,18 @@ import UserNotifications
             }
         }
     }
+    #else
+    func endTask(_ token: Token) {
+        guard let hold = holds.removeValue(forKey: token.id), hold.system != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(hold.system)
+    }
+    private func expired(_ id: Int) {
+        guard let hold = holds.removeValue(forKey: id) else { return }
+        log("\(hold.name): iOS's time in the background is over; pausing it")
+        hold.expiration()
+        if hold.system != .invalid { UIApplication.shared.endBackgroundTask(hold.system) }
+    }
+    #endif
 
     private func interruption(ended: Bool) {
         guard ended else { log("audio interrupted (a call, Siri or another app's audio)"); return }
@@ -209,8 +261,11 @@ import UserNotifications
             return
         }
         madeira_audio_resume_after_interruption()
+        #if !MADEIRA_WEB_ENGINE
         if inBackground, keeping { log("audio interruption ended; still running in the background") }
+        #endif
     }
+    #if !MADEIRA_WEB_ENGINE
 
     // MARK: Keeping Madeira running
 
@@ -363,4 +418,5 @@ import UserNotifications
                                                                          content: content, trigger: nil))
         }
     }
+    #endif
 }
