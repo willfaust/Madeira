@@ -7,7 +7,7 @@
 The real functions are cut out of the sources and run with small stand-ins; the bridge's block is compiled as C.
 
 A6  the 45 second limit of a start that ended took away the starting screen of a later start of the same game.
-A7  the Desktop's Japanese locale, Older NVIDIA card and Pause threads fully switches did nothing.
+A7  the Desktop's Windows language, Older NVIDIA card and Pause threads fully switches did nothing.
 A8  a game directly on C:\\ (or with C:\\ as its working folder) did not start in C:\\.
 off env.MADEIRA_HUNT_GAME_START = 0 behaves as before.
 """
@@ -70,7 +70,7 @@ final class LibraryModel: @unchecked Sendable {
 ''' \
     + block(prefs, 'enum LibraryPrefs {').replace('UserDefaults.standard', 'defaults') \
     + block(bcd, 'enum D3D9Identity {') + 'enum BCDLaunch {\n' \
-    + ''.join(block(bcd, h) for h in ['    static func applyExtras(', '    static func applyJapanese(', '    static func applyLibrary(', '    static func realSuspend(']) + '''
+    + ''.join(block(bcd, h) for h in ['    static func applyExtras(', '    static func applyGameLocale(', '    static func applyLibrary(', '    static func realSuspend(']) + '''
     static func applyVCRTArm64(_ entry: LibraryEntry?) {}
     static func isUnityIL2CPP(_ entry: LibraryEntry) -> Bool { false }
 }
@@ -91,12 +91,12 @@ say("   a start that leads nowhere still lets the screen go", model.preparing ==
 let desktop = LibraryEntry(windowsPath: "C:\\windows\\explorer.exe", desktop: true)
 func start(_ entry: LibraryEntry) { BCDLaunch.applyLibrary(entry); ContentView.reassertBCDSwitches(entry) }
 start(desktop)
-say("   the Desktop without switches gets none", env("MADEIRA_JAPANESE").isEmpty && env("MADEIRA_DXMT_EXTRA").isEmpty && BCDLaunch.realSuspend(desktop) == nil)
-LibraryPrefs.setJapanese(true, for: desktop.windowsPath)
+say("   the Desktop without switches gets none", env("MADEIRA_GAME_LOCALE").isEmpty && env("MADEIRA_DXMT_EXTRA").isEmpty && BCDLaunch.realSuspend(desktop) == nil)
+LibraryPrefs.setGameLocale(.japanese, for: desktop.windowsPath)
 LibraryPrefs.setOlderNvidia(true, for: desktop.windowsPath)
 LibraryPrefs.setRealSuspend(true, for: desktop.windowsPath)
 start(desktop)
-say("A7 the Desktop's Japanese locale is on", env("MADEIRA_JAPANESE") == "1")
+say("A7 the Desktop's Windows language is set", env("MADEIRA_GAME_LOCALE") == "ja")
 say("A7 the Desktop's older NVIDIA card is there", env("MADEIRA_DXMT_EXTRA") == D3D9Identity.olderNvidia.options.joined(separator: ";"))
 say("A7 the Desktop's Pause threads fully is on", BCDLaunch.realSuspend(desktop)?.value == "1")
 LibraryPrefs.setNvidia(true, for: desktop.windowsPath)
@@ -107,7 +107,7 @@ LibraryPrefs.setGPUCard(card.id, for: desktop.windowsPath)
 start(desktop)
 say("   a chosen card replaces them", env("MADEIRA_DXMT_EXTRA") == GPUCards.dxmtOptions(card, metalName: "Apple").joined(separator: ";"))
 start(game)
-say("   the next game starts without them", env("MADEIRA_JAPANESE").isEmpty && env("MADEIRA_DXMT_EXTRA").isEmpty && BCDLaunch.realSuspend(game) == nil)
+say("   the next game starts without them", env("MADEIRA_GAME_LOCALE").isEmpty && env("MADEIRA_DXMT_EXTRA").isEmpty && BCDLaunch.realSuspend(game) == nil)
 
 var top = LibraryEntry(windowsPath: "C:\\g.exe"); top.launchDirectory = "C:\\"
 top.exportFolder(starts: "explorer.exe")
