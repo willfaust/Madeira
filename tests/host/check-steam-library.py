@@ -411,6 +411,7 @@ class State:
         self.refuse_manifests = False       # every manifest request answers 401
         self.refuse_first_manifest = False  # the first manifest request of each depot answers 401
         self.refused_once = set()
+        self.refuse_without_code = False   # a manifest request without a request code answers 401
 
     def reset_counters(self):
         with self.lock:
@@ -440,6 +441,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 with state.lock:
                     state.manifest_requests.append((depot, gid))
                     if state.refuse_manifests:
+                        return self.reply(401)
+                    if state.refuse_without_code and not code:
                         return self.reply(401)
                     if state.refuse_first_manifest and depot not in state.refused_once:
                         state.refused_once.add(depot)
@@ -556,13 +559,21 @@ enum SteamSignIn {
 nonisolated(unsafe) var configValues: [String: String] = ["env.MADEIRA_STEAM_LANGUAGE": "english"]
 enum MadeiraConfig {
     static func get(_ key: String) -> String? { configValues[key] }
+    static func gameValue(_ key: String) -> String? { nil }
+    static func flag(_ name: String, fallback: Bool = true) -> Bool { configValues["env." + name].map { $0 != "0" } ?? fallback }
     @discardableResult static func set(_ key: String, _ value: String?) -> Bool { configValues[key] = value; return true }
 }
 enum SteamRuntimeFiles {
     static let relativeRoot = "RELATIVE_ROOT"
     static let windowsRoot = "C:\\Program Files (x86)\\Steam"
 }
+#if !canImport(Darwin)
+let F_FULLFSYNC: Int32 = 51
+#endif
+final class LogStore: @unchecked Sendable { static let shared = LogStore(); func log(_ line: String) {} }
+@MainActor final class JITNetworkShortcut { static let shared = JITNetworkShortcut(); var cellularOffOnPurpose = false }
 enum SteamOwnedLibrary {
+    static let dlcOwnDepots = true
     REASON
 }
 '''
@@ -595,6 +606,8 @@ func le(_ v: UInt32) -> [UInt8] { [UInt8(v & 0xff), UInt8(v >> 8 & 0xff), UInt8(
     var appInfo: [UInt32: String] = [:]
     var keys: [UInt32: Data] = [:]
     var refused: Set<UInt32> = []
+    /// Apps Steam gives no manifest request code for.
+    var noCodeApps: Set<UInt32> = []
     var requestCode: UInt64 = 0
     var authToken = ""
     var keyRequests: [(depot: UInt32, app: UInt32)] = []
@@ -709,7 +722,7 @@ func le(_ v: UInt32) -> [UInt8] { [UInt8(v & 0xff), UInt8(v >> 8 & 0xff), UInt8(
             }
             codeRequests.append((app, depot, gid))
             // The code is a fixed64 on the wire.
-            out.writeFixed64(fieldNumber: 1, value: requestCode)
+            out.writeFixed64(fieldNumber: 1, value: noCodeApps.contains(app) ? 0 : requestCode)
         case .getCDNAuthToken:
             var depot: UInt32 = 0, host = "", app: UInt32 = 0
             while let tag = try d.readTag() {
@@ -1109,6 +1122,8 @@ func packageBuffer(apps: [UInt32], depots: [UInt32]) -> Data {
     require(app.depots.first { $0.depotID == 9003 }?.publicManifestID == UInt64(gidShared), "the shared depot got its manifest from the owning app")
     require(app.sharedOwners[9100]?.installDir == "Fixture Game", "the owner of the shared depot is known for the record")
     let downloader = DepotDownloader(session: session)
+    if phase.hasPrefix("shared-") { session.noCodeApps = phase == "shared-refused" ? [9000, 9100] : [9100] }
+    downloader.retriesSharedDepots = phase != "shared-off"
     downloader.contentHosts = { _ in hosts }
     downloader.manifestCacheFolder = tmp.appendingPathComponent("manifest-cache")
     var lastProgress = SteamDownloadProgress()
@@ -1118,8 +1133,14 @@ func packageBuffer(apps: [UInt32], depots: [UInt32]) -> Data {
         print("RESULT install=ok")
     } catch {
         print("RESULT install=failed reason=\(SteamOwnedLibrary.reason(error))")
-        require(phase == "interrupt" || phase == "refused-licensed" || phase == "refused", "install failed only where the phase expects it (\(error))")
+        require(phase == "interrupt" || phase == "refused-licensed" || phase == "refused" || phase == "shared-off" || phase == "shared-refused", "install failed only where the phase expects it (\(error))")
         if phase == "refused-licensed" { require(error as? SteamError == .depotKeyNotFound(9004), "a refusal for a depot the account is licensed for fails the install") }
+        if phase == "shared-off" {
+            require(error as? SteamError == .contentRefused(401) && !session.codeRequests.contains { $0.depot == 9003 && $0.app == 9000 }, "switched off: the refused shared depot fails the install, as before")
+        }
+        if phase == "shared-refused" {
+            require(error as? SteamError == .contentRefused(401), "a shared depot refused under both apps still fails the install clearly")
+        }
         if phase == "refused" {
             require(error as? SteamError == .contentRefused(401), "every server refusing the file list is reported as a refusal, not a broken download (\(error))")
             require(session.codeRequests.filter { $0.depot == 9001 }.count == 2, "a refused file list is asked for again with a fresh request code, once")
@@ -1129,13 +1150,18 @@ func packageBuffer(apps: [UInt32], depots: [UInt32]) -> Data {
             require(!loggedEvents.contains { $0.contains("auth=") }, "no authorization token in the log")
         }
     }
+    if phase == "shared-retry" {
+        require(session.codeRequests.last { $0.depot == 9003 }?.app == 9000 && session.authRequests.last { $0.depot == 9003 }?.app == 9000, "a shared depot refused under its owner app is asked for as the game, with new authorization")
+        require(loggedEvents.contains { $0.contains("shared depot refused app=9000 depot=9003 owner=9100 status=401 retry=as-game") }
+                && loggedEvents.contains { $0.contains("shared depot given app=9000 depot=9003") }, "the log says the shared depot was refused, then given")
+    }
     if phase == "token-refresh" {
         // dead, flaky (refused, asked again with new authorization), good (for the chunks).
         require(session.authRequests.filter { $0.depot == 9001 }.count >= 4, "a server that refuses the file list is asked again with fresh authorization: \(session.authRequests.filter { $0.depot == 9001 }.count)")
     }
     let found = MadeiraDock.games(drive: drive)
     print("RESULT listed=\(found.filter { $0.id == 9000 && $0.installed }.count)")
-    if phase != "interrupt" && phase != "refused-licensed" && phase != "refused" {
+    if phase != "interrupt" && phase != "refused-licensed" && phase != "refused" && phase != "shared-off" && phase != "shared-refused" {
         require(lastProgress.phase == .finishing && lastProgress.doneBytes == lastProgress.totalBytes && lastProgress.totalBytes > 0, "progress ends complete: \(lastProgress.doneBytes)/\(lastProgress.totalBytes)")
         // Keys are asked for with the app being installed; manifest codes and tokens with the app that owns the content.
         require(session.keyRequests.contains { $0.depot == 9001 && $0.app == 9000 } && session.keyRequests.contains { $0.depot == 9003 && $0.app == 9000 }, "depot keys are requested for the installed app")
@@ -1161,7 +1187,8 @@ func packageBuffer(apps: [UInt32], depots: [UInt32]) -> Data {
         require(SteamInstallFiles.depots(appID: 9100, steamApps: steamApps).contains(9003)
                 && SteamInstallFiles.buildID(appID: 9100, steamApps: steamApps) == 7,
                 "the owning app has its own record for the shared depot, as Valve's client requires")
-        let events = loggedEvents.joined(separator: "\n")
+        // "tokens=0/6" is a refusal line's count, not a token.
+        let events = loggedEvents.joined(separator: "\n").replacingOccurrences(of: "tokens=", with: "")
         require(!events.contains("Fixture") && !events.contains("7656119") && !events.contains("tok"), "no name, account or token in the log")
         require(events.contains("[steam-depot] license app=9000 skipped=9004"), "a depot the account neither has a key for nor a license for is left out")
     }
@@ -1430,6 +1457,14 @@ try:
     state.refuse_manifests = False
     require(result.get('install') == 'failed' and result.get('reason') == 'refused-401' and result.get('listed') == '0',
             f'a file list every server refuses fails the install as a refusal: {result}')
+
+    # ---- Steam gives no request code for a shared depot under its owner app (2K's depot 1523211 of app 1523210)
+    state.refuse_without_code = True
+    for phase, install, folder in [('shared-retry', 'ok', 'root5'), ('shared-off', 'failed', 'root6'), ('shared-refused', 'failed', 'root7')]:
+        state.reset_counters()
+        result = run(phase, dict(fixture, tmp=str(work / folder)))
+        require(result.get('install') == install and result.get('listed') == ('1' if install == 'ok' else '0'), f'{phase}: {result}')
+    state.refuse_without_code = False
 finally:
     for server in servers:
         server.shutdown(); server.server_close()

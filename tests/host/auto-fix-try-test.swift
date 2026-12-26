@@ -26,7 +26,9 @@ check(s.line(for: two) == "yy b 2", "the log line that shows the sign is kept")
 
 // Never by itself.
 check(Core.mayTryItself(proven, tryOn: false) && !Core.mayTryItself(one, tryOn: false) && Core.mayTryItself(one, tryOn: true), "off: proven fixes only; on: log-line fixes too")
-for key in ["env.MADEIRA_CHILD_ARGS", "swap-mb", "vulkan", "gl-backend", "env.WINEDLLOVERRIDES", "env.MADEIRA_JIT_SHORTCUT", "env.MADEIRA_KILLLIST"] {
+for key in ["env.MADEIRA_CHILD_ARGS", "swap-mb", "vulkan", "gl-backend", "env.WINEDLLOVERRIDES", "env.MADEIRA_JIT_SHORTCUT", "env.MADEIRA_KILLLIST",
+            "eco", "env.MADEIRA_POOL_HEAD_RESERVE_MB", "env.MADEIRA_AUDIO_MAX_CHANNELS", "default-buffer-swap", "fence-chain", "env.MADEIRA_IR_NO_BOUNDS_CHECK",
+            "pso-parallel", "pso-lazy", "env.MADEIRA_CHILD_OWN_NTDLL", "env.MADEIRA_HEAL_OWNER", "env.MADEIRA_NTDLL_SYNC", "env.MADEIRA_SC_CEF_FLAGS"] {
     check(!Core.mayTryItself(rule("k", ["a"], key), tryOn: true), "never tried by itself: \(key)")
 }
 
@@ -49,6 +51,21 @@ check(out(verdict(90, true, clean, .crashed, .init(rule: "one", appliedAt: Date(
 check(verdict(90, true, clean, .played) == .keep && verdict(20, true, clean, .played) == .wait, "a run that played is judged as before")
 check(!Core.Reach(seconds: 200, windowShown: false).further(than: .init(seconds: 20, windowShown: true)), "a lost window is never further")
 check(!Core.Reach(seconds: 230, windowShown: true).further(than: .init(seconds: 200, windowShown: true)), "230 s after 200 s is not further")
+
+// (auto-fix-not-loaded) The game's program never loaded: Alan Wake Remastered, 0.3.6, the run after msvcp-calls-itself was applied.
+let wild = rule("one", ["wild-exec"])
+let never = scan([#"wine: failed to create main module for L"C:\\Program Files\\Epic Games\\AlanWakeRemastered\\Game_f_x64_EOS.exe", status c0000018"#], [wild])
+let neverAndSign = scan(["[wild-exec] #1", #"wine: failed to create main module for L"C:\\g.exe", status c0000018"#], [wild])
+let otherStatus = scan([#"wine: failed to create main module for L"C:\\g.exe", status c0000135"#], [wild])
+func loaded(_ s: Core.Scan, unclear: Int = 0, on: Bool = true) -> Core.Verdict {
+    var t = Core.State.Trial(rule: "one", appliedAt: Date()); t.unclear = unclear
+    return Core.verdict(t, rule: wild, ending: .crashed, seconds: 6, windowShown: false, scan: s, keepFurther: true, byReach: true, notLoaded: on)
+}
+check(never.notLoaded && !otherStatus.notLoaded, "the line is read, for that status only")
+check(loaded(never) == .wait && loaded(never, unclear: 1) == .wait, "never loaded: the fix stays for the next run")
+check(out(loaded(never, unclear: 2)), "three such runs in a row end the trial")
+check(out(loaded(neverAndSign)) && out(loaded(otherStatus)), "the rule's own sign, or another load error: taken out")
+check(out(loaded(never, on: false)), "switch off: taken out, as before")
 
 // State files from before this change still read, and new fields survive a round trip.
 let old = #"{"tried":["x"],"kept":[],"trial":{"rule":"one","appliedAt":0}}"#

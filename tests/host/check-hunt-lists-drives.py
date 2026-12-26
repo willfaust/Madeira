@@ -85,7 +85,7 @@ ROWS    ]
 MATCHES
 }
 let silksong = TestDefaults.rows.filter { TestDefaults.matches($0.games, exe: "C:\\Games\\Hollow Knight Silksong.exe", steamAppID: 1030300) }.map(\.name)
-check(TestDefaults.rows.count == 2 && silksong.isEmpty, "app-id: The Long Drive's two switches are not on for Silksong (\(silksong))")
+check(TestDefaults.rows.count == 2 && silksong == ["MADEIRA_DXMT_BC_ASTC"], "app-id: Silksong has only its own switch of the two (bc-astc-list-2) (\(silksong))")
 check(TestDefaults.rows.allSatisfy { TestDefaults.matches($0.games, exe: "", steamAppID: 1017180) }, "app-id: and are for The Long Drive by its App ID")
 
 enum GameMover {

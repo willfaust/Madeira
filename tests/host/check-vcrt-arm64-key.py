@@ -17,7 +17,7 @@ when they or a C compiler are missing.
    as off unless set (the function returns before touching the registry).
 2. The function (server_ios.c from ios_vcrt_sz to its end, with ios_hw_key) compiled against a
    fake registry with Wine 11's parent rule: unset/empty/0 write nothing and log nothing; 1 writes
-   14.44.35211.0 into both views, volatile; a version string writes that version; a bad value writes
+   14.51.36247.0 into both views, volatile; a version string writes that version; a bad value writes
    nothing and says so; a key already there is left alone; a repeated run adds nothing.
 """
 from pathlib import Path
@@ -48,7 +48,8 @@ server = (n_dir / "server_ios.c").read_text()
 smt = func(loader, "static void start_main_thread(void)")
 i_hw, i_vc, i_files = smt.find("ios_hw_registry_publish();"), smt.find("ios_vcrt_arm64_key_publish();"), smt.find("init_files();")
 check("start_main_thread: ios_hw_registry_publish -> ios_vcrt_arm64_key_publish -> init_files", 0 <= i_hw < i_vc < i_files)
-check("engine: \"1\" writes 14.44.35211.0", "unsigned int v[4] = { 14, 44, 35211, 0 }" in server)
+check("engine: \"1\" writes 14.51.36247.0 (vcrt-marker-1451)", "unsigned int v[4] = { 14, minor, build, 0 }" in server
+      and '"MADEIRA_VCRT_ARM64_KEY", 51, 36247, arm64_keys' in server and '"MADEIRA_VCRT_X64_KEY", 44, 35211, x64_keys' in server)
 check("the call is iOS-only, declared next to it, and the only one",
       re.search(r"#ifdef WINE_IOS\n(?:\s*/\*.*?\*/\n)?\s*\{\n\s*extern void ios_vcrt_arm64_key_publish\(void\);\n"
                 r"\s*ios_vcrt_arm64_key_publish\(\);\n\s*\}\n#endif", smt, re.S) is not None
@@ -59,7 +60,7 @@ helper = func(server, "static void ios_vcrt_marker_publish(")   # (vcrt-x64-key)
 region = server[server.index("static void ios_vcrt_sz( HANDLE key, const char *name, const char *value )"):
                 server.index(pub) + len(pub)]
 check("one getenv of MADEIRA_VCRT_ARM64_KEY, and the function returns on unset/empty/0 before any registry call",
-      server.count('ios_vcrt_marker_publish( "arm64", "MADEIRA_VCRT_ARM64_KEY", arm64_keys') == 1
+      server.count('ios_vcrt_marker_publish( "arm64", "MADEIRA_VCRT_ARM64_KEY", 51, 36247, arm64_keys') == 1
       and helper.count("getenv( envname )") == 1
       and helper.index("return;") < helper.index("NtOpenKey") and helper.index("return;") < helper.index("ios_hw_key"))
 check("keys are made by the volatile level-by-level helper only (no NtCreateKey of its own)",
@@ -264,7 +265,8 @@ static void reset( void )
 }
 #define K64  "\\Registry\\Machine\\Software\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\arm64"
 #define K32  "\\Registry\\Machine\\Software\\Wow6432Node\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\arm64"
-#define DEF  "Bld=dword:35211;Installed=dword:1;Major=dword:14;Minor=dword:44;Rbld=dword:0;Version=sz:14.44.35211.0;"
+#define DEF  "Bld=dword:36247;Installed=dword:1;Major=dword:14;Minor=dword:51;Rbld=dword:0;Version=sz:14.51.36247.0;"
+#define DEF64 "Bld=dword:35211;Installed=dword:1;Major=dword:14;Minor=dword:44;Rbld=dword:0;Version=sz:14.44.35211.0;"
 
 int main( void )
 {
@@ -279,7 +281,7 @@ int main( void )
         assert( !creates && !sets && !log_lines && !open_handles && !find( K64 ) && !find( K32 ) );
     }
 
-    /* 1: 14.44.35211.0 in both views, volatile, one log line */
+    /* 1: 14.51.36247.0 in both views, volatile, one log line */
     reset();
     setenv( "MADEIRA_VCRT_ARM64_KEY", "1", 1 );
     ios_vcrt_arm64_key_publish();
@@ -290,7 +292,7 @@ int main( void )
     assert( !strcmp( vals( "\\Registry\\Machine\\Software\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64" ), "" ) );
     assert( !strncmp( last_log, "[vcrt-arm64] ", 13 ) );
     assert( strstr( last_log, "HKLM\\SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\arm64 "
-                              "(volatile) Installed=1 Version 14.44.35211.0: 2 of 2 view(s) written, 0 already there and "
+                              "(volatile) Installed=1 Version 14.51.36247.0: 2 of 2 view(s) written, 0 already there and "
                               "left alone, 0 could not be made; MADEIRA_VCRT_ARM64_KEY unset or 0 turns it off" ) );
     printf( "on: %u keys, %u values, line: %s\n", creates, sets, last_log );
 
@@ -378,7 +380,7 @@ int main( void )
     unsetenv( "MADEIRA_VCRT_X64_KEY" );
     {
         const char *x64 = "\\Registry\\Machine\\Software\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64";
-        assert( find( x64 ) && find( x64 )->is_volatile && !strcmp( vals( x64 ), DEF ) );
+        assert( find( x64 ) && find( x64 )->is_volatile && !strcmp( vals( x64 ), DEF64 ) );
         assert( !find( K64 ) && !find( K32 ) && sets == 6 && log_lines == 1 && !open_handles );
         assert( !strncmp( last_log, "[vcrt-x64] ", 11 ) && strstr( last_log, "1 of 1 view(s) written" ) );
     }

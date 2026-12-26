@@ -52,6 +52,12 @@ let entitled = parse("[steam-host] ml1830 session-requested-app-entitled=1\n[ste
 assert(entitled.fields["session-requested-app-entitled"] == "1" && entitled.fields["session-subscription-count"] == "12")
 assert(parse("[steam-host] ml1830 session-authenticated-online=1\n[steam-host] ml1830 probe-result=34\n").failure!.contains("did not confirm this game's license in time"))
 assert(parse("[steam-host] ml1830 probe-result=34\n").failure!.contains("did not finish signing in"))
+// steam-refusal-words: player reports 82d5bffa (45, Steam Families) and bc923345 (34 with EResult 15).
+assert(parse("[steam-host] ml1970 launch-client-error=45\n[steam-host] ml1830 probe-result=45\n").failure!.contains("Steam Families"))
+assert(parse("[steam-host] ml1970 launch-client-error=48\n[steam-host] ml1830 probe-result=45\n").failure!.contains("playtime"))
+assert(parse("[steam-host] ml1970 launch-client-error=33\n[steam-host] ml1830 probe-result=48\n").failure!.contains("in use"))
+assert(parse("[steam-host] ml1830 session-connection-result=15\n[steam-host] ml1830 probe-result=34\n").failure!.contains("refused"))
+assert(parse("[steam-host] ml1830 session-connection-result=3\n[steam-host] ml1830 probe-result=34\n").failure!.contains("Check the connection"))
 // The host crashed (dock patch 0004): the code is shown as hex, and a crash after sign-in names the license.
 let crashed = parse("[steam-host] ml1830 host-crash-report=1\n[steam-host] ml1830 session-authenticated-online=1\n[steam-host] ml1830 host-unhandled-exception=-1073741819\n[steam-host] ml1830 probe-result=60\n")
 assert(crashed.result == 60 && crashed.fields["host-crash-report"] == "1")

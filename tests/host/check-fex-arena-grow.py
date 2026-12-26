@@ -57,7 +57,12 @@ check(re.search(r'getenv\( "MADEIRA_WOW_ARENA_HOLD_GB" \);\s*/\* GB at the top',
 view = src[src.index('static NTSTATUS map_view_ex('):]
 hook = view.index('ios_fex_arena_grow( view_size )')
 fail = view.index('return STATUS_NO_MEMORY;', hook)
-check(fail - hook < 1200 and 'fex_arena_request_is_own( (void *)limit_low, (void *)limit_high )' in view[hook - 200:hook],
+between = view[hook:fail]
+# before the return only the last tries of other requests may stand ([arena-lend], reserved-skip): no other way out than "goto done"
+check(between.count('if (!ceiling_relaxable && !stack_spill_late)') == 1 and 'return' not in re.sub(r'/\*.*?\*/', '', between, flags=re.S)
+      and ('ios_arena_lend(' not in between
+           or 'if (!fex_arena_covers( (void *)limit_low, (void *)limit_high ) && ios_arena_lend( start, end, view_size )' in between)
+      and 'fex_arena_request_is_own( (void *)limit_low, (void *)limit_high )' in view[hook - 200:hook],
       "the grow attempt sits right before the STATUS_NO_MEMORY return and only for the emulator's own requests")
 check('map_reserved_area( start, end, host_size, top_down, unix_prot, align_mask )' in view[hook:hook + 400],
       'after growing, the request is placed through the reserved-area path (the new band is one)')

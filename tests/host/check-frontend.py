@@ -678,7 +678,9 @@ check('__attribute__((weak)) int madeira_dxmt_has_40_cap(void) {\n    return 0;'
 check('didReceiveMemoryWarningNotification' in fps and 'private var memoryPill' in fps
       and fps.count('memoryPill\n                    thermalPill') == 2,
       'the overlay warns that iOS may end Madeira: a LOW MEM pill from 384 MB of headroom or after an iOS memory warning')
-check('LibraryView(play: { launchLibraryEntry($0) }' in content, 'ContentView shows the library when it is the chosen interface')
+# (memory-plus-notice) Play goes through playFromLibrary, which starts the game or holds it for the notice.
+check('LibraryView(play: { playFromLibrary($0) }' in content
+      and 'memoryPlusHeld = entry } else { launchLibraryEntry(entry) }' in content, 'ContentView shows the library when it is the chosen interface')
 check('runWineFullSequence(profile: entry)' in content and 'profile.applyEnvironment()' in content,
       'library launches use the shared launch path with the profile applied')
 check('Button("Use New Interface")' in content, 'the developer interface can switch back to the library')
@@ -767,7 +769,8 @@ check('programExtensions: Set<String> = ["exe", "bat", "cmd"]' in model
       'the executable picker and the launch check accept .bat and .cmd')
 check('GameSurfaceLayout.rect(' in content and 'GameSurfaceLayout.map(' in content and 'effectiveDisplayMode()' in content
       and '* 1024 / r.width' not in content, 'the game view lays out and maps touches through GameSurfaceLayout')
-check('if touchPointerMode { touchModeBegan(touches); return }' in content, 'the game view handles the Touch pointer mode')
+check('if touchPointerMode { HardwareInput.shared.setTouchCursor(false); touchModeBegan(touches); return }' in content,
+      'the game view handles the Touch pointer mode')
 check('TouchControlsModel.diameter(control)' in content and 'library.opacity' in content,
       "touch controls follow the session's size and opacity")
 # The Opacity slider: on iOS 26 a button's own .opacity inside the GlassEffectContainer

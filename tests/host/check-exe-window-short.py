@@ -21,7 +21,7 @@ def require(ok, label):
 
 
 call = src.index('holdShortExeWindow(base: exeWinBase')
-require('environment["MADEIRA_EXE_WINDOW_SHORT"]) == "1"' in src[call - 200:call], 'only "1" turns it on')
+require('if short == "1" || (short != "0" && epicBehindHelper(' in src[call - 420:call], 'only "1" turns it on, or an Epic game that needs it (epic-exe-window); 0 turns both off')
 require(src.index('"ml1034: could NOT reserve') < call < src.index('let msmNote'), 'it runs only after the full window was refused')
 start = src.index('private static func holdShortExeWindow(')
 body = src[start:src.index('\n    }\n', start)]

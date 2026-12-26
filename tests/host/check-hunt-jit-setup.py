@@ -36,6 +36,7 @@ protocol ObservableObject: AnyObject {}
 func CFAbsoluteTimeGetCurrent() -> Double { Date().timeIntervalSinceReferenceDate }
 func L(_ s: String) -> String { s }
 enum Level { case error, success, info }
+enum JITVPN { static func words(_ localDevVPN: String, _ wireGuard: String) -> String { localDevVPN } }   // jit-wireguard: LocalDevVPN is installed here
 final class LogStore { static let shared = LogStore(); func log(_ s: String, level: Level = .info) { if getenv("VERBOSE") != nil { print("   ", s) } } }
 enum MadeiraConfig {
     static var off = false

@@ -23,7 +23,7 @@ ok(setup.count("helperFailure(response.message)") == 2, "still exactly two helpe
 enum = setup[setup.index("enum ConnectionProblem"):setup.index("var message: String")]
 ok(enum.index("case vpn") < enum.index("case pairing") < enum.index("case device"), "ConnectionProblem order: vpn, pairing, device")
 ok("isn't answering for JIT" in setup and "Settings › JIT" in setup, "the message names Settings › JIT")
-ok("problem == .pairing || problem == .device" in setup and 'problem == .device ? L("Open LocalDevVPN")' in setup, "a device problem offers Pair Again and Open LocalDevVPN (not Connect)")
+ok("problem == .pairing || problem == .device" in setup and 'problem == .device && !JITVPN.usesWireGuard ? L("Open LocalDevVPN")' in setup, "a device problem offers Pair Again and Open LocalDevVPN (not Connect)")
 cat = open(app + "ConfigCatalog.generated.swift", encoding="utf-8").read()
 ok('key: "env.MADEIRA_JIT_PORT_PROBE"' in cat and 'defaultValue: "1"' in cat[cat.index("MADEIRA_JIT_PORT_PROBE"):cat.index("MADEIRA_JIT_PORT_PROBE") + 200], "switch in the catalog, default on")
 strings = json.load(open(app + "Localizable.xcstrings", encoding="utf-8"))["strings"]

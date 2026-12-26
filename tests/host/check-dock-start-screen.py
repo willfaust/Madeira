@@ -99,8 +99,13 @@ require(quit.index('requestQuit()') < quit.index('finish()') < quit.index('while
 require('Button(role: .destructive) { model.quitToLibrary() }' in library and '{ model.requestQuit() }' not in library,
         'the in-game Quit game uses quitToLibrary')
 require('whileClosing || wine_process_is_running() == 0' in library, 'the ended-desktop hide can skip the wait for Wine')
-require(row.count('{ model.stopStartToLibrary() }') == 1 and library.count('{ model.stopStartToLibrary() }') == 2 and 'model.requestQuit() }' not in new,
+require(row.count('{ model.stopStartToLibrary() }') == 1 and library.count('{ model.stopStartToLibrary() }') == 3 and 'model.requestQuit() }' not in new,
         'the starting screen\'s Stop and, once it stopped, Close use stopStartToLibrary')
+# (classic-start) The screen over the game's artwork has its own Stop button; a stopped start there shows the same card.
+classic = library[library.index('var classicControls: some View {'):]
+classic = classic[:classic.index('\n    }\n')]
+require('if model.current != nil {\n                    classicButton("ln-stop", L("Stop"), "stop.fill") { model.stopStartToLibrary() }' in classic
+        and 'model.requestQuit()' not in classic, 'classic-start: its Stop, once the session has begun, uses stopStartToLibrary too')
 content = (root / 'app/Madeira/ContentView.swift').read_text()
 for held in ('[session-once] launch held', '[session-once] Dock launch held'):
     k = content.index(held)

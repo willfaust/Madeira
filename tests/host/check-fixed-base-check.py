@@ -38,6 +38,11 @@ start = view.index('private func startLibraryEntry(')
 direct = view.index('library.holdForFixedBase(entry', start)
 require(start < direct < view.index('prepareLaunch(entry)', start), 'a direct start is held before any store sign-in')
 
+epic = view.index('StikJITHelper.epicFixedBase = entry.epicParent == nil ? nil : program', start)
+require(epic < direct, "[epic-exe-window] every direct start sets or clears the Epic game's program first")
+require('MadeiraConfig.flag("MADEIRA_EPIC_EXE_WINDOW", fallback: true)' in body(jit, '    private static func epicBehindHelper(') and
+        'OVERLAY["env.MADEIRA_EPIC_EXE_WINDOW"]' in gen, '[epic-exe-window] on unless 0, and in the catalog')
+
 swiftc = shutil.which('swiftc')
 if swiftc:
     source = '\n'.join([
@@ -46,6 +51,8 @@ if swiftc:
         '    enum FixedBaseVerdict: Equatable { case free, reopen(at: UInt), never(at: UInt) }',
         body(jit, '    static func peImage64('),
         body(jit, '    static func fixedBaseVerdict(_ program: FixedBaseProgram, mapped:'),
+        body(jit, '    static func shortExeWindow('),
+        body(jit, '    static func epicWindowFits('),
         '}']) + r'''
 typealias R = (base: UInt, size: UInt, tag: UInt32)
 func v(_ end: UInt, _ m: [R], held: Bool, dock: Bool = true) -> H.FixedBaseVerdict {
@@ -63,6 +70,16 @@ precondition(v(0x158576000, [stack], held: true) == .free)
 // Civilization VII: reaches the main thread's stack in every app run.
 precondition(v(0x177fdb000, [(0x153d00000, 0x4000, 1), (0x16fbc8000, 0x4000, 30)], held: true) == .never(at: 0x16fbc8000))
 precondition(v(0x140484000, [(0x140484000, 0x4000, 1)], held: true) == .free)   // right after the program
+
+// [epic-exe-window] Alan Wake Remastered 0.3.6: heap at 0x145d00000, the game ends at 0x140f65000.
+func fits(_ end: UInt, _ at: UInt, base: UInt = 0x140000000) -> Bool {
+    H.epicWindowFits(.init(exe: "g.exe", base: base, end: end), end: 0x148000000, occupantFound: true, occupant: at)
+}
+precondition(fits(0x140f65000, 0x145d00000))
+precondition(!fits(0x146000000, 0x145d00000))              // reaches the heap
+precondition(!fits(0x140f65000, 0x140000000))              // taken at the base
+precondition(!fits(0x142000000, 0x145d00000, base: 0x141000000))
+precondition(fits(0x145d00000, 0x145d00000))
 
 func pe(magic: UInt16 = 0x20b, base: UInt64, size: UInt32, chars: UInt16, reloc: UInt32) -> [UInt8] {
     var b = [UInt8](repeating: 0, count: 4096)

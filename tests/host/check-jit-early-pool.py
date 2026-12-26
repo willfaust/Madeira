@@ -32,8 +32,9 @@ allocate = between(jit, '    static func allocatePool(', '    /// `early`: from 
 detach = between(jit, '    static func detachDebugger() {', '\n    }\n') + '\n    }\n'
 trace = between(jit, '    struct AttachTrace {', '\n    }\n') + '\n    }\n'
 
-require('MadeiraConfig.flag("MADEIRA_JIT_EARLY_POOL", fallback: false)' in section, 'off unless the line says 1')
+require('MadeiraConfig.flag("MADEIRA_JIT_EARLY_POOL", fallback: earlyAuto == .on)' in section, 'the line decides; without it only a lost late request turns it on')
 require('OVERLAY["env.MADEIRA_JIT_EARLY_POOL"]' in gen, 'the catalog documents the switch')
+require('noteLostRequest(early: early)' in between(jit, 'if refusal == .lost {', 'return nil'), 'a lost request is noted')
 request = jit[jit.index('    private static func requestPool('):]
 require(request.index('if early { return nil }') < request.index('BAD POOL: no valid placement after retries'),
         'a refused early request does not close Madeira')
@@ -44,6 +45,7 @@ require('reason == StikJITHelper.earlyPoolMessage' in (app / 'ContentView.swift'
 # Read by the file, but no part of the pool: log only, or about the request itself.
 other = {'MADEIRA_BIG_MAP', 'MADEIRA_MID_MAP', 'MADEIRA_JIT_LOST_DEBUGGER', 'MADEIRA_JIT_TRAP_FALLBACK', 'MADEIRA_JIT_ATTACH_CHECK',
          'MADEIRA_QUIET_FALSE_ERRORS', 'MADEIRA_JIT_EARLY_POOL', 'MADEIRA_POOL_OCCUPANTS', 'MADEIRA_POOL_RX_RETRY'}
+other |= {'MADEIRA_BIG_PICTURE_ROOM'}   # stops or asks for a Big Picture start; the pool's own layout is env.MADEIRA_SC_PA_POOLS
 read = set(re.findall(r'(?:gameValue|MadeiraConfig\.get|MadeiraConfig\.flag|getenv)\("([^"]+)"', jit))
 read |= set(re.findall(r'environment\["([^"]+)"', jit))
 listed = set(re.findall(r'"([^"]+)"', between(section, 'static let planKeys', 'private static func currentPlan')))
@@ -94,7 +96,7 @@ enum H {
 ''' + trace + section.replace('ProcessInfo.processInfo.physicalMemory', 'ram') + allocate + detach + r'''
     static var ram: UInt64 = 7644 << 20
     static func reset(attachedFor s: Double) {
-        MadeiraConfig.cfg = ["env.MADEIRA_JIT_EARLY_POOL": "1"]; MadeiraConfig.game = [:]
+        MadeiraConfig.cfg = ["env.MADEIRA_JIT_EARLY_POOL": "1"]; MadeiraConfig.game = [:]; UserDefaults.standard.removeObject(forKey: "madeira.jit-early-auto")
         poolTaken = false; contiguousOnly = false; exeWindowAutoMB = 0; earlyPool = nil; earlyPoolRefused = false
         earlyDetached = false; earlyPoolTried = false; jitFromBuiltIn = false; ram = 7644 << 20; refuse = false
         attached = true; detaches = 0; requests = []; freed = []
@@ -102,6 +104,7 @@ enum H {
     }
     static func tick(idle: Bool = true) { takePoolEarly(idle: idle); DispatchQueue.global(qos: .userInitiated).sync(flags: .barrier) {}; usleep(60_000) }
     static var held: Bool { earlyPool != nil }
+    static func lose(after s: Double, early: Bool = false) { requestAge = s; noteLostRequest(early: early) }
     static var refused: Bool { earlyPoolRefused }
 }
 func never(_ why: String, _ change: () -> Void, after s: Double = 30) {
@@ -145,6 +148,16 @@ hold(); attached = true; _ = H.allocatePool(poolSize: 896 << 20); H.detachDebugg
 H.reset(attachedFor: 30); refuse = true; H.tick(); precondition(!H.held && detaches == 0 && requests.count == 1)
 refuse = false; p = H.allocatePool(poolSize: 896 << 20); precondition(p != nil && requests.count == 2)
 H.reset(attachedFor: 30); MadeiraConfig.cfg["pool"] = "1024"; H.tick(); precondition(requests[0] == (1024, true))
+// [jit-early-auto] without a line: one lost late request turns it on for the next app runs
+func auto(_ change: () -> Void = {}, lostAfter s: Double = 60) { H.reset(attachedFor: 30); MadeiraConfig.cfg = [:]; change(); H.lose(after: s) }
+auto(); precondition(H.earlyAuto == .on); H.tick(); precondition(H.held && requests.count == 1)
+auto(); MadeiraConfig.cfg["env.MADEIRA_JIT_EARLY_POOL"] = "0"; H.tick(); precondition(requests.isEmpty)
+auto(lostAfter: 12); precondition(H.earlyAuto == .off); H.tick(); precondition(requests.isEmpty)
+auto({ H.jitFromBuiltIn = true }); precondition(H.earlyAuto == .off)
+auto({ H.ram = 5500 << 20 }); precondition(H.earlyAuto == .off)
+auto(); H.lose(after: 30, early: true); precondition(H.earlyAuto == .gaveUp); H.lose(after: 60); H.tick(); precondition(H.earlyAuto == .gaveUp && requests.isEmpty)
+auto(); H.tick(); MadeiraConfig.game["pool-low"] = "1"; _ = H.allocatePool(poolSize: 896 << 20); precondition(H.earlyAuto == .gaveUp)
+H.reset(attachedFor: 30)
 print("ran")
 '''
     with tempfile.TemporaryDirectory() as t:
