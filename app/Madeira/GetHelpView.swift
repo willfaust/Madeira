@@ -136,7 +136,10 @@ enum GetHelp {
     /// (help-linux-log rev 2) Adds RunLedger.linuxGameLog() in the room the report leaves under maxReport, so only
     /// the Linux log is ever cut for it (its newest end stays). 400 is kept free for the "What the player saw" line
     /// added later. Off: env.MADEIRA_HELP_LINUX_LOG = 0.
+    /// (help-linux-log-run) Not for a run that says it used another engine: the newest Linux log is then an older
+    /// run's, and Get Help answered about that one.
     private static func withLinuxLog(_ report: String) -> String {
+        if report.contains("\nEngine in this run: "), !report.contains("\nEngine in this run: Wine Linux") { return report }
         let room = GetHelpCore.maxReport - report.utf16.count - 400
         // Scrubbing can make the text longer than the bytes asked for: ask for less until it fits.
         for cap in [room - 200, room / 2, room / 4] where cap >= 1024 {

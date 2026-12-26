@@ -45,6 +45,7 @@ enum VideoFrames {
             ?? !MadeiraConfig.flag("MADEIRA_VIDEO_FRAMES")
         guard asked > 0 else { running = 0; madeira_vframes_set(0); return }
         let why = off ? "env.MADEIRA_VIDEO_FRAMES = 0" : !supported ? "this device or iOS version cannot do it"
+            : LosslessScaling.live ? "Lossless Scaling frame generation is on for this game"
             : MadeiraConfig.flag("MADEIRA_FRAMEGEN", fallback: false) ? "MetalFX frame generation is on for this game" : nil
         running = why == nil ? asked : 0
         madeira_vframes_set(Int32(running))

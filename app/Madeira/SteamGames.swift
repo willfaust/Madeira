@@ -796,7 +796,13 @@ struct SteamGamesSection: View {
         return Button {
             if batch.selecting { if selectable { batch.toggle(item.id) } } else { select(item) }
         } label: {
-            SteamGameCell(item: item, list: list, dense: dense)
+            Group {
+                if InteractionFrameRate.smoothScroll {
+                    SteamGameCell(item: item, state: .now(item), list: list, dense: dense)
+                } else {
+                    SteamGameLiveCell(item: item, list: list, dense: dense)
+                }
+            }
                 .overlay(alignment: .topTrailing) {
                     if selectable {
                         let marked = batch.selected.contains(item.id)
@@ -985,23 +991,39 @@ extension SteamOwnedLibrary.Download {
 
 /// A game's card, or its row in the library's list layouts (as the fork's
 /// library rows: artwork, name, state and playtime, or the download's progress).
+/// Handed its state by the section, which watches the three models: a change that is not this card's leaves it alone.
 struct SteamGameCell: View {
+    /// What the card shows of its game, read from the three models at once.
+    struct CardState {
+        var download: SteamOwnedLibrary.Download?
+        var status: SteamGamesRules.Status
+        var entry: LibraryEntry?
+        var playtime: SteamPlaytime?
+        var build: Int?
+        var launchesKnown: Bool
+
+        @MainActor static func now(_ item: SteamGamesRules.Item) -> CardState {
+            let steam = SteamOwnedLibrary.shared, games = SteamGamesModel.shared
+            let download = steam.downloads[item.id]
+            // (manifest-keep) A game whose record cannot be read, with or without a kept entry, says so.
+            let status: SteamGamesRules.Status = download == nil && ManifestKeep.isBroken(item.id) ? .needsRepair
+                : SteamGamesRules.status(installed: item.installed, transfer: download?.transfer,
+                                         updateAvailable: steam.updateAvailable(appID: item.id, installedBuild: games.builds[item.id],
+                                                                                installedBranch: games.branches[item.id]))
+            // An installed game's format (bits, graphics API, size) is kept on its library entry.
+            return CardState(download: download, status: status, entry: LibraryModel.shared.entry(steamAppID: item.id),
+                         playtime: steam.playtime[item.id], build: games.builds[item.id],
+                         launchesKnown: steam.game(item.id)?.launches != nil)
+        }
+    }
+
     let item: SteamGamesRules.Item
+    let state: CardState
     var list = false
     var dense = false
-    @ObservedObject private var steam = SteamOwnedLibrary.shared
-    @ObservedObject private var games = SteamGamesModel.shared
-    @ObservedObject private var library = LibraryModel.shared
 
     var body: some View {
-        let download = steam.downloads[item.id]
-        // (manifest-keep) A game whose record cannot be read, with or without a kept entry, says so.
-        let status: SteamGamesRules.Status = download == nil && ManifestKeep.isBroken(item.id) ? .needsRepair
-            : SteamGamesRules.status(installed: item.installed, transfer: download?.transfer,
-                                     updateAvailable: steam.updateAvailable(appID: item.id, installedBuild: games.builds[item.id],
-                                                                            installedBranch: games.branches[item.id]))
-        // An installed game's format (bits, graphics API, size) is kept on its library entry.
-        let entry = library.entries.first { $0.steamAppID == item.id }
+        let download = state.download, status = state.status, entry = state.entry
         let notDownloaded = item.installed?.installed != true && download == nil
         Group {
             if list && dense {
@@ -1013,7 +1035,7 @@ struct SteamGameCell: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                         if let download { SteamDownloadStatus(download: download) }
-                        else if let summary = steam.playtime[item.id]?.summary {
+                        else if let summary = state.playtime?.summary {
                             Text(summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
@@ -1030,7 +1052,7 @@ struct SteamGameCell: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(item.name).font(.headline).lineLimit(2)
                         if let download { SteamDownloadStatus(download: download) } else { pills(status, entry) }
-                        if download == nil, let summary = steam.playtime[item.id]?.summary {
+                        if download == nil, let summary = state.playtime?.summary {
                             Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
@@ -1046,7 +1068,7 @@ struct SteamGameCell: View {
                         .modifier(LibraryCardArtworkPress())
                     Text(item.name).font(.subheadline.weight(.semibold)).lineLimit(2)
                     pills(status, entry)
-                    if let played = steam.playtime[item.id]?.played {
+                    if let played = state.playtime?.played {
                         Text(played).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }.padding(4)
@@ -1056,9 +1078,9 @@ struct SteamGameCell: View {
         .accessibilityElement(children: .combine)
         // Read once per install folder, build and picked program, and again when Steam's
         // launch configuration arrives (LibraryModel.refreshSteamMetadata).
-        .task(id: "\(status.showsFormat) \(item.installed?.windowsInstallPath ?? "") \(games.builds[item.id] ?? 0) " +
-                  "\(entry?.steamProgram ?? "") \(steam.game(item.id)?.launches != nil)", priority: .utility) {
-            if status.showsFormat, let game = item.installed { await library.refreshSteamMetadata(game, title: item.name) }
+        .task(id: "\(status.showsFormat) \(item.installed?.windowsInstallPath ?? "") \(state.build ?? 0) " +
+                  "\(entry?.steamProgram ?? "") \(state.launchesKnown)", priority: .utility) {
+            if status.showsFormat, let game = item.installed { await LibraryModel.shared.refreshSteamMetadata(game, title: item.name) }
         }
     }
 
@@ -1107,6 +1129,17 @@ struct SteamGameCell: View {
             }
         }
     }
+}
+
+/// env.MADEIRA_LIBRARY_SMOOTH_SCROLL = 0: the card watches the three models itself, as before.
+private struct SteamGameLiveCell: View {
+    let item: SteamGamesRules.Item
+    let list: Bool
+    let dense: Bool
+    @ObservedObject private var steam = SteamOwnedLibrary.shared
+    @ObservedObject private var games = SteamGamesModel.shared
+    @ObservedObject private var library = LibraryModel.shared
+    var body: some View { SteamGameCell(item: item, state: .now(item), list: list, dense: dense) }
 }
 
 /// Progress, speed and the state of one download.
@@ -1198,6 +1231,11 @@ struct SteamGameLanguagePicker: View {
         }
         .pickerStyle(.navigationLink)
         .padPicker("st-game-language", language, [""] + options.map { $0.code })
+        if let current, let refused = SteamLanguage.refused(UInt32(appID)) {
+            let missing = SteamLanguage.name(refused), used = SteamLanguage.name(current)
+            Text("Your copy of this game does not include \(missing). Madeira uses \(used), which it includes.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 

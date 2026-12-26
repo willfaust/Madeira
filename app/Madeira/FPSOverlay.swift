@@ -102,6 +102,7 @@ final class ProMotionIntent {
     /// The intent that belongs to a given pacing mode (0 = none). See the type comment.
     static func maxHz(for mode: Int32) -> Int {
         if VideoFrames.running > 0 { return panelMaxFPS }                    // video-frames: room for the pictures between, under any cap
+        if LosslessScaling.running { return panelMaxFPS }                   // lossless-scaling: the same, for its frames
         let floor = panelFloor ? min(60, panelMaxFPS) : 0                 // ml2020: see panelFloor
         if mode == 3 { return holdMaximum ? min(60, panelMaxFPS) : floor }   // 30 cap
         if mode == 1 { return holdMaximum ? panelMaxFPS : floor }            // 60 cap
@@ -312,18 +313,29 @@ struct HeatHold: Equatable {
 }
 
 /// (power-notice) Says once a session that Low Power Mode or Eco mode is what slows the game: only after `window`
-/// seconds in a row with the mode on, the game drawing, and an average under 9/10 of the rate it may run at.
+/// seconds of drawing with the mode on and an average under 9/10 of the rate it may run at.
+/// (eco-notice-slow) A second without a new frame is passed over, not a fresh start: a game at 3 fps has many of them,
+/// and they kept the notice away from the very games that needed it. Only `gap` such seconds in a row (a loading
+/// screen, which Eco mode is meant for) start the count again.
 struct PowerNoticeRule: Equatable {
     enum Cause: String, Equatable { case lowPower = "Low Power Mode", eco = "Eco mode" }
     static let window = 15
+    static let gap = 10
     private var recent: [Int] = []
+    private var empty = 0
     private var last: Cause?
     private var told: [Cause] = []
 
     mutating func step(fps: Int, target: Int, lowPower: Bool, eco: Bool) -> Cause? {
         let cause: Cause? = lowPower ? .lowPower : eco ? .eco : nil
-        if cause != last { recent = []; last = cause }
-        guard let cause, !told.contains(cause), fps > 0 else { recent = []; return nil }
+        if cause != last { recent = []; empty = 0; last = cause }
+        guard let cause, !told.contains(cause) else { recent = []; return nil }
+        guard fps > 0 else {
+            empty += 1
+            if empty >= Self.gap { recent = [] }
+            return nil
+        }
+        empty = 0
         recent.append(fps)
         if recent.count > Self.window { recent.removeFirst() }
         guard recent.count == Self.window,
@@ -332,7 +344,7 @@ struct PowerNoticeRule: Equatable {
         return cause
     }
 
-    mutating func skip() { recent = [] }
+    mutating func skip() { recent = []; empty = 0 }
 }
 // heat-hold-end
 
@@ -382,11 +394,12 @@ final class ThermalPacing: ObservableObject {
     private var lastTickNS: UInt64 = 0
     private var alwaysState: ProcessInfo.ThermalState?
     private var lowPowerLogged: Bool?       // so a log says when Low Power Mode changed mid-session
+    private var ecoLogged = false           // and when Eco mode did (eco-notice-slow)
 
     /// From a session's start, after its pacing is applied. Main thread.
     func begin() {
         stop()
-        handsOff = false; hold = HeatHold(); power = PowerNoticeRule(); alwaysState = nil; lowPowerLogged = nil
+        handsOff = false; hold = HeatHold(); power = PowerNoticeRule(); alwaysState = nil; lowPowerLogged = nil; ecoLogged = false
         lastFrames = madeira_shown_frame_count(); lastTickNS = SessionSummary.nowNS()
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
         t.tolerance = 0.1
@@ -468,6 +481,10 @@ final class ThermalPacing: ObservableObject {
 
         // The power governor switches Eco mode many times a minute by itself: not the player's to turn off.
         let ecoByHand = eco && getenv("MADEIRA_POWER_GOV_MW") == nil
+        if ecoLogged != ecoByHand {
+            LogStore.shared.log("[power-notice] Eco mode is \(ecoByHand ? "on: the game's threads are kept on the slow cores" : "off") rev=eco-notice-slow-1")
+            ecoLogged = ecoByHand
+        }
         let target = mode == 3 ? 30 : mode == 4 ? 40 : 60
         if let cause = power.step(fps: fps, target: target, lowPower: lowPower, eco: ecoByHand) { powerNotice(cause, fps: fps) }
 

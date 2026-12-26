@@ -4482,6 +4482,7 @@ struct ContentView: View {
                     if HuntLaunchEnd.on, dockLaunch.dock { MadeiraDockModel.shared.startFailed() }   // (hunt-launch-end)
                     // No game: put back the Cellular Data and VPN that the Madeira JIT shortcut changed.
                     JITNetworkShortcut.shared.restoreIfNeeded {}
+                    BuiltinVPN.shared.stop()
                 }
                 return
             }
@@ -4531,6 +4532,7 @@ struct ContentView: View {
             // gone, so put them back now: running the shortcut leaves Madeira for a
             // moment, which is safe only before Wine starts drawing.
             JITNetworkShortcut.restoreBlocking()
+            BuiltinVPN.stopBlocking()   // (builtin-vpn) the same for Madeira's own VPN
 
             func giveUp() {
                 logStore.log("[launch] stopped on the starting screen: Wine is not started")

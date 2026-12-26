@@ -183,14 +183,16 @@ struct ContentDecryptor {
         return output
     }
 
+    /// env.MADEIRA_STEAM_ZSTD_LIB = 0: the slower educational decoder, as before.
+    private static let zstdLibrary = MadeiraConfig.flag("MADEIRA_STEAM_ZSTD_LIB")
+
     /// "VSZa" container: 'VSZa' + crc32(4) | zstd frame | crc32(4) + size(4) +
     /// 'zsv' footer (15 bytes).
     private static func decompressVZstd(_ data: Data, expectedSize: Int) throws -> Data {
         let zstdData = data[8..<(data.count - 15)]
-        // The capacity comes from the manifest's cb_original. The decoder's own
-        // frame-size query runs outside its error-safe wrapper and exits the
-        // process on a malformed header, so it is not used; an undersized buffer
-        // is reported as an error by the wrapper.
+        // The capacity comes from the manifest's cb_original, not from the
+        // frame's own (untrusted) size field; a frame that needs more is
+        // reported as an error.
         guard expectedSize > 0, expectedSize <= maximumChunkBytes else {
             throw SteamError.decompressionFailed
         }
@@ -198,11 +200,12 @@ struct ContentDecryptor {
         var output = Data(count: capacity)
         let produced = zstdData.withUnsafeBytes { inPtr in
             output.withUnsafeMutableBytes { outPtr in
-                zstd_safe_decompress(outPtr.baseAddress!, capacity,
-                                     inPtr.baseAddress!, zstdData.count)
+                zstdLibrary
+                    ? zstd_safe_decompress(outPtr.baseAddress!, capacity, inPtr.baseAddress!, zstdData.count)
+                    : zstd_edu_safe_decompress(outPtr.baseAddress!, capacity, inPtr.baseAddress!, zstdData.count)
             }
         }
-        // The wrapper returns (size_t)-1 on error, which Swift imports as -1.
+        // The shim returns (size_t)-1 on error, which Swift imports as -1.
         guard produced >= 0, produced <= capacity else {
             throw SteamError.decompressionFailed
         }

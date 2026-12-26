@@ -1695,7 +1695,7 @@ struct NewLookLibraryPage: View {
     @Published var askedHere = false
     @Published var confirming = false
     /// Storage's own "Also delete the program's folder" (saved in UserDefaults) as it was before a Library
-    /// delete turned it on; put back when that delete ends or is cancelled, so the Storage screen keeps its choice.
+    /// delete set it; put back when that delete ends or is cancelled, so the Storage screen keeps its choice.
     var savedAlsoFiles: Bool?
     func restoreAlsoFiles() {
         if let v = savedAlsoFiles { StorageModel.shared.alsoFiles = v; savedAlsoFiles = nil }
@@ -1712,11 +1712,12 @@ struct NewLookLibraryPage: View {
     func end() { selecting = false; selected = [] }
     func toggle(_ id: String) { if selected.contains(id) { selected.remove(id) } else { selected.insert(id) } }
 
-    /// The confirm sheet for these (Delete the card and the game; a program's folder goes too).
+    /// The confirm sheet for these (Delete the card and the game). (delete-sheet-buttons) An added program's folder
+    /// goes only when the sheet's switch is turned on; env.MADEIRA_DELETE_SHEET_FIX = 0: it starts on, as before.
     func ask(_ rows: [StorageRow]) {
         let model = StorageModel.shared
         guard active, !rows.isEmpty else { return }
-        if model.ask(rows) { if savedAlsoFiles == nil { savedAlsoFiles = model.alsoFiles }; model.alsoFiles = true; askedHere = true; confirming = true; selecting = false; selected = [] }
+        if model.ask(rows) { if savedAlsoFiles == nil { savedAlsoFiles = model.alsoFiles }; model.alsoFiles = !StorageModel.sheetFix; askedHere = true; confirming = true; selecting = false; selected = [] }
     }
 }
 
@@ -1786,6 +1787,7 @@ struct LibrarySelectBar: View {
                 Button(all ? L("Select None") : L("Select All")) { select.selected = all ? [] : Set(removable.map(\.id)) }
                     .padItem("lib-select-all", cornerRadius: 12) { select.selected = all ? [] : Set(removable.map(\.id)) }
             }
+            .lineLimit(1).minimumScaleFactor(0.7)
             .frame(minHeight: 44)
             Button(role: .destructive) { select.ask(rows) } label: {
                 Text(String(format: L("Delete (%d)"), marked.count)).fontWeight(.semibold).frame(maxWidth: .infinity)
@@ -1851,13 +1853,26 @@ extension View {
 
 /// The Library bar's Select button (Done while selecting).
 struct LibrarySelectButton: View {
+    /// (library-home-4) In the new Library look's bar. In 0.3.11 to 0.3.14 a long word ("Auswählen") was
+    /// squeezed there to one letter a line; now the word is on one line, or a check mark stands for it.
+    var inBar = false
     @ObservedObject private var select = LibrarySelect.shared
     @AppStorage(FluxLook.key) private var consoleLook = true
     var body: some View {
         // The console look's rail (env.MADEIRA_GRID_LIBRARY = 0) has no Select mode: no button there.
         if !(FluxLook.allowed && consoleLook && !GridLibrary.enabled) {
-        Button(select.selecting ? L("Done") : L("Select")) { select.selecting ? select.end() : select.begin() }
-            .padItem("lib-select", capsule: true) { select.selecting ? select.end() : select.begin() }
+        let title = select.selecting ? L("Done") : L("Select")
+        Button { select.selecting ? select.end() : select.begin() } label: {
+            if inBar {
+                ViewThatFits(in: .horizontal) {
+                    Text(title).lineLimit(1).fixedSize().padding(.leading, 16).frame(minHeight: 44)
+                    Image(systemName: select.selecting ? "checkmark" : "checkmark.circle").font(.body.weight(.semibold)).frame(width: 44, height: 44)
+                }
+                .contentShape(Rectangle())
+            } else { Text(title) }
+        }
+        .accessibilityLabel(title)
+        .padItem("lib-select", capsule: true) { select.selecting ? select.end() : select.begin() }
         }
     }
 }
@@ -3062,6 +3077,17 @@ struct NewLookStoreSheetHost: ViewModifier {
     }
 }
 
+/// (store-list-calm) The Store list redraws only when the list changes, not with each step of a Steam
+/// download. env.MADEIRA_STORE_LIST_CALM = 0: every change of Steam's model redraws it, as before.
+@MainActor final class StoreListCalm: ObservableObject {
+    static let shared = StoreListCalm()
+    private var watch: AnyCancellable?
+    private init() {
+        guard !MadeiraConfig.flag("MADEIRA_STORE_LIST_CALM") else { return }
+        watch = SteamOwnedLibrary.shared.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+}
+
 /// (stock-apple-stage3) The Store tab's first page: Apple's large title "Store", the search
 /// field, a row of filters (All and each store, with its icon; Show installed), a sort menu, and
 /// one row per game with Install (the store's own sheet, as each store's page opens it: Install,
@@ -3084,7 +3110,11 @@ struct StockStoreListPage: View {
     /// with sign-in, Workshop, Add a Free Game, Select), as in 0.2.180. On: it is the Windows Desktop button, and
     /// Add a Free Game and Steam Workshop sit in a + menu. Sign-in is in Settings. Read once.
     static let desktopButton = MadeiraConfig.flag("MADEIRA_STORES_DESKTOP_BUTTON")
-    @ObservedObject private var steam = SteamOwnedLibrary.shared
+    /// (store-list-calm) Not observed: a Steam download changes this model four times a second, and each
+    /// change filtered and sorted every game of every store again. What this page shows of it (signed in,
+    /// list unreachable) reaches it through `list`, which is rebuilt when either changes.
+    private let steam = SteamOwnedLibrary.shared
+    @ObservedObject private var steamEveryChange = StoreListCalm.shared
     @State private var askingFree = false
     @State private var freeText = ""
     @State private var addingFree = false

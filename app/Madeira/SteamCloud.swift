@@ -134,7 +134,9 @@ struct SteamCloudPaths: Sendable {
     static func profileName(prefix: URL) -> String? {
         let url = prefix.appendingPathComponent("system.reg")
         guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= 64 << 20,
-              let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else { return nil }
+              let text = RegistryText.sections(of: url, startingWith: ["Microsoft", #"Wow6432Node\\Microsoft"#].map {
+                  #"[Software\\"# + $0 + #"\\Windows NT\\CurrentVersion\\ProfileList\\S-1-5-21-"#
+              }) else { return nil }
         var inUserProfile = false
         for line in text.split(whereSeparator: \.isNewline) {
             if line.hasPrefix("[") {
