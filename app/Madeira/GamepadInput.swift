@@ -190,8 +190,9 @@ final class GamepadInput: @unchecked Sendable {
     }
 
     /// The Godot pack format version of a .pck file, or of the pack appended to an executable (its last
-    /// 12 bytes: the pack size, then "GDPC"); nil when it is not a Godot pack.
-    static func godotPackVersion(_ url: URL, appended: Bool) -> UInt32? {
+    /// 12 bytes: the pack size, then "GDPC"); nil when it is not a Godot pack. `field` picks another number of the
+    /// pack's head: 8 the engine's major version, 12 its minor version (godot-vulkan-off).
+    static func godotPackVersion(_ url: URL, appended: Bool, field: Int = 4) -> UInt32? {
         guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? h.close() }
         func u32(_ d: Data, _ at: Int) -> UInt32 { (0..<4).reduce(0) { $0 | UInt32(d[d.startIndex + at + $1]) << (8 * UInt32($1)) } }
@@ -203,9 +204,9 @@ final class GamepadInput: @unchecked Sendable {
             guard packSize > 0, packSize <= size - 12 else { return nil }
             start = size - 12 - packSize
         }
-        guard (try? h.seek(toOffset: start)) != nil, let head = try? h.read(upToCount: 8), head.count == 8,
+        guard (try? h.seek(toOffset: start)) != nil, let head = try? h.read(upToCount: 16), head.count >= field + 4,
               u32(head, 0) == 0x4350_4447 else { return nil }
-        return u32(head, 4)
+        return u32(head, field)
     }
 
     /// ml2106: what of a game's controller output reaches the physical pad
@@ -1106,3 +1107,82 @@ extension GamepadInput {
     }
 }
 
+/// godot-vulkan-off (Dec 25 2026): a Godot 4 game starts on OpenGL when this session has no Vulkan.
+/// Godot 4 asks vulkan-1.dll for Vulkan first. With Vulkan off the loader hands out NULL and the game jumps to it
+/// ("find_forwarded_export module not found for forward 'winevulkan.vkGetInstanceProcAddr'", then "[wild-exec] ...
+/// target=0000000000000000"). Two parts, both only for a Godot 4 pack and only while Vulkan is off:
+///  1. env.MADEIRA_VULKAN_OFF_ICD = 1 for the session (vulkan-off-icd), so the loader answers "no driver". Godot 4.4
+///     and newer then go to OpenGL by themselves (rendering_device/fallback_to_opengl3).
+///  2. Godot 4.0 to 4.3 have no such fallback and end with "all display drivers failed", so they also get their own
+///     start argument --rendering-driver opengl3. A game that already draws with OpenGL keeps the same driver.
+/// A game's own env.MADEIRA_VULKAN_OFF_ICD line, its own --rendering-... argument and a Vulkan driver picked for it win.
+/// Off: env.MADEIRA_GODOT_VULKAN_OFF = 0.
+enum GodotStart {
+    static let key = "env.MADEIRA_GODOT_VULKAN_OFF"
+    private static var exported = false
+
+    /// The Godot 4 engine version ("minor" of 4.minor) of a game folder's pack; nil when there is none.
+    static func minor(folder: URL, program: String? = nil) -> Int? {
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
+        func read(_ name: String, _ appended: Bool) -> Int? {
+            let url = folder.appendingPathComponent(name)
+            guard GamepadInput.godotPackVersion(url, appended: appended, field: 8) == 4 else { return nil }
+            return GamepadInput.godotPackVersion(url, appended: appended, field: 12).map(Int.init)
+        }
+        // Godot's order for a program: the pack inside it, then <program>.pck. A folder may hold several games.
+        if let program {
+            if let v = read(program, true) { return v }
+            let pack = (program as NSString).deletingPathExtension.lowercased() + ".pck"
+            return names.first { $0.lowercased() == pack }.flatMap { read($0, false) }
+        }
+        for name in names where name.lowercased().hasSuffix(".pck") { if let v = read(name, false) { return v } }
+        for name in names where name.lowercased().hasSuffix(".exe") { if let v = read(name, true) { return v } }
+        return nil
+    }
+
+    /// Whether these config lines leave the session without Vulkan (WineProcessBridge.m, madeira_vulkan_library).
+    static func vulkanOff(_ line: (String) -> String?) -> Bool {
+        func value(_ key: String) -> String { (line(key) ?? "").trimmingCharacters(in: .whitespaces).lowercased() }
+        let vulkan = value("vulkan")
+        if !vulkan.isEmpty { return vulkan == "off" || vulkan == "0" }
+        return value("d3d12") != "vkd3d" && value("d3d11") != "dxvk"
+    }
+
+    /// The start arguments with Godot 4.0-4.3's OpenGL choice in front (behind a lone "--" Godot would not read it).
+    static func arguments(_ own: String, folder: URL, program: String, line: (String) -> String?) -> String? {
+        guard !["0", "off", "no", "false"].contains((line(key) ?? "").trimmingCharacters(in: .whitespaces).lowercased()),
+              !own.lowercased().contains("--rendering-"), vulkanOff(line),
+              let minor = minor(folder: folder, program: program), minor < 4 else { return nil }
+        return own.isEmpty ? "--rendering-driver opengl3" : "--rendering-driver opengl3 " + own
+    }
+
+    /// godot-gl-machine (Dec 25 2026): Godot 4.7 and newer, built without ANGLE, refuse OpenGL on an ARM64 PC before they
+    /// try it: display_server_windows.cpp asks IsWow64Process2, reads 0xAA64 and ends with "Could not initialize OpenGL."
+    /// (REC, FFR and Cafe Seduction, 0.3.4 and 0.3.6). Their code is x64 and Madeira has desktop OpenGL, so they are told
+    /// AMD64, as on the PC they were built for. A build with ANGLE never uses the answer under Wine; Vulkan and Direct3D 12
+    /// are not touched. The game's own or madeira.cfg's env.MADEIRA_GUEST_MACHINE_X64 line wins (0 turns this off).
+    private static var exportedMachine = false
+    private static func prepareMachine(folder: URL?, line: (String) -> String?) {
+        let name = "MADEIRA_GUEST_MACHINE_X64"
+        if exportedMachine { unsetenv(name); exportedMachine = false }
+        guard let folder, line("env." + name) == nil, let minor = minor(folder: folder), minor >= 7 else { return }
+        setenv(name, "1", 1)
+        exportedMachine = true
+        LogStore.shared.log("[godot-gl-machine] Godot 4.\(minor) game: it is told the PC is x64, so it does not refuse OpenGL (env.\(name) = 0 turns this off)")
+    }
+
+    /// Before Wine starts (ContentView.runWineFullSequence), beside beginPadSession.
+    static func prepareSession(folder: URL?) {
+        let name = "MADEIRA_VULKAN_OFF_ICD"
+        if exported { unsetenv(name); exported = false }
+        let line = { (key: String) in MadeiraConfig.gameValue(key) ?? MadeiraConfig.get(key) }
+        prepareMachine(folder: folder, line: line)
+        guard let folder, !["0", "off", "no", "false"].contains((line(key) ?? "").lowercased()),
+              line("env." + name) == nil, vulkanOff(line),
+              let minor = minor(folder: folder) else { return }
+        setenv(name, "1", 1)
+        exported = true
+        LogStore.shared.log("[godot-vulkan-off] Godot 4.\(minor) game and Vulkan is off: it is told there is no Vulkan driver and "
+                            + (minor < 4 ? "starts with --rendering-driver opengl3" : "goes to OpenGL by itself") + " (\(key) = 0 turns this off)")
+    }
+}

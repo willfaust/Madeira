@@ -82,7 +82,7 @@ check('var title = "Save copy for Discord"' in view and '"Want to talk about it?
 
 # 4. The offer.
 check('GetHelpCenter.stopped(title: title, windowsPath: windowsPath' in trail, '[game-end] offers Get Help')
-check('GetHelpCenter.verdict(reason: reason' in trail and 'let legacy = reason == nil && (winErr || badCode || noWindow)' in view, 'not when the player quit or stopped it')
+check('GetHelpCenter.verdict(reason: byPlayer' in trail and 'let legacy = reason == nil && (winErr || badCode || noWindow)' in view, 'not when the player quit or stopped it')
 # (stopped-smart, get-help-tidy) Nov 28: the Stopped offer only for a real crash, plain words, the right game; off switches.
 check('MADEIRA_STOPPED_SMART' in view and 'MADEIRA_GET_HELP_TIDY' in view, 'the two off switches are in the code')
 check('guard GetHelp.stoppedSmart else { return StopVerdict(crashed: legacy, words: nil) }' in view, 'stopped-smart off = the old rule')

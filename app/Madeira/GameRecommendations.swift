@@ -915,9 +915,11 @@ enum GameRecommendations {
     /// low-alias for steamclient64 (#385).
     /// Version 2 (dsr-totalphys): under 10 GB of RAM Madeira reports less than the 6 GB the game asks for, and it stops at
     /// start with "The system does not meet the minimum memory requirement" (willfaust/Madeira#718, iPhone 14 Pro).
+    /// Version 3 (dsr-totalphys-all): on every device. A 12 GB iPhone that iOS allows only 6144 MB (ullTotalPhys=6442446848,
+    /// iPhone18,1, 0.3.6) showed the same box; every logged run told 8013983744 or more got past it.
     /// totalphys changes only the number the game reads. Off: delete the line.
     static let darkSoulsRemastered = GameRecommendation(
-        id: "dark-souls-remastered", title: "Dark Souls: Remastered", version: 2,
+        id: "dark-souls-remastered", title: "Dark Souls: Remastered", version: 3,
         config: """
         # Madeira's recommended settings for Dark Souls: Remastered.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -925,8 +927,6 @@ enum GameRecommendations {
         env.MADEIRA_PAD_EARLY_SLOT = 1
         env.MADEIRA_CONTROLS_XBOX_DEFAULT = 1
         env.MADEIRA_EC_HOOK_TRACE = 0
-        """,
-        smallRAMConfig: """
         # The game asks for 6 GB of memory at the start and closes on a device that reports less.
         totalphys = 8192
         """)
@@ -1042,8 +1042,12 @@ enum GameRecommendations {
     /// the crash stays), and at the crash the code before the callers, what the registers point to and which file
     /// reads the stack points into are logged. BLOCK_RING_FIRST is gone: it was for the old check loop, and hides
     /// from the crashed job thread's ring every block another job thread ran before it.
+    /// Version 7 (Dec 25 2026, bo3-pool-overlap): JUMBO_PLAN. With JUMBO_FIT_GB = 4 the texture pools ran past
+    /// their 4 GB into the zone memory behind them ("recommit=" leaves 0 where a pool passes 4 GB in the four 231/306
+    /// runs that crashed on zeroed data, 0 in the run that played). Swap lines: a 306 iPad run (8 GB) was ended at
+    /// 8154 MB; RESERVE_MAX_MB lets the file back the bigger pools. Not run on a device yet.
     static let blackOps3 = GameRecommendation(
-        id: "black-ops-3", title: "Call of Duty: Black Ops III", version: 6,
+        id: "black-ops-3", title: "Call of Duty: Black Ops III", version: 7,
         config: """
         # Madeira's recommended settings for Call of Duty: Black Ops III.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -1054,6 +1058,10 @@ enum GameRecommendations {
         pool-split = 1
         arena-mb = 4096
         env.MADEIRA_JUMBO_FIT_GB = 4
+        env.MADEIRA_JUMBO_PLAN = 2048,4096,12288,2048,4096,16384,2048,1024,1024,1024,256,256,256,512,512,768,1024
+        swap-mb = 8192
+        swap-mode = 2
+        env.MADEIRA_SWAP_RESERVE_MAX_MB = 16384
         exe-window-mb = 480
         env.MADEIRA_FEX_CPUID_FREQ = 1
         env.MADEIRA_WNDPROC_TRACE = 1
@@ -1437,8 +1445,14 @@ enum GameRecommendations {
     /// that sticks out past its edge scaled over the whole desktop (made for one big game window). Studio's panels are
     /// Direct3D windows inside its main window, so one such panel would cover everything. Not device-tested. Off: delete
     /// the line.
+    /// (studio-small-reserves, Dec 25 2026) version 4: + env.MIMALLOC_ARENA_RESERVE = 65536, the setting of Studio's own
+    /// memory library (microsoft/mimalloc, options.c; a plain number is bytes, and it never reserves less than 32 MB).
+    /// Without it Studio and its crash handler each ask for 1 GB of address space at a time. On an iPhone whose address
+    /// map ends at 454 GB that left "largest gap 0 MB": Direct3D 11 stopped with "bad allocation" and Studio crashed
+    /// (0.3.6, iPhone19,4). The same phone with this line had 1.6 GB of room left and reached the sign-in window.
+    /// Only how much is asked for at once changes, not how much Studio can use. Off: delete the line.
     static let robloxStudio = GameRecommendation(
-        id: "roblox-studio", title: "Roblox Studio", version: 3,
+        id: "roblox-studio", title: "Roblox Studio", version: 4,
         config: """
         # Madeira's recommended settings for Roblox Studio.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -1450,6 +1464,7 @@ enum GameRecommendations {
         totalphys = 8192
         env.MADEIRA_DESKTOP_FIT = 0
         env.WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = C:\\no-webview2
+        env.MIMALLOC_ARENA_RESERVE = 65536
         """,
         resolution: "1280x720", display: "fit")
     /// RobloxStudioInstaller.exe (also "RobloxStudioInstaller (1).exe") and RobloxStudioBeta.exe, wherever they are.
@@ -2018,7 +2033,7 @@ enum GameRecommendations {
                       ghostOfTsushima, godOfWar, horizonZeroDawn, horizonForbiddenWest, ratchetClankRiftApart, crysisRemastered,
                       crysis2Remastered, crysis3Remastered, rockstarLauncher, rockstarLauncherSetup, battleNet, battleNetSetup,
                       steamBigPicture, rocketLeague,
-                      darkSoulsRemastered, darkSoulsIII, falloutNewVegas, fallout3, blackOps1, blackOps2, blackOps3, borderlands2, residentEvilRequiemV4, residentEvilRequiemV5, residentEvilRequiemV6, residentEvilRequiemV7, residentEvilRequiemV8, residentEvilRequiemDemoV2, residentEvilRequiemDemoV3, residentEvilRequiemDemoV4, residentEvilRequiemDemoV5, stateOfDecay2, nierAutomata, residentEvilVillage, viewfinder, peak, oriWillOfTheWisps, spaceEngine, robloxStudio, standard, melonLoader]
+                      darkSoulsRemastered, darkSoulsIII, falloutNewVegas, fallout3, blackOps1, blackOps2, blackOps3, borderlands2, residentEvilRequiemV4, residentEvilRequiemV5, residentEvilRequiemV6, residentEvilRequiemV7, residentEvilRequiemV8, residentEvilRequiemV9, residentEvilRequiemV10, residentEvilRequiemV11, residentEvilRequiemDemoV2, residentEvilRequiemDemoV3, residentEvilRequiemDemoV4, residentEvilRequiemDemoV5, stateOfDecay2, nierAutomata, residentEvilVillage, viewfinder, peak, oriWillOfTheWisps, spaceEngine, robloxStudio, standard, melonLoader]
         + steamTitles.map(\.list)
 
     // MARK: Recognising a game
@@ -2072,11 +2087,20 @@ enum GameRecommendations {
                     // (re9-wide-monitor, Dec 24 2026) version 8 and the Demo's version 5 add env.MADEIRA_WIDE_MONITOR = 1.
                     // Off: env.MADEIRA_RE9_LISTS_3 = 0 in madeira.cfg (version 7 and the Demo's version 4 again).
                     let wideMonitor = MadeiraConfig.flag("MADEIRA_RE9_LISTS_3")
+                    // (re9-freezes, Dec 24 2026) version 9 of the full game: its 5 to 8 second freezes and the full JIT pool.
+                    // Off: env.MADEIRA_RE9_LISTS_4 = 0 in madeira.cfg (version 8 again).
+                    // (re9-barrier-split, Dec 25 2026) version 10 of the full game: barrier-render = 2.
+                    // Off: env.MADEIRA_RE9_LISTS_5 = 0 in madeira.cfg (version 9 again).
+                    // (re9-nan-clean, Dec 25 2026) version 11 of the full game: nan-clean.
+                    // Off: env.MADEIRA_RE9_LISTS_6 = 0 in madeira.cfg (version 10 again).
+                    let v10 = MadeiraConfig.flag("MADEIRA_RE9_LISTS_6") ? residentEvilRequiemV11 : residentEvilRequiemV10
+                    let v9 = MadeiraConfig.flag("MADEIRA_RE9_LISTS_5") ? v10 : residentEvilRequiemV9
+                    let full = !wideMonitor ? residentEvilRequiemV7 : MadeiraConfig.flag("MADEIRA_RE9_LISTS_4") ? v9 : residentEvilRequiemV8
                     if steamAppID == residentEvilRequiemAppID || steamFolder == "resident evil requiem biohazard requiem",
-                       isFolder || last == "re9.exe" { return wideMonitor ? residentEvilRequiemV8 : residentEvilRequiemV7 }
+                       isFolder || last == "re9.exe" { return full }
                     if steamAppID == residentEvilRequiemDemoAppID || steamFolder == "resident evil requiem biohazard requiem - demo",
                        isFolder || last == "re9demo.exe" { return wideMonitor ? residentEvilRequiemDemoV5 : residentEvilRequiemDemoV4 }
-                    if steamAppID == nil, last == "re9.exe" { return wideMonitor ? residentEvilRequiemV8 : residentEvilRequiemV7 }
+                    if steamAppID == nil, last == "re9.exe" { return full }
                     if steamAppID == nil, last == "re9demo.exe" { return wideMonitor ? residentEvilRequiemDemoV5 : residentEvilRequiemDemoV4 }
                 }
                 if steamAppID == residentEvilRequiemAppID || steamFolder == "resident evil requiem biohazard requiem",
@@ -2448,6 +2472,10 @@ extension GameRecommendations {
                    programs: ["graveyard keeper.exe"], steamPrograms: [], list: graveyardKeeper),
         SteamTitle(appIDs: [980610], folders: ["quaver"],
                    programs: ["quaver.exe"], steamPrograms: [], list: quaver),
+        SteamTitle(appIDs: [5527720], folders: ["control resonant demo", "control resonant"],
+                   programs: ["controlresonant.exe"], steamPrograms: [], list: controlResonant),
+        SteamTitle(appIDs: [], folders: ["need for speed underground 2"],
+                   programs: ["speed2.exe"], steamPrograms: [], list: nfsUnderground2),
         SteamTitle(appIDs: [239140], folders: ["dying light"],
                    programs: ["dyinglightgame.exe"], steamPrograms: [], list: dyingLight),
         SteamTitle(appIDs: [534380], folders: ["dying light 2"],
@@ -2494,6 +2522,16 @@ extension GameRecommendations {
                    programs: [], steamPrograms: [], list: mightyNo9),
         SteamTitle(appIDs: [238320], folders: ["outlast"],
                    programs: ["outlastlauncher.exe", "olgame.exe", "outlast-drmfree.exe"], steamPrograms: [], list: outlast),
+        SteamTitle(appIDs: [220440], folders: ["dmc devil may cry"],
+                   programs: ["dmc-devilmaycry.exe"], steamPrograms: [], list: dmcDevilMayCry),
+        SteamTitle(appIDs: [2456740], folders: ["inzoi"],
+                   programs: ["inzoi-win64-shipping.exe"], steamPrograms: [], list: inzoi),   // (ue-cef-room-lists)
+        SteamTitle(appIDs: [2000890], folders: ["mechwarrior 5 clans"],
+                   programs: ["mechwarrior-win64-shipping.exe"], steamPrograms: [], list: mechWarrior5Clans),
+        SteamTitle(appIDs: [48000], folders: ["limbo"],
+                   programs: ["limbo.exe"], steamPrograms: [], list: limbo),
+        SteamTitle(appIDs: [42670], folders: ["singularity"],
+                   programs: ["singularity.exe"], steamPrograms: [], list: singularity),
         SteamTitle(appIDs: [757310], folders: ["sable"],
                    programs: ["sable.exe"], steamPrograms: [], list: sable),
         SteamTitle(appIDs: [1903340], folders: ["expedition 33"],
@@ -2631,6 +2669,9 @@ extension GameRecommendations {
                    programs: [], steamPrograms: [], list: iRacingArcade),
         SteamTitle(appIDs: [1374490], folders: [],
                    programs: ["rsdragonwilds-win64-shipping.exe"], steamPrograms: [], list: runescapeDragonwilds),
+        // (raw-mouse-listed, Dec 24 2026) a fan game, not on Steam: its own program name only.
+        SteamTitle(appIDs: [], folders: [],
+                   programs: ["fnaf_remake_maps.exe"], steamPrograms: [], list: fnafRemakeMaps),
         SteamTitle(appIDs: [34190], folders: [],
                    programs: [], steamPrograms: [], list: sonicSegaRacing),
         SteamTitle(appIDs: [3384600], folders: ["professor layton and the new world of steam"],
@@ -2828,7 +2869,7 @@ extension GameRecommendations {
     /// Senren*Banka (Steam App ID 1144400), 32-bit, Direct3D 9. Not device-tested with this list yet. Its movies go through
     /// Media Foundation to Wine's EVR (krkrz's MFPlayer) and played as a black window with sound: DXMT's Direct3D 9 has no NV12
     /// surface for the EVR (rgb32), and does not stretch into a surface that is not a render target (MADEIRA_DXVA2_RENDER_TARGET).
-    /// The third line leaves out a GPU wait of 9 to 12 ms a picture. docs/MEDIA.md, "The video renderer on DXMT".
+    /// The third line leaves out a GPU wait of 9 to 12 ms a picture; the fourth decodes ahead, so the sound isn't held up. docs/MEDIA.md, "The video renderer on DXMT".
     static let senrenBanka = GameRecommendation(
         id: "senren-banka", title: "Senren*Banka", version: 1,
         config: """
@@ -3513,8 +3554,11 @@ extension GameRecommendations {
     /// needs to support AVX instructions to run this game." and exits when AVX is off, and since December 2026 it draws only
     /// through Vulkan 1.3 (Borealis.Vulkan/Device.cs, "No GPU has a Vulkan driver"). Both are off in Madeira by default. No
     /// player log has reached either check yet. Not device-tested. Off: drop the lines (`vulkan = off`).
+    /// (sbox-start, Dec 25 2026) version 4: + env.MADEIRA_GUEST_MACHINE_X64 = 1. The game asks which processor the PC has, hears ARM64
+    /// and looks for its files in bin/winarm64, which Steam doesn't ship ("Native dll not found, or can't load: sentry.dll").
+    /// A player ran the game to its menu and onto a server with this line on an iPhone 17 Pro Max (willfaust/Madeira issue 729).
     static let sbox = GameRecommendation(
-        id: "sbox", title: "s&box", version: 3,
+        id: "sbox", title: "s&box", version: 4,
         config: """
         # Madeira's recommended settings for s&box.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -3523,6 +3567,7 @@ extension GameRecommendations {
         env.MADEIRA_MSI_CA_WAIT_PROC = 1
         env.DOTNET_EnableWriteXorExecute = 0
         env.MADEIRA_FEX_AVX = 1
+        env.MADEIRA_GUEST_MACHINE_X64 = 1
         vulkan = kosmickrisp
         """)
 
@@ -4185,14 +4230,29 @@ extension GameRecommendations {
         vram-mb = 2048
         """)
 
+    /// (raw-mouse-listed, Dec 24 2026) FNaF Remake Maps ("Nights at Freddy Fazbear's Pizzeria", FNaF_Remake_Maps.exe, 32-bit Unreal
+    /// Engine 4.22). Its menu is made of objects in the level, which Unreal clicks at the mouse's position, and it gives none while
+    /// Windows lists no mouse. On 0.3.6 (iPhone18,2) taps where Play is reached the game's window and did nothing. Not device-tested yet.
+    static let fnafRemakeMaps = GameRecommendation(
+        id: "fnaf-remake-maps", title: "FNaF Remake Maps", version: 1,
+        config: """
+        # Madeira's recommended settings for FNaF Remake Maps.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_RAW_MOUSE_LISTED = 1
+        """)
+
     /// Quaver (Steam App ID 980610). Ported on 2026-10-26 from the tested list for it in thebcd69's BCD (its version 1); not
-    /// device-tested here.
+    /// device-tested here. Version 2 (dec25-start-lists, Dec 25 2026): four runs of one player on 0.3.3 (iPhone18,1) ended after 0.6 s with
+    /// 0x80008089: "GC heap initialization failed with error 0x8007000E" right after "size=0x3fc7436000 (261236 MB) ... st=0xc0000017". The
+    /// .NET runtime asks for 256 GB of address space and gets none; the region line makes it ask for 16 GB, as in the Slay the Spire 2 list.
     static let quaver = GameRecommendation(
-        id: "quaver", title: "Quaver", version: 1,
+        id: "quaver", title: "Quaver", version: 2,
         config: """
         # Madeira's recommended settings for Quaver.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
         env.MADEIRA_EC_HOOK_TRACE = 0
+        env.DOTNET_GCRegionRange = 400000000
         env.DOTNET_EnableWriteXorExecute = 0
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
@@ -4201,6 +4261,32 @@ extension GameRecommendations {
         env.MADEIRA_JIT_DUMP = 0
         """,
         avx: false, nvidia: false, wineVCRT: false, display: "fit")
+
+    /// CONTROL Resonant and its demo (Steam App ID of the demo 5527720, CONTROLResonant.exe, 64-bit). (dec25-start-lists, Dec 25 2026) Every
+    /// start of one player on 0.3.6 (iPhone18,1) ended after 0.5 s with 0xC000001D: "[illegal-x64] c000001d state.rip=142d33ca6 bytes(...)=... c5 f9
+    /// ef c0 c5 fc 11 41 10" is a VEX (AVX) instruction, with "[compat] library launch CONTROL Resonant Demo: avx=0". AVX on is all this list
+    /// does; what comes after that stop is not known. Not device-tested by us.
+    static let controlResonant = GameRecommendation(
+        id: "control-resonant", title: "CONTROL Resonant", version: 1,
+        config: """
+        # Madeira's recommended settings for CONTROL Resonant.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        """,
+        avx: true, nvidia: false, wineVCRT: false, display: "fit")
+
+    /// Need for Speed: Underground 2 (SPEED2.EXE, 32-bit, not on Steam). (dec25-start-lists, Dec 25 2026) Four starts of one player on 0.3.2
+    /// (iPhone18,2) ended with "Unhandled page fault on read access to 00000014 at address 006FC2DC". The line is from thebcd69's BCD (its
+    /// version 3 for this game): it keeps the game's executable memory plain read/write, a tester's start crash went with it and the log
+    /// plays 75 s. BCD's crash was at another address, so the same cause is not proven here. Not device-tested by us.
+    static let nfsUnderground2 = GameRecommendation(
+        id: "nfs-underground-2", title: "Need for Speed: Underground 2", version: 1,
+        config: """
+        # Madeira's recommended settings for Need for Speed: Underground 2.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_WOW_RWX_PLAIN = 1
+        """)
 
     /// Dying Light (Steam App ID 239140). Ported on 2026-10-26 from the tested list for it in thebcd69's BCD (its version
     /// 2); not device-tested here. Left out: MADEIRA_OPTIN_DLLS (the community app-side switch; not in this tree
@@ -4361,9 +4447,12 @@ extension GameRecommendations {
     /// Version 3 (volume-c-device, Dec 24 2026): MADEIRA_VOLUME_C_DEVICE = 1. The game opens the C: volume just before the
     /// point where it ends by itself, and got "path not found"; whether that is why it ends is not proven.
     /// MADEIRA_FEX_RWX_DOWNGRADE (fex-rwx-downgrade): code pages it locks again after decrypting them count as locked.
+    /// Version 4 (ow2-self-write, Dec 26 2026): MADEIRA_SELF_WRITE = 1. Right after it starts its crash watcher the game
+    /// calls WriteProcessMemory on itself twice; Madeira refuses that by default, Windows allows it. 42 ms later the game
+    /// ends itself (0.2.234 log, iPad13,4). Whether the refused write is why it ends is not proven.
     /// Off: drop the lines (or env.MADEIRA_SHARED_SECTION_EXEC = 0).
     static let overwatch2 = GameRecommendation(
-        id: "overwatch-2", title: "Overwatch", version: 3,
+        id: "overwatch-2", title: "Overwatch", version: 4,
         config: """
         # Madeira's recommended settings for Overwatch.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -4383,6 +4472,7 @@ extension GameRecommendations {
         env.MADEIRA_EC_EXIT_HINT_TRACE = 1
         env.MADEIRA_VOLUME_C_DEVICE = 1
         env.MADEIRA_FEX_RWX_DOWNGRADE = Overwatch.exe
+        env.MADEIRA_SELF_WRITE = 1
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -5008,6 +5098,151 @@ extension GameRecommendations {
         env.MADEIRA_JIT_DUMP = 0
         """)
 
+    /// (re9-freezes, Dec 24 2026) Resident Evil Requiem version 9 = version 8 plus three lines, from the owner's 0.3.6 run (iPhone18,2, 121 s
+    /// "frozen mid-play", ended by c0000005):
+    /// - env.MADEIRA_FEX_KUSER_INLINE = 2: every 5 to 8 second freeze ran about 95,000 reads a second of Windows' clock page,
+    ///   each one a system exception ("[subfloor] ml956 serviced"). The code that does it is translated again without them.
+    /// - env.MADEIRA_X64_RWX_PLAIN = 1: 84 threads each took 1 MB of the JIT pool for memory only FEX reads ("anon RWX ... size=0x100000").
+    /// - pool-low-margin = 64: was in version 3, lost in version 4. The run ended with "EXEC ALLOC FAILED even at 0x100000 - JIT pool
+    ///   exhausted".
+    /// Off: env.MADEIRA_RE9_LISTS_4 = 0 (version 8 again). Not device-tested. The Demo's logs show none of the three.
+    static let residentEvilRequiemV9 = GameRecommendation(
+        id: "resident-evil-requiem", title: "Resident Evil Requiem", version: 9,
+        config: """
+        # Madeira's recommended settings for Resident Evil Requiem.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        exe-window-mb = 576
+        pool = 896
+        pool-split = 1
+        pool-low = 1
+        pool-low-margin = 64
+        pool-mid = 1
+        pool-pair-below = 1
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        env.MADEIRA_X64_RWX_PLAIN = 1
+        env.MADEIRA_FEX_KUSER_INLINE = 2
+        env.MADEIRA_FEX_AVX = 1
+        env.MADEIRA_WG_64BIT = 1
+        env.MADEIRA_X64_API_BODIES = 0
+        swap-mb = 4096
+        swap-mode = 2
+        swap-images = 1
+        async-submit = 1
+        d3d12-pso-cached-blob = 1
+        d3d12-int-rt-noblend = 1
+        d3d12-binding-tier = 3
+        d3d12-fl-12-1 = 1
+        d3d12-tile-based = 0
+        d3d12-tiled-resources = 1
+        d3d12-reserved-swap = 1
+        d3d12-typed-uav-load = 1
+        env.MADEIRA_D3D12_PERSISTENT_CULL_FIX = 1
+        env.MADEIRA_WIDE_MONITOR = 1
+        env.MADEIRA_WARMER_SWEEP_CYCLES = 30
+        env.MADEIRA_DXGI_VMI_TRACE = 1
+        # The defaults this list was tested with (upstream's differ).
+        env.MADEIRA_FREE_DELAY_MS = 2000
+        env.MADEIRA_CTX_CPU_AREA = 2
+        env.MADEIRA_WAIT_CHILDREN = 1
+        env.MADEIRA_JIT_DUMP = 0
+        """)
+
+    /// (re9-barrier-split, Dec 25 2026) Resident Evil Requiem version 10 = version 9 plus barrier-render = 2. The owner's 0.3.8 run
+    /// (iPhone18,2) drew with scenery missing and old frames showing through, and logged 13,000 ResourceBarriers "between draws of one
+    /// render pass ... the pass stayed open, so it orders nothing there". Whether they cause the picture is not proven.
+    /// Off: env.MADEIRA_RE9_LISTS_5 = 0 (version 9 again), or barrier-render = 0 in the game's own settings. Not device-tested.
+    static let residentEvilRequiemV10 = GameRecommendation(
+        id: "resident-evil-requiem", title: "Resident Evil Requiem", version: 10,
+        config: """
+        # Madeira's recommended settings for Resident Evil Requiem.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        exe-window-mb = 576
+        pool = 896
+        pool-split = 1
+        pool-low = 1
+        pool-low-margin = 64
+        pool-mid = 1
+        pool-pair-below = 1
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        env.MADEIRA_X64_RWX_PLAIN = 1
+        env.MADEIRA_FEX_KUSER_INLINE = 2
+        env.MADEIRA_FEX_AVX = 1
+        env.MADEIRA_WG_64BIT = 1
+        env.MADEIRA_X64_API_BODIES = 0
+        swap-mb = 4096
+        swap-mode = 2
+        swap-images = 1
+        async-submit = 1
+        d3d12-pso-cached-blob = 1
+        d3d12-int-rt-noblend = 1
+        d3d12-binding-tier = 3
+        d3d12-fl-12-1 = 1
+        d3d12-tile-based = 0
+        d3d12-tiled-resources = 1
+        d3d12-reserved-swap = 1
+        d3d12-typed-uav-load = 1
+        barrier-render = 2
+        env.MADEIRA_D3D12_PERSISTENT_CULL_FIX = 1
+        env.MADEIRA_WIDE_MONITOR = 1
+        env.MADEIRA_WARMER_SWEEP_CYCLES = 30
+        env.MADEIRA_DXGI_VMI_TRACE = 1
+        # The defaults this list was tested with (upstream's differ).
+        env.MADEIRA_FREE_DELAY_MS = 2000
+        env.MADEIRA_CTX_CPU_AREA = 2
+        env.MADEIRA_WAIT_CHILDREN = 1
+        env.MADEIRA_JIT_DUMP = 0
+        """)
+
+    /// (re9-nan-clean, Dec 25 2026) Resident Evil Requiem version 11 = version 10 plus nan-clean: NaN/Inf values that the game's fog
+    /// volume, indirect light and temporal shaders write are replaced and counted in the log. The owner's 0.3.11 captures (iPhone18,2) show
+    /// the scene drawn, then black from a depth on, later everywhere. That a NaN in the fog volume does it is likely, not proven.
+    /// Off: env.MADEIRA_RE9_LISTS_6 = 0 (version 10 again), or nan-clean = 0 in the game's own settings. Not device-tested.
+    static let residentEvilRequiemV11 = GameRecommendation(
+        id: "resident-evil-requiem", title: "Resident Evil Requiem", version: 11,
+        config: """
+        # Madeira's recommended settings for Resident Evil Requiem.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        exe-window-mb = 576
+        pool = 896
+        pool-split = 1
+        pool-low = 1
+        pool-low-margin = 64
+        pool-mid = 1
+        pool-pair-below = 1
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        env.MADEIRA_X64_RWX_PLAIN = 1
+        env.MADEIRA_FEX_KUSER_INLINE = 2
+        env.MADEIRA_FEX_AVX = 1
+        env.MADEIRA_WG_64BIT = 1
+        env.MADEIRA_X64_API_BODIES = 0
+        swap-mb = 4096
+        swap-mode = 2
+        swap-images = 1
+        async-submit = 1
+        d3d12-pso-cached-blob = 1
+        d3d12-int-rt-noblend = 1
+        d3d12-binding-tier = 3
+        d3d12-fl-12-1 = 1
+        d3d12-tile-based = 0
+        d3d12-tiled-resources = 1
+        d3d12-reserved-swap = 1
+        d3d12-typed-uav-load = 1
+        barrier-render = 2
+        nan-clean = InjectShadedVolumeDataCS,IntegrateCS,IndirectIlluminationCS,CSTAA,CSCombine
+        env.MADEIRA_D3D12_PERSISTENT_CULL_FIX = 1
+        env.MADEIRA_WIDE_MONITOR = 1
+        env.MADEIRA_WARMER_SWEEP_CYCLES = 30
+        env.MADEIRA_DXGI_VMI_TRACE = 1
+        # The defaults this list was tested with (upstream's differ).
+        env.MADEIRA_FREE_DELAY_MS = 2000
+        env.MADEIRA_CTX_CPU_AREA = 2
+        env.MADEIRA_WAIT_CHILDREN = 1
+        env.MADEIRA_JIT_DUMP = 0
+        """)
+
     /// (bring-back-lists, Dec 21 2026) State of Decay 2 (Steam App ID 495420, StateOfDecay2-Win64-Shipping.exe; the Xbox
     /// sign-in runs in UnrealCEFSubProcess.exe, an old Chromium). The owner's known-good iPhone config (0.2.183, Dec 2:
     /// sign-in page drew; 0.2.188 iPhone18,2 log 77559216: 341 s with frames, quit normally). Without it, 0.2.216 runs
@@ -5150,14 +5385,24 @@ extension GameRecommendations {
 
     /// Max Payne 3 (Steam App ID 204100). Dec 23 2026: the game starts through a launcher that takes the code memory first. Not device-tested.
     /// Version 2 (Dec 23 2026, not device-tested): emulator memory of a closed launcher program is given back (fex-arena-reap).
+    /// Version 3 (a player's 0.3.3 (236) log, iPad16,8, 2026-12-24): the Social Club browser stops at start 26 times
+    /// ("chrome_elf.dll" failed to initialize, SocialClubHelper.exe status=0x80000003), and the log names why:
+    /// "[sc-cef] SocialClubHelper.exe asks for PartitionAlloc's glued 32 GB pools ... without env.MADEIRA_SC_PA_POOLS=1
+    /// there is none to give". This list had none of the Social Club lines the other Rockstar lists carry, so it gets
+    /// them now (as L.A. Noire and Red Dead Redemption), plus the two lines auto-tune had added for this player.
+    /// Not device-tested: delete the four new lines to go back to version 2.
     static let maxPayne3 = GameRecommendation(
-        id: "max-payne-3", title: "Max Payne 3", version: 2,
+        id: "max-payne-3", title: "Max Payne 3", version: 3,
         config: """
         # Madeira's recommended settings for Max Payne 3.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
         env.MADEIRA_EC_HOOK_TRACE = 0
         env.MADEIRA_POOL_CODE_FOREGROUND = 1
         env.MADEIRA_FEX_ARENA_REAP = 1
+        pool-split = 1
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        env.MADEIRA_SC_PA_POOLS = 2
+        env.DXMT_SMALL_RINGS = Launcher.exe;SocialClubHelper.exe
         """)
 
     /// Mighty No. 9 (Steam App ID 314710). Dec 23 2026: repeated reads of missing memory fail and are not taken for a loop. Not device-tested.
@@ -5178,6 +5423,75 @@ extension GameRecommendations {
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
         env.MADEIRA_EC_HOOK_TRACE = 0
         env.MADEIRA_SYSCALL_PROBE_LOOP = 1
+        """)
+
+    /// DmC Devil May Cry (Steam App ID 220440). Dec 25 2026: a thread that reads missing memory over and over is not ended mid-game. Not device-tested.
+    static let dmcDevilMayCry = GameRecommendation(
+        id: "dmc-devil-may-cry", title: "DmC Devil May Cry", version: 1,
+        config: """
+        # Madeira's recommended settings for DmC Devil May Cry.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_SYSCALL_PROBE_LOOP = 1
+        """)
+
+    /// inZOI (Steam 2456740, Unreal Engine 5). ue-cef-room-lists, Dec 25 2026: the game runs Chromium in its own process, as
+    /// Minecraft Dungeons II does (minecraftDungeons2 above), and that Chromium finds no room for its memory pools (four
+    /// Get Help reports, 0.3.6, iPhone 14 series): "[jumbo#5] ... size=0xbffff0000 ... st=0xc0000017", then its int3,
+    /// "Exception: Code: 80000003 Address: 71EAEE2FA4". The three lines hold address room for it. Not device-tested.
+    static let inzoi = GameRecommendation(
+        id: "inzoi", title: "inZOI", version: 1,
+        config: """
+        # Madeira's recommended settings for inZOI.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_SC_PA_POOLS = 2
+        env.MADEIRA_CEF_PA_EXES = inZOI-Win64-Shipping.exe
+        env.MADEIRA_SC2_PA32_ALIGN16 = 1
+        """)
+
+    /// MechWarrior 5: Clans (Steam 2000890, Unreal Engine 5). ue-cef-room-lists, Dec 25 2026: the same stop in the same
+    /// Chromium (0.3.3 (236), iPad16,3, chrome_elf.dll +0x72fa4). pool-split and the no-copy line are the ones Madeira's
+    /// automatic fix had already added there. Not device-tested.
+    static let mechWarrior5Clans = GameRecommendation(
+        id: "mechwarrior-5-clans", title: "MechWarrior 5: Clans", version: 1,
+        config: """
+        # Madeira's recommended settings for MechWarrior 5: Clans.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        pool-split = 1
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        env.MADEIRA_SC_PA_POOLS = 2
+        env.MADEIRA_CEF_PA_EXES = MechWarrior-Win64-Shipping.exe
+        env.MADEIRA_SC2_PA32_ALIGN16 = 1
+        """)
+
+    /// LIMBO (Steam 48000, limbo.exe, Direct3D 9). Dec 25 2026 (limbo-dx-natives): 0.3.6 (306) iPhone19,4, Steam copy, two
+    /// Get Help reports: the game's own box `"Pixel shader error: <anonymous>:19:20: E5000: syntax error, unexpected ';'"`, then
+    /// `[game-end] LIMBO: it closed by itself; exit code 1`. E5000 is vkd3d-shader's HLSL syntax error: Wine's own shader
+    /// compiler can't read LIMBO's shader. Wine bug 27078: "Limbo needs native d3dx9_43 and d3dcompiler_43". The list asks
+    /// for Microsoft's (Settings > Runtimes > DirectX extras downloads them). That LIMBO then starts is unproven.
+    static let limbo = GameRecommendation(
+        id: "limbo", title: "LIMBO", version: 1,
+        config: """
+        # Madeira's recommended settings for LIMBO.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_DX_NATIVES = 1
+        """)
+
+    /// Singularity (2010, Unreal Engine 3, 32-bit; delisted from Steam, so copies come from elsewhere). Dec 25 2026
+    /// (physx-row-on): 0.3.4 (304) iPhone14,3, three players, 0 pictures in 12 runs: `[dll-missing] rev=ml336 #1
+    /// L"PhysXLocal/PhysXLoader.dll" status=c0000135`, then `Unhandled page fault on read access to 00000000 at
+    /// address 00BCDDE6`. The list asks for NVIDIA's PhysX System Software (Settings > Runtimes > PhysX downloads it).
+    /// That the game then starts is unproven.
+    static let singularity = GameRecommendation(
+        id: "singularity", title: "Singularity", version: 1,
+        config: """
+        # Madeira's recommended settings for Singularity.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_PHYSX = 1
         """)
 
     /// Sable (Steam App ID 757310). Dec 23 2026: ported texture memory setting, and a rumble command to a stopped motor no longer ends the app. Not device-tested.

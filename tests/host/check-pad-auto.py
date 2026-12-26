@@ -45,7 +45,7 @@ a = src.index("    static func gameFolder(relativePath:")
 b = src.index("    /// ml2106: what of a game's controller output")
 body = src[a:b]
 # cut the tail of the config helper block: keep from gameFolder to the end of godotPackVersion
-end = body.index("        return u32(head, 4)\n    }\n") + len("        return u32(head, 4)\n    }\n")
+end = body.index("        return u32(head, field)\n    }\n") + len("        return u32(head, field)\n    }\n")
 body = body[:end]
 # the doc comment of autoPadReason sits inside; drop the leading text up to first "static func autoPadReason" is fine
 harness = "import Foundation\nenum G {\n" + body + "}\n" + r'''

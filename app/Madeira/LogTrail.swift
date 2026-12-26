@@ -105,6 +105,15 @@ enum LogTrail {
         center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
             lock.lock(); warnings += 1; let n = warnings; lock.unlock()
             write(.app, "[app] iOS memory warning #\(n): \(Memory.footprintMB) MB in use, \(Memory.availableMB) MB left before iOS ends Madeira" + memorySplit() + during())
+            // (last-run-end) Into the open-run marker, at most every 5 s: only when iOS warns, never on a timer.
+            if LastRunEnd.on {
+                lock.lock()
+                let due = session.title != nil && session.backAt == nil && Date().timeIntervalSince(session.memorySavedAt ?? .distantPast) >= 5
+                session.lastMemory = "#\(n) at \(LogTrail.clock(Date())): \(Memory.footprintMB) MB in use, \(Memory.availableMB) MB left"
+                if due { session.memorySavedAt = Date() }
+                lock.unlock()
+                if due { session.saveMarker() }
+            }
         }
         center.addObserver(forName: .GCControllerDidConnect, object: nil, queue: .main) { note in
             let pad = note.object as? GCController
@@ -361,6 +370,8 @@ enum LogTrail {
         var started = Date()
         var steps: [(String, Double)] = []
         var reason: String?
+        /// (end-before-stop) When the player tapped Quit game or Stop.
+        var reasonAt: Date?
         var exitDetail: String?
         var lastError: String?
         var crash: String?
@@ -371,6 +382,9 @@ enum LogTrail {
         /// (quit-upload-end) The player asked Madeira itself to close from inside the game: what they tapped.
         var closedByPlayer: String?
         var warningsAtStart = 0
+        /// (last-run-end) The newest iOS memory warning of this run, kept in the open-run marker.
+        var lastMemory: String?
+        var memorySavedAt: Date?
         /// The session itself began (LibraryModel.begin), not only Play: only then is a run
         /// that ends early a game that was running.
         var began = false
@@ -393,6 +407,11 @@ enum LogTrail {
             if let background { lines.append("background=\(LogTrail.clock(background))") }
             if let lastError { lines.append("last-error=\(lastError)") }
             if let closedByPlayer { lines.append("closed-by-player=\(closedByPlayer)") }
+            // (last-run-end) so the next start can say when the run began and whether iOS warned about memory
+            lines.append("started-at=\(Int(started.timeIntervalSince1970))")
+            lines.append("build=\(BuildStamp.text)")
+            lines.append("memory-warnings=\(max(0, LogTrail.warnings - warningsAtStart))")
+            if let lastMemory { lines.append("memory=\(lastMemory)") }
             LogTrail.lock.unlock()
             lines += AutoTune.markerLines()   // (auto-tune) where this run starts in the log
             guard let url = Self.markerURL else { return }
@@ -411,7 +430,7 @@ enum LogTrail {
         let shown = session.steps.first { $0.0.hasPrefix("game shown") || $0.0 == "Steam screen ended (game-window)" }
         return (shown?.1, session.steps.contains { $0.0 == "JIT on" }, session.began)
     }
-    private static var warnings = 0
+    fileprivate static var warnings = 0
     /// (get-help-tidy) The game of the newest session (never cleared), so an alert after a stop can carry its name.
     static var lastTitle: String?
 
@@ -439,6 +458,7 @@ enum LogTrail {
         if let why = fields["closed-by-player"], let game = fields["game"] {
             let end = "\(game) (started \(fields["started"] ?? "?")) ended normally: the player closed Madeira with \(why)"
             LogStore.shared.log("[last-run] " + end)
+            LastRunEnd.record(fields: fields, how: "player", words: "closed by the player (\(why))")   // (last-run-end)
             if LogOutbox.everyRun { LogOutbox.sendRun(kind: "run-logs-killed", title: game, windowsPath: fields["path"] ?? "", runOnly: true, atLaunch: true) }
             LogRuns.previousRun(end)
             RunLedger.unknownEnd(game: game, words: end)
@@ -452,12 +472,19 @@ enum LogTrail {
         if poolStall { words += "; it ended inside the JIT pool request, which no debugger answered [jit-lost-debugger]" }
         if detachStall { words += "; it ended inside the detach step: the JIT app never let go of Madeira [jit-detach-stall]" }
         LogStore.shared.log(words, level: .error)
+        // (last-run-end) What the next Get Help report about this game says about how the run ended.
+        if poolStall { LastRunEnd.record(fields: fields, how: "jit-pool-stall", words: "it ended inside the JIT pool request, which no debugger answered") }
+        else if detachStall { LastRunEnd.record(fields: fields, how: "jit-detach-stall", words: "it ended inside the detach step: the JIT app never let go of Madeira") }
+        else if let since = fields["background"] { LastRunEnd.record(fields: fields, how: "ios-background", words: "Madeira was in the background since \(since): iOS ended it there, or it was swiped away") }
+        else { LastRunEnd.record(fields: fields, how: "crash-or-ios", words: "Madeira closed in the foreground without getting back to the library") }
         // (get-help) Not after the background: iOS ending it there, or a swipe, is no game problem.
         if fields["background"] == nil, let game = fields["game"] {
             GetHelpCenter.stopped(title: game, windowsPath: fields["path"], why: "Madeira closed while it ran", atLaunch: true,
                                   cause: poolStall ? StikJITHelper.poolStallMessage : GetHelp.stoppedSmart
                                     ? String(format: L("Madeira closed while %@ was running: the app crashed or iOS ended it to free memory. Get Help looks at the log and tells you what to try."), game)
                                     : nil)
+            // (small-phone-memory) a 4 GB device's next start of this game may get a smaller JIT pool
+            if !poolStall, let line = JITPoolSmall.lastRunClosed(windowsPath: fields["path"]) { LogStore.shared.log(line) }
             // A start that never got its JIT memory says nothing about the game's own settings.
             if !poolStall { AutoTune.lastRunKilled(title: game, windowsPath: fields["path"], fields: fields) }   // (auto-tune)
         } else if let game = fields["game"], LogOutbox.everyRun {
@@ -479,12 +506,14 @@ enum LogTrail {
         }
         lock.lock()
         session.title = entry.title; session.windowsPath = entry.windowsPath; session.started = Date(); session.steps = [("play", 0)]
-        session.reason = nil; session.exitDetail = nil; session.lastError = nil; session.crash = nil
+        session.reason = nil; session.reasonAt = nil; session.exitDetail = nil; session.lastError = nil; session.crash = nil
         session.dockResult = nil; session.inMenu = false; session.backAt = nil; session.background = nil
         session.closedByPlayer = nil
+        session.lastMemory = nil; session.memorySavedAt = nil
         session.warningsAtStart = warnings; session.began = false
         lock.unlock()
         lastTitle = entry.title
+        LastRunEnd.forget(game: entry.title)   // (last-run-end) a new run of this game: the old end no longer is its last one
         GetHelpCenter.sessionStarted(title: entry.title)   // (stopped-smart) an older "Stopped" offer is stale now
         var store = "a game you added"
         if let id = entry.steamAppID { store = "Steam \(id)" }
@@ -506,7 +535,7 @@ enum LogTrail {
         let fresh = session.title != entry.title || Date().timeIntervalSince(session.started) > 180
         if fresh {
             session.title = entry.title; session.windowsPath = entry.windowsPath; session.started = Date(); session.steps = []
-            session.reason = nil; session.exitDetail = nil; session.lastError = nil; session.crash = nil
+            session.reason = nil; session.reasonAt = nil; session.exitDetail = nil; session.lastError = nil; session.crash = nil
             session.dockResult = nil; session.backAt = nil; session.background = nil
             session.warningsAtStart = warnings
         }
@@ -553,7 +582,7 @@ enum LogTrail {
     static func ending(_ reason: String) {
         lock.lock()
         let first = session.reason == nil
-        if first { session.reason = reason }
+        if first { session.reason = reason; session.reasonAt = Date() }
         lock.unlock()
         if first { step("asked to end") }
     }
@@ -596,7 +625,7 @@ enum LogTrail {
     private static func finished(wineDone: Bool, nextPlay: Bool = false) {
         lock.lock()
         guard let title = session.title else { lock.unlock(); return }
-        let reason = session.reason, crash = session.crash, dock = session.dockResult, error = session.lastError
+        let reason = session.reason, reasonAt = session.reasonAt, crash = session.crash, dock = session.dockResult, error = session.lastError
         let steps = session.stepsLine(), total = Date().timeIntervalSince(session.started)
         let newWarnings = warnings - session.warningsAtStart
         let shown = session.steps.first { $0.0.hasPrefix("game shown") || $0.0 == "Steam screen ended (game-window)" }
@@ -631,8 +660,17 @@ enum LogTrail {
         // (get-help) The game stopped by itself: a Windows error, an exit code other than 0, or no
         // window at all. Not when the player quit or stopped it (reason).
         // (stopped-smart) GetHelpCenter.verdict: also quiet for helper programs, installers and a game's own exit.
-        let verdict = GetHelpCenter.verdict(reason: reason, code: code, why: why, windowShown: shown != nil,
-                                            seconds: total, wineCrash: crash != nil, title: title)
+        // (end-before-stop) The game had stopped with an error before the player tapped Quit game or Stop: that is a crash
+        // the player left, not a run the player ended. Before, auto run and Get Help never saw it.
+        var ran = total, byPlayer = reason
+        if endBeforeStop, reason == "Quit game" || reason == "Stop on the starting screen", let reasonAt,
+           let first = childEndedFirst(windowsPath: windowsPath, within: total, tapAgo: Date().timeIntervalSince(reasonAt)) {
+            byPlayer = nil; ran = max(0, total - first.ago)
+            LogStore.shared.log("[end-before-stop] \(title): \(first.name) had ended with an error after \(String(format: "%.0f", ran)) s, "
+                                + "before \(why); counted as a stop by itself (env.MADEIRA_END_BEFORE_STOP = 0 turns this off)")
+        }
+        let verdict = GetHelpCenter.verdict(reason: byPlayer, code: code, why: why, windowShown: shown != nil,
+                                            seconds: ran, wineCrash: crash != nil, title: title)
         if nextPlay, verdict.crashed {
             // (hunt-help-run) its log still goes up; no question about it over the game being started
             if LogOutbox.autoSend { LogOutbox.sendRun(kind: "auto-logs", title: title, windowsPath: windowsPath ?? "") }
@@ -645,14 +683,14 @@ enum LogTrail {
         // (fix-check) A run since Get Help's Apply: ask whether the fix worked (GetHelpView.swift).
         let stoppedByItself = verdict.crashed
         if !nextPlay { GetHelpCenter.gameFinished(windowsPath: windowsPath, started: Date().addingTimeInterval(-total), seconds: total,
-                                   ended: stoppedByItself ? "crash" : (reason != nil ? "quit" : "normal")) }
+                                   ended: stoppedByItself ? "crash" : (byPlayer != nil ? "quit" : "normal")) }
         // (rate-after-run) Only a clean run: no Windows error or exit code other than 0 (even if the player pressed Stop), a window showed, no Wine crash.
         let badEnd = code.hasPrefix("Windows error") || (code.hasPrefix("exit code ") && !code.hasPrefix("exit code 0"))
         if !badEnd, crash == nil, shown != nil, !nextPlay { GetHelpCenter.ratePrompt(title: title, windowsPath: windowsPath, seconds: total) }
         // (badge-after-stop) The game page's pill: "Stopped last time" until a run that went well.
         RunBadge.lastRun(windowsPath: windowsPath, stopped: stoppedByItself ? true : (!badEnd && crash == nil && shown != nil ? false : nil))
         // (auto-tune) Read this run's log: judge a fix being tried, or get an offer ready after a crash.
-        AutoTune.ended(title: title, windowsPath: windowsPath, started: Date().addingTimeInterval(-total), seconds: total,
+        AutoTune.ended(title: title, windowsPath: windowsPath, started: Date().addingTimeInterval(-total), seconds: ran,
                        windowShown: shown != nil, ending: stoppedByItself ? .crashed : .played)
         // (auto-test) A Test Run game ended: judge it and go on (AutoTest.swift; off unless env.MADEIRA_AUTO_TEST = 1).
         if AutoTest.enabled {
@@ -660,7 +698,7 @@ enum LogTrail {
             DispatchQueue.main.async { MainActor.assumeIsolated { AutoTestRunner.shared.gameEnded(why: endWhy, code: endCode, reason: byTester) } }
         }
         LogRuns.ended(why + ", " + code + (dock.map { ", Madeira Dock result \($0)" } ?? "") + (crash.map { ", Wine: \($0)" } ?? ""), seconds: total,
-                      quit: reason.map { $0.hasPrefix("the start failed") ? "start failed" : (shown == nil ? "user, no window" : "user") }
+                      quit: byPlayer.map { $0.hasPrefix("the start failed") ? "start failed" : (shown == nil ? "user, no window" : "user") }
                           ?? (stoppedByItself ? "crash" : "normal"))
     }
 
@@ -719,6 +757,37 @@ enum LogTrail {
         let isNT = best.status >= 0xC0000000 && best.status != 0xFFFFFFFF
         let what = isNT ? String(format: "Windows error 0x%08X", best.status) : "exit code \(Int32(bitPattern: best.status))"
         return "\(what) (\(best.name), a program the game started)"
+    }
+
+    /// (end-before-stop) env.MADEIRA_END_BEFORE_STOP = 0: a run the player left is never counted as a crash, as before.
+    static let endBeforeStop = MadeiraConfig.flag("MADEIRA_END_BEFORE_STOP", fallback: true)
+    static func childEndedFirst(windowsPath: String?, within seconds: TimeInterval, tapAgo: Double) -> (name: String, ago: Double)? {
+        guard childExitEnabled, let windowsPath, !windowsPath.isEmpty else { return nil }
+        var buf = [CChar](repeating: 0, count: 16384)
+        guard madeira_child_report(&buf, Int32(buf.count)) > 0 else { return nil }
+        return childEndedFirst(report: String(cString: buf), windowsPath: windowsPath, within: seconds, tapAgo: tapAgo)
+    }
+    /// The program `gameChildEnd` names, when it ended before the tap (`tapAgo` seconds ago) and no other program was still
+    /// running then. Windows' and Steam's own programs do not count as running, nor does a launcher, unless it is the one that ended.
+    static func childEndedFirst(report: String, windowsPath: String, within seconds: TimeInterval, tapAgo: Double) -> (name: String, ago: Double)? {
+        guard let end = gameChildEnd(report: report, windowsPath: windowsPath, within: seconds),
+              let open = end.lastIndex(of: "("), let comma = end[open...].firstIndex(of: ",") else { return nil }
+        let name = String(end[end.index(after: open)..<comma])
+        var ago: Double?
+        for row in report.split(separator: "\n") {
+            let f = row.split(separator: "\t", maxSplits: 5, omittingEmptySubsequences: false)
+            let running = f.count == 4 && f[0] == "R"
+            guard running || (f.count == 6 && f[0] == "E"), f[1] == "0" else { continue }
+            let path = f[f.count - 1].replacingOccurrences(of: "/", with: "\\").lowercased()
+            let program = path.split(separator: "\\").last.map(String.init) ?? path
+            let endedAgo = running ? 0 : (Double(f[3]) ?? 0)
+            if !running, program == name, endedAgo >= tapAgo, UInt32(f[2], radix: 16) != 0 { ago = min(ago ?? endedAgo, endedAgo); continue }
+            guard running || endedAgo < tapAgo else { continue }
+            if path.contains(":\\windows\\") || (path.contains("\\steam\\") && !path.contains("\\steamapps\\")) { continue }
+            if program.contains("launcher"), !name.contains("launcher") { continue }
+            return nil
+        }
+        return ago.map { (name, $0) }
     }
 
     // MARK: Reading the log
@@ -1593,5 +1662,104 @@ enum FlightRecorder {
             append("\n" + text, to: prev)
             LogStore.shared.log("[flight-recorder] the previous run's last 60 s (\(text.utf8.count) bytes) were added to madeira-log.prev.txt")
         }
+    }
+}
+
+// MARK: (last-run-end) How the last run of a game ended, for Get Help reports
+// env.MADEIRA_LAST_END = 0   no madeira-last-end.txt, no [last-run-end] lines, no "How the last run ended" line in Get Help
+// Dec 25 2026 (Get Help sweep): 139 of 295 unanswered 0.3.x reports end with no [game-end]: the run was cut and the report's
+// log (madeira-log.prev.txt or the game's last run.txt) never says why, so no rule can answer it. At the next start
+// reportLastRun knows; this keeps its verdict in Documents/madeira-last-end.txt and puts it in the next Get Help report
+// about that game. iOS has no per-run exit reason (MXAppExitMetric is a daily count), so an iOS crash report that covers
+// the run's time (CrashReports) upgrades the verdict: crashed, or iOS's watchdog. No crash report and memory warnings
+// during the run = most likely closed by iOS for memory. Costs nothing while a game runs: the file is written at the
+// next start and when a crash report comes; the marker gets one more line only when iOS warns about memory.
+enum LastRunEnd {
+    static let on = MadeiraConfig.flag("MADEIRA_LAST_END", fallback: true)
+    private static let lock = NSLock()
+    private static var url: URL? { ClaudeHelp.documents?.appendingPathComponent("madeira-last-end.txt") }
+
+    static func read() -> [String: String]? {
+        guard let url, let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        var fields: [String: String] = [:]
+        for line in text.split(separator: "\n") {
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            fields[String(line[..<eq])] = String(line[line.index(after: eq)...])
+        }
+        return fields["game"] == nil ? nil : fields
+    }
+    private static func write(_ f: [String: String]) {
+        guard let url else { return }
+        let order = ["game", "how", "words", "started", "started-at", "build", "written-at", "memory-warnings", "memory", "ios"]
+        let text = order.compactMap { k in f[k].map { "\(k)=\($0.replacingOccurrences(of: "\n", with: " "))" } }.joined(separator: "\n") + "\n"
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// At the next start (reportLastRun), from the open-run marker's fields.
+    static func record(fields: [String: String], how: String, words: String) {
+        guard on, let game = fields["game"] else { return }
+        lock.lock(); defer { lock.unlock() }
+        var f: [String: String] = ["game": game, "how": how, "words": words, "started": fields["started"] ?? "?",
+                                   "build": fields["build"] ?? "?", "written-at": String(Int(Date().timeIntervalSince1970)),
+                                   "memory-warnings": fields["memory-warnings"] ?? "?", "ios": "no crash report yet"]
+        f["started-at"] = fields["started-at"]
+        f["memory"] = fields["memory"]
+        write(f)
+        LogStore.shared.log("[last-run-end] how=\(how) | \(game) (started \(f["started"] ?? "?"), \(f["build"] ?? "?")): \(words)"
+                            + " | iOS memory warnings in the run: \(f["memory-warnings"] ?? "?")" + (f["memory"].map { ", last \($0)" } ?? ""))
+    }
+
+    /// A new run of `game` began: its older end is no longer its last run.
+    static func forget(game: String) {
+        guard on else { return }
+        lock.lock(); defer { lock.unlock() }
+        if read()?["game"] == game, let url { try? FileManager.default.removeItem(at: url) }
+    }
+
+    /// (CrashReports) iOS's crash report for the time from..to. Used only when it covers the recorded run.
+    static func iosCrash(from: Date, to: Date, termination: String?, exceptionType: Int?, signal: Int?) {
+        guard on else { return }
+        lock.lock(); defer { lock.unlock() }
+        guard var f = read(), f["ios"] == "no crash report yet", ["crash-or-ios", "ios-background"].contains(f["how"] ?? ""),
+              let startedAt = f["started-at"].flatMap(Double.init), let writtenAt = f["written-at"].flatMap(Double.init),
+              from.timeIntervalSince1970 <= writtenAt, to.timeIntervalSince1970 >= startedAt else { return }
+        var what: [String] = []
+        if let termination, !termination.isEmpty { what.append("termination \(termination)") }
+        if let exceptionType { what.append("exception type \(exceptionType)") }
+        if let signal { what.append("signal \(signal)") }
+        let text = what.isEmpty ? "iOS crash report with no reason" : what.joined(separator: ", ")
+        let watchdog = (termination ?? "").lowercased().contains("8badf00d")
+        // EXC_RESOURCE (11): iOS ended it for going past a limit (memory, CPU), not a fault in Madeira's code.
+        f["how"] = watchdog ? "ios-watchdog" : exceptionType == 11 ? "ios-resource-limit" : "crashed"
+        f["ios"] = text
+        write(f)
+        LogStore.shared.log("[last-run-end] how=\(f["how"] ?? "?") | \(f["game"] ?? "?") (started \(f["started"] ?? "?")): iOS's crash report: \(text)")
+    }
+
+    /// Words for the time since the record was made, when no crash report came: memory warnings make iOS's memory limit the likely end.
+    static func verdict(_ f: [String: String], now: Date = Date()) -> (how: String, words: String) {
+        let how = f["how"] ?? "?"
+        guard how == "crash-or-ios", f["ios"] == "no crash report yet" else { return (how, f["words"] ?? "") }
+        let warned = (Int(f["memory-warnings"] ?? "") ?? 0) > 0
+        let waited = now.timeIntervalSince1970 - (Double(f["written-at"] ?? "") ?? 0)
+        if warned { return ("ios-memory-likely", (f["words"] ?? "") + "; iOS warned about memory during the run and sent no crash report"
+                            + (waited < 120 ? " (yet)" : "") + ": most likely iOS closed it for memory") }
+        return (how, (f["words"] ?? "") + "; no iOS memory warning and no iOS crash report" + (waited < 120 ? " yet" : "") + ": a crash or iOS closing it, iOS did not say which")
+    }
+
+    /// The line for a Get Help report about `title`, or nil.
+    static func reportLine(title: String?) -> String? {
+        guard on, let title, !title.isEmpty else { return nil }
+        if LogTrail.isRunning(title) {
+            return "How this run ended: still running (Get Help was opened while the game ran) [last-run-end how=still-running]"
+        }
+        lock.lock(); let f = read(); lock.unlock()
+        guard let f, f["game"] == title else { return nil }
+        let v = verdict(f)
+        var line = "How the last run ended (Madeira wrote this at its next start): \(v.words) [last-run-end how=\(v.how)]"
+        line += "; run started \(f["started"] ?? "?") on \(f["build"] ?? "?"); iOS memory warnings in the run: \(f["memory-warnings"] ?? "?")"
+        if let m = f["memory"] { line += ", last \(m)" }
+        if let ios = f["ios"], ios != "no crash report yet" { line += "; iOS crash report: \(ios)" }
+        return line
     }
 }

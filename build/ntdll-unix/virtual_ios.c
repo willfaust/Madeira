@@ -15057,7 +15057,15 @@ static NTSTATUS ios_gl_stub_get_string( void *args )
     struct ios_gl_get_string_params *p = args;
     NTSTATUS status = ios_stub_unix_call( args );
 
-    if (!e || e[0] != '1' || e[1] || NtCurrentTeb()->WowTebOffset || p->name != IOS_GL_EXTENSIONS) return status;
+    if (NtCurrentTeb()->WowTebOffset || p->name != IOS_GL_EXTENSIONS) return status;
+    if (!e || e[0] != '1' || e[1])
+    {   /* off-fix-signs (log only): the moment this switch is for, named while it is off */
+        static unsigned off_said;
+        if (__atomic_fetch_add( &off_said, 1, __ATOMIC_RELAXED ) < 2)
+            dprintf( 2, "[off-fix] glGetString(GL_EXTENSIONS) of a 64-bit program without OpenGL gets no list "
+                        "(env.MADEIRA_GL_EMPTY_EXTENSIONS = 1 answers an empty one)\n" );
+        return status;
+    }
     p->ret = empty;
     if (!said++) dprintf( 2, "[gl-empty-ext] glGetString(GL_EXTENSIONS) -> \"\" (env.MADEIRA_GL_EMPTY_EXTENSIONS = 1)\n" );
     return STATUS_SUCCESS;
@@ -15949,12 +15957,38 @@ static int ios_commit_guard_clear_on(void)
     return on;
 }
 
+/* off-fix-signs (log only): the same leftover bit, named while the switch is off. Only the few pages beside the commit are
+ * looked at, and nothing after four lines. */
+static void ios_commit_guard_sign( const char *a, const char *e )
+{
+    static unsigned said;
+    const char *lo = ROUND_ADDR( a, host_page_mask ), *hi = (const char *)ROUND_ADDR( e - 1, host_page_mask ) + host_page_size, *p;
+
+    if (__atomic_load_n( &said, __ATOMIC_RELAXED ) >= 4) return;
+    for (p = lo; p < hi; p += page_size)
+    {
+        BYTE v;
+        if (p >= a && p < e) { p = (const char *)ROUND_ADDR( e - 1, page_size - 1 ); continue; }   /* past the commit's own pages */
+        v = get_page_vprot( p );
+        if (!(v & VPROT_GUARD) || (v & VPROT_COMMITTED)) continue;
+        if (__atomic_fetch_add( &said, 1, __ATOMIC_RELAXED ) < 4)
+            dprintf( 2, "[off-fix] a leftover guard bit on the uncommitted page %p makes the commit %p+0x%lx unreadable "
+                        "(env.MADEIRA_COMMIT_GUARD_CLEAR = 1 clears it)\n", p, a, (unsigned long)(e - a) );
+        return;
+    }
+}
+
 static void ios_commit_guard_clear( const void *base, size_t size, ULONG protect )
 {
     static unsigned said;
     const char *a = base, *e = a + size, *lo = ROUND_ADDR( a, host_page_mask ), *hi, *p;
 
-    if (!ios_commit_guard_clear_on() || (protect & PAGE_GUARD) || !size) return;
+    if ((protect & PAGE_GUARD) || !size) return;
+    if (!ios_commit_guard_clear_on())
+    {
+        ios_commit_guard_sign( a, e );
+        return;
+    }
     hi = (const char *)ROUND_ADDR( e - 1, host_page_mask ) + host_page_size;
     for (p = lo; p < hi; p += page_size)
     {
@@ -21560,6 +21594,93 @@ static int ios_sc2_meta_lend( size_t want )
     return 0;
 }
 
+/* [arena-lend] env.MADEIRA_ARENA_LEND = 0 turns it off (default on; only on a map that ends below 496 GB).
+ *
+ * Without the increased-memory entitlement the map ends at 454 GB and about 5 GB of it can be used. 3 GB
+ * (short-map-arena; 2 GB on a 17 GB map) are held for the emulator, which hands them out from the bottom.
+ * Games then run out of addresses while most of the arena was never used. The Forest, 0.3.3, iPad16,3:
+ * "[mmap-place] ml1027 NO GAP FITS size=0x658000 ... largest gap 3 MB ... -- the map really is full for this size",
+ * "[fex-headroom] arena=... used=1739MB free=1332MB ... maxgap=1194304KB", then a write to 0. The same pair of
+ * lines, with 750 to 3000 MB unused, is in the logs of about 30 more games.
+ *
+ * So when a request would fail for want of addresses, the top of the arena (above the emulator's highest
+ * view) is given back, half at a time, and the request is tried again. The rest stays the emulator's. The
+ * tail is really unmapped, so the kernel's own mappings can use it too. A request of more than 1 GB is a
+ * probe or a reserve that expects to fail and takes nothing. Not with a Chromium pool layout or a tail kept
+ * for a 32-bit program. virtual_mutex held. */
+ULONG_PTR ios_arena_lent_lo = 0;   /* [ios_arena_lent_lo, arena end) is the game's; 0: nothing lent */
+
+/* arena-lend-pure-begin */
+#define IOS_ARENA_LEND_MAX   0x40010000ULL   /* 1 GB and the granule the placement adds */
+#define IOS_ARENA_LEND_ALIGN 0x400000ULL
+
+/* How much of an unused tail to give back for a request, 0 = none. `tail` and the result are multiples of
+ * 4 MB. The emulator keeps 192 MB after a small request and 512 MB after one of more than 64 MB. */
+static unsigned long long ios_arena_lend_size( unsigned long long tail, unsigned long long want )
+{
+    const unsigned long long keep = want > 0x4000000ULL ? 0x20000000ULL : 0xc000000ULL;
+    unsigned long long need, give;
+
+    if (!want || want > IOS_ARENA_LEND_MAX || tail <= keep) return 0;
+    need = (want + 0x20000 + IOS_ARENA_LEND_ALIGN - 1) & ~(IOS_ARENA_LEND_ALIGN - 1);
+    if (need > tail - keep) return 0;
+    give = (tail / 2) & ~(IOS_ARENA_LEND_ALIGN - 1);
+    if (give < need) give = need;
+    return give > tail - keep ? tail - keep : give;
+}
+/* arena-lend-pure-end */
+
+/* [lo, hi): where the failed request may land. Returns 1 if part of the arena's tail is free for it now. */
+static int ios_arena_lend( const void *lo, const void *hi, size_t want )
+{
+    static int on = -1;
+    static unsigned lent, refused;
+    struct reserved_area *area, *arena = NULL;
+    struct file_view *view;
+    ULONG_PTR base = ios_fex_arena_base_unix, end, top;
+    unsigned long long give;
+
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_ARENA_LEND" );   /* 0: a full short address map does not get the unused top of the emulator's arena back (default 1) */
+        on = !(e && e[0] == '0' && !e[1]);
+    }
+    if (!on || !ios_fex_arena_is_short( base, ios_fex_arena_end_unix )) return 0;
+    if (ios_sc_layout_mode > 0 || ios_sc2_arena_top_live || ios_fex_arena_tail_hold()) return 0;
+
+    LIST_FOR_EACH_ENTRY( area, &reserved_areas, struct reserved_area, entry )
+        if (area->fex_only && (ULONG_PTR)area->base == base) { arena = area; break; }
+    if (!arena) return 0;
+    top = base;
+    end = base + arena->size;
+    WINE_RB_FOR_EACH_ENTRY( view, &views_tree, struct file_view, entry )
+    {
+        if ((ULONG_PTR)view->base >= end) break;
+        if ((ULONG_PTR)view->base + view->size > top) top = (ULONG_PTR)view->base + view->size;
+    }
+    top = (top + IOS_ARENA_LEND_ALIGN - 1) & ~(ULONG_PTR)(IOS_ARENA_LEND_ALIGN - 1);
+    end &= ~(ULONG_PTR)(IOS_ARENA_LEND_ALIGN - 1);
+    give = end > top ? ios_arena_lend_size( end - top, want ) : 0;
+    if (give && ((ULONG_PTR)lo > end - give || (ULONG_PTR)hi < end)) give = 0;   /* not where this request may go */
+    if (!give)
+    {
+        if (refused++ < 4)
+            dprintf( 2, "[arena-lend] nothing given for 0x%lx bytes: %lu MB unused at the top of the emulator's arena\n",
+                     (unsigned long)want, (unsigned long)((end > top ? end - top : 0) >> 20) );
+        return 0;
+    }
+    /* `end` was rounded down: the few pages above it go with the first part */
+    remove_reserved_area( (void *)(end - give), base + arena->size - (end - give) );
+    __atomic_store_n( &ios_arena_lent_lo, end - give, __ATOMIC_RELEASE );
+    if (lent++ < 16)
+        dprintf( 2, "[arena-lend] #%u the address map is full (request 0x%lx): %llu MB of the emulator's arena "
+                    "[0x%lx,0x%lx) were never used and now belong to the game, %lu MB stay "
+                    "(env.MADEIRA_ARENA_LEND = 0 turns this off)\n",
+                 lent, (unsigned long)want, give >> 20, (unsigned long)(end - give), (unsigned long)ios_fex_arena_end_unix,
+                 (unsigned long)((end - give - top) >> 20) );
+    return 1;
+}
+
 /* Undo of ios_sc_pa_hold_arena when the arena could not be registered. */
 static void ios_sc_pa_drop_hold(void)
 {
@@ -27083,6 +27204,10 @@ static NTSTATUS map_view_ex( struct file_view **view_ret, void *base, size_t siz
             if (!ceiling_relaxable && !stack_spill_late)
             {
 #ifdef WINE_IOS
+                /* [arena-lend]: not for the emulator's own requests */
+                if (!fex_arena_covers( (void *)limit_low, (void *)limit_high ) && ios_arena_lend( start, end, view_size ) &&
+                    (ptr = map_free_area( start, end, host_size, top_down, unix_prot, align_mask )))
+                    goto done;
                 /* reserved-skip: nothing above placed it and the request fails here, so one more try past the kernel's regions */
                 if (ios_wow_small_va_slots && ios_reserved_skip_enabled())
                 {
@@ -27146,6 +27271,8 @@ static NTSTATUS map_view_ex( struct file_view **view_ret, void *base, size_t siz
             if (ptr == MAP_FAILED)
             {
                 if (errno == ENOMEM && ios_sc2_meta_lend( view_size )) continue;   /* [sc2-meta-lend]: 4 GB more, ask again */
+                if (errno == ENOMEM && !fex_arena_covers( (void *)limit_low, (void *)limit_high ) &&
+                    ios_arena_lend( address_space_start, min( user_space_limit, host_addr_space_limit ), view_size )) continue;
                 ios_af_set( 3, errno, NULL, view_size );
                 status = (errno == ENOMEM) ? STATUS_NO_MEMORY : STATUS_INVALID_PARAMETER;
                 if (!ios_place_quiet())   /* [place-keep] */
@@ -31740,6 +31867,20 @@ static void ios_pukey_binned3( char *base, const IMAGE_NT_HEADERS *nt, const IMA
         mb = pukey_auto_slot( task_max );
         dprintf( 2, "[pukey-va] pukey-binned3-auto: %lld MiB slots for an address map ending at 0x%llx "
                     "(pukey-binned3-mb = 0 turns this off)\n", mb, task_max );
+        if (mb == 512)   /* only on a 512 GB map */
+        {
+            const char *fit_env = getenv( "MADEIRA_PUKEY_ROOM_FIT" );   /* default on; 0: 24 GB is asked for even when it does not fit */
+            if (!(fit_env && fit_env[0] == '0'))
+            {
+                mach_vm_address_t at = 0;
+                unsigned long long room = ios_short_map_largest_hole( 0x7000000000ull, task_max, &at );
+                unsigned int fit = pukey_fit_slot( (unsigned int)mb, room );
+                if (fit != mb)
+                    dprintf( 2, "[pukey-room] the biggest free range is %llu MB at 0x%llx, too small for 48 x %lld MiB: %u MiB slots instead "
+                                "(env.MADEIRA_PUKEY_ROOM_FIT = 0 turns this off)\n", room >> 20, (unsigned long long)at, mb, fit );
+                mb = fit;
+            }
+        }
     }
     if (!pukey_slot_ok( mb ) || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
         nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC || !nt->FileHeader.NumberOfSections ||
@@ -38059,6 +38200,27 @@ static int ios_mem_reset_reuse( const struct file_view *view, void *base, size_t
     return !ret;
 }
 
+/* low-reserve-taken:begin (tests/host/check-low-reserve-taken.py compiles this) */
+/* Nothing below 4 GB can be mapped in an iOS app (its __PAGEZERO), and the kernel refuses such an address with an error that
+ * became STATUS_NO_MEMORY. On Windows an address that can't be had is STATUS_CONFLICTING_ADDRESSES (ERROR_INVALID_ADDRESS).
+ * .NET's Satori garbage collector tries one fixed address after another, starting at 0x40000000, and goes on only after
+ * that answer; "no memory" ends the program (s&box: "GC heap initialization failed with error 0x8007000E").
+ * Off: env.MADEIRA_LOW_RESERVE_TAKEN = 0. */
+static int ios_low_reserve_taken( unsigned int status, ULONG_PTR wanted, ULONG type )
+{
+    static int on = -1;
+
+    if (status != STATUS_NO_MEMORY || !(type & MEM_RESERVE)) return 0;
+    if (wanted < 0x10000 || wanted >= 0x100000000ull) return 0;
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_LOW_RESERVE_TAKEN" );
+        on = !(e && e[0] == '0' && !e[1]);
+    }
+    return on;
+}
+/* low-reserve-taken:end */
+
 static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG type, ULONG protect,
                                          ULONG_PTR limit_low, ULONG_PTR limit_high,
                                          ULONG_PTR align, ULONG attributes )
@@ -38330,6 +38492,14 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
 #ifdef WINE_IOS
     if (status == STATUS_SUCCESS) ios_swap_late_run( size );   /* swap-late */
+    if (ios_low_reserve_taken( status, (ULONG_PTR)*ret, type ))
+    {
+        static int said;
+        if (__atomic_fetch_add( &said, 1, __ATOMIC_RELAXED ) < 4)
+            dprintf( 2, "[low-reserve-taken] %p+%#lx is below the 4 GB iOS keeps free: answered as a taken address, not as "
+                     "out of memory\n", *ret, (unsigned long)size );
+        return STATUS_CONFLICTING_ADDRESSES;
+    }
 #endif
 
     if (status == STATUS_SUCCESS)
@@ -39917,9 +40087,112 @@ static void ios_oversize_commit_failed( const void *addr, SIZE_T size, NTSTATUS 
  * is opt-in per game. One line per change, at most 16. */
 /* Fitted reservations, so a commit into the part the caller believes it owns but does not
  * (base+given .. base+asked) is logged instead of passing silently. */
-static struct { ULONG_PTR base, given_end, asked_end; } ios_jfit[8];
+#define IOS_JFIT_MAX 24
+static struct { ULONG_PTR base, given_end, asked_end; } ios_jfit[IOS_JFIT_MAX];
 static unsigned ios_jfit_n;
-static struct { ULONG_PTR hw; unsigned commits, steps; } ios_jfit_use[8];
+static struct { ULONG_PTR hw; unsigned commits, steps; } ios_jfit_use[IOS_JFIT_MAX];
+
+/* ---- jumbo-plan (tests/host/check-jumbo-plan.py compiles this) ---- */
+/* [jumbo-plan]: env.MADEIRA_JUMBO_PLAN = 2048,4096,12288,... (per game; off by default).
+ *
+ * One size in MB per big reservation, in the order the program makes them. MADEIRA_JUMBO_FIT_GB
+ * gives every 18 GB pool of Black Ops III the same 4 GB and places its other reservations right
+ * behind. Measured in seven 231/306 logs: the texture pools are used far past 4 GB, so their
+ * pages landed in the reservation that follows and were committed, filled and decommitted
+ * (zeroed) there. "[commit-zero] ... recommit=" leaves 0 on the line where a pool passes 4 GB in
+ * all four runs that then crashed on zeroed data, and stays 0 in the one run where nothing in
+ * use followed the pools. All of the program's 91 GB cannot fit the 64 GB a phone has, but
+ * only a few of the 17 reservations are used much, so the plan gives those the room.
+ *
+ * Counted: reserve-only, PAGE_NOACCESS, 1 GB or more, no address, zero_bits, limit or alignment;
+ * per process. An entry only ever makes a reservation smaller; 0, a missing entry or one that is
+ * not smaller leaves the request as it is. A size of more than 4 GB is held down to what the
+ * entries after it leave free (a phone where Steam's 32-bit windows take 12 GB), and if it finds
+ * no hole it is tried again 1 GB smaller; never below 4 GB. */
+#define IOS_JPLAN_MAX 32
+#define IOS_JPLAN_FLOOR ((SIZE_T)4 << 30)
+static SIZE_T ios_jplan[IOS_JPLAN_MAX];     /* bytes */
+static int ios_jplan_n = -1;                /* -1 = not read yet, 0 = off */
+static const void *ios_jplan_peb;
+static unsigned ios_jplan_next;
+static SIZE_T ios_jplan_retry;              /* != 0: the next matching request repeats the last entry with this size */
+
+static int ios_jumbo_plan_parse( const char *e, SIZE_T *out, int max )
+{
+    int n = 0;
+    while (e && *e && n < max)
+    {
+        char *end;
+        unsigned long v = strtoul( e, &end, 10 );
+        if (end == e || v > 1024 * 1024) return 0;     /* not a list of sizes: off */
+        out[n++] = ((SIZE_T)v << 20) & ~(SIZE_T)0xffff;
+        while (*end == ' ') end++;
+        if (!*end) return n == 1 && !out[0] ? 0 : n;    /* "= 0" is the off line */
+        if (*end != ',') return 0;
+        e = end + 1;
+    }
+    return n;
+}
+
+/* Free address space between the usable floor and the FEX arena, holes of 256 MB or more. */
+static SIZE_T ios_jumbo_plan_room(void)
+{
+    mach_vm_address_t at = 0x7038000000ull, end = 0x7f00000000ull;
+    SIZE_T room = 0;
+
+    while (at < end)
+    {
+        mach_vm_address_t a = at;
+        mach_vm_size_t sz = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t obj = MACH_PORT_NULL;
+
+        if (mach_vm_region( mach_task_self(), &a, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj ) != KERN_SUCCESS || a > end)
+            a = end;
+        if (a > at && a - at >= 0x10000000) room += a - at;
+        if (a >= end) break;
+        at = a + sz;
+    }
+    return room;
+}
+
+/* The size to give a big reservation, or 0 when no plan covers it. */
+static SIZE_T ios_jumbo_plan_size( const void *peb, SIZE_T want )
+{
+    SIZE_T v;
+
+    if (ios_jplan_n < 0) ios_jplan_n = ios_jumbo_plan_parse( getenv( "MADEIRA_JUMBO_PLAN" ), ios_jplan, IOS_JPLAN_MAX );
+    if (!ios_jplan_n) return 0;
+    if (peb != ios_jplan_peb) { ios_jplan_peb = peb; ios_jplan_next = 0; ios_jplan_retry = 0; }
+    if (ios_jplan_retry) { v = ios_jplan_retry; ios_jplan_retry = 0; return v; }
+    if (ios_jplan_next >= (unsigned)ios_jplan_n) return 0;
+    v = ios_jplan[ios_jplan_next++];
+    if (!v || v > want) v = want;
+    if (v > IOS_JPLAN_FLOOR)
+    {
+        SIZE_T room = ios_jumbo_plan_room(), rest = (SIZE_T)1 << 30;   /* 1 GB stays free */
+        int i;
+
+        for (i = ios_jplan_next; i < ios_jplan_n; i++) rest += ios_jplan[i] > IOS_JPLAN_FLOOR ? IOS_JPLAN_FLOOR : ios_jplan[i];
+        if (v + rest > room)
+        {
+            v = room > rest + IOS_JPLAN_FLOOR ? (room - rest) & ~(SIZE_T)0xfffffff : IOS_JPLAN_FLOOR;
+            dprintf( 2, "[jumbo-plan] %lu MB of addresses free, %lu MB kept for the entries after this one\n",
+                     (unsigned long)(room >> 20), (unsigned long)(rest >> 20) );
+        }
+    }
+    return v;
+}
+
+/* A planned reservation of `given` bytes found no hole: should the same request be made again? */
+static int ios_jumbo_plan_again( const void *peb, SIZE_T given )
+{
+    if (ios_jplan_n <= 0 || peb != ios_jplan_peb || given <= IOS_JPLAN_FLOOR) return 0;
+    ios_jplan_retry = given - ((SIZE_T)1 << 30) > IOS_JPLAN_FLOOR ? given - ((SIZE_T)1 << 30) : IOS_JPLAN_FLOOR;
+    return 1;
+}
+/* ---- end jumbo-plan ---- */
 
 static SIZE_T ios_jumbo_fit( SIZE_T *size_ptr, ULONG type, ULONG protect, const void *hint, int constrained )
 {
@@ -39930,6 +40203,26 @@ static SIZE_T ios_jumbo_fit( SIZE_T *size_ptr, ULONG type, ULONG protect, const 
     RTL_USER_PROCESS_PARAMETERS *pp;
 
     if (type != MEM_RESERVE || protect != PAGE_NOACCESS || hint || constrained) return 0;
+    if (want >= 0x40000000 && ios_jplan_n)   /* [jumbo-plan] */
+    {
+        SIZE_T plan = 0;
+
+        peb = ios_jit_current_peb();
+        pp = peb ? peb->ProcessParameters : NULL;
+        if (!(pp && pp->ImagePathName.Buffer &&
+              ios_user_va_skip_image( pp->ImagePathName.Buffer, pp->ImagePathName.Length / sizeof(WCHAR) )))
+            plan = ios_jumbo_plan_size( peb, want );
+        if (plan)
+        {
+            static unsigned plan_logs;
+            if (plan_logs++ < 40)
+                dprintf( 2, "[jumbo-plan] big reservation %u: %lu MB asked, %lu MB given (MADEIRA_JUMBO_PLAN)\n",
+                         ios_jplan_next, (unsigned long)(want >> 20), (unsigned long)(plan >> 20) );
+            if (plan >= want && want <= IOS_JPLAN_FLOOR) return 0;
+            *size_ptr = plan;
+            return want;
+        }
+    }
     if (want < 0x400000000ull || !(want & (want - 1))) return 0;
     if (fit_gb < 0)
     {
@@ -39957,7 +40250,7 @@ static SIZE_T ios_jumbo_fit( SIZE_T *size_ptr, ULONG type, ULONG protect, const 
 /* After a fitted reservation succeeded. */
 static void ios_jumbo_fit_note( const void *base, SIZE_T given, SIZE_T asked )
 {
-    unsigned i = ios_jfit_n < 8 ? ios_jfit_n++ : 7;
+    unsigned i = ios_jfit_n < IOS_JFIT_MAX ? ios_jfit_n++ : IOS_JFIT_MAX - 1;
     ios_jfit[i].base = (ULONG_PTR)base;
     ios_jfit[i].given_end = (ULONG_PTR)base + given;
     ios_jfit[i].asked_end = (ULONG_PTR)base + asked;
@@ -39978,6 +40271,7 @@ static void ios_jumbo_fit_note( const void *base, SIZE_T given, SIZE_T asked )
  *  - ios_pool_map_report() prints the totals: on a failed big reserve, and when the commit
  *    count reaches 64, 128, 256 ... and every 4096 after that. */
 static unsigned ios_jfit_own, ios_jfit_orphan;
+static unsigned ios_jfit_collisions;
 
 static int ios_pool_map_on(void)
 {
@@ -40032,8 +40326,8 @@ static void ios_pool_map_report( const char *why )
 {
     unsigned i;
     if (!ios_jfit_n || !ios_pool_map_on()) return;
-    dprintf( 2, "[pool-map] ==== %s: %u fitted pool(s), %u own-reserve commits in tails, %u ORPHAN ====\n",
-             why, ios_jfit_n, ios_jfit_own, ios_jfit_orphan );
+    dprintf( 2, "[pool-map] ==== %s: %u fitted pool(s), %u own-reserve commits in tails, %u ORPHAN, %u COLLISION ====\n",
+             why, ios_jfit_n, ios_jfit_own, ios_jfit_orphan, ios_jfit_collisions );
     for (i = 0; i < ios_jfit_n; i++)
         dprintf( 2, "[pool-map] pool %p has %lu MB of %lu MB: %u commits, deepest at +%lu MB\n",
                  (void *)ios_jfit[i].base,
@@ -40043,6 +40337,26 @@ static void ios_pool_map_report( const char *why )
                  (unsigned long)(ios_jfit_use[i].hw ? (ios_jfit_use[i].hw - ios_jfit[i].base) >> 20 : 0) );
 }
 
+/* [jumbo-fit] COLLISION: a commit in a fitted pool's missing tail, on a page that is in use already.
+ * Two owners then share the page and the first one to decommit it zeroes the other's data. */
+static void ios_jumbo_fit_check_collision( ULONG_PTR a, SIZE_T size )
+{
+    MEMORY_BASIC_INFORMATION mbi;
+    unsigned i, n;
+
+    for (i = 0; i < ios_jfit_n; i++) if (a >= ios_jfit[i].given_end && a < ios_jfit[i].asked_end) break;
+    if (i == ios_jfit_n) return;
+    if (NtQueryVirtualMemory( NtCurrentProcess(), (void *)a, MemoryBasicInformation, &mbi, sizeof(mbi), NULL )) return;
+    if (mbi.State != MEM_COMMIT) return;
+    n = ++ios_jfit_collisions;
+    if (n > 8 && (n & (n - 1))) return;
+    dprintf( 2, "[jumbo-fit] COLLISION #%u commit %p +0x%lx: the page is in use already (allocation %p) and lies "
+                "+%lu MB into the pool %p, which was given %lu of %lu MB\n",
+             n, (void *)a, (unsigned long)size, mbi.AllocationBase, (unsigned long)((a - ios_jfit[i].base) >> 20),
+             (void *)ios_jfit[i].base, (unsigned long)((ios_jfit[i].given_end - ios_jfit[i].base) >> 20),
+             (unsigned long)((ios_jfit[i].asked_end - ios_jfit[i].base) >> 20) );
+}
+
 /* A commit request: measure it against the fitted pools (see [pool-map] above). */
 static void ios_jumbo_fit_check_commit( const void *addr, SIZE_T size )
 {
@@ -40050,6 +40364,8 @@ static void ios_jumbo_fit_check_commit( const void *addr, SIZE_T size )
     ULONG_PTR a = (ULONG_PTR)addr, e = a + size;
     int map = ios_pool_map_on();
     unsigned i;
+
+    if (map) ios_jumbo_fit_check_collision( a, size );
 
     /* pass 1: a pool's real part (a pool may sit inside another pool's missing tail) */
     for (i = 0; map && i < ios_jfit_n; i++)
@@ -41246,6 +41562,12 @@ static NTSTATUS ios_allocate_vm( HANDLE process, PVOID *ret, ULONG_PTR zero_bits
                 dprintf( 2, "[jumbo-limits] NtAllocateVirtualMemory zero_bits=0x%lx limit=%p hint=%p size=0x%lx type=0x%x protect=0x%x st=0x%x\n",
                          (unsigned long)zero_bits, (void *)limit, jumbo_hint, (unsigned long)jumbo_size, type, protect, (unsigned)st );
         }
+        if (jfit_asked && st && ios_jumbo_plan_again( ios_jit_current_peb(), jumbo_size ))   /* [jumbo-plan] */
+        {
+            *ret = jumbo_hint;
+            *size_ptr = jfit_asked;
+            return NtAllocateVirtualMemory( process, ret, zero_bits, size_ptr, type, protect );
+        }
         if (jfit_asked && !st && *ret) ios_jumbo_fit_note( *ret, jumbo_size, jfit_asked );   /* [jumbo-fit] */
         if (is_jumbo) ios_jumbo_census( jumbo_hint, jumbo_size, st ? NULL : *ret, (unsigned)st );
         if (is_jumbo && st) ios_pool_map_report( "big reserve failed" );   /* [pool-map] */
@@ -41497,6 +41819,19 @@ static int ios_wow_outside( ULONG_PTR base, ULONG_PTR addr, SIZE_T size )
     return addr < base || addr + size > base + IOS_WOW_WINDOW_SIZE;
 }
 
+/* off-fix-signs (log only): a block a 32-bit program cannot reach, named while the switch is off */
+static void ios_wow_inside_sign( const void *addr, SIZE_T size )
+{
+    static unsigned said;
+    if (__atomic_load_n( &said, __ATOMIC_RELAXED ) >= 4 || __atomic_fetch_add( &said, 1, __ATOMIC_RELAXED ) >= 4) return;
+    if (addr)
+        dprintf( 2, "[off-fix] a block of this 32-bit program (0x%lx bytes) was placed at %p, outside its window "
+                    "(env.MADEIRA_WOW_ALLOC_INSIDE = 1 keeps it inside)\n", (unsigned long)size, addr );
+    else
+        dprintf( 2, "[off-fix] VirtualAlloc2 of this 32-bit program names no ceiling, its block can land outside its window "
+                    "(env.MADEIRA_WOW_ALLOC_INSIDE = 1 keeps it inside)\n" );
+}
+
 /* a 32-bit thread, no address of its own, an address-requirements block that names neither limit */
 static int ios_wow_ex_noceiling( const MEM_EXTENDED_PARAMETER *parameters, ULONG count, const void *addr,
                                  ULONG_PTR limit_low, ULONG_PTR limit_high )
@@ -41505,7 +41840,12 @@ static int ios_wow_ex_noceiling( const MEM_EXTENDED_PARAMETER *parameters, ULONG
 
     if (addr || limit_low || limit_high || !ios_wow_base()) return 0;
     for (i = 0; i < count; i++)
-        if (parameters[i].Type == MemExtendedParameterAddressRequirements) return ios_wow_alloc_inside_on();
+        if (parameters[i].Type == MemExtendedParameterAddressRequirements)
+        {
+            if (ios_wow_alloc_inside_on()) return 1;
+            ios_wow_inside_sign( NULL, 0 );
+            return 0;
+        }
     return 0;
 }
 
@@ -41548,8 +41888,20 @@ NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR z
     /* wow64 always passes a 32-bit program's ceiling in zero_bits; the emulator's own requests carry none */
     if (!status && !hint && process == NtCurrentProcess() && ios_wow_base() &&
         (zero_bits > 32 ? zero_bits <= 0xffffffff : zero_bits != 0) &&
-        ios_wow_outside( ios_wow_base(), (ULONG_PTR)*ret, *size_ptr ) && ios_wow_alloc_inside_on())
-        return ios_wow_alloc_inside( ret, size_ptr, want, type, protect );
+        ios_wow_outside( ios_wow_base(), (ULONG_PTR)*ret, *size_ptr ))
+    {
+        if (ios_wow_alloc_inside_on()) return ios_wow_alloc_inside( ret, size_ptr, want, type, protect );
+        ios_wow_inside_sign( *ret, *size_ptr );
+    }
+    /* off-fix-signs (log only): the 4096th refusal in a row of the kind MADEIRA_HINT_STORM_N is for, named while it is off */
+    if (!limit && process == NtCurrentProcess() && status == STATUS_CONFLICTING_ADDRESSES && hint && size_ptr &&
+        (type & MEM_RESERVE) && (ULONG_PTR)hint >= (ULONG_PTR)host_addr_space_limit)
+    {
+        if (ios_hint_storm_note( &ios_hint_storm_tls, 1, 0, want, 4096 ) && ios_hint_storm_tls.n == 4096)
+            dprintf( 2, "[off-fix] a %#llx-byte reservation above the address map's end was refused 4096 times in a row "
+                        "(env.MADEIRA_HINT_STORM_N = 4096 serves it elsewhere)\n", (unsigned long long)want );
+    }
+    else if (!limit && !NT_ERROR( status )) ios_hint_storm_tls.n = 0;
     if (limit && process == NtCurrentProcess() && ret && size_ptr)
     {
         int refused = status == STATUS_CONFLICTING_ADDRESSES && hint && (type & MEM_RESERVE) &&
@@ -43041,6 +43393,12 @@ retry_code_carve_reuse:
                 dprintf( 2, "[jumbo-limits] NtAllocateVirtualMemoryEx limit_low=%p limit_high=%p align=0x%lx attributes=0x%x hint=%p size=0x%lx type=0x%x protect=0x%x st=0x%x\n",
                          (void *)limit_low, (void *)limit_high, (unsigned long)align, (unsigned)attributes, jumbo_hint,
                          (unsigned long)jumbo_size, type, protect, (unsigned)st );
+        }
+        if (jfit_asked && st && ios_jumbo_plan_again( ios_jit_current_peb(), jumbo_size ))   /* [jumbo-plan] */
+        {
+            *ret = jumbo_hint;
+            *size_ptr = jfit_asked;
+            return NtAllocateVirtualMemoryEx( process, ret, size_ptr, type, protect, parameters, count );
         }
         if (jfit_asked && !st && *ret) ios_jumbo_fit_note( *ret, jumbo_size, jfit_asked );   /* [jumbo-fit] */
         if (is_jumbo) ios_jumbo_census( jumbo_hint, jumbo_size, st ? NULL : *ret, (unsigned)st );
@@ -47099,6 +47457,16 @@ NTSTATUS WINAPI NtWriteVirtualMemory( HANDLE process, void *addr, const void *bu
             size = reply->written;
         }
         SERVER_END_REQ;
+#ifdef WINE_IOS
+        /* ow2-self-write: log only. Windows allows this write; the line names the switch that does it here. */
+        if (status && process == NtCurrentProcess() && !ios_self_write_enabled())
+        {
+            static LONG said;
+            if (InterlockedIncrement( &said ) <= 16)
+                dprintf( 2, "[self-write] pid %04x: %p refused %08x (env.MADEIRA_SELF_WRITE is off)\n",
+                         (unsigned)HandleToULong( NtCurrentTeb()->ClientId.UniqueProcess ), addr, status );
+        }
+#endif
     }
     else
     {

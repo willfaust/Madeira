@@ -288,6 +288,7 @@ and restart to enable the fixes again. The same switch is listed in Settings > A
 | `MADEIRA_XCTEST_TYPING` | off | `1`: while the library keyboard is first responder, UIKit owns typing and raw GCKeyboard is suppressed. Done restores raw gameplay input. For verified XCTest automation only. |
 | `MADEIRA_INPUT_FOCUS` | on | `0`: keyboard and mouse reach the program whatever has focus in the app (still not while the app is inactive). |
 | `MADEIRA_DIRECT_CURSOR` | on | `0`: no cursor is drawn on the game view, motion stays relative there and the pointer never locks by itself; the driver reports nothing. |
+| `MADEIRA_TOUCH_CURSOR` | on | `0`: in Relative pointer mode a finger draws no cursor and a tap does not click. On, both happen only while the program shows its cursor and reads no raw or hooked mouse input (never in a camera game, a Dock session, or Absolute and Touch modes). |
 | `MADEIRA_POINTER_ABSOLUTE` | on | `0`: the program's cursor never follows the pointer's position; all motion is relative. |
 | `MADEIRA_POINTER_LOCK` | on | `0`: never lock the pointer; no lock button, Ctrl+Alt+P is sent to the program. |
 | `MADEIRA_POINTER_AUTOLOCK` | on | `0`: lock only by hand (Ctrl+Alt+P or the lock button). |

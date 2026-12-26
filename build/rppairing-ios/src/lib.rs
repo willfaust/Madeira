@@ -20,6 +20,14 @@
 //! new provisioning profile goes to the device's misagent service. The Apple
 //! ID sign-in that asks Apple for that profile, for a copy no installer left
 //! one for, is in `apple_id`.
+//!
+//! And it opens Madeira again after a game (`madeira_rppairing_reopen_app`,
+//! called by the JIT helper, which outlives the app): through the same tunnel,
+//! the device's CoreDevice app service launches the app once it has ended.
+//! That order (connect first, wait for the process to be gone, then launch
+//! without terminate-existing, and try again when no new process comes back)
+//! is from Slashplayed's `relaunch`, Copyright (c) 2026 Straw Dynamics, MIT
+//! (THIRD-PARTY-NOTICES.md).
 
 mod apple_id;
 
@@ -31,12 +39,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use idevice::RsdService;
+use idevice::core_device::AppServiceClient;
 use idevice::misagent::MisagentClient;
 use idevice::remote_pairing::{
     PairableHost, PairableHostInfo, RemotePairingClient, RpPairingFile, RpPairingSocket, connect_tls_psk_tunnel_native,
 };
 use idevice::rsd::RsdHandshake;
 use idevice::tcp::adapter::Adapter;
+use idevice::tcp::handle::AdapterHandle;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
@@ -365,8 +375,11 @@ impl From<std::io::Error> for InstallFailure {
 }
 
 /// Opens a tunnel to the device at `address` (its remote-pairing port, reached
-/// through LocalDevVPN) with `file`, and installs `profile` there.
-async fn install_profile(mut file: RpPairingFile, address: SocketAddr, profile: Vec<u8>) -> Result<(), InstallFailure> {
+/// through LocalDevVPN) with `file`: its adapter, and the services behind it.
+async fn open_tunnel(
+    mut file: RpPairingFile,
+    address: SocketAddr,
+) -> Result<(AdapterHandle, RsdHandshake), InstallFailure> {
     let stream = tokio::net::TcpStream::connect(address)
         .await
         .map_err(|e| InstallFailure::Unreachable(format!("could not reach this device: {e}")))?;
@@ -397,7 +410,13 @@ async fn install_profile(mut file: RpPairingFile, address: SocketAddr, profile: 
     adapter.set_mss(mtu.saturating_sub(60));
     let mut adapter = adapter.to_async_handle();
 
-    let mut handshake = RsdHandshake::new(adapter.connect(rsd_port).await?).await?;
+    let handshake = RsdHandshake::new(adapter.connect(rsd_port).await?).await?;
+    Ok((adapter, handshake))
+}
+
+/// Installs `profile` on the device at `address`.
+async fn install_profile(file: RpPairingFile, address: SocketAddr, profile: Vec<u8>) -> Result<(), InstallFailure> {
+    let (mut adapter, mut handshake) = open_tunnel(file, address).await?;
     let mut misagent = MisagentClient::connect_rsd(&mut adapter, &mut handshake).await?;
     misagent.install(profile).await?;
     Ok(())
@@ -464,6 +483,151 @@ pub unsafe extern "C" fn madeira_rppairing_install_profile(
     });
     match result {
         Ok(()) => 0,
+        Err(failure) => {
+            let code = failure.code();
+            set_error(error, failure.message());
+            code
+        }
+    }
+}
+
+/// How long the tunnel and the app service may take to open.
+const REOPEN_CONNECT: Duration = Duration::from_secs(8);
+/// How long the app may take to end once it was told that the tunnel is open.
+const REOPEN_WAIT: Duration = Duration::from_secs(15);
+const REOPEN_LAUNCH: Duration = Duration::from_secs(10);
+const REOPEN_TRIES: u32 = 5;
+
+pub type MadeiraRPPairingReadyCallback = Option<extern "C" fn(context: *mut c_void)>;
+
+/// Whether process `pid` has ended. The process is looked up before the sandbox
+/// checks the signal, so only ESRCH means that it is gone (EPERM: it is there).
+fn process_gone(pid: i32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    const ESRCH: i32 = 3;
+    unsafe { kill(pid, 0) != 0 && std::io::Error::last_os_error().raw_os_error() == Some(ESRCH) }
+}
+
+/// Waits until `gone`, then launches until a process other than `pid` answers.
+/// SpringBoard may still be noting the old process's end, and then answers with
+/// that one or with an error: hence the pause before each try, and the tries.
+async fn launch_after(
+    pid: i32,
+    wait: Duration,
+    gone: impl Fn() -> bool,
+    mut launch: impl AsyncFnMut() -> Result<u32, String>,
+) -> Result<u32, InstallFailure> {
+    let deadline = tokio::time::Instant::now() + wait;
+    while !gone() {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(InstallFailure::Other(format!("process {pid} was still running after {} s", wait.as_secs())));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut last = String::new();
+    for attempt in 0..REOPEN_TRIES {
+        tokio::time::sleep(Duration::from_millis(if attempt == 0 { 300 } else { 1000 })).await;
+        match tokio::time::timeout(REOPEN_LAUNCH, launch()).await {
+            Ok(Ok(new)) if new != 0 && new != pid as u32 => return Ok(new),
+            Ok(Ok(new)) => last = format!("no new process (pid {new})"),
+            Ok(Err(e)) => last = e,
+            Err(_) => last = "the launch was not answered in time".to_string(),
+        }
+    }
+    Err(InstallFailure::Other(format!("no new process after {REOPEN_TRIES} tries: {last}")))
+}
+
+/// Opens the app `bundle_id` again once its process `pid` has ended. Connects
+/// to the device that `pairing` (an RPPairing plist) belongs to, at
+/// `host`:`port`, first, and calls `ready` when everything is connected: the
+/// app must not end before that, since a failure to connect is reported here
+/// while the app can still say so. Blocks, for about 8 s to connect and, after
+/// `ready`, 15 s for the process to end plus the launch.
+///
+/// Returns 0 on success with `*out_pid` set to the new process; otherwise
+/// `*error` is set and the result is as `madeira_rppairing_install_profile`'s.
+///
+/// # Safety
+/// `pairing`/`pairing_len` must be readable; `host` and `bundle_id` valid
+/// NUL-terminated strings; `out_pid` and `error` NULL or writable. `ready` is
+/// called on the calling thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn madeira_rppairing_reopen_app(
+    pairing: *const u8,
+    pairing_len: usize,
+    host: *const c_char,
+    port: u16,
+    bundle_id: *const c_char,
+    pid: i32,
+    ready: MadeiraRPPairingReadyCallback,
+    context: *mut c_void,
+    out_pid: *mut u32,
+    error: *mut *mut c_char,
+) -> i32 {
+    if pairing.is_null() || host.is_null() || bundle_id.is_null() || pid <= 0 {
+        set_error(error, "missing pairing file, address, bundle ID or process");
+        return 3;
+    }
+    let bundle_id = match unsafe { CStr::from_ptr(bundle_id) }.to_str() {
+        Ok(id) if !id.is_empty() => id,
+        _ => {
+            set_error(error, "invalid bundle ID");
+            return 3;
+        }
+    };
+    let file = match RpPairingFile::from_bytes(unsafe { std::slice::from_raw_parts(pairing, pairing_len) }) {
+        Ok(file) => file,
+        Err(e) => {
+            set_error(error, format!("the pairing file could not be read: {e}"));
+            return 2;
+        }
+    };
+    let address = match unsafe { CStr::from_ptr(host) }.to_str().ok().and_then(|host| host.parse::<IpAddr>().ok()) {
+        Some(ip) => SocketAddr::new(ip, port),
+        None => {
+            set_error(error, "invalid device address");
+            return 3;
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            set_error(error, format!("could not start the runtime: {e}"));
+            return 3;
+        }
+    };
+    let result = runtime.block_on(async {
+        let connect = async {
+            let (mut adapter, mut handshake) = open_tunnel(file, address).await?;
+            let service = AppServiceClient::connect_rsd(&mut adapter, &mut handshake).await?;
+            Ok::<_, InstallFailure>((adapter, service))
+        };
+        // The adapter carries the service's connection: it lives until the end.
+        let (_adapter, mut service) = match tokio::time::timeout(REOPEN_CONNECT, connect).await {
+            Ok(connected) => connected?,
+            Err(_) => return Err(InstallFailure::Unreachable("this device did not answer in time".to_string())),
+        };
+        if let Some(ready) = ready {
+            ready(context);
+        }
+        launch_after(pid, REOPEN_WAIT, || process_gone(pid), async || {
+            service
+                .launch_application(bundle_id, &[], false, false, None, None, None)
+                .await
+                .map(|launched| launched.pid)
+                .map_err(|e| e.to_string())
+        })
+        .await
+    });
+    match result {
+        Ok(new) => {
+            if !out_pid.is_null() {
+                unsafe { *out_pid = new };
+            }
+            0
+        }
         Err(failure) => {
             let code = failure.code();
             set_error(error, failure.message());
@@ -613,5 +777,82 @@ mod tests {
             assert!(served, "the second connection was not served while the first stayed silent");
         });
         unsafe { madeira_rppairing_free(session.0) };
+    }
+
+    #[test]
+    fn process_gone_tells_a_running_process_from_an_ended_one() {
+        assert!(!process_gone(std::process::id() as i32));
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id() as i32;
+        assert!(!process_gone(pid));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(process_gone(pid));
+    }
+
+    fn launch_with(wait: Duration, gone_after: u32, answers: Vec<Result<u32, String>>) -> (Result<u32, String>, usize, bool) {
+        use std::cell::Cell;
+        let (polls, launches, early) = (Cell::new(0), Cell::new(0), Cell::new(false));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let result = runtime.block_on(launch_after(
+            100,
+            wait,
+            || {
+                polls.set(polls.get() + 1);
+                polls.get() > gone_after
+            },
+            async || {
+                early.set(early.get() || polls.get() <= gone_after);
+                launches.set(launches.get() + 1);
+                answers[launches.get() - 1].clone()
+            },
+        ));
+        (result.map_err(InstallFailure::message), launches.get(), early.get())
+    }
+
+    #[test]
+    fn launch_waits_for_the_old_process_to_end() {
+        assert_eq!(launch_with(REOPEN_WAIT, 20, vec![Ok(101)]), (Ok(101), 1, false));
+    }
+
+    #[test]
+    fn launch_never_happens_while_the_old_process_runs() {
+        let (result, launches, _) = launch_with(Duration::from_secs(2), u32::MAX, vec![]);
+        assert!(result.unwrap_err().contains("still running"));
+        assert_eq!(launches, 0);
+    }
+
+    #[test]
+    fn launch_is_tried_again_until_a_new_process_answers() {
+        let answers = vec![Err("CoreDevice error 10004".to_string()), Ok(100), Ok(0), Ok(102)];
+        assert_eq!(launch_with(REOPEN_WAIT, 0, answers), (Ok(102), 4, false));
+        let (result, launches, _) = launch_with(REOPEN_WAIT, 0, vec![Ok(100); 5]);
+        assert!(result.unwrap_err().contains("no new process after 5 tries"));
+        assert_eq!(launches, 5);
+    }
+
+    #[test]
+    fn reopen_reports_bad_input_and_never_says_ready() {
+        extern "C" fn ready(context: *mut c_void) {
+            unsafe { *context.cast::<bool>() = true };
+        }
+        let mut called = false;
+        let mut reopen = |pairing: &[u8], pid: i32| {
+            let mut error = ptr::null_mut();
+            let status = unsafe {
+                madeira_rppairing_reopen_app(
+                    pairing.as_ptr(), pairing.len(), c"127.0.0.1".as_ptr(), 9, c"com.example.app".as_ptr(), pid,
+                    Some(ready), ptr::from_mut(&mut called).cast(), ptr::null_mut(), &mut error,
+                )
+            };
+            assert!(!error.is_null());
+            unsafe { madeira_rppairing_string_free(error) };
+            status
+        };
+        assert_eq!(reopen(b"not a plist", 5), 2);
+        assert_eq!(reopen(b"not a plist", 0), 3);
+        let file = RpPairingFile::generate("Madeira").to_bytes();
+        assert_eq!(reopen(&file, 5), 1); // nothing listens there
+        assert!(!called);
     }
 }

@@ -91,7 +91,7 @@ enum HelpReport {
         ("[session-summary]", 0, 1), ("ios memory warning", 0, 2), ("[footprint] rev=ml358", 0, 3), ("[mem-bd] #", 0, 14),
         ("[last-run]", 1, 0), ("[hang]", 1, 2), ("[hitch]", 0, 3), ("[child-end]", 0, 12), ("[metal-bg]", 0, 2), ("[cpu-clamp]", 0, 2),
         // who ended the program, or where it crashed
-        ("[exit-callers]", 0, 4), ("[exit-args]", 0, 4), ("[last-files]", 0, 14), ("[wild-exec]", 0, 16), ("[fatal-probe]", 0, 16),
+        ("[exit-callers]", 0, 4), ("[exit-args]", 0, 4), ("[self-write]", 2, 6), ("[ow2-quit-trace]", 6, 14), ("[last-files]", 0, 14), ("[wild-exec]", 0, 16), ("[fatal-probe]", 0, 16),
         ("[unwind] term ml661", 0, 12), ("[term-stack] ml660", 0, 12), ("] ml1200", 0, 12), ("[guest-bytes]", 0, 6), ("[wintrust]", 0, 8),
         // what the threads did, and what they waited for
         ("[thread-sample] ml876 b", 0, 16), ("[srv-stuck]", 0, 16), ("[srv-queues]", 0, 4), ("[rip-profile] ml1111 running", 0, 4),
@@ -331,7 +331,9 @@ enum HelpReport {
     /// The player's report, scrubbed. `game` is the game's settings text (ClaudeHelp.gameText).
     /// `title` (log-fixes): the Library game the player asked about, named in the header even when
     /// its program never started (the log then only has Madeira's start steps or a helper program).
-    static func text(build: String, device: String, log: LogPart?, game: String?, cfg: String?, title: String? = nil) -> String {
+    /// `endLine` (last-run-end): how the game's last run ended, from LastRunEnd.reportLine; nil leaves it out.
+    static func text(build: String, device: String, log: LogPart?, game: String?, cfg: String?, title: String? = nil,
+                     endLine: String? = nil) -> String {
         var out: [String] = [
             "==========================================================================",
             "PLAYER'S REPORT",
@@ -350,6 +352,7 @@ enum HelpReport {
         }
         // (engine-choice) The server's rules engine-picked-* read this line; keep its words in step with them.
         if let engine = log?.engine { out.append("Engine in this run: " + clipped(engine)) }
+        if let endLine { out.append(PrivacyScrub.text(endLine)) }   // (last-run-end) the server's last-run-end-* rules read it
         out.append("Personal details were replaced with <user>, <email>, <ip>, <steam-id>, <hidden> and similar markers.")
         out.append("")
         if let log, log.facts.sawSession {

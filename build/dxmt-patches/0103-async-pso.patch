@@ -1,0 +1,164 @@
+madeira [async-pso]: a Direct3D 11 frame does not stand still for a pipeline that is still being built (env.MADEIRA_DXMT_ASYNC_PSO = 1; source: pending-prs/dxmt-async-pso/README.md)
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 3c5789e..8658db1 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -24,7 +24,9 @@
+ #include "config/config.hpp"   /* ml869 */
+ #include <deque>   /* ml1256 */
+ #include <string>
++#include <algorithm>
+ #include <atomic>
++#include <chrono>
+ #include <cmath>
+ #include <cstdlib>
+ #include "d3d11_annotation.hpp"
+@@ -83,6 +85,59 @@ MadeiraNilPsoSkip() {
+   return on;
+ }
+ 
++/* madeira [async-pso] (pending-prs/dxmt-async-pso): env MADEIRA_DXMT_ASYNC_PSO = 1. The encode thread waited for every
++ * new pipeline (atomic_wait in GetPipeline), so a frame stood still until Metal had built it. With the switch on, a
++ * plain draw into the scene (colour and depth targets, at least 512 wide, no UAV write) whose pipeline is still being
++ * built is left out until it is ready. Everything else still waits: compute, geometry and tessellation, depth-only
++ * passes, passes without depth (post effects, textures drawn once), small targets. The idea is dxvk-async's.
++ * Off by default: every draw waits, as before. Read once per process. */
++static bool
++MadeiraAsyncPso() {
++  static const bool on = env::getEnvVar("MADEIRA_DXMT_ASYNC_PSO") == "1";
++  return on;
++}
++
++/* true: leave this pipeline's draws out for now */
++template <typename Pipeline>
++static bool
++MadeiraAsyncPsoSkip(Pipeline *pso, bool plain_scene_draw, uint32_t target_width) {
++  if (!plain_scene_draw || target_width < 512 || !MadeiraAsyncPso() || pso->GetIsDone())
++    return false;
++  static std::atomic<uint32_t> skipped{0};
++  uint32_t n = skipped.fetch_add(1, std::memory_order_relaxed) + 1;
++  if (!(n & (n - 1)))
++    WARN("[async-pso] left out ", n, " pipeline use(s) so far whose shaders were still being built (env.MADEIRA_DXMT_ASYNC_PSO = 0 waits instead)");
++  return true;
++}
++
++/* GetPipeline, with the time the encode thread stood still for it: one line for every 250 ms, 200 lines at most */
++template <typename Pipeline, typename Compiled>
++static void
++MadeiraWaitPipeline(Pipeline *pso, Compiled *out) {
++  if (pso->GetIsDone()) {
++    pso->GetPipeline(out);
++    return;
++  }
++  auto t0 = std::chrono::steady_clock::now();
++  pso->GetPipeline(out); // may block
++  uint64_t us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
++  static dxmt::mutex lock;
++  static uint64_t sum = 0, longest = 0, all = 0;
++  static uint32_t count = 0, lines = 0;
++  std::lock_guard<dxmt::mutex> guard(lock);
++  sum += us;
++  all += us;
++  count++;
++  longest = std::max(longest, us);
++  if (sum < 250000)
++    return;
++  if (lines++ < 200)
++    WARN("[pso-wait] frames stood still ", sum / 1000, " ms for ", count, " new pipeline(s), longest ", longest / 1000,
++         " ms, ", all / 1000, " ms this session (env.MADEIRA_DXMT_ASYNC_PSO = ", MadeiraAsyncPso() ? 1 : 0, ")");
++  sum = longest = 0;
++  count = 0;
++}
++
+ 
+ /* ml869: with d3d11.noMeshShaders=1 a geometry-shader or tessellated draw is
+  * dropped before anything is encoded. ml754 skipped the mesh BINDINGS and
+@@ -5870,7 +5925,7 @@ public:
+       auto render_encoder = enc.currentRenderEncoder();
+       render_encoder->use_tessellation = 1;
+       MTL_COMPILED_TESSELLATION_MESH_PIPELINE GraphicsPipeline{};
+-      pso->GetPipeline(&GraphicsPipeline); // may block
++      MadeiraWaitPipeline(pso, &GraphicsPipeline); // may block
+       enc.tess_num_output_control_point_element = GraphicsPipeline.NumControlPointOutputElement;
+       enc.tess_threads_per_patch = GraphicsPipeline.ThreadsPerPatch;
+       if (!GraphicsPipeline.PipelineState) {
+@@ -5928,7 +5983,7 @@ public:
+       auto render_encoder = enc.currentRenderEncoder();
+       render_encoder->use_geometry = 1;
+       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+-      pso->GetPipeline(&GraphicsPipeline); // may block
++      MadeiraWaitPipeline(pso, &GraphicsPipeline); // may block
+       if (!GraphicsPipeline.PipelineState) {
+         if (MadeiraNilPsoSkip()) { /* [nil-pso-skip] */
+           auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+@@ -5996,9 +6051,21 @@ public:
+     InitializeGraphicsPipelineDesc<IndexedDraw>(pipelineDesc);
+ 
+     device->CreateGraphicsPipeline(&pipelineDesc, &pipeline);
+-    EmitST([pso = std::move(pipeline)](ArgumentEncodingContext& enc) {
++    /* [async-pso]: an ordinary draw into the scene, nothing a later frame would not draw again */
++    const auto writes_uav = [](const ManagedShader &shader) { return shader && shader->reflection().UAVSlotMask; };
++    const bool plain_scene_draw = pipelineDesc.NumColorAttachments && pipelineDesc.PixelShader && !pipelineDesc.SOLayout &&
++                                  pipelineDesc.DepthStencilFormat != WMTPixelFormatInvalid &&
++                                  !writes_uav(pipelineDesc.VertexShader) && !writes_uav(pipelineDesc.PixelShader);
++    EmitST([pso = std::move(pipeline), plain_scene_draw](ArgumentEncodingContext& enc) {
++      if (MadeiraAsyncPsoSkip(pso, plain_scene_draw, enc.currentRenderEncoder()->render_target_width)) {
++        auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
++        cmd.type = WMTRenderCommandSetPSO;
++        cmd.pso = {}; /* winemetal leaves out the draws up to the next real SetPSO */
++        enc.currentRenderEncoder()->last_pso_nil = 1;
++        return;
++      }
+       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+-      pso->GetPipeline(&GraphicsPipeline); // may block
++      MadeiraWaitPipeline(pso, &GraphicsPipeline); // may block
+       if (!GraphicsPipeline.PipelineState) {
+         if (MadeiraNilPsoSkip()) { /* [nil-pso-skip] */
+           auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+@@ -6176,7 +6243,7 @@ public:
+                               CS->reflection().ThreadgroupSize[2]}](
+                ArgumentEncodingContext &enc) {
+       MTL_COMPILED_COMPUTE_PIPELINE ComputePipeline;
+-      pso->GetPipeline(&ComputePipeline); // may block
++      MadeiraWaitPipeline(pso, &ComputePipeline); // may block
+       if (!ComputePipeline.PipelineState) {
+         if (MadeiraNilPsoSkip()) { /* [nil-pso-skip] */
+           auto &cmd = enc.encodeComputeCommand<wmtcmd_compute_setpso>();
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index d7e8259..0347a6a 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -3323,8 +3323,24 @@ static int wmt_nil_pso_skip_on(void) {
+   return on;
+ }
+ 
++/* madeira [async-pso] (see d3d11_context_impl.cpp): env MADEIRA_DXMT_ASYNC_PSO = 1. d3d11.dll sends a nil render PSO
++ * while the real one is still being built, so its draws are left out here too. Render only; d3d11.dll counts them. */
++static int wmt_async_pso_on(void) {
++  static int on = -1;
++  if (on < 0) {
++    const char *e = getenv("MADEIRA_DXMT_ASYNC_PSO");
++    int v = e && e[0] == '1' && e[1] == '\0';
++    if (v)
++      fprintf(stderr, "[async-pso] on (MADEIRA_DXMT_ASYNC_PSO=1)\n");
++    on = v;
++  }
++  return on;
++}
++
+ static void wmt_nil_pso_note(int compute) {
+   static unsigned seen[2];
++  if (!compute && wmt_async_pso_on())
++    return;
+   if (seen[compute]++ < 8)
+     fprintf(stderr, "[nil-pso-skip] nil %s PSO (%s)\n", compute ? "compute" : "render",
+             wmt_nil_pso_skip_on() ? "its draws skipped" : "switch off, encoded as before");
+@@ -3713,7 +3729,7 @@ _MTLRenderCommandEncoder_encodeCommands(void *obj) {
+       struct wmtcmd_render_setpso *body = (struct wmtcmd_render_setpso *)next;
+       if (!body->pso) {
+         wmt_nil_pso_note(0);
+-        if (wmt_nil_pso_skip_on()) {
++        if (wmt_nil_pso_skip_on() || wmt_async_pso_on()) {
+           nil_pso = YES;
+           break;
+         }

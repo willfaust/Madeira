@@ -176,11 +176,14 @@ final class JITCoordinator: ObservableObject {
         var message: String {
             switch self {
             case .vpn:
-                return L("Madeira couldn't reach this device. Connect LocalDevVPN, then try again.")
+                return JITVPN.words("Madeira couldn't reach this device. Connect LocalDevVPN, then try again.",
+                                    "Madeira couldn't reach this device. Use Wi-Fi, open SideStore, turn on its tunnel in WireGuard, then try again.")
             case .pairing:
-                return "This device closed the connection, which usually means it no longer accepts Madeira's pairing. Pair again, and check that LocalDevVPN is connected."
+                return JITVPN.words("This device closed the connection, which usually means it no longer accepts Madeira's pairing. Pair again, and check that LocalDevVPN is connected.",
+                                    "This device closed the connection, which usually means it no longer accepts Madeira's pairing. Pair again, and check that WireGuard is on.")
             case .device:
-                return L("LocalDevVPN is on, but this device isn't answering for JIT. Turn LocalDevVPN off and on, use Wi-Fi instead of cellular, or pair again in Settings › JIT.")
+                return JITVPN.words("LocalDevVPN is on, but this device isn't answering for JIT. Turn LocalDevVPN off and on, use Wi-Fi instead of cellular, or pair again in Settings › JIT.",
+                                    "WireGuard is on, but this device isn't answering for JIT. Turn WireGuard off and on, use Wi-Fi instead of cellular, or pair again in Settings › JIT.")
             }
         }
     }
@@ -412,7 +415,7 @@ final class JITCoordinator: ObservableObject {
         busy = true
         error = nil
         connectionProblem = nil
-        status = L("Checking LocalDevVPN and the Developer Disk Image…")
+        status = JITVPN.words("Checking LocalDevVPN and the Developer Disk Image…", "Checking WireGuard and the Developer Disk Image…")
         RemotePairingPort.resolve { [weak self] port in
             self?.helperPort = port
             MadeiraBuiltInJIT.send(.prepare(pairingData: pairing, rsdPort: port)) { [weak self] result in
@@ -626,6 +629,50 @@ enum LocalDevVPN {
     }
 }
 
+/// (jit-wireguard, Dec 24 2026) LocalDevVPN left the App Store in December 2026, so a player who does not have it
+/// is sent to the free WireGuard app instead. SideStore exports the tunnel (SideStore.conf: this device is 10.7.0.10,
+/// only 10.7.0.1 goes in) and its EMProxy server answers it, so SideStore stays open in the background. Nothing changes
+/// where LocalDevVPN is installed. LoopbackProbe takes either: both tunnels are in 10.7.0.0/16.
+/// env.MADEIRA_JIT_WIREGUARD = 0 in madeira.cfg offers LocalDevVPN to everyone, as before.
+enum JITVPN {
+    static let enabled = MadeiraConfig.flag("MADEIRA_JIT_WIREGUARD")
+    static let wireGuardAppStore = URL(string: "https://apps.apple.com/us/app/wireguard/id1441195209")!
+
+    static var usesWireGuard: Bool { enabled && !LocalDevVPN.isInstalled }
+    static func words(_ localDevVPN: String, _ wireGuard: String) -> String { L(usesWireGuard ? wireGuard : localDevVPN) }
+    static var actionTitle: String { usesWireGuard ? L("Set Up WireGuard") : LocalDevVPN.actionTitle }
+
+    /// LocalDevVPN connects from here; WireGuard can't be, so JIT setup opens at its steps.
+    @MainActor static func open() {
+        guard usesWireGuard else { LocalDevVPN.open(); return }
+        LogStore.shared.log("[jit] WireGuard steps")
+        JITCoordinator.shared.showSetup = true
+    }
+
+    static func openAppStore() {
+        LogStore.shared.log("[jit] WireGuard app-store")
+        UIApplication.shared.open(wireGuardAppStore)
+    }
+
+    /// Labels read in SideStore 0.7.0's source (Dec 16 2026).
+    static let steps = [
+        "Install WireGuard from the App Store. You also need SideStore 0.7.0 or newer, set up on this device, and Wi-Fi.",
+        "In SideStore, open Settings, then User Customizations. Tap the share button next to Export WireGuard Config, share the file to WireGuard and allow the VPN.",
+        "On the same SideStore page, turn on EMProxy (WireGuard) Server and tap Restart Now. SideStore closes; open it again.",
+        "In WireGuard, turn on the SideStore tunnel.",
+        "Leave SideStore open in the background, come back to Madeira and tap Enable JIT.",
+    ]
+}
+
+/// The WireGuard steps as rows: JIT setup and first-run setup show the same ones.
+struct WireGuardSteps: View {
+    var body: some View {
+        ForEach(Array(JITVPN.steps.enumerated()), id: \.offset) { index, step in
+            Text(verbatim: "\(index + 1). \(L(step))").fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 /// The fix a JIT connection problem offers: pair again (rejected pairing) and LocalDevVPN.
 /// With the Madeira JIT shortcut on, LocalDevVPN is connected by the shortcut, never by
 /// its link: `retry` enables JIT again (which runs the shortcut when the loopback does not
@@ -647,7 +694,10 @@ enum LocalDevVPN {
                 if let retry { retry() } else { JITCoordinator.shared.connectWithShortcut() }
             }
         } else {
-            Button(problem == .device ? L("Open LocalDevVPN") : LocalDevVPN.actionTitle) { dismiss(); LocalDevVPN.open() }
+            // Already on the JIT setup page, WireGuard's steps are on it.
+            if !(JITVPN.usesWireGuard && JITCoordinator.shared.showSetup) {
+                Button(problem == .device && !JITVPN.usesWireGuard ? L("Open LocalDevVPN") : JITVPN.actionTitle) { dismiss(); JITVPN.open() }
+            }
         }
     }
 }
@@ -663,9 +713,9 @@ struct JITFailure: Equatable {
     var line: String {
         if let fix { return L(fix) }
         switch problem {
-        case .vpn: return L("Connect LocalDevVPN, then try again.")
-        case .pairing: return L("Pair this device again, and check that LocalDevVPN is connected.")
-        case .device: return L("Turn LocalDevVPN off and on, use Wi-Fi instead of cellular, or pair again.")
+        case .vpn: return JITVPN.words("Connect LocalDevVPN, then try again.", "Use Wi-Fi, open SideStore, turn on its tunnel in WireGuard, then try again.")
+        case .pairing: return JITVPN.words("Pair this device again, and check that LocalDevVPN is connected.", "Pair this device again, and check that WireGuard is on.")
+        case .device: return JITVPN.words("Turn LocalDevVPN off and on, use Wi-Fi instead of cellular, or pair again.", "Turn WireGuard off and on, use Wi-Fi instead of cellular, or pair again.")
         case nil: return message
         }
     }
@@ -793,7 +843,11 @@ struct JITSettingsSection: View {
         } header: {
             Text("JIT")
         } footer: {
+            if JITVPN.usesWireGuard {
+                Text("The \(JITNetworkShortcut.name) shortcut works with LocalDevVPN only. With WireGuard, leave it off.")
+            } else {
             Text("When LocalDevVPN can't reach this device, Enable JIT runs your \(JITNetworkShortcut.name) shortcut: it turns Cellular Data off when there's no Wi-Fi and connects LocalDevVPN, then puts both back once the game has started. Each run opens Shortcuts for a moment.")
+            }
         }
     }
 }
@@ -852,13 +906,13 @@ struct JITSetupView: View {
                         Button("Import pairing file") { importing = true }
                         Link("How to create a pairing file",
                              destination: URL(string: "https://github.com/StikDebug/StikDebug-Guide/blob/main/pairing_file.md")!)
-                        Button(LocalDevVPN.actionTitle) { LocalDevVPN.open() }
+                        if !JITVPN.usesWireGuard { Button(LocalDevVPN.actionTitle) { LocalDevVPN.open() } }
                     } header: {
                         Text("Built-in StikJIT")
                     } footer: {
                         Text(OnDevicePairing.isSupported
-                             ? "Pair in Madeira or import a pairing file made on a computer, connect LocalDevVPN, then check setup. The pairing file is kept in this device's Keychain."
-                             : "Import this device's pairing file, connect LocalDevVPN, then check setup. The pairing file is kept in this device's Keychain. Pairing in Madeira needs iOS 27 or later.")
+                             ? "Pair in Madeira or import a pairing file made on a computer, connect \(JITVPN.usesWireGuard ? "WireGuard" : "LocalDevVPN"), then check setup. The pairing file is kept in this device's Keychain."
+                             : "Import this device's pairing file, connect \(JITVPN.usesWireGuard ? "WireGuard" : "LocalDevVPN"), then check setup. The pairing file is kept in this device's Keychain. Pairing in Madeira needs iOS 27 or later.")
                     }
 
                     Section {
@@ -879,7 +933,19 @@ struct JITSetupView: View {
                                  destination: URL(string: "https://github.com/StikDebug/StikDebug/releases/latest")!)
                         }
                     } footer: {
-                        Text("StikDebug needs a pairing file and an active LocalDevVPN connection. Madeira sends its own script automatically.")
+                        Text(JITVPN.words("StikDebug needs a pairing file and an active LocalDevVPN connection. Madeira sends its own script automatically.",
+                                          "StikDebug needs a pairing file and WireGuard turned on. Madeira sends its own script automatically."))
+                    }
+                }
+
+                if JITVPN.usesWireGuard {
+                    Section {
+                        WireGuardSteps()
+                        Button("Get WireGuard") { JITVPN.openAppStore() }
+                    } header: {
+                        Text(verbatim: "WireGuard")
+                    } footer: {
+                        Text("WireGuard needs Wi-Fi: it turns itself off in Airplane Mode, and it can't enable JIT over cellular.")
                     }
                 }
 
@@ -923,7 +989,33 @@ struct JITSetupView: View {
 enum JITHelp {
     static let enabled = MadeiraConfig.flag("MADEIRA_JIT_HELP")
 
-    static let sections: [(title: String, steps: [String])] = [
+    static var sections: [(title: String, steps: [String])] {
+        JITVPN.usesWireGuard ? [("Set up WireGuard", JITVPN.steps)] + wireGuardSections + commonSections
+                             : localDevVPNSections + commonSections
+    }
+
+    /// (jit-wireguard) The same problems, for a player without LocalDevVPN.
+    private static let wireGuardSections: [(title: String, steps: [String])] = [
+        ("JIT is off or not found", [
+            "Use Wi-Fi, not cellular or Airplane Mode.",
+            "Open SideStore and leave it in the background. Don't swipe it away: it answers WireGuard.",
+            "In WireGuard, turn the SideStore tunnel off and on.",
+            "Still nothing: in SideStore open Settings, then Developer Options, and tap Start EMProxy.",
+            "In Madeira, tap Run setup again and import a fresh pairing file if asked.",
+            "Check Developer Mode is on in Settings > Privacy & Security. Turn it off and on again, then restart.",
+        ]),
+        ("JIT worked, then stopped", [
+            "Connect to Wi-Fi with internet, with SideStore open in the background and WireGuard on.",
+            "Tap JIT setup, then Reset Developer Disk Image at the bottom.",
+            "Tap Check setup, which downloads the image again, then Enable JIT. Restart the device if it still fails.",
+        ]),
+        ("iOS 18 or older than iOS 26", [
+            "The built-in helper needs iOS 26. Pick StikDebug as the JIT method.",
+            "StikDebug works on iOS 17.4 and newer. Make a pairing file with iloader, turn on WireGuard, then tap Enable JIT.",
+        ]),
+    ]
+
+    private static let localDevVPNSections: [(title: String, steps: [String])] = [
         ("JIT is off or not found", [
             "Open LocalDevVPN and connect it. Use Wi-Fi, not cellular.",
             "Open StikDebug once with LocalDevVPN connected, force close it, and open it again so it can mount the developer disk image. This needs Wi-Fi internet.",
@@ -933,13 +1025,16 @@ enum JITHelp {
         ]),
         ("JIT worked, then stopped", [
             "Reconnect LocalDevVPN.",
-            "Tap JIT setup, then Reset Developer Disk Image.",
-            "Open StikDebug once on Wi-Fi, then tap Enable JIT again. Restart the device if it still fails.",
+            "Connect to Wi-Fi with internet, tap JIT setup, then Reset Developer Disk Image at the bottom.",
+            "Tap Check setup, which downloads the image again, then Enable JIT. If you use StikDebug, open it once on Wi-Fi first. Restart the device if it still fails.",
         ]),
         ("iOS 18 or older than iOS 26", [
             "The built-in helper needs iOS 26. Pick StikDebug as the JIT method.",
             "StikDebug works on iOS 17.4 and newer. Make a pairing file with iloader, connect LocalDevVPN, then tap Enable JIT.",
         ]),
+    ]
+
+    private static let commonSections: [(title: String, steps: [String])] = [
         ("Install problems", [
             "Install the Madeira .ipa directly with your sideloading app. LiveContainer is not needed.",
             "If LiveContainer crashes on install, do not install or open one LiveContainer from inside another.",

@@ -79,6 +79,16 @@ static unsigned int pukey_auto_slot( unsigned long long task_max )
     return task_max >= 0x7c00000000ull ? 512 : 32;
 }
 
+/* pukey-room-fit: the auto slot, made smaller until all 48 slots fit the biggest free range. A 32-bit helper
+ * (the Visual C++ installer the game starts) holds a 4 GB window at 0x7a00000000 or below for the rest of the
+ * session, and 24 GB no longer fits: 0x7400014000 to 0x7a00000000 is 80 KB short. 256 MiB (12 GB) drew frames
+ * on a device. room is 0 when it could not be measured: the auto slot stays. */
+static unsigned int pukey_fit_slot( unsigned int mb, unsigned long long room )
+{
+    while (room && mb > 32 && ((unsigned long long)mb * PUKEY_CLASS_COUNT << 20) > room) mb /= 2;
+    return mb;
+}
+
 /* Limit = 2 * slot - 1: 512 -> 0x3fffffff, 32 -> 0x03ffffff, 16 -> 0x01ffffff. Only the
  * operand's top byte differs from the original 0x7fffffff. */
 static void pukey_set_layout( unsigned char *first, unsigned int mb )

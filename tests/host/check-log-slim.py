@@ -106,7 +106,7 @@ check('while LogTrail.isRunning(title), waited < waitForEnd' in view and 'static
 check('The game was still running when these logs were taken' in view, 'a run with no end says so at the top of game-run.txt')
 check('static func isRunning(_ title: String) -> Bool' in trail, 'LogTrail tells whether a game is still running')
 check('title: String? = nil' in report and 'its program did not start in this log' in report
-      and 'cfg: cfg, title: title)' in view, 'the report names the Library game, also when its program never started')
+      and re.search(r'cfg: cfg, title: title[,)]', view), 'the report names the Library game, also when its program never started')   # (last-run-end) endLine may follow
 for helper in ['unitycrashhandler64.exe', 'pnkbstra.exe', 'pnkbstrb.exe']:
     check(f'"{helper}"' in summary, f'{helper} is a helper, never the game')
 check('MadeiraConfig.flag("MADEIRA_LOG_TICK")' in store and 'appendToFile("[time]"' in store

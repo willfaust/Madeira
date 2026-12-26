@@ -117,3 +117,11 @@ patches onto it (or drop a patch the new pin already covers).
 0096 dxmt-d9-indexed-vertex-range (Resident Evil 4 (2005): far less data copied per draw; env.DXMT_D9_VB_RANGE_INDEXED; from BCD by thebcd69, GPL-3.0; source: fix dxmt-d9-indexed-vertex-range/README.md)
 
 0097 pause-game (the in-game menu's Pause holds the game at its next picture; env.MADEIRA_PAUSE_GAME; the idea is from BCD by thebcd69; source: fix pause-game/README.md)
+
+0098 int-target (a shader with float outputs draws into an integer render target with the bits as they are, as the Direct3D 12 path does; env.MADEIRA_DXMT_INT_TARGET; source: fix int-target/README.md)
+
+0099 dec3n-for-all (Direct3D 9 vertices in the DEC3N and UDEC3 formats no longer end the game, for every game; env.DXMT_D3D9_DEC3N_FETCH = 0 gives the old stop; source: fix dec3n-for-all/README.md)
+
+0100 getdata-rest-auto (a thread that asks a Direct3D 11 query in a closed loop rests between polls once 16,000 unanswered polls a frame were measured over 64 frames, in every game; env.MADEIRA_D3D11_GETDATA_PARK = 0 turns it off; needs 0045; source: fix getdata-rest-auto/README.md)
+0101 off-fix-signs (log only; `[off-fix]` line names env.DXMT_MTL_TEX_FAIL before Metal stops on a texture above its size limit; source: fix off-fix-signs/README.md)
+0105 dx11-capture ("Capture the next frame" also in Direct3D 9, 10 and 11 games; winemetal's unix side only, no DLL; env.MADEIRA_DX11_CAPTURE = 0 turns it off; needs capture-dx12-note; checked by tests/host/check-dx11-capture.py; source: fix dx11-capture/README.md)

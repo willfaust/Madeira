@@ -38,7 +38,7 @@ import Foundation
 let arg = CommandLine.arguments, mode = arg[1], docs = URL(fileURLWithPath: arg[2])
 let env = ProcessInfo.processInfo.environment
 enum LogWords { static let on = env["FIX"] != "0" }
-enum MadeiraConfig { static func flag(_ n: String, fallback: Bool = true) -> Bool { n == "MADEIRA_LOG_EVERY_RUN" ? env["EVERY"] != "0" : fallback } }
+enum MadeiraConfig { static func flag(_ n: String, fallback: Bool = true) -> Bool { n == "MADEIRA_LOG_EVERY_RUN" ? env["EVERY"] != "0" : n == "MADEIRA_KEPT_LOG_RUN" ? env["RUNFIX"] != "0" : fallback } }
 enum CrashReports { static let on = env["SEND"] != "0" }
 enum GetHelp { static let key: String? = "k"
     static func report(game: String?, title: String?, device: String, run: URL? = nil) -> String { "report" } }
@@ -49,11 +49,16 @@ final class UIApplication { enum State { case active, background }; static let s
 final class LogStore { static let shared = LogStore(); enum Level { case info, error }
     func log(_ s: String, level: Level = .info) { print(s) } }
 enum LogFiles { static var shareFolder: URL { FileManager.default.temporaryDirectory } }
-enum ClaudeHelp { static var documents: URL? { docs }; static func deviceLine() -> String { "device" }
+enum LogLines { static func contains(in u: URL, where m: (String) -> Bool) -> Bool { ((try? String(contentsOf: u, encoding: .utf8)) ?? "").components(separatedBy: "\n").contains(where: m) } }
+enum ClaudeHelp { static var documents: URL? { docs }
+    static func sessionLogs(in d: URL) -> [URL] {   // newest first
+        func at(_ u: URL) -> Date { (try! FileManager.default.attributesOfItem(atPath: u.path))[.modificationDate] as! Date }
+        return ((try? FileManager.default.contentsOfDirectory(at: d.appendingPathComponent("logs"), includingPropertiesForKeys: nil)) ?? []).sorted { at($0) > at($1) } }
+    static func deviceLine() -> String { "device" }
     static func logFor(title: String?, in f: URL) -> URL? {
         for n in ["madeira-log.txt", "madeira-log.prev.txt"] {
             let u = f.appendingPathComponent(n)
-            if let t = try? String(contentsOf: u, encoding: .utf8), t.contains("[run-start] #1 " + title!) { return u }
+            if let t = try? String(contentsOf: u, encoding: .utf8), t.contains("[run-start] #1 " + title! + "\n") { return u }
         }
         return nil } }
 final class LogSlim {}
@@ -78,10 +83,15 @@ driver = r'''
 let fm = FileManager.default, now = docs.appendingPathComponent("madeira-log.txt"), prev = docs.appendingPathComponent("madeira-log.prev.txt")
 if fm.fileExists(atPath: now.path) { try? fm.removeItem(at: prev); try! fm.moveItem(at: now, to: prev) }
 let last = (try? String(contentsOf: prev, encoding: .utf8)) ?? ""
-if last.contains("[run-start]") {
+if mode != "wake", (last + "\n").contains("[run-start] #1 Crash Game\n") || env["MARK"] == "1" {
     LogOutbox.sendRun(kind: "run-logs-killed", title: "Crash Game", windowsPath: "C:\\g", runOnly: true, atLaunch: true)
 }
 try! arg[3].replacingOccurrences(of: "|", with: "\n").write(to: now, atomically: true, encoding: .utf8)   // this session's own log
+if arg[3].contains("[run-start]") {   // LogStore.startSessionLog: the game's log under its own name too
+    try? fm.createDirectory(at: docs.appendingPathComponent("logs"), withIntermediateDirectories: true)
+    try! fm.linkItem(at: now, to: docs.appendingPathComponent("logs/" + UUID().uuidString + ".txt"))
+}
+if mode == "wake" { exit(0) }   // iOS started Madeira without a screen
 if !CrashReports.on { KeptLogs.dropAll() } else {
     let kept = LogOutbox.everyRun ? KeptLogs.keep(kind: "app-log", device: "device") : nil
     LaunchLogs.whenShown { LogOutbox.sendAppLog(prev, ended: Date(), kept: kept); LogOutbox.sendKept() }
@@ -146,6 +156,15 @@ with tempfile.TemporaryDirectory(prefix='madeira-unsent-') as directory:
     p = Phone('g').start('quick', crashed).start('quick', 'x')
     for i in range(6): p.start('full', f'y{i}', ZIP='0')
     check(not any(n['kind'] == 'run-logs-killed' for n in p.kept()), 'a log that never makes a zip is dropped after five tries')
+
+    for fix in '1', '0':
+        p = Phone('i' + fix).start('quick', '[run-start] #1 Crash Game|older run').start('full', '[run-start] #1 Crash Game Two|another game').start('quick', crashed)
+        before = len(p.sent())
+        p.start('wake', 'no screen').start('quick', 'x', MARK='1').start('quick', '[run-start] #1 Crash Game|newer run').start('full', 'y', RUNFIX=fix)
+        runs_sent = sorted(s[2] for s in p.sent()[before:] if s[0] == 'run-logs-killed')
+        if fix == '1': check(runs_sent == ['newer run', 'the crash'], "a start without a screen took the game's log away: the run is found in Documents/logs, not an older or newer one")
+        else: check(runs_sent == ['newer run'], 'env.MADEIRA_KEPT_LOG_RUN = 0: that run is dropped, as before')
+        check(not p.folders(), 'and nothing is left on disk')
 
     p = Phone('h').start('quick', crashed, FIX='0').start('quick', 'x', FIX='0')
     check(not p.folders(), 'env.MADEIRA_LAUNCH_LOGS = 0: nothing is kept, as before')

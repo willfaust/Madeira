@@ -394,6 +394,11 @@ enum JITPoolAuto {
             LogStore.shared.log("[jit-pool-auto] \(title): ran out of JIT memory in a fitted pool (pool-fit); the next start uses the standard pool, no lines added")
             return false
         }
+        // (small-phone-memory) The same for the smaller pool a 4 GB device got: JITPoolSmall already picked the next size up.
+        if JITPoolSmall.smallNow {
+            LogStore.shared.log("[jit-pool-auto] \(title): ran out of JIT memory in the smaller pool of a 4 GB device (small-phone-pool); the next start gets a bigger one, no lines added")
+            return false
+        }
         // (auto-fix) The lines were tried for this game and came out again (the next run still failed, or Undo):
         // do not write them back, or the player gets one more failed start and the lines for good.
         // (auto-fix-keep-further) With env.MADEIRA_AUTO_FIX_KEEP_FURTHER = 1 for the game they are written back once.

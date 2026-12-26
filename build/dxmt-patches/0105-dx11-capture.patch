@@ -1,0 +1,661 @@
+madeira [dx11-capture]: "Capture the next frame" in the games DXMT draws (Direct3D 9, 10, 11), needs capture-dx12-note (source: pending-prs/dx11-capture/README.md)
+diff --git a/src/winemetal/unix/madeira_dx11_capture.h b/src/winemetal/unix/madeira_dx11_capture.h
+new file mode 100644
+index 00000000..fea6ee96
+--- /dev/null
++++ b/src/winemetal/unix/madeira_dx11_capture.h
+@@ -0,0 +1,504 @@
++/* madeira [dx11-capture]: "Capture the next frame" for the games DXMT draws (Direct3D 9, 10 and 11).
++ * Copyright 2026 ft7t8drgwf-wq. SPDX-License-Identifier: GPL-3.0-only
++ * The texel and sheet code follows the Direct3D 12 contact sheets in madeira-d3d12/src/pe/madeira_d3d12.c (portions
++ * copyright 2026 thebcd69 (BCD), GPL-3.0-only, see THIRD-PARTY-NOTICES.md), modified for DXMT on 2026-12-25.
++ *
++ * Between two presents every render pass that drew, and every compute pass that wrote a texture, is followed by a
++ * blit of what it wrote into a buffer. Finished command buffers are turned into numbered thumbnails on a background
++ * queue and written to Documents/capture/ as f<frame>_sheetNN.png plus f<frame>_sheets_index.txt, the same files a
++ * Direct3D 12 capture leaves. NaN and infinite texels are magenta and counted.
++ *
++ * DXMT's resources are not hazard-tracked, so one fence of our own runs through all encoders of the captured frame:
++ * each waits for the copy before it, each copy waits for the pass before it. That makes the captured frame slower and
++ * a little more ordered than a normal one, so a picture that is only wrong for lack of a barrier can look right here.
++ *
++ * Not pressed: one load per encoder and one clock read per present. env.MADEIRA_DX11_CAPTURE = 0 turns it off.
++ * Included once, by winemetal_unix.c, which provides c11_png(). No ARC. */
++#include <math.h>
++#include <os/lock.h>
++
++/* ---- pictures (plain C) ---- */
++#define C11_COLS 4
++#define C11_ROWS 5
++#define C11_CW 320
++#define C11_CH 180
++#define C11_GAP 4
++#define C11_W (C11_COLS * (C11_CW + C11_GAP) + C11_GAP)
++#define C11_H (C11_ROWS * (C11_CH + C11_GAP) + C11_GAP)
++#define C11_MAX_THUMBS 480
++
++/* Bytes per texel of a Metal pixel format the sheets can show, 0 for the rest (compressed, packed 16-bit, video). */
++static unsigned c11_texel_bytes(unsigned pf) {
++  switch (pf) {
++  case 1: case 10: case 12: case 13: case 14: case 253: return 1;
++  case 20: case 22: case 23: case 24: case 25: case 30: case 32: case 33: case 34: case 250: return 2;
++  case 53: case 54: case 55: case 60: case 62: case 63: case 64: case 65: case 70: case 71: case 72: case 73: case 74:
++  case 80: case 81: case 90: case 91: case 92: case 93: case 94: case 252: case 260: return 4;
++  case 103: case 104: case 105: case 110: case 112: case 113: case 114: case 115: return 8;
++  case 123: case 124: case 125: return 16;
++  default: return 0;
++  }
++}
++static int c11_is_depth(unsigned pf) { return pf == 250 || pf == 252 || pf == 260; }
++
++static float c11_h2f(uint16_t h) {
++  uint32_t sgn = (uint32_t)(h >> 15) << 31, e = (h >> 10) & 31, m = h & 1023, u;
++  float f;
++  if (e == 31) u = sgn | 0x7f800000u | (m << 13);
++  else if (e) u = sgn | ((e + 112) << 23) | (m << 13);
++  else { f = (float)m * (1.0f / 16777216.0f); return sgn ? -f : f; }
++  memcpy(&f, &u, 4);
++  return f;
++}
++static float c11_small_float(uint32_t v, unsigned mbits) { /* the unsigned floats of RG11B10 */
++  uint32_t e = (v >> mbits) & 31, m = v & ((1u << mbits) - 1);
++  if (e == 31) return m ? NAN : INFINITY;
++  return e ? ldexpf(1.0f + (float)m / (float)(1u << mbits), (int)e - 15) : ldexpf((float)m / (float)(1u << mbits), -14);
++}
++static uint8_t c11_tm(float x) { /* HDR to display: x / (1 + x), gamma 2.2 */
++  if (!(x > 0)) return 0;
++  x = x / (1.0f + x);
++  return (uint8_t)(powf(x, 1.0f / 2.2f) * 255.0f + 0.5f);
++}
++static uint8_t c11_int(uint32_t v) { return v ? (uint8_t)(64 + ((v * 37u) % 192u)) : 0; } /* 0 black, others distinct */
++
++/* One texel as RGB8. Returns 1 for a NaN or infinite component. */
++static int c11_texel(const uint8_t *t, unsigned pf, float dlo, float dhi, uint8_t o[3], int nan_only) {
++  float f[3] = {0, 0, 0}, sc;
++  unsigned n = 0, k;
++  uint16_t s[4] = {0};
++  uint32_t u = 0;
++  o[0] = o[1] = o[2] = 0;
++  if (c11_is_depth(pf)) { /* stretched over the range this picture uses */
++    float d;
++    if (pf == 250) { memcpy(s, t, 2); d = s[0] / 65535.0f; } else memcpy(&d, t, 4);
++    if (d != d) { o[0] = o[2] = 255; return 1; }
++    d = dhi > dlo ? (d - dlo) / (dhi - dlo) : 0.5f;
++    o[0] = o[1] = o[2] = (uint8_t)(d < 0 ? 0 : d > 1 ? 255 : d * 255.0f);
++    return 0;
++  }
++  switch (c11_texel_bytes(pf)) {
++  case 2: memcpy(s, t, 2); break;
++  case 4: memcpy(s, t, 4); memcpy(&u, t, 4); break;
++  case 8: memcpy(s, t, 8); break;
++  }
++  switch (pf) {
++  case 1: case 10: o[0] = o[1] = o[2] = t[0]; return 0;
++  case 12: o[0] = o[1] = o[2] = t[0] ^ 0x80; return 0;
++  case 13: case 14: case 253: o[0] = o[1] = o[2] = c11_int(t[0]); return 0;
++  case 20: o[0] = o[1] = o[2] = s[0] >> 8; return 0;
++  case 22: o[0] = o[1] = o[2] = (uint8_t)((s[0] ^ 0x8000) >> 8); return 0;
++  case 23: case 24: o[0] = o[1] = o[2] = c11_int(s[0]); return 0;
++  case 25: f[0] = c11_h2f(s[0]); n = 1; break;
++  case 30: o[0] = t[0]; o[1] = t[1]; return 0;
++  case 32: o[0] = t[0] ^ 0x80; o[1] = t[1] ^ 0x80; return 0;
++  case 33: case 34: o[0] = c11_int(t[0]); o[1] = c11_int(t[1]); return 0;
++  case 53: case 54: o[0] = o[1] = o[2] = c11_int(u); return 0;
++  case 55: memcpy(f, t, 4); n = 1; break;
++  case 60: o[0] = s[0] >> 8; o[1] = s[1] >> 8; return 0;
++  case 62: o[0] = (uint8_t)((s[0] ^ 0x8000) >> 8); o[1] = (uint8_t)((s[1] ^ 0x8000) >> 8); return 0;
++  case 63: case 64: o[0] = c11_int(s[0]); o[1] = c11_int(s[1]); return 0;
++  case 65: f[0] = c11_h2f(s[0]); f[1] = c11_h2f(s[1]); n = 2; break;
++  case 70: case 71: o[0] = t[0]; o[1] = t[1]; o[2] = t[2]; return 0;
++  case 72: for (k = 0; k < 3; k++) o[k] = t[k] ^ 0x80; return 0;
++  case 73: case 74: for (k = 0; k < 3; k++) o[k] = c11_int(t[k]); return 0;
++  case 80: case 81: o[0] = t[2]; o[1] = t[1]; o[2] = t[0]; return 0;
++  case 90: o[0] = (u & 1023) >> 2; o[1] = ((u >> 10) & 1023) >> 2; o[2] = ((u >> 20) & 1023) >> 2; return 0;
++  case 91: o[0] = c11_int(u & 1023); o[1] = c11_int((u >> 10) & 1023); o[2] = c11_int((u >> 20) & 1023); return 0;
++  case 94: o[2] = (u & 1023) >> 2; o[1] = ((u >> 10) & 1023) >> 2; o[0] = ((u >> 20) & 1023) >> 2; return 0;
++  case 92: f[0] = c11_small_float(u & 2047, 6); f[1] = c11_small_float((u >> 11) & 2047, 6); f[2] = c11_small_float(u >> 22, 5); n = 3; break;
++  case 93:
++    sc = ldexpf(1.0f, (int)(u >> 27) - 24);
++    f[0] = (float)(u & 511) * sc; f[1] = (float)((u >> 9) & 511) * sc; f[2] = (float)((u >> 18) & 511) * sc; n = 3; break;
++  case 103: case 104: for (k = 0; k < 2; k++) { memcpy(&u, t + 4 * k, 4); o[k] = c11_int(u); } return 0;
++  case 105: memcpy(f, t, 8); n = 2; break;
++  case 110: for (k = 0; k < 3; k++) o[k] = s[k] >> 8; return 0;
++  case 112: for (k = 0; k < 3; k++) o[k] = (uint8_t)((s[k] ^ 0x8000) >> 8); return 0;
++  case 113: case 114: for (k = 0; k < 3; k++) o[k] = c11_int(s[k]); return 0;
++  case 115: for (k = 0; k < 3; k++) f[k] = c11_h2f(s[k]); n = 3; break;
++  case 123: case 124: for (k = 0; k < 3; k++) { memcpy(&u, t + 4 * k, 4); o[k] = c11_int(u); } return 0;
++  case 125: memcpy(f, t, 12); n = 3; break;
++  default: return 0;
++  }
++  for (k = 0; k < n; k++) if (!isfinite(f[k])) { o[0] = o[2] = 255; o[1] = 0; return 1; }
++  if (nan_only) return 0;
++  if (n == 1) { o[0] = o[1] = o[2] = c11_tm(f[0]); return 0; }
++  for (k = 0; k < n; k++) /* two channels hold signed data (normals, motion): shown around mid grey */
++    o[k] = n == 2 && (f[k] < 0 || pf == 105) ? (uint8_t)(fminf(fmaxf(f[k] * 0.5f + 0.5f, 0.0f), 1.0f) * 255.0f) : c11_tm(f[k]);
++  return 0;
++}
++
++struct c11_img { /* one copied picture */
++  struct c11_img *next;
++  id<MTLBuffer> buf;
++  const uint8_t *cpu;
++  size_t bytes;
++  unsigned cb, w, h, bpr, pf, enc, idx;
++  char kind[8], what[120];
++};
++
++/* All of this belongs to the writer queue while a capture is on. */
++static struct { uint8_t *rgb; unsigned cells, no, files, thumbs; char *index; size_t index_len, index_cap; } g_c11_sheet;
++
++static void c11_path(char *out, size_t cap, uint64_t frame, const char *tail) {
++  const char *docs = getenv("MADEIRA_DOCS_DIR");
++  out[0] = 0;
++  if (!docs || !*docs) return;
++  snprintf(out, cap, "%s/capture", docs);
++  mkdir(out, 0755);
++  snprintf(out, cap, "%s/capture/f%llu_%s", docs, (unsigned long long)frame, tail);
++}
++static void c11_sheet_flush(uint64_t frame) {
++  char path[1400], tail[32];
++  int ok;
++  if (!g_c11_sheet.rgb || !g_c11_sheet.cells) return;
++  snprintf(tail, sizeof tail, "sheet%02u.png", g_c11_sheet.no);
++  c11_path(path, sizeof path, frame, tail);
++  ok = path[0] && c11_png(g_c11_sheet.rgb, C11_W, C11_H, path);
++  g_c11_sheet.files += ok;
++  fprintf(stderr, "[capture-sheet] %s f%llu_%s (%u thumbnails)\n", ok ? "wrote" : "FAILED to write", (unsigned long long)frame, tail, g_c11_sheet.cells);
++  g_c11_sheet.no++;
++  g_c11_sheet.cells = 0;
++  memset(g_c11_sheet.rgb, 40, (size_t)C11_W * C11_H * 3);
++}
++static void c11_number(uint8_t *img, unsigned x0, unsigned y0, unsigned num) {
++  static const uint16_t digit[10] = {075557, 026227, 071747, 071717, 055711, 074717, 074757, 071111, 075757, 075717}; /* 3x5 */
++  char txt[12];
++  unsigned n = (unsigned)snprintf(txt, sizeof txt, "%u", num), x, y;
++  for (y = 0; y < 21; y++)
++    for (x = 0; x < n * 12 + 3; x++) {
++      unsigned gx = x / 3, gy = y / 3, i = gx ? (gx - 1) / 4 : n, col = gx ? (gx - 1) % 4 : 3;
++      int lit = i < n && col < 3 && gy >= 1 && gy <= 5 && (digit[txt[i] - '0'] >> (14 - ((gy - 1) * 3 + col)) & 1);
++      uint8_t *p = img + ((size_t)(y0 + y) * C11_W + x0 + x) * 3;
++      p[0] = lit ? 255 : 0; p[1] = lit ? 230 : 0; p[2] = 0;
++    }
++}
++/* One picture into the next cell, and its line in the index. */
++static void c11_sheet_add(const struct c11_img *c, uint64_t frame) {
++  unsigned bpp = c11_texel_bytes(c->pf), tw, th, x, y, cx, cy;
++  int depth = c11_is_depth(c->pf), scan = depth || c->pf == 25 || c->pf == 55 || c->pf == 65 || c->pf == 92 || c->pf == 105 || c->pf == 115 || c->pf == 125;
++  float sc, dlo = 1e30f, dhi = -1e30f;
++  unsigned long long nan = 0;
++  char line[400];
++  int len;
++  if (!bpp || c->bpr < c->w * bpp || (size_t)c->bpr * c->h > c->bytes) return;
++  if (!g_c11_sheet.rgb) {
++    if (!(g_c11_sheet.rgb = malloc((size_t)C11_W * C11_H * 3))) return;
++    memset(g_c11_sheet.rgb, 40, (size_t)C11_W * C11_H * 3);
++  }
++  for (y = 0; scan && y < c->h; y++)
++    for (x = 0; x < c->w; x++) {
++      const uint8_t *t = c->cpu + (size_t)y * c->bpr + (size_t)x * bpp;
++      uint8_t o[3];
++      uint16_t s;
++      float d;
++      if (!depth) { nan += c11_texel(t, c->pf, 0, 0, o, 1); continue; }
++      if (bpp == 2) { memcpy(&s, t, 2); d = s / 65535.0f; } else memcpy(&d, t, 4);
++      if (d != d) { nan++; continue; }
++      if (d < dlo) dlo = d;
++      if (d > dhi) dhi = d;
++    }
++  sc = fminf((float)C11_CW / (float)c->w, (float)C11_CH / (float)c->h);
++  tw = (unsigned)(c->w * sc); th = (unsigned)(c->h * sc);
++  tw = tw ? tw : 1; th = th ? th : 1;
++  cx = C11_GAP + (g_c11_sheet.cells % C11_COLS) * (C11_CW + C11_GAP);
++  cy = C11_GAP + (g_c11_sheet.cells / C11_COLS) * (C11_CH + C11_GAP);
++  for (y = 0; y < th; y++)
++    for (x = 0; x < tw; x++) {
++      unsigned sx = (unsigned)((uint64_t)x * c->w / tw), sy = (unsigned)((uint64_t)y * c->h / th);
++      uint8_t *p = g_c11_sheet.rgb + ((size_t)(cy + (C11_CH - th) / 2 + y) * C11_W + cx + (C11_CW - tw) / 2 + x) * 3;
++      c11_texel(c->cpu + (size_t)sy * c->bpr + (size_t)sx * bpp, c->pf, dlo, dhi, p, 0);
++    }
++  c11_number(g_c11_sheet.rgb, cx, cy, ++g_c11_sheet.thumbs);
++  len = snprintf(line, sizeof line, "#%u sheet%02u cell %u: enc#%05u %s%u %ux%u pf%u | %s", g_c11_sheet.thumbs, g_c11_sheet.no,
++                 g_c11_sheet.cells + 1, c->enc, c->kind, c->idx, c->w, c->h, c->pf, c->what);
++  if (nan) len += snprintf(line + len, sizeof line - len, " NaN/Inf=%llu", nan);
++  if (depth && dhi >= dlo) len += snprintf(line + len, sizeof line - len, " depth %.5f..%.5f", dlo, dhi);
++  fprintf(stderr, "[capture-sheet] %s\n", line);
++  line[len++] = '\n';
++  if (g_c11_sheet.index_len + len > g_c11_sheet.index_cap) {
++    size_t cap = g_c11_sheet.index_cap * 2 + 8192;
++    char *p = realloc(g_c11_sheet.index, cap);
++    if (p) { g_c11_sheet.index = p; g_c11_sheet.index_cap = cap; }
++  }
++  if (g_c11_sheet.index_len + len <= g_c11_sheet.index_cap) { memcpy(g_c11_sheet.index + g_c11_sheet.index_len, line, len); g_c11_sheet.index_len += len; }
++  if (++g_c11_sheet.cells == C11_COLS * C11_ROWS) c11_sheet_flush(frame);
++}
++
++/* ---- the capture (Metal) ---- */
++#define C11_MB (1ull << 20)
++static _Atomic int g_c11_on;               /* 1 between the two presents; the only thing read while nothing is captured */
++static _Atomic int g_c11_busy;             /* 1 until the files are written */
++static os_unfair_lock g_c11_lock = OS_UNFAIR_LOCK_INIT; /* the list, in_flight and skipped */
++static struct {
++  uint64_t frame, start, budget, in_flight;
++  id<MTLCommandQueue> queue;
++  id<MTLFence> fence;
++  id<MTLCommandBuffer> cb;                 /* retained, so its address stays its own */
++  unsigned cbs, enc, pictures, skipped, odd;
++  struct c11_img *head, **tail;
++  dispatch_group_t group;
++  dispatch_queue_t writer;
++  struct { /* the open encoder; one thread encodes a queue */
++    id enc;
++    id<MTLCommandBuffer> cb;
++    int render;
++    struct WMTRenderPassInfo info;
++    unsigned work, nwrote;
++    id<MTLTexture> wrote[8];
++  } cur;
++} g_c11;
++
++static int c11_enabled(void) {
++  static int on = -1;
++  if (on < 0) {
++    const char *e = getenv("MADEIRA_DX11_CAPTURE");
++    on = !(e && e[0] == '0' && !e[1]);
++  }
++  return on;
++}
++static int c11_active(void) { return atomic_load_explicit(&g_c11_on, memory_order_acquire); }
++
++/* On the writer queue: every picture of a finished command buffer becomes a thumbnail, then its memory goes. */
++static void c11_drain(unsigned cb) {
++  for (;;) {
++    struct c11_img *c;
++    os_unfair_lock_lock(&g_c11_lock);
++    c = g_c11.head;
++    if (c && c->cb <= cb) { if (!(g_c11.head = c->next)) g_c11.tail = &g_c11.head; } else c = NULL;
++    os_unfair_lock_unlock(&g_c11_lock);
++    if (!c) return;
++    c11_sheet_add(c, g_c11.frame);
++    [c->buf release]; /* its deallocator unmaps the memory */
++    os_unfair_lock_lock(&g_c11_lock);
++    g_c11.in_flight -= c->bytes;
++    os_unfair_lock_unlock(&g_c11_lock);
++    free(c);
++  }
++}
++static void c11_finish(void) { /* on the writer queue, after the last drain */
++  char path[1400];
++  int fd;
++  c11_sheet_flush(g_c11.frame);
++  c11_path(path, sizeof path, g_c11.frame, "sheets_index.txt");
++  if (path[0] && g_c11_sheet.index_len && (fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) {
++    if (write(fd, g_c11_sheet.index, g_c11_sheet.index_len) != (ssize_t)g_c11_sheet.index_len) fprintf(stderr, "[capture] the index is not complete\n");
++    close(fd);
++  }
++  fprintf(stderr, "[capture] frame %llu complete (DXMT): %u thumbnails on %u sheet(s), %u passes, %u left out for memory or room, "
++                  "%u that can't be copied, in Documents/capture/\n", (unsigned long long)g_c11.frame, g_c11_sheet.thumbs, g_c11_sheet.files,
++          g_c11.enc, g_c11.skipped, g_c11.odd);
++  free(g_c11_sheet.rgb);
++  free(g_c11_sheet.index);
++  memset(&g_c11_sheet, 0, sizeof g_c11_sheet);
++  [g_c11.cb release];
++  [g_c11.fence release];
++  [g_c11.queue release];
++  g_c11.cb = nil; g_c11.fence = nil; g_c11.queue = nil;
++  atomic_store_explicit(&g_c11_busy, 0, memory_order_release);
++}
++static void c11_stop(void) {
++  memset(&g_c11.cur, 0, sizeof g_c11.cur);
++  atomic_store_explicit(&g_c11_on, 0, memory_order_release);
++  dispatch_group_notify(g_c11.group, g_c11.writer, ^{ @autoreleasepool { c11_finish(); } });
++}
++static void c11_start(id<MTLCommandBuffer> cb, uint64_t frame) {
++  uint64_t room = c11_memory_left();
++  uint64_t budget = room / 4 < 384 * C11_MB ? room / 4 : 384 * C11_MB;
++  if (budget < 48 * C11_MB) {
++    fprintf(stderr, "[capture] not taken: only %llu MB of memory left\n", (unsigned long long)(room / C11_MB));
++    return;
++  }
++  if (!g_c11.writer) {
++    g_c11.writer = dispatch_queue_create("madeira.dx11-capture", DISPATCH_QUEUE_SERIAL);
++    g_c11.group = dispatch_group_create();
++  }
++  g_c11.fence = [cb.device newFence];
++  if (!g_c11.fence) return;
++  g_c11.queue = [cb.commandQueue retain];
++  g_c11.frame = frame;
++  g_c11.start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++  g_c11.budget = budget;
++  g_c11.cbs = g_c11.enc = g_c11.pictures = g_c11.skipped = g_c11.odd = 0;
++  g_c11.head = NULL;
++  g_c11.tail = &g_c11.head;
++  fprintf(stderr, "[capture] frame %llu (DXMT): capturing, at most %llu MB at a time (%llu MB left)\n", (unsigned long long)frame,
++          (unsigned long long)(budget / C11_MB), (unsigned long long)(room / C11_MB));
++  atomic_store_explicit(&g_c11_busy, 1, memory_order_relaxed);
++  atomic_store_explicit(&g_c11_on, 1, memory_order_release);
++}
++/* A present by DXMT: ends the capture that is on, or starts the one asked for. dx12: Direct3D 12 takes the requests. */
++static void c11_present(id<MTLCommandBuffer> cb, uint64_t frame, volatile int *req, int dx12) {
++  int n;
++  if (c11_active()) {
++    if (cb.commandQueue == g_c11.queue) c11_stop();
++    return;
++  }
++  if (!*req || dx12 || atomic_load_explicit(&g_c11_busy, memory_order_acquire)) return;
++  do { n = *req; } while (n > 0 && !__sync_bool_compare_and_swap(req, n, n - 1));
++  if (n > 0) c11_start(cb, frame);
++}
++
++/* Before a render pass opens: keep what it would throw away, or its picture would be garbage. */
++static void c11_keep(MTLRenderPassAttachmentDescriptor *a) {
++  id<MTLTexture> t = a.texture;
++  if (t && a.storeAction == MTLStoreActionDontCare && t.storageMode != MTLStorageModeMemoryless) a.storeAction = MTLStoreActionStore;
++}
++static void c11_pass(MTLRenderPassDescriptor *d) {
++  for (unsigned i = 0; i < 8; i++) c11_keep([d.colorAttachments objectAtIndexedSubscript:i]);
++  c11_keep(d.depthAttachment);
++  c11_keep(d.stencilAttachment);
++}
++enum { C11_RENDER, C11_COMPUTE, C11_BLIT };
++static void c11_opened(id<MTLCommandBuffer> cb, id enc, int kind, const struct WMTRenderPassInfo *info) {
++  if (!enc || cb.commandQueue != g_c11.queue) return; /* a fence belongs to one queue */
++  if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - g_c11.start > 10000000000ull) { /* no present came: do not go on for ever */
++    fprintf(stderr, "[capture] no present for 10 s, ending the capture here\n");
++    c11_stop();
++    return;
++  }
++  if (kind == C11_RENDER)
++    [(id<MTLRenderCommandEncoder>)enc waitForFence:g_c11.fence beforeStages:(MTLRenderStages)WMTRenderStagePreRaster];
++  else if (kind == C11_COMPUTE)
++    [(id<MTLComputeCommandEncoder>)enc waitForFence:g_c11.fence];
++  else
++    [(id<MTLBlitCommandEncoder>)enc waitForFence:g_c11.fence];
++  memset(&g_c11.cur, 0, sizeof g_c11.cur);
++  if (kind == C11_BLIT) return;
++  g_c11.cur.enc = enc;
++  g_c11.cur.cb = cb;
++  g_c11.cur.render = kind == C11_RENDER;
++  if (info) g_c11.cur.info = *info;
++}
++/* The commands going into the open encoder: counts draws or dispatches and notes the textures shaders write. */
++static void c11_commands(id enc, const struct wmtcmd_base *c) {
++  if (enc != g_c11.cur.enc) return;
++  for (; c; c = c->next.ptr) {
++    id res = nil;
++    unsigned i;
++    if (g_c11.cur.render) {
++      g_c11.cur.work += wmt_render_cmd_is_draw(c->type);
++      if (c->type == WMTRenderCommandUseResource && (((const struct wmtcmd_render_useresource *)c)->usage & WMTResourceUsageWrite))
++        res = (id)((const struct wmtcmd_render_useresource *)c)->resource;
++    } else {
++      g_c11.cur.work += wmt_compute_cmd_is_dispatch(c->type);
++      if (c->type == WMTComputeCommandUseResource && (((const struct wmtcmd_compute_useresource *)c)->usage & WMTResourceUsageWrite))
++        res = (id)((const struct wmtcmd_compute_useresource *)c)->resource;
++    }
++    if (!res || ![res conformsToProtocol:@protocol(MTLTexture)]) continue;
++    for (i = 0; i < g_c11.cur.nwrote && g_c11.cur.wrote[i] != res; i++) {}
++    if (i < g_c11.cur.nwrote) continue;
++    if (i < 8) g_c11.cur.wrote[g_c11.cur.nwrote++] = res; else g_c11.skipped++;
++  }
++}
++
++static void c11_copy(id<MTLBlitCommandEncoder> blit, id<MTLTexture> t, unsigned level, unsigned slice, unsigned plane, const char *kind,
++                     unsigned idx, int stencil, const char *what) {
++  unsigned pf = (unsigned)t.pixelFormat, bpp = stencil ? 1 : c11_texel_bytes(pf);
++  size_t w = t.width >> level, h = t.height >> level, bytes, len, page = (size_t)getpagesize();
++  struct c11_img *c;
++  int room;
++  void *mem;
++  w = w ? w : 1; h = h ? h : 1;
++  if (!bpp || t.sampleCount > 1 || t.framebufferOnly || t.storageMode == MTLStorageModeMemoryless || t.textureType == MTLTextureTypeTextureBuffer) {
++    g_c11.odd++;
++    return;
++  }
++  bytes = w * bpp * h;
++  len = (bytes + page - 1) / page * page;
++  os_unfair_lock_lock(&g_c11_lock);
++  room = g_c11.pictures < C11_MAX_THUMBS && (bytes <= 16 * C11_MB || madeira_cfg_int("capture-big", 0)) && g_c11.in_flight + len <= g_c11.budget;
++  if (room) { g_c11.pictures++; g_c11.in_flight += len; } else g_c11.skipped++;
++  os_unfair_lock_unlock(&g_c11_lock);
++  if (!room) return;
++  c = calloc(1, sizeof *c);
++  mem = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); /* ours until the buffer is gone (see madeira_d3d12.c, mad_capbuf_alloc) */
++  if (c && mem != MAP_FAILED) {
++    c->buf = [t.device newBufferWithBytesNoCopy:mem length:len options:MTLResourceStorageModeShared deallocator:^(void *p, NSUInteger n) { munmap(p, n); }];
++    if (!c->buf) { munmap(mem, len); mem = MAP_FAILED; }
++  }
++  if (!c || mem == MAP_FAILED) {
++    free(c);
++    os_unfair_lock_lock(&g_c11_lock);
++    g_c11.pictures--; g_c11.in_flight -= len; g_c11.skipped++;
++    os_unfair_lock_unlock(&g_c11_lock);
++    return;
++  }
++  [blit copyFromTexture:t sourceSlice:slice sourceLevel:level sourceOrigin:MTLOriginMake(0, 0, plane) sourceSize:MTLSizeMake(w, h, 1)
++               toBuffer:c->buf destinationOffset:0 destinationBytesPerRow:w * bpp destinationBytesPerImage:bytes
++                options:stencil ? MTLBlitOptionStencilFromDepthStencil : pf == 260 ? MTLBlitOptionDepthFromDepthStencil : MTLBlitOptionNone];
++  c->cpu = mem;
++  c->bytes = len;
++  c->cb = g_c11.cbs;
++  c->w = (unsigned)w; c->h = (unsigned)h; c->bpr = (unsigned)(w * bpp);
++  c->pf = stencil ? 253 : pf;
++  c->enc = g_c11.enc;
++  c->idx = idx;
++  snprintf(c->kind, sizeof c->kind, "%s", kind);
++  snprintf(c->what, sizeof c->what, "%s", what);
++  os_unfair_lock_lock(&g_c11_lock);
++  *g_c11.tail = c;
++  g_c11.tail = &c->next;
++  os_unfair_lock_unlock(&g_c11_lock);
++}
++
++static const char *c11_load(int a) { return a == WMTLoadActionLoad ? "load" : a == WMTLoadActionClear ? "clear" : "dontcare"; }
++
++/* endEncoding of a captured frame's encoder, with the copy of what the pass left behind. */
++static void c11_end(id<MTLCommandEncoder> enc) {
++  const struct WMTRenderPassInfo *in = &g_c11.cur.info;
++  id<MTLCommandBuffer> cb = g_c11.cur.cb;
++  id<MTLBlitCommandEncoder> blit;
++  int mine = enc == g_c11.cur.enc, resolves = 0, want;
++  unsigned i;
++  char what[120];
++  for (i = 0; mine && i < 8; i++) resolves += in->colors[i].resolve_texture != 0;
++  want = mine && ((g_c11.cur.work && (g_c11.cur.render || g_c11.cur.nwrote)) || resolves);
++  if (want) {
++    if (g_c11.cur.render) [(id<MTLRenderCommandEncoder>)enc updateFence:g_c11.fence afterStages:MTLRenderStageFragment];
++    else [(id<MTLComputeCommandEncoder>)enc updateFence:g_c11.fence];
++  }
++  [enc endEncoding];
++  if (!want) { if (mine) g_c11.cur.enc = nil; return; }
++  @autoreleasepool {
++    if (cb != g_c11.cb) { /* its pictures are read once it is done */
++      unsigned serial = ++g_c11.cbs;
++      [g_c11.cb release];
++      g_c11.cb = [cb retain];
++      dispatch_group_enter(g_c11.group);
++      [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
++        if (done.status == MTLCommandBufferStatusError) fprintf(stderr, "[capture] command buffer %u failed on the GPU: its pictures may be wrong\n", serial);
++        dispatch_async(g_c11.writer, ^{ @autoreleasepool { c11_drain(serial); } dispatch_group_leave(g_c11.group); });
++      }];
++    }
++    g_c11.enc++;
++    blit = [cb blitCommandEncoder];
++    [blit waitForFence:g_c11.fence];
++    if (g_c11.cur.render) {
++      for (i = 0; i < 8; i++) {
++        id<MTLTexture> t = (id<MTLTexture>)in->colors[i].texture, r = (id<MTLTexture>)in->colors[i].resolve_texture;
++        snprintf(what, sizeof what, "pass, %u draws, %s%s", g_c11.cur.work, c11_load(in->colors[i].load_action), r ? ", resolved" : "");
++        if (r) c11_copy(blit, r, in->colors[i].resolve_level, in->colors[i].resolve_slice, in->colors[i].resolve_depth_plane, "rt", i, 0, what);
++        else if (t) c11_copy(blit, t, in->colors[i].level, in->colors[i].slice, in->colors[i].depth_plane, "rt", i, 0, what);
++      }
++      if (in->depth.texture) {
++        snprintf(what, sizeof what, "pass, %u draws, %s", g_c11.cur.work, c11_load(in->depth.load_action));
++        c11_copy(blit, (id<MTLTexture>)in->depth.texture, in->depth.level, in->depth.slice, 0, "depth", 8, 0, what);
++      }
++      if (in->stencil.texture) {
++        snprintf(what, sizeof what, "pass, %u draws, %s", g_c11.cur.work, c11_load(in->stencil.load_action));
++        c11_copy(blit, (id<MTLTexture>)in->stencil.texture, in->stencil.level, in->stencil.slice, 0, "stencil", 9, 1, what);
++      }
++    }
++    for (i = 0; i < g_c11.cur.nwrote; i++) {
++      id<MTLTexture> t = g_c11.cur.wrote[i];
++      unsigned mid = t.textureType == MTLTextureType3D ? (unsigned)t.depth / 2 : 0;
++      snprintf(what, sizeof what, g_c11.cur.render ? "written by the pass's shaders, %u draws" : "compute, %u dispatches", g_c11.cur.work);
++      if (t.textureType == MTLTextureType3D) snprintf(what + strlen(what), sizeof what - strlen(what), ", layer %u of %u", mid, (unsigned)t.depth);
++      c11_copy(blit, t, 0, 0, mid, "uav", i, 0, what);
++    }
++    [blit updateFence:g_c11.fence];
++    [blit endEncoding];
++  }
++  g_c11.cur.enc = nil;
++}
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index 0347a6a9..6a417dda 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -2284,6 +2284,30 @@ CREATES(_MTLDevice_newComputePipelineState)(void *obj) {
+   return STATUS_SUCCESS;
+ }
+ 
++/* dx11-capture (madeira_dx11_capture.h): "Capture the next frame" in the games DXMT draws. */
++static int wmt_render_cmd_is_draw(uint32_t type);
++static int wmt_compute_cmd_is_dispatch(uint32_t type);
++static uint64_t c11_memory_left(void) {
++  task_vm_info_data_t vm;
++  mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
++  if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &n) != KERN_SUCCESS) return 0;
++  return madeira_avail_memory(vm.phys_footprint);
++}
++static int c11_png(uint8_t *rgb, unsigned w, unsigned h, const char *path) {
++  CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
++  CGDataProviderRef data = CGDataProviderCreateWithData(NULL, rgb, (size_t)w * h * 3, NULL);
++  CGImageRef image = CGImageCreate(w, h, 8, 24, (size_t)w * 3, space, (CGBitmapInfo)kCGImageAlphaNone, data, NULL, false, kCGRenderingIntentDefault);
++  int ok = 0;
++#if TARGET_OS_IOS
++  if (image) ok = [UIImagePNGRepresentation([UIImage imageWithCGImage:image]) writeToFile:[NSString stringWithUTF8String:path] atomically:NO];
++#endif
++  CGImageRelease(image);
++  CGDataProviderRelease(data);
++  CGColorSpaceRelease(space);
++  return ok;
++}
++#include "madeira_dx11_capture.h"
++
+ static NTSTATUS
+ _MTLCommandBuffer_blitCommandEncoder(void *obj) {
+   struct unixcall_generic_obj_obj_ret *params = obj;
+@@ -2296,6 +2320,7 @@ _MTLCommandBuffer_blitCommandEncoder(void *obj) {
+     return STATUS_SUCCESS;
+   }
+   params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle blitCommandEncoder];
++  if (c11_active()) c11_opened((id<MTLCommandBuffer>)params->handle, (id)params->ret, C11_BLIT, NULL);   /* dx11-capture */
+   if (params->ret && madeira_frame_hooks_on()) ios_frame_pass(1, 0, 0, 0);
+   return STATUS_SUCCESS;
+ }
+@@ -2319,6 +2344,7 @@ _MTLCommandBuffer_computeCommandEncoder(void *obj) {
+   if (!params->ret)
+     params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle
+         computeCommandEncoderWithDispatchType:params->arg ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
++  if (c11_active()) c11_opened((id<MTLCommandBuffer>)params->handle, (id)params->ret, C11_COMPUTE, NULL);   /* dx11-capture */
+   if (params->ret && madeira_frame_hooks_on()) ios_frame_pass(2, 0, 0, 0);
+   return STATUS_SUCCESS;
+ }
+@@ -2424,7 +2450,10 @@ _MTLCommandBuffer_renderCommandEncoder(void *obj) {
+   }
+ 
+   madeira_pt_attach_render((id<MTLCommandBuffer>)params->handle, descriptor, info); /* pass-time-1: no-op unless MADEIRA_PASS_TIME_TRACE */
++  const int capture = c11_active();   /* dx11-capture */
++  if (capture) c11_pass(descriptor);
+   params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle renderCommandEncoderWithDescriptor:descriptor];
++  if (capture) c11_opened((id<MTLCommandBuffer>)params->handle, (id)params->ret, C11_RENDER, info);
+ 
+   /* Count realized native passes, including clears and the final present.
+    * No new PE ABI or emulated hot-path counters are needed. */
+@@ -2460,7 +2489,8 @@ _MTLCommandEncoder_endEncoding(void *obj) {
+     wmtr_call(RM_OP_END_ENCODING, &a, sizeof a, 0, 0, 0);
+     return STATUS_SUCCESS;
+   }
+-  [(id<MTLCommandEncoder>)params->handle endEncoding];
++  if (c11_active()) c11_end((id<MTLCommandEncoder>)params->handle);   /* dx11-capture: what the pass left behind */
++  else [(id<MTLCommandEncoder>)params->handle endEncoding];
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -3418,6 +3448,7 @@ _MTLComputeCommandEncoder_encodeCommands(void *obj) {
+     return STATUS_SUCCESS;
+   }
+   const struct wmtcmd_base *next = params->cmd_head.ptr;
++  if (c11_active()) c11_commands((id)params->encoder, next);   /* dx11-capture */
+   wmt_census_batch(next, 1);
+   id<MTLComputeCommandEncoder> encoder = (id<MTLComputeCommandEncoder>)params->encoder;
+   MTLSize threadgroup_size = {0, 0, 0};
+@@ -3603,6 +3634,7 @@ _MTLRenderCommandEncoder_encodeCommands(void *obj) {
+   wmt_shadow_batch(next);
+   wmt_census_batch(next, 0);
+   id<MTLRenderCommandEncoder> encoder = (id<MTLRenderCommandEncoder>)params->encoder;
++  if (c11_active()) c11_commands(encoder, next);   /* dx11-capture */
+   BOOL nil_pso = NO; /* [nil-pso-skip] only ever YES with the switch on */
+   while (next) {
+     if (nil_pso && wmt_render_cmd_is_draw(next->type)) {
+@@ -5174,6 +5206,8 @@ void madeira_game_pause_gate(void) {
+   pthread_mutex_unlock(&g_pause_mu);
+ }
+ 
++static void madeira_capture_present(id<MTLCommandBuffer> cb);   /* dx11-capture, beside madeira_capture_request */
++
+ static NTSTATUS
+ _MTLCommandBuffer_presentDrawable(void *obj) {
+   struct unixcall_generic_obj_obj_noret *params = obj;
+@@ -5184,6 +5218,7 @@ _MTLCommandBuffer_presentDrawable(void *obj) {
+     wmtr_call(RM_OP_PRESENT_DRAWABLE, &a, sizeof a, 0, 0, 0);
+     return STATUS_SUCCESS;
+   }
++  madeira_capture_present((id<MTLCommandBuffer>)params->handle);   /* dx11-capture */
+   madeira_game_pause_gate();   /* pause-game */
+   int mode = g_madeira_vsync_mode;
+   {   /* madeira-bcd fps-gov (tools/patch-winemetal-fps-cap.py): the governor's frame cap, opt-in */
+@@ -5251,6 +5286,7 @@ _MTLCommandBuffer_presentDrawable(void *obj) {
+ static NTSTATUS
+ _MTLCommandBuffer_presentDrawableAfterMinimumDuration(void *obj) {
+   struct unixcall_generic_obj_obj_double_noret *params = obj;
++  madeira_capture_present((id<MTLCommandBuffer>)params->handle);   /* dx11-capture */
+   madeira_game_pause_gate();   /* pause-game */
+   madeira_log_present_cadence("presentDrawableAfterMinDuration", params->arg1);
+   madeira_frame_mark_drawable((id)params->arg0);
+@@ -7827,6 +7863,7 @@ _MTLCommandBuffer_blitCommandEncoderWithSampleBuffers(void *obj) {
+   }
+ 
+   params->ret = (obj_handle_t)[cmdbuf blitCommandEncoderWithDescriptor:blit_desc];
++  if (c11_active()) c11_opened(cmdbuf, (id)params->ret, C11_BLIT, NULL);   /* dx11-capture */
+ 
+   [blit_desc release];
+   return STATUS_SUCCESS;
+@@ -9287,15 +9324,26 @@ static NTSTATUS _MTLHeap_newTextureAtOffset_wow64(void *args) { (void)args; retu
+ /* ml1098: runtime control (winemetal.h, struct madeira_ctl_args). */
+ static volatile int g_madeira_capture_req;
+ static volatile uint64_t g_madeira_capture_seen;   /* capture-dx12-note: when a D3D12 present last asked for requests */
+-/* 1 when a Direct3D 12 game drew within the last 5 seconds. Only the D3D12 runtime takes these captures. */
+-int madeira_capture_ready(void) {   /* called from the app's UI */
++static volatile uint64_t g_madeira_capture_seen_dxmt;   /* dx11-capture: when DXMT last presented */
++/* 1 when a Direct3D 12 game drew within the last 5 seconds: the D3D12 runtime takes the request then. */
++static int madeira_capture_dx12(void) {
+   uint64_t seen = g_madeira_capture_seen;
+   return seen && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - seen < 5000000000ull;
+ }
++/* 1 when a game that can be captured drew within the last 5 seconds: Direct3D 12, or DXMT's 9, 10 and 11 (dx11-capture). */
++int madeira_capture_ready(void) {   /* called from the app's UI */
++  uint64_t seen = g_madeira_capture_seen_dxmt;
++  return madeira_capture_dx12() || (seen && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - seen < 5000000000ull);
++}
+ void madeira_capture_request(int frames) {   /* called from the app's UI */
+   __sync_fetch_and_add(&g_madeira_capture_req, frames > 0 ? frames : 1);
+   fprintf(stderr, "[capture] ml1098 UI requested %d frame(s)\n", frames);
+ }
++static void madeira_capture_present(id<MTLCommandBuffer> cb) {   /* dx11-capture */
++  if (!c11_enabled()) return;
++  g_madeira_capture_seen_dxmt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++  c11_present(cb, atomic_load_explicit(&g_madeira_present_count, memory_order_relaxed), &g_madeira_capture_req, madeira_capture_dx12());
++}
+ /* ml1136: live GPU encoder-sync mode from the overlay (0 = no request). The D3D12
+  * runtime polls it once per Present (op 6) and switches at a list boundary, so a
+  * mode can be A/B-tested in one spot instead of across runs. */

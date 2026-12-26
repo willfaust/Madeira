@@ -186,6 +186,68 @@ private final class HelperRequest {
     }
 }
 
+/// self-reopen: Madeira runs one game each time it is opened. With Built-in StikJIT the helper can open it again:
+/// it connects to this device's app service, says so, Madeira ends, and the helper opens it once the process is gone.
+/// Madeira ends only after the helper is connected; when that fails, the player gets the notice there was before.
+/// Off by default: env.MADEIRA_SELF_REOPEN = 1 in madeira.cfg turns it on. Log tag: [self-reopen].
+@MainActor
+enum MadeiraReopen {
+    static var enabled: Bool { MadeiraConfig.flag("MADEIRA_SELF_REOPEN", fallback: false) }
+    /// The helper needs the pairing file and LocalDevVPN, and a try that failed in this app run is not repeated.
+    static var offered: Bool {
+        enabled && !failed && !MadeiraLCHelper.inside && JITCoordinator.shared.resolvedMethod == .builtIn
+            && MadeiraBuiltInJIT.isAvailable && MadeiraBuiltInJIT.helperIdentifier != nil
+            && JITCoordinator.shared.pairingImported && LoopbackProbe.vpnInterfaceUp
+    }
+    /// What the button that closes Madeira says.
+    static var closeTitle: String { offered ? L("Reopen Madeira") : L("Close Madeira") }
+
+    private static var failed = false
+    /// The running try: what to do before Madeira ends, and what to do instead when it cannot reopen.
+    private static var attempt: (ready: () -> Void, instead: () -> Void)?
+
+    /// Ends Madeira so that it opens again by itself, after `ready`; `instead` when that is not possible.
+    static func run(ready: @escaping () -> Void = {}, instead: @escaping () -> Void) {
+        guard attempt == nil else { return }
+        guard offered, let bundleID = Bundle.main.bundleIdentifier, let pairing = try? JITPairingFileStore.data() else {
+            instead()
+            return
+        }
+        attempt = (ready, instead)
+        LogStore.shared.log("[self-reopen] asking the JIT helper to open Madeira again")
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), nil,
+            { _, _, _, _, _ in DispatchQueue.main.async { MainActor.assumeIsolated { MadeiraReopen.end() } } },
+            MadeiraJITRequest.reopenReadyName(pid: getpid(), bundleID: bundleID) as CFString, nil, .deliverImmediately)
+        RemotePairingPort.resolve { port in
+            MadeiraBuiltInJIT.send(.reopen(pid: getpid(), bundleID: bundleID, pairingData: pairing, rsdPort: port)) { result in
+                switch result {
+                case .success(let response): giveUp(response.message)
+                case .failure(let error): giveUp(error.localizedDescription)
+                }
+            }
+        }
+        // The port lookup takes up to 3.8 s and the helper gives itself 8 s to connect.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 14) { giveUp("the helper did not answer in time") }
+    }
+
+    /// The helper is connected and waits for this process to end.
+    private static func end() {
+        guard let attempt else { return }
+        attempt.ready()
+        LogStore.shared.log("[self-reopen] the helper is connected; Madeira ends now and the helper opens it again")
+        exit(0)
+    }
+
+    private static func giveUp(_ why: String) {
+        guard let attempt else { return }
+        self.attempt = nil
+        failed = true
+        LogStore.shared.log("[self-reopen] Madeira cannot open itself again: \(why)", level: .error)
+        attempt.instead()
+    }
+}
+
 /// livecontainer-jit: LiveContainer 3.8.13 (nightly of Nov 8 2026) and newer can start a guest app's own
 /// extensions ("Helper Process Support", a switch in the app's settings there). This finds out once per
 /// run whether it does so for Madeira's JIT helper; a normal installation never gets past `inside`.

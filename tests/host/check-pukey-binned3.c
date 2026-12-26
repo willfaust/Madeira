@@ -58,6 +58,12 @@ int main(int argc, char **argv)
     assert(pukey_auto_slot(0x8000000000ull) == 512 && 512u * PUKEY_CLASS_COUNT == 24576u);
     assert(pukey_auto_slot(0x7180000000ull) == 32 && pukey_auto_slot(0xfc0000000ull) == 32);
     assert(pukey_auto_slot(0x458000000ull) == 32 && pukey_auto_slot(0) == 32);
+    /* pukey-room-fit: the free ranges of player logs */
+    assert(pukey_fit_slot(512, 0x7c00000000ull - 0x7600000000ull) == 512);   /* no helper before it: granted at 0x7600000000 */
+    assert(pukey_fit_slot(512, 0x7a00000000ull - 0x7400004000ull) == 256);   /* window at 0x7a00000000 (iPhone17,3 306) */
+    assert(pukey_fit_slot(512, 0x7900000000ull - 0x7402000000ull) == 256);   /* windows at 0x79 and 0x7a (iPad15,8 304) */
+    assert(pukey_fit_slot(512, 0x100000000ull) == 64 && pukey_fit_slot(512, 0x1000) == 32);
+    assert(pukey_fit_slot(512, 0) == 512 && pukey_fit_slot(32, 0x1000) == 32);
     { unsigned char c[0x6000]; unsigned mb;
       for (mb = 16; mb <= 512; mb *= 2) { memcpy(c, t + base - 1, PUKEY_SPAN + 1); check_set(c, 1, mb); } }
     check_set(t, base, 16);

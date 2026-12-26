@@ -290,14 +290,17 @@ struct DockFriendRow: View {
                 if friend.dockFlags & 8 != 0 {
                     Button("Accept") { model.send(.join, to: friend) }
                         .buttonStyle(.borderedProminent).disabled(model.pending != nil)
+                        .padItem("ss-join-\(friend.steamID)", cornerRadius: 12, when: PadSessionMenu.on && model.pending == nil) { model.send(.join, to: friend) }
                 } else if friend.dockFlags & 4 != 0 {
                     Button("Join") { model.send(.join, to: friend) }
                         .buttonStyle(.borderedProminent).disabled(model.pending != nil)
+                        .padItem("ss-join-\(friend.steamID)", cornerRadius: 12, when: PadSessionMenu.on && model.pending == nil) { model.send(.join, to: friend) }
                 }
                 // Like desktop Steam: Invite only while you have a lobby or connect string to invite with (feed flag 16).
                 if friend.state > 0, friend.dockFlags & 16 != 0 {
                     Button("Invite") { model.send(.invite, to: friend) }.buttonStyle(.bordered)
                         .disabled(model.pending != nil)
+                        .padItem("ss-invite-\(friend.steamID)", cornerRadius: 12, when: PadSessionMenu.on && model.pending == nil) { model.send(.invite, to: friend) }
                 }
             }
         }

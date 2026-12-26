@@ -67,6 +67,9 @@ final class SessionSummary {
         var frameTimesAvailable = true
         // (summary-speed) filled by addSpeed; printed only when speedFields is set
         var speedFields = false
+        // (window-draws) desktop windows drawn without the frame counter: Steam Big Picture, launchers, installers
+        var windowDrawSeconds = 0
+        var windowDraws = 0
         var gpuCounts = [Int](repeating: 0, count: 101)   // moving seconds by GPU busy percent
         var gpuSeconds = 0         // moving seconds that had a GPU reading
         var lowPowerSeconds = 0    // iOS Low Power Mode on
@@ -127,6 +130,11 @@ final class SessionSummary {
             return "; GPU busy median \(gpuMedian())%, 90% or more \(busyShare)% of the time" + power
         }
 
+        /// (window-draws) Such a session said "0 s with frames" while its window was being drawn and used.
+        func windowTail() -> String {
+            windowDraws == 0 ? "" : "; desktop windows drawn in \(windowDrawSeconds) s (\(windowDraws) images, not counted as frames)"
+        }
+
         /// The frame rate that `perMille`/1000 of the moving seconds are at or below (nearest rank, integer math).
         func percentile(perMille: Int) -> Int {
             guard movingSeconds > 0 else { return 0 }
@@ -153,7 +161,7 @@ final class SessionSummary {
                 + "fps median \(percentile(perMille: 500)), low (the 5% slowest seconds are at or below) \(percentile(perMille: 50)), below \(Self.slowFPS) fps \(slowShare)% of the time; "
                 + (frameTimesAvailable ? "\(hitches) hitches (a frame of \(Self.hitchMS) ms or more), worst frame \(worstFrameMS) ms; " : "hitches n/a (frame times off); ")
                 + "memory peak \(memoryPeakMB) MB; heat \(Self.thermalName(hottest)), serious or worse \(hotSeconds) s"
-                + speedTail()
+                + speedTail() + windowTail()
         }
     }
 
@@ -162,6 +170,7 @@ final class SessionSummary {
     private var tally = Tally()
     private var title = ""
     private var lastFrames: UInt64 = 0
+    private var lastWindowDraws: UInt64 = 0   // (window-draws)
     private var lastTickNS: UInt64 = 0
     private var intervals = [UInt32](repeating: 0, count: 1024)
     private var active = true
@@ -193,6 +202,7 @@ final class SessionSummary {
         hangOn = MadeiraConfig.flag("MADEIRA_HANG_DUMP")
         startedAt = Date(); framelessSeconds = 0; hangReported = false; hangDumps = 0   // (flight-recorder 2) per session
         lastFrames = madeira_shown_frame_count()
+        lastWindowDraws = winios_surface_present_count()
         lastTickNS = Self.nowNS(); resumeNS = 0
         active = UIApplication.shared.applicationState == .active
         let center = NotificationCenter.default
@@ -235,6 +245,12 @@ final class SessionSummary {
         let frames = madeira_shown_frame_count()
         let newFrames = frames >= lastFrames ? Int(min(frames - lastFrames, 1_000_000)) : 0
         lastFrames = frames
+        let windowDraws = winios_surface_present_count()   // (window-draws)
+        if windowDraws > lastWindowDraws {
+            tally.windowDraws += Int(min(windowDraws - lastWindowDraws, 1_000_000))
+            tally.windowDrawSeconds += 1
+        }
+        lastWindowDraws = windowDraws
         let previousTick = lastTickNS
         lastTickNS = now
         // Whole seconds this sample stands for: 1 for a normal tick, more when the timer did not run (main thread

@@ -283,7 +283,8 @@ static obj_handle_t mad_capbuf_alloc(struct mad_device *d, UINT64 len, void **cp
 static SRWLOCK g_cap_lock = SRWLOCK_INIT; static int g_cap_uav = 1, g_cap_raw; static unsigned g_cap_skipped, g_sheet_thumbs;
 static struct mad_capbuf *g_capbufs; static unsigned g_ncapbufs, g_capbufs_cap; static UINT64 g_cap_bytes;
 #define MAD_CAPTURE_BUDGET (384ull << 20)
-static int g_barrier_render = -1;   /* ml1098: madeira.cfg barrier-render = 1 closes render passes at barriers too */
+static int g_barrier_render = -1;   /* ml1098: madeira.cfg barrier-render = 1 closes render passes at barriers too; 2 (barrier-split): see exec_bip_mark */
+static volatile LONG g_bip_split;   /* barrier-split: passes split at a barrier */
 static int g_occlusion_visible = -1;   /* ml1103: madeira.cfg occlusion-visible = 1 answers every occlusion query "fully visible" (diagnostic, Astra) */
 /* ml1106: TARGETED DRAW CAPTURE. madeira.cfg capture-ps = <pixel shader entry>:
  * during a CAP frame, the first draws with that pixel shader get their inputs
@@ -1387,6 +1388,7 @@ struct mad_pso {
     int lazy;                                       /* plain render pipeline built at its first draw (mad_pso_realize) */
     int lazy_cs;                                    /* compute pipeline built at its first dispatch (mad_cpso_realize) */
     UINT64 cs_hash; UINT cs_len;   /* madeira-bcd: FNV-1a of the CS bytecode, for GPU fault reports */
+    UINT64 cs_uavt;                /* nan-clean: bit n = the compute shader declares a typed UAV at register un, space 0 */
     UINT64 vs_hash;                /* madeira-bcd skin-check: FNV-1a of the VS bytecode (0 unless skin-check is on) */
     char *il_tag; int il_int;      /* madeira-bcd skin-check-trace: the input layout in short; il_int: an integer element (blend indices) */
     LONG first_used; LONG64 born_present; DWORD born_tick;   /* madeira-bcd: pso-first-use */
@@ -1768,6 +1770,7 @@ struct mad_fence {
     UINT64 value;
     volatile LONG64 submitted;   /* ml1061: highest value a queue has been ASKED to signal */
     volatile LONG64 committed;   /* ml1120: highest value whose Signal batch has been COMMITTED to Metal (or signalled on the CPU) */
+    volatile LONG64 committed_serial;   /* d3d12-cross-wait: newest batch serial a committed Signal of this fence covers */
     struct mad_queue *volatile sig_q; volatile LONG64 sig_value, sig_batch;   /* madeira-bcd vis-trace: the newest Signal, its queue and the batch it needs committed */
     struct { UINT64 value; HANDLE event; LONGLONG t_reg; } waiters[MAD_FENCE_WAITERS];   /* ml1109: t_reg = registration time */
     unsigned nwaiters;
@@ -2303,6 +2306,7 @@ struct mad_queue {
      * buffer is committed at Signal, Wait, Present or after open_cap lists. */
     obj_handle_t open_cb;
     UINT64 last_serial;            /* ml1061: serial of the newest committed batch */
+    volatile LONG64 wait_serial;   /* d3d12-cross-wait: newest batch of another queue a Wait on this queue asked for */
     UINT64 batch_serial[64];       /* serial of batch n at [n & 63] */
     struct mad_ringchunk *ring_parked;   /* madeira-bcd ring-share: chunks the open batch reads */
     unsigned nring_parked, ring_parked_cap;
@@ -2453,6 +2457,7 @@ struct mad_exec {
     UINT64 vis_prev;            /* ml1088: the visibility slot the open encoder was last told to count into, ~0 = disabled */
     obj_handle_t enc_vis_buf;   /* ml1088: the slot chunk attached to the open encoder (a pass attribute) */
     unsigned pass_draws;        /* ml1098: draws encoded into the open render pass */
+    const struct mad_pso *bip_pso;   /* barrier-split: the pipeline bound when that barrier came */
     UINT8 bip_cls, bip_att;     /* ml-erE058: a barrier left this pass open after draws (class + 1; it names an attachment) */
     /* ml1134: fence-chain = 6 */
     int f6_sync_needed;         /* a ResourceBarrier (or the list start) since the last sync point */
@@ -2762,7 +2767,11 @@ static void f7_census_barrier(struct mad_exec *e, const struct mad_cmd *c) {
  * does not order one encoder's draws against each other's UAV writes. A real fix
  * needs the pass split at such barriers (MoltenVK restarts the Metal render pass),
  * which costs a store and a reload of the attachments on a tile-based GPU, so it
- * is not made here. This marks a non-read-to-read barrier that leaves a pass
+ * is only made with barrier-render = 2 (barrier-split, camhawk): then the next
+ * draw closes the pass when such a barrier stands before it, and opens a new one
+ * with the same targets. Unlike barrier-render = 1 nothing is closed at a
+ * read-to-read barrier, nor when no later draw lands in the same pass. RE Requiem
+ * has about three such barriers a frame (0.3.8, iPhone18,2). This marks a non-read-to-read barrier that leaves a pass
  * with draws open; the next draw names it if it lands in that same pass.
  * env.MADEIRA_D3D12_BARRIER_IN_PASS_LOG = 0 turns the lines off. */
 static int mad_bip_log_on(void) {
@@ -2776,7 +2785,7 @@ static int mad_bip_log_on(void) {
 static void exec_bip_mark(struct mad_exec *e, const struct mad_cmd *c) {
     unsigned k, j, cls = c->u.barrier.cls_noref == BC_NONE ? BC_RAR : c->u.barrier.cls_noref;
     int att = 0;
-    if (!e->renc || !e->pass_draws || !mad_bip_log_on()) return;
+    if (!e->renc || !e->pass_draws || (!mad_bip_log_on() && g_barrier_render != 2)) return;
     for (k = 0; k < c->u.barrier.n && k < 8; k++) {
         if (c->u.barrier.cls[k] > cls) cls = c->u.barrier.cls[k];
         for (j = 0; j < e->enc_nrt && j < 8; j++) if (e->enc_rt[j] && e->enc_rt[j] == c->u.barrier.res[k]) att = 1;
@@ -2785,15 +2794,20 @@ static void exec_bip_mark(struct mad_exec *e, const struct mad_cmd *c) {
     if (cls == BC_RAR || cls > BC_ALL) return;   /* reads after reads: nothing to order */
     if (cls + 1 > e->bip_cls) e->bip_cls = (UINT8)(cls + 1);
     if (att) e->bip_att = 1;
+    e->bip_pso = e->pso;
 }
 static void exec_bip_report(const struct mad_exec *e, unsigned cls, int att) {
     static const char *const nm[] = { "read-to-read", "after attachment writes", "after copy writes", "after UAV writes", "full" };
     static volatile LONG n;
     LONG k = InterlockedIncrement(&n);
+    if (!mad_bip_log_on()) return;
     if (k <= 32 || k % 1000 == 0)
-        d3d12_log("[madeira-d3d12] ml-erE058 ResourceBarrier (%s%s) between draws of one render pass R#%u (%u draws before it): "
-                  "the pass stayed open, so it orders nothing there (%ld so far; madeira.cfg barrier-render = 1 closes the pass)\n",
-                  cls <= BC_ALL ? nm[cls] : "?", att ? ", names an attachment of this pass" : "", e->renc_seq, e->pass_draws, (long)k);
+        d3d12_log("[madeira-d3d12] ml-erE058 ResourceBarrier (%s%s) between draws of one render pass R#%u (%u draws before it, %u targets%s; '%s|%s' then '%s|%s'): "
+                  "%s (%ld so far; %ld split)\n",
+                  cls <= BC_ALL ? nm[cls] : "?", att ? ", names an attachment of this pass" : "", e->renc_seq, e->pass_draws, e->enc_nrt, e->enc_depth ? " + depth" : "",
+                  e->bip_pso ? e->bip_pso->vs_name : "", e->bip_pso ? e->bip_pso->ps_name : "", e->pso ? e->pso->vs_name : "", e->pso ? e->pso->ps_name : "",
+                  g_barrier_render == 2 ? "the pass is closed and opened again" :
+                  "the pass stayed open, so it orders nothing there; madeira.cfg barrier-render = 1 closes the pass", (long)k, (long)g_bip_split);
 }
 static void exec_fence_render(struct mad_exec *e, obj_handle_t enc, int update) {
     struct wmtcmd_render_fence_op f;
@@ -3369,6 +3383,33 @@ static void mad_capture_rs_tables(struct mad_exec *e, obj_handle_t benc, unsigne
 static int mad_air_resolve(struct mad_exec *e, const struct mad_rootsig *rs, const UINT64 *root,
                            const UINT32 (*consts)[64], const struct madeira_ir_air_range *rg,
                            unsigned vis_mask, struct mad_descriptor *desc, UINT64 *direct_va, const char **why);
+/* nan-clean: the typed UAVs (space 0, registers below 64) a DXIL container
+ * declares, one bit each, from PSV0's resource table: u32 runtime-info size,
+ * runtime info, u32 count, u32 record size, records {type, space, lower, upper}. */
+static UINT64 mad_dxil_typed_uavs(const void *bc, SIZE_T len) {
+    const unsigned char *d = bc; UINT32 i, k, parts, off, psz, ri, cnt, rsz, v[4]; UINT64 m = 0, at;
+    if (!d || len < 32 || memcmp(d, "DXBC", 4)) return 0;
+    memcpy(&parts, d + 28, 4);
+    if (parts > 64 || 32 + (UINT64)parts * 4 > len) return 0;
+    for (i = 0; i < parts; i++) {
+        memcpy(&off, d + 32 + i * 4, 4);
+        if ((UINT64)off + 8 > len || memcmp(d + off, "PSV0", 4)) continue;
+        memcpy(&psz, d + off + 4, 4);
+        if ((UINT64)off + 8 + psz > len || psz < 4) return 0;
+        d += off + 8;
+        memcpy(&ri, d, 4); at = 4 + (UINT64)ri;
+        if (at + 8 > psz) return 0;
+        memcpy(&cnt, d + at, 4); memcpy(&rsz, d + at + 4, 4); at += 8;
+        if (!cnt || rsz < 16 || at + (UINT64)cnt * rsz > psz) return 0;
+        for (k = 0; k < cnt; k++) {
+            memcpy(v, d + at + (UINT64)k * rsz, 16);
+            if (v[0] != 6 || v[1]) continue;   /* 6 = UAVTyped */
+            for (; v[2] <= v[3] && v[2] < 64; v[2]++) m |= 1ull << v[2];
+        }
+        return m;
+    }
+    return 0;
+}
 /* ml1106: everything the matched draw will read, copied out BEFORE it runs
  * (after its producers: the blit is in the fence chain). */
 static void mad_capture_draw_inputs(struct mad_exec *e, const struct mad_cmd *c) {
@@ -4954,9 +4995,10 @@ static int exec_begin_render(struct mad_exec *e) {
     e->bip_cls = 0; e->bip_att = 0;
     if (exec_same_targets(e)) {
         if (bip) exec_bip_report(e, bip - 1, bip_att);   /* ml-erE058: the next draw is in the same pass as the ones before the barrier */
-        InterlockedIncrement(&g_pass_reused); e->rp_from = e->cur + 1; return 1;
-    }
-    if (e->renc) InterlockedIncrement(&g_pass_end_rts);
+        if (!bip || g_barrier_render != 2) { InterlockedIncrement(&g_pass_reused); e->rp_from = e->cur + 1; return 1; }
+        InterlockedIncrement(&g_bip_split);   /* barrier-split: the draw goes in a new pass with the same targets */
+        InterlockedIncrement(&g_barrier_renc_closed);
+    } else if (e->renc) InterlockedIncrement(&g_pass_end_rts);
     e->f7_next_rts = 1;   /* ml1137: the pass being closed hands over to the targets bound now */
     exec_end(e);
     /* ml934: a render pass with NO colour target AND no depth is legal in
@@ -10251,8 +10293,8 @@ static int exec_copy_blocks(struct mad_exec *e, const struct mad_cmd *c) {   /* 
     struct WMTBufferInfo bi; obj_handle_t stage;
     UINT sb, db, sk, dk, mw, mh, md, bw, bh, n = c->u.tt.d ? c->u.tt.d : 1, sw = c->u.tt.w, sh = c->u.tt.h, dw, dh;
     UINT64 row, img;
-    static volatile LONG native = -1, said;
-    if (s->is_depth || d->is_depth || !mad_copy_bc_blocks_on()) return 0;
+    static volatile LONG native = -1, said, off_said;
+    if (s->is_depth || d->is_depth) return 0;
     mad_format_info(s->desc.Format, &sb, &sk); mad_format_info(d->desc.Format, &db, &dk);
     if ((sk == 1 && dk == 1) || sb != db || !sw || !sh) return 0;
     if (native < 0) native = MTLDevice_supportsBCTextureCompression(e->q->device->mtl_device) ? 1 : 0;
@@ -10264,6 +10306,12 @@ static int exec_copy_blocks(struct mad_exec *e, const struct mad_cmd *c) {   /* 
     mad_mip_dims(d, c->u.tt.dlevel, &mw, &mh, &md);
     mad_bc_clip(dk, mw, mh, c->u.tt.dx, c->u.tt.dy, &dw, &dh);
     if (sk == dk && sw == dw && sh == dh && sw == c->u.tt.w && sh == c->u.tt.h) return 0;   /* the same blocks on both sides: a plain copy */
+    if (!mad_copy_bc_blocks_on()) {   /* off-fix-signs (log only): the copy this switch is for, named while it is off */
+        if (InterlockedIncrement(&off_said) <= 2)
+            d3d12_log("[off-fix] a copy between texture formats %u and %u of different block sizes goes to Metal as it is "
+                      "(env.MADEIRA_D3D12_COPY_BC_BLOCKS = 1 copies the blocks)\n", (unsigned)s->desc.Format, (unsigned)d->desc.Format);
+        return 0;
+    }
     row = (UINT64)bw * sb; img = row * bh;
     memset(&bi, 0, sizeof bi); bi.length = img * n; bi.options = WMTResourceStorageModePrivate;
     stage = MTLDevice_newBuffer(e->q->device->mtl_device, &bi);
@@ -11138,6 +11186,8 @@ static int g_ffx_exp = -1;   /* -1 = not read yet, 0 = all off */
 static void mad_ffx_load(void);
 static void mad_ffx_before(struct mad_exec *e, const struct mad_cmd *c);
 static void mad_ffx_after(struct mad_exec *e, const struct mad_cmd *c);
+static int g_nc_on;                         /* nan-clean: set once by mad_ffx_load */
+static void mad_nc_after(struct mad_exec *e);
 static obj_handle_t mad_fill_pattern(struct mad_device *d, UINT32 v);
 static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t cb) {
     g_list_seq++;
@@ -11228,8 +11278,8 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
             break;
         case MC_STENCIL_REF: e.stencil_ref = c->u.stencil_ref; break;
         case MC_BARRIER:   /* ml1091; ml1098: madeira.cfg barrier-render = 1 closes the render pass too (Astra's conservative experiment) */
-            if (g_barrier_render < 0) { g_barrier_render = mad_cfg_int_pe("barrier-render", 0) ? 1 : 0;
-                                        d3d12_log("[madeira-d3d12] ml1098 barrier-render = %d (render passes %s at ResourceBarrier)\n", g_barrier_render, g_barrier_render ? "CLOSED" : "left open"); }
+            if (g_barrier_render < 0) { long long br = mad_cfg_int_pe("barrier-render", 0); g_barrier_render = br == 2 ? 2 : br ? 1 : 0;   /* 1: a render pass closes at every ResourceBarrier; 2: only at one after writes, when another draw follows in the same pass */
+                                        d3d12_log("[madeira-d3d12] ml1098 barrier-render = %d (render passes %s at ResourceBarrier)\n", g_barrier_render, g_barrier_render == 2 ? "split where a draw follows a barrier after writes," : g_barrier_render ? "CLOSED" : "left open"); }
             InterlockedIncrement(&g_barrier_seen);   /* ml1116 */
             if (e.mode == 6) {   /* ml1134: see f6_begin */
                 f7_census_barrier(&e, c);   /* ml1137: counts only */
@@ -11238,7 +11288,7 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
                 e.f6_sync_needed = 1;
                 if (e.cenc && e.f6_enc_synced && g_f6_compute_open) InterlockedIncrement(&g_f6_kept_open);
                 else if (e.cenc || e.benc) exec_end(&e);
-                if (e.renc && (!e.f6_enc_synced || g_barrier_render)) {
+                if (e.renc && (!e.f6_enc_synced || g_barrier_render == 1)) {
                     InterlockedIncrement(&g_barrier_renc_closed);
                     if (!e.f6_enc_synced) InterlockedIncrement(&g_f6_rclose);   /* costs a store + reload of its attachments */
                     exec_end(&e);
@@ -11252,7 +11302,7 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
                     for (wi = 0; wi < e.nwr; wi++) if (e.wr[wi] == c->u.barrier.res[bi]) { hit = 1; break; }
                 if (hit) e.fence_needed = 1;
             } else e.fence_needed = 1;   /* ml1111 */
-            if (e.cenc || e.benc || (g_barrier_render && e.renc)) { if (e.renc) InterlockedIncrement(&g_barrier_renc_closed); exec_end(&e); }
+            if (e.cenc || e.benc || (g_barrier_render == 1 && e.renc)) { if (e.renc) InterlockedIncrement(&g_barrier_renc_closed); exec_end(&e); }
             exec_bip_mark(&e, c);   /* ml-erE058: only if the pass is still open */
             break;
         case MC_QUERY_BEGIN: exec_query_begin(&e, c); break;     /* ml1088 */
@@ -11292,6 +11342,7 @@ static void mad_exec_list(struct mad_queue *q, struct mad_list *l, obj_handle_t 
         case MC_DISCARD: break;   /* madeira-bcd rp-discard: exec_rp_note above */
         }
         if (g_ffx_exp > 0 && c->kind == MC_DISPATCH) mad_ffx_after(&e, c);   /* cs-split, fi-field-check */
+        if (g_nc_on && (c->kind == MC_DISPATCH || c->kind == MC_DISPATCH_INDIRECT)) mad_nc_after(&e);   /* nan-clean */
         if (rs) {   /* madeira-bcd: replay split, summed per list */
             UINT64 t1 = mad_tick();
             int b = mad_rs_bucket(c->kind);
@@ -11582,6 +11633,7 @@ static void mad_cb_log_error(struct mad_device *d, obj_handle_t cb) {
 static volatile int g_fence_early = -1;   /* fence-early (see mad_fence_early_on): -1 = not read yet */
 static volatile LONG g_fe_early, g_fe_inline;   /* fence-early: jobs that advanced early, or the old way */
 static void mad_vis_retire(struct mad_device *d, obj_handle_t cb);
+static void mad_vis_retire_ex(struct mad_device *d, obj_handle_t cb, int wait_cb);
 /* A command buffer that holds the GPU for a long time is its own bug, and the
  * per-window GPU figures hide it: a window averaged over seconds cannot show
  * that ONE submission took four of them. Measured in Forza Horizon 6 on iOS, the
@@ -11940,10 +11992,11 @@ static void mad_list_rings_rewind(struct mad_list *l) {
  * be created takes the old order. 0 (the default): the old order always. */
 static int mad_fence_early_on(void) {
     if (g_fence_early < 0) {
-        long long v = mad_cfg_int_pe("fence-early", 0);   /* 1 = a fence advances as soon as the GPU reached its batch; the batch's command buffers are retired on a second thread. Batches with query results, and upload-guard, keep the old order. 0 (the default): retire, then advance, as before */
-        g_fence_early = v > 0 ? 1 : 0;
+        long long v = mad_cfg_int_pe("fence-early", 0);   /* 1 = a fence advances as soon as the GPU reached its batch; the batch's command buffers are retired on a second thread. Batches with query results keep the old order. 2 = those too: their results are handed over at that moment instead of after Metal's completion call. upload-guard keeps the old order always. 0 (the default): retire, then advance, as before */
+        g_fence_early = v >= 2 ? 2 : (v > 0 ? 1 : 0);
         if (g_fence_early)
-            d3d12_log("[madeira-d3d12] fence-early = 1 (opt-in): a fence advances when the GPU reached its batch; its command buffers retire on a second thread\n");
+            d3d12_log("[madeira-d3d12] fence-early = %d (opt-in): a fence advances when the GPU reached its batch; its command buffers retire on a second thread%s\n",
+                      g_fence_early, g_fence_early >= 2 ? "; query results are handed over at the same moment" : "");
     }
     return g_fence_early;
 }
@@ -12060,6 +12113,8 @@ static DWORD WINAPI mad_fence_worker(void *arg) {
         }
         {   /* ml1109: from "GPU reached the serial" to "fence advanced" = our retire overhead */
             LARGE_INTEGER t0, t1; QueryPerformanceCounter(&t0);
+            if (mad_fence_early_on() >= 2 && !g_upload_guard && (LONG64)job.serial > d->gpu_serial_failed)
+                for (k = 0; k < job.ncbs; k++) mad_vis_retire_ex(d, job.cbs[k], 0);   /* fence-early = 2: the results first, then the fence */
             if (!mad_fence_early_on() || g_upload_guard || mad_vis_job_pending(d, job.cbs, job.ncbs) ||
                 !mad_retire_defer(d, job.cbs, job.ncbs)) {   /* the old order (fence-early off, or this job cannot take it) */
                 for (k = 0; k < job.ncbs; k++) mad_cb_retire(d, job.cbs[k]);
@@ -12078,6 +12133,45 @@ static DWORD WINAPI mad_fence_worker(void *arg) {
     return 0;
 }
 
+/* d3d12-cross-wait, from BCD 0.1.1024 (its build 1022) by thebcd69, GPL-3.0-only with the additional
+ * terms in LICENSE-BCD.md; modified for Madeira on 2026-12-24.
+ * A queue that waits for another queue's fence and then signals, with no batch of its own in
+ * between, signalled at its own newest serial. The fence worker takes the jobs of all queues in
+ * one line, so the awaited Signal is normally ahead and has been waited for. But a Wait passes as
+ * soon as that Signal was ASKED for: when the other thread has not queued it yet, this queue's
+ * job goes first and its fence said "done" while the awaited work was still running. Now the
+ * queue remembers the serial it waited for and its Signal covers that too. */
+static int mad_cross_wait_on(void) {
+    static int on = -1;
+    int value = __atomic_load_n(&on, __ATOMIC_ACQUIRE);
+    if (value < 0) {
+        char v[8]; DWORD n = GetEnvironmentVariableA("MADEIRA_D3D12_CROSS_WAIT", v, sizeof v);   /* 0: a Signal covers only its own queue's batches, as before; unset or 1: also the batches its queue waited for */
+        value = (n == 1 && v[0] == '0') ? 0 : 1;
+        if (!value) d3d12_log("[d3d12-cross-wait] off (MADEIRA_D3D12_CROSS_WAIT)\n");
+        __atomic_store_n(&on, value, __ATOMIC_RELEASE);
+    }
+    return value;
+}
+static void mad_serial_raise(volatile LONG64 *p, UINT64 serial) {
+    LONG64 cur;
+    do { cur = *p; } while ((UINT64)cur < serial && InterlockedCompareExchange64(p, (LONG64)serial, cur) != cur);
+}
+static void mad_queue_note_wait(struct mad_queue *q, struct mad_fence *f, UINT64 value) {
+    UINT64 s = 0;
+    if (!q->device->gpu_event || !mad_cross_wait_on()) return;
+    if (__atomic_load_n(&f->value, __ATOMIC_ACQUIRE) >= value) return;
+    /* `committed` first: committed_serial is stored before it (mad_signal_async) */
+    if ((UINT64)__atomic_load_n(&f->committed, __ATOMIC_ACQUIRE) >= value) s = (UINT64)__atomic_load_n(&f->committed_serial, __ATOMIC_ACQUIRE);
+    if (!s) {   /* the Signal is not queued yet; the flush before this call committed the work it covers */
+        static LONG said;
+        s = (UINT64)__atomic_load_n(&q->device->gpu_serial_committed, __ATOMIC_ACQUIRE);
+        if (s > (UINT64)q->last_serial && InterlockedIncrement(&said) <= 3)
+            d3d12_log("[d3d12-cross-wait] a queue waited for value %llu before its Signal was queued; its next Signal covers batch %llu too\n",
+                      (unsigned long long)value, (unsigned long long)s);
+    }
+    mad_serial_raise(&q->wait_serial, s);
+}
+
 static int mad_signal_async(struct mad_queue *q, ID3D12Fence *fence, UINT64 value) {
     struct mad_device *d = q->device;
     struct mad_fence_job *job;
@@ -12094,6 +12188,11 @@ static int mad_signal_async(struct mad_queue *q, ID3D12Fence *fence, UINT64 valu
         job = &d->fence_jobs[d->nfence_jobs++];
         memset(job, 0, sizeof *job);
         job->serial = q->last_serial; job->fence = fence; job->value = value;
+        if (mad_cross_wait_on()) {   /* d3d12-cross-wait */
+            UINT64 w = (UINT64)__atomic_load_n(&q->wait_serial, __ATOMIC_ACQUIRE);
+            if (w > job->serial) job->serial = w;
+            mad_serial_raise(&((struct mad_fence *)fence)->committed_serial, job->serial);   /* before mad_fence_committed publishes `committed` */
+        }
         ID3D12Fence_AddRef(fence);
         job->ncbs = q->npending;
         memcpy(job->cbs, q->pending, q->npending * sizeof q->pending[0]);
@@ -12152,6 +12251,7 @@ static HRESULT STDMETHODCALLTYPE queue_Wait(ID3D12CommandQueue *This, ID3D12Fenc
                 d3d12_log("[fence-strict] Queue::Wait for %llu: the Signal was asked for but its batch was not committed yet; "
                           "waited %u ms for the commit (%ld so far)\n", (unsigned long long)value, waited, (long)n);
         }
+        mad_queue_note_wait((struct mad_queue *)This, f, value);   /* d3d12-cross-wait */
         return S_OK;
     }
     while (waited < 5000) {
@@ -12377,6 +12477,7 @@ static DWORD WINAPI mad_sub_worker(void *arg) {
         case MAD_SUB_WAIT:
             mad_device_flush_all(q->device);   /* as queue_Wait did: a CPU-side or other-path signal may sit in an open buffer */
             mad_wait_committed((struct mad_fence *)j->fence, j->value);
+            mad_queue_note_wait(q, (struct mad_fence *)j->fence, j->value);   /* d3d12-cross-wait */
             ID3D12Fence_Release(j->fence);
             break;
         case MAD_SUB_PRESENT:   /* ml1121 */
@@ -14759,6 +14860,7 @@ static void mad_uavtex_forget(const struct mad_resource *r, UINT64 id) {
  * NaN/Inf half-float. */
 static int g_cs_split, g_fsz, g_ffc, g_fnc;   /* set once by mad_ffx_load; g_ffx_exp says whether any is on */
 static volatile LONG g_cs_split_n, g_fsz_n, g_fnc_n;
+static char g_nc_names[512];   /* nan-clean */
 static void mad_ffx_load(void) {
     long long v;
     v = mad_cfg_int_pe("cs-split", 0);   /* fix: 1 = every compute dispatch ends its compute encoder, so the next one waits on the encoder fence (FSR 3 black squares: ordering inside an encoder); 2 = only FidelityFX ('CS' entry) dispatches */
@@ -14775,6 +14877,9 @@ static void mad_ffx_load(void) {
                          "before its Setup pass and after each later FidelityFX dispatch of that frame\n", g_ffc, 256u, 128u);
     if (g_fnc) d3d12_log("[fi-nan-clean] after a FidelityFX dispatch that binds one of Setup's R32 vector fields, its texels "
                          "with a NaN/Inf %s are zeroed\n", g_fnc == 2 ? "half (either half)" : "vector half (bits 0..15)");
+    mad_cfg_str_pe("nan-clean", g_nc_names, sizeof g_nc_names);   /* fix: after each dispatch of the compute shaders named here (exact entry names, separated by commas), NaN/Inf texels of the floating-point textures they write are replaced (in a 3D texture by the good texel in front, else by 0) and counted per shader in the log ([nan-clean]); "" = off */
+    g_nc_on = g_nc_names[0] && strcmp(g_nc_names, "0") ? 1 : 0;
+    if (g_nc_on) d3d12_log("[nan-clean] on for compute shaders %s: NaN/Inf texels they write are replaced\n", g_nc_names);
     MemoryBarrier();
     g_ffx_exp = (g_cs_split || g_fsz || g_ffc || g_fnc) ? 1 : 0;
 }
@@ -15007,6 +15112,129 @@ static void mad_fnc_after(struct mad_exec *e, const struct mad_cmd *c) {
         d3d12_log("[fi-nan-clean] #%ld: after cs %016llx %ux%ux%u, %u field(s) %ux%u (first r#%u); texels zeroed so far: %u with a NaN/Inf "
                   "vector half, %u for the upper half only\n", (long)k, (unsigned long long)e->cpso->cs_hash, c->u.dispatch.x, c->u.dispatch.y,
                   c->u.dispatch.z, nf, f[0]->width, f[0]->height, f[0]->serial, g_fnc_cnt[0], g_fnc_cnt[1]);
+}
+/* nan-clean (Dec 25 2026, Resident Evil Requiem): a shader that reads its own
+ * result of the last frame keeps a NaN for good and spreads it. Requiem's
+ * captures show the scene drawn and lit, then black from a depth on, then black
+ * everywhere: its fog volume (InjectShadedVolumeDataCS, then IntegrateCS front to
+ * back) can be such a loop, and its light target is RGB9E5, which stores a NaN
+ * as 0. That a NaN is the cause is not proven. After each dispatch of a shader
+ * named in nan-clean, a helper kernel (mad_kernels.metal) replaces the NaN/Inf
+ * texels of the float textures it declares as typed UAVs (a 3D one by the texel
+ * in front, else by 0) and adds them to a counter per shader. The log also gets
+ * each texture's centre column, so a volume that is black without a NaN shows. */
+#define MAD_NC_SLOTS 32u
+#define MAD_NC_TEX 8u
+struct mad_nc_slot { UINT64 hash; char name[48]; UINT uses, said; };
+#define MAD_NC_PROBE(slot) (64 + (slot) * 24)   /* uints: 2 textures x front, middle, back x rgba; 64 + 32 * 24 = 832 of 1024 */
+static struct mad_nc_slot g_nc_slot[MAD_NC_SLOTS]; static unsigned g_nc_nslot;
+static SRWLOCK g_nc_lock = SRWLOCK_INIT; static struct mad_device *g_nc_dev; static int g_nc_state;
+static obj_handle_t g_nc_pso2, g_nc_pso3, g_nc_buf; static volatile UINT32 *g_nc_cnt;
+static int mad_nc_float(UINT pf) {   /* RGB9E5 is left out: it cannot hold a NaN */
+    switch (pf) {
+    case WMTPixelFormatR16Float: case WMTPixelFormatRG16Float: case WMTPixelFormatRGBA16Float: case WMTPixelFormatRG11B10Float:
+    case WMTPixelFormatR32Float: case WMTPixelFormatRG32Float: case WMTPixelFormatRGBA32Float: return 1;
+    default: return 0;
+    }
+}
+static obj_handle_t mad_nc_kernel(struct mad_device *d, const char *name) {
+    struct WMTComputePipelineInfo ci; obj_handle_t fn = d->k_lib ? MTLLibrary_newFunction(d->k_lib, name) : 0, err = 0, pso;
+    if (!fn) return 0;
+    memset(&ci, 0, sizeof ci); ci.compute_function = fn;
+    pso = MTLDevice_newComputePipelineState(d->mtl_device, &ci, &err);
+    if (err) mad_log_nserror(name, err);
+    NSObject_release(fn);
+    return pso;
+}
+/* Under g_nc_lock. */
+static int mad_nc_ready_locked(struct mad_device *d) {
+    if (!g_nc_state) {
+        void *cpu = NULL;
+        if (mad_kernels_ready(d)) { g_nc_pso2 = mad_nc_kernel(d, "mad_nan_clean_2d"); g_nc_pso3 = mad_nc_kernel(d, "mad_nan_clean_3d"); }
+        if (g_nc_pso2 && g_nc_pso3) g_nc_buf = mad_capbuf_alloc(d, 4096, &cpu);
+        if (g_nc_buf) { memset(cpu, 0, 4096); g_nc_cnt = (volatile UINT32 *)cpu; mad_resident(d, g_nc_buf); }
+        g_nc_dev = d; g_nc_state = g_nc_buf ? 1 : -1;
+        d3d12_log("[nan-clean] helper kernels %s\n", g_nc_state > 0 ? "ready" : "NOT available -- nothing is cleaned");
+    }
+    return g_nc_state > 0 && g_nc_dev == d;
+}
+static void mad_nc_after(struct mad_exec *e) {
+    struct mad_resource *t[MAD_NC_TEX]; unsigned n = 0, i, j, slot; struct mad_device *d = e->q->device; UINT64 m;
+    struct wmtcmd_compute_setbuffer sb, sb2; struct wmtcmd_compute_setpso sp[MAD_NC_TEX];
+    struct wmtcmd_compute_settexture st[MAD_NC_TEX][2]; struct wmtcmd_compute_setbytes sby[MAD_NC_TEX];
+    struct wmtcmd_compute_dispatch dsp[MAD_NC_TEX]; UINT32 prm[MAD_NC_TEX][4]; struct wmtcmd_base *tail;
+    struct mad_nc_slot said[MAD_NC_SLOTS]; UINT32 count[MAD_NC_SLOTS]; unsigned nsaid = 0, probe = 0; float pv[24];
+    if (!e->cpso || !e->cpso->is_compute || !e->cpso->cs_uavt || !mad_name_in_list(g_nc_names, e->cpso->vs_name)) return;
+    for (i = 0, m = e->cpso->cs_uavt; m && n < MAD_NC_TEX; i++, m >>= 1) {
+        struct madeira_ir_air_range rg; struct mad_descriptor de; UINT64 va = 0; const char *why = NULL; struct mad_uavtex u; struct mad_resource *r;
+        if (!(m & 1)) continue;
+        memset(&rg, 0, sizeof rg); rg.type = MADEIRA_IR_AIR_UAV; rg.lower_bound = i; rg.size = 1;
+        if (!mad_air_resolve(e, e->crs, e->croot, (const UINT32 (*)[64])e->cconsts, &rg, ~0u, &de, &va, &why)) continue;
+        if (!de.texture_view_id || (de.metadata >> 63) || !mad_uavtex_get(de.texture_view_id, &u) || !(r = u.res) || !r->texture || u.level) continue;
+        if (r->samples > 1 || !mad_nc_float((UINT)r->tex_pf) || (r->tex_type != WMTTextureType3D && r->tex_type != WMTTextureType2DArray)) continue;
+        for (j = 0; j < n; j++) if (t[j] == r) break;
+        if (j == n) t[n++] = r;
+    }
+    if (!n) return;
+    AcquireSRWLockExclusive(&g_nc_lock);
+    if (!mad_nc_ready_locked(d)) { ReleaseSRWLockExclusive(&g_nc_lock); return; }
+    for (slot = 0; slot < g_nc_nslot; slot++) if (g_nc_slot[slot].hash == e->cpso->cs_hash) break;
+    if (slot == g_nc_nslot) {
+        if (slot == MAD_NC_SLOTS) slot--;   /* more variants than slots: the last one takes them */
+        else {
+            g_nc_slot[slot].hash = e->cpso->cs_hash; g_nc_nslot++;
+            snprintf(g_nc_slot[slot].name, sizeof g_nc_slot[slot].name, "%s", e->cpso->vs_name);
+            d3d12_log("[nan-clean] shader %u: '%s' cs %016llx, %u float texture(s), first %ux%ux%u pf%u r#%u\n", slot, e->cpso->vs_name,
+                      (unsigned long long)e->cpso->cs_hash, n, t[0]->width, t[0]->height,
+                      t[0]->tex_type == WMTTextureType3D ? t[0]->tex_depth : t[0]->tex_layers, (unsigned)t[0]->tex_pf, t[0]->serial);
+        }
+    }
+    g_nc_slot[slot].uses++;
+    if (g_nc_slot[slot].uses % 600 == 60) {   /* the centre column a finished frame left */
+        probe = g_nc_slot[slot].uses;
+        for (i = 0; i < 24; i++) { UINT32 v = g_nc_cnt[MAD_NC_PROBE(slot) + i]; memcpy(&pv[i], &v, 4); }
+    }
+    for (i = 0; i < g_nc_nslot; i++) {   /* the GPU adds to these: name a shader at its first bad texel, then each time the count is 16 times as high */
+        UINT32 k = g_nc_cnt[i];
+        if (k && (!g_nc_slot[i].said || k / 16 >= g_nc_slot[i].said)) { g_nc_slot[i].said = k; said[nsaid] = g_nc_slot[i]; count[nsaid++] = k; }
+    }
+    ReleaseSRWLockExclusive(&g_nc_lock);
+    for (i = 0; i < nsaid; i++)
+        d3d12_log("[nan-clean] present #%lld: '%s' cs %016llx wrote %u NaN/Inf texel(s) so far, replaced (%u dispatches)\n",
+                  (long long)g_presents_now, said[i].name, (unsigned long long)said[i].hash, count[i], said[i].uses);
+    for (i = 0; probe && i < n && i < 2; i++)
+        d3d12_log("[nan-clean] present #%lld: '%s' dispatch %u r#%u centre column as written: front %g %g %g %g | middle %g %g %g %g | back %g %g %g %g\n",
+                  (long long)g_presents_now, e->cpso->vs_name, probe, t[i]->serial, pv[i * 12], pv[i * 12 + 1], pv[i * 12 + 2], pv[i * 12 + 3],
+                  pv[i * 12 + 4], pv[i * 12 + 5], pv[i * 12 + 6], pv[i * 12 + 7], pv[i * 12 + 8], pv[i * 12 + 9], pv[i * 12 + 10], pv[i * 12 + 11]);
+    mad_ffx_sync(e);   /* the kernel waits for the dispatch ... */
+    exec_end(e);
+    e->cenc = MTLCommandBuffer_computeCommandEncoder(e->cb, false);
+    if (!e->cenc) return;
+    g_enc_seq++; e->cenc_pso = NULL; e->cenc_seq = g_enc_seq;
+    if (g_enc_labels) mad_label(e->cenc, "C#%u nan-clean", g_enc_seq);
+    exec_fence_compute(e, e->cenc, 0);
+    memset(&sb, 0, sizeof sb); memset(sp, 0, sizeof sp); memset(st, 0, sizeof st); memset(sby, 0, sizeof sby); memset(dsp, 0, sizeof dsp);
+    sb.type = WMTComputeCommandSetBuffer; sb.buffer = g_nc_buf; sb.offset = 0; sb.index = 1;
+    sb2 = sb; sb2.index = 2; sb.next.ptr = &sb2;   /* the same buffer again: the centre columns behind the counters */
+    tail = (struct wmtcmd_base *)&sb2;
+    for (i = 0; i < n; i++) {   /* buffer 0: width, height, depth or layers, counter | texture << 8; textures 0 and 1: the texture, read and written */
+        const int is3d = t[i]->tex_type == WMTTextureType3D;
+        const UINT dep = is3d ? t[i]->tex_depth : t[i]->tex_layers;
+        prm[i][0] = t[i]->width; prm[i][1] = t[i]->height; prm[i][2] = dep ? dep : 1; prm[i][3] = slot | i << 8;
+        sp[i].type = WMTComputeCommandSetPSO; sp[i].pso = is3d ? g_nc_pso3 : g_nc_pso2;
+        sp[i].threadgroup_size.width = is3d ? 4 : 8; sp[i].threadgroup_size.height = is3d ? 4 : 8; sp[i].threadgroup_size.depth = is3d ? 4 : 1;
+        for (j = 0; j < 2; j++) { st[i][j].type = WMTComputeCommandSetTexture; st[i][j].texture = t[i]->texture; st[i][j].index = (uint8_t)j; }
+        sby[i].type = WMTComputeCommandSetBytes; sby[i].bytes.ptr = prm[i]; sby[i].length = sizeof prm[i]; sby[i].index = 0;
+        dsp[i].type = WMTComputeCommandDispatch;
+        dsp[i].size.width = (prm[i][0] + (is3d ? 3 : 7)) / (is3d ? 4 : 8);
+        dsp[i].size.height = (prm[i][1] + (is3d ? 3 : 7)) / (is3d ? 4 : 8);
+        dsp[i].size.depth = is3d ? (prm[i][2] + 3) / 4 : prm[i][2];
+        tail->next.ptr = &sp[i]; sp[i].next.ptr = &st[i][0]; st[i][0].next.ptr = &st[i][1]; st[i][1].next.ptr = &sby[i]; sby[i].next.ptr = &dsp[i];
+        tail = (struct wmtcmd_base *)&dsp[i];
+    }
+    MTLComputeCommandEncoder_encodeCommands(e->cenc, (const struct wmtcmd_base *)&sb);
+    mad_ffx_sync(e);   /* ... and what follows waits for the kernel */
+    exec_end(e);
 }
 /* Before a FidelityFX dispatch (replay loop, MC_DISPATCH only). */
 static void mad_ffx_before(struct mad_exec *e, const struct mad_cmd *c) {
@@ -15801,10 +16029,10 @@ static void mad_vis_flush(struct mad_queue *q, obj_handle_t cb) {
     LeaveCriticalSection(&d->vis_lock);
     (void)v;
 }
-static void mad_vis_complete(struct mad_device *d, struct mad_vis_batch *v) {
+static void mad_vis_complete(struct mad_device *d, struct mad_vis_batch *v, int wait_cb) {
     unsigned k, j;
     static unsigned said_nocpu;
-    MTLCommandBuffer_waitUntilCompleted(v->cb);
+    if (wait_cb) MTLCommandBuffer_waitUntilCompleted(v->cb);
     /* ml1092: a query's value is PUBLISHED at its End, in program order with
      * the resolves, so "End Q7 (37) / Resolve / reuse Q7, End (0) / Resolve"
      * delivers 37 then 0 -- the old two-pass form delivered 0 twice (Astra's
@@ -15853,7 +16081,12 @@ static void mad_vis_complete(struct mad_device *d, struct mad_vis_batch *v) {
 }
 /* At retire: every batch committed up to and including this one has completed
  * (one Metal queue, in order), so deliver all of them, in order. */
-static void mad_vis_retire(struct mad_device *d, obj_handle_t cb) {
+/* fence-early = 2 (wait_cb = 0), from BCD 0.1.1024 by thebcd69, GPL-3.0-only with the additional terms
+ * in LICENSE-BCD.md; modified for Madeira on 2026-12-24. The caller saw the shared event reach this
+ * buffer's serial. The signal is the buffer's last command, so its counts are written, and Metal's
+ * completion call (2-5 ms late under the CPU clamp) is not waited for. Another queue's older batch
+ * that goes out with it is still waited for. */
+static void mad_vis_retire_ex(struct mad_device *d, obj_handle_t cb, int wait_cb) {
     struct mad_vis_batch *todo[64]; unsigned n = 0, k, upto = ~0u;
     EnterCriticalSection(&d->vis_pub_lock);   /* ml1092: one retirer at a time, so batches publish in commit order */
     EnterCriticalSection(&d->vis_lock);
@@ -15865,9 +16098,10 @@ static void mad_vis_retire(struct mad_device *d, obj_handle_t cb) {
         d->nvis_pending -= n;
     }
     LeaveCriticalSection(&d->vis_lock);
-    for (k = 0; k < n; k++) mad_vis_complete(d, todo[k]);
+    for (k = 0; k < n; k++) mad_vis_complete(d, todo[k], wait_cb || todo[k]->cb != cb);
     LeaveCriticalSection(&d->vis_pub_lock);
 }
+static void mad_vis_retire(struct mad_device *d, obj_handle_t cb) { mad_vis_retire_ex(d, cb, 1); }
 
 /* ---- queue queries --------------------------------------------------------- */
 static HRESULT STDMETHODCALLTYPE queue_GetTimestampFrequency(ID3D12CommandQueue *This, UINT64 *freq) {
@@ -21608,6 +21842,7 @@ static HRESULT device_CreateComputePipelineState_impl(ID3D12Device *This,
         const unsigned char *b = desc->CS.pShaderBytecode; UINT64 hh = 0xcbf29ce484222325ull; SIZE_T q;
         for (q = 0; q < desc->CS.BytecodeLength; q++) { hh ^= b[q]; hh *= 0x100000001b3ull; }
         p->cs_hash = hh; p->cs_len = (UINT)desc->CS.BytecodeLength;
+        p->cs_uavt = mad_dxil_typed_uavs(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);   /* nan-clean */
         if (mad_fault_info_on()) mad_fault_cs_check(b, p->cs_len, hh);
         if (mad_skin_on()) mad_bc_keep(hh, b, p->cs_len);   /* madeira-bcd skin-check */
     }

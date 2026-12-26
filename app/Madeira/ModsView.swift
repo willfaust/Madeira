@@ -90,31 +90,19 @@ struct ModsPage: View {
         .onChange(of: busy.steps[game.id]) { _, step in if step == nil { reload() } }
         .onChange(of: busy.aspect[game.id]) { _, step in if step == nil { reload() } }
         Section {
-            Button { picker = .file } label: { Label("Choose a File", systemImage: "doc.zipper") }
-                .padRow("mods-choose-a-file", when: hasFolder && working == nil && bepinexStep == nil) { picker = .file }
-            Button { picker = .folder } label: { Label("Choose a Folder", systemImage: "folder") }
-                .padRow("mods-choose-a-folder", when: hasFolder && working == nil && bepinexStep == nil) { picker = .folder }
+            Button { choose(.file) } label: { Label("Choose a File", systemImage: "doc.zipper") }
+                .padRow("mods-choose-a-file", when: hasFolder && working == nil && bepinexStep == nil) { choose(.file) }
+                .presents(PresentOnce.on) { addSheets($0, for: .file) }
+            Button { choose(.folder) } label: { Label("Choose a Folder", systemImage: "folder") }
+                .padRow("mods-choose-a-folder", when: hasFolder && working == nil && bepinexStep == nil) { choose(.folder) }
+                .presents(PresentOnce.on) { addSheets($0, for: .folder) }
         } header: {
             Text("Add a Mod")
         } footer: {
             Text("A .zip, .7z, .rar or .fomod file, or a folder with the mod's files in it.")
         }
         .disabled(!hasFolder || working != nil || bepinexStep != nil)
-        .sheet(item: $picker, onDismiss: {
-            // The install sheet opens once the picker has gone.
-            if let pick = picked { picked = nil; installing = ModInstallRequest(source: pick.0, folder: pick.1) }
-        }) { kind in
-            ModDocumentPicker(folder: kind == .folder) { url in
-                if let url { picked = (url, kind == .folder) }
-                picker = nil
-            }
-            .ignoresSafeArea()
-        }
-        .sheet(item: $installing, onDismiss: reload) { request in
-            ModInstallSheet(request: request, game: game, store: store) { notes in
-                if notes.contains("ini-missing") { iniNote = true }
-            }
-        }
+        .presents(!PresentOnce.on) { addSheets($0, for: nil) }
         .confirmationDialog(Text("Remove \(removingName)?"), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             titleVisibility: .visible, presenting: removing) { mod in
             Button("Remove", role: .destructive) { change(mod) { store in try mod.aspect == nil ? store.remove(mod.id) : AspectMods.remove(mod, store: store) } }
@@ -133,6 +121,49 @@ struct ModsPage: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// Choose a File / Choose a Folder: the Files picker, then the install sheet once the picker is gone.
+    private func choose(_ kind: ModPicker) {
+        guard ModFilePicker.on else { picker = kind; return }
+        ModFilePicker.show(folder: kind == .folder) { url in
+            guard let url else { return }
+            let request = ModInstallRequest(source: url, folder: kind == .folder)
+            installing = request
+            // SwiftUI can drop a sheet without a word: asked for once more, and the log says so.
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1.5))
+                guard installing?.id == request.id, ModInstallSheet.shown != request.id else { return }
+                LogStore.shared.log("[mods] the install sheet did not open: asking again", level: .error)
+                installing = nil
+                try? await Task.sleep(for: .seconds(0.1))
+                installing = request
+            }
+        }
+    }
+
+    /// The Files picker, then the install sheet, for one of the two buttons (each row carries its own, so the
+    /// one that was tapped is always on screen); nil: for both.
+    private func addSheets(_ row: some View, for kind: ModPicker?) -> some View {
+        row
+            .sheet(item: Binding(get: { kind == nil || picker == kind ? picker : nil },
+                                 set: { if $0 != nil || kind == nil || picker == kind { picker = $0 } }), onDismiss: {
+                // The install sheet opens once the picker has gone.
+                if let pick = picked { picked = nil; installing = ModInstallRequest(source: pick.0, folder: pick.1) }
+            }) { kind in
+                ModDocumentPicker(folder: kind == .folder) { url in
+                    if let url { picked = (url, kind == .folder) }
+                    picker = nil
+                }
+                .ignoresSafeArea()
+            }
+            .sheet(item: Binding(get: { kind == nil || installing?.folder == (kind == .folder) ? installing : nil },
+                                 set: { if $0 != nil || kind == nil || installing?.folder == (kind == .folder) { installing = $0 } }),
+                   onDismiss: reload) { request in
+                ModInstallSheet(request: request, game: game, store: store) { notes in
+                    if notes.contains("ini-missing") { iniNote = true }
+                }
+            }
     }
 
     /// BepInEx: a mod loader for Unity games. Not installed: one blue button downloads the pinned release
@@ -310,13 +341,18 @@ struct ModDocumentPicker: UIViewControllerRepresentable {
     let done: (URL?) -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = Self.controller(folder: folder)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    static func controller(folder: Bool) -> UIDocumentPickerViewController {
         let types: [UTType] = folder ? [.folder]
             : [.zip, .archive, .data] + ["7z", "rar", "fomod"].compactMap { UTType(filenameExtension: $0) }
         // A folder cannot be opened with asCopy (the picker crashed on Choose a Folder, Test 8):
         // it is opened in place and copied in the delegate while its access is open.
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: !folder)
         picker.allowsMultipleSelection = false
-        picker.delegate = context.coordinator
         return picker
     }
 
@@ -351,6 +387,49 @@ struct ModDocumentPicker: UIViewControllerRepresentable {
             done(copied ? copy.appendingPathComponent(url.lastPathComponent, isDirectory: true) : nil)
         }
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { done(nil) }
+    }
+}
+
+/// (mod-picker-direct) The Files picker over the page itself, not inside a SwiftUI sheet: there the first pick on the
+/// Mods page came to nothing (the maintainer, Dec 25 2026, 0.3.11: the picker closed and no install sheet followed). The
+/// delegate is kept here until it has answered (UIKit holds it weakly), and `done` runs only once the picker is gone,
+/// in whichever order iOS closes it and names the file.
+@MainActor final class ModFilePicker {
+    static let on = MadeiraConfig.flag("MADEIRA_MOD_PICKER_DIRECT")   // 0: the Files picker of the Mods page opens inside a sheet again, as in 0.3.11
+    private static var current: ModFilePicker?
+    private var picker: UIDocumentPickerViewController?
+    private var delegate: ModDocumentPicker.Coordinator?
+    private var answered = false
+
+    static func show(folder: Bool, done: @escaping (URL?) -> Void) {
+        // Still up, or its answer is on its way: a second tap does nothing.
+        if let open = current, open.answered || open.picker?.presentingViewController != nil { return }
+        guard var top = UIApplication.shared.phoneScenes.compactMap({ $0 as? UIWindowScene })
+            .flatMap(\.windows).first(where: { $0.isKeyWindow })?.rootViewController else { return }
+        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        let me = ModFilePicker(), picker = ModDocumentPicker.controller(folder: folder)
+        let delegate = ModDocumentPicker.Coordinator(folder: folder) { url in me.finish(url, done) }
+        picker.delegate = delegate
+        me.picker = picker; me.delegate = delegate
+        current = me
+        LogStore.shared.log("[mods] file picker opened")
+        top.present(picker, animated: true)
+    }
+
+    private func finish(_ url: URL?, _ done: @escaping (URL?) -> Void) {
+        guard !answered else { return }
+        answered = true
+        let early = picker?.presentingViewController != nil
+        LogStore.shared.log("[mods] file picker: \(url == nil ? "nothing chosen" : "a file came back"), \(early ? "picker still up" : "picker already gone")")
+        Task { @MainActor in
+            for _ in 0..<40 where picker?.presentingViewController != nil { try? await Task.sleep(for: .milliseconds(50)) }
+            if let picker, picker.presentingViewController != nil {   // iOS closes it by itself; if not, it is closed here
+                await withCheckedContinuation { gone in picker.dismiss(animated: true) { gone.resume() } }
+            }
+            picker = nil; delegate = nil
+            if Self.current === self { Self.current = nil }
+            done(url)
+        }
     }
 }
 
@@ -489,6 +568,8 @@ final class ModInstallModel: ObservableObject {
 }
 
 struct ModInstallSheet: View {
+    /// The request whose sheet last came on screen (ModsPage.choose).
+    @MainActor static var shown: UUID?
     let request: ModInstallRequest
     let finished: ([String]) -> Void
     @StateObject private var model: ModInstallModel
@@ -508,7 +589,11 @@ struct ModInstallSheet: View {
         }
         // Never swiped away: it closes with its own buttons only.
         .interactiveDismissDisabled(true)
-        .onAppear { model.start(request.source) }
+        .onAppear {
+            Self.shown = request.id
+            LogStore.shared.log("[mods] install sheet opened")
+            model.start(request.source)
+        }
     }
 
     @ViewBuilder private var content: some View {

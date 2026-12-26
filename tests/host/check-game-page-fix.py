@@ -26,7 +26,7 @@ check('AutoTune.fixThisGame(windowsPath: entry.windowsPath, title: entry.title)'
 check('quickFixNote = ""; resetToRecommended()' in row, 'Reset uses resetToRecommended and clears the note')
 check(lib.count('gamePageFixRow') == 3, 'the row is on both layouts (phone and wide)')
 check('!confirmReset, !confirmResetQuick,' in lib, 'B on the pad does not leave the page while its Reset question is up')
-check(lib.count('publisher(for: AutoTune.configChanged)') == 2, 'an open game page reloads its config after a fix from the Stopped box')
+check(lib.count('publisher(for: AutoTune.configChanged)') == 3, 'an open game page reloads its config after a fix from the Stopped box')
 check('static var stoppedFixOn' in gh and 'MadeiraConfig.flag("MADEIRA_STOPPED_FIX") && GetHelp.enabled && AutoTune.enabled && MadeiraConfig.flag("MADEIRA_AUTO_FIX_BUTTON")' in gh,
       'Stopped box: env.MADEIRA_STOPPED_FIX plus the Advanced switches')
 check('NotificationCenter.default.post(name: AutoTune.configChanged, object: o.windowsPath)' in gh, 'the Stopped box posts configChanged')

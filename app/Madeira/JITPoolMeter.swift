@@ -53,6 +53,7 @@ enum JITPoolMeter {
         lock.lock(); defer { lock.unlock() }
         state = next(state, line)
         JITPoolFit.observe(state, tick: warmer)   // (pool-fit) this game's measured pool use, kept for its next start
+        JITPoolSmall.observe(state, tick: warmer)   // (small-phone-memory) the same, for a 4 GB phone's next start
     }
 
     static func next(_ previous: State, _ line: String) -> State {
@@ -309,5 +310,155 @@ enum JITPoolFit {
             // Not from here: this runs inside the log's own line handler, under the meter's lock.
             if let say { DispatchQueue.global(qos: .utility).async { say(text) } }
         }
+    }
+}
+
+/// (small-phone-memory, Dec 25 2026) On a 4 GB device, a game that Madeira did not live through gets a smaller JIT
+/// pool on its next start. On by default on those devices; `env.MADEIRA_SMALL_PHONE_POOL = 0` (madeira.cfg or the
+/// game's own config) turns it off.
+///
+/// Why: iOS lets Madeira use about 2,347 MB there and the whole 896 MB pool counts from the first second (see
+/// JITPoolFit above). Player logs up to Dec 25 2026, same player and same game with both sizes: Madeira closed in
+/// 45 of 61 runs with a pool of 700 MB or more and in 13 of 87 with 448 to 640 MB.
+///
+/// The first start keeps 896 MB: every one of those games had failed at 896 first, 18 other player + game pairs drew
+/// their picture at 896, and a 512 MB pool leaves less room for FEX's code buffers.
+///
+/// Sizes, per game: 896, then `smallMB` after one early end (Madeira closed in the foreground less than
+/// `earlySeconds` into a run whose images took no more than `fitsMB`). A pool that ran out or got `nearlyFull`
+/// goes up a step, `middleMB`, then 896 for good. Two early ends in a row at a smaller size: it did not help,
+/// 896 for good. A game that once ran `earlySeconds` at 896 is never made smaller.
+///
+/// Never touched: a start with a `pool` line or `pool-low = 1`, Dock's compact pool, a pool sized by
+/// env.MADEIRA_POOL_FIT, the Desktop, Rockstar's games (their launcher needs the room), other devices.
+enum JITPoolSmall {
+    static let smallMB = 512, middleMB = 640, fitsMB = 400, earlySeconds = 300, keepGames = 200
+    static let storeKey = "jitPoolSmall.v1"
+
+    struct Game: Codable, Equatable {
+        /// 0: the standard pool.
+        var sizeMB = 0
+        /// The standard pool from now on.
+        var settled = false
+        var smallEnds = 0
+        // The last run, as far as it was measured.
+        var headMB = 0, poolMB = 0, seconds = 0
+        var short = false
+        var lastUse = 0.0
+    }
+
+    static func applies(ramMB: Int) -> Bool { ramMB >= 3000 && ramMB < 4000 }
+
+    static let leftOut = ["rockstar", "red dead", "rdr2", "grand theft", "gta", "max payne", "noire"]
+    static func leavesOut(_ names: [String]) -> Bool {
+        names.contains { name in leftOut.contains { name.lowercased().contains($0) } }
+    }
+
+    /// The pool refused an image, or its images fill nearly all of it.
+    static func ranShort(_ s: JITPoolMeter.State) -> Bool {
+        let room = UInt64(s.sizeMB ?? 0) << 20
+        return s.exhausted > 0 || (room > 0 && JITPoolFit.headBytes(s, s.headPeak) >= room / 100 * 85)
+    }
+
+    /// The running session's figures. A smaller pool that ran short goes up a step here, so the next start has the
+    /// new size however this run ends. Pure.
+    static func measured(_ game: Game, _ s: JITPoolMeter.State, seconds: Int) -> Game {
+        var g = game
+        g.headMB = max(g.headMB, Int(JITPoolFit.headBytes(s, s.headPeak) >> 20))
+        if let size = s.sizeMB { g.poolMB = size }
+        g.seconds = max(g.seconds, seconds)
+        if ranShort(s), !g.short {
+            g.short = true
+            if g.sizeMB == smallMB { g.sizeMB = middleMB; g.smallEnds = 0 } else if g.sizeMB != 0 { g.sizeMB = 0; g.settled = true }
+        }
+        if g.seconds >= earlySeconds {
+            g.smallEnds = 0
+            if g.sizeMB == 0, g.poolMB >= 700 { g.settled = true }
+        }
+        return g
+    }
+
+    /// Madeira closed in the foreground while the game ran. Pure.
+    static func closed(_ game: Game) -> Game {
+        var g = game
+        guard !g.settled, !g.short, g.poolMB > 0, g.headMB > 0, g.seconds < earlySeconds else { return g }
+        if g.sizeMB == 0 {
+            if g.poolMB >= 700, g.headMB <= fitsMB { g.sizeMB = smallMB }
+        } else {
+            g.smallEnds += 1
+            if g.smallEnds >= 2 { g.sizeMB = 0; g.settled = true }
+        }
+        return g
+    }
+
+    // MARK: the running session
+
+    private static let lock = NSLock()
+    private static var currentKey: String?
+    private static var startedAt = Date()
+    private static var saved = JITPoolMeter.State()
+    static var defaults: UserDefaults = .standard
+    /// True while the running game's pool is one of these smaller ones (JITPoolAuto asks).
+    private(set) static var smallNow = false
+
+    static func load() -> [String: Game] {
+        guard let data = defaults.data(forKey: storeKey),
+              let all = try? JSONDecoder().decode([String: Game].self, from: data) else { return [:] }
+        return all
+    }
+    private static func save(_ all: [String: Game]) {
+        var all = all
+        if all.count > keepGames {
+            for old in all.sorted(by: { $0.value.lastUse < $1.value.lastUse }).prefix(all.count - keepGames) { all[old.key] = nil }
+        }
+        if let data = try? JSONEncoder().encode(all) { defaults.set(data, forKey: storeKey) }
+    }
+
+    /// Called at each start, before the pool is made. `windowsPath` nil: nothing is measured or changed.
+    /// Returns the size to ask for, and a line for the log when that is not the standard one.
+    static func begin(windowsPath: String?, standard: Int, now: Date = Date()) -> (poolMB: Int, log: String?) {
+        lock.lock(); defer { lock.unlock() }
+        currentKey = nil; smallNow = false; saved = JITPoolMeter.State(); startedAt = now
+        guard let key = windowsPath?.lowercased(), !key.isEmpty else { return (standard, nil) }
+        var all = load()
+        var g = all[key] ?? Game()
+        g.headMB = 0; g.poolMB = 0; g.seconds = 0; g.short = false; g.lastUse = now.timeIntervalSince1970
+        all[key] = g
+        save(all)
+        currentKey = key
+        guard g.sizeMB > 0, g.sizeMB < standard else { return (standard, nil) }
+        smallNow = true
+        let why = g.sizeMB == smallMB ? "Madeira closed early in this game with the standard pool" : "\(smallMB) MB was too small for this game"
+        return (g.sizeMB, "[small-phone-pool] JIT pool \(g.sizeMB) MB instead of \(standard) on this 4 GB device: \(why). env.MADEIRA_SMALL_PHONE_POOL = 0 turns this off")
+    }
+
+    /// From JITPoolMeter.note, for every pool line. Saves when the images grew by 8 MB, when the pool ran short and
+    /// at each warmer line (`tick`, about once a minute). No log line from here: this runs inside the log's handler.
+    static func observe(_ s: JITPoolMeter.State, tick: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        guard let key = currentKey else { return }
+        guard tick || (saved.headPeak == 0 && s.headPeak > 0) || s.headPeak >= saved.headPeak + (8 << 20)
+                || ranShort(s) != ranShort(saved) else { return }
+        var all = load()
+        guard let game = all[key] else { return }
+        all[key] = measured(game, s, seconds: Int(Date().timeIntervalSince(startedAt)))
+        save(all)
+        saved = s
+    }
+
+    /// LogTrail.reportLastRun, at app start: the last run of this game ended with Madeira closing in the foreground.
+    /// Returns a line for the log when the next start's pool changes.
+    static func lastRunClosed(windowsPath: String?) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard let key = windowsPath?.lowercased() else { return nil }
+        var all = load()
+        guard let old = all[key] else { return nil }
+        let new = closed(old)
+        guard new != old else { return nil }
+        all[key] = new
+        save(all)
+        guard new.sizeMB != old.sizeMB else { return nil }
+        return "[small-phone-pool] \(key): Madeira closed \(old.seconds) s or a little more into the run, with \(old.headMB) MB of a \(old.poolMB) MB JIT pool in use; "
+            + (new.sizeMB > 0 ? "the next start asks for \(new.sizeMB) MB" : "the smaller pool did not help, so the standard one is back for good")
     }
 }

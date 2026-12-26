@@ -70,7 +70,6 @@ devil-may-cry-hd-collection	Devil May Cry HD Collection	incomplete	Madeira does 
 digimon-story-cyber-sleuth	Digimon Story Cyber Sleuth: Complete Edition	untried	BCD's notes: Not tried
 dishonored	Dishonored	incomplete	Madeira does not read: env.MADEIRA_PAUSE_IN_BACKGROUND
 disney-speedstorm	Disney Speedstorm	untried	BCD's notes: Not tried
-dmc-devil-may-cry	DmC: Devil May Cry	skip	named in skip-ids.txt
 doki-doki-literature-club	Doki Doki Literature Club	untried	BCD's notes: Not tried
 dokimon-quest	Dokimon Quest	skip	named in skip-ids.txt
 dont-starve	Don't Starve	skip	named in skip-ids.txt
@@ -162,7 +161,6 @@ need-for-speed-the-run	Need for Speed: The Run	untried	BCD's notes: Not tried
 neon-abyss	Neon Abyss	empty	no line beyond the standard list's after traces were dropped
 nfs-most-wanted	Need for Speed: Most Wanted (speed.exe)	untried	BCD's notes: Log only
 nfs-porsche-unleashed	Need for Speed: Porsche Unleashed	empty	no line beyond the standard list's after traces were dropped
-nfs-underground-2	Need for Speed: Underground 2 (SPEED2.EXE)	untried	BCD's notes: Log only
 nioh-2	Nioh 2 – The Complete Edition	untried	BCD's notes: Not tried
 no-more-room-in-hell	No More Room in Hell	untried	BCD's notes: Not tried
 noita	Noita	skip	named in skip-ids.txt

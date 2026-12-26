@@ -1211,6 +1211,70 @@ __attribute__((constructor(101), used)) static void madeira_early_va_claim(void)
     }
 }
 
+/* [big-picture-room] HOLD THE CHROMIUM SLOT AT IMAGE LOAD, WHEN IT WAS LOST BEFORE.
+ *
+ * Address layout 2 (env.MADEIRA_SC_PA_POOLS = 2: Steam Big Picture, Social Club) needs
+ * [0x7000000000, +4 GB) for libcef.dll's PartitionAlloc pools. StikJITHelper takes it at
+ * the pool request, but on some launches a 2 GB block of the app's own process is there
+ * already (Big Picture, 0.2.236, iPhone19,4: "[sc-cef] layout 2: [0x7000000000,+4GB) is
+ * not free (kr=3; first region 0x7000000000+0x8000000 prot=3/3"), and steamwebhelper.exe
+ * then dies on an int3 and restarts for as long as the session lasts.
+ *
+ * Nobody can move that block, so the NEXT launch gets there first: the lost start leaves
+ * the marker Documents/.madeira-chromium-room, and this constructor holds the slot
+ * PROT_NONE (no memory cost) when the marker is there. The marker is used up here and
+ * written again when a start of such a game used the hold. With no marker nothing changes.
+ * The first pool request takes the hold over, or gives it back for any other game.
+ * Off: madeira.cfg env.MADEIRA_BIG_PICTURE_ROOM = 0. */
+#define MADEIRA_SC2_SLOT       0x7000000000ul
+#define MADEIRA_SC2_SLOT_SIZE  0x100000000ul
+#define MADEIRA_SC2_MAP_END    0x8000000000ull   /* layout 2 uses the map up to here */
+static unsigned long madeira_early_sc2_base;
+static int madeira_early_sc2_result = -1;        /* -1 no marker, 0 held, else the kern_return_t */
+
+static int madeira_sc2_marker_path(char *out, size_t cap)
+{
+    if (cap < 64 || !madeira_cfg__dir(out, cap - 32)) return 0;
+    strcat(out, "/.madeira-chromium-room");
+    return 1;
+}
+
+void madeira_early_sc2_ask_next_launch(void)
+{
+    char path[1024];
+    int fd;
+    if (!madeira_sc2_marker_path(path, sizeof path)) return;
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) close(fd);
+}
+
+int madeira_early_sc2_status(void) { return madeira_early_sc2_result; }
+
+/* The held slot's base, once: the caller owns the hold from then on. 0 when there is none. */
+unsigned long madeira_early_sc2_take(void)
+{
+    unsigned long base = madeira_early_sc2_base;
+    madeira_early_sc2_base = 0;
+    return base;
+}
+
+__attribute__((constructor(101), used)) static void madeira_early_sc2_claim(void)
+{
+    char path[1024];
+    uint64_t low = 0, high = 0;
+    vm_address_t a = MADEIRA_SC2_SLOT;
+    kern_return_t kr;
+
+    if (!madeira_sc2_marker_path(path, sizeof path) || unlink(path) != 0) return;
+    if (!madeira_cfg_bool("env.MADEIRA_BIG_PICTURE_ROOM", 1)) return;
+    if (!jit_task_map_range(&low, &high) || high < MADEIRA_SC2_MAP_END) return;
+    kr = vm_allocate(mach_task_self(), &a, MADEIRA_SC2_SLOT_SIZE, VM_FLAGS_FIXED);
+    madeira_early_sc2_result = kr;
+    if (kr != KERN_SUCCESS) return;
+    vm_protect(mach_task_self(), a, MADEIRA_SC2_SLOT_SIZE, 0, VM_PROT_NONE);
+    madeira_early_sc2_base = a;
+}
+
 /* ml1249: METAL API VALIDATION ON DEMAND.
  *
  * `metal-validation = 1` in Documents/madeira.cfg turns on Metal's own debug

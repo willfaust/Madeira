@@ -134,6 +134,7 @@ struct BulkGameActionsSection: View {
                     .padRow("bulk-reset", when: !verify.running, press: { askReset() })
                 Button(verify.running ? "Verifying… (\(verify.index) of \(verify.total))" : "Verify All Game Files…", action: verifyPressed)
                     .padRow("bulk-verify", press: { verifyPressed() })
+                    .presents(PresentOnce.on) { $0.sheet(isPresented: $showProgress) { BulkVerifyProgress() } }
             } header: { Text("All games") } footer: {
                 Text(resetDone != nil ? "Reset \(resetDone ?? 0) games to Recommended." : "Reset puts every game that has its own Recommended list back to it; your own lines in those games are replaced. Verify checks every installed game one after another and re-downloads what is missing or changed, and updates a game to the latest build. It is slow.")
             }
@@ -147,7 +148,7 @@ struct BulkGameActionsSection: View {
             } message: {
                 Text("This is slow, from minutes to hours for big games. Keep Madeira open in front the whole time: iOS slows or stops downloads when you switch away. Keep the screen on and the device plugged in. Verify also updates games to the latest build and puts back files you changed. Games are checked one at a time, and you can stop at any point.")
             }
-            .sheet(isPresented: $showProgress) { BulkVerifyProgress() }
+            .presents(!PresentOnce.on) { $0.sheet(isPresented: $showProgress) { BulkVerifyProgress() } }
         }
     }
 }

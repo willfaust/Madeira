@@ -55,6 +55,8 @@ func wine_process_is_running() -> Int32 { wine ? 1 : 0 }
 func wineserver_is_running() -> Int32 { wine ? 1 : 0 }
 func winios_close_desktop() { closes += 1 }
 func wine_session_quit_asked() {}
+nonisolated(unsafe) var endAsked = 0
+func wine_session_end_asked() { endAsked += 1 }   // launcher-wait-auto
 func madeira_audio_background(_ keep: Int32, _ mute: Int32, _ halt: Int32) -> Int32 { muted = mute != 0; return 0 }
 func appExits() { exits += 1; wine = false }
 ''' + switch + r'''
@@ -74,6 +76,7 @@ func begin(dock: Bool = false) { model.current = 1; wine = true; muted = false; 
 // Stop while the game loads and has no window yet: it never gets Alt+F4 and goes on.
 begin(); model.stopStartToLibrary(); wait(0.2)
 check(muted, "stop-silent: Stop turns the game's sound off")
+check(endAsked == 1, "launcher-wait-auto: Stop ends the wait for a launcher's programs")
 wait(3)
 check(exits == 1, "stop-ends: a game that goes on after Stop does not run behind the library for good")
 wine = false; wait(0.8)
@@ -86,7 +89,9 @@ check(exits == 0 && closes >= 1, "Stop of a Madeira Dock start: its desktop is c
 wine = false; wait(0.8)
 
 // Quit: the game takes longer than forceCloseAfter to close.
+endAsked = 0
 begin(); model.quitToLibrary(); wait(1.8)
+check(endAsked == 1, "launcher-wait-auto: and so does Quit game")
 check(muted && wine, "quit-silent: a game slow to close is not heard again behind the library")
 wine = false; wait(0.8)
 check(!muted && exits == 0, "Quit of a slow game: sound back on once it is gone")

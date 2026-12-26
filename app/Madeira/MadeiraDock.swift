@@ -482,6 +482,12 @@ enum MadeiraDock {
             // The host waits 90 s after sign-in for Valve's client to count the game
             // among the account's subscriptions (madeira-dock src/session.c).
             if result == 34 {
+                // [steam-refusal-words] EResult 15 is AccessDenied: Steam refused the saved sign-in (player log
+                // bc923345, Steam Cloud got the same 15). Checking the connection does not help there.
+                if fields["session-authenticated-online"] != "1", fields["session-connection-result"] == "15",
+                   MadeiraConfig.flag("MADEIRA_STEAM_REFUSAL_WORDS", fallback: true) {
+                    return "Steam refused this account's saved sign-in. Sign out and sign in again in Settings \u{203A} Steam, then start the game."
+                }
                 return fields["session-authenticated-online"] == "1"
                     ? "Steam signed in but did not confirm this game's license in time. Export the log before trying again."
                     : "Steam did not finish signing in. Check the connection and try again."
@@ -568,8 +574,23 @@ enum MadeiraDock {
             case 25: return "Steam says this game is not released yet."
             case 26: return "Steam says this game is not available in your region."
             case 35: return "Steam says this account is playing in another session. Close the game on your other device and start it again."
-            default: return nil
+            default: return MadeiraConfig.flag("MADEIRA_STEAM_REFUSAL_WORDS", fallback: true) ? MadeiraDock.moreRefusalWords(error) : nil
             }
+        }
+    }
+
+    /// steam-refusal-words: the other start errors a player can do something about. The meanings are Valve's own
+    /// (Steam_AppUpdateError_N in the Steam client's steamui_english.txt); before, all of them read
+    /// "could not complete the Steam launch (code 45)". env.MADEIRA_STEAM_REFUSAL_WORDS = 0 gives that text back.
+    static func moreRefusalWords(_ error: Int) -> String? {
+        switch error {
+        case 12, 43: return "Steam says there is not enough free storage for this game."
+        case 13, 40, 42, 50: return "Steam says files of this game are missing or damaged. Verify the game's files, then try again."
+        case 33: return "Steam says this shared game is in use by someone else in your Steam Family. Try again when they have stopped."
+        case 34: return "Steam says the purchase of this game is still pending."
+        case 45: return "Steam Families settings do not allow this game on this account. The parent or adult who manages the family can allow it."
+        case 48: return "Steam says the playtime allowed for this account today is used up."
+        default: return nil
         }
     }
 

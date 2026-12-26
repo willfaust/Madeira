@@ -1803,6 +1803,7 @@ struct SteamCloudQuitRow: View {
                                 Text("and close").font(.caption2).foregroundStyle(.secondary)
                             }.frame(maxWidth: .infinity)
                         }.buttonStyle(.bordered).tint(.gray).foregroundStyle(.primary).disabled(working)
+                        .padItem("ss-upload", cornerRadius: 12, when: PadSessionMenu.on && !working) { run(replaceCloud: false) }
                         beside
                     }
                 } else {

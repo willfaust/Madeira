@@ -61,8 +61,8 @@ check('Picker("Steam starts"' in games and 'Text("Steam\'s choice").tag("")' in 
       'DockStartProgram.setChosen(appID, next)' in games, 'Game details › Steam offers the choice and stores it')
 check('dockProgram = DockStartProgram.chosen(appID)' in games, 'the page shows the stored choice')
 dsp = (app / 'DockStartProgram.swift').read_text()
-check('static let recommended: [Int: String] = [252490: "RustClient.exe", 244210: "acs.exe",\n                                             1086940: "bin/bg3_dx11.exe"]' in dsp,
-      'Rust, Assetto Corsa and Baldur\'s Gate 3 have a recommended program (rust-start-client-exe, assetto-corsa-acs-exe, bg3-dock-bg3dx11)')
+check('static let recommended: [Int: String] = [252490: "RustClient.exe", 244210: "acs.exe",\n                                             1086940: "bin/bg3_dx11.exe", 1158310: "binaries/ck3.exe"]' in dsp,
+      'Rust, Assetto Corsa, Baldur\'s Gate 3 and Crusader Kings III have a recommended program (rust-start-client-exe, assetto-corsa-acs-exe, bg3-dock-bg3dx11, ck3-own-program)')
 check('guard entry.startsSteamGameDirectly else { return }' in games, "the program list is read for Madeira Dock too")
 check(sum('DockStartProgram.swift' in line for line in project.splitlines()) == 4,
       'DockStartProgram.swift is in the Xcode project (file, build file, group, sources)')

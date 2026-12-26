@@ -1,0 +1,109 @@
+madeira [off-fix-signs], log only: an off switch is named at the moment it would have helped (source: pending-prs/off-fix-signs/README.md)
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 46869fe6..8b74c726 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -3519,6 +3519,13 @@ void ContextImpl::InvalidateThreadCachedCodeRange(FEXCore::Core::InternalThreadS
+     const char* E = getenv("MADEIRA_FEX_INVAL_NULL_THREAD");
+     return E && E[0] == '1';
+   }();
++  if (!IosInvalNullThreadOn && (!Thread || !Thread->FrontendDecoder || !Thread->LookupCache)) {
++    static std::atomic<unsigned> OffSaid {0}; // off-fix-signs, log only: the walk below faults with the locks held
++    if (OffSaid.fetch_add(1, std::memory_order_relaxed) < 2) {
++      LogMan::Msg::EFmt("[off-fix] a thread without its code caches is asked to drop code, the program can hang here "
++                        "(env.MADEIRA_FEX_INVAL_NULL_THREAD = 1 skips it)");
++    }
++  }
+   if (IosInvalNullThreadOn && (!Thread || !Thread->FrontendDecoder || !Thread->LookupCache)) {
+     static std::atomic<unsigned> NullN {0};
+     if (NullN.fetch_add(1, std::memory_order_relaxed) < 8) {
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index fe2c8c2d..9d595f74 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -5387,6 +5387,12 @@ void OpDispatchBuilder::INTOp(OpcodeArgs) {
+           }
+           return;
+         }
++      } else if (Literal == 0x81) {
++        static std::atomic<unsigned> OffSaid {0}; // off-fix-signs, log only
++        if (OffSaid.fetch_add(1, std::memory_order_relaxed) < 2) {
++          LogMan::Msg::EFmt("[off-fix] this 32-bit program reads the clock with int 0x81 and is stopped for it (env.MADEIRA_FEX_WOW64_INT81 = 1 "
++                            "answers it)");
++        }
+       }
+     }
+ 
+@@ -5612,6 +5618,14 @@ static bool MadeiraZen2Ops() {
+   return Mode == 1;
+ }
+ 
++// off-fix-signs, log only: the program holds one of the three opcodes and the switch is off.
++static void MadeiraZen2Sign(const char* Name) {
++  static std::atomic<unsigned> OffSaid {0};
++  if (OffSaid.fetch_add(1, std::memory_order_relaxed) < 2) {
++    LogMan::Msg::EFmt("[off-fix] the program uses the processor instruction {} and is stopped for it (env.MADEIRA_FEX_ZEN2_OPS = 1 runs it)", Name);
++  }
++}
++
+ // iOS-Madeira: MONITORX (0F 01 FA) / MWAITX (0F 01 FB), AMD's user-mode monitor/wait, which a
+ // Zen 2 console-style title spins on in its wait loops whatever CPUID says. Without them every
+ // pass of such a loop raised an illegal instruction for the host to emulate.
+@@ -5620,6 +5634,7 @@ static bool MadeiraZen2Ops() {
+ // touches flags.
+ void OpDispatchBuilder::MonitorXOp(OpcodeArgs) {
+   if (!MadeiraZen2Ops()) {
++    MadeiraZen2Sign("MONITORX");
+     InvalidOp(Op);
+     return;
+   }
+@@ -5627,6 +5642,7 @@ void OpDispatchBuilder::MonitorXOp(OpcodeArgs) {
+ 
+ void OpDispatchBuilder::MWaitXOp(OpcodeArgs) {
+   if (!MadeiraZen2Ops()) {
++    MadeiraZen2Sign("MWAITX");
+     InvalidOp(Op);
+     return;
+   }
+@@ -5638,6 +5654,7 @@ void OpDispatchBuilder::CLZeroOp(OpcodeArgs) {
+   // op already walks the 64-byte line with zero stores when the host cannot DC ZVA it
+   // (JIT/MemoryOps.cpp). HostFeatures.SupportsCLZERO and CPUID are left as they were.
+   if (!CTX->HostFeatures.SupportsCLZERO && !MadeiraZen2Ops()) {
++    MadeiraZen2Sign("CLZERO");
+     UnimplementedOp(Op);
+     return;
+   }
+diff --git a/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h b/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
+index b551194a..09dd9733 100644
+--- a/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
++++ b/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
+@@ -315,6 +315,14 @@ protected:
+ 
+     // Need to allocate a new buffer, couldn't fit
+     auto Data = Alloc(Size);
++    if (!Data && !PoolNullGuardEnabled()) {
++      // madeira [off-fix-signs], log only: the caller writes through the null pointer next.
++      static std::atomic<unsigned> OffSaid {0};
++      if (OffSaid.fetch_add(1, std::memory_order_relaxed) < 2) {
++        LogMan::Msg::EFmt("[off-fix] the emulator has no room for a {:#x} byte buffer and goes on without it (env.MADEIRA_FEX_POOL_NULL = 1 frees "
++                          "idle ones and tries again)", Size);
++      }
++    }
+     if (!Data && PoolNullGuardEnabled()) {
+       // madeira [fex-pool-null]: the address band is full (VirtualAlloc returns nullptr on purpose, ml799). Give back every idle buffer, try once more.
+       ReclaimIdleBuffersNow();
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index 57c260b9..e1314730 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -1859,6 +1859,10 @@ void BTCpuThreadInit() {
+     const char* E = getenv("MADEIRA_FEX_THREAD_INIT_NOMEM");
+     return E && E[0] == '1';
+   }();
++  if (!Thread && !IosThreadInitNoMemOn) { // off-fix-signs, log only: the null read below ends the whole program
++    LogMan::Msg::EFmt("[off-fix] no room for another thread's emulator state, the program stops here (env.MADEIRA_FEX_THREAD_INIT_NOMEM = 1 "
++                      "ends only the new thread)");
++  }
+   if (!Thread && IosThreadInitNoMemOn) {
+     LogMan::Msg::EFmt("[wow64-tls] tid={:#x} CreateThread returned null: no room for another thread state; this thread ends "
+                       "with STATUS_NO_MEMORY", GetCurrentThreadId());

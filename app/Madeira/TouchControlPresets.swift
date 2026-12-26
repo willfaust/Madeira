@@ -1023,7 +1023,14 @@ struct GameTouchLayoutRow: View {
                 } message: { _ in
                     Text("The controls on screen are not saved in a layout.")
                 }
+                .presents(PresentOnce.on) { layoutsSheet($0) }
         }
+        .presents(!PresentOnce.on) { layoutsSheet($0) }
+    }
+
+    /// The layouts sheet, on the Manage layouts row: the Group is two rows (PresentOnce).
+    private func layoutsSheet(_ row: some View) -> some View {
+        row
         .sheet(isPresented: $manage) {
             TouchLayoutsManager(currentForGame: entry.controlLayout) { p in
                 guard hasOwn else { use(p); return }

@@ -12,6 +12,9 @@
 /* quit-ends-children: set by wine_session_quit_asked() (Quit game), cleared per launch. */
 static int g_madeira_quit_asked;
 void wine_session_quit_asked(void) { __atomic_store_n(&g_madeira_quit_asked, 1, __ATOMIC_RELEASE); }
+/* launcher-wait-auto: set the moment Quit or Stop is pressed (quit_asked follows later), cleared per launch. */
+static int g_madeira_end_asked;
+void wine_session_end_asked(void) { __atomic_store_n(&g_madeira_end_asked, 1, __ATOMIC_RELEASE); }
 /* AVFoundation: AVAudioSession activation for the Tier-2 audio driver
  * (audio_null_ios.c RemoteIO backend). AudioToolbox: pulls the framework
  * in via autolink — the static-lib driver code can't autolink itself. */
@@ -46,6 +49,7 @@ void wine_session_quit_asked(void) { __atomic_store_n(&g_madeira_quit_asked, 1, 
 #include "WineServerBridge.h"
 #include "PrefixExtractor.h"
 #include "FEXBridge.h"  // fex_get_jit_write_offset()
+#include "JITAllocator.h"  // jit_task_map_range()
 #include "MemBreakdown.inc"   /* mem-breakdown: [mem-bd] trace, off unless env.MADEIRA_MEM_BREAKDOWN = 1 */
 
 /* Write end of the pipe on fd 0, or -1 when stdin was left alone. The app's
@@ -581,6 +585,40 @@ static int madeira_env_is_locked(const char *name)
 static int madeira_cfg_off_word(const char *v)
 {
     return v && (!strcmp(v, "0") || !strcmp(v, "off") || !strcmp(v, "no"));
+}
+
+/* [dotnet-room] (env.MADEIRA_DOTNET_ROOM = 0 turns it off). .NET 7 and newer reserve 256 GB of address space for their
+ * memory manager at start, which no iPhone or iPad map has: Quaver on 236 ended with "[jumbo#1] ... size=0x3fc7436000 ...
+ * st=0xc0000017", "GC heap initialization failed with error 0x8007000E", exit code 0x80008089; Celeste 64, REC and s&box
+ * the same way. So every such game needed a list of its own with these two lines. The lines are .NET's own settings (values
+ * are hex): the range follows the map's end, and the write-or-execute mode of its compiler, which can't work here, is off.
+ * .NET Framework, Mono, Unity and .NET 6 and older don't read the first and have the second off already. */
+static void madeira_dotnet_room(void)
+{
+    static const char *const names[] = { "DOTNET_GCRegionRange", "DOTNET_EnableWriteXorExecute" };
+    static char ours[2][24];   /* what an earlier start in this app run set */
+    const char *sw = getenv("MADEIRA_DOTNET_ROOM");
+    uint64_t low = 0, high = 0;
+    char value[2][24];
+
+    for (int i = 0; i < 2; i++) {
+        const char *now = getenv(names[i]);
+        if (ours[i][0] && now && !strcmp(now, ours[i])) unsetenv(names[i]);
+        ours[i][0] = 0;
+    }
+    if (sw && !strcmp(sw, "0")) return;
+    if (!jit_task_map_range(&low, &high)) return;
+    /* 16 GB on the usual 512 GB map (Slay the Spire 2, device-tested), 2 GB on a 63 GB map, 1 GB where only a few GB are free. */
+    snprintf(value[0], sizeof(value[0]), "%s", high >= 0x8000000000ull ? "400000000"
+             : high >= 0xf00000000ull && high < 0x7000000000ull ? "80000000" : "40000000");
+    snprintf(value[1], sizeof(value[1]), "0");
+    for (int i = 0; i < 2; i++) {
+        if (getenv(names[i])) continue;                                     /* the game's own line */
+        if (!i && (getenv("DOTNET_GCHeapHardLimit") || getenv("COMPlus_GCRegionRange"))) continue;   /* sizes the range itself */
+        setenv(names[i], value[i], 1);
+        snprintf(ours[i], sizeof(ours[i]), "%s", value[i]);
+        fprintf(stderr, "[dotnet-room] rev=dotnet-room-1 %s=%s (MADEIRA_DOTNET_ROOM=0 reverts)\n", names[i], value[i]);
+    }
 }
 /* [off-values] Switches whose readers only ask whether the variable exists, so every value turned
  * them on, "0" included. madeira_env_drop_off_values() unsets one that holds an off word, once the
@@ -2165,9 +2203,11 @@ static void madeira_link_d3d9_wined3d(NSFileManager *fm, NSString *prefix, NSStr
  * a stub whose MiniDumpWriteDump / MiniDumpReadDumpStream fail cleanly
  * (wine/dlls/dbgcore). For a game that ships Microsoft's dbghelp.dll, which forwards
  * MiniDumpWriteDump to dbgcore.dll: without one, each call through the forward raised a
- * delay-load exception (DR. MATBEN: 15,360 c06d007f, then a stack overflow). Opt-in: no
- * farm has a dbgcore.dll, so a session without the setting finds none, as before; its
- * links from an earlier session are removed here. (dbgcore-dock-link) A game started from
+ * delay-load exception (DR. MATBEN: 15,360 c06d007f, then a stack overflow). (dbgcore-always)
+ * On for every game: only a program that asks for dbgcore.dll sees it, and without it that
+ * ask ends in the exception. With NVIDIA reported, NVIDIA's Streamline writes a dump from its
+ * own exception filter: Deep Rock Galactic and Satisfactory looped there until the stack ran
+ * out (0xC00000FD). 0 turns it off; the links are then removed here. (dbgcore-dock-link) A game started from
  * the library runs in a native ARM64 session (dockhost.exe), where the 64-bit game's
  * system32 is sysx64: that link is made in every session, as madeira_setup_vulkan does.
  * Before, no link was made there and the setting did nothing (0.2.231, DR. MATBEN).
@@ -2178,8 +2218,8 @@ static BOOL madeira_dbgcore_wanted(void)
     const char *e;
 
     if (madeira_cfg_get("dbgcore", v, sizeof v) && v[0]) return !strcasecmp(v, "stub");
-    e = getenv("MADEIRA_DBGCORE");   /* the dbgcore key's value: stub = link the dbgcore stub in for this session */
-    return e && !strcasecmp(e, "stub");
+    e = getenv("MADEIRA_DBGCORE");   /* the dbgcore key's value: stub (also when unset) = link the dbgcore stub in for this session; 0 = don't */
+    return !e || !*e || !strcasecmp(e, "stub");
 }
 
 static void madeira_link_dbgcore(NSFileManager *fm, NSString *prefix, NSString *bundle, BOOL use_arm64ec)
@@ -2239,11 +2279,28 @@ static void madeira_link_dbgcore(NSFileManager *fm, NSString *prefix, NSString *
  * gets madeira-d3d12 again; the two Vulkan DLLs, which no farm relinks, are
  * removed here when they name the bundle's vulkan folder. x64 programs only:
  * the unix side binds no 32-bit table yet (build/ntdll-unix/virtual_ios.c). */
+/* dxvk-needs-driver: DXVK refuses the bundled MoltenVK ("Device does not support required
+ * feature 'robustBufferAccess2'", then "DXVK: No adapters found"), so with d3d11 = dxvk and no other driver
+ * chosen every Direct3D 10/11 game stopped at its start. Such a session keeps DXMT. KosmicKrisp, MetalVulkan, a
+ * .dylib path and an imported DXVK package (d3d11-package) are left alone. env.MADEIRA_DXVK_NEEDS_DRIVER = 0
+ * hands the game DXVK anyway, as before. */
+static BOOL madeira_dxvk_lacks_driver(void)
+{
+    char v[512] = "", pkg[128] = "", off[8] = "";
+    const char *e = getenv("MADEIRA_DXVK_NEEDS_DRIVER");
+
+    if (e && e[0] == '0') return NO;
+    if (madeira_cfg_get("env.MADEIRA_DXVK_NEEDS_DRIVER", off, sizeof off) && off[0] == '0') return NO;
+    if (madeira_cfg_get("d3d11-package", pkg, sizeof pkg) && pkg[0]) return NO;
+    if (!madeira_cfg_get("vulkan", v, sizeof v) || !v[0]) return YES;
+    return !strcasecmp(v, "moltenvk") || !strcasecmp(v, "static") || !strcmp(v, "1");
+}
+
 static BOOL madeira_d3d11_dxvk_wanted(void)
 {
     char v[32] = "";
 
-    return madeira_cfg_get("d3d11", v, sizeof v) && !strcasecmp(v, "dxvk");
+    return madeira_cfg_get("d3d11", v, sizeof v) && !strcasecmp(v, "dxvk") && !madeira_dxvk_lacks_driver();
 }
 
 /* d3d12 = vkd3d, or d3d12 unset with d3d11 = dxvk (DXVK's dxgi has no
@@ -2491,6 +2548,12 @@ static void madeira_setup_vulkan(NSFileManager *fm, NSString *prefix, NSString *
     BOOL vkd3d = madeira_d3d12_vkd3d_wanted();
     BOOL dxvk = madeira_d3d11_dxvk_wanted();
     int linked = 0, vkd3d_linked = 0, dxvk_linked = 0;
+    char d11[32] = "";
+
+    if (!dxvk && madeira_cfg_get("d3d11", d11, sizeof d11) && !strcasecmp(d11, "dxvk") && madeira_dxvk_lacks_driver())
+        dprintf(STDERR_FILENO, "[dxvk-driver] d3d11 = dxvk, but DXVK can't use MoltenVK (no robustBufferAccess2): DXMT draws "
+                "Direct3D 10/11 this session (vulkan = kosmickrisp or metalvulkan gives DXVK a driver; "
+                "env.MADEIRA_DXVK_NEEDS_DRIVER = 0 turns this off)\n");
 
     /* A previous session's Vulkan links (no farm pass replaces these two). */
     for (NSString *dir in @[@"system32", @"sysx64"])
@@ -3885,6 +3948,7 @@ static void *wine_process_thread(void *arg) {
                     }
                 }
                 madeira_env_drop_off_values();   /* [off-values] after both exports, so the last line for a switch counts */
+                madeira_dotnet_room();           /* [dotnet-room] after both exports, so a game's own DOTNET_ line wins */
                 madeira_mem_breakdown_start();   /* mem-breakdown: after the game's own lines, so its env line counts */
                 madeira_export_game_locale();   /* [game-locale] after the game's own lines, so its LC_ALL is seen */
                 {   /* Audio with other apps (the session became active above, mixing): default on,
@@ -4733,21 +4797,26 @@ static void *wine_process_thread(void *arg) {
             char names[256];
             int n = madeira_live_game_children(names, sizeof names, 60.0);
             if (n > 0) madeira_note_handed_to_steam(names);
-            if (n > 0 && !(wc && wc[0] == '1')) {
+            /* launcher-wait-auto: Battlefront II (2005, GOG): SWB2Launcher.exe starts BattlefrontII.exe and ends after 2 s, and the
+             * session ended with it. Without a MADEIRA_WAIT_CHILDREN line such a session now goes on by itself
+             * (madeira_wait_children.h says when). env.MADEIRA_WAIT_AUTO = 0: it ends, as before. */
+            const int autoWait = n > 0 && madeira_wait_auto(wc, getenv("MADEIRA_WAIT_AUTO"), (int)wine_ios_exit_code,
+                    __atomic_load_n(&g_madeira_end_asked, __ATOMIC_ACQUIRE), names);
+            if (n > 0 && !autoWait && !(wc && wc[0] == '1')) {
                 dprintf(STDERR_FILENO, "[WineProc] the main process exited while %d child process(es) it started "
                         "still run (%s); the session ends with it (MADEIRA_WAIT_CHILDREN=1 keeps it while they run)\n",
                         n, names);
             } else if (n > 0) {
                 dprintf(STDERR_FILENO, "[WineProc] the main process exited but %d child process(es) "
                         "it started still run (%s) -- a launcher started the game; the session goes on until "
-                        "they exit (MADEIRA_WAIT_CHILDREN=1)\n", n, names);
+                        "they exit (%s)\n", n, names, autoWait ? "[launcher-wait-auto] MADEIRA_WAIT_AUTO=0 turns this off" : "MADEIRA_WAIT_CHILDREN=1");
                 unsigned ticks = 0, quitTicks = 0;
                 /* launcher-wait-system (from BCD): see madeira_wait_children.h. Off unless env.MADEIRA_WAIT_SYSTEM_END = 1 */
                 extern int madeira_live_user_processes(char *buf, int len);
                 const char *se = getenv("MADEIRA_WAIT_SYSTEM_END");
                 const int systemEnd = se && se[0] == '1';
                 char userNames[256];
-                unsigned systemTicks = 0;
+                unsigned systemTicks = 0, autoTicks = 0, endTicks = 0;   /* the last two: launcher-wait-auto */
                 while ((n = madeira_live_game_children(names, sizeof names, -1.0)) > 0) {
                     usleep(MADEIRA_WAIT_STEP_MS * 1000);
                     if (systemEnd && madeira_wait_system_tick(&systemTicks,
@@ -4755,6 +4824,19 @@ static void *wine_process_thread(void *arg) {
                         dprintf(STDERR_FILENO, "[WineProc] launcher-wait-system: only Wine's own processes (%s) have been "
                                 "left for 10 s, ending the session\n", names);
                         break;
+                    }
+                    if (autoWait) {
+                        autoTicks = madeira_wait_auto_programs(names) ? 0 : autoTicks + 1;
+                        if (autoTicks >= MADEIRA_WAIT_SYSTEM_TICKS) {
+                            dprintf(STDERR_FILENO, "[launcher-wait-auto] only background programs (%s) have been left for 10 s, "
+                                    "ending the session\n", names);
+                            break;
+                        }
+                        if (__atomic_load_n(&g_madeira_end_asked, __ATOMIC_ACQUIRE) && ++endTicks >= MADEIRA_WAIT_AUTO_QUIT_TICKS) {
+                            dprintf(STDERR_FILENO, "[launcher-wait-auto] Quit was pressed; %d program(s) (%s) still run 8 s later, "
+                                    "ending the session\n", n, names);
+                            break;
+                        }
                     }
                     /* quit-ends-children: the player quit and the desktop was closed, but a
                      * game that ignores the close (Stardew Valley, Nov 8) kept the session,
@@ -4833,6 +4915,7 @@ int wine_process_start(const char *prefix_path) {
         return 0;
     }
     __atomic_store_n(&g_madeira_quit_asked, 0, __ATOMIC_RELEASE);   /* quit-ends-children */
+    __atomic_store_n(&g_madeira_end_asked, 0, __ATOMIC_RELEASE);    /* launcher-wait-auto */
 
     if (g_prefix_path) free(g_prefix_path);
     g_prefix_path = strdup(prefix_path);

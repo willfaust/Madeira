@@ -893,6 +893,9 @@ final class MetalBackedView: UIView {
         return Self.touchGain(distance: hypot(dx, dy), seconds: t.timestamp - accelAt)
     }
     private var directRelLogged = false
+    private var directRelStart: CGPoint = .zero
+    private var directRelStartTime: TimeInterval = 0
+    private var directRelSlop = false
     private func directRelativeMove(_ t: UITouch) {
         let p = t.location(in: self)
         let dx = p.x - directRelLast.x, dy = p.y - directRelLast.y
@@ -909,7 +912,15 @@ final class MetalBackedView: UIView {
             directRelLogged = true
             fputs("[direct-relative-touch] deltas scaled by sensRel \(InputSettings.shared.sensRel)\n", stderr)
         }
+        if hypot(p.x - directRelStart.x, p.y - directRelStart.y) > 10 { directRelSlop = true }
         if ix != 0 || iy != 0 { postSurfacePointer(ix, iy, F_MOVE) }
+    }
+
+    /// touch-cursor: a short, still touch clicks where the drawn cursor is, as the pointer settings say ("Tap to click").
+    /// Only while the game points with a cursor; in a camera game a tap still does nothing.
+    private func directRelativeTap(_ t: UITouch) {
+        guard !directRelSlop, t.timestamp - directRelStartTime < 0.4, HardwareInput.shared.touchPoints else { return }
+        tapClick(down: { $0.postSurfacePointer(0, 0, $0.F_LDOWN) }, up: { $0.postSurfacePointer(0, 0, $0.F_LUP) })
     }
 
     private func postSurfaceTouchDown(_ x: Int32, _ y: Int32) {
@@ -977,11 +988,19 @@ final class MetalBackedView: UIView {
         flushTapUp()   // tap-click-hold: a new finger never moves a held click
         if HardwareInput.shared.interceptTouches(touches, event, .began) { return }
         guard let touches = tmgFilter(touches, .began) else { return }
-        if touchPointerMode { touchModeBegan(touches); return }
+        if touchPointerMode { HardwareInput.shared.setTouchCursor(false); touchModeBegan(touches); return }
         guard desktopMode else {
             guard let t = directBegan(touches) else { return }   // (hunt-game-fingers)
             if directRelTouch != nil { return }   // a second finger never steals the camera
-            if directRelativeTouch() { directRelTouch = t; directRelLast = t.location(in: self); relCarryX = 0; relCarryY = 0; return }
+            if directRelativeTouch() {
+                directRelTouch = t; directRelLast = t.location(in: self); relCarryX = 0; relCarryY = 0
+                directRelStart = directRelLast; directRelStartTime = t.timestamp; directRelSlop = false
+                HardwareInput.shared.setTouchCursor(true)
+                // An empty move: Wine answers with how the game reads the mouse now, before a tap may click.
+                if HardwareInput.touchCursorEnabled { postSurfacePointer(0, 0, F_MOVE) }
+                return
+            }
+            HardwareInput.shared.setTouchCursor(false)
             let (x, y) = mapTouch(t)
             flushDragPremove()
             let lead = Self.dragPremove()
@@ -1132,7 +1151,10 @@ final class MetalBackedView: UIView {
         if touchPointerMode { touchModeEnded(touches, event); return }
         guard desktopMode else {
             guard let t = directTouch(touches, lifted: true) else { return }   // (hunt-game-fingers)
-            if let d = directRelTouch { if touches.contains(d) { directRelTouch = nil; relCarryX = 0; relCarryY = 0 }; return }
+            if let d = directRelTouch {
+                if touches.contains(d) { directRelTouch = nil; relCarryX = 0; relCarryY = 0; directRelativeTap(d) }
+                return
+            }
             let (x, y) = mapTouch(t)
             if dragPremoveDown != nil {
                 // drag-premove: a lift inside the lead is a tap; press now, release after the tap hold.
@@ -1782,7 +1804,7 @@ struct ContentView: View {
                     sessionBody
                         .navigationBarHidden(true)
                 } else if library.enabled {
-                    LibraryView(play: { launchLibraryEntry($0) }, enableJIT: enableJIT,
+                    LibraryView(play: { playFromLibrary($0) }, enableJIT: enableJIT,
                                 startDock: { startDock($0, compactPool: $1) })
                 } else {
                     developerBody
@@ -1799,11 +1821,14 @@ struct ContentView: View {
             .toolbarBackground(library.enabled && !Self.systemScrollEdge ? .visible : .automatic, for: .navigationBar)
         }
             // A second session cannot start in this process; offer to close Madeira.
-            .alert(library.restartEntry != nil && MadeiraConfig.flag("MADEIRA_SWIPE_AWAY") ? "Ready to Start" : "Restart Madeira", isPresented: Binding(get: { library.restartNotice != nil },
+            .alert(library.restartEntry != nil && (library.restartReopens || MadeiraConfig.flag("MADEIRA_SWIPE_AWAY")) ? "Ready to Start" : "Restart Madeira", isPresented: Binding(get: { library.restartNotice != nil },
                                                             set: { if !$0 { library.restartNotice = nil } })) {
                 // env.MADEIRA_SWIPE_AWAY = 0 restores the old Close Madeira button (exit(0)).
                 // Only the held-game notice (it has a game to start); other notices keep Close Madeira.
-                if library.restartEntry != nil && MadeiraConfig.flag("MADEIRA_SWIPE_AWAY") {
+                if library.restartEntry != nil && library.restartReopens {   // (self-reopen)
+                    Button("Reopen Madeira") { library.reopenForHeldGame() }
+                    Button("Later", role: .cancel) { library.restartNotice = nil; library.restartEntry = nil }
+                } else if library.restartEntry != nil && MadeiraConfig.flag("MADEIRA_SWIPE_AWAY") {
                     Button("OK", role: .cancel) {
                         // The game is remembered now; the next app run starts it by itself.
                         if let id = library.restartEntry {
@@ -1866,6 +1891,7 @@ struct ContentView: View {
                     Button("OK", role: .cancel) { library.steamNeeded = nil }
                 }
             } message: { Text(library.steamNeeded?.message ?? "") }
+            .modifier(MemoryPlusNoticeHost(held: $memoryPlusHeld) { launchLibraryEntry($0) })
             .modifier(SteamClientNeedSheet(need: $steamClientNeed) { launchLibraryEntry($0, again: true) })
             .modifier(SteamWebHelperNeedSheet(need: $steamWebHelperNeed) { launchLibraryEntry($0, again: true) })
             // CS_DEBUGGED without a debugger (JIT enabled outside Madeira): offer Madeira's own request.
@@ -3202,6 +3228,14 @@ struct ContentView: View {
     @State private var webHelperAsked: Set<Int> = []
     @State private var steamWebHelperNeed: SteamWebHelperNeed?
 
+    /// (memory-plus-notice) The game Play waits with while the "Memory+ is off" notice is up.
+    @State private var memoryPlusHeld: LibraryEntry?
+
+    /// A Play the player tapped: on a copy without Memory+ the notice comes first, once per app run.
+    private func playFromLibrary(_ entry: LibraryEntry) {
+        if LibraryModel.sessionsThisRun == 0, MemoryPlusNotice.take() { memoryPlusHeld = entry } else { launchLibraryEntry(entry) }
+    }
+
     /// Play in the library (Library.swift): checks that a session can start,
     /// applies the entry's launch profile and runs the same full sequence as the
     /// developer interface's buttons.
@@ -3584,8 +3618,12 @@ struct ContentView: View {
             return
         }
         // [fixed-base-check] Before any store sign-in is asked for this start.
-        if !epicReady, !eaReady, let program = StikJITHelper.fixedBaseProgram(at: LibraryModel.drive.appendingPathComponent(entry.relativePath)),
-           library.holdForFixedBase(entry, programs: [program], dock: false) { return }
+        if !epicReady, !eaReady {
+            let program = StikJITHelper.fixedBaseProgram(at: LibraryModel.drive.appendingPathComponent(entry.relativePath))
+            // [epic-exe-window] nil again for every other start.
+            StikJITHelper.epicFixedBase = entry.epicParent == nil ? nil : program
+            if let program, library.holdForFixedBase(entry, programs: [program], dock: false) { return }
+        }
         if entry.eaOfferID == nil { EALibrary.clearEnvironment() }
         if entry.xboxProductID == nil { XboxLibrary.clearEnvironment() } else { XboxLibrary.shared.prepareLaunch(entry) }
         // xbox-launch-unlock: an Xbox game's licence is checked with the player's Xbox account on every Play,
@@ -3772,6 +3810,7 @@ struct ContentView: View {
             GamepadInput.gameFolder(relativePath: $0.relativePath, startsDirectly: $0.startsSteamGameDirectly, drive: LibraryModel.drive)
         }
         GamepadInput.shared.beginPadSession()
+        GodotStart.prepareSession(folder: GamepadInput.sessionGameFolder)   // (godot-vulkan-off)
         /* ml1990: player 1 exists before the game enumerates XInput. */
         GamepadInput.shared.reserveSessionSlot(touchControls: TouchControlsModel.shared.offersControllerInput)
         if MadeiraConfig.present {
@@ -3994,6 +4033,20 @@ struct ContentView: View {
                 let fit = JITPoolFit.begin(key: fitKey, standard: 896, ownSize: poolSizeMB != 896 || poolLow, enabled: fitOn)
                 if let line = fit.log { logStore.log(line) }
                 if fitOn, poolSizeMB == 896, !poolLow { poolSizeMB = fit.poolMB }
+                // (short-map-room) a 32-bit game on a map of 454 GB: a smaller pool, so that the emulator's arena has room.
+                let ownPool = gamePool != nil || MadeiraConfig.get("pool") != nil || poolLow || dockLaunch.compact
+                poolSizeMB = StikJITHelper.shortMapRoom(poolMB: poolSizeMB, ownSize: ownPool)
+                // (small-phone-memory) 4 GB devices: a game that Madeira did not live through gets a 512 MB pool on its next
+                // start (JITPoolSmall, JITPoolMeter.swift). Any pool line, pool-low and the compact Dock pool keep their size,
+                // and so does the 384 MB of short-map-room above.
+                let smallOn = MadeiraConfig.early("MADEIRA_SMALL_PHONE_POOL", old: MadeiraConfig.flag("MADEIRA_SMALL_PHONE_POOL", fallback: true) ? "1" : "0")
+                    .map { !["0", "off", "no", "false"].contains($0.lowercased()) } ?? true
+                let standardStart = poolSizeMB == 896 && !poolLow && !fitOn && gamePool == nil && MadeiraConfig.get("pool") == nil
+                let smallPath = smallOn && standardStart && JITPoolSmall.applies(ramMB: Int(ProcessInfo.processInfo.physicalMemory >> 20))
+                    ? profile.flatMap { $0.desktop == true || JITPoolSmall.leavesOut([$0.title, $0.windowsPath]) ? nil : $0.windowsPath } : nil
+                let small = JITPoolSmall.begin(windowsPath: smallPath, standard: poolSizeMB)
+                poolSizeMB = small.poolMB
+                if let line = small.log { logStore.log(line) }
             }
             // ml694: W^X A/B switch. Documents/madeira-wx.txt containing "0"
             // disables page demotion for the SAME binary, so the on/off
@@ -4209,8 +4262,10 @@ struct ContentView: View {
             logStore.log("Allocating \(poolSizeMB)MB JIT pool (BRK will suspend process)...")
             let t0 = CFAbsoluteTimeGetCurrent()
             StikJITHelper.markPoolRequest(open: true)   // [jit-lost-debugger]
+            StikJITHelper.bigPictureStart = profile?.bigPicture == true   // [big-picture-room]
             let pool = StikJITHelper.allocatePool(poolSize: poolSizeMB * 1024 * 1024)
             StikJITHelper.markPoolRequest(open: false)
+            StikJITHelper.bigPictureStart = false
             let elapsed = CFAbsoluteTimeGetCurrent() - t0
             winios_phase("pool-ready")
             logStore.log("BRK suspension lasted \(String(format: "%.2f", elapsed))s")
@@ -4831,7 +4886,17 @@ struct ContentView: View {
             if let note = unityArguments.note {
                 LogStore.shared.log("[unity-system-allocator] \(note) (off: env.MADEIRA_UNITY_SYSTEM_ALLOCATOR = 0)")
             }
-            MadeiraDock.configure(game, launchOption: launchOption, arguments: unityArguments.text)
+            // godot-vulkan-off: Godot 4.0-4.3 needs its OpenGL argument while Vulkan is off.
+            var dockText = unityArguments.text
+            if let path = (DockStartProgram.chosen(game.id) ?? steamEntry?.program)?.replacingOccurrences(of: "\\", with: "/") {
+                let exe = installFolder.appendingPathComponent(path)
+                if let text = GodotStart.arguments(dockText, folder: exe.deletingLastPathComponent(), program: exe.lastPathComponent,
+                                                   line: { profile?.ownLine($0) ?? MadeiraConfig.get($0) }) {
+                    dockText = text
+                    LogStore.shared.log("[godot-vulkan-off] \(exe.lastPathComponent) starts with --rendering-driver opengl3 (\(GodotStart.key) = 0 turns this off)")
+                }
+            }
+            MadeiraDock.configure(game, launchOption: launchOption, arguments: dockText)
             // "Steam starts" (DockStartProgram): the chosen program takes the place of the
             // one Steam's launch entry names, or the kept launcher goes back. No session runs.
             let picked = DockStartProgram.chosen(game.id)
@@ -5776,7 +5841,7 @@ struct TouchAutoHidePicker: View {
                 Picker("Hide when not used", selection: $model.seconds) {
                     ForEach(TouchAutoHide.choices, id: \.self) { Text($0 == 0 ? L("Never") : "\($0) s").tag($0) }
                 }.labelsHidden()
-            }
+            }.padPicker("ss-autohide", $model.seconds, TouchAutoHide.choices, when: PadSessionMenu.on)
         }
     }
 }

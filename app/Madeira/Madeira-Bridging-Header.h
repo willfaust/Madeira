@@ -86,8 +86,10 @@ uint64_t madeira_gpu_meter_cmdbufs(void);
 void madeira_gpu_total_enable(int on);
 double madeira_gpu_total_busy_seconds(void);
 uint64_t madeira_gpu_total_cmdbufs(void);
-// ml1098: ask the D3D12 runtime to capture the next N frames (winemetal_unix.c)
+// ml1098: capture the next N frames: the D3D12 runtime, or DXMT for Direct3D 9-11 (dx11-capture, winemetal_unix.c)
 void madeira_capture_request(int frames);
+// capture-dx12-note: 1 while a Direct3D 9, 10, 11 or 12 game is drawing, the kinds that can be captured (winemetal_unix.c)
+int madeira_capture_ready(void);
 // ml1133: ECO switch (ntdll unix sync.c). 1 = every guest thread drops to a
 // low QoS class (efficiency cores, lower clocks) to save the SoC burst budget.
 void madeira_set_eco(int on);

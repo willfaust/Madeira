@@ -936,6 +936,27 @@ struct SavesSection: View {
         }
     }
 
+    /// The finished backup's share sheet, on the Back up row (PresentOnce).
+    private func shareSheet(_ row: some View) -> some View {
+        row
+        // The zip is a copy made for sharing: removed once the share sheet closes.
+        .sheet(item: Binding(get: { shareURL.map { SharedFile(url: $0) } }, set: {
+            if $0 == nil {
+                if let url = shareURL { try? FileManager.default.removeItem(at: url) }
+                shareURL = nil
+            }
+        })) { f in
+            ActivitySheet(items: [f.url])
+        }
+    }
+    /// The Files picker of Restore, on that row.
+    private func importer(_ row: some View) -> some View {
+        row
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.zip]) { r in
+            if case .success(let url) = r { pendingRestore = url }
+        }
+    }
+
     var body: some View {
         Section {
             Button(action: backUp) {
@@ -946,11 +967,13 @@ struct SavesSection: View {
             }
             .disabled(busy)
             .padRow("saves-backup", when: !busy, press: { backUp() })
+            .presents(PresentOnce.on) { shareSheet($0) }
             Button { importing = true } label: {
                 Label("Restore saves from a backup…", systemImage: "arrow.uturn.backward.circle")
             }
             .disabled(busy)
             .padRow("saves-restore", when: !busy) { importing = true }
+            .presents(PresentOnce.on) { importer($0) }
 
             if let m = message { Text(m).font(.caption).foregroundStyle(.secondary) }
         } header: {
@@ -960,18 +983,7 @@ struct SavesSection: View {
                  + "to keep in Files or iCloud Drive. Restoring puts those files back and overwrites saves with "
                  + "the same names.")
         }
-        // The zip is a copy made for sharing: removed once the share sheet closes.
-        .sheet(item: Binding(get: { shareURL.map { SharedFile(url: $0) } }, set: {
-            if $0 == nil {
-                if let url = shareURL { try? FileManager.default.removeItem(at: url) }
-                shareURL = nil
-            }
-        })) { f in
-            ActivitySheet(items: [f.url])
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.zip]) { r in
-            if case .success(let url) = r { pendingRestore = url }
-        }
+        .presents(!PresentOnce.on) { importer(shareSheet($0)) }
         .confirmationDialog("Restore saves from \(pendingRestore?.lastPathComponent ?? "the backup")?",
                             isPresented: Binding(get: { pendingRestore != nil }, set: { if !$0 { pendingRestore = nil } }),
                             titleVisibility: .visible) {

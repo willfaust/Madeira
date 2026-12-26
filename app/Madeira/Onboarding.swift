@@ -380,7 +380,7 @@ struct OnboardingView: View {
             let pages = model.steps
             let offered: [LocalizedStringKey] = {
                 var o: [LocalizedStringKey] = []
-                if pages.contains(.localDevVPN) { o.append("Install LocalDevVPN, which Madeira enables JIT through.") }
+                if pages.contains(.localDevVPN) { o.append(JITVPN.usesWireGuard ? "Set up WireGuard, which Madeira enables JIT through." : "Install LocalDevVPN, which Madeira enables JIT through.") }
                 if pages.contains(.jit) { o.append("Choose how Madeira enables JIT.") }
                 if pages.contains(.signIn) { o.append("Sign in to Steam in Madeira.") }
                 if pages.contains(.dockClient) { o.append("Download Valve's Steam client components for Madeira Dock.") }
@@ -398,7 +398,23 @@ struct OnboardingView: View {
     /// LocalDevVPN first, offered only when it was missing: every JIT way reaches this
     /// device through it. LocalDevVPN.isInstalled asks iOS whether an app handles
     /// localdevvpn:// (canOpenURL; the scheme is declared in Info.plist), so nothing opens.
-    private var localDevVPNPage: some View {
+    @ViewBuilder private var localDevVPNPage: some View {
+        if JITVPN.usesWireGuard { wireGuardPage } else { localDevVPNInstallPage }
+    }
+
+    /// (jit-wireguard) LocalDevVPN is missing and gone from the App Store: WireGuard's steps instead.
+    private var wireGuardPage: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            header("Set up WireGuard", symbol: "network")
+            Text("Madeira enables JIT through WireGuard, a free app that gives Madeira a network path to this \(device). SideStore makes its tunnel.")
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 14) { WireGuardSteps() }
+            primary("Get WireGuard", symbol: "arrow.down.app") { JITVPN.openAppStore() }
+            secondary("Continue") { model.next() }
+        }
+    }
+
+    private var localDevVPNInstallPage: some View {
         VStack(alignment: .leading, spacing: 18) {
             header("Install LocalDevVPN", symbol: "network")
             Text("Madeira enables JIT through LocalDevVPN, a free app that gives Madeira a network path to this \(device). Install it from the App Store, then come back.")
@@ -511,7 +527,11 @@ struct OnboardingView: View {
             header("Use StikDebug", symbol: "ant")
             VStack(alignment: .leading, spacing: 14) {
                 point(1, "Install [StikDebug](https://github.com/StikDebug/StikDebug/releases/latest) and import this \(device)'s pairing file into it.")
-                point(2, "Install and connect [LocalDevVPN](https://apps.apple.com/us/app/localdevvpn/id6755608044).")
+                if JITVPN.usesWireGuard {
+                    point(2, "Turn on the SideStore tunnel in WireGuard, with SideStore open in the background.")
+                } else {
+                    point(2, "Install and connect [LocalDevVPN](https://apps.apple.com/us/app/localdevvpn/id6755608044).")
+                }
                 point(3, "When you play, Madeira opens StikDebug to enable JIT, then comes back.")
             }
             primary("Use StikDebug", symbol: "arrow.right") {
@@ -526,12 +546,16 @@ struct OnboardingView: View {
     /// Only on iOS 26: from iOS 27 the Connect automatically page that follows the guide
     /// covers LocalDevVPN.
     @ViewBuilder private var vpnNote: some View {
-        if !JITShortcutFile.supported { vpnNoteLabel }
+        if !JITShortcutFile.supported || JITVPN.usesWireGuard { vpnNoteLabel }
     }
 
     private var vpnNoteLabel: some View {
         Label {
-            Text("Before you play, connect [LocalDevVPN](https://apps.apple.com/us/app/localdevvpn/id6755608044). Madeira enables JIT through it.")
+            if JITVPN.usesWireGuard {
+                Text("Before you play, open SideStore and turn on its tunnel in WireGuard. Madeira enables JIT through it.")
+            } else {
+                Text("Before you play, connect [LocalDevVPN](https://apps.apple.com/us/app/localdevvpn/id6755608044). Madeira enables JIT through it.")
+            }
         } icon: {
             Image(systemName: "network")
         }
@@ -592,8 +616,9 @@ struct OnboardingView: View {
     }
 
     /// A way in is set up: the Madeira JIT shortcut's page on iOS 27, else the next step.
+    /// The shortcut drives LocalDevVPN only, so WireGuard goes straight to the next step.
     private func finishJIT() {
-        if JITShortcutFile.supported, JITShortcutFile.url != nil {
+        if JITShortcutFile.supported, JITShortcutFile.url != nil, !JITVPN.usesWireGuard {
             jitPath = .shortcut
         } else {
             model.next()

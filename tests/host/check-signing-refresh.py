@@ -142,6 +142,8 @@ exported = set(re.findall(r'#\[unsafe\(no_mangle\)\]\s*pub (?:unsafe )?extern "C
 require('madeira_rppairing_install_profile' in exported and 'madeira_rppairing_install_profile(' in header,
         'the library exports the profile install and the header declares it')
 install = block(rust, 'async fn install_profile(')
+require('open_tunnel(file, address)' in install, 'the profile install opens the shared tunnel')
+install += block(rust, 'async fn open_tunnel(')   # shared with madeira_rppairing_reopen_app
 require('attempt_pair_verify()' in install and 'validate_pairing(&mut file)' in install
         and '.connect(' not in install.replace('TcpStream::connect(', '').replace('adapter.connect(', '')
         and '.pair(' not in install,

@@ -127,6 +127,9 @@ enum CrashReports {
                     d.objcMessage = PrivacyScrub.text(reason.composedMessage)
                 }
                 send(d, tree: crash.callStackTree.jsonRepresentation(), at: payload.timeStampEnd)
+                // (last-run-end) the next Get Help report about the game that was running then says iOS's reason
+                LastRunEnd.iosCrash(from: payload.timeStampBegin, to: payload.timeStampEnd, termination: crash.terminationReason,
+                                    exceptionType: crash.exceptionType?.intValue, signal: crash.signal?.intValue)
             }
             for hang in payload.hangDiagnostics ?? [] where budget > 0 {
                 let seconds = hang.hangDuration.converted(to: .seconds).value

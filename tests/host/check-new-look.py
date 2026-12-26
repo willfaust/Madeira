@@ -71,8 +71,9 @@ check('case "previous", "next":' in handle and 'if onTabPage { tabs?(command == 
 check('case "pageUp", "pageDown":' in handle and 'jump(down: command == "pageDown")' in handle, 'LT/RT: a page up or down')
 check('case "menu":' in handle and 'item.menu { show(); action.send((focus, .menu)) }' in handle, 'Menu: the game\'s options')
 check('if moves.contains(command), show() { return }' in handle, 'the first press only shows the highlight')
-check('!model.menu else { return }' in handle and 'model.current == nil || model.startingScreen' in handle,
-      'in a session only the starting screen is Madeira\'s, never under the Session menu')
+check('session || ((model.current == nil || model.startingScreen) && !model.menu) else { return }' in handle
+      and 'let session = PadSessionMenu.on && model.menu && top.name == PadSessionMenu.layer' in handle,
+      'in a session only the starting screen and the Session menu\'s own layer are Madeira\'s, never what is under the menu')
 check('window.addGestureRecognizer(PadTouchWatch { PadHighlight.shared.hide() })' in pad, 'touch hides the highlight')
 check('GamepadEventClaim.install(on: window)' in pad, "iOS's own focus never gets the pad")
 pop = pad[pad.index('    func pop(_ name: String'):pad.index('    /// A tab became the root page')]
@@ -107,7 +108,8 @@ check("withTransaction(instant) { path.wrappedValue.append(route) }" in library 
       'X on a cover: the page opens without the slide and Play starts once it is laid out (no timer)')
 detail = library[library.index('extension LibraryDetail {'):library.index('// MARK: - New look: the starting screen')]
 play_style = look[look.index('struct LookPlayStyle'):look.index('struct LookArtButtonStyle')]
-check(detail.count('LookPlayStyle(') == 1 and 'content.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)' in play_style
+# One in the page over its art (library-home), one in the page before it: only one of them is ever shown.
+check(detail.count('LookPlayStyle(') == 2 and 'content.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)' in play_style
       and 'filled: true' not in detail and '.borderedProminent' not in detail
       and '"gp-play"' in detail, "Play is the only filled button on the game page, and it is Apple's prominent button")
 check('.buttonStyle(.glassProminent)' in play_style and 'overArt, !reduceTransparency' in play_style,

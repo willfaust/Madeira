@@ -35,7 +35,11 @@ def between(text, start, end, include_end=False):
 madsync = read("build/madsync/madsync.c")
 bridge = read("app/Madeira/WineProcessBridge.m")
 f_enabled = between(madsync, "int madsync_enabled(void)", "\n}\n", include_end=True)
-f_early = between(bridge, "static const char *g_madeira_docs_early", "__attribute__((constructor))")
+# only the three pieces this test runs: other start-up helpers may sit between them in the file
+f_early = "\n".join((
+    between(bridge, "static const char *g_madeira_docs_early", "\n", include_end=True),
+    between(bridge, "static int madeira_cfg_off_word(", "\n}\n", include_end=True),
+    between(bridge, "static const char *madeira_docs_dir_early(void)", "\n}\n", include_end=True)))
 assert "madeira_cfg_sync_engine() == MADEIRA_SYNC_MADSYNC" in f_enabled, "madsync only when madeira.cfg selects it"
 assert "[madsync] config inproc-sync=" in f_enabled
 assert "__attribute__((constructor)) static void madeira_docs_dir_ctor" in bridge

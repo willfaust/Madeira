@@ -34,6 +34,7 @@ struct SteamOwnedGame: Codable, Identifiable, Hashable, Sendable {
     /// Store artwork names from PICS (see SteamArtwork); nil in older caches.
     var libraryCapsule: String?
     var libraryHero: String?
+    var libraryLogo: String?
     var headerImage: String?
     var parentID: Int?
     /// Steam's launch configuration, for "Start with: The game" (SteamDirectStart);
@@ -64,7 +65,7 @@ struct SteamOwnedGame: Codable, Identifiable, Hashable, Sendable {
         name = info.name
         installDir = info.installDir
         buildID = Int(info.buildID)
-        libraryCapsule = info.libraryCapsule; libraryHero = info.libraryHero; headerImage = info.headerImage
+        libraryCapsule = info.libraryCapsule; libraryHero = info.libraryHero; libraryLogo = info.libraryLogo; headerImage = info.headerImage
         parentID = info.parentID.map(Int.init)
         launches = info.launches
         languages = info.languages.sorted()
@@ -193,6 +194,13 @@ struct SteamPlaytime: Codable, Equatable, Sendable {
     func lastPlayedText(formatter: DateFormatter = SteamPlaytime.dayFormatter) -> String? {
         guard lastPlayed > 0 else { return nil }
         return "Last played " + formatter.string(from: Date(timeIntervalSince1970: TimeInterval(lastPlayed)))
+    }
+
+    /// With Madeira's own record of the last start, when that is later: Steam's can be weeks behind.
+    func with(own: Date?) -> SteamPlaytime {
+        var copy = self
+        if let own { copy.lastPlayed = max(lastPlayed, Int(own.timeIntervalSince1970)) }
+        return copy
     }
 
     /// "12.5 hrs played · Last played Yesterday"
@@ -375,6 +383,7 @@ final class SteamOwnedLibrary: ObservableObject {
         downloader.rotatesContentServers = Self.cdnRotationEnabled
         downloader.renewsDepotKeys = SteamSession.completeLibrary
         downloader.waitsForNetwork = SteamSignIn.flag("MADEIRA_STEAM_NET_DROP", default: true)
+        downloader.retriesSharedDepots = SteamSignIn.flag("MADEIRA_STEAM_SHARED_DEPOT_RETRY", default: true)
         return downloader
     }()
     private var started = false

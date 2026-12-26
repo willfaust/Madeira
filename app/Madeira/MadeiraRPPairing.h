@@ -2,7 +2,8 @@
 // Madeira Converter Exception: see LICENSE-EXCEPTION.md
 //
 // On-device remote pairing (iOS 27 and later), installing a provisioning
-// profile with the pairing file, and the Apple ID sign-in that asks Apple for
+// profile with the pairing file, opening Madeira again after a game (linked
+// into the JIT helper too), and the Apple ID sign-in that asks Apple for
 // one: build/rppairing-ios, linked as libmadeira_rppairing.a. Keep in step with
 // build/rppairing-ios/src/lib.rs and src/apple_id.rs.
 
@@ -48,6 +49,19 @@ int32_t madeira_rppairing_install_profile(const uint8_t *pairing, size_t pairing
                                           const char *host, uint16_t port,
                                           const uint8_t *profile, size_t profile_len,
                                           uint32_t timeout_seconds, char **error);
+
+typedef void (*MadeiraRPPairingReadyCallback)(void *context);
+
+/// Opens the app `bundle_id` again once its process `pid` has ended, through
+/// the device's app service (host:port and `pairing` as above). Runs in the JIT
+/// helper, which outlives the app. Calls `ready` on this thread once everything
+/// is connected; the app ends only after that. Blocks until the app is open
+/// again: 0 with *out_pid set, otherwise *error and a result as above.
+int32_t madeira_rppairing_reopen_app(const uint8_t *pairing, size_t pairing_len,
+                                     const char *host, uint16_t port,
+                                     const char *bundle_id, int32_t pid,
+                                     MadeiraRPPairingReadyCallback ready, void *context,
+                                     uint32_t *out_pid, char **error);
 
 /// Asks the user for the second factor of an Apple ID sign-in. `request` is
 /// JSON: `method` ("device": a code went to the account's trusted devices,

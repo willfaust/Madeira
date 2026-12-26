@@ -81,8 +81,12 @@ enum LogTrail {
     static func write(_ k: Kind, _ s: String) { logged.append(s) }
     static func clock(_ d: Date) -> String { "0" }
     static func gameChildEnd(windowsPath: String?, within: TimeInterval) -> String? { nil }
+    static let endBeforeStop = false   // (end-before-stop) its own test: check-end-before-stop.py
+    static func childEndedFirst(windowsPath: String?, within: TimeInterval, tapAgo: Double) -> (name: String, ago: Double)? { nil }
     @@TRAIL@@
 }
+enum BuildStamp { static let text = "0" }             // these two: (last-run-end), called by the pieces above
+enum LastRunEnd { static func forget(game: String) {} }
 enum ClaudeHelp {
     @@LASTRUN@@
 }

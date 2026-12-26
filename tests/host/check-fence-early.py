@@ -23,6 +23,9 @@ Checks:
       - a job whose buffer carries query results, upload-guard, or a ring with
         no room takes the old order;
       - teardown drains the ring before the thread exits;
+      - fence-early = 2: a job with query results goes early too. Its results come
+        first, without waiting for its own buffer; an older batch of another queue
+        that goes out with it is waited for; a failed batch keeps the old order;
   - the off path is the old code; the worker stops the retire thread after the
     fence thread; the [perf] line; the key in the settings catalog (when present).
 The host run is skipped when no C compiler is found.
@@ -53,6 +56,7 @@ def function(signature):
 
 early_on = function("static int mad_fence_early_on(void) {")
 vis_pending = function("static int mad_vis_job_pending(struct mad_device *d, const obj_handle_t *cbs, unsigned ncbs) {")
+vis_retire = function("static void mad_vis_retire_ex(struct mad_device *d, obj_handle_t cb, int wait_cb) {") if "mad_vis_retire_ex(struct" in src else ""
 worker = function("static DWORD WINAPI mad_retire_worker(void *arg) {")
 defer = function("static int mad_retire_defer(struct mad_device *d, const obj_handle_t *cbs, unsigned ncbs) {")
 fw = function("static DWORD WINAPI mad_fence_worker(void *arg) {")
@@ -152,7 +156,8 @@ static double now_ms( void ) { struct timespec ts; clock_gettime( CLOCK_MONOTONI
 
 struct mad_vis_batch { obj_handle_t cb; };
 struct mad_device {
-    CRITICAL_SECTION fence_lock, vis_lock;
+    CRITICAL_SECTION fence_lock, vis_lock, vis_pub_lock;
+    volatile LONG64 gpu_serial_failed;
     struct mad_vis_batch **vis_pending; unsigned nvis_pending;
     obj_handle_t retire_q[256]; unsigned retire_head, nretire;
     HANDLE retire_wake, retire_thread;
@@ -179,11 +184,13 @@ static void note( char kind, UINT64 v )
 }
 static int retire_ms = 20;
 static void mad_cb_retire( struct mad_device *d, obj_handle_t cb ) { usleep( retire_ms * 1000 ); note( 'r', cb ); }
+/* query results of a batch: 'w' = its own buffer was waited for first, 'q' = handed over at once */
+static void mad_vis_complete( struct mad_device *d, struct mad_vis_batch *v, int wait_cb ) { if (wait_cb) usleep( retire_ms * 1000 ); note( wait_cb ? 'w' : 'q', v->cb ); }
 static void mad_ug_verify( struct mad_device *d, UINT64 serial ) { note( 'u', serial ); }
 #define ID3D12Fence_Signal( f, v ) note( 's', (v) )
 static volatile LONG g_fe_early, g_fe_inline;
 static volatile int g_fence_early = -1;
-''' + early_on + vis_pending + worker.replace("    for (;;) {", "    on_worker = 1;\n    for (;;) {", 1) + defer + r'''
+''' + early_on + vis_pending + vis_retire + worker.replace("    for (;;) {", "    on_worker = 1;\n    for (;;) {", 1) + defer + r'''
 static void process_job( struct mad_device *d, fjob job )
 {
     unsigned k;
@@ -261,6 +268,25 @@ int main( void )
         stop( d );
         if (idx( 's', 8 ) != 3 || g_fe_inline != 1 || g_fe_early != 1) fail( "query results: only that job takes the old order" );
     }
+
+    /* 2: the results of the job's own buffer go out at once and before its fence, an older
+     * batch that goes with it is waited for, and the fence does not wait for the retire */
+    cfg_fence_early = 2; g_fence_early = -1; nrec = 0; g_fe_early = g_fe_inline = 0;
+    d = new_dev(); pthread_mutex_init( &d->vis_pub_lock.m, NULL );
+    {
+        struct mad_vis_batch o = { 310 }, vb = { 321 }, later = { 330 }, *pv[3] = { &o, &vb, &later };
+        d->vis_pending = pv; d->nvis_pending = 3;
+        process_job( d, job_of( 12, 320, 2 ) );
+        if (g_fence_early != 2 || rec[0].kind != 'w' || rec[0].v != 310 || rec[1].kind != 'q' || rec[1].v != 321 || rec[2].kind != 's' || rec[2].v != 12)
+            fail( "2: older results (waited for), own results, then the fence" );
+        if (d->nvis_pending != 1 || pv[0] != &later) fail( "2: a newer batch keeps its results" );
+        d->nvis_pending = 1; pv[0] = &vb; vb.cb = 340;
+        d->gpu_serial_failed = 13;
+        process_job( d, job_of( 13, 340, 1 ) );   /* its batch failed on the GPU: nothing goes out early */
+        stop( d );
+        if (idx( 'q', 340 ) != -1 || idx( 'r', 340 ) == -1 || idx( 's', 13 ) < idx( 'r', 340 ) || g_fe_early != 1 || g_fe_inline != 1) fail( "2: a failed batch keeps the old order" );
+    }
+    cfg_fence_early = 1; g_fence_early = -1; mad_fence_early_on();
 
     /* upload-guard: the old order, with the verify before the fence */
     nrec = 0; g_upload_guard = 1;

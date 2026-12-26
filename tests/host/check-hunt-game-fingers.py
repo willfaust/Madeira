@@ -73,10 +73,20 @@ final class UITouch: Hashable {
     func hash(into h: inout Hasher) { h.combine(ObjectIdentifier(self)) }
 }
 ''' + switch + r'''
+/// (touch-cursor) The game points with a cursor, or turns a camera.
+final class HardwareInput {
+    nonisolated(unsafe) static let shared = HardwareInput(); static let touchCursorEnabled = true
+    var touchPoints = true, drawn = false
+    func setTouchCursor(_ on: Bool) { drawn = on }
+}
 /// The Windows side: the pointer and its left button, as winios_post_touch_* sends them.
 final class View {
     var log: [String] = [], down = false, x = 0, relative = false, lead = 0.0
     let desktopMode = false
+    let F_MOVE: UInt32 = 1, F_LDOWN: UInt32 = 2, F_LUP: UInt32 = 4
+    var clicks: [UInt32] = []
+    func postSurfacePointer(_ x: Int32, _ y: Int32, _ flags: UInt32) { if flags != F_MOVE { clicks.append(flags) } }
+    func tapClick(down: (View) -> Void, up: (View) -> Void) { down(self); up(self) }
     var relCarryX: CGFloat = 0, relCarryY: CGFloat = 0
     func mapTouch(_ t: UITouch) -> (Int32, Int32) { (Int32(t.at.x), Int32(t.at.y)) }
     func postSurfaceTouchDown(_ x: Int32, _ y: Int32) { log.append("down \(x)"); down = true; self.x = Int(x) }
@@ -88,7 +98,7 @@ final class View {
     static var dragPremoveLogged = 5
     static var lead = 0.0
     static func dragPremove() -> Double { lead }
-''' + state + premove + r'''
+''' + state.replace('private var directRelSlop', 'var directRelSlop') + premove + member(view, 'private func directRelativeTap(') + r'''
     func began(_ touches: Set<UITouch>) { ''' + direct('touchesBegan(') + r''' }
     func moved(_ touches: Set<UITouch>) { ''' + direct('touchesMoved(') + r''' }
     func ended(_ touches: Set<UITouch>) { ''' + direct('touchesEnded(') + r''' }
@@ -117,6 +127,16 @@ do {   // Relative: the camera finger lifts first
     let v = View(), a = UITouch(), b = UITouch(); v.relative = true
     v.at(a, 10, .began); v.at(a, 20, .moved); v.at(b, 500, .began); v.at(a, 20, .ended); v.at(b, 520, .moved); v.at(b, 520, .ended)
     check(v.log == ["look"], "C9 Relative: the finger left over sends no jump: \(v.log.joined(separator: ", "))")
+}
+do {   // touch-cursor: Relative, a still short touch clicks once, only while the game points
+    func tap(_ v: View, held: Double = 0.1, slid: Bool = false, end: UITouch.Phase = .ended) -> [UInt32] {
+        let a = UITouch(); v.relative = true; v.at(a, 10, .began); v.directRelSlop = slid; a.timestamp = held; v.at(a, 10, end); return v.clicks
+    }
+    check(tap(View()) == [2, 4] && HardwareInput.shared.drawn, "touch-cursor: a tap presses and lifts once, at the drawn cursor")
+    check(tap(View(), held: 0.6).isEmpty && tap(View(), slid: true).isEmpty, "touch-cursor: a long or sliding touch does not click")
+    check(tap(View(), end: .cancelled).isEmpty, "touch-cursor: nor does a cancelled one")
+    HardwareInput.shared.touchPoints = false; check(tap(View()).isEmpty, "touch-cursor: nor a tap in a camera game"); HardwareInput.shared.touchPoints = true
+    let v = View(), a = UITouch(); v.at(a, 10, .began); check(!HardwareInput.shared.drawn && v.down, "touch-cursor: Absolute presses as before, no cursor drawn")
 }
 do {   // drag-premove: the second finger's tap inside the lead must not press for the first
     let v = View(), a = UITouch(), b = UITouch(); View.lead = 0.2

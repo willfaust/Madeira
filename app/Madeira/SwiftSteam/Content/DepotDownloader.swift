@@ -84,6 +84,9 @@ final class DepotDownloader {
     /// (steam-net-drop) A chunk waits up to two minutes for a lost network to return instead of
     /// failing the download after four seconds. Set by the owner from its switch.
     var waitsForNetwork = true
+    /// (steam-shared-depot-retry) A shared depot Steam refuses under its owner app is asked for as the
+    /// game being installed. Set by the owner from its switch.
+    var retriesSharedDepots = true
     private var offlineWaits: Int { waitsForNetwork ? 60 : 0 }
 
     private nonisolated static let http: URLSession = {
@@ -174,16 +177,28 @@ final class DepotDownloader {
             }
             if session.steamID != 0 { accountID = session.steamID }
             // A depot from a DLC's own product info is the DLC's content (addDepotsInDLC).
-            let contentAppID = depot.ownerApp ?? (!app.freeToDownload ? (depot.fromApp ?? app.appID) : app.appID)
+            var contentAppID = depot.ownerApp ?? (!app.freeToDownload ? (depot.fromApp ?? app.appID) : app.appID)
             let oldGID = recorded[depot.depotID]
             if let oldGID, oldGID != gid, let old = await cachedManifest(depotID: depot.depotID, manifestGID: oldGID, key: key) {
                 previous.append(old)
             }
             // A beta's own manifest is requested under its branch name.
-            let manifest = try await fetchManifest(depotID: depot.depotID, appID: contentAppID,
-                                                   manifestGID: gid, key: key, hosts: hosts,
-                                                   branch: depot.hasOwnManifest(app.branch) ? app.branch : nil,
-                                                   keep: oldGID)
+            let manifest: DepotManifest
+            do {
+                manifest = try await fetchManifest(depotID: depot.depotID, appID: contentAppID, manifestGID: gid, key: key, hosts: hosts,
+                                                   branch: depot.hasOwnManifest(app.branch) ? app.branch : nil, keep: oldGID)
+            } catch SteamError.contentRefused(let status) where contentAppID != app.appID && contentAppID == depot.fromApp && retriesSharedDepots {
+                // Steam can refuse a shared depot asked for as its owner app and give
+                // it asked for as the game: 2K's games share depot 1523211 of app
+                // 1523210, and without it the whole game failed to download.
+                SteamLog.event("[steam-depot] shared depot refused app=\(app.appID) depot=\(depot.depotID) owner=\(contentAppID) status=\(status) retry=as-game")
+                contentAppID = app.appID
+                // The kept authorizations of this depot were asked for as the owner app.
+                cdnAuthTokens = cdnAuthTokens.filter { !$0.key.hasPrefix("\(depot.depotID)|") }
+                manifest = try await fetchManifest(depotID: depot.depotID, appID: contentAppID, manifestGID: gid, key: key, hosts: hosts,
+                                                   branch: depot.hasOwnManifest(app.branch) ? app.branch : nil, keep: oldGID)
+                SteamLog.event("[steam-depot] shared depot given app=\(app.appID) depot=\(depot.depotID)")
+            }
             let auth = await cdnAuthFragments(depotID: depot.depotID, appID: contentAppID, hosts: pool)
             plans.append(DepotPlan(depotID: depot.depotID, manifestGID: gid, key: key, manifest: manifest,
                                    hosts: pool, auth: auth,

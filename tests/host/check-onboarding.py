@@ -134,7 +134,7 @@ require('pairing.cancel()' in block(view, 'private func leaveGuide'), 'JIT: leav
 require("secondary(\"I'll do this later\") { model.next() }" in choices, 'JIT: visible defer choice')
 require('jit.importPairingFile(url)' in view and 'jit.method = .builtIn' in view,
         'JIT: validated import selects Built-in StikJIT through the coordinator')
-ldv_page = block(view, 'private var localDevVPNPage')
+ldv_page = block(view, 'private var localDevVPNInstallPage')
 require('UIApplication.shared.open(LocalDevVPN.appStore)' in ldv_page and "secondary(\"I'll do this later\") { model.next() }" in ldv_page
         and 'if localDevVPNInstalled' in ldv_page and 'case .localDevVPN: localDevVPNPage' in view,
         "LocalDevVPN's page sends a missing LocalDevVPN to the App Store, and can be skipped")
@@ -169,7 +169,7 @@ require('.exe' not in rules, 'rules key nothing on program names')
 
 # ------------------------------------------------------------------ static: Dock from the library
 start = block(content, 'private func startDock(_ game: DockGame, compactPool: Bool')
-require('LibraryView(play: { launchLibraryEntry($0) }, enableJIT: enableJIT,\n                                startDock: { startDock($0, compactPool: $1) })' in content,
+require('LibraryView(play: { playFromLibrary($0) }, enableJIT: enableJIT,\n                                startDock: { startDock($0, compactPool: $1) })' in content,
         "ContentView hands Dock's start to the library")
 held = start.index('LibraryModel.sessionsThisRun > 0, MadeiraConfig.flag("MADEIRA_ONE_SESSION_PER_RUN")')
 require(held < start.index('MadeiraDock.writeHandoff('), 'a held Dock start writes no sign-in transfer')

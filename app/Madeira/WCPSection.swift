@@ -26,8 +26,9 @@ struct WCPSection: View {
                         }
                     }
                 }
-                Button { picking = true } label: { Text("Import a .wcp package…").frame(maxWidth: .infinity) }
+                Button { if ModFilePicker.on { ModFilePicker.show(folder: false, done: importPicked) } else { picking = true } } label: { Text("Import a .wcp package…").frame(maxWidth: .infinity) }
                     .disabled(working)
+                    .presents(PresentOnce.on) { importSheet($0) }
                 if working { ProgressView() }
                 if let problem { Text(problem).foregroundStyle(.red).font(.caption) }
             } header: {
@@ -36,20 +37,30 @@ struct WCPSection: View {
                 Text("DXVK or vkd3d-proton as an ARM64EC .wcp. Used only by this game, and only with d3d11 = dxvk or d3d12 = vkd3d set. Nothing in the game's files changes.")
             }
             .onAppear { config = game.readConfig() }
+            .presents(!PresentOnce.on) { importSheet($0) }
+        }
+    }
+
+    /// The Files picker, on the Import row (PresentOnce).
+    private func importSheet(_ row: some View) -> some View {
+        row
             .sheet(isPresented: $picking) {
                 ModDocumentPicker(folder: false) { url in
                     picking = false
-                    guard let url else { return }
-                    working = true; problem = nil
-                    Task.detached {
-                        let result = Result { try WCPStore.importPackage(url) }
-                        await MainActor.run {
-                            working = false
-                            if case .failure(let e) = result { problem = WCPStore.message(e) }
-                            packages = WCPStore.installed()
-                        }
-                    }
+                    importPicked(url)
                 }
+            }
+    }
+
+    private func importPicked(_ url: URL?) {
+        guard let url else { return }
+        working = true; problem = nil
+        Task.detached {
+            let result = Result { try WCPStore.importPackage(url) }
+            await MainActor.run {
+                working = false
+                if case .failure(let e) = result { problem = WCPStore.message(e) }
+                packages = WCPStore.installed()
             }
         }
     }

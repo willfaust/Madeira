@@ -169,7 +169,7 @@ static int ios_fault_loop_guest_progress( struct ios_fault_progress *last, uintp
 {
     return 0;
 }
-/* [syscall-probe-loop] (env.MADEIRA_SYSCALL_PROBE_LOOP, opt-in): off until its own cases switch it on */
+/* [syscall-probe-loop] (env.MADEIRA_SYSCALL_PROBE_LOOP): off here until its own cases switch it on */
 static int probe_loop_on, probe_try_active;
 static int ios_syscall_probe_loop_on( void ) { return probe_loop_on; }
 static int ios_mach_syscall_try_active( uintptr_t teb, uint64_t sp ) { return probe_try_active; }
@@ -285,6 +285,19 @@ int main( void )
     return bad;
 }
 '''
+
+# probe-loop-on: the switch is on for every game; only "0" turns it off
+switch = src[src.index('static int ios_syscall_probe_loop_on(void)'):]
+switch = switch[:switch.index('\n}\n') + 3]
+with tempfile.TemporaryDirectory() as tmp:
+    c = Path(tmp) / 'switch.c'
+    c.write_text('#include <stdio.h>\n#include <stdlib.h>\n' + switch + 'int main(void) { printf( "%d", ios_syscall_probe_loop_on() ); return 0; }\n')
+    subprocess.run([CC, '-std=gnu11', str(c), '-o', str(Path(tmp) / 'switch')], check=True)
+    for value, want in ((None, '1'), ('1', '1'), ('0', '0')):
+        env = {k: v for k, v in os.environ.items() if k != 'MADEIRA_SYSCALL_PROBE_LOOP'}
+        if value is not None: env['MADEIRA_SYSCALL_PROBE_LOOP'] = value
+        got = subprocess.run([str(Path(tmp) / 'switch')], env=env, capture_output=True, text=True).stdout
+        require(got == want, f'probe-loop-on: MADEIRA_SYSCALL_PROBE_LOOP {value}: {want}')
 
 with tempfile.TemporaryDirectory() as tmp:
     c = Path(tmp) / 'fault_stuck.c'

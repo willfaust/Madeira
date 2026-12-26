@@ -108,6 +108,19 @@ enum AutoTune {
     /// (auto-fix-self); every other one only by the Fix this game tap. env.MADEIRA_AUTO_FIX_LOG_RULES = 0: built-in rules only.
     static let logRulesOn = MadeiraConfig.flag("MADEIRA_AUTO_FIX_LOG_RULES", fallback: true)
 
+    /// (worked-settings, the maintainer Dec 25) Settings that already worked on the same game and the same device model, used after a
+    /// game stopped and no log rule fits. Two or more players: tried by itself, like any auto-fix. One player: only the Fix this
+    /// game tap applies them. A line in the game's own config or in madeira.cfg always wins. env.MADEIRA_WORKED_SETTINGS = 0: none.
+    static let workedOn = MadeiraConfig.flag("MADEIRA_WORKED_SETTINGS", fallback: true)
+    private static func workedRules(taken: Set<String>) -> [AutoTuneCore.Rule] {
+        guard workedOn else { return [] }
+        let machine = DeviceDiagnostics.machine()
+        let worked = AutoTuneCore.workedRules(from: Data(AutoTuneCore.workedJSON.utf8), device: machine, phone: machine.hasPrefix("iPad") ? "iPad" : "iPhone", taken: taken)
+        for why in worked.refused { LogStore.shared.log("[worked-settings] left out: \(why)") }
+        LogStore.shared.log("[worked-settings] \(worked.rules.count) games with settings that worked on this device model (\(worked.rules.filter { ($0.players ?? 0) > 1 }.count) tried by itself)")
+        return worked.rules
+    }
+
     /// The table, once; refused rules are logged.
     static let rules: [AutoTuneCore.Rule] = {
         let loaded = AutoTuneCore.builtIn
@@ -116,7 +129,7 @@ enum AutoTune {
         let logRules = AutoTuneCore.logRules(from: Data(AutoTuneCore.logRulesJSON.utf8), taken: Set(loaded.rules.map(\.id)))
         for why in logRules.refused { LogStore.shared.log("[auto-fix] log rule left out: \(why)") }
         LogStore.shared.log("[auto-fix] \(logRules.rules.count) Get Help log rules loaded (\(logRules.rules.filter(\.tapOnly).count) only by the Fix this game tap)")
-        return loaded.rules + (tryOn ? AutoTuneCore.likeliestFirst(logRules.rules) : logRules.rules)
+        return loaded.rules + (tryOn ? AutoTuneCore.likeliestFirst(logRules.rules) : logRules.rules) + workedRules(taken: Set((loaded.rules + logRules.rules).map(\.id)))
     }()
 
     // MARK: Hooks (LogTrail)
@@ -185,8 +198,13 @@ enum AutoTune {
                 // (auto-fix-fast-scan) 0: every pattern on every line, as before.
                 var s = AutoTuneCore.scan(fileAt: url, from: offset, rules: rules, fast: MadeiraConfig.flag("MADEIRA_AUTO_FIX_FAST_SCAN", fallback: true))
                 s?.feed("Game in this report: \(title)")
+                if workedOn { s?.feed(AutoTuneCore.workedLine(title: title)) }   // (worked-settings)
                 // Two rules pick by build from the report's "Build:" line; a run's own part of the log has none.
                 if MadeiraConfig.flag("MADEIRA_HELP_SIGNING_TIDY") { s?.feed("Build: \(BuildStamp.text)") }
+                // (small-phone-memory) The rules that pick by phone read the report's "Device:" line, which the log itself never has.
+                // Fed on 4 GB devices only, so nothing changes for the others.
+                if let device = AutoTuneCore.smallDeviceLine(machine: DeviceDiagnostics.machine(), ramMB: Int(ProcessInfo.processInfo.physicalMemory >> 20)),
+                   MadeiraConfig.flag("MADEIRA_AUTO_FIX_SMALL_PHONE", fallback: true) { s?.feed(device) }
                 return s
             }()
             DispatchQueue.main.async {
@@ -210,7 +228,8 @@ enum AutoTune {
                     let rule = rules.first { $0.id == trial.rule }
                     let further = keepFurther(windowsPath)
                     switch AutoTuneCore.verdict(trial, rule: rule, ending: ending, seconds: seconds, windowShown: windowShown, scan: scan,
-                                                keepFurther: further, byReach: tryOn) {
+                                                keepFurther: further, byReach: tryOn,
+                                                notLoaded: MadeiraConfig.flag("MADEIRA_AUTO_FIX_NOT_LOADED", fallback: true)) {   // default on; 0: judged as any other stop
                     case .keep:
                         s.kept.append(trial.rule); s.trial = nil
                         if ending == .crashed, let before = trial.before, rule?.auto != true {
@@ -230,7 +249,9 @@ enum AutoTune {
                         LogStore.shared.log("[auto-tune] took \(trial.rule) out for \(title): \(why)")
                     case .wait:
                         s.trial?.unclear += 1
-                        LogStore.shared.log("[auto-tune] \(trial.rule) for \(title): run too short to judge (\(Int(seconds)) s)")
+                        LogStore.shared.log(ending == .crashed
+                            ? "[auto-tune] \(trial.rule) for \(title): not judged, the game's program was never loaded in this run (env.MADEIRA_AUTO_FIX_NOT_LOADED = 0 turns this off)"
+                            : "[auto-tune] \(trial.rule) for \(title): run too short to judge (\(Int(seconds)) s)")
                     }
                 }
                 // 2. A new offer, after a crash, when nothing is being tried and Get Help is not checking a fix of its own.
@@ -247,19 +268,22 @@ enum AutoTune {
                         GetHelpCore.keys(GetHelpCore.blocks(of: r).filter { !GetHelpCore.Source(tag: $0.source).isAutoTune }.flatMap(\.added))
                     } ?? []
                     let config = GameProfile(windowsPath: windowsPath).values
+                    // (worked-settings) Not when the player set one of the lines in madeira.cfg for every game.
+                    let usable = rules.filter { rule in rule.players == nil || !rule.lines.contains { MadeiraConfig.get($0.key) != nil } }
                     // (auto-fix-try) A switch this process already has at that value (the game's own fixes, TestDefaults) is no fix to try.
                     let alreadyOn: (String, String) -> Bool = { key, value in
                         tryOn && key.hasPrefix("env.") && getenv(String(key.dropFirst(4))).map { String(cString: $0) } == value
                     }
                     if busy {
                         LogStore.shared.log("[auto-tune] \(title): Get Help is checking a fix of its own; no offer")
-                    } else if let rule = AutoTuneCore.pick(rules, scan: scan, ending: ending, build: BuildStamp.text, config: config,
+                    } else if let rule = AutoTuneCore.pick(usable, scan: scan, ending: ending, build: BuildStamp.text, config: config,
                                                            getHelpKeys: helpKeys, tried: Set(s.tried), title: title, alreadyOn: alreadyOn),
+                              (rule.players ?? 1) < 2,   // (worked-settings) two players' settings do not wait for a second failed run
                               needTwice, !(tryOn && tookOut), s.seen != rule.id, s.offer != rule.id {
                         // (auto-fix) First time this run fits the rule: remember it, offer only if the next failed run fits it too.
                         s.seen = rule.id
                         LogStore.shared.log("[auto-fix] \(title): \(rule.id) fits this run; waiting for a second run that fails the same way")
-                    } else if let rule = AutoTuneCore.pick(rules, scan: scan, ending: ending, build: BuildStamp.text, config: config,
+                    } else if let rule = AutoTuneCore.pick(usable, scan: scan, ending: ending, build: BuildStamp.text, config: config,
                                                            getHelpKeys: helpKeys, tried: Set(s.tried), title: title, alreadyOn: alreadyOn) {
                         s.seen = nil
                         s.offer = rule.id; s.offerAt = Date()
@@ -411,6 +435,7 @@ enum AutoTune {
         guard let rule = pendingOffer(windowsPath) else { return .nothing }
         guard tryNextStart(windowsPath: windowsPath, title: title) else { return .nothing }
         LogStore.shared.log("[auto-fix] \(title): Fix this game applied \(rule.id)")
+        if rule.players != nil { UserDefaults.standard.set(rule.id, forKey: selfNoteKey(windowsPath)) }   // (worked-settings) the game page shows the lines, with Undo
         return .applied(rule.lines.map { "\($0.key) = \($0.value)" })
     }
 

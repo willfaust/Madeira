@@ -128,6 +128,13 @@ extern struct madeira_win_occ madeira_early_win_occ[6];
 extern int madeira_early_win_occ_n;
 extern unsigned long madeira_early_pool_size;
 
+/* [big-picture-room]: [0x7000000000, +4 GB) held at image load after a start that lost it.
+ * take: the base, once (the caller then owns it), 0 = none; status: -1 not tried this
+ * launch, 0 held, else the kernel's error; ask_next_launch: leave the marker. */
+unsigned long madeira_early_sc2_take(void);
+int madeira_early_sc2_status(void);
+void madeira_early_sc2_ask_next_launch(void);
+
 /* The same two facts, as functions. A C global `var` is shared mutable state
  * under Swift 6 strict concurrency and cannot be read at all from Swift; these
  * can. Both are written once by the constructor before main and are constant

@@ -122,7 +122,8 @@ __thread TEB teb;
 NTSTATUS host_wait( const void *, const void *, SIZE_T, const LARGE_INTEGER * ); void host_wake( const void * ); void host_reset(void);
 NTSTATUS guest_wait( const void *, const void *, SIZE_T, const LARGE_INTEGER * ); void guest_wake( const void * );
 static RTL_USER_PROCESS_PARAMETERS pp; static PEB peb = { &pp };
-static WCHAR env_on[] = L"A=1\0MADEIRA_WOW_KEEP_ALERT=1\0B=2\0", env_off[] = L"A=1\0MADEIRA_WOW_KEEP_ALERT=0\0";
+static WCHAR env_on[] = L"A=1\0B=2\0",  /* no line: on (wow-keep-alert-all) */
+     env_off[] = L"A=1\0MADEIRA_WOW_KEEP_ALERT=0\0";
 static int lines; static char last[512];
 void log_line( const char *fmt, ... ) { va_list a; char b[512]; va_start( a, fmt ); vsnprintf( b, sizeof(b), fmt, a ); va_end( a );
     if (strstr( b, "[wow-alert] #" )) { __sync_fetch_and_add( &lines, 1 ); strcpy( last, b ); } }

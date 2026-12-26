@@ -1046,7 +1046,7 @@ struct DotNet10SettingsSection: View {
 // the wanted DLLs byte for byte in Documents/dxnative (x64) and Documents/dxnative-32 (x86).
 // They are used ONLY by a game whose own config has env.MADEIRA_DX_NATIVES = 1: the bridge
 // (madeira_overlay_dxnatives, WineProcessBridge.m) links them over Wine's for that session, and every other
-// session links Wine's own again. The Settings row is hidden unless env.MADEIRA_DX_NATIVES_ROW = 1 (madeira.cfg).
+// session links Wine's own again. The Settings row is shown unless env.MADEIRA_DX_NATIVES_ROW = 0 (madeira.cfg).
 // Log tag: [dx-natives].
 
 enum DXNativesPin {
@@ -1257,8 +1257,10 @@ enum DXNativesFromGame {
 @MainActor final class DXNativesModel: ObservableObject {
     static let shared = DXNativesModel()
 
-    /// env.MADEIRA_DX_NATIVES_ROW = 1 shows the Settings row. Off by default.
-    static var rowEnabled: Bool { MadeiraConfig.flag("MADEIRA_DX_NATIVES_ROW", fallback: false) }
+    /// The Settings row is shown; env.MADEIRA_DX_NATIVES_ROW = 0 hides it. (limbo-dx-natives, Dec 25 2026: it was hidden by
+    /// default, so a game whose own list has env.MADEIRA_DX_NATIVES = 1 had no row to download Microsoft's files from.
+    /// An app feature: on by default, rule 24f. The files are still used only by games with the line.)
+    static var rowEnabled: Bool { MadeiraConfig.flag("MADEIRA_DX_NATIVES_ROW", fallback: true) }
 
     @Published private(set) var working: String?      // "Downloading…" / "Unpacking and checking…"
     @Published private(set) var names: [String] = []  // installed for both architectures
@@ -1394,7 +1396,7 @@ struct DXNativesSettingsSection: View {
 //     env.MADEIRA_PHYSX_LEGACY = 1   (Legacy 9.13.0604: SDK 2.7.0 and older, 2.7.2: games up to about 2007)
 // once per prefix, silently, before the game, by the same batch lines GOG's installers use (GOGSetup.batchLines,
 // result files in C:\madeira-games\gog-setup; a failed installer is not run again until "Run again" in Settings).
-// The Settings row is hidden unless env.MADEIRA_PHYSX_ROW = 1 (madeira.cfg). Log tag: [physx-parts].
+// The Settings row is shown unless env.MADEIRA_PHYSX_ROW = 0 (madeira.cfg). Log tag: [physx-parts].
 
 enum PhysXPin {
     struct Package: Sendable {
@@ -1486,8 +1488,10 @@ enum PhysXInstaller {
 @MainActor final class PhysXModel: ObservableObject {
     static let shared = PhysXModel()
 
-    /// env.MADEIRA_PHYSX_ROW = 1 shows the Settings row. Off by default.
-    static var rowEnabled: Bool { MadeiraConfig.flag("MADEIRA_PHYSX_ROW", fallback: false) }
+    /// The Settings row is shown; env.MADEIRA_PHYSX_ROW = 0 hides it. (physx-row-on, Dec 25 2026: it was hidden
+    /// by default, so a game whose own list has env.MADEIRA_PHYSX = 1 logged "not downloaded (Settings > Runtimes
+    /// > PhysX)" and the player had no row to download from. An app feature: on by default, rule 24f.)
+    static var rowEnabled: Bool { MadeiraConfig.flag("MADEIRA_PHYSX_ROW", fallback: true) }
 
     @Published private(set) var working: String?
     @Published private(set) var complete = false
