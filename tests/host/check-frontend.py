@@ -805,11 +805,11 @@ for who in ('name: "Will Faust", handle: "willfaust"', 'name: "Nick", handle: "1
     check('MadeiraCredit(' + who in credits, 'Settings credits: ' + who)
 # (credits-page-2) The first five, in this order; BCD has no link because its GitHub account is gone.
 top = [('Will Faust', 'willfaust'), ('Nick', '125hz'), ('camhawk', 'camhoc'), ('BCD', ''), ('BOR1NG', 'aaf2tbz')]
-readme_credits = (root / 'README.md').read_text().split('\n## Credits\n', 1)[1]
+full_credits = (root / 'CREDITS.md').read_text()
 check(re.findall(r'MadeiraCredit\(name: "([^"]+)",(?: handle: "([^"]+)",)? role: "', credits)[:5] == top,
       'Settings credits: Will Faust, Nick, camhawk, BCD, BOR1NG come first')
-check(re.findall(r'^- \*\*([^*]+)\*\*(?: \(\[@([^]]+)\])?', readme_credits, re.M)[:5] == top,
-      'README credits: the same first five')
+check(re.findall(r'^- \*\*([^*]+)\*\*(?: \(\[@([^]]+)\])?', full_credits, re.M)[:5] == top,
+      'CREDITS.md: the same first five')
 check('https://github.com/\\(handle)' in block(lib, 'struct MadeiraCredit: View'),
       'a credit links the GitHub account')
 check('complete application folders' not in lib and 'Section("Library")' not in settings_pages,

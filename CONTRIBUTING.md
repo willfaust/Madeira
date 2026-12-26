@@ -13,7 +13,9 @@ Do not remove or alter upstream copyright or licence notices in any of them.
 
 Changes intended for an upstream project should be sent to that project against
 its own tree, under its own licence. Note that FEX-Emu's contribution policy
-prohibits AI-generated code; see the note in `README.md`.
+prohibits AI-generated code. Madeira's forks contain a lot of AI-assisted work, so
+please **do not send changes from these forks upstream** to FEX-Emu, and check
+each upstream project's contribution policy before proposing anything to it.
 
 ## Additional permission for Apple's Metal Shader Converter
 
