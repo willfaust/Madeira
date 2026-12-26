@@ -13,7 +13,7 @@
 **Madeira runs Windows PC games on your iPhone or iPad.** No jailbreak, free and open source.
 
 <p align="center">
-  <img src="docs/assets/screenshots/tour.webp" alt="Madeira in motion: the library, the stores, the settings, then twelve games being played and many more. Gameplay recorded by EmuByte, bouza, New_Latverian, Brian, Laio, Link, Uker and danielvolt." width="100%">
+  <img src="docs/assets/screenshots/tour.webp" alt="Madeira in motion: the library, a game's page, the store, then twelve games being played and many more. Gameplay recorded by EmuByte, bouza, New_Latverian, Brian, Laio, Link, Uker and danielvolt." width="100%">
 </p>
 
 ## Guides
@@ -47,9 +47,9 @@ A free Apple ID signs the app for 7 days. Refresh it with the app that installed
 
 <p align="center">
   <img src="docs/assets/screenshots/library.png" alt="Library: your installed games" width="23%">
+  <img src="docs/assets/screenshots/game-page.png" alt="Game page: play, get help, and settings for one game" width="23%">
   <img src="docs/assets/screenshots/store.png" alt="Store: games you own, ready to install" width="23%">
   <img src="docs/assets/screenshots/settings.png" alt="Settings: JIT, memory and graphics" width="23%">
-  <img src="docs/assets/screenshots/search.png" alt="Search: games, stores and settings" width="23%">
 </p>
 
 - **Your stores:** Steam, Epic Games, GOG, itch.io, EA app, Amazon Games and Xbox.
