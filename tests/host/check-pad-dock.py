@@ -177,7 +177,7 @@ func expect(_ ok: Bool, _ what: String) { print((ok ? "PASS: " : "FAIL: ") + wha
 MainActor.assumeIsolated { run() }
 exit(bad == 0 ? 0 : 1)
 '''
-gates = '\n'.join(re.search(r'enum ' + n + r' \{.*?\n\}\n', pad, re.S).group(0) for n in ('PadStartScreen', 'PadSessionMenu') if 'enum ' + n in pad)
+gates = '\n'.join(re.search(r'enum ' + n + r' \{.*?\n\}\n', pad, re.S).group(0) for n in ('PadStartScreen', 'PadSessionMenu', 'PadFollow') if 'enum ' + n in pad)
 main = f'let hasMenu = {str(has_menu).lower()}\n' + MAIN.replace('@@APPEAR@@', appear).replace('@@STARTING@@', starting).replace('@@LAUNCHING@@', launching)
 with tempfile.TemporaryDirectory() as tmp:
     src = Path(tmp) / 'main.swift'

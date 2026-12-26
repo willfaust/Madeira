@@ -72,7 +72,8 @@ gfx = body('static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device 
 check('graphics: only a plain pipeline that is built at its first draw',
       'lz_on = mad_lzlib_on() && mad_pso_lazy_on() && !desc->GS.pShaderBytecode && !desc->HS.pShaderBytecode &&\n'
       '            !desc->DS.pShaderBytecode;' in gfx)
-drop = 'if (lz_on && p->lazy && !p->rps && mad_lzlib_can_drop(p, &lzv, &lzp)) mad_lzlib_drop(p, &lzv, &lzp);'
+drop = ('if (lz_on && p->lazy && !p->rps && (mad_lzlib_can_drop(p, &lzv, &lzp) || !mad_lzlib_fill(p, &lzv, &lzp)))\n'
+        '        mad_lzlib_drop(p, &lzv, &lzp);')
 check('graphics: dropped after the pso-warm request (where pso-warm is built in), before the pipeline is handed out',
       ('mad_pso_warm(' not in gfx or gfx.index('mad_pso_warm(p->device_handle, &p->rp') < gfx.index(drop))
       and gfx.index(drop) < gfx.rindex('hr = pso_QI('))
@@ -98,6 +99,8 @@ if '/* madeira-bcd rsig-miss: the converter' in share:   # the rsig-miss helpers
     share = share[:rs0] + share[share.index('static int mad_libshare_find(', rs0):]
 lz0 = pe.index('static int mad_lzlib_on(void) {')
 lz = pe[lz0:pe.index('\n}\n', pe.index('static int mad_lzlib_restore(struct mad_pso *p) {', lz0)) + 3]
+mh = pe[pe.index('#define MAD_M61'):pe.index('static void mad_mh_end(')]
+mh += pe[pe.index('static void mad_mh_end('):pe.index('static void mad_sc_feed(')]   # the shared table's key (pso-stage-memo)
 hdr = pe[pe.index('#define MAD_SC_MAGIC'):pe.index('static int g_sc_on = -1;')]
 
 harness = r'''
@@ -178,8 +181,12 @@ struct mad_pso {
     int lz, lz_has_ps, is_compute; UINT64 lz_vs_key[2], lz_ps_key[2];
     char vs_name[64], ps_name[64];
 };
-struct mad_lzkey { UINT64 key[2]; int ok; };
-''' + share + lz + r'''
+struct mad_lzkey { UINT64 key[2]; int ok, bare; };
+typedef union { long long QuadPart; } LARGE_INTEGER; typedef uintptr_t ULONG_PTR;
+static void QueryPerformanceCounter(LARGE_INTEGER *q) { q->QuadPart = 12345; }
+static unsigned GetCurrentThreadId(void) { return 7; }
+static int g_stm_on;
+''' + mh + share + lz + r'''
 static int bad;
 #define EXPECT(c, what) do { if (!(c)) { printf("FAIL %s\n", what); bad = 1; } else printf("ok   %s\n", what); } while (0)
 static void stage(struct mad_pso *p, int ps) {
@@ -189,12 +196,15 @@ static void stage(struct mad_pso *p, int ps) {
     if (ps) { p->ps_lib = new_obj(2); p->ps_fn = new_obj(3); strcpy(p->ps_name, "PSMain"); }
     p->rp.vertex_function = p->vs_fn; p->rp.fragment_function = p->ps_fn;
 }
-int main(void) {
+int main(int argc, char **argv) {
     struct mad_pso a, b, c, d, e, cs;
     struct mad_lzkey kv = { { 0x10, 0x11 }, 1 }, kp = { { 0x20, 0x21 }, 1 }, bad_kp = { { 0x20, 0x21 }, 0 };
     struct mad_lzkey miss = { { 0x30, 0x31 }, 1 }, wrong = { { 0x40, 0x41 }, 1 }, kc = { { 0x50, 0x51 }, 1 };
     obj_handle_t vl, vf, pl, pf;
     int made;
+
+    (void)argv;
+    if (argc > 1) { mad_mh_init(); g_stm_on = 1; }   /* pso-stage-memo = 1: the shared table's key is the memory-only hash */
 
     EXPECT(!mad_lzlib_on(), "off unless pso-lazy-libs = 1");
     g_lzlib = -1; cfg_lz = 1;
@@ -258,6 +268,26 @@ int main(void) {
     EXPECT(mad_lzlib_restore(&cs) && cs.vs_fn && !cs.ps_fn && !cs.rp.vertex_function, "a compute stage comes back without a render descriptor");
     EXPECT(g_lzlib_dropped == 6 && g_lzlib_restored == 3, "dropped and read-back pipelines are counted");
 
+    {   /* pso-stage-memo: a remembered stage comes without its library (bare) */
+        struct mad_lzkey bv = { { 0x10, 0x11 }, 1, 1 }, bp = { { 0x20, 0x21 }, 1, 1 }, gone = { { 0x30, 0x31 }, 1, 1 };
+        struct mad_pso f; int held;
+        stage(&f, 1); NSObject_release(f.vs_lib); NSObject_release(f.vs_fn); NSObject_release(f.ps_lib); NSObject_release(f.ps_fn);
+        f.vs_lib = f.vs_fn = f.ps_lib = f.ps_fn = 0;
+        EXPECT(mad_lzlib_can_drop(&f, &bv, &bp), "two remembered stages: dropped");
+        mad_lzlib_drop(&f, &bv, &bp);
+        EXPECT(f.lz && f.lz_has_ps && f.lz_ps_key[0] == 0x20, "with its pixel stage and the keys kept");
+        held = refs(a.vs_lib);
+        EXPECT(mad_lzlib_restore(&f) && f.vs_fn == a.vs_fn && f.ps_fn == a.ps_fn && refs(a.vs_lib) == held + 1, "and read back like any other");
+        stage(&f, 1); NSObject_release(f.vs_lib); NSObject_release(f.vs_fn); f.vs_lib = f.vs_fn = 0; pf = f.ps_fn;
+        EXPECT(!mad_lzlib_can_drop(&f, &bv, &bad_kp), "remembered vertex stage, pixel stage without a file: not dropped");
+        EXPECT(mad_lzlib_fill(&f, &bv, &bad_kp) && f.vs_fn == a.vs_fn && f.vs_lib == a.vs_lib && f.ps_fn == pf &&
+               f.rp.vertex_function == f.vs_fn && f.rp.fragment_function == pf, "it gets the library it left out and keeps the other");
+        stage(&f, 1); NSObject_release(f.vs_lib); NSObject_release(f.vs_fn); f.vs_lib = f.vs_fn = 0;
+        EXPECT(!mad_lzlib_fill(&f, &gone, &bad_kp) && !f.vs_fn, "a file gone meanwhile: the fill says no");
+        stage(&f, 1);
+        EXPECT(mad_lzlib_fill(&f, &kv, &kp) && refs(f.vs_lib) == 1, "nothing left out: nothing to fill");
+    }
+
     printf("%s\n", bad ? "harness FAILED" : "harness ok");
     return bad;
 }
@@ -277,9 +307,10 @@ else:
         if build.returncode:
             print(build.stderr[-3000:])
         else:
-            run = subprocess.run([str(exe)], capture_output=True, text=True)
-            print(run.stdout, end='')
-            check('the helpers behave', run.returncode == 0)
+            for memo in ([], ['memo']):
+                run = subprocess.run([str(exe)] + memo, capture_output=True, text=True)
+                print(run.stdout, end='')
+                check('the helpers behave' + (', keyed by the memory-only hash' if memo else ''), run.returncode == 0)
 
 if not ok:
     sys.exit(1)

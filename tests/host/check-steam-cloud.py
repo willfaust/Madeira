@@ -348,7 +348,7 @@ with tempfile.TemporaryDirectory() as tmp:
     src = Path(tmp) / 'main.swift'
     src.write_text('import Foundation\n#if canImport(CryptoKit)\nimport CryptoKit\n#else\n' + CRYPTOKIT_SHIM + '#endif\n' + compare + '\n' + plan + '\n' + state + '\n' + fault_probe + '\n' + main.replace('import Foundation\n', '', 1))
     out = Path(tmp) / 'cloud'
-    build = subprocess.run([SWIFTC, '-O', str(src), str(app / 'ExternalStorage.swift'), str(app / 'SteamKeyValues.swift'), '-o', str(out)], capture_output=True, text=True)
+    build = subprocess.run([SWIFTC, '-O', str(src), str(app / 'ExternalStorage.swift'), str(app / 'RegistryText.swift'), str(app / 'SteamKeyValues.swift'), '-o', str(out)], capture_output=True, text=True)
     if build.returncode != 0:
         print(build.stderr[-3000:])
         require(False, 'the production comparison and SteamCloudPlan compile on the host')

@@ -63,7 +63,7 @@ require(("jit_check_debugged()" in ready or "SigningStatus.current.debugged" in 
 resolved = function(setup, "var resolvedMethod: JITMethod")
 require("StikJITHelper.isAvailable ? .stikDebug : .builtIn" in resolved,
         "Automatic prefers installed StikDebug, then Built-in StikJIT")
-coordinator_enable = function(setup, "func enable(completion:")
+coordinator_enable = function(setup, "func enable(completion:") + function(setup, "private func enableThroughLoopback(")   # (builtin-vpn)
 coordinator_route = function(setup, "private func enableResolved(")
 require("ensureLoopback" in coordinator_enable and "self?.enableResolved" in coordinator_enable
         and "switch resolvedMethod" in coordinator_route

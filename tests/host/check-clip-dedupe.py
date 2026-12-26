@@ -44,6 +44,7 @@ struct desktop { desktop_shm_t *shared; unsigned int clip_flags; };
 #define max(a,b) ((a) > (b) ? (a) : (b))
 #define min(a,b) ((a) < (b) ? (a) : (b))
 static int queued, posted, warped;
+static void madeira_clip_publish( desktop_shm_t *d, unsigned int flags, const struct rectangle *r ) { (void)d; (void)flags; (void)r; }  /* check-clip-client.py */
 static void get_virtual_screen_rect( struct desktop *d, struct rectangle *r, int raw ) { (void)d; (void)raw; r->left = 0; r->top = 0; r->right = 1920; r->bottom = 1080; }
 static void set_cursor_pos( struct desktop *d, int x, int y ) { d->shared->cursor.x = x; d->shared->cursor.y = y; warped++; }
 static void post_desktop_message( struct desktop *d, unsigned int m, unsigned long w, long l ) { (void)d; (void)m; (void)w; (void)l; posted++; }

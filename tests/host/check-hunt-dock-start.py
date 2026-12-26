@@ -104,7 +104,7 @@ with tempfile.TemporaryDirectory() as tmp:
     ini = read('GameIniFiles.swift')
     (tmp / 'ini.swift').write_text(ini[:ini.index('// MARK: Views')].replace('import SwiftUI\n', '').replace('import UniformTypeIdentifiers\n', ''), encoding='utf-8')
     built = subprocess.run([SWIFTC, '-parse-as-library', '-swift-version', '5', '-suppress-warnings', '-o', str(tmp / 'check'), str(tmp / 'checks.swift'),
-                            str(tmp / 'ini.swift'), str(app / 'DockInstallers.swift'), str(app / 'DockReset.swift'), str(app / 'DockGameSession.swift')],
+                            str(tmp / 'ini.swift'), str(app / 'DockInstallers.swift'), str(app / 'DockReset.swift'), str(app / 'DockGameSession.swift'), str(app / 'RegistryText.swift')],
                            capture_output=True, text=True)
     if built.returncode:
         print(built.stdout + built.stderr); print('FAIL: the production code compiles with the stand-ins'); sys.exit(1)

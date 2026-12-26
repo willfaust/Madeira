@@ -264,7 +264,8 @@ check("the caller recognises a remembered refusal and does not log it again",
       conv.index('d3d12_log("[madeira-d3d12] %s conversion failed: %s (%s backend, code %u); %llu bytes, head "'))
 
 # --- pso-placeholder
-gp = pe[pe.index("    if (!p->vs_fn || (desc->PS.pShaderBytecode && !p->ps_fn)) {"):]
+# lzv/lzp.bare: a stage pso-stage-memo remembered; it did convert, its library was just not made
+gp = pe[pe.index("    if (!(p->vs_fn || lzv.bare) || (desc->PS.pShaderBytecode && !(p->ps_fn || lzp.bare))) {"):]
 gp = gp[:gp.index("pso_Release((ID3D12PipelineState *)p); return E_FAIL;\n    }") + 60]
 check("a refused stage gives a placeholder through pso_QI only with the switch on",
       "if (mad_pso_placeholder_on()) {" in gp and "hr = pso_QI((ID3D12PipelineState *)p, riid, out);" in gp

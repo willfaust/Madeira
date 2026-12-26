@@ -28,7 +28,9 @@ extents, whole-host-page copy-back and the [swap] census.
      to the free list (the other cases run with MADEIRA_SWAP_PUNCH_DEFER=0,
      punching synchronously as before);
    - ml1297: a range whose punch failed (synchronous or on the punch thread)
-     is never returned to the free list.
+     is never returned to the free list;
+   - swap-small-room: MADEIRA_SWAP_SMALL_MAX stops blocks under 4 MB at that
+     many extents and a large reservation is still taken.
 2. Source-checks the call sites in allocate_virtual_memory(), that every new
    entry point returns first when the tier is off, that the census neither
    allocates nor uses stdio, that the punch thread punches without
@@ -673,6 +675,34 @@ static void test_off( void )
     ios_swap_fd = fd;
 }
 
+/* swap-small-room: many small blocks may not take the extent table's last entries from the large ones */
+static void test_small_room( void )
+{
+    struct file_view v = { 0, 0, 0 };
+    char *m;
+    unsigned i;
+    env( "broad", "64", NULL );
+    CHECK( ios_swap_small_max == 0, "small room: no limit unless asked" );
+    setenv( "MADEIRA_SWAP_SMALL_MAX", "99999", 1 ); env( "broad", "64", NULL );
+    CHECK( ios_swap_small_max == 16384, "small room: clamped to the table" );
+    setenv( "MADEIRA_SWAP_SMALL_MAX", "40", 1 ); env( "broad", "64", NULL );
+    reset_tier();
+    m = region( 0x7060000000ULL, 32u << 20 );
+    for (i = 0; i < 64; i++)
+        CHECK( ios_swap_why( m + i * 0x10000, 0x10000, VPROT_READ | VPROT_WRITE, &v ) == (i < 40 ? IOS_SW_BACKED : IOS_SW_SMALL)
+               && (ios_swap_commit( m + i * 0x10000, 0x10000, VPROT_READ | VPROT_WRITE, &v ), 1), "small room: 64 KB blocks up to the limit" );
+    CHECK( ios_swap_n == 40, "small room: exactly the limit is in the file" );
+    v.base = m + (8u << 20); v.size = 0x10000;
+    CHECK( !ios_swap_whole_resv( &v, VPROT_READ | VPROT_WRITE | VPROT_COMMITTED ) && ios_swap_n == 40, "small room: a small reservation stays in RAM too" );
+    v.base = m + (16u << 20); v.size = 8u << 20;
+    CHECK( ios_swap_whole_resv( &v, VPROT_READ | VPROT_WRITE | VPROT_COMMITTED ) && ios_swap_n == 41, "small room: a large reservation is still taken" );
+    ios_swap_release_range( m, 32u << 20, 0 );
+    munmap( m, 32u << 20 );
+    unsetenv( "MADEIRA_SWAP_SMALL_MAX" );
+    env( NULL, NULL, NULL );
+    reset_tier();
+}
+
 int main( int argc, char **argv )
 {
     char path[] = "/tmp/madeira-swap-XXXXXX";
@@ -696,6 +726,7 @@ int main( int argc, char **argv )
     test_zero_decommit();
     test_deferred_punch();
     test_punch_failure();
+    test_small_room();
     env( "blocks", NULL, NULL );
     ios_swap_tick( 1 );
     printf( "%d failures\n", bad );

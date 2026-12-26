@@ -38,7 +38,10 @@ check('the swap file can back the biggest pool', bool(swap) and int(swap.group(1
 check('no other list has the plan', recs.count('env.MADEIRA_JUMBO_PLAN = ') == 1)
 for fn, call in (('NtAllocateVirtualMemory', 'return NtAllocateVirtualMemory( process, ret, zero_bits, size_ptr, type, protect );'),
                  ('NtAllocateVirtualMemoryEx', 'return NtAllocateVirtualMemoryEx( process, ret, size_ptr, type, protect, parameters, count );')):
-    body = src[src.index('NTSTATUS WINAPI ' + fn + '( '):]
+    # NtAllocateVirtualMemory is a wrapper round ios_allocate_vm() since wow-alloc-inside; the work is in the inner function
+    inner = 'static NTSTATUS ios_allocate_vm( HANDLE process, PVOID *ret, ULONG_PTR zero_bits,\n                                 SIZE_T *size_ptr, ULONG type, ULONG protect )\n{'
+    body = src[src.index(inner if fn == 'NtAllocateVirtualMemory' and inner in src else 'NTSTATUS WINAPI ' + fn + '( '):]
+    body = body[:body.index('\n}\n')]
     again = body.find('ios_jumbo_plan_again( ios_jit_current_peb(), jumbo_size )')
     check(fn + ' asks again, smaller, before it records the reservation',
           0 < again < body.find(call) < body.find('ios_jumbo_fit_note( *ret, jumbo_size, jfit_asked )'))

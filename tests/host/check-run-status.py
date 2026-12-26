@@ -36,7 +36,7 @@ STEAM = {
     251570: "7 Days to Die", 107410: "Arma 3", 2141730: "Backrooms: Escape Together",
     200260: "Batman: Arkham City GOTY", 284160: "BeamNG.drive", 2406770: "Bodycam", 49520: "Borderlands 2",
     291550: "Brawlhalla", 2835570: "Buckshot Roulette", 42700: "Call of Duty: Black Ops",
-    202970: "Call of Duty: Black Ops II", 212910: "Call of Duty: Black Ops II",  # store: "Black Ops II - Zombies"
+    202970: "Call of Duty: Black Ops II", 212910: "Call of Duty: Black Ops II - Zombies",
     311210: "Call of Duty: Black Ops III", 10180: "Call of Duty: Modern Warfare 2 (2009)",
     231430: "Company of Heroes 2", 548430: "Deep Rock Galactic", 1671210: "DELTARUNE",
     1222140: "Detroit: Become Human", 1239080: "Door Kickers 2", 2135150: "Elin", 427520: "Factorio",
@@ -297,6 +297,27 @@ with tempfile.TemporaryDirectory() as tmp:
     ok("needs its build number" in str(generate("0.4.0", "304", "304")) and "needs its build number" in str(generate("304", "304", "0.4.0"))
        and generate("0.3.5", "0.3.5", "0.3.4", "0.3.5", "304", "305") == [True, False, True, False]
        and "is build 304" in str(generate("0.3.4 (237)", "304", "304")) and "is build 305" in str(generate("0.3.5 (238)", "304", "304")), "a new name with no build number, or the wrong one, is refused")
+
+# 7. one failed run never replaces a good result (compat-keep-good)
+with tempfile.TemporaryDirectory() as tmp:
+    def shows(*rows, **more):
+        path, out = os.path.join(tmp, "rows.txt"), os.path.join(tmp, "out.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("".join(f"title:g | G | {r} | - | -\n" for r in rows) + "".join(l + "\n" for l in more.get("lines", ())))
+        r = subprocess.run([sys.executable, os.path.join(root, "scripts/make-run-status.py"), "--results", path,
+                            "--newest", "315", "--core-changed", "315", "--out", out], capture_output=True, text=True)
+        if r.returncode: return r.stderr
+        made = json.load(open(out))
+        return [x["tier"] for x in made["games"][0]["results"]] + ([made["logsThrough"]] if "logsThrough" in made else [])
+    good, bad = "iPhone | runsWell | 0.2.224 | Ran | daily/a", "iPhone | doesntRun | 0.3.4 (304) | Nothing drawn | daily/b"
+    line = "confirmed | title:g | iPhone | 0.3.4 (304) | 3 failed starts | library/x"
+    ok(shows(good, bad) == ["runsWell"] and shows(good, bad, bad.replace("304", "305").replace("0.3.4", "0.3.5")) == ["runsWell"], "a failed run after a good one is left out")
+    ok(shows(good.replace("iPhone", "unknown"), bad) == ["runsWell"], "also when the good one names no device")
+    ok(shows(good, bad, lines=[line]) == ["runsWell", "doesntRun"], "it shows once a confirmed line says more runs failed")
+    ok(shows(bad) == ["doesntRun"] and shows(good.replace("iPhone", "iPad"), bad) == ["runsWell", "doesntRun"]
+       and shows(good, bad.replace("daily/b", "games/x.md")) == ["runsWell", "doesntRun"], "with no good result on that device, or when a person judged it, it shows")
+    ok("no failed result" in str(shows(good, lines=[line])) and "lines are" in str(shows(good, lines=["logs-through | soon"]))
+       and shows(good, lines=["logs-through | 2026-12-26T14:35Z"]) == ["runsWell", "2026-12-26T14:35Z"], "confirmed and logs-through lines are checked")
 
 print(f"{fails} failed")
 sys.exit(1 if fails else 0)

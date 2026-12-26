@@ -30,7 +30,7 @@ if 'MADEIRA_DXMT_ASYNC_PSO' not in impl:
 
 helpers = impl[impl.index('static bool\nMadeiraNilPsoSkip()'):]
 helpers = helpers[:re.search(r'  sum = longest = 0;\n  count = 0;\n\}\n', helpers).end()]
-start = impl.index('EmitST([pso = std::move(pipeline), plain_scene_draw]')
+start = impl.index('EmitST([pso = std::move(pipeline), plain_scene_draw, wait_kind]')
 step = impl[impl.index('[pso = ', start):impl.index('\n    });', start) + len('\n    }')]
 
 HARNESS = r'''
@@ -48,6 +48,7 @@ HARNESS = r'''
 #define WARN(...) say(__VA_ARGS__)
 template <class... A> void say(A... a) { std::ostringstream s; (s << ... << a); puts(s.str().c_str()); }
 namespace dxmt { using mutex = std::mutex; }
+namespace str { template <class... A> std::string format(A... a) { std::ostringstream s; (s << ... << a); return s.str(); } }
 namespace env { std::string getEnvVar(const char *n) { const char *e = getenv(n); return e ? e : ""; } }
 struct State { int id = 0; explicit operator bool() const { return id; } bool operator!() const { return !id; } };
 struct MTL_COMPILED_GRAPHICS_PIPELINE { State PipelineState; };
@@ -66,7 +67,9 @@ struct ArgumentEncodingContext {
   template <class T> T &encodeRenderCommand() { sent++; return cmd; }
 };
 @HELPERS@
-template <class P> auto step(P pipeline, bool plain_scene_draw) { return @STEP@; }
+template <class P> auto step(P pipeline, bool plain_scene_draw) {
+  const unsigned wait_kind = plain_scene_draw ? kPsoScene : kPsoNoDepth;
+  return @STEP@; }
 int main(int argc, char **argv) {
   bool plain = atoi(argv[1]); unsigned width = atoi(argv[2]);
   Pipe p; ArgumentEncodingContext enc{{width}};
@@ -102,8 +105,13 @@ with tempfile.TemporaryDirectory() as d:
     check('switch 1: the frame goes on at once with an empty pipeline', 'first ms=at-once pso=0 nil=1 sent=1' in o)
     check('switch 1: the next use gets the real pipeline', later in o)
     check('switch 1: the log counts it', '[async-pso] left out 1 pipeline use(s)' in o and '[pso-wait]' not in o)
-    check('switch 1: a draw that is not a plain scene draw still waits', waits in run('0', '1408', '1'))
-    check('switch 1: a small target still waits', waits in run('1', '256', '1'))
+    o = run('0', '1408', '1')
+    check('switch 1: a draw that is not a plain scene draw still waits', waits in o)
+    check('its wait is named by kind', re.search(r'ASYNC_PSO = 1\): no-depth 1x \d+ ms$', o, re.M))
+    o = run('1', '256', '1')
+    check('switch 1: a small target still waits', waits in o)
+    check('a small target is named', re.search(r'ASYNC_PSO = 1\): small-target 1x \d+ ms$', o, re.M))
+    check('switch 0: a scene draw is named', re.search(r'ASYNC_PSO = 0\): scene 1x \d+ ms$', run('1', '1408', '0'), re.M))
 
 plain = impl[impl.index('const bool plain_scene_draw ='):start]
 for what, text in (('a colour target', 'NumColorAttachments'), ('a pixel shader', 'pipelineDesc.PixelShader &&'),
@@ -113,6 +121,7 @@ for what, text in (('a colour target', 'NumColorAttachments'), ('a pixel shader'
     check('a plain scene draw needs ' + what, text in plain)
 check('only the ordinary draw can be left out; the other three kinds wait', impl.count('MadeiraAsyncPsoSkip(pso') == 1
       and impl.count('MadeiraWaitPipeline(pso, &') == 4)
+check('each other kind names itself', all(impl.count(k + ')') == 1 for k in ('Pipeline, kPsoTessellation', 'Pipeline, kPsoGeometry', 'Pipeline, kPsoCompute')))
 
 check('winemetal leaves out the draws after the empty render pipeline',
       re.search(r'wmt_nil_pso_note\(0\);\s+if \(wmt_nil_pso_skip_on\(\) \|\| wmt_async_pso_on\(\)\) \{\s+nil_pso = YES;', unix))

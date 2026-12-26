@@ -21,7 +21,20 @@ def rec(rid):
 
 ver, lines = rec("overwatch-2")
 check("Overwatch's list is version 4 or later and allows its own writes", ver >= 4 and "env.MADEIRA_SELF_WRITE = 1" in lines)
-check("Battle.net's list is unchanged by this", not any("SELF_WRITE" in l for l in rec("battle-net")[1]))
+s3 = re.search(r'id: "battle-net-setup", title: "[^"]*", version: 4,\s*config: """(.*?)"""', read("app/Madeira/GameRecommendations.swift"), re.S)
+bnet, setup = [l for l in rec("battle-net")[1] if l and l[0] != "#"], [l.strip() for l in s3[1].splitlines()] if s3 else []
+check("Battle.net's list allows it for Overwatch.exe alone", "env.MADEIRA_SELF_WRITE_EXES = Overwatch.exe" in bnet
+      and not any(l.startswith("env.MADEIRA_SELF_WRITE =") for l in bnet + setup))
+check("the installer's list has every line of Battle.net's, Overwatch's too (Battle.net starts games from there)",
+      bool(setup) and all(l in setup for l in bnet))
+b, a = read("app/Madeira/BattleNet.swift"), read("app/Madeira/GameRecommendationsApply.swift")
+move = b[b.index("static func moveOverwatchCard("):]
+move = move[:move.index("\n    }\n")]
+check("the Overwatch Launcher card gets Battle.net's list, and an older card the desktop and services, once",
+      ('        case "overwatch launcher.exe" where MadeiraConfig.flag("MADEIRA_OW2_LAUNCHER_CARD"):\n') in read("app/Madeira/GameRecommendations.swift")
+      and 0 < move.index("guard overwatchCard, entry.steamAppID == nil") < move.index("!done.contains(path)") < move.index("UserDefaults.standard.set(done")
+      < move.index('entry.launchMode = "desktop"; entry.startServices = true')
+      and "return prepareList(&entry, new: new) || moved" in a)
 c = read("build/ntdll-unix/virtual_ios.c")
 w = c[c.index("NTSTATUS WINAPI NtWriteVirtualMemory("):]
 w = w[:w.index("\n}\n")]

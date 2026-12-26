@@ -88,7 +88,29 @@ with tempfile.TemporaryDirectory() as tmp:
               f'{inventories} inventories in 300 cycles (~10 min)')
 
 # --- textual wiring -----------------------------------------------------------
-assert len(re.findall(r'for \(o = (?:0|total - tail); o < (?:head|total); o \+= 0x4000\) \{ (?:if \(IOS_POOL_IN_HOLE\(o\)\) continue; )?sink \+= r[wx]\[o\]; touched\+\+; \}', warmer)) == 4, 'pages are still warmed every cycle'
+assert len(re.findall(r'for \(o = (?:0|total - tail); o < (?:head|total); o \+= 0x4000\) \{ (?:if \(IOS_POOL_IN_HOLE\(o\)(?: \|\| ios_pool_room_idle\(o\))?\) continue; )?sink \+= r[wx]\[o\]; touched\+\+; \}', warmer)) == 4, 'pages are still warmed every cycle'
+if 'ios_pool_room_idle(o)' in warmer:   # pool-room: only pages given back to iOS are left out, and with the switch off there are none
+    room = function((root / 'build/ntdll-unix/pool_room_ios.h').read_text(), 'static int ios_pool_room_idle( size_t off )')
+    idle = '''#include <stddef.h>
+#define IOS_POOL_ROOM_PAGE ((size_t)0x4000)
+static unsigned char *ios_pool_room_used;
+static size_t ios_pool_room_pages = 16;
+''' + room + '''
+int main(void)
+{
+    static unsigned char used[3] = { 0x05, 0x80 };   /* pages 0, 2 and 15 */
+    size_t p;
+    for (p = 0; p < 20; p++) if (ios_pool_room_idle( p * 0x4000 )) return 1;   /* off */
+    ios_pool_room_used = used;
+    for (p = 0; p < 20; p++) if (ios_pool_room_idle( p * 0x4000 ) != (p < 16 && p != 0 && p != 2 && p != 15)) return 2;
+    return 0;
+}
+'''
+    with tempfile.TemporaryDirectory() as tmp:
+        c = Path(tmp) / 'idle.c'
+        c.write_text(idle)
+        subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-Wall', '-Werror', str(c), '-o', str(Path(tmp) / 'idle')], check=True)
+        assert subprocess.run([str(Path(tmp) / 'idle')]).returncode == 0, 'the warmer leaves out a page that is in use'
 assert 'if (cycle == 2 || (cycle % ios_warmer_sweep_cycles()) == 0)' in warmer
 assert 'if (cycle == 1 || (ios_warmer_sweep_cycles() == 5 ? (cycle % 15) == 0' in warmer
 assert 'if ((cycle % 5) == 0 && rx)' in warmer, 'the .text sweep keeps its cadence'

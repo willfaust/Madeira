@@ -57,7 +57,7 @@ enum MadeiraConfig {
 """
     with tempfile.TemporaryDirectory() as t:
         Path(t, 'T.swift').write_text(main); Path(t, 'D.swift').write_text(s)
-        ok(subprocess.run([swiftc, '-swift-version', '5', '-suppress-warnings', '-o', f'{t}/x', f'{t}/T.swift', f'{t}/D.swift']).returncode == 0, 'the parser compiles')
+        ok(subprocess.run([swiftc, '-swift-version', '5', '-suppress-warnings', '-o', f'{t}/x', f'{t}/T.swift', f'{t}/D.swift', str(Path(__file__).resolve().parents[2] / 'app/Madeira/RegistryText.swift')]).returncode == 0, 'the parser compiles')
         for value, want, what in (('1', 'PublisherSvc 1;PublisherSvc 1;', '1: the service is found under the name Wine writes and under the link, and the service manager starts'),
                                   (None, '0;PublisherSvc 1;', 'unset: as before, only under the link name'),
                                   ('0', '0;PublisherSvc 1;', '0: as before')):

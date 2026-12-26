@@ -64,10 +64,14 @@ def build(work):
     library = shared.cut(text("EALibrary.swift"), "    // MARK: Starting a game", "    // MARK: Sessions", "    private func launchEnded() {}\n\n")
     down = shared.cut(text("SwiftEA/EADownloader.swift"), "        // Some volumes answer 0 for the important-usage", "    }\n", "        return testFree\n")
     # Foundation on Linux does not tell a task's own delegate about its data; a session's own it does.
-    down = shared.replace(down, "            let task = http.dataTask(with: request)\n            task.delegate = delegate\n",
-                          "            let http = URLSession(configuration: http.configuration, delegate: delegate, delegateQueue: nil); defer { http.finishTasksAndInvalidate() }\n"
-                          "            let task = http.dataTask(with: request)\n")
+    down = shared.replace(down, "        let task = http.dataTask(with: request)\n        let (stream, continuation)", "        let (stream, continuation)")
+    down = shared.replace(down, "        task.delegate = delegate\n",
+                          "        let http = URLSession(configuration: http.configuration, delegate: delegate, delegateQueue: nil); defer { http.finishTasksAndInvalidate() }\n"
+                          "        let task = http.dataTask(with: request)\n")
     fixed = ["-D", "FIXED"] if "func updateUnfinished" in library else []
+    mod = work / "zlibmod"; mod.mkdir()
+    (mod / "module.modulemap").write_text('module zlib [system] {\n header "/usr/include/zlib.h"\n link "z"\n export *\n}\n')
+    fixed += ["-I", str(mod)]
     shared.swift(work, {"EATypes.swift": types, "EALibrary.swift": library, "EADownloader.swift": down, "EAFormats.swift": text("SwiftEA/EAFormats.swift")},
                  ["Stand.swift", "ea.swift"], fixed)
 
