@@ -8,6 +8,12 @@ Get the newest build from the **latest release** on [github.com/willfaust/Madeir
 
 ## 2. Sideload it
 
+With **SideStore** or **AltStore** you can skip the download: open **Sources**, tap **+**, paste this address and install Madeira from there. New versions then show up by themselves.
+
+```
+https://raw.githubusercontent.com/camhoc/Madeira/main/apps.json
+```
+
 Install the IPA with your own Apple ID using SideStore, AltStore, Sideloadly or Plume. A free Apple ID signs the app for **7 days**, then it has to be refreshed.
 
 ## 3. Follow the first-run setup
