@@ -31,8 +31,7 @@ and leaves, so no debugger is attached.
 
 1. Install [StikDebug](https://github.com/StikDebug/StikDebug/releases/latest).
 2. Import this iPhone's pairing file into StikDebug.
-3. Install and connect
-   [LocalDevVPN](https://apps.apple.com/us/app/localdevvpn/id6755608044).
+3. Connect the VPN: [WireGuard](#wireguard-instead-of-localdevvpn), or LocalDevVPN if you have it.
 4. In Madeira, tap **Enable JIT**.
 
 Madeira opens StikDebug's canonical `stikdebug://enable-jit` URL with Madeira's
@@ -107,7 +106,7 @@ only the Local Network permission is needed.
 
 ### Enabling JIT
 
-1. Install and connect LocalDevVPN.
+1. Connect the VPN: [WireGuard](#wireguard-instead-of-localdevvpn), or LocalDevVPN if you have it.
 2. Tap **Check setup**. Madeira checks VPN reachability and downloads, mounts,
    and verifies the matching Developer Disk Image when needed.
 3. Tap **Enable JIT**.
@@ -148,7 +147,33 @@ If the device resets the connection, it no longer accepts the pairing (each
 in-app pairing replaces the last), so Madeira offers **Pair Again**. If the
 device can't be reached, it offers **Connect LocalDevVPN**, or **Get
 LocalDevVPN** when the app isn't installed; LocalDevVPN returns to Madeira
-through its `madeira://` URL scheme once connected.
+through its `madeira://` URL scheme once connected. Without LocalDevVPN it offers
+**Set Up WireGuard** instead, which opens the steps in JIT setup.
+
+## WireGuard instead of LocalDevVPN
+
+LocalDevVPN left the App Store in December 2026. The free WireGuard app can
+carry the same loopback, with a tunnel that SideStore exports and answers:
+
+1. Install [WireGuard](https://apps.apple.com/us/app/wireguard/id1441195209).
+   SideStore 0.7.0 or newer must be set up on the device.
+2. In SideStore, open **Settings → User Customizations**, share **Export
+   WireGuard Config** to WireGuard and allow the VPN.
+3. On the same page turn on **EMProxy (WireGuard) Server**, tap **Restart Now**
+   and open SideStore again.
+4. In WireGuard, turn on the SideStore tunnel.
+5. Leave SideStore open in the background and tap **Enable JIT** in Madeira.
+
+SideStore's profile sends only `10.7.0.1` into the tunnel, and its other end is
+SideStore itself (`127.0.0.1:51820`), so it answers only while SideStore runs. If
+it doesn't, **Settings → Developer Options → Start EMProxy** in SideStore starts
+it. The tunnel's own address is `10.7.0.10`, which Madeira's loopback check
+accepts as it does LocalDevVPN's. WireGuard needs Wi-Fi: it turns itself off in
+Airplane Mode and does not enable JIT over cellular. The Madeira JIT shortcut
+drives LocalDevVPN only.
+
+Madeira names WireGuard only where LocalDevVPN is not installed.
+`env.MADEIRA_JIT_WIREGUARD = 0` names LocalDevVPN everywhere, as before.
 
 ## LocalDevVPN, cellular data and the Madeira JIT shortcut
 
@@ -372,6 +397,20 @@ from the app that installed it; after one that renews the profile without
 Madeira knowing (SideStore, AltStore), Settings shows no date once its own has
 passed, until Madeira refreshes it itself. SideInstaller signs Madeira without
 an app group, so that an App ID Madeira registers again needs none.
+
+## Madeira opens itself again
+
+Madeira runs one Windows session each time it is opened. With
+`env.MADEIRA_SELF_REOPEN = 1` in madeira.cfg (off by default), Close Madeira
+becomes Reopen Madeira when Built-in StikJIT is the method, its pairing file is
+stored and LocalDevVPN is connected. The JIT helper opens a tunnel to the
+device's CoreDevice app service and posts a Darwin notification; only then does
+Madeira end. The helper waits for the process to be gone and launches Madeira
+again (`madeira_rppairing_reopen_app`, `build/rppairing-ios`). A game that was
+waiting for the new run starts by itself. When the helper cannot connect,
+Madeira stays open and shows the notice it showed before. JIT has to be turned
+on again in the new run, as after any launch. Log tag: `[self-reopen]`. The
+method is [Slashplayed](https://github.com/paulstraw/slashplayed)'s (MIT).
 
 ## Licensing
 

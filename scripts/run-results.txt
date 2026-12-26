@@ -640,3 +640,424 @@ steam:11020,title:trackmania nations forever | TrackMania Nations Forever | iPho
 steam:1173770,title:final fantasy | FINAL FANTASY | iPhone | startsOnly | 0.2.236 | Drew for about 27 s | daily/2026-12-23/results.tsv | - | -
 steam:1062140,title:garden story | Garden Story | iPhone | runsWell | 0.2.236 | Ran 2.5 min, usually 30 FPS (from the run's log); ended normally | daily/2026-12-23/results.tsv | 0.2.236 | -
 steam:206420,title:saints row iv: re-elected | Saints Row IV: Re-Elected | iPhone | doesntRun | 0.2.236 | Its window opened, but nothing was drawn in 80 s | daily/2026-12-23/results.tsv | - | -
+# daily run 2026-12-24
+steam:1422450,title:deadlock | Deadlock | iPhone | doesntRun | 0.2.221 | Memory filled up while it was starting and iOS closed Madeira | daily/2026-12-24/results.tsv | - | -
+steam:3405340,title:megabonk | Megabonk | iPad | runsWell | 0.2.229 | Drew for 2.8 min at about 60 FPS with no problem in the log; then iOS closed Madeira | daily/2026-12-24/results.tsv | 0.2.229 | -
+title:seabed | SeaBed | iPhone | startsOnly | 0.2.230 | Drew for 84 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:dungeon clawler | Dungeon Clawler | iPad | runsWell | 0.2.232 | Drew for 14 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.2.232 | -
+title:a few quick matches | A Few Quick Matches | iPhone | startsOnly | 0.2.233 | Drew for 35 s at about 57 FPS, with 6 s of freezes | daily/2026-12-24/results.tsv | - | -
+title:bright memory: infinite | Bright Memory: Infinite | iPhone | runsWithProblems | 0.2.233 | Drew for 2.6 min at about 19 FPS, then the picture froze for 20 s, slowly | daily/2026-12-24/results.tsv | - | -
+title:bubsy 4d | Bubsy 4D | iPhone | startsOnly | 0.2.233 | Drew for 18 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:1091500,title:cyberpunk 2077 | Cyberpunk 2077 | iPad | runsWithProblems | 0.2.233 | Drew for 19 min at about 21 FPS, then iOS closed Madeira (memory) | daily/2026-12-24/results.tsv | - | -
+title:dynasty warriors: origins | DYNASTY WARRIORS: ORIGINS | iPad | startsOnly | 0.2.233 | Drew for 45 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:demonic mahjong | Demonic Mahjong | iPhone | startsOnly | 0.2.233 | Drew for 30 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:etrian odyssey hd | Etrian Odyssey HD | iPhone | startsOnly | 0.2.233 | Drew for 42 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:fishing planet | Fishing Planet | iPhone | runsWithProblems | 0.2.233 | Drew for 2.7 min at about 14 FPS, slowly | daily/2026-12-24/results.tsv | - | -
+title:guilty gear xx accent core plus r | GUILTY GEAR XX ACCENT CORE PLUS R | iPhone | runsWell | 0.2.233 | Drew for 2.7 min at about 60 FPS with no problem in the log; the player ended it | daily/2026-12-24/results.tsv | 0.2.233 | -
+steam:3240220,title:grand theft auto v enhanced | Grand Theft Auto V Enhanced | iPhone | doesntRun | 0.2.233 | Memory filled up while it was starting and iOS closed Madeira | daily/2026-12-24/results.tsv | - | -
+steam:219990,title:grim dawn | Grim Dawn | iPad | startsOnly | 0.2.233 | Drew for 19 s at about 60 FPS, then the picture froze for 80 s | daily/2026-12-24/results.tsv | - | -
+title:heroes of might and magic 3: complete | Heroes of Might and Magic 3: Complete | iPad | doesntRun | 0.2.233 | Crashed at start | daily/2026-12-24/results.tsv | - | -
+title:lockdown protocol | LOCKDOWN Protocol | iPhone | doesntRun | 0.2.233 | Its window opened, then it crashed before drawing anything | daily/2026-12-24/results.tsv | - | -
+title:magical girl witch trials (魔法少女ノ魔女裁判) | Magical Girl Witch Trials (魔法少女ノ魔女裁判) | iPhone | startsOnly | 0.2.233 | Drew for 13 s at about 57 FPS, then crashed | daily/2026-12-24/results.tsv | - | -
+title:mega man battle network legacy collection vol. 1 | Mega Man Battle Network Legacy Collection Vol. 1 | iPhone | startsOnly | 0.2.233 | Drew for 47 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:order of the sinking star | Order of the Sinking Star | iPad | doesntRun | 0.2.233 | Its window opened, then it closed with an error before drawing anything | daily/2026-12-24/results.tsv | - | -
+steam:1057090,title:ori and the will of the wisps | Ori and the Will of the Wisps | iPad | doesntRun | 0.2.233 | Its window opened, then it crashed before drawing anything | daily/2026-12-24/results.tsv | - | -
+title:pico park | PICO PARK | iPhone | runsWell | 0.2.233 | Drew for 1.9 min at about 60 FPS with no problem in the log; the player ended it | daily/2026-12-24/results.tsv | 0.2.233 | -
+steam:3357650,title:pragmata | PRAGMATA | iPad | runsWithProblems | 0.2.233 | Drew for 2.6 min at about 22 FPS in one run; 2 other starts on the same build crashed or closed with an error | daily/2026-12-24/results.tsv | - | -
+steam:2050650,title:resident evil 4 | Resident Evil 4 | iPhone | doesntRun | 0.2.233 | Its window opened, then it closed with an error before drawing anything | daily/2026-12-24/results.tsv | - | -
+steam:21690,title:resident evil 5 | Resident Evil 5 | iPad | runsWell | 0.2.233 | Drew for 16 min at about 30 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.2.233 | -
+title:return of the obra dinn | Return of the Obra Dinn | iPad | startsOnly | 0.2.233 | Drew for 74 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:rosas are red | Rosas are Red | iPad | runsWell | 0.2.233 | Drew for 5.4 min at about 60 FPS with no problem in the log; the player ended it | daily/2026-12-24/results.tsv | 0.2.233 | -
+steam:32370,title:star wars: knights of the old republic | STAR WARS: Knights of the Old Republic | iPhone | runsWell | 0.2.233 | Drew for 4.8 min at about 40 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.2.233 | -
+steam:3164500,title:schedule i | Schedule I | iPhone | startsOnly | 0.2.233 | Drew for 60 s at about 60 FPS, with 7 s of freezes | daily/2026-12-24/results.tsv | - | -
+title:sheepy: a short adventure | Sheepy: A Short Adventure | iPhone | doesntRun | 0.2.233 | Crashed at start | daily/2026-12-24/results.tsv | - | -
+title:shin sangokumusou 4 special | Shin Sangokumusou 4 Special | iPad | runsWell | 0.2.233 | Drew for 3 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.2.233 | -
+title:sonic adventure 2 | Sonic Adventure 2 | iPhone | doesntRun | 0.2.233 | Closed before its window opened | daily/2026-12-24/results.tsv | - | -
+steam:413150,title:stardew valley | Stardew Valley | iPhone | runsWell | 0.2.233 | Drew for 4.6 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.2.233 | -
+title:bigfoot | BIGFOOT | iPhone | startsOnly | 0.2.234 | Drew for 25 s at about 16 FPS, then closed with an error | daily/2026-12-24/results.tsv | - | -
+steam:731490,title:crash bandicoot n. sane trilogy | Crash Bandicoot N. Sane Trilogy | iPhone | doesntRun | 0.2.234 | Its window opened, then it crashed before drawing anything | daily/2026-12-24/results.tsv | - | -
+title:dmc devil may cry | DmC Devil May Cry | iPhone | startsOnly | 0.2.234 | Drew for 29 s at about 27 FPS, with 9 s of freezes | daily/2026-12-24/results.tsv | - | -
+title:escape the backrooms | Escape the Backrooms | iPhone | startsOnly | 0.2.234 | Drew for 30 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:far cry primal | Far Cry Primal | iPad | doesntRun | 0.2.234 | Its window opened, but nothing was drawn for 3 min | daily/2026-12-24/results.tsv | - | -
+title:greymeat | Greymeat | iPhone | runsWell | 0.2.234 | Drew for 2.8 min at about 39 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.2.234 | -
+title:absolum | Absolum | iPhone | runsWell | 0.2.235 | Drew for 2.4 min at about 60 FPS with no problem in the log; the player ended it | daily/2026-12-24/results.tsv | 0.2.235 | -
+steam:107410 | Arma 3 | iPad | doesntRun | 0.2.235 | Its window opened, but nothing was drawn for 4 min | daily/2026-12-24/results.tsv | - | -
+steam:1621690,title:core keeper | Core Keeper | iPhone | startsOnly | 0.2.235 | Drew for 20 s at about 28 FPS, then the picture froze for 200 s | daily/2026-12-24/results.tsv | - | -
+steam:4001890,title:how to fish | How to Fish | iPhone | startsOnly | 0.2.235 | Drew for 86 s at about 60 FPS, then the picture froze for 600 s | daily/2026-12-24/results.tsv | - | -
+title:mindustry | Mindustry | iPad | startsOnly | 0.2.235 | Drew for 46 s at about 60 FPS, with 5 s of freezes | daily/2026-12-24/results.tsv | - | -
+title:one-armed cook | One-armed cook | iPhone | runsWell | 0.2.235 | Drew for 3.7 min at about 46 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.2.235 | -
+title:prodeus | Prodeus | iPhone | runsWell | 0.2.235 | Drew for 1.9 min at about 23 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.2.235 | -
+title:resident evil 7 teaser: beginning hour | Resident Evil 7 Teaser: Beginning Hour | iPhone | doesntRun | 0.2.235 | Memory filled up while it was starting and iOS closed Madeira | daily/2026-12-24/results.tsv | - | -
+steam:977950,title:a dance of fire and ice | A Dance of Fire and Ice | iPad | runsWell | 0.2.236 | Drew for 9.4 min at about 60 FPS with no problem in the log; the record ends there | daily/2026-12-24/results.tsv | 0.2.236 | -
+title:a plague tale: innocence | A Plague Tale: Innocence | iPad | runsWell | 0.2.236 | Drew for 4.6 min at about 39 FPS with no problem in the log; ended normally | daily/2026-12-24/results.tsv | 0.2.236 | -
+steam:2401970,title:ace attorney investigations collection | Ace Attorney Investigations Collection | iPhone | runsWithProblems | 0.2.236 | Drew for 1.7 min at about 60 FPS in one run; 1 other start on the same build crashed or closed with an error | daily/2026-12-24/results.tsv | - | -
+title:akka arrh | Akka Arrh | iPad | startsOnly | 0.2.236 | Drew for 57 s at about 2 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:arphros | Arphros | iPhone | startsOnly | 0.2.236 | Drew for 50 s at about 59 FPS, then memory was almost full and iOS closed Madeira | daily/2026-12-24/results.tsv | - | -
+title:ascend to zero | Ascend to ZERO | iPhone | startsOnly | 0.2.236 | Drew for 61 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:assassin's creed ii | Assassin's Creed II | iPad | doesntRun | 0.2.236 | Its window opened, but nothing was drawn for 2.2 min | daily/2026-12-24/results.tsv | - | -
+steam:2379780,title:balatro | Balatro | iPhone | runsWell | 0.2.236 | Drew for 6 min at about 60 FPS with no problem in the log; the record ends there | daily/2026-12-24/results.tsv | 0.2.236 | -
+title:bendy and the ink machine | Bendy and the Ink Machine | iPhone | startsOnly | 0.2.236 | Drew for 54 s at about 30 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:960090,title:bloons td 6 | Bloons TD 6 | iPhone | runsWell | 0.2.236 | Drew for 18 min at about 60 FPS with no problem in the log; the record ends there | daily/2026-12-24/results.tsv | 0.2.236 | -
+steam:42700,title:call of duty: black ops | Call of Duty: Black Ops | iPad | startsOnly | 0.2.236 | Drew for 38 s at about 32 FPS, with 7 s of freezes | daily/2026-12-24/results.tsv | - | -
+steam:42680,title:call of duty: modern warfare 3 (2011) | Call of Duty: Modern Warfare 3 (2011) | iPad | doesntRun | 0.2.236 | Its window opened, then it closed with an error before drawing anything | daily/2026-12-24/results.tsv | - | -
+title:cloverpit | CloverPit | iPhone | doesntRun | 0.2.236 | Its window opened, then it crashed before drawing anything | daily/2026-12-24/results.tsv | - | -
+steam:1458100,title:cozy grove | Cozy Grove | iPad | runsWell | 0.2.236 | Drew for 1.9 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.2.236 | -
+title:dark souls: remastered | DARK SOULS: REMASTERED | iPad | startsOnly | 0.2.236 | Drew for 41 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:2701660,title:dragon quest iii hd-2d remake | DRAGON QUEST III HD-2D Remake | iPhone | startsOnly | 0.2.236 | Drew for 47 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:dead island definitive edition | Dead Island Definitive Edition | iPhone | startsOnly | 0.2.236 | Drew for 39 s at about 30 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:238010,title:deus ex: human revolution - director's cut | Deus Ex: Human Revolution - Director's Cut | iPhone | runsWithProblems | 0.2.236 | Drew for 7.6 min at about 51 FPS, then the picture froze for 1066 s | daily/2026-12-24/results.tsv | - | -
+title:dimraeth | Dimraeth | iPhone | doesntRun | 0.2.236 | Crashed at start | daily/2026-12-24/results.tsv | - | -
+steam:1239080 | Door Kickers 2 | iPad | runsWell | 0.2.236 | Drew for 8.5 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.2.236 | -
+title:dying light 2: reloaded edition | Dying Light 2: Reloaded Edition | iPad | doesntRun | 0.2.236 | Its window opened, then it crashed before drawing anything | daily/2026-12-24/results.tsv | - | -
+title:ena: dream bbq | ENA: Dream BBQ | iPad | runsWell | 0.2.236 | Drew for 5.6 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.2.236 | -
+steam:3259780,title:final fantasy resonance | FINAL FANTASY RESONANCE | iPhone | startsOnly | 0.2.236 | Drew for 39 s at about 30 FPS, with 7 s of freezes | daily/2026-12-24/results.tsv | - | -
+steam:240720,title:getting over it with bennett foddy | Getting Over It with Bennett Foddy | iPad | startsOnly | 0.2.236 | Drew for 60 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:5064170,title:go next! | Go Next! | iPhone | startsOnly | 0.2.236 | Drew for 48 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:12210,title:grand theft auto iv: the complete edition | Grand Theft Auto IV: The Complete Edition | iPad | doesntRun | 0.2.236 | Its window opened, but nothing was drawn for 7 min | daily/2026-12-24/results.tsv | - | -
+steam:976730,title:halo: the master chief collection | Halo: The Master Chief Collection | iPhone | runsWell | 0.2.236 | Drew for 3.7 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.2.236 | -
+title:hitman 2: silent assassin | Hitman 2: Silent Assassin | iPhone | startsOnly | 0.2.236 | Drew for 45 s at about 60 FPS, with 6 s of freezes | daily/2026-12-24/results.tsv | - | -
+exe:project-i.exe | I, Robot | iPad | startsOnly | 0.2.236 | Drew for 26 s at about 7 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:kane and lynch: dead men | Kane and Lynch: Dead Men | iPad | doesntRun | 0.2.236 | Its window opened, then it crashed before drawing anything | daily/2026-12-24/results.tsv | - | -
+title:katana zero | Katana ZERO | iPhone | runsWell | 0.2.236 | Drew for 3.4 min at about 42 FPS with no problem in the log; the record ends there | daily/2026-12-24/results.tsv | 0.2.236 | -
+title:kernel hearts | Kernel Hearts | iPhone | runsWithProblems | 0.2.236 | Drew for 2 min at about 31 FPS, with 23 s of freezes | daily/2026-12-24/results.tsv | - | -
+steam:249130,title:lego marvel super heroes | LEGO MARVEL Super Heroes | iPhone | startsOnly | 0.2.236 | Drew for 44 s at about 30 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:550,title:left 4 dead 2 | Left 4 Dead 2 | iPad | startsOnly | 0.2.236 | Drew for 64 s at about 60 FPS, with 5 s of freezes | daily/2026-12-24/results.tsv | - | -
+title:marvel cosmic invasion | MARVEL Cosmic Invasion | iPad | startsOnly | 0.2.236 | Drew for 44 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:metal gear metal gear 2: solid snake | METAL GEAR METAL GEAR 2: Solid Snake | iPad | doesntRun | 0.2.236 | Its window opened, but nothing was drawn for 2.1 min | daily/2026-12-24/results.tsv | - | -
+steam:1445790,title:make way | Make Way | iPad | startsOnly | 0.2.236 | Drew for 54 s at about 60 FPS, then memory was almost full and iOS closed Madeira | daily/2026-12-24/results.tsv | - | -
+title:mirthwood | Mirthwood | iPhone | runsWithProblems | 0.2.236 | Drew for 3.3 min at about 60 FPS, then the picture froze for 596 s | daily/2026-12-24/results.tsv | - | -
+steam:1110910,title:mortal shell | Mortal Shell | iPad | startsOnly | 0.2.236 | Drew for 56 s at about 32 FPS, then memory was almost full and iOS closed Madeira | daily/2026-12-24/results.tsv | - | -
+title:nier replicant ver.1.22474487139... | NieR Replicant ver.1.22474487139... | iPad | runsWell | 0.2.236 | Drew for 5.8 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.2.236 | -
+title:no rest for the wicked | No Rest for the Wicked | iPhone | startsOnly | 0.2.236 | Drew for 46 s at about 30 FPS, then crashed | daily/2026-12-24/results.tsv | - | -
+steam:1113000,title:persona 4 golden | Persona 4 Golden | iPhone | doesntRun | 0.2.236 | Crashed at start | daily/2026-12-24/results.tsv | - | -
+title:plants vs. zombies: game of the year | Plants vs. Zombies: Game of the Year | iPad | runsWell | 0.2.236 | Drew for 4.9 min at about 60 FPS with no problem in the log; ended normally | daily/2026-12-24/results.tsv | 0.2.236 | -
+title:project crypt | Project Crypt | iPhone | startsOnly | 0.2.236 | Drew for 72 s at about 58 FPS, then memory was almost full and iOS closed Madeira | daily/2026-12-24/results.tsv | - | -
+title:ready or not | Ready or Not | iPhone | doesntRun | 0.2.236 | Memory filled up while it was starting and iOS closed Madeira | daily/2026-12-24/results.tsv | - | -
+title:resident evil revelations | Resident Evil Revelations | iPhone | runsWell | 0.2.236 | Drew for 1.8 min at about 49 FPS with no problem in the log; the record ends there | daily/2026-12-24/results.tsv | 0.2.236 | -
+steam:2508780,title:story of seasons: grand bazaar | STORY OF SEASONS: Grand Bazaar | iPhone | doesntRun | 0.2.236 | Its window opened, then it crashed before drawing anything | daily/2026-12-24/results.tsv | - | -
+title:sektori | Sektori | iPhone | runsWithProblems | 0.2.236 | Drew for 8.7 min at about 60 FPS in one run; 1 other start on the same build crashed or closed with an error | daily/2026-12-24/results.tsv | - | -
+steam:3636770,title:servant of the lake | Servant of the Lake | iPad | startsOnly | 0.2.236 | Drew for 51 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:shadow tactics: blades of the shogun | Shadow Tactics: Blades of the Shogun | iPhone | startsOnly | 0.2.236 | Drew for 81 s at about 60 FPS, then crashed | daily/2026-12-24/results.tsv | - | -
+steam:460920,title:steep | Steep | iPad | doesntRun | 0.2.236 | Its window opened, but nothing was drawn for 6.5 min | daily/2026-12-24/results.tsv | - | -
+title:tony hawk's pro skater 1 + 2 | Tony Hawk's Pro Skater 1 + 2 | iPad | doesntRun | 0.2.236 | Its window opened, then it closed with an error before drawing anything | daily/2026-12-24/results.tsv | - | -
+title:two point hospital | Two Point Hospital | iPad | startsOnly | 0.2.236 | Drew for 49 s at about 60 FPS, then crashed | daily/2026-12-24/results.tsv | - | -
+title:ufo robot grendizer the feast of the wolves | UFO ROBOT GRENDIZER The Feast of the Wolves | iPhone | startsOnly | 0.2.236 | Drew for 63 s at about 52 FPS, with 18 s of freezes | daily/2026-12-24/results.tsv | - | -
+title:wizard101 | Wizard101 | iPhone | doesntRun | 0.2.236 | Its window opened, but nothing was drawn for 4 min | daily/2026-12-24/results.tsv | - | -
+title:yanderesimulator | YandereSimulator | iPhone | doesntRun | 0.2.236 | Its window opened, but nothing was drawn for 2.2 min | daily/2026-12-24/results.tsv | - | -
+title:zombi | ZOMBI | iPad | doesntRun | 0.2.236 | Its window opened, but nothing was drawn for 3.2 min | daily/2026-12-24/results.tsv | - | -
+title:baldi | BALDI | iPhone | doesntRun | 0.3.4 (304) | Closed before its window opened | daily/2026-12-24/results.tsv | - | -
+title:blackmarket | BLACKMARKET | iPhone | doesntRun | 0.3.4 (304) | Crashed at start | daily/2026-12-24/results.tsv | - | -
+title:beatblock demo | Beatblock Demo | iPad | startsOnly | 0.3.4 (304) | Drew for 75 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:bits bops demo | Bits Bops Demo | iPad | runsWell | 0.3.4 (304) | Drew for 4.7 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+steam:202970,steam:212910,title:call of duty: black ops ii | Call of Duty: Black Ops II | iPhone | doesntRun | 0.3.4 (304) | Its window opened, but nothing was drawn for 3 min | daily/2026-12-24/results.tsv | - | -
+title:call of duty: black ops ii - zombies | Call of Duty: Black Ops II - Zombies | iPhone | startsOnly | 0.3.4 (304) | Drew for 76 s at about 56 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:chivalry 2 | Chivalry 2 | iPad | doesntRun | 0.3.4 (304) | Closed before its window opened | daily/2026-12-24/results.tsv | - | -
+title:christmas massacre | Christmas Massacre | iPhone | startsOnly | 0.3.4 (304) | Drew for 69 s at about 42 FPS, with 19 s of freezes | daily/2026-12-24/results.tsv | - | -
+title:counter-strike: source | Counter-Strike: Source | iPhone | runsWell | 0.3.4 (304) | Drew for 1.8 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+title:dragon quest vii reimagined | DRAGON QUEST VII Reimagined | iPhone | runsWell | 0.3.4 (304) | Drew for 1.7 min at about 20 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+title:danganronpa 2: goodbye despair | Danganronpa 2: Goodbye Despair | iPhone | startsOnly | 0.3.4 (304) | Drew for 30 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:588650,title:dead cells | Dead Cells | iPad | runsWell | 0.3.4 (304) | Drew for 3.2 min at about 60 FPS with no problem in the log; ended normally | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+steam:2524850,title:denshattack! | Denshattack! | iPhone | doesntRun | 0.3.4 (304) | Memory filled up while it was starting and iOS closed Madeira | daily/2026-12-24/results.tsv | - | -
+title:dont starve together | Dont Starve Together | iPhone | doesntRun | 0.3.4 (304) | Its window opened, but nothing was drawn for 2 min | daily/2026-12-24/results.tsv | - | -
+steam:227300,title:euro truck simulator 2 | Euro Truck Simulator 2 | iPhone | runsWell | 0.3.4 (304) | Drew for 3.6 min at about 60 FPS with no problem in the log; then iOS closed Madeira | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+title:fallout 76 | Fallout 76 | iPhone | doesntRun | 0.3.4 (304) | Its window opened, then it crashed before drawing anything | daily/2026-12-24/results.tsv | - | -
+title:flashback | Flashback | iPhone | startsOnly | 0.3.4 (304) | Drew for 36 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:3551340 | Football Manager 26 | iPad | runsWell | 0.3.4 (304) | Drew for 1.8 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+title:forza horizon 6 | Forza Horizon 6 | iPhone | doesntRun | 0.3.4 (304) | Its window opened, but nothing was drawn for 8.1 min | daily/2026-12-24/results.tsv | - | -
+title:gamble with your friends | Gamble With Your Friends | iPhone | runsWell | 0.3.4 (304) | Drew for 2.6 min at about 31 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+steam:70,title:half-life | Half-Life | iPhone | startsOnly | 0.3.4 (304) | Drew for 48 s at about 57 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:6900,title:hitman: codename 47 | Hitman: Codename 47 | iPhone | startsOnly | 0.3.4 (304) | Drew for 95 s at about 60 FPS, then closed with an error | daily/2026-12-24/results.tsv | - | -
+title:kanon | Kanon | iPhone | startsOnly | 0.3.4 (304) | Drew for 24 s at about 60 FPS, then the picture froze for 30 s | daily/2026-12-24/results.tsv | - | -
+title:lego batman 3: beyond gotham | LEGO Batman 3: Beyond Gotham | iPhone | startsOnly | 0.3.4 (304) | Drew for 51 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:1912410,title:minecraft dungeons ii | Minecraft Dungeons II | iPhone | startsOnly | 0.3.4 (304) | Drew for 38 s at about 26 FPS, then memory was almost full and iOS closed Madeira | daily/2026-12-24/results.tsv | - | -
+title:nuclear throne | Nuclear Throne | iPhone | runsWell | 0.3.4 (304) | Drew for 2.9 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+title:overcooked all you can eat | Overcooked All You Can Eat | iPad | runsWell | 0.3.4 (304) | Drew for 3 min at about 60 FPS with no problem in the log; the player ended it | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+steam:728880,title:overcooked! 2 | Overcooked! 2 | iPhone | runsWell | 0.3.4 (304) | Drew for 7 min at about 60 FPS with no problem in the log; the player ended it | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+title:phoenix wright: ace attorney trilogy | Phoenix Wright: Ace Attorney Trilogy | iPad | startsOnly | 0.3.4 (304) | Drew for 33 s at about 30 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:1663850,title:replaced | REPLACED | iPad | doesntRun | 0.3.4 (304) | Memory filled up while it was starting and iOS closed Madeira | daily/2026-12-24/results.tsv | - | -
+title:resident evil 3 | Resident Evil 3 | iPhone | startsOnly | 0.3.4 (304) | Drew for 45 s at about 60 FPS, then crashed | daily/2026-12-24/results.tsv | - | -
+title:star wars battlefront ii (classic 2005) | STAR WARS Battlefront II (Classic 2005) | iPad | doesntRun | 0.3.4 (304) | Closed before its window opened | daily/2026-12-24/results.tsv | - | -
+title:singularity | Singularity | iPhone | doesntRun | 0.3.4 (304) | Crashed at start | daily/2026-12-24/results.tsv | - | -
+steam:307690,title:sleeping dogs: definitive edition | Sleeping Dogs: Definitive Edition | iPhone | runsWell | 0.3.4 (304) | Drew for 19 min at about 56 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+title:sonic colors: ultimate | Sonic Colors: Ultimate | iPad | doesntRun | 0.3.4 (304) | Crashed at start | daily/2026-12-24/results.tsv | - | -
+title:space gladiators | Space Gladiators | iPhone | runsWell | 0.3.4 (304) | Drew for 1.9 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+title:spaceengineers | SpaceEngineers | iPhone | runsWithProblems | 0.3.4 (304) | Drew for 3.5 min at about 60 FPS, then iOS closed Madeira (memory) | daily/2026-12-24/results.tsv | - | -
+steam:418530,title:spelunky 2 | Spelunky 2 | iPhone | runsWell | 0.3.4 (304) | Drew for 2.8 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+title:street fighter 6 demo | Street Fighter 6 Demo | iPhone | doesntRun | 0.3.4 (304) | Crashed at start | daily/2026-12-24/results.tsv | - | -
+title:street fighter v | Street Fighter V | iPhone | runsWithProblems | 0.3.4 (304) | Drew for 2.5 min at about 48 FPS, with 17 s of freezes | daily/2026-12-24/results.tsv | - | -
+title:under night in-birth ii sys:celes | UNDER NIGHT IN-BIRTH II Sys:Celes | iPad | runsWell | 0.3.4 (304) | Drew for 9.4 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+steam:45760,title:ultra street fighter iv | Ultra Street Fighter IV | iPhone | runsWell | 0.3.4 (304) | Drew for 1.9 min at about 60 FPS with no problem in the log; the player ended it | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+title:vagante | Vagante | iPhone | runsWell | 0.3.4 (304) | Drew for 3.8 min at about 30 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+title:valheim | Valheim | iPhone | startsOnly | 0.3.4 (304) | Drew for 75 s at about 13 FPS, with 12 s of freezes | daily/2026-12-24/results.tsv | - | -
+title:vanquish | Vanquish | iPhone | startsOnly | 0.3.4 (304) | Drew for 66 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:wasteland 3 | Wasteland 3 | iPhone | runsWell | 0.3.4 (304) | Drew for 2.9 min at about 60 FPS with no problem in the log; the player ended it | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+title:wobbly life | Wobbly Life | iPad | runsWell | 0.3.4 (304) | Drew for 4.6 min at about 58 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.3.4 (304) | -
+title:xenotilt | XENOTILT | iPhone | runsWithProblems | 0.3.4 (304) | Drew for 5.5 min at about 48 FPS, then crashed | daily/2026-12-24/results.tsv | - | -
+steam:3226450,title:iracing arcade | iRacing Arcade | iPhone | startsOnly | 0.3.4 (304) | Drew for 53 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:a.a.u. | A.A.U. | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 4.6 min at about 14 FPS, slowly | daily/2026-12-24/results.tsv | - | -
+title:alan wake remastered | Alan Wake Remastered | iPhone | startsOnly | 0.3.6 (306) | Drew for 57 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:214490,title:alien: isolation | Alien: Isolation | iPhone | runsWell | 0.3.6 (306) | Drew for 3.6 min at about 60 FPS with no problem in the log; the player ended it | daily/2026-12-24/results.tsv | 0.3.6 (306) | -
+title:beat weaver demo | Beat Weaver Demo | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 2.5 min at about 48 FPS in one run; 1 other start on the same build crashed or closed with an error | daily/2026-12-24/results.tsv | - | -
+title:beyond: two souls | Beyond: Two Souls | iPhone | runsWell | 0.3.6 (306) | Drew for 2.7 min at about 30 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.3.6 (306) | -
+title:bioshock infinite: legacy edition | BioShock Infinite: Legacy Edition | iPhone | doesntRun | 0.3.6 (306) | Its window opened, then it crashed before drawing anything | daily/2026-12-24/results.tsv | - | -
+title:blue prince | Blue Prince | iPhone | startsOnly | 0.3.6 (306) | Drew for 72 s at about 60 FPS, then crashed | daily/2026-12-24/results.tsv | - | -
+title:chrono trigger | CHRONO TRIGGER | iPhone | startsOnly | 0.3.6 (306) | Drew for 82 s at about 90 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:control resonant demo | CONTROL Resonant Demo | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-24/results.tsv | - | -
+title:diablo ii | Diablo II | iPhone | doesntRun | 0.3.6 (306) | Closed before its window opened | daily/2026-12-24/results.tsv | - | -
+title:fnaf remake maps | FNaF Remake Maps | iPhone | startsOnly | 0.3.6 (306) | Drew for 53 s at about 36 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:4530370,title:football manager 27 | Football Manager 27 | iPad | startsOnly | 0.3.6 (306) | Drew for 44 s at about 60 FPS, then crashed | daily/2026-12-24/results.tsv | - | -
+steam:322170,title:geometry dash | Geometry Dash | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 8.7 min at about 60 FPS, then closed with an error | daily/2026-12-24/results.tsv | - | -
+steam:2552430,title:kingdom hearts -hd 1.5+2.5 remix- | KINGDOM HEARTS -HD 1.5+2.5 ReMIX- | iPhone | startsOnly | 0.3.6 (306) | Drew for 56 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:limbo | LIMBO | iPhone | doesntRun | 0.3.6 (306) | Its window opened, then it closed with an error before drawing anything | daily/2026-12-24/results.tsv | - | -
+title:melty blood: type lumina | MELTY BLOOD: TYPE LUMINA | iPhone | startsOnly | 0.3.6 (306) | Drew for 63 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:mio: memories in orbit | MIO: Memories in Orbit | iPad | runsWell | 0.3.6 (306) | Drew for 4.8 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.3.6 (306) | -
+title:marvel's spider-man: miles morales | Marvel's Spider-Man: Miles Morales | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 6.1 min at about 10 FPS, with 62 s of freezes, slowly | daily/2026-12-24/results.tsv | - | -
+title:metro 2033 redux | Metro 2033 Redux | iPhone | runsWell | 0.3.6 (306) | Drew for 1.9 min at about 57 FPS with no problem in the log; the record ends there | daily/2026-12-24/results.tsv | 0.3.6 (306) | -
+steam:2527500,title:miside | MiSide | iPad | startsOnly | 0.3.6 (306) | Drew for 45 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:mini motorways | Mini Motorways | iPad | runsWithProblems | 0.3.6 (306) | Drew for 12 min at about 58 FPS, then iOS closed Madeira (memory) | daily/2026-12-24/results.tsv | - | -
+title:patapon 1+2 replay | PATAPON 1+2 REPLAY | iPad | startsOnly | 0.3.6 (306) | Drew for 18 s at about 49 FPS, then crashed | daily/2026-12-24/results.tsv | - | -
+steam:1118200,title:people playground | People Playground | iPhone | startsOnly | 0.3.6 (306) | Drew for 36 s at about 97 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:739630,title:phasmophobia | Phasmophobia | iPhone | runsWell | 0.3.6 (306) | Drew for 5 min at about 60 FPS with no problem in the log; the player ended it | daily/2026-12-24/results.tsv | 0.3.6 (306) | -
+title:powerwash simulator 2 | PowerWash Simulator 2 | iPad | startsOnly | 0.3.6 (306) | Drew for 41 s at about 47 FPS, then memory was almost full and iOS closed Madeira | daily/2026-12-24/results.tsv | - | -
+title:reanimal | REANIMAL | iPad | runsWithProblems | 0.3.6 (306) | Drew for 2.6 min at about 60 FPS, then crashed | daily/2026-12-24/results.tsv | - | -
+title:rivals of aether ii | Rivals of Aether II | iPad | doesntRun | 0.3.6 (306) | Its window opened, then it crashed before drawing anything | daily/2026-12-24/results.tsv | - | -
+title:sonic origins | Sonic Origins | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-24/results.tsv | - | -
+title:undertale yellow | Undertale Yellow | iPad | runsWell | 0.3.6 (306) | Drew for 2.9 min at about 30 FPS with no problem in the log; left in the background | daily/2026-12-24/results.tsv | 0.3.6 (306) | -
+title:va-11 hall-a: cyberpunk bartender action | VA-11 Hall-A: Cyberpunk Bartender Action | iPhone | startsOnly | 0.3.6 (306) | Drew for 66 s at about 30 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+title:vainglory | Vainglory | iPhone | startsOnly | 0.3.6 (306) | Drew for 41 s at about 60 FPS, then memory was almost full and iOS closed Madeira | daily/2026-12-24/results.tsv | - | -
+title:warriors orochi 3 ultimate definitive edition | WARRIORS OROCHI 3 Ultimate Definitive Edition | iPad | startsOnly | 0.3.6 (306) | Drew for 94 s at about 60 FPS; too short to show real play | daily/2026-12-24/results.tsv | - | -
+steam:2052410,title:witch on the holy night | WITCH ON THE HOLY NIGHT | iPhone | startsOnly | 0.3.6 (306) | Drew for 86 s at about 60 FPS, then the picture froze for 20 s | daily/2026-12-24/results.tsv | - | -
+# daily run 2026-12-25
+title:annihilated | Annihilated | iPhone | startsOnly | 0.2.216 | Drew for 50 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:rimworldwin64 | RimWorldWin64 | iPad | startsOnly | 0.2.225 | Drew for 22 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:assetto corsa | Assetto Corsa | iPhone | doesntRun | 0.2.233 | Its window opened, but nothing was drawn for 2 min | daily/2026-12-25/results.tsv | - | -
+steam:238460,title:battleblock theater | BattleBlock Theater | iPhone | runsWithProblems | 0.2.233 | Drew for 13 min at about 60 FPS in one run; 1 other start on the same build crashed or closed with an error | daily/2026-12-25/results.tsv | - | -
+steam:284160 | BeamNG.drive | iPad | runsWithProblems | 0.2.233 | Drew for 2.8 min at about 60 FPS, then iOS closed Madeira (memory), with 24 s of freezes | daily/2026-12-25/results.tsv | - | -
+title:bright memory: infinite | Bright Memory: Infinite | iPhone | runsWell | 0.2.233 | Drew for 2.5 min at about 23 FPS with no problem in the log; the record ends there | daily/2026-12-25/results.tsv | 0.2.233 | -
+steam:204360,title:castle crashers | Castle Crashers | iPhone | doesntRun | 0.2.233 | Its window opened, but nothing was drawn for 2.6 min | daily/2026-12-25/results.tsv | - | -
+title:endless space 2 | ENDLESS Space 2 | iPad | startsOnly | 0.2.233 | Drew for 92 s at about 37 FPS, with 16 s of freezes | daily/2026-12-25/results.tsv | - | -
+title:fallout: new vegas ultimate edition | Fallout: New Vegas Ultimate Edition | iPhone | doesntRun | 0.2.233 | Its window opened, but nothing was drawn for 2.5 min | daily/2026-12-25/results.tsv | - | -
+steam:1030300 | Hollow Knight: Silksong | iPad | startsOnly | 0.2.233 | Drew for 98 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+steam:17410,title:mirror's edge | Mirror's Edge | iPad | doesntRun | 0.2.233 | Crashed at start | daily/2026-12-25/results.tsv | - | -
+steam:728880,title:overcooked! 2 | Overcooked! 2 | iPad | runsWell | 0.2.233 | Drew for 2.1 min at about 84 FPS with no problem in the log; the player ended it | daily/2026-12-25/results.tsv | 0.2.233 | -
+steam:1657630,title:slime rancher 2 | Slime Rancher 2 | iPad | runsWell | 0.2.233 | Drew for 3.7 min at about 28 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.2.233 | -
+title:speed2 | SPEED2 | iPhone | runsWithProblems | 0.2.235 | Drew for 17 min at about 60 FPS, then crashed | daily/2026-12-25/results.tsv | - | -
+steam:977950,title:a dance of fire and ice | A Dance of Fire and Ice | iPad | startsOnly | 0.2.236 | Drew for 42 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:bioshock infinite complete edition | BioShock Infinite Complete Edition | iPad | startsOnly | 0.2.236 | Drew for 11 s at about 30 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:breakout 13 | Breakout 13 | iPhone | doesntRun | 0.2.236 | Its window opened, but nothing was drawn for 2 min | daily/2026-12-25/results.tsv | - | -
+title:carrion | CARRION | iPad | runsWell | 0.2.236 | Drew for 19 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.2.236 | -
+title:ch13 rest stop | CH13 Rest Stop | iPhone | runsWithProblems | 0.2.236 | Drew for 23 min at about 28 FPS in one run; 1 other start on the same build crashed or closed with an error | daily/2026-12-25/results.tsv | - | -
+title:danganronpa: trigger happy havoc | Danganronpa: Trigger Happy Havoc | iPhone | runsWell | 0.2.236 | Drew for 10 min at about 40 FPS with no problem in the log; the record ends there | daily/2026-12-25/results.tsv | 0.2.236 | -
+title:dead island definitive edition | Dead Island Definitive Edition | iPhone | startsOnly | 0.2.236 | Drew for 39 s at about 30 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:into the dead: our darkest days | Into the Dead: Our Darkest Days | iPad | runsWell | 0.2.236 | Drew for 1.8 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.2.236 | -
+title:pathogenic | Pathogenic | iPad | startsOnly | 0.2.236 | Drew for 39 s at about 60 FPS, with 9 s of freezes | daily/2026-12-25/results.tsv | - | -
+steam:1687950,title:persona 5 royal | Persona 5 Royal | iPhone | runsWithProblems | 0.2.236 | Drew for 5.3 min at about 18 FPS, slowly | daily/2026-12-25/results.tsv | - | -
+title:ryujinx | Ryujinx | iPad | doesntRun | 0.2.236 | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:secretflashermanaka | SecretFlasherManaka | iPad | doesntRun | 0.2.236 | Its window opened, then it closed with an error before drawing anything | daily/2026-12-25/results.tsv | - | -
+title:shiren the wanderer: the mystery dungeon of serpentcoil island | Shiren the Wanderer: The Mystery Dungeon of Serpentcoil Island | iPhone | startsOnly | 0.2.236 | Drew for 47 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:shiren the wanderer: the tower of fortune and the dice of fate | Shiren the Wanderer: The Tower of Fortune and the Dice of Fate | iPhone | doesntRun | 0.2.236 | Its window opened, but nothing was drawn for 2 min | daily/2026-12-25/results.tsv | - | -
+title:tcg card shop simulator: prologue | TCG Card Shop Simulator: Prologue | iPhone | doesntRun | 0.2.236 | Memory filled up while it was starting and iOS closed Madeira | daily/2026-12-25/results.tsv | - | -
+title:blackmarket | BLACKMARKET | iPhone | doesntRun | 0.3.4 (304) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:batman: arkham knight | Batman: Arkham Knight | iPhone | runsWell | 0.3.4 (304) | Drew for 4.7 min at about 30 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.4 (304) | -
+title:bloodsand | BloodSand | iPhone | doesntRun | 0.3.4 (304) | Its window opened, then it closed with an error before drawing anything | daily/2026-12-25/results.tsv | - | -
+title:bluefield-win64-shipping | BlueField-Win64-Shipping | iPad | runsWithProblems | 0.3.4 (304) | Drew for 1.9 min at about 60 FPS in one run; 3 other starts on the same build crashed or closed with an error | daily/2026-12-25/results.tsv | - | -
+steam:552100,title:brick rigs | Brick Rigs | iPhone | startsOnly | 0.3.4 (304) | Drew for 42 s at about 52 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:carl | CARL | iPhone | startsOnly | 0.3.4 (304) | Drew for 27 s at about 34 FPS, then memory was almost full and iOS closed Madeira | daily/2026-12-25/results.tsv | - | -
+title:chaoschild | CHAOSCHILD | iPhone | runsWell | 0.3.4 (304) | Drew for 1.7 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.4 (304) | -
+title:code vein | CODE VEIN | iPhone | runsWithProblems | 0.3.4 (304) | Drew for 23 min at about 40 FPS, then crashed | daily/2026-12-25/results.tsv | - | -
+title:contraband police: prologue | Contraband Police: Prologue | iPhone | runsWell | 0.3.4 (304) | Drew for 4.6 min at about 37 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.4 (304) | -
+title:dramatical murder re:code nitro archive | DRAMAtical Murder re:code NITRO ARCHIVE | iPhone | runsWell | 0.3.4 (304) | Drew for 17 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.4 (304) | -
+steam:1868140,title:dave the diver | Dave the Diver | iPhone | startsOnly | 0.3.4 (304) | Drew for 55 s at about 59 FPS, then crashed | daily/2026-12-25/results.tsv | - | -
+steam:227300,title:euro truck simulator 2 | Euro Truck Simulator 2 | iPhone | runsWell | 0.3.4 (304) | Drew for 3.6 min at about 60 FPS with no problem in the log; then iOS closed Madeira | daily/2026-12-25/results.tsv | 0.3.4 (304) | -
+title:fallout 76 | Fallout 76 | iPhone | doesntRun | 0.3.4 (304) | Its window opened, then it crashed before drawing anything | daily/2026-12-25/results.tsv | - | -
+title:humanitz | HumanitZ | iPhone | doesntRun | 0.3.4 (304) | Its window opened, then it closed with an error before drawing anything | daily/2026-12-25/results.tsv | - | -
+title:paper lily - chapter 1 | Paper Lily - Chapter 1 | iPad | doesntRun | 0.3.4 (304) | Its window opened, then it crashed before drawing anything | daily/2026-12-25/results.tsv | - | -
+steam:2059170,title:quasimorph | Quasimorph | iPhone | runsWithProblems | 0.3.4 (304) | Drew for 8.7 min at about 60 FPS, then the picture froze for 590 s | daily/2026-12-25/results.tsv | - | -
+title:resident evil resistance | RESIDENT EVIL RESISTANCE | iPhone | startsOnly | 0.3.4 (304) | Drew for 39 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:rottr | ROTTR | iPhone | runsWell | 0.3.4 (304) | Drew for 2.6 min at about 30 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.4 (304) | -
+title:rv there yet | RV There Yet | iPhone | runsWell | 0.3.4 (304) | Drew for 5.9 min at about 30 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.4 (304) | -
+steam:32370,title:star wars: knights of the old republic | STAR WARS: Knights of the Old Republic | iPad | startsOnly | 0.3.4 (304) | Drew for 26 s at about 30 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:satisfactory | Satisfactory | iPhone | runsWithProblems | 0.3.4 (304) | Drew for 3.4 min at about 27 FPS, with 22 s of freezes | daily/2026-12-25/results.tsv | - | -
+steam:19000,title:silent hill: homecoming | Silent Hill: Homecoming | iPad | runsWell | 0.3.4 (304) | Drew for 11 min at about 30 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.4 (304) | -
+title:skywreck v1.9 | SkyWreck v1.9 | iPhone | doesntRun | 0.3.4 (304) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:standard procedures | Standard Procedures | iPhone | doesntRun | 0.3.4 (304) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+steam:1167630,title:teardown | Teardown | iPhone | startsOnly | 0.3.4 (304) | Drew for 42 s at about 39 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:tell me why | Tell Me Why | iPhone | runsWell | 0.3.4 (304) | Drew for 8.6 min at about 30 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.4 (304) | -
+steam:250900,title:the binding of isaac: rebirth | The Binding of Isaac: Rebirth | iPhone | runsWell | 0.3.4 (304) | Drew for 18 min at about 60 FPS with no problem in the log; the record ends there | daily/2026-12-25/results.tsv | 0.3.4 (304) | -
+steam:1147860,title:ufo 50 | UFO 50 | iPhone | runsWell | 0.3.4 (304) | Drew for 3.9 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.4 (304) | -
+title:ysx pn | ysx pn | iPhone | runsWell | 0.3.4 (304) | Drew for 8.8 min at about 60 FPS with no problem in the log; ended normally | daily/2026-12-25/results.tsv | 0.3.4 (304) | -
+title:100% orange juice | 100% Orange Juice | iPhone | startsOnly | 0.3.6 (306) | Drew for 89 s at about 60 FPS, with 7 s of freezes | daily/2026-12-25/results.tsv | - | -
+steam:1055540,title:a short hike | A Short Hike | iPhone | runsWell | 0.3.6 (306) | Drew for 1.8 min at about 60 FPS with no problem in the log; the player ended it | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+steam:1718570,title:astlibra revision | ASTLIBRA Revision | iPhone | startsOnly | 0.3.6 (306) | Drew for 99 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:asuka x redline reverie demo | ASUKA x Redline Reverie Demo | iPhone | startsOnly | 0.3.6 (306) | Drew for 37 s at about 51 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:against the storm | Against the Storm | iPhone | runsWell | 0.3.6 (306) | Drew for 2.1 min at about 45 FPS with no problem in the log; the player ended it | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:alan wake | Alan Wake | iPhone | startsOnly | 0.3.6 (306) | Drew for 50 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:aokana - four rhythms across the blue | Aokana - Four Rhythms Across the Blue | iPhone | startsOnly | 0.3.6 (306) | Drew for 80 s at about 60 FPS, then crashed | daily/2026-12-25/results.tsv | - | -
+title:bfme ii demo | BFME II Demo | iPad | runsWell | 0.3.6 (306) | Drew for 26 min at about 30 FPS with no problem in the log; then iOS closed Madeira | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:backrooms : the threshold demo | Backrooms : The Threshold Demo | iPhone | doesntRun | 0.3.6 (306) | Its window opened, then it closed with an error before drawing anything | daily/2026-12-25/results.tsv | - | -
+steam:1275890,title:baldi's basics plus | Baldi's Basics Plus | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 7.8 min at about 60 FPS, then the picture froze for 90 s | daily/2026-12-25/results.tsv | - | -
+steam:35140,title:batman: arkham asylum goty edition | Batman: Arkham Asylum GOTY Edition | iPhone | runsWell | 0.3.6 (306) | Drew for 10 min at about 44 FPS with no problem in the log; the record ends there | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:battle.net launcher | Battle.net Launcher | iPad | startsOnly | 0.3.6 (306) | Drew for 10 s at about 2 FPS, then the picture froze for 240 s | daily/2026-12-25/results.tsv | - | -
+steam:460790,title:bayonetta | Bayonetta | iPhone | runsWell | 0.3.6 (306) | Drew for 3.8 min at about 26 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:beyond: two souls | Beyond: Two Souls | iPhone | startsOnly | 0.3.6 (306) | Drew for 41 s at about 30 FPS, then the picture froze for 422 s | daily/2026-12-25/results.tsv | - | -
+title:blackout | Blackout | iPad | runsWithProblems | 0.3.6 (306) | Drew for 16 min at about 56 FPS, then the picture froze for 611 s | daily/2026-12-25/results.tsv | - | -
+title:bomb rush cyberfunk | Bomb Rush Cyberfunk | iPhone | runsWell | 0.3.6 (306) | Drew for 19 min at about 60 FPS with no problem in the log; ended normally | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:bonetown | BoneTown | iPhone | startsOnly | 0.3.6 (306) | Drew for 85 s at about 60 FPS, with 12 s of freezes | daily/2026-12-25/results.tsv | - | -
+title:buttknight demo | ButtKnight Demo | iPhone | runsWell | 0.3.6 (306) | Drew for 11 min at about 85 FPS with no problem in the log; the player ended it | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:control resonant demo | CONTROL Resonant Demo | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:cafe seduction | Cafe Seduction | iPad | doesntRun | 0.3.6 (306) | Its window opened, then it closed with an error before drawing anything | daily/2026-12-25/results.tsv | - | -
+title:cairn | Cairn | iPhone | runsWell | 0.3.6 (306) | Drew for 2.8 min at about 34 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+steam:311210 | Call of Duty: Black Ops III | iPad | runsWithProblems | 0.3.6 (306) | Drew for 6.9 min at about 52 FPS, then iOS closed Madeira (memory) | daily/2026-12-25/results.tsv | - | -
+title:call of duty: modern warfare 2 (2009) - multiplayer | Call of Duty: Modern Warfare 2 (2009) - Multiplayer | iPhone | runsWell | 0.3.6 (306) | Drew for 8.2 min at about 45 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:carpenter | Carpenter | iPhone | runsWell | 0.3.6 (306) | Drew for 12 min at about 30 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:carrion | Carrion | iPhone | startsOnly | 0.3.6 (306) | Drew for 10 s at about 58 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:castlevanialosue | CastlevaniaLoSUE | iPhone | runsWell | 0.3.6 (306) | Drew for 3 min at about 60 FPS with no problem in the log; the player ended it | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:cloverpit | CloverPit | iPhone | doesntRun | 0.3.6 (306) | Its window opened, then it crashed before drawing anything | daily/2026-12-25/results.tsv | - | -
+title:crusader kings ii | Crusader Kings II | iPhone | startsOnly | 0.3.6 (306) | Drew for 14 s at about 2 FPS, then crashed | daily/2026-12-25/results.tsv | - | -
+steam:374320,title:dark souls iii | DARK SOULS III | iPhone | runsWell | 0.3.6 (306) | Drew for 5.3 min at about 58 FPS with no problem in the log; the player ended it | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:dark souls: remastered | DARK SOULS: REMASTERED | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 2.6 min at about 17 FPS, slowly | daily/2026-12-25/results.tsv | - | -
+title:doom 3 | DOOM 3 | iPhone | startsOnly | 0.3.6 (306) | Drew for 30 s at about 30 FPS, with 8 s of freezes | daily/2026-12-25/results.tsv | - | -
+steam:1422450,title:deadlock | Deadlock | iPad | runsWell | 0.3.6 (306) | Drew for 1.8 min at about 43 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+steam:1222140 | Detroit: Become Human | iPad | doesntRun | 0.3.6 (306) | Memory filled up while it was starting and iOS closed Madeira | daily/2026-12-25/results.tsv | - | -
+title:dome keeper | Dome Keeper | iPad | runsWell | 0.3.6 (306) | Drew for 17 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:drain it all demo | Drain It All Demo | iPad | runsWithProblems | 0.3.6 (306) | Drew for 4.6 min at about 34 FPS in one run; 2 other starts on the same build crashed or closed with an error | daily/2026-12-25/results.tsv | - | -
+title:drift legends 2 | Drift Legends 2 | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 3.5 min at about 60 FPS, then iOS closed Madeira (memory) | daily/2026-12-25/results.tsv | - | -
+title:dungeons | Dungeons | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:dungeons-win64-shipping | Dungeons-Win64-Shipping | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+steam:1245620,title:elden ring | ELDEN RING | iPad | startsOnly | 0.3.6 (306) | Drew for 32 s at about 48 FPS, then memory was almost full and iOS closed Madeira | daily/2026-12-25/results.tsv | - | -
+title:echoesoftheshatteredworld | EchoesOfTheShatteredWorld | iPhone | startsOnly | 0.3.6 (306) | Drew for 89 s at about 59 FPS, with 5 s of freezes | daily/2026-12-25/results.tsv | - | -
+title:escape from duckov | Escape from Duckov | iPhone | startsOnly | 0.3.6 (306) | Drew for 91 s at about 60 FPS, with 8 s of freezes | daily/2026-12-25/results.tsv | - | -
+title:fifa14 | FIFA14 | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:final fantasy vii rebirth | FINAL FANTASY VII REBIRTH | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+steam:292120,title:final fantasy xiii | FINAL FANTASY XIII | iPhone | startsOnly | 0.3.6 (306) | Drew for 34 s at about 54 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:fps chess | FPS Chess | iPad | startsOnly | 0.3.6 (306) | Drew for 49 s at about 35 FPS, with 7 s of freezes | daily/2026-12-25/results.tsv | - | -
+steam:377160,title:fallout 4 | Fallout 4 | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 18 min at about 30 FPS, then crashed | daily/2026-12-25/results.tsv | - | -
+steam:220240,title:far cry 3 | Far Cry 3 | iPhone | doesntRun | 0.3.6 (306) | Its window opened, but nothing was drawn for 16 min | daily/2026-12-25/results.tsv | - | -
+title:firewatch | Firewatch | iPhone | startsOnly | 0.3.6 (306) | Drew for 49 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:five nights at freddy's: into the pit | Five Nights at Freddy's: Into the Pit | iPad | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:five nights at freddys: into the pit | Five Nights at Freddys: Into the Pit | iPad | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:five nights in anime - reborn | Five Nights in Anime - Reborn | iPhone | startsOnly | 0.3.6 (306) | Drew for 34 s at about 49 FPS, with 9 s of freezes | daily/2026-12-25/results.tsv | - | -
+steam:4530370,title:football manager 27 | Football Manager 27 | iPad | startsOnly | 0.3.6 (306) | Drew for 42 s at about 60 FPS, then the picture froze for 30 s | daily/2026-12-25/results.tsv | - | -
+steam:527230,title:for the king | For The King | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 2.8 min at about 60 FPS, then iOS closed Madeira (memory) | daily/2026-12-25/results.tsv | - | -
+title:fortune mill | Fortune Mill | iPhone | doesntRun | 0.3.6 (306) | Its window opened, then it crashed before drawing anything | daily/2026-12-25/results.tsv | - | -
+steam:1551360,title:forza horizon 5 | Forza Horizon 5 | iPad | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:game | Game | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:gang beasts | Gang Beasts | iPhone | startsOnly | 0.3.6 (306) | Drew for 60 s at about 120 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+steam:4000,title:garry's mod | Garry's Mod | iPhone | runsWell | 0.3.6 (306) | Drew for 2.6 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:geforce 8800 gtx - 20 years of a legend | GeForce 8800 GTX - 20 Years of a Legend | iPhone | doesntRun | 0.3.6 (306) | Its window opened, then it closed with an error before drawing anything | daily/2026-12-25/results.tsv | - | -
+steam:322170,title:geometry dash | Geometry Dash | iPhone | startsOnly | 0.3.6 (306) | Drew for 42 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:ghost of tsushima directors cut | Ghost of Tsushima DIRECTORS CUT | iPad | runsWell | 0.3.6 (306) | Drew for 5.1 min at about 24 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+steam:5064170,title:go next! | Go Next! | iPad | runsWell | 0.3.6 (306) | Drew for 29 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:gow | GoW | iPad | startsOnly | 0.3.6 (306) | Drew for 54 s at about 30 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:greymeat | Greymeat | iPhone | runsWell | 0.3.6 (306) | Drew for 3.4 min at about 31 FPS with no problem in the log; the record ends there | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:grow up | Grow Up | iPhone | startsOnly | 0.3.6 (306) | Drew for 81 s at about 11 FPS, with 13 s of freezes | daily/2026-12-25/results.tsv | - | -
+steam:394360,title:hearts of iron iv | Hearts of Iron IV | iPad | runsWithProblems | 0.3.6 (306) | Drew for 11 min at about 15 FPS, with 100 s of freezes, slowly | daily/2026-12-25/results.tsv | - | -
+title:hello neighbor alpha 1 | Hello Neighbor Alpha 1 | iPhone | startsOnly | 0.3.6 (306) | Drew for 93 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+steam:1092730,title:hello neighbor alpha 3 | Hello Neighbor Alpha 3 | iPhone | startsOnly | 0.3.6 (306) | Drew for 47 s at about 38 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:helltaker | Helltaker | iPhone | startsOnly | 0.3.6 (306) | Drew for 46 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:hitman: absolution | Hitman: Absolution | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 51 min at about 17 FPS, then iOS closed Madeira (memory), slowly | daily/2026-12-25/results.tsv | - | -
+steam:367520,title:hollow knight | Hollow Knight | iPad | runsWell | 0.3.6 (306) | Drew for 2.4 min at about 240 FPS with no problem in the log; the player ended it | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:hotline miami | Hotline Miami | iPhone | startsOnly | 0.3.6 (306) | Drew for 83 s at about 40 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:icarus | Icarus | iPhone | startsOnly | 0.3.6 (306) | Drew for 43 s at about 59 FPS, then memory was almost full and iOS closed Madeira | daily/2026-12-25/results.tsv | - | -
+title:idol showdown | Idol Showdown | iPhone | doesntRun | 0.3.6 (306) | Memory filled up while it was starting and iOS closed Madeira | daily/2026-12-25/results.tsv | - | -
+title:infinitefusion | InfiniteFusion | iPad | startsOnly | 0.3.6 (306) | Drew for 31 s at about 40 FPS, with 12 s of freezes | daily/2026-12-25/results.tsv | - | -
+title:joey - normal | Joey - Normal | iPhone | runsWell | 0.3.6 (306) | Drew for 8.9 min at about 30 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+steam:2552430,title:kingdom hearts -hd 1.5+2.5 remix- | KINGDOM HEARTS -HD 1.5+2.5 ReMIX- | iPhone | startsOnly | 0.3.6 (306) | Drew for 56 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:kingdom hearts iii re mind (dlc) | KINGDOM HEARTS III Re Mind (DLC) | iPhone | runsWell | 0.3.6 (306) | Drew for 4.2 min at about 30 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:ksa | KSA | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:kinjo no hitozuma | Kinjo no Hitozuma | iPad | runsWell | 0.3.6 (306) | Drew for 11 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:lego star wars: the skywalker saga | LEGO Star Wars: The Skywalker Saga | iPad | runsWell | 0.3.6 (306) | Drew for 5.9 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:legends of idleon mmo | Legends of Idleon MMO | iPad | doesntRun | 0.3.6 (306) | Its window opened, but nothing was drawn for 3 min | daily/2026-12-25/results.tsv | - | -
+title:lostlife 1.52 | LostLife 1.52 | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:luck be a landlord | Luck be a Landlord | iPad | startsOnly | 0.3.6 (306) | Drew for 94 s at about 60 FPS, with 11 s of freezes | daily/2026-12-25/results.tsv | - | -
+title:lunareclipse | LunarEclipse | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:marvel cosmic invasion | MARVEL Cosmic Invasion | iPad | startsOnly | 0.3.6 (306) | Drew for 32 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:mio: memories in orbit | MIO: Memories in Orbit | iPad | startsOnly | 0.3.6 (306) | Drew for 42 s at about 60 FPS, then the picture froze for 598 s | daily/2026-12-25/results.tsv | - | -
+title:monster hunter rise | MONSTER HUNTER RISE | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:magical girl witch trials (魔法少女ノ魔女裁判) | Magical Girl Witch Trials (魔法少女ノ魔女裁判) | iPhone | startsOnly | 0.3.6 (306) | Drew for 17 s at about 60 FPS, then crashed | daily/2026-12-25/results.tsv | - | -
+title:main | Main | iPhone | doesntRun | 0.3.6 (306) | Its window opened, then it crashed before drawing anything | daily/2026-12-25/results.tsv | - | -
+steam:363440,title:mega man legacy collection | Mega Man Legacy Collection | iPad | startsOnly | 0.3.6 (306) | Drew for 29 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:melvor idle 2: a runescape adventure | Melvor Idle 2: A RuneScape Adventure | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 8.7 min at about 60 FPS, then the picture froze for 1397 s | daily/2026-12-25/results.tsv | - | -
+title:misidefull | MiSideFull | iPhone | runsWell | 0.3.6 (306) | Drew for 3.8 min at about 30 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:minecraft for windows | Minecraft for Windows | iPhone | startsOnly | 0.3.6 (306) | Drew for 15 s at about 24 FPS, with 14 s of freezes | daily/2026-12-25/results.tsv | - | -
+title:momodora: reverie under the moonlight | Momodora: Reverie Under the Moonlight | iPhone | startsOnly | 0.3.6 (306) | Drew for 28 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:monsterscoming | MonstersComing | iPad | runsWell | 0.3.6 (306) | Drew for 3 min at about 30 FPS with no problem in the log; the player ended it | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:ninja gaiden 2 | NINJA GAIDEN 2 | iPad | runsWell | 0.3.6 (306) | Drew for 4.9 min at about 60 FPS with no problem in the log; then iOS closed Madeira | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:nusget | NUSGet | iPhone | doesntRun | 0.3.6 (306) | Closed before its window opened | daily/2026-12-25/results.tsv | - | -
+title:neon abyss 2 | Neon Abyss 2 | iPad | startsOnly | 0.3.6 (306) | Drew for 43 s at about 60 FPS, with 8 s of freezes | daily/2026-12-25/results.tsv | - | -
+title:new at the gym | New at the Gym | iPad | doesntRun | 0.3.6 (306) | Its window opened, then it closed with an error before drawing anything | daily/2026-12-25/results.tsv | - | -
+steam:524220,title:nier:automata | NieR:Automata | iPhone | startsOnly | 0.3.6 (306) | Drew for 35 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:omori | OMORI | iPhone | runsWell | 0.3.6 (306) | Drew for 3.4 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:operator | OPERATOR | iPhone | doesntRun | 0.3.6 (306) | Its window opened, then it crashed before drawing anything | daily/2026-12-25/results.tsv | - | -
+title:pes2019 | PES2019 | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+steam:3357650,title:pragmata | PRAGMATA | iPhone | startsOnly | 0.3.6 (306) | Drew for 23 s at about 21 FPS, then crashed | daily/2026-12-25/results.tsv | - | -
+title:peel the earth demo | Peel the Earth Demo | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 1.8 min at about 44 FPS in one run; 1 other start on the same build crashed or closed with an error | daily/2026-12-25/results.tsv | - | -
+title:peepinghg2 | PeepingHG2 | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 1.7 min at about 226 FPS, then crashed | daily/2026-12-25/results.tsv | - | -
+title:pentiment | Pentiment | iPhone | startsOnly | 0.3.6 (306) | Drew for 63 s at about 60 FPS, then the picture froze for 373 s | daily/2026-12-25/results.tsv | - | -
+steam:1113000,title:persona 4 golden | Persona 4 Golden | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:plapping simulator | Plapping Simulator | iPhone | runsWell | 0.3.6 (306) | Drew for 3.5 min at about 60 FPS with no problem in the log; ended normally | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:pork side rehogged | Pork Side REHOGGED | iPhone | runsWell | 0.3.6 (306) | Drew for 13 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+steam:1799840,title:queen's domain | Queen's Domain | iPad | startsOnly | 0.3.6 (306) | Drew for 40 s at about 60 FPS, with 12 s of freezes | daily/2026-12-25/results.tsv | - | -
+steam:3241660,title:r.e.p.o. | R.E.P.O. | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 5.3 min at about 60 FPS in one run; 1 other start on the same build crashed or closed with an error | daily/2026-12-25/results.tsv | - | -
+steam:648800,title:raft | Raft | iPhone | startsOnly | 0.3.6 (306) | Drew for 44 s at about 40 FPS, then memory was almost full and iOS closed Madeira | daily/2026-12-25/results.tsv | - | -
+title:ready or not | Ready or Not | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 11 min at about 20 FPS, then iOS closed Madeira (memory) | daily/2026-12-25/results.tsv | - | -
+steam:418370,title:resident evil 7 biohazard | Resident Evil 7 Biohazard | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 5.3 min at about 30 FPS, then iOS closed Madeira (memory) | daily/2026-12-25/results.tsv | - | -
+title:resident evil 7 teaser: beginning hour | Resident Evil 7 Teaser: Beginning Hour | iPhone | doesntRun | 0.3.6 (306) | Closed before its window opened | daily/2026-12-25/results.tsv | - | -
+title:resident evil requiem demo | Resident Evil Requiem Demo | iPhone | runsWell | 0.3.6 (306) | Drew for 3.6 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+steam:632360 | Risk of Rain 2 | iPhone | startsOnly | 0.3.6 (306) | Drew for 32 s at about 24 FPS, then memory was almost full and iOS closed Madeira | daily/2026-12-25/results.tsv | - | -
+title:rivals of aether | Rivals of Aether | iPhone | startsOnly | 0.3.6 (306) | Drew for 48 s at about 59 FPS, with 6 s of freezes | daily/2026-12-25/results.tsv | - | -
+title:rivals of aether ii | Rivals of Aether II | iPad | doesntRun | 0.3.6 (306) | Its window opened, then it crashed before drawing anything | daily/2026-12-25/results.tsv | - | -
+title:sbrw.launcher | SBRW.Launcher | iPad | runsWell | 0.3.6 (306) | Drew for 26 min at about 27 FPS with no problem in the log; then iOS closed Madeira | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:scarlet nexus story demo | SCARLET NEXUS Story Demo | iPad | runsWithProblems | 0.3.6 (306) | Drew for 10 min at about 59 FPS, then closed with an error | daily/2026-12-25/results.tsv | - | -
+title:shenzhen io | SHENZHEN IO | iPad | runsWell | 0.3.6 (306) | Drew for 81 min at about 60 FPS with no problem in the log; the player ended it | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:silent hill 2 | SILENT HILL 2 | iPad | runsWithProblems | 0.3.6 (306) | Drew for 1.8 min at about 14 FPS, slowly | daily/2026-12-25/results.tsv | - | -
+title:ssf2 | SSF2 | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:steinsgate | STEINSGATE | iPhone | runsWell | 0.3.6 (306) | Drew for 4.6 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+steam:1546860,title:saiko no sutoka | Saiko no Sutoka | iPhone | startsOnly | 0.3.6 (306) | Drew for 44 s at about 30 FPS, with 9 s of freezes | daily/2026-12-25/results.tsv | - | -
+title:sakunaverse demo | Sakunaverse Demo | iPhone | runsWell | 0.3.6 (306) | Drew for 5.7 min at about 60 FPS with no problem in the log; the player ended it | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:sandcastle | Sandcastle | iPad | runsWithProblems | 0.3.6 (306) | Drew for 5.8 min at about 36 FPS, then the picture froze for 533 s | daily/2026-12-25/results.tsv | - | -
+title:schedule i (game preview) | Schedule I (Game Preview) | iPhone | startsOnly | 0.3.6 (306) | Drew for 54 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:sea of stars: sunset edition | Sea of Stars: Sunset Edition | iPhone | startsOnly | 0.3.6 (306) | Drew for 55 s at about 119 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:shadows of doubt | Shadows of Doubt | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 3 min at about 24 FPS, then crashed, with 53 s of freezes | daily/2026-12-25/results.tsv | - | -
+title:shin sangokumusou 4 special | Shin Sangokumusou 4 Special | iPad | runsWell | 0.3.6 (306) | Drew for 5.1 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:singularity | Singularity | iPhone | startsOnly | 0.3.6 (306) | Drew for 49 s at about 28 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+steam:2868840,title:slay the spire 2 | Slay the Spire 2 | iPhone | startsOnly | 0.3.6 (306) | Drew for 35 s at about 8 FPS, with 15 s of freezes | daily/2026-12-25/results.tsv | - | -
+steam:307690,title:sleeping dogs: definitive edition | Sleeping Dogs: Definitive Edition | iPad | startsOnly | 0.3.6 (306) | Drew for 37 s at about 60 FPS, then closed with an error | daily/2026-12-25/results.tsv | - | -
+steam:433340,title:slime rancher | Slime Rancher | iPad | startsOnly | 0.3.6 (306) | Drew for 43 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:sonic adventure 2 | Sonic Adventure 2 | iPhone | startsOnly | 0.3.6 (306) | Drew for 13 s at about 104 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:sonic adventure dx | Sonic Adventure DX | iPhone | doesntRun | 0.3.6 (306) | Its window opened, but nothing was drawn for 2 min | daily/2026-12-25/results.tsv | - | -
+title:sonic and sega all stars racing | Sonic and SEGA All Stars Racing | iPhone | runsWell | 0.3.6 (306) | Drew for 4.9 min at about 116 FPS with no problem in the log; the player ended it | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:spellsided demo | Spellsided Demo | iPad | doesntRun | 0.3.6 (306) | Its window opened, then it closed with an error before drawing anything | daily/2026-12-25/results.tsv | - | -
+steam:418530,title:spelunky 2 | Spelunky 2 | iPhone | startsOnly | 0.3.6 (306) | Drew for 32 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:starsector | Starsector | iPhone | startsOnly | 0.3.6 (306) | Drew for 68 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:step sis is kinda horny | Step Sis Is Kinda Horny | iPad | startsOnly | 0.3.6 (306) | Drew for 24 s at about 27 FPS, with 15 s of freezes | daily/2026-12-25/results.tsv | - | -
+steam:1332010,title:stray | Stray | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 2.2 min at about 25 FPS, then iOS closed Madeira (memory) | daily/2026-12-25/results.tsv | - | -
+title:summer | Summer | iPhone | startsOnly | 0.3.6 (306) | Drew for 57 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:supertux | SuperTux | iPhone | startsOnly | 0.3.6 (306) | Drew for 11 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:taming the busty wraith | Taming the Busty Wraith | iPhone | startsOnly | 0.3.6 (306) | Drew for 56 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:teenage mutant ninja turtles: shredder's revenge | Teenage Mutant Ninja Turtles: Shredder's Revenge | iPad | runsWithProblems | 0.3.6 (306) | Drew for 9.3 min at about 60 FPS, then crashed | daily/2026-12-25/results.tsv | - | -
+title:tetris effect: connected | Tetris Effect: Connected | iPhone | runsWell | 0.3.6 (306) | Drew for 20 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:the coffin of andy and leyley | The Coffin of Andy and Leyley | iPad | doesntRun | 0.3.6 (306) | Its window opened, but nothing was drawn for 6.5 min | daily/2026-12-25/results.tsv | - | -
+title:the elder scrolls v: skyrim | The Elder Scrolls V: Skyrim | iPhone | runsWell | 0.3.6 (306) | Drew for 2.1 min at about 20 FPS with no problem in the log; the player ended it | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:the sisters sexual circumstances | The Sisters Sexual Circumstances | iPhone | doesntRun | 0.3.6 (306) | Its window opened, but nothing was drawn for 2 min | daily/2026-12-25/results.tsv | - | -
+title:tiny rogues | Tiny Rogues | iPhone | startsOnly | 0.3.6 (306) | Drew for 65 s at about 49 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:tomb raider game of the year edition | Tomb Raider GAME OF THE YEAR EDITION | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 11 min at about 20 FPS, then the picture froze for 590 s | daily/2026-12-25/results.tsv | - | -
+steam:1229490,title:ultrakill | ULTRAKILL | iPad | startsOnly | 0.3.6 (306) | Drew for 49 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:uncleneighbor | UncleNeighbor | iPhone | startsOnly | 0.3.6 (306) | Drew for 69 s at about 60 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+steam:391540 | Undertale | iPhone | startsOnly | 0.3.6 (306) | Drew for 69 s at about 30 FPS; too short to show real play | daily/2026-12-25/results.tsv | - | -
+title:vainglory | Vainglory | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 1.7 min at about 60 FPS, then iOS closed Madeira (memory) | daily/2026-12-25/results.tsv | - | -
+title:vanquish | Vanquish | iPhone | runsWell | 0.3.6 (306) | Drew for 9.1 min at about 60 FPS with no problem in the log; the player ended it | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:watch_dogs 2 | Watch_Dogs 2 | iPhone | doesntRun | 0.3.6 (306) | Its window opened, but nothing was drawn for 7.4 min | daily/2026-12-25/results.tsv | - | -
+title:wuthering waves | Wuthering Waves | iPad | doesntRun | 0.3.6 (306) | Its window opened, but nothing was drawn for 2.3 min | daily/2026-12-25/results.tsv | - | -
+title:yandex-win7 | Yandex-win7 | iPhone | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+steam:3226450,title:iracing arcade | iRacing Arcade | iPhone | runsWell | 0.3.6 (306) | Drew for 7.9 min at about 60 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.6 (306) | -
+title:mhf | mhf | iPhone | doesntRun | 0.3.6 (306) | Its window opened, but nothing was drawn for 3 min | daily/2026-12-25/results.tsv | - | -
+title:one night hot springs | one night hot springs | iPhone | startsOnly | 0.3.6 (306) | Drew for 99 s at about 19 FPS, with 6 s of freezes | daily/2026-12-25/results.tsv | - | -
+title:palemoon | palemoon | iPad | doesntRun | 0.3.6 (306) | Its window opened, then it crashed before drawing anything | daily/2026-12-25/results.tsv | - | -
+title:r2modman | r2modman | iPad | doesntRun | 0.3.6 (306) | Crashed at start | daily/2026-12-25/results.tsv | - | -
+title:tsumajo | tsumajo | iPad | startsOnly | 0.3.6 (306) | Drew for 45 s at about 56 FPS, with 7 s of freezes | daily/2026-12-25/results.tsv | - | -
+title:v1.06 | v1.06 | iPhone | startsOnly | 0.3.6 (306) | Drew for 26 s at about 60 FPS, with 8 s of freezes | daily/2026-12-25/results.tsv | - | -
+title:ver1.03 | ver1.03 | iPhone | doesntRun | 0.3.6 (306) | Its window opened, but nothing was drawn for 19 min | daily/2026-12-25/results.tsv | - | -
+title:乌合之众 demo | 乌合之众 Demo | iPhone | startsOnly | 0.3.6 (306) | Drew for 24 s at about 60 FPS, then crashed | daily/2026-12-25/results.tsv | - | -
+steam:3764200,title:resident evil requiem | Resident Evil Requiem | iPhone | runsWell | 0.3.10 (310) | Drew for 2.1 min at about 34 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.10 (310) | -
+title:a.a.u. | A.A.U. | iPhone | runsWithProblems | 0.3.11 (311) | Drew for 3.6 min at about 16 FPS, slowly | daily/2026-12-25/results.tsv | - | -

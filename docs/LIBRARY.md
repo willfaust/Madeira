@@ -480,7 +480,9 @@ token stays in sign-in's Keychain store), and Madeira Dock
 **First-run setup.** On a new install (and once after an update that raises
 the setup revision, below) the library opens a full-screen setup: welcome, **Install LocalDevVPN** (only when it is missing: every JIT way
 reaches the device through it; **Get LocalDevVPN** opens the App Store, and
-Madeira checks again with `canOpenURL` whenever it comes back to the front),
+Madeira checks again with `canOpenURL` whenever it comes back to the front.
+With `MADEIRA_JIT_WIREGUARD` on, the default, the page sets up WireGuard
+instead, see `docs/JIT.md`),
 **Set up JIT**, **Sign in to Steam**, **Prepare Madeira Dock**
 (Valve's client components, about 73 MB, only when Dock is available),
 **Add .NET Framework support** (Wine Mono, only when the device has none),
