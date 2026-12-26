@@ -1238,6 +1238,19 @@ OVERLAY = {
     "eco": { "note": 'Runs guest threads at a lower iOS QoS class so the system favours efficiency and saves power; can cost speed. Class chosen by eco-qos.',"title": "Eco scheduling"},
     "eco-qos": {"title": "Eco QoS class", "kind": "choice", "note": "The QoS class guest threads run at while eco is on.",
                 "choices": [("", "Utility (default)"), ("background", "Background"), ("initiated", "User initiated")]},
+    "env.MADEIRA_WG_VIDEO_AHEAD": {"title": "Media: decode video ahead (32-bit programs)",
+                "kind": "bool", "default": "0",
+                "note": "Off by default. 1: each video stream of a movie decodes ahead on a thread of its own, so the sound is not held "
+                        "up behind a picture (Senren*Banka). 0: on the thread that asks for it."},
+    "env.MADEIRA_WG_BACKPRESSURE": {"title": "Media: a slow movie reader holds the file reader back", "kind": "bool", "default": "1",
+                "note": "On by default. When a movie's picture is read more slowly than its sound, the reader waits after 16 MB "
+                        "instead of dropping pictures after 64 MB. 0: as before."},
+    "env.MADEIRA_WG_COMPRESSED": {"title": "Media: compressed WMV/WMA samples (32-bit programs)",
+                "note": "0 refuses the WM reader's compressed samples of an ASF again; by default an application that "
+                        "decodes them itself (KiriKiri's movie plugin, through the WMV/WMA decoder DMOs) gets the file's packets."},
+    "env.MADEIRA_WG_WMV_TRANSFORM": {"title": "Media: WMV video decoder",
+                "note": "0 refuses the Windows Media video transform again, as before: the WMVideo Decoder DMO and MFT cannot be "
+                        "created. By default they decode WMV1/2/3, WMVA and WVC1 with libavcodec. WMA is unaffected."},
     "env.MADEIRA_WG_VIDEO": {"title": "Media: MP4 video (32-bit programs)",
                 "note": "0 limits the media parser to MP3/WAV; by default MP4 with H.264/HEVC video decodes through VideoToolbox."},
     "env.MADEIRA_WOW_RWX_PLAIN": {"category": "Memory & JIT pool", "note": "Unset: a 32-bit window's anonymous RWX memory is plain read/write to the host once Wine Mono's libmono-2.0-x86.dll is mapped there (ml1279/ml1282). 1: in every 32-bit window. 0: never (stores go through the JIT pool's alias, and FEX's Mono bridge stays off)."},
@@ -1847,12 +1860,25 @@ OVERLAY = {
                         "Launcher 132 MB, Social Club 68 MB through a whole RDR2 session). Larger uploads still get a "
                         "block of their own; each named program logs one [small-rings] line. Unset or 0 (default): "
                         "32 MB, as before. Set it in the game's own file; read when the program starts."},
+    "env.MADEIRA_FEX_INDEPENDENT_DENORMALS": {"category": "x86 emulation (FEX)",
+                "title": "x86: keep denormal input and output modes independent",
+                "kind": "bool", "default": "0",
+                "sources": ["app/Madeira/WineProcessBridge.m"],
+                "note": "1: selects FEX enableafp after a positive AFP host probe. Adds FPCR writes at native transitions. "
+                        "Explicit enableafp/disableafp, numeric host-feature masks and FEX_APP_CONFIG keep their own policy."},
+    "env.MADEIRA_MF_CPU_VIDEO": {"category": "Media",
+                "title": "Media Foundation: use CPU-backed video samples",
+                "kind": "bool", "default": "0",
+                "sources": ["app/Madeira/WineProcessBridge.m"],
+                "note": "1: defaults to the 64-bit parser, ARGB32 video and software video-device fallback. "
+                        "Nonempty individual parser, format and device settings still win."},
     "env.MADEIRA_D3D11_NO_VIDEO_DEVICE": {"category": "Direct3D 9/10/11 (DXMT)",
                 "title": "Direct3D 11: use software video presentation",
-                "kind": "bool", "default": "0",
-                "sources": ["build/dxmt-patches/0002-d3d11-video-device-fallback.patch"],
+                "kind": "bool", "default": "",
+                "sources": ["dxmt/src/d3d11/d3d11.cpp"],
                 "note": "1: reject D3D11 devices explicitly requested with VIDEO_SUPPORT so Unity can fall back "
-                        "to CPU-backed Media Foundation samples. Direct3D rendering still uses Metal. Set per game."},
+                        "to CPU-backed Media Foundation samples. Direct3D rendering still uses Metal. "
+                        "0: keep the video device. Unset: follow MADEIRA_MF_CPU_VIDEO (off by default). Set per game."},
     # DXMT's Direct3D 9 index buffers read it (dxmt, build/dxmt-patches/0001-d3d9-index-range-per-draw.patch).
     "env.MADEIRA_D3D9_INDEX_RANGE": {"category": "Direct3D 9/10/11 (DXMT)",
                 "title": "Direct3D 9: upload only the index bytes a draw reads",
@@ -1941,8 +1967,18 @@ OVERLAY = {
                         "others) get their code page. 0: turn it off; such a request then fails as in older builds "
                         "(GetCPInfo and MultiByteToWideChar return an error). Logged as [nls-extra]; [nls-missing] names a "
                         "table that was not found. Read at every request."},
+    "env.MADEIRA_GAME_LOCALE": {"category": "Wine core (ntdll)", "title": "Windows language", "kind": "choice", "default": "",
+                "choices": [("", "Automatic (default)"), ("ja", "Japanese"), ("zh-CN", "Chinese (Simplified)"),
+                            ("zh-TW", "Chinese (Traditional)")],
+                "note": "Unset: Windows' language follows the device's. Otherwise the game runs with that system and user "
+                        "locale (LC_ALL) and its ANSI and OEM code page (932, 936 or 950), with the extra code page tables "
+                        "(env.MADEIRA_NLS_EXTRA), and a font of that language is installed in C:\\windows\\Fonts with the "
+                        "language's Windows fonts (MS Gothic, SimSun, Microsoft YaHei, PMingLiU and others) mapped onto it. "
+                        "For Japanese and Chinese games whose text shows as squares or gibberish or overlaps, or that do not "
+                        "start: choose the language of the game's text. Game details › Compatibility › Windows language sets "
+                        "it for one game. Logged as [game-locale]. Read at session start."},
     "env.MADEIRA_JAPANESE": {"category": "Wine core (ntdll)", "title": "Japanese locale and fonts", "kind": "bool", "default": "0",
-                "note": "Default off. 1: the game runs with a Japanese system and user locale (LC_ALL = ja_JP.UTF-8, ANSI and OEM code page 932) and the extra code page tables (env.MADEIRA_NLS_EXTRA), and a Japanese font (Noto Sans JP) is installed in C:\\windows\\Fonts with MS Gothic, MS PGothic, MS UI Gothic, MS Mincho, Meiryo and Yu Gothic mapped onto it. For Japanese games and visual novels whose text shows as squares or gibberish, or that do not start. Game details › Compatibility › Japanese locale sets it for one game. Logged as [japanese]. Read at session start."},
+                "note": "Default off. 1: the same as env.MADEIRA_GAME_LOCALE = ja, which wins when both are set. Read at session start."},
     "env.MADEIRA_ALIAS_RELEASE": {"category": "Memory & JIT pool", "title": "Drop a released arena's code copies", "kind": "bool",
                 "default": "0",
                 "note": "Default off. 1: anonymous memory the game made executable (copied into the JIT pool) follows the game's "
@@ -3294,6 +3330,8 @@ OVERLAY.setdefault('env.MADEIRA_D3DX_HRESULT', {'category': 'Wine libraries', 't
     'note': '(wine-d3dx-hresult) On by default. 0 turns it off. Some D3DX calls left the result variable unwritten; a game that reads it sees rubbish (BioShock; that this is its stop is unproven). The variable is always written.', 'sources': ['wine/dlls/d3dx11_43/async.c', 'wine/dlls/d3dx9_36/d3dx10_compiler.c']})
 OVERLAY.setdefault('env.MADEIRA_MF_KEEP_NODE', {'category': 'Wine libraries', 'title': 'Videos fall back to normal memory', 'kind': 'bool', 'default': '1',
     'note': '(wine-mf-session-keep-node) On by default. 0 turns it off. When a video had no format the GPU path takes, the whole video failed. It falls back to normal memory.', 'sources': ['wine/dlls/mf/session.c']})
+OVERLAY.setdefault('env.MADEIRA_DXVA2_RENDER_TARGET', {'category': 'Wine libraries', 'title': 'Direct3D 9 videos: black picture with sound', 'kind': 'bool', 'default': '0',
+    'note': 'Off by default. 1: the surfaces a Media Foundation movie is drawn to (Wine\'s DXVA2 video processor, for the EVR) are render targets, and a picture that is scaled to the window is filtered. For a Direct3D 9 game whose movie plays as a black window with sound, like Senren Banka. Such a game usually needs env.MADEIRA_WG_VIDEO_FORMAT = rgb32 too.', 'sources': ['wine/dlls/dxva2/main.c']})
 OVERLAY.setdefault('env.MADEIRA_MF_DISCARD_COPY', {'category': 'Wine libraries', 'title': 'Direct3D 9 videos: no read-back', 'kind': 'bool', 'default': '0',
     'note': '(wine-mf-discard-copy) Off by default. Each video picture was first read back from the GPU although it was about to be overwritten. The read-back is left out.', 'sources': ['wine/dlls/mfplat/buffer.c']})
 OVERLAY.setdefault('env.MADEIRA_XATTR_ONE_LIST', {'category': 'Wine libraries', 'title': 'Folder listings: ask for attributes once', 'kind': 'bool', 'default': '1',

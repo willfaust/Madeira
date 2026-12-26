@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Combine   // Publishers.Merge for the touch-controls re-frame
 import QuartzCore
 import Metal
 import os.log
@@ -300,6 +301,10 @@ final class MetalBackedView: UIView {
         },
         NotificationCenter.default.addObserver(forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main) { _ in
             MetalBackedView.refreshDisplayMode(reason: "orientation")
+        },
+        // Foldables: a fold or unfold that keeps the orientation (DisplayGeometry.swift).
+        NotificationCenter.default.addObserver(forName: DisplayGeometry.changed, object: nil, queue: .main) { _ in
+            MetalBackedView.refreshDisplayMode(reason: "scene-geometry")
         },
     ]
     static func observeModeChanges() { _ = observers }
@@ -1971,9 +1976,9 @@ struct ContentView: View {
             Color.black
             MadeiraMetalView()
                 .onAppear { TouchControlsHost.attach() }
-                .onReceive(NotificationCenter.default.publisher(
-                    for: UIDevice.orientationDidChangeNotification)) { _ in
-                    TouchControlsHost.attach()   // re-frame to the new bounds
+                .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)
+                    .merge(with: NotificationCenter.default.publisher(for: DisplayGeometry.changed))) { _ in
+                    TouchControlsHost.attach()   // re-frame to the new bounds (a rotation, or a fold in the same orientation)
                 }
         }
         // The game view's own size changes whenever the scene rotates, including a rotation the app
@@ -2017,9 +2022,9 @@ struct ContentView: View {
                 .frame(height: 240)
                 .background(Color.black)
                 .onAppear { TouchControlsHost.attach() }
-                .onReceive(NotificationCenter.default.publisher(
-                    for: UIDevice.orientationDidChangeNotification)) { _ in
-                    TouchControlsHost.attach()   // re-frame to the new bounds
+                .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)
+                    .merge(with: NotificationCenter.default.publisher(for: DisplayGeometry.changed))) { _ in
+                    TouchControlsHost.attach()   // re-frame to the new bounds (a rotation, or a fold in the same orientation)
                 }
             HStack(spacing: 6) {
                 if pointerPanel {
@@ -3444,7 +3449,7 @@ struct ContentView: View {
         guard !record.requiresOwnershipToken else {
             library.error = "This Epic game needs an ownership token, which Wine Linux does not pass yet."; return
         }
-        let size = entry.resolution.split(separator: "x").compactMap { Int($0) }
+        let size = ResolutionChoices.resolve(entry.resolution).split(separator: "x").compactMap { Int($0) }
         // (linux-noeac) env.MADEIRA_LINUX_NOEAC = 1 in this game's own config: start the game's official
         // no-anti-cheat program (LibraryEntry.epicAntiCheatOffProgram, offline modes only) in the folder of
         // the Wine Linux program, instead of the program that starts Easy Anti-Cheat. For players whose
@@ -3484,7 +3489,7 @@ struct ContentView: View {
         guard let split = entry.wineLinuxCustomFolderAndProgram else {
             library.error = "Wine Linux needs the program inside a folder of C:\\ (not at its root)."; return
         }
-        let size = entry.resolution.split(separator: "x").compactMap { Int($0) }
+        let size = ResolutionChoices.resolve(entry.resolution).split(separator: "x").compactMap { Int($0) }
         let game = ObeliskLinuxGame(
             key: entry.wineLinuxCustomKey, title: entry.title,
             folder: LibraryModel.drive.appendingPathComponent(split.folder, isDirectory: true),
@@ -3522,7 +3527,7 @@ struct ContentView: View {
                 registry += "[HKEY_LOCAL_MACHINE\\\(key)]\r\n\"\(name)\"=\"\(installPath)\"\r\n\r\n"
                 registry += "[HKEY_LOCAL_MACHINE\\Software\\WOW6432Node\\\(key.lowercased().hasPrefix("software\\") ? String(key.dropFirst(9)) : key)]\r\n\"\(name)\"=\"\(installPath)\"\r\n\r\n"
             }
-            let size = entry.resolution.split(separator: "x").compactMap { Int($0) }
+            let size = ResolutionChoices.resolve(entry.resolution).split(separator: "x").compactMap { Int($0) }
             var game = ObeliskLinuxGame(
                 key: "ea-" + EALibrary.safeName(id), title: entry.title,
                 folder: LibraryModel.drive.appendingPathComponent(record.folder, isDirectory: true),
@@ -5025,7 +5030,7 @@ struct ContentView: View {
                   let choice = SteamDirectStart.choose(options, installFolder: folder) else {
                 library.error = "Steam's launch settings for \(entry.title) could not be read. Check the connection and try again."; return
             }
-            let size = entry.resolution.split(separator: "x").compactMap { Int($0) }
+            let size = ResolutionChoices.resolve(entry.resolution).split(separator: "x").compactMap { Int($0) }
             var arguments = Self.splitLinuxArguments(choice.arguments + " " + LaunchArgumentText.plain(entry.arguments))
             for argument in added where !arguments.contains(argument) { arguments.append(argument) }
             var game = ObeliskLinuxGame(

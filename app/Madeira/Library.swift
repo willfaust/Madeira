@@ -296,7 +296,9 @@ struct LibraryEntry: Codable, Identifiable {
     /// desktop size. ml1172: new entries default to this screen's shape at
     /// 1280x720's pixel count (ResolutionChoices: 1408x648 on a 19.5:9 iPhone,
     /// as before, and 1152x800 on an 11-inch iPad, where a fixed 1408x648 left bars).
-    var resolution = ResolutionChoices.defaultValue
+    /// Foldables: on a device that has shown two screen shapes (a foldable) it is
+    /// ResolutionChoices.screenToken, resolved for the screen the game starts on.
+    var resolution = ResolutionChoices.newEntryValue
     /// How the monitor is scaled to the screen (DisplayMode raw value; nil = Fit).
     var display: String?
     /// FPS limit: 1 = 60, 3 = 30, 4 = 40, 0 = display maximum, 2 = uncapped (madeira_set_vsync_locked).
@@ -1161,7 +1163,7 @@ struct LibraryEntry: Codable, Identifiable {
     var effectiveFPSMode: Int32 { ProMotionIntent.supportedMode(fpsMode) }
 
     func validate() throws {
-        let size = resolution.split(separator: "x").compactMap { Int($0) }
+        let size = launchResolution.split(separator: "x").compactMap { Int($0) }
         guard size.count == 2, (320...4096).contains(size[0]), (240...4096).contains(size[1]),
               (0...4).contains(fpsMode), !arguments.contains("\0"), !windowsPath.contains("\0"),
               !launchArguments.contains("\0"), !launchWindowsPath.contains("\0"),
@@ -1370,7 +1372,8 @@ struct LibraryEntry: Codable, Identifiable {
         if usesLaunchOptions {
             fputs("[library] ml1163 start=\(runsInDesktop ? "desktop" : "direct") batch=\(isBatch ? 1 : 0) services=\(servicesScript != nil ? 1 : 0) cwd=\(launchDirectory)\n", stderr)
         }
-        LogStore.shared.log("[display-shape] resolution=\(launchResolution) mode=\(displayMode.rawValue)")
+        LogStore.shared.log("[display-shape] resolution=\(launchResolution) mode=\(displayMode.rawValue)"
+            + (launchResolution != resolution ? " stored=\(resolution)" : ""))
     }
 
     /// What the bridge starts. Set on the main thread before the session begins.
@@ -1754,6 +1757,11 @@ final class LibraryModel: ObservableObject {
             }
         }
         resetPhoneResolution()
+        followScreenDefaults()
+        // A foldable's second screen shape can first appear while the app runs.
+        _ = NotificationCenter.default.addObserver(forName: ResolutionChoices.screenChanged, object: nil, queue: .main) { _ in
+            LibraryModel.shared.followScreenDefaults()
+        }
         applyRecommendations()
     }
 
@@ -1787,6 +1795,26 @@ final class LibraryModel: ObservableObject {
         }
         UserDefaults.standard.set(true, forKey: key)
         LogStore.shared.log("[library] ml1172 resolution default \(ResolutionChoices.defaultValue); \(reset) entries reset from \(phone)")
+    }
+
+    /// Foldables: once this device has shown a second screen shape (a
+    /// foldable), entries still on the default (or the 720-line size) of a shape
+    /// it has shown take the token instead, once, so they start screen-shaped on
+    /// either screen. A device with one screen never meets the condition. A size
+    /// chosen on purpose that equals such a default converts too; nothing tells
+    /// them apart (as with ml1172).
+    private func followScreenDefaults() {
+        let key = "madeira.resolution.follow-screen"
+        guard !readOnly, ResolutionChoices.severalScreens, !UserDefaults.standard.bool(forKey: key) else { return }
+        let tokens = ResolutionChoices.followTokens(for: ResolutionChoices.seenScreens)
+        var next = entries, converted = 0
+        for i in next.indices {
+            if let token = tokens[next[i].resolution] { next[i].resolution = token; converted += 1 }
+        }
+        if converted > 0 { guard persist(next, wait: true) else { return } }   // try again at the next change or start
+        UserDefaults.standard.set(true, forKey: key)
+        LogStore.shared.log("[library] resolution follows the screen: \(converted) entries converted"
+            + " (shapes \(ResolutionChoices.seenScreens.map(ResolutionChoices.encode).joined(separator: " ")))")
     }
 
     func refreshFlag() {
@@ -3723,6 +3751,8 @@ struct LibraryDetail: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject private var model = LibraryModel.shared
     @State private var importCover = false
+    /// Bumped when ResolutionChoices.screen changes (a foldable folds), so the Resolution picker rebuilds.
+    @State private var screenRevision = 0
     /// madeira-bcd: this game's own switches as the fork stores them (reloadBCD).
     @State private var bcd = BCDGameValues()
     @State private var findCover = false
@@ -4122,7 +4152,7 @@ struct LibraryDetail: View {
     /// The value a page's row shows, when one setting sums it up.
     private func summary(_ page: Page) -> String? {
         switch page {
-        case .display: return entry.metalFXUpscale.map { "\(entry.resolution) · MetalFX \($0 == 2 ? "2" : "1.5")×" } ?? entry.resolution
+        case .display: return entry.metalFXUpscale.map { "\(ResolutionChoices.resolve(entry.resolution)) · MetalFX \($0 == 2 ? "2" : "1.5")×" } ?? ResolutionChoices.resolve(entry.resolution)
         case .controls: return entry.controllerMode == "keys" ? "Keyboard and mouse" : entry.controllerMode == "dinput" ? "XInput and DirectInput" : nil
         case .launch where LibraryEntry.engineChoiceOn && entry.outsideEngine != nil: return entry.outsideEngine?.info.name   // (engine-switch)
         case .launch where LibraryEntry.engineChoiceOn && entry.runsOnWineLinux: return "Wine Linux"   // (engine-choice)
@@ -4248,6 +4278,15 @@ struct LibraryDetail: View {
             let groups = ResolutionChoices.groups()
             let metalFX = ResolutionChoices.metalFX(in: groups)
             Picker("Resolution", selection: $entry.resolution) {
+                // Foldables: on a foldable, the default that follows the screen the game starts on.
+                if ResolutionChoices.severalScreens || entry.resolution == ResolutionChoices.screenToken {
+                    Text("Default for this screen (\(ResolutionChoices.resolve(ResolutionChoices.screenToken).replacingOccurrences(of: "x", with: "×")))")
+                        .tag(ResolutionChoices.screenToken)
+                }
+                if entry.resolution == ResolutionChoices.screen720Token {
+                    Text("720 lines on this screen (\(ResolutionChoices.resolve(ResolutionChoices.screen720Token).replacingOccurrences(of: "x", with: "×")))")
+                        .tag(ResolutionChoices.screen720Token)
+                }
                 ForEach(groups, id: \.title) { group in
                     Section(group.title) {
                         ForEach(group.choices, id: \.value) { Text(ResolutionChoices.gameLabel($0)).tag($0.value) }
@@ -4261,6 +4300,10 @@ struct LibraryDetail: View {
                 if entry.resolution != metalFX?.value, let saved = ResolutionChoices.extra(entry.resolution, in: groups, note: "saved") {
                     Text(saved.label).tag(entry.resolution)
                 }
+            }
+            .id(screenRevision)
+            .onReceive(NotificationCenter.default.publisher(for: ResolutionChoices.screenChanged).receive(on: RunLoop.main)) { _ in
+                screenRevision &+= 1
             }
             // (new-look) The controller: A steps to the next choice (the maintainer, Nov 9: nothing worked in here).
             .padItem("gd-resolution", cornerRadius: 12, inset: -6) { entry.resolution = padNext(groups.flatMap { $0.choices.map(\.value) }, after: entry.resolution) }
@@ -4583,11 +4626,16 @@ struct LibraryDetail: View {
                 compatLabel(L("Wine's C++ runtime"), L("Instead of the game's msvcp/vcruntime"))
             }
             .padItem("gx-vcrt", cornerRadius: 12, inset: -6) { let on = !bcd.wineVCRT; bcd.wineVCRT = on; LibraryPrefs.setWineVCRT(on, for: entry.windowsPath) }
-            // Japanese locale (LibraryPrefs.japanese, BCDLaunch.applyExtras, WineProcessBridge.m).
-            Toggle(isOn: Binding(get: { bcd.japanese }, set: { on in bcd.japanese = on; LibraryPrefs.setJapanese(on, for: entry.windowsPath) })) {
-                compatLabel(L("Japanese locale"), L("For Japanese games and visual novels whose text shows as squares or gibberish, or that do not start"))
+            // Windows language (LibraryPrefs.GameLocale, BCDLaunch.applyGameLocale, WineProcessBridge.m).
+            Picker(selection: Binding(get: { bcd.gameLocale }, set: { v in bcd.gameLocale = v; LibraryPrefs.setGameLocale(v, for: entry.windowsPath) })) {
+                Text("Automatic").tag(LibraryPrefs.GameLocale?.none)
+                ForEach(LibraryPrefs.GameLocale.allCases, id: \.self) { Text(verbatim: $0.name).tag(Optional($0)) }
+            } label: {
+                compatLabel(L("Windows language"), L("For Japanese and Chinese games whose text shows as squares or gibberish or overlaps, or that do not start"))
             }
-            .padItem("gx-japanese", cornerRadius: 12, inset: -6) { let on = !bcd.japanese; bcd.japanese = on; LibraryPrefs.setJapanese(on, for: entry.windowsPath) }
+            .padItem("gx-locale", cornerRadius: 12, inset: -6) {
+                let v = padNext(LibraryPrefs.GameLocale.choices, after: bcd.gameLocale); bcd.gameLocale = v; LibraryPrefs.setGameLocale(v, for: entry.windowsPath)
+            }
             // madeira-bcd: MADEIRA_REAL_SUSPEND for this game (BCDLaunch.realSuspend).
             Picker(selection: Binding(get: { bcd.realSuspend.map { $0 ? 1 : 2 } ?? 0 },
                                       set: { v in bcd.realSuspend = v == 0 ? nil : v == 1; LibraryPrefs.setRealSuspend(bcd.realSuspend, for: entry.windowsPath) })) {
@@ -4629,7 +4677,7 @@ struct LibraryDetail: View {
 
     /// Fixes' row value: how many of its switches are on, and the auto-fix lines when there are any.
     private var fixesOnSummary: String? {
-        let n = [bcd.avx, bcd.nvidia, bcd.olderNvidia, bcd.wineVCRT, bcd.japanese, bcd.realSuspend == true,
+        let n = [bcd.avx, bcd.nvidia, bcd.olderNvidia, bcd.wineVCRT, bcd.gameLocale != nil, bcd.realSuspend == true,
                  entry.largeReservations == true, !AutoTune.addedLines(entry.windowsPath).isEmpty].filter { $0 }.count
         return n == 0 ? nil : String(format: L("%d on"), n)
     }
@@ -4798,10 +4846,15 @@ struct LibraryDetail: View {
                 fixLabel(L("Error about msvcp or the C++ runtime"), L("Wine's C++ runtime"))
             }
             .padItem("gx-vcrt", cornerRadius: 12, inset: -6) { let on = !bcd.wineVCRT; bcd.wineVCRT = on; LibraryPrefs.setWineVCRT(on, for: entry.windowsPath) }
-            Toggle(isOn: Binding(get: { bcd.japanese }, set: { on in bcd.japanese = on; LibraryPrefs.setJapanese(on, for: entry.windowsPath) })) {
-                fixLabel(L("Text shows as squares or gibberish"), L("Japanese locale"))
+            Picker(selection: Binding(get: { bcd.gameLocale }, set: { v in bcd.gameLocale = v; LibraryPrefs.setGameLocale(v, for: entry.windowsPath) })) {
+                Text("Automatic").tag(LibraryPrefs.GameLocale?.none)
+                ForEach(LibraryPrefs.GameLocale.allCases, id: \.self) { Text(verbatim: $0.name).tag(Optional($0)) }
+            } label: {
+                fixLabel(L("Text shows as squares or gibberish, or overlaps"), L("Windows language"))
             }
-            .padItem("gx-japanese", cornerRadius: 12, inset: -6) { let on = !bcd.japanese; bcd.japanese = on; LibraryPrefs.setJapanese(on, for: entry.windowsPath) }
+            .padItem("gx-locale", cornerRadius: 12, inset: -6) {
+                let v = padNext(LibraryPrefs.GameLocale.choices, after: bcd.gameLocale); bcd.gameLocale = v; LibraryPrefs.setGameLocale(v, for: entry.windowsPath)
+            }
             Picker(selection: Binding(get: { bcd.realSuspend.map { $0 ? 1 : 2 } ?? 0 },
                                       set: { v in bcd.realSuspend = v == 0 ? nil : v == 1; LibraryPrefs.setRealSuspend(bcd.realSuspend, for: entry.windowsPath) })) {
                 Text("Automatic").tag(0)
@@ -5011,7 +5064,7 @@ struct LibraryDetail: View {
         if bcd.gpuCard.isEmpty, bcd.olderNvidia { switches.append("Older NVIDIA card") }
         if !bcd.gpuCard.isEmpty { switches.append("Graphics card: \(bcd.gpuCard)") }
         if bcd.wineVCRT { switches.append("Wine's C++ runtime") }
-        if bcd.japanese { switches.append("Japanese locale") }
+        if let locale = bcd.gameLocale { switches.append("Windows language: \(locale.rawValue)") }
         if !switches.isEmpty { lines.append("# Switches on: " + switches.joined(separator: ", ")) }
         let config = bcd.configText.trimmingCharacters(in: .whitespacesAndNewlines)
         lines.append(config.isEmpty ? "# No config lines of its own" : config)
@@ -5425,7 +5478,8 @@ struct SteamServiceSection: View {
 /// madeira-bcd: a game's own options as the fork stores them (LibraryDetail):
 /// LibraryPrefs' switches and the GameProfiles.swift file's lines.
 struct BCDGameValues {
-    var avx = false, nvidia = false, olderNvidia = false, wineVCRT = false, japanese = false
+    var avx = false, nvidia = false, olderNvidia = false, wineVCRT = false
+    var gameLocale: LibraryPrefs.GameLocale? = nil
     var gpuCard = ""
     var realSuspend: Bool? = nil, unityIL2CPP = false
     var configText = ""
@@ -5436,7 +5490,7 @@ struct BCDGameValues {
         olderNvidia = LibraryPrefs.olderNvidia(windowsPath)
         gpuCard = LibraryPrefs.gpuCard(windowsPath) ?? ""
         wineVCRT = LibraryPrefs.wineVCRT(windowsPath)
-        japanese = LibraryPrefs.japanese(windowsPath)
+        gameLocale = LibraryPrefs.gameLocale(windowsPath)
         realSuspend = LibraryPrefs.realSuspend(windowsPath)
         configText = GameProfile(windowsPath: windowsPath).text
     }

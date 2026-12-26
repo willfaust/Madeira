@@ -305,7 +305,7 @@ check('struct NewLookStatusTiles' not in look, 'the status tiles are gone (Setti
 check('.padLayer("game-\\(page)", back: { lookBack() }, page: true)' in library and '.padScrollFollow(reader)\n        .padLayer("game-' in library,
       'game pages: their own layer, following the highlight')
 for item in ['gd-resolution', 'gd-aspect', 'gd-metalfx', 'gd-framegen', 'gc-mode', 'gc-opacity', 'gc-size', 'gl-start', 'gl-services',
-             'gx-x87', 'gx-large', 'gx-avx', 'gx-cpus', 'gx-gpu', 'gx-vcrt', 'gx-japanese', 'gx-suspend', 'gb-find', 'ga-live', 'ga-reset']:
+             'gx-x87', 'gx-large', 'gx-avx', 'gx-cpus', 'gx-gpu', 'gx-vcrt', 'gx-locale', 'gx-suspend', 'gb-find', 'ga-live', 'ga-reset']:
     check(f'.padItem("{item}"' in library, f'game pages: {item} on the controller')
 check('lookReturn = "gp-page-\\(page)"\n        stack.push(page)' in library and 'stack.back()' in library,
       "game pages are pushed on the tab's own page stack and slide in and out like any iPhone page")

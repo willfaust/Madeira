@@ -2424,6 +2424,8 @@ extension GameRecommendations {
                    programs: ["norestforthewicked.exe"], steamPrograms: [], list: noRestForTheWicked),
         SteamTitle(appIDs: [641990], folders: ["the escapists 2"],
                    programs: ["theescapists2.exe"], steamPrograms: [], list: escapists2),
+        SteamTitle(appIDs: [1044620], folders: ["aokana"],
+                   programs: ["aokana.exe"], steamPrograms: [], list: aokana),
         SteamTitle(appIDs: [105600], folders: ["terraria"],
                    programs: ["terraria.exe"], steamPrograms: [], list: terraria),
         SteamTitle(appIDs: [294100], folders: ["rimworld"],
@@ -2635,6 +2637,8 @@ extension GameRecommendations {
                    programs: ["laytongame.exe", "laytongame-win64-shipping.exe"], steamPrograms: [], list: professorLaytonNewWorld),
         SteamTitle(appIDs: [4704690], folders: ["meccha chameleon"],
                    programs: ["penguinhotel-win64-shipping.exe"], steamPrograms: [], list: mecchaChameleon),
+        SteamTitle(appIDs: [1144400], folders: [],
+                   programs: [], steamPrograms: [], list: senrenBanka),
     ]
 
     /// [cyberpunk-oversize-2gb] Cyberpunk 2077 (Steam App ID 1091500, Cyberpunk2077.exe; also the GOG copy). Our own list,
@@ -2818,6 +2822,38 @@ extension GameRecommendations {
         env.MADEIRA_CTX_CPU_AREA = 2
         env.MADEIRA_WAIT_CHILDREN = 1
         env.MADEIRA_JIT_DUMP = 0
+        """,
+        avx: false, nvidia: false, wineVCRT: false, display: "fit")
+
+    /// Senren*Banka (Steam App ID 1144400), 32-bit, Direct3D 9. Not device-tested with this list yet. Its movies go through
+    /// Media Foundation to Wine's EVR (krkrz's MFPlayer) and played as a black window with sound: DXMT's Direct3D 9 has no NV12
+    /// surface for the EVR (rgb32), and does not stretch into a surface that is not a render target (MADEIRA_DXVA2_RENDER_TARGET).
+    /// The third line leaves out a GPU wait of 9 to 12 ms a picture. docs/MEDIA.md, "The video renderer on DXMT".
+    static let senrenBanka = GameRecommendation(
+        id: "senren-banka", title: "Senren*Banka", version: 1,
+        config: """
+        # Madeira's recommended settings for Senren*Banka.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_WG_VIDEO_FORMAT = rgb32
+        env.MADEIRA_DXVA2_RENDER_TARGET = 1
+        env.MADEIRA_MF_DISCARD_COPY = 1
+        env.MADEIRA_WG_VIDEO_AHEAD = 1
+        """,
+        avx: false, nvidia: false, wineVCRT: false, display: "fit")
+
+    /// Aokana - Four Rhythms Across the Blue (Steam App ID 1044620). Device-tested on an iPad Air M3 (2026-12-26, 0.1.3).
+    /// A 32-bit Unity game on its own old mono.dll, as The Escapists 2, and the same two lines. Without them its stores into
+    /// Mono's code memory were 10.5 million faults in two minutes (42 s of handler time): the title screen repeated one piece
+    /// of sound, and after New Game the thread that plays sound jumped to 0xb003c20e (c0000005, Unity's crash handler).
+    static let aokana = GameRecommendation(
+        id: "aokana", title: "Aokana - Four Rhythms Across the Blue", version: 1,
+        config: """
+        # Madeira's recommended settings for Aokana - Four Rhythms Across the Blue.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_WOW_RWX_PLAIN = 1
+        env.MADEIRA_SMC_HOT_PAGE = 0
         """,
         avx: false, nvidia: false, wineVCRT: false, display: "fit")
 

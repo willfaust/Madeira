@@ -47,7 +47,7 @@ enum BCDLaunch {
     static func applyExtras(avx: Bool, wineVCRT: Bool, nvidia: Bool, olderNvidia: Bool = false, card: GPUCard? = nil,
                             profile: GameProfile?) {
         if avx { setenv("MADEIRA_FEX_AVX", "1", 1) } else { unsetenv("MADEIRA_FEX_AVX") }
-        applyJapanese(false)   // applyLibrary turns it on for a game that has it
+        applyGameLocale(nil)   // applyLibrary sets it for a game that has one
         if wineVCRT { setenv("MADEIRA_WINE_VCRT", "1", 1) } else { unsetenv("MADEIRA_WINE_VCRT") }
         var dxmtExtra: [String] = []
         if nvidia {
@@ -94,21 +94,18 @@ enum BCDLaunch {
         else { setenv("MADEIRA_DXMT_EXTRA", dxmtExtra.joined(separator: ";"), 1)   /* DXMT splits on ";" */ }
     }
 
-    /// "Japanese locale" (Game details › Compatibility): MADEIRA_JAPANESE, read by
-    /// WineProcessBridge.m before the wineserver starts (the font and the Japanese font
-    /// names go into the prefix) and when Wine starts (LC_ALL = ja_JP.UTF-8, so code page
-    /// 932, and the extra code page tables). Off: a Japanese locale an earlier launch
-    /// exported is taken back; madeira.cfg's and the game file's own env lines are
-    /// exported again after this, so a line there still applies.
-    static func applyJapanese(_ on: Bool) {
-        if on {
-            setenv("MADEIRA_JAPANESE", "1", 1)
-        } else {
-            unsetenv("MADEIRA_JAPANESE")
-            if let lc = getenv("LC_ALL"), String(cString: lc).hasPrefix("ja") {
-                unsetenv("LC_ALL"); unsetenv("LANG"); unsetenv("MADEIRA_NLS_EXTRA")
-            }
+    /// "Windows language" (Game details › Compatibility): MADEIRA_GAME_LOCALE, read by
+    /// WineProcessBridge.m before the wineserver starts (the font and the language's font
+    /// names go into the prefix) and when Wine starts (LC_ALL, so the code page, and the
+    /// extra code page tables). First the locale an earlier launch exported is taken back;
+    /// madeira.cfg's and the game file's own env lines are exported again after this, so a
+    /// line there still applies.
+    static func applyGameLocale(_ locale: LibraryPrefs.GameLocale?) {
+        unsetenv("MADEIRA_JAPANESE")   // the older name, from an earlier launch's config line
+        if let lc = getenv("LC_ALL").map({ String(cString: $0) }), lc.hasPrefix("ja") || lc.hasPrefix("zh") {
+            unsetenv("LC_ALL"); unsetenv("LANG"); unsetenv("MADEIRA_NLS_EXTRA")
         }
+        if let locale { setenv("MADEIRA_GAME_LOCALE", locale.rawValue, 1) } else { unsetenv("MADEIRA_GAME_LOCALE") }
     }
 
     /// A start from upstream's library: this game's madeira-bcd options. The
@@ -127,7 +124,7 @@ enum BCDLaunch {
                     let options = (LibraryPrefs.nvidia(path) ? ["dxgi.customDeviceId=2544"] : []) + D3D9Identity.olderNvidia.options
                     setenv("MADEIRA_DXMT_EXTRA", options.joined(separator: ";"), 1)
                 }
-                applyJapanese(LibraryPrefs.japanese(path))
+                applyGameLocale(LibraryPrefs.gameLocale(path))
             }
             return
         }
@@ -139,7 +136,7 @@ enum BCDLaunch {
         let olderNvidia = card == nil && LibraryPrefs.olderNvidia(path)
         applyExtras(avx: LibraryPrefs.avx(path), wineVCRT: LibraryPrefs.wineVCRT(path),
                     nvidia: nvidia, olderNvidia: olderNvidia, card: card, profile: profile)
-        applyJapanese(LibraryPrefs.japanese(path))
+        applyGameLocale(LibraryPrefs.gameLocale(path))
         if let appID = entry.steamAppID {
             if let card { D3D9Identity.syncGamePrefs(appID: appID, card: card) }
             else { D3D9Identity.syncGamePrefs(appID: appID, olderNvidia: olderNvidia) }
@@ -149,7 +146,7 @@ enum BCDLaunch {
         LogStore.shared.log("[compat] library launch \(program): avx=\(LibraryPrefs.avx(path) ? 1 : 0) "
                             + "wine-vcrt=\(LibraryPrefs.wineVCRT(path) ? 1 : 0) nvidia=\(nvidia ? 1 : 0) "
                             + "older-nvidia=\(olderNvidia ? 1 : 0) gpu-card=\(cardLog) "
-                            + "japanese=\(LibraryPrefs.japanese(path) ? 1 : 0) "
+                            + "locale=\(LibraryPrefs.gameLocale(path)?.rawValue ?? "-") "
                             + "game-config=\(profile.hasSettings ? 1 : 0)")
     }
 
