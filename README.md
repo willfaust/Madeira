@@ -16,6 +16,10 @@
   <img src="docs/assets/screenshots/tour.webp" alt="Madeira in motion: the library, a game's page, the store, then twelve games being played and many more. Gameplay recorded by EmuByte, bouza, New_Latverian, Brian, Laio, Link, Uker and danielvolt." width="100%">
 </p>
 
+<p align="center">
+  <img src="docs/assets/screenshots/more-games.webp" alt="Twenty more games being played in Madeira, from Counter-Strike 2 and Call of Duty: Black Ops III to Viewfinder. Each clip names the player who recorded it." width="100%">
+</p>
+
 ## Guides
 
 Tap a guide. The clips show where to tap.

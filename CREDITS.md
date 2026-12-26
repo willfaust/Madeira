@@ -23,4 +23,4 @@ by Mattias Jansson, [StikDebug](https://github.com/StikDebug/StikDebug),
 [StikJIT](https://github.com/StikDebug/StikJIT) and
 [idevice](https://github.com/jkcoxson/idevice) for enabling JIT. Thank you to everyone who contributes to them.
 
-The gameplay in the README's video was recorded by EmuByte, bouza, New_Latverian, Brian, Laio, Link, Uker and danielvolt.
+The gameplay in the README's first video was recorded by EmuByte, bouza, New_Latverian, Brian, Laio, Link, Uker and danielvolt. The second was recorded by camhawk, EmuByte, Deadshot32, llama, idk, uhhnoobie, svenxx, ʙʟᴀᴄᴋ 衣, seinekyu, New_Latverian, bouza, MasterPDiddy and 爱情Fake.
