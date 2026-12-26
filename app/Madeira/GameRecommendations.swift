@@ -2866,7 +2866,7 @@ extension GameRecommendations {
         """,
         avx: false, nvidia: false, wineVCRT: false, display: "fit")
 
-    /// Senren*Banka (Steam App ID 1144400), 32-bit, Direct3D 9. Not device-tested with this list yet. Its movies go through
+    /// Senren*Banka (Steam App ID 1144400), 32-bit, Direct3D 9. Device-tested on an iPad Air M3 (2026-12-27, 0.3.13). Its movies go through
     /// Media Foundation to Wine's EVR (krkrz's MFPlayer) and played as a black window with sound: DXMT's Direct3D 9 has no NV12
     /// surface for the EVR (rgb32), and does not stretch into a surface that is not a render target (MADEIRA_DXVA2_RENDER_TARGET).
     /// The third line leaves out a GPU wait of 9 to 12 ms a picture; the fourth decodes ahead, so the sound isn't held up. docs/MEDIA.md, "The video renderer on DXMT".
@@ -2890,7 +2890,7 @@ extension GameRecommendations {
     /// to its end: the thread that plays sound jumped to 0xa003c1d3 (c0000005) through an odd vtable pointer. Unity sets the
     /// low bit of each object's vtable while it frees unused assets, and expects every other thread to be paused then.
     /// Device-tested on an iPad Air M3 (2026-12-26) with "Pause threads fully" on: past the whole opening movie, then a longer
-    /// session, no crash and no frozen picture. MADEIRA_SUSPEND_LOCK_SAFE is Graveyard Keeper's line, not tested on its own.
+    /// session, no crash and no frozen picture; again on 0.3.13 (2026-12-27). MADEIRA_SUSPEND_LOCK_SAFE is Graveyard Keeper's line, not tested on its own.
     static let aokana = GameRecommendation(
         id: "aokana", title: "Aokana - Four Rhythms Across the Blue", version: 2,
         config: """

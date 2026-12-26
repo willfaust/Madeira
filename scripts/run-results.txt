@@ -1061,3 +1061,7 @@ title:ver1.03 | ver1.03 | iPhone | doesntRun | 0.3.6 (306) | Its window opened, 
 title:乌合之众 demo | 乌合之众 Demo | iPhone | startsOnly | 0.3.6 (306) | Drew for 24 s at about 60 FPS, then crashed | daily/2026-12-25/results.tsv | - | -
 steam:3764200,title:resident evil requiem | Resident Evil Requiem | iPhone | runsWell | 0.3.10 (310) | Drew for 2.1 min at about 34 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.10 (310) | -
 title:a.a.u. | A.A.U. | iPhone | runsWithProblems | 0.3.11 (311) | Drew for 3.6 min at about 16 FPS, slowly | daily/2026-12-25/results.tsv | - | -
+steam:1144400 | Senren*Banka | iPad | runsWithFixes | 0.3.13 (313) | Works in Chinese with its recommended settings; no problem found | player test, iPad Air M3, Dec 27 2026 | 0.3.13 (313) | -
+steam:1044620 | Aokana - Four Rhythms Across the Blue | iPad | runsWithFixes | 0.3.13 (313) | Works in Chinese with "Pause threads fully" on; no problem found | player test, iPad Air M3, Dec 27 2026 | 0.3.13 (313) | -
+steam:897220 | Summer Pockets | iPad | runsWithFixes | 0.3.13 (313) | Works in Chinese with Windows language set to Simplified Chinese (on an English device its text overlaps without it); no problem found | player test, iPad Air M3, Dec 27 2026 | 0.3.13 (313) | -
+hand | steam:897220 | env.MADEIRA_GAME_LOCALE = zh-CN | player test, iPad Air M3, Dec 27 2026: Chinese text only
