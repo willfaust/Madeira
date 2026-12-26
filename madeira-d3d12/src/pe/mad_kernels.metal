@@ -65,6 +65,60 @@ kernel void mad_texbuf_probe(texture_buffer<uint, access::read> t32 [[texture(0)
 }
 #endif
 
+// nan-clean: replaces a float texture's NaN/Inf texels and counts them. In a 3D
+// texture (a fog volume) a bad texel takes the nearest good one in front of it,
+// else, and in 2D, its bad components become 0. The exponent bits are tested, so
+// fast math can't fold the test away. Textures 0 and 1 are the same texture; a
+// thread that reads a neighbour another thread has just replaced takes that good
+// value. p: size, then counter | texture index << 8. The
+// centre column (front, middle, back) is stored as read, for the log.
+#ifndef MAD_NO_NAN_CLEAN
+static bool4 mad_nan_bad(float4 v) {
+    return (as_type<uint4>(v) & uint4(0x7f800000u)) == uint4(0x7f800000u);
+}
+static void mad_nan_probe(uint3 g, constant uint4 &p, device uint *out, float4 v) {
+    if (g.x != p.x / 2 || g.y != p.y / 2) return;
+    uint4 b = as_type<uint4>(v);
+    uint at = 64 + ((p.w & 0xffu) * 2 + (p.w >> 8)) * 12;
+    for (uint i = 0; i < 3; i++)
+        if (g.z == (i == 0 ? 0u : i == 1 ? p.z / 2 : p.z - 1))
+            for (uint k = 0; k < 4; k++) out[at + i * 4 + k] = b[k];
+}
+kernel void mad_nan_clean_3d(texture3d<float, access::read> src [[texture(0)]],
+                             texture3d<float, access::write> dst [[texture(1)]],
+                             constant uint4 &p [[buffer(0)]],
+                             device atomic_uint *count [[buffer(1)]],
+                             device uint *probe [[buffer(2)]],
+                             uint3 g [[thread_position_in_grid]]) {
+    if (any(g >= p.xyz)) return;
+    float4 v = src.read(g);
+    if ((p.w >> 8) < 2) mad_nan_probe(g, p, probe, v);
+    bool4 bad = mad_nan_bad(v);
+    if (!any(bad)) return;
+    v = select(v, float4(0.0f), bad);
+    for (uint z = g.z; z > 0; z--) {
+        float4 f = src.read(uint3(g.xy, z - 1));
+        if (!any(mad_nan_bad(f))) { v = f; break; }
+    }
+    dst.write(v, g);
+    atomic_fetch_add_explicit(&count[p.w & 0xffu], 1u, memory_order_relaxed);
+}
+kernel void mad_nan_clean_2d(texture2d_array<float, access::read> src [[texture(0)]],
+                             texture2d_array<float, access::write> dst [[texture(1)]],
+                             constant uint4 &p [[buffer(0)]],
+                             device atomic_uint *count [[buffer(1)]],
+                             device uint *probe [[buffer(2)]],
+                             uint3 g [[thread_position_in_grid]]) {
+    if (any(g >= p.xyz)) return;
+    float4 v = src.read(g.xy, g.z);
+    if ((p.w >> 8) < 2) mad_nan_probe(g, p, probe, v);
+    bool4 bad = mad_nan_bad(v);
+    if (!any(bad)) return;
+    dst.write(select(v, float4(0.0f), bad), g.xy, g.z);
+    atomic_fetch_add_explicit(&count[p.w & 0xffu], 1u, memory_order_relaxed);
+}
+#endif
+
 // madeira-bcd clear-rects: ClearRenderTargetView / ClearDepthStencilView with
 // rectangles, as DXMT's D3D11 ClearView does them: one triangle over the whole
 // target per rectangle, cut by the scissor, one instance per array layer. The
