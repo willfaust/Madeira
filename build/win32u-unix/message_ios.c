@@ -2680,6 +2680,82 @@ static void ios_click_focus( const MSG *msg )
         msg->message == WM_MBUTTONDOWN || msg->message == WM_XBUTTONDOWN)
         winios_click_focus( msg->hwnd, "click" );
 }
+
+/* unreal-click-trace, LOG ONLY: see unreal_click_trace.h. msg: a mouse message on its way to the program, or NULL when
+ * the program only asks for messages (then at most one look every 100 ms, and a line only when something changed). */
+extern ULONG_PTR ios_wow_base(void);
+#include "unreal_click_trace.h"
+
+static int uct_read( ULONG_PTR window, unsigned int addr, void *out, unsigned int size )
+{
+    if ((ULONG_PTR)addr + size > 0xffffffffu) return 0;
+    return !NtReadVirtualMemory( GetCurrentProcess(), (const void *)(window + addr), out, size, NULL );
+}
+
+static void ios_unreal_click_trace( const MSG *msg )
+{
+    static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+    static int on = -1;
+    static PEB *known, *other;   /* the last program that is the one, and the last that is not */
+    static struct uct_state last;
+    static DWORD last_tick;
+    static unsigned int lines;
+    BOOL button = msg && (msg->message == WM_LBUTTONDOWN || msg->message == WM_LBUTTONUP);
+    PEB *peb = NtCurrentTeb()->Peb;
+    struct uct_state now;
+    ULONG_PTR window, image;
+    DWORD tick;
+
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_UNREAL_CLICK_TRACE" );
+        on = e && e[0] == '1';
+    }
+    if (!on || (msg && !button) || peb == other) return;
+    tick = NtGetTickCount();
+    if (!button && tick - last_tick < 100) return;
+    if (!(window = ios_wow_base()) || !(image = (ULONG_PTR)peb->ImageBaseAddress)) return;
+    if (image >= window) image -= window;
+    if (image >> 32) return;
+
+    if (pthread_mutex_trylock( &mutex )) return;
+    if (peb != known)
+    {
+        if (!uct_is_program( window, image ))
+        {
+            other = peb;
+            pthread_mutex_unlock( &mutex );
+            return;
+        }
+        known = peb;
+        memset( &last, 0, sizeof(last) );
+        ERR( "[unreal-click] rev=unreal-click-trace-1 on for this program at %#x (env.MADEIRA_UNREAL_CLICK_TRACE = 0 turns it off)\n",
+             (unsigned int)image );
+    }
+    last_tick = tick;
+    uct_sample( window, image, &now );
+    if (lines < UCT_MAX_LINES && (button || !uct_same( &last, &now )))
+    {
+        POINT pos = {-1, -1};
+        HWND at = 0;
+
+        lines++;
+        if (button)
+        {
+            NtUserGetCursorPos( &pos );
+            at = NtUserWindowFromPoint( pos.x, pos.y );
+        }
+        ERR( "[unreal-click] %s at (%d,%d) cursor (%d,%d) window %p under it %p | gate: %s | mouse=%u raw=%u game-pointer=(%d,%d) "
+             "widgets=%u top=%#x%s flags=%#x keys=%u object=%#x kind=%#x controller=%#x synth=%u\n",
+             !button ? "changed" : msg->message == WM_LBUTTONDOWN ? "press" : "release",
+             button ? (int)msg->pt.x : -1, button ? (int)msg->pt.y : -1, (int)pos.x, (int)pos.y, button ? msg->hwnd : 0, at,
+             now.gate, now.attached, now.raw, now.x, now.y, now.path, now.last_vtable,
+             now.last && now.last == now.viewport ? " (the game)" : "", now.flags, now.keys, now.hover, now.hover_vtable,
+             now.controller, now.synth );
+    }
+    last = now;
+    pthread_mutex_unlock( &mutex );
+}
 #endif
 
 /***********************************************************************
@@ -2899,6 +2975,9 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
     }
 
     if (remove) accept_hardware_message( hw_id );
+#ifdef WINE_IOS
+    if (remove) ios_unreal_click_trace( msg );
+#endif
 
     if (!remove || info.hwndCapture)
     {
@@ -3804,6 +3883,9 @@ BOOL WINAPI NtUserPeekMessage( MSG *msg_out, HWND hwnd, UINT first, UINT last, U
     user_check_not_lock();
     check_for_driver_events();
 
+#ifdef WINE_IOS
+    ios_unreal_click_trace( NULL );
+#endif
     if ((ret = peek_message( &msg, &filter )) <= 0)
     {
         if (!ret)

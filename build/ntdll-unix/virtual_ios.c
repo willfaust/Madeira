@@ -1189,6 +1189,8 @@ static int ios_footprint_detail( void )
 }
 
 static void ios_swap_heat_tick( void );   /* swap-heat (opt-in), after the swap tier's core */
+#include "pool_room_ios.h"   /* pool-room: unused code memory does not count */
+
 static void *ios_pool_warmer_thread( void *arg )
 {
     unsigned cycle = 0;
@@ -1256,12 +1258,12 @@ static void *ios_pool_warmer_thread( void *arg )
             if (tail > total) tail = total;
             /* madeira-bcd split pool: the hole is not pool memory (its RW side
              * is PROT_NONE, its RX side the main thread's stack) -- skip it. */
-            for (o = 0; o < head; o += 0x4000) { if (IOS_POOL_IN_HOLE(o)) continue; sink += rw[o]; touched++; }
-            for (o = total - tail; o < total; o += 0x4000) { if (IOS_POOL_IN_HOLE(o)) continue; sink += rw[o]; touched++; }
+            for (o = 0; o < head; o += 0x4000) { if (IOS_POOL_IN_HOLE(o) || ios_pool_room_idle(o)) continue; sink += rw[o]; touched++; }
+            for (o = total - tail; o < total; o += 0x4000) { if (IOS_POOL_IN_HOLE(o) || ios_pool_room_idle(o)) continue; sink += rw[o]; touched++; }
             if (rx)
             {
-                for (o = 0; o < head; o += 0x4000) { if (IOS_POOL_IN_HOLE(o)) continue; sink += rx[o]; touched++; }
-                for (o = total - tail; o < total; o += 0x4000) { if (IOS_POOL_IN_HOLE(o)) continue; sink += rx[o]; touched++; }
+                for (o = 0; o < head; o += 0x4000) { if (IOS_POOL_IN_HOLE(o) || ios_pool_room_idle(o)) continue; sink += rx[o]; touched++; }
+                for (o = total - tail; o < total; o += 0x4000) { if (IOS_POOL_IN_HOLE(o) || ios_pool_room_idle(o)) continue; sink += rx[o]; touched++; }
             }
             /* madeira-bcd pool-low: region C's carved part holds FEX code buffers
              * exactly like the tail -- warm both of its aliases too. */
@@ -1460,6 +1462,10 @@ static void *ios_pool_warmer_thread( void *arg )
                                 (unsigned long long)vmi.reusable >> 20, cycle, gfx, gfxc, purg, left,
                                 (long long)fp_mb - ((long long)vmi.internal >> 20) -
                                     ((long long)vmi.compressed >> 20) - (gfx > 0 ? gfx : 0) - (purg > 0 ? purg : 0));
+                        {
+                            size_t busy = head + tail + (ios_jit_hole_end - ios_jit_hole_off) + (ios_jit_hole2_end - ios_jit_hole2_off);
+                            ios_pool_room_report( cycle, busy < total ? total - busy : 0, fp_mb, left );
+                        }
                     }
                     /* upstream-footprint-log rev=2 (willfaust/Madeira 7ff0e0e, GPL-3.0-or-later): the whole phone's free
                      * and wired pages. A kill well under the app's own limit is the phone running out of pages it can
@@ -3948,6 +3954,9 @@ static size_t ios_pool_alloc_range_ex( size_t alloc_size, size_t pool_limit,
                     "(0x%lx lost this session)\n", IOS_POOL_LEDGER_MAX, (unsigned long)off,
                     (unsigned long)alloc_size, (unsigned long)ios_pool_full_lost);
         }
+#ifdef IOS_POOL_ROOM_H
+        ios_pool_room_claim( off, alloc_size );
+#endif
     }
 
     pthread_mutex_unlock( &ios_pool_lock );
@@ -23313,6 +23322,7 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
 
                 ERR("iOS JIT pool: RX=%p RW=%p size=0x%lx\n",
                     jit_rx_base, jit_rw_base, (unsigned long)jit_pool_size);
+                ios_pool_room_init( jit_pool_size, jit_pool_offset );
             }
             jit_pool_init_done = 1;
         }
@@ -27961,6 +27971,20 @@ static size_t ios_swap_env_size( const char *name, size_t def, unsigned shift, s
     return v < lo ? lo : (size_t)v;
 }
 
+/* swap-small-room: with a floor under broad's usual 4 MB (MADEIRA_SWAP_MIN_KB) a game made of tens of
+ * thousands of 64 KB blocks fills the extent table, and then its large blocks are refused too. Blocks
+ * under 4 MB stop being taken once the table holds this many extents, the rest is kept for large ones.
+ * Unset or 0: no limit, as before. Read with the coverage. */
+static unsigned ios_swap_small_max;
+static int ios_swap_small_full( size_t size )
+{
+    static int said;
+    if (!ios_swap_small_max || size >= (4u << 20) || ios_swap_n < ios_swap_small_max) return 0;
+    if (!said++) dprintf( 2, "[swap] swap-small-room: %u extents, blocks under 4 MB stay in RAM while it holds that many (MADEIRA_SWAP_SMALL_MAX = %u)\n",
+                          ios_swap_n, ios_swap_small_max );
+    return 1;
+}
+
 static void ios_swap_config( void )
 {
     const char *cov = getenv( "MADEIRA_SWAP_COVERAGE" );
@@ -27971,6 +27995,7 @@ static void ios_swap_config( void )
     cfg_min = cfg_min_mb > 0 ? (size_t)cfg_min_mb << 20 : 0;
     ios_swap_v2 = 0; ios_swap_wide = 0; ios_swap_broad = 0; ios_swap_min = 8u << 20; ios_swap_mode = "classic";
     ios_swap_resv_max = 256u << 20;
+    ios_swap_small_max = (unsigned)ios_swap_env_size( "MADEIRA_SWAP_SMALL_MAX", 0, 0, 0, 16384 );   /* extents above which blocks under 4 MB stay in RAM (default 0 = no limit) */
     /* the env names the coverage when set; otherwise madeira.cfg swap-mode = 2
      * (ml1257) means broad. classic is the default: the wider modes back far more
      * of a game's memory with the file, and a game can run slower for it, so
@@ -28828,7 +28853,7 @@ static int ios_swap_why( const void *base, size_t size, unsigned int vprot, stru
     if (ios_swap_arena_top( b, size )) ;   /* [sc2-arena-top-swap]: game memory */
     else if (ios_swap_broad) { if (b + size > ios_swap_band_hi()) return IOS_SW_BAND; }   /* ml1257: FEX's band and above (swap-small-map: the map's end) */
     else if (!ios_swap_wide && (b < ios_swap_band_lo() || b >= ios_swap_band_hi())) return IOS_SW_BAND;
-    if (size < ios_swap_min) return IOS_SW_SMALL;
+    if (size < ios_swap_min || ios_swap_small_full( size )) return IOS_SW_SMALL;
     if (ios_swap_churny( size ) && !ios_swap_churn_exempt( b, size )) { ios_swap_churn_skips++; return IOS_SW_CHURN; }   /* ml1258 */
     return IOS_SW_BACKED;
 }
@@ -29596,7 +29621,7 @@ static int ios_swap_whole_resv( struct file_view *view, unsigned int vprot )
     if (!is_view_valloc( view ) || (view->protect & (SEC_FILE | SEC_IMAGE | SEC_RESERVE | VPROT_SYSTEM | VPROT_WRITEWATCH |
                                                      VPROT_PLACEHOLDER | VPROT_FREE_PLACEHOLDER | VPROT_ARM64EC)))
     { ios_swap_skip_bytes[IOS_SWK_VIEW] += view->size; return 0; }
-    if (view->size < ios_swap_min) { ios_swap_skip_bytes[IOS_SWK_SMALL] += view->size; return 0; }
+    if (view->size < ios_swap_min || ios_swap_small_full( view->size )) { ios_swap_skip_bytes[IOS_SWK_SMALL] += view->size; return 0; }
     if (view->size > ios_swap_resv_max) { ios_swap_skip_bytes[IOS_SWK_BIG] += view->size; return 0; }
     if (ios_swap_is_fexjit( b, view->size ) || (b + view->size > ios_swap_band_hi() && !ios_swap_arena_top( b, view->size )))
     { ios_swap_skip_bytes[IOS_SWK_FEXJIT] += view->size; return 0; }
@@ -37432,12 +37457,41 @@ NTSTATUS virtual_uninterrupted_write_memory( void *addr, const void *buffer, SIZ
  * 4 temporarily writable. */
 static __thread struct { ULONG_PTR begin, end; } ios_self_write_grant;
 
+/* env.MADEIRA_SELF_WRITE_EXES (ow2-self-write): file names separated by ';' (Overwatch.exe). Only these programs of the session
+ * get it, so a game started by a store app has it and the store app itself does not. */
+static int ios_self_write_name_listed( const char *list, const WCHAR *path, SIZE_T len )
+{
+    SIZE_T base = 0, k;
+
+    for (k = 0; k < len; k++) if (path[k] == '\\' || path[k] == '/') base = k + 1;
+    if (base == len) return 0;
+    while (*list)
+    {
+        for (k = 0; list[k] && list[k] != ';' && base + k < len; k++)
+        {
+            unsigned a = (unsigned char)list[k], b = path[base + k];
+            if (a >= 'A' && a <= 'Z') a += 32;
+            if (b >= 'A' && b <= 'Z') b += 32;
+            if (a != b) break;
+        }
+        if (base + k == len && (!list[k] || list[k] == ';')) return 1;
+        while (*list && *list != ';') list++;
+        while (*list == ';' || *list == ' ') list++;
+    }
+    return 0;
+}
+
 /* env.MADEIRA_SELF_WRITE = 1 turns this on. Read at each write into the program's own memory, so it is the session's own. */
 static int ios_self_write_enabled(void)
 {
     const char *s = getenv( "MADEIRA_SELF_WRITE" );
+    RTL_USER_PROCESS_PARAMETERS *pp;
 
-    return s && s[0] == '1' && !s[1];
+    if (s && s[0] == '1' && !s[1]) return 1;
+    if (!(s = getenv( "MADEIRA_SELF_WRITE_EXES" )) || !s[0]) return 0;
+    pp = NtCurrentTeb()->Peb ? NtCurrentTeb()->Peb->ProcessParameters : NULL;
+    return pp && pp->ImagePathName.Buffer &&
+           ios_self_write_name_listed( s, pp->ImagePathName.Buffer, pp->ImagePathName.Length / sizeof(WCHAR) );
 }
 
 /* env.MADEIRA_SELF_WRITE_PRIVATE = 1: a 64-bit program's write may also go into memory it allocated (a trampoline placed
@@ -42768,6 +42822,9 @@ retry_code_carve_reuse:
                 {
                     volatile uint32_t *rw_words = (volatile uint32_t *)jit_rw;
                     size_t nwords = got / sizeof(uint32_t);
+#ifdef IOS_POOL_ROOM_H
+                    ios_pool_room_claim( (size_t)((char *)jit_rw - (char *)ios_jit_rw_base_global), got );
+#endif
                     for (size_t i2 = 0; i2 < nwords; i2++) rw_words[i2] = 0xd503201fu;  /* NOP-prefill, same as fresh carves */
                 }
                 *ret = jit_rx;
@@ -43084,6 +43141,10 @@ retry_code_carve_reuse:
             {
                 volatile uint32_t *rw_words = (volatile uint32_t *)jit_rw;
                 size_t nwords = alloc_size / sizeof(uint32_t);
+#ifdef IOS_POOL_ROOM_H
+                if (ios_pool_room_mode() == 2) nwords = 0;   /* pool-room: only what FEX writes counts */
+                else ios_pool_room_claim( pool_tail_off, alloc_size );
+#endif
                 for (size_t i = 0; i < nwords; i++) rw_words[i] = 0xd503201fu;  /* NOP */
             }
 

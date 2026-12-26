@@ -1,0 +1,197 @@
+diff --git a/FEXCore/Source/Interface/IR/Passes/x87StackOptimizationPass.cpp b/FEXCore/Source/Interface/IR/Passes/x87StackOptimizationPass.cpp
+index 3a8fe834a..7cb4f16f6 100644
+--- a/FEXCore/Source/Interface/IR/Passes/x87StackOptimizationPass.cpp
++++ b/FEXCore/Source/Interface/IR/Passes/x87StackOptimizationPass.cpp
+@@ -13,6 +13,7 @@
+ #include <array>
+ #include <cstddef>
+ #include <cstdint>
++#include <cstdlib>
+ #include <stdint.h>
+ 
+ // This file adds a pass to process X87 stack instructions.
+@@ -45,6 +46,15 @@ static void DeriveOp(Ref& RefV, IROps NewOp, IREmitter::IRPair<T> Expr) {
+   RefV = Expr;
+ }
+ 
++// madeira [x87-i64-blocks]: MADEIRA_FEX_X87_I64_BLOCKS=0 forgets a FILD m64's integer at the end of its block, as before.
++static bool Int64AcrossBlocks() {
++  static const bool On = [] {
++    const char* Env = getenv("MADEIRA_FEX_X87_I64_BLOCKS");
++    return !(Env && Env[0] == '0');
++  }();
++  return On;
++}
++
+ enum class StackSlot { UNUSED, INVALID, VALID };
+ // FixedSizeStack is a model of the x87 Stack where each element in this
+ // fixed size stack lives at an offset from top. The top of the stack is at
+@@ -156,6 +166,8 @@ public:
+     , GPROpSize(GPROpSize) {
+     FEX_CONFIG_OPT(ReducedPrecision, X87REDUCEDPRECISION);
+     ReducedPrecisionMode = ReducedPrecision;
++    // 32-bit programs only: ARM64EC keeps 16 bits of a register slot's upper half in the thread context.
++    KeepInt64InSlot = ReducedPrecisionMode && GPROpSize == OpSize::i32Bit && Int64AcrossBlocks();
+   }
+   void Run(IREmitter* Emit) override;
+ 
+@@ -163,6 +175,7 @@ private:
+   const FEXCore::HostFeatures& Features;
+   const OpSize GPROpSize;
+   bool ReducedPrecisionMode;
++  bool KeepInt64InSlot;
+   FEX_CONFIG_OPT(DisableVixlIndirectCalls, DISABLE_VIXL_INDIRECT_RUNTIME_CALLS);
+ 
+   // Helpers
+@@ -358,7 +371,9 @@ private:
+   std::array<Ref, 8> TopOffsetCache {};
+   std::array<Ref, 8> TopOffsetAddressCache {};
+   std::array<Ref, 8> TopValueCache {};
+-  // Reduced precision: exact FILD m64 integer while its source is known in this block.
++  // Reduced precision: exact FILD m64 integer while its source is known in this block. With KeepInt64InSlot the
++  // flush also stores it in the upper half of the register's 16-byte context slot, beside the double, so that a
++  // FIST m64 in a later block can find it.
+   std::array<Ref, 8> TopInt64Cache {};
+   std::array<StackSlot, 8> TopValidCache {};
+ 
+@@ -647,8 +662,14 @@ void X87StackOptimization::FlushCachedRegs() {
+     if (FlushValuesPending[i]) {
+       OrderedNode* TopOffsetAddress = GetOffsetTopAddressWithCache_Slow(i);
+       // Host-addressed, see LoadStackValueAtOffset_Slow.
+-      IREmit->_StoreMemHostFPR(Size, TopValueCache[i], TopOffsetAddress, IREmit->_InlineConstant(MMBaseOffset()), Size,
+-                               MemOffsetType::SXTX, 1);
++      if (KeepInt64InSlot && TopInt64Cache[i]) {
++        Ref Pair = IREmit->_VInsElement(OpSize::i128Bit, OpSize::i64Bit, 1, 0, TopValueCache[i], TopInt64Cache[i]);
++        IREmit->_StoreMemHostFPR(OpSize::i128Bit, Pair, TopOffsetAddress, IREmit->_InlineConstant(MMBaseOffset()), OpSize::i128Bit,
++                                 MemOffsetType::SXTX, 1);
++      } else {
++        IREmit->_StoreMemHostFPR(Size, TopValueCache[i], TopOffsetAddress, IREmit->_InlineConstant(MMBaseOffset()), Size,
++                                 MemOffsetType::SXTX, 1);
++      }
+       // store
+       FlushValuesPending[i] = false;
+     }
+@@ -1043,6 +1064,17 @@ void X87StackOptimization::Run(IREmitter* Emit) {
+         } else if (TopInt64Cache[0]) {
+           // Pushed by a FILD m64 earlier in this block's slow path.
+           Result = TopInt64Cache[0];
++        } else if (KeepInt64InSlot && !FlushValuesPending[0]) {
++          // Unchanged since the block began: an earlier block may have left a FILD m64's integer in the upper half
++          // of the slot (Delphi's Move loads 8 bytes before a loop and stores them after it). The upper half may
++          // also be old, so it is used only when it converts to the double on the stack: then it is the FILD's
++          // integer, or for a value of 2^53 or more an integer that rounds to the same double.
++          Ref Value = LoadStackValueAtOffset_Slow(0);
++          Ref Int64Value = IREmit->_LoadMemHostGPR(OpSize::i64Bit, GetOffsetTopAddressWithCache_Slow(0),
++                                                   IREmit->_InlineConstant(MMBaseOffset() + 8), OpSize::i64Bit, MemOffsetType::SXTX, 1);
++          Ref Int64AsDouble = IREmit->_Float_FromGPR_S(OpSize::i64Bit, OpSize::i64Bit, Int64Value);
++          Ref Same = IREmit->_VFCMPEQ(OpSize::i64Bit, OpSize::i64Bit, Int64AsDouble, Value);
++          Result = IREmit->_VBSL(OpSize::i64Bit, Same, IREmit->_VCastFromGPR(OpSize::i64Bit, OpSize::i64Bit, Int64Value), Result);
+         }
+ 
+         IREmit->ReplaceUsesWithAfter(CodeNode, Result, CodeNode);
+diff --git a/unittests/32Bit_ASM/X87/FILD_FISTP_I64_Exact_Blocks_F64.asm b/unittests/32Bit_ASM/X87/FILD_FISTP_I64_Exact_Blocks_F64.asm
+new file mode 100644
+index 000000000..4f64757e6
+--- /dev/null
++++ b/unittests/32Bit_ASM/X87/FILD_FISTP_I64_Exact_Blocks_F64.asm
+@@ -0,0 +1,100 @@
++%ifdef CONFIG
++{
++  "RegData": {
++    "RBX": "0x0",
++    "RCX": "0x00ca00d8",
++    "RDX": "0x00b800e6",
++    "RSI": "0x3e8"
++  },
++  "Env": { "FEX_X87REDUCEDPRECISION" : "1" },
++  "Mode": "32BIT"
++}
++%endif
++
++; fild m64 and fistp m64 in different blocks: a branch target starts a new
++; block, whose x87 stack is read back from the context. Delphi's Move copies
++; 8 bytes this way around a branch or a loop. EBX collects every wrong bit.
++; After unittests/ASM/X87_F64/FILD_FISTP_I64_Exact_Blocks_F64.asm by intraducine.
++
++%macro compare 2 ; offset of the source, offset of the copy
++  mov eax, [edi + %1]
++  xor eax, [edi + %2]
++  or ebx, eax
++  mov eax, [edi + %1 + 4]
++  xor eax, [edi + %2 + 4]
++  or ebx, eax
++%endmacro
++
++mov edi, 0xe0000000
++xor ebx, ebx
++mov dword [edi + 8 * 0], 0x320300a8
++mov dword [edi + 8 * 0 + 4], 0x84280002
++mov dword [edi + 8 * 1], 0x003a0043
++mov dword [edi + 8 * 1 + 4], 0x0047005c
++mov dword [edi + 8 * 2], 0x0065006d
++mov dword [edi + 8 * 2 + 4], 0x005c0073
++
++; fild, a branch, fistp
++fild qword [edi + 8 * 0]
++test edi, edi
++jz .a
++nop
++.a:
++fistp qword [edi + 8 * 3]
++compare 8 * 0, 8 * 3
++
++; Delphi's small Move: two loads, a branch, the stores in reverse
++fild qword [edi + 8 * 1]
++fild qword [edi + 8 * 2]
++test edi, edi
++jz .b
++nop
++.b:
++fistp qword [edi + 8 * 5]
++fistp qword [edi + 8 * 4]
++compare 8 * 1, 8 * 4
++compare 8 * 2, 8 * 5
++
++; Delphi's large Move: the first value loaded before a loop, stored after it
++fild qword [edi + 8 * 0]
++mov ebp, 1
++.loop:
++fild qword [edi + 8 * ebp]
++fistp qword [edi + 8 * 6]
++inc ebp
++cmp ebp, 3
++jl .loop
++fistp qword [edi + 8 * 7]
++compare 8 * 2, 8 * 6
++compare 8 * 0, 8 * 7
++
++; A changed value goes through the double: fild, a branch, twice the value, fistp rounds.
++fild qword [edi + 8 * 2]
++test edi, edi
++jz .c
++nop
++.c:
++fadd st0, st0
++fistp qword [edi + 8 * 8]
++mov ecx, [edi + 8 * 8]
++mov edx, [edi + 8 * 8 + 4]
++
++; The integer of an earlier fild left in the slot is not used for another value.
++fild qword [edi + 8 * 0]
++test edi, edi
++jz .d
++nop
++.d:
++fstp st0
++mov dword [edi + 8 * 9], 0
++mov dword [edi + 8 * 9 + 4], 0x408f4000 ; 1000.0
++fld qword [edi + 8 * 9]
++test edi, edi
++jz .e
++nop
++.e:
++fistp qword [edi + 8 * 10]
++mov esi, [edi + 8 * 10]
++or ebx, [edi + 8 * 10 + 4]
++
++hlt
