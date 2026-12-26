@@ -71,7 +71,7 @@ Many games start and some play well, but it varies from game to game. Ask on [Di
 
 ## For developers
 
-[How it works](docs/HOW_IT_WORKS.md) · [Build from source](docs/BUILDING.md) · [All documentation](docs/README.md) · [Contributing](CONTRIBUTING.md)
+[How it works](docs/HOW_IT_WORKS.md) · [Build from source](docs/BUILDING.md) · [All documentation](docs/README.md) · [Game compatibility reports](docs/compatibility) · [Contributing](CONTRIBUTING.md)
 
 ## Credits
 
