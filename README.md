@@ -16,6 +16,10 @@
   <img src="docs/assets/screenshots/tour.webp" alt="Madeira in motion: the library, a game's page, the store, then twelve games being played and many more. Gameplay recorded by EmuByte, bouza, New_Latverian, Brian, Laio, Link, Uker and danielvolt." width="100%">
 </p>
 
+<p align="center">
+  <img src="docs/assets/screenshots/more-games.webp" alt="Twenty more games being played in Madeira, from Counter-Strike 2 and Call of Duty: Black Ops III to Viewfinder. Each clip names the player who recorded it." width="100%">
+</p>
+
 ## Guides
 
 Tap a guide. The clips show where to tap.
@@ -37,9 +41,15 @@ Tap a guide. The clips show where to tap.
 
 You need an iPhone or iPad on **iOS 26 or later** and an Apple ID. A free one works.
 
-1. Download the IPA from the [latest release](https://github.com/willfaust/Madeira/releases/latest).
-2. Install it with SideStore, AltStore, Sideloadly or Plume.
-3. Open Madeira and follow the setup. It turns on JIT and signs you in to Steam.
+**SideStore or AltStore:** open **Sources**, tap **+**, paste this address and install Madeira from there. New versions then show up by themselves.
+
+```
+https://raw.githubusercontent.com/camhoc/Madeira/main/apps.json
+```
+
+**Sideloadly or Plume:** download the IPA from the [latest release](https://github.com/willfaust/Madeira/releases/latest) and install it.
+
+Then open Madeira and follow the setup. It turns on JIT and signs you in to Steam.
 
 A free Apple ID signs the app for 7 days. Refresh it with the app that installed it; your games and saves stay.
 
