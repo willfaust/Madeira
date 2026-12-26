@@ -10,7 +10,7 @@ crate-type = ["staticlib"]
 path = "src/lib.rs"
 
 [dependencies]
-idevice = { version = "=0.1.68", default-features = false, features = ["remote_pairing", "tunnel_tcp_stack", "rsd", "tcp", "misagent", "ring"] }
+idevice = { version = "=0.1.68", default-features = false, features = ["remote_pairing", "tunnel_tcp_stack", "rsd", "tcp", "misagent", "core_device", "ring"] }
 # The Apple ID sign-in (src/apple_id.rs). It builds only with `install`, which
 # asks idevice for two services nothing here calls.
 isideload = { version = "=0.4.4", default-features = false, features = ["install", "tokio-mt"] }

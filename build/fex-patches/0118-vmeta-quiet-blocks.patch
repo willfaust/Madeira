@@ -1,0 +1,91 @@
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -173,6 +173,16 @@
+ extern "C" {
+ uint32_t FEX_MadeiraVmetaLoadFence = 0;
+ }
++/* madeira [vmeta-quiet-blocks]: an image with MSVC volatile metadata lists its volatile accesses and the code ranges the
++ * list covers. FEX used the list only for a block that holds a listed access; a covered block with no listed access at
++ * all fell back to full x86 ordering on every load and store. 1 = such a block runs unordered too, as the metadata says.
++ * Same spot as FEX-Emu/FEX pull request 6150 (open, by utkarshdalal), which fixes it for option-supplied ranges; FEX is
++ * MIT. Off by default; the ARM64EC frontend sets it from MADEIRA_EC_VMETA_QUIET_BLOCKS=1. */
++extern "C" {
++uint32_t FEX_MadeiraVmetaQuietBlocks = 0;
++}
++static std::atomic<uint64_t> MadeiraVmetaQuietCount {0};
++static std::atomic<uint64_t> MadeiraVmetaOutsideCount {0};
+ 
+ #if defined(FEX_IOS_HOST) && defined(_WIN32)
+ /* iOS-Madeira ml460 (#75): pool-tail sweeper, implemented by the ARM64EC
+@@ -1306,7 +1316,16 @@
+         if (auto It = ForceTSOInstructions.lower_bound(Block.Entry); It != ForceTSOInstructions.end() && *It < Block.Entry + Block.Size) {
+           InstForceTSOIt = It;
+           BlockInForceTSOValidRange = true;
++        } else if (FEX_MadeiraVmetaQuietBlocks) { // madeira [vmeta-quiet-blocks]
++          BlockInForceTSOValidRange = true;
++          const uint64_t Quiet = MadeiraVmetaQuietCount.fetch_add(1, std::memory_order_relaxed) + 1;
++          if (Quiet == 1 || Quiet == 4096 || Quiet == 65536 || Quiet == 262144) {
++            LogMan::Msg::EFmt("[vmeta-quiet] {} covered block(s) without a listed access compiled unordered, {} block(s) outside the lists kept ordered",
++                              Quiet, MadeiraVmetaOutsideCount.load(std::memory_order_relaxed));
++          }
+         }
++      } else if (FEX_MadeiraVmetaQuietBlocks) {
++        MadeiraVmetaOutsideCount.fetch_add(1, std::memory_order_relaxed);
+       }
+ 
+       Thread->OpDispatcher->ResetMetadataLoadOrder(BlockInForceTSOValidRange);
+@@ -1478,6 +1497,8 @@
+           if (BlockInForceTSOValidRange) {
+             if (InstForceTSOIt != ForceTSOInstructions.end() && *InstForceTSOIt == InstAddress) {
+               ForceTSO = IR::ForceTSOMode::ForceEnabled;
++            } else if (FEX_MadeiraVmetaQuietBlocks && (DecodedInfo->Flags & X86Tables::DecodeFlags::FLAG_FORCE_TSO)) {
++              ForceTSO = IR::ForceTSOMode::ForceEnabled; // madeira [vmeta-quiet-blocks]: the decoder's own forced accesses stay ordered
+             } else {
+               ForceTSO = IR::ForceTSOMode::ForceDisabled;
+             }
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -77,6 +77,7 @@
+ extern "C" uint32_t FEX_MadeiraJitInvalCheck; // madeira [jit-inval], Core.cpp
+ extern "C" uint32_t FEX_MadeiraSmcBlock; // madeira [smc-block], Core.cpp
+ extern "C" uint32_t FEX_MadeiraVmetaLoadFence; // madeira [vmeta-load-fence], Core.cpp
++extern "C" uint32_t FEX_MadeiraVmetaQuietBlocks; // madeira [vmeta-quiet-blocks], Core.cpp
+ #ifdef FEX_IOS_HOST
+ /* iOS JIT-pool alias resolution. Implemented in IosJitAlias.cpp (separate
+  * TU because ARM64EC class-method access to the static table directly from
+@@ -2266,7 +2267,15 @@
+     LogMan::Msg::EFmt("[smc-block] rev=smc-block-2 xtajit64 {}", FEX_MadeiraSmcBlock ? "on (MADEIRA_EC_SMC_BLOCK=1)" : "off");
+     const char* VmetaFence = getenv("MADEIRA_EC_VMETA_LOAD_FENCE"); // madeira [vmeta-load-fence], default OFF
+     FEX_MadeiraVmetaLoadFence = (VmetaFence && VmetaFence[0] == '1') ? 1 : 0;
++    const char* VmetaQuiet = getenv("MADEIRA_EC_VMETA_QUIET_BLOCKS"); // madeira [vmeta-quiet-blocks], default OFF
++    FEX_MadeiraVmetaQuietBlocks = (VmetaQuiet && VmetaQuiet[0] == '1') ? 1 : 0;
++    if (FEX_MadeiraVmetaQuietBlocks) {
++      // A relaxed block needs the fence between an earlier plain load and a listed load, or x86 load order is lost.
++      FEX_MadeiraVmetaLoadFence = 1;
++    }
+     LogMan::Msg::EFmt("[vmeta-load-fence] rev=vmeta-load-fence-1 xtajit64 {}", FEX_MadeiraVmetaLoadFence ? "on (MADEIRA_EC_VMETA_LOAD_FENCE=1)" : "off");
++    LogMan::Msg::EFmt("[vmeta-quiet] rev=vmeta-quiet-blocks-1 xtajit64 {}",
++                      FEX_MadeiraVmetaQuietBlocks ? "on (MADEIRA_EC_VMETA_QUIET_BLOCKS=1, load fence on with it)" : "off");
+     LogMan::Msg::EFmt("[section-views] rev=section-views-1 xtajit64 {}", FEX_MadeiraSectionViews ? "on" : "off (MADEIRA_EC_SECTION_VIEWS=0)");
+     const char* X87Ctx = getenv("MADEIRA_EC_X87_CTX"); // madeira [x87-ctx]
+     if (X87Ctx && X87Ctx[0] == '0') {
+diff --git a/Source/Windows/Common/ImageTracker.cpp b/Source/Windows/Common/ImageTracker.cpp
+--- a/Source/Windows/Common/ImageTracker.cpp
++++ b/Source/Windows/Common/ImageTracker.cpp
+@@ -197,6 +197,14 @@
+ 
+     if (!VolatileInstructions.empty() || !VolatileValidRanges.Empty()) {
+       LogMan::Msg::DFmt("Loaded volatile metadata for {:X}: {} entries", Address, VolatileInstructions.size());
++      uint64_t CoveredBytes {}; // madeira [vmeta-quiet-blocks]: how much of the image the list speaks for
++      size_t CoveredRanges {};
++      for (const auto& Range : VolatileValidRanges) {
++        CoveredBytes += Range.End - Range.Offset;
++        ++CoveredRanges;
++      }
++      LogMan::Msg::DFmt("[vmeta-cover] {:X} {}: {} KB in {} range(s) of a {} KB image", Address, ModuleName, CoveredBytes >> 10, CoveredRanges,
++                        (EndAddress - Address) >> 10);
+       CTX.AddForceTSOInformation(VolatileValidRanges, std::move(VolatileInstructions));
+     }
+   }

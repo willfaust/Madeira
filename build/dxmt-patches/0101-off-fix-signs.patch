@@ -1,0 +1,26 @@
+madeira [off-fix-signs], log only: an off switch is named at the moment it would have helped (source: pending-prs/off-fix-signs/README.md)
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index e66a196f..b08f087e 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -1567,8 +1567,18 @@ CREATES(_MTLDevice_newTexture)(void *obj) {
+ /* dxmt-mtl-tex-fail: ported from BCD 0.1.1023 tools/patch-winemetal-mtl-tex-fail.py, Copyright 2026 thebcd69 (BCD), GPL-3.0-only, see LICENSE-BCD.md; modified for Madeira 2026-12-21. */
+   /* madeira-bcd: mtl-tex-fail (night round 2026-11-11, G10 S9: The Witness, Tomb Raider, Transformers, Danganronpa): Metal's descriptor validation
+    * aborts the process (SIGABRT, not an exception) on a size beyond the device's limit; refuse the sizes no Apple GPU accepts. */
+-  if (desc.textureType != MTLTextureTypeTextureBuffer &&
+-      (desc.width > 32768 || desc.height > 32768 || desc.depth > 2048 || desc.arrayLength > 2048) &&
++  const BOOL tex_above_limit = desc.textureType != MTLTextureTypeTextureBuffer &&
++      (desc.width > 32768 || desc.height > 32768 || desc.depth > 2048 || desc.arrayLength > 2048);
++  if (tex_above_limit && !(getenv("DXMT_MTL_TEX_FAIL") && !strcmp(getenv("DXMT_MTL_TEX_FAIL"), "1"))) {
++    /* off-fix-signs (log only): Metal ends the program in the next call; the size and the switch are named first */
++    static unsigned off_said;
++    if (__atomic_fetch_add(&off_said, 1, __ATOMIC_RELAXED) < 4)
++      fprintf(stderr, "[off-fix] a texture of %lux%lux%lu (array %lu, format %lu) is above every Apple GPU's limit and Metal stops on it "
++              "(env.DXMT_MTL_TEX_FAIL = 1 refuses it instead)\n",
++              (unsigned long)desc.width, (unsigned long)desc.height, (unsigned long)desc.depth, (unsigned long)desc.arrayLength,
++              (unsigned long)desc.pixelFormat);
++  }
++  if (tex_above_limit &&
+       getenv("DXMT_MTL_TEX_FAIL") && !strcmp(getenv("DXMT_MTL_TEX_FAIL"), "1")) {   /* off unless 1 */
+     static unsigned madeira_tex_refused;
+     unsigned n = __atomic_add_fetch(&madeira_tex_refused, 1, __ATOMIC_RELAXED);

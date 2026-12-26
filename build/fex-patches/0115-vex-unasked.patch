@@ -1,0 +1,73 @@
+madeira [vex-unasked]: a game's AVX instructions run although it was told there is no AVX; 0: env.MADEIRA_FEX_VEX_UNASKED = 0
+diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -100,7 +100,7 @@
+   if (CTX->HostFeatures.SupportsAVX() && CTX->HostFeatures.SupportsSVE256()) {
+     VEXTable = &FEXCore::X86Tables::VEXTableOps;
+     VEXTableGroup = &FEXCore::X86Tables::VEXTableGroupOps;
+-  } else if (CTX->HostFeatures.SupportsAVX()) {
++  } else if (CTX->HostFeatures.SupportsAVX() || CTX->HostFeatures.RunsUnaskedVEX()) {
+     VEXTable = &FEXCore::X86Tables::VEXTableOps_AVX128;
+     VEXTableGroup = &FEXCore::X86Tables::VEXTableGroupOps_AVX128;
+   }
+@@ -801,6 +801,16 @@
+       return DecodedBlockStatus::INVALID_INST;
+     }
+ 
++    // madeira [vex-unasked]: say once that the program holds such code. Decoded is not yet executed.
++    if (!CTX->HostFeatures.SupportsAVX()) [[unlikely]] {
++      static std::atomic<bool> Said {false};
++      if (!Said.exchange(true, std::memory_order_relaxed)) {
++        LogMan::Msg::IFmt("[vex-unasked] AVX code in a program that was told there is no AVX, first at 0x{:x}: it runs instead of "
++                          "stopping with c000001d (env.MADEIRA_FEX_VEX_UNASKED = 0 turns this off)",
++                          DecodeInst->PC);
++      }
++    }
++
+     uint16_t map_select = 1;
+     uint16_t pp = 0;
+     const uint8_t Byte1 = ReadByte();
+diff --git a/FEXCore/include/FEXCore/Core/HostFeatures.h b/FEXCore/include/FEXCore/Core/HostFeatures.h
+--- a/FEXCore/include/FEXCore/Core/HostFeatures.h
++++ b/FEXCore/include/FEXCore/Core/HostFeatures.h
+@@ -42,6 +42,12 @@
+     return ProcessFeatures.SupportsAVX;
+   }
+ 
++  // madeira [vex-unasked]: AVX is not reported to the program, but its AVX instructions run (128-bit emulation).
++  [[nodiscard]]
++  bool RunsUnaskedVEX() const {
++    return ProcessFeatures.RunsUnaskedVEX;
++  }
++
+   [[nodiscard]]
+   uint32_t DCacheSize() const {
+     return 4 << DCacheLineLog2;
+@@ -63,7 +69,7 @@
+     uint8_t SupportsSVE128 : 1 {};
+     uint8_t SupportsSVE256 : 1 {};
+ 
+-    uint8_t pad : 1 {};
++    uint8_t RunsUnaskedVEX : 1 {}; // madeira [vex-unasked]: changes codegen, so it belongs in this hash
+   };
+   static_assert(sizeof(ProcessFeaturesHash) == 1);
+ 
+diff --git a/Source/Windows/Common/CPUFeatures.cpp b/Source/Windows/Common/CPUFeatures.cpp
+--- a/Source/Windows/Common/CPUFeatures.cpp
++++ b/Source/Windows/Common/CPUFeatures.cpp
+@@ -272,6 +272,14 @@
+     } else {
+       LogMan::Msg::IFmt("[fex-avx] MADEIRA_FEX_AVX=2: AVX reported and emulated, AVX2 not reported");
+     }
++  } else if (HostType == FEXCore::HostFeatures::HostTypeEnum::Arm64ec) {
++    /* madeira [vex-unasked]: with AVX off, CPUID still says "no AVX" and games keep their SSE paths, but a VEX
++     * instruction a game runs without asking is executed instead of raising c000001d. Compilers put them into
++     * otherwise plain SSE code: a compare with predicate 0Eh only exists as vcmpps (SILENT HILL 2: c5 f8 c2 d1 0e,
++     * Unity: c4 c1 68 c2 d8 0e), and vzeroupper is left behind by string functions. Every PC such a game supports
++     * runs them. On; env.MADEIRA_FEX_VEX_UNASKED = 0 in the game's config: c000001d as before. */
++    const char* Unasked = getenv("MADEIRA_FEX_VEX_UNASKED");
++    HostFeatures.ProcessFeatures.RunsUnaskedVEX = !(Unasked && Unasked[0] == '0' && Unasked[1] == '\0');
+   }
+   return HostFeatures;
+ #else

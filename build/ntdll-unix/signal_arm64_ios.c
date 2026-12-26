@@ -2255,8 +2255,11 @@ void ios_reclaim_note_page( unsigned long long pg )
  * band holds guest memory instead, where the same repair would hide a real
  * access violation or zero live data. */
 extern ULONG_PTR ios_fex_arena_base_unix, ios_fex_arena_end_unix;
+extern ULONG_PTR ios_arena_lent_lo;   /* [arena-lend]: from here up the arena holds guest memory too */
 static inline int ios_in_fex_arena( unsigned long long a )
 {
+    const ULONG_PTR lent = __atomic_load_n( &ios_arena_lent_lo, __ATOMIC_ACQUIRE );
+    if (lent && a >= lent && a < ios_fex_arena_end_unix) return 0;
     if (ios_fex_arena_end_unix > ios_fex_arena_base_unix)
         return a >= ios_fex_arena_base_unix && a < ios_fex_arena_end_unix;
     return a >= 0x7C00000000ULL && a < 0x8000000000ULL;
@@ -3498,9 +3501,23 @@ static int ios_emulate_mrs( arm_thread_state64_t *ss )
         const char *e = getenv( "MADEIRA_EMULATE_MRS" );
         mode = (e && e[0] == '1' && !e[1]);   /* batch 3 (202): opt-in, off by default; env.MADEIRA_EMULATE_MRS = 1 turns it on */
     }
-    if (!mode || (pc & 3)) return 0;
+    if (pc & 3) return 0;
+    if (!mode)
+    {   /* off-fix-signs (log only): the first such read is named while the switch is off; at most 65536 faults are looked at */
+        static unsigned looked;
+        if (__atomic_load_n( &looked, __ATOMIC_RELAXED ) >= 65536 || __atomic_fetch_add( &looked, 1, __ATOMIC_RELAXED ) >= 65536) return 0;
+    }
     if (vm_read_overwrite( mach_task_self(), (vm_address_t)pc, sizeof(insn), (vm_address_t)&insn, &got ) != KERN_SUCCESS
         || got != sizeof(insn)) return 0;
+    if (!mode)
+    {
+        static unsigned off_said;
+        if (((insn & ~0x1fu) == 0xd5384240 || ((insn & 0xfffff000u) == 0xd5380000 && (insn & 0xf00) && !(insn & 0x800))) &&
+            __atomic_fetch_add( &off_said, 1, __ATOMIC_RELAXED ) < 2)
+            dprintf( 2, "[off-fix] the program reads a processor ID register (insn 0x%08x at 0x%llx) and is stopped for it "
+                        "(env.MADEIRA_EMULATE_MRS = 1 answers it)\n", insn, (unsigned long long)pc );
+        return 0;
+    }
     rt = insn & 0x1f;
     if ((insn & ~0x1fu) == 0xd5384240)                       /* mrs xN, CurrentEL (as in Wine's ill_handler) */
         val = 0;
@@ -3604,11 +3621,13 @@ static inline int ios_fault_slot( uint64_t thread )
     return (int)((thread * 0x9E3779B97F4A7C15ull) >> 60);
 }
 
-/* syscall-probe-loop (env.MADEIRA_SYSCALL_PROBE_LOOP = 1; default off): a fault inside a system call that guards itself with __TRY is
+/* syscall-probe-loop (env.MADEIRA_SYSCALL_PROBE_LOOP = 0 turns it off; default on since probe-loop-on): a fault inside a system call that guards itself with __TRY is
  * answered by handle_syscall_fault(): the call fails, as ReadProcessMemory on a bad address does on Windows. A program may repeat such a
  * call as often as it likes. Both loop breakers count the repeats as a livelock: the BSD one skips an instruction on the fifth and plants
  * 0xDEAD0001 in x0, the Mach one ([fault-stuck]) diverts the thread to abort_thread. With the switch such a fault starts the run over.
- * From BCD 0.1.1024 by thebcd69 (GPL-3.0-only, LICENSE-BCD.md); modified for Madeira 2026-12-23 (switch, Wine 11.22's thread data). */
+ * From BCD 0.1.1024 by thebcd69 (GPL-3.0-only, LICENSE-BCD.md); modified for Madeira 2026-12-23 (switch, Wine 11.22's thread data).
+ * probe-loop-on (Dec 25 2026): on for every game. Four games lost a thread to the breaker inside NtReadVirtualMemory (DmC Devil May
+ * Cry, Borderlands 2, Rivals of Aether II, Minecraft Dungeons II), and it only acts where the thread would be ended. */
 static int ios_syscall_probe_loop_on(void)
 {
     static int on = -1;
@@ -3617,7 +3636,7 @@ static int ios_syscall_probe_loop_on(void)
     if (v < 0)
     {
         const char *e = getenv( "MADEIRA_SYSCALL_PROBE_LOOP" );
-        v = e && e[0] == '1' && !e[1];
+        v = !(e && e[0] == '0' && !e[1]);
         __atomic_store_n( &on, v, __ATOMIC_RELAXED );
     }
     return v;
@@ -16741,6 +16760,62 @@ static int ios_subfloor_exclusive( ucontext_t *ctx, uint32_t insn, uintptr_t rea
     return 1;
 }
 
+/* madeira [kuser-hot] (env.MADEIRA_FEX_KUSER_INLINE = 2; anything else: nothing here runs). Guest code pages that keep reading
+ * KUSER_SHARED_DATA through a register, for FEX to translate again with the address test in line (Module.cpp,
+ * MadeiraKuserHotPoll). Resident Evil Requiem, 0.3.6: 13.9 million of these reads in 284 s, about 95,000 a second while
+ * the picture stands still for 5 to 8 seconds, each one an exception. Called on the Mach exception thread only (one thread, no
+ * lock). One read in 8 is looked up, and a page is handed over each time it was found 16 times, so a page FEX has
+ * already taken only costs FEX a table lookup. The table's address goes to FEX in the environment: same process. */
+static struct { volatile uint64_t count; volatile uint64_t page[1024]; } ios_kuser_hot;
+
+static void __attribute__((constructor)) ios_kuser_hot_export(void)
+{
+    char buf[32];
+    snprintf( buf, sizeof(buf), "%llx", (unsigned long long)(uintptr_t)&ios_kuser_hot );
+    setenv( "MADEIRA_KUSER_HOT_TABLE", buf, 1 );
+}
+
+static void ios_kuser_hot_note( ucontext_t *ctx )
+{
+    extern uint64_t ios_native_rip_from_hostpc( uint64_t, uint64_t, const char ** );
+    static struct { uint64_t page; unsigned n; } seen[512];
+    static unsigned calls;
+    static int on;
+    uint64_t block = 0, rip, page, frame;
+    mach_vm_size_t got = 0;
+    const char *why = NULL;
+    unsigned h, i;
+
+    if (!(calls & 0xFFF))   /* read again: the app sets each game's lines before its session, this image outlives them */
+    {
+        const char *e = getenv( "MADEIRA_FEX_KUSER_INLINE" );
+        on = e && e[0] == '2' && !e[1];
+    }
+    if ((calls++ & 7) || !on) return;
+    frame = REGn_sig( 28, ctx );
+    if (frame < 0x100000000ULL || frame >= 0xfffffff000000000ULL) return;
+    if (mach_vm_read_overwrite( mach_task_self(), (mach_vm_address_t)frame, 8, (mach_vm_address_t)&block, &got ) != KERN_SUCCESS ||
+        got != 8 || !block) return;
+    if (!(rip = ios_native_rip_from_hostpc( block, (uint64_t)PC_sig( ctx ), &why ))) return;   /* native code, not a translation */
+    page = rip & ~0xfffULL;
+    h = (unsigned)((page >> 12) * 0x9E3779B1u) >> 23;
+    for (i = 0; i < 16; i++, h = (h + 1) & 511)
+    {
+        if (!seen[h].page) seen[h].page = page;
+        if (seen[h].page == page) break;
+    }
+    if (i == 16)   /* full here: forget them, a page that matters comes back at once */
+    {
+        memset( seen, 0, sizeof(seen) );
+        return;
+    }
+    if (++seen[h].n < 16) return;
+    seen[h].n = 0;
+    ios_kuser_hot.page[ios_kuser_hot.count % 1024] = page;
+    __sync_synchronize();
+    ios_kuser_hot.count++;
+}
+
 static int ios_subfloor_service( ucontext_t *ctx, void *fault_addr, const char *via, void *peb )
 {
     uint64_t addr = (uint64_t)(uintptr_t)fault_addr;
@@ -17077,6 +17152,7 @@ static int ios_subfloor_service( ucontext_t *ctx, void *fault_addr, const char *
             }
         }
     }
+    if (!is_write && via && via[0] == 'm' && (addr & ~0xfffULL) == 0x7ffe0000ULL) ios_kuser_hot_note( ctx );
     if ((++ios_subfloor_hits & 0xFFF) == 1)
         dprintf( 2, "[subfloor] ml956 serviced %llu access(es) (%llu unhandled, %llu refused) via=%s; "
                  "latest guest %#llx -> real %#llx insn=%#010x\n",

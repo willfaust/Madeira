@@ -1,0 +1,187 @@
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 4993e315..46869fe6 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -179,6 +179,11 @@ uint32_t FEX_MadeiraVmetaLoadFence = 0;
+  * frontend (Module.cpp) which owns the thread registry. extern "C" so the
+  * cross-layer reference has no namespace in its linkage name. */
+ extern "C" void IosMaybeSweepCodeBuffers(FEXCore::Core::InternalThreadState* CallerThread);
++extern "C" bool MadeiraKuserHotPage(uint64_t Address);  // [kuser-hot], OpcodeDispatcher.cpp
++#else
++static bool MadeiraKuserHotPage(uint64_t) {
++  return false;
++}
+ #endif
+ 
+ // MADEIRA fex-codebuf-lockfix: set by the Windows front ends at process init (MADEIRA_FEX_CODEBUF_LOCKFIX=1).
+@@ -3197,6 +3202,10 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+     {
+       const uint64_t T0 = IosNowNs();
+       Hit = DiskCache.Lookup(Thread, Region, GuestRIP, DiskCacheGuestCodeKey);
++      // madeira [kuser-hot]: the saved block was made without the in-line test for the shared system data page.
++      if (Hit && std::ranges::any_of(Hit->GuestPages, [](uint64_t Page) { return MadeiraKuserHotPage(Page); })) {
++        Hit.reset();
++      }
+       __sync_add_and_fetch(&g_dc_hit_ns, IosNowNs() - T0);
+     }
+     if (Hit && !DiskCache.IsValidating()) {
+@@ -3354,7 +3363,9 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+ 
+   // Disk Cache
+   if (!CodeCache.IsGeneratingCache) {
+-    if (DiskCacheGuestCodeKey) {
++    // madeira [kuser-hot]: a block with the in-line test holds an address of this launch and is not saved.
++    const bool KuserHotBlock = std::ranges::any_of(CodePages, [](uint64_t Page) { return MadeiraKuserHotPage(Page); });
++    if (DiskCacheGuestCodeKey && !KuserHotBlock) {
+       std::span<const FEXCore::CPU::Relocation> Relocations;
+       if (DebugData && DebugData->Relocations) {
+         Relocations = *DebugData->Relocations;
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index f89b7df5..fe2c8c2d 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -4362,6 +4362,59 @@ static bool MadeiraKuserInline() {
+   }();
+   return On;
+ }
++
++/* madeira [kuser-hot] (env MADEIRA_FEX_KUSER_INLINE = 2). The same in-line test, only in code that is known to read that page
++ * through a register: ntdll counts the exceptions per guest code page, Module.cpp takes a page that passed the limit, adds it
++ * here and drops its translations, and what is translated from it afterwards has the test. All other code stays as it was.
++ * Pages are only ever added. Lock-free: an open hash table of page addresses, 0 = free. */
++static constexpr uint32_t KuserHotSlots = 4096;
++static std::atomic<uint64_t> KuserHotTable[KuserHotSlots];
++static std::atomic<uint32_t> KuserHotCount {0};
++extern "C" bool MadeiraKuserHotAdd(uint64_t Address) {
++  const uint64_t Page = Address & ~0xfffull;
++  if (!Page || KuserHotCount.load(std::memory_order_relaxed) >= KuserHotSlots / 2) {
++    return false;
++  }
++  for (uint32_t i = static_cast<uint32_t>((Page >> 12) * 0x9E3779B1u);; ++i) {
++    auto& Slot = KuserHotTable[i % KuserHotSlots];
++    uint64_t Seen = 0;
++    if (Slot.compare_exchange_strong(Seen, Page, std::memory_order_acq_rel)) {
++      KuserHotCount.fetch_add(1, std::memory_order_release);
++      return true;
++    }
++    if (Seen == Page) {
++      return false;
++    }
++  }
++}
++extern "C" bool MadeiraKuserHotPage(uint64_t Address) {
++  if (!KuserHotCount.load(std::memory_order_acquire)) {
++    return false;
++  }
++  const uint64_t Page = Address & ~0xfffull;
++  for (uint32_t i = static_cast<uint32_t>((Page >> 12) * 0x9E3779B1u);; ++i) {
++    const uint64_t Seen = KuserHotTable[i % KuserHotSlots].load(std::memory_order_acquire);
++    if (Seen == Page) {
++      return true;
++    }
++    if (!Seen) {
++      return false;
++    }
++  }
++}
++static bool MadeiraKuserHotFunction(const fextl::vector<FEXCore::Frontend::Decoder::DecodedBlocks>* Blocks) {
++  if (!KuserHotCount.load(std::memory_order_acquire)) {
++    return false;
++  }
++  for (const auto& Block : *Blocks) {
++    for (uint64_t Page = Block.Entry & ~0xfffull; Page < Block.Entry + std::max<uint64_t>(Block.Size, 1); Page += 0x1000) {
++      if (MadeiraKuserHotPage(Page)) {
++        return true;
++      }
++    }
++  }
++  return false;
++}
+ #endif
+ void OpDispatchBuilder::BeginFunction(uint64_t RIP, const fextl::vector<FEXCore::Frontend::Decoder::DecodedBlocks>* Blocks,
+                                       uint32_t NumInstructions, bool _Is64BitMode, bool MonoBackpatcherBlock) {
+@@ -4379,7 +4432,8 @@ void OpDispatchBuilder::BeginFunction(uint64_t RIP, const fextl::vector<FEXCore:
+     }
+     if (!(NoRebase && CTX->RequiresRelocatableConstants()) && IosSubfloorWindowForCode(RIP, &Low, &Sz, &Real) && Sz && Sz < (1ull << 40)) {
+       IosXl.On = true; IosXl.LoadsOnly = false; IosXl.Low = Low; IosXl.Size = Sz; IosXl.Delta = Real - Low;
+-    } else if (_Is64BitMode && MadeiraKuserInline() && !CTX->RequiresRelocatableConstants()) {
++    } else if (_Is64BitMode && ((MadeiraKuserInline() && !CTX->RequiresRelocatableConstants()) || MadeiraKuserHotFunction(Blocks))) {
++      // [kuser-hot]: CompileBlock never saves such a block to the disk cache, so this launch's address may be baked in.
+       Low = 0x7ffe0000ull;
+       Real = IosSubfloorToReal(Low);
+       if (Real != Low) {
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 7948086e..cc3dddd5 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -86,6 +86,8 @@ extern "C" uint32_t FEX_MadeiraVmetaLoadFence; // madeira [vmeta-load-fence], Co
+ extern "C" uint64_t IosJitTranslate(uint64_t Addr);
+ extern "C" uint64_t IosJitReverseTranslate(uint64_t Addr);
+ extern "C" uint64_t IosSubfloorToReal(uint64_t Addr);   // ml951
++extern "C" bool MadeiraKuserHotAdd(uint64_t Address);     // [kuser-hot], FEXCore OpcodeDispatcher.cpp
++void MadeiraKuserHotPoll();
+ extern "C" void IosJitAliasStats(int* Count, int* Live, uint64_t* Refused, uint64_t* LastRefusedJit, uint64_t* Low, uint64_t* High); // fo4-alias-miss-probe
+ extern "C" uint64_t IosSubfloorToLow(uint64_t Addr);    // ml951
+ extern "C" uint64_t IosSubfloorClipSize(uint64_t LowAddr, uint64_t Size);  // ml951
+@@ -1783,6 +1785,7 @@ public:
+ 
+   void PreCompile() override {
+     ProcessPendingCrossProcessEmulatorWork();
++    MadeiraKuserHotPoll();
+   }
+ };
+ } // namespace Exception
+@@ -3518,6 +3521,53 @@ void FlushInstructionCacheHeavy(const void* Address, SIZE_T Size) {
+   InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
+ }
+ 
++/* madeira [kuser-hot] (env MADEIRA_FEX_KUSER_INLINE = 2): take the guest code pages ntdll saw reading the shared system data
++ * page (0x7ffe0000) again and again, and have them translated once more, now with the in-line test (OpcodeDispatcher.cpp).
++ * ntdll's table (signal_arm64_ios.c, same process on iOS) is a count and a ring of pages; its address is in
++ * MADEIRA_KUSER_HOT_TABLE. Called before a block is compiled, with no lock held; not while an interrupted frame of this thread
++ * holds one: the pages wait for the next call. */
++void MadeiraKuserHotPoll() {
++  struct HotTable {
++    std::atomic<uint64_t> Count;
++    std::atomic<uint64_t> Page[1024];
++  };
++  static HotTable* const Table = []() -> HotTable* {
++    const char* Mode = getenv("MADEIRA_FEX_KUSER_INLINE");
++    const char* Where = getenv("MADEIRA_KUSER_HOT_TABLE");
++    if (!Mode || Mode[0] != '2' || Mode[1] || !Where) {
++      return nullptr;
++    }
++    LogMan::Msg::EFmt("[kuser-hot] rev=kuser-hot-1 on, table {} (off: MADEIRA_FEX_KUSER_INLINE = 0)", Where);
++    return reinterpret_cast<HotTable*>(strtoull(Where, nullptr, 16));
++  }();
++  static std::atomic<uint64_t> Next {Table ? Table->Count.load(std::memory_order_acquire) : 0};
++  if (!Table) {
++    return;
++  }
++  uint64_t Mine = Next.load(std::memory_order_acquire);
++  if (Mine == Table->Count.load(std::memory_order_acquire) || !InvalidationTracker || !CTX || IosFlushSelfHoldsCodeLock() ||
++      CTX->GetCodeInvalidationMutex().IosHeldExclusiveByThisThread() || FEXCore::Utils::WritePriorityMutex::IosEmissionLocksHeldBySelf()) {
++    return;
++  }
++  while (Mine < Table->Count.load(std::memory_order_acquire)) {
++    if (!Next.compare_exchange_weak(Mine, Mine + 1, std::memory_order_acq_rel)) {
++      continue; // another thread took it
++    }
++    const uint64_t Page = Table->Page[Mine % 1024].load(std::memory_order_acquire);
++    ++Mine;
++    if (!MadeiraKuserHotAdd(Page)) {
++      continue;
++    }
++    BTCpu64FlushInstructionCache(reinterpret_cast<const void*>(Page), 0x1000);
++    static std::atomic<uint32_t> Said {0};
++    const auto N = Said.fetch_add(1, std::memory_order_relaxed) + 1;
++    if (N <= 32 || N % 64 == 0) {
++      LogMan::Msg::EFmt("[kuser-hot] #{} code page {:#x} reads the system clock page through a register: translated again with the test in line",
++                        N, Page);
++    }
++  }
++}
++
+ void BTCpu64FlushInstructionCache(const void* Address, SIZE_T Size) {
+   if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed) || !CurrentThreadStateOrNull()) {
+     return;

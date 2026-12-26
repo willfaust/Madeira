@@ -5643,6 +5643,13 @@ void fill_vm_counters( VM_COUNTERS_EX *pvmi, int unix_pid )
 #if defined(MACH_TASK_BASIC_INFO)
     struct mach_task_basic_info info;
     mach_msg_type_number_t infoCount;
+    /* madeira [vm-counters]: after Highball (github.com/gauthierpiarrette/highball-engine, patches-arm64/0039,
+     * LGPL-2.1-or-later). virtual_size counts every address range the app has reserved, 400 to 480 GB here, and a
+     * game reads it as the memory it has committed. The physical footprint is the closest figure iOS keeps.
+     * env.MADEIRA_VM_COUNTERS = 0: virtual_size, as before. */
+    const char *sw = getenv( "MADEIRA_VM_COUNTERS" );
+    task_vm_info_data_t vm;
+    mach_msg_type_number_t vmCount = TASK_VM_INFO_COUNT;
 
     if (unix_pid != -1) return; /* FIXME: Retrieve information for other processes. */
 
@@ -5653,6 +5660,19 @@ void fill_vm_counters( VM_COUNTERS_EX *pvmi, int unix_pid )
         pvmi->PagefileUsage = info.virtual_size;
         pvmi->WorkingSetSize = info.resident_size;
         pvmi->PeakWorkingSetSize = info.resident_size_max;
+        if (!(sw && sw[0] == '0' && !sw[1]) &&
+            task_info( mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &vmCount ) == KERN_SUCCESS && vm.phys_footprint)
+        {
+            static ULONG64 peak;
+            ULONG64 used = vm.phys_footprint, old = __atomic_load_n( &peak, __ATOMIC_RELAXED );
+
+            while (old < used && !__atomic_compare_exchange_n( &peak, &old, used, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED )) {}
+            if (old < used) old = used;
+            pvmi->PagefileUsage = used;
+            pvmi->PeakPagefileUsage = old;
+            pvmi->VirtualSize = used + info.resident_size;
+            pvmi->PeakVirtualSize = old + max( info.resident_size, info.resident_size_max );
+        }
     }
 #endif
 }
@@ -6148,6 +6168,16 @@ NTSTATUS WINAPI NtQueryInformationProcess( HANDLE handle, PROCESSINFOCLASS class
         if (size != len) return STATUS_INFO_LENGTH_MISMATCH;
         if (handle != GetCurrentProcess()) return STATUS_INVALID_PARAMETER;
         ios_fex_arena_for_wow( info );
+        break;
+
+    /* madeira [arena-lend]: see winternl.h. */
+    case ProcessWineIosArenaLent:
+        len = sizeof(ULONG_PTR);
+        if (size != len) return STATUS_INFO_LENGTH_MISMATCH;
+        {
+            extern ULONG_PTR ios_arena_lent_lo;
+            *(ULONG_PTR *)info = __atomic_load_n( &ios_arena_lent_lo, __ATOMIC_ACQUIRE );
+        }
         break;
 
     case ProcessImageFileName:

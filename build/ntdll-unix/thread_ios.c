@@ -3253,6 +3253,16 @@ NTSTATUS WINAPI NtQueueApcThreadEx2( HANDLE handle, HANDLE reserve_handle, ULONG
 
     TRACE( "%p %p %#x %p %p %p %p.\n", handle, reserve_handle, flags, func, (void *)arg1, (void *)arg2, (void *)arg3 );
 
+    /* apc-context-refuse: with this flag the callback gets a structure that names the interrupted context in place of arg2.
+     * call_user_apc_dispatcher on ARM64 doesn't make one, so the callback read arg2 as a pointer (.NET's
+     * ApcActivationCallbackStub: access violation at 0). Windows versions without the flag refuse the call, and .NET tests for that
+     * at the start and uses its older way. Off: env.MADEIRA_APC_CONTEXT_REFUSE = 0. */
+    if (func && (flags & QUEUE_USER_APC_CALLBACK_DATA_CONTEXT))
+    {
+        const char *e = getenv( "MADEIRA_APC_CONTEXT_REFUSE" );
+        if (!(e && e[0] == '0' && !e[1])) return STATUS_INVALID_PARAMETER;
+    }
+
     SERVER_START_REQ( queue_apc )
     {
         req->handle = wine_server_obj_handle( handle );

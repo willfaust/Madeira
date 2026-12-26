@@ -1,0 +1,37 @@
+[zink-samplers] zink on MoltenVK: up to 32 textures for each shader stage, with a switch
+Metal's 16 sampler slots do not limit a set kept in an argument buffer. MIT, as Mesa.
+
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index 80bf5d1..68bac17 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -707,9 +707,27 @@ zink_get_shader_param(struct pipe_screen *pscreen,
+ 
+    case PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS:
+    case PIPE_SHADER_CAP_MAX_SAMPLER_VIEWS:
+-      return MIN2(MIN2(screen->info.props.limits.maxPerStageDescriptorSamplers,
+-                       screen->info.props.limits.maxPerStageDescriptorSampledImages),
++   {
++      uint32_t samplers = screen->info.props.limits.maxPerStageDescriptorSamplers;
++      /* MoltenVK reports the 16 sampler slots Metal has for direct binding, but puts
++       * every set Zink makes for textures into an argument buffer (Metal 3, tier 2),
++       * where that limit does not exist; the update-after-bind limit is the one of the
++       * argument buffer. A GLSL program with 17 to 32 textures in one stage then links,
++       * as on a PC, instead of "Too many vertex shader texture samplers".
++       * MADEIRA_ZINK_SAMPLERS_32=1: use it. Unset or 0: 16, as Mesa does. */
++      const char *e = getenv("MADEIRA_ZINK_SAMPLERS_32");
++      if (e && !strcmp(e, "1") &&
++          screen->info.driver_props.driverID == VK_DRIVER_ID_MOLTENVK &&
++          screen->info.have_vulkan12 &&
++          screen->info.props12.maxPerStageDescriptorUpdateAfterBindSamplers > samplers) {
++         samplers = screen->info.props12.maxPerStageDescriptorUpdateAfterBindSamplers;
++         if (shader == MESA_SHADER_VERTEX && param == PIPE_SHADER_CAP_MAX_TEXTURE_SAMPLERS)
++            mesa_loge("zink: [zink-samplers] 32 textures for each shader stage (was %u)",
++                      screen->info.props.limits.maxPerStageDescriptorSamplers);
++      }
++      return MIN2(MIN2(samplers, screen->info.props.limits.maxPerStageDescriptorSampledImages),
+                   PIPE_MAX_SAMPLERS);
++   }
+ 
+    case PIPE_SHADER_CAP_TGSI_ANY_INOUT_DECL_RANGE:
+       return 0; /* no idea */

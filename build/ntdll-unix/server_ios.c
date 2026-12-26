@@ -1862,6 +1862,7 @@ static void ios_guest_rip_profile( int gen )
      * lines + llvm-objdump --syms on the DLL). */
     struct { uint64_t base; unsigned n; } rb[ML979_BUCKETS], hb[ML979_BUCKETS];
     int nrb = 0, nhb = 0; unsigned rtotal = 0, htotal = 0;
+    struct { uint64_t rip, pc, x[30], sp; } ls[24]; int nls = 0;   /* stuck-loop: registers of running samples */
     struct { uint64_t pc, lr, x16; } hcaller[24]; int hcaller_n = 0;   /* ml1115 */
     /* ml1123: CPU split of RUNNING Wine-thread samples by HOST pc:
      * 0 = FEX-compiled x64 (pool, not an image copy), 1 = ARM64EC image copy
@@ -1930,6 +1931,14 @@ static void ios_guest_rip_profile( int gen )
                         for (q = 0; q < nnb; q++) if (xnb[q].key == key) { xnb[q].n++; break; }
                         if (q == nnb && nnb < 48) { xnb[nnb].key = key; xnb[nnb].n = 1; nnb++; }
                     }
+                }
+                /* stuck-loop: keep one running sample in eight with its registers (memory copies only, no lock) */
+                if (running && !(pass & 7) && nls < (int)(sizeof(ls) / sizeof(ls[0])) && rip >= 0x140000000ull && rip < 0x148000000ull) {
+                    int q;
+                    ls[nls].rip = rip; ls[nls].pc = st.__pc; ls[nls].sp = st.__sp;
+                    for (q = 0; q < 29; q++) ls[nls].x[q] = st.__x[q];
+                    ls[nls].x[29] = st.__fp;
+                    nls++;
                 }
                 if (running) {   /* ml1111 */
                     uint64_t k = rip & ~(ML979_GRAIN - 1), hp = st.__pc & ~(ML979_GRAIN - 1);
@@ -2103,6 +2112,46 @@ static void ios_guest_rip_profile( int gen )
             n = snprintf( line, sizeof(line), "[rip-profile] ml1110 code @%#llx (%u%%):", (unsigned long long)b[i].base, (b[i].n * 100) / total );
             for (k = 0; k < 64 && n < (int)sizeof(line) - 4; k++) n += snprintf( line + n, sizeof(line) - n, " %02x", code[k] );
             wine_log_write( "%s", line );
+        }
+        /* stuck-loop (log only): one place holds 40% or more of a whole profile. A game that
+         * never leaves its loading screen shows this (Black Ops III, 0.3.6: 52% at
+         * 0x14048d880 for 30 s); one that loads does not. 64 bytes of code do not say what
+         * the loop waits for, so write the code round it once and the registers of a few
+         * samples. x64 on ARM64EC: rax=x8 rcx=x0 rdx=x1 rbx=x27 rsp=x23 rbp=x29 rsi=x25
+         * rdi=x26 r8-r11=x2-x5 r12-r15=x19-x22. Two places per run, three profiles each. */
+        for (i = 0; i < nb && i < 2; i++) {
+            static struct { uint64_t base; int seen; } said[2];
+            unsigned char code[768]; int k, q, slot = -1, shown = 0;
+            uint64_t from = b[i].base - 256;
+            if (total < 50 || b[i].n * 100 / total < 40) continue;
+            if (b[i].base < 0x140000000ull || b[i].base >= 0x148000000ull) continue;
+            for (q = 0; q < 2; q++) if (said[q].base == b[i].base) { slot = q; break; }
+            for (q = 0; slot < 0 && q < 2; q++) if (!said[q].base) { said[q].base = b[i].base; slot = q; }
+            if (slot < 0 || said[slot].seen >= 3) continue;
+            wine_log_write( "[stuck-loop] gen=%d one place holds %u%% of the profile: %#llx, seen %d time(s)", gen,
+                            (b[i].n * 100) / total, (unsigned long long)b[i].base, said[slot].seen + 1 );
+            if (!said[slot].seen++ && ios_ts_read( from, code, sizeof(code) ))
+                for (k = 0; k < (int)sizeof(code); k += 128) {
+                    n = snprintf( line, sizeof(line), "[stuck-loop] code @%#llx:", (unsigned long long)(from + k) );
+                    for (q = 0; q < 128; q++) n += snprintf( line + n, sizeof(line) - n, " %02x", code[k + q] );
+                    wine_log_write( "%s", line );
+                }
+            for (k = 0; k < nls && shown < 4; k++) {
+                const uint64_t *x = ls[k].x; uint64_t f[8];
+                if ((ls[k].rip & ~(ML979_GRAIN - 1)) != b[i].base) continue;
+                shown++;
+                wine_log_write( "[stuck-loop] rip=%#llx pc=%#llx rax=%#llx rcx=%#llx rdx=%#llx rbx=%#llx rsp=%#llx rbp=%#llx rsi=%#llx rdi=%#llx",
+                                (unsigned long long)ls[k].rip, (unsigned long long)ls[k].pc, (unsigned long long)x[8], (unsigned long long)x[0],
+                                (unsigned long long)x[1], (unsigned long long)x[27], (unsigned long long)x[23], (unsigned long long)x[29],
+                                (unsigned long long)x[25], (unsigned long long)x[26] );
+                wine_log_write( "[stuck-loop]   r8=%#llx r9=%#llx r10=%#llx r11=%#llx r12=%#llx r13=%#llx r14=%#llx r15=%#llx",
+                                (unsigned long long)x[2], (unsigned long long)x[3], (unsigned long long)x[4], (unsigned long long)x[5],
+                                (unsigned long long)x[19], (unsigned long long)x[20], (unsigned long long)x[21], (unsigned long long)x[22] );
+                if (ios_ts_read( x[29], f, sizeof(f) ))
+                    wine_log_write( "[stuck-loop]   at rbp now: %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx",
+                                    (unsigned long long)f[0], (unsigned long long)f[1], (unsigned long long)f[2], (unsigned long long)f[3],
+                                    (unsigned long long)f[4], (unsigned long long)f[5], (unsigned long long)f[6], (unsigned long long)f[7] );
+            }
         }
     }
 }
@@ -7695,19 +7744,24 @@ static int ios_vcrt_version( const char *s, unsigned int v[4] )
  * Redistributable (arm64) is required" and exit 0x2329; the prefix has the x64
  * and x86 markers only. Off unless env.MADEIRA_VCRT_ARM64_KEY = 1 or a version
  * such as 14.44.35211 (usually in a game's own configuration lines). "1" writes
- * 14.44.35211.0: a bootstrapper compares the marker with the version it was
- * built against, and a higher number only passes more of these checks. The keys
+ * 14.51.36247.0: a bootstrapper compares the marker with the version it was
+ * built against, and a higher number only passes more of these checks.
+ * (vcrt-marker-1451, Dec 25 2026) It was 14.44.35211.0 up to 0.3.7: MECCHA CHAMELEON,
+ * TUNG and Dokimon Quest kept showing the box with that marker written. BCD (thebcd69)
+ * met the same with 14.42 and went to 14.44. 14.51.36247 is what DroidDeck writes. The
+ * x64 marker keeps 14.44. Off: env.MADEIRA_VCRT_ARM64_KEY = 14.44.35211. The keys
  * are volatile, as wineboot's hardware keys: nothing is saved with the prefix,
  * and a key already there is left alone. Written once per session by the first
  * process (loader_ios.c), before the program starts.
  */
-static void ios_vcrt_marker_publish( const char *tag, const char *envname, const char *const *keys, unsigned int nkeys )
+static void ios_vcrt_marker_publish( const char *tag, const char *envname, unsigned int minor, unsigned int build,
+                                     const char *const *keys, unsigned int nkeys )
 {
     static const char machine[] = "\\Registry\\Machine";
     const char *sw = getenv( envname );
     const char *pk = getenv( "MADEIRA_VCRT_PARENTS" );
     int parents_kept = !(pk && !strcmp( pk, "0" ));   /* default on; 0 = every new level volatile (0.2.99) */
-    unsigned int v[4] = { 14, 44, 35211, 0 }, i, made = 0, kept = 0, failed = 0;
+    unsigned int v[4] = { 14, minor, build, 0 }, i, made = 0, kept = 0, failed = 0;
     char version[32], path[160];
     WCHAR pathW[160];
     UNICODE_STRING name;
@@ -7772,8 +7826,8 @@ void ios_vcrt_arm64_key_publish(void)
     {
         "Software\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64",
     };
-    ios_vcrt_marker_publish( "arm64", "MADEIRA_VCRT_ARM64_KEY", arm64_keys, ARRAY_SIZE(arm64_keys) );
-    ios_vcrt_marker_publish( "x64", "MADEIRA_VCRT_X64_KEY", x64_keys, ARRAY_SIZE(x64_keys) );
+    ios_vcrt_marker_publish( "arm64", "MADEIRA_VCRT_ARM64_KEY", 51, 36247, arm64_keys, ARRAY_SIZE(arm64_keys) );
+    ios_vcrt_marker_publish( "x64", "MADEIRA_VCRT_X64_KEY", 44, 35211, x64_keys, ARRAY_SIZE(x64_keys) );
 }
 #endif
 

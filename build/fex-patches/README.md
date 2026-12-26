@@ -118,3 +118,7 @@ patches onto it (or drop a patch the new pin already covers).
 0111 fex-no-cpu-area (threads of Windows itself do not crash the translator; no off line; from BCD by thebcd69, GPL-3.0; source: fix fex-no-cpu-area/README.md)
 
 0112 fex-tracker-own-heap (on by default; Madeira's own, camhawk; see fix fex-tracker-own-heap/README.md)
+
+0113 kuser-hot (off by default, env.MADEIRA_FEX_KUSER_INLINE = 2; Madeira's own, camhawk; source: fix re9-freezes/README.md)
+0115 vex-unasked (on; off env.MADEIRA_FEX_VEX_UNASKED = 0; Madeira's own; source: fix vex-unasked/README.md)
+0116 off-fix-signs (log only; `[off-fix]` lines name an off switch at the moment it would have helped; Madeira's own; source: fix off-fix-signs/README.md)

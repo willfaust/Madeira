@@ -1,0 +1,20 @@
+diff --git a/src/airconv/air_operations.cpp b/src/airconv/air_operations.cpp
+index 9dcdaf7..ab2115c 100644
+--- a/src/airconv/air_operations.cpp
++++ b/src/airconv/air_operations.cpp
+@@ -227,12 +227,13 @@ AIRBuilderResult unpack_fvec4_from_addr(
+  * unpack_fvec4_from_addr stopped on assert(0 && "unused") (TrackMania Nations Forever, 221
+  * iPhone17,2: "Assertion failed: (0 && 'unused'), function unpack_fvec4_from_addr, file
+  * air_operations.cpp, line 172.") and UDEC3 fell through to assert(value). Both are now
+- * shifted out of the raw 32-bit word in the shader. DXMT_D3D9_DEC3N_FETCH=1: this path (off by default; on in TrackMania Nations Forever's own config). */
++ * shifted out of the raw 32-bit word in the shader. On for every game since dec3n-for-all: without it the first such
++ * shader ended the game (also FIFA 12, willfaust/Madeira issue 665). Off: DXMT_D3D9_DEC3N_FETCH=0. */
+ static bool dec3n_fetch_on() {
+   static int on = -1;
+   if (on < 0) {
+     const char *e = getenv("DXMT_D3D9_DEC3N_FETCH");
+-    on = (e && e[0] == '1');
++    on = !(e && e[0] == '0' && !e[1]);
+   }
+   return on;
+ }
