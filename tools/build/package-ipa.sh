@@ -53,6 +53,20 @@ xcodebuild \
 
 python3 "$ROOT/tools/build/runtime-components.py" bundle "$APP"
 
+# (builtin-vpn) The packet tunnel extension needs its own networkextension entitlement in its own
+# signature, or iOS never starts the provider. Sign it before the app; the app's signature below
+# seals it as nested code. The signer replaces this ad-hoc signature, keeping the entitlement.
+TUNNEL="$APP/PlugIns/MadeiraTunnel.appex"
+if [[ -d "$TUNNEL" ]]; then
+  codesign --force --sign - \
+    --entitlements "$ROOT/app/MadeiraTunnel/MadeiraTunnel.entitlements" \
+    "$TUNNEL"
+  codesign -d --entitlements :- "$TUNNEL" 2>/dev/null | grep -q 'packet-tunnel-provider' || {
+    echo "ERROR: MadeiraTunnel.appex is missing the packet-tunnel-provider entitlement" >&2
+    exit 1
+  }
+fi
+
 # Preserve Madeira's requested JIT/debug entitlements in the IPA. SideStore will
 # replace this ad-hoc signature with the user's development signature while
 # retaining the supported entitlements.
