@@ -2222,6 +2222,10 @@ enum GameRecommendations {
             return battleNet
         case "battle.net-setup.exe":
             return MadeiraConfig.flag("MADEIRA_BATTLE_NET_SETUP_LIST") ? battleNetSetupV2 : battleNetSetup
+        case "cs2.exe" where Array(parts.dropLast().suffix(3)) == ["game", "bin", "win64"]:
+            // Counter-Strike 2, where Valve keeps it (Wine's [cs2-vmeta] looks for the same folders). The CatSystem2 visual
+            // novel engine's program is called cs2.exe too, unless a game renames it: that one gets nothing here.
+            return counterStrike2
         case "redprelauncher.exe":
             // (cyberpunk-oversize-2gb) Cyberpunk 2077 started through its launcher (the GOG library entries in
             // the reports): only when the game's program is under it; The Witcher 3 ships a REDprelauncher.exe too.
@@ -2334,8 +2338,8 @@ extension GameRecommendations {
                    programs: ["avicii invector.exe"], steamPrograms: [], list: aviciiInvector),
         SteamTitle(appIDs: [2537590], folders: ["msfs2024"],
                    programs: ["flightsimulator2024.exe"], steamPrograms: [], list: msfs2024),
-        SteamTitle(appIDs: [730], folders: ["counter-strike global offensive"],
-                   programs: ["cs2.exe"], steamPrograms: [], list: counterStrike2),
+        SteamTitle(appIDs: [730], folders: ["counter-strike global offensive"],   // its program: `match`, by folder too
+                   programs: [], steamPrograms: [], list: counterStrike2),
         SteamTitle(appIDs: [2059530], folders: ["defiantimmortals"],
                    programs: ["defiantimmortalssteam-win64-shipping.exe"], steamPrograms: [], list: dawnOfDefiance),
         SteamTitle(appIDs: [432940], folders: ["breakneck"],
