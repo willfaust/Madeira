@@ -1,0 +1,26 @@
+# Credits
+
+- **Will Faust** ([@willfaust](https://github.com/willfaust)): created Madeira
+- **Nick** ([@125hz](https://github.com/125hz)): 32-bit game support, the game library and Madeira Dock
+- **camhawk** ([@camhoc](https://github.com/camhoc)): leads Madeira's development: every release and nightly build, game fixes, testing, Get Help, the stores and mod support
+- **BCD**: game fixes, engine work and per-game settings from the BCD project
+- **BOR1NG** ([@aaf2tbz](https://github.com/aaf2tbz)): OpenGL, Vulkan and OpenCL on Metal, plus Wine and FEX fixes (experimental projects)
+- **Jfishin** ([@Jfishin](https://github.com/Jfishin)): the original native Steam sign-in, library and downloads
+- **Jesse** ([@JesseLovelace](https://github.com/JesseLovelace)): Steam Cloud saves, faster game launches, and fixes that let more games run
+- **Dan Perks** ([@danperks](https://github.com/danperks)): in-app JIT without StikDebug, and pairing without a computer
+- **bahacan16** ([@bahacan16](https://github.com/bahacan16)): Direct3D 12 and game fixes
+- **spitefulowl** ([@spitefulowl](https://github.com/spitefulowl)): Wine and FEX runtime fixes, DXMT texture and memory fixes, audio, the swap tier, and library launch options
+- **meshoklv** ([@meshoklv](https://github.com/meshoklv)): controller fixes for games that ship their own XInput or need focus, touch taps that stay off the mouse, and a crash-guard fix
+- **TheHadesc** ([@TheHadesc](https://github.com/TheHadesc)): Madeira Dock starts for games whose Steam launch entries do not start at zero, and a touch gamepad that survives the in-game keyboard
+- **MetalSharp, Avery Felts** ([metalsharp/MetalSharp-Wine](https://github.com/metalsharp/MetalSharp-Wine), AGPL-3.0; its FEX patches are MIT): the thread-context, stack-walk, network-cost and code-read fixes in Wine and FEX that Madeira ported (ec-ctx-keep-native, unwind-selfloop, net-connection-cost, fex-code-read-safe); each is off unless a game turns it on
+- **Alloy by Flake** ([FlakeIdea/alloy](https://github.com/FlakeIdea/alloy), GPL-3.0): the DXMT 10-bit layer and maximum frame latency options
+- **Work from pull requests**: [@achilsivex](https://github.com/achilsivex) (#580), [@domainus](https://github.com/domainus) (#596, #600), [@leewsimpson](https://github.com/leewsimpson) (#624), [@martingoonwood](https://github.com/martingoonwood) (#581), [@NevesHenry](https://github.com/NevesHenry) (#611, #620), [@RageMC](https://github.com/RageMC) (#651), [@SirDank](https://github.com/SirDank) (#594, #609, #610), [@TimmyTurner51](https://github.com/TimmyTurner51) (#638 to #643), [@Vuqar05](https://github.com/Vuqar05) (#622), [@wenze-allen](https://github.com/wenze-allen) (#631, #733, #734), [@yufeiran](https://github.com/yufeiran) (#588)
+
+Madeira is built on [Wine](https://www.winehq.org/), [FEX-Emu](https://github.com/FEX-Emu/FEX),
+[DXMT](https://github.com/3Shain/DXMT) by Feifan He (3Shain) with the Direct3D 9
+frontend by David Acevedo (dacevedo12), [rpmalloc](https://github.com/mjansson/rpmalloc)
+by Mattias Jansson, [StikDebug](https://github.com/StikDebug/StikDebug),
+[StikJIT](https://github.com/StikDebug/StikJIT) and
+[idevice](https://github.com/jkcoxson/idevice) for enabling JIT. Thank you to everyone who contributes to them.
+
+The gameplay in the README's video was recorded by EmuByte, bouza, New_Latverian, Brian, Laio, Link, Uker and danielvolt.
