@@ -2866,7 +2866,7 @@ extension GameRecommendations {
         """,
         avx: false, nvidia: false, wineVCRT: false, display: "fit")
 
-    /// Senren*Banka (Steam App ID 1144400), 32-bit, Direct3D 9. Not device-tested with this list yet. Its movies go through
+    /// Senren*Banka (Steam App ID 1144400), 32-bit, Direct3D 9. Device-tested on an iPad Air M3 (2026-12-27, 0.3.13). Its movies go through
     /// Media Foundation to Wine's EVR (krkrz's MFPlayer) and played as a black window with sound: DXMT's Direct3D 9 has no NV12
     /// surface for the EVR (rgb32), and does not stretch into a surface that is not a render target (MADEIRA_DXVA2_RENDER_TARGET).
     /// The third line leaves out a GPU wait of 9 to 12 ms a picture; the fourth decodes ahead, so the sound isn't held up. docs/MEDIA.md, "The video renderer on DXMT".
@@ -2883,18 +2883,24 @@ extension GameRecommendations {
         """,
         avx: false, nvidia: false, wineVCRT: false, display: "fit")
 
-    /// Aokana - Four Rhythms Across the Blue (Steam App ID 1044620). Device-tested on an iPad Air M3 (2026-12-26, 0.1.3).
-    /// A 32-bit Unity game on its own old mono.dll, as The Escapists 2, and the same two lines. Without them its stores into
-    /// Mono's code memory were 10.5 million faults in two minutes (42 s of handler time): the title screen repeated one piece
-    /// of sound, and after New Game the thread that plays sound jumped to 0xb003c20e (c0000005, Unity's crash handler).
+    /// Aokana - Four Rhythms Across the Blue (Steam App ID 1044620). A 32-bit Unity game on its own old mono.dll, as The
+    /// Escapists 2, and the same first two lines. Without them its stores into Mono's code memory were 10.5 million faults in
+    /// two minutes (42 s of handler time) and the title screen repeated one piece of sound.
+    /// Version 2 pauses threads fully. Version 1 alone still crashed (2 of 2 runs) about 3 s after the opening movie had played
+    /// to its end: the thread that plays sound jumped to 0xa003c1d3 (c0000005) through an odd vtable pointer. Unity sets the
+    /// low bit of each object's vtable while it frees unused assets, and expects every other thread to be paused then.
+    /// Device-tested on an iPad Air M3 (2026-12-26) with "Pause threads fully" on: past the whole opening movie, then a longer
+    /// session, no crash and no frozen picture; again on 0.3.13 (2026-12-27). MADEIRA_SUSPEND_LOCK_SAFE is Graveyard Keeper's line, not tested on its own.
     static let aokana = GameRecommendation(
-        id: "aokana", title: "Aokana - Four Rhythms Across the Blue", version: 1,
+        id: "aokana", title: "Aokana - Four Rhythms Across the Blue", version: 2,
         config: """
         # Madeira's recommended settings for Aokana - Four Rhythms Across the Blue.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
         env.MADEIRA_EC_HOOK_TRACE = 0
         env.MADEIRA_WOW_RWX_PLAIN = 1
         env.MADEIRA_SMC_HOT_PAGE = 0
+        real-suspend = 1
+        env.MADEIRA_SUSPEND_LOCK_SAFE = 1
         """,
         avx: false, nvidia: false, wineVCRT: false, display: "fit")
 
