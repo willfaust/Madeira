@@ -43,16 +43,23 @@ struct FluxLibraryRoot<Classic: View>: View {
     /// Pull to refresh, and the tab tapped again (back to the first game), as the grid has them.
     var refresh: (() async -> Void)? = nil
     var top = 0
+    /// (library-home) Add a Game, and another tab, from the new look's own bar and sidebar.
+    var add: () -> Void = {}
+    var tab: (NewLookTab) -> Void = { _ in }
     @ViewBuilder var classic: () -> Classic
     @AppStorage(FluxLook.key) private var consoleLook = true
+    @AppStorage(LibraryHome.key) private var homeLook = true
     @ObservedObject private var ready = NewLookGames.shared
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         if FluxLook.allowed, consoleLook, !ready.all.isEmpty {
             Group {
+                // (library-home) The last played game over rows of games (LibraryHome.swift); off: the grid.
+                if LibraryHome.allowed, homeLook {
+                    LibraryHomePage(games: ready.all, open: open, play: play, refresh: refresh, top: top, add: add, tab: tab)
                 // (run-badge-grid) The grid of covers; env.MADEIRA_GRID_LIBRARY = 0: the rail and stage.
-                if GridLibrary.enabled {
+                } else if GridLibrary.enabled {
                     FluxGridPage(games: ready.all, enableJIT: enableJIT, open: open, play: play, refresh: refresh, top: top)
                 } else {
                     FluxHomePage(games: ready.all, enableJIT: enableJIT, open: open, play: play, refresh: refresh, top: top)

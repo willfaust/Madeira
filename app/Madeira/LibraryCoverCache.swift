@@ -588,12 +588,12 @@ final class LibraryCoverCache {
         try? FileManager.default.removeItem(at: originURL(copy))
     }
 
-    nonisolated private static func downsample(url: URL, pixelWidth: Int) -> UIImage? {
+    nonisolated static func downsample(url: URL, pixelWidth: Int) -> UIImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
         return downsample(source, pixelWidth: pixelWidth)
     }
 
-    nonisolated private static func downsample(data: Data, pixelWidth: Int) -> UIImage? {
+    nonisolated static func downsample(data: Data, pixelWidth: Int) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
         return downsample(source, pixelWidth: pixelWidth)
     }

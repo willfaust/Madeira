@@ -124,7 +124,8 @@ enum GetHelp {
         guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return ("", false) }
         let log = (run ?? ClaudeHelp.logFor(title: title, in: docs)).map(HelpReport.read)
         let cfg = MadeiraConfig.readText(docs.appendingPathComponent(MadeiraConfig.fileName))  // [cfg-lossy-help] upstream PR 629
-        var text = HelpReport.text(build: BuildStamp.text, device: device, log: log, game: game, cfg: cfg, title: title)
+        var text = HelpReport.text(build: BuildStamp.text, device: device, log: log, game: game, cfg: cfg, title: title,
+                                   endLine: LastRunEnd.reportLine(title: title))   // (last-run-end)
         if let shown, !shown.isEmpty {
             text = "## What Madeira showed the player\n" + PrivacyScrub.text(shown) + "\n\n" + text
         }
@@ -609,7 +610,8 @@ struct PlainDetails: View {
         let legacy = reason == nil && (winErr || badCode || noWindow)
         guard GetHelp.stoppedSmart else { return StopVerdict(crashed: legacy, words: nil) }
         guard legacy else { return StopVerdict(crashed: false, words: nil) }
-        let hard = winErr || wineCrash
+        // (exit-3-crash) 3 is what abort() and Unreal's fatal errors end with: a crash, however long the game ran.
+        let hard = winErr || wineCrash || code == "exit code 3" || code.hasPrefix("exit code 3 ")
         let lower = code.lowercased()
         let helper = ["prereq", "vcredist", "vc_redist", "dxsetup", "dotnet", "redist", "setup", "install", "crashhandler",
                       "crashreport", "unins"].contains { lower.contains($0) }
@@ -687,6 +689,9 @@ struct PlainDetails: View {
     /// env.MADEIRA_STOPPED_OFFER_CHECKS = 0 goes back to before.
     nonisolated static let offerChecks = MadeiraConfig.flag("MADEIRA_STOPPED_OFFER_CHECKS")
 
+    /// (launch-error-logs) env.MADEIRA_LAUNCH_ERROR_LOGS = 0 turns it off.
+    nonisolated static let launchErrorLogs = MadeiraConfig.flag("MADEIRA_LAUNCH_ERROR_LOGS")
+
     /// The program's own file name says it installs or removes something (vortex-setup.exe, unins000.exe).
     nonisolated static func isInstaller(_ windowsPath: String?) -> Bool {
         guard let windowsPath else { return false }
@@ -700,6 +705,13 @@ struct PlainDetails: View {
     /// caller shows its own alert.
     @discardableResult
     nonisolated static func launchError(title: String, windowsPath: String, error: String, onStartScreen: Bool) -> Bool {
+        // (launch-error-logs) A failed start sends its logs like a crash does, unless [game-end] just sent them.
+        if launchErrorLogs, LogOutbox.autoSend, !isInstaller(windowsPath) {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10) {
+                guard !LogOutbox.autoSent(title, within: 60) else { return }
+                LogOutbox.sendRun(kind: "auto-logs", title: title, windowsPath: windowsPath)
+            }
+        }
         guard GetHelp.enabled, GetHelp.offers else { return false }
         // At once: the "<game> Stopped" offer for the same failure ([game-end]) stays away.
         DispatchQueue.main.async { MainActor.assumeIsolated { shared.lastShown = (title, Date()); shared.offer = nil } }
@@ -923,7 +935,8 @@ struct GetHelpOffer: ViewModifier {
     @ObservedObject private var model = LibraryModel.shared
     /// (stopped-fix) First sentence of the Stopped box when Fix this game has a known fix for this game.
     private func stoppedLead(_ o: GetHelpTarget?) -> String {
-        guard let o, GetHelpCenter.stoppedFixOn, AutoTune.pendingOffer(o.windowsPath) != nil else { return "" }
+        guard let o, GetHelpCenter.stoppedFixOn, let offer = AutoTune.pendingOffer(o.windowsPath) else { return "" }
+        if offer.players != nil { return offer.reason + " " + L("Fix this game uses those settings. Undo is on the game's page.") + " " }   // (worked-settings)
         return L("It closed the same way twice. Madeira knows one fix to try.") + " "
     }
 
@@ -1179,6 +1192,7 @@ struct AutoFixSection: View {
             }
         } footer: {
             if !message.isEmpty { Text(message) }
+            else if let offer, offer.players != nil { Text(offer.reason + " " + L("Tap to try them.")) }   // (worked-settings)
             else if let offer { Text(String(format: L("Madeira saw %@ Tap to try its fix."), offer.reason)) }
             else { Text(L("Tries the one known fix Madeira found after this game failed the same way twice.")) }
         }

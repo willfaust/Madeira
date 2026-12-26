@@ -322,10 +322,19 @@ extension LogOutbox {
     /// Logs of a game that stopped by itself go without a tap only while Settings > Logs > Send crash reports is on.
     static var autoSend: Bool { enabled && CrashReports.on && GetHelp.key != nil }
 
+    /// (launch-error-logs) When each game's "auto-logs" were last sent, so one failed start sends them once.
+    private static let autoSentLock = NSLock()
+    nonisolated(unsafe) private static var autoSentAt: [String: Date] = [:]
+    static func autoSent(_ title: String, within seconds: TimeInterval) -> Bool {
+        autoSentLock.lock(); defer { autoSentLock.unlock() }
+        return autoSentAt[title].map { Date().timeIntervalSince($0) < seconds } ?? false
+    }
+
     /// The same scrubbed zip Get Help sends, queued. title "": the last log with a game in it.
     /// `runOnly` (log-every-run): this run's log (sure-noise repeats cut, see log-noise-cut) and the end of madeira-log.txt only,
     /// not the earlier run, so one upload per run carries no copy of another.
     static func sendRun(kind: String, title: String, windowsPath: String, runOnly: Bool = false, atLaunch: Bool = false, done: (@Sendable (URL?) -> Void)? = nil) {
+        if kind == "auto-logs" { autoSentLock.lock(); autoSentAt[title] = Date(); autoSentLock.unlock() }
         let device = ClaudeHelp.deviceLine() + "\nMadeira " + BuildStamp.text
         let job = BackgroundTime.begin("log-outbox \(kind)")
         // (launch-logs) `atLaunch`: a run of the session before, sent once the library is on screen. Its log is kept until
@@ -371,7 +380,11 @@ extension LogOutbox {
                 guard KeptLogs.begin(note) else { continue }
                 LogStore.shared.log("[log-outbox] \(note.kind) \(note.id.prefix(8)): Madeira closed before it was sent, sending it now")
                 if note.kind == "app-log" { zipAppLog(note.log, ended: note.ended, device: note.device, kept: note); continue }
-                guard let run = ClaudeHelp.logFor(title: note.title, in: note.folder) else { KeptLogs.done(note); continue }
+                guard let run = ClaudeHelp.logFor(title: note.title, in: note.folder)
+                        ?? (KeptLogs.takeSessionLog(note) ? ClaudeHelp.logFor(title: note.title, in: note.folder) : nil) else {
+                    LogStore.shared.log("[log-outbox] \(note.kind) \(note.id.prefix(8)): no log holds that run any more, dropped", level: .error)
+                    KeptLogs.done(note); continue
+                }
                 let report = GetHelp.report(game: nil, title: note.title, device: note.device, run: run)
                 guard let zip = GetHelpUpload.make(title: note.title, windowsPath: note.windowsPath, report: report, gameText: nil,
                                                    device: note.device, runOnly: true, keptRun: run, late: true) else { continue }
@@ -470,6 +483,26 @@ enum KeptLogs {
             done(note); return false
         }
         return (try? save(now)) != nil
+    }
+
+    /// (kept-log-run) The kept log has no run of the game: another start of Madeira came between the game and the start that
+    /// kept it (iOS may start Madeira without a screen when an upload ends). Documents/logs still has the game's log: the
+    /// newest one from before the note that names the game takes the kept log's place. false: there is none.
+    /// Off: env.MADEIRA_KEPT_LOG_RUN = 0.
+    static func takeSessionLog(_ note: Note) -> Bool {
+        guard MadeiraConfig.flag("MADEIRA_KEPT_LOG_RUN"), let docs = ClaudeHelp.documents else { return false }
+        let fm = FileManager.default, title = note.title.trimmingCharacters(in: .whitespaces)
+        func starts(_ line: String) -> Bool {   // "[run-start] #2 <title>", as ClaudeHelp.lastRun reads it
+            guard let r = line.range(of: "[run-start] #") else { return false }
+            return line[r.upperBound...].drop { $0.isNumber }.trimmingCharacters(in: .whitespaces) == title
+        }
+        for log in ClaudeHelp.sessionLogs(in: docs) {
+            guard let written = (try? fm.attributesOfItem(atPath: log.path))?[.modificationDate] as? Date, written <= note.created,
+                  LogLines.contains(in: log, where: starts) else { continue }
+            try? fm.removeItem(at: note.log)
+            return (try? fm.linkItem(at: log, to: note.log)) != nil
+        }
+        return false
     }
 
     static func done(_ note: Note?) { if let note { try? FileManager.default.removeItem(at: note.folder) } }

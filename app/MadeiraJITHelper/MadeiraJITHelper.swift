@@ -112,7 +112,7 @@ private enum MadeiraJITWork {
                 switch readiness {
                 case .ready(let security):
                     return .init(success: true,
-                                 message: "LocalDevVPN is reachable and the Developer Disk Image is ready.",
+                                 message: "This device is reachable and the Developer Disk Image is ready.",
                                  txmPresent: security.isTXMPresent)
                 case .unreachable(let reason), .preparationFailed(let reason):
                     return .init(success: false, message: reason,
@@ -148,7 +148,7 @@ private enum MadeiraJITWork {
                 return .init(success: true,
                              message: "Madeira detached cleanly from its built-in JIT helper.",
                              txmPresent: StikJIT.isTXMPresent)
-            case .resetDDI, .probe:
+            case .resetDDI, .probe, .reopen:
                 preconditionFailure("Handled above")
             }
         } catch {
@@ -168,6 +168,17 @@ final class MadeiraJITHelperHandler: NSObject, NSExtensionRequestHandling {
         let info = (context.inputItems.first as? NSExtensionItem)?.userInfo
         let data = info?[MadeiraJITRequest.itemKey] as? Data
         let request = data.flatMap { try? JSONDecoder().decode(MadeiraJITRequest.self, from: $0) }
+        // self-reopen: this work goes on after Madeira has ended. iOS ends an extension whose app is gone with
+        // SIGTERM and suspends one that nothing holds up; the expiring activity holds it.
+        if let request, request.operation == .reopen {
+            signal(SIGTERM, SIG_IGN)
+            ProcessInfo.processInfo.performExpiringActivity(withReason: "reopen") { expired in
+                guard !expired else { return }
+                Self.reply(MadeiraReopenWork.run(request), to: context)
+                signal(SIGTERM, SIG_DFL)
+            }
+            return
+        }
         // ml1310: the probe never waits behind a running enable request (that one lasts
         // as long as the debugger does), so it has its own queue.
         let queue = request?.operation == .probe ? DispatchQueue.global(qos: .utility) : MadeiraJITWork.queue
@@ -181,10 +192,49 @@ final class MadeiraJITHelperHandler: NSObject, NSExtensionRequestHandling {
                 response = .init(success: false, message: "Madeira's JIT helper received no request.",
                                  txmPresent: nil)
             }
-            let item = NSExtensionItem()
-            item.userInfo = [MadeiraJITRequest.Response.itemKey: (try? JSONEncoder().encode(response)) ?? Data()]
-            context.completeRequest(returningItems: [item], completionHandler: nil)
+            Self.reply(response, to: context)
         }
+    }
+
+    private static func reply(_ response: MadeiraJITRequest.Response, to context: NSExtensionContext) {
+        let item = NSExtensionItem()
+        item.userInfo = [MadeiraJITRequest.Response.itemKey: (try? JSONEncoder().encode(response)) ?? Data()]
+        context.completeRequest(returningItems: [item], completionHandler: nil)
+    }
+}
+
+/// self-reopen: opens Madeira again once its process has ended (MadeiraReopen, app/Madeira/JITBuiltInHost.swift).
+/// The work itself is madeira_rppairing_reopen_app (build/rppairing-ios). That this process has to outlive its app,
+/// and how, is from Slashplayed (Copyright (c) 2026 Straw Dynamics, MIT; THIRD-PARTY-NOTICES.md).
+private enum MadeiraReopenWork {
+    static func run(_ request: MadeiraJITRequest) -> MadeiraJITRequest.Response {
+#if targetEnvironment(simulator)
+        return .init(success: false, message: "Madeira can open itself again only on a physical device.", txmPresent: nil)
+#else
+        guard let pid = request.targetPID, let bundleID = request.bundleID,
+              let pairing = request.pairingData, !pairing.isEmpty else {
+            return .init(success: false, message: "The request to open Madeira again was incomplete.", txmPresent: nil)
+        }
+        let name = NSString(string: MadeiraJITRequest.reopenReadyName(pid: pid, bundleID: bundleID))
+        var newPID: UInt32 = 0
+        var error: UnsafeMutablePointer<CChar>?
+        let status = pairing.withUnsafeBytes { bytes in
+            madeira_rppairing_reopen_app(
+                bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, "10.7.0.1", request.rsdPort ?? 49152,
+                bundleID, pid,
+                { context in
+                    guard let context else { return }
+                    let name = Unmanaged<NSString>.fromOpaque(context).takeUnretainedValue()
+                    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                                         CFNotificationName(name as CFString), nil, nil, true)
+                },
+                Unmanaged.passUnretained(name).toOpaque(), &newPID, &error)
+        }
+        let message = withExtendedLifetime(name) { error.map { String(cString: $0) } ?? "Madeira is open again as pid \(newPID)." }
+        madeira_rppairing_string_free(error)
+        NSLog("[MadeiraJIT] self-reopen status=%d: %@", status, message)
+        return .init(success: status == 0, message: message, txmPresent: nil)
+#endif
     }
 }
 

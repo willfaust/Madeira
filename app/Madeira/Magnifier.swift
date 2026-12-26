@@ -179,14 +179,17 @@ struct MagnifierRow: View {
         if Magnifier.available {
             if tile {
                 Menu { picker } label: { SessionTileLabel(title: "Magnifier", symbol: "plus.magnifyingglass", on: magnifier.state.isOn) }.buttonStyle(.plain)
-            } else { picker.pickerStyle(.menu) }
+            } else { picker.pickerStyle(.menu).padPicker("ss-magnifier", zoom, MagnifierState.zooms, when: PadSessionMenu.on) }
         }
     }
-    private var picker: some View {
-        Picker("Magnifier", selection: Binding(get: { magnifier.state.zoom }, set: { zoom in
+    private var zoom: Binding<Double> {
+        Binding(get: { magnifier.state.zoom }, set: { zoom in
             magnifier.set(magnifier.state.zoomed(to: zoom))
             if zoom > 1 { LibraryModel.shared.menu = false }
-        })) {
+        })
+    }
+    private var picker: some View {
+        Picker("Magnifier", selection: zoom) {
             ForEach(MagnifierState.zooms, id: \.self) { Text(LocalizedStringKey(MagnifierState.title($0))).tag($0) }
         }
     }

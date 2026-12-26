@@ -7241,6 +7241,86 @@
         }
       }
     },
+    "Reopen Madeira": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira neu öffnen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reabrir Madeira"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira 다시 열기"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reabrir o Madeira"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть Madeira снова"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新打开 Madeira"
+          }
+        }
+      }
+    },
+    "Madeira starts one game each time it is opened. Tap Reopen Madeira: it closes, opens again, and %@ starts by itself.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira startet bei jedem Öffnen ein Spiel. Tippe auf „Madeira neu öffnen“: Madeira schließt sich, öffnet sich wieder und %1$@ startet von selbst."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira abre un juego cada vez que se abre. Toca Reabrir Madeira: se cierra, se vuelve a abrir y %1$@ se inicia solo."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira는 열 때마다 게임 하나를 시작합니다. Madeira 다시 열기를 누르면 Madeira가 닫혔다가 다시 열리고 %1$@이(가) 자동으로 시작됩니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Madeira abre um jogo cada vez que é aberto. Toque em Reabrir o Madeira: ele fecha, abre de novo e %1$@ inicia sozinho."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira запускает одну игру при каждом открытии. Нажмите «Открыть Madeira снова»: приложение закроется, откроется снова, и %1$@ запустится сама."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira 每次打开只能启动一个游戏。轻点“重新打开 Madeira”：它会关闭并重新打开，%1$@ 会自动启动。"
+          }
+        }
+      }
+    },
     "Close Madeira": {
       "localizations": {
         "de": {
@@ -49281,6 +49361,86 @@
         }
       }
     },
+    "Fix this game uses those settings. Undo is on the game's page.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "„Dieses Spiel reparieren“ verwendet diese Einstellungen. Rückgängig machen kannst du auf der Seite des Spiels."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arreglar este juego usa esos ajustes. Puedes deshacerlo en la página del juego."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 게임 고치기를 누르면 그 설정을 사용합니다. 게임 페이지에서 되돌릴 수 있습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Corrigir este jogo usa esses ajustes. Você pode desfazer na página do jogo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«Исправить игру» применит эти настройки. Отменить можно на странице игры."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“修复此游戏”会使用这些设置。可以在游戏页面撤销。"
+          }
+        }
+      }
+    },
+    "Tap to try them.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tippe, um sie auszuprobieren."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toca para probarlos."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "탭하여 사용해 보세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toque para testar."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нажмите, чтобы попробовать их."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "轻点试用这些设置。"
+          }
+        }
+      }
+    },
     "Madeira has no known fix to try for this game yet. Get Help (above) can look at it.": {
       "localizations": {
         "de": {
@@ -53477,6 +53637,1446 @@
           "stringUnit": {
             "state": "translated",
             "value": "在此引擎上游戏使用自己的 Windows 文件夹，因此其他引擎的设置和存档不在其中。"
+          }
+        }
+      }
+    },
+    "Madeira couldn't reach this device. Use Wi-Fi, open SideStore, turn on its tunnel in WireGuard, then try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira konnte dieses Gerät nicht erreichen. Nutze WLAN, öffne SideStore, schalte dessen Tunnel in WireGuard ein und versuche es erneut."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira no pudo conectar con este dispositivo. Usa Wi-Fi, abre SideStore, activa su túnel en WireGuard e inténtalo de nuevo."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira가 이 기기에 연결할 수 없습니다. Wi-Fi를 사용하고 SideStore를 연 다음 WireGuard에서 해당 터널을 켜고 다시 시도하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Madeira não conseguiu acessar este dispositivo. Use o Wi-Fi, abra o SideStore, ative o túnel dele no WireGuard e tente novamente."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira не удалось связаться с этим устройством. Используйте Wi-Fi, откройте SideStore, включите его туннель в WireGuard и повторите попытку."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira 无法连接此设备。请使用 Wi-Fi，打开 SideStore，在 WireGuard 中开启其隧道，然后重试。"
+          }
+        }
+      }
+    },
+    "WireGuard is on, but this device isn't answering for JIT. Turn WireGuard off and on, use Wi-Fi instead of cellular, or pair again in Settings › JIT.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard ist an, aber dieses Gerät antwortet nicht für JIT. Schalte WireGuard aus und wieder ein, nutze WLAN statt Mobilfunk oder kopple erneut unter Einstellungen › JIT."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard está activado, pero este dispositivo no responde para JIT. Desactiva y activa WireGuard, usa Wi-Fi en lugar de datos móviles o vuelve a emparejar en Ajustes › JIT."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard가 켜져 있지만 이 기기가 JIT에 응답하지 않습니다. WireGuard를 껐다 켜거나, 셀룰러 대신 Wi-Fi를 사용하거나, 설정 › JIT에서 다시 페어링하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O WireGuard está ativado, mas este dispositivo não responde para o JIT. Desative e ative o WireGuard, use Wi-Fi em vez de dados móveis ou emparelhe novamente em Ajustes › JIT."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard включён, но это устройство не отвечает для JIT. Выключите и включите WireGuard, используйте Wi-Fi вместо сотовой сети или выполните сопряжение заново в разделе «Настройки» › JIT."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard 已开启，但此设备未响应 JIT。请关闭再开启 WireGuard，使用 Wi-Fi 而非蜂窝网络，或在“设置”›“JIT”中重新配对。"
+          }
+        }
+      }
+    },
+    "Checking WireGuard and the Developer Disk Image…": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard und das Developer Disk Image werden geprüft …"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprobando WireGuard y la Developer Disk Image…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard 및 Developer Disk Image 확인 중…"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verificando o WireGuard e a Developer Disk Image…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверка WireGuard и Developer Disk Image…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查 WireGuard 和 Developer Disk Image…"
+          }
+        }
+      }
+    },
+    "Use Wi-Fi, open SideStore, turn on its tunnel in WireGuard, then try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nutze WLAN, öffne SideStore, schalte dessen Tunnel in WireGuard ein und versuche es erneut."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa Wi-Fi, abre SideStore, activa su túnel en WireGuard e inténtalo de nuevo."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi-Fi를 사용하고 SideStore를 연 다음 WireGuard에서 해당 터널을 켜고 다시 시도하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use o Wi-Fi, abra o SideStore, ative o túnel dele no WireGuard e tente novamente."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Используйте Wi-Fi, откройте SideStore, включите его туннель в WireGuard и повторите попытку."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请使用 Wi-Fi，打开 SideStore，在 WireGuard 中开启其隧道，然后重试。"
+          }
+        }
+      }
+    },
+    "Pair this device again, and check that WireGuard is on.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kopple dieses Gerät erneut und prüfe, ob WireGuard eingeschaltet ist."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vuelve a emparejar este dispositivo y comprueba que WireGuard esté activado."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기를 다시 페어링하고 WireGuard가 켜져 있는지 확인하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emparelhe este dispositivo novamente e verifique se o WireGuard está ativado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выполните сопряжение этого устройства заново и убедитесь, что WireGuard включён."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请重新配对此设备，并确认 WireGuard 已开启。"
+          }
+        }
+      }
+    },
+    "Turn WireGuard off and on, use Wi-Fi instead of cellular, or pair again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schalte WireGuard aus und wieder ein, nutze WLAN statt Mobilfunk oder kopple erneut."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desactiva y activa WireGuard, usa Wi-Fi en lugar de datos móviles o vuelve a emparejar."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard를 껐다 켜거나, 셀룰러 대신 Wi-Fi를 사용하거나, 다시 페어링하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desative e ative o WireGuard, use Wi-Fi em vez de dados móveis ou emparelhe novamente."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выключите и включите WireGuard, используйте Wi-Fi вместо сотовой сети или выполните сопряжение заново."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请关闭再开启 WireGuard，使用 Wi-Fi 而非蜂窝网络，或重新配对。"
+          }
+        }
+      }
+    },
+    "Set Up WireGuard": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard einrichten"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configurar WireGuard"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard 설정"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configurar o WireGuard"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Настроить WireGuard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置 WireGuard"
+          }
+        }
+      }
+    },
+    "Set up WireGuard": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard einrichten"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configura WireGuard"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard 설정"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configure o WireGuard"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Настройте WireGuard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置 WireGuard"
+          }
+        }
+      }
+    },
+    "Get WireGuard": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard laden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Obtener WireGuard"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard 받기"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Obter o WireGuard"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузить WireGuard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "获取 WireGuard"
+          }
+        }
+      }
+    },
+    "StikDebug needs a pairing file and WireGuard turned on. Madeira sends its own script automatically.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "StikDebug braucht eine Kopplungsdatei und eingeschaltetes WireGuard. Madeira sendet sein eigenes Skript automatisch."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "StikDebug necesita un archivo de emparejamiento y WireGuard activado. Madeira envía su propio script automáticamente."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "StikDebug에는 페어링 파일과 켜져 있는 WireGuard가 필요합니다. Madeira가 자체 스크립트를 자동으로 보냅니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O StikDebug precisa de um arquivo de emparelhamento e do WireGuard ativado. O Madeira envia o próprio script automaticamente."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "StikDebug нужны файл сопряжения и включённый WireGuard. Madeira отправляет собственный скрипт автоматически."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "StikDebug 需要配对文件并开启 WireGuard。Madeira 会自动发送自己的脚本。"
+          }
+        }
+      }
+    },
+    "WireGuard needs Wi-Fi: it turns itself off in Airplane Mode, and it can't enable JIT over cellular.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard braucht WLAN: Im Flugmodus schaltet es sich aus, und über Mobilfunk kann es JIT nicht aktivieren."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard necesita Wi-Fi: se desactiva en modo avión y no puede activar JIT con datos móviles."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard에는 Wi-Fi가 필요합니다. 에어플레인 모드에서는 스스로 꺼지며 셀룰러로는 JIT를 켤 수 없습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O WireGuard precisa de Wi-Fi: ele se desativa no Modo Avião e não consegue ativar o JIT por dados móveis."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard нужен Wi-Fi: в авиарежиме он отключается, а через сотовую сеть включить JIT нельзя."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard 需要 Wi-Fi：它在飞行模式下会自动关闭，也无法通过蜂窝网络启用 JIT。"
+          }
+        }
+      }
+    },
+    "The %@ shortcut works with LocalDevVPN only. With WireGuard, leave it off.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Kurzbefehl „%@“ funktioniert nur mit LocalDevVPN. Lass ihn mit WireGuard ausgeschaltet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El atajo %@ solo funciona con LocalDevVPN. Con WireGuard, déjalo desactivado."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 단축어는 LocalDevVPN에서만 작동합니다. WireGuard를 사용할 때는 꺼 두세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O atalho %@ funciona apenas com o LocalDevVPN. Com o WireGuard, deixe-o desativado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Быстрая команда %@ работает только с LocalDevVPN. С WireGuard оставьте её выключенной."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 快捷指令仅适用于 LocalDevVPN。使用 WireGuard 时请保持关闭。"
+          }
+        }
+      }
+    },
+    "Set up WireGuard, which Madeira enables JIT through.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard einrichten, worüber Madeira JIT aktiviert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configura WireGuard, a través del cual Madeira activa JIT."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira가 JIT를 켤 때 사용하는 WireGuard를 설정하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configure o WireGuard, pelo qual o Madeira ativa o JIT."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Настройте WireGuard, через который Madeira включает JIT."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置 WireGuard，Madeira 通过它启用 JIT。"
+          }
+        }
+      }
+    },
+    "Madeira enables JIT through WireGuard, a free app that gives Madeira a network path to this %@. SideStore makes its tunnel.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira aktiviert JIT über WireGuard, eine kostenlose App, die Madeira einen Netzwerkpfad zu diesem %@ gibt. SideStore stellt den Tunnel bereit."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira activa JIT mediante WireGuard, una app gratuita que da a Madeira una ruta de red hacia este %@. SideStore crea su túnel."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira는 이 %@에 대한 네트워크 경로를 제공하는 무료 앱 WireGuard를 통해 JIT를 켭니다. 터널은 SideStore가 만듭니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Madeira ativa o JIT pelo WireGuard, um app gratuito que dá ao Madeira um caminho de rede até este %@. O SideStore cria o túnel."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira включает JIT через WireGuard — бесплатное приложение, которое даёт Madeira сетевой путь к этому %@. Туннель создаёт SideStore."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira 通过 WireGuard 启用 JIT，这款免费 App 为 Madeira 提供通往此 %@ 的网络路径。隧道由 SideStore 创建。"
+          }
+        }
+      }
+    },
+    "Turn on the SideStore tunnel in WireGuard, with SideStore open in the background.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schalte in WireGuard den SideStore-Tunnel ein, während SideStore im Hintergrund geöffnet ist."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activa el túnel de SideStore en WireGuard, con SideStore abierto en segundo plano."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SideStore를 백그라운드에 열어 둔 상태로 WireGuard에서 SideStore 터널을 켜세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ative o túnel do SideStore no WireGuard, com o SideStore aberto em segundo plano."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Включите туннель SideStore в WireGuard, оставив SideStore открытым в фоне."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 WireGuard 中开启 SideStore 隧道，并让 SideStore 在后台保持打开。"
+          }
+        }
+      }
+    },
+    "Before you play, open SideStore and turn on its tunnel in WireGuard. Madeira enables JIT through it.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffne vor dem Spielen SideStore und schalte dessen Tunnel in WireGuard ein. Madeira aktiviert JIT darüber."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antes de jugar, abre SideStore y activa su túnel en WireGuard. Madeira activa JIT a través de él."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "게임을 하기 전에 SideStore를 열고 WireGuard에서 해당 터널을 켜세요. Madeira가 이를 통해 JIT를 켭니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antes de jogar, abra o SideStore e ative o túnel dele no WireGuard. O Madeira ativa o JIT por ele."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перед игрой откройте SideStore и включите его туннель в WireGuard. Madeira включает JIT через него."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始游戏前，请打开 SideStore 并在 WireGuard 中开启其隧道。Madeira 通过它启用 JIT。"
+          }
+        }
+      }
+    },
+    "Install WireGuard from the App Store. You also need SideStore 0.7.0 or newer, set up on this device, and Wi-Fi.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installiere WireGuard aus dem App Store. Du brauchst außerdem SideStore 0.7.0 oder neuer, auf diesem Gerät eingerichtet, und WLAN."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instala WireGuard desde el App Store. También necesitas SideStore 0.7.0 o posterior, configurado en este dispositivo, y Wi-Fi."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App Store에서 WireGuard를 설치하세요. 이 기기에 설정된 SideStore 0.7.0 이상과 Wi-Fi도 필요합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instale o WireGuard pela App Store. Você também precisa do SideStore 0.7.0 ou mais recente, configurado neste dispositivo, e de Wi-Fi."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установите WireGuard из App Store. Также нужны SideStore 0.7.0 или новее, настроенный на этом устройстве, и Wi-Fi."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 App Store 安装 WireGuard。还需要在此设备上设置好 SideStore 0.7.0 或更高版本，并连接 Wi-Fi。"
+          }
+        }
+      }
+    },
+    "In SideStore, open Settings, then User Customizations. Tap the share button next to Export WireGuard Config, share the file to WireGuard and allow the VPN.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffne in SideStore „Settings“ und dann „User Customizations“. Tippe auf die Teilen-Taste neben „Export WireGuard Config“, teile die Datei mit WireGuard und erlaube das VPN."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En SideStore, abre Settings y luego User Customizations. Toca el botón de compartir junto a Export WireGuard Config, comparte el archivo con WireGuard y permite la VPN."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SideStore에서 Settings, User Customizations를 차례로 여세요. Export WireGuard Config 옆의 공유 버튼을 탭하고 파일을 WireGuard로 공유한 다음 VPN을 허용하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No SideStore, abra Settings e depois User Customizations. Toque no botão de compartilhar ao lado de Export WireGuard Config, compartilhe o arquivo com o WireGuard e permita a VPN."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В SideStore откройте Settings, затем User Customizations. Нажмите кнопку «Поделиться» рядом с Export WireGuard Config, передайте файл в WireGuard и разрешите VPN."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 SideStore 中打开 Settings，然后打开 User Customizations。轻点 Export WireGuard Config 旁的共享按钮，将文件共享到 WireGuard，并允许 VPN。"
+          }
+        }
+      }
+    },
+    "On the same SideStore page, turn on EMProxy (WireGuard) Server and tap Restart Now. SideStore closes; open it again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schalte auf derselben SideStore-Seite „EMProxy (WireGuard) Server“ ein und tippe auf „Restart Now“. SideStore wird geschlossen; öffne es wieder."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En la misma página de SideStore, activa EMProxy (WireGuard) Server y toca Restart Now. SideStore se cierra; vuelve a abrirlo."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "같은 SideStore 페이지에서 EMProxy (WireGuard) Server를 켜고 Restart Now를 탭하세요. SideStore가 닫히면 다시 여세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Na mesma página do SideStore, ative EMProxy (WireGuard) Server e toque em Restart Now. O SideStore fecha; abra-o novamente."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На той же странице SideStore включите EMProxy (WireGuard) Server и нажмите Restart Now. SideStore закроется; откройте его снова."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 SideStore 的同一页面开启 EMProxy (WireGuard) Server，然后轻点 Restart Now。SideStore 会关闭，请重新打开。"
+          }
+        }
+      }
+    },
+    "In WireGuard, turn on the SideStore tunnel.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schalte in WireGuard den SideStore-Tunnel ein."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En WireGuard, activa el túnel de SideStore."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard에서 SideStore 터널을 켜세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No WireGuard, ative o túnel do SideStore."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В WireGuard включите туннель SideStore."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 WireGuard 中开启 SideStore 隧道。"
+          }
+        }
+      }
+    },
+    "Leave SideStore open in the background, come back to Madeira and tap Enable JIT.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lass SideStore im Hintergrund geöffnet, kehre zu Madeira zurück und tippe auf „JIT aktivieren“."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deja SideStore abierto en segundo plano, vuelve a Madeira y toca Activar JIT."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SideStore를 백그라운드에 열어 둔 채 Madeira로 돌아와 JIT 켜기를 탭하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deixe o SideStore aberto em segundo plano, volte ao Madeira e toque em Ativar JIT."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Оставьте SideStore открытым в фоне, вернитесь в Madeira и нажмите «Включить JIT»."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让 SideStore 在后台保持打开，返回 Madeira 并轻点“启用 JIT”。"
+          }
+        }
+      }
+    },
+    "Memory+ Is Off": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memory+ ist aus"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memory+ está desactivado"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memory+가 꺼져 있음"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memory+ está desativado"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memory+ выключен"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memory+ 已关闭"
+          }
+        }
+      }
+    },
+    "How to Turn It On": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "So schaltest du es ein"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cómo activarlo"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "켜는 방법"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Como ativar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Как включить"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如何开启"
+          }
+        }
+      }
+    },
+    "Play and Don't Show Again": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spielen und nicht mehr anzeigen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jugar y no volver a mostrar"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "플레이하고 다시 표시 안 함"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jogar e não mostrar de novo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Играть и больше не показывать"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始并不再显示"
+          }
+        }
+      }
+    },
+    "iOS gives this copy of Madeira about half the memory it could have, so many games close while they start. You can turn Memory+ on by signing Madeira again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS gibt dieser Kopie von Madeira etwa halb so viel Speicher, wie möglich wäre. Viele Spiele schließen sich deshalb beim Start. Du kannst Memory+ einschalten, indem du Madeira neu signierst."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS da a esta copia de Madeira más o menos la mitad de la memoria posible, así que muchos juegos se cierran al iniciarse. Puedes activar Memory+ volviendo a firmar Madeira."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS가 이 Madeira 사본에 가능한 메모리의 절반 정도만 주기 때문에 많은 게임이 시작 중에 종료됩니다. Madeira를 다시 서명하면 Memory+를 켤 수 있습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O iOS dá a esta cópia do Madeira cerca de metade da memória possível, por isso muitos jogos fecham ao iniciar. Você pode ativar o Memory+ assinando o Madeira de novo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS даёт этой копии Madeira примерно половину возможной памяти, поэтому многие игры закрываются при запуске. Memory+ можно включить, подписав Madeira заново."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 只给这份 Madeira 大约一半的可用内存，因此许多游戏会在启动时关闭。重新签名 Madeira 即可开启 Memory+。"
+          }
+        }
+      }
+    },
+    "Turn On Memory+": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memory+ einschalten"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activar Memory+"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Memory+ 켜기"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ativar o Memory+"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Включить Memory+"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启 Memory+"
+          }
+        }
+      }
+    },
+    "Install GetMoreRam with SideStore.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installiere GetMoreRam mit SideStore."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instala GetMoreRam con SideStore."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SideStore로 GetMoreRam을 설치하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instale o GetMoreRam com o SideStore."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установите GetMoreRam через SideStore."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用 SideStore 安装 GetMoreRam。"
+          }
+        }
+      }
+    },
+    "Open GetMoreRam and sign in with the Apple Account that signs Madeira.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffne GetMoreRam und melde dich mit dem Apple Account an, der Madeira signiert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre GetMoreRam e inicia sesión con la cuenta de Apple que firma Madeira."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GetMoreRam을 열고 Madeira를 서명하는 Apple 계정으로 로그인하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abra o GetMoreRam e entre com a Conta Apple que assina o Madeira."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Откройте GetMoreRam и войдите в аккаунт Apple, которым подписана Madeira."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 GetMoreRam，用签名 Madeira 的 Apple 账户登录。"
+          }
+        }
+      }
+    },
+    "In App IDs, tap Refresh, then tap exactly this one: %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tippe unter „App IDs“ auf „Refresh“ und dann auf genau diese: %1$@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En App IDs, toca Refresh y luego exactamente este: %1$@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App IDs에서 Refresh를 누른 다음 정확히 이 항목을 누르세요: %1$@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Em App IDs, toque em Refresh e depois exatamente neste: %1$@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В разделе App IDs нажмите Refresh, затем именно этот: %1$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 App IDs 中点按 Refresh，然后准确点按这一项：%1$@"
+          }
+        }
+      }
+    },
+    "Tap Add Increased Memory Limit, then Check.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tippe auf „Add Increased Memory Limit“, dann auf „Check“."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toca Add Increased Memory Limit y luego Check."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Increased Memory Limit를 누른 다음 Check를 누르세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toque em Add Increased Memory Limit e depois em Check."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нажмите Add Increased Memory Limit, затем Check."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点按 Add Increased Memory Limit，然后点按 Check。"
+          }
+        }
+      }
+    },
+    "In SideStore, install Madeira's .ipa file again, over this copy. Refresh is not enough.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installiere in SideStore die .ipa-Datei von Madeira erneut über diese Kopie. „Refresh“ reicht nicht."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En SideStore, instala de nuevo el archivo .ipa de Madeira sobre esta copia. Refresh no basta."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SideStore에서 Madeira의 .ipa 파일을 이 사본 위에 다시 설치하세요. Refresh만으로는 부족합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No SideStore, instale de novo o arquivo .ipa do Madeira por cima desta cópia. Refresh não basta."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В SideStore снова установите файл .ipa Madeira поверх этой копии. Одного Refresh недостаточно."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 SideStore 中再次安装 Madeira 的 .ipa 文件，覆盖这份副本。只点 Refresh 不够。"
+          }
+        }
+      }
+    },
+    "Get GetMoreRam": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GetMoreRam laden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Obtener GetMoreRam"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GetMoreRam 받기"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Obter o GetMoreRam"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скачать GetMoreRam"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "获取 GetMoreRam"
+          }
+        }
+      }
+    },
+    "GetMoreRam is made by others, not by Madeira or SideStore. It signs in to your Apple Account and can change your App IDs.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GetMoreRam stammt von anderen, nicht von Madeira oder SideStore. Es meldet sich bei deinem Apple Account an und kann deine App IDs ändern."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GetMoreRam es de otros autores, no de Madeira ni de SideStore. Inicia sesión en tu cuenta de Apple y puede cambiar tus App ID."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GetMoreRam은 Madeira나 SideStore가 아닌 다른 개발자가 만들었습니다. Apple 계정에 로그인하며 App ID를 변경할 수 있습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O GetMoreRam é feito por outros, não pelo Madeira nem pelo SideStore. Ele entra na sua Conta Apple e pode alterar seus App IDs."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GetMoreRam создан другими разработчиками, а не Madeira или SideStore. Он входит в ваш аккаунт Apple и может менять ваши App ID."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GetMoreRam 由他人制作，并非出自 Madeira 或 SideStore。它会登录你的 Apple 账户，并可更改你的 App ID。"
+          }
+        }
+      }
+    },
+    "If the sign-in says 503 or that the data isn't in the correct format, install GetMoreRam's current version, or wait a few hours and try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wenn bei der Anmeldung 503 steht oder dass die Daten nicht das richtige Format haben, installiere die aktuelle Version von GetMoreRam, oder warte ein paar Stunden und versuche es erneut."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Si al iniciar sesión aparece 503 o que los datos no tienen el formato correcto, instala la versión actual de GetMoreRam, o espera unas horas y vuelve a intentarlo."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그인할 때 503이 나오거나 데이터 형식이 올바르지 않다고 나오면 GetMoreRam 최신 버전을 설치하거나 몇 시간 뒤에 다시 시도하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se o login mostrar 503 ou disser que os dados não estão no formato correto, instale a versão atual do GetMoreRam, ou espere algumas horas e tente de novo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если при входе появляется 503 или сообщение, что данные в неправильном формате, установите текущую версию GetMoreRam или подождите несколько часов и попробуйте снова."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果登录时显示 503 或提示数据格式不正确，请安装 GetMoreRam 的当前版本，或等几个小时后再试。"
+          }
+        }
+      }
+    },
+    "SideInstaller turns Memory+ on by itself when it installs Madeira.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SideInstaller schaltet Memory+ selbst ein, wenn es Madeira installiert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SideInstaller activa Memory+ por sí solo al instalar Madeira."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SideInstaller는 Madeira를 설치할 때 Memory+를 자동으로 켭니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O SideInstaller ativa o Memory+ sozinho ao instalar o Madeira."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SideInstaller сам включает Memory+ при установке Madeira."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SideInstaller 安装 Madeira 时会自动开启 Memory+。"
+          }
+        }
+      }
+    },
+    "Don't delete Madeira first. That deletes your games and saves.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lösche Madeira nicht vorher. Das löscht deine Spiele und Spielstände."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No elimines Madeira antes. Eso borra tus juegos y partidas guardadas."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Madeira를 먼저 삭제하지 마세요. 게임과 저장 데이터가 삭제됩니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não apague o Madeira antes. Isso apaga seus jogos e jogos salvos."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удаляйте Madeira перед этим: вместе с ней удалятся игры и сохранения."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不要先删除 Madeira，否则会删除你的游戏和存档。"
           }
         }
       }

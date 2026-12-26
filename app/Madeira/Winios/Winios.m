@@ -1786,8 +1786,12 @@ void winios_window_order(const void *const *hwnds, unsigned int count, unsigned 
             if (l.zPosition != z) { l.zPosition = z; moved++; }
         }];
         [CATransaction commit];
-        static unsigned n;
-        if (moved && (++n <= 16 || (n % 128) == 0)) {
+        static unsigned n, fronts;
+        static uintptr_t last_front;
+        /* studio-signin-trace: a dialog that opens late is still named, up to 64 changes of the front window */
+        BOOL new_front = front != last_front && ++fronts <= 64;
+        last_front = front;
+        if ((moved && (++n <= 16 || (n % 128) == 0)) || new_front) {
             fprintf(stderr, "[win-order] #%u %u windows, front 0x%llx: %u layers restacked "
                             "(MADEIRA_DESKTOP_ZORDER=0 disables)\n", n, count,
                     (unsigned long long)front, moved);
@@ -3126,6 +3130,16 @@ static void winios_game_cursor_touch(int x, int y) {
 /* Swift trackpad engine → wine. Absolute desktop-pixel coords; the
  * engine owns the cursor position. */
 void winios_pointer(int x, int y, unsigned int flags, unsigned int data) {
+    /* studio-signin-trace: winios_post_touch_down names every direct tap; a click made with the
+     * trackpad or a mouse left no line, so a log could not tell "never clicked" from "click ignored". */
+    if (flags & (MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_RIGHTDOWN)) {
+        static atomic_uint clicks;
+        unsigned c = atomic_fetch_add_explicit(&clicks, 1, memory_order_relaxed) + 1;
+        if (c <= 64 || (c % 256) == 0) {
+            fprintf(stderr, "[winios] pointer press #%u x=%d y=%d flags=0x%x\n", c, x, y, flags);
+            fflush(stderr);
+        }
+    }
     winios_q_push_ev(WINIOS_EV_MOUSE, x, y, flags, data);
     /* a mouse or trackpad took over from the finger: its own cursor
      * (HardwareInput's DirectCursorOverlay) is the one to see, not two */

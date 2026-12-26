@@ -44,8 +44,13 @@ enum DockStartProgram {
     /// (LariLauncher.exe, a .NET + CefSharp program that stops at start here); Madeira Dock
     /// reached the main menu this way on the iPad, 0.2.101 (bg3-dock-bg3dx11). Off switch: pick
     /// "Steam's choice" in Game details > Steam (stored as the player's own choice).
+    /// (ck3-own-program, Dec 25 2026) Crusader Kings III (1158310): Steam's entry is Paradox's launcher
+    /// (launcher/dowser.exe), which first runs its own installer; that installer stops at "Error 0x80070583: Failed to
+    /// create wixstdba main window", then "[CRITICAL] Failed to install Paradox Launcher" and dowser.exe exit code 1
+    /// before any window (0.3.4 (304) iPhone19,4, two Get Help reports Dec 25). binaries/ck3.exe is the game; its
+    /// DLLs come along by the DLL links above. Not device-tested. Off: pick "Steam's choice".
     static let recommended: [Int: String] = [252490: "RustClient.exe", 244210: "acs.exe",
-                                             1086940: "bin/bg3_dx11.exe"]
+                                             1086940: "bin/bg3_dx11.exe", 1158310: "binaries/ck3.exe"]
     /// (dock-eac-offline-2) Easy Anti-Cheat games whose own game exe starts without EAC when it is started
     /// directly (offline play only: no online matches). EAC's bootstrapper cannot run here (it asks for memory at
     /// 0x700100000000 and up, which iOS cannot give; Halo run 4 log, DroidDeck #1197). Elden Ring (1245620):

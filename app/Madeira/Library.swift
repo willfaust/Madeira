@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 import Darwin
+import CoreImage
 import ImageIO
 import Combine
 import Metal
@@ -711,6 +712,10 @@ struct LibraryEntry: Codable, Identifiable {
         if chromiumLean, !own.lowercased().contains("--in-process-gpu") {
             own = own.isEmpty ? "--in-process-gpu" : own + " --in-process-gpu"
         }
+        // godot-vulkan-off: Godot 4.0-4.3 has no way back from "no Vulkan"; its own argument picks OpenGL.
+        if !isBatch, desktop != true, let exe = Self.hostURL(ofWindowsPath: launchWindowsPath),
+           let text = GodotStart.arguments(own, folder: exe.deletingLastPathComponent(), program: exe.lastPathComponent,
+                                           line: { ownLine($0) ?? MadeiraConfig.get($0) }) { own = text }
         guard epicAppName != nil, let transient = Self.transientArguments(for: id), !transient.isEmpty else { return own }
         return own.isEmpty ? transient : transient + " " + own
     }
@@ -771,7 +776,18 @@ struct LibraryEntry: Codable, Identifiable {
         // then the write to 0 in UnityPlayer.dll, over and over until the stack is gone (0xC00000FD).
         // Muck on 231 (iPhone14,2, map ends 0x458000000): two regions, then NO GAP FITS size=0x20010000 (largest gap 390 MB)
         // and the write to 0 in UnityPlayer.dll.
-        guard ["cozygrove.exe", "touhoufumoracing.exe", "sex empire - episode 1.exe", "peepinghg2.exe", "muck.exe"].contains(exe) else { return (false, "") }
+        // Hollow Knight: Silksong on 236 (iPhone19,4 via Dock, map ends 0x7180000000, Dec 24): the same NO GAP FITS size=0x20010000,
+        // the write to 0 in UnityPlayer.dll and hollow knight silksong.exe status=0xc00000fd after 1.74 s (auto log 1EDF5FF6).
+        // Dec 25 (0.3.0 to 0.3.6, maps ending 0x7180000000): NO GAP FITS size=0x20010000 and no picture in every log of Hollow Knight
+        // (0409561C), Vampire Crawlers (738B3EC7), Fishing Planet (8A20E130), Burgie's Cozy Kitchen (250294AE), Shroom and Gloom
+        // (65C09AE2), 60 Seconds! Reatomized (D30B962E) and Kerbal Space Program (2552E27C).
+        // unity-short-map-2, Dec 25 (0.3.3 and 0.3.6): "[mmap-tag] ml1025 #1 ALL 5 TAGS FAILED size=0x20010000" in every Get Help report
+        // with a short map of Schedule I (4c5aba6c), Supermarket Together (777641d5), Cursed Words (9cd1aeb6), Gamble With Your Friends
+        // (6595cbea) and Vapor Trails (map ends 0x458000000).
+        guard ["cozygrove.exe", "touhoufumoracing.exe", "sex empire - episode 1.exe", "peepinghg2.exe", "muck.exe",
+               "hollow knight silksong.exe", "hollow_knight.exe", "vampire crawlers.exe", "fishingplanet.exe",
+               "burgies cozy kitchen.exe", "shroom and gloom.exe", "60secondsreatomized.exe", "ksp_x64.exe",
+               "schedule i.exe", "supermarket together.exe", "cursed words.exe", "gamble with your friends.exe", "vapor trails.exe"].contains(exe) else { return (false, "") }
         var low: UInt64 = 0, high: UInt64 = 0
         guard jit_task_map_range(&low, &high), high > 0, high < 0x8000000000 else { return (false, "") }
         return (true, String(format: "address map ends at 0x%llx", high))
@@ -2513,20 +2529,38 @@ final class LibraryModel: ObservableObject {
     /// player does not have to find it and press Play again after reopening Madeira.
     /// Set only by holdForRestart; the alert's Later clears it (Close Madeira exits).
     var restartEntry: UUID?
+    /// (self-reopen) The alert offers Reopen Madeira: the held game starts without the player opening Madeira again.
+    var restartReopens = false
     /// Play was held because a session already ran in this app run: the Restart Madeira
     /// alert, naming the game that starts by itself once Madeira is open again.
+    @MainActor
     func holdForRestart(_ entry: LibraryEntry?) {
+        restartReopens = entry != nil && MadeiraReopen.offered
         guard let entry else { restartNotice = Self.restartMessage; return }
-        restartNotice = MadeiraConfig.flag("MADEIRA_SWIPE_AWAY")
+        restartNotice = restartReopens
+            ? String(format: L("Madeira starts one game each time it is opened. Tap Reopen Madeira: it closes, opens again, and %@ starts by itself."), entry.title)
+            : MadeiraConfig.flag("MADEIRA_SWIPE_AWAY")
             ? String(format: L("Swipe Madeira away in the app switcher, then open it again. %@ starts by itself."), entry.title)
             : String(format: L("Madeira starts one game each time it is opened. Tap Close Madeira, then open Madeira again: %@ starts by itself."), entry.title)
         restartEntry = entry.id
+    }
+    /// (self-reopen) The alert's Reopen Madeira: the next app run starts the held game. When Madeira cannot open
+    /// itself again, the alert comes back with what the player has to do.
+    @MainActor
+    func reopenForHeldGame() {
+        guard let id = restartEntry else { return }
+        restartNotice = nil
+        MadeiraReopen.run(ready: {
+            NextLibraryGame.set(id)
+            LogStore.shared.log("[session-once] the next app run starts the held game")
+        }, instead: { [self] in holdForRestart(entries.first { $0.id == id }) })
     }
     /// Games asked once in this app run ([fixed-base-check]): a second Play starts them anyway.
     private static var fixedBaseAsked: Set<UUID> = []
     /// [fixed-base-check] True when the start is held: a program of the game can load only at an address that is
     /// taken in this app run, and opening Madeira again can free it. The game then starts by itself in the next
     /// app run. At most once per game and app run, and 3 app runs in a row within 30 minutes; after that it starts as before.
+    @MainActor
     func holdForFixedBase(_ entry: LibraryEntry, programs: [StikJITHelper.FixedBaseProgram], dock: Bool) -> Bool {
         guard MadeiraConfig.flag("MADEIRA_FIXED_BASE_CHECK") else { return false }   // default on; 0: off
         let key = "madeira.fixedBaseHolds"
@@ -2553,9 +2587,9 @@ final class LibraryModel: ObservableObject {
                 UserDefaults.standard.set(["id": entry.id.uuidString, "n": held + 1, "at": now], forKey: key)
                 LogStore.shared.log("\(what); start held, Madeira has to be opened again (env.MADEIRA_FIXED_BASE_CHECK = 1 in madeira.cfg turns this on, 0 off)", level: .error)
                 holdForRestart(entry)
-                restartNotice = String(format: MadeiraConfig.flag("MADEIRA_SWIPE_AWAY")
+                if !restartReopens { restartNotice = String(format: MadeiraConfig.flag("MADEIRA_SWIPE_AWAY")
                     ? L("%@ needs a place in memory that is taken this time. Swipe Madeira away in the app switcher, then open it again: that usually frees it, and %@ starts by itself.")
-                    : L("%@ needs a place in memory that is taken this time. Tap Close Madeira, then open it again: that usually frees it, and %@ starts by itself."), entry.title, entry.title)
+                    : L("%@ needs a place in memory that is taken this time. Tap Close Madeira, then open it again: that usually frees it, and %@ starts by itself."), entry.title, entry.title) }
                 return true
             }
         }
@@ -2612,7 +2646,8 @@ final class LibraryModel: ObservableObject {
         preparing = nil; launching = true; overlayFields = entry.overlayFields ?? ["FPS", "Frame time", "RAM", "Battery"]
         displayMode = entry.displayMode
         MainActor.assumeIsolated { InteractionFrameRate.shared.end() }   // a game owns the panel's rate (ProMotionIntent)
-        if LibraryGridArm.enabled { NotificationCenter.default.post(name: LibraryGridArm.releaseMemory, object: nil) }
+        // (library-home) The covers and wide art leave memory as the game starts; they stay on disk.
+        if LibraryGridArm.enabled || LibraryHome.on { NotificationCenter.default.post(name: LibraryGridArm.releaseMemory, object: nil) }
         activeEntry = entry; current = entry.id; menu = false; performance = entry.performance; liveLogs = entry.liveLogs
         if DirectXPill.enabled || steamMissHints { dxLogStart = DirectXPill.logSize() }   // (dx-pill) this run's lines start here
         MainActor.assumeIsolated { GameOrientation.gameStarted(perGame: entry.landscape) }   // (landscape-on-start)
@@ -2928,14 +2963,16 @@ final class LibraryModel: ObservableObject {
     /// Close Madeira on the starting screen after the JIT pool ran out: the pool is set up
     /// once per app run, so the game's new lines (or a bigger pool) need a fresh run, and
     /// that run starts the game by itself (NextLibraryGame, as the Restart Madeira alert does).
+    @MainActor
     func closeForPoolRestart() {
         if let id = poolRestartEntry { NextLibraryGame.set(id) }
         LogStore.shared.log("[jit-pool-auto] closed by the user for a restart; the next app run starts the game")
-        exit(0)
+        MadeiraReopen.run { exit(0) }
     }
+    @MainActor
     func closeForInstallsRestart() {
         LogStore.shared.log("[session-once] closed by the user for a restart (one-time installs finished)")
-        exit(0)
+        MadeiraReopen.run { exit(0) }
     }
     func requestQuit() {
         setPaused(false)   // (pause-game) a held game could not close
@@ -3002,6 +3039,7 @@ final class LibraryModel: ObservableObject {
     }
     /// The rest of Quit game (and of Stop), behind the library: until the program is gone, or Madeira closes with it.
     private func closeBehind(dock: Bool, asked button: String) {
+        wine_session_end_asked()   // launcher-wait-auto: no waiting for a launcher's programs after Quit or Stop
         let asked = Date()
         var desktopClosing = false
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { timer in
@@ -3780,6 +3818,11 @@ struct LibraryDetail: View {
     @State private var runWhy = false
     /// (stock-apple-stage3) Settings › Appearance › Game art behind pages (RunStatus.swift StockArtBackdrop).
     @AppStorage(StockApple.artKey) private var artSetting = true
+    /// (library-home) The art on top, the settings in a panel (LibraryHome.swift); off: the page before it.
+    @AppStorage(LibraryHome.key) private var libraryHome = true
+    @State private var homeScroll = LibraryHomeScroll()
+    @State private var storeInfo: LibraryStoreInfo?
+    @ObservedObject private var pins = LibraryPins.shared
     @State private var leaving = false
     /// (hunt2-held-start) Play left this page open once (it waits, or was held): what changes from then on is saved at once.
     @State private var heldStart = false
@@ -4170,6 +4213,7 @@ struct LibraryDetail: View {
     @ViewBuilder private func page(_ page: Page) -> some View {
         ScrollViewReader { reader in
         Form {
+            Group {
             switch page {
             case .display: displayPage
             case .controls: controlsPage
@@ -4227,7 +4271,10 @@ struct LibraryDetail: View {
                         .toolbar { resetButton(.mouse) }
                 }
             }
+            }
+            .listRowBackground(homeLook ? LibraryHome.row : nil)
         }
+        .modifier(LibraryHomeSubpage(on: homeLook, entry: entry))
         .toolbar {
             if PageToolbarOnce.on, page == .binds || page == .assist || page == .mouse { resetButton(page) }
         }
@@ -5110,7 +5157,8 @@ struct LibraryDetail: View {
         LibraryGameConfigEditor(text: Binding(get: { bcd.configText }, set: { text in
             bcd.configText = text
             GameProfile(windowsPath: entry.windowsPath).text = text
-        }))
+        }), rowFill: homeLook ? LibraryHome.row : nil)
+        .modifier(LibraryHomeSubpage(on: homeLook, entry: entry))
         .onDisappear { reloadBCD() }
         .padSettingsSubpage()
     }
@@ -5218,6 +5266,7 @@ struct LibraryDetail: View {
                     Button("Choose a File") { importSetup = true }
                     Button("Paste from Clipboard") { readSetup { try GameSetup(text: UIPasteboard.general.string ?? "") } }
                 }
+                .presents(PresentOnce.on) { setupImporter($0) }
             if CommunityLayouts.enabled {
                 Button("Controller Layouts", systemImage: "gamecontroller") { model.save(entry); layoutsOpen = true }
             }
@@ -5236,7 +5285,12 @@ struct LibraryDetail: View {
         } footer: {
             Text(GameRecommendations.note(recommended, desktop: entry.desktop == true))
         }
-        .fileImporter(isPresented: $importSetup,
+        .presents(!PresentOnce.on) { setupImporter($0) }
+    }
+
+    /// The Files picker of Apply Shared Setup, on that row (PresentOnce).
+    private func setupImporter(_ row: some View) -> some View {
+        row.fileImporter(isPresented: $importSetup,
                       allowedContentTypes: [GameSetup.contentType, .json, .plainText, .data]) { result in
             readSetup { try GameSetup.read(file: try result.get()) }
         }
@@ -5267,7 +5321,7 @@ struct LibraryDetail: View {
         .padLayerAlt(RunBadge.enabled && entry.desktop != true ? { runWhy = true } : nil)
         // (stock-apple-stage3) "Why this rating" is a page pushed over this one (env.MADEIRA_WHY_PAGE = 0: the sheet).
         .sheet(isPresented: StockApple.whyPage ? .constant(false) : $runWhy) { RunStatusWhySheet(entry: entry) }
-        .navigationDestination(isPresented: StockApple.whyPage ? $runWhy : .constant(false)) { RunStatusWhyPage(entry: entry) }
+        .navigationDestination(isPresented: StockApple.whyPage ? $runWhy : .constant(false)) { RunStatusWhyPage(entry: entry, overArt: homeLook) }
         // (run-badge-grid) A Library cover's context menu asked for "Why this rating" or Get Help:
         // shown once the page has finished sliding in (a sheet asked for mid-push can be dropped),
         // and the request is cleared only then.
@@ -5502,6 +5556,8 @@ struct BCDGameValues {
 /// launch exports as MADEIRA_CFG_GAME (BCDLaunch, MadeiraConfig.applyGame).
 struct LibraryGameConfigEditor: View {
     @Binding var text: String
+    /// (library-home) Behind its row on the art; nil: the system's card.
+    var rowFill: Color? = nil
     var body: some View {
         Form {
             Section {
@@ -5513,6 +5569,7 @@ struct LibraryGameConfigEditor: View {
             } footer: {
                 Text("One key = value per line, as in madeira.cfg; lines starting with # are comments. Examples: fence-chain = 6, dxmt = d3d11.mipClampBC=1, env.FEX_MULTIBLOCK = 1.")
             }
+            .listRowBackground(rowFill)
         }
         .navigationTitle("This game's config").navigationBarTitleDisplayMode(.inline)
     }
@@ -5653,13 +5710,12 @@ struct ControllerBindsPage: View {
         if SteamLayoutImport.on {
             Section {
                 Button("Import Steam layout…") { importingLayout = true }
+                    .presents(PresentOnce.on) { layoutImporter($0) }
                 if let importNote { Text(importNote).font(.caption).foregroundStyle(.secondary) }
                 Text("Choose a Steam Input layout file (.vdf). Keys, mouse buttons, the D-pad and a WASD or arrow-key stick are taken over; gyro, touch pads and action layers are skipped. This replaces the bindings above; inputs the layout leaves out keep the defaults.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            .fileImporter(isPresented: $importingLayout, allowedContentTypes: [.item]) { result in
-                importNote = importLayout(result)
-            }
+            .presents(!PresentOnce.on) { layoutImporter($0) }
         }
         Section {
             Button("Reset all to defaults", role: .destructive) { reset() }
@@ -5667,6 +5723,13 @@ struct ControllerBindsPage: View {
                 .padRow("bind-reset", when: changed) { reset() }
             Text("Defaults: left stick WASD, right stick mouse, RT and LT click, D-pad arrows, A Space, B Ctrl, X E, Y R, LB Q, RB F, L3 Shift, R3 C, Start Esc, Select Tab. A touch control's own controller binding (control editor) applies when a row is at its default.")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// The Files picker of Import Steam layout, on that row (PresentOnce).
+    private func layoutImporter(_ row: some View) -> some View {
+        row.fileImporter(isPresented: $importingLayout, allowedContentTypes: [.item]) { result in
+            importNote = importLayout(result)
         }
     }
 
@@ -5829,6 +5892,7 @@ struct ControllerBindsPage: View {
 /// decision at that moment.
 struct DockOfflineMark: View {
     let appID: Int
+    var font: Font = .caption.weight(.medium)
     @State private var explain = false
     /// The game's install record lists per-user executables (read once; it scans the library).
     @State private var preparedOnline = false
@@ -5842,7 +5906,7 @@ struct DockOfflineMark: View {
                 Image(systemName: ready ? "checkmark.circle.fill" : "wifi.exclamationmark")
                 Text(Self.line(mark))
             }
-            .font(.caption.weight(.medium))
+            .font(font)
             .foregroundStyle(ready ? Color.green : Color.secondary)
         }
         .buttonStyle(.plain)
@@ -6242,7 +6306,7 @@ struct LibraryPointerSettings: View {
         Picker("Pointer mode", selection: mode) {
             Text("Absolute").tag("absolute"); Text("Relative").tag("relative"); Text("Touch").tag("touch")
         }.pickerStyle(.segmented)
-        .padPicker("ptr-mode", mode, ["absolute", "relative", "touch"], when: !compact)
+        .padPicker("ptr-mode", mode, ["absolute", "relative", "touch"], when: !compact || PadSessionMenu.on)
         if compact {
             let note = input.touchMode ? L("Tap to position and click. Hold and move to drag. Two fingers: right click or scroll.")
                 : (input.relative ? L("Drag for mouse-look. Tap to click.") : L("Drag like a trackpad, tap to click."))
@@ -6264,9 +6328,9 @@ struct LibraryPointerSettings: View {
             Slider(value: input.relative ? $input.sensRel : $input.sensAbs, in: 0.1...8)
         }
         // A steps the sensitivity up through a few values, then back to the lowest.
-        .padSlider("ptr-sensitivity", input.relative ? $input.sensRel : $input.sensAbs, [0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8], when: !compact)
+        .padSlider("ptr-sensitivity", input.relative ? $input.sensRel : $input.sensAbs, [0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8], when: !compact || PadSessionMenu.on)
         Toggle("Command works as Control", isOn: $input.commandIsControl)
-            .padToggle("ptr-command-control", $input.commandIsControl, when: !compact)
+            .padToggle("ptr-command-control", $input.commandIsControl, when: !compact || PadSessionMenu.on)
 
         Text(compact ? L("Command-C copies, Command-Z undoes.")
              : L("On the Wine desktop, a keyboard's Command key does what Control does in Windows programs: Command-C copies, Command-Z undoes. A tap of Command alone still opens the Start menu."))
@@ -6443,6 +6507,10 @@ struct GraphicsSettings: View {
                          choices: Self.hasDxvk || d3d11 == "dxvk" ? Self.d3d11Choices : Array(Self.d3d11Choices.prefix(1)))
             note(d3d11Note)
             if !Self.hasDxvk { note(L("DXVK is not in this build."), warning: d3d11 == "dxvk") }
+            // dxvk-needs-driver (WineProcessBridge.m madeira_dxvk_lacks_driver)
+            if d3d11 == "dxvk" && ["", "moltenvk", "static", "1"].contains(vulkan.lowercased()) {
+                note(L("DXVK can't use MoltenVK, so games keep DXMT. Choose another Vulkan driver below to use DXVK."), warning: true)
+            }
             if d3d11 == "dxvk" && !d3d12.isEmpty && d3d12 != "vkd3d" {
                 note("Direct3D 12 is set to \(d3d12); with DXVK only vkd3d-proton can show Direct3D 12 games.", warning: true)
             }
@@ -6531,30 +6599,34 @@ struct OverlayStyleSettings: View {
             Picker("Layout", selection: $layout) {
                 ForEach(OverlayStyle.layouts, id: \.id) { Text($0.name).tag($0.id) }
             }.pickerStyle(.segmented)
+            .padPicker("ss-ov-layout", $layout, OverlayStyle.layouts.map(\.id), when: PadSessionMenu.on)
             LabeledContent("Size") { Slider(value: $scale, in: 0.6...1.8, step: 0.05) }
+                .padRange("ss-ov-size", $scale, in: 0.6...1.8, step: 0.05, when: PadSessionMenu.on)
             LabeledContent("Opacity") { Slider(value: $opacity, in: 0.3...1) }
+                .padRange("ss-ov-opacity", $opacity, in: 0.3...1, step: 0.05, when: PadSessionMenu.on)
             LabeledContent("Background") {
                 Picker("Background", selection: $background) {
                     ForEach(OverlayStyle.backgrounds, id: \.id) { Text($0.name).tag($0.id) }
                 }.pickerStyle(.segmented).frame(maxWidth: 220)
-            }
-            Toggle("Labels", isOn: $labels)
-            Toggle("Colour by frame rate", isOn: $colours)
+            }.padPicker("ss-ov-back", $background, OverlayStyle.backgrounds.map(\.id), when: PadSessionMenu.on)
+            Toggle("Labels", isOn: $labels).padToggle("ss-ov-labels", $labels, when: PadSessionMenu.on)
+            Toggle("Colour by frame rate", isOn: $colours).padToggle("ss-ov-colours", $colours, when: PadSessionMenu.on)
             LabeledContent("Updates") {
                 Picker("Updates", selection: $refresh) {
                     Text("0.5 s").tag(0.5); Text("1 s").tag(1.0); Text("2 s").tag(2.0)
                 }.pickerStyle(.segmented).frame(maxWidth: 220)
-            }
+            }.padPicker("ss-ov-updates", $refresh, [0.5, 1, 2], when: PadSessionMenu.on)
             LabeledContent("Graph span") {
                 Picker("Graph span", selection: $graphSeconds) {
                     Text("2 s").tag(2.0); Text("4 s").tag(4.0); Text("8 s").tag(8.0)
                 }.pickerStyle(.segmented).frame(maxWidth: 220)
-            }
+            }.padPicker("ss-ov-span", $graphSeconds, [2.0, 4, 8], when: PadSessionMenu.on)
             Text("1% lows = slowest 1% of frames, last 10 s.")
                 .font(.caption).foregroundStyle(.secondary)
-            Button("Reset overlay style") {
+            let reset: () -> Void = {
                 layout = "grid"; scale = 1; background = "glass"; opacity = 1; labels = true; colours = false; refresh = 1; graphSeconds = 4
-            }.font(.subheadline)
+            }
+            Button("Reset overlay style") { reset() }.font(.subheadline).padRow("ss-ov-reset", when: PadSessionMenu.on, press: reset)
         }.font(.subheadline)
     }
 }
@@ -6684,6 +6756,7 @@ struct LibraryHUD: View {
     /// show; read again each time the menu opens.
     @State private var eco = madeira_get_eco() != 0
     @State private var fenceMode = FPSOverlayFenceMode.current
+    @State private var captureRefused = false   // capture-dx12-note
     @State private var launchVisible = false
     /// The starting screen came up under the Play button's flood (LaunchCurtain): the
     /// cover's frame it gathers into, and whether it has landed there.
@@ -6720,26 +6793,21 @@ struct LibraryHUD: View {
                     Color.black.ignoresSafeArea().opacity(curtained || launchVisible ? 1 : 0)
                         .animation(.easeOut(duration: 0.12), value: launchVisible)
                         .opacity(curtain.hidesStartingScreen ? 0 : 1)
-                    // The Madeira island behind the starting screen. (stock-apple-stage4) Apple's plain
-                    // grouped background instead.
-                    StockStartBackground()
+                    // (classic-start) The game's wide artwork, dimmed. Off: the Madeira island, or with
+                    // stock-apple-stage4 Apple's plain grouped background.
+                    Group {
+                        if ClassicStart.on { ClassicStartBackdrop(entry: entry, steamID: classicSteamID(entry)) } else { StockStartBackground() }
+                    }
                         .scaleEffect(launchVisible || reduceMotion ? 1 : 1.12)
                         .ignoresSafeArea()
                         .opacity(launchVisible ? 1 : 0)
                         .animation(reduceMotion ? .easeOut(duration: 0.15) : .easeOut(duration: 1.1), value: launchVisible)
                         .opacity(curtain.hidesStartingScreen ? 0 : 1)
-                    // (christmas-snow) Snow falling over the starting screen's background on December 24 and 25.
-                    if ChristmasLook.wired {
-                        ChristmasSnowfall(starting: true).opacity(launchVisible && !curtain.hidesStartingScreen ? 1 : 0)
-                    }
-                    // Soft fireworks behind the start on January 1 and at Christmas (Surprises.swift), not over a start that stopped.
-                    if Surprises.skyNow, dockStart.failure == nil, model.poolRestartNote == nil {
-                        NewYearSky().ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
-                            .opacity(launchVisible && !curtain.hidesStartingScreen ? 1 : 0)
-                    }
                     // Hidden while the flood is still growing over the details page; drawn
                     // (and measured) all the same.
-                    newLookLaunch(entry, geometry: geo)
+                    Group {
+                        if ClassicStart.on { classicLaunch(entry, geometry: geo) } else { newLookLaunch(entry, geometry: geo) }
+                    }
                         .opacity(curtain.hidesStartingScreen ? 0 : 1)
                 }
                 if !model.startingScreen && model.performance { LibraryFloatingItem(isMenu: false, viewport: geo.size, insets: geo.safeAreaInsets) }
@@ -6774,6 +6842,7 @@ struct LibraryHUD: View {
                         .clipShape(RoundedRectangle(cornerRadius: 28))
                         .overlay(RoundedRectangle(cornerRadius: 28).stroke(.white.opacity(0.15)))
                         .shadow(color: .black.opacity(0.6), radius: 30, y: 12)
+                        .modifier(SessionMenuPad(on: sessionTabs))
                         .position(x: geo.size.width / 2, y: geo.size.height / 2)
                         .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
                 }
@@ -6790,8 +6859,8 @@ struct LibraryHUD: View {
                     // and it runs on Core Animation while this thread starts the session.
                     var now = Transaction(); now.disablesAnimations = true
                     withTransaction(now) { launchVisible = true }
-                    // The cover it lands on (newLookLaunch): the same corner and shadow.
-                    let style = LaunchCurtain.CoverStyle(corner: NewLook.coverRadius, shadowOpacity: 0.5, shadowRadius: 14,
+                    // The cover it lands on (classicLaunch, newLookLaunch): the same corner and shadow.
+                    let style = ClassicStart.on ? ClassicStart.coverStyle(wide: geo.size.width > geo.size.height) : LaunchCurtain.CoverStyle(corner: NewLook.coverRadius, shadowOpacity: 0.5, shadowRadius: 14,
                                                          shadowOffset: CGSize(width: 0, height: 8))
                     Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(160))
@@ -6815,14 +6884,24 @@ struct LibraryHUD: View {
         // (new-look) The new look's starting screen takes the controller (Stop, Get Help, the live
         // log) until the game shows; then the pad is the game's again.
         .onChange(of: model.startingScreen) { _, starting in
+            if ClassicStart.on, !starting { LaunchCurtain.shared.dropArt() }   // (classic-start) the game's memory
             guard !model.menu else { return }
             LibraryController.shared.configure(enabled: model.enabled, ownsInput: starting)
             LogStore.shared.log("[pad-highlight] starting screen \(starting ? "takes" : "gives back") the controller")
         }
+        // (pad-start-screen) The session's start gave the pad to the game while this screen stays up
+        // (preparing, then launching: startingScreen never changed): take it back.
+        .onChange(of: model.launching) { _, launching in
+            guard PadStartScreen.on, launching, !model.menu, !LibraryController.shared.ownsInput else { return }
+            LibraryController.shared.configure(enabled: model.enabled, ownsInput: true)
+            LogStore.shared.log("[pad-highlight] starting screen keeps the controller")
+        }
+        .onDisappear { if ClassicStart.on, !model.startingScreen { LaunchCurtain.shared.dropArt() } }
         .sheet(isPresented: $frozeHelp) {
             if let entry = model.activeEntry {
                 GetHelpSheet(target: GetHelpTarget(title: entry.title, windowsPath: entry.windowsPath, reason: "player", live: true))
                     .modifier(ClaimGamepadEvents())
+                    .padLayer("get-help", back: nil)   // its own layer, as from the game's page
                     .logScreen("get help (stuck): \(entry.title)")
             }
         }
@@ -6834,14 +6913,41 @@ struct LibraryHUD: View {
             if open { eco = madeira_get_eco() != 0; fenceMode = FPSOverlayFenceMode.current }
         }
         .onReceive(LibraryController.shared.commands) { command in
-            if command == "menu" { if model.menu { model.menu = false } else { model.showMenu() } }
+            // (pad-session-menu) Get Help over the menu has the controller: B closes it, not the menu under it.
+            if PadSessionMenu.on, frozeHelp { return }
+            if command == "menu" {
+                if model.menu { model.menu = false } else {
+                    model.showMenu()
+                    // Opened by the controller: the highlight shows at once, on the menu's layer (it opens with the next layout).
+                    if PadSessionMenu.on, sessionTabs { DispatchQueue.main.async { if LibraryModel.shared.menu { PadHighlight.shared.show() } } }
+                }
+            }
+            // (pad-session-menu) B on Controller binds, Gyro aim or Friends goes back to the menu.
+            else if command == "back", model.menu, PadSessionMenu.on, bindsPage || assistPage || friendsPage {
+                bindsPage = false; assistPage = false; friendsPage = false
+            }
             else if command == "back", model.menu { model.menu = false }
             // LB / RB switch the Session menu's tabs (session-tabs), on the tabs page only.
             else if model.menu, sessionTabs, !(bindsPage || assistPage || friendsPage), command == "previous" || command == "next" {
                 let all = SessionTab.allCases
                 if let i = all.firstIndex(of: sessionTab), all.indices.contains(i + (command == "next" ? 1 : -1)) {
                     sessionTab = all[i + (command == "next" ? 1 : -1)]
+                    if PadSessionMenu.on { PadHighlight.shared.move(toAny: ["ss-tabs"]) }   // the old tab's row is gone
                 }
+            }
+        }
+        // (pad-session-menu) A page opened from the menu: its first row; back in the menu: the row that opened it.
+        .onChange(of: bindsPage) { _, open in sessionPadPage(open, "ss-binds") }
+        .onChange(of: assistPage) { _, open in sessionPadPage(open, "ss-assist") }
+        .onChange(of: friendsPage) { _, open in sessionPadPage(open, "ss-friends") }
+    }
+    /// (pad-session-menu) The highlight moves once the page that came in is laid out.
+    private func sessionPadPage(_ open: Bool, _ row: String) {
+        guard PadSessionMenu.on, sessionTabs, model.menu else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            MainActor.assumeIsolated {
+                guard LibraryModel.shared.menu else { return }
+                PadHighlight.shared.move(toAny: open ? [] : [row, "ss-tabs"])
             }
         }
     }
@@ -6894,7 +7000,7 @@ struct LibraryHUD: View {
             }.padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 8)
             Form {
                 PadAssistPage(settings: Binding(get: { model.padAssist }, set: { model.padAssist = $0; model.saveCurrentProfile() }))
-            }.scrollContentBackground(.hidden)
+            }.scrollContentBackground(.hidden).modifier(PadSettingsForm(on: PadSessionMenu.on))
         }
     }
 
@@ -6917,7 +7023,7 @@ struct LibraryHUD: View {
                                     mouseVertical: Binding(get: { model.padMouseVertical == 1 ? nil : model.padMouseVertical },
                                                            set: { model.padMouseVertical = $0 ?? 1; model.saveCurrentProfile() }),
                                     controls: controls.controls)
-            }.scrollContentBackground(.hidden)
+            }.scrollContentBackground(.hidden).modifier(PadSettingsForm(on: PadSessionMenu.on))
         }
     }
 
@@ -6935,7 +7041,10 @@ struct LibraryHUD: View {
             Picker("Status", selection: Binding(get: { steamStatus }, set: { steamStatus = $0; dockFriends.setStatus($0) })) {
                 ForEach(SteamOnlineStatus.allCases.filter { $0 != .offline }) { Text($0.title).tag($0) }
             }
-            .pickerStyle(.segmented).padding(.horizontal, 22).padding(.bottom, 8)
+            .pickerStyle(.segmented)
+            .padPicker("ss-status", Binding(get: { steamStatus }, set: { steamStatus = $0; dockFriends.setStatus($0) }), SteamOnlineStatus.allCases.filter { $0 != .offline },
+                       when: PadSessionMenu.on && dockFriends.pending == nil && dockFriends.available)
+            .padding(.horizontal, 22).padding(.bottom, 8)
             .disabled(dockFriends.pending != nil || !dockFriends.available)
             if dockFriends.friends.isEmpty {
                 Spacer()
@@ -6947,7 +7056,7 @@ struct LibraryHUD: View {
             } else {
                 List(dockFriends.friends, id: \.steamID) { friend in
                     DockFriendRow(friend: friend, model: dockFriends)
-                }.scrollContentBackground(.hidden)
+                }.scrollContentBackground(.hidden).modifier(PadSettingsForm(on: PadSessionMenu.on))
             }
         }
         .task {
@@ -7173,9 +7282,9 @@ struct LibraryHUD: View {
                 if model.dockGameEnded {
                     Button {
                         LogStore.shared.log("[frontend] closing Madeira after the Dock game ended")
-                        exit(0)
+                        MadeiraReopen.run { exit(0) }
                     } label: {
-                        Label("Close Madeira", systemImage: "checkmark.circle")
+                        Label(MadeiraReopen.closeTitle, systemImage: "checkmark.circle")
                     }
                     Text("The game and Steam have closed, and Steam has saved. Madeira runs one game each time it is opened: open it again to play.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -7249,7 +7358,8 @@ struct LibraryHUD: View {
     @ViewBuilder private var ecoSection: some View {
         Section("CPU") {
             // ml1133's ECO switch, live: the same as the developer overlay's ECO pill.
-            Toggle("Eco mode", isOn: Binding(get: { eco }, set: { on in eco = on; madeira_set_eco(on ? 1 : 0) }))
+            let ecoOn = Binding(get: { eco }, set: { on in eco = on; madeira_set_eco(on ? 1 : 0) })
+            Toggle("Eco mode", isOn: ecoOn).padToggle("ss-eco", ecoOn, when: PadSessionMenu.on)
             Text("Cooler and slower. Handy while loading.").font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -7291,12 +7401,24 @@ struct LibraryHUD: View {
     /// Diagnostics (frame capture, GPU sync): the classic More page, and the bottom of the Display tab.
     @ViewBuilder private var diagnosticsSection: some View {
         Section("Diagnostics") {
-            Button("Capture the next frame", systemImage: "camera.viewfinder") {
-                model.menu = false
-                // After the menu has gone, so the frame shows what the player saw.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                    madeira_capture_request(1)
-                    LogStore.shared.log("[capture] frame capture requested from the in-game menu")
+            if CaptureTool.shown {
+                Button("Capture the next frame", systemImage: "camera.viewfinder") {
+                    // capture-dx12-note: a Vulkan or OpenGL game can't be captured. Say so here instead of closing the menu for nothing.
+                    captureRefused = MadeiraConfig.flag("MADEIRA_CAPTURE_DX12_NOTE") && madeira_capture_ready() == 0
+                    if captureRefused {
+                        LogStore.shared.log("[capture] not taken: no Direct3D 9-12 frame in the last 5 s")
+                        return
+                    }
+                    model.menu = false
+                    // After the menu has gone, so the frame shows what the player saw.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        madeira_capture_request(1)
+                        LogStore.shared.log("[capture] frame capture requested from the in-game menu")
+                    }
+                }
+                if captureRefused {
+                    Label("Nothing was captured. This works only while a DirectX 9, 10, 11 or 12 game is drawing.", systemImage: "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(.orange)
                 }
             }
             LabeledContent("GPU sync") {
@@ -7307,7 +7429,7 @@ struct LibraryHUD: View {
                     Text("F1").tag(1); Text("F6").tag(6); Text("F5").tag(5); Text("F0").tag(0)
                 }.pickerStyle(.segmented).frame(maxWidth: 220)
             }
-            Text("Both apply to Direct3D 12 games only. Capture writes the render passes of the next frame to Documents/capture and its draw list to the log. GPU sync: F1 makes every pass wait for the one before (the default), F6 waits only where the game's barriers ask, F5 makes render passes wait at the fragment stage, F0 has no sync at all (expect flicker; for tests).")
+            Text((CaptureTool.shown ? "Capture writes pictures of the next frame's render passes to Documents/capture. " : "") + "GPU sync, for Direct3D 12 games only: F1 makes every pass wait for the one before (the default), F6 waits only where the game's barriers ask, F5 makes render passes wait at the fragment stage, F0 has no sync at all (expect flicker; for tests).")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -7319,16 +7441,22 @@ struct LibraryHUD: View {
     private var sessionTabsMenu: some View {
         VStack(spacing: 0) {
             VStack(spacing: 10) {
-                HStack { Label("Session", systemImage: "gamecontroller.fill").font(.title2.bold()); Spacer(); Button("Done") { model.menu = false }.buttonStyle(.bordered) }
+                HStack {
+                    Label("Session", systemImage: "gamecontroller.fill").font(.title2.bold()); Spacer()
+                    Button("Done") { model.menu = false }.buttonStyle(.bordered)
+                        .padItem("ss-done", cornerRadius: 12, when: PadSessionMenu.on) { model.menu = false }
+                }
                 Picker("Session section", selection: $sessionTab) {
                     ForEach(SessionTab.allCases) { Text($0.title).tag($0) }
                 }.pickerStyle(.segmented)
+                .padPicker("ss-tabs", $sessionTab, SessionTab.allCases, when: PadSessionMenu.on)
             }.padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 8)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sessionHeaderH = $0 }
             fitsSessionCard(sessionPageKey, extra: sessionHeaderH, Form {
                 Group { sessionTabRows }.listRowBackground(sessionFill)
                 sessionPinnedRows
-            }.scrollContentBackground(.hidden).contentMargins(.top, 0, for: .scrollContent).scrollIndicators(.visible))
+            }.scrollContentBackground(.hidden).contentMargins(.top, 0, for: .scrollContent).scrollIndicators(.visible)
+                .modifier(PadSettingsForm(on: PadSessionMenu.on)))
         }
         .foregroundStyle(.primary)
     }
@@ -7343,7 +7471,7 @@ struct LibraryHUD: View {
 
     @ViewBuilder private var tabControlsRows: some View {
         Section("Touch buttons") {
-            Toggle("Show touch buttons", isOn: $controls.visible)
+            Toggle("Show touch buttons", isOn: $controls.visible).padToggle("ss-touch", $controls.visible, when: PadSessionMenu.on)
             // The named layouts (Xbox controller, custom ones), as on the classic main page.
             if controls.visible && ControlPresetsModel.enabled {
                 ControlLayoutMenu(style: .card, onEdit: { controls.visible = true; controls.editing = true; model.menu = false }) { openedEditor in
@@ -7352,27 +7480,32 @@ struct LibraryHUD: View {
                 }
             }
             LabeledContent("Size") { Slider(value: $controls.sizeScale, in: 0.5...2) }
+                .padRange("ss-size", $controls.sizeScale, in: 0.5...2, step: 0.1, when: PadSessionMenu.on)
             LabeledContent("Opacity") { Slider(value: $model.opacity, in: 0.15...1) }
+                .padRange("ss-opacity", $model.opacity, in: 0.15...1, step: 0.05, when: PadSessionMenu.on)
             TouchAutoHidePicker()
             // Glass or an opaque disc (TouchControlStyle); the same choice as Settings › Appearance.
             LabeledContent("Button style") {
                 Picker("Button style", selection: $controlStyle) {
                     ForEach(TouchControlStyle.styles, id: \.id) { Text($0.name).tag($0.id) }
                 }.pickerStyle(.segmented).frame(maxWidth: 220)
-            }
-            Button("Edit Layout…", systemImage: "slider.horizontal.3") { controls.visible = true; controls.editing = true; model.menu = false }
+            }.padPicker("ss-style", $controlStyle, TouchControlStyle.styles.map(\.id), when: PadSessionMenu.on)
+            let edit: () -> Void = { controls.visible = true; controls.editing = true; model.menu = false }
+            Button("Edit Layout…", systemImage: "slider.horizontal.3", action: edit).padRow("ss-edit", when: PadSessionMenu.on, press: edit)
         }
         if GamepadInput.keyboardMouseAvailable || GamepadInput.enabled {
             Section("Controller") {
                 if GamepadInput.keyboardMouseAvailable {
-                    Picker("Controller", selection: Binding(get: { model.controllerMode ?? "" },
-                                                            set: { model.controllerMode = $0.isEmpty ? nil : $0; model.saveCurrentProfile() })) {
+                    let mode = Binding(get: { model.controllerMode ?? "" },
+                                       set: { model.controllerMode = $0.isEmpty ? nil : $0; model.saveCurrentProfile() })
+                    Picker("Controller", selection: mode) {
                         Text("Game's own support").tag("")
                         Text("XInput and DirectInput").tag("dinput")
                         Text("Keyboard and mouse").tag("keys")
-                    }
+                    }.padPicker("ss-mode", mode, ["", "dinput", "keys"], when: PadSessionMenu.on)
                     if model.controllerMode == "keys" {
                         Button("Controller binds", systemImage: "gamecontroller") { bindsPage = true }
+                            .padRow("ss-binds", when: PadSessionMenu.on, opens: true) { bindsPage = true }
                     }
                     if model.controllerMode == "dinput" {
                         // ml1240: the DirectInput device exists only from the launch on.
@@ -7386,7 +7519,7 @@ struct LibraryHUD: View {
                             Spacer()
                             Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                         }.contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.plain).padRow("ss-assist", when: PadSessionMenu.on, opens: true) { assistPage = true }
                 }
             }
         }
@@ -7394,13 +7527,18 @@ struct LibraryHUD: View {
             LibraryPointerSettings(compact: true)
             MouseLockRow()
             Button("Show Keyboard", systemImage: "keyboard") { model.menu = false; LibraryKeyboard.show() }
-            if DesktopKeys.barEnabled { Button("Key Bar", systemImage: "keyboard.badge.ellipsis") { model.menu = false; LibraryKeyBar.toggle() } }
+                .padRow("ss-keyboard", when: PadSessionMenu.on) { model.menu = false; LibraryKeyboard.show() }
+            if DesktopKeys.barEnabled {
+                Button("Key Bar", systemImage: "keyboard.badge.ellipsis") { model.menu = false; LibraryKeyBar.toggle() }
+                    .padRow("ss-keybar", when: PadSessionMenu.on) { model.menu = false; LibraryKeyBar.toggle() }
+            }
         }
     }
 
     @ViewBuilder private var tabDisplayRows: some View {
         Section {
-            FPSChoice(mode: Binding(get: { model.fpsMode }, set: { model.setFPS($0) }))
+            let fps = Binding(get: { model.fpsMode }, set: { model.setFPS($0) })
+            FPSChoice(mode: fps).padPicker("ss-fps", fps, FPSChoice.order(current: model.fpsMode), when: PadSessionMenu.on)
             HeatHoldRow()   // (heat-hold) shown only while a hold is on
             // Saved to the game with the rest of the session's profile.
             // MADEIRA_SESSION_TOOLS=0 hides it.
@@ -7408,31 +7546,35 @@ struct LibraryHUD: View {
                 Picker("Aspect & scaling", selection: $model.displayMode) {
                     ForEach(DisplayMode.allCases, id: \.self) { mode in Label(mode.label, systemImage: mode.symbol).tag(mode) }
                 }.pickerStyle(.menu)
+                .padPicker("ss-aspect", $model.displayMode, Array(DisplayMode.allCases), when: PadSessionMenu.on)
             }
             MagnifierRow()
         }
         if model.canPause || model.paused {
-            Button(model.paused ? "Resume" : "Pause", systemImage: model.paused ? "play.fill" : "pause.fill") {
-                model.setPaused(!model.paused); if model.paused { model.menu = false }
-            }
+            let pause: () -> Void = { model.setPaused(!model.paused); if model.paused { model.menu = false } }
+            Button(model.paused ? "Resume" : "Pause", systemImage: model.paused ? "play.fill" : "pause.fill", action: pause)
+                .padRow("ss-pause", when: PadSessionMenu.on, press: pause)
         }
         if GameScreenshot.enabled {
-            Button("Screenshot", systemImage: "camera") { model.menu = false; GameScreenshot.take() }
+            let shot: () -> Void = { model.menu = false; GameScreenshot.take() }
+            Button("Screenshot", systemImage: "camera", action: shot).padRow("ss-shot", when: PadSessionMenu.on, press: shot)
         }
         videoFramesSection
         screenEffectsSection
         Section("Performance overlay") {
-            Toggle("Show overlay", isOn: $model.performance)
-            DisclosureGroup("What it shows", isExpanded: $overlayShowsOpen) {
+            Toggle("Show overlay", isOn: $model.performance).padToggle("ss-overlay", $model.performance, when: PadSessionMenu.on)
+            DisclosureGroup(isExpanded: $overlayShowsOpen) {
                 ForEach(OverlayStyle.fields, id: \.self) { field in
-                    Toggle(field, isOn: Binding(get: { model.overlayFields.contains(field) }, set: { on in
+                    let shown = Binding(get: { model.overlayFields.contains(field) }, set: { on in
                         model.overlayFields.removeAll { $0 == field }; if on { model.overlayFields.append(field) }
-                    })).font(.subheadline).disabled(!model.performance)
+                    })
+                    Toggle(field, isOn: shown).font(.subheadline).disabled(!model.performance)
+                        .padToggle("ss-field-\(field)", shown, when: PadSessionMenu.on && model.performance)
                 }
-            }
-            DisclosureGroup("Look", isExpanded: $overlayLookOpen) {
+            } label: { Text("What it shows").padToggle("ss-shows", $overlayShowsOpen, when: PadSessionMenu.on) }
+            DisclosureGroup(isExpanded: $overlayLookOpen) {
                 OverlayStyleSettings()
-            }
+            } label: { Text("Look").padToggle("ss-look", $overlayLookOpen, when: PadSessionMenu.on) }
         }
         if sessionTools && sessionDiagnostics { diagnosticsSection }
     }
@@ -7450,6 +7592,10 @@ struct LibraryHUD: View {
                     Text("reads the log so far").font(.caption2).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity)
             }.buttonStyle(.bordered)
+            .padItem("ss-help", cornerRadius: 12, when: PadSessionMenu.on && sessionTabs) {
+                LogStore.shared.log("[get-help] froze: opened from the Session menu while \(entry.title) runs")
+                frozeHelp = true
+            }
         }
     }
 
@@ -7459,6 +7605,7 @@ struct LibraryHUD: View {
         if dockFriends.available {
             Section {
                 sessionRow("Friends") { steamStatus = SteamOnlineStatus.current; friendsPage = true }
+                    .padRow("ss-friends", when: PadSessionMenu.on, opens: true) { steamStatus = SteamOnlineStatus.current; friendsPage = true }
             }.listRowBackground(sessionFill).listRowInsets(EdgeInsets())
         }
         Section {
@@ -7470,6 +7617,7 @@ struct LibraryHUD: View {
                     Text("unsaved is lost").font(.caption2).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity)
             }.buttonStyle(.bordered).tint(.red)
+            .padItem("ss-quit", cornerRadius: 12, when: PadSessionMenu.on) { model.quitToLibrary() }
             if let appID = model.activeEntry?.steamAppID, SteamOwnedLibrary.cloudQuitEnabled {
                 SteamCloudQuitRow(appID: appID, beside: AnyView(quit))
                     .buttonStyle(.borderless)
@@ -7477,25 +7625,36 @@ struct LibraryHUD: View {
                 quit
             }
             if model.dockGameEnded {
-                Button {
+                let close: () -> Void = {
                     LogStore.shared.log("[frontend] closing Madeira after the Dock game ended")
-                    exit(0)
-                } label: {
-                    Label("Close Madeira", systemImage: "checkmark.circle")
-                }.buttonStyle(.borderless)
+                    MadeiraReopen.run { exit(0) }
+                }
+                Button(action: close) {
+                    Label(MadeiraReopen.closeTitle, systemImage: "checkmark.circle")
+                }.buttonStyle(.borderless).padRow("ss-close", when: PadSessionMenu.on, press: close)
                 Text("The game and Steam have closed, and Steam has saved. Madeira runs one game each time it is opened: open it again to play.")
                     .font(.caption).foregroundStyle(.secondary)
             } else if model.forceCloseOffered {
-                Button(role: .destructive) {
+                let force: () -> Void = {
                     LogStore.shared.log("[frontend] force close: the program ignored the close request; closing Madeira", level: .error)
                     exit(0)
-                } label: {
+                }
+                Button(role: .destructive, action: force) {
                     Label("Force close Madeira", systemImage: "xmark.octagon").foregroundStyle(.red)
-                }.tint(.red).buttonStyle(.borderless)
+                }.tint(.red).buttonStyle(.borderless).padRow("ss-force", when: PadSessionMenu.on, press: force)
                 Text("The game did not respond to Quit game. This closes Madeira at once: unsaved progress, and settings the game changed in this session, are lost.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }.listRowBackground(Color.clear)
+    }
+}
+
+/// (pad-session-menu) The Session menu's card as a layer of the controller's highlight, starting on its tabs.
+/// B and LB / RB are the overlay's own (LibrarySessionOverlay).
+struct SessionMenuPad: ViewModifier {
+    let on: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if PadSessionMenu.on, on { content.padLayer(PadSessionMenu.layer, start: "ss-tabs", back: nil) } else { content }
     }
 }
 
@@ -8254,6 +8413,8 @@ private struct LaunchFloodShape: Shape {
     @Published private(set) var coverImage: UIImage?
     @Published private(set) var heroImage: UIImage?
     private var imageAppID: Int?
+    /// (classic-start) The wide artwork could not be had (no such picture, no network).
+    @Published private var heroMissed = false
     private var watch: Task<Void, Never>?
     private let enabled = MadeiraConfig.flag("MADEIRA_LAUNCH_FLOOD")   // 0: the starting screen fades in without growing out of the Play button
 
@@ -8279,12 +8440,22 @@ private struct LaunchFloodShape: Shape {
 
     func cover(for appID: Int?) -> UIImage? { appID != nil && appID == imageAppID ? coverImage : nil }
     func hero(for appID: Int?) -> UIImage? { appID != nil && appID == imageAppID ? heroImage : nil }
+    /// (classic-start) This game's wide artwork is still on its way here.
+    func awaitsHero(for appID: Int?) -> Bool { appID != nil && appID == imageAppID && heroImage == nil && !heroMissed }
+    /// (classic-start) This game's wide artwork was asked for and there is none.
+    func missedHero(for appID: Int?) -> Bool { appID != nil && appID == imageAppID && heroMissed }
+    /// (classic-start) The starting screen is gone: let its artwork go, so none of it stays in memory beside the game.
+    func dropArt() { imageAppID = nil; coverImage = nil; heroImage = nil; heroMissed = false }
 
     private func fetch(_ url: URL?, into keyPath: ReferenceWritableKeyPath<LaunchCurtain, UIImage?>, appID: Int) {
         guard let url else { return }
         Task { [weak self] in
-            guard let fetched = try? await URLSession.shared.data(from: url), let img = UIImage(data: fetched.0),
-                  let self, self.imageAppID == appID else { return }
+            let img = (try? await URLSession.shared.data(from: url)).flatMap { UIImage(data: $0.0) }
+            guard let self, self.imageAppID == appID else { return }
+            guard let img else {
+                if keyPath == \LaunchCurtain.heroImage { self.heroMissed = true }
+                return
+            }
             self[keyPath: keyPath] = img
             if keyPath == \LaunchCurtain.heroImage, let hv = self.heroView, hv.image == nil { hv.image = img }
         }
@@ -8310,7 +8481,7 @@ private struct LaunchFloodShape: Shape {
         hidesStartingScreen = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.hidesStartingScreen = false }
         if let appID, appID != imageAppID {
-            imageAppID = appID; coverImage = nil; heroImage = nil
+            imageAppID = appID; coverImage = nil; heroImage = nil; heroMissed = false
             fetch(artwork, into: \.coverImage, appID: appID)
             fetch(SteamLaunchBackdrop.hero(appID), into: \.heroImage, appID: appID)
         } else if appID == nil {
@@ -8326,7 +8497,7 @@ private struct LaunchFloodShape: Shape {
         UIViewPropertyAnimator(duration: 0.2, curve: .easeOut) { v.backgroundColor = Self.ink }.startAnimation()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self, self.covering, let root = self.window?.rootViewController?.view else { return }
-            let s = Surprises.launchSpinner(on: root.bounds.size)   // Surprises.swift
+            let s = Surprises.launchSpinner()   // Surprises.swift
             s.center = CGPoint(x: root.bounds.midX, y: root.bounds.midY); s.alpha = 0
             root.addSubview(s); self.spinner = s
             UIView.animate(withDuration: 0.3) { s.alpha = 1 }
@@ -8536,6 +8707,8 @@ extension LibraryView {
         // An iPhone on its side: a tap just beside Back, in the strip by the camera, goes back too
         // (NewLookBackStrip watches the window's taps; it draws nothing).
         .background { NewLookBackStrip().frame(width: 0, height: 0).accessibilityHidden(true) }
+        // (library-home) The sidebar over an upright iPhone, above the tab bar too.
+        .overlay { if LibraryHome.allowed { LibraryHomeDrawer(tab: { lookPick($0) }, open: { selected = $0 }) } }
         .modifier(LibrarySheets(model: model, browser: $browser, selected: $selected, jit: jit))
         // A game's page: every way of opening one (a cover, the banner, Search, a store's game,
         // Add a game) sets `selected`; in the new look it is pushed on the open tab instead.
@@ -8557,7 +8730,11 @@ extension LibraryView {
             pad.search = { lookPick(.search) }
             // B with nothing over the tab: Search goes back where it came from (the maintainer, Nov 9).
             // (A pushed page is a layer of its own: its B goes back a page.)
-            pad.rootBack = { if lookTab == .search { lookPick(lookBefore) } }
+            pad.rootBack = {
+                if lookTab == .search { lookPick(lookBefore) }
+                // (library-home) From a store or Recently added, back to the Library's first page.
+                else if lookTab == .library, LibraryHome.on, LibraryHomeModel.shared.section != .home { LibraryHomeModel.shared.section = .home }
+            }
             pad.enterPage(String(describing: lookTab))
         }
     }
@@ -8602,7 +8779,8 @@ extension LibraryView {
                 NavigationStack(path: $libraryPath) {
                     // The console look's rail and stage, or the grid (FluxLook.swift); each sets the page's title.
                     FluxLibraryRoot(title: item.title, enableJIT: enableJIT, open: { selected = $0 }, play: { lookPlay($0) },
-                                    refresh: { await SteamGamesSection.refresh() }, top: lookTop[.library, default: 0]) {
+                                    refresh: { await SteamGamesSection.refresh() }, top: lookTop[.library, default: 0],
+                                    add: { browser = true }, tab: { lookPick($0) }) {
                         NewLookScrollPage(refresh: { await SteamGamesSection.refresh() }, top: lookTop[.library, default: 0]) { width in
                             NewLookLibraryPage(width: width, enableJIT: enableJIT,
                                                open: { selected = $0 }, play: { lookPlay($0) },
@@ -8820,6 +8998,23 @@ extension LibraryView {
     }
 }
 
+/// (library-home) The game page's checks as it opens, and "Play anyway?" (as LibraryDetail.lookHero has them).
+private struct HomeGameChecks: ViewModifier {
+    let refresh: () async -> Void
+    let id: UUID
+    @Binding var question: String?
+    let playAnyway: () -> Void
+    func body(content: Content) -> some View {
+        content
+            .task(id: id) { await refresh() }
+            .alert(L("Play anyway?"), isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } })) {
+                Button(L("Play Anyway"), action: playAnyway)
+                Button(L("Cancel"), role: .cancel) {}
+            } message: { Text(question ?? "") }
+            .background { NewLookPopupLayer(shown: HuntPadPopups.on && question != nil) { question = nil } }   // (hunt-pad-popups)
+    }
+}
+
 /// A page pushed inside a new-look tab (each tab has its own NavigationStack).
 enum NewLookRoute: Hashable {
     case store(NewLookStore)
@@ -8936,7 +9131,9 @@ extension LibraryDetail {
             let wide = geo.size.width >= 600
             // (stock-apple) The game page is Apple's plain grouped list: no art behind it, no split.
             let flux = FluxLook.allowed && consoleLook && !StockApple.on
-            if flux, geo.size.width >= FluxLook.splitWidth, !typeSize.isAccessibilitySize {
+            if homeLook {
+                homePage(geo)
+            } else if flux, geo.size.width >= FluxLook.splitWidth, !typeSize.isAccessibilitySize {
                 // The console look on a wide page: the name and Play stay put on the leading side
                 // (the art behind the page stands in for the cover), the settings scroll beside them.
                 HStack(spacing: 0) {
@@ -9000,6 +9197,184 @@ extension LibraryDetail {
         }
     }
 
+    // MARK: (library-home) The game page over its art
+
+    fileprivate var homeLook: Bool { LibraryHome.allowed && libraryHome && consoleLook }
+
+    /// The art on top (or behind, on a wide page), its name, what it is, Play and Get Help; its
+    /// settings in a panel under them, or beside them on a wide page.
+    @ViewBuilder private func homePage(_ geo: GeometryProxy) -> some View {
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        let wide = LibraryHome.wide(geo.size) && !typeSize.isAccessibilitySize
+        let whole = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+        let rest = geo.frame(in: .global).minY
+        Group {
+            if wide {
+                HStack(spacing: pad ? 32 : 20) {
+                    ScrollViewReader { reader in
+                        ScrollView(.vertical, showsIndicators: false) {
+                            homeHero(pad: pad, wide: true)
+                                .frame(maxWidth: 560, minHeight: geo.size.height - 24, alignment: .bottomLeading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.bottom, 24)
+                                .id("pad-top")
+                        }
+                        .padScrollFollow(reader, toTop: ["gp-play"])
+                    }
+                    ScrollViewReader { reader in
+                        List { homeSettings }
+                            .listStyle(.insetGrouped)
+                            .scrollContentBackground(.hidden)
+                            .contentMargins(.horizontal, 12, for: .scrollContent)
+                            .padScrollFollow(reader)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: NewLook.sheetRadius, style: .continuous))
+                    .modifier(LibraryHomePanel(shape: RoundedRectangle(cornerRadius: NewLook.sheetRadius, style: .continuous)))
+                    .frame(width: min(420, geo.size.width * 0.44))
+                    .padding(.vertical, 8)
+                }
+                .padding(.leading, pad ? 28 : 8).padding(.trailing, pad ? 20 : 0)
+                .background { LibraryHomeBackdrop(entry: entry, height: whole, scroll: .still) }
+            } else {
+                ScrollViewReader { reader in
+                    List {
+                        Section {
+                            homeHero(pad: pad, wide: false, bar: rest)
+                                .padding(.top, 72)
+                                // The art and the panel behind the list move with it.
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { homeScroll.follow($0, rest: rest) }
+                                // Back from a page over this one: nothing moved, so nothing above fires.
+                                .onAppear { homeScroll.back() }
+                                .onDisappear { homeScroll.y = -whole; homeScroll.panel = -48 }
+                                // (library-home-2) The row's own settings come LAST. In 0.3.11 the lines above
+                                // came after them, and the list drew its grey card over the art.
+                                .listRowInsets(EdgeInsets())
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                                .id("pad-top")
+                        }
+                        homeSettings
+                    }
+                    .listStyle(.insetGrouped)
+                    .scrollContentBackground(.hidden)
+                    .contentMargins(.top, 0, for: .scrollContent)
+                    .padScrollFollow(reader, toTop: ["gp-play"])
+                }
+                .background { LibraryHomeBackdrop(entry: entry, height: 430, scroll: homeScroll, panel: true) }
+            }
+        }
+        .modifier(StockArtScheme(on: true))
+        // The game's name is on the page, over its art.
+        .toolbar { ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) } }
+        .toolbar { if entry.desktop != true { homeBar } }
+        .toolbar(.hidden, for: .tabBar)
+        .task(id: entry.steamID ?? entry.steamAppID) { storeInfo = await LibraryStoreInfo.load(entry) }
+    }
+
+    /// Pin, and the page's less used actions.
+    @ToolbarContentBuilder private var homeBar: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            let id = LibraryPins.id(entry)
+            Button { pins.toggle(id) } label: {
+                Label(pins.pinned(id) ? L("Unpin") : L("Pin"), systemImage: pins.pinned(id) ? "pin.fill" : "pin")
+            }
+            Menu {
+                if RunBadge.enabled { Button { runWhy = true } label: { Label(L("Why this rating"), systemImage: "checkmark.seal") } }
+                Button { shareSetup = true } label: { Label(L("Share Setup"), systemImage: "square.and.arrow.up") }
+            } label: { Label(L("More"), systemImage: "ellipsis") }
+        }
+    }
+
+    @ViewBuilder private var homeSettings: some View {
+        Group { lookSettings; lookHelp }
+            .listRowBackground(LibraryHome.row)
+    }
+
+    /// Fix this game, among the settings (the same action as Advanced's).
+    @ViewBuilder private var homeFixRow: some View {
+        if GetHelp.enabled, AutoTune.enabled, MadeiraConfig.flag("MADEIRA_AUTO_FIX_BUTTON"), entry.desktop != true {
+            NewLookLinkRow(id: "gp-fix", title: L("Fix this game"), note: quickFixNote, action: { quickFix() }) {
+                NewLookBadge(symbol: "wrench.and.screwdriver", color: .orange)
+            }
+        }
+    }
+
+    /// `bar`: where the bar with Back ends, for a page whose top scrolls under it.
+    private func homeHero(pad: Bool, wide: Bool, bar: CGFloat? = nil) -> some View {
+        let playing = model.startingJIT == entry.id
+        let played: String? = {
+            if let appID = entry.steamAppID, let summary = steam.playtime[appID]?.with(own: entry.lastPlayed).summary { return summary }
+            return entry.lastPlayed.map { String(format: L("Played %@"), $0.formatted(.relative(presentation: .named))) }
+        }()
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .bottom, spacing: 16) {
+                // No wide art: the cover stands beside the name.
+                if LibraryCoverCache.Source.hero(entry) == nil, entry.desktop != true {
+                    artwork(backdrop: false).frame(width: 92, height: 138)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                LibraryHomeLogo(entry: entry, size: pad ? CGSize(width: 320, height: 170) : wide ? CGSize(width: 200, height: 84) : CGSize(width: 210, height: 108))
+            }
+            // Gone before it is under Back.
+            .visualEffect { view, place in
+                let above: CGFloat = place.frame(in: .global).minY - (bar ?? -1000)
+                return view.opacity(Double(min(1, max(0, (above + 40) / 60))))
+            }
+            if let text = storeInfo?.text, !text.isEmpty {
+                Text(text).font(pad ? .body : .subheadline).foregroundStyle(.white.opacity(0.92)).lineLimit(wide && !pad ? 3 : 5)
+                    .shadow(color: .black.opacity(0.5), radius: 4)
+            }
+            LibraryHomeFlow {
+                // (run-badge-grid) "Does it run?"; a tap or Y opens "Why this rating".
+                if RunBadge.enabled, entry.desktop != true { RunStatusPill(entry: entry, plain: true) { runWhy = true } }
+                if let played { LibraryHomeFact(symbol: "clock", text: played) }
+                if let released = storeInfo?.released { LibraryHomeFact(symbol: "calendar", text: released) }
+                if storeInfo?.controller == true { LibraryHomeFact(symbol: "gamecontroller", text: L("Controller")) }
+            }
+            HStack(spacing: 12) {
+                Button(action: start) {
+                    HStack(spacing: 8) {
+                        if playing { ProgressView().tint(.white); Text("Starting JIT").fontWeight(.semibold) }
+                        else { Image(systemName: "play.fill"); Text("Play").fontWeight(.semibold) }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .modifier(LookPlayStyle(overArt: true))
+                .disabled(leaving)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { playFrame = $0 }
+                .padItem("gp-play", capsule: true) { start() }
+                .onReceive(NotificationCenter.default.publisher(for: AutoTune.configChanged)) { n in
+                    if (n.object as? String) == entry.windowsPath { reloadBCD() }
+                }
+                if GetHelp.enabled {
+                    LibraryHomePill(id: "gp-help", title: L("Get Help"), symbol: "lifepreserver") { getHelp = true }
+                }
+            }
+            lookUnderPlay.environment(\.newLookOverArt, true)
+        }
+        .padding(.bottom, 16)
+        .modifier(HomeGameChecks(refresh: { await refreshWillItRun() }, id: entry.id, question: $playAnyway) {
+            LogStore.shared.log("[will-it-run] play anyway: \(entry.title)")
+            playAnywayOK = true; playAnyway = nil; start()
+        })
+    }
+
+    /// Under Play: what auto-fix changed, why the game did not start, a running update, what can stop it.
+    @ViewBuilder private var lookUnderPlay: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if Self.pageA { gamePageACard.labelStyle(LibraryHomeLabel()) }
+            if DockOffline.enabled, let appID = entry.steamAppID, !entry.startsSteamGameDirectly {
+                DockOfflineMark(appID: appID, font: .footnote.weight(.semibold))
+            }
+        }
+        if let error {
+            Label { Text(error).textSelection(.enabled) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+                .padding(16).frame(maxWidth: .infinity, alignment: .leading).newLookCard()
+        }
+        if let appID = entry.steamAppID, let download = steam.downloads[appID] { SteamDownloadStatus(download: download).padding(16).newLookCard() }
+        if WillItRun.enabled, !willItRun.isEmpty { WillItRunCard(items: willItRun) }
+    }
+
     /// (game-page-fix) "Fix this game" and "Reset to Recommended" right under Play, same wording and same actions as in
     /// Advanced (which keeps its own copies). env.MADEIRA_GAME_PAGE_FIX = 0 takes the row off the page.
     @ViewBuilder var gamePageFixRow: some View {
@@ -9059,7 +9434,7 @@ extension LibraryDetail {
             else if entry.itchGameID != nil { parts.append("itch.io") }
             else if entry.eaOfferID != nil { parts.append("EA app") }
             else if entry.amazonProductID != nil { parts.append("Amazon Games") }
-            if let appID = entry.steamAppID, let summary = SteamOwnedLibrary.shared.playtime[appID]?.summary { parts.append(summary) }
+            if let appID = entry.steamAppID, let summary = SteamOwnedLibrary.shared.playtime[appID]?.with(own: entry.lastPlayed).summary { parts.append(summary) }
             else if let played = entry.lastPlayed { parts.append(String(format: L("Played %@"), played.formatted(.relative(presentation: .named)))) }
             return parts.joined(separator: " · ")
         }()
@@ -9175,7 +9550,8 @@ extension LibraryDetail {
         // (stock-apple stage 2) "Does it run?" as the page's first row, as a list row of Apple's own
         // (the stage 1 mockup the maintainer approved): the tier's symbol and word, its device, and Retest
         // suggested. It opens "Why this rating", a sheet, so no chevron (Apple rulebook 9.29).
-        if StockApple.stage2, RunBadge.enabled, entry.desktop != true {
+        // (library-home) There it is one of the facts under the game's name.
+        if StockApple.stage2, RunBadge.enabled, entry.desktop != true, !homeLook {
             Section { runStatusRow }
         }
         // What you change while playing sits on the game's own page (Apple rulebook 11.24).
@@ -9208,7 +9584,10 @@ extension LibraryDetail {
             if ControlPresetsModel.managerEnabled {
                 GameTouchLayoutRow(entry: $entry) { model.save(entry) }
             }
-        } header: { Text(L("While playing")) }
+            if homeLook { homeFixRow }
+        } header: {
+            if homeLook { Text(L("Game settings")).font(.title3.bold()).foregroundStyle(Color.primary).textCase(nil) } else { Text(L("While playing")) }
+        }
         ForEach(Array(pageGroups.enumerated()), id: \.offset) { _, group in
             Section {
                 ForEach(group, id: \.self) { item in
@@ -9250,7 +9629,8 @@ extension LibraryDetail {
 
     /// Get Help, and Uninstall at the very bottom (a destructive choice goes last: Apple rulebook 9.21).
     @ViewBuilder private var lookHelp: some View {
-        if GetHelp.enabled {
+        // (library-home) There Get Help is beside Play.
+        if GetHelp.enabled, !homeLook {
             Section {
                 // Opens a sheet, so no chevron (a chevron means "go deeper": Apple rulebook 9.29).
                 Button { getHelp = true } label: {
@@ -9329,9 +9709,19 @@ extension LibraryDetail {
 /// glass. Off (env.MADEIRA_STOCK_APPLE_4 = 0): ultra thin (the steps) or regular (a failure) material, as in 0.2.99.
 struct StockStartCard: ViewModifier {
     let thin: Bool
+    @Environment(\.startGlass) private var glass
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ViewBuilder func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: NewLook.cardRadius, style: .continuous)
-        if StockApple.stage4 {
+        if glass, !reduceTransparency {
+            // (start-glass) Over the game's artwork: Apple's Liquid Glass on iOS 26, its blur before that.
+            if #available(iOS 26.0, *) {
+                content.glassEffect(.regular, in: shape)
+            } else {
+                content.background(.ultraThinMaterial, in: shape)
+                    .overlay(shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+            }
+        } else if StockApple.stage4 {
             content.background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
         } else if thin {
             content.background(.ultraThinMaterial, in: shape)
@@ -9346,6 +9736,26 @@ struct StockStartBackground: View {
     var body: some View {
         // Dark like the screen over it (newLookLaunch sets dark and white text), also in light mode.
         if StockApple.stage4 { Color(uiColor: .systemGroupedBackground).environment(\.colorScheme, .dark) } else { NewLookBackground() }
+    }
+}
+
+/// The starting screen's controller layer, the same for both looks.
+private struct StartScreenPad: ViewModifier {
+    let failed: Bool
+    func body(content: Content) -> some View {
+        content
+        .padLayer("start", start: failed ? "ln-help" : PadStartScreen.first, back: {
+            // B never stops by itself: it shows Stop, and A on it stops (the maintainer's "asks first").
+            let pad = PadHighlight.shared
+            pad.show()
+            let stopped = DockStartScreen.shared.failure != nil || LibraryModel.shared.poolRestartNote != nil
+            pad.move(toAny: stopped ? ["ln-close", "ln-restart", "ln-help"] : ["ln-stop"])
+        })
+        .onChange(of: failed) { _, now in
+            // The start stopped: the highlight goes to Get Help (or Close when Get Help is off).
+            // Its buttons are laid out on the next pass.
+            if now { DispatchQueue.main.async { PadHighlight.shared.move(toAny: ["ln-help", "ln-restart", "ln-close"]) } }
+        }
     }
 }
 
@@ -9366,7 +9776,6 @@ extension LibraryHUD {
                         .clipShape(RoundedRectangle(cornerRadius: NewLook.coverRadius, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: NewLook.coverRadius, style: .continuous).strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
                         .shadow(color: .black.opacity(0.5), radius: 14, y: 8)
-                        .christmasLedge(inset: 6, depth: 8, lights: true, seed: entry.title)   // (christmas-snow)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { coverFrame = $0; LaunchCurtain.shared.track($0) }
                         .opacity(coverLanded ? 1 : 0)
                         .modifier(LaunchEntrance(visible: launchVisible, step: 0, rise: CGSize(width: 0, height: 20), scale: 0.88, still: curtained))
@@ -9419,18 +9828,7 @@ extension LibraryHUD {
         .padding(.top, geo.safeAreaInsets.top)
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
-        .padLayer("start", start: failed ? "ln-help" : "ln-stop", back: {
-            // B never stops by itself: it shows Stop, and A on it stops (the maintainer's "asks first").
-            let pad = PadHighlight.shared
-            pad.show()
-            let stopped = DockStartScreen.shared.failure != nil || LibraryModel.shared.poolRestartNote != nil
-            pad.move(toAny: stopped ? ["ln-close", "ln-restart", "ln-help"] : ["ln-stop"])
-        })
-        .onChange(of: failed) { _, now in
-            // The start stopped: the highlight goes to Get Help (or Close when Get Help is off).
-            // Its buttons are laid out on the next pass.
-            if now { DispatchQueue.main.async { PadHighlight.shared.move(toAny: ["ln-help", "ln-restart", "ln-close"]) } }
-        }
+        .modifier(StartScreenPad(failed: failed))
     }
 
     /// Stop, the live log, Show desktop, Close Madeira and Show game view, as the old screen had.
@@ -9533,5 +9931,239 @@ extension LibraryHUD {
             if model.poolRestartNote != nil, let i = steps.lastIndex(where: { $0.state == .active }) { steps[i].state = .failed }
             return steps
         }
+    }
+}
+
+// MARK: - The classic starting screen (classic-start)
+
+/// (classic-start) The starting screen as it was before the new look: the game's cover, its title and what
+/// the start is doing, over the game's own wide artwork. Everything the step list's screen can do stays:
+/// Stop, the live log, Show Desktop, Close Madeira, Show Game View, the failure card with Get Help, and
+/// the controller. Read once.
+enum ClassicStart {
+    static let on = MadeiraConfig.flag("MADEIRA_CLASSIC_START")   // 0: the starting screen is the list of steps on a plain background
+
+    /// (start-glass) A stopped start's card is glass, with the artwork showing through.
+    static let glass = MadeiraConfig.flag("MADEIRA_START_GLASS")   // 0: the card of a start that stopped is solid grey
+
+    /// How the cover is drawn, for the launch flood to land looking the same (LaunchCurtain).
+    @MainActor static func coverStyle(wide: Bool) -> LaunchCurtain.CoverStyle {
+        LaunchCurtain.CoverStyle(corner: corner(wide: wide), shadowOpacity: 0.55, shadowRadius: 15, shadowOffset: CGSize(width: 0, height: 14))
+    }
+    static func corner(wide: Bool) -> CGFloat { wide ? 20 : 16 }
+
+    /// The cover's height in the room there is; its width is two thirds of it.
+    static func coverHeight(available: CGFloat, wide: Bool, busy: Bool) -> CGFloat {
+        wide ? min(max(available * (busy ? 0.6 : 0.68), 150), 470) : min(max(available * (busy ? 0.2 : 0.28), 135), 340)
+    }
+
+    /// The picture behind the start: the wide artwork, else the cover, blurred (it would show its
+    /// title twice). nil: the game has neither. Decoded off the main thread, no larger than it is used.
+    nonisolated static func picture(hero: URL?, resident: UIImage?, file: URL?, covers: [URL]) async -> UIImage? {
+        if let hero, let data = await fetch(hero), let wide = LibraryCoverCache.downsample(data: data, pixelWidth: 1240) { return wide }
+        if let resident, let soft = blurred(resident) { return soft }
+        if let file, let cover = LibraryCoverCache.downsample(url: file, pixelWidth: 240), let soft = blurred(cover) { return soft }
+        for url in covers {
+            if Task.isCancelled { return nil }
+            if let data = await fetch(url), let cover = LibraryCoverCache.downsample(data: data, pixelWidth: 240), let soft = blurred(cover) { return soft }
+        }
+        return nil
+    }
+
+    nonisolated private static func fetch(_ url: URL) async -> Data? {
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return data
+    }
+
+    /// Blurred once into a picture 240 pixels wide, so nothing is blurred while the game starts.
+    nonisolated private static func blurred(_ image: UIImage) -> UIImage? {
+        guard let source = image.cgImage, source.width > 0 else { return nil }
+        let scale = min(1, 240 / CGFloat(source.width))
+        let small = CIImage(cgImage: source).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let soft = small.clampedToExtent().applyingGaussianBlur(sigma: 9)
+        return CIContext(options: [.cacheIntermediates: false]).createCGImage(soft, from: small.extent.integral).map { UIImage(cgImage: $0) }
+    }
+}
+
+/// (classic-start) Behind the classic starting screen: the game's artwork under the dimming the launch flood
+/// uses too. A game with no picture at all, and the Wine desktop, keep the plain background. The picture is
+/// this view's own, so it goes with the starting screen, before the game needs the memory.
+struct ClassicStartBackdrop: View {
+    let entry: LibraryEntry
+    let steamID: Int?
+    @ObservedObject private var curtain = LaunchCurtain.shared
+    @State private var picture: UIImage?
+    @State private var none = false
+
+    var body: some View {
+        let waits = curtain.awaitsHero(for: steamID)
+        ZStack {
+            if none { StockStartBackground() } else { Color.black }
+            if let image = curtain.hero(for: steamID) ?? picture {
+                GeometryReader { geo in
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height).clipped()
+                }
+                .overlay(Color.black.opacity(0.65))
+                .transition(.opacity)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        // The launch flood is usually fetching the wide artwork already: wait for it, and look
+        // further only when it has none.
+        .task(id: "\(steamID ?? 0) \(waits)") {
+            guard !waits, picture == nil, curtain.hero(for: steamID) == nil else { return }
+            guard entry.desktop != true else { none = true; return }
+            let cover = LibraryCoverCache.Source.entry(entry) ?? steamID.map { LibraryCoverCache.Source.steam($0) }
+            let hero = curtain.missedHero(for: steamID) ? nil : steamID.flatMap { SteamLaunchBackdrop.hero($0) }
+            let found = await ClassicStart.picture(hero: hero, resident: cover.flatMap { LibraryCoverCache.shared.bestResident($0.key, near: 240) },
+                                                   file: cover?.file, covers: cover?.urls ?? [])
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.5)) { picture = found }
+            none = found == nil
+        }
+    }
+}
+
+extension LibraryHUD {
+    /// The Steam app whose wide artwork stands behind the start: the game itself, else its store match.
+    func classicSteamID(_ entry: LibraryEntry) -> Int? { dockStart.appID ?? entry.steamAppID ?? entry.steamID }
+
+    @ViewBuilder func classicLaunch(_ entry: LibraryEntry, geometry geo: GeometryProxy) -> some View {
+        let available = max(0, geo.size.height - geo.safeAreaInsets.top - geo.safeAreaInsets.bottom)
+        let wide = geo.size.width > geo.size.height
+        let failed = dockStart.failure != nil || model.poolRestartNote != nil
+        let coverHeight = ClassicStart.coverHeight(available: available, wide: wide, busy: failed || model.launchLogs)
+        Group {
+            if wide {
+                // On its side: the cover large at the left, the words and buttons beside it. They scroll
+                // when they need more room than a phone has (a stopped start, the live log).
+                HStack(alignment: .center, spacing: max(28, geo.size.width * 0.045)) {
+                    classicCover(entry, height: coverHeight, wide: true)
+                    ScrollView {
+                        classicWords(entry, wide: true, short: available < 440, failed: failed, available: available)
+                            .frame(maxWidth: 520, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 12)
+                            .frame(minHeight: available)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                }
+                .padding(.leading, max(geo.safeAreaInsets.leading + 28, geo.size.width * 0.09))
+                .padding(.trailing, geo.safeAreaInsets.trailing + 24)
+            } else {
+                ScrollView {
+                    VStack(spacing: 20) {
+                        classicCover(entry, height: coverHeight, wide: false)
+                        classicWords(entry, wide: false, short: false, failed: failed, available: available)
+                    }
+                    .frame(maxWidth: 520)
+                    .padding(20)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: available)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+        }
+        .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.86), value: failed)
+        .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.86), value: model.launchLogs)
+        .frame(width: geo.size.width, height: available)
+        .padding(.top, geo.safeAreaInsets.top)
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+        .modifier(StartScreenPad(failed: failed))
+    }
+
+    private func classicCover(_ entry: LibraryEntry, height: CGFloat, wide: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: ClassicStart.corner(wide: wide), style: .continuous)
+        return launchCover(entry).frame(width: height * 2 / 3, height: height)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.55), radius: 15, y: 14)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { coverFrame = $0; LaunchCurtain.shared.track($0) }
+            .opacity(coverLanded ? 1 : 0)
+            .modifier(LaunchEntrance(visible: launchVisible, step: 0, rise: wide ? CGSize(width: -36, height: 0) : CGSize(width: 0, height: 26),
+                                     scale: 0.86, still: curtained))
+    }
+
+    /// The title, what the start is doing with the seconds under it, and the buttons; or why it stopped.
+    @ViewBuilder private func classicWords(_ entry: LibraryEntry, wide: Bool, short: Bool, failed: Bool, available: CGFloat) -> some View {
+        let rise = wide ? CGSize(width: 22, height: 0) : CGSize(width: 0, height: 14)
+        VStack(alignment: wide ? .leading : .center, spacing: short ? 10 : 14) {
+            Text(entry.title).font(.system(size: wide ? (short ? 28 : 38) : 28, weight: .bold))
+                .multilineTextAlignment(wide ? .leading : .center)
+                .lineLimit(2).minimumScaleFactor(0.6)
+                .modifier(LaunchEntrance(visible: launchVisible, step: 1, rise: rise, still: curtained))
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                VStack(alignment: wide ? .leading : .center, spacing: 6) {
+                    if !failed {
+                        let status = dockStart.active ? dockStatus : launchIdleStatus
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small).tint(.white)
+                            Text(status).font(.subheadline).foregroundStyle(.white.opacity(0.78))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .contentTransition(.opacity).animation(.easeInOut(duration: 0.3), value: status)
+                        }
+                        if dockStart.active, let note = DockInstallers.note {
+                            Text(note).font(.caption).foregroundStyle(.white.opacity(0.6))
+                                .multilineTextAlignment(wide ? .leading : .center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Text("\(Int(context.date.timeIntervalSince(model.startingSince)))s")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.5))
+                }
+            }
+            .modifier(LaunchEntrance(visible: launchVisible, step: 2, rise: rise, still: curtained))
+            if failed {
+                lookFailure(entry).environment(\.startGlass, ClassicStart.glass)
+            } else {
+                classicControls.modifier(LaunchEntrance(visible: launchVisible, step: 3, rise: rise, still: curtained))
+            }
+            if model.launchLogs {
+                LibraryLiveLogs().frame(height: min(170, available * 0.3))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    /// The running start's buttons (lookControls), as one row of round ones; VoiceOver says their names.
+    @ViewBuilder private var classicControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                if model.current != nil {
+                    classicButton("ln-stop", L("Stop"), "stop.fill") { model.stopStartToLibrary() }
+                }
+                if model.installsRestartReady {
+                    classicButton("ln-restart", L("Close Madeira"), "arrow.clockwise") { model.closeForInstallsRestart() }
+                }
+                classicButton("ln-log", model.launchLogs ? L("Hide Live Log") : L("Show Live Log"), "text.alignleft", on: model.launchLogs) {
+                    model.toggleLaunchLogs()
+                }
+                if dockStart.holding {
+                    classicButton("ln-desktop", L("Show Desktop"), "macwindow") { dockStart.showDesktop(model) }
+                        .accessibilityHint(L("Shows the Windows desktop"))
+                }
+            }
+            if model.launchSlow && !dockStart.holding {
+                NewLookSheetButton(id: "ln-view", title: L("Show Game View"), symbol: "eye") { model.showGameView(reason: "button") }
+                    .frame(maxWidth: 280)
+            }
+        }
+    }
+
+    private func classicButton(_ id: String, _ label: String, _ symbol: String, on: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 19, weight: .semibold))
+                .frame(width: 46, height: 46)
+                .background(Circle().fill(Color.white.opacity(on ? 0.32 : 0.16)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain).foregroundStyle(.white)
+        .accessibilityLabel(label)
+        .padItem(id, capsule: true, press: action)
     }
 }

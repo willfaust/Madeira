@@ -175,6 +175,7 @@ struct SettingsPageView: View {
     @AppStorage(NewLook.zoomHapticsKey) private var zoomHaptics = true
     /// Appearance › Console look (FluxLook.swift).
     @AppStorage(FluxLook.key) private var consoleLook = true
+    @AppStorage(LibraryHome.key) private var libraryHome = true
     @AppStorage(LibraryEntry.bigPictureKey) private var bigPictureShown = false   // ml2260
     @AppStorage(NewLook.coverWidthKey) private var coverWidth: Double = 104
     @AppStorage(StockApple.artKey) private var artBehind = true
@@ -191,6 +192,7 @@ struct SettingsPageView: View {
 
     var body: some View {
         Form { content }
+            .presents(PresentOnce.on && page == .drives) { $0.batchMoveDialogs() }
             // A controller walks the rows with Madeira's highlight, which the page follows (settings-pad-rows).
             .modifier(PadSettingsForm())
             .navigationTitle(page.title).navigationBarTitleDisplayMode(.inline)
@@ -240,7 +242,7 @@ struct SettingsPageView: View {
             if DotNet10Model.enabled { DotNet10SettingsSection() }
             if VCRedistModel.enabled { VCRedistSettingsSection() }
             XAudio2SettingsSection()
-            if DXNativesModel.rowEnabled { DXNativesSettingsSection() }   // (dx-natives) env.MADEIRA_DX_NATIVES_ROW = 1
+            if DXNativesModel.rowEnabled { DXNativesSettingsSection() }   // (dx-natives) env.MADEIRA_DX_NATIVES_ROW = 0 hides it
             if PhysXModel.rowEnabled { PhysXSettingsSection() }   // (physx-parts) env.MADEIRA_PHYSX_ROW = 1
             WineGeckoSettingsSection()
         case .displayGraphics:
@@ -321,6 +323,14 @@ struct SettingsPageView: View {
                     .padItem("ap-console-look", cornerRadius: 12) { consoleLook.toggle() }
             } footer: {
                 Text("The Library shows a rail of covers, and the game you pick fills the screen. On a wide screen, Stores, Downloads and Settings show a rail beside the page, and a game's page shows its art behind it. Turn it off for the pages as they were.")
+            }
+        }
+        // (library-home) env.MADEIRA_LIBRARY_HOME = 0 takes the look and this row away.
+        if LibraryHome.allowed, consoleLook {
+            Section {
+                Toggle(L("New Library look"), isOn: $libraryHome).padToggle("ap-library-home", $libraryHome)
+            } footer: {
+                Text(L("The game you played last at the top, rows of games under it, and a sidebar with your stores. Turn it off for the grid of covers and the game page as they were."))
             }
         }
         Section {

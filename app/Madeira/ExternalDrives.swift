@@ -1025,12 +1025,15 @@ struct ExternalDrivesSection: View {
     @State private var adding = false
     @State private var error: String?
     @State private var scanning: ExternalFolder?
+    /// The drive whose own row opened Find games; nil: Add drive or folder.
+    @State private var scanRow: UUID?
     @State private var removing: ExternalFolder?
 
     var body: some View {
         Group {
-            // The dialogs and the sheet go on ONE view (a modifier on the Group would attach them to both).
-            drivesSection.batchMoveDialogs()
+            // The dialogs and the sheet go on ONE view (a modifier on the Group would attach them to both):
+            // the page's Form (SettingsPages.swift), as a Section is several views too (PresentOnce).
+            drivesSection.presents(!PresentOnce.on) { $0.batchMoveDialogs() }
             BatchMoveSection()      // BatchMove.swift: Move Games… and Move All Games to <drive>…
         }
     }
@@ -1046,13 +1049,15 @@ struct ExternalDrivesSection: View {
                 }
                 .swipeActions { Button("Remove", role: .destructive) { removing = folder } }
                 if drives.mounted[folder.id] != nil {
-                    Button("Find games on \(folder.name)") { scanning = folder }
-                        .padRow("drive-scan-\(folder.id.uuidString)") { scanning = folder }
+                    Button("Find games on \(folder.name)") { scanRow = folder.id; scanning = folder }
+                        .padRow("drive-scan-\(folder.id.uuidString)") { scanRow = folder.id; scanning = folder }
+                        .presents(PresentOnce.on) { $0.sheet(item: scan(from: folder.id)) { scanSheet($0) } }
                 }
             }
             Button("Add drive or folder") { FolderPickIdentity.begin(); picking = true }
                 .disabled(adding)
                 .padRow("drive-add") { FolderPickIdentity.begin(); picking = true }
+                .presents(PresentOnce.on) { driveImporter($0).sheet(item: scan(from: nil)) { scanSheet($0) } }
             if !drives.folders.isEmpty {
                 let target = Binding<UUID?>(
                     get: { drives.folders.first { $0.steamInstalls == true }?.id },
@@ -1070,13 +1075,26 @@ struct ExternalDrivesSection: View {
             Text("Pick a folder on a USB or SSD drive, or a whole drive that already has games on it. Windows sees it as a drive letter and as C:\\External\\<name>. Find games adds the games on it to the library; Steam libraries on it (steamapps or SteamLibrary) show up in the Steam section. Install Steam games on picks where new Steam downloads go by default (each install can still pick another place); on a drive they go into <name>\\SteamLibrary. Unplugging the drive while a game runs will close it. Restart Madeira after adding a folder for Windows to list the new drive.")
         }
         .onChange(of: picking) { _, now in if !now { FolderPickIdentity.end() } }
+        .presents(!PresentOnce.on) { driveImporter($0) }
+        .confirmationDialog("Remove \(removing?.name ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                            titleVisibility: .visible, presenting: removing) { folder in
+            Button("Remove", role: .destructive) { drives.remove(folder.id) }
+        } message: { _ in
+            Text("Madeira forgets this drive and removes its games from the library. The files on the drive are kept.")
+        }
+        .presents(!PresentOnce.on) { $0.sheet(item: $scanning) { scanSheet($0) } }
+    }
+
+    /// The folder picker of "Add drive or folder", on that row (PresentOnce).
+    private func driveImporter(_ row: some View) -> some View {
+        row
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             // external-launch-async: adding talks to the drive (bookmark, marker file, Steam scan); off the main thread, 20 s at most.
             guard ExternalDrives.launchAsync else {
                 do {
                     try drives.add(try result.get()); error = nil
                     SteamGamesModel.shared.refresh()
-                    scanning = drives.folders.last
+                    scanRow = nil; scanning = drives.folders.last
                 } catch { self.error = error.localizedDescription }
                 return
             }
@@ -1088,18 +1106,16 @@ struct ExternalDrivesSection: View {
                 if let failure { self.error = failure.localizedDescription; return }
                 SteamGamesModel.shared.refresh()
                 // Offer the games already on it.
-                scanning = drives.folders.first { $0.id == drives.lastPicked } ?? drives.folders.last
+                scanRow = nil; scanning = drives.folders.first { $0.id == drives.lastPicked } ?? drives.folders.last
             }
         }
-        .confirmationDialog("Remove \(removing?.name ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                            titleVisibility: .visible, presenting: removing) { folder in
-            Button("Remove", role: .destructive) { drives.remove(folder.id) }
-        } message: { _ in
-            Text("Madeira forgets this drive and removes its games from the library. The files on the drive are kept.")
-        }
-        .sheet(item: $scanning) { folder in
-            if let root = drives.mounted[folder.id] { ExternalGamesSheet(folder: folder, root: root.resolvingSymlinksInPath()) }
-        }
+    }
+    /// Find games: on the row that asked (a drive's own, or Add drive after adding one).
+    private func scan(from row: UUID?) -> Binding<ExternalFolder?> {
+        Binding(get: { scanRow == row ? scanning : nil }, set: { if $0 != nil || scanRow == row { scanning = $0 } })
+    }
+    @ViewBuilder private func scanSheet(_ folder: ExternalFolder) -> some View {
+        if let root = drives.mounted[folder.id] { ExternalGamesSheet(folder: folder, root: root.resolvingSymlinksInPath()) }
     }
 }
 

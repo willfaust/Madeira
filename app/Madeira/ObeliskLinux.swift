@@ -1435,6 +1435,7 @@ struct ObeliskLinuxSettingsSection: View {
                     Label(installed ? "Download again" : "Download and install", systemImage: "arrow.down.circle")
                 }
                 Button { importing = true } label: { Label("Install from a file…", systemImage: "folder") }
+                    .presents(PresentOnce.on) { importer($0) }
                 Link(destination: runtime.release.page) {
                     Label("Voile \(runtime.release.version) on GitHub", systemImage: "arrow.up.right.square")
                 }
@@ -1451,9 +1452,7 @@ struct ObeliskLinuxSettingsSection: View {
         } footer: {
             Text("Wine Linux runs a game in a Linux environment (Obelisk's engine: LKD, FEX and Linux Wine), with its anti-cheat, from its own Linux prefix. Choose it per game: open the game's page, then Advanced › Launch › Engine. Automatic picks the engine for you. Games Wine Linux can't start say why there. Madeira has to restart before switching engines.")
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
-            if case .success(let url) = result { runtime.install(file: url) }
-        }
+        .presents(!PresentOnce.on) { importer($0) }
         .onChange(of: runtime.generation) { _, _ in
             installed = ObeliskLinuxSession.complete(ObeliskLinuxSession.runtimeState)
         }
@@ -1469,6 +1468,13 @@ struct ObeliskLinuxSettingsSection: View {
         }
         .onChange(of: swapGiB) { _, _ in
             freeStorage = LinuxSwapSettings.freeBytes(at: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0])
+        }
+    }
+
+    /// The Files picker of "Install from a file…", on that row (PresentOnce).
+    private func importer(_ row: some View) -> some View {
+        row.fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
+            if case .success(let url) = result { runtime.install(file: url) }
         }
     }
 

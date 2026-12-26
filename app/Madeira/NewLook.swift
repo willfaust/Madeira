@@ -52,8 +52,19 @@ enum NewLook {
 /// grouped background (Apple rulebook 4.18), no material in the content (5.1).
 struct NewLookCard: ViewModifier {
     var radius: CGFloat = 22
+    @Environment(\.newLookOverArt) private var overArt
     func body(content: Content) -> some View {
-        content.background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+        content.background(overArt ? Color.black.opacity(0.45) : Color(uiColor: .secondarySystemGroupedBackground),
+                           in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+    }
+}
+
+/// (library-home) The view is over a game's art: its cards let the art through.
+private struct NewLookOverArtKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var newLookOverArt: Bool {
+        get { self[NewLookOverArtKey.self] }
+        set { self[NewLookOverArtKey.self] = newValue }
     }
 }
 
@@ -1951,9 +1962,10 @@ struct NewLookSheetButton: View {
     var symbol: String?
     var filled = false
     let action: () -> Void
+    @Environment(\.startGlass) private var glass
     var body: some View {
         Group {
-            if filled { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
+            if filled { button.buttonStyle(.borderedProminent) } else if glass { button.buttonStyle(GlassCardButtonStyle()) } else { button.buttonStyle(.bordered) }
         }
         .buttonBorderShape(.capsule).controlSize(.large)
         .padItem(id, capsule: true, press: action)
@@ -1965,6 +1977,27 @@ struct NewLookSheetButton: View {
             }
             .fontWeight(.semibold).frame(maxWidth: .infinity)
         }
+    }
+}
+
+private struct StartGlassKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// (start-glass) Inside the glass card of a stopped start (StockStartCard, Library.swift).
+    var startGlass: Bool {
+        get { self[StartGlassKey.self] }
+        set { self[StartGlassKey.self] = newValue }
+    }
+}
+
+/// (start-glass) The second buttons on the glass card: a clear white tint, so the glass under them shows.
+/// Not glass themselves, because glass on glass blurs nothing.
+private struct GlassCardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 20).frame(minHeight: 50)
+            .foregroundStyle(.white)
+            .background(Capsule().fill(.white.opacity(configuration.isPressed ? 0.3 : 0.16)))
+            .contentShape(Capsule())
     }
 }
 

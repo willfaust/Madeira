@@ -239,11 +239,12 @@ enum TestDefaults {
     static let moreGames: [(name: String, value: String, games: String)] = [
         // 235, the maintainer's card (features + repairs on, riskier engine changes off except in their own games):
         ("MADEIRA_QPC_SPIN_GAPS", "1", "steam:495420 steam:374320 steam:1718570 steam:2868840 steam:3607440 steam:2131650"),   // qpc-spin-relief-2 games
-        ("MADEIRA_X64_IMAGE_AUTO_RUN", "1", "exe:P5R.exe exe:JWE.exe exe:jwe2.exe exe:NeedForSpeedHeat.exe steam:1222680 exe:SonicRacingCrossWorlds.exe exe:SonicRacingCrossWorldsSteam.exe steam:2486820 exe:Undisputed.exe steam:1451190 exe:Minecraft.Windows.exe"),   // x64-image-auto-run: Persona 5 Royal, Jurassic World Evolution 1 and 2; x64-image-auto-run-games: Need for Speed Heat, Sonic Racing: CrossWorlds, Undisputed, Minecraft for Windows
+        ("MADEIRA_X64_IMAGE_AUTO_RUN", "1", "exe:P5R.exe exe:JWE.exe exe:jwe2.exe exe:NeedForSpeedHeat.exe steam:1222680 exe:SonicRacingCrossWorlds.exe exe:SonicRacingCrossWorldsSteam.exe steam:2486820 exe:Undisputed.exe steam:1451190 exe:Minecraft.Windows.exe steam:1687950 steam:648350 steam:1244460"),   // x64-image-auto-run: Persona 5 Royal, Jurassic World Evolution 1 and 2; x64-image-auto-run-games: Need for Speed Heat, Sonic Racing: CrossWorlds, Undisputed, Minecraft for Windows
         ("MADEIRA_DXMT_DYN_KEEP_MB", "256", "exe:fifa.exe exe:fut12go.exe"),                                // FIFA 12
         // hades-vcruntime: the Game Pass copy of Hades brings Microsoft's vcruntime140.dll but no msvcp140.dll. Our msvcp140 then
         // jumps to its own first byte and the game closes in a second (Crysis 3 Remastered's stop, same line in its list).
-        ("MADEIRA_APP_DLL_SHADOW", "vcruntime140.dll", "exe:Hades.exe"),                                       // Hades
+        // alan-wake-start: Alan Wake Remastered (Epic) stops at the same place (0.3.6, "[wild-exec] #1 ... in system DLL MSVCP140.dll +0x0").
+        ("MADEIRA_APP_DLL_SHADOW", "vcruntime140.dll", "exe:Hades.exe exe:Game_f_x64_EOS.exe"),                // Hades, Alan Wake Remastered
         ("MADEIRA_EC_NATIVE_NOWRITE", "1", "exe:hades2.exe steam:1145350 dir:XboxGames/Hades%20II"),                                   // Hades II mods
         ("MADEIRA_ICMP_CTX_FIX", "1", "exe:RobloxStudioBeta.exe exe:RobloxPlayerBeta.exe exe:RobloxStudioInstaller.exe"),   // Roblox
         // dxbc-slots-list: these games' Direct3D 12 shaders are DXBC (shader model 5) in player logs, and every such run drew
@@ -258,14 +259,17 @@ enum TestDefaults {
         ("MADEIRA_WAIT_CHILDREN", "1", "exe:RobloxStudioInstaller.exe exe:EOSBootstrapper.exe"),
         // Log only: more of Studio's own error lines than the default 64. Every line (MADEIRA_GUEST_LOG = all) only in test builds.
         ("MADEIRA_GUEST_LOG_LIMIT", "2000", "exe:RobloxStudioInstaller.exe exe:RobloxStudioBeta.exe"),
+        // system-msvcrt: the game's folder holds Windows XP's msvcrt.dll, which does not start here ("msvcrt.dll" failed to initialize).
+        ("MADEIRA_SYSTEM_MSVCRT", "1", "exe:splintercell3.exe steam:13570"),
         // dxmt-bc-astc: 6 GB iPhones store these games' compressed textures 4 to 8 times bigger (player logs with BC = NO, most
         // ended at 3.9 to 4.09 of 4096 MB). Does nothing on an iPhone 15 Pro or newer, whose GPU samples them as they are.
-        ("MADEIRA_DXMT_BC_ASTC", "1", "exe:SlimeRancher.exe steam:433340 exe:TheLongDrive.exe steam:1017180 exe:UltimateChickenHorse.exe steam:386940 exe:DREDGE.exe exe:F1_2013.exe exe:t6zm.exe exe:GH.exe exe:FSD-Win64-Shipping.exe steam:548430"),
+        ("MADEIRA_DXMT_BC_ASTC", "1", "exe:SlimeRancher.exe steam:433340 exe:TheLongDrive.exe steam:1017180 exe:UltimateChickenHorse.exe steam:386940 exe:DREDGE.exe exe:F1_2013.exe exe:t6zm.exe exe:GH.exe exe:FSD-Win64-Shipping.exe steam:548430 steam:1562430 steam:223670 exe:Planet%20Crafter.exe steam:1284190 exe:TheForest.exe steam:242760 exe:Schedule%20I.exe steam:3164500 exe:Hollow%20Knight%20Silksong.exe steam:1030300 exe:Drift%20Legends%202.exe steam:3664010 exe:The%20Park%20Keeper.exe steam:5484380"),
+        // (bc-astc-list-2) The last six ended at 3972 to 4089 of 4096 MB; none of them copies or updates these textures while it runs.
         // (hunt-lists-drives) The Long Drive is 1017180; 1030300, here before, is Hollow Knight: Silksong.
         // dxmt-ring-trim: these logs held 160 to 580 MB of finished upload blocks.
         // (ring-trim-list) Denshattack! held 2628 MB, The Wolf Among Us Remastered 1320 MB, Euro Truck Simulator 2 840 MB when iOS
         // was about to end Madeira.
-        ("MADEIRA_DXMT_RING_TRIM", "1", "exe:TheLongDrive.exe steam:1017180 exe:UltimateChickenHorse.exe steam:386940 exe:GH.exe exe:deadlock.exe steam:1422450 steam:1284190 steam:1313140 exe:BeamNG.drive.x64.exe steam:284160 exe:hoi4.exe exe:left4dead2.exe exe:MudRunner.exe exe:NieRAutomata.exe exe:oriwotw.exe steam:1057090 exe:PEAK.exe exe:hollow_knight.exe exe:SlimeRancher.exe steam:433340 exe:SlimeRancher2.exe exe:WaterparkSimulator.exe exe:BREACHLINE.exe exe:FSD-Win64-Shipping.exe steam:548430 exe:Denshattack_Proto-Win64-Shipping.exe steam:2524850 exe:TheWolfAmongUsRemastered.exe steam:227300"),
+        ("MADEIRA_DXMT_RING_TRIM", "1", "exe:TheLongDrive.exe steam:1017180 exe:UltimateChickenHorse.exe steam:386940 exe:GH.exe exe:deadlock.exe steam:1422450 steam:1284190 steam:1313140 exe:BeamNG.drive.x64.exe steam:284160 exe:hoi4.exe exe:left4dead2.exe exe:MudRunner.exe exe:NieRAutomata.exe exe:oriwotw.exe steam:1057090 exe:PEAK.exe exe:hollow_knight.exe exe:SlimeRancher.exe steam:433340 exe:SlimeRancher2.exe exe:WaterparkSimulator.exe exe:BREACHLINE.exe exe:FSD-Win64-Shipping.exe steam:548430 exe:Denshattack_Proto-Win64-Shipping.exe steam:2524850 exe:TheWolfAmongUsRemastered.exe steam:227300 steam:394360 steam:550 steam:675010 steam:524220 steam:3527290 steam:367520 steam:1657630 steam:5393860 steam:3884860"),
         ("MADEIRA_SYSTEM_DPI_96", "1", "exe:portal2.exe steam:620"),                                          // Portal 2
         ("MADEIRA_FEX_SMC_CROSSPAGE", "1", "steam:108600 steam:641990 steam:1313140"),                        // Zomboid, Escapists 2, Cult of the Lamb
         // web-window: Bambu Studio's home page and sign-in, which need WebView2 (Discord report, POISON).
@@ -280,18 +284,19 @@ enum TestDefaults {
         ("MADEIRA_THREAD_FAULT_ISOLATE", "GfeSDK.dll", "exe:TEKKEN%207.exe exe:TekkenGame-Win64-Shipping.exe steam:389730"),
         ("MADEIRA_CS2_VOLATILE_STRIP", "1", "exe:cs2.exe steam:730"),                                         // Counter-Strike 2 (publicOff)
         // (pool-reserve-lend) DLLs refused with room left: Blender, Dawn of Defiance, Demon Slayer (Hinokami Chronicles), Poppy Playtime.
-        ("MADEIRA_POOL_RESERVE_LEND", "1", "exe:blender.exe steam:2059530 steam:1490890 exe:APK-Win64-Shipping.exe exe:Poppy_Playtime-Win64-Shipping.exe steam:1721470"),
+        ("MADEIRA_POOL_RESERVE_LEND", "1", "exe:blender.exe steam:2059530 steam:1490890 exe:APK-Win64-Shipping.exe exe:Poppy_Playtime-Win64-Shipping.exe steam:1721470 steam:365670"),
         // (video-auto-games) Movies. Unreal games: "LogWmfMedia: Failed to load mfplay.dll" turned every Windows movie off.
-        ("MADEIRA_OPTIN_DLLS", "mfplay", unrealMovies),
+        // (asphalt-mfplay) Asphalt Legends' own exe imports MFPlay.DLL and ends with 0xC0000135 before its window without it.
+        ("MADEIRA_OPTIN_DLLS", "mfplay", unrealMovies + " exe:Asphalt9_Steam_x64_rtl.exe steam:1815780"),
         ("MADEIRA_WG_64BIT", "1", unrealMovies + " " + unityMovies),
         ("MADEIRA_WG_VIDEO_FORMAT", "argb32", unityMovies),
         ("MADEIRA_D3D11_NO_VIDEO_DEVICE", "1", unityMovies),
         // syscall-out-guard: died in the first store of NtOpenThreadToken / NtProtectVirtualMemory ("Exception: Code: 202")
         ("MADEIRA_SYSCALL_OUT_GUARD", "1", "exe:StageTour.exe steam:4452700 exe:Sky.exe steam:2325290 exe:Dungeons-Win64-Shipping.exe steam:1672970"),
         // getctx-x18: Unity's collector got the emulator stack's address as a thread's Rsp
-        ("MADEIRA_GETCTX_X18", "1", "steam:5064170 exe:Go%20Next.exe exe:SeaOfStars.exe steam:1244090 exe:Annihilated.exe steam:2638080 exe:SonsOfTheForest.exe steam:1326470 exe:Drift%20Racing%20Online.exe steam:635260 exe:Totally%20Reliable%20Delivery%20Service.exe exe:AEONS_ECHO.exe steam:2832330"),
+        ("MADEIRA_GETCTX_X18", "1", "steam:5064170 exe:Go%20Next.exe exe:SeaOfStars.exe steam:1244090 exe:Annihilated.exe steam:2638080 exe:SonsOfTheForest.exe steam:1326470 exe:Drift%20Racing%20Online.exe steam:635260 exe:Totally%20Reliable%20Delivery%20Service.exe exe:AEONS_ECHO.exe steam:2832330 steam:1569580 exe:BLUE%20PRINCE.exe steam:2828020 exe:Citystate%20Metropolis.exe steam:1011670"),
         // the same games: read a suspended thread's registers fresh
-        ("MADEIRA_CTX_REFRESH_64", "1", "steam:5064170 exe:Go%20Next.exe exe:SeaOfStars.exe steam:1244090 exe:Annihilated.exe steam:2638080 exe:SonsOfTheForest.exe steam:1326470 exe:Drift%20Racing%20Online.exe steam:635260 exe:Totally%20Reliable%20Delivery%20Service.exe exe:AEONS_ECHO.exe steam:2832330"),
+        ("MADEIRA_CTX_REFRESH_64", "1", "steam:5064170 exe:Go%20Next.exe exe:SeaOfStars.exe steam:1244090 exe:Annihilated.exe steam:2638080 exe:SonsOfTheForest.exe steam:1326470 exe:Drift%20Racing%20Online.exe steam:635260 exe:Totally%20Reliable%20Delivery%20Service.exe exe:AEONS_ECHO.exe steam:2832330 steam:1569580 exe:BLUE%20PRINCE.exe steam:2828020 exe:Citystate%20Metropolis.exe steam:1011670"),
         // heap-tail-keep: 16384 rounds of one 256 KB buffer in its first seconds
         ("MADEIRA_HEAP_TAIL_KEEP", "1", "exe:RocketLeague.exe steam:252950 dir:rocketleague/Binaries"),
         // late-winrt-classes: DataTransferManager and JsonArray were not found
@@ -322,9 +327,9 @@ enum TestDefaults {
         // dxmt-modes-any-bpp: Crash Bandicoot N. Sane Trilogy
         ("DXMT_MODE_LIST_ANY_BPP", "1", "steam:731490"),
         // dxmt-rottr-backbuffer: Rise of the Tomb Raider
-        ("MADEIRA_ROTTR_BACKBUFFER", "1", "exe:ROTTR.exe"),
+        ("MADEIRA_ROTTR_BACKBUFFER", "1", "exe:ROTTR.exe steam:391220"),
         // wine-d3dx9-effect-compiler: Mini Ninjas
-        ("MADEIRA_D3DX9_EFFECT_COMPILER", "1", "exe:ninja.exe"),
+        ("MADEIRA_D3DX9_EFFECT_COMPILER", "1", "exe:ninja.exe steam:35000"),
         // fex-callret-small: GTA V (both versions), Far Cry 3
         ("MADEIRA_FEX_CALLRET_RESERVE_KB", "64", "steam:3240220 steam:271590 steam:220240"),
         // ntdll-hint-storm: Spelunky 2
@@ -334,7 +339,7 @@ enum TestDefaults {
         // ntdll-x64-nocopy-dataimp: Poppy Playtime, The Witcher 3, Cyberpunk 2077
         ("MADEIRA_X64_NOCOPY_DATAIMP", "1", "steam:1721470 steam:292030 steam:1091500 exe:REDprelauncher.exe"),
         // ntdll-exe-window-small-main: Titanfall 2
-        ("MADEIRA_EXE_WINDOW_SMALL_MAIN", "titanfall2.exe", "exe:Titanfall2.exe"),
+        ("MADEIRA_EXE_WINDOW_SMALL_MAIN", "titanfall2.exe", "exe:Titanfall2.exe steam:1237970"),
         // win32u-report-hz: Hollow Knight: Silksong
         ("MADEIRA_REPORT_HZ", "1", "steam:1030300 dir:XboxGames/Hollow%20Knight_%20Silksong"),
         // ntdll-gl-empty-extensions: Far Cry 4
@@ -342,7 +347,7 @@ enum TestDefaults {
         // ntdll-kill-reap: Far Cry 3, Far Cry 4
         ("MADEIRA_KILL_REAP", "1", "steam:220240 steam:298110"),
         // win32u-display-follow: Dying Light
-        ("MADEIRA_DISPLAY_FOLLOW_BORDERLESS", "1", "exe:DyingLightGame.exe"),
+        ("MADEIRA_DISPLAY_FOLLOW_BORDERLESS", "1", "exe:DyingLightGame.exe steam:239140"),
         // dxmt-swap-retry-bgra8: LEGO City Undercover
         ("MADEIRA_SWAP_RETRY_BGRA8", "1", "steam:578330 exe:LEGOLCUR_DX11.exe"),
         // dxmt-d9-indexed-vertex-range: Resident Evil 4 (2005)

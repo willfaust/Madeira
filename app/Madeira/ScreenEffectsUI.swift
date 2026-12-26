@@ -165,7 +165,11 @@ struct ScreenEffectsRows: View {
             ForEach(looks, id: \.rawValue) { Text(verbatim: $0.title).tag($0.rawValue) }
             if config.look == nil { Text("Your own mix").tag("") }
         }
-        if live { row.pickerStyle(.menu) }
+        if live {
+            row.pickerStyle(.menu).padRow("ss-screenfx", when: PadSessionMenu.on) {
+                store((ScreenEffects.Look(rawValue: padNext(looks.map(\.rawValue), after: config.look?.rawValue ?? "")) ?? .off).config)
+            }
+        }
         else {
             row.padItem("gd-screenfx", cornerRadius: 12, inset: -6) {
                 store((ScreenEffects.Look(rawValue: padNext(looks.map(\.rawValue), after: config.look?.rawValue ?? "")) ?? .off).config)

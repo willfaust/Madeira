@@ -65,6 +65,9 @@ enum AutoTuneCore {
         var proof: String? = nil
         /// (auto-fix-log-rules) Not for a game whose name holds one of these words (any case), as Get Help skips it.
         var notFor: [String]? = nil
+        /// (worked-settings) Only for settings that worked on the same game and phone: how many players they worked for.
+        /// 2 or more = Madeira may try them by itself; 1 = only the Fix this game tap applies them.
+        var players: Int? = nil
 
         /// (auto-fix-log-rules) Only the "Fix this game" tap may apply it: its fix is not device-proven.
         var tapOnly: Bool { proof != nil && proof != "fix" }
@@ -175,6 +178,11 @@ enum AutoTuneCore {
         "swap-mb", "swap-mode", "swap-min-mb", "swap-images", "env.madeira_swap_min_kb",
         "totalphys", "vram-mb", "background-run", "env.madeira_epic_program",
         "env.madeira_guest_log", "env.madeira_guest_log_limit", "env.madeira_mem_breakdown", "env.madeira_valloc_log_all",
+        // (auto-fix-never-more) Lines that broke or badly slowed games in another project's tests: a crash while loading,
+        // 2-3 frames a second, no sound, every 64-bit game crashing. No rule asks for one today; a new rule can't try one either.
+        "eco", "env.madeira_pool_head_reserve_mb", "env.madeira_audio_max_channels", "default-buffer-swap", "fence-chain",
+        "env.madeira_ir_no_bounds_check", "pso-parallel", "pso-lazy", "env.madeira_child_own_ntdll", "env.madeira_heal_owner",
+        "env.madeira_ntdll_sync", "env.madeira_sc_cef_flags",
     ]
     /// ...and every switch that starts with one of these: the app itself, signing, JIT, the kill list, Get Help.
     static let neverTryPrefixes = ["env.madeira_frontend", "env.madeira_signing", "env.madeira_get_help", "env.madeira_new_look",
@@ -184,8 +192,11 @@ enum AutoTuneCore {
     /// Whether Madeira may try this rule without a tap: a proven fix always; with auto-fix-try (`tryOn`) also a fix
     /// whose log line is proven, unless one of its settings is on the never list.
     static func mayTryItself(_ rule: Rule, tryOn: Bool) -> Bool {
-        if !rule.tapOnly { return true }
-        guard tryOn else { return false }
+        if let players = rule.players, players < 2 { return false }   // (worked-settings) one player's word is a suggestion
+        if rule.players == nil {
+            if !rule.tapOnly { return true }
+            guard tryOn else { return false }
+        }
         return !rule.lines.contains { line in
             let key = line.key.lowercased()
             return neverTry.contains(key) || neverTryPrefixes.contains { key.hasPrefix($0) }
@@ -212,6 +223,12 @@ enum AutoTuneCore {
             return seconds >= before.seconds + 30 && seconds >= before.seconds * 1.5
         }
         var words: String { "\(Int(seconds)) s, \(windowShown ? "window shown" : "no window")" }
+    }
+
+    /// (small-phone-memory) The "Device:" line of a Get Help report for a 4 GB device ("Device: iPhone12,1, 3851 MB RAM"),
+    /// or nil for one with more memory: 4 GB devices report 3500 to 3999 MB, 6 GB ones 5500 and up.
+    static func smallDeviceLine(machine: String, ramMB: Int) -> String? {
+        ramMB >= 3000 && ramMB < 4000 ? "Device: \(machine), \(ramMB) MB RAM" : nil
     }
 
     // MARK: Get Help's log rules (auto-fix-log-rules, Dec 18)
@@ -255,7 +272,8 @@ enum AutoTuneCore {
    "id": "dotnet-gc-region",
    "proof": "fix",
    "when": [
-    "crashed"
+    "crashed",
+    "stuck"
    ],
    "all": [
     "GC heap initialization failed with error 0x8007000E"
@@ -278,7 +296,7 @@ enum AutoTuneCore {
    "min_build": 0,
    "say": "The game's .NET runtime tried to reserve more memory space than iOS allows. The two lines below make it ask for less.",
    "evidence": [
-    "1 log proof(s) on file in the team's rule table"
+    "2 log proof(s) on file in the team's rule table"
    ]
   },
   {
@@ -571,7 +589,17 @@ enum AutoTuneCore {
     "\\[jit-pool\\] EXHAUSTED \\(image"
    ],
    "none": [
-    "JIT pool overridden to \\d+MB via the game's settings"
+    "JIT pool overridden to \\d+MB via the game's settings",
+    "^Device: [^\\n]*, 3\\d{3} MB RAM|hw\\.memsize says 3\\d{3} MB|\\[footprint\\][^\\n]* phys=[3-9]\\d\\d MB [^\\n]* left=1\\d{3} MB"
+   ],
+   "not_for": [
+    "rockstar",
+    "red dead",
+    "rdr2",
+    "grand theft",
+    "gta",
+    "max payne",
+    "noire"
    ],
    "lines": [
     {
@@ -1436,7 +1464,7 @@ enum AutoTuneCore {
     }
    ],
    "min_build": 0,
-   "say": "The game froze because two of its threads waited for each other for ever. The line below turns off the list one of them was filling, so they should not meet there. It has not been tried on a device yet. A repair is queued for a coming Madeira build. Apply the line, then start the game again.",
+   "say": "The game froze because two of its threads waited for each other for ever. The line below turns off the list one of them was filling, so they should not meet there. It has not been tried on a device yet. A repair for this is part of Madeira 0.3.6 and newer; it has not been confirmed on a device yet. Apply the line, then start the game again.",
    "evidence": [
     "1 log proof(s) on file in the team's rule table"
    ]
@@ -1507,6 +1535,61 @@ enum AutoTuneCore {
    "lines": [],
    "min_build": 209,
    "say": "Steam refused to start the game until it is updated, and nothing was downloading while Madeira waited. Update or repair the game from its page in Madeira, then start it again."
+  },
+  {
+   "id": "godot-gl-arm64",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Could not initialize OpenGL\\.[\\s\\S]{0,160}at: DisplayServerWindows \\(platform[\\\\/]windows[\\\\/]display_server_windows\\.cpp:\\d+\\)"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_GUEST_MACHINE_X64 ?="
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_GUEST_MACHINE_X64",
+     "value": "1",
+     "plain": "Tells the game it is on a normal PC (x64), so it no longer refuses OpenGL."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game's engine, Godot, will not use OpenGL when it is told the PC has an ARM chip, so it stopped before it drew anything. The line below tells it the PC is a normal x64 one. Apply it, then start the game again. It has not been tested on a device yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "mfplay-exe-needs",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[dll-missing\\] rev=\\w+ #\\d+ L\"[Mm][Ff][Pp][Ll][Aa][Yy]\\.[Dd][Ll][Ll]\" status=c0000135",
+    "Windows error 0x[Cc]0000135"
+   ],
+   "none": [
+    "\\[optin-dlls\\] mfplay\\.dll -> "
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_OPTIN_DLLS",
+     "value": "mfplay",
+     "plain": "Gives the game the Windows video player file it cannot start without."
+    }
+   ],
+   "min_build": 221,
+   "say": "The game cannot start without a Windows file, mfplay.dll, that Madeira has but does not hand out by itself, so it stopped before its window showed. The line below hands it out. Apply it, then start the game again. What the game does after that has not been tested.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
   },
   {
    "id": "missing-xpsprint",
@@ -1696,6 +1779,18 @@ enum AutoTuneCore {
    "all": [
     "JIT pool overridden to (?:2[5-9]\\d|[34]\\d\\d)MB via the game's settings",
     "\\[jit-pool\\] EXHAUSTED|JIT pool ran out \\d+x"
+   ],
+   "none": [
+    "^Device: [^\\n]*, 3\\d{3} MB RAM|hw\\.memsize says 3\\d{3} MB|\\[footprint\\][^\\n]* phys=[3-9]\\d\\d MB [^\\n]* left=1\\d{3} MB"
+   ],
+   "not_for": [
+    "rockstar",
+    "red dead",
+    "rdr2",
+    "grand theft",
+    "gta",
+    "max payne",
+    "noire"
    ],
    "lines": [
     {
@@ -2051,7 +2146,8 @@ enum AutoTuneCore {
     "killed"
    ],
    "all": [
-    "Device: (?:iPhone1[1-5],\\d|iPad1[12],\\d|iPad13,(?:1|2|18|19),|iPad14,[12],|iPad15,[78],)",
+    "Device: (?:iPhone1[1-5],\\d|iPad1[12],\\d|iPad13,(?:1|2|18|19),|iPad14,[12],|iPad15,[78],)|supportsBCTextureCompression = NO",
+    "^Device: |TOTAL logical BC bytes = [1-9]\\d{5,}KB",
     "iOS memory warning #\\d+: \\d+ MB in use, \\d+ MB left before iOS ends Madeira",
     "d3d11_buffer:CreateBuffer live="
    ],
@@ -2073,7 +2169,7 @@ enum AutoTuneCore {
    "min_build": 232,
    "say": "The game used up the device's memory, so iOS closed Madeira. This device's graphics chip can't read the compressed textures PC games use, so Madeira unpacks them to 4 to 8 times their size. The line below stores them in a small form the chip can read. In one long run of another game (Slime Rancher, iPhone 12 Pro Max) that made 933 MB out of 3734 MB. It has not been tried with this game, and loading takes longer.",
    "evidence": [
-    "2 log proof(s) on file in the team's rule table"
+    "4 log proof(s) on file in the team's rule table"
    ]
   },
   {
@@ -2149,7 +2245,7 @@ enum AutoTuneCore {
     "killed"
    ],
    "all": [
-    "iOS memory warning #\\d+: (?:1[5-9]\\d\\d|20\\d\\d) MB in use, [1-4]\\d\\d MB left before iOS ends Madeira \\| mem-split: donor \\d+/\\d+ MB \\(\\d+ guarded\\), swap file \\d+ MB, JIT pool (?:\\d\\d?|1\\d\\d|2[0-4]\\d)/8[4-9]\\d MB"
+    "iOS memory warning #\\d+: (?:1[5-9]\\d\\d|20\\d\\d) MB in use, [1-4]\\d\\d MB left before iOS ends Madeira \\| mem-split: donor \\d+/\\d+ MB \\(\\d+ guarded\\), swap file \\d+ MB(?:, swap disk \\d+ MB)?, JIT pool (?:\\d\\d?|[12]\\d\\d|3[0-5]\\d)/[78]\\d\\d MB"
    ],
    "none": [
     "\\[jit-pool\\] EXHAUSTED",
@@ -2157,6 +2253,15 @@ enum AutoTuneCore {
     "MB used, ran out \\d+x",
     "during: (?:Big Picture|Desktop|Steam)",
     "JIT pool overridden to \\d+MB"
+   ],
+   "not_for": [
+    "rockstar",
+    "red dead",
+    "rdr2",
+    "grand theft",
+    "gta",
+    "max payne",
+    "noire"
    ],
    "lines": [
     {
@@ -2166,9 +2271,9 @@ enum AutoTuneCore {
     }
    ],
    "min_build": 0,
-   "say": "The game came close to this phone's memory limit, where iOS closes Madeira. Madeira had set aside about 896 MB for translated code and the game used under a third of it. The line below sets aside 512 MB instead, which leaves the game up to 384 MB more. Apply it, then start the game again.",
+   "say": "The game came close to this phone's memory limit, where iOS closes Madeira. Madeira had set aside about 896 MB for translated code and the game used well under half of it. The line below sets aside 512 MB instead, which leaves the game up to 384 MB more. Apply it, then start the game again.",
    "evidence": [
-    "3 log proof(s) on file in the team's rule table"
+    "4 log proof(s) on file in the team's rule table"
    ]
   },
   {
@@ -2232,6 +2337,82 @@ enum AutoTuneCore {
    ],
    "min_build": 229,
    "say": "The game's built-in browser asked for several 32 GB memory blocks, got none, and stopped itself. These two lines give it a smaller layout. Try them, then start the game again and send the new report with Get Help. They have not been tested on a device yet, so this may not be the only problem.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "inzoi-cef-pools-refused",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "inZOI-Win64-Shipping\\.exe",
+    "\\[jumbo#\\d+\\][^\\n]*size=0xbffff0000 [^\\n]*st=0xc0000017"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_SC_PA_POOLS ?= ?2(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SC_PA_POOLS",
+     "value": "2",
+     "plain": "Gives the game's built-in browser a smaller layout for its big memory pools, so they fit in the address space this device has."
+    },
+    {
+     "key": "env.MADEIRA_CEF_PA_EXES",
+     "value": "inZOI-Win64-Shipping.exe",
+     "plain": "Tells Madeira that this program is the one running the game's built-in browser."
+    },
+    {
+     "key": "env.MADEIRA_SC2_PA32_ALIGN16",
+     "value": "1",
+     "plain": "Lets the smaller memory pool sit in a gap that would otherwise not fit."
+    }
+   ],
+   "min_build": 232,
+   "say": "The game's built-in browser asked for several 32 GB blocks of address space, and got none. The three lines below keep room for it. They have not been tested on a device for this game yet, so this may not be the only problem.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "mw5-clans-cef-pools-refused",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "MechWarrior-Win64-Shipping\\.exe",
+    "\\[jumbo#\\d+\\][^\\n]*size=0xbffff0000 [^\\n]*st=0xc0000017"
+   ],
+   "none": [
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_SC_PA_POOLS ?= ?2(?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SC_PA_POOLS",
+     "value": "2",
+     "plain": "Gives the game's built-in browser a smaller layout for its big memory pools, so they fit in the address space this device has."
+    },
+    {
+     "key": "env.MADEIRA_CEF_PA_EXES",
+     "value": "MechWarrior-Win64-Shipping.exe",
+     "plain": "Tells Madeira that this program is the one running the game's built-in browser."
+    },
+    {
+     "key": "env.MADEIRA_SC2_PA32_ALIGN16",
+     "value": "1",
+     "plain": "Lets the smaller memory pool sit in a gap that would otherwise not fit."
+    }
+   ],
+   "min_build": 232,
+   "say": "The game's built-in browser asked for several 32 GB blocks of address space, and got none. The three lines below keep room for it. They have not been tested on a device for this game yet, so this may not be the only problem.",
    "evidence": [
     "1 log proof(s) on file in the team's rule table"
    ]
@@ -2572,6 +2753,36 @@ enum AutoTuneCore {
    ]
   },
   {
+   "id": "streamline-dump-loop",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "unimplemented function dbghelp\\.dll\\.MiniDumpWriteDump|not found for forward 'dbgcore\\.MiniDumpWriteDump'",
+    "[Cc]00000[Ff][Dd]"
+   ],
+   "none": [
+    "Game in this report: Deep Rock Galactic",
+    "\\[game-cfg\\][^\\n]*\\bdbgcore=",
+    "\\[WineProc\\] dbgcore = stub"
+   ],
+   "lines": [
+    {
+     "key": "dbgcore",
+     "value": "stub",
+     "plain": "Gives the game a stand-in for the crash-report library it asks for, so a graphics-driver check no longer loops until the game stops."
+    }
+   ],
+   "min_build": 233,
+   "say": "The game stopped (code 0xC00000FD) after one of its files asked for a crash-report library that Madeira does not have, over a thousand times. The line below gives it a stand-in. If \"Report an NVIDIA GPU\" is on for this game, turning it off is another way. It has not been tested on a device yet, so send a new report if it still stops.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
    "id": "drg-small-phone-memory",
    "proof": "line",
    "when": [
@@ -2621,6 +2832,184 @@ enum AutoTuneCore {
    ],
    "min_build": 209,
    "say": "Deep Rock Galactic reached this device's memory limit, where iOS closes Madeira. The lines below make the game ask for less memory and let Madeira move more of it into a file. Apply them, then start the game again. A 6 GB iPhone ran 9.5 minutes with settings close to these; the exact set has not run on a device, so send a new report if it still closes.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "small-phone-pool-too-small",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "^Device: [^\\n]*, 3\\d{3} MB RAM|hw\\.memsize says 3\\d{3} MB|\\[footprint\\][^\\n]* phys=[3-9]\\d\\d MB [^\\n]* left=1\\d{3} MB",
+    "JIT pool overridden to (?:2[5-9]\\d|[34]\\d\\d|50\\d|51[01])MB",
+    "\\[jit-pool\\] EXHAUSTED|JIT pool ran out \\d+x"
+   ],
+   "not_for": [
+    "rockstar",
+    "red dead",
+    "rdr2",
+    "grand theft",
+    "gta",
+    "max payne",
+    "noire"
+   ],
+   "lines": [
+    {
+     "key": "pool",
+     "value": "512",
+     "plain": "Sets aside 512 MB for translated code. The size set now is too small for this game, and the normal 896 MB takes over a third of this phone's memory."
+    }
+   ],
+   "min_build": 0,
+   "say": "The space for translated code was set too small, and the game ran out of it while loading. The line below gives this game 512 MB, which leaves more of this phone's memory free than the normal 896 MB. Apply it, then close and open Madeira and start the game again.",
+   "evidence": [
+    "3 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "small-phone-pool-512-ran-out",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "^Device: [^\\n]*, 3\\d{3} MB RAM|hw\\.memsize says 3\\d{3} MB|\\[footprint\\][^\\n]* phys=[3-9]\\d\\d MB [^\\n]* left=1\\d{3} MB",
+    "JIT pool overridden to (?:51[2-9]|5[2-9]\\d|6[0-3]\\d)MB",
+    "\\[jit-pool\\] EXHAUSTED|JIT pool ran out \\d+x"
+   ],
+   "not_for": [
+    "rockstar",
+    "red dead",
+    "rdr2",
+    "grand theft",
+    "gta",
+    "max payne",
+    "noire"
+   ],
+   "lines": [
+    {
+     "key": "pool",
+     "value": "640",
+     "plain": "Sets aside 640 MB for translated code, a little more than now, because this game ran out of it."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game ran out of space for translated code while loading. The line below gives it 640 MB. Apply it, then close and open Madeira and start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "small-phone-pool-own-too-big",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "iOS memory warning #\\d+: (?:1[5-9]\\d\\d|20\\d\\d) MB in use, [1-4]\\d\\d MB left before iOS ends Madeira[^\\n]*JIT pool (?:\\d\\d?|1\\d\\d|2[0-4]\\d)/(?:6[4-9]\\d|[789]\\d\\d|1[01]\\d\\d) MB",
+    "JIT pool overridden to (?:6[4-9]\\d|[789]\\d\\d|1[01]\\d\\d)MB"
+   ],
+   "none": [
+    "\\[jit-pool\\] EXHAUSTED|JIT pool ran out \\d+x",
+    "MB used, ran out \\d+x",
+    "during: (?:Big Picture|Desktop|Steam)"
+   ],
+   "not_for": [
+    "rockstar",
+    "red dead",
+    "rdr2",
+    "grand theft",
+    "gta",
+    "max payne",
+    "noire"
+   ],
+   "lines": [
+    {
+     "key": "pool",
+     "value": "512",
+     "plain": "Sets aside 512 MB for translated code instead of the bigger size set now. The whole amount counts against this phone's memory limit even when the game uses little of it."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game came close to this phone's memory limit, where iOS closes Madeira. The settings set aside far more memory for translated code than this game used. The line below sets aside 512 MB. Apply it, then close and open Madeira and start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "small-phone-textures-clamp",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "d3d11_buffer:CreateBuffer live=",
+    "mipClampBC=1\\b",
+    "iOS memory warning #\\d+: (?:1[5-9]\\d\\d|20\\d\\d) MB in use, [1-4]\\d\\d MB left before iOS ends Madeira"
+   ],
+   "none": [
+    "MADEIRA_DXMT_BC_ASTC=",
+    "MADEIRA_DXMT_ASTC_CLAMP=",
+    "Game in this report: Sleeping Dogs",
+    "SpaceEngine",
+    "Game in this report: Rocket ?League",
+    "\\[game-end\\][^\\n]*Windows error 0xC0000005"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DXMT_BC_ASTC",
+     "value": "1",
+     "plain": "Keeps the game's compressed textures small on this phone's graphics chip. Loading takes longer."
+    },
+    {
+     "key": "env.MADEIRA_DXMT_ASTC_CLAMP",
+     "value": "1",
+     "plain": "Lets that work together with the smaller-texture setting this game already has."
+    }
+   ],
+   "min_build": 235,
+   "say": "The game used up this phone's memory. Its textures are already one size smaller, but this phone's graphics chip still has them unpacked to 4 to 8 times their size. The two lines below keep them small. They have not been tried with this game, and loading takes longer.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "small-phone-textures-stuck-off",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "mipClampBC=1\\b",
+    "MADEIRA_DXMT_BC_ASTC ?= ?1",
+    "iOS memory warning #\\d+: (?:1[5-9]\\d\\d|20\\d\\d) MB in use, [1-4]\\d\\d MB left before iOS ends Madeira"
+   ],
+   "none": [
+    "MADEIRA_DXMT_ASTC_CLAMP",
+    "Game in this report: Sleeping Dogs",
+    "SpaceEngine",
+    "Game in this report: Rocket ?League",
+    "\\[game-end\\][^\\n]*Windows error 0xC0000005"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DXMT_ASTC_CLAMP",
+     "value": "1",
+     "plain": "Lets this game's two texture settings work together. Until now one switched the other off."
+    }
+   ],
+   "min_build": 235,
+   "say": "The game used up this phone's memory. Its settings ask for small textures in two ways, and one switches the other off. The line below lets both work. It has not been tried with this game.",
    "evidence": [
     "1 log proof(s) on file in the team's rule table"
    ]
@@ -2761,12 +3150,45 @@ enum AutoTuneCore {
    ],
    "all": [
     "Black Ops III|blackops3\\.exe",
-    "(?<![1-9A-Fa-f])1412[Cc][Bb]969(?![0-9A-Fa-f])|(?<![1-9A-Fa-f])142[Bb][Cc]4829(?![0-9A-Fa-f])"
+    "(?<![1-9A-Fa-f])1412[Cc][Bb]969(?![0-9A-Fa-f])|(?<![1-9A-Fa-f])142[Bb][Cc]4829(?![0-9A-Fa-f])|(?<![1-9A-Fa-f])142[Bb][Cc]4981(?![0-9A-Fa-f])"
    ],
    "none": [],
    "lines": [],
-   "min_build": 231,
-   "say": "Black Ops III crashed while loading its game data. The cause is not known yet. Damaged game files are one possibility, so repairing them is worth a try."
+   "min_build": 0,
+   "say": "Black Ops III crashed while loading its game data. The game's big memory pools run into each other, because Madeira gives them less room than the game expects. Your game files are fine. A fix is written for Madeira 0.3.13 and has been tested on a computer only, not on a phone yet. No game setting cures it before then."
+  },
+  {
+   "id": "bo3-loading-swap",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "Black Ops III|blackops3\\.exe",
+    "iOS memory warning #\\d+: \\d+ MB in use, \\d+ MB left before iOS ends Madeira"
+   ],
+   "none": [
+    "swap-mode ?= ?2\\b",
+    "(?<![1-9A-Fa-f])1412[Cc][Bb]969(?![0-9A-Fa-f])|(?<![1-9A-Fa-f])142[Bb][Cc]4829(?![0-9A-Fa-f])|(?<![1-9A-Fa-f])142[Bb][Cc]4981(?![0-9A-Fa-f])"
+   ],
+   "lines": [
+    {
+     "key": "swap-mb",
+     "value": "8192",
+     "plain": "Lets Madeira move up to 8 GB of the game's memory into a file, so iOS is less likely to close it."
+    },
+    {
+     "key": "swap-mode",
+     "value": "2",
+     "plain": "Puts the game's whole memory blocks into that file, not only the large ones."
+    }
+   ],
+   "min_build": 0,
+   "say": "Black Ops III used up the iPhone's memory and iOS closed Madeira. The two lines below let Madeira move part of the game's memory into a file. In one run that was ended by iOS at 8,121 MB with no swap, this is the setting meant for it. Two runs with swap on froze after some minutes, cause not known, so this may not make the game playable.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
   },
   {
    "id": "eac-cannot-start",
@@ -2948,6 +3370,26 @@ enum AutoTuneCore {
    ],
    "min_build": 233,
    "say": "The game froze when its own memory cleanup paused a thread that was holding a lock the other threads were waiting for. The line below is made for this freeze. It has not been tested on a device yet.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "map-63gb-chromium",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "address-map=\\[0x[0-9a-f]+,0xfc0000000\\)",
+    "\\[brp-contain\\] likely cause: \\d+ large|Game in this report: BeamNG"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "This iPhone or iPad gives Madeira 63 GB of memory addresses. The game's built-in Chromium browser needs several blocks of 32 GB, is refused, and stops the game before its window shows. No game setting changes that. In our logs iOS 26 gives this small amount and iOS 27 gives at least 454 GB. We have no log yet of this game before and after an iOS update.",
    "evidence": [
     "2 log proof(s) on file in the team's rule table"
    ]
@@ -3346,6 +3788,95 @@ enum AutoTuneCore {
    ]
   },
   {
+   "id": "blender-private-dll-folder",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Blender|[Bb]lender\\.exe",
+    "\\[dll-missing\\][^\\n]*(?:tbbmalloc|tbb12|openvdb)\\.dll",
+    "c0000135|0xC0000135"
+   ],
+   "none": [
+    "MADEIRA_WINSXS_X64_COMCTL ?= ?1",
+    "\\[sxs-private-dlls\\]"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_WINSXS_X64_COMCTL",
+     "value": "1",
+     "plain": "Adds the Windows control library Blender asks for, so Windows also finds the DLLs in Blender's own folder."
+    }
+   ],
+   "min_build": 202,
+   "say": "Blender did not find its own DLLs. Its program file names two things it needs: a Windows control library and its own DLL folder. The first was missing, so the second was not looked at either. The line below adds the first. It has been tested on a computer, not on an iPhone or iPad.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "chromium-room-r2modman",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "r2modman\\.exe",
+    "\\[brp-contain\\] likely cause: \\d+ large|\\[jumbo#\\d+\\][^\\n]*size=0x(?:800000000|200000000) [^\\n]*st=0xc00000(?:17|18)"
+   ],
+   "none": [
+    "\\[sc-cef\\] layout 2",
+    "address-map=\\[0x[0-9a-f]+,0x[1-9a-f][0-9a-f]{8}\\)"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SC_PA_POOLS",
+     "value": "2",
+     "plain": "Keeps room for the browser engine's large memory blocks."
+    },
+    {
+     "key": "env.MADEIRA_CEF_PA_EXES",
+     "value": "r2modman.exe",
+     "plain": "Names the program that runs the browser engine."
+    },
+    {
+     "key": "env.MADEIRA_X64_IMAGE_NOCOPY",
+     "value": "1",
+     "plain": "Runs program files in place, which leaves more room."
+    }
+   ],
+   "min_build": 209,
+   "say": "r2modman is built on the Chromium browser engine. It asked for a very large block of memory addresses, was refused, and stopped itself. The lines below keep room for that block. They work for BeamNG.drive, which stops the same way. It has not been tested on a device for this program.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "halo-mcc-mod-wtsapi32",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Master Chief Collection|MCC-Win64-Shipping",
+    "\\[crash-report\\][^\\n]*\\([Ww][Tt][Ss][Aa][Pp][Ii]32\\.dll\\+0x"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game crashed inside WTSAPI32.dll, a file that was added to the game's folder. The game does not come with it; mods use that name to load themselves. Take it out and start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
    "id": "chromium-room-faceminer",
    "proof": "line",
    "when": [
@@ -3441,6 +3972,69 @@ enum AutoTuneCore {
    "say": "This copy of Madeira gets only 17 GB of memory addresses from iOS, and the game asked for a single block of 8 GB or more that can't fit in it. No setting changes that. It depends on how Madeira was signed: the signing profile needs the \"Extended Virtual Addressing\" entitlement.",
    "evidence": [
     "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "min-memory-box",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck",
+    "killed"
+   ],
+   "all": [
+    "The system does not meet the minimum memory requirement"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*\\btotalphys=",
+    "totalphys -> \\d+ MB",
+    "\\[totalphys\\] reporting"
+   ],
+   "lines": [
+    {
+     "key": "totalphys",
+     "value": "8192",
+     "plain": "Tells the game this device has 8 GB of memory. Only the number the game reads changes."
+    }
+   ],
+   "min_build": 233,
+   "say": "The game closed because it was told this device has less memory than it asks for. The line below makes Madeira report 8 GB. It only changes the number the game sees. It has not been tested on this kind of device yet, so send a new report if it still stops.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "short-map-room",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "address-map=\\[0x[0-9a-f]+,0x71[4-9a-f][0-9a-f]{7}\\)|\\[fex-arena\\] short-map-slot-arena: largest hole ",
+    "\\[va-scan\\] FAILED window=0x71[45][0-9a-f]{7}\\.\\.0x7180000000 |\\[callret\\] RESERVE FAILED: [^\\n]* band \\[0x71[45][0-9a-f]{7},|FEXAlloc could not allocate [^\\n]*band=0x71[45]|beside the held 32-bit slot, arena [\\s\\S]*base x\\d+=0x800000 fault=0x800010"
+   ],
+   "none": [
+    "\\[short-map-room\\] rev=",
+    "JIT pool overridden to (?:2|3)\\d\\dMB"
+   ],
+   "lines": [
+    {
+     "key": "pool",
+     "value": "384",
+     "plain": "Sets aside 384 MB for translated code instead of 896, which leaves more room for the game."
+    },
+    {
+     "key": "env.MADEIRA_FEX_CALLRET_RESERVE_KB",
+     "value": "64",
+     "plain": "Gives each thread a smaller table, which leaves more room for the game."
+    }
+   ],
+   "min_build": 305,
+   "say": "Memory+ is off in this copy of Madeira, and this 32-bit game ran out of address space before it could open. The two lines below free some of it; they are new and not tested on a device yet. Turning Memory+ on when you sign Madeira is the full way past this.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
    ]
   },
   {
@@ -7151,11 +7745,12 @@ enum AutoTuneCore {
     "\\[linux-game\\] Steam: no answer; the game was not started"
    ],
    "none": [
-    "\\[linux-steam\\] check-failed"
+    "\\[linux-steam\\] check-failed",
+    "(?:Madeira build|Build): [^\\n]*0\\.2\\.(?:30[6-9]|3[1-9]\\d|[4-9]\\d\\d)\\b"
    ],
    "lines": [],
    "min_build": 0,
-   "say": "This game starts through Steam for Linux inside Madeira, and Steam closed after about a second, before it could sign in. The black screen is part of the same fault. The fix is written and queued for a coming build. No setting gets past it, and nothing on your side is wrong.",
+   "say": "This game starts through Steam for Linux inside Madeira, and Steam closed after about a second, before it could sign in. The black screen is part of the same fault. The fix is part of Madeira 0.3.6 and newer; it has not been confirmed on a device yet. No setting gets past it, and nothing on your side is wrong.",
    "evidence": [
     "1 log proof(s) on file in the team's rule table"
    ]
@@ -7171,10 +7766,12 @@ enum AutoTuneCore {
    "all": [
     "Target exe: C:\\\\XboxGames\\\\Hades II\\\\F10\\.exe"
    ],
-   "none": [],
+   "none": [
+    "(?:Madeira build|Build): [^\\n]*0\\.2\\.(?:30[6-9]|3[1-9]\\d|[4-9]\\d\\d)\\b"
+   ],
    "lines": [],
    "min_build": 0,
-   "say": "Madeira started the wrong program. F10.exe is Hades II's bug reporter (the small form you saw), not the game. That is Madeira's mistake when it installed the game, not yours, and the fix is queued.",
+   "say": "Madeira started the wrong program. F10.exe is Hades II's bug reporter (the small form you saw), not the game. That is Madeira's mistake when it installed the game, not yours. The fix is part of Madeira 0.3.6 and newer; it has not been confirmed on a device yet.",
    "evidence": [
     "1 log proof(s) on file in the team's rule table"
    ]
@@ -7328,6 +7925,1257 @@ enum AutoTuneCore {
    ]
   },
   {
+   "id": "unity-gc-scrambled-pointer",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[crash-report\\] 64-bit guest, exception 0xc0000005 at \\S+ \\((?:GameAssembly|UnityPlayer|mono-2\\.0-bdwgc|mono)\\.dll\\+0x",
+    "\\[crash-report\\] access violation: (?:read|write) of 0x(?!0000)(?!ffff)(?!3f80000000000010)[0-9a-f]{16}"
+   ],
+   "none": [
+    "\\[getctx-x18\\] rev=",
+    "(?:ServantOfTheLake\\.exe)"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_GETCTX_X18",
+     "value": "1",
+     "plain": "Tells the game's memory cleanup where each of its threads really is."
+    },
+    {
+     "key": "env.MADEIRA_CTX_REFRESH_64",
+     "value": "1",
+     "plain": "Reads a paused thread's state fresh each time."
+    }
+   ],
+   "min_build": 236,
+   "say": "The game closed because it followed an address that held other data, such as text. One thing that does this is the game's own memory cleanup freeing something still in use. The two lines below help that cleanup see every thread. The cause isn't proven for this game, so it is something to try.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "game-folder-msvcrt",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "loader_init \"msvcrt\\.dll\" failed to initialize, aborting"
+   ],
+   "none": [
+    "\\[system-msvcrt\\]",
+    "MADEIRA_SYSTEM_MSVCRT ?= ?1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SYSTEM_MSVCRT",
+     "value": "1",
+     "plain": "Uses Madeira's own msvcrt.dll instead of the old Windows one in the game's folder."
+    }
+   ],
+   "min_build": 310,
+   "say": "The game closed before it started, because the msvcrt.dll in its own folder is one from Windows XP and does not start here. Windows never uses such a copy. The line below makes Madeira use its own. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "child-desktop-lost",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[child-desktop\\] [^\\n]*no desktop window \\(status 0xc0000008[^\\n]*retry 0xc0000008 -> top_window=0",
+    "CreateWindow failed with error 5|\\[child-end\\] (?!rockstarservice|services|winebrowser|start|cmd|msiexec|googleupdate|battle\\.net|firefox|chrome|setup|vcredist|vc_redist)[^\\n]*\\.exe status=0x(?:1|c0000005|ffffffff) lived=[0-4]\\.\\d+s"
+   ],
+   "none": [
+    "\\[child-desktop-reopen\\]",
+    "(?:EOSBootstrapper|eosbootstrapper)\\.exe",
+    "\\[game-cfg\\][^\\n]*MADEIRA_CHILD_DESKTOP_REOPEN=1",
+    "\\[madeira-env\\] game MADEIRA_CHILD_DESKTOP_REOPEN=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_CHILD_DESKTOP_REOPEN",
+     "value": "1",
+     "plain": "Connects a game that another program started to the desktop again, so it can open its window."
+    }
+   ],
+   "min_build": 217,
+   "say": "A starter program opened the game, and the game could not reach the desktop to open its window, so it stopped right away. The line below connects it again. It has not been tried with this game.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d9-fullscreen-desktop-size",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "D3DPRESENT_PARAMETERS: fullscreen \\d+x\\d+@(?:0|60|120) is not an adapter mode"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_D3D9_DESKTOP_MODE=1",
+    "\\[madeira-env\\] game MADEIRA_D3D9_DESKTOP_MODE=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_D3D9_DESKTOP_MODE",
+     "value": "1",
+     "plain": "Lets a DirectX 9 game open full screen at the screen's own size."
+    }
+   ],
+   "min_build": 216,
+   "say": "The game asked for full screen at the screen's own size, and that was refused. The line below allows it. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "swap-chain-format-refused",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[swap-retry\\] the window buffer format \\d+ does not exist \\(env\\.MADEIRA_SWAP_RETRY_BGRA8"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_SWAP_RETRY_BGRA8=1",
+    "\\[madeira-env\\] game MADEIRA_SWAP_RETRY_BGRA8=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SWAP_RETRY_BGRA8",
+     "value": "1",
+     "plain": "Opens the window with the usual color format when the game asks for one that does not exist."
+    }
+   ],
+   "min_build": 305,
+   "say": "The game asked for a window picture format that does not exist here. The line below uses the usual format instead. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "swap-chain-init-refused",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[swap-init\\] back buffer creation failed: [^\\n]*the game gets the chain anyway"
+   ],
+   "none": [
+    "\\[swap-retry\\] the window buffer format",
+    "\\[game-cfg\\][^\\n]*MADEIRA_SWAP_INIT_FAIL=1",
+    "\\[madeira-env\\] game MADEIRA_SWAP_INIT_FAIL=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SWAP_INIT_FAIL",
+     "value": "1",
+     "plain": "Tells the game that its window picture could not be made, so it can try another way."
+    }
+   ],
+   "min_build": 234,
+   "say": "The picture for the game window could not be made, and the game was not told. The line below tells it, so it can try another way. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d11-target-over-depth",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[rt-over-depth\\] a render target is larger than the depth buffer: refused"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_D3D11_RT_OVER_DEPTH=1",
+    "\\[madeira-env\\] game MADEIRA_D3D11_RT_OVER_DEPTH=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_D3D11_RT_OVER_DEPTH",
+     "value": "1",
+     "plain": "Draws into a picture that is larger than its depth buffer instead of skipping it."
+    }
+   ],
+   "min_build": 235,
+   "say": "The game drew into a picture that is larger than its depth buffer, and that was refused. The line below draws it. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d11-buffer-target-view",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[rtv-fail\\] [^\\n]*env\\.MADEIRA_BUFFER_RTV_EMPTY = 1 answers S_OK"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_BUFFER_RTV_EMPTY=1",
+    "\\[madeira-env\\] game MADEIRA_BUFFER_RTV_EMPTY=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_BUFFER_RTV_EMPTY",
+     "value": "1",
+     "plain": "Accepts a DirectX 11 view that has no counterpart here instead of answering with an error."
+    }
+   ],
+   "min_build": 229,
+   "say": "The game asked for a kind of DirectX 11 view that does not exist here, and got an error. The line below accepts the request. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "network-cost-refused",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "connection_profile_GetConnectionCost [^\\n]*stub!"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_NET_CONNECTION_COST=1",
+    "\\[madeira-env\\] game MADEIRA_NET_CONNECTION_COST=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_NET_CONNECTION_COST",
+     "value": "1",
+     "plain": "Answers \"no limit\" when a game asks what the network connection costs."
+    }
+   ],
+   "min_build": 213,
+   "say": "The game asked Windows what the network connection costs and stopped when it got no answer. The line below answers it. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3dx9-effect-compiler-missing",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "ID3DXEffectCompiler implementation is only a stub"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_D3DX9_EFFECT_COMPILER=1",
+    "\\[madeira-env\\] game MADEIRA_D3DX9_EFFECT_COMPILER=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_D3DX9_EFFECT_COMPILER",
+     "value": "1",
+     "plain": "Turns on the DirectX 9 effect compiler that this game uses."
+    }
+   ],
+   "min_build": 305,
+   "say": "The game compiles its own DirectX 9 effects, and that part is off unless a game needs it. The line below turns it on. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "metal-texture-too-large",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.DXMT_MTL_TEX_FAIL = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*DXMT_MTL_TEX_FAIL=1",
+    "\\[madeira-env\\] game DXMT_MTL_TEX_FAIL=1"
+   ],
+   "lines": [
+    {
+     "key": "env.DXMT_MTL_TEX_FAIL",
+     "value": "1",
+     "plain": "Refuses a texture that is too large for the chip instead of letting it end the game."
+    }
+   ],
+   "min_build": 313,
+   "say": "The game asked for a texture larger than any Apple chip can make, and that ends the game. The line below refuses the texture instead. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "memory-page-leftover-guard",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_COMMIT_GUARD_CLEAR = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_COMMIT_GUARD_CLEAR=1",
+    "\\[madeira-env\\] game MADEIRA_COMMIT_GUARD_CLEAR=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_COMMIT_GUARD_CLEAR",
+     "value": "1",
+     "plain": "Clears a leftover memory mark that makes fresh memory unreadable."
+    }
+   ],
+   "min_build": 313,
+   "say": "A leftover mark on old memory made new memory of the game unreadable. The line below clears it. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "memory-outside-32bit-window",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_WOW_ALLOC_INSIDE = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_WOW_ALLOC_INSIDE=1",
+    "\\[madeira-env\\] game MADEIRA_WOW_ALLOC_INSIDE=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_WOW_ALLOC_INSIDE",
+     "value": "1",
+     "plain": "Keeps the memory of a 32-bit game where the game can reach it."
+    }
+   ],
+   "min_build": 313,
+   "say": "This 32-bit game was given memory it cannot reach. The line below keeps its memory in reach. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "memory-ask-never-ends",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_HINT_STORM_N = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_HINT_STORM_N=4096",
+    "\\[madeira-env\\] game MADEIRA_HINT_STORM_N=4096"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_HINT_STORM_N",
+     "value": "4096",
+     "plain": "Gives the game memory at another place after 4096 refusals in a row."
+    }
+   ],
+   "min_build": 313,
+   "say": "The game asks for memory at a place that does not exist here, again and again, and never goes on. The line below gives it memory elsewhere. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "opengl-list-missing",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_GL_EMPTY_EXTENSIONS = ",
+    "(?:0x|=)80000003"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_GL_EMPTY_EXTENSIONS=1",
+    "\\[madeira-env\\] game MADEIRA_GL_EMPTY_EXTENSIONS=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_GL_EMPTY_EXTENSIONS",
+     "value": "1",
+     "plain": "Answers an empty list when a 64-bit game asks for OpenGL features that are not there."
+    }
+   ],
+   "min_build": 313,
+   "say": "The game asked for a list of OpenGL features, got nothing and stopped on it. The line below gives it an empty list. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "processor-id-read",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_EMULATE_MRS = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_EMULATE_MRS=1",
+    "\\[madeira-env\\] game MADEIRA_EMULATE_MRS=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_EMULATE_MRS",
+     "value": "1",
+     "plain": "Answers a program that reads what kind of processor this is."
+    }
+   ],
+   "min_build": 313,
+   "say": "The program read a processor register that iOS does not allow, and was stopped for it. The line below answers the read. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "emulator-buffer-full",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_FEX_POOL_NULL = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_FEX_POOL_NULL=1",
+    "\\[madeira-env\\] game MADEIRA_FEX_POOL_NULL=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEX_POOL_NULL",
+     "value": "1",
+     "plain": "Frees unused working memory of the emulator when it has none left, and tries again."
+    }
+   ],
+   "min_build": 313,
+   "say": "The emulator ran out of room for its own work and went on without it, which ends the game. The line below frees unused room and tries again. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "emulator-thread-no-room",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_FEX_THREAD_INIT_NOMEM = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_FEX_THREAD_INIT_NOMEM=1",
+    "\\[madeira-env\\] game MADEIRA_FEX_THREAD_INIT_NOMEM=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEX_THREAD_INIT_NOMEM",
+     "value": "1",
+     "plain": "Ends only the new thread, not the whole 32-bit game, when there is no room for one more."
+    }
+   ],
+   "min_build": 313,
+   "say": "There was no room to start one more thread, and that ended the whole game. The line below ends only that thread. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "emulator-thread-no-cache",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_FEX_INVAL_NULL_THREAD = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_FEX_INVAL_NULL_THREAD=1",
+    "\\[madeira-env\\] game MADEIRA_FEX_INVAL_NULL_THREAD=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEX_INVAL_NULL_THREAD",
+     "value": "1",
+     "plain": "Skips a thread that has no game code to clean up yet, instead of stopping on it."
+    }
+   ],
+   "min_build": 313,
+   "say": "The emulator cleaned up after a thread that was not ready yet, and the game can hang there. The line below skips such a thread. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "zen2-instructions",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_FEX_ZEN2_OPS = ",
+    "(?:0x|code=|\\] )c000001d"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_FEX_ZEN2_OPS=1",
+    "\\[madeira-env\\] game MADEIRA_FEX_ZEN2_OPS=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEX_ZEN2_OPS",
+     "value": "1",
+     "plain": "Runs three newer AMD processor instructions instead of stopping on them."
+    }
+   ],
+   "min_build": 313,
+   "say": "The game uses a newer AMD processor instruction that is off unless a game needs it. The line below turns it on. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "clock-read-32bit",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_FEX_WOW64_INT81 = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_FEX_WOW64_INT81=1",
+    "\\[madeira-env\\] game MADEIRA_FEX_WOW64_INT81=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEX_WOW64_INT81",
+     "value": "1",
+     "plain": "Answers a 32-bit game that reads the clock the way new Windows versions do."
+    }
+   ],
+   "min_build": 313,
+   "say": "This 32-bit game reads the clock the way new Windows versions do, and was stopped for it. The line below answers it. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3dx9-volume-from-file",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_D3DX9_VOLUME_RESOURCE = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_D3DX9_VOLUME_RESOURCE=1",
+    "\\[madeira-env\\] game MADEIRA_D3DX9_VOLUME_RESOURCE=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_D3DX9_VOLUME_RESOURCE",
+     "value": "1",
+     "plain": "Loads 3D textures that are stored inside the game's own program file."
+    }
+   ],
+   "min_build": 313,
+   "say": "The game loads a 3D texture from its own program file, and that was refused. The line below loads it. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "font-name-too-long",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_ENUMFONTS_FACENAME = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_ENUMFONTS_FACENAME=1",
+    "\\[madeira-env\\] game MADEIRA_ENUMFONTS_FACENAME=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_ENUMFONTS_FACENAME",
+     "value": "1",
+     "plain": "Shortens a font name that is too long instead of letting it end the program."
+    }
+   ],
+   "min_build": 313,
+   "say": "The program asked for a font with a name that is too long, and that ended it. The line below shortens the name. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "account-owner-missing",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_WOW64_TOKEN_NULL_SID = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_WOW64_TOKEN_NULL_SID=1",
+    "\\[madeira-env\\] game MADEIRA_WOW64_TOKEN_NULL_SID=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_WOW64_TOKEN_NULL_SID",
+     "value": "1",
+     "plain": "Answers a 32-bit program that asks for account details that are not there."
+    }
+   ],
+   "min_build": 313,
+   "say": "This 32-bit program asked Windows for account details that are not there, and was stopped for it. The line below answers it. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "service-old-connection",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_RPC_ASSOC_REBIND = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_RPC_ASSOC_REBIND=1",
+    "\\[madeira-env\\] game MADEIRA_RPC_ASSOC_REBIND=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_RPC_ASSOC_REBIND",
+     "value": "1",
+     "plain": "Connects again when a Windows service was restarted while the game was running."
+    }
+   ],
+   "min_build": 313,
+   "say": "A Windows service was started again, and it refused the old connection of the program. The line below makes a new connection. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "signature-root-missing",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_CODESIGN_ROOTS = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_CODESIGN_ROOTS=1",
+    "\\[madeira-env\\] game MADEIRA_CODESIGN_ROOTS=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_CODESIGN_ROOTS",
+     "value": "1",
+     "plain": "Trusts the older VeriSign certificate that Windows trusts for signed programs."
+    }
+   ],
+   "min_build": 313,
+   "say": "A signed program was refused because an older certificate that Windows trusts is not in the list here. The line below trusts it for signed programs only. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "file-window-close-crash",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_SHELL32_NAVPANE = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_SHELL32_NAVPANE=1",
+    "\\[madeira-env\\] game MADEIRA_SHELL32_NAVPANE=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SHELL32_NAVPANE",
+     "value": "1",
+     "plain": "Closes a Windows file window without stopping the program."
+    }
+   ],
+   "min_build": 313,
+   "say": "The program closed a Windows file window and was stopped for it. The line below lets the window close. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "hlsl-old-pixel-shader",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_HLSL_SM1_TEXLD = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_HLSL_SM1_TEXLD=1",
+    "\\[madeira-env\\] game MADEIRA_HLSL_SM1_TEXLD=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_HLSL_SM1_TEXLD",
+     "value": "1",
+     "plain": "Compiles very old pixel shaders with a newer version when the old one fails."
+    }
+   ],
+   "min_build": 313,
+   "say": "A very old kind of shader could not be compiled. The line below compiles it with a newer version. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "hlsl-point-as-name",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_HLSL_POINT_NAME = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_HLSL_POINT_NAME=1",
+    "\\[madeira-env\\] game MADEIRA_HLSL_POINT_NAME=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_HLSL_POINT_NAME",
+     "value": "1",
+     "plain": "Allows shaders that use the word \"point\" as a name."
+    }
+   ],
+   "min_build": 313,
+   "say": "A shader uses the word \"point\" as a name, and the compiler refused it. The line below allows it. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "hlsl-keyword-as-name",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_HLSL_KEYWORD_NAMES = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_HLSL_KEYWORD_NAMES=1",
+    "\\[madeira-env\\] game MADEIRA_HLSL_KEYWORD_NAMES=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_HLSL_KEYWORD_NAMES",
+     "value": "1",
+     "plain": "Allows shaders that use words such as \"line\" or \"triangle\" as names."
+    }
+   ],
+   "min_build": 313,
+   "say": "A shader uses a reserved word such as \"line\" as a name, and the compiler refused it. The line below allows it. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d12-compressed-copy",
+   "proof": "line",
+   "when": [
+    "crashed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_D3D12_COPY_BC_BLOCKS = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_D3D12_COPY_BC_BLOCKS=1",
+    "\\[madeira-env\\] game MADEIRA_D3D12_COPY_BC_BLOCKS=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_D3D12_COPY_BC_BLOCKS",
+     "value": "1",
+     "plain": "Copies between compressed and normal textures block by block."
+    }
+   ],
+   "min_build": 313,
+   "say": "The game copies between a compressed and a normal texture, which does not work as it is. The line below copies it block by block. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "ck3-paradox-launcher-install",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Crusader Kings III",
+    "Failed to create wixstdba main window|Failed to install Paradox Launcher"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "Crusader Kings III stopped in Paradox's launcher: its installer can't open its window here, so the launcher never installs and closes with exit code 1. Start the game's own program instead, ck3.exe. It hasn't been tested on a device yet. From Madeira 0.3.13 this is picked for you.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "limbo-hlsl-natives",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: [Ll][Ii][Mm][Bb][Oo]\\b",
+    "Pixel shader error: [^\\n]*E5\\d{3}: "
+   ],
+   "none": [
+    "MADEIRA_DX_NATIVES ?=? ?1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DX_NATIVES",
+     "value": "1",
+     "plain": "Uses Microsoft's own DirectX shader files for this game instead of Wine's, which can't read LIMBO's shaders."
+    }
+   ],
+   "min_build": 313,
+   "say": "LIMBO stopped because Wine's own shader compiler can't read one of its shaders (the game's box says \"Pixel shader error ... E5000: syntax error\"). LIMBO runs on Microsoft's DirectX shader files instead. In Settings > Runtimes > DirectX extras (per game), tap Download and install once, apply the line below, then start LIMBO again. It hasn't been tested on a device yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "hlsl-syntax-natives",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "(?:[Pp]ixel|[Vv]ertex|[Ee]ffect|[Ss]hader)[^\\n]{0,80}E5\\d{3}: (?:syntax error|[^\\n]*unexpected)"
+   ],
+   "none": [
+    "Game in this report: [Ll][Ii][Mm][Bb][Oo]\\b",
+    "MADEIRA_DX_NATIVES ?=? ?1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DX_NATIVES",
+     "value": "1",
+     "plain": "Uses Microsoft's own DirectX shader files for this game instead of Wine's. A test: Wine's shader compiler couldn't read one of this game's shaders."
+    }
+   ],
+   "min_build": 313,
+   "say": "The game stopped on a shader that Wine's own shader compiler can't read (an \"E5000\" type error). Some games run on Microsoft's DirectX shader files instead. This is a test: in Settings > Runtimes > DirectX extras (per game), tap Download and install once, apply the line below, and start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "unreal-vcrt-arm64-newer",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Microsoft Visual C\\+\\+ 2015-2022 Redistributable \\(arm64\\)"
+   ],
+   "none": [
+    "MADEIRA_VCRT_ARM64_KEY ?= ?14\\.(?:4[5-9]|[5-9]\\d)",
+    "\\[vcrt-arm64\\][^\\n]*Version 14\\.5"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_VCRT_ARM64_KEY",
+     "value": "14.51.36247",
+     "plain": "Tells the game that a newer Visual C++ package (arm64) is installed."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game's starter asked for a newer Microsoft Visual C++ package (arm64) and stopped there. Madeira already says that one is installed, but with an older version number than this game seems to want. The line below gives the newer number. It has not been tried on a device yet.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steam-ceg-service-died",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Steam could not prepare this game's executable for your account \\(code 55\\)",
+    "ceg-job-result=55"
+   ],
+   "none": [
+    "MADEIRA_DOCK_CEG_SERVICE_RESTART ?= ?1",
+    "ceg-service-restarts="
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DOCK_CEG_SERVICE_RESTART",
+     "value": "1",
+     "plain": "Starts Steam's Windows service again when it stopped by itself."
+    },
+    {
+     "key": "env.MADEIRA_DOCK_CEG_SCM_RESTART",
+     "value": "1",
+     "plain": "Starts a fresh Windows service manager when that wasn't enough."
+    }
+   ],
+   "min_build": 229,
+   "say": "Steam has to make a copy of this game's program for your account first, and the Windows service that does it didn't answer (code 55). The two lines below make Madeira start that service again when it stops. They have not been tried with this game.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steam-family-blocked",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "launch-client-error=45\\b"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "Steam refused to start this game: its answer was \"parental control blocked\". The Steam Families settings on this account don't allow this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steam-other-session",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "launch-client-error=35\\b",
+    "launch-session-gave-up=|account is playing in another session"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "Steam says this account is already playing a game somewhere else, so it refused to start this one. Madeira waited for Steam to end that other game, but it didn't.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steam-signin-refused",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Steam did not finish signing in|Steam refused this account's saved sign-in",
+    "session-connection-result=15\\b"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "Steam refused the saved sign-in of this account (\"access denied\"), so the game couldn't start. Signing in again gives Madeira a new one.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steam-no-connection",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Steam did not finish signing in",
+    "session-connection-result=3\\b",
+    "\\[dock-offline\\] [^\\n]*network=up"
+   ],
+   "none": [
+    "address-map=\\[0x[0-9a-f]+,0x71[0-9a-f]{8}\\)"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "Madeira couldn't reach Steam: Steam's answer was \"no connection\". Your internet was on, so the network may be blocking Steam, or Steam was down for a moment.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "steam-program-itself",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "own message box \\\"Steam - Fatal Error\\\": \\\"Failed to load steamui\\.dll",
+    "\\[WineProc\\] Target exe: [^\\n]*[\\\\/][Ss]team\\.exe\\b"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "You started Steam's own Windows program, and it couldn't load its window. You don't need that program: Madeira signs in to Steam itself and starts Steam games from its library.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "halo-mcc-mod-wtsapi32-refused",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Loading library WTSAPI32\\.dll \\(which is needed by [^\\n]*mcc-win64-shipping\\.exe"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game couldn't start because its WTSAPI32.dll could not be loaded. The game does not come with that file: a mod puts one in the game's folder, and Madeira then takes it instead of its own.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "ff7-rebirth-dx12-2",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "own message box \\\"[^\\\"\\n]*\\\": \\\"DX12 is not supported on your system",
+    "D3D12CreateDevice\\([^\\n]*feature level 0xc200"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "This game can't run in Madeira yet. It asks for the newest DirectX 12 level (12_2), and Madeira's DirectX 12 only goes up to 12_0. Your phone isn't at fault, and no setting changes this.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "fixed-base-stack-wall",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[fixed-base-check\\] [^\\n]*can load only at [^\\n]*reaches the main thread's stack",
+    "failed to create main module[^\\n]*status c0000018"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "This game can't run in Madeira yet. Its program is so large and fixed to one place in memory that it runs into a part iOS always keeps for the app. Opening Madeira again doesn't help, and no setting changes this.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "tabg-launcher-linux",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "TABG_Launcher\\.exe\\+0x[0-9a-f]+\\)[^\\n]*b864010000 ?\\| ?cd80"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "This game can't run in Madeira. Its launcher starts Easy Anti-Cheat, and on anything that isn't a normal Windows PC the launcher makes calls that only Linux answers. An iPhone or iPad doesn't, so it closes. No setting changes this.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "detroit-vulkan-driver",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "DetroitBecomeHuman\\.exe",
+    "Your graphics card is not officially supported by Detroit|winevulkan\\.dll\\\" status=c0000135"
+   ],
+   "none": [
+    "(?:^|[\\s#])vulkan ?= ?kosmickrisp"
+   ],
+   "lines": [
+    {
+     "key": "vulkan",
+     "value": "kosmickrisp",
+     "plain": "Uses the other Vulkan driver, which accepts this game's graphics."
+    },
+    {
+     "key": "env.MADEIRA_KK_BG_COMPILE",
+     "value": "1",
+     "plain": "Prepares the graphics in the background, so the game doesn't have to wait for all of it."
+    },
+    {
+     "key": "env.MADEIRA_VK_GPU_CARD",
+     "value": "1",
+     "plain": "Shows the game a PC graphics card, so its box may not come up."
+    }
+   ],
+   "min_build": 191,
+   "say": "This game draws only with Vulkan. Without a Vulkan driver it closes at the start, and with the usual one (MoltenVK) part of its graphics was refused in other runs. The lines below use the driver that got further in our tests. The first start can take hours, and nobody has reached the game itself yet.",
+   "evidence": [
+    "3 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "vulkan-off-game-says-so",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Unable to initialize Vulkan \\(vkCreateInstance failed\\)",
+    "winevulkan\\.dll\\\" status=c0000135"
+   ],
+   "none": [
+    "(?:^|[\\s#])vulkan ?= ?(?:moltenvk|kosmickrisp|metalvulkan)"
+   ],
+   "lines": [
+    {
+     "key": "vulkan",
+     "value": "moltenvk",
+     "plain": "Turns Vulkan on for this game."
+    }
+   ],
+   "min_build": 0,
+   "say": "The game draws only with Vulkan, and Vulkan is off in Madeira unless a game's settings turn it on. The game said so itself (\"Unable to initialize Vulkan\") and stopped. The line below turns it on. It has not been tried with this game, so another problem may come after it.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "singularity-physx-missing",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Singularity(?:™)?\\b",
+    "\\[dll-missing\\][^\\n]*PhysXLoader\\.dll\\\" status=c0000135"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game needs an old NVIDIA part called PhysX and couldn't find it (PhysXLoader.dll), then closed. The game's own installer normally adds it. This may not be the only problem.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "zink-sampler-limit",
+   "proof": "line",
+   "when": [
+    "slow",
+    "wrong",
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "Too many (?:vertex|fragment) shader texture samplers"
+   ],
+   "none": [
+    "MADEIRA_ZINK_SAMPLERS_32 ?= ?1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_ZINK_SAMPLERS_32",
+     "value": "1",
+     "plain": "Lets this OpenGL game use 32 textures in one shader instead of 16."
+    }
+   ],
+   "min_build": 313,
+   "say": "One of this game's OpenGL effects needs more textures than Madeira offers it, so the effect is never built and the game tries again on every frame. That can make it very slow. The line below raises the limit. It hasn't been tested on a device yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
    "id": "engine-picked-not-automatic",
    "proof": "line",
    "when": [
@@ -7368,6 +9216,33 @@ enum AutoTuneCore {
    "lines": [],
    "min_build": 0,
    "say": "This run was on Wine Linux, which you picked yourself. Automatic uses Wine iOS for this game. The game has Easy Anti-Cheat, which Wine iOS can't run, so going back to Automatic may not get it in either. Your log was sent to the team anyway, in case you meant to try this.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "webview2-cannot-load",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "OutputDebugString[AW]: \"WebView2: CoreWebView2Environment failed when trying to LoadLibrary"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_WEB_WINDOW=1",
+    "\\[madeira-env\\] game MADEIRA_WEB_WINDOW=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_WEB_WINDOW",
+     "value": "1",
+     "plain": "Shows the program's web pages with the web view built into iOS, because Microsoft's can't load here."
+    }
+   ],
+   "min_build": 313,
+   "say": "This program shows web pages with Microsoft Edge WebView2, which can't load on an iPhone or iPad. The line below shows them with the web view built into iOS instead. It has not been tested on a device yet, so this may not be the only problem.",
    "evidence": [
     "1 log proof(s) on file in the team's rule table"
    ]
@@ -7454,6 +9329,9 @@ enum AutoTuneCore {
 
     // MARK: Scanning a run's log
 
+    /// (auto-fix-not-loaded) Wine's line for a program whose one load address is taken (STATUS_CONFLICTING_ADDRESSES).
+    static let notLoadedLine = #"failed to create main module for .* status c0000018"#
+
     /// Which of the rules' patterns showed up in one run's log. Feed it line by line.
     struct Scan {
         private let patterns: [String]
@@ -7469,6 +9347,8 @@ enum AutoTuneCore {
             var unique: [String] = []
             for rule in rules { for p in rule.all + (rule.none ?? []) where !unique.contains(p) { unique.append(p) } }
             var kept: [String] = [], compiled: [NSRegularExpression] = []
+            // (auto-fix-not-loaded) read with the rules' own patterns, for the verdict.
+            if !unique.contains(AutoTuneCore.notLoadedLine) { unique.append(AutoTuneCore.notLoadedLine) }
             for p in unique { if let rx = try? NSRegularExpression(pattern: p) { kept.append(p); compiled.append(rx) } }
             patterns = kept; self.compiled = compiled
             finder = fast ? WordFinder(kept.map(AutoTuneCore.neededWords)) : nil
@@ -7505,8 +9385,12 @@ enum AutoTuneCore {
             rule.all.allSatisfy(hit.contains) && !(rule.none ?? []).contains(where: hit.contains)
         }
 
+        /// (auto-fix-not-loaded) The game's program could not be loaded: its one address was taken in this app run.
+        var notLoaded: Bool { hit.contains(AutoTuneCore.notLoadedLine) }
+
         /// The rule's sign: every `all` line seen (whatever `none` says). The verdict asks this.
-        func showsSign(_ rule: Rule) -> Bool { rule.all.allSatisfy(hit.contains) }
+        /// (worked-settings) Such a rule has no sign in the log, only a game and a phone: the next run alone judges it.
+        func showsSign(_ rule: Rule) -> Bool { rule.players == nil && rule.all.allSatisfy(hit.contains) }
     }
 
     // MARK: (auto-fix-fast-scan) Which patterns are worth trying on a line
@@ -7719,6 +9603,63 @@ enum AutoTuneCore {
         return scan
     }
 
+    // MARK: Settings that worked on the same game and phone (worked-settings, Dec 25)
+
+    /// One game on one device model, the lines it got a picture with, and for how many players. No player, report or date.
+    struct Worked: Codable, Equatable {
+        var game: String      // `gameKey` of its title
+        var device: String    // "iPhone17,3"
+        var players: Int
+        var lines: [String: String]
+    }
+
+    /// Made by tools/game-phone/worked.py (project files) from the players' runs when this build was made; never edit by hand.
+    /// It leaves out what this build sets by itself, launch arguments, DLL overrides and paths.
+    // BEGIN worked-settings
+    static let workedJSON = #"""
+{"format": 1, "kind": "worked", "made": "2026-12-26T02:16:27Z", "entries": [
+  {"game": "driftlegends2", "players": 1, "gb": 6, "devices": ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPad15,7", "iPad15,8"], "min_build": 306, "lines": {"swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "eldenring", "players": 1, "gb": 8, "devices": ["iPhone18,3", "iPhone18,5"], "min_build": 304, "lines": {"swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "fearstofathomwoodburygetaway", "players": 1, "gb": 8, "devices": ["iPhone17,1", "iPhone17,2"], "min_build": 236, "lines": {"swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "gamenight", "players": 1, "gb": 8, "devices": ["iPad14,3", "iPad14,5", "iPad14,8", "iPad14,9", "iPad14,10", "iPad14,11"], "min_build": 306, "lines": {"env.MADEIRA_VULKAN_OFF_ICD": "1"}},
+  {"game": "melvoridle2arunescapeadventure", "players": 1, "gb": 8, "devices": ["iPhone16,1", "iPhone16,2", "iPad16,1", "iPad16,2"], "min_build": 306, "lines": {"env.DOTNET_EnableWriteXorExecute": "0", "env.MADEIRA_VULKAN_OFF_ICD": "1"}},
+  {"game": "metro2033redux", "players": 1, "gb": 8, "devices": ["iPhone17,1", "iPhone17,2"], "min_build": 306, "lines": {"env.MADEIRA_WAIT_CHILDREN": "1"}},
+  {"game": "peeltheearthdemo", "players": 1, "gb": 8, "devices": ["iPhone17,1", "iPhone17,2"], "min_build": 306, "lines": {"env.MADEIRA_VULKAN_OFF_ICD": "1"}},
+  {"game": "sektori", "players": 1, "gb": 8, "devices": ["iPhone17,3", "iPhone17,4", "iPhone17,5"], "min_build": 236, "lines": {"env.MADEIRA_SUSPEND_LOCK_SAFE": "1"}},
+  {"game": "sonicorigins", "players": 1, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 306, "lines": {"env.MADEIRA_FEX_AVX": "1"}},
+  {"game": "terraria", "players": 1, "gb": 6, "devices": ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPad15,7", "iPad15,8"], "min_build": 306, "lines": {"env.MADEIRA_DXMT_BC_ASTC": "1", "swap-mb": "8192", "swap-mode": "2"}}
+]}
+"""#
+    // END worked-settings
+
+    /// A title's letters a-z and digits, lower case: "Metro 2033 Redux" = "metro2033redux". "" when it has none.
+    static func gameKey(_ title: String) -> String {
+        String(String.UnicodeScalarView(title.lowercased().unicodeScalars.filter { ("a"..."z").contains($0) || ("0"..."9").contains($0) }))
+    }
+
+    /// Fed to the scan after a run, so these rules are picked like every other one.
+    static func workedLine(title: String) -> String { "[worked-settings] game \(gameKey(title))." }
+
+    /// This phone's part of the table as rules, for the end of the rule table (every rule with a log line goes first).
+    /// `plain`: a config line's name for people. `phone`: what the card calls the device.
+    static func workedRules(from data: Data, device: String, phone: String, taken: Set<String> = [], plain: (String) -> String? = { _ in nil }) -> Loaded {
+        guard let table = try? JSONDecoder().decode([Worked].self, from: data) else {
+            return Loaded(rules: [], refused: ["the worked-settings table is not valid JSON"])
+        }
+        let rules = table.filter { $0.device == device && !$0.game.isEmpty && $0.game == gameKey($0.game) && $0.players > 0 }.map { w in
+            let lines = w.lines.sorted { $0.key < $1.key }
+            let who = w.players == 1 ? "another player" : "\(w.players) other players"
+            return Rule(id: "worked-\(w.game)", when: [Ending.crashed.rawValue, Ending.killed.rawValue],
+                        all: ["^\\[worked-settings\\] game \(w.game)\\.$"], none: nil,
+                        lines: lines.map { Line(key: $0.key, value: $0.value, plain: plain($0.key) ?? "Worked for \(who) with this game on the same \(phone).") },
+                        fromBuild: nil, untilBuild: nil,
+                        reason: "This game stopped here, but it ran for \(who) on the same \(phone) with: "
+                            + lines.map { "\($0.key) = \($0.value)" }.joined(separator: "; ") + ".",
+                        evidence: ["worked-settings: \(w.players) player(s), same game and device model"], players: w.players)
+        }
+        return validated(rules, taken: taken)
+    }
+
     // MARK: Choosing a rule
 
     /// The first rule (table order) for this run that is still worth a try: the ending fits, the log
@@ -7821,14 +9762,17 @@ enum AutoTuneCore {
     /// Without a window, or with no log read, nothing changes. Off (the default argument): as before.
     /// (auto-fix-try) `byReach`: for any rule, a run that stopped by itself keeps the lines when the rule's sign is gone
     /// and the game got further than before the fix (`Reach.further`). It never keeps them after Madeira itself closed.
+    /// (auto-fix-not-loaded) `notLoaded`: a run in which the game's program was never loaded says nothing about the lines, so it
+    /// counts as unclear (three in a row still end the trial). Alan Wake Remastered on 0.3.6 lost the line it needed that way.
     static func verdict(_ trial: State.Trial, rule: Rule?, ending: Ending, seconds: Double, windowShown: Bool, scan: Scan?,
-                        keepFurther: Bool = false, byReach: Bool = false) -> Verdict {
+                        keepFurther: Bool = false, byReach: Bool = false, notLoaded: Bool = false) -> Verdict {
         guard let rule else { return .takeOut("the rule is not in this build's table any more") }
         switch ending {
         case .crashed:
             if keepFurther, rule.auto == true, windowShown, let scan, !scan.showsSign(rule) { return .keep }
             if byReach, let before = trial.before, let scan, !scan.showsSign(rule),
                Reach(seconds: seconds, windowShown: windowShown).further(than: before) { return .keep }
+            if notLoaded, let scan, scan.notLoaded, !scan.showsSign(rule), trial.unclear + 1 < unclearRuns { return .wait }
             return .takeOut("the game still stopped by itself")
         case .killed: return .takeOut("Madeira closed again while the game ran")
         case .played: break

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CryptoKit
 import QuartzCore
 import os
 
@@ -583,7 +584,7 @@ struct HeatHoldRow: View {
                 Text(String(format: L("Held at %lld FPS while your device is hot"), fps)).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button(L("Stop")) { ThermalPacing.shared.undoHold() }.font(.caption)
-            }
+            }.padRow("ss-heat", when: PadSessionMenu.on) { ThermalPacing.shared.undoHold() }
         }
     }
 }
@@ -601,6 +602,19 @@ struct HeatHoldRow: View {
 ///   - Tap to hide.
 /// fps-stall (port of willfaust/Madeira#636): read once; env.MADEIRA_FPS_STALL = 0 = no STALL readout.
 private let madeiraFPSStallOn = MadeiraConfig.flag("MADEIRA_FPS_STALL")
+
+/// capture-dx12-note: frame capture is a test tool, so its button is there only in a copy signed with one of the
+/// maintainer's two app IDs (kept as SHA-256: the IDs are not in the source). env.MADEIRA_CAPTURE_OWN_ONLY = 0
+/// shows it in any copy, for when a player is asked for a capture.
+enum CaptureTool {
+    static let ownIDs: Set<String> = [IPadTestHooks.iPadBundleIDHash,
+                                      "4aba22b18ae8e5966d19f6aa82dbb38cc8483ff0410bbcb39dc1e26dd9b55229"]
+    static func isOwn(_ bundleID: String?) -> Bool {
+        guard let bundleID else { return false }
+        return ownIDs.contains(SHA256.hash(data: Data(bundleID.utf8)).map { String(format: "%02x", $0) }.joined())
+    }
+    static let shown = isOwn(Bundle.main.bundleIdentifier) || !MadeiraConfig.flag("MADEIRA_CAPTURE_OWN_ONLY")
+}
 
 struct FPSOverlay: View {
     /// Compact = landscape side-bar variant: FPS + pacing pill stacked
@@ -681,7 +695,7 @@ struct FPSOverlay: View {
                     Text(stalledFor >= 2 ? String(format: "STALL %.0fs", stalledFor) : String(format: "%.1f", fps))
                         .foregroundColor(stalledFor >= 2 ? .red : fpsColor)
                     pacingPill
-                    capturePill
+                    if CaptureTool.shown { capturePill }
                     ecoPill
                     fencePill
                     memoryPill
@@ -715,7 +729,7 @@ struct FPSOverlay: View {
                         .foregroundColor(stalledFor >= 2 ? .red : fpsColor)
                         .frame(width: 56, alignment: .trailing)
                     pacingPill
-                    capturePill
+                    if CaptureTool.shown { capturePill }
                     ecoPill
                     fencePill
                     memoryPill
@@ -785,14 +799,21 @@ struct FPSOverlay: View {
     /// to Documents/capture/, plus the full draw-dump in the log). The pill
     /// flashes for a second so a tap is visibly taken.
     @State private var captureFlash = false
+    @State private var captureRefused = false   // capture-dx12-note: not a Direct3D game
     private var capturePill: some View {
-        Text("CAP")
+        Text(captureRefused ? "DX only" : "CAP")
             .foregroundColor(captureFlash ? .black : .cyan)
             .padding(.horizontal, 5)
             .padding(.vertical, 1)
             .background(captureFlash ? Color.cyan : Color.clear)
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.cyan, lineWidth: 1))
             .onTapGesture {
+                if MadeiraConfig.flag("MADEIRA_CAPTURE_DX12_NOTE") && madeira_capture_ready() == 0 {
+                    LogStore.shared.log("[capture] not taken: no Direct3D 9-12 frame in the last 5 s")
+                    captureRefused = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { captureRefused = false }
+                    return
+                }
                 madeira_capture_request(1)
                 captureFlash = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { captureFlash = false }

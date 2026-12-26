@@ -26,6 +26,8 @@ struct SteamAppInfo {
     /// the fixed legacy URL is missing for them. `parentID` names a demo's full game.
     var libraryCapsule: String?
     var libraryHero: String?
+    /// The game's name as a picture (`library_logo`).
+    var libraryLogo: String?
     var headerImage: String?
     var parentID: UInt32?
     /// The app has a Steam Workshop (`common.workshop_visible`).
@@ -422,6 +424,8 @@ struct SteamAppInfo {
                 let capsule = assets["library_capsule"] as? [String: Any]
                 info.libraryCapsule = asset(capsule?["image2x"]) ?? asset(capsule?["image"])
                 info.libraryHero = asset((assets["library_hero"] as? [String: Any])?["image"])
+                let logo = assets["library_logo"] as? [String: Any]
+                info.libraryLogo = asset(logo?["image"]) ?? asset(logo?["image2x"])
             }
             info.headerImage = asset(common["header_image"])
             if let parent = (common["parent"] as? String).flatMap(UInt32.init), parent != 0, parent != info.appID {

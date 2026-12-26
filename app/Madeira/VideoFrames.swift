@@ -94,7 +94,7 @@ struct VideoFramesRows: View {
             Text("One extra picture").tag(1)
             Text("Up to three extra pictures").tag(3)
         }
-        if live { row.pickerStyle(.menu) }
+        if live { row.pickerStyle(.menu).padPicker("ss-videoframes", choice, [0, 1, 3], when: PadSessionMenu.on) }
         else { row.padItem("gd-videoframes", cornerRadius: 12, inset: -6) { commit(padNext([0, 1, 3], after: pictures)) } }
         if pictures > 0 {
             if live {

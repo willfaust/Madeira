@@ -636,6 +636,13 @@ enum PointerRoute: String {
 }
 
 enum PointerPolicy {
+    /// touch-cursor: a finger in Relative mode is pointing, not turning a camera: the program reported a cursor,
+    /// shows it, and has no raw mouse input or low-level mouse hook. Any reader counts here, unlike `MouseReader.readsMotion`,
+    /// so a game that turns its camera never gets an arrow or a click from a tap.
+    static func touchPoints(enabled: Bool, desktop: Bool, relative: Bool, reports: UInt32, shown: Bool, reader: UInt32) -> Bool {
+        enabled && !desktop && relative && reports != 0 && shown && reader == 0
+    }
+
     /// - hiddenAbsolute: MADEIRA_POINTER_HIDDEN_ABSOLUTE; a direct game that hides
     ///   the Windows cursor to draw its own still follows the pointer's position.
     /// - readsMotion: the program reads mouse motion, not the cursor's position
@@ -912,6 +919,10 @@ final class HardwareInput: ObservableObject {
     /// A program on the game view, with its cursor drawn by this file.
     private var directCursorLive: Bool { Self.directCursorEnabled && !Self.desktopMode }
 
+    /// MADEIRA_TOUCH_CURSOR=0: in Relative pointer mode a finger draws no cursor on the game view and a tap does not
+    /// click (a direct, non-Dock session). See `PointerPolicy.touchPoints`.
+    static let touchCursorEnabled = mouseRoutingEnabled && directCursorEnabled && flag("MADEIRA_TOUCH_CURSOR", defaultOn: true)
+
     // MARK: published state
 
     @Published private(set) var keyboardConnected = false
@@ -1003,6 +1014,9 @@ final class HardwareInput: ObservableObject {
     /// The mouse (or the right-stick mouse) is being used; a finger on the game
     /// view clears it. The drawn cursor shows only while this is true.
     private var mouseInUse = false
+    /// touch-cursor: the last thing that moved the program's cursor was a finger in Relative mode.
+    private var touchCursorInUse = false
+    private var touchCursorLogged = false
     private var currentRoute: PointerRoute = .relative
     /// The last absolute position posted: the drawn cursor's position on the
     /// absolute route (the driver's report would trail it).
@@ -1946,7 +1960,7 @@ final class HardwareInput: ObservableObject {
     /// Wine's cursor, and as the automatic lock's sign of a live program.
     private func updateTracking() {
         guard (Self.mouseRoutingEnabled ? Self.directCursorEnabled : directCursorLive) else { return }
-        let on = mouseInUse && (currentRoute == .relative || lastAbsolute == nil)
+        let on = (touchCursorInUse && touchPoints) || (mouseInUse && (currentRoute == .relative || lastAbsolute == nil))
         winios_direct_cursor_track(on ? 1 : 0)
     }
 
@@ -1954,6 +1968,22 @@ final class HardwareInput: ObservableObject {
         guard on != mouseInUse else { return }
         mouseInUse = on
         motionLock.lock(); mouseInUseMirror = on; motionLock.unlock()
+        updateTracking()
+        renderCursor()
+    }
+
+    /// The game is pointing with a cursor and a finger moves it (Relative mode).
+    var touchPoints: Bool {
+        PointerPolicy.touchPoints(enabled: Self.touchCursorEnabled, desktop: Self.desktopMode,
+                                  relative: InputSettings.shared.relative, reports: cursorState.reports,
+                                  shown: cursorState.shown != 0, reader: cursorState.reader)
+    }
+
+    /// A finger moved the program's cursor (`on`), or touched the game some other way.
+    func setTouchCursor(_ on: Bool) {
+        guard on != touchCursorInUse else { return }
+        touchCursorInUse = on
+        if on { lastAbsolute = nil }
         updateTracking()
         renderCursor()
     }
@@ -2001,9 +2031,14 @@ final class HardwareInput: ObservableObject {
         guard directCursorLive else { return }
         // A program reading motion is turning, not pointing: its arrow (if it
         // leaves one up) is not where anything happens.
-        let visible = mouseInUse && mouseFocused && cursorState.shown != 0 && !readsMotion
+        let visible = (mouseInUse && mouseFocused && cursorState.shown != 0 && !readsMotion)
+            || (touchCursorInUse && baseFocused && touchPoints)
         let pos = lastAbsolute ?? (x: cursorState.x, y: cursorState.y)
         DirectCursorOverlay.shared.render(visible: visible, x: pos.x, y: pos.y)
+        if touchCursorInUse, visible, !touchCursorLogged {
+            touchCursorLogged = true
+            log("touch cursor: drawn at \(pos.x),\(pos.y), a tap clicks there")
+        }
     }
 
     private func updateAutoLock() {
@@ -3189,7 +3224,7 @@ struct MouseLockRow: View {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     HardwareInput.shared.relockMouse()
                 }
-            }
+            }.padRow("ss-lock", when: PadSessionMenu.on) { HardwareInput.shared.relockMouse() }
         }
     }
 }

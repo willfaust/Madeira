@@ -446,7 +446,9 @@ import GameController
         // In a session only the starting screen is Madeira's, and never under the Session menu
         // (its own A and B; an A there must not press Stop behind it).
         let model = LibraryModel.shared
-        guard Self.enabled, model.current == nil || model.startingScreen, !model.menu else { return }
+        // (pad-session-menu) The Session menu's own rows are the exception, only while its layer is on top.
+        let session = PadSessionMenu.on && model.menu && top.name == PadSessionMenu.layer
+        guard Self.enabled, session || ((model.current == nil || model.startingScreen) && !model.menu) else { return }
         // First-run setup covers the library: no command acts on what is behind it (the old
         // library's commands had the same guard).
         guard !OnboardingModel.shared.presented else { return }
@@ -1035,6 +1037,24 @@ enum PadPopKeep {
     static let on = MadeiraConfig.flag("MADEIRA_PAD_POP_KEEP")
 }
 
+/// (pad-start-screen) The starting screen comes up while the game gets ready and takes the controller;
+/// the session's start (LibraryModel.begin) then gave it to the game, and nothing took it back, so Stop
+/// and the log could not be reached (LibrarySessionOverlay). Its highlight also starts on the log, not on
+/// Stop: A pressed again after Play must not stop the game. env.MADEIRA_PAD_START_SCREEN = 0: as in 0.3.10. Read once.
+enum PadStartScreen {
+    static let on = MadeiraConfig.flag("MADEIRA_PAD_START_SCREEN")
+    /// The starting screen's first highlighted item while the start runs.
+    static var first: String { on ? "ln-log" : "ln-stop" }
+}
+
+/// (pad-session-menu) The in-game Session menu (View + Menu) takes the highlight: its three tabs, Controller
+/// binds, Gyro aim and Friends. Before, the controller opened it and changed its tab, but reached no row.
+/// The classic menu (env.MADEIRA_SESSION_TABS = 0) stays touch only. env.MADEIRA_PAD_SESSION_MENU = 0: as in 0.3.10. Read once.
+enum PadSessionMenu {
+    static let on = MadeiraConfig.flag("MADEIRA_PAD_SESSION_MENU")
+    static let layer = "session"
+}
+
 /// (pad-focus-hold) See View.padFocusHold. Read once.
 enum PadFocusHold {
     static let on = MadeiraConfig.flag("MADEIRA_PAD_FOCUS_HOLD")
@@ -1109,6 +1129,20 @@ enum PageToolbarOnce {
     static let on = MadeiraConfig.flag("MADEIRA_PAGE_TOOLBAR_ONCE")
 }
 
+/// (present-once) A sheet or a file picker attached to a Section belongs to every row, the header and the
+/// footer at once, and the first one shown closes by itself (Apple forums thread 750695; the maintainer, Dec 25 2026:
+/// Choose a File and Install twice on the Mods page). It goes on the one row that opens it instead.
+/// Off: env.MADEIRA_PRESENT_ONCE = 0. Read once.
+enum PresentOnce {
+    static let on = MadeiraConfig.flag("MADEIRA_PRESENT_ONCE")   // 0: sheets and file pickers opened from a list hang off the whole section again, as in 0.3.10
+}
+extension View {
+    /// Adds `sheets` to this view only when `here`, which must not change while the view is up.
+    @ViewBuilder func presents<Presenter: View>(_ here: Bool, @ViewBuilder _ sheets: (Self) -> Presenter) -> some View {
+        if here { sheets(self) } else { self }
+    }
+}
+
 /// The value `by` steps from `current` in `values`, held at the first and last (a value not in
 /// `values` goes to the first).
 func padStep<T: Equatable>(_ values: [T], from current: T, by: Int) -> T {
@@ -1173,8 +1207,10 @@ extension View {
 /// the highlight, so rows below the screen are laid out and reachable, and the system's focus
 /// stays off its rows while Madeira's highlight walks them (PadNoSystemFocus). Off with PadSettingsRows.
 struct PadSettingsForm: ViewModifier {
+    /// False leaves the page alone (pad-session-menu's off switch).
+    var on = true
     @ViewBuilder func body(content: Content) -> some View {
-        if PadSettingsRows.on {
+        if PadSettingsRows.on && on {
             ScrollViewReader { reader in content.padScrollFollow(reader) }.padNoSystemFocus()
         } else { content }
     }

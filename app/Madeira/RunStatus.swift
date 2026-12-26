@@ -286,6 +286,8 @@ struct RunStatusPill: View {
     /// False: no controller item (the Steam store sheet, whose layer takes A as Install while it
     /// has no items; Y opens "Why this rating" there instead).
     var pad = true
+    /// (library-home) One of the facts under the game's name, without the capsule.
+    var plain = false
     let why: () -> Void
     var body: some View {
         let status = RunStatusStore.status(entry)
@@ -309,9 +311,9 @@ struct RunStatusPill: View {
                 }
             }
             .font(.subheadline)
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+            .padding(.horizontal, plain ? 0 : 10).padding(.vertical, 5)
+            .background { if !plain { Capsule().fill(.ultraThinMaterial) } }
+            .overlay { if !plain { Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5) } }
             // A 44 pt tap area around the small pill (Apple rulebook 9.1).
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
@@ -391,9 +393,12 @@ struct RunStatusWhySheet: View {
 /// sheet's pill keeps the sheet. Off (env.MADEIRA_WHY_PAGE = 0): the sheet, as in 0.2.88.
 struct RunStatusWhyPage: View {
     let entry: LibraryEntry
+    /// (library-home) Over the game's art, as its page is.
+    var overArt = false
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        RunStatusWhyList(entry: entry, padTop: true)
+        RunStatusWhyList(entry: entry, padTop: true, rowFill: overArt ? LibraryHome.row : nil)
+            .modifier(LibraryHomeSubpage(on: overArt, entry: entry))
             .navigationTitle(L("Why this rating"))
             .navigationBarTitleDisplayMode(.inline)
             .padNoSystemFocus()
@@ -409,9 +414,12 @@ struct RunStatusWhyList: View {
     /// The page: the top row is a controller item, so the highlight has somewhere to be (the
     /// sheet has its Done button).
     var padTop = false
+    /// Behind its rows; nil: the system's cards.
+    var rowFill: Color? = nil
     var body: some View {
         let status = RunStatusStore.status(entry)
             List {
+                Group {
                 Section {
                     HStack(alignment: .top, spacing: 12) {
                         Image(systemName: status.tier.symbol).font(.title).foregroundStyle(status.tier.color)
@@ -444,6 +452,8 @@ struct RunStatusWhyList: View {
                 } header: { Text(L("Where this comes from")) } footer: {
                     Text(L("The rating only uses proven results. No proof means Not tested yet."))
                 }
+                }
+                .listRowBackground(rowFill)
             }
         .onAppear {
             let keys = RunStatusStore.keys(entry).joined(separator: ",")
@@ -586,8 +596,6 @@ struct FluxGridPage: View {
                 // (stock-apple-stage3) The last played (iPhone) or picked (iPad) game's art behind the
                 // title, the filter and the header, fading to black.
                 if art { StockArtBackdrop(entry: (banner ?? picked)?.entry, height: pad ? 460 : 400) }
-                // (christmas-snow) Snow falling behind the page on December 24 and 25 (ChristmasSnow.swift).
-                if ChristmasLook.wired { ChristmasSnowfall() }
                 ScrollViewReader { reader in
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 14) {
@@ -668,10 +676,6 @@ struct FluxGridPage: View {
             // (stock-apple-stage3) JIT and Memory+ as one button in the bar (the "+" is on the other side).
             if StockApple.jitBolt {
                 ToolbarItem(placement: .topBarLeading) { StockJITBolt(enableJIT: enableJIT) }
-            }
-            // (christmas-snow) The snowflake button: the look off, snow, lights, snow speed.
-            if ChristmasLook.wired {
-                ToolbarItem(placement: .topBarTrailing) { ChristmasMenu() }
             }
         }
         .onDisappear { PadHighlight.shared.removeGrid("library") }
@@ -762,10 +766,8 @@ struct FluxGridPage: View {
                     Label("Play", systemImage: "play.fill").fontWeight(.semibold).padding(.horizontal, 8)
                 }
                 .modifier(LookPlayStyle(overArt: true))
-                .christmasLedge(inset: 20, depth: 8, seed: "play")   // (christmas-snow)
                 Button { open(game.entry) } label: { Text(StockApple.on ? L("Game Page") : L("Edit")).fontWeight(.semibold) }
                     .modifier(FluxSecondButtonStyle())
-                    .christmasLedge(inset: 20, depth: 8, seed: "game-page")
             }
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
@@ -779,7 +781,6 @@ struct FluxGridPage: View {
         }
         .pickerStyle(.segmented)
         .frame(maxWidth: 520)
-        .christmasLedge(inset: 13, depth: 9, seed: "store-row")   // (christmas-snow)
         .padItem("gr-filter", cornerRadius: 9, play: { setFilter(padNext(StoreFilter.allCases, after: filter), follow: false) },
                  adjust: { by in setFilter(padStep(StoreFilter.allCases, from: filter, by: by), follow: false) }) {
             setFilter(padNext(StoreFilter.allCases, after: filter), follow: false)
@@ -901,7 +902,6 @@ struct FluxGridCover: View {
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(on && !StockApple.on ? Color.primary.opacity(0.85) : Color.primary.opacity(0.12), lineWidth: on && !StockApple.on ? 2.5 : 0.5))
             .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
-            .christmasLedge(lights: true, seed: game.id)   // (christmas-snow) each cover its own snow and lights
             // (stock-apple-stage2) No shrink on press: touch and hold, the cover shrank while the menu's
             // preview was being taken, then sprang back under it (the maintainer, Nov 22: the popup flickers).
             // Apple's own grids have only the menu's lift. Off (env.MADEIRA_STOCK_APPLE_2 = 0): as in 0.2.87.
@@ -1115,11 +1115,9 @@ struct StockArtHeader: View {
                     Label("Play", systemImage: "play.fill").fontWeight(.semibold).padding(.horizontal, 8)
                 }
                 .modifier(LookPlayStyle(overArt: true))
-                .christmasLedge(inset: 20, depth: 8, seed: "play")   // (christmas-snow)
                 .padItem("banner-play", capsule: true, press: play)
                 Button(action: open) { Text("Game Page").fontWeight(.semibold) }
                     .modifier(FluxSecondButtonStyle())
-                    .christmasLedge(inset: 20, depth: 8, seed: "game-page")
                     .padItem("banner-open", capsule: true, press: open)
             }
         }

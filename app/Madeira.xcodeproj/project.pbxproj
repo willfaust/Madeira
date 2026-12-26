@@ -265,6 +265,7 @@
 		A100018100 /* RemoteRunStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018100 /* RemoteRunStatus.swift */; };
 		A100CA7B /* CompatibilityPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200CA7B /* CompatibilityPage.swift */; };
 		A1005B01 /* Surprises.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005B01 /* Surprises.swift */; };
+		A1005B04 /* LibraryHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005B04 /* LibraryHome.swift */; };
 		A100018101 /* SteamLayoutImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018101 /* SteamLayoutImport.swift */; };
 		A100018102 /* WCPProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018102 /* WCPProfile.swift */; };
 		A100018103 /* WCPStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018103 /* WCPStore.swift */; };
@@ -278,8 +279,6 @@
 		A1000F5C /* SharedConfigs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F5C /* SharedConfigs.swift */; };
 		A1000FE2 /* RemoteRecs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FE2 /* RemoteRecs.swift */; };
 		A1000FD7 /* KillList.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FD7 /* KillList.swift */; };
-		A1005B02 /* ShakeDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005B02 /* ShakeDetector.swift */; };
-		A1005B03 /* ChristmasSnow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005B03 /* ChristmasSnow.swift */; };
 		A1000F5D /* SharedConfigsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F5D /* SharedConfigsView.swift */; };
 		A1000FC3 /* BulkGameActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FC3 /* BulkGameActions.swift */; };
 		A1000FD1 /* BatchUninstall.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FD1 /* BatchUninstall.swift */; };
@@ -656,6 +655,7 @@
 		A200018100 /* RemoteRunStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteRunStatus.swift"; path = "RemoteRunStatus.swift"; sourceTree = "<group>"; };
 		A200CA7B /* CompatibilityPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CompatibilityPage.swift"; path = "CompatibilityPage.swift"; sourceTree = "<group>"; };
 		A2005B01 /* Surprises.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Surprises.swift"; path = "Surprises.swift"; sourceTree = "<group>"; };
+		A2005B04 /* LibraryHome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LibraryHome.swift"; path = "LibraryHome.swift"; sourceTree = "<group>"; };
 		A200018101 /* SteamLayoutImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SteamLayoutImport.swift"; path = "SteamLayoutImport.swift"; sourceTree = "<group>"; };
 		A200018102 /* WCPProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WCPProfile.swift"; path = "WCPProfile.swift"; sourceTree = "<group>"; };
 		A200018103 /* WCPStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WCPStore.swift"; path = "WCPStore.swift"; sourceTree = "<group>"; };
@@ -669,8 +669,6 @@
 		A2000F5C /* SharedConfigs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SharedConfigs.swift"; sourceTree = "<group>"; };
 		A2000FE2 /* RemoteRecs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RemoteRecs.swift"; sourceTree = "<group>"; };
 		A2000FD7 /* KillList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KillList.swift"; sourceTree = "<group>"; };
-		A2005B02 /* ShakeDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ShakeDetector.swift"; sourceTree = "<group>"; };
-		A2005B03 /* ChristmasSnow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ChristmasSnow.swift"; sourceTree = "<group>"; };
 		A2000F5D /* SharedConfigsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SharedConfigsView.swift"; sourceTree = "<group>"; };
 		A2000FC3 /* BulkGameActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BulkGameActions.swift"; sourceTree = "<group>"; };
 		A2000FD1 /* BatchUninstall.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BatchUninstall.swift"; sourceTree = "<group>"; };
@@ -991,6 +989,7 @@
 				A200018100 /* RemoteRunStatus.swift */,
 				A200CA7B /* CompatibilityPage.swift */,
 				A2005B01 /* Surprises.swift */,
+				A2005B04 /* LibraryHome.swift */,
 				A200018101 /* SteamLayoutImport.swift */,
 				A200018102 /* WCPProfile.swift */,
 				A200018103 /* WCPStore.swift */,
@@ -1004,8 +1003,6 @@
 				A2000F5C /* SharedConfigs.swift */,
 				A2000FE2 /* RemoteRecs.swift */,
 				A2000FD7 /* KillList.swift */,
-				A2005B02 /* ShakeDetector.swift */,
-				A2005B03 /* ChristmasSnow.swift */,
 				A2000F5D /* SharedConfigsView.swift */,
 				A2000FC3 /* BulkGameActions.swift */,
 				A2000FD1 /* BatchUninstall.swift */,
@@ -1571,6 +1568,7 @@
 				A100018100 /* RemoteRunStatus.swift in Sources */,
 				A100CA7B /* CompatibilityPage.swift in Sources */,
 				A1005B01 /* Surprises.swift in Sources */,
+				A1005B04 /* LibraryHome.swift in Sources */,
 				A100018101 /* SteamLayoutImport.swift in Sources */,
 				A100018102 /* WCPProfile.swift in Sources */,
 				A100018103 /* WCPStore.swift in Sources */,
@@ -1584,8 +1582,6 @@
 				A1000F5C /* SharedConfigs.swift in Sources */,
 				A1000FE2 /* RemoteRecs.swift in Sources */,
 				A1000FD7 /* KillList.swift in Sources */,
-				A1005B02 /* ShakeDetector.swift in Sources */,
-				A1005B03 /* ChristmasSnow.swift in Sources */,
 				A1000F5D /* SharedConfigsView.swift in Sources */,
 				A1000FC3 /* BulkGameActions.swift in Sources */,
 				A1000FD1 /* BatchUninstall.swift in Sources */,
@@ -1736,7 +1732,7 @@
 				CODE_SIGN_ENTITLEMENTS = Madeira/Madeira.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 306;
+				CURRENT_PROJECT_VERSION = 313;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -1768,7 +1764,7 @@
 					"$(SRCROOT)/../FEX/build-ios/External/SoftFloat-3e",
 					"$(SRCROOT)/Madeira",
 				);
-				MARKETING_VERSION = 0.3.6;
+				MARKETING_VERSION = 0.3.13;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -1788,7 +1784,7 @@
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = ("$(inherited)", "-framework", "MetalFX", "$(MADEIRA_VULKAN_LDFLAGS)");
 				CODE_SIGN_ENTITLEMENTS = Madeira/Madeira.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 306;
+				CURRENT_PROJECT_VERSION = 313;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -1820,7 +1816,7 @@
 					"$(SRCROOT)/../FEX/build-ios/External/SoftFloat-3e",
 					"$(SRCROOT)/Madeira",
 				);
-				MARKETING_VERSION = 0.3.6;
+				MARKETING_VERSION = 0.3.13;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -1838,27 +1834,41 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 306;
+				CURRENT_PROJECT_VERSION = 313;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/Frameworks/StikJIT.xcframework/ios-arm64";
 				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Madeira",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Madeira",
+				);
 				INFOPLIST_FILE = MadeiraJITHelper/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.6;
+				MARKETING_VERSION = 0.3.13;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"-framework",
 					StikJIT,
+					"-lmadeira_rppairing",
+					"-framework",
+					Security,
+					"-framework",
+					CoreFoundation,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER).JITHelper";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = NO;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
+				SWIFT_OBJC_BRIDGING_HEADER = "MadeiraJITHelper/MadeiraJITHelper-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -1869,27 +1879,41 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 306;
+				CURRENT_PROJECT_VERSION = 313;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/Frameworks/StikJIT.xcframework/ios-arm64";
 				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Madeira",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Madeira",
+				);
 				INFOPLIST_FILE = MadeiraJITHelper/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.6;
+				MARKETING_VERSION = 0.3.13;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"-framework",
 					StikJIT,
+					"-lmadeira_rppairing",
+					"-framework",
+					Security,
+					"-framework",
+					CoreFoundation,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER).JITHelper";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = NO;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
+				SWIFT_OBJC_BRIDGING_HEADER = "MadeiraJITHelper/MadeiraJITHelper-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};

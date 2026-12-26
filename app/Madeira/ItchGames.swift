@@ -635,6 +635,7 @@ struct ItchSettingsSection: View {
             } else {
                 Button { showSignIn = true } label: { Label("Sign in to itch.io", systemImage: "person.crop.circle.badge.plus") }
                     .padRow("itch-sign-in") { showSignIn = true }
+                    .presents(PresentOnce.on) { $0.sheet(isPresented: $showSignIn) { ItchSignInView().storePadSheet() } }
             }
         } header: {
             Text("itch.io")
@@ -642,7 +643,7 @@ struct ItchSettingsSection: View {
             Text("Madeira signs in with an API key you make on itch.io, kept in this device's Keychain for this device only. Signing out removes it; installed games stay and still play. You can also delete the key on itch.io at any time.")
         }
         .onAppear { itch.start() }
-        .sheet(isPresented: $showSignIn) { ItchSignInView().storePadSheet() }
+        .presents(!PresentOnce.on) { $0.sheet(isPresented: $showSignIn) { ItchSignInView().storePadSheet() } }
         .confirmationDialog("Sign out of itch.io?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { itch.signOut() }
         }

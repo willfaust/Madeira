@@ -123,7 +123,7 @@ enum StikJITHelper {
             case .unavailable:
                 return "StikDebug is not installed. Install it, or configure Built-in StikJIT."
             case .timedOut:
-                return "StikDebug did not attach to Madeira within 90 seconds. Check its pairing file and LocalDevVPN, then try again."
+                return "StikDebug did not attach to Madeira within 90 seconds. Check its pairing file and \(JITVPN.usesWireGuard ? "WireGuard" : "LocalDevVPN"), then try again."
             }
         }
     }
@@ -308,6 +308,7 @@ enum StikJITHelper {
         attachTraceLock.lock()
         let change = attachTrace.look(attached: isDebuggerAttached(), poolTaken: poolTaken || (earlyPool != nil && !earlyPoolRefused), now: now)
         let age = attachTrace.age(now: now)
+        if request { requestAge = attachTrace.attachedFor(now: now) }   // [jit-early-auto]
         attachTraceLock.unlock()
         if let change { LogStore.shared.log("[jit-attach] rev=jit-attach-trace-1 " + change) }
         if request { LogStore.shared.log("[jit-attach] pool request: debugger " + age) }
@@ -318,7 +319,30 @@ enum StikJITHelper {
     /// outside Madeira's own helper attached, the library makes the usual pool then, while that app still answers,
     /// and lets the debugger go. The next start uses it. Player logs, Dec 19-22: with such an app 14 of 24 requests
     /// later than 45 s got no answer, 1 of 37 between 30 and 45 s. Built-in StikJIT (2 of 40) keeps asking at Play.
-    static var earlyPoolOn: Bool { MadeiraConfig.flag("MADEIRA_JIT_EARLY_POOL", fallback: false) }
+    /// [jit-early-auto] Without the line it turns itself on after this device lost a late request once.
+    static var earlyPoolOn: Bool { MadeiraConfig.flag("MADEIRA_JIT_EARLY_POOL", fallback: earlyAuto == .on) }
+    enum EarlyAuto: Int { case off, on, gaveUp }
+    private static let earlyAutoKey = "madeira.jit-early-auto"
+    static var earlyAuto: EarlyAuto { EarlyAuto(rawValue: UserDefaults.standard.integer(forKey: earlyAutoKey)) ?? .off }
+    /// How long the debugger had been attached at the last pool request; nil when none was seen.
+    private static var requestAge: Double?
+    /// A lost request turns it on when the early pool would have come before it; a lost early request turns it off for good.
+    static func earlyAutoNext(_ now: EarlyAuto, early: Bool, builtIn: Bool, age: Double?, ram: UInt64) -> EarlyAuto {
+        if early { return now == .on ? .gaveUp : now }
+        guard now == .off, !builtIn, let age, age > 40, earlyPoolFits(ram: ram) else { return now }
+        return .on
+    }
+    private static func setEarlyAuto(_ next: EarlyAuto, _ why: String) {
+        guard next != earlyAuto else { return }
+        UserDefaults.standard.set(next.rawValue, forKey: earlyAutoKey)
+        LogStore.shared.log("[jit-early-pool] rev=jit-early-auto-1 " + (next == .on ? "on from now on" : "off again, for good") + ": " + why
+            + " (env.MADEIRA_JIT_EARLY_POOL = 0 in madeira.cfg keeps it off, 1 keeps it on)")
+    }
+    static func noteLostRequest(early: Bool) {
+        setEarlyAuto(earlyAutoNext(earlyAuto, early: early, builtIn: jitFromBuiltIn, age: requestAge, ram: ProcessInfo.processInfo.physicalMemory),
+                     early ? "the JIT app did not answer in the library either"
+                           : "the JIT app did not answer \(Int(requestAge ?? 0)) s after it attached, so the library asks sooner")
+    }
     /// JIT came from Built-in StikJIT in this app run (JITSetup.swift).
     static var jitFromBuiltIn = false
 
@@ -334,8 +358,8 @@ enum StikJITHelper {
     static let planKeys = ["exe-window-mb", "pool-split", "pool-page-fit", "pool-pair", "pool-pair-below", "pool-pair-below-wins",
                            "pool-low", "pool-low-margin", "pool-mid", "pool-addr-probe"]
     static let planEnvKeys = ["MADEIRA_SC_PA_POOLS", "MADEIRA_SHORT_MAP_WOW_SLOT", "MADEIRA_SHORT_MAP_ALIAS", "MADEIRA_RW_ALIAS_RETRY",
-                              "MADEIRA_NO_EXE_WINDOW", "MADEIRA_EXE_WINDOW_CARVE", "MADEIRA_EXE_WINDOW_SHORT", "MADEIRA_POOL_SPLIT_AUTO",
-                              "MADEIRA_POOL_WINDOW_GUARD", "MADEIRA_POOL_STRAY_KEEP", "MADEIRA_POOL_TOPUP"]
+                              "MADEIRA_NO_EXE_WINDOW", "MADEIRA_EXE_WINDOW_CARVE", "MADEIRA_EXE_WINDOW_SHORT", "MADEIRA_EPIC_EXE_WINDOW", "MADEIRA_POOL_SPLIT_AUTO",
+                              "MADEIRA_POOL_WINDOW_GUARD", "MADEIRA_POOL_STRAY_KEEP", "MADEIRA_POOL_TOPUP", "MADEIRA_SHORT_MAP_ROOM"]
     /// short-map-fex-arena: what the app exports about a start. Compared as one answer (shortMapSlot), not line by line:
     /// on a usual map they change nothing about the pool, and a 32-bit game must not have to enable JIT again there.
     static let planStartKeys = ["MADEIRA_LAUNCH_32BIT", "MADEIRA_SWAP_X64_TITLE", "MADEIRA_WOW_HOLD_WINDOWS"]
@@ -528,9 +552,8 @@ enum StikJITHelper {
                                largestIs64: getenv("MADEIRA_SWAP_X64_TITLE") != nil)
             && jit_task_map_range(&low, &high) && high > 0x7140000000 && high < 0x7200000000
     }
-    private static func takeShortMapWowHold() {
-        guard !shortMapWowHoldTaken else { return }
-        unsetenv("WINE_IOS_SHORT_MAP_WOW_HOLD")
+    /// The slot is taken for this start: the game's own line or the automatic answer, on a map where it can work.
+    private static func wantsShortMapSlot() -> Bool {
         // short-map-slot-arena: the last source is the environment, where TestDefaults.applyForGame puts the fixes written for this game.
         let v = (MadeiraConfig.gameValue("env.MADEIRA_SHORT_MAP_WOW_SLOT") ?? MadeiraConfig.get("env.MADEIRA_SHORT_MAP_WOW_SLOT")
                  ?? getenv("MADEIRA_SHORT_MAP_WOW_SLOT").map { String(cString: $0) } ?? "")
@@ -538,13 +561,45 @@ enum StikJITHelper {
         // short-map-fex-arena: with no line of its own the slot is taken by itself for a game that is 32-bit (it cannot
         // start on such a map without it). 0 keeps it off. A 64-bit game with 32-bit helpers never gets it by itself.
         let auto = v.isEmpty && shortMapSlotAuto()
-        guard v == "1" || auto, !scHoldTaken else { return }
+        guard v == "1" || auto, !scHoldTaken else { return false }
         let sc = (MadeiraConfig.gameValue("env.MADEIRA_SC_PA_POOLS") ?? MadeiraConfig.get("env.MADEIRA_SC_PA_POOLS") ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !sc.hasPrefix("2") else { return }
+        guard !sc.hasPrefix("2") else { return false }
         var low: UInt64 = 0, high: UInt64 = 0
         // The alias (up to ~1.1 GB) must fit above the slot: the map has to reach past 0x7140000000.
-        guard jit_task_map_range(&low, &high), high > 0x7140000000, high < 0x7200000000 else { return }
+        return jit_task_map_range(&low, &high) && high > 0x7140000000 && high < 0x7200000000
+    }
+
+    /// short-map-room (fix folder fix short-map-room): with the slot held, the pool's RW alias and the
+    /// emulator's arena share the 2 GB above it. An 896 MB pool leaves the arena 640 to 704 MB, and Steam alone fills
+    /// 624 of them before the game starts (Undertale, Half-Life 2 on 304 and 306: "[va-scan] FAILED
+    /// window=0x7154000000..0x7180000000 size=0x802000 ... STATUS_NO_MEMORY", then dockhost.exe c0000005).
+    /// 384 MB leaves 1152 to 1216. The 64-bit emulator also reserves 8 MB per thread for a call table it does not use
+    /// (MADEIRA_FEX_CALLRET_ELIDE); 64 KB is enough. The answer is the pool size for this start.
+    /// Only for a start that takes the slot and has no pool size of its own. env.MADEIRA_SHORT_MAP_ROOM = 0 turns both off.
+    static let shortMapPoolMB = 384
+    private static var shortMapRoomSetCallRet = false
+    static func shortMapRoom(poolMB: Int, ownSize: Bool) -> Int {
+        if shortMapRoomSetCallRet { unsetenv("MADEIRA_FEX_CALLRET_RESERVE_KB"); shortMapRoomSetCallRet = false }   // the start before
+        guard MadeiraConfig.flag("MADEIRA_SHORT_MAP_ROOM"), wantsShortMapSlot() else { return poolMB }
+        let key = "MADEIRA_FEX_CALLRET_RESERVE_KB"
+        if MadeiraConfig.gameValue("env." + key) == nil, MadeiraConfig.get("env." + key) == nil, getenv(key) == nil {
+            setenv(key, "64", 1)
+            shortMapRoomSetCallRet = true
+        }
+        let size = ownSize ? poolMB : min(poolMB, shortMapPoolMB)
+        LogStore.shared.log("[short-map-room] rev=short-map-room-1 32-bit game on a short address map: JIT pool \(size)MB"
+            + (ownSize ? " (its own setting kept)" : " instead of \(poolMB)MB") + ", call tables 64 KB per thread"
+            + (shortMapRoomSetCallRet ? "" : " (its own setting kept)") + " (env.MADEIRA_SHORT_MAP_ROOM = 0 turns this off)")
+        return size
+    }
+
+    private static func takeShortMapWowHold() {
+        guard !shortMapWowHoldTaken else { return }
+        unsetenv("WINE_IOS_SHORT_MAP_WOW_HOLD")
+        guard wantsShortMapSlot() else { return }
+        var low: UInt64 = 0, high: UInt64 = 0
+        _ = jit_task_map_range(&low, &high)
         var a = shortMapWowHoldBase
         let kr = vm_allocate(mach_task_self_, &a, shortMapWowHoldSize, 0 /* VM_FLAGS_FIXED */)
         guard kr == KERN_SUCCESS, a == shortMapWowHoldBase else {
@@ -578,9 +633,21 @@ enum StikJITHelper {
         if scHoldTaken { return scLayout2Alias }
         let v = (MadeiraConfig.gameValue("env.MADEIRA_SC_PA_POOLS") ?? MadeiraConfig.get("env.MADEIRA_SC_PA_POOLS") ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        // [big-picture-room] The slot held since image load: this start's, or given back for any other game.
+        let early = vm_address_t(madeira_early_sc2_take())
+        if early != 0, !v.hasPrefix("2") {
+            vm_deallocate(mach_task_self_, early, scLayout2HoldSize)
+            LogStore.shared.log("[big-picture-room] this game does not use the slot held since image load: given back")
+        }
         guard v.hasPrefix("2") else { return defaultRwAliasHint() }
+        let earlyStatus = madeira_early_sc2_status()
+        if earlyStatus >= 0 {
+            LogStore.shared.log("[big-picture-room] slot asked for at image load: \(earlyStatus == 0 ? "held" : "already taken then (kr=\(earlyStatus))")")
+        }
         var a = scLayout2Hold
-        let kr = vm_allocate(mach_task_self_, &a, scLayout2HoldSize, 0 /* VM_FLAGS_FIXED */)
+        let kr = early == scLayout2Hold ? KERN_SUCCESS : vm_allocate(mach_task_self_, &a, scLayout2HoldSize, 0 /* VM_FLAGS_FIXED */)
+        // Lost (kr=3), or won by asking early: the next launch asks at image load.
+        if (kr == KERN_NO_SPACE || early != 0), MadeiraConfig.flag("MADEIRA_BIG_PICTURE_ROOM") { madeira_early_sc2_ask_next_launch() }
         guard kr == KERN_SUCCESS, a == scLayout2Hold else {
             if kr == KERN_SUCCESS { vm_deallocate(mach_task_self_, a, scLayout2HoldSize) }
             // Name the occupant: the first region at or above the hold.
@@ -604,6 +671,22 @@ enum StikJITHelper {
         LogStore.shared.log(String(format: "[sc-cef] layout 2: [0x%lx,+4GB) held for libcef.dll's pools; RW alias hint 0x%lx",
                                    Int(scLayout2Hold), Int(scLayout2Alias)))
         return scLayout2Alias
+    }
+
+    /// [big-picture-room] Set before the pool request of a Steam Big Picture start.
+    static var bigPictureStart = false
+    static let bigPictureReopenMessage = "Another part of Madeira took the memory space Steam Big Picture needs. "
+        + "Close Madeira from the app switcher, open it again and press Play."
+    static let bigPictureShortMapMessage = "Steam Big Picture needs more memory space than this copy of Madeira has. "
+        + "It needs Madeira installed with Memory+."
+
+    /// Why Big Picture cannot draw in this start, or nil. Without layout 2 its web helper dies on an int3 and
+    /// restarts without end, so the start stops here with words instead. Only when the game's config asks for
+    /// layout 2; env.MADEIRA_BIG_PICTURE_ROOM = 0 starts it anyway, as before.
+    static func bigPictureProblem(setting: String, holdTaken: Bool, mapEnd: UInt64?) -> String? {
+        guard setting.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("2") else { return nil }
+        if let mapEnd, mapEnd < 0x8000000000 { return bigPictureShortMapMessage }
+        return holdTaken ? nil : bigPictureReopenMessage
     }
 
     /// Layout 2 only if the alias landed exactly at 0x7900000000; otherwise the hold
@@ -668,6 +751,13 @@ enum StikJITHelper {
     /// What an earlier pool request of this app run added to the window; no session has started since.
     private static var exeWindowExtension: (base: vm_address_t, size: vm_size_t)?
 
+    /// [exe-room-after] Bytes kept free right behind a fixed-base exe, by file name. Fallout76.exe (0x140000000 to
+    /// 0x1474c8000) asks for 16 MB of executable memory behind itself, 16 MB higher each time. The JIT pool began at
+    /// 0x148000000, so every request near it was refused ("[alloc-fail] ... hint=0x1484c9000 size=0x1001000") and the
+    /// block came at 0x70...; the game's 32-bit jump back to 0x142075673 then ended at 0x7042075673 (0xC0000005, 0.3.4).
+    /// 48 MB hold two such blocks. Off: exe-window-mb = 128 in the game's own config.
+    static let roomAfterExe: [String: UInt64] = ["fallout76.exe": 48 << 20]
+
     /// madeira-bcd: the largest executable window (MB, 16MB steps) that an exe
     /// under `folder` needs: one whose relocations are stripped (or that has no
     /// relocation directory), based in [0x140000000, 0x180000000), ending above
@@ -716,7 +806,7 @@ enum StikJITHelper {
             let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
             if bytes > (largest?.bytes ?? 0) { largest = (bytes: bytes, program: span) }
             guard span != nil else { continue }
-            let end = image.end
+            let end = image.end + (roomAfterExe[url.lastPathComponent.lowercased()] ?? 0)   // [exe-room-after]
             if end > winBase + (128 << 20) && end > (best?.end ?? 0) {
                 best = (end: end, exe: url.lastPathComponent)
             }
@@ -833,6 +923,7 @@ enum StikJITHelper {
             case .askAgain:
                 earlyPoolRefused = true
                 poolFailure = earlyPoolMessage
+                if earlyAuto == .on { setEarlyAuto(.gaveUp, "a game needs its JIT memory set up another way") }
                 exeWindowAutoMB = 0
                 LogStore.shared.log("[jit-early-pool] not usable for this start (held \(held.plan), wanted \(wanted)) and no debugger "
                     + "is attached: JIT has to be enabled again", level: .error)
@@ -858,6 +949,17 @@ enum StikJITHelper {
         // (the debugger's pool regions, ml78/ml596). rwAliasHint() is
         // idempotent once the hold is taken; a no-op without layout 2.
         _ = rwAliasHint()
+        if bigPictureStart, !early, MadeiraConfig.flag("MADEIRA_BIG_PICTURE_ROOM") {   // [big-picture-room]
+            var low: UInt64 = 0, high: UInt64 = 0
+            let known = jit_task_map_range(&low, &high)
+            let setting = MadeiraConfig.gameValue("env.MADEIRA_SC_PA_POOLS") ?? MadeiraConfig.get("env.MADEIRA_SC_PA_POOLS") ?? ""
+            if let problem = bigPictureProblem(setting: setting, holdTaken: scHoldTaken, mapEnd: known ? high : nil) {
+                poolFailure = problem
+                LogStore.shared.log(String(format: "[big-picture-room] start stopped: slot held=%d, map ends at 0x%llx (env.MADEIRA_BIG_PICTURE_ROOM = 0 starts it anyway)",
+                                           scHoldTaken ? 1 : 0, high), level: .error)
+                return nil
+            }
+        }
         // short-map-wow-slot: hold the 454 GB map's only guest-window slot first, for the same reason.
         takeShortMapWowHold()
 
@@ -1071,7 +1173,8 @@ enum StikJITHelper {
                 }
                 // [exe-window-short] the whole 128MB is lost, but its start is often still free: keep
                 // [0x140000000, first occupant) for the game's own fixed-base program.
-                if MadeiraConfig.early("MADEIRA_EXE_WINDOW_SHORT", old: ProcessInfo.processInfo.environment["MADEIRA_EXE_WINDOW_SHORT"]) == "1" {   // 1: hold the free start of a window that something else sits in (default: hold nothing)
+                let short = MadeiraConfig.early("MADEIRA_EXE_WINDOW_SHORT", old: ProcessInfo.processInfo.environment["MADEIRA_EXE_WINDOW_SHORT"])
+                if short == "1" || (short != "0" && epicBehindHelper(end: exeWinBase + exeWinSize, occupantFound: pkr == KERN_SUCCESS, occupant: pa)) {   // 1: hold the free start of a window that something else sits in; unset: only for an Epic game that needs it (epic-exe-window)
                     holdShortExeWindow(base: exeWinBase, end: exeWinBase + exeWinSize, occupantFound: pkr == KERN_SUCCESS,
                                        occupant: pa, firstRequest: firstPoolRequest)
                 }
@@ -1664,6 +1767,7 @@ enum StikJITHelper {
                                       check: lostDebuggerCheck)
             if refusal == .lost {
                 poolFailure = lostDebuggerMessage
+                noteLostRequest(early: early)   // [jit-early-auto]
                 LogStore.shared.log("[jit-lost-debugger] rev=jit-lost-debugger-1 the debugger left without answering the pool "
                     + "request (attached=1 before it, attached=0 after it): Madeira stays open, JIT can be enabled again "
                     + "(env.MADEIRA_JIT_LOST_DEBUGGER = 0 closes it as before)", level: .error)
@@ -2246,6 +2350,30 @@ enum StikJITHelper {
         guard occupantFound, occupant > base else { return 0 }
         let size = (min(occupant, end) - base) & ~UInt(0x3fff)
         return size >= 1 << 20 ? size : 0
+    }
+
+    /// [epic-exe-window] The program of the Epic game being started when it can load at one address only, else nil
+    /// (ContentView.startLibraryEntry). An Epic game starts as the child of Madeira's own EpicGamesLauncher.exe
+    /// (LibraryEntry.epicParent), which prefers the same 0x140000000. With the window lost it took the address, and the
+    /// game ended with "failed to create main module ... status c0000018" (Alan Wake Remastered, 0.3.6: iOS's heap at
+    /// 0x145d00000, the game needs [0x140000000,0x140f65000)).
+    static var epicFixedBase: FixedBaseProgram?
+
+    /// The free start of the lost window holds the whole program, so holding it (exe-window-short) lets the game load.
+    static func epicWindowFits(_ program: FixedBaseProgram, end: UInt, occupantFound: Bool, occupant: UInt) -> Bool {
+        let base: UInt = 0x140000000
+        return program.base == base && program.end > base
+            && program.end - base <= shortExeWindow(base: base, end: end, occupantFound: occupantFound, occupant: occupant)
+    }
+
+    private static func epicBehindHelper(end: vm_address_t, occupantFound: Bool, occupant: vm_address_t) -> Bool {
+        guard let program = epicFixedBase, MadeiraConfig.flag("MADEIRA_EPIC_EXE_WINDOW", fallback: true) else { return false }   // default on; 0: off
+        let fits = epicWindowFits(program, end: UInt(end), occupantFound: occupantFound, occupant: UInt(occupant))
+        LogStore.shared.log(String(format: "[epic-exe-window] %@ can load only at [0x%lx,0x%lx) and starts behind EpicGamesLauncher.exe: %@ (env.MADEIRA_EPIC_EXE_WINDOW = 0 turns this off)",
+                                   program.exe, program.base, program.end,
+                                   fits ? "the free start of the window is held for it" : "the free start of the window is too small for it"),
+                            level: fits ? .success : .error)
+        return fits
     }
 
     /// The first pool request of this app run is still to come. ntdll reads WINE_IOS_EXE_WINDOW once per app run
