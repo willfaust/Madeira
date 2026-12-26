@@ -193,6 +193,30 @@ enum ItchArchive {
         return total
     }
 
+    /// (game-import) One entry of `archive` into the file `target`, its CRC-32 checked. `progress` gets the bytes written.
+    static func extract(_ entry: Entry, of archive: URL, to target: URL, progress: (UInt64) -> Void = { _ in }) throws {
+        let handle = try FileHandle(forReadingFrom: archive)
+        defer { try? handle.close() }
+        let header = try read(handle, at: entry.localOffset, count: 30)
+        guard u32(header, 0) == 0x04034b50 else { throw ItchArchiveError.damaged("local-header") }
+        guard FileManager.default.createFile(atPath: target.path, contents: nil) else { throw ItchArchiveError.damaged("write") }
+        let output = try FileHandle(forWritingTo: target)
+        defer { try? output.close() }
+        try handle.seek(toOffset: entry.localOffset + 30 + u16(header, 26) + u16(header, 28))
+        guard try copy(entry, from: handle, to: output, progress: progress) == entry.crc else { throw ItchArchiveError.damaged("crc") }
+        try output.synchronize()
+    }
+
+    /// The next piece of a file. Its own autorelease pool: a file of several GB is read in one go of the task, and the
+    /// pieces would all stay in memory until its end.
+    private static func piece(_ input: FileHandle, _ count: Int) throws -> Data {
+        #if canImport(ObjectiveC)
+        return try autoreleasepool { try input.read(upToCount: count) ?? Data() }
+        #else
+        return try input.read(upToCount: count) ?? Data()
+        #endif
+    }
+
     /// One entry's data, stored or deflated, to `output`; returns its CRC-32.
     private static func copy(_ entry: Entry, from input: FileHandle, to output: FileHandle,
                              progress: (UInt64) -> Void) throws -> UInt32 {
@@ -203,7 +227,8 @@ enum ItchArchive {
         if entry.method == 0 {
             guard entry.compressed == entry.size else { throw ItchArchiveError.damaged("stored-size") }
             while left > 0 {
-                let data = try input.read(upToCount: Int(min(UInt64(chunk), left))) ?? Data()
+                try Task.checkCancellation()
+                let data = try piece(input, Int(min(UInt64(chunk), left)))
                 guard !data.isEmpty else { throw ItchArchiveError.damaged("short-read") }
                 crc = data.withUnsafeBytes { crc32(crc, $0.bindMemory(to: Bytef.self).baseAddress, uInt($0.count)) }
                 try output.write(contentsOf: data)
@@ -221,7 +246,7 @@ enum ItchArchive {
         var finished = false
         while !finished {
             try Task.checkCancellation()
-            let packed = left > 0 ? (try input.read(upToCount: Int(min(UInt64(chunk), left))) ?? Data()) : Data()
+            let packed = left > 0 ? try piece(input, Int(min(UInt64(chunk), left))) : Data()
             if left > 0 && packed.isEmpty { throw ItchArchiveError.damaged("short-read") }
             left -= UInt64(packed.count)
             let before = written

@@ -31,11 +31,11 @@ uint64_t madeira_gpu_meter_cmdbufs(void) { return dx_n; }
 #define NEAR(a, b) do { double v = (a) - (b); T(v < 1e-9 && v > -1e-9); } while (0)
 int main(int argc, char **argv) {
     if (argc > 1) {   /* switched off */
-        unsetenv("MADEIRA_GPU_METER_VK"); madeira_gpu_total_enable(1);
+        setenv("MADEIRA_GPU_METER_VK", "0", 1); madeira_gpu_total_enable(1);
         T(dx_on == 1 && !vkm_attach); madeira_vk_gpu_interval(1, 2); NEAR(madeira_gpu_total_busy_seconds(), 0);
         dx_s = 3; dx_n = 2; NEAR(madeira_gpu_total_busy_seconds(), 3); T(madeira_gpu_total_cmdbufs() == 2); return 0;
     }
-    setenv("MADEIRA_GPU_METER_VK", "1", 1);
+    unsetenv("MADEIRA_GPU_METER_VK");   /* on by default */
     madeira_vk_gpu_interval(1, 2); NEAR(madeira_gpu_total_busy_seconds(), 0);       /* nobody reads: nothing counted */
     madeira_gpu_total_enable(1); T(dx_on == 1 && vkm_attach);
     madeira_vk_gpu_interval(10, 11); madeira_vk_gpu_interval(10.5, 11.5);            /* overlap counts once */
@@ -74,7 +74,7 @@ if cc:
         r = subprocess.run([cc, '-std=gnu11', '-Wall', '-Werror', str(f), '-o', d + '/m'], capture_output=True, text=True)
         check(r.returncode == 0, 'the meter compiles ' + r.stderr[:600])
         if r.returncode == 0:
-            for args, what in ([], 'on: union, one of two meters, UI left out'), (['off'], 'MADEIRA_GPU_METER_VK unset (off): only winemetal counts'):
+            for args, what in ([], 'on: union, one of two meters, UI left out'), (['off'], 'MADEIRA_GPU_METER_VK = 0 (off): only winemetal counts'):
                 r = subprocess.run([d + '/m'] + args, capture_output=True, text=True)
                 check(r.returncode == 0, what + ' ' + r.stdout.strip())
 commit = gate[gate.index('static void mbg_commit('):gate.index('static void mbg_wrap(')]

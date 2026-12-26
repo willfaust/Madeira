@@ -1250,6 +1250,13 @@ enum StikJITHelper {
         // because the pair above existed. Off: pool-pair-below-wins = 0 (or unset) = 215 behaviour.
         let pairBelowWins = pairBelowOn && ["1", "on", "true", "yes"].contains((MadeiraConfig.gameValue("pool-pair-below-wins")
             ?? MadeiraConfig.get("pool-pair-below-wins") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        // [pool-b-hold-next] this game asks the next start of Madeira to hold region B's run from image load
+        // (JITAllocator.c); any other game takes the request away. Off: env.MADEIRA_POOL_B_HOLD_NEXT unset or 0.
+        let holdNext = MadeiraConfig.early("MADEIRA_POOL_B_HOLD_NEXT", old: nil)?.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+        let holdMarked = madeira_early_poolb_next_launch(holdNext ? 1 : 0) == 1
+        if holdNext {
+            LogStore.shared.log("[pool-b-hold-next] rev=1 this start: \(madeira_early_poolb_state == 1 ? "held since image load" : "not held"); next start of Madeira: \(holdMarked ? "will hold it" : "the marker could not be written") (env.MADEIRA_POOL_B_HOLD_NEXT = 0 turns this off)")
+        }
         let earlyPoolBase = vm_address_t(madeira_early_pool_base)
         let earlyPoolSize = vm_address_t(madeira_early_pool_size)
         // exe-window-carve (LEGO Batman LotDK 215 log, Metaphor Dock run): the widening
@@ -1290,7 +1297,7 @@ enum StikJITHelper {
             // since image load so nothing lands where pool-split's region B goes.
             if madeira_early_poolb_base != 0 {
                 vm_deallocate(mach_task_self_, vm_address_t(madeira_early_poolb_base), vm_size_t(madeira_early_poolb_size))
-                LogStore.shared.log(String(format: "[pool-b-hold] rev=pool-b-hold-2 released 0x%lx+%luMB (held since image load for region B; on because madeira.cfg has pool-b-hold = 1)",
+                LogStore.shared.log(String(format: "[pool-b-hold] rev=pool-b-hold-2 released 0x%lx+%luMB (held since image load for region B; on through madeira.cfg pool-b-hold = 1 or the last game's env.MADEIRA_POOL_B_HOLD_NEXT = 1)",
                                            Int(madeira_early_poolb_base), Int(madeira_early_poolb_size >> 20)))
             } else if madeira_early_poolb_state == 2 {
                 LogStore.shared.log(String(format: "[pool-b-hold] rev=pool-b-hold-2 on, but nothing was held at image load: no free run of 64MB or more within 8 regions above 0x%lx, below 0x180000000",

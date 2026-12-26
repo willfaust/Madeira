@@ -266,6 +266,19 @@ struct SteamAppInfo {
         return preferred
     }
 
+    /// (steam-licensed-language) The languages whose Windows parts are all in `owned` (the depots of
+    /// the account's licenses): the setting's language first, then English, then by name.
+    func licensedLanguages(_ owned: Set<UInt32>) -> [String] {
+        let parts = depots.filter { d in
+            !d.language.isEmpty && d.dlcAppID == nil && !d.isSharedInstall && !d.lowViolence && d.supports(os: "windows")
+        }
+        let first = [SteamLanguage.download, "english"]
+        func rank(_ code: String) -> Int { first.firstIndex(of: code) ?? first.count }
+        return Dictionary(grouping: parts) { $0.language.lowercased() }
+            .filter { code, parts in SteamLanguage.all.contains { $0.code == code } && owned.isSuperset(of: parts.map(\.depotID)) }
+            .keys.sorted { (rank($0), $0) < (rank($1), $1) }
+    }
+
     /// The `sharedinstall` redistributables (DirectX, VC++ runtimes) another app
     /// owns, usually Steamworks Common Redistributables (228980), that a Windows
     /// install of this app names: matching OS and language, no low-violence
@@ -732,7 +745,23 @@ enum SteamLanguage {
         var choices = UserDefaults.standard.dictionary(forKey: gameChoicesKey) as? [String: String] ?? [:]
         choices[String(appID)] = code
         UserDefaults.standard.set(choices, forKey: gameChoicesKey)
+        noteRefused(appID, nil)
         SteamLog.event("[steam-language] app=\(appID) choice=\(code ?? "setting") download=\(download(for: appID))")
+    }
+
+    /// (steam-licensed-language) The language Steam refused for a game, when its choice was made for
+    /// that reason; a choice by the player clears it.
+    private static let refusedKey = "steam-refused-languages"
+
+    static func refused(_ appID: UInt32) -> String? {
+        (UserDefaults.standard.dictionary(forKey: refusedKey) as? [String: String])?[String(appID)]
+    }
+
+    static func noteRefused(_ appID: UInt32, _ code: String?) {
+        var refused = UserDefaults.standard.dictionary(forKey: refusedKey) as? [String: String] ?? [:]
+        guard refused[String(appID)] != code else { return }
+        refused[String(appID)] = code
+        UserDefaults.standard.set(refused, forKey: refusedKey)
     }
 
     /// The device's preferred language as a Steam API name, English when Steam

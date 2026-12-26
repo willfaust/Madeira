@@ -1037,6 +1037,14 @@ enum PadPopKeep {
     static let on = MadeiraConfig.flag("MADEIRA_PAD_POP_KEEP")
 }
 
+/// (pad-follow) The controller in the new Library (a player's video, 0.3.13, Dec 26 2026): the highlight left the
+/// screen in a row of games and the row stayed; a held direction moved it twice at once after a slow
+/// moment; the button hints lay over the next row's title on an iPhone on its side.
+/// env.MADEIRA_PAD_FOLLOW = 0: as in 0.3.15. Read once.
+enum PadFollow {
+    static let on = MadeiraConfig.flag("MADEIRA_PAD_FOLLOW")
+}
+
 /// (pad-start-screen) The starting screen comes up while the game gets ready and takes the controller;
 /// the session's start (LibraryModel.begin) then gave it to the game, and nothing took it back, so Stop
 /// and the log could not be reached (LibrarySessionOverlay). Its highlight also starts on the log, not on

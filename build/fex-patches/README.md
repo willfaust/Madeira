@@ -122,3 +122,5 @@ patches onto it (or drop a patch the new pin already covers).
 0113 kuser-hot (off by default, env.MADEIRA_FEX_KUSER_INLINE = 2; Madeira's own, camhawk; source: fix re9-freezes/README.md)
 0115 vex-unasked (on; off env.MADEIRA_FEX_VEX_UNASKED = 0; Madeira's own; source: fix vex-unasked/README.md)
 0116 off-fix-signs (log only; `[off-fix]` lines name an off switch at the moment it would have helped; Madeira's own; source: fix off-fix-signs/README.md)
+
+0119 codebuf-once (off, on for Black Ops III; env.MADEIRA_FEX_CODEBUF_ONCE = 1; Madeira's own; source: fix bo3-code-room/README.md)

@@ -107,6 +107,10 @@ void madeira_set_fence_mode(int mode);
 // Read per present; safe to flip live mid-game.
 void madeira_set_vsync_locked(int locked);
 int madeira_get_vsync_locked(void);
+// (lossless-scaling, winemetal_unix.c) Frames shown per game frame while Lossless Scaling adds some (1 = none): the FPS limit counts
+// every one. And MetalFX frame generation's live switch: 1, 0, or -1 for "as the game started".
+void madeira_lsfg_set_shown(int frames_per_game_frame);
+int madeira_fgl_set(int on);
 
 // ml1050: what the PANEL can do and what we asked it for, published from
 // Swift (only UIKit knows) so the native [frame] line can print the

@@ -13,12 +13,21 @@ usage: make-run-status.py --newest "0.3.4 (304)" --core-changed "0.3.4 (304)" [-
 
 Only proven results go in: every line of run-results.txt must name its source. A game with no
 line is left out, and the app shows it as "Not tested yet". Nothing here guesses a tier.
+
+One failed or short run never replaces a good result (compat-keep-good, Dec 26 2026: Black Ops II said
+"Doesn't run" from one run). It is left out until a line says that more runs bear it out:
+  confirmed | <first key> | <device> | <build> | <how many failed starts> | <source>
+  logs-through | <time of the newest player log the list was held against>
+Both are written by the project's tools/run-results/refresh.py update, which also adds the rows that newer logs
+contradict. Run it before this script, for every build.
 """
 import argparse, json, re, sys, datetime
 from pathlib import Path
 
 TIERS = {"runsWell", "runsWithFixes", "runsWithProblems", "startsOnly", "doesntRun"}
 DEVICES = {"iPhone", "iPad", "unknown"}
+BAD = {"doesntRun", "startsOnly"}
+FROM_LOG = re.compile(r"^(daily/|library/)")  # sources that are one player run's log
 KEY = re.compile(r"^(steam:\d+|exe:[^,\s][^,]*\.exe|title:[^,]+)$")
 
 
@@ -52,8 +61,24 @@ def build_problem(build):
     return None
 
 
+def keep_good(game, confirmed):
+    """Leaves out the failed log results that stand after a good one with no "confirmed" line; returns them."""
+    held = []
+    for device in ("iPhone", "iPad"):
+        while True:
+            mine = [r for r in game["results"] if r["device"] == device]
+            if not (mine and mine[-1]["tier"] in BAD and FROM_LOG.match(mine[-1]["source"])
+                    and (device, mine[-1]["build"]) not in confirmed
+                    and any(r["tier"] not in BAD for r in game["results"] if r["device"] in (device, "unknown"))):
+                break
+            held.append(mine[-1])
+            game["results"] = [r for r in game["results"] if r is not mine[-1]]
+    return held
+
+
 def parse(path):
-    games, problems, hand = {}, [], []
+    """games, problems, the failed results left out as (title, result), the time of the newest log used"""
+    games, problems, hand, confirmed, through = {}, [], [], [], None
     for n, raw in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -64,6 +89,16 @@ def parse(path):
             if len(f) != 4 or not f[2] or not f[3] or f[3] == "-":
                 problems.append(f"line {n}: hand lines are: hand | <first key> | <config line> | <source>"); continue
             hand.append((n, f[1].lower(), f[2]))
+            continue
+        if f[0] == "confirmed":
+            if len(f) != 6 or f[2] not in DEVICES or not f[4] or not f[5] or f[5] == "-":
+                problems.append(f"line {n}: confirmed lines are: confirmed | <first key> | <device> | <build> | <failed starts> | <source>"); continue
+            confirmed.append((n, f[1].lower(), (f[2], f[3])))
+            continue
+        if f[0] == "logs-through":
+            if len(f) != 2 or not re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\dZ$", f[1]):
+                problems.append(f"line {n}: logs-through lines are: logs-through | 2026-12-26T14:35Z"); continue
+            through = f[1]
             continue
         if len(f) != 9:
             problems.append(f"line {n}: {len(f)} fields, want 9"); continue
@@ -96,7 +131,14 @@ def parse(path):
         if text in lines:
             problems.append(f"line {n}: hand line {text!r} is already there for {key}"); continue
         lines.append(text)
-    return games, problems
+    proven = {}
+    for n, key, what in confirmed:
+        game = games.get(seen.get(key, ""))
+        if game is None or not any((r["device"], r["build"]) == what and r["tier"] in BAD for r in game["results"]):
+            problems.append(f"line {n}: confirmed line for {key} on {' '.join(what)}, which has no failed result"); continue
+        proven.setdefault(seen[key], set()).add(what)
+    held = [(g["title"], r) for k, g in games.items() for r in keep_good(g, proven.get(k, set()))]
+    return games, problems, held, through
 
 
 def public_source(text):
@@ -121,7 +163,7 @@ def main():
         if build_problem(value) or build_number(value) < 0:
             sys.exit(build_problem(value) or f"{value!r}: --newest and --core-changed must look like \"0.3.4 (304)\", 0.2.236 or 304")
 
-    games, problems = parse(a.results)
+    games, problems, held, through = parse(a.results)
     extra = json.loads(Path(a.extra).read_text()) if a.extra else {}
     core = build_number(a.core_changed)
     for first_key, game in games.items():
@@ -142,12 +184,15 @@ def main():
         sys.exit(1)
     print(f"{len(games)} games, {sum(len(g['results']) for g in games.values())} results, "
           f"{sum(g['retest'] for g in games.values())} with Retest")
+    for title, r in held:
+        print(f"  not shown, one failed run after a good one: {title} ({r['device']}) {r['tier']} on {r['build']}")
     if a.check:
         return
     for game in games.values():
         for r in game["results"]:
             r["source"] = public_source(r.get("source", ""))
     out = {"version": 1, "generated": datetime.date.today().isoformat(), "newestBuild": a.newest,
+           **({"logsThrough": through} if through else {}),
            "games": sorted(games.values(), key=lambda g: g["title"].lower())}
     Path(a.out).write_text(json.dumps(out, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     print("wrote", a.out)

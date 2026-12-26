@@ -1070,6 +1070,40 @@ void madeira_early_pool_intruder(unsigned long *base, unsigned long *size, unsig
     if (tag)  *tag  = madeira_early_intruder_tag;
 }
 
+/* [pool-b-hold-next] rev=pool-b-hold-next-1. The run above the main thread's stack is held from image load only when
+ * madeira.cfg says pool-b-hold = 1, because no game's own file is known that early. A game whose exe needs a window
+ * wider than 128 MB leaves the JIT pool two runs, one on each side of that stack, and the upper one shrinks while the
+ * app is open: Black Ops III (0.3.13, iPhone18,2) got 464 and 480 MB when it was started 17 and 11 s after the app, and
+ * "A=0x15e000000+224MB B=0x17768c000+128MB total=352MB" after 3 minutes, then "JIT pool exhausted".
+ * So a game with env.MADEIRA_POOL_B_HOLD_NEXT = 1 in its own file leaves a marker at its pool request, and the next
+ * image load holds that run, PROT_NONE, no memory cost. The marker stays while that game is the last one started; the
+ * pool request of any other game takes it away. madeira.cfg pool-b-hold = 0 wins over the marker. */
+static int madeira_poolb_marker_path(char *out, size_t cap)
+{
+    if (cap < 64 || !madeira_cfg__dir(out, cap - 32)) return 0;
+    strcat(out, "/.madeira-pool-b-hold");
+    return 1;
+}
+
+static int madeira_poolb_asked(void)
+{
+    char path[1024];
+    return madeira_poolb_marker_path(path, sizeof path) && access(path, F_OK) == 0 && madeira_cfg_bool("pool-b-hold", 1);
+}
+
+/* 1: the marker is there now; 0: it is not. */
+int madeira_early_poolb_next_launch(int hold)
+{
+    char path[1024];
+    int fd;
+    if (!madeira_poolb_marker_path(path, sizeof path)) return 0;
+    if (!hold) { unlink(path); return 0; }
+    fd = open(path, O_WRONLY | O_CREAT, 0644);
+    if (fd < 0) return 0;
+    close(fd);
+    return 1;
+}
+
 __attribute__((constructor(101), used)) static void madeira_early_va_claim(void)
 {
     const vm_address_t win = 0x140000000ul, winsz = 0x8000000ul;       /* 128MB, see ml1037 */
@@ -1169,9 +1203,10 @@ __attribute__((constructor(101), used)) static void madeira_early_va_claim(void)
      * strings, all VM tag 30), so the 16MB round-up of the FIRST region's end can fall inside the
      * stack and every FIXED try failed. Walk the regions above it instead and hold the bottom of
      * the first free run of 64MB or more (up to 512MB), at most 8 regions up.
-     * Default OFF: madeira.cfg pool-b-hold = 1 turns it on. madeira_early_poolb_state: 0 off,
+     * Default OFF: madeira.cfg pool-b-hold = 1 turns it on, or the last game started asked for it
+     * ([pool-b-hold-next] above). madeira_early_poolb_state: 0 off,
      * 1 held, 2 on but nothing held, 3 on but skipped (early-pool-above placeholder); StikJITHelper logs 2 and 3. */
-    if (madeira_early_pool_size && madeira_early_intruder_base && madeira_cfg_bool("pool-b-hold", 0)) {
+    if (madeira_early_pool_size && madeira_early_intruder_base && (madeira_cfg_bool("pool-b-hold", 0) || madeira_poolb_asked())) {
         vm_address_t probe = madeira_early_intruder_base;
         int hop;
         madeira_early_poolb_state = 2;

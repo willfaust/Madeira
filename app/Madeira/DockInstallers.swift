@@ -1635,8 +1635,9 @@ enum DockInstallers {
         guard !found.isEmpty else {
             LogStore.shared.log("[dock-installers] app=\(app) scripts=\(scripts) programs=0"); return
         }
+        let headers = Set(found.flatMap { SteamInstallScripts.keys($0.run) }).map { "[" + SteamInstallScripts.escape($0) + "]" }
         let registry = [SteamInstallRun.Hive.machine: "system.reg", .user: "user.reg"].mapValues {
-            (try? String(contentsOf: prefix.appendingPathComponent($0), encoding: .utf8)) ?? ""
+            RegistryText.sections(of: prefix.appendingPathComponent($0), startingWith: headers) ?? ""
         }
         let items = DockInstallScripts.plan(found,
                                             done: { DockInstallScripts.marked($0, in: registry[$0.hive] ?? "") },

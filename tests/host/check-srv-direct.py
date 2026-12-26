@@ -24,6 +24,10 @@ then AddressSanitizer + UBSan:
     them, the reply and its data come back, the request data is freed, the census counts it;
   - a request that ends its thread returns -1, frees the request data once and leaves the
     caller's reply untouched (the caller then fails on its closed pipe, as today);
+  - the reply is copied with the lock free: a reply buffer that faults, whose handler needs the
+    lock and makes a request of its own, gets its data, and so does the handler's request;
+  - a busy lock is never slept on: the request goes to the pipe (an unlock wakes one sleeper,
+    and a suspended one would leave the others asleep);
   - a timer added by a direct request wakes the loop once, after the lock is released.
 Then textually: the whitelist (no thread or process lifetime, suspension, context, APC,
 async I/O or message requests), the loop's lock discipline around its sleep, the timer flag
@@ -78,7 +82,7 @@ enter = func_body(FD, "static void ios_srv_loop_enter(void)")
 leave = func_body(FD, "static void ios_srv_loop_leave(void)")
 exit_ = func_body(FD, "static void ios_srv_loop_exit(void)")
 level = func_body(REQ, "static int ios_srv_direct_level( enum request req )")
-run = func_body(REQ, "static int ios_srv_run_direct( struct thread *thread, union generic_reply *reply, void *reply_data )")
+run = func_body(REQ, "static int ios_srv_run_direct( struct thread *thread, union generic_reply *reply, void **reply_data )")
 call = func_body(REQ, "int ios_srv_direct_call( unsigned int tid, client_ptr_t teb, const union generic_request *request,")
 try_direct = func_body(NTDLL, "static BOOL ios_srv_try_direct( struct __server_request_info *req, unsigned int *status )")
 check(all((enter, leave, exit_, level, run, call, try_direct)), "the loop's lock helpers, the direct-request functions "
@@ -96,9 +100,11 @@ harness = r'''
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
@@ -106,7 +112,9 @@ harness = r'''
 typedef pthread_mutex_t os_unfair_lock;
 #define OS_UNFAIR_LOCK_INIT PTHREAD_MUTEX_INITIALIZER
 #define os_unfair_lock_lock(l) pthread_mutex_lock(l)
+#define os_unfair_lock_trylock(l) (!pthread_mutex_trylock(l))
 #define os_unfair_lock_unlock(l) pthread_mutex_unlock(l)
+#define YieldProcessor() sched_yield()
 #ifndef __APPLE__
 typedef int qos_class_t;   /* Apple's <pthread.h> declares it (sys/qos.h) */
 #endif
@@ -306,6 +314,30 @@ static void handler_data( const void *req, void *reply )
     errno = ENOENT;   /* as a failed open() in a real handler would */
 }
 static void handler_kill( const void *req, void *reply ) { (void)req; (void)reply; kill_thread( current, 0 ); }
+/* a reply buffer that faults, as guest memory can: the handler finds the lock free and makes a request */
+static char *fault_page;
+static int fault_lock_free, fault_nested;
+static char fault_rd[8];
+static int one( int k, enum request req, const struct iovec *vec, unsigned int count, data_size_t size,
+                union generic_reply *reply_out, void *reply_data, data_size_t reply_max );
+static void on_fault( int sig )
+{
+    (void)sig;
+    if (os_unfair_lock_trylock( &ios_srv_lock ))
+    {
+        fault_lock_free = 1;
+        os_unfair_lock_unlock( &ios_srv_lock );
+        fault_nested = one( 7, REQ_open_key, NULL, 0, 0, NULL, fault_rd, 8 );
+    }
+    mprotect( fault_page, 16384, PROT_READ | PROT_WRITE );
+}
+static void handler_other( const void *req, void *reply )
+{
+    (void)req; (void)reply;
+    current->reply_data = malloc( 5 );
+    memcpy( current->reply_data, "vwxyz", 5 );
+    current->reply_size = 5;
+}
 struct timer_flag;
 extern volatile int ios_srv_timer_added;
 static void handler_timer( const void *req, void *reply ) { (void)req; (void)reply; ios_srv_timer_added = 1; }
@@ -384,6 +416,23 @@ int main( int argc, char **argv )
             "request and reply data are released, current is cleared" );
     expect( census_n == 1 && time_n >= 1, "the census counts it and the clock is updated first" );
     expect( threads[1].refs == 1, "the thread reference is released" );
+
+    fault_page = mmap( NULL, 16384, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0 );
+    signal( SIGSEGV, on_fault );
+    signal( SIGBUS, on_fault );
+    req_handlers[REQ_open_key] = handler_other;
+    r = one( 7, REQ_event_op, v, 3, 10, &rep, fault_page, 8 );   /* thread 7 again in the handler, as on a real fault */
+    signal( SIGSEGV, SIG_DFL );
+    signal( SIGBUS, SIG_DFL );
+    expect( fault_lock_free, "the reply is copied after the lock is released" );
+    expect( r == 1 && !memcmp( fault_page, "abcde", 5 ) && fault_nested == 1 && !memcmp( fault_rd, "vwxyz", 5 ),
+            "a request made by the fault handler and the interrupted one both get their own data" );
+    os_unfair_lock_lock( &ios_srv_lock );
+    alarm( 20 );   /* it would hang here if it slept on the lock */
+    r = one( 1, REQ_event_op, v, 3, 10, NULL, rd, 8 );
+    alarm( 0 );
+    os_unfair_lock_unlock( &ios_srv_lock );
+    expect( r == 0 && threads[1].refs == 1, "a busy lock is not waited for: the pipe" );
 
     r = one( 1, REQ_event_op, v, 3, 11, NULL, rd, 8 );
     expect( r == 0, "data that do not add up to the request size: the pipe" );
@@ -522,8 +571,9 @@ check(set(listed2) == {"REQ_select", "REQ_create_timer", "REQ_open_timer", "REQ_
       "level 2 adds select, the timer requests and set_cursor only")
 check("thread->teb != teb" in call and "thread->req_toread" in call and "thread->reply_towrite" in call,
       "the thread must be the caller (TEB) with no request half read and no reply half written")
-check(call.find("set_current_time();") < call.find("ios_srv_run_direct( thread, &reply, reply_data );"),
+check(call.find("set_current_time();") < call.find("ios_srv_run_direct( thread, &reply, &out );"),
       "the clock is updated before the handler, as the loop does after each wake")
+check("os_unfair_lock_lock(" not in call, "a client thread never sleeps on the server's lock")
 check(call.find("os_unfair_lock_unlock( &ios_srv_lock );\n    if (wake) ios_wineserver_wake();") > 0,
       "the timer wake is sent after the lock is released")
 m = re.search(r"static void call_req_handler\( struct thread \*thread \)\n\{(.*?)\n\}\n", REQ, re.S)

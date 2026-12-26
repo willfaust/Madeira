@@ -197,8 +197,10 @@ enum DockGameSession {
     static func decide(prefix: URL, gameConfig: String?, thirdPartyInstalls: Int = 0) -> Decision {
         let mode = configuredMode(gameConfig: gameConfig)
         guard mode == .auto else { return Decision(mode: mode, services: []) }
-        let text = (try? String(contentsOf: prefix.appendingPathComponent("system.reg"), encoding: .utf8)) ?? ""
-        return Decision(mode: mode, services: foreignAutoStartServices(systemReg: text, sets: controlSets(gameConfig: gameConfig)), installs: max(0, thirdPartyInstalls))
+        let sets = controlSets(gameConfig: gameConfig)
+        let text = RegistryText.sections(of: prefix.appendingPathComponent("system.reg"),
+                                         startingWith: sets.map { #"[System\\"# + $0 + #"\\Services\\"# }) ?? ""
+        return Decision(mode: mode, services: foreignAutoStartServices(systemReg: text, sets: sets), installs: max(0, thirdPartyInstalls))
     }
 
     /// Whether an install-script record's registry key (under its hive, Wine spelling with

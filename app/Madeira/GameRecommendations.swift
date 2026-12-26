@@ -1045,9 +1045,18 @@ enum GameRecommendations {
     /// Version 7 (Dec 25 2026, bo3-pool-overlap): JUMBO_PLAN. With JUMBO_FIT_GB = 4 the texture pools ran past
     /// their 4 GB into the zone memory behind them ("recommit=" leaves 0 where a pool passes 4 GB in the four 231/306
     /// runs that crashed on zeroed data, 0 in the run that played). Swap lines: a 306 iPad run (8 GB) was ended at
-    /// 8154 MB; RESERVE_MAX_MB lets the file back the bigger pools. Not run on a device yet.
+    /// 8154 MB; RESERVE_MAX_MB lets the file back the bigger pools. First 0.3.13 iPhone run: a pool passed 12 GB, recommit=0.
+    /// Version 8 (Dec 25 2026, bo3-steam-pipe): ALIAS_RELEASE. The game maps and unmaps private copies of ntdll and
+    /// user32; our records of them stayed, two threads' stacks landed on those addresses, and a Steam answer went to
+    /// the old place ("BReadResult failed", exit 1 after 71 s). One iPhone run with the line: gone, title screen reached.
+    /// Version 9 (Dec 26 2026, bo3-veh-own-first): VEH_OWN_FIRST. Two threads ran a self-check at once and one's
+    /// exception went to the other's handler; the game then jumped to 0x182813390 and closed. Not run on a device yet.
+    /// Version 10 (Dec 26 2026, bo3-code-room): the run that got in (0.3.13, iPhone18,2) ended in the load of a Zombies map
+    /// with "EXEC ALLOC FAILED even at 0x100000 - JIT pool exhausted". CODEBUF_ONCE: two threads that find the code
+    /// buffer full together start one new buffer, not two. POOL_B_HOLD_NEXT: from the second start on, Madeira keeps the
+    /// room for region B from image load (that run had 352 MB, quicker starts 464 and 480 MB).
     static let blackOps3 = GameRecommendation(
-        id: "black-ops-3", title: "Call of Duty: Black Ops III", version: 7,
+        id: "black-ops-3", title: "Call of Duty: Black Ops III", version: 10,
         config: """
         # Madeira's recommended settings for Call of Duty: Black Ops III.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -1062,6 +1071,8 @@ enum GameRecommendations {
         swap-mb = 8192
         swap-mode = 2
         env.MADEIRA_SWAP_RESERVE_MAX_MB = 16384
+        env.MADEIRA_ALIAS_RELEASE = 1
+        env.MADEIRA_VEH_OWN_FIRST = 1
         exe-window-mb = 480
         env.MADEIRA_FEX_CPUID_FREQ = 1
         env.MADEIRA_WNDPROC_TRACE = 1
@@ -1073,6 +1084,8 @@ enum GameRecommendations {
         env.FEX_VECTORTSOENABLED = 1
         env.FEX_MEMCPYSETTSOENABLED = 1
         env.MADEIRA_STEAM_UPDATE_TRACE = 1
+        env.MADEIRA_FEX_CODEBUF_ONCE = 1
+        env.MADEIRA_POOL_B_HOLD_NEXT = 1
         """)
     /// Horizon Forbidden West (Complete Edition, Steam 2420110), community builds
     /// 517-534 (2026-10-13/14). The game needs AVX. Memory it frees is released at
@@ -1851,8 +1864,17 @@ enum GameRecommendations {
     /// Overwatch's log-only quit trace. Off: drop the two lines.
     /// v12 (volume-c-device, Dec 24 2026): MADEIRA_VOLUME_C_DEVICE = 1, so Overwatch can open the C: volume, and
     /// (fex-rwx-downgrade) MADEIRA_FEX_RWX_DOWNGRADE for Overwatch.exe alone. Off: drop them.
+    /// v13 (ow2-bnet-installer, Dec 26 2026): MADEIRA_SELF_WRITE_EXES = Overwatch.exe, what Overwatch's own list v4 has, for
+    /// Overwatch alone. Overwatch.exe also gets 4 MB upload blocks (DXMT_SMALL_RINGS). Off: drop them.
+    /// v14 (ow2-screen, Dec 26 2026): 0.3.13 log (iPad16,8): "No compatible graphics hardware was found" on a 944x656 screen (the
+    /// Settings Resolution), right after "Robustness2 features not supported. This is required." from Direct3D 12 on MoltenVK.
+    /// MADEIRA_WIDE_MONITOR = 720: at least 1280x720 where the screen is narrower than 16:9. MADEIRA_DLL_OFF: no Direct3D 12 for
+    /// Overwatch.exe alone; it draws with Direct3D 11, as the Mac app Recall (github.com/AsherJN/recall) starts it. Which of
+    /// the two the box is about is not proven. MADEIRA_POOL_B_HOLD_NEXT = 1: in the next run a 255 MB file mapping of the app sat
+    /// where the pool's second part goes ("no free run of 64MB or more between the pool and 0x180000000"), the pool was 576 MB
+    /// instead of about 860, and Overwatch.exe ended for want of room. From the second start on it is kept. Off: drop the lines.
     static let battleNet = GameRecommendation(
-        id: "battle-net", title: "Battle.net", version: 12,
+        id: "battle-net", title: "Battle.net", version: 14,
         config: """
         # Madeira's recommended settings for Battle.net.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -1871,7 +1893,7 @@ enum GameRecommendations {
         env.MADEIRA_POOL_LOW_IMAGES = 1
         env.MADEIRA_POOL_RECYCLE_IMAGES = 1
         env.MADEIRA_SPAWN_BLOCK = ClientSdkFirewallHelper
-        env.DXMT_SMALL_RINGS = Battle.net Launcher.exe;Battle.net.exe;Agent.exe
+        env.DXMT_SMALL_RINGS = Battle.net Launcher.exe;Battle.net.exe;Agent.exe;Overwatch.exe
         env.WINEDLLOVERRIDES = locationapi=d
         env.MADEIRA_ALERT_RECHECK_MS = 500
         env.MADEIRA_SHARED_SECTION_EXEC = 1
@@ -1881,6 +1903,10 @@ enum GameRecommendations {
         env.MADEIRA_EC_EXIT_HINT_TRACE = 1
         env.MADEIRA_VOLUME_C_DEVICE = 1
         env.MADEIRA_FEX_RWX_DOWNGRADE = Overwatch.exe
+        env.MADEIRA_WIDE_MONITOR = 720
+        env.MADEIRA_DLL_OFF = Overwatch.exe:d3d12
+        env.MADEIRA_POOL_B_HOLD_NEXT = 1
+        env.MADEIRA_SELF_WRITE_EXES = Overwatch.exe
         env.MADEIRA_CHILD_ARGS = Battle.net.exe --enable-logging=stderr --v=0 --use-angle=d3d11 --in-process-gpu --renderer-process-limit=2 --disable-gpu-process-for-dx12-info-collection --js-flags="--no-opt --no-sparkplug" --disable-site-isolation-trials --autoplay-policy=user-gesture-required --host-resolver-rules="MAP youtube.com ~NOTFOUND, MAP *.youtube.com ~NOTFOUND, MAP youtube-nocookie.com ~NOTFOUND, MAP *.youtube-nocookie.com ~NOTFOUND, MAP *.googlevideo.com ~NOTFOUND, MAP *.ytimg.com ~NOTFOUND" --log-severity=info --disable-remote-fonts --disable-quic --disable-gpu-rasterization
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -1911,10 +1937,21 @@ enum GameRecommendations {
     /// lines Battle.net needs. Player log 2453172B (0.2.216, iPhone16,2): "[game-cfg] env.MADEIRA_CTX_CPU_AREA=2
     /// env.MADEIRA_EC_HOOK_TRACE=0 env.MADEIRA_FREE_DELAY_MS=2000 env.MADEIRA_JIT_DUMP=0 env.MADEIRA_WAIT_CHILDREN=1", then
     /// Battle.net.exe with a separate "--type=gpu-process" (its own list gives it --in-process-gpu). Overwatch 2's
-    /// SHARED_SECTION_EXEC is left out: no game starts from the installer. GUEST_LOG_LIMIT lets Battle.net's own log into ours
+    /// SHARED_SECTION_EXEC was left out (wrong, see version 3). GUEST_LOG_LIMIT lets Battle.net's own log into ours
     /// (the installer's Agent used up the 64 lines first). Off: env.MADEIRA_BATTLE_NET_SETUP_LIST = 0 in madeira.cfg (version 1).
+    /// Version 3 (ow2-bnet-installer, Dec 26 2026): Overwatch's lines too, the same as in Battle.net's list. Games DO start from
+    /// here: the installer opens the installed Battle.net at every later start. 0.3.13 log (iPad16,8): Battle.net-Setup.exe,
+    /// then Battle.net.exe, then "Overwatch.exe -uid prometheus", which ended after 1.23 s: "PRE-REMAP 0x7057760000+0x100000:
+    /// 0/1048576 bytes nonzero", "Address: 7057764184 AV READ of 0", "\"Overwatch_loader.dll\" failed to initialize".
+    /// Version 4 (ow2-screen, Dec 26 2026): 0.3.13 log (iPad16,8): "No compatible graphics hardware was found" on a 944x656 screen (the
+    /// Settings Resolution), right after "Robustness2 features not supported. This is required." from Direct3D 12 on MoltenVK.
+    /// MADEIRA_WIDE_MONITOR = 720: at least 1280x720 where the screen is narrower than 16:9. MADEIRA_DLL_OFF: no Direct3D 12 for
+    /// Overwatch.exe alone; it draws with Direct3D 11, as the Mac app Recall (github.com/AsherJN/recall) starts it. Which of
+    /// the two the box is about is not proven. MADEIRA_POOL_B_HOLD_NEXT = 1: in the next run a 255 MB file mapping of the app sat
+    /// where the pool's second part goes ("no free run of 64MB or more between the pool and 0x180000000"), the pool was 576 MB
+    /// instead of about 860, and Overwatch.exe ended for want of room. From the second start on it is kept. Off: drop the lines.
     static let battleNetSetupV2 = GameRecommendation(
-        id: "battle-net-setup", title: "Battle.net installer", version: 2,
+        id: "battle-net-setup", title: "Battle.net installer", version: 4,
         config: """
         # Madeira's recommended settings for the Battle.net installer.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -1933,9 +1970,20 @@ enum GameRecommendations {
         env.MADEIRA_POOL_LOW_IMAGES = 1
         env.MADEIRA_POOL_RECYCLE_IMAGES = 1
         env.MADEIRA_SPAWN_BLOCK = ClientSdkFirewallHelper
-        env.DXMT_SMALL_RINGS = Battle.net Launcher.exe;Battle.net.exe;Agent.exe
+        env.DXMT_SMALL_RINGS = Battle.net Launcher.exe;Battle.net.exe;Agent.exe;Overwatch.exe
         env.WINEDLLOVERRIDES = locationapi=d
         env.MADEIRA_ALERT_RECHECK_MS = 500
+        env.MADEIRA_SHARED_SECTION_EXEC = 1
+        env.MADEIRA_NTDLL_DATA_SYNC_RANGE = 1
+        env.MADEIRA_FAULT_GUARD_RATE = 1
+        env.MADEIRA_FEX_MB0_EXES = Overwatch.exe
+        env.MADEIRA_EC_EXIT_HINT_TRACE = 1
+        env.MADEIRA_VOLUME_C_DEVICE = 1
+        env.MADEIRA_FEX_RWX_DOWNGRADE = Overwatch.exe
+        env.MADEIRA_WIDE_MONITOR = 720
+        env.MADEIRA_DLL_OFF = Overwatch.exe:d3d12
+        env.MADEIRA_POOL_B_HOLD_NEXT = 1
+        env.MADEIRA_SELF_WRITE_EXES = Overwatch.exe
         env.MADEIRA_CHILD_ARGS = Battle.net.exe --enable-logging=stderr --v=0 --use-angle=d3d11 --in-process-gpu --renderer-process-limit=2 --disable-gpu-process-for-dx12-info-collection --js-flags="--no-opt --no-sparkplug" --disable-site-isolation-trials --autoplay-policy=user-gesture-required --host-resolver-rules="MAP youtube.com ~NOTFOUND, MAP *.youtube.com ~NOTFOUND, MAP youtube-nocookie.com ~NOTFOUND, MAP *.youtube-nocookie.com ~NOTFOUND, MAP *.googlevideo.com ~NOTFOUND, MAP *.ytimg.com ~NOTFOUND" --log-severity=info --disable-remote-fonts --disable-quic --disable-gpu-rasterization
         env.MADEIRA_GUEST_LOG_LIMIT = 400
         env.MADEIRA_EC_HOOK_TRACE = 0
@@ -2246,6 +2294,9 @@ enum GameRecommendations {
             return battleNet
         case "battle.net-setup.exe":
             return MadeiraConfig.flag("MADEIRA_BATTLE_NET_SETUP_LIST") ? battleNetSetupV2 : battleNetSetup
+        case "overwatch launcher.exe" where MadeiraConfig.flag("MADEIRA_OW2_LAUNCHER_CARD"):
+            // (ow2-launcher-card) It only opens Battle.net on Overwatch's page, so it needs what Battle.net needs.
+            return battleNet
         case "redprelauncher.exe":
             // (cyberpunk-oversize-2gb) Cyberpunk 2077 started through its launcher (the GOG library entries in
             // the reports): only when the game's program is under it; The Witcher 3 ships a REDprelauncher.exe too.
@@ -2350,6 +2401,9 @@ extension GameRecommendations {
                    programs: [], steamPrograms: ["inside.exe"], list: insideGame),
         SteamTitle(appIDs: [1030300], folders: ["hollow knight silksong"],
                    programs: ["hollow knight silksong.exe"], steamPrograms: [], list: hollowKnightSilksong),
+        // By App ID and folder only: the first Dead Island's program has the same name.
+        SteamTitle(appIDs: [383150], folders: ["dide"],
+                   programs: [], steamPrograms: [], list: deadIslandDefinitive),
         SteamTitle(appIDs: [983970], folders: ["haven"],
                    programs: [], steamPrograms: ["haven.exe"], list: haven),
         SteamTitle(appIDs: [1284190], folders: ["the planet crafter"],
@@ -4047,6 +4101,25 @@ extension GameRecommendations {
         swap-min-mb = 1
         """)
 
+    /// (dead-island-list, Dec 26 2026) Dead Island Definitive Edition (Steam App ID 383150, Direct3D 11). iPhone17,5 (8 GB), 0.3.3 (build 236): about
+    /// 30 fps with 5000 MB at the peak and no swap file ("iOS memory warning #1: 4921 MB in use, 1222 MB left ... swap file 0 MB"),
+    /// more than a 6 GB phone gives an app. DroidDeck-iOS (GPL-3.0, github.com/Droid-Deck/DroidDeck-iOS, wine/Windows.m swap_file and
+    /// wine/textures.py) plays it on a 6 GB iPhone with a 4 GB swap file for blocks of 1 MB and up, and BC textures kept as ASTC
+    /// where the GPU has no BC: the same two here. Not run on a device.
+    static let deadIslandDefinitive = GameRecommendation(
+        id: "dead-island-definitive", title: "Dead Island Definitive Edition", version: 1,
+        config: """
+        # Madeira's recommended settings for Dead Island Definitive Edition.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_DXMT_BC_ASTC = 1
+        """,
+        smallRAMConfig: """
+        swap-mb = 4096
+        swap-mode = 2
+        swap-min-mb = 1
+        """)
+
     /// (memory-lists-2, Dec 23 2026) Totally Reliable Delivery Service (Epic, Unity). iPhone13,4, 0.2.231: 4091 of 4095 MB with swap on and
     /// d3d11.mipClampBC=2, 2994 MB of it Metal: that GPU has no BC, so 2819 MB of compressed textures grow when unpacked.
     /// Stored as ASTC with the two top levels gone they take about 290 MB (calculated: dxmt-bc-astc + dxmt-astc-clamp). Both lines
@@ -4234,12 +4307,13 @@ extension GameRecommendations {
     /// Engine 4.22). Its menu is made of objects in the level, which Unreal clicks at the mouse's position, and it gives none while
     /// Windows lists no mouse. On 0.3.6 (iPhone18,2) taps where Play is reached the game's window and did nothing. Not device-tested yet.
     static let fnafRemakeMaps = GameRecommendation(
-        id: "fnaf-remake-maps", title: "FNaF Remake Maps", version: 1,
+        id: "fnaf-remake-maps", title: "FNaF Remake Maps", version: 2,
         config: """
         # Madeira's recommended settings for FNaF Remake Maps.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
         env.MADEIRA_EC_HOOK_TRACE = 0
         env.MADEIRA_RAW_MOUSE_LISTED = 1
+        env.MADEIRA_UNREAL_CLICK_TRACE = 1
         """)
 
     /// Quaver (Steam App ID 980610). Ported on 2026-10-26 from the tested list for it in thebcd69's BCD (its version 1); not
@@ -4451,8 +4525,17 @@ extension GameRecommendations {
     /// calls WriteProcessMemory on itself twice; Madeira refuses that by default, Windows allows it. 42 ms later the game
     /// ends itself (0.2.234 log, iPad13,4). Whether the refused write is why it ends is not proven.
     /// Off: drop the lines (or env.MADEIRA_SHARED_SECTION_EXEC = 0).
+    /// Version 5 (ow2-bnet-installer, Dec 26 2026): DXMT_SMALL_RINGS = Overwatch.exe, 4 MB upload blocks instead of 32 MB. The Mac
+    /// app Recall measured that Overwatch uploads about 40 MB a second, so a 32 MB block was used once and freed. Off: drop it.
+    /// Version 6 (ow2-screen, Dec 26 2026): 0.3.13 log (iPad16,8): "No compatible graphics hardware was found" on a 944x656 screen (the
+    /// Settings Resolution), right after "Robustness2 features not supported. This is required." from Direct3D 12 on MoltenVK.
+    /// MADEIRA_WIDE_MONITOR = 720: at least 1280x720 where the screen is narrower than 16:9. MADEIRA_DLL_OFF: no Direct3D 12 for
+    /// Overwatch.exe alone; it draws with Direct3D 11, as the Mac app Recall (github.com/AsherJN/recall) starts it. Which of
+    /// the two the box is about is not proven. MADEIRA_POOL_B_HOLD_NEXT = 1: in the next run a 255 MB file mapping of the app sat
+    /// where the pool's second part goes ("no free run of 64MB or more between the pool and 0x180000000"), the pool was 576 MB
+    /// instead of about 860, and Overwatch.exe ended for want of room. From the second start on it is kept. Off: drop the lines.
     static let overwatch2 = GameRecommendation(
-        id: "overwatch-2", title: "Overwatch", version: 4,
+        id: "overwatch-2", title: "Overwatch", version: 6,
         config: """
         # Madeira's recommended settings for Overwatch.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -4472,7 +4555,11 @@ extension GameRecommendations {
         env.MADEIRA_EC_EXIT_HINT_TRACE = 1
         env.MADEIRA_VOLUME_C_DEVICE = 1
         env.MADEIRA_FEX_RWX_DOWNGRADE = Overwatch.exe
+        env.MADEIRA_WIDE_MONITOR = 720
+        env.MADEIRA_DLL_OFF = Overwatch.exe:d3d12
+        env.MADEIRA_POOL_B_HOLD_NEXT = 1
         env.MADEIRA_SELF_WRITE = 1
+        env.DXMT_SMALL_RINGS = Overwatch.exe
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -5259,9 +5346,12 @@ extension GameRecommendations {
     /// Madeira's 6 default font files and draws the same page once Arial is added. In the players' logs every run that lost
     /// the helper had "5 families, 6 faces"; the three that kept their first one had "6 families, 8 faces".
     /// Version 4 (memory-lists-2, Dec 23 2026) adds the swap file: an iPhone19,3 run on 0.2.231 reached 6032 MB of 6144 with "swap file 0 MB".
+    /// Version 5 (sod2-small-swap, Dec 26 2026) lets that file take blocks down to 64 KB: on 0.3.13 an iPhone19,3 still reached
+    /// 5875 to 6120 MB of 6144 while the main map loaded, with 1.9 GB of new blocks under 4 MB left out of the file
+    /// ("[swap] census ... small=4858" to "small=6797"). MADEIRA_SWAP_SMALL_MAX keeps a quarter of its table for large blocks.
     /// Off: env.MADEIRA_BRING_BACK_LISTS = 0. Not device-tested as a built-in list.
     static let stateOfDecay2 = GameRecommendation(
-        id: "state-of-decay-2", title: "State of Decay 2", version: 4,
+        id: "state-of-decay-2", title: "State of Decay 2", version: 5,
         config: """
         # Madeira's recommended settings for State of Decay 2.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -5273,6 +5363,8 @@ extension GameRecommendations {
         env.MADEIRA_ARIAL_FONT = 1
         swap-mb = 8192
         swap-mode = 2
+        env.MADEIRA_SWAP_MIN_KB = 64
+        env.MADEIRA_SWAP_SMALL_MAX = 12288
         env.MADEIRA_CHILD_ARGS = UnrealCEFSubProcess.exe --js-flags=--jitless
         """)
 

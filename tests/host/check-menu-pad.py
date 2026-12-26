@@ -38,7 +38,7 @@ for mask, name in [('0x100', 'previous'), ('0x200', 'next'), ('0x10000', 'pageUp
                    ('0x1000', 'accept'), ('0x2000', 'back'), ('0x10', 'menu'), ('0x8000', 'add')]:
     require(f'({mask}, "{name}")' in controller, f'{name} is sent for {mask}')
 require('if lt > 128 { buttons |= 0x10000 }; if rt > 128 { buttons |= 0x20000 }' in controller, 'the triggers count past half way')
-require('repeatAt = now.addingTimeInterval(0.35)' in controller and 'pressed |= direction; repeatAt = now.addingTimeInterval(0.1)' in controller,
+require('repeatAt = now.addingTimeInterval(0.35)' in controller and 'repeatAt = now.addingTimeInterval(0.1)' in controller and 'pressed |= direction' in controller,
         'a held direction repeats after 0.35 s, then every 0.1 s')
 require('fputs("[menu-pad] connected \\(newName)\\n", stderr)' in controller and '!named.contains(name)' in controller,
         'each controller is logged once by name')

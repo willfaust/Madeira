@@ -5,3 +5,6 @@ Exception, version 1 (LICENSE-EXCEPTION.md). Original source headers and
 attribution are preserved. This covers the GOG Galaxy game service in
 app/Madeira/SwiftGOG/Galaxy (from Playport's app/Packages/GOGClient, as
 carried in willfaust/Madeira #479).
+It also covers the game folder and ZIP import in app/Madeira/GameImportCore.swift
+and GameImports.swift (after Playport's app/Packages/GameImportKit, as carried in
+willfaust/Madeira #478).

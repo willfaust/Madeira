@@ -87,6 +87,14 @@ final class DepotDownloader {
     /// (steam-shared-depot-retry) A shared depot Steam refuses under its owner app is asked for as the
     /// game being installed. Set by the owner from its switch.
     var retriesSharedDepots = true
+    /// (steam-shared-depot-skip) A tiny shared depot Steam refuses both ways is left out, and the game
+    /// installs without it. Set by the owner from its switch.
+    var skipsRefusedSharedDepots = true
+    /// The largest shared depot that may be left out. Bigger ones can be content the game needs.
+    nonisolated static let skippableSharedBytes: UInt64 = 1 << 20
+    /// (steam-licensed-language) A game whose files in the chosen language Steam refuses is taken in a
+    /// language the account's license includes. Set by the owner from its switch.
+    var takesLicensedLanguage = true
     private var offlineWaits: Int { waitsForNetwork ? 60 : 0 }
 
     private nonisolated static let http: URLSession = {
@@ -108,6 +116,38 @@ final class DepotDownloader {
     }
 
     // MARK: - Public API
+
+    /// (steam-licensed-language) The app to install. Some copies are sold for certain languages only:
+    /// Steam then refuses every language part of the others, and Black Ops II installed
+    /// without any language files and stopped at its first screen. When Steam has refused
+    /// all of the chosen language's own parts and the license lists none of them, the game's language
+    /// becomes one whose parts the license does list, and `fetch` reads the app again
+    /// for it. In every other case the app comes back unchanged. Nothing is
+    /// asked for that the license does not include.
+    func licensedLanguage(_ app: SteamAppInfo, ownedDepots: () async -> Set<UInt32>?,
+                          fetch: () async throws -> SteamAppInfo?) async throws -> SteamAppInfo {
+        guard takesLicensedLanguage else { return app }
+        let parts = app.installDepots().filter { !$0.language.isEmpty && $0.dlcAppID == nil }
+        guard !parts.isEmpty else { return app }
+        for part in parts {
+            try Task.checkCancellation()
+            do {
+                // One key is enough to go on as chosen; the install finds it cached.
+                _ = try await dlcAwareDepotKey(part, app: app)
+                return app
+            } catch SteamError.depotKeyNotFound(_) {}
+        }
+        guard let owned = await ownedDepots(), owned.isDisjoint(with: parts.map(\.depotID)) else { return app }
+        let refused = app.depotLanguage
+        guard let language = app.licensedLanguages(owned).first else {
+            SteamLog.event("[steam-language] app=\(app.appID) refused=\(refused) licensed=none")
+            return app
+        }
+        SteamLog.event("[steam-language] app=\(app.appID) refused=\(refused) licensed=\(language)")
+        SteamLanguage.chooseForGame(app.appID, language)
+        SteamLanguage.noteRefused(app.appID, refused)
+        return try await fetch() ?? app
+    }
 
     /// Download an app into `steamApps/common/<installdir>` and write its
     /// appmanifest. Returns the install folder. Throws CancellationError when
@@ -195,8 +235,19 @@ final class DepotDownloader {
                 contentAppID = app.appID
                 // The kept authorizations of this depot were asked for as the owner app.
                 cdnAuthTokens = cdnAuthTokens.filter { !$0.key.hasPrefix("\(depot.depotID)|") }
-                manifest = try await fetchManifest(depotID: depot.depotID, appID: contentAppID, manifestGID: gid, key: key, hosts: hosts,
-                                                   branch: depot.hasOwnManifest(app.branch) ? app.branch : nil, keep: oldGID)
+                do {
+                    manifest = try await fetchManifest(depotID: depot.depotID, appID: contentAppID, manifestGID: gid, key: key, hosts: hosts,
+                                                       branch: depot.hasOwnManifest(app.branch) ? app.branch : nil, keep: oldGID)
+                } catch SteamError.contentRefused(let again) {
+                    // Refused as the owner app and as the game. 2K's shared depot is 80 bytes: one that
+                    // small must not cost the player the whole game. Nor must one Steam names no size
+                    // for (size=0 in the log). One known to be larger still fails the install.
+                    let size = depot.publicSizeBytes
+                    let skip = skipsRefusedSharedDepots && size <= Self.skippableSharedBytes
+                    SteamLog.event("[steam-depot] shared depot refused app=\(app.appID) depot=\(depot.depotID) owner=\(app.appID) status=\(again) size=\(size) retry=none skipped=\(skip ? 1 : 0)")
+                    guard skip else { throw SteamError.contentRefused(again) }
+                    continue
+                }
                 SteamLog.event("[steam-depot] shared depot given app=\(app.appID) depot=\(depot.depotID)")
             }
             let auth = await cdnAuthFragments(depotID: depot.depotID, appID: contentAppID, hosts: pool)

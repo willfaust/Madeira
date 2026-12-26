@@ -36,7 +36,7 @@ Statically linked into the application binary:
   elects LGPL-3.0-or-later (LGPL-3.0.txt).
   Source tarballs and SHA-256 sums for GnuTLS, Nettle and GMP: the Madeira
   repository, build/gnutls-ios/src, built by build/gnutls-ios/build.sh.
-- Zstandard educational decoder (app/Madeira/SwiftSteam/zstd_edu.c, for
+- Zstandard 1.5.7, decoder only (app/Madeira/SwiftSteam/zstddeclib.c, for
   Steam's zstd content chunks): (C) Meta Platforms, Inc. and affiliates;
   BSD-3-Clause selected from its BSD / GPL-2.0 dual licence (ZSTD-BSD.txt).
 - liblzma: public domain / 0BSD, the iOS SDK's system library, linked

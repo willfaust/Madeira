@@ -79,6 +79,7 @@
 		A1000E9B /* WebWindowCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000E9B /* WebWindowCore.swift */; };
 		A1000F12 /* XboxGames.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000F12 /* XboxGames.swift */; };
 		A1000715 /* DockGameSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000715 /* DockGameSession.swift */; };
+		A1006E06 /* RegistryText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2006E06 /* RegistryText.swift */; };
 		A1000712 /* VCRedist.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000712 /* VCRedist.swift */; };
 		A1000713 /* CabinetReader.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000713 /* CabinetReader.c */; };
 		A10007A1 /* SettingsPages.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20007A1 /* SettingsPages.swift */; };
@@ -92,6 +93,8 @@
 		A1SFX0001 /* ScreenEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2SFX0001 /* ScreenEffects.swift */; };
 		A1SFX0002 /* ScreenEffectsUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2SFX0002 /* ScreenEffectsUI.swift */; };
 		A1VFR0001 /* VideoFrames.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2VFR0001 /* VideoFrames.swift */; };
+		A1LSF0001 /* LosslessScaling.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2LSF0001 /* LosslessScaling.swift */; };
+		A1LSF0002 /* LosslessScalingLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2LSF0002 /* LosslessScalingLive.swift */; };
 		A1SFX0003 /* ScreenEffectsEngine.m in Sources */ = {isa = PBXBuildFile; fileRef = A2SFX0003 /* ScreenEffectsEngine.m */; };
 		A1VFR0002 /* VideoFrames.m in Sources */ = {isa = PBXBuildFile; fileRef = A2VFR0002 /* VideoFrames.m */; };
 		A1TD0001 /* TestDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2TD0001 /* TestDefaults.swift */; };
@@ -103,7 +106,9 @@
 		A100060E /* SwiftSteam/Install/AppManifestWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200060E /* AppManifestWriter.swift */; };
 		A100060F /* SwiftSteam/chunk_zip.c in Sources */ = {isa = PBXBuildFile; fileRef = A200060F /* chunk_zip.c */; };
 		A1000610 /* SwiftSteam/lzma_shim.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000610 /* lzma_shim.c */; };
-		A1000611 /* SwiftSteam/zstd_edu.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000611 /* zstd_edu.c */; };
+		A1000611 /* SwiftSteam/zstddeclib.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000611 /* zstddeclib.c */; settings = {COMPILER_FLAGS = "-O2 -w"; }; };
+		A1000617 /* SwiftSteam/zstd_shim.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000617 /* zstd_shim.c */; };
+		A1000618 /* SwiftSteam/zstd_edu.c in Sources */ = {isa = PBXBuildFile; fileRef = A2000618 /* zstd_edu.c */; };
 		A1000603 /* SwiftSteam/Core/CMServerList.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000603 /* CMServerList.swift */; };
 		A1000604 /* SwiftSteam/Core/LicenseListBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000604 /* LicenseListBox.swift */; };
 		A1000605 /* SwiftSteam/Core/SteamConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000605 /* SteamConnection.swift */; };
@@ -265,6 +270,7 @@
 		A100018100 /* RemoteRunStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018100 /* RemoteRunStatus.swift */; };
 		A100CA7B /* CompatibilityPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200CA7B /* CompatibilityPage.swift */; };
 		A1005B01 /* Surprises.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005B01 /* Surprises.swift */; };
+		A1005B02 /* CreditsHearts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005B02 /* CreditsHearts.swift */; };
 		A1005B04 /* LibraryHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005B04 /* LibraryHome.swift */; };
 		A100018101 /* SteamLayoutImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018101 /* SteamLayoutImport.swift */; };
 		A100018102 /* WCPProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018102 /* WCPProfile.swift */; };
@@ -292,6 +298,8 @@
 		A1000FC2 /* CrashReports.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000FC2 /* CrashReports.swift */; };
 		A1000973 /* DeferredMainWork.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000973 /* DeferredMainWork.swift */; };
 		A1000972 /* InteractionFrameRate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000972 /* InteractionFrameRate.swift */; };
+		A10003A2 /* GameImports.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20003A2 /* GameImports.swift */; };
+		A10003A1 /* GameImportCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20003A1 /* GameImportCore.swift */; };
 		A1000963 /* LibraryCoverCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000963 /* LibraryCoverCache.swift */; };
 		A1000401 /* GuestDisplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000401 /* GuestDisplay.swift */; };
 		A1000D60 /* DisplayGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000D60 /* DisplayGeometry.swift */; };
@@ -320,6 +328,11 @@
 		33A1199863C98CF2679931F9 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6D1BE8A3B1F0B4C1A8E2D9F0 /* Foundation.framework */; };
 		A1005C0F /* SteamWorkshopFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005C0F /* SteamWorkshopFiles.swift */; };
 		A1005C0E /* SteamWorkshop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005C0E /* SteamWorkshop.swift */; };
+		C1000001 /* MadeiraTunnelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000001 /* MadeiraTunnelProvider.swift */; };
+		C1000002 /* PacketReflect.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000002 /* PacketReflect.swift */; };
+		C1000003 /* MadeiraTunnel.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C2000005 /* MadeiraTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		C1000004 /* BuiltinVPN.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000006 /* BuiltinVPN.swift */; };
+		C1000005 /* SignedEntitlements.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000007 /* SignedEntitlements.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -336,6 +349,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 0EE299295F380151C9B3BFFA;
 			remoteInfo = MadeiraMemoryHost;
+		};
+		C3000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A6000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C5000001;
+			remoteInfo = MadeiraTunnel;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -368,6 +388,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				1686FBF2209ABE0E71A12807 /* MadeiraMemoryHost.appex in Embed Foundation Extensions */,
+				C1000003 /* MadeiraTunnel.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -448,6 +469,7 @@
 		A2000E9B /* WebWindowCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebWindowCore.swift; sourceTree = "<group>"; };
 		A2000F12 /* XboxGames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "XboxGames.swift"; sourceTree = "<group>"; };
 		A2000715 /* DockGameSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DockGameSession.swift"; sourceTree = "<group>"; };
+		A2006E06 /* RegistryText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RegistryText.swift"; sourceTree = "<group>"; };
 		A2000712 /* VCRedist.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VCRedist.swift"; sourceTree = "<group>"; };
 		A2000713 /* CabinetReader.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = CabinetReader.c; sourceTree = "<group>"; };
 		A2000714 /* CabinetReader.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CabinetReader.h; sourceTree = "<group>"; };
@@ -462,6 +484,8 @@
 		A2SFX0001 /* ScreenEffects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScreenEffects.swift"; sourceTree = "<group>"; };
 		A2SFX0002 /* ScreenEffectsUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScreenEffectsUI.swift"; sourceTree = "<group>"; };
 		A2VFR0001 /* VideoFrames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VideoFrames.swift"; sourceTree = "<group>"; };
+		A2LSF0001 /* LosslessScaling.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LosslessScaling.swift"; sourceTree = "<group>"; };
+		A2LSF0002 /* LosslessScalingLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LosslessScalingLive.swift"; sourceTree = "<group>"; };
 		A2SFX0003 /* ScreenEffectsEngine.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "ScreenEffectsEngine.m"; sourceTree = "<group>"; };
 		A2VFR0002 /* VideoFrames.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "VideoFrames.m"; sourceTree = "<group>"; };
 		A2SFX0004 /* ScreenEffectsEngine.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "ScreenEffectsEngine.h"; sourceTree = "<group>"; };
@@ -475,10 +499,13 @@
 		A200060E /* AppManifestWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftSteam/Install/AppManifestWriter.swift"; sourceTree = "<group>"; };
 		A200060F /* chunk_zip.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "SwiftSteam/chunk_zip.c"; sourceTree = "<group>"; };
 		A2000610 /* lzma_shim.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "SwiftSteam/lzma_shim.c"; sourceTree = "<group>"; };
-		A2000611 /* zstd_edu.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "SwiftSteam/zstd_edu.c"; sourceTree = "<group>"; };
+		A2000611 /* zstddeclib.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "SwiftSteam/zstddeclib.c"; sourceTree = "<group>"; };
+		A2000617 /* zstd_shim.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "SwiftSteam/zstd_shim.c"; sourceTree = "<group>"; };
+		A2000619 /* zstd_edu.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "SwiftSteam/zstd_edu.h"; sourceTree = "<group>"; };
+		A2000618 /* zstd_edu.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "SwiftSteam/zstd_edu.c"; sourceTree = "<group>"; };
 		A2000612 /* chunk_zip.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "SwiftSteam/chunk_zip.h"; sourceTree = "<group>"; };
 		A2000613 /* lzma_shim.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "SwiftSteam/lzma_shim.h"; sourceTree = "<group>"; };
-		A2000614 /* zstd_edu.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "SwiftSteam/zstd_edu.h"; sourceTree = "<group>"; };
+		A2000614 /* zstd_shim.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "SwiftSteam/zstd_shim.h"; sourceTree = "<group>"; };
 		A2000603 /* CMServerList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftSteam/Core/CMServerList.swift"; sourceTree = "<group>"; };
 		A2000604 /* LicenseListBox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftSteam/Core/LicenseListBox.swift"; sourceTree = "<group>"; };
 		A2000605 /* SteamConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SwiftSteam/Core/SteamConnection.swift"; sourceTree = "<group>"; };
@@ -655,6 +682,7 @@
 		A200018100 /* RemoteRunStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RemoteRunStatus.swift"; path = "RemoteRunStatus.swift"; sourceTree = "<group>"; };
 		A200CA7B /* CompatibilityPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CompatibilityPage.swift"; path = "CompatibilityPage.swift"; sourceTree = "<group>"; };
 		A2005B01 /* Surprises.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Surprises.swift"; path = "Surprises.swift"; sourceTree = "<group>"; };
+		A2005B02 /* CreditsHearts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CreditsHearts.swift"; path = "CreditsHearts.swift"; sourceTree = "<group>"; };
 		A2005B04 /* LibraryHome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LibraryHome.swift"; path = "LibraryHome.swift"; sourceTree = "<group>"; };
 		A200018101 /* SteamLayoutImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SteamLayoutImport.swift"; path = "SteamLayoutImport.swift"; sourceTree = "<group>"; };
 		A200018102 /* WCPProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WCPProfile.swift"; path = "WCPProfile.swift"; sourceTree = "<group>"; };
@@ -682,6 +710,8 @@
 		A2000FC2 /* CrashReports.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CrashReports.swift"; sourceTree = "<group>"; };
 		A2000973 /* DeferredMainWork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DeferredMainWork.swift"; sourceTree = "<group>"; };
 		A2000972 /* InteractionFrameRate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "InteractionFrameRate.swift"; sourceTree = "<group>"; };
+		A20003A2 /* GameImports.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GameImports.swift"; sourceTree = "<group>"; };
+		A20003A1 /* GameImportCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GameImportCore.swift"; sourceTree = "<group>"; };
 		A2000963 /* LibraryCoverCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryCoverCache.swift"; sourceTree = "<group>"; };
 		A2000401 /* GuestDisplay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestDisplay.swift; sourceTree = "<group>"; };
 		A2000D60 /* DisplayGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayGeometry.swift; sourceTree = "<group>"; };
@@ -714,6 +744,13 @@
 		6D1BE8A3B1F0B4C1A8E2D9F0 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		A2005C0F /* SteamWorkshopFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SteamWorkshopFiles.swift; sourceTree = "<group>"; };
 		A2005C0E /* SteamWorkshop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SteamWorkshop.swift; sourceTree = "<group>"; };
+		C2000001 /* MadeiraTunnelProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MadeiraTunnelProvider.swift; sourceTree = "<group>"; };
+		C2000002 /* PacketReflect.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PacketReflect.swift; sourceTree = "<group>"; };
+		C2000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		C2000004 /* MadeiraTunnel.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MadeiraTunnel.entitlements; sourceTree = "<group>"; };
+		C2000005 /* MadeiraTunnel.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MadeiraTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		C2000006 /* BuiltinVPN.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuiltinVPN.swift; sourceTree = "<group>"; };
+		C2000007 /* SignedEntitlements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignedEntitlements.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -783,6 +820,7 @@
 			isa = PBXGroup;
 			children = (
 				ED6FF0EF22443DC0F369BE29 /* MadeiraMemoryHost */,
+				C4000001 /* MadeiraTunnel */,
 				A4000002 /* Madeira */,
 				B4000001 /* MadeiraJITHelper */,
 				A4000004 /* Libraries */,
@@ -793,6 +831,8 @@
 		A4000002 /* Madeira */ = {
 			isa = PBXGroup;
 			children = (
+				C2000006 /* BuiltinVPN.swift */,
+				C2000007 /* SignedEntitlements.swift */,
 				B31D214EB6F64F7E730134B5 /* MemoryHostTest.m */,
 				32607841304656C675DB52CF /* MemoryHostTest.h */,
 				36023A5C635793C3C00F4FA5 /* MemoryHostProtocol.h */,
@@ -864,6 +904,7 @@
 				A2000F12 /* XboxGames.swift */,
 				B2000044 /* MadeiraXodus.h */,
 				A2000715 /* DockGameSession.swift */,
+				A2006E06 /* RegistryText.swift */,
 				A2000712 /* VCRedist.swift */,
 				A2000713 /* CabinetReader.c */,
 				A2000714 /* CabinetReader.h */,
@@ -885,6 +926,8 @@
 				A2SFX0001 /* ScreenEffects.swift */,
 				A2SFX0002 /* ScreenEffectsUI.swift */,
 				A2VFR0001 /* VideoFrames.swift */,
+				A2LSF0001 /* LosslessScaling.swift */,
+				A2LSF0002 /* LosslessScalingLive.swift */,
 				A2SFX0003 /* ScreenEffectsEngine.m */,
 				A2VFR0002 /* VideoFrames.m */,
 				A2SFX0004 /* ScreenEffectsEngine.h */,
@@ -898,10 +941,13 @@
 				A200060E /* AppManifestWriter.swift */,
 				A200060F /* chunk_zip.c */,
 				A2000610 /* lzma_shim.c */,
-				A2000611 /* zstd_edu.c */,
+				A2000611 /* zstddeclib.c */,
+				A2000617 /* zstd_shim.c */,
+				A2000618 /* zstd_edu.c */,
+				A2000619 /* zstd_edu.h */,
 				A2000612 /* chunk_zip.h */,
 				A2000613 /* lzma_shim.h */,
-				A2000614 /* zstd_edu.h */,
+				A2000614 /* zstd_shim.h */,
 				A2000603 /* CMServerList.swift */,
 				A2000604 /* LicenseListBox.swift */,
 				A2000605 /* SteamConnection.swift */,
@@ -989,6 +1035,7 @@
 				A200018100 /* RemoteRunStatus.swift */,
 				A200CA7B /* CompatibilityPage.swift */,
 				A2005B01 /* Surprises.swift */,
+				A2005B02 /* CreditsHearts.swift */,
 				A2005B04 /* LibraryHome.swift */,
 				A200018101 /* SteamLayoutImport.swift */,
 				A200018102 /* WCPProfile.swift */,
@@ -1016,6 +1063,8 @@
 				A2000FC2 /* CrashReports.swift */,
 				A2000973 /* DeferredMainWork.swift */,
 				A2000972 /* InteractionFrameRate.swift */,
+				A20003A2 /* GameImports.swift */,
+				A20003A1 /* GameImportCore.swift */,
 				A2000963 /* LibraryCoverCache.swift */,
 				A2000401 /* GuestDisplay.swift */,
 				A2000D60 /* DisplayGeometry.swift */,
@@ -1093,6 +1142,7 @@
 			isa = PBXGroup;
 			children = (
 				D80FB04E72418784BED70CF4 /* MadeiraMemoryHost.appex */,
+				C2000005 /* MadeiraTunnel.appex */,
 				A2000009 /* Madeira.app */,
 				B2000022 /* MadeiraJITHelper.appex */,
 			);
@@ -1164,6 +1214,17 @@
 			path = MadeiraMemoryHost;
 			sourceTree = "<group>";
 		};
+		C4000001 /* MadeiraTunnel */ = {
+			isa = PBXGroup;
+			children = (
+				C2000001 /* MadeiraTunnelProvider.swift */,
+				C2000002 /* PacketReflect.swift */,
+				C2000003 /* Info.plist */,
+				C2000004 /* MadeiraTunnel.entitlements */,
+			);
+			path = MadeiraTunnel;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -1203,6 +1264,7 @@
 			dependencies = (
 				EBD383F4060AA06F203FA32B /* PBXTargetDependency */,
 				B3000006 /* PBXTargetDependency */,
+				C3000011 /* PBXTargetDependency */,
 			);
 			name = Madeira;
 			productName = Madeira;
@@ -1224,6 +1286,21 @@
 			name = MadeiraJITHelper;
 			productName = MadeiraJITHelper;
 			productReference = B2000022 /* MadeiraJITHelper.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		C5000001 /* MadeiraTunnel */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C7000001 /* Build configuration list for PBXNativeTarget "MadeiraTunnel" */;
+			buildPhases = (
+				C3000010 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MadeiraTunnel;
+			productName = MadeiraTunnel;
+			productReference = C2000005 /* MadeiraTunnel.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
@@ -1268,6 +1345,7 @@
 				A5000001 /* Madeira */,
 				0EE299295F380151C9B3BFFA /* MadeiraMemoryHost */,
 				B5000001 /* MadeiraJITHelper */,
+				C5000001 /* MadeiraTunnel */,
 			);
 		};
 /* End PBXProject section */
@@ -1451,6 +1529,7 @@
 				A1000E9B /* WebWindowCore.swift in Sources */,
 				A1000F12 /* XboxGames.swift in Sources */,
 				A1000715 /* DockGameSession.swift in Sources */,
+				A1006E06 /* RegistryText.swift in Sources */,
 				A1000712 /* VCRedist.swift in Sources */,
 				A1000713 /* CabinetReader.c in Sources */,
 				A10007A1 /* SettingsPages.swift in Sources */,
@@ -1471,6 +1550,8 @@
 				A1SFX0001 /* ScreenEffects.swift in Sources */,
 				A1SFX0002 /* ScreenEffectsUI.swift in Sources */,
 				A1VFR0001 /* VideoFrames.swift in Sources */,
+				A1LSF0001 /* LosslessScaling.swift in Sources */,
+				A1LSF0002 /* LosslessScalingLive.swift in Sources */,
 				A1SFX0003 /* ScreenEffectsEngine.m in Sources */,
 				A1VFR0002 /* VideoFrames.m in Sources */,
 				A1TD0001 /* TestDefaults.swift in Sources */,
@@ -1482,7 +1563,9 @@
 				A100060E /* SwiftSteam/Install/AppManifestWriter.swift in Sources */,
 				A100060F /* SwiftSteam/chunk_zip.c in Sources */,
 				A1000610 /* SwiftSteam/lzma_shim.c in Sources */,
-				A1000611 /* SwiftSteam/zstd_edu.c in Sources */,
+				A1000611 /* SwiftSteam/zstddeclib.c in Sources */,
+				A1000617 /* SwiftSteam/zstd_shim.c in Sources */,
+				A1000618 /* SwiftSteam/zstd_edu.c in Sources */,
 				A1000603 /* SwiftSteam/Core/CMServerList.swift in Sources */,
 				A1000604 /* SwiftSteam/Core/LicenseListBox.swift in Sources */,
 				A1000605 /* SwiftSteam/Core/SteamConnection.swift in Sources */,
@@ -1568,6 +1651,7 @@
 				A100018100 /* RemoteRunStatus.swift in Sources */,
 				A100CA7B /* CompatibilityPage.swift in Sources */,
 				A1005B01 /* Surprises.swift in Sources */,
+				A1005B02 /* CreditsHearts.swift in Sources */,
 				A1005B04 /* LibraryHome.swift in Sources */,
 				A100018101 /* SteamLayoutImport.swift in Sources */,
 				A100018102 /* WCPProfile.swift in Sources */,
@@ -1595,6 +1679,8 @@
 				A1000FC2 /* CrashReports.swift in Sources */,
 				A1000973 /* DeferredMainWork.swift in Sources */,
 				A1000972 /* InteractionFrameRate.swift in Sources */,
+				A10003A2 /* GameImports.swift in Sources */,
+				A10003A1 /* GameImportCore.swift in Sources */,
 				A1000963 /* LibraryCoverCache.swift in Sources */,
 				A1000401 /* GuestDisplay.swift in Sources */,
 				A1000D60 /* DisplayGeometry.swift in Sources */,
@@ -1617,6 +1703,8 @@
 				A1000980 /* JITPoolMeter.swift in Sources */,
 				A1005C0F /* SteamWorkshopFiles.swift in Sources */,
 				A1005C0E /* SteamWorkshop.swift in Sources */,
+				C1000004 /* BuiltinVPN.swift in Sources */,
+				C1000005 /* SignedEntitlements.swift in Sources */,
 				B1000001 /* JITSetup.swift in Sources */,
 				B1000050 /* JITNetwork.swift in Sources */,
 				B1000002 /* JITBuiltInHost.swift in Sources */,
@@ -1644,6 +1732,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C3000010 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C1000001 /* MadeiraTunnelProvider.swift in Sources */,
+				C1000002 /* PacketReflect.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -1657,6 +1754,12 @@
 			name = MadeiraMemoryHost;
 			target = 0EE299295F380151C9B3BFFA /* MadeiraMemoryHost */;
 			targetProxy = DBC4FD56549A5B791A43BF65 /* PBXContainerItemProxy */;
+		};
+		C3000011 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = MadeiraTunnel;
+			target = C5000001 /* MadeiraTunnel */;
+			targetProxy = C3000001 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -1732,7 +1835,7 @@
 				CODE_SIGN_ENTITLEMENTS = Madeira/Madeira.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 313;
+				CURRENT_PROJECT_VERSION = 319;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -1764,7 +1867,7 @@
 					"$(SRCROOT)/../FEX/build-ios/External/SoftFloat-3e",
 					"$(SRCROOT)/Madeira",
 				);
-				MARKETING_VERSION = 0.3.13;
+				MARKETING_VERSION = 0.3.19;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -1784,7 +1887,7 @@
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = ("$(inherited)", "-framework", "MetalFX", "$(MADEIRA_VULKAN_LDFLAGS)");
 				CODE_SIGN_ENTITLEMENTS = Madeira/Madeira.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 313;
+				CURRENT_PROJECT_VERSION = 319;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -1816,7 +1919,7 @@
 					"$(SRCROOT)/../FEX/build-ios/External/SoftFloat-3e",
 					"$(SRCROOT)/Madeira",
 				);
-				MARKETING_VERSION = 0.3.13;
+				MARKETING_VERSION = 0.3.19;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -1834,7 +1937,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 313;
+				CURRENT_PROJECT_VERSION = 319;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/Frameworks/StikJIT.xcframework/ios-arm64";
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1852,7 +1955,7 @@
 					"$(inherited)",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.13;
+				MARKETING_VERSION = 0.3.19;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"-framework",
@@ -1879,7 +1982,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 313;
+				CURRENT_PROJECT_VERSION = 319;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/Frameworks/StikJIT.xcframework/ios-arm64";
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1897,7 +2000,7 @@
 					"$(inherited)",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.13;
+				MARKETING_VERSION = 0.3.19;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"-framework",
@@ -1966,6 +2069,58 @@
 			};
 			name = Release;
 		};
+		C8000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = MadeiraTunnel/MadeiraTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = V8NU3FX3TL;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MadeiraTunnel/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.3.12;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER).Tunnel";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		C8000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = MadeiraTunnel/MadeiraTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = V8NU3FX3TL;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MadeiraTunnel/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.3.12;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER).Tunnel";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -2001,6 +2156,15 @@
 			buildConfigurations = (
 				20DB4D976DC9DB0FDA8A45B1 /* Debug */,
 				C5C1E7F676D4547D9175288D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C7000001 /* Build configuration list for PBXNativeTarget "MadeiraTunnel" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C8000001 /* Debug */,
+				C8000002 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -46,6 +46,7 @@
 #include "process.h"
 #include "request.h"
 #include "user.h"
+#include "../madeira_clip_shm.h"
 
 #define QS_DRIVER       0x80000000
 #define QS_HARDWARE     0x40000000
@@ -622,6 +623,21 @@ static int ios_clip_dedupe(void)
     return cached;
 }
 
+/* A repeat need not reach the server at all: win32u compares a ClipCursor with the
+ * last one applied here (../madeira_clip_shm.h) and answers an exact repeat itself
+ * (../win32u-unix/input_ios.c), counted in ios_clip_client_repeats. */
+unsigned long ios_clip_client_repeats;
+static int ios_clip_client(void)
+{
+    static int cached = -1;
+    if (cached < 0)
+    {
+        const char *e = getenv( "MADEIRA_CLIP_CLIENT" );  /* 0: every ClipCursor goes to the server, as before */
+        cached = ios_clip_dedupe() && !(e && e[0] == '0' && !e[1]);
+    }
+    return cached;
+}
+
 /* set the cursor clip rectangle */
 void set_clip_rectangle( struct desktop *desktop, const struct rectangle *rect, unsigned int flags, int reset )
 {
@@ -644,7 +660,11 @@ void set_clip_rectangle( struct desktop *desktop, const struct rectangle *rect, 
 
     SHARED_WRITE_BEGIN( desktop_shm, desktop_shm_t )
     {
+        /* the sequence store does not hold back the stores after it on ARM */
+        __atomic_thread_fence( __ATOMIC_RELEASE );
         shared->cursor.clip = new_rect;
+        /* a reset is never repeated: the next ClipCursor always comes here */
+        madeira_clip_publish( shared, reset || !ios_clip_client() ? 0 : flags, rect );
     }
     SHARED_WRITE_END;
 

@@ -134,6 +134,9 @@ extern unsigned long madeira_early_pool_size;
 unsigned long madeira_early_sc2_take(void);
 int madeira_early_sc2_status(void);
 void madeira_early_sc2_ask_next_launch(void);
+/* [pool-b-hold-next] JITAllocator.c: hold = 1 leaves the marker that holds pool-split region B at the next image load,
+ * 0 takes it away. Returns 1 when the marker is there. */
+int madeira_early_poolb_next_launch(int hold);
 
 /* The same two facts, as functions. A C global `var` is shared mutable state
  * under Swift 6 strict concurrency and cannot be read at all from Swift; these

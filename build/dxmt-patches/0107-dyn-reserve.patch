@@ -1,0 +1,255 @@
+madeira [dyn-reserve]: the bigger reserve of finished buffer copies from 0104 is its own switch, off (source: pending-prs/dxmt-dyn-fast/README.md)
+diff --git a/src/dxmt/dxmt_dynamic.cpp b/src/dxmt/dxmt_dynamic.cpp
+index ea8296a0..1814a828 100644
+--- a/src/dxmt/dxmt_dynamic.cpp
++++ b/src/dxmt/dxmt_dynamic.cpp
+@@ -4,6 +4,7 @@
+ #include "util_env.hpp"
+ #include "log/log.hpp"
+ #include <algorithm>
++#include <chrono>
+ #include <cstdlib>
+ #include <string>
+ 
+@@ -149,9 +150,15 @@ DynamicBuffer::walkCensus(uint64_t coherent_seq_id) {
+  * 2. Only 64 GPU-complete names were kept, whatever the game uses. Euro Truck Simulator 2
+  *    made 82,380,054 new Metal buffers in one 22-minute run and reused 4%.
+  *
+- * On, the count is O(1) and a buffer keeps as many finished names as it renames between
+- * two GPU completions (times 1.5), at most DYN_RESERVE_BUF_BYTES for one buffer and
+- * DYN_RESERVE_ALL_BYTES over all of them on top of the 64. */
++ * MADEIRA_DXMT_DYN_FAST answers 1: the count is O(1). Which names are kept, dropped and
++ * handed out is exactly what the walk decided (check-dxmt-dyn-fast.py compares them call by
++ * call), so it is on for every game.
++ *
++ * MADEIRA_DXMT_DYN_RESERVE = 1 answers 2: a buffer keeps as many finished names as it renames
++ * between two GPU completions (times 1.5), at most DYN_RESERVE_BUF_BYTES for one buffer and
++ * DYN_RESERVE_ALL_BYTES over all of them on top of the 64. That is memory other games may not
++ * have to spare, so it is off unless the game's own config turns it on; off, a game that would
++ * gain says so once ([off-fix], dynLost below). */
+ static bool
+ dynFast() {
+   static const bool on = [] {
+@@ -162,6 +169,35 @@ dynFast() {
+   return on;
+ }
+ 
++static bool
++dynReserveOn() {
++  static const bool on = [] {
++    const bool v = env::getEnvVar("MADEIRA_DXMT_DYN_RESERVE") == "1";
++    if (v)
++      ERR("[dyn-reserve] on (busy dynamic buffers keep up to 48 MB more finished copies; off: env.MADEIRA_DXMT_DYN_RESERVE = 0)");
++    return v;
++  }();
++  return on;
++}
++
++/* A new buffer was made for one that was thrown away before. Log only: 5 times in a row 4,096 of them
++ * within 2 seconds (Euro Truck Simulator 2 makes 62,000 a second) is a game the reserve is for. */
++static void
++dynLost() {
++  static std::atomic<uint64_t> lost{0};
++  static std::atomic<int64_t> last{0};
++  static std::atomic<uint32_t> busy{0};
++  if ((lost.fetch_add(1, std::memory_order_relaxed) + 1) % 4096)
++    return;
++  const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
++      std::chrono::steady_clock::now().time_since_epoch()).count();
++  if (now - last.exchange(now, std::memory_order_relaxed) > 2000)
++    busy.store(0, std::memory_order_relaxed);
++  else if (busy.fetch_add(1, std::memory_order_relaxed) + 1 == 5)
++    ERR("[off-fix] the game remakes more than 2000 thrown-away Direct3D buffers a second "
++        "(env.MADEIRA_DXMT_DYN_RESERVE = 1 keeps up to 48 MB more of them for reuse)");
++}
++
+ static constexpr uint32_t DYN_KEEP_ELIGIBLE = 64;
+ static constexpr uint64_t DYN_RESERVE_BUF_BYTES = 16ull << 20;
+ static constexpr uint64_t DYN_RESERVE_ALL_BYTES = 48ull << 20;
+@@ -198,6 +234,22 @@ DynamicBuffer::~DynamicBuffer() {
+   g_dyn_reserved.fetch_sub(reserved_bytes_, std::memory_order_relaxed);
+ }
+ 
++void
++DynamicBuffer::popFront() {
++  fifo.pop_front();
++  if (disorder_)
++    disorder_--;
++}
++
++void
++DynamicBuffer::pushBack(Rc<BufferAllocation> &&allocation, uint64_t will_free_at) {
++  /* A command list released on another thread can bring a sequence read a moment ago. Until the
++   * entries before it are gone the queue is out of order and allocate() counts by walking. */
++  if (!fifo.empty() && fifo.back().will_free_at > will_free_at)
++    disorder_ = fifo.size();
++  fifo.push_back(QueueEntry{.allocation = std::move(allocation), .will_free_at = will_free_at});
++}
++
+ Rc<BufferAllocation>
+ DynamicBuffer::allocate(uint64_t coherent_seq_id, bool *out_minted_fresh) {
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+@@ -216,7 +268,7 @@ DynamicBuffer::allocate(uint64_t coherent_seq_id, bool *out_minted_fresh) {
+       break;
+     }
+     ret = std::move(entry.allocation);
+-    fifo.pop_front();
++    popFront();
+     break;
+   }
+   /* ml681: walk the retained set while we already hold the lock. eligible vs
+@@ -246,7 +298,7 @@ DynamicBuffer::allocate(uint64_t coherent_seq_id, bool *out_minted_fresh) {
+       const QueueEntry &f = fifo.front();
+       freed += f.allocation.ptr() ? f.allocation->census_bytes_ : 0;
+       freed_n++;
+-      fifo.pop_front();
++      popFront();
+     }
+     if (freed_n) {
+       trimmed_last_ = true;
+@@ -255,69 +307,46 @@ DynamicBuffer::allocate(uint64_t coherent_seq_id, bool *out_minted_fresh) {
+     }
+     if (census_id_ < DYN_CENSUS_SLOTS)
+       g_dyn_stats[census_id_].depth.store(fifo.size(), std::memory_order_relaxed);
+-  } else if (dynFast()) {
+-    /* MADEIRA (dyn-fast): no walk per rename. The queue is in non-decreasing will_free_at
+-     * order (the trim below relies on the same thing), so "more than `keep` entries are
+-     * GPU-complete" is exactly "entry [keep] is GPU-complete": O(1). */
+-    const uint32_t keep = std::max<uint32_t>(
+-        keep_cap && keep_cap < DYN_KEEP_ELIGIBLE ? keep_cap : DYN_KEEP_ELIGIBLE,
+-        keep_cap ? 0 : dynReserve(coherent_seq_id, dyn_length));
++  } else {
++    /* ml681 SAFE TRIM. Release only entries the GPU has demonstrably finished
++     * with (will_free_at <= coherent_seq_id), and only the surplus beyond a
++     * working reserve. Stopping at the first ineligible entry is what makes this safe.
++     *
++     * A blanket depth cap would be a use-after-free: an entry whose
++     * will_free_at still exceeds coherent_seq_id can be in GPU use right now. */
++    const bool stats = census_id_ < DYN_CENSUS_SLOTS;
++    const uint64_t reserve = keep_cap ? std::min(keep_cap, DYN_KEEP_ELIGIBLE)          /* dyn-keep-mb */
++                          : dynReserveOn() ? dynReserve(coherent_seq_id, dyn_length) : DYN_KEEP_ELIGIBLE;
++    /* dyn-fast: in an ordered queue "more than `reserve` entries are GPU-complete" is exactly
++     * "entry [reserve] is GPU-complete", so nothing has to be counted. */
++    const bool ordered = dynFast() && !disorder_;
++    uint64_t drop = 0;
++    if (!ordered) {
++      const uint64_t en = walkCensus(coherent_seq_id);
++      drop = en > reserve ? en - reserve : 0;
++    } else if (stats && coherent_seq_id >= walked_at_ + 30) {
++      walked_at_ = coherent_seq_id;   /* the [dyn-census] table, at the pace it is printed */
++      walkCensus(coherent_seq_id);
++    }
+     uint64_t freed = 0, freed_n = 0;
+-    while (fifo.size() > keep && fifo[keep].will_free_at <= coherent_seq_id &&
+-           fifo.front().will_free_at <= coherent_seq_id) {   /* never touch fenced */
++    while (ordered ? fifo.size() > reserve && fifo[reserve].will_free_at <= coherent_seq_id
++                   : drop > freed_n && !fifo.empty()) {
+       const QueueEntry &f = fifo.front();
++      if (f.will_free_at > coherent_seq_id) break;   /* never touch fenced */
+       freed += f.allocation.ptr() ? f.allocation->census_bytes_ : 0;
+       freed_n++;
+-      fifo.pop_front();
++      popFront();
+     }
+     if (freed_n) {
+-      trimmed_last_ = true;
++      trimmed_last_ = true;                  /* ml685: for trim-regret */
++      if (!keep_cap && !dynReserveOn())
++        lost_ += freed_n;
+       g_trim_total_n.fetch_add(freed_n, std::memory_order_relaxed);
+       g_trim_total_bytes.fetch_add(freed, std::memory_order_relaxed);
+-      if (census_id_ < DYN_CENSUS_SLOTS) {
+-        g_dyn_stats[census_id_].trimmed_n.fetch_add(freed_n, std::memory_order_relaxed);
+-        g_dyn_stats[census_id_].trimmed_bytes.fetch_add(freed, std::memory_order_relaxed);
+-      }
+-    }
+-    /* The statistics [dyn-census] prints are refreshed at the pace it prints them. */
+-    if (census_id_ < DYN_CENSUS_SLOTS && coherent_seq_id >= walked_at_ + 30) {
+-      walked_at_ = coherent_seq_id;
+-      walkCensus(coherent_seq_id);
+-    }
+-  } else
+-  {
+-    const bool stats = census_id_ < DYN_CENSUS_SLOTS;
+-    const uint64_t en = walkCensus(coherent_seq_id);
+-
+-    /* ml681 SAFE TRIM. Release only entries the GPU has demonstrably finished
+-     * with (will_free_at <= coherent_seq_id), and only the surplus beyond a
+-     * working reserve. Entries are pushed in non-decreasing will_free_at order,
+-     * so the eligible ones are exactly the front run -- stopping at the first
+-     * ineligible entry is what makes this safe.
+-     *
+-     * A blanket depth cap would be a use-after-free: an entry whose
+-     * will_free_at still exceeds coherent_seq_id can be in GPU use right now. */
+-    const uint64_t keep_eligible =
+-        keep_cap && keep_cap < DYN_KEEP_ELIGIBLE ? keep_cap : DYN_KEEP_ELIGIBLE;   /* dyn-keep-mb */
+-    if (en > keep_eligible) {
+-      uint64_t drop = en - keep_eligible, freed = 0, freed_n = 0;
+-      while (drop && !fifo.empty()) {
+-        const QueueEntry &f = fifo.front();
+-        if (f.will_free_at > coherent_seq_id) break;   /* never touch fenced */
+-        freed += f.allocation.ptr() ? f.allocation->census_bytes_ : 0;
+-        freed_n++;
+-        fifo.pop_front();
+-        drop--;
+-      }
+-      if (freed_n) {
+-        trimmed_last_ = true;                  /* ml685: for trim-regret */
+-        g_trim_total_n.fetch_add(freed_n, std::memory_order_relaxed);
+-        g_trim_total_bytes.fetch_add(freed, std::memory_order_relaxed);
+-        if (stats) {
+-          DynStat &st = g_dyn_stats[census_id_];
+-          st.trimmed_n.fetch_add(freed_n, std::memory_order_relaxed);
+-          st.trimmed_bytes.fetch_add(freed, std::memory_order_relaxed);
+-        }
++      if (stats) {
++        DynStat &st = g_dyn_stats[census_id_];
++        st.trimmed_n.fetch_add(freed_n, std::memory_order_relaxed);
++        st.trimmed_bytes.fetch_add(freed, std::memory_order_relaxed);
+       }
+     }
+   }
+@@ -351,6 +380,10 @@ DynamicBuffer::allocate(uint64_t coherent_seq_id, bool *out_minted_fresh) {
+     *out_minted_fresh = !ret.ptr();
+   if (!ret.ptr()) {
+     g_mem_census.dyn_reuse_miss.fetch_add(1, std::memory_order_relaxed);
++    if (lost_) {
++      lost_--;
++      dynLost();
++    }
+     if (was_trimmed) g_trim_regret.fetch_add(1, std::memory_order_relaxed);   /* ml685 */
+     if (census_id_ < DYN_CENSUS_SLOTS) g_dyn_stats[census_id_].reuse_miss.fetch_add(1, std::memory_order_relaxed);
+     ret = buffer->allocate(flags_, "DynamicBuffer::allocate");
+@@ -371,7 +404,7 @@ DynamicBuffer::updateImmediateName(uint64_t current_seq_id, Rc<BufferAllocation>
+   if (!owned_by_command_list_ && census_id_ < DYN_CENSUS_SLOTS)
+     g_dyn_stats[census_id_].push_update.fetch_add(1, std::memory_order_relaxed);   /* ml681 */
+   if (!owned_by_command_list_)
+-    fifo.push_back(QueueEntry{.allocation = std::move(name_), .will_free_at = current_seq_id});
++    pushBack(std::move(name_), current_seq_id);
+   name_ = std::move(allocation);
+   name_suballocation_ = suballocation;
+   owned_by_command_list_ = owned_by_command_list;
+@@ -389,7 +422,7 @@ DynamicBuffer::recycle(uint64_t current_seq_id, Rc<BufferAllocation> &&allocatio
+   }
+   if (census_id_ < DYN_CENSUS_SLOTS)
+     g_dyn_stats[census_id_].push_recycle.fetch_add(1, std::memory_order_relaxed);   /* ml681 */
+-  fifo.push_back(QueueEntry{.allocation = std::move(allocation), .will_free_at = current_seq_id});
++  pushBack(std::move(allocation), current_seq_id);
+ }
+ 
+ uint32_t
+diff --git a/src/dxmt/dxmt_dynamic.hpp b/src/dxmt/dxmt_dynamic.hpp
+index 43f262c3..a5033d7d 100644
+--- a/src/dxmt/dxmt_dynamic.hpp
++++ b/src/dxmt/dxmt_dynamic.hpp
+@@ -77,6 +77,10 @@ private:
+   uint32_t burst_ = 0;             /* renames since that completion */
+   uint32_t demand_ = 0;            /* recent peak of burst_, decays by 1/8 */
+   uint32_t reserve_ = 64;
++  void popFront();
++  void pushBack(Rc<BufferAllocation> &&allocation, uint64_t will_free_at);
++  uint64_t disorder_ = 0;          /* front entries to go before the queue is in order again, 0 = it is */
++  uint64_t lost_ = 0;              /* names thrown away and not made again yet, for [off-fix] */
+ };
+ 
+ class DynamicLinearTexture {

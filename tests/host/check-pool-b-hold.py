@@ -12,6 +12,7 @@ h = (root / 'app/Madeira/JITAllocator.h').read_text()
 sw = (root / 'app/Madeira/StikJITHelper.swift').read_text()
 fn = c[c.index('__attribute__((constructor(101), used)) static void madeira_early_va_claim(void)'):]
 fn = fn[:fn.index('\n}\n') + 3].replace('__attribute__((constructor(101), used)) static', 'static')
+marker = c[c.index('static int madeira_poolb_marker_path('):c.index('__attribute__((constructor(101), used)) static void madeira_early_va_claim(void)')]
 bad = 0
 def check(ok, text):
     global bad
@@ -24,6 +25,8 @@ prog = r'''
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <unistd.h>
+#include <fcntl.h>
 typedef unsigned long vm_address_t, vm_size_t; typedef unsigned natural_t, mach_msg_type_number_t; typedef int kern_return_t;
 typedef struct { unsigned user_tag; int protection; } vm_region_submap_info_data_64_t;
 typedef void *vm_region_recurse_info_t;
@@ -52,7 +55,8 @@ unsigned long madeira_early_intruder_base, madeira_early_intruder_size, madeira_
 unsigned madeira_early_intruder_tag, madeira_early_intruder_prot, madeira_early_poolb_state;
 struct madeira_win_occ { unsigned long base, size; unsigned tag, prot; };
 struct madeira_win_occ madeira_early_win_occ[6]; int madeira_early_win_occ_n;
-''' + fn + r'''
+static int madeira_cfg__dir(char *o, size_t c) { (void)c; strcpy(o, getenv("DOCS")); return 1; }
+''' + marker + fn + r'''
 static void reset(int on) {
     n = 0; cfg_on = on;
     madeira_early_window_base = madeira_early_window_size = madeira_early_pool_base = madeira_early_pool_size = 0;
@@ -104,6 +108,20 @@ int main(void) {
     EXPECT(madeira_early_pool_base == 0x148000000ul, 70);
     EXPECT(madeira_early_poolb_base == 0x159000000ul && madeira_early_poolb_size == (512ul << 20), 71);
     EXPECT(madeira_early_poolb_base >= madeira_early_pool_base + madeira_early_pool_size, 72);
+    /* 8. [pool-b-hold-next] Black Ops III, 0.3.13, iPhone18,2: stack 0x16cea4000, a mapping that later takes the room up to
+     * 0x17768c000. No marker: nothing held. The game asked: held at every image load until another game takes it away. */
+#define BO3() do { add(0x16cea4000ul, 16ul << 10, 30); add(0x16cea8000ul, 0x2158000ul, 30); } while (0)
+    { vm_address_t a = 0x170000000ul;
+      reset(-1); BO3(); madeira_early_va_claim(); EXPECT(madeira_early_poolb_state == 0 && !vm_allocate(0, &a, 0x768c000ul, 0), 80);
+      EXPECT(madeira_early_poolb_next_launch(1) == 1, 81);
+      for (int i = 0; i < 2; i++) { reset(-1); BO3(); madeira_early_va_claim();
+        EXPECT(madeira_early_poolb_state == 1 && madeira_early_poolb_base == 0x16f000000ul && madeira_early_poolb_size == (272ul << 20), 82);
+        EXPECT(vm_allocate(0, &a, 0x768c000ul, 0) != 0, 83); }
+      reset(0); BO3(); madeira_early_va_claim(); EXPECT(madeira_early_poolb_state == 0, 84);          /* pool-b-hold = 0 wins */
+      EXPECT(madeira_early_poolb_next_launch(0) == 0, 85);                                          /* another game started */
+      reset(-1); BO3(); madeira_early_va_claim(); EXPECT(madeira_early_poolb_state == 0, 86);
+      EXPECT(madeira_early_poolb_next_launch(0) == 0, 87); setenv("DOCS", "/nonexistent", 1);         /* no folder: no marker, no crash */
+      EXPECT(madeira_early_poolb_next_launch(1) == 0, 88); }
     puts("ok"); return 0;
 }
 '''
@@ -112,12 +130,15 @@ with tempfile.TemporaryDirectory() as t:
     r = subprocess.run(['cc', '-O1', '-g', '-fsanitize=address,undefined', '-o', str(exe), str(src)], capture_output=True, text=True)
     if r.returncode:
         print(r.stderr); sys.exit(1)
-    r = subprocess.run([str(exe)], capture_output=True, text=True)
+    r = subprocess.run([str(exe)], capture_output=True, text=True, env={**__import__('os').environ, 'DOCS': t})
     check(r.returncode == 0 and 'ok' in r.stdout, 'constructor on a mock VM map: off by default; Halo layout holds the run above the stack '
           '(also with guard + stack + strings crossing the 16MB boundary; the 223MB mapping cannot land at 0x16f7b0000); '
           'skips small mappings to the next run; state 2 when on but nothing fits; never in the early-pool-above case; '
-          'never below the placeholder ' + (r.stdout.strip() if r.returncode else ''))
+          'never below the placeholder; a game that asks gets it at the next image loads, any other game ends that ' + (r.stdout.strip() if r.returncode else ''))
 
+i_ask = sw.index('madeira_early_poolb_next_launch(holdNext ? 1 : 0)')
+check('MadeiraConfig.early("MADEIRA_POOL_B_HOLD_NEXT", old: nil)' in sw and i_ask < sw.index('vm_deallocate(mach_task_self_, earlyPoolBase'),
+      'every pool request leaves or removes the marker; only env.MADEIRA_POOL_B_HOLD_NEXT = 1 leaves it')
 # Swift: release with the first placeholder, before the pool request; not again on a later launch.
 i_rel = sw.index('vm_deallocate(mach_task_self_, earlyPoolBase, vm_size_t(earlyPoolSize))')
 i_b = sw.index('vm_deallocate(mach_task_self_, vm_address_t(madeira_early_poolb_base)')

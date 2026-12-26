@@ -113,7 +113,7 @@ badges = badges[:badges.index('\nstruct ', 10)]
 require('entry.bits' not in badges and 'graphicsAPI' not in badges and 'if let note { texts.append(note) }' in badges and
         badges.index('ForEach(Self.formatTexts(entry, note: note)') < badges.index('private var size'),
         'the pills: no bitness or graphics API pill; Update, then the size')
-require('await library.refreshSteamMetadata(game, title: item.name)' in cell and 'if status.showsFormat, let game = item.installed' in cell,
+require('await LibraryModel.shared.refreshSteamMetadata(game, title: item.name)' in cell and 'if status.showsFormat, let game = item.installed' in cell,
         "an installed game's card reads its format through its library entry")
 steam_meta = library[library.index('    func refreshSteamMetadata('):]
 steam_meta = steam_meta[:steam_meta.index('\n    }\n')]
@@ -122,7 +122,7 @@ require(steam_meta.index('SteamInstallFiles.buildID(') <
         steam_meta.index('stored.steamMetadataInstall == install') < steam_meta.index('launchOptions(appID: game.id)'),
         "the format is read again only for another install folder, build or picked program, once Steam's launch "
         "configuration is cached, or a day later while no program is known")
-require('\\(steam.game(item.id)?.launches != nil)' in cell,
+require('launchesKnown: steam.game(item.id)?.launches != nil' in cell and '\\(state.launchesKnown)' in cell,
         "the card reads again when Steam's launch configuration arrives")
 require('stored?.steamProgramSource == "choice" ? stored?.steamProgram : nil' in steam_meta and
         'let options = kept == nil ? await SteamOwnedLibrary.shared.launchOptions(appID: game.id) : nil' in steam_meta and

@@ -69,7 +69,7 @@ for k, v in strings.items():
         t = v['localizations'][l]['stringUnit']['value']
         if ('](' in k) != ('](' in t) or k.count('\n') != t.count('\n') or k.endswith(' ') != t.endswith(' ') or \
                 sorted(re.findall(r'%(\d)\$(?:@|lld)', t)) != [str(i + 1) for i in range(shape(k).count('%@'))] or \
-                t.count('%') != shape(k).count('%@'):
+                t.count('%') != k.count('%'):
             broken.append((k[:30], l))
 check(not broken, 'links, line breaks and trailing spaces survive' + (f' ({broken[:5]})' if broken else ''))
 check(len(strings) >= 700, f'{len(strings)} texts translated')

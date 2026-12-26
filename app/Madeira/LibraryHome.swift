@@ -671,7 +671,8 @@ struct LibraryHomePage: View {
 
     private func header(wide: Bool, sidebar: Bool, low: Bool, side: CGFloat) -> some View {
         VStack(spacing: 12) {
-            HStack(spacing: 12) {
+            // Closer together on an upright iPhone, so the Library's name keeps its room.
+            HStack(spacing: wide || low || sidebar ? 12 : 8) {
                 if !model.section.inBar, !sidebar {
                     LibraryHomeRound(id: "hm-top-back", symbol: "chevron.backward", label: L("Back")) { model.section = .home }
                 } else if !sidebar {
@@ -680,16 +681,17 @@ struct LibraryHomePage: View {
                     }
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(model.section.title).font(.title.bold()).lineLimit(1).minimumScaleFactor(0.6)
+                    Text(model.section.title).font(.title.bold()).lineLimit(1).minimumScaleFactor(0.5)
                         .accessibilityAddTraits(.isHeader)
                     if sidebar || showsGrid { Text(verbatim: "\(listed.count)").font(.subheadline).foregroundStyle(.secondary) }
                 }
                 .shadow(color: .black.opacity(0.5), radius: 6)
                 .layoutPriority(1)
-                if low, !sidebar { storeBar } else { Spacer(minLength: 4) }
+                // (library-home-4) Last in line for the room, so Select shows its word whenever that fits.
+                if low, !sidebar { storeBar.frame(minWidth: 280).layoutPriority(-1) } else { Spacer(minLength: 0).layoutPriority(-1) }
                 LibraryHomeDownloads { tab(.downloads) }
                 HStack(spacing: 4) {
-                    if LibrarySelect.enabled && StorageUsage.deleteEnabled { LibrarySelectButton().padding(.leading, 16).frame(minHeight: 44) }
+                    if LibrarySelect.enabled && StorageUsage.deleteEnabled { LibrarySelectButton(inBar: true) }
                     Button(action: add) {
                         Image(systemName: "plus").font(.body.weight(.semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
                     }
@@ -802,10 +804,11 @@ struct LibraryHomePage: View {
         let grid = "home-" + row.id
         let card = pad ? CGSize(width: 300, height: 140) : CGSize(width: 250, height: 122)
         let cover = pad ? CGSize(width: 124, height: 186) : CGSize(width: 108, height: 162)
+        let step = row.wide ? card.width : cover.width
         return VStack(alignment: .leading, spacing: 4) {
             Button { model.section = row.section } label: {
                 HStack(spacing: 8) {
-                    Text(row.title).font(.title3.bold())
+                    Text(row.title).font(.title3.bold()).lineLimit(1).minimumScaleFactor(0.7)
                     Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
                 }
                 .frame(minHeight: 32).contentShape(Rectangle())
@@ -817,11 +820,22 @@ struct LibraryHomePage: View {
             .padding(.horizontal, side)
             ScrollViewReader { reader in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 12) {
-                        ForEach(row.games) { game in
-                            cell(game, id: Self.padID(row.id, game), grid: grid) {
-                                if row.wide { LibraryHomeCard(game: game).frame(width: card.width, height: card.height) }
-                                else { FluxGridCover(game: game, on: false, marks: RunBadge.enabled && marks).frame(width: cover.width, height: cover.height) }
+                    ZStack(alignment: .leading) {
+                        // (pad-follow) A place for each game, always there to scroll to. The games' own are not:
+                        // the lazy row has only drawn the ones on the screen, under other ids than the highlight's,
+                        // and iOS 27 is reported not to reach the rest at all (Apple's forum, thread 848608).
+                        if PadFollow.on {
+                            HStack(spacing: 12) {
+                                ForEach(ids, id: \.self) { Color.clear.frame(width: step, height: 1).id("place-" + $0) }
+                            }
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                        LazyHStack(spacing: 12) {
+                            ForEach(row.games) { game in
+                                cell(game, id: Self.padID(row.id, game), grid: grid) {
+                                    if row.wide { LibraryHomeCard(game: game).frame(width: card.width, height: card.height) }
+                                    else { FluxGridCover(game: game, on: false, marks: RunBadge.enabled && marks).frame(width: cover.width, height: cover.height) }
+                                }
                             }
                         }
                     }
@@ -829,7 +843,7 @@ struct LibraryHomePage: View {
                 }
                 .frame(height: (row.wide ? card.height : cover.height) + 16)
                 .onReceive(PadHighlight.shared.scrollRequest) { id in
-                    if ids.contains(id) { withAnimation(PadHighlight.animation) { reader.scrollTo(id, anchor: .center) } }
+                    if ids.contains(id) { withAnimation(PadHighlight.animation) { reader.scrollTo(PadFollow.on ? "place-" + id : id, anchor: .center) } }
                 }
             }
         }

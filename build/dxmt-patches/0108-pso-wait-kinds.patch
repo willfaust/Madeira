@@ -1,0 +1,101 @@
+madeira [pso-wait-kinds], log only: the [pso-wait] line says what kind of draw each frame waited for (source: pending-prs/pso-wait-kinds/README.md)
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 8658db1..39df843 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -110,10 +110,15 @@ MadeiraAsyncPsoSkip(Pipeline *pso, bool plain_scene_draw, uint32_t target_width)
+   return true;
+ }
+ 
++/* What a wait was for, as named in the [pso-wait] line (pso-wait-kinds, log only) */
++enum : unsigned { kPsoScene, kPsoDepthOnly, kPsoNoDepth, kPsoSmall, kPsoWrites, kPsoGeometry, kPsoTessellation, kPsoCompute, kPsoKinds };
++static const char *const kPsoKindNames[kPsoKinds] = {
++    "scene", "depth-only", "no-depth", "small-target", "writes-or-no-pixel-shader", "geometry", "tessellation", "compute"};
++
+ /* GetPipeline, with the time the encode thread stood still for it: one line for every 250 ms, 200 lines at most */
+ template <typename Pipeline, typename Compiled>
+ static void
+-MadeiraWaitPipeline(Pipeline *pso, Compiled *out) {
++MadeiraWaitPipeline(Pipeline *pso, Compiled *out, unsigned kind) {
+   if (pso->GetIsDone()) {
+     pso->GetPipeline(out);
+     return;
+@@ -124,16 +129,27 @@ MadeiraWaitPipeline(Pipeline *pso, Compiled *out) {
+   static dxmt::mutex lock;
+   static uint64_t sum = 0, longest = 0, all = 0;
+   static uint32_t count = 0, lines = 0;
++  static uint64_t kind_us[kPsoKinds] = {};
++  static uint32_t kind_n[kPsoKinds] = {};
+   std::lock_guard<dxmt::mutex> guard(lock);
+   sum += us;
+   all += us;
+   count++;
+   longest = std::max(longest, us);
++  kind_us[kind] += us;
++  kind_n[kind]++;
+   if (sum < 250000)
+     return;
++  std::string kinds;
++  for (unsigned i = 0; i < kPsoKinds; i++) {
++    if (kind_n[i])
++      kinds += str::format(kinds.empty() ? "" : ", ", kPsoKindNames[i], " ", kind_n[i], "x ", kind_us[i] / 1000, " ms");
++    kind_us[i] = 0;
++    kind_n[i] = 0;
++  }
+   if (lines++ < 200)
+     WARN("[pso-wait] frames stood still ", sum / 1000, " ms for ", count, " new pipeline(s), longest ", longest / 1000,
+-         " ms, ", all / 1000, " ms this session (env.MADEIRA_DXMT_ASYNC_PSO = ", MadeiraAsyncPso() ? 1 : 0, ")");
++         " ms, ", all / 1000, " ms this session (env.MADEIRA_DXMT_ASYNC_PSO = ", MadeiraAsyncPso() ? 1 : 0, "): ", kinds);
+   sum = longest = 0;
+   count = 0;
+ }
+@@ -5925,7 +5941,7 @@ public:
+       auto render_encoder = enc.currentRenderEncoder();
+       render_encoder->use_tessellation = 1;
+       MTL_COMPILED_TESSELLATION_MESH_PIPELINE GraphicsPipeline{};
+-      MadeiraWaitPipeline(pso, &GraphicsPipeline); // may block
++      MadeiraWaitPipeline(pso, &GraphicsPipeline, kPsoTessellation); // may block
+       enc.tess_num_output_control_point_element = GraphicsPipeline.NumControlPointOutputElement;
+       enc.tess_threads_per_patch = GraphicsPipeline.ThreadsPerPatch;
+       if (!GraphicsPipeline.PipelineState) {
+@@ -5983,7 +5999,7 @@ public:
+       auto render_encoder = enc.currentRenderEncoder();
+       render_encoder->use_geometry = 1;
+       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+-      MadeiraWaitPipeline(pso, &GraphicsPipeline); // may block
++      MadeiraWaitPipeline(pso, &GraphicsPipeline, kPsoGeometry); // may block
+       if (!GraphicsPipeline.PipelineState) {
+         if (MadeiraNilPsoSkip()) { /* [nil-pso-skip] */
+           auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+@@ -6056,7 +6072,11 @@ public:
+     const bool plain_scene_draw = pipelineDesc.NumColorAttachments && pipelineDesc.PixelShader && !pipelineDesc.SOLayout &&
+                                   pipelineDesc.DepthStencilFormat != WMTPixelFormatInvalid &&
+                                   !writes_uav(pipelineDesc.VertexShader) && !writes_uav(pipelineDesc.PixelShader);
+-    EmitST([pso = std::move(pipeline), plain_scene_draw](ArgumentEncodingContext& enc) {
++    const unsigned wait_kind = plain_scene_draw ? kPsoScene
++                               : !pipelineDesc.NumColorAttachments ? kPsoDepthOnly
++                               : pipelineDesc.DepthStencilFormat == WMTPixelFormatInvalid ? kPsoNoDepth
++                                                                                          : kPsoWrites;
++    EmitST([pso = std::move(pipeline), plain_scene_draw, wait_kind](ArgumentEncodingContext& enc) {
+       if (MadeiraAsyncPsoSkip(pso, plain_scene_draw, enc.currentRenderEncoder()->render_target_width)) {
+         auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+         cmd.type = WMTRenderCommandSetPSO;
+@@ -6065,7 +6085,8 @@ public:
+         return;
+       }
+       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+-      MadeiraWaitPipeline(pso, &GraphicsPipeline); // may block
++      MadeiraWaitPipeline(pso, &GraphicsPipeline,
++                          wait_kind == kPsoScene && enc.currentRenderEncoder()->render_target_width < 512 ? kPsoSmall : wait_kind); // may block
+       if (!GraphicsPipeline.PipelineState) {
+         if (MadeiraNilPsoSkip()) { /* [nil-pso-skip] */
+           auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+@@ -6243,7 +6264,7 @@ public:
+                               CS->reflection().ThreadgroupSize[2]}](
+                ArgumentEncodingContext &enc) {
+       MTL_COMPILED_COMPUTE_PIPELINE ComputePipeline;
+-      MadeiraWaitPipeline(pso, &ComputePipeline); // may block
++      MadeiraWaitPipeline(pso, &ComputePipeline, kPsoCompute); // may block
+       if (!ComputePipeline.PipelineState) {
+         if (MadeiraNilPsoSkip()) { /* [nil-pso-skip] */
+           auto &cmd = enc.encodeComputeCommand<wmtcmd_compute_setpso>();

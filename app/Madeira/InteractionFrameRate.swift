@@ -18,8 +18,7 @@ extension UITouch: LiveTouch {
 }
 
 /// Asks the display for 120 Hz, explicitly, while the user's finger is on the app and for a short grace afterwards (and as long as a
-/// scroll view under the finger still drags or coasts). App-wide: every list, sheet and the library grid. It runs only while the
-/// "New library grid" setting is on.
+/// scroll view under the finger still drags or coasts). App-wide: every list, sheet and the library grid.
 ///
 /// Why: on a ProMotion iPhone a UIScrollView coast runs at 80 Hz after a short, quick flick (iOS's own frame-rate policy). A
 /// CADisplayLink whose `preferredFrameRateRange` is 80...120 preferring 120 is the supported way to say "this motion wants the full rate".
@@ -32,8 +31,10 @@ extension UITouch: LiveTouch {
     static let shared = InteractionFrameRate()
     nonisolated static let grace: CFTimeInterval = 0.6
 
-    /// On with the "New library grid" setting; off, nothing in this file runs (no touch recognizer is installed).
-    static var switchedOn: Bool { LibraryGridArm.enabled }
+    /// env.MADEIRA_LIBRARY_SMOOTH_SCROLL = 0: nothing in this file runs (no touch recognizer is installed), and a Steam card reads
+    /// its state as before (SteamGameLiveCell). Read once. After pull request 717 by Muhammad Mugni Hadi (mugnimaestra).
+    static let smoothScroll = MadeiraConfig.flag("MADEIRA_LIBRARY_SMOOTH_SCROLL")
+    static var switchedOn: Bool { smoothScroll || LibraryGridArm.enabled }
 
     static var gameRunning: Bool { LibraryModel.shared.current != nil || wine_process_is_running() != 0 }
 
@@ -70,6 +71,7 @@ extension UITouch: LiveTouch {
     private var allowed: Bool { Self.switchedOn && !Self.gameRunning && !ProcessInfo.processInfo.isLowPowerModeEnabled }
 
     func touchesBegan(_ touches: [any LiveTouch], event: UIEvent? = nil) {
+        if Self.gameRunning { return }   // a game's touches are not the app's scrolling
         if let event { lastEvent = event }
         settle()
         for touch in touches where touch.isDown {

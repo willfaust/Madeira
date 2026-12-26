@@ -235,6 +235,9 @@ final class JITCoordinator: ObservableObject {
             : L("StikDebug was not detected, so Madeira will use its built-in helper.")
     }
 
+    /// (builtin-vpn) What Madeira's own VPN is doing, before a JIT step starts.
+    func showStatus(_ text: String) { status = text }
+
     func refreshPairingStatus() {
         pairingImported = JITPairingFileStore.isImported
         pairingSource = JITPairingFileStore.source
@@ -254,8 +257,15 @@ final class JITCoordinator: ObservableObject {
         error = nil
         status = nil
         connectionProblem = nil
+        // (builtin-vpn) Madeira's own VPN first, when it is on and nothing answers yet. If it can't do it, the
+        // steps below run as they always did.
+        BuiltinVPN.shared.prepare { [weak self] in self?.enableThroughLoopback(completion) }
+    }
+
+    private func enableThroughLoopback(_ completion: @escaping (Result<Void, Error>) -> Void) {
         ensureLoopback(then: { [weak self] restoreOnFailure in
             self?.enableResolved { result in
+                if case .failure = result { BuiltinVPN.shared.stop() }   // (builtin-vpn) only what Madeira started
                 // Nothing will hold the network open now: put back what the shortcut changed.
                 if restoreOnFailure, case .failure = result {
                     JITNetworkShortcut.shared.restoreIfNeeded {}
@@ -839,6 +849,7 @@ struct JITSettingsSection: View {
             }
             Toggle("\(JITNetworkShortcut.name) shortcut", isOn: $shortcut.enabled)
                 .padToggle("jit-shortcut", $shortcut.enabled)
+            if BuiltinVPN.offered { BuiltinVPNRows() }
 
         } header: {
             Text("JIT")
@@ -916,9 +927,9 @@ struct JITSetupView: View {
                     }
 
                     Section {
-                        Button("Check setup") { coordinator.prepareBuiltIn() }
+                        Button("Check setup") { BuiltinVPN.shared.prepare { coordinator.prepareBuiltIn() } }
                             .disabled(coordinator.busy || !coordinator.pairingImported)
-                        Button("Enable JIT") { coordinator.enableBuiltIn() }
+                        Button("Enable JIT") { BuiltinVPN.shared.prepare { coordinator.enableBuiltIn() } }
                             .disabled(coordinator.busy || !coordinator.pairingImported)
                         Button("Reset Developer Disk Image", role: .destructive) {
                             coordinator.resetDDI()

@@ -1,0 +1,142 @@
+madeira [small-buffers], off: a small dynamic Direct3D 11 buffer gets a whole page only when the game writes it often (from Will Faust, willfaust/Madeira app-store-target engine/patches/dxmt/0010, reworked; source: pending-prs/dxmt-small-buffers/README.md)
+diff --git a/src/dxmt/dxmt_buffer.cpp b/src/dxmt/dxmt_buffer.cpp
+index 43759bfa..ea05b138 100644
+--- a/src/dxmt/dxmt_buffer.cpp
++++ b/src/dxmt/dxmt_buffer.cpp
+@@ -25,6 +25,8 @@
+ #include <cassert>
+ #include <mutex>
+ #include "dxmt_mem_census.hpp"
++#include "util_env.hpp"
++#include "log/log.hpp"
+ #if defined(__i386__) && !defined(DXMT_MADEIRA)
+ #include <windows.h>
+ #endif
+@@ -32,7 +34,48 @@
+ namespace dxmt {
+ 
+ 
+-BufferAllocation::BufferAllocation(WMT::Device device, const WMTBufferInfo &info, Flags<BufferAllocationFlag> flags) :
++/* MADEIRA (small-buffers): off by default; on: env.MADEIRA_DXMT_SMALL_BUFFERS = 1.
++ *
++ * A small dynamic Direct3D 11 buffer gets a whole page, so that the game can overwrite it
++ * many times (WRITE_DISCARD) before the next Metal buffer is needed. Most are written once:
++ * Unreal Engine makes a constant buffer of a few hundred bytes for every object of a level.
++ * Player logs ("buffers by size: <=4K=") have 537 MB of such pages in Stray (143,037 made),
++ * 250 MB in Palworld and 180 MB in Sifu.
++ *
++ * On, a buffer's first allocation has room for two contents (a buffer made without data gets
++ * its first ones by WRITE_DISCARD, which is the second), the next for eight, and from then on
++ * the whole page as before. Where the memory is our own (CpuPlaced: 32-bit games) it must
++ * start and end on a page, so nothing changes there.
++ *
++ * The idea and the steps 2, 8, page are from Will Faust's Madeira (app-store-target,
++ * engine/patches/dxmt/0010). */
++static bool
++smallBuffersOn() {
++  static const bool on = [] {
++    const bool v = env::getEnvVar("MADEIRA_DXMT_SMALL_BUFFERS") == "1";
++    if (v)
++      ERR("[small-buffers] on (a small Direct3D 11 buffer gets its whole page only when the game writes it often; off: env.MADEIRA_DXMT_SMALL_BUFFERS = 0)");
++    return v;
++  }();
++  return on;
++}
++
++/* Bytes of the first allocations of small buffers that are alive now: what small-buffers makes smaller.
++ * While it is off, a game that holds a lot of them says so once. */
++static std::atomic<uint64_t> g_small_first_live{0};
++constexpr uint64_t SMALL_FIRST_SAY_BYTES = 96ull << 20;
++
++static void
++smallFirstAdd(uint32_t bytes) {
++  const uint64_t live = g_small_first_live.fetch_add(bytes, std::memory_order_relaxed) + bytes;
++  static std::atomic<bool> said{false};
++  if (live >= SMALL_FIRST_SAY_BYTES && !smallBuffersOn() && !said.exchange(true, std::memory_order_relaxed))
++    ERR("[off-fix] the game holds more than 96 MB of small Direct3D buffers (env.MADEIRA_DXMT_SMALL_BUFFERS = 1 gives each only the room it uses)");
++}
++
++BufferAllocation::BufferAllocation(
++    WMT::Device device, const WMTBufferInfo &info, Flags<BufferAllocationFlag> flags, uint32_t earlier_allocations
++) :
+     info_(info),
+     flags_(flags) {
+   // (sub)allocate a minimum of 256B buffer so that texture can be created
+@@ -42,6 +85,17 @@ BufferAllocation::BufferAllocation(WMT::Device device, const WMTBufferInfo &info
+     suballocation_size_ = align(info_.length, 16);
+     suballocation_count_ = DXMT_PAGE_SIZE / suballocation_size_;
+     info_.length = DXMT_PAGE_SIZE;
++    if (!flags_.test(BufferAllocationFlag::CpuPlaced)) {   /* small-buffers */
++      const uint32_t enough = earlier_allocations == 0 ? 2 : earlier_allocations == 1 ? 8 : suballocation_count_;
++      if (enough < suballocation_count_) {
++        if (smallBuffersOn()) {
++          suballocation_count_ = enough;
++          info_.length = (uint64_t)suballocation_size_ * enough;
++        }
++        if (earlier_allocations == 0)
++          smallFirstAdd(small_first_bytes_ = (uint32_t)info_.length);
++      }
++    }
+   }
+   fenceTrackers.resize(suballocation_count_);
+   if (flags_.test(BufferAllocationFlag::CpuPlaced)) {
+@@ -98,6 +152,8 @@ void
+ BufferAllocation::free() {
+   g_live_bufalloc.destroyed.fetch_add(1, std::memory_order_relaxed);
+   mem_census_sub(MEMOWN_BUFFER, census_bytes_);
++  if (small_first_bytes_)
++    g_small_first_live.fetch_sub(small_first_bytes_, std::memory_order_relaxed);
+   if (census_site_) buf_site_sub((uint64_t)(uintptr_t)census_site_, census_bytes_);
+   if (census_bytes_) mem_census_buffer_detail(census_bytes_, census_storage_, census_flags_, 0);
+   if (placed_buffer) {
+@@ -251,7 +307,9 @@ Buffer::allocate(Flags<BufferAllocationFlag> flags, const char *site) {
+   info.length = length_;
+   info.options = options;
+   {
+-    auto *ba = new BufferAllocation(device_, info, flags);
++    auto *ba = new BufferAllocation(
++        device_, info, flags, allocations_made_.fetch_add(1, std::memory_order_relaxed)
++    );
+     ba->census_site_ = site;                       /* ml683 */
+     buf_site_add((uint64_t)(uintptr_t)site, ba->census_bytes_);
+     return ba;
+diff --git a/src/dxmt/dxmt_buffer.hpp b/src/dxmt/dxmt_buffer.hpp
+index 9f2ffd95..e0c1649e 100644
+--- a/src/dxmt/dxmt_buffer.hpp
++++ b/src/dxmt/dxmt_buffer.hpp
+@@ -17,6 +17,7 @@
+  */
+ 
+ #pragma once
++#include <atomic>
+ 
+ #include "Metal.hpp"
+ #include "dxmt_deptrack.hpp"
+@@ -162,7 +163,10 @@ public:
+   small_vector<GenericAccessTracker, 1> fenceTrackers;
+ 
+ private:
+-  BufferAllocation(WMT::Device device, const WMTBufferInfo &info, Flags<BufferAllocationFlag> flags);
++  /* earlier_allocations: how many this Buffer made before this one (small-buffers) */
++  BufferAllocation(
++      WMT::Device device, const WMTBufferInfo &info, Flags<BufferAllocationFlag> flags, uint32_t earlier_allocations
++  );
+   BufferAllocation(
+       WMT::Device device, const WMTBufferInfo &info, Flags<BufferAllocationFlag> flags, WMT::Heap heap,
+       uint64_t heap_offset
+@@ -182,6 +186,7 @@ private:
+   uint32_t current_suballocation_ = 0;
+   uint32_t suballocation_size_;
+   uint32_t suballocation_count_ = 1;
++  uint32_t small_first_bytes_ = 0; /* small-buffers: counted in g_small_first_live until free() */
+ 
+   void * placed_buffer = nullptr;
+ #if defined(__i386__) && !defined(DXMT_MADEIRA)
+@@ -233,6 +238,7 @@ public:
+ private:
+   void prepareAllocationViews(BufferAllocation *allocation);
+ 
++  std::atomic<uint32_t> allocations_made_ = {0u}; /* small-buffers */
+   uint64_t length_;
+ 
+   Rc<BufferAllocation> current_;

@@ -193,6 +193,7 @@ struct SettingsPageView: View {
     var body: some View {
         Form { content }
             .presents(PresentOnce.on && page == .drives) { $0.batchMoveDialogs() }
+            .overlay { if page == .credits, CreditsHearts.enabled { CreditsHearts() } }   // CreditsHearts.swift
             // A controller walks the rows with Madeira's highlight, which the page follows (settings-pad-rows).
             .modifier(PadSettingsForm())
             .navigationTitle(page.title).navigationBarTitleDisplayMode(.inline)
@@ -250,6 +251,7 @@ struct SettingsPageView: View {
             if GraphicsSettings.shown { GraphicsSettings(refresh: refresh) }
             DefaultResolutionSection()
             if LibraryView.runtimeSettingsShown { DisplayRateSettings() }
+            if LosslessScaling.enabled { LosslessSettingsSection() }   // LosslessScalingLive.swift (lossless-scaling)
         Section {
             Picker("Touch control buttons", selection: $controlStyle) {
                 ForEach(TouchControlStyle.styles, id: \.id) { Text($0.name).tag($0.id) }

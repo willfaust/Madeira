@@ -341,7 +341,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (tmp / 'main.swift').write_text(main)
     shutil.copy(ROOT / 'app/Madeira/DockGameSession.swift', tmp / 'DockGameSession.swift')
     exe = tmp / 'check'
-    cmd = [swiftc, '-swift-version', '5', '-o', str(exe), str(tmp / 'Stub.swift'), str(tmp / 'DockGameSession.swift'), str(tmp / 'main.swift')]
+    cmd = [swiftc, '-swift-version', '5', '-o', str(exe), str(tmp / 'Stub.swift'), str(tmp / 'DockGameSession.swift'), str(ROOT / 'app/Madeira/RegistryText.swift'), str(tmp / 'main.swift')]
     build = subprocess.run(cmd, capture_output=True, text=True)
     if build.returncode:
         print(build.stdout, build.stderr)

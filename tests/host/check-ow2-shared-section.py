@@ -31,11 +31,11 @@ check('wine pin tells FEX about executable data-section views (map-exec-view)', 
 g = (root / 'app/Madeira/GameRecommendations.swift').read_text()
 bn = g[g.index('static let battleNet = GameRecommendation('):]
 bn = bn[:bn.index('""",')]
-check("Battle.net's list (v12) turns it on", 'version: 12' in bn and 'env.MADEIRA_SHARED_SECTION_EXEC = 1' in bn)
+check("Battle.net's list (v14) turns it on", 'version: 14' in bn and 'env.MADEIRA_SHARED_SECTION_EXEC = 1' in bn)
 def body(m):
     start = g.index('config: """', m.start()) + len('config: """')
     return g[start:g.index('"""', start)]
 others = [m.group(1) for m in re.finditer(r'static let (\w+) = GameRecommendation\(', g)
           if 'env.MADEIRA_SHARED_SECTION_EXEC = 1' in body(m)]
-check('only Battle.net, Overwatch and Diablo II: Resurrected turn it on', others == ['battleNet', 'overwatch2', 'diabloIIResurrected'])
+check('only Battle.net, its installer, Overwatch and Diablo II: Resurrected turn it on', others == ['battleNet', 'battleNetSetupV2', 'overwatch2', 'diabloIIResurrected'])
 sys.exit(0 if ok else 1)
