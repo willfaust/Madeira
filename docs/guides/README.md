@@ -1,6 +1,6 @@
 # Madeira guides
 
-Pick what you want to do. Most guides have short clips of the real app that show where to tap.
+Pick what you want to do. Each step is a short looping clip, and the longer text is folded away below. Clips marked Drawing are simplified; the others are the real app.
 
 ## Start here
 
