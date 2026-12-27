@@ -4,25 +4,25 @@ Sign in once. Madeira remembers it.
 
 ## 1. Open the sign-in
 
-<img src="clips/g02-1.webp" width="300" alt="Open the sign-in">
+<img src="clips/02-1.webp" width="300" alt="Open the sign-in">
 
 **Settings › Steam and Dock › Sign in to Steam**.
 
 ## 2. Password or QR code
 
-<img src="clips/g02-2.webp" width="300" alt="Password or QR code">
+<img src="clips/02-2.webp" width="300" alt="Password or QR code">
 
 Use your Steam **account name**, not your email.
 
 ## 3. Steam Guard
 
-<img src="clips/d02-3.webp" width="300" alt="Steam Guard">
+<img src="clips/02-3.webp" width="300" alt="Steam Guard">
 
 Type the code, or approve it in the Steam app.
 
 ## 4. Get Madeira Dock
 
-<img src="clips/d02-5.webp" width="300" alt="Get Madeira Dock">
+<img src="clips/02-4.webp" width="300" alt="Get Madeira Dock">
 
 Steam games start through it. You get it once.
 
@@ -71,4 +71,4 @@ Settings › Steam and Dock shows **Signed in as**. Steam games start through **
 </details>
 
 ---
-Clips marked Drawing are simplified. The others are the real app (Madeira 0.3.13) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](02-steam-sign-in.png)
+The clips are the real app (Madeira 0.3.23) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](02-steam-sign-in.png)

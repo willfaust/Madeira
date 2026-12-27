@@ -4,25 +4,25 @@ See what fills your storage, or move games to a drive.
 
 ## 1. Check your space
 
-<img src="clips/g13-1.webp" width="300" alt="Check your space">
+<img src="clips/13-1.webp" width="300" alt="Check your space">
 
 **Settings › Storage**.
 
 ## 2. Add a drive
 
-<img src="clips/g13-2.webp" width="300" alt="Add a drive">
+<img src="clips/13-2.webp" width="300" alt="Add a drive">
 
 **Settings › External drives › Add drive or folder**.
 
 ## 3. Find games on it
 
-<img src="clips/d13-3.webp" width="300" alt="Find games on it">
+<img src="clips/13-3.webp" width="300" alt="Find games on it">
 
 Tick the ones you want and tap **Add**.
 
 ## 4. Move a game
 
-<img src="clips/g13-4.webp" width="300" alt="Move a game">
+<img src="clips/13-4.webp" width="300" alt="Move a game">
 
 Keep the drive plugged in until it finishes.
 
@@ -61,4 +61,4 @@ Tap **Find games on …**, tick the ones you want, add them. Steam games on the 
 </details>
 
 ---
-Clips marked Drawing are simplified. The others are the real app (Madeira 0.3.13) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](13-storage-and-external-drives.png)
+The clips are the real app (Madeira 0.3.23) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](13-storage-and-external-drives.png)
