@@ -1845,6 +1845,7 @@ found:
 }
 
 extern user_handle_t ios_tap_route_fallback( struct desktop *desktop, user_handle_t hit, user_handle_t addressed, int x, int y );   /* window_ios.c [tap-route] */
+extern user_handle_t ios_box_over_window( struct desktop *desktop, user_handle_t hit, int x, int y );   /* window_ios.c [box-route] */
 
 /* find the window that should receive a given hardware message */
 static user_handle_t find_hardware_message_window( struct desktop *desktop, struct thread_input *input,
@@ -1875,7 +1876,13 @@ static user_handle_t find_hardware_message_window( struct desktop *desktop, stru
         if (!input || !(win = input_shm->capture))
         {
             if (is_window_visible( msg->win ) && !is_window_transparent( msg->win )) win = msg->win;
-            else win = shallow_window_from_point( desktop, msg->x, msg->y );
+            else
+            {
+                /* [box-route]: a dialog painted over the window that the hit test found */
+                user_handle_t box;
+                win = shallow_window_from_point( desktop, msg->x, msg->y );
+                if ((box = ios_box_over_window( desktop, win, msg->x, msg->y ))) win = box;
+            }
             /* [tap-route]: a button press that found no top-level window */
             if (get_hardware_msg_bit( msg->msg ) == QS_MOUSEBUTTON)
             {

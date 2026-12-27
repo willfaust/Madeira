@@ -18,6 +18,7 @@
  */
 
 #include "../private.h"
+#include "QueuedEvents.h"
 #include <atomic>
 #include <cstring>
 
@@ -164,11 +165,25 @@ public:
     {
         if (!token) return E_POINTER;
         token->token = ++nextToken;
+        if (callback && MadeiraXboxEventsOn())   /* mcd2-xbox-events: the hint of now, once; it doesn't change later */
+        {
+            UINT64 queued = 0;
+            const HRESULT hr = MadeiraQueueEvent( queue, [this, context, callback]
+            {
+                XNetworkingConnectivityHint hint;
+                XNetworkingGetConnectivityHint( &hint );
+                MadeiraXboxLog( "[xbox-events] told the game: network is there" );
+                callback( context, &hint );
+            }, &queued );
+            MadeiraXboxLog( "[xbox-events] game listens for the network, hr=0x%08lx rev=mcd2-xbox-events-1", static_cast<unsigned long>(hr) );
+            if (SUCCEEDED( hr )) token->token = queued;
+        }
         return S_OK;
     }
 
     BOOLEAN WINAPI XNetworkingUnregisterConnectivityHintChanged( XTaskQueueRegistrationToken token, BOOLEAN wait ) override
     {
+        MadeiraCancelEvent( token.token, wait );
         return TRUE;
     }
 

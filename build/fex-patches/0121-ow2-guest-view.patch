@@ -1,0 +1,193 @@
+ow2-guest-view: guest-view protection and FCW hardware hint for the ARM64EC module (rev=vq-guest-prot-1, rev=fcw-hw-1).
+
+From pending-prs/ow2-guest-view/ow2-guest-view-1.patch (the FEX part). Switch: env.MADEIRA_VQ_GUEST_PROT (see the diff for its default). Applies on the tree with
+0001-0120 applied. Madeira-only: not for FEX-Emu.
+
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index 534b4157..df116fc8 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -776,6 +776,7 @@ public:
+     }();
+     return On;
+   }
++  Ref ReconstructFCW_Helper(); // MADEIRA [fcw-hw]
+   Ref ReconstructFSW_Helper(Ref T = nullptr);
+   // Returns new x87 stack top from FSW.
+   Ref ReconstructX87StateFromFSW_Helper(Ref FSW);
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+index 12c75cc4..10b3bfe7 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+@@ -3083,7 +3083,7 @@ void OpDispatchBuilder::SaveX87State(OpcodeArgs, Ref MemBase) {
+   }
+ 
+   {
+-    auto FCW = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, FCW));
++    auto FCW = ReconstructFCW_Helper(); // MADEIRA [fcw-hw]
+     _StoreMemGPR(OpSize::i16Bit, MemBase, FCW, OpSize::i16Bit);
+   }
+ 
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
+index 65924332..c8c9e980 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
+@@ -20,6 +20,10 @@ $end_info$
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++extern "C" {
++uint32_t FEX_MadeiraFcwHw = 0; // MADEIRA [fcw-hw], see ReconstructFCW_Helper
++}
++
+ namespace FEXCore::IR {
+ class OrderedNode;
+ #define OpcodeArgs [[maybe_unused]] FEXCore::X86Tables::DecodedOp Op
+@@ -370,6 +374,18 @@ Ref OpDispatchBuilder::GetX87FTW_Helper() {
+   return _Xor(OpSize::i32Bit, X, Constant(0xffff));
+ }
+ 
++// MADEIRA [fcw-hw] (env MADEIRA_FEX_FCW_HW = program names, or 1 for all; unset or 0 = off; set by ProcessInit). x87 hardware reads bit 6 of the control
++// word as one and bits 7, 13, 14 and 15 as zero, whatever was loaded; FEX gave back the word as loaded. The word is
++// still kept as loaded, only FNSTCW, FNSTENV, FNSAVE, FXSAVE and XSAVE show the hardware's answer.
++// After athei/FEX 9cdd76c "FEXCore, Windows: Read the x87 control word as hardware does", Alexander Theissen, MIT.
++Ref OpDispatchBuilder::ReconstructFCW_Helper() {
++  Ref FCW = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, FCW));
++  if (!FEX_MadeiraFcwHw) {
++    return FCW;
++  }
++  return _Or(OpSize::i32Bit, _And(OpSize::i32Bit, FCW, Constant(0x1f3f)), Constant(0x0040));
++}
++
+ void OpDispatchBuilder::X87FNSTENV(OpcodeArgs) {
+ 
+ 
+@@ -400,7 +416,7 @@ void OpDispatchBuilder::X87FNSTENV(OpcodeArgs) {
+   Mem = AppendSegmentOffset(Mem, Op->Flags);
+ 
+   {
+-    auto FCW = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, FCW));
++    auto FCW = ReconstructFCW_Helper();
+     _StoreMemGPR(Size, Mem, FCW, Size);
+   }
+ 
+@@ -512,7 +528,7 @@ void OpDispatchBuilder::X87FNSAVE(OpcodeArgs) {
+   Ref Mem = MakeSegmentAddress(Op, Op->Dest);
+   Ref Top = GetX87Top();
+   {
+-    auto FCW = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, FCW));
++    auto FCW = ReconstructFCW_Helper();
+     _StoreMemGPR(Size, Mem, FCW, Size);
+   }
+ 
+@@ -637,8 +653,7 @@ void OpDispatchBuilder::X87FRSTOR(OpcodeArgs) {
+ 
+ // Load / Store Control Word
+ void OpDispatchBuilder::X87FSTCW(OpcodeArgs) {
+-  auto FCW = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, FCW));
+-  StoreResultGPR(Op, FCW);
++  StoreResultGPR(Op, ReconstructFCW_Helper());
+ }
+ 
+ void OpDispatchBuilder::X87FLDCW(OpcodeArgs) {
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index f55a81e1..434e4fc7 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -74,6 +74,8 @@ extern "C" char ios_va_log[];
+ extern "C" int ios_va_log_len;
+ 
+ extern "C" uint32_t FEX_MadeiraSectionViews; // madeira [section-views], Core.cpp
++extern "C" uint32_t FEX_MadeiraFcwHw;         // madeira [fcw-hw], X87.cpp
++static uint32_t IosVqGuestProt = 0;           // madeira [vq-guest-prot]: 0 not read yet, 1 off, 2 on
+ extern "C" uint32_t FEX_MadeiraJitInvalCheck; // madeira [jit-inval], Core.cpp
+ extern "C" uint32_t FEX_MadeiraSmcBlock; // madeira [smc-block], Core.cpp
+ extern "C" uint32_t FEX_MadeiraVmetaLoadFence; // madeira [vmeta-load-fence], Core.cpp
+@@ -2564,6 +2566,18 @@ NTSTATUS ProcessInit() {
+       InvalidationTracker->RWXDowngrade = true;
+       LogMan::Msg::EFmt("[fex-rwx-downgrade] rev=fex-rwx-downgrade-1 on for {} (MADEIRA_FEX_RWX_DOWNGRADE=0 turns it off)", AppConfigName);
+     }
++    // madeira [vq-guest-prot] and [fcw-hw]: the same kind of list
++    auto ListedHere = [](const char* Var) {
++      const char* Names = getenv(Var);
++      return Names && (!strcmp(Names, "1") || IosNameInList(Names, AppConfigName.c_str()));
++    };
++    IosVqGuestProt = ListedHere("MADEIRA_VQ_GUEST_PROT") ? 2 : 1;
++    FEX_MadeiraFcwHw = ListedHere("MADEIRA_FEX_FCW_HW");
++    if (IosVqGuestProt == 2 || FEX_MadeiraFcwHw) {
++      LogMan::Msg::EFmt("[vq-guest-prot] rev=vq-guest-prot-1 {} | [fcw-hw] rev=fcw-hw-1 {} for {} (MADEIRA_VQ_GUEST_PROT=0, "
++                        "MADEIRA_FEX_FCW_HW=0 turn them off)",
++                        IosVqGuestProt == 2 ? "on" : "off", FEX_MadeiraFcwHw ? "on" : "off", AppConfigName);
++    }
+   }
+ #endif
+   {
+@@ -3917,6 +3931,18 @@ extern "C" uint32_t BTCpu64IosRaisePfAf(uint64_t Pc, uint64_t Sp) {
+  * Op 0: read State into Regs. Op 1: write Regs into State, first invalidating cached blocks at
+  * old/new instruction-breakpoint addresses (same logic as the disabled upstream block). Returns 1
+  * when done, 0 when there is no emulator thread state yet. */
++// MADEIRA [vq-guest-prot]: the program's own protection of a page FEX write-protects, 0 when FEX doesn't.
++// Address 0 asks for the switch instead: 0 not read yet, 1 off, 2 on.
++extern "C" uint32_t BTCpu64IosGuestProtect(uint64_t Address, uint32_t Protect, uint64_t* Size) {
++  if (!InvalidationTracker || ProcessTerminating.load(std::memory_order_relaxed)) {
++    return 0;
++  }
++  if (!Address) {
++    return IosVqGuestProt;
++  }
++  return InvalidationTracker->QueryTrappedGuestProtection(Address, Protect, Size);
++}
++
+ extern "C" uint32_t BTCpu64IosDebugRegs(uint32_t Op, uint64_t* Regs) {
+   auto* Thread = CurrentThreadStateOrNull();
+   if (!Thread || !Regs) {
+diff --git a/Source/Windows/ARM64EC/libarm64ecfex_ios.def b/Source/Windows/ARM64EC/libarm64ecfex_ios.def
+index 0d65f3b3..4088c3f0 100644
+--- a/Source/Windows/ARM64EC/libarm64ecfex_ios.def
++++ b/Source/Windows/ARM64EC/libarm64ecfex_ios.def
+@@ -9,6 +9,7 @@ EXPORTS
+   BTCpu64IosCrashMailerData
+   BTCpu64IosDebugRegs
+   BTCpu64IosGuestContext
++  BTCpu64IosGuestProtect
+   BTCpu64IosRaisePfAf
+   BTCpu64IosRipFromHostPC
+   BTCpu64IosSetMonoBridge
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index bfad655f..83c091c7 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -1490,6 +1490,19 @@ void InvalidationTracker::DisableSMCDetection() {
+   } while (Query.Size);
+ }
+ 
++ULONG InvalidationTracker::QueryTrappedGuestProtection(uint64_t Address, ULONG Protect, uint64_t* Size) {
++  if (IntervalsLock.HeldByThisThread()) {
++    return 0;
++  }
++  std::shared_lock Lock(IntervalsLock);
++  const auto Query = RWXIntervals.Query(Address);
++  if (SMCDetectionDisabled || !Query.Enclosed || Protect != GetTrapProt(Address)) {
++    return 0;
++  }
++  *Size = Query.Size;
++  return GetUntrapProt(Address);
++}
++
+ ULONG InvalidationTracker::GetTrapProt(uint64_t Address) const {
+   if (DEPDisabled && DEPPromotedIntervals.Query(Address).Enclosed) {
+     return PAGE_READONLY;
+diff --git a/Source/Windows/Common/InvalidationTracker.h b/Source/Windows/Common/InvalidationTracker.h
+index eda4dc79..c87cc041 100644
+--- a/Source/Windows/Common/InvalidationTracker.h
++++ b/Source/Windows/Common/InvalidationTracker.h
+@@ -118,6 +118,9 @@ public:
+   // Unprotects any RWX intervals in the input interval and invalidates code
+   // NOTE: CodeInvalidationMutex must be locked when calling this, and if true is returned, kept locked until the write ends.
+   bool BeginUntrackedWriteLocked(uint64_t Address, uint64_t Size);
++  // MADEIRA [vq-guest-prot]: if `Address` has the write trap's protection `Protect` inside an RWX interval, returns the
++  // guest's own protection and stores the bytes up to that interval's end in `Size`. Otherwise returns 0.
++  ULONG QueryTrappedGuestProtection(uint64_t Address, ULONG Protect, uint64_t* Size);
+ 
+   FEXCore::HLE::ExecutableRangeInfo QueryExecutableRange(uint64_t Address);
+ 

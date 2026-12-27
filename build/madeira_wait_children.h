@@ -3,7 +3,7 @@
  * Additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md. */
 /* launcher-wait-system: MADEIRA_WAIT_CHILDREN=1 keeps the session open while a process the program started still
  * runs. Wine's own services.exe is one of those and runs until the wineserver stops, so after the game was gone
- * the wait never ended. With MADEIRA_WAIT_SYSTEM_END=1 the wait also ends after 10 s in a row in which only Wine's background services are left.
+ * the wait never ended. Unless MADEIRA_WAIT_SYSTEM_END=0 the wait also ends after 10 s in a row in which only Wine's background services are left.
  * The Windows desktop (explorer.exe) and the Dock host still count as running: a person, or a game about to
  * start, may be behind them. Pure, compiled on the host by tests/host/check-launcher-wait-system.py. */
 #ifndef MADEIRA_WAIT_CHILDREN_H
