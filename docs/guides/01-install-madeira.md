@@ -8,11 +8,13 @@ You need an iPhone or iPad on iOS 26 or later and an Apple ID.
 
 Get the **.ipa** from the [latest release](https://github.com/willfaust/Madeira/releases/latest).
 
-## 2. Sign in to the installer
+## 2. Sign in to Levada
 
-<img src="clips/01-2.webp" width="600" alt="Sign in to the installer">
+<img src="clips/01-2.webp" width="600" alt="Sign in to Levada">
 
-On a computer: connect your device with a cable, open **Impactor** and add your Apple ID. Sideloadly works too.
+**Already have SideStore or AltStore on the device? Skip Levada and go to step 4. Levada can break them.**
+
+On a computer: get [Levada 0.2.2](https://github.com/camhoc/Levada/releases/tag/v0.2.2), connect your device with a cable, open Levada’s settings and add your Apple ID. Windows also needs [iTunes](https://support.apple.com/en-us/106372).
 
 ## 3. Install it
 
@@ -60,6 +62,7 @@ Or install one from the **Store** tab ([Guide 2](02-steam-sign-in.md)).
 **Apple sign-in fails with error -20970 or -29004**  
 Apple changed its sign-in on December 25, so older sideloading apps fail even with the right password. Too many tries can lock your Apple account, so update first, then sign in again:
 
+- [Levada](https://github.com/camhoc/Levada/releases/tag/v0.2.2) 0.2.2
 - [iloader](https://github.com/nab138/iloader/releases/latest) 2.4.8 or newer
 - [SideInstaller](https://github.com/FrizzleM/SideInstaller/releases/latest) 2.7.1 or newer. Its first sign-in can take a few minutes.
 
@@ -88,7 +91,7 @@ Get the newest build from the **latest release** on [github.com/willfaust/Madeir
 
 ### Sideload it
 
-Install the IPA with your own Apple ID using SideStore, AltStore, Sideloadly or Plume. A free Apple ID signs the app for **7 days**, then it has to be refreshed.
+Install the IPA with your own Apple ID using SideStore, AltStore, Sideloadly or Levada. A free Apple ID signs the app for **7 days**, then it has to be refreshed.
 
 ### Follow the first-run setup
 
