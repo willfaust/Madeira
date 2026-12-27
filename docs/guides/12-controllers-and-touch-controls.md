@@ -4,25 +4,25 @@ Use a Bluetooth controller or the buttons on the screen.
 
 ## 1. Pair a controller
 
-<img src="clips/d12-1.webp" width="300" alt="Pair a controller">
+<img src="clips/12-1.webp" width="300" alt="Pair a controller">
 
 Do this before you open the game.
 
 ## 2. Choose how it works
 
-<img src="clips/g12-2.webp" width="300" alt="Choose how it works">
+<img src="clips/12-2.webp" width="300" alt="Choose how it works">
 
 Older game? Try **XInput and DirectInput**.
 
 ## 3. Show the touch buttons
 
-<img src="clips/d12-3.webp" width="300" alt="Show the touch buttons">
+<img src="clips/12-3.webp" width="300" alt="Show the touch buttons">
 
 The round button opens the menu. You can drag it anywhere.
 
 ## 4. Mouse and pointer
 
-<img src="clips/g12-4.webp" width="300" alt="Mouse and pointer">
+<img src="clips/12-4.webp" width="300" alt="Mouse and pointer">
 
 **Settings › Pointer and touch**.
 
@@ -64,4 +64,4 @@ Tap the small round menu button while playing (drag it anywhere). The **Session*
 </details>
 
 ---
-Clips marked Drawing are simplified. The others are the real app (Madeira 0.3.13) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](12-controllers-and-touch-controls.png)
+Clips marked Drawing are simplified. The others are the real app (Madeira 0.3.23) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](12-controllers-and-touch-controls.png)
