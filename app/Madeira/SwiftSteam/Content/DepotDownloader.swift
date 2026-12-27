@@ -37,6 +37,8 @@ struct SteamDownloadProgress: Equatable, Sendable {
     var pcName: String?
     /// The PC stopped answering; the rest comes from Steam's servers.
     var pcDropped = false
+    /// Why no PC on this network serves this download, when that is on (steam-lan-reason).
+    var pcMiss: String?
     /// Bytes the PC has sent so far in this run.
     var pcBytes: UInt64 = 0
 
@@ -351,11 +353,14 @@ final class DepotDownloader {
         if work.allSatisfy(\.isEmpty) {
             peer = nil
         } else {
+            lanMiss = nil
             peer = await lanPeerSource(appID: app.appID, currentBuild: installedBuild == app.buildID ? 0 : installedBuild,
                                        depots: Set(plans.map(\.depotID)))
         }
         let peerStarted = Date()
         state.pcName = peer?.name
+        state.pcMiss = peer == nil && explainsLAN ? lanMiss?.text : nil
+        if let text = state.pcMiss { SteamLog.event("[steam-lan] shown: \(text)") }
         defer {
             if let peer {
                 peer.close()
@@ -829,9 +834,16 @@ final class DepotDownloader {
                 throw CancellationError()
             } catch {
                 if Task.isCancelled { throw CancellationError() }
-                if peer.failures < 3 { SteamLog.event("[steam-lan] chunk failed: \(Self.peerFailure(error))") }
-                if peer.recordFailure() {
-                    SteamLog.event("[steam-lan] off host=\(peer.host) after \(peer.failures) failures; content servers only")
+                if peer.allowsMissing, let lacking = error as? PeerLacksChunk {
+                    if peer.missing < 3 { SteamLog.event("[steam-lan] chunk not on the PC (answer \(lacking.result))") }
+                    if peer.recordMissing() {
+                        SteamLog.event("[steam-lan] off host=\(peer.host) after \(peer.missing) missing chunks; content servers only")
+                    }
+                } else {
+                    if peer.failures < 3 { SteamLog.event("[steam-lan] chunk failed: \(Self.peerFailure(error))") }
+                    if peer.recordFailure() {
+                        SteamLog.event("[steam-lan] off host=\(peer.host) after \(peer.failures) failures; content servers only")
+                    }
                 }
             }
         }
@@ -885,6 +897,7 @@ final class DepotDownloader {
     private nonisolated static func fetchChunkFromPeer(_ chunk: DepotManifest.ChunkEntry, plan: DepotPlan,
                                                        peer: SteamPeerChunkSource, path: String) async throws {
         let response = try await peer.fetch(depotID: plan.depotID, sha: chunk.sha)
+        if response.result == 9 { throw PeerLacksChunk(result: response.result) }
         guard response.result == 1 else { throw SteamError.chunkDownloadFailed("The PC answered \(response.result).") }
         let expected = Int(chunk.uncompressedSize)
         let data: Data
@@ -903,7 +916,11 @@ final class DepotDownloader {
         peer.recordSuccess(bytes: response.data.count)
     }
 
+    /// The PC's answer 9 (FileNotFound) to a chunk request.
+    private struct PeerLacksChunk: Error { let result: UInt32 }
+
     private nonisolated static func peerFailure(_ error: Error) -> String {
+        if let lacking = error as? PeerLacksChunk { return "The PC answered \(lacking.result)." }
         if case SteamError.chunkDownloadFailed(let message) = error { return message }
         return failureReason(error)
     }
@@ -928,6 +945,14 @@ final class DepotDownloader {
         return UInt32(String(text[range].filter(\.isNumber))) ?? 0
     }
 
+    /// steam-lan-reason: the download says why no PC is used, and a few PCs
+    /// that were passed over are found (SteamOwnedLibrary sets it from its switch).
+    var explainsLAN = true
+    /// Why the last `lanPeerSource` gave no PC.
+    private var lanMiss: SteamLANMiss?
+    /// iOS's Local Network question was waited for once in this run of the app.
+    private var lanAsked = false
+
     private func lanPeerSource(appID: UInt32, currentBuild: UInt32, depots: Set<UInt32>) async -> SteamPeerChunkSource? {
         guard SteamLANSetting.enabled else {
             SteamLog.event("[steam-lan] off (Settings › Steam › Downloads from PCs on this network)")
@@ -937,9 +962,13 @@ final class DepotDownloader {
         let lan = CMsgClientLogon.localIPv4()
         guard lan.ip != 0 else {
             SteamLog.event("[steam-lan] skip: no local network address")
+            lanMiss = .noNetwork
             return nil
         }
         let lanText = Self.dotted(lan.ip)
+        let reason = explainsLAN
+        let mask = reason ? SteamLANPeer.netmask(of: lan.ip) : 0xFFFF_FF00
+        func near(_ address: String) -> Bool { SteamLANPeer.sameNetwork(address, local: lan.ip, mask: mask) }
         do {
             try await session.ensureConnected()
             let steamID = session.steamID
@@ -967,12 +996,18 @@ final class DepotDownloader {
             var candidates: [(name: String, hosts: [String])] = []
             let fixed = SteamLANSetting.host
             if !fixed.isEmpty { candidates.append(("set in Settings", [fixed])) }
+            var online: [SteamLANPeerStatus] = []
             for _ in 0..<6 {
                 let found = relay.recent(excluding: localID).filter { $0.users.isEmpty || $0.users.contains(steamID) }
-                if found.contains(where: { $0.addresses.contains { Self.sameNetwork($0, lan.ip) } }) || !fixed.isEmpty {
+                online = found
+                // A typed address does not end the wait: when it is wrong or
+                // old, the PC Steam finds is tried next.
+                if found.contains(where: { $0.addresses.contains(where: near) }) || (!fixed.isEmpty && !reason) {
                     let last = SteamLANSetting.peerClientID
                     for status in found.filter({ $0.clientID == last }) + found.filter({ $0.clientID != last }) {
-                        let hosts = status.addresses.filter { Self.sameNetwork($0, lan.ip) }
+                        // Steam lists an address once per adapter: ask each once.
+                        var hosts: [String] = []
+                        for address in status.addresses where near(address) && !(reason && hosts.contains(address)) { hosts.append(address) }
                         if !hosts.isEmpty { candidates.append((status.hostname, hosts)) }
                     }
                     break
@@ -980,35 +1015,56 @@ final class DepotDownloader {
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
             let lastHost = SteamLANSetting.lastHost
-            if !lastHost.isEmpty, lastHost != fixed, Self.sameNetwork(lastHost, lan.ip),
+            if !lastHost.isEmpty, lastHost != fixed, near(lastHost),
                !candidates.contains(where: { $0.hosts.contains(lastHost) }) {
                 candidates.append(("last used", [lastHost]))
             }
             guard !candidates.isEmpty else {
                 SteamLog.event("[steam-lan] skip: no PC of this account on this network (\(lanText))")
+                // Another iPhone or iPad with Madeira is no PC.
+                let others = online.filter { $0.hostname != "Madeira" }
+                if let pc = others.first(where: { !$0.addresses.isEmpty }) { lanMiss = .otherNetwork(pc.hostname) }
+                else if let pc = others.first { lanMiss = .noAddress(pc.hostname) }
+                else { lanMiss = .noPC }
                 return nil
             }
             SteamLog.event("[steam-lan] candidates: " + candidates.map { "\($0.name)=\($0.hosts.joined(separator: ","))" }.joined(separator: " "))
 
+            var asked = Set<UInt64>()
             for candidate in candidates {
                 for host in candidate.hosts {
-                    let report = await Task.detached(priority: .userInitiated) {
+                    var report = await Task.detached(priority: .userInitiated) {
                         SteamLANPeer.discover(host: host, clientID: localID, status: ownStatus)
                     }.value
+                    if reason, report.blocked, !lanAsked {
+                        // The first local network use: iOS refuses until its
+                        // question is answered, so ask again for a while, once.
+                        lanAsked = true
+                        SteamLog.event("[steam-lan] cannot send to \(host) yet: waiting for iOS's Local Network question")
+                        report = await Task.detached(priority: .userInitiated) {
+                            SteamLANPeer.discover(host: host, clientID: localID, status: ownStatus, attempts: 10)
+                        }.value
+                    }
                     guard let status = report.status else {
                         SteamLog.event("[steam-lan] no answer from \(candidate.name) at \(host) (\(report.note))")
+                        if case .refused = lanMiss {} else {
+                            let name = candidate.name == "set in Settings" || candidate.name == "last used" ? "The PC at \(host)" : candidate.name
+                            lanMiss = report.blocked ? .notAllowed : .noAnswer(name)
+                        }
                         continue
                     }
+                    if reason, !asked.insert(status.clientID).inserted { break }  // refused already
                     // current_build_id is the build this device has (0: none, or
                     // a resumed install of the same build). The PC denies its own
                     // build ("Content Version").
                     let body = SteamLANPeer.peerServerRequest(localClientID: localID, steamID: steamID, serverClientID: status.clientID,
                                                               appID: appID, buildID: currentBuild)
-                    let reply = try await session.callServiceMethod(method: .requestPeerContentServer, body: body, timeout: 15)
+                    let (eresult, reply) = try await session.callServiceMethodWithResult(method: .requestPeerContentServer, body: body, timeout: 15)
                     let server = try SteamLANPeer.parsePeerServerResponse(reply)
                     let served = server.depots.isEmpty ? depots : server.depots.intersection(depots)
                     guard server.port != 0, server.accessToken != 0, !served.isEmpty else {
                         SteamLog.event("[steam-lan] \(status.hostname) did not open app=\(appID) (bytes=\(reply.count) depots=\(served.count))")
+                        lanMiss = eresult == 1 ? .noFiles(status.hostname) : .refused(status.hostname, eresult)
                         break
                     }
                     SteamLANSetting.peerClientID = status.clientID
@@ -1016,27 +1072,20 @@ final class DepotDownloader {
                     SteamLANSetting.lastHost = address
                     SteamLog.event("[steam-lan] open app=\(appID) pc=\(status.hostname) at \(address):\(server.port) depots=\(served.sorted().map(String.init).joined(separator: ","))")
                     return SteamPeerChunkSource(host: address, port: server.port, appID: appID, depots: served, accessToken: server.accessToken,
-                                                name: status.hostname)
+                                                name: status.hostname, allowsMissing: reason)
                 }
             }
             SteamLog.event("[steam-lan] skip: no PC on this network opened app=\(appID)")
             return nil
         } catch {
             SteamLog.event("[steam-lan] skip: request failed (\(Self.failureReason(error)))")
+            lanMiss = .failed
             return nil
         }
     }
 
     private nonisolated static func dotted(_ ip: UInt32) -> String {
         "\(ip >> 24).\((ip >> 16) & 0xFF).\((ip >> 8) & 0xFF).\(ip & 0xFF)"
-    }
-
-    /// `address` is in this device's /24 (home networks): the PC's LAN address
-    /// among its VPN and virtual adapters.
-    private nonisolated static func sameNetwork(_ address: String, _ local: UInt32) -> Bool {
-        var parsed = in_addr()
-        guard inet_pton(AF_INET, address, &parsed) == 1 else { return false }
-        return UInt32(bigEndian: parsed.s_addr) >> 8 == local >> 8
     }
 
     private nonisolated static func failureReason(_ error: Error) -> String {

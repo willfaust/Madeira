@@ -44,7 +44,6 @@ struct WineGeckoPin {
     @Published private(set) var progress: Double?          // the downloads' fraction, while they run
     @Published private(set) var installed = false
     @Published var error: String?
-    private var observation: NSKeyValueObservation?
     private var automatic = false
     private var queue: [WineGeckoPin] = []
     private var count = 0
@@ -112,48 +111,34 @@ struct WineGeckoPin {
             return
         }
         log("download \(pin.url.absoluteString)\(automatic ? " (automatic, Wi-Fi only)" : "")")
-        let configuration = URLSessionConfiguration.default
-        if automatic {
-            configuration.allowsExpensiveNetworkAccess = false     // not on cellular or a hotspot
-            configuration.allowsConstrainedNetworkAccess = false   // not in Low Data Mode
-        }
-        let session = URLSession(configuration: configuration)
         let partial = Self.root.appendingPathComponent(pin.fileName + ".partial"), target = Self.file(pin)
-        let task = session.downloadTask(with: pin.url) { temp, response, failure in
-            // The temporary file is removed when this returns: check and move it first.
-            var outcome: Error? = failure
-            if failure == nil, let temp {
-                do {
-                    if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                        throw WineMonoInstallError.message("WineHQ answered \(http.statusCode).")
-                    }
-                    guard try WineMonoInstaller.sha256(of: temp) == pin.sha256 else {
+        let done = Double(count - queue.count), total = Double(max(count, 1)), quiet = automatic
+        // (runtime-download-resume) retries and carries on after a stall (RuntimeDownload.swift)
+        Task { @MainActor in
+            var outcome: Error?
+            do {
+                // The automatic one: not on cellular or a hotspot, not in Low Data Mode.
+                try await RuntimeDownload.fetch(pin.url, to: partial, server: "WineHQ", wifiOnly: quiet,
+                                                log: { line in Task { @MainActor in WineGeckoModel.shared.log(line) } },
+                                                fraction: { whole in Task { @MainActor in
+                                                    let model = WineGeckoModel.shared
+                                                    if model.progress != nil { model.progress = (done + whole) / total }
+                                                } })
+                try await Task.detached(priority: .userInitiated) {
+                    let fm = FileManager.default
+                    guard try WineMonoInstaller.sha256(of: partial) == pin.sha256 else {
+                        try? fm.removeItem(at: partial)
                         throw WineMonoInstallError.message("The download does not match Wine Gecko \(WineGeckoPin.version) (\(pin.arch)).")
                     }
-                    let fm = FileManager.default
-                    try? fm.removeItem(at: partial)
-                    try fm.moveItem(at: temp, to: partial)
                     try? fm.removeItem(at: target)
                     try fm.moveItem(at: partial, to: target)
-                } catch { outcome = error }
-            }
-            let result = outcome
-            Task { @MainActor in WineGeckoModel.shared.finished(error: result) }
+                }.value
+            } catch { outcome = error }
+            finished(error: outcome)
         }
-        session.finishTasksAndInvalidate()
-        let done = Double(count - queue.count), total = Double(max(count, 1))
-        observation = task.progress.observe(\.fractionCompleted) { progress, _ in
-            let f = progress.fractionCompleted
-            Task { @MainActor in
-                let model = WineGeckoModel.shared
-                if model.progress != nil { model.progress = (done + f) / total }
-            }
-        }
-        task.resume()
     }
 
     private func finished(error failure: Error?) {
-        observation = nil
         guard let failure else {
             queue.removeFirst()
             next()
@@ -165,7 +150,7 @@ struct WineGeckoPin {
         let message = (failure as? LocalizedError)?.errorDescription ?? failure.localizedDescription
         if automatic {
             // No Wi-Fi now: the next app start tries again; anything else waits a day.
-            if let url = failure as? URLError, url.networkUnavailableReason != nil || url.code == .notConnectedToInternet {
+            if let url = ((failure as? RuntimeDownload.Failure)?.cause ?? failure) as? URLError, url.networkUnavailableReason != nil || url.code == .notConnectedToInternet {
                 UserDefaults.standard.removeObject(forKey: "wine-gecko-auto-tried")
             }
             log("automatic download not done: \(message)")

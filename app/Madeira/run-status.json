@@ -1,8 +1,8 @@
 {
  "version": 1,
  "generated": "2026-12-27",
- "newestBuild": "0.3.19 (319)",
- "logsThrough": "2026-12-26T20:26Z",
+ "newestBuild": "0.3.23 (323)",
+ "logsThrough": "2026-12-27T02:39Z",
  "games": [
   {
    "keys": [
@@ -10766,11 +10766,18 @@
      "build": "0.3.4 (304)",
      "summary": "Memory filled up while it was starting and iOS closed Madeira",
      "source": "daily/2026-12-24/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 2 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-26)"
     }
    ],
-   "lastGood": "0.2.233",
+   "lastGood": "0.3.13 (313)",
    "retest": true,
-   "retestBuild": "0.3.4 (304)"
+   "retestBuild": "0.3.13 (313)"
   },
   {
    "keys": [
@@ -10868,10 +10875,24 @@
      "build": "0.2.233",
      "summary": "Its window opened, then it closed with an error before drawing anything",
      "source": "daily/2026-12-24/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 30 s at about 44 FPS, then crashed",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-26)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 3.8 min at about 32 FPS in one run; 4 other starts on that build or newer failed or closed early",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-27)"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.233"
+   "retestBuild": "0.3.13 (313)"
   },
   {
    "keys": [
@@ -15059,10 +15080,17 @@
      "build": "public 0.2.0",
      "summary": "No frame, exits with 255 (player report)",
      "source": "test notes:197"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.6 (306)",
+     "summary": "Drew for 36 s at about 60 FPS, then crashed",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-27)"
     }
    ],
    "retest": true,
-   "retestBuild": "public 0.2.0"
+   "retestBuild": "0.3.6 (306)"
   },
   {
    "keys": [

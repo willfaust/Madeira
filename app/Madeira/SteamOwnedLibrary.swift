@@ -386,6 +386,8 @@ final class SteamOwnedLibrary: ObservableObject {
         downloader.retriesSharedDepots = SteamSignIn.flag("MADEIRA_STEAM_SHARED_DEPOT_RETRY", default: true)
         downloader.skipsRefusedSharedDepots = SteamSignIn.flag("MADEIRA_STEAM_SHARED_DEPOT_SKIP", default: true)
         downloader.takesLicensedLanguage = SteamSignIn.flag("MADEIRA_STEAM_LICENSED_LANGUAGE", default: true)
+        // steam-lan-reason: a download says why no PC on this network is used.
+        downloader.explainsLAN = SteamSignIn.flag("MADEIRA_STEAM_LAN_REASON", default: true)
         return downloader
     }()
     private var started = false

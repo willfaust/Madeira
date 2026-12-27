@@ -1667,13 +1667,20 @@ enum GameRecommendations {
     /// STEAM_COMPAT_APP_ID, the variable Proton sets and Wine's Valve picks read: with it, msi's Halo HACK (pp-valve-wine-picks
     /// 0001) reports an older Windows version to MCC's redistributable installers. Nothing else in our Wine reads it. Only
     /// does anything with that msi patch in the build. NOT device-tested. Off: delete the line.
+    /// (halo-first-start) Version 2 adds pool-split and MADEIRA_X64_IMAGE_NOCOPY from the first start: without them the
+    /// copies of the game's DLLs fill the JIT pool, the browser that draws its Microsoft sign-in (UnrealCEFSubProcess.exe)
+    /// gets no DLLs and dies again and again, and the game stays on its loading screen. The automatic fix writes the same
+    /// lines only after a failed run, and never again once it has taken them out. Off: MADEIRA_X64_IMAGE_NOCOPY = 0 in
+    /// the game's own config.
     static let haloMCC = GameRecommendation(
-        id: "halo-mcc", title: "Halo: The Master Chief Collection", version: 1,
+        id: "halo-mcc", title: "Halo: The Master Chief Collection", version: 2,
         config: """
         # Madeira's recommended settings for Halo: The Master Chief Collection.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
         env.MADEIRA_EC_HOOK_TRACE = 0
         env.STEAM_COMPAT_APP_ID = 976730
+        pool-split = 1
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
         """)
 
     /// Every other game, and the Desktop (owner's decisions, 2026-10-12): most games
@@ -1874,7 +1881,7 @@ enum GameRecommendations {
     /// where the pool's second part goes ("no free run of 64MB or more between the pool and 0x180000000"), the pool was 576 MB
     /// instead of about 860, and Overwatch.exe ended for want of room. From the second start on it is kept. Off: drop the lines.
     static let battleNet = GameRecommendation(
-        id: "battle-net", title: "Battle.net", version: 14,
+        id: "battle-net", title: "Battle.net", version: 15,
         config: """
         # Madeira's recommended settings for Battle.net.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -1901,6 +1908,8 @@ enum GameRecommendations {
         env.MADEIRA_FAULT_GUARD_RATE = 1
         env.MADEIRA_FEX_MB0_EXES = Overwatch.exe
         env.MADEIRA_EC_EXIT_HINT_TRACE = 1
+        env.MADEIRA_VQ_GUEST_PROT = Overwatch.exe
+        env.MADEIRA_FEX_FCW_HW = Overwatch.exe
         env.MADEIRA_VOLUME_C_DEVICE = 1
         env.MADEIRA_FEX_RWX_DOWNGRADE = Overwatch.exe
         env.MADEIRA_WIDE_MONITOR = 720
@@ -1951,7 +1960,7 @@ enum GameRecommendations {
     /// where the pool's second part goes ("no free run of 64MB or more between the pool and 0x180000000"), the pool was 576 MB
     /// instead of about 860, and Overwatch.exe ended for want of room. From the second start on it is kept. Off: drop the lines.
     static let battleNetSetupV2 = GameRecommendation(
-        id: "battle-net-setup", title: "Battle.net installer", version: 4,
+        id: "battle-net-setup", title: "Battle.net installer", version: 5,
         config: """
         # Madeira's recommended settings for the Battle.net installer.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -1978,6 +1987,8 @@ enum GameRecommendations {
         env.MADEIRA_FAULT_GUARD_RATE = 1
         env.MADEIRA_FEX_MB0_EXES = Overwatch.exe
         env.MADEIRA_EC_EXIT_HINT_TRACE = 1
+        env.MADEIRA_VQ_GUEST_PROT = Overwatch.exe
+        env.MADEIRA_FEX_FCW_HW = Overwatch.exe
         env.MADEIRA_VOLUME_C_DEVICE = 1
         env.MADEIRA_FEX_RWX_DOWNGRADE = Overwatch.exe
         env.MADEIRA_WIDE_MONITOR = 720
@@ -4545,7 +4556,7 @@ extension GameRecommendations {
     /// where the pool's second part goes ("no free run of 64MB or more between the pool and 0x180000000"), the pool was 576 MB
     /// instead of about 860, and Overwatch.exe ended for want of room. From the second start on it is kept. Off: drop the lines.
     static let overwatch2 = GameRecommendation(
-        id: "overwatch-2", title: "Overwatch", version: 6,
+        id: "overwatch-2", title: "Overwatch", version: 7,
         config: """
         # Madeira's recommended settings for Overwatch.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -4563,6 +4574,8 @@ extension GameRecommendations {
         env.FEX_MULTIBLOCK = 0
         env.MADEIRA_X64_RWX_PLAIN = 1
         env.MADEIRA_EC_EXIT_HINT_TRACE = 1
+        env.MADEIRA_VQ_GUEST_PROT = Overwatch.exe
+        env.MADEIRA_FEX_FCW_HW = Overwatch.exe
         env.MADEIRA_VOLUME_C_DEVICE = 1
         env.MADEIRA_FEX_RWX_DOWNGRADE = Overwatch.exe
         env.MADEIRA_WIDE_MONITOR = 720

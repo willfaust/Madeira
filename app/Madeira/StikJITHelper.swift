@@ -755,7 +755,7 @@ enum StikJITHelper {
     /// 0x1474c8000) asks for 16 MB of executable memory behind itself, 16 MB higher each time. The JIT pool began at
     /// 0x148000000, so every request near it was refused ("[alloc-fail] ... hint=0x1484c9000 size=0x1001000") and the
     /// block came at 0x70...; the game's 32-bit jump back to 0x142075673 then ended at 0x7042075673 (0xC0000005, 0.3.4).
-    /// 48 MB hold two such blocks. Off: exe-window-mb = 128 in the game's own config.
+    /// 48 MB hold two such blocks. The exe need not be a fixed-base one. Off: exe-window-mb = 128 in the game's own config.
     static let roomAfterExe: [String: UInt64] = ["fallout76.exe": 48 << 20]
 
     /// madeira-bcd: the largest executable window (MB, 16MB steps) that an exe
@@ -801,12 +801,16 @@ enum StikJITHelper {
             try? fh.close()
             let b = [UInt8](head)
             guard let image = peImage64(b) else { continue }
-            let span = image.fixed && image.base >= winBase && image.base < ceiling
+            let inRange = image.base >= winBase && image.base < ceiling
+            let span = image.fixed && inRange
                 ? FixedBaseProgram(exe: url.lastPathComponent, base: UInt(image.base), end: UInt(image.end)) : nil
             let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
             if bytes > (largest?.bytes ?? 0) { largest = (bytes: bytes, program: span) }
-            guard span != nil else { continue }
-            let end = image.end + (roomAfterExe[url.lastPathComponent.lowercased()] ?? 0)   // [exe-room-after]
+            // [exe-room-after] -2: Fallout76.exe keeps its relocations (Characteristics 0x22), so it is no fixed-base
+            // program, yet it loads at its preferred address and needs the room all the same.
+            let room = roomAfterExe[url.lastPathComponent.lowercased()]
+            guard span != nil || (room != nil && inRange) else { continue }
+            let end = image.end + (room ?? 0)
             if end > winBase + (128 << 20) && end > (best?.end ?? 0) {
                 best = (end: end, exe: url.lastPathComponent)
             }

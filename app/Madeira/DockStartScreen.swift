@@ -205,6 +205,18 @@ enum DockStartStatus {
     /// Seconds without the host's first field before the text says it is late.
     static let slowAfter = 30.0
 
+    /// [steam-stuck-words] The Dock asks Steam again 3 times over about a minute. When Steam still refuses then,
+    /// nothing is being installed: a Black Ops II player waited in 6 starts on "Steam is installing content" with
+    /// Steam's code 17, and Repair installed files, which downloaded nothing, let the next start through (0.3.19).
+    /// Valve's names for the codes (steamui_english.txt): 17 missing shared content, 19 update required, 20 busy.
+    /// `stuckWords` in text(): env.MADEIRA_STEAM_STUCK_WORDS = 0 keeps the old text.
+    static func stuckUpdate(_ fields: [String: String]) -> String? {
+        guard let code = fields["launch-update-wait"], code == "17" || code == "19",
+              let asked = fields["launch-update-retry"].flatMap(Int.init), asked >= 3 else { return nil }
+        return (code == "17" ? "Steam still says shared files of this game are missing." : "Steam still says this game needs an update.")
+            + " Stop this start, then choose Repair installed files on the game's page and play again."
+    }
+
     /// What the start is doing. `installers`: this start runs the game's one-time
     /// installs first; `installerProgress`: their progress in words;
     /// `installsFinished`: they ended, and the host starts next. `waited`: seconds
@@ -213,11 +225,13 @@ enum DockStartStatus {
     /// that runs only the installs (DockInstallers.installsOnly): no host follows them; the
     /// hint (the session closes, then Madeira asks for a restart) does.
     static func text(_ fields: [String: String], installers: Bool, installerProgress: String?,
-                     installsFinished: Bool, waited: Double, restartHint: String? = nil) -> String {
+                     installsFinished: Bool, waited: Double, restartHint: String? = nil,
+                     stuckWords: Bool = true) -> String {
         if fields["launch-option-missing"] != nil || fields["launch-option-invalid"] != nil {
             return "Steam rejected this game's launch option."
         }
         if fields["launch-update-wait"] != nil && fields["launch-update-ready"] == nil {
+            if stuckWords, let stuck = stuckUpdate(fields) { return stuck }
             return "Steam is installing content this game needs. The game starts when it finishes…"
         }
         // Steam still counts an earlier session as playing (error 35); the Dock asks again.
