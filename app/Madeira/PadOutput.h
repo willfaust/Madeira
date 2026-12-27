@@ -16,6 +16,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// 0/0 turns everything off and leaves the pads as they are.
 void madeira_pad_output_configure(int xinput, int hid);
 
+/// env.MADEIRA_FORCE_PHONE_RUMBLE = 1: player 1's game rumble plays on the
+/// iPhone's Taptic Engine instead of the controller, whose haptics are ignored.
+/// For controllers that report haptics but have no vibration motors. Call before
+/// madeira_pad_output_configure so a new session rebuilds the rumble engines.
+void madeira_pad_output_set_force_phone_rumble(int on);
+
 /// The physical controller in XInput slot 0-3 (slot 0 is also the HID pad's
 /// player 1), or nil. GamepadInput.refreshControllers reports every change.
 void madeira_pad_output_set_slot(int slot, GCController *_Nullable controller);

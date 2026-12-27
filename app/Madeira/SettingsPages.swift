@@ -181,6 +181,14 @@ struct SettingsPageView: View {
     @AppStorage(StockApple.artKey) private var artBehind = true
     @AppStorage(TouchControlStyle.key) private var controlStyle = "glass"
     @AppStorage(GameOrientation.key) private var landscapeOnStart = false
+    /// Force iPhone rumble (env.MADEIRA_FORCE_PHONE_RUMBLE, madeira.cfg).
+    private var forcePhoneRumble: Binding<Bool> {
+        Binding(get: { (MadeiraConfig.get("env.MADEIRA_FORCE_PHONE_RUMBLE") ?? "0") == "1" },
+                set: { on in
+                    MadeiraConfig.set("env.MADEIRA_FORCE_PHONE_RUMBLE", on ? "1" : nil)
+                    LogStore.shared.log("[settings] force iPhone rumble = \(on ? 1 : 0)")
+                })
+    }
     @State private var developerUI = !FrontendChoice.preferNew
     @State private var restartNotice = false
     /// Advanced › Logs and Test Run, opened by A on their rows (settings-pad-rows).
@@ -262,7 +270,14 @@ struct SettingsPageView: View {
             Text("Glass is the system's Liquid Glass. Solid draws each button as a plain opaque disc; a game's Opacity slider still fades them. Landscape turns the phone sideways when a game starts, even with the rotation lock on, and back to free rotation when it ends; a game's Display settings can override it.")
         }
         case .memory: RuntimeMemorySyncSettings(open: { sheet = $0 }, refresh: refresh)
-        case .pointer: Section("Pointer") { LibraryPointerSettings() }
+        case .pointer:
+            Section("Pointer") { LibraryPointerSettings() }
+            Section {
+                Toggle("Force iPhone rumble", isOn: forcePhoneRumble)
+                    .padToggle("ptr-force-phone-rumble", forcePhoneRumble)
+            } footer: {
+                Text("Player 1's game rumble plays on the iPhone's Taptic Engine instead of the controller. Use it when the controller reports haptics but has no vibration motors, such as a GameSir X5 Lite. Takes effect the next time a game starts.")
+            }
         case .controllers: ControllersSettingsPage()
         case .jit: JITSettingsSection()
         case .signing: SigningSettingsSection()

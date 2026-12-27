@@ -1545,6 +1545,12 @@ OVERLAY = {
                 "choices": [("", "On (default)"), ("hid", "DualSense output only"), ("xinput", "XInput rumble only"),
                             ("0", "Off")],
                 "sources": ["app/Madeira/GamepadInput.swift", "app/Madeira/PadOutput.m"]},
+    "env.MADEIRA_FORCE_PHONE_RUMBLE": {"category": "Controllers", "title": "Force iPhone rumble",
+                "kind": "bool", "default": "0",
+                "note": "Off by default. 1: player 1's game rumble plays on the iPhone's Taptic Engine instead of the "
+                        "controller, whose haptics are ignored. For controllers that report haptics but have no "
+                        "vibration motors (e.g. GameSir X5 Lite). Read at session start; the game's own config wins.",
+                "sources": ["app/Madeira/PadOutput.m", "app/Madeira/GamepadInput.swift"]},
     # ml2170/ml2171: XInput battery and Windows.Gaming.Input host pads (docs/CONTROLLERS.md).
     "env.MADEIRA_XINPUT_BATTERY": {"category": "Controllers", "title": "Controller battery level to XInput",
                 "kind": "bool", "default": "1",

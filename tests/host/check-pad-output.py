@@ -331,9 +331,16 @@ need('#import "PadOutput.h"' in bridge, 'bridging header must import PadOutput.h
 swift = (root / 'app/Madeira/GamepadInput.swift').read_text()
 need('madeira_pad_output_configure(' in swift and 'madeira_pad_output_set_slot(Int32(i), controllers[i])' in swift
      and 'madeira_pad_output_set_active(' in swift, 'GamepadInput.swift must drive PadOutput')
-# four exits (the HID mode's non-PlayStation pad takes XInput, ml2100) and the definition
-need(swift.count('beginPadOutput(') == 5, 'every beginPadSession exit configures the output once')
+# six exits (ml2100 HID fallback and the non-PlayStation hid fallback) and the definition
+need(swift.count('beginPadOutput(') == 7, 'every beginPadSession exit configures the output once')
 need('MadeiraConfig.get("env.MADEIRA_PAD_OUTPUT")' in swift, 'the switch must be readable by the config catalog')
+need('madeira_pad_output_set_force_phone_rumble(' in swift and 'MadeiraConfig.get("env.MADEIRA_FORCE_PHONE_RUMBLE")' in swift,
+     'force-iPhone rumble switch is read and passed to PadOutput')
+need('madeira_pad_output_set_force_phone_rumble(int on)' in (root / 'app/Madeira/PadOutput.h').read_text()
+     and 'madeira_pad_output_set_force_phone_rumble(int on)' in pad,
+     'PadOutput exposes the force-iPhone rumble setter')
+need('initAndReturnError:' in pad and 'g_force_phone_rumble' in pad,
+     'force-iPhone rumble uses the device CoreHaptics engine instead of controller haptics')
 
 driver = (root / 'build/win32u-unix/driver_ios.c').read_text()
 hidpad = (root / 'build/wineserver/hidpad_ios.c').read_text()

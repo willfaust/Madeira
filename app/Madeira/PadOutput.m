@@ -49,6 +49,7 @@
 typedef struct { float values[WINIOS_TRIGGER_ZONES]; } MadeiraTriggerPositions;
 
 static int g_xinput, g_hid, g_active = 1;
+static int g_force_phone_rumble;   // env.MADEIRA_FORCE_PHONE_RUMBLE = 1: player 1's rumble on the iPhone Taptic Engine
 static unsigned int g_logged_rumble, g_logged_trigger, g_logged_light, g_logged_index, g_logged_mic;
 static unsigned int g_passes, g_next_tally = 100;
 
@@ -107,6 +108,7 @@ static BOOL MadeiraHapticTry(void (NS_NOESCAPE ^call)(void))
 @implementation MadeiraRumble {
     __weak GCController *_controller;
     int _slot;
+    BOOL _phone;                // forced to the iPhone's Taptic Engine (no controller haptics)
     int _channels;              // 0 not looked yet, 2 left+right handles, 1 one engine, -1 no haptics
     CHHapticEngine *_engine[2];
     id<CHHapticPatternPlayer> _player[2];   // plain players: push restarts them before their event ends
@@ -132,6 +134,19 @@ static BOOL MadeiraHapticTry(void (NS_NOESCAPE ^call)(void))
 - (BOOL)lookUpChannels
 {
     if (_channels) return _channels > 0;
+    // Force iPhone rumble: slot 0 (player 1) sends its game rumble to the
+    // device's own Taptic Engine. The controller is not asked for haptics, so
+    // a pad that advertises engines it does not have (GameSir X5 Lite) cannot
+    // swallow the rumble.
+    if (g_force_phone_rumble && _slot == 0) {
+        _phone = YES;
+        _channels = 1;
+        _want[0] = fmaxf(_want[0], _want[1]);
+        _want[1] = 0;
+        fprintf(stderr, "[hidpad-out] ml2107 slot %d haptics: forced to the iPhone Taptic Engine (controller haptics ignored)\n", _slot);
+        return YES;
+    }
+    _phone = NO;
     GCDeviceHaptics *haptics = _controller.haptics;
     NSSet<GCHapticsLocality> *where = haptics.supportedLocalities;
     if (!haptics) _channels = -1;
@@ -213,14 +228,27 @@ static BOOL MadeiraHapticTry(void (NS_NOESCAPE ^call)(void))
 {
     if (_player[i]) return _player[i];
     if (_failures >= RUMBLE_GIVE_UP || CFAbsoluteTimeGetCurrent() < _retryAt) return nil;
-    GCDeviceHaptics *haptics = _controller.haptics;
-    if (!haptics) return nil;
-    GCHapticsLocality where = _channels == 2 ? (i == 0 ? GCHapticsLocalityLeftHandle : GCHapticsLocalityRightHandle)
-                                             : GCHapticsLocalityDefault;
-    CHHapticEngine *engine = [haptics createEngineWithLocality:where];
-    if (!engine) {
-        [self fail:"createEngineWithLocality" error:nil];
-        return nil;
+    CHHapticEngine *engine = nil;
+    NSString *where = nil;
+    if (_phone) {
+        NSError *engineError = nil;
+        engine = [[CHHapticEngine alloc] initAndReturnError:&engineError];
+        if (!engine) {
+            [self fail:"iPhone haptic engine" error:engineError];
+            return nil;
+        }
+        where = @"iPhone Taptic Engine";
+    } else {
+        GCDeviceHaptics *haptics = _controller.haptics;
+        if (!haptics) return nil;
+        GCHapticsLocality locality = _channels == 2 ? (i == 0 ? GCHapticsLocalityLeftHandle : GCHapticsLocalityRightHandle)
+                                                    : GCHapticsLocalityDefault;
+        engine = [haptics createEngineWithLocality:locality];
+        if (!engine) {
+            [self fail:"createEngineWithLocality" error:nil];
+            return nil;
+        }
+        where = locality;
     }
     engine.playsHapticsOnly = YES;
     __weak MadeiraRumble *weakSelf = self;
@@ -695,6 +723,15 @@ static void pad_output_apply(void)
 
 // --------------------------------------------------------- entry points
 
+void madeira_pad_output_set_force_phone_rumble(int on)
+{
+    on_main(^{
+        g_force_phone_rumble = !!on;
+        fprintf(stderr, "[hidpad-out] ml2107 force iPhone rumble: %s\n",
+                g_force_phone_rumble ? "on (controller haptics ignored)" : "off");
+    });
+}
+
 void madeira_pad_output_configure(int xinput, int hid)
 {
     on_main(^{
@@ -702,9 +739,17 @@ void madeira_pad_output_configure(int xinput, int hid)
         g_xinput = !!xinput;
         g_hid = !!hid;
         g_applied_valid = 0;
+        // Rebuild each connected pad's rumble helper so a changed force-iPhone
+        // setting (or a new game's own config) takes effect from this session.
+        for (i = 0; i < PAD_SLOTS; i++) {
+            if (!g_rumble[i]) continue;
+            [g_rumble[i] teardown];
+            g_rumble[i] = g_slot[i] ? [[MadeiraRumble alloc] initWithController:g_slot[i] slot:i] : nil;
+        }
         winios_gamepad_set_rumble_caps(g_xinput);
         winios_pad_output_set_notify(g_xinput || g_hid ? pad_output_notify : NULL);
-        fprintf(stderr, "[hidpad-out] ml2106 session output: xinput-rumble=%d hid=%d\n", g_xinput, g_hid);
+        fprintf(stderr, "[hidpad-out] ml2106 session output: xinput-rumble=%d hid=%d force-phone-rumble=%d\n",
+                g_xinput, g_hid, g_force_phone_rumble);
         g_phone_failures = 0;
         if (!g_xinput && !g_hid) {
             for (i = 0; i < PAD_SLOTS; i++) [g_rumble[i] stop];

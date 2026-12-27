@@ -1,6 +1,86 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Force iPhone rumble": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iPhone-Vibration erzwingen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Forzar vibración del iPhone"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iPhone 진동 강제"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Forçar vibração do iPhone"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Принудительная вибрация iPhone"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "强制 iPhone 振动"
+          }
+        }
+      }
+    },
+    "Player 1's game rumble plays on the iPhone's Taptic Engine instead of the controller. Use it when the controller reports haptics but has no vibration motors, such as a GameSir X5 Lite. Takes effect the next time a game starts.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spiel-Vibration von Spieler 1 läuft auf dem Taptic Engine des iPhones statt auf dem Controller. Nützlich, wenn der Controller Haptik meldet, aber keine Vibrationsmotoren hat, etwa ein GameSir X5 Lite. Wird beim nächsten Spielstart wirksam."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La vibración del jugador 1 se reproduce en el Taptic Engine del iPhone en lugar del mando. Úsalo cuando el mando indique háptica pero no tenga motores de vibración, como un GameSir X5 Lite. Surte efecto la próxima vez que se inicie un juego."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "플레이어 1의 게임 진동이 컨트롤러 대신 iPhone의 Taptic Engine에서 재생됩니다. GameSir X5 Lite처럼 햅틱을 보고하지만 진동 모터가 없는 컨트롤러에 사용하세요. 다음에 게임을 시작할 때 적용됩니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A vibração do jogador 1 é reproduzida no Taptic Engine do iPhone em vez do controle. Use quando o controle informar háptica mas não tiver motores de vibração, como um GameSir X5 Lite. Entra em vigor na próxima vez que um jogo for iniciado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вибрация игры для игрока 1 воспроизводится на Taptic Engine iPhone вместо контроллера. Используйте, если контроллер сообщает о поддержке тактильной отдачи, но не имеет вибромоторов, например GameSir X5 Lite. Вступает в силу при следующем запуске игры."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "玩家 1 的游戏振动改由 iPhone 的 Taptic Engine 播放，而不是控制器。适用于报告支持触感但没有振动马达的控制器，例如 GameSir X5 Lite。下次开始游戏时生效。"
+          }
+        }
+      }
+    },
     "%@ didn't open when it was tested on %@. It may not start now either.": {
       "localizations": {
         "de": {

@@ -228,6 +228,19 @@ final class GamepadInput: @unchecked Sendable {
         }
     }
 
+    /// Force iPhone rumble (`env.MADEIRA_FORCE_PHONE_RUMBLE = 1`; off by
+    /// default): player 1's game rumble plays on the iPhone's Taptic Engine
+    /// instead of the controller, whose haptics are ignored. For controllers
+    /// that report haptics but have no vibration motors (GameSir X5 Lite).
+    /// The game's own config wins; read at session start.
+    static func configuredForcePhoneRumble() -> Bool {
+        let value = (MadeiraConfig.gameValue("env.MADEIRA_FORCE_PHONE_RUMBLE")
+            ?? MadeiraConfig.get("env.MADEIRA_FORCE_PHONE_RUMBLE")
+            ?? ProcessInfo.processInfo.environment["MADEIRA_FORCE_PHONE_RUMBLE"]
+            ?? "0").lowercased()
+        return ["1", "true", "yes", "on"].contains(value)
+    }
+
     /// ml2100: decide this session's controller path. Called once, before the
     /// wineserver starts (ContentView.runWineFullSequence): the wineserver and
     /// the first Wine process read MADEIRA_HIDPAD to create the device and its
@@ -342,9 +355,12 @@ final class GamepadInput: @unchecked Sendable {
     /// ml2106: arm PadOutput.m for this session. Before the wineserver starts,
     /// so XInputGetCapabilities already reports motors when rumble is on.
     @MainActor private func beginPadOutput(xinput: Bool, hid: Bool, value: String) {
+        let forcePhone = Self.configuredForcePhoneRumble()
+        madeira_pad_output_set_force_phone_rumble(forcePhone ? 1 : 0)
         madeira_pad_output_configure(xinput ? 1 : 0, hid ? 1 : 0)
         LogStore.shared.log("[hidpad-out] ml2106 session env.MADEIRA_PAD_OUTPUT=\(value) "
-                            + "xinput-rumble=\(xinput ? 1 : 0) dualsense-output=\(hid ? 1 : 0)")
+                            + "xinput-rumble=\(xinput ? 1 : 0) dualsense-output=\(hid ? 1 : 0) "
+                            + "force-phone-rumble=\(forcePhone ? 1 : 0)")
     }
 
     /// Documents/madeira.cfg `env.NAME`, else the process environment; only "0" disables.
