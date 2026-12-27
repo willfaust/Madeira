@@ -1150,6 +1150,9 @@ struct SteamDownloadStatus: View {
             ProgressView(value: download.progress.fraction)
             Text(caption).font(.caption).foregroundStyle(.secondary).monospacedDigit()
             if let source { source.font(.caption).foregroundStyle(.secondary) }
+            if source != nil, let miss = download.progress.pcMiss {
+                Text(miss).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
     /// Where the bytes come from while downloading: the PC on this network

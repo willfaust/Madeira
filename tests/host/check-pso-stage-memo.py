@@ -60,6 +60,12 @@ memo = cut("static void mad_sc_stats(void) {", "/* madeira-bcd shader-cache-nati
 note = cut("static void mad_sc_in_fill(", "static int mad_sc_read_file(")
 conv = cut("/* Fills every output as MadeiraIRConvert would", "static void mad_sc_write_file(") + \
     cut("static void mad_sc_save(", "/* SHARED METAL LIBRARIES.")
+# msc-crash-retry has a test of its own (check-msc-crash-retry.py); the fake converter never crashes, so call it directly.
+if "static void mad_ir_convert_guarded(" in conv:
+    i = conv.index("/* msc-crash-retry (madeira.cfg or the game's own file; 0 = off)")
+    j = conv.index("\n}\n", conv.index("static void mad_ir_convert_guarded(")) + 3
+    conv = "static int mad_ir_crash_retry_on(void) { return 1; }\n" + conv[:i] + \
+        "static void mad_ir_convert_guarded(struct madeira_ir_convert_args *a) { MadeiraIRConvert(a); }\n" + conv[j:]
 share = cut("struct mad_libshare { UINT64 k0, k1;", "/* madeira-bcd rsig-miss: the converter") + \
     cut("static int mad_libshare_find(", "/* madeira-bcd pso-lazy-libs (madeira.cfg")
 lz = cut("static int mad_lzlib_on(void) {", "/* madeira-bcd msc-unbounded-retry (madeira.cfg")

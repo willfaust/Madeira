@@ -18,6 +18,7 @@ target_sources(xgameruntime PRIVATE
         System/XGameSave.cpp
         System/XNetworking.cpp
         System/XMisc.cpp
+        System/QueuedEvents.cpp
         System/XSystem.cpp
         System/XGame.cpp
         System/XPersistentLocalStorage.cpp )

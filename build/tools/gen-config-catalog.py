@@ -615,6 +615,12 @@ OVERLAY = {
                         "given a size (2048 samplers, 1000000 others). Horizon Zero Dawn's ranges start at register 4 "
                         "and ~4,900 of its shaders were refused. Once that works for a root signature, its later "
                         "shaders take the sized ranges first."},
+    "msc-crash-retry": {"category": "Direct3D 12", "title": "Second try when the shader converter crashes",
+        "kind": "bool", "default": "1",
+        "note": "Apple's shader converter can crash on a shader. The shader is then converted once more, alone and on a new thread; if that crashes too, its draws are left out instead of the game getting an error. An empty shader is never kept. 0 = as before."},
+    "msc-serial": {"category": "Direct3D 12", "title": "Convert one shader at a time",
+        "kind": "bool", "default": "0",
+        "note": "Only one shader conversion runs at any moment. Loading takes longer. For games where the log says the converter crashed."},
     "pso-placeholder": {"category": "Direct3D 12", "title": "Placeholder for pipelines whose shaders did not convert",
                 "kind": "bool", "default": "0",
                 "note": "Default off. 1: a graphics pipeline whose vertex or pixel shader did not convert is returned "
@@ -997,6 +1003,10 @@ OVERLAY = {
                 "note": "[fex-mb0-exes] Unset by default. 64-bit program names separated by ; (for example Overwatch.exe): only these run with FEX_MULTIBLOCK = 0, every other program of the session keeps multiblock. A FEX_MULTIBLOCK line in the same config wins. In Battle.net's own list for Overwatch 2, whose start-up only got through with multiblock off. 0 or empty: off."},
     "env.MADEIRA_FEX_RWX_DOWNGRADE": {"category": "x86 emulation (FEX)", "title": "FEX: a code page locked again counts as locked", "kind": "text", "default": "",
                 "note": "[fex-rwx-downgrade] (Overwatch 2) Unset by default. 64-bit program names separated by ; (for example Overwatch.exe), or 1 for every 64-bit program: when the program makes a writable code page read-only again, a later write to it gives the program the error Windows gives, instead of being let through. 0 or empty: as before."},
+    "env.MADEIRA_VQ_GUEST_PROT": {"category": "x86 emulation (FEX)", "title": "FEX: a program is told its own page protection", "kind": "text", "default": "",
+                "note": "[vq-guest-prot] (Overwatch 2) Unset by default. 64-bit program names separated by ; (for example Overwatch.exe), or 1 for every 64-bit program: when a program asks how one of its code pages is protected, it gets the protection it set, as on Windows, not the write lock FEX put on it. 0 or empty: as before. After athei/FEX 883827d (Alexander Theissen, MIT)."},
+    "env.MADEIRA_FEX_FCW_HW": {"category": "x86 emulation (FEX)", "title": "FEX: the x87 control word reads as on a PC", "kind": "text", "default": "",
+                "note": "[fcw-hw] (Overwatch 2) Unset by default. 64-bit program names separated by ;, or 1 for every program: the x87 control word reads with the fixed bits real hardware gives. 0 or empty: as before. After athei/FEX 9cdd76c (Alexander Theissen, MIT)."},
     "env.MADEIRA_VOLUME_C_DEVICE": {"category": "Wine server", "title": "Let a program open the C: volume itself", "kind": "bool", "default": "0",
                 "note": "[storage-device] (Overwatch 2) off (default): a program that opens the drive itself (\\\\.\\C:, not a file on it) is told the path does not exist. 1: it opens, as in normal Wine, and answers which disk it is on, its size and that it is flash storage; it cannot be read or written. Drives other than C: are as before."},
     "env.MADEIRA_FEX_MB_FAULT_RIP": {"category": "x86 emulation (FEX)", "title": "FEX: right program address for a fault inside a multi-block", "kind": "bool", "default": "1",
@@ -2596,12 +2606,16 @@ OVERLAY.setdefault("env.MADEIRA_UCRT_ATTACH_ORDER", {"category": "Memory & JIT p
                    "note": "[ucrt-attach-order] 1: ucrtbase.dll (attached early for the emulator) is shown as not yet attached until the program's own imports reach it, as on Windows, so mimalloc-redirect.dll redirects. Test builds turn it on for Roblox Studio. 0 / unset: off."})
 OVERLAY.setdefault("env.MADEIRA_UCRT_GIVE_ALLOC", {"category": "Memory & JIT pool", "title": "Text functions use the program's own memory library", "kind": "bool", "default": "0",
                    "note": "[crt-give] 1: when a 64-bit program's memory library (mimalloc) has taken over malloc and free, the C runtime functions that return memory the program frees (_strdup, _getcwd, _Getdays and 15 more) take that memory from the same library, as on Windows. On by itself for Roblox Studio. 0 / unset: off."})
+OVERLAY.setdefault("env.MADEIRA_BOX_ROUTE", {"category": "Windows, display & input", "title": "Taps reach a message box shown over the game", "kind": "bool", "default": "1",
+    "note": "When a game puts its own window in front of its message box, the box stays visible; taps on it now go to the box. 0 = as before."})
 OVERLAY.setdefault("env.MADEIRA_DESKTOP_ZORDER", {"category": "Windows, display & input", "title": "Wine desktop: windows drawn in Wine's own front-to-back order", "kind": "bool", "default": "0",
                    "note": "[win-order] (desktop-zorder) 1: in the Wine desktop a window that comes to the front is also drawn in front, as on Windows. Without it windows are drawn in the order they were made, so a menu or dialog that is shown again can stay hidden behind a newer window or 3D view. On by itself for Roblox Studio. 0 / unset: off."})
 OVERLAY.setdefault("env.MADEIRA_WINSXS_AMD64_COMCTL", {"category": "App & front end", "title": "Common-Controls 6.0 for 64-bit programs in the Wine desktop", "kind": "bool", "default": "0",
                    "note": "(studio-by-hand) 1: 64-bit programs opened in the Wine desktop get Windows' newer dialogs and controls (fixes \"unimplemented function COMCTL32.dll.TaskDialogIndirect\"); the desktop's own programs keep theirs. On by itself for Roblox Studio and its installer. A line env.MADEIRA_WINSXS_X64_COMCTL wins. 0 / unset: off."})
 OVERLAY.setdefault("env.MADEIRA_STEAM_REFUSAL_WORDS", {"category": "App & front end", "title": "Say why Steam refused to start a game", "kind": "bool", "default": "1",
                    "note": "[steam-refusal-words] On. Steam's own start errors for Steam Families, playtime, storage, missing files, a shared game in use, a pending purchase and a refused sign-in are shown in words. 0 in madeira.cfg: the old generic text."})
+OVERLAY.setdefault("env.MADEIRA_STEAM_STUCK_WORDS", {"category": "App & front end", "title": "Say when Steam keeps refusing a start", "kind": "bool", "default": "1",
+                   "note": "[steam-stuck-words] On. When Steam still says content is missing (17) or an update is needed (19) after Madeira asked again 3 times, the starting screen says so and names Repair installed files. 0 in madeira.cfg: it keeps saying Steam is installing content."})
 OVERLAY.setdefault("env.MADEIRA_STEAM_46_WORDS", {"category": "App & front end", "title": "Steam launch error 46: say what it means", "kind": "bool", "default": "0",
                    "note": "[steam-launch-46-words] Off by default (no approved-on line yet). 1 in madeira.cfg: Steam's launch refusal 46 is shown as \"Steam started this game's program, but it could not be loaded. Export the log: it names the reason.\" 0 / unset: the old generic launch text."})
 OVERLAY.setdefault("env.MADEIRA_WOW_RWX_PLAIN_REREAD", {"category": "Memory & JIT pool", "title": "Read the 32-bit plain-memory setting again on every call", "kind": "bool", "default": "0",
@@ -3289,8 +3303,8 @@ OVERLAY["env.MADEIRA_SYSTEM_MSVCRT"] = {"category": "Wine core (ntdll)", "title"
     "note": "(system-msvcrt) Some old games keep a Windows XP msvcrt.dll in their folder, which does not start here: \"msvcrt.dll\" failed to initialize. 1: Madeira's own is used, as Windows does. Off by default, on for Splinter Cell: Chaos Theory."}
 OVERLAY["env.MADEIRA_WAIT_AUTO"] = {"category": "App & front end", "title": "Keep the game when its launcher closes", "kind": "bool", "default": "1",
     "note": "(launcher-wait-auto) On by default. When a launcher starts the game and closes by itself, the session goes on until the game ends; before, it ended with the launcher. Not in Steam sessions, after a crash or after Quit. env.MADEIRA_WAIT_CHILDREN = 0 or 1 in a game's config decides instead. 0: as before.", "sources": ["app/Madeira/WineProcessBridge.m"]}
-OVERLAY["env.MADEIRA_WAIT_SYSTEM_END"] = {"category": "App & front end", "title": "End the session when only Windows services are left", "kind": "bool", "default": "0",
-    "note": "With env.MADEIRA_WAIT_CHILDREN = 1 a session stays open while a program the launcher started still runs. Wine's own services count as one, so the session could stay on its last picture after the game was gone. 1: it ends 10 seconds after the last real program has gone. Off by default: a launcher that waits longer than that before it starts the game would be cut off."}
+OVERLAY["env.MADEIRA_WAIT_SYSTEM_END"] = {"category": "App & front end", "title": "Go back to the library when only Windows services are left", "kind": "bool", "default": "1",
+    "note": "(wait-system-on) On by default. With env.MADEIRA_WAIT_CHILDREN = 1 a session stays open while a program the launcher started still runs. Wine's own services counted as one, so Madeira stayed on the game's last picture after the game had closed. Now the session ends 10 seconds after the last real program has gone. 0: it waits on, as before."}
 OVERLAY["env.MADEIRA_VK_SWAPCHAIN_CHAIN"] = {"category": "Vulkan routes", "title": "Vulkan: keep the game's own options for its picture", "kind": "bool", "default": "1", "note": "[vk-swapchain-chain] On by default. When the picture is not the window's size, DXVK's format list and present modes still reach the driver. 0: they are dropped, as before."}
 OVERLAY["env.MADEIRA_D3D12_FENCE1"] = {"category": "Direct3D 12", "title": "D3D12: answer the newer fence interface", "kind": "bool", "default": "0",
     "note": "1: a game that asks for ID3D12Fence1 gets it, as on Windows. Off by default; on in the list of The Last of Us Part I."}
@@ -3372,6 +3386,8 @@ OVERLAY["env.MADEIRA_AUTO_FIX_NOT_LOADED"] = {"category": "App & front end", "ti
             "0: the fix is taken out, as before."}
 OVERLAY["env.MADEIRA_PUKEY_ROOM_FIT"] = {"category": "Memory & JIT pool", "title": "Drunken Goddess Reflux: ask for less when there is less room", "kind": "bool", "default": "1",
     "note": "[pukey-room-fit] On by default, for this game's exe only. After the game's Visual C++ installer ran, its 24 GB request no longer fits; the slots then become 256 MiB (12 GB) or smaller. 0: 24 GB is asked for as before."}
+OVERLAY["env.MADEIRA_XBOX_EVENTS"] = {"category": "App & front end", "title": "Xbox games: say that the player and the network are there", "kind": "bool", "default": "",
+    "note": "(mcd2-xbox-events) An Xbox game registers to hear that the player is signed in and that the network is up. Minecraft Dungeons II waits for that before it goes online. No line: on for Minecraft Dungeons II only. 1: on for this game. 0: off."}
 OVERLAY["env.MADEIRA_EXE_WINDOW_NEAR_ALLOC"] = {"category": "Memory", "title": "Executable memory next to the game's exe", "kind": "bool", "default": "0",
     "note": "[exe-window-near-alloc] Off by default. 1: when a program asks for executable memory (1 MB or more) at an address inside the "
             "range held at 0x140000000, the range is released to it. For a program whose own code must lie within 2 GB of its exe "

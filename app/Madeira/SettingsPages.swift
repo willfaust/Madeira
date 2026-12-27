@@ -434,7 +434,7 @@ struct SettingsCreditsSection: View {
                 }
             }
         } footer: {
-            Text("Coffees help pay for Get Help and Claude, the tools behind every build.")
+            Text("If Madeira got your game running, a coffee helps keep the fixes coming. It pays for the Get Help server and Claude.")
         }
     }
 }

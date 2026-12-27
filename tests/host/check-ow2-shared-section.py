@@ -31,7 +31,7 @@ check('wine pin tells FEX about executable data-section views (map-exec-view)', 
 g = (root / 'app/Madeira/GameRecommendations.swift').read_text()
 bn = g[g.index('static let battleNet = GameRecommendation('):]
 bn = bn[:bn.index('""",')]
-check("Battle.net's list (v14) turns it on", 'version: 14' in bn and 'env.MADEIRA_SHARED_SECTION_EXEC = 1' in bn)
+check("Battle.net's list (v14 or later) turns it on", int(re.search(r'version: (\d+)', bn)[1]) >= 14 and 'env.MADEIRA_SHARED_SECTION_EXEC = 1' in bn)
 def body(m):
     start = g.index('config: """', m.start()) + len('config: """')
     return g[start:g.index('"""', start)]

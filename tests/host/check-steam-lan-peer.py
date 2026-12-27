@@ -106,6 +106,24 @@ func unhex(_ s: String) -> Data {
         case "peer-info":
             let r = try! SteamLANPeer.parsePeerContentInfo(unhex(args[2]))
             print("\(r.apps.sorted().map(String.init).joined(separator: ",")) \(r.publicIP)")
+        case "near":
+            print(SteamLANPeer.sameNetwork(args[2], local: UInt32(args[3], radix: 16)!, mask: UInt32(args[4], radix: 16)!))
+        case "netmask":
+            print(String(SteamLANPeer.netmask(of: UInt32(args[2], radix: 16)!), radix: 16))
+        case "missing":
+            // `sent` chunks served, then one after another missing: how many until the PC is dropped (0: never in 1000).
+            let source = SteamPeerChunkSource(host: "127.0.0.1", port: 1, appID: 1, depots: [], accessToken: 1)
+            for _ in 0..<Int(args[2])! { source.recordSuccess(bytes: 1) }
+            print((1...1000).first(where: { _ in source.recordMissing() }) ?? 0)
+        case "failing":
+            let source = SteamPeerChunkSource(host: "127.0.0.1", port: 1, appID: 1, depots: [], accessToken: 1)
+            print((1...1000).first(where: { _ in source.recordFailure() }) ?? 0)
+        case "miss":
+            for miss in [SteamLANMiss.noNetwork, .noPC, .noAddress("PC"), .otherNetwork("PC"), .notAllowed, .noAnswer("PC"),
+                         .refused("PC", 9), .refused("PC", 10), .refused("PC", 15), .noFiles("PC"), .failed] { print(miss.text) }
+        case "discover":
+            let r = SteamLANPeer.discover(host: args[2], clientID: 5, attempts: 1, timeout: 0.3)
+            print("\(r.status == nil) \(r.blocked)")
         case "fetch":
             let source = SteamPeerChunkSource(host: "127.0.0.1", port: UInt16(args[2])!, appID: UInt32(args[3])!,
                                               depots: [UInt32(args[4])!], accessToken: UInt64(args[6])!)
@@ -174,6 +192,23 @@ with tempfile.TemporaryDirectory() as tmp:
 
     require(run('peer-info', (field(1, 2, varint(361420) + varint(1796470)) + field(2, 2, b'73.2.58.169')).hex()) ==
             '361420,1796470 73.2.58.169', 'GetPeerContentInfo answer: the PC\'s apps and public IP')
+
+    # steam-lan-reason: which addresses count as this network, when a PC is dropped, and what the player reads.
+    LOCAL = 'c0a80417'  # 192.168.4.23
+    require([run('near', a, LOCAL, m) for a, m in (('192.168.4.9', 'ffffff00'), ('192.168.5.9', 'ffffff00'),
+                                                    ('192.168.5.9', 'fffffc00'), ('192.168.8.9', 'fffffc00'),
+                                                    ('192.168.4.200', 'fffffff0'), ('fe80::1', 'ffffff00'))] ==
+            ['true', 'false', 'true', 'false', 'true', 'false'],
+            'same network: the /24, or the larger network the mask gives; never less than the /24')
+    require(run('netmask', '7f000001') == 'ff000000' and run('netmask', '01020304') == 'ffffff00',
+            'the interface\'s own mask, a /24 for an address no interface has')
+    require(run('missing', 0) == '64' and run('missing', 1000) == '0' and run('failing') == '4',
+            'missing chunks do not drop a PC that serves others; broken answers still do after 4')
+    texts = run('miss').splitlines()
+    require(len(texts) == 11 and len(set(texts)) == 11 and all(20 < len(t) < 170 for t in texts) and
+            'same account' in texts[1] and 'Local Network' in texts[4] and 'code 15' in texts[8],
+            'each reason has its own short text')
+    require(run('discover', '127.0.0.9') == 'true false', 'a PC that is silent is not taken for a blocked network')
 
     # A scripted PC: answers one stale chunk first (another SHA), then the requested one.
     payload = b'PK\x03\x04' + bytes(range(64))

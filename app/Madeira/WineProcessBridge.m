@@ -4827,10 +4827,11 @@ static void *wine_process_thread(void *arg) {
                         "it started still run (%s) -- a launcher started the game; the session goes on until "
                         "they exit (%s)\n", n, names, autoWait ? "[launcher-wait-auto] MADEIRA_WAIT_AUTO=0 turns this off" : "MADEIRA_WAIT_CHILDREN=1");
                 unsigned ticks = 0, quitTicks = 0;
-                /* launcher-wait-system (from BCD): see madeira_wait_children.h. Off unless env.MADEIRA_WAIT_SYSTEM_END = 1 */
+                /* launcher-wait-system (from BCD): see madeira_wait_children.h. On since wait-system-on (Minecraft Dungeons II,
+                 * 0.3.13: "still running: 1 child process(es) (services.exe), 720 s"); env.MADEIRA_WAIT_SYSTEM_END = 0: off */
                 extern int madeira_live_user_processes(char *buf, int len);
                 const char *se = getenv("MADEIRA_WAIT_SYSTEM_END");
-                const int systemEnd = se && se[0] == '1';
+                const int systemEnd = !(se && se[0] == '0');
                 char userNames[256];
                 unsigned systemTicks = 0, autoTicks = 0, endTicks = 0;   /* the last two: launcher-wait-auto */
                 while ((n = madeira_live_game_children(names, sizeof names, -1.0)) > 0) {

@@ -1055,6 +1055,10 @@ title:tsumajo | tsumajo | iPad | startsOnly | 0.3.6 (306) | Drew for 45 s at abo
 title:乌合之众 demo | 乌合之众 Demo | iPhone | startsOnly | 0.3.6 (306) | Drew for 24 s at about 60 FPS, then crashed | daily/2026-12-25/results.tsv | - | -
 steam:3764200,title:resident evil requiem | Resident Evil Requiem | iPhone | runsWell | 0.3.10 (310) | Drew for 2.1 min at about 34 FPS with no problem in the log; left in the background | daily/2026-12-25/results.tsv | 0.3.10 (310) | -
 title:a.a.u. | A.A.U. | iPhone | runsWithProblems | 0.3.11 (311) | Drew for 3.6 min at about 16 FPS, slowly | daily/2026-12-25/results.tsv | - | -
+steam:1144400 | Senren*Banka | iPad | runsWithFixes | 0.3.13 (313) | Works in Chinese with its recommended settings; no problem found | player test, iPad Air M3, Dec 27 2026 | 0.3.13 (313) | -
+steam:1044620 | Aokana - Four Rhythms Across the Blue | iPad | runsWithFixes | 0.3.13 (313) | Works in Chinese with "Pause threads fully" on; no problem found | player test, iPad Air M3, Dec 27 2026 | 0.3.13 (313) | -
+steam:897220 | Summer Pockets | iPad | runsWithFixes | 0.3.13 (313) | Works in Chinese with Windows language set to Simplified Chinese (on an English device its text overlaps without it); no problem found | player test, iPad Air M3, Dec 27 2026 | 0.3.13 (313) | -
+hand | steam:897220 | env.MADEIRA_GAME_LOCALE = zh-CN | player test, iPad Air M3, Dec 27 2026: Chinese text only
 # Dec 26 2026, by hand: the runs with 18-40 ms a frame on the GPU and 5-7.5 GB are past the launcher (its own runs: 0-1 ms, 3-4.6 GB)
 steam:1174180,title:red dead redemption 2 | Red Dead Redemption 2 | iPhone | runsWithProblems | 0.3.6 (306) | Drew for 9 min at about 17 FPS, then Madeira itself closed | library/game-phone/runs.jsonl.gz (player logs to 2026-12-26) | - | -
 # held against every player run up to 2026-12-26T14:35Z (tools/run-results/refresh.py)
@@ -1189,8 +1193,12 @@ steam:2508780,title:story of seasons: grand bazaar | STORY OF SEASONS: Grand Baz
 # held against every player run up to 2026-12-26T19:51Z (tools/run-results/refresh.py)
 title:yanderesimulator | YandereSimulator | iPhone | runsWell | 0.3.13 (313) | Drew for 7.1 min at about 60 FPS with no problem in the log | library/game-phone/runs.jsonl.gz (player logs to 2026-12-26) | 0.3.13 (313) | -
 title:street fighter 6 demo | Street Fighter 6 Demo | iPhone | runsWithProblems | 0.3.13 (313) | Drew for 7.2 min at about 30 FPS, then Madeira itself closed | library/game-phone/runs.jsonl.gz (player logs to 2026-12-26) | - | -
-logs-through | 2026-12-26T20:26Z
-steam:1144400 | Senren*Banka | iPad | runsWithFixes | 0.3.13 (313) | Works in Chinese with its recommended settings; no problem found | player test, iPad Air M3, Dec 27 2026 | 0.3.13 (313) | -
-steam:1044620 | Aokana - Four Rhythms Across the Blue | iPad | runsWithFixes | 0.3.13 (313) | Works in Chinese with "Pause threads fully" on; no problem found | player test, iPad Air M3, Dec 27 2026 | 0.3.13 (313) | -
-steam:897220 | Summer Pockets | iPad | runsWithFixes | 0.3.13 (313) | Works in Chinese with Windows language set to Simplified Chinese (on an English device its text overlaps without it); no problem found | player test, iPad Air M3, Dec 27 2026 | 0.3.13 (313) | -
-hand | steam:897220 | env.MADEIRA_GAME_LOCALE = zh-CN | player test, iPad Air M3, Dec 27 2026: Chinese text only
+# held against every player run up to 2026-12-26T22:00Z (tools/run-results/refresh.py)
+steam:2050650,title:resident evil 4 | Resident Evil 4 | iPhone | startsOnly | 0.3.13 (313) | Drew for 30 s at about 44 FPS, then crashed | library/game-phone/runs.jsonl.gz (player logs to 2026-12-26) | - | -
+# held against every player run up to 2026-12-26T23:15Z (tools/run-results/refresh.py)
+steam:1663850,title:replaced | REPLACED | iPad | runsWell | 0.3.13 (313) | Drew for 2 min at about 60 FPS with no problem in the log | library/game-phone/runs.jsonl.gz (player logs to 2026-12-26) | 0.3.13 (313) | -
+# held against every player run up to 2026-12-27T00:02Z (tools/run-results/refresh.py)
+steam:2050650,title:resident evil 4 | Resident Evil 4 | iPhone | runsWithProblems | 0.3.13 (313) | Drew for 3.8 min at about 32 FPS in one run; 4 other starts on that build or newer failed or closed early | library/game-phone/runs.jsonl.gz (player logs to 2026-12-27) | - | -
+# held against every player run up to 2026-12-27T01:35Z (tools/run-results/refresh.py)
+steam:1574820,title:until then | Until Then | iPhone | startsOnly | 0.3.6 (306) | Drew for 36 s at about 60 FPS, then crashed | library/game-phone/runs.jsonl.gz (player logs to 2026-12-27) | - | -
+logs-through | 2026-12-27T02:39Z

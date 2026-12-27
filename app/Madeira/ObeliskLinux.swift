@@ -1231,7 +1231,6 @@ extension ObeliskLinuxSession {
     @Published private(set) var release = LinuxRuntimeRelease.pinned
     /// Bumped when a runtime was installed, so the settings page reads its state again.
     @Published private(set) var generation = 0
-    private var observation: NSKeyValueObservation?
     var busy: Bool { phase != .idle }
 
     private func log(_ line: String) { LogStore.shared.log("[linux-runtime] " + line) }
@@ -1289,32 +1288,16 @@ extension ObeliskLinuxSession {
             log("download \(release.version) \(release.url.absoluteString)")
             phase = .downloading(0)
             let archive = support.appendingPathComponent("runtime-download.tar.xz")
-            let task = URLSession.shared.downloadTask(with: release.url) { temp, response, failure in
-                var moved: Error? = failure
-                if failure == nil, let temp {
-                    if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                        moved = LinuxRuntimeError.message("GitHub answered \(http.statusCode).")
-                    } else {
-                        try? FileManager.default.removeItem(at: archive)
-                        do { try FileManager.default.moveItem(at: temp, to: archive) } catch { moved = error }
-                    }
-                }
-                let outcome = moved
-                Task { @MainActor in
-                    let model = LinuxRuntimeModel.shared
-                    model.observation = nil
-                    if let outcome { model.fail(outcome); try? FileManager.default.removeItem(at: archive); return }
-                    model.install(archive: archive, accepted: [release], removeAfter: true, scoped: false)
-                }
-            }
-            observation = task.progress.observe(\.fractionCompleted) { progress, _ in
-                let f = progress.fractionCompleted
-                Task { @MainActor in
-                    let model = LinuxRuntimeModel.shared
-                    if case .downloading = model.phase { model.phase = .downloading(f) }
-                }
-            }
-            task.resume()
+            // (runtime-download-resume) retries and carries on after a stall (RuntimeDownload.swift)
+            do {
+                try await RuntimeDownload.fetch(release.url, to: archive, bytes: release.size, server: "GitHub",
+                                                log: { line in Task { @MainActor in LinuxRuntimeModel.shared.log(line) } },
+                                                progress: { received in Task { @MainActor in
+                                                    let model = LinuxRuntimeModel.shared
+                                                    if case .downloading = model.phase { model.phase = .downloading(min(Double(received) / Double(max(release.size, 1)), 1)) }
+                                                } })
+                install(archive: archive, accepted: [release], removeAfter: true, scoped: false)
+            } catch { fail(error); try? FileManager.default.removeItem(at: archive) }
         }
     }
 

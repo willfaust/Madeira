@@ -278,9 +278,6 @@ enum VCRedistInstaller {
     static var enabled: Bool { MadeiraConfig.flag("MADEIRA_VCREDIST") }
     static let packages = VCRedistPin.packages
 
-    /// The running download's progress observation (kept while it runs).
-    private var observations: [NSKeyValueObservation] = []
-
     private init() {}
 
     var busy: Bool { phase != .idle }
@@ -330,6 +327,7 @@ enum VCRedistInstaller {
                 for package in Self.packages {
                     let base = done
                     let file = try await self.download(package) { received in
+                        guard case .downloading = self.phase else { return }   // a late report must not hide the next step
                         self.phase = .downloading(Double(base + received) / Double(VCRedistPin.totalBytes))
                     }
                     downloaded.append((package, file))
@@ -371,30 +369,12 @@ enum VCRedistInstaller {
             log("\(package.fileName): already downloaded and verified")
             return kept
         }
-        let temp: URL = try await withCheckedThrowingContinuation { continuation in
-            let task = URLSession.shared.downloadTask(with: package.url) { temp, response, failure in
-                if let failure { continuation.resume(throwing: failure); return }
-                guard let temp, let http = response as? HTTPURLResponse else {
-                    continuation.resume(throwing: VCRedistError.message("No response from Microsoft's download server.")); return
-                }
-                guard http.statusCode == 200 else {
-                    continuation.resume(throwing: VCRedistError.message("Microsoft's download server answered \(http.statusCode) for \(package.fileName).")); return
-                }
-                guard response?.url?.host == VCRedistPin.host, response?.url?.scheme == "https" else {
-                    continuation.resume(throwing: VCRedistError.message("\(package.fileName) was served from an unexpected address.")); return
-                }
-                // The temporary file is removed when this closure returns: keep it.
-                try? FileManager.default.removeItem(at: kept)
-                do { try FileManager.default.moveItem(at: temp, to: kept); continuation.resume(returning: kept) }
-                catch { continuation.resume(throwing: error) }
-            }
-            observations.append(task.observe(\.countOfBytesReceived) { task, _ in
-                let received = task.countOfBytesReceived
-                Task { @MainActor in progress(min(received, package.bytes)) }
-            })
-            task.resume()
-        }
-        observations.removeAll()
+        // (runtime-download-resume) retries and carries on after a stall (RuntimeDownload.swift)
+        try await RuntimeDownload.fetch(package.url, to: kept, bytes: package.bytes, server: "Microsoft",
+                                        accept: { $0.scheme == "https" && $0.host == VCRedistPin.host },
+                                        log: { line in Task { @MainActor in VCRedistModel.shared.log(line) } },
+                                        progress: { received in Task { @MainActor in progress(min(received, package.bytes)) } })
+        let temp = kept
         let attrs = try FileManager.default.attributesOfItem(atPath: temp.path)
         guard (attrs[.size] as? Int64) == package.bytes else {
             try? FileManager.default.removeItem(at: temp)
@@ -589,7 +569,6 @@ enum XAudio2Installer {
     @Published private(set) var complete = false
     @Published var error: String?
 
-    private var observations: [NSKeyValueObservation] = []
     private init() { refresh() }
 
     var busy: Bool { phase != .idle }
@@ -613,9 +592,11 @@ enum XAudio2Installer {
         error = nil
         phase = .downloading(0)
         log("install: XAudio2 2.7 from Microsoft's DirectX June 2010 package, \(XAudio2Pin.megabytes) MB")
+        let shared = DXNativesModel.shared.busy   // (runtime-download-resume) it fetches the same package: wait and use its file
         Task { [weak self] in
             guard let self else { return }
             do {
+                while shared, DXNativesModel.shared.busy { try await Task.sleep(nanoseconds: 500_000_000) }
                 let file = try await self.download()
                 self.phase = .installing
                 let files = try await Task.detached(priority: .userInitiated) { try XAudio2Installer.extract(installer: file) }.value
@@ -623,7 +604,7 @@ enum XAudio2Installer {
                     try VCRedistInstaller.install(dlls, into: XAudio2Installer.folder(arch))
                     self.log("\(arch): \(dlls.keys.sorted().joined(separator: ", ")) placed in \(XAudio2Installer.folder(arch).lastPathComponent)")
                 }
-                try? FileManager.default.removeItem(at: file)
+                if !DXNativesModel.shared.busy { try? FileManager.default.removeItem(at: file) }   // still wanted when it waits
                 self.refresh()
                 self.phase = .idle
                 if self.complete { self.log("installed; the next session links them") }
@@ -641,29 +622,14 @@ enum XAudio2Installer {
             log("already downloaded and verified")
             return kept
         }
-        let temp: URL = try await withCheckedThrowingContinuation { continuation in
-            let task = URLSession.shared.downloadTask(with: XAudio2Pin.url) { temp, response, failure in
-                if let failure { continuation.resume(throwing: failure); return }
-                guard let temp, let http = response as? HTTPURLResponse else {
-                    continuation.resume(throwing: VCRedistError.message("No response from Microsoft's download server.")); return
-                }
-                guard http.statusCode == 200 else {
-                    continuation.resume(throwing: VCRedistError.message("Microsoft's download server answered \(http.statusCode).")); return
-                }
-                guard response?.url?.scheme == "https" else {
-                    continuation.resume(throwing: VCRedistError.message("The package was served from an unexpected address.")); return
-                }
-                try? FileManager.default.removeItem(at: kept)
-                do { try FileManager.default.moveItem(at: temp, to: kept); continuation.resume(returning: kept) }
-                catch { continuation.resume(throwing: error) }
-            }
-            observations.append(task.observe(\.countOfBytesReceived) { task, _ in
-                let received = min(task.countOfBytesReceived, XAudio2Pin.bytes)
-                Task { @MainActor in self.phase = .downloading(Double(received) / Double(XAudio2Pin.bytes)) }
-            })
-            task.resume()
-        }
-        observations.removeAll()
+        // (runtime-download-resume) retries and carries on after a stall (RuntimeDownload.swift)
+        try await RuntimeDownload.fetch(XAudio2Pin.url, to: kept, bytes: XAudio2Pin.bytes, server: "Microsoft",
+                                        log: { line in Task { @MainActor in XAudio2Model.shared.log(line) } },
+                                        progress: { received in Task { @MainActor in
+                                            guard case .downloading = XAudio2Model.shared.phase else { return }
+                                            XAudio2Model.shared.phase = .downloading(Double(min(received, XAudio2Pin.bytes)) / Double(XAudio2Pin.bytes))
+                                        } })
+        let temp = kept
         let attrs = try FileManager.default.attributesOfItem(atPath: temp.path)
         guard (attrs[.size] as? Int64) == XAudio2Pin.bytes, try WineMonoInstaller.sha256(of: temp) == XAudio2Pin.sha256 else {
             try? FileManager.default.removeItem(at: temp)
@@ -764,7 +730,6 @@ enum DotNet10Pin {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var installed = false
     @Published var error: String?
-    private var observations: [NSKeyValueObservation] = []
     private init() {}
 
     var busy: Bool { phase != .idle }
@@ -804,6 +769,7 @@ enum DotNet10Pin {
                 for package in DotNet10Pin.packages {
                     let base = done
                     files.append(try await self.download(package) { received in
+                        guard case .downloading = self.phase else { return }   // a late report must not hide the next step
                         self.phase = .downloading(Double(base + received) / total)
                     })
                     done += package.bytes
@@ -853,29 +819,12 @@ enum DotNet10Pin {
             while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
             return hasher.finalize().map { String(format: "%02x", $0) }.joined()
         }
-        let temp: URL = try await withCheckedThrowingContinuation { continuation in
-            let task = URLSession.shared.downloadTask(with: package.url) { temp, response, failure in
-                if let failure { continuation.resume(throwing: failure); return }
-                guard let temp, let http = response as? HTTPURLResponse else {
-                    continuation.resume(throwing: VCRedistError.message("No response from Microsoft's download server.")); return
-                }
-                guard http.statusCode == 200 else {
-                    continuation.resume(throwing: VCRedistError.message("Microsoft's download server answered \(http.statusCode) for \(package.fileName).")); return
-                }
-                guard response?.url?.scheme == "https", let host = response?.url?.host, host == DotNet10Pin.host || host.hasSuffix(".microsoft.com") else {
-                    continuation.resume(throwing: VCRedistError.message("\(package.fileName) was served from an unexpected address.")); return
-                }
-                try? FileManager.default.removeItem(at: kept)
-                do { try FileManager.default.moveItem(at: temp, to: kept); continuation.resume(returning: kept) }
-                catch { continuation.resume(throwing: error) }
-            }
-            observations.append(task.observe(\.countOfBytesReceived) { task, _ in
-                let received = task.countOfBytesReceived
-                Task { @MainActor in progress(min(received, package.bytes)) }
-            })
-            task.resume()
-        }
-        observations.removeAll()
+        // (runtime-download-resume) retries and carries on after a stall (RuntimeDownload.swift)
+        try await RuntimeDownload.fetch(package.url, to: kept, bytes: package.bytes, server: "Microsoft",
+                                        accept: { $0.scheme == "https" && ($0.host == DotNet10Pin.host || ($0.host ?? "").hasSuffix(".microsoft.com")) },
+                                        log: { line in Task { @MainActor in DotNet10Model.shared.log(line) } },
+                                        progress: { received in Task { @MainActor in progress(min(received, package.bytes)) } })
+        let temp = kept
         let size = (try FileManager.default.attributesOfItem(atPath: temp.path)[.size] as? Int64) ?? 0
         guard size == package.bytes, try sha512(temp) == package.sha512 else {
             try? FileManager.default.removeItem(at: temp)
@@ -1285,12 +1234,15 @@ enum DXNativesFromGame {
             error = "A session is running. Try again when it has ended."; return
         }
         error = nil
-        working = "Downloading…"
+        let shared = XAudio2Model.shared.busy   // (runtime-download-resume) it fetches the same package: wait and use its file
+        working = shared ? "Waiting for the XAudio2 download…" : "Downloading…"
         let bases = DXNativesPin.bases(extra: MadeiraConfig.get("env.MADEIRA_DX_NATIVES_SET"))   // more d3dx / d3dcompiler names for DirectX extras to keep besides the four newest, e.g. d3dx9_36,d3dx9_42 (madeira.cfg; install again after changing it)
         log("install: \(bases.joined(separator: ", ")) from Microsoft's DirectX June 2010 package, \(XAudio2Pin.megabytes) MB")
         Task { [weak self] in
             guard let self else { return }
             do {
+                while shared, XAudio2Model.shared.busy { try await Task.sleep(nanoseconds: 500_000_000) }
+                self.working = "Downloading…"
                 let file = try await Self.download()
                 self.working = "Unpacking and checking…"
                 let files = try await Task.detached(priority: .userInitiated) {
@@ -1300,7 +1252,7 @@ enum DXNativesFromGame {
                     try VCRedistInstaller.install(dlls, into: DXNativesInstaller.folder(arch))
                     self.log("\(arch): \(dlls.keys.sorted().joined(separator: ", ")) placed in \(DXNativesInstaller.folder(arch).lastPathComponent)")
                 }
-                try? FileManager.default.removeItem(at: file)
+                if !XAudio2Model.shared.busy { try? FileManager.default.removeItem(at: file) }   // still wanted when it waits
                 self.working = nil
                 self.refresh()
                 if self.complete { self.log("installed; used only by a game whose config has env.MADEIRA_DX_NATIVES = 1") }
@@ -1319,13 +1271,13 @@ enum DXNativesFromGame {
             return (try? WineMonoInstaller.sha256(of: url)) == XAudio2Pin.sha256
         }
         if verified(kept) { return kept }
-        let (temp, response) = try await URLSession.shared.download(from: XAudio2Pin.url)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200, response.url?.scheme == "https" else {
-            try? FileManager.default.removeItem(at: temp)
-            throw VCRedistError.message("Microsoft's download server did not send the package.")
-        }
-        try? FileManager.default.removeItem(at: kept)
-        try FileManager.default.moveItem(at: temp, to: kept)
+        // (runtime-download-resume) retries and carries on after a stall (RuntimeDownload.swift)
+        try await RuntimeDownload.fetch(XAudio2Pin.url, to: kept, bytes: XAudio2Pin.bytes, server: "Microsoft",
+                                        log: { line in Task { @MainActor in DXNativesModel.shared.log(line) } },
+                                        progress: { received in Task { @MainActor in
+                                            guard DXNativesModel.shared.working?.hasPrefix("Downloading") == true else { return }
+                                            DXNativesModel.shared.working = "Downloading… \(min(received, XAudio2Pin.bytes) * 100 / XAudio2Pin.bytes)%"
+                                        } })
         guard verified(kept) else {
             try? FileManager.default.removeItem(at: kept)
             throw VCRedistError.message("The download does not match its pinned size and SHA-256. Nothing was installed.")
@@ -1531,11 +1483,15 @@ enum PhysXInstaller {
     }
 
     private static func download(_ package: PhysXPin.Package) async throws {
-        let (temp, response) = try await URLSession.shared.download(from: package.url)
+        // (runtime-download-resume) retries and carries on after a stall (RuntimeDownload.swift)
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("madeira-" + package.fileName)
+        try await RuntimeDownload.fetch(package.url, to: temp, bytes: package.bytes, server: "NVIDIA",
+                                        log: { line in Task { @MainActor in PhysXModel.shared.log(line) } },
+                                        progress: { received in Task { @MainActor in
+                                            guard PhysXModel.shared.working != nil else { return }
+                                            PhysXModel.shared.working = "Downloading \(package.fileName)… \(min(received, package.bytes) * 100 / package.bytes)%"
+                                        } })
         defer { try? FileManager.default.removeItem(at: temp) }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200, response.url?.scheme == "https" else {
-            throw VCRedistError.message("NVIDIA's download server did not send \(package.fileName).")
-        }
         let size = (try? FileManager.default.attributesOfItem(atPath: temp.path))?[.size] as? Int64
         let sum = try WineMonoInstaller.sha256(of: temp)
         guard size == package.bytes, sum == package.sha256 else {

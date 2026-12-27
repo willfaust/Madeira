@@ -1500,6 +1500,33 @@ enum AutoTuneCore {
    ]
   },
   {
+   "id": "frozen-after-game-ended",
+   "proof": "line",
+   "when": [
+    "stuck",
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "\\[WineProc\\] still running: 1 child process\\(es\\) \\(services\\.exe\\), \\d{3,} s"
+   ],
+   "none": [
+    "MADEIRA_WAIT_SYSTEM_END ?= ?\\d"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_WAIT_SYSTEM_END",
+     "value": "1",
+     "plain": "Goes back to the library about 10 seconds after the game has ended."
+    }
+   ],
+   "min_build": 235,
+   "say": "The game itself had already ended. Madeira was still waiting for one of Windows' own background programs, so its last picture stayed on the screen. With this line Madeira goes back to the library by itself. It doesn't change why the game ended.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
    "id": "rocket-league-windows-engine",
    "proof": "line",
    "when": [
@@ -2190,7 +2217,8 @@ enum AutoTuneCore {
     "SpaceEngine",
     "game config \\d+ line\\(s\\): [^|]*\\bswap-mb\\b",
     "\\[game-end\\][^\\n]*Windows error 0xC0000005",
-    "renderer_dx12\\.jai"
+    "renderer_dx12\\.jai",
+    "last-run-end how=ios-background"
    ],
    "lines": [
     {
@@ -9471,6 +9499,34 @@ enum AutoTuneCore {
    ]
   },
   {
+   "id": "fallout76-exe-window",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Fallout ?76|Fallout76\\.exe",
+    "Unhandled page fault on execute access to [0-9A-Fa-f]{10,16}"
+   ],
+   "none": [
+    "\\[exe-window\\] widened"
+   ],
+   "lines": [
+    {
+     "key": "exe-window-mb",
+     "value": "176",
+     "plain": "Gives the game's program file more room at its fixed address."
+    }
+   ],
+   "min_build": 319,
+   "say": "Fallout 76 stopped because part of its program file had no room at the address it needs. The line below gives it more room. It is something to try: it comes from reading Madeira's code and has not been run on a device. From Madeira 0.3.22 on, Madeira does this by itself for this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
    "id": "engine-picked-not-automatic",
    "proof": "line",
    "when": [
@@ -9885,13 +9941,13 @@ enum AutoTuneCore {
     /// It leaves out what this build sets by itself, launch arguments, DLL overrides and paths.
     // BEGIN worked-settings
     static let workedJSON = #"""
-{"format": 1, "kind": "worked", "made": "2026-12-26T19:51:44Z", "entries": [
-  {"game": "melvoridle2arunescapeadventure", "players": 2, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 306, "lines": {"env.DOTNET_EnableWriteXorExecute": "0", "env.MADEIRA_VULKAN_OFF_ICD": "1"}},
+{"format": 1, "kind": "worked", "made": "2026-12-27T02:03:24Z", "entries": [
   {"game": "sekiro", "players": 2, "gb": 8, "devices": ["iPad16,3", "iPad16,4", "iPad16,5", "iPad16,6", "iPad16,11"], "min_build": 306, "lines": {"env.MADEIRA_CTX_CPU_AREA": "2", "env.MADEIRA_FREE_DELAY_MS": "2000", "env.MADEIRA_NLS_EXTRA": "1", "env.MADEIRA_WAIT_CHILDREN": "1"}},
   {"game": "100orangejuice", "players": 1, "gb": 8, "devices": ["iPhone16,1", "iPhone16,2", "iPad16,1", "iPad16,2"], "min_build": 306, "lines": {"env.MADEIRA_WR_STRIP_NOEXEC": "1"}},
-  {"game": "boston", "players": 1, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 313, "lines": {"env.MADEIRA_OPTIN_DLLS": "mfplay", "env.MADEIRA_WG_64BIT": "1"}},
+  {"game": "boston", "players": 1, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 313, "lines": {"env.MADEIRA_D3D12_DXBC_SLOTS": "1", "env.MADEIRA_D3D12_PLAIN_CUBE": "1", "env.MADEIRA_D3D12_ROOT_BUF_LEN": "1", "env.MADEIRA_OPTIN_DLLS": "mfplay", "env.MADEIRA_WG_64BIT": "1"}},
   {"game": "driftlegends2", "players": 1, "gb": 6, "devices": ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPad15,7", "iPad15,8"], "min_build": 306, "lines": {"swap-mb": "8192", "swap-mode": "2"}},
-  {"game": "eldenring", "players": 1, "gb": 8, "devices": ["iPhone18,3", "iPhone18,5"], "min_build": 304, "lines": {"env.MADEIRA_D3D12_DXBC_SLOTS": "1", "env.MADEIRA_D3D12_PLAIN_CUBE": "1", "env.MADEIRA_D3D12_ROOT_BUF_LEN": "1", "swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "eldenring", "players": 1, "gb": 8, "devices": ["iPhone18,3", "iPhone18,5"], "min_build": 304, "lines": {"swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "enterthegungeon", "players": 1, "gb": 4, "devices": ["iPhone13,1", "iPhone13,2", "iPad13,1", "iPad13,2", "iPad13,18", "iPad13,19"], "min_build": 304, "lines": {"pool": "512", "swap-mb": "8192", "swap-mode": "2"}},
   {"game": "fearstofathomwoodburygetaway", "players": 1, "gb": 8, "devices": ["iPhone17,1", "iPhone17,2"], "min_build": 236, "lines": {"swap-mb": "8192", "swap-mode": "2"}},
   {"game": "gamenight", "players": 1, "gb": 8, "devices": ["iPad14,3", "iPad14,4", "iPad14,5", "iPad14,8", "iPad14,9", "iPad14,10", "iPad14,11"], "min_build": 306, "lines": {"env.MADEIRA_VULKAN_OFF_ICD": "1"}},
   {"game": "hifirush", "players": 1, "gb": 12, "devices": ["iPhone18,1", "iPhone18,2", "iPhone18,4"], "min_build": 306, "lines": {"env.MADEIRA_SELF_WRITE": "1", "env.MADEIRA_X64_HOOK_ZONE": "1"}},
@@ -9899,15 +9955,19 @@ enum AutoTuneCore {
   {"game": "hozy", "players": 1, "gb": 8, "devices": ["iPad16,3", "iPad16,4", "iPad16,5", "iPad16,6", "iPad16,11"], "min_build": 306, "lines": {"dxmt": "d3d11.mipClampBC=2", "env.MADEIRA_OPTIN_DLLS": "mfplay", "env.MADEIRA_WG_64BIT": "1", "ram-reserve-mb": "2560", "swap-mb": "8192", "swap-mode": "2", "vram-mb": "768", "vram-trim-mb": "2560"}},
   {"game": "johngleep", "players": 1, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 236, "lines": {"env.MADEIRA_VULKAN_OFF_ICD": "1"}},
   {"game": "melvoridle2arunescapeadventure", "players": 1, "gb": 8, "devices": ["iPhone16,1", "iPhone16,2", "iPad16,1", "iPad16,2"], "min_build": 306, "lines": {"env.DOTNET_EnableWriteXorExecute": "0", "env.MADEIRA_VULKAN_OFF_ICD": "1"}},
+  {"game": "melvoridle2arunescapeadventure", "players": 1, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 313, "lines": {"env.MADEIRA_VULKAN_OFF_ICD": "1"}},
   {"game": "natsunoato", "players": 1, "gb": 6, "devices": ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPad15,7", "iPad15,8"], "min_build": 306, "lines": {"env.MADEIRA_DXMT_BC_ASTC": "1", "swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "octopathtraveler", "players": 1, "gb": 6, "devices": ["iPhone14,2", "iPhone14,3", "iPhone14,7", "iPhone14,8", "iPad14,2"], "min_build": 313, "lines": {"env.MADEIRA_DXMT_BC_ASTC": "1", "env.MADEIRA_OPTIN_DLLS": "mfplay", "env.MADEIRA_WG_64BIT": "1", "swap-mb": "8192", "swap-mode": "2"}},
   {"game": "outlast", "players": 1, "gb": 8, "devices": ["iPad13,4", "iPad13,5", "iPad13,6", "iPad13,8", "iPad13,10", "iPad13,11", "iPad13,16", "iPad13,17"], "min_build": 306, "lines": {"env.MADEIRA_WAIT_CHILDREN": "1"}},
   {"game": "pathogenic", "players": 1, "gb": 8, "devices": ["iPad16,3", "iPad16,4", "iPad16,5", "iPad16,6", "iPad16,11"], "min_build": 236, "lines": {"env.MADEIRA_VULKAN_OFF_ICD": "1"}},
   {"game": "peeltheearthdemo", "players": 1, "gb": 8, "devices": ["iPhone17,1", "iPhone17,2"], "min_build": 306, "lines": {"env.MADEIRA_VULKAN_OFF_ICD": "1"}},
+  {"game": "reanimal", "players": 1, "gb": 16, "devices": ["iPad13,5", "iPad13,7", "iPad13,8", "iPad13,9", "iPad13,10", "iPad13,11"], "min_build": 313, "lines": {"env.MADEIRA_D3D12_WAVESIZE_FIX": "1"}},
   {"game": "residentevil7biohazard", "players": 1, "gb": 6, "devices": ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPad15,7", "iPad15,8"], "min_build": 306, "lines": {"env.MADEIRA_DXMT_BC_ASTC": "1", "env.MADEIRA_WG_64BIT": "1", "swap-mb": "8192", "swap-mode": "2"}},
   {"game": "riskofrain2", "players": 1, "gb": 6, "devices": ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPad15,7", "iPad15,8"], "min_build": 304, "lines": {"swap-mb": "8192", "swap-mode": "2"}},
   {"game": "sektori", "players": 1, "gb": 8, "devices": ["iPhone17,3", "iPhone17,4", "iPhone17,5"], "min_build": 236, "lines": {"env.MADEIRA_SUSPEND_LOCK_SAFE": "1"}},
   {"game": "sonicorigins", "players": 1, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 306, "lines": {"env.MADEIRA_FEX_AVX": "1"}},
   {"game": "standardprocedures", "players": 1, "gb": 8, "devices": ["iPhone17,1", "iPhone17,2"], "min_build": 306, "lines": {"env.MADEIRA_VULKAN_OFF_ICD": "1"}},
+  {"game": "streetfighter6demo", "players": 1, "gb": 12, "devices": ["iPhone18,1", "iPhone18,2", "iPhone18,4"], "min_build": 313, "lines": {"async-submit": "1", "d3d12-binding-tier": "3", "d3d12-fl-12-1": "1", "d3d12-int-rt-noblend": "1", "d3d12-pso-cached-blob": "1", "d3d12-reserved-swap": "1", "d3d12-tile-based": "0", "d3d12-tiled-resources": "1", "d3d12-typed-uav-load": "1", "env.MADEIRA_CTX_CPU_AREA": "2", "env.MADEIRA_D3D12_PERSISTENT_CULL_FIX": "1", "env.MADEIRA_FEX_AVX": "1", "env.MADEIRA_FREE_DELAY_MS": "2000", "env.MADEIRA_PAD_EARLY_SLOT": "1", "env.MADEIRA_SELF_WRITE": "1", "env.MADEIRA_WAIT_CHILDREN": "1", "env.MADEIRA_WARMER_SWEEP_CYCLES": "30", "env.MADEIRA_WG_64BIT": "1", "env.MADEIRA_X64_API_BODIES": "0", "env.MADEIRA_X64_HOOK_ZONE": "1", "swap-images": "1", "swap-mb": "4096", "swap-mode": "2"}},
   {"game": "terraria", "players": 1, "gb": 6, "devices": ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPad15,7", "iPad15,8"], "min_build": 306, "lines": {"env.MADEIRA_DXMT_BC_ASTC": "1", "swap-mb": "8192", "swap-mode": "2"}},
   {"game": "unbeatable", "players": 1, "gb": 8, "devices": ["iPhone17,1", "iPhone17,2"], "min_build": 313, "lines": {"swap-mb": "8192", "swap-mode": "2", "vulkan": "kosmickrisp"}},
   {"game": "universesandbox", "players": 1, "gb": 6, "devices": ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPad15,7", "iPad15,8"], "min_build": 236, "lines": {"swap-mb": "4096", "swap-mode": "2"}},

@@ -20,6 +20,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "../private.h"
+#include "QueuedEvents.h"
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -506,11 +507,23 @@ public:
     {
         if (!token) return E_POINTER;
         token->token = ++nextToken;
+        if (callback && IsSignedIn() && MadeiraXboxEventsOn())   /* mcd2-xbox-events */
+        {
+            UINT64 queued = 0;
+            const HRESULT hr = MadeiraQueueEvent( queue, [context, callback]
+            {
+                MadeiraXboxLog( "[xbox-events] told the game: the player is signed in" );
+                callback( context, g_defaultUser.localId, XUserChangeEvent::SignedInAgain );
+            }, &queued );
+            MadeiraXboxLog( "[xbox-events] game listens for the player, hr=0x%08lx rev=mcd2-xbox-events-1", static_cast<unsigned long>(hr) );
+            if (SUCCEEDED( hr )) token->token = queued;
+        }
         return S_OK;
     }
 
     BOOLEAN WINAPI XUserUnregisterForChangeEvent( XTaskQueueRegistrationToken token, BOOLEAN wait ) override
     {
+        MadeiraCancelEvent( token.token, wait );
         return TRUE;
     }
 

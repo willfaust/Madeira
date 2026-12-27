@@ -125,7 +125,10 @@ for ident in ('battle-net', 'battle-net-setup'):
     assert presets[ident]['switches'].endswith('launchMode: "desktop", startServices: true'), (ident, presets[ident]['switches'])
 bnet_lines = presets['battle-net']['lines']
 # Version 5 (BattleNet Test 9, 2026-11-15): web fonts off, or its pages draw no text.
-assert presets['battle-net']['version'] == 14   # v14 (ow2-screen) = v13 + a 16:9 screen of 720 lines and no Direct3D 12 for Overwatch.exe; v13 (ow2-bnet-installer) = v12 + own writes for Overwatch.exe alone; v12 (volume-c-device) = v11 + the C: volume opens; v11 (ow2-multiblock-off) = v10 + multiblock off for Overwatch.exe alone + its quit trace; v10 (ow2-steam-list) = v9 + Overwatch's data-sync and fault-guard lines; v9 (bnettest20): the proven try10 config + env.MADEIRA_SHARED_SECTION_EXEC = 1 (games/battlenet/try11-ow2.txt)
+assert presets['battle-net']['version'] == 15   # v15 (ow2-guest-view) = v14 + two lines for Overwatch.exe alone; v14 (ow2-screen) = v13 + a 16:9 screen of 720 lines and no Direct3D 12 for Overwatch.exe; v13 (ow2-bnet-installer) = v12 + own writes for Overwatch.exe alone; v12 (volume-c-device) = v11 + the C: volume opens; v11 (ow2-multiblock-off) = v10 + multiblock off for Overwatch.exe alone + its quit trace; v10 (ow2-steam-list) = v9 + Overwatch's data-sync and fault-guard lines; v9 (bnettest20): the proven try10 config + env.MADEIRA_SHARED_SECTION_EXEC = 1 (games/battlenet/try11-ow2.txt)
+# ow2-guest-view: for Overwatch.exe alone.
+for key in ('MADEIRA_VQ_GUEST_PROT', 'MADEIRA_FEX_FCW_HW'):
+    assert all('env.%s = Overwatch.exe' % key in l for l in (bnet_lines, presets['overwatch-2']['lines'])), key
 assert 'env.MADEIRA_ALERT_RECHECK_MS = 500' in presets['battle-net']['lines']
 for line in ('pool-split = 1', 'pool-low = 1', 'env.MADEIRA_WOW_PLACEHOLDERS = 1', 'env.WINEDLLOVERRIDES = locationapi=d',
              'env.DXMT_SMALL_RINGS = Battle.net Launcher.exe;Battle.net.exe;Agent.exe;Overwatch.exe',
@@ -166,7 +169,7 @@ assert {'swap-mode = 2', 'env.MADEIRA_SWAP_MIN_KB = 64', 'env.MADEIRA_SWAP_SMALL
 setup2 = newer.pop('battle-net-setup')
 setup2 = setup2[-1] if isinstance(setup2, list) else setup2   # re9-lists (build 231) keeps a list per id
 missing = [l for l in bnet_lines if not l.startswith('#') and l not in setup2['lines']]
-assert setup2['version'] == 4 and not missing, ('battle-net-setup v4 lacks', missing)
+assert setup2['version'] == 5 and not missing, ('battle-net-setup v5 lacks', missing)
 assert setup2['switches'] == presets['battle-net']['switches']
 # Each list in the Steam title table is recognised once.
 titles_src = block(lists_src, '    static let steamTitles: [SteamTitle] = [', '\n    ]\n')
@@ -579,7 +582,7 @@ assert presets['gta4-steam']['version'] == 7 and presets['gta4-steam']['switches
 for ident in MERGED:
     p = presets[ident]
     # memory-kill-lists: Subnautica 2 version 4, Dawn of Defiance and Silksong version 2
-    assert p['version'] == (6 if ident == 'overwatch-2' else 2 if ident == 'satisfactory-steam' else 4 if ident == 'counter-strike-2' else 3 if ident == 'gtasa-de-steam' else 3 if ident == 'clair-obscur-expedition-33' else 4 if ident == 'rdr1-steam' else 2 if ident == 'teardown' else 5 if ident in ('project-zomboid', 'beamng-drive') else 3 if ident == 'minecraft-dungeons' else 4 if ident == 'sbox' else 2 if ident in ('fnaf-remake-maps', 'quaver', 'steep', 'pragmata', 'final-fantasy-tactics-ivalice-chronicles', 'minecraft-dungeons-2', 'sbox', 'dawn-of-defiance', 'hollow-knight-silksong', 'euro-truck-simulator-2') else 4 if ident in ('baldurs-gate-3', 'project-zomboid', 'subnautica-2') else 3 if ident in ('overwatch-2', 'rimworld', 'subnautica-2', 'resident-evil-requiem', 'counter-strike-2') else 5 if ident == 'slay-the-spire-2' else 2 if ident in ('batman-arkham-city-goty', 'diablo-ii-resurrected', 'counter-strike-2', 'metaphor-refantazio', 'goals', 'dotnet-large-heap', 'cyberpunk-2077', 'the-escapists-2', 'aokana', 'grounded', 'hades-ii', 'tekken-8', 'pacific-drive', 'clair-obscur-expedition-33') else 1), ident
+    assert p['version'] == (7 if ident == 'overwatch-2' else 2 if ident == 'satisfactory-steam' else 4 if ident == 'counter-strike-2' else 3 if ident == 'gtasa-de-steam' else 3 if ident == 'clair-obscur-expedition-33' else 4 if ident == 'rdr1-steam' else 2 if ident == 'teardown' else 5 if ident in ('project-zomboid', 'beamng-drive') else 3 if ident == 'minecraft-dungeons' else 4 if ident == 'sbox' else 2 if ident in ('fnaf-remake-maps', 'quaver', 'steep', 'pragmata', 'final-fantasy-tactics-ivalice-chronicles', 'minecraft-dungeons-2', 'sbox', 'dawn-of-defiance', 'hollow-knight-silksong', 'euro-truck-simulator-2') else 4 if ident in ('baldurs-gate-3', 'project-zomboid', 'subnautica-2') else 3 if ident in ('overwatch-2', 'rimworld', 'subnautica-2', 'resident-evil-requiem', 'counter-strike-2') else 5 if ident == 'slay-the-spire-2' else 2 if ident in ('batman-arkham-city-goty', 'diablo-ii-resurrected', 'counter-strike-2', 'metaphor-refantazio', 'goals', 'dotnet-large-heap', 'cyberpunk-2077', 'the-escapists-2', 'aokana', 'grounded', 'hades-ii', 'tekken-8', 'pacific-drive', 'clair-obscur-expedition-33') else 1), ident
     # mcd-list-v2: Minecraft Dungeons alone lists mfplay.
     assert not any(line.startswith((() if ident == 'minecraft-dungeons' else ('env.MADEIRA_OPTIN_DLLS',)) + ('env.MADEIRA_WINTYPES', 'env.MADEIRA_D3D8 ',
                                     'env.MADEIRA_STEAM_IDENTITY', 'env.MADEIRA_MFC_DOCK', 'pool-split-retry'))
@@ -1653,6 +1656,12 @@ sd = presets['sleeping-dogs-definitive-edition']
 assert sd['lines'][2:] == ['env.MADEIRA_EC_HOOK_TRACE = 0'], sd
 assert 'SteamTitle(appIDs: [307690], folders: ["sleepingdogsdefinitiveedition"]' in titles_src
 print('PASS: memory-lists-2: four new lists, State of Decay 2 v5, Ori v2')
+
+# halo-first-start (Dec 26 2026): the sign-in browser of Halo MCC needs the room from the first start.
+halo = presets['halo-mcc']
+assert halo['version'] == 2 and settings(halo) == ['env.MADEIRA_EC_HOOK_TRACE = 0', 'env.STEAM_COMPAT_APP_ID = 976730', 'pool-split = 1',
+                                                   'env.MADEIRA_X64_IMAGE_NOCOPY = 1'], halo
+print('PASS: halo-first-start: Halo MCC v2 keeps DLL copies out of the pool from the first start')
 
 # pacific-drive-dx11 (Dec 21 2026): -dx11 reaches the game both ways: Launch arguments (a start without Steam's client)
 # and env.MADEIRA_CHILD_ARGS (a Madeira Dock start through Steam's client).

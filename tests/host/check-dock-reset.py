@@ -118,7 +118,7 @@ check(re.search(r'if DockInstallers\.installsOnly, running, !offered, let finish
                 r'Date\(\)\.timeIntervalSince\(finished\) >= 45 \{\s*offered = true', view) is not None,
       'a session an installer\'s program keeps open: the restart is offered 45 s after the installs (after a registry save)')
 check('restartHint: DockInstallers.installsOnly\n' in library and
-      '? (model.installsRestartReady ? DockInstallers.closeWords : DockInstallers.closingWords) : nil)' in library and
+      '? (model.installsRestartReady ? DockInstallers.closeWords : DockInstallers.closingWords) : nil' in library and
       'if let restartHint { return' in screen,
       'the starting screen says the session closes (no restart before Wine has saved the registry)')
 # The starting screen's Close Madeira: 45 s after the batch, by its own poll, so it needs neither

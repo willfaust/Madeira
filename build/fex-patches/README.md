@@ -124,3 +124,5 @@ patches onto it (or drop a patch the new pin already covers).
 0116 off-fix-signs (log only; `[off-fix]` lines name an off switch at the moment it would have helped; Madeira's own; source: fix off-fix-signs/README.md)
 
 0119 codebuf-once (off, on for Black Ops III; env.MADEIRA_FEX_CODEBUF_ONCE = 1; Madeira's own; source: fix bo3-code-room/README.md)
+
+0121 ow2-guest-view (guest-view protection and FCW hardware hint in the ARM64EC module; env.MADEIRA_VQ_GUEST_PROT; Madeira's own; source: fix ow2-guest-view/README.md)

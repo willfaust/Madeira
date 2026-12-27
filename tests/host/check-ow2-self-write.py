@@ -21,7 +21,7 @@ def rec(rid):
 
 ver, lines = rec("overwatch-2")
 check("Overwatch's list is version 4 or later and allows its own writes", ver >= 4 and "env.MADEIRA_SELF_WRITE = 1" in lines)
-s3 = re.search(r'id: "battle-net-setup", title: "[^"]*", version: 4,\s*config: """(.*?)"""', read("app/Madeira/GameRecommendations.swift"), re.S)
+s3 = re.search(r'id: "battle-net-setup", title: "[^"]*", version: (?:[4-9]|\d\d+),\s*config: """(.*?)"""', read("app/Madeira/GameRecommendations.swift"), re.S)
 bnet, setup = [l for l in rec("battle-net")[1] if l and l[0] != "#"], [l.strip() for l in s3[1].splitlines()] if s3 else []
 check("Battle.net's list allows it for Overwatch.exe alone", "env.MADEIRA_SELF_WRITE_EXES = Overwatch.exe" in bnet
       and not any(l.startswith("env.MADEIRA_SELF_WRITE =") for l in bnet + setup))

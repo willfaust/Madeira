@@ -7030,7 +7030,8 @@ struct LibraryHUD: View {
                                         installerProgress: progress, installsFinished: DockInstallers.finishedAt != nil,
                                         waited: Date().timeIntervalSince(hostDue),
                                         restartHint: DockInstallers.installsOnly
-                                            ? (model.installsRestartReady ? DockInstallers.closeWords : DockInstallers.closingWords) : nil)
+                                            ? (model.installsRestartReady ? DockInstallers.closeWords : DockInstallers.closingWords) : nil,
+                                        stuckWords: MadeiraConfig.flag("MADEIRA_STEAM_STUCK_WORDS", fallback: true))
         }
     }
 
