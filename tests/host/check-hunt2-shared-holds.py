@@ -25,7 +25,7 @@ def member(text, start):
 
 
 button = member(content, 'struct TouchControlButton: View {')
-button = ''.join(member(button, s) for s in ['private func send(', 'private func stickKeys(', 'private func applyStick(']).replace('private ', '')
+button = ''.join(member(button, s) for s in ['private func send(', 'static func send(', 'private func stickKeys(', 'private func applyStick(']).replace('private ', '')
 view = member(zones, 'final class GestureZoneView: UIView {')
 view = ''.join(member(view, s) for s in ['private func holdThreshold(', 'static func pulse(', 'private func release(']).replace('private ', '')
 code = r'''
