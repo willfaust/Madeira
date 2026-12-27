@@ -56,13 +56,14 @@ import Darwin
 #endif
 enum SteamError: Error { case chunkDownloadFailed(String), chunkDecodeFailed(String), checksumMismatch, contentHTTP(Int) }
 enum SteamLog { static func trace(_ text: @autoclosure () -> String) {}; static func event(_ text: String) {} }
-struct SteamPeerChunkSource { let host = ""; var failures = 0
-    func serves(_ d: UInt32) -> Bool { false }; func recordFailure() -> Bool { false } }
+struct SteamPeerChunkSource { let host = ""; var failures = 0; let allowsMissing = true; var missing = 0
+    func serves(_ d: UInt32) -> Bool { false }; func recordFailure() -> Bool { false }; func recordMissing() -> Bool { false } }
 struct DepotManifest: Sendable { struct ChunkEntry: Sendable { var shaHex = "fixture"; var crc: UInt32 = 0; var uncompressedSize: UInt32 = 16; var offset: UInt64 = 0 } }
 enum ContentDecryptor { static func processChunk(encryptedData: Data, depotKey: Data, expectedCRC: UInt32, expectedSize: Int) throws -> Data { encryptedData } }
 ''' + block('final class ContentHostHealth:') + '\nenum Harness {\n' + block('struct DepotPlan:') + '\n' + helpers + r'''
     private static func fetchChunkFromPeer(_ c: DepotManifest.ChunkEntry, plan: DepotPlan, peer: SteamPeerChunkSource, path: String) async throws {}
     private static func peerFailure(_ error: Error) -> String { "" }
+    private struct PeerLacksChunk: Error { let result: UInt32 }
     nonisolated(unsafe) static var backAt = Date.distantPast
     nonisolated(unsafe) static var failure: [String: URLError.Code] = [:]
     nonisolated(unsafe) static var asked: [String] = []

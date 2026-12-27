@@ -4,7 +4,7 @@ import pathlib, subprocess, tempfile
 root = pathlib.Path(__file__).resolve().parents[2]
 src = (root / "app/Madeira/WineProcessBridge.m").read_text(encoding="utf-8")
 loop = src[src.index("const int systemEnd ="):src.index("the last child process exited after")]
-assert "const int systemEnd = se && se[0] == '1';" in loop   # off without a line
+assert "const int systemEnd = !(se && se[0] == '0');" in loop   # wait-system-on: on without a line, 0 turns it off
 assert "systemEnd && madeira_wait_system_tick(" in loop and "quit-ends-children" in loop
 prog = r'''
 #include <assert.h>
