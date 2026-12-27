@@ -41,6 +41,12 @@ Or install one from the **Store** tab ([Guide 2](02-steam-sign-in.md)).
 <details>
 <summary><b>If it does not work</b></summary>
 
+**Apple sign-in fails with error -20970 or -29004**  
+Apple changed its sign-in on December 25, so older sideloading apps fail even with the right password. Too many tries can lock your Apple account, so update first, then sign in again:
+
+- [iloader](https://github.com/nab138/iloader/releases/latest) 2.4.8 or newer
+- [SideInstaller](https://github.com/FrizzleM/SideInstaller/releases/latest) 2.7.1 or newer. Its first sign-in can take a few minutes.
+
 **Couldn’t Enable JIT**  
 Settings › JIT › Help with JIT has plain steps for the common problems. Check that the VPN is on (WireGuard, Guide 16, or LocalDevVPN) and the pairing file is imported. Madeira does not silently change methods after a failure.
 
