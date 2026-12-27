@@ -683,6 +683,9 @@ assert 'guard last == "playgtav.exe" && fileExists(folder + "\\\\GTA5.exe") else
        '                return inSteam ? gta5LegacySteam : gta5LegacyOther' in match
 assert 'case "gta5.exe":\n            // GTA V Legacy\'s game program, inside or outside a Steam library.\n' \
        '            return inSteam ? gta5LegacySteam : gta5LegacyOther' in match
+# Counter-Strike 2's program only in Valve's folders: CatSystem2, a visual novel engine, names its program cs2.exe too.
+assert 'case "cs2.exe" where Array(parts.dropLast().suffix(3)) == ["game", "bin", "win64"]:' in match and match.count('"cs2.exe"') == 1
+assert '"cs2.exe"' not in lists_src.replace(match, '')
 # The merged Steam titles: by App ID or folder after the lists above, by program in the switch's default.
 assert 'return steamTitles.first { title in\n' in match
 assert 'default:\n            if let list = steamTitles.first(where: { $0.programs.contains(last) || (inSteam && $0.steamPrograms.contains(last)) })?.list {\n                return list\n            }' in match
@@ -1077,6 +1080,12 @@ check(id(steam + #"\Call of Duty Black Ops"#, 42700) == "black-ops-1" && id(stea
       && id(steam + #"\Call of Duty Black Ops\BlackOps.exe"#) == "black-ops-1", "the first Black Ops by App ID, folder and program")
 check(id(steam + #"\Call of Duty Black Ops"#, 42710) == "none" && id(steam + #"\Call of Duty Black Ops\BlackOpsMP.exe"#) == "none",
       "the first Black Ops' multiplayer shares the folder and has no list")
+let cs2 = steam + #"\Counter-Strike Global Offensive"#
+check(id(cs2, 730) == "counter-strike-2" && id(cs2) == "counter-strike-2" && id(cs2 + #"\game\bin\win64\cs2.exe"#) == "counter-strike-2"
+      && id(cs2 + #"\game\bin\win64\cs2.exe"#, 730) == "counter-strike-2" && id(#"C:\Games\CS2\game\bin\win64\cs2.exe"#) == "counter-strike-2",
+      "Counter-Strike 2 by App ID, folder and program")
+check(id(#"C:\Games\A Visual Novel\cs2.exe"#) == "none" && id(#"C:\cs2.exe"#) == "none" && id(steam + #"\A Visual Novel\cs2.exe"#) == "none",
+      "a CatSystem2 visual novel's cs2.exe is not Counter-Strike 2")
 check(id(steam + #"\The Escapists 2"#, 641990) == "the-escapists-2" && id(steam + #"\The Escapists 2\TheEscapists2.exe"#) == "the-escapists-2",
       "The Escapists 2 by App ID, folder and program")
 check(id(steam + #"\Senren"#, 1144400) == "senren-banka", "Senren*Banka by App ID")
