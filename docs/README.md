@@ -18,6 +18,7 @@ Looking for how to do something in the app? Start with the **[guides](guides/REA
 | Stores: Epic, GOG, itch.io, EA app, Amazon Games, Game Jolt | [`EPIC.md`](EPIC.md), [`GOG.md`](GOG.md), [`ITCH.md`](ITCH.md), [`EA.md`](EA.md), [`AMAZON.md`](AMAZON.md), [`GAMEJOLT.md`](GAMEJOLT.md) |
 | External drives | [`EXTERNAL_STORAGE.md`](EXTERNAL_STORAGE.md) |
 | Windows language per game | [`GAME_LANGUAGE.md`](GAME_LANGUAGE.md) |
+| Visual novels tested on an iPad | [`compatibility/visual-novels-ipad.md`](compatibility/visual-novels-ipad.md) |
 | Licensing in detail | [`LICENSING.md`](LICENSING.md) |
 
 ## Licensing

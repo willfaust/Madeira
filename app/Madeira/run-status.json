@@ -1,6 +1,6 @@
 {
  "version": 1,
- "generated": "2026-12-26",
+ "generated": "2026-12-27",
  "newestBuild": "0.3.19 (319)",
  "logsThrough": "2026-12-26T20:26Z",
  "games": [
@@ -612,6 +612,24 @@
    ],
    "retest": true,
    "retestBuild": "0.3.6 (306)"
+  },
+  {
+   "keys": [
+    "steam:1044620"
+   ],
+   "title": "Aokana - Four Rhythms Across the Blue",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWithFixes",
+     "build": "0.3.13 (313)",
+     "summary": "Works in Chinese with \"Pause threads fully\" on; no problem found",
+     "source": "player test, iPad Air M3, Dec 27 2026"
+    }
+   ],
+   "lastGood": "0.3.13 (313)",
+   "retest": true,
+   "retestBuild": "0.3.13 (313)"
   },
   {
    "keys": [
@@ -11803,6 +11821,24 @@
   },
   {
    "keys": [
+    "steam:1144400"
+   ],
+   "title": "Senren*Banka",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWithFixes",
+     "build": "0.3.13 (313)",
+     "summary": "Works in Chinese with its recommended settings; no problem found",
+     "source": "player test, iPad Air M3, Dec 27 2026"
+    }
+   ],
+   "lastGood": "0.3.13 (313)",
+   "retest": true,
+   "retestBuild": "0.3.13 (313)"
+  },
+  {
+   "keys": [
     "steam:41000",
     "title:serious sam hd: the first encounter"
    ],
@@ -13495,6 +13531,27 @@
    ],
    "retest": true,
    "retestBuild": "0.3.6 (306)"
+  },
+  {
+   "keys": [
+    "steam:897220"
+   ],
+   "title": "Summer Pockets",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWithFixes",
+     "build": "0.3.13 (313)",
+     "summary": "Works in Chinese with Windows language set to Simplified Chinese (on an English device its text overlaps without it); no problem found",
+     "source": "player test, iPad Air M3, Dec 27 2026"
+    }
+   ],
+   "lastGood": "0.3.13 (313)",
+   "handLines": [
+    "env.MADEIRA_GAME_LOCALE = zh-CN"
+   ],
+   "retest": true,
+   "retestBuild": "0.3.13 (313)"
   },
   {
    "keys": [
