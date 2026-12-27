@@ -19696,6 +19696,16 @@ static int mad_sc_read_file(const UINT64 key[2], unsigned char **blob_out, SIZE_
     CloseHandle(f);
     return ok;
 }
+/* msc-crash-retry and msc-serial: see mad_ir_convert_guarded. */
+static int g_ir_crash_retry = -1, g_ir_serial;
+static int mad_ir_crash_retry_on(void) {
+    if (g_ir_crash_retry < 0) {
+        g_ir_serial = mad_cfg_int_pe("msc-serial", 0) ? 1 : 0;   /* 1: one shader conversion at a time */
+        if (g_ir_serial) d3d12_log("[madeira-d3d12] msc-serial = 1: shaders are converted one at a time\n");
+        g_ir_crash_retry = mad_cfg_int_pe("msc-crash-retry", 1) ? 1 : 0;   /* 0: a crash in the converter is an empty library, as before */
+    }
+    return g_ir_crash_retry;
+}
 /* Fills every output as MadeiraIRConvert would from a stored entry; a sizing
  * call (no out_buf) gets BUFFER_TOO_SMALL with the length. Returns 1 if the
  * entry is valid for this call. */
@@ -19764,7 +19774,9 @@ static int mad_sc_load(struct madeira_ir_convert_args *a, const UINT64 key[2], i
     *fresh = 0;
     if (m && m->blob && m->key[0] == key[0] && m->key[1] == key[1]) { blob = m->blob; size = m->size; from_memo = 1; *fresh = m->fresh; }
     else if (!mad_sc_read_file(key, &blob, &size)) return 0;
-    ok = mad_sc_apply(a, key, blob, size);
+    /* msc-crash-retry: an empty library in a file is a crash that was stored. Not
+     * checked in mad_sc_apply: the stage memo's entries have no library bytes. */
+    ok = (((const struct mad_sc_hdr *)blob)->ret_len || !mad_ir_crash_retry_on()) && mad_sc_apply(a, key, blob, size);
     if (ok && !a->out_buf && m) {   /* a sizing call: the fill call comes next on this thread */
         if (!from_memo) mad_sc_memo_set(m, key, blob, size, 0);
         return 1;
@@ -19845,6 +19857,119 @@ static void mad_sc_save(const struct madeira_ir_convert_args *a, const UINT64 ke
     mad_sc_write_file(key, blob, total);
     free(blob);
 }
+/* msc-crash-retry (madeira.cfg or the game's own file; 0 = off): Apple's shader
+ * converter can crash inside a conversion. The fault handler then ends the unix
+ * call, so the converter's code after it never ran and the request still said
+ * MADEIRA_IR_OK with 0 bytes. Resident Evil Requiem (0.3.17, 2026-12-26 12:55
+ * PM MT: "[syscall-fault-ret] #3 ... llvm::Type::getScalarSizeInBits", then
+ * "PS: the backend rejected the converted library (0 bytes)") got E_FAIL for a
+ * pipeline, stopped with "Fatal D3D error", and the 0-byte result went into the
+ * shader cache, where the next start found it.
+ * A started request is marked; if the mark is still there afterwards the
+ * converter crashed. The shader is then converted once more from the start, with
+ * no other conversion running and on a new thread. A thread the converter
+ * crashed on never calls it again, its later shaders go to new threads too: in
+ * the 1:07 PM run the converter ended the whole app about a second after such a
+ * crash. Each conversion reads its own copy of the bytecode (developer forum
+ * thread 837182: parallel conversions can corrupt memory). A crash is never put
+ * into the shader cache; for the rest of the session the shader counts as failed,
+ * and a graphics pipeline without its shader becomes a placeholder (see
+ * pso-placeholder).
+ * msc-serial = 1 converts one shader at a time from the start (slower loading). */
+#define MAD_IR_STARTED 0x4d434f4eu   /* no madeira_ir_status: the converter always writes one */
+#define MAD_IR_BAD_MAX 64
+static SRWLOCK g_ir_run_lock = SRWLOCK_INIT;   /* shared: a normal conversion; exclusive: a second try, or msc-serial */
+static SRWLOCK g_ir_bad_lock = SRWLOCK_INIT;
+static struct { UINT64 k0, k1, len; } g_ir_bad[MAD_IR_BAD_MAX];   /* shaders given up on in this session */
+static unsigned g_ir_bad_n;
+static volatile LONG g_ir_crashes, g_ir_giveups, g_ir_tls = -1;
+struct mad_ir_job { struct madeira_ir_convert_args *a; int alone; };
+static void mad_ir_run(struct madeira_ir_convert_args *a, int alone) {
+    const uint64_t dxil = a->dxil;
+    void *own = a->dxil && a->dxil_len ? malloc((SIZE_T)a->dxil_len) : NULL;
+    if (own) { memcpy(own, (const void *)(uintptr_t)dxil, (SIZE_T)a->dxil_len); a->dxil = (uint64_t)(uintptr_t)own; }
+    a->ret_status = MAD_IR_STARTED;
+    if (alone) AcquireSRWLockExclusive(&g_ir_run_lock); else AcquireSRWLockShared(&g_ir_run_lock);
+    MadeiraIRConvert(a);
+    if (alone) ReleaseSRWLockExclusive(&g_ir_run_lock); else ReleaseSRWLockShared(&g_ir_run_lock);
+    a->dxil = dxil;
+    free(own);
+}
+static DWORD WINAPI mad_ir_job_thread(void *arg) {
+    struct mad_ir_job *j = arg;
+    mad_ir_run(j->a, j->alone);
+    return 0;
+}
+/* A new thread cannot start while this one holds the loader lock. */
+static int mad_ir_loader_locked(void) {
+    BOOLEAN (WINAPI *held)(RTL_CRITICAL_SECTION *) =
+        (BOOLEAN (WINAPI *)(RTL_CRITICAL_SECTION *))(void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlIsCriticalSectionLockedByThread");
+#ifdef __arm64ec__
+    char *teb = mad_teb_self();
+#else
+    char *teb = (char *)NtCurrentTeb();
+#endif
+    RTL_CRITICAL_SECTION *lock = *(RTL_CRITICAL_SECTION **)(*(char **)(teb + 0x60) + 0x110);   /* TEB64.Peb, PEB64.LoaderLock */
+    return !held || !lock || held(lock);
+}
+static void mad_ir_run_fresh(struct madeira_ir_convert_args *a, int alone) {
+    struct mad_ir_job j = { a, alone };
+    HANDLE t = mad_ir_loader_locked() ? NULL : CreateThread(NULL, 0, mad_ir_job_thread, &j, 0, NULL);
+    if (!t) { mad_ir_run(a, alone); return; }
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+}
+static int mad_ir_thread_spent(int mark) {   /* did the converter crash on this thread? */
+    LONG i = g_ir_tls;
+    if (i < 0) {
+        DWORD n;
+        if (!mark || (n = TlsAlloc()) == TLS_OUT_OF_INDEXES) return 0;
+        if (InterlockedCompareExchange(&g_ir_tls, (LONG)n, -1) != -1) TlsFree(n);
+        i = g_ir_tls;
+    }
+    if (mark) TlsSetValue((DWORD)i, (void *)1);
+    return TlsGetValue((DWORD)i) != NULL;
+}
+static int mad_ir_bad(const UINT64 k[2], UINT64 len, int add) {
+    unsigned i; int hit = 0;
+    if (add) AcquireSRWLockExclusive(&g_ir_bad_lock); else AcquireSRWLockShared(&g_ir_bad_lock);
+    for (i = 0; i < g_ir_bad_n && !hit; i++) hit = g_ir_bad[i].k0 == k[0] && g_ir_bad[i].k1 == k[1] && g_ir_bad[i].len == len;
+    if (add && !hit && g_ir_bad_n < MAD_IR_BAD_MAX) { g_ir_bad[g_ir_bad_n].k0 = k[0]; g_ir_bad[g_ir_bad_n].k1 = k[1]; g_ir_bad[g_ir_bad_n++].len = len; }
+    if (add) ReleaseSRWLockExclusive(&g_ir_bad_lock); else ReleaseSRWLockShared(&g_ir_bad_lock);
+    return hit;
+}
+static void mad_ir_failed(struct madeira_ir_convert_args *a) {
+    a->ret_len = 0; a->ret_error_code = 0;
+    a->ret_status = MADEIRA_IR_NO_METALLIB;   /* not COMPILE_FAILED: msc-fail-memo must not remember it */
+    snprintf(a->ret_note, sizeof a->ret_note, "the converter crashed on it");
+}
+static void mad_ir_convert_guarded(struct madeira_ir_convert_args *a) {
+    const unsigned char *b = (const unsigned char *)(uintptr_t)a->dxil;
+    UINT64 k[2] = { 0, 0 };   /* the container's own hash: the same in every run */
+    char id[33] = "?"; unsigned i; int spent; LONG n;
+    if (!mad_ir_crash_retry_on()) { MadeiraIRConvert(a); return; }
+    if (b && a->dxil_len >= 20) memcpy(k, b + 4, sizeof k);
+    if (g_ir_giveups && (k[0] || k[1]) && mad_ir_bad(k, a->dxil_len, 0)) { mad_ir_failed(a); return; }
+    spent = mad_ir_thread_spent(0);
+    if (spent) mad_ir_run_fresh(a, g_ir_serial); else mad_ir_run(a, g_ir_serial);
+    if (a->ret_status != MAD_IR_STARTED) return;
+    n = InterlockedIncrement(&g_ir_crashes);
+    if (!spent) mad_ir_thread_spent(1);
+    if (b && a->dxil_len >= 20) for (i = 0; i < 16; i++) snprintf(id + 2 * i, 3, "%02x", b[4 + i]);
+    if (n <= 32)
+        d3d12_log("[msc-crash] #%ld the converter crashed on shader %s (%llu bytes%s); converting it again alone on a new thread\n",
+                  (long)n, id, (unsigned long long)a->dxil_len, a->ps_valid ? ", pixel" : "");
+    mad_ir_run_fresh(a, 1);
+    if (a->ret_status != MAD_IR_STARTED) {
+        if (n <= 32) d3d12_log("[msc-crash] shader %s: the second try ended with status %u, %llu bytes\n", id, a->ret_status,
+                               (unsigned long long)a->ret_len);
+        return;
+    }
+    if (n <= 32) d3d12_log("[msc-crash] shader %s: the converter crashed again; the shader is left out of this session\n", id);
+    if (k[0] || k[1]) mad_ir_bad(k, a->dxil_len, 1);
+    InterlockedIncrement(&g_ir_giveups);
+    mad_ir_failed(a);
+}
 /* A sizing call that misses: convert ONCE, with room for every output the fill
  * call will ask for (the caller's own range arrays and entry buffer, plus
  * temporary ones for the metallib, vertex inputs, resource locations and the
@@ -19869,13 +19994,13 @@ static int mad_sc_convert_full(struct madeira_ir_convert_args *a, const UINT64 k
     if (!b.out_entry) b.out_entry = (uint64_t)(uintptr_t)entry;
     *(char *)(uintptr_t)b.out_entry = 0;   /* the converter only writes a name it found */
     if (buf2) { b.out_buf2 = (uint64_t)(uintptr_t)buf2; b.out_cap2 = 256u << 10; }
-    MadeiraIRConvert(&b);
+    mad_ir_convert_guarded(&b);
     if (b.ret_status == MADEIRA_IR_BUFFER_TOO_SMALL && b.ret_len > cap && b.ret_len <= (256u << 20)) {
         free(buf);   /* bigger than the guess: once more into the exact size */
         cap = (SIZE_T)b.ret_len;
         if (!(buf = malloc(cap))) goto done;
         b.out_buf = (uint64_t)(uintptr_t)buf; b.out_cap = cap;
-        MadeiraIRConvert(&b);
+        mad_ir_convert_guarded(&b);
     }
     if (b.ret_status != MADEIRA_IR_OK) {
         if (b.ret_status != MADEIRA_IR_BUFFER_TOO_SMALL) {
@@ -19986,7 +20111,7 @@ static void mad_ir_convert_cached(struct madeira_ir_convert_args *a) {   /* made
 }
 static void mad_ir_convert_cached_impl(struct madeira_ir_convert_args *a) {
     UINT64 key[2]; int fresh = 0;
-    if (!mad_sc_init()) { MadeiraIRConvert(a); return; }
+    if (!mad_sc_init()) { mad_ir_convert_guarded(a); return; }
     mad_sc_key(a, key);
     if (g_scn) mad_scn_key_note(a, key);   /* madeira-bcd shader-cache-native: pso-lazy-libs asks for it again */
     if (mad_sc_load(a, key, &fresh)) {
@@ -19998,8 +20123,8 @@ static void mad_ir_convert_cached_impl(struct madeira_ir_convert_args *a) {
         int r = mad_sc_convert_full(a, key);
         if (r < 0 || (r > 0 && mad_sc_load(a, key, &fresh))) return;
     }
-    MadeiraIRConvert(a);
-    if (a->out_buf && a->ret_status == MADEIRA_IR_OK && a->ret_len <= a->out_cap) {
+    mad_ir_convert_guarded(a);
+    if (a->out_buf && a->ret_status == MADEIRA_IR_OK && (a->ret_len || !mad_ir_crash_retry_on()) && a->ret_len <= a->out_cap) {
         InterlockedIncrement(&g_sc_miss);
         mad_sc_save(a, key);
         mad_sc_stats();
@@ -21957,7 +22082,7 @@ static HRESULT device_CreateGraphicsPipelineState_impl(ID3D12Device *This,
          * draws are skipped and counted. Horizon Zero Dawn (build 475, 2026-10-09
          * 16:20) played on with thousands of refused pipelines, then stopped with
          * an "Error" box when its settings menu was refused one. */
-        if (mad_pso_placeholder_on()) {
+        if (mad_pso_placeholder_on() || g_ir_giveups) {   /* msc-crash-retry: also once the converter crashed on a shader for good */
             LONG n = InterlockedIncrement(&g_pso_placeholders);
             if (n <= 16 || !(n % 500))
                 d3d12_log("[madeira-d3d12] pso-placeholder: the %s stage did not convert; returning a placeholder "
