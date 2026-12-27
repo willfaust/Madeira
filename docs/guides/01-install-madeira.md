@@ -12,13 +12,15 @@ Get the **.ipa** from the [latest release](https://github.com/willfaust/Madeira/
 
 <img src="clips/01-2.webp" width="600" alt="Sign in to Levada">
 
+**Already have SideStore or AltStore on the device? Skip Levada and go to step 4. Levada can break them.**
+
 On a computer: get [Levada 0.2.2](https://github.com/camhoc/Levada/releases/tag/v0.2.2), connect your device with a cable, open Levada’s settings and add your Apple ID. Windows also needs [iTunes](https://support.apple.com/en-us/106372).
 
 ## 3. Install it
 
 <img src="clips/01-3.webp" width="600" alt="Install it">
 
-Import the **.ipa** and press **Install**. Don’t use Levada on a device that has SideStore or AltStore: it can break them.
+Import the **.ipa** and press **Install**.
 
 ## 4. Already have SideStore or AltStore?
 
