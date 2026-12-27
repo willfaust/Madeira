@@ -579,7 +579,7 @@ assert presets['gta4-steam']['version'] == 7 and presets['gta4-steam']['switches
 for ident in MERGED:
     p = presets[ident]
     # memory-kill-lists: Subnautica 2 version 4, Dawn of Defiance and Silksong version 2
-    assert p['version'] == (6 if ident == 'overwatch-2' else 2 if ident == 'satisfactory-steam' else 4 if ident == 'counter-strike-2' else 3 if ident == 'gtasa-de-steam' else 3 if ident == 'clair-obscur-expedition-33' else 4 if ident == 'rdr1-steam' else 2 if ident == 'teardown' else 5 if ident in ('project-zomboid', 'beamng-drive') else 3 if ident == 'minecraft-dungeons' else 4 if ident == 'sbox' else 2 if ident in ('fnaf-remake-maps', 'quaver', 'steep', 'pragmata', 'final-fantasy-tactics-ivalice-chronicles', 'minecraft-dungeons-2', 'sbox', 'dawn-of-defiance', 'hollow-knight-silksong', 'euro-truck-simulator-2') else 4 if ident in ('baldurs-gate-3', 'project-zomboid', 'subnautica-2') else 3 if ident in ('overwatch-2', 'rimworld', 'subnautica-2', 'resident-evil-requiem', 'counter-strike-2') else 5 if ident == 'slay-the-spire-2' else 2 if ident in ('batman-arkham-city-goty', 'diablo-ii-resurrected', 'counter-strike-2', 'metaphor-refantazio', 'goals', 'dotnet-large-heap', 'cyberpunk-2077', 'the-escapists-2', 'grounded', 'hades-ii', 'tekken-8', 'pacific-drive', 'clair-obscur-expedition-33') else 1), ident
+    assert p['version'] == (6 if ident == 'overwatch-2' else 2 if ident == 'satisfactory-steam' else 4 if ident == 'counter-strike-2' else 3 if ident == 'gtasa-de-steam' else 3 if ident == 'clair-obscur-expedition-33' else 4 if ident == 'rdr1-steam' else 2 if ident == 'teardown' else 5 if ident in ('project-zomboid', 'beamng-drive') else 3 if ident == 'minecraft-dungeons' else 4 if ident == 'sbox' else 2 if ident in ('fnaf-remake-maps', 'quaver', 'steep', 'pragmata', 'final-fantasy-tactics-ivalice-chronicles', 'minecraft-dungeons-2', 'sbox', 'dawn-of-defiance', 'hollow-knight-silksong', 'euro-truck-simulator-2') else 4 if ident in ('baldurs-gate-3', 'project-zomboid', 'subnautica-2') else 3 if ident in ('overwatch-2', 'rimworld', 'subnautica-2', 'resident-evil-requiem', 'counter-strike-2') else 5 if ident == 'slay-the-spire-2' else 2 if ident in ('batman-arkham-city-goty', 'diablo-ii-resurrected', 'counter-strike-2', 'metaphor-refantazio', 'goals', 'dotnet-large-heap', 'cyberpunk-2077', 'the-escapists-2', 'aokana', 'grounded', 'hades-ii', 'tekken-8', 'pacific-drive', 'clair-obscur-expedition-33') else 1), ident
     # mcd-list-v2: Minecraft Dungeons alone lists mfplay.
     assert not any(line.startswith((() if ident == 'minecraft-dungeons' else ('env.MADEIRA_OPTIN_DLLS',)) + ('env.MADEIRA_WINTYPES', 'env.MADEIRA_D3D8 ',
                                     'env.MADEIRA_STEAM_IDENTITY', 'env.MADEIRA_MFC_DOCK', 'pool-split-retry'))
@@ -683,6 +683,9 @@ assert 'guard last == "playgtav.exe" && fileExists(folder + "\\\\GTA5.exe") else
        '                return inSteam ? gta5LegacySteam : gta5LegacyOther' in match
 assert 'case "gta5.exe":\n            // GTA V Legacy\'s game program, inside or outside a Steam library.\n' \
        '            return inSteam ? gta5LegacySteam : gta5LegacyOther' in match
+# Counter-Strike 2's program only in Valve's folders: CatSystem2, a visual novel engine, names its program cs2.exe too.
+assert 'case "cs2.exe" where Array(parts.dropLast().suffix(3)) == ["game", "bin", "win64"]:' in match and match.count('"cs2.exe"') == 1
+assert '"cs2.exe"' not in lists_src.replace(match, '')
 # The merged Steam titles: by App ID or folder after the lists above, by program in the switch's default.
 assert 'return steamTitles.first { title in\n' in match
 assert 'default:\n            if let list = steamTitles.first(where: { $0.programs.contains(last) || (inSteam && $0.steamPrograms.contains(last)) })?.list {\n                return list\n            }' in match
@@ -1077,6 +1080,12 @@ check(id(steam + #"\Call of Duty Black Ops"#, 42700) == "black-ops-1" && id(stea
       && id(steam + #"\Call of Duty Black Ops\BlackOps.exe"#) == "black-ops-1", "the first Black Ops by App ID, folder and program")
 check(id(steam + #"\Call of Duty Black Ops"#, 42710) == "none" && id(steam + #"\Call of Duty Black Ops\BlackOpsMP.exe"#) == "none",
       "the first Black Ops' multiplayer shares the folder and has no list")
+let cs2 = steam + #"\Counter-Strike Global Offensive"#
+check(id(cs2, 730) == "counter-strike-2" && id(cs2) == "counter-strike-2" && id(cs2 + #"\game\bin\win64\cs2.exe"#) == "counter-strike-2"
+      && id(cs2 + #"\game\bin\win64\cs2.exe"#, 730) == "counter-strike-2" && id(#"C:\Games\CS2\game\bin\win64\cs2.exe"#) == "counter-strike-2",
+      "Counter-Strike 2 by App ID, folder and program")
+check(id(#"C:\Games\A Visual Novel\cs2.exe"#) == "none" && id(#"C:\cs2.exe"#) == "none" && id(steam + #"\A Visual Novel\cs2.exe"#) == "none",
+      "a CatSystem2 visual novel's cs2.exe is not Counter-Strike 2")
 check(id(steam + #"\The Escapists 2"#, 641990) == "the-escapists-2" && id(steam + #"\The Escapists 2\TheEscapists2.exe"#) == "the-escapists-2",
       "The Escapists 2 by App ID, folder and program")
 check(id(steam + #"\Senren"#, 1144400) == "senren-banka", "Senren*Banka by App ID")

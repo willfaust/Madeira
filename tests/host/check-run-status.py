@@ -124,6 +124,7 @@ STEAM = {
     391220: "Rise of the Tomb Raider", 252950: "Rocket League",
     1368820: "RollerCoaster Tycoon 3: Complete Edition", 1374490: "RuneScape: Dragonwilds", 590830: "s&box",
     1546860: "Saiko no Sutoka", 4818880: "Sakura no Uta -To Dance Over the Cherry Blossoms-",
+    1144400: "Senren*Banka", 1044620: "Aokana - Four Rhythms Across the Blue", 897220: "Summer Pockets",
     421120: "Samorost 3", 3164500: "Schedule I", 1244090: "Sea of Stars", 269770: "Secrets of Grindea",
     41000: "Serious Sam HD: The First Encounter", 3636770: "Servant of the Lake",
     750920: "Shadow of the Tomb Raider", 764300: "Shantae: Half-Genie Hero Ultimate Edition",
