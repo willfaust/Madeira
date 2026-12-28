@@ -1095,7 +1095,7 @@ struct SteamGameCell: View {
     }
 
     private func badge(_ text: String) -> some View {
-        Text(text)
+        Text(L(text))
             .font(.caption2.weight(.medium)).lineLimit(1)
             .padding(.horizontal, 5).padding(.vertical, 4)
             .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
@@ -1465,10 +1465,10 @@ struct SteamGameSheet: View {
     /// "About 97.69 GB", with "Game 28.78 GB + DLC 68.91 GB" under it when DLC is on.
     @ViewBuilder private func sizeRow(_ title: String, game: UInt64, dlc: UInt64, allKnown: Bool) -> some View {
         if dlc == 0 {
-            LabeledContent(title, value: (allKnown ? "About " : "At least ") + formatBytes(Int64(clamping: game)))
+            LabeledContent(L(title), value: (allKnown ? "About " : "At least ") + formatBytes(Int64(clamping: game)))
         } else {
             let sum = game.addingReportingOverflow(dlc)
-            LabeledContent(title) {
+            LabeledContent(L(title)) {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text((allKnown ? "About " : "At least ") + formatBytes(Int64(clamping: sum.overflow ? UInt64.max : sum.partialValue)))
                     Text("Game \(formatBytes(Int64(clamping: game))) + DLC \(formatBytes(Int64(clamping: dlc)))")
@@ -1801,7 +1801,7 @@ struct SteamGameSheet: View {
 func steamActionLabel(_ title: String, symbol: String) -> some View {
     HStack(spacing: 8) {
         Image(systemName: symbol)
-        Text(title).fontWeight(.semibold)
+        Text(L(title)).fontWeight(.semibold)
     }.frame(minWidth: 100, minHeight: 30)
 }
 
