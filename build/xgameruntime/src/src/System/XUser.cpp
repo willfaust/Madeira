@@ -364,7 +364,7 @@ public:
                 if (op == XAsyncOp::DoWork)
                 {
                     std::string tok;
-                    if (!MadeiraQueryXodusIpc( "XSTS " + *u, tok ))
+                    if (!MadeiraQueryXodusIpc( (MadeiraXboxOnlineOn() ? "XSTSD " : "XSTS ") + *u, tok ))
                     {
                         ::XAsyncComplete( data->async, E_GAMEUSER_NO_PACKAGE_IDENTITY, 0 );
                         return S_OK;
@@ -433,7 +433,7 @@ public:
                 if (op == XAsyncOp::DoWork)
                 {
                     std::string tok;
-                    if (!MadeiraQueryXodusIpc( "XSTS " + *u, tok ))
+                    if (!MadeiraQueryXodusIpc( (MadeiraXboxOnlineOn() ? "XSTSD " : "XSTS ") + *u, tok ))
                     {
                         ::XAsyncComplete( data->async, E_GAMEUSER_NO_PACKAGE_IDENTITY, 0 );
                         return S_OK;

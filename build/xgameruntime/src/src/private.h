@@ -48,6 +48,7 @@
 #include <xgameruntimefeature.h>
 #include <xgamesave.h>
 #include <xgame.h>
+#include <xstore.h>
 #include <xgameinvite.h>
 #include <xgameprotocol.h>
 #include <xerror.h>
@@ -82,8 +83,10 @@ extern IXSystemImpl5 *x_system_impl;
 extern IXSystemAnalyticsImpl *x_system_analytics_impl;
 extern IXGameImpl3 *x_game_impl;
 extern IXPersistentLocalStorageImpl3 *x_pls_impl;
+extern IXStoreImpl6 *x_store_impl;
 
 bool MadeiraIsXboxSignedIn();
 bool MadeiraQueryXodusIpc( const std::string &cmd, std::string &outReply );
+std::string Base64Encode( const UINT8 *data, size_t len );
 
 #endif

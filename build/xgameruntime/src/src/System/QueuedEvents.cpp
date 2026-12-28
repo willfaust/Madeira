@@ -20,7 +20,9 @@
  */
 
 #include "QueuedEvents.h"
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdarg>
 #include <cstdio>
 #include <map>
@@ -62,19 +64,39 @@ void __stdcall RunEvent( void *context, BOOLEAN canceled )
 }
 }
 
+bool MadeiraDungeons2Switch( const char *name )
+{
+    char value[8] = {};
+    const DWORD len = GetEnvironmentVariableA( name, value, sizeof( value ) );
+    if (len && len < sizeof( value )) return value[0] != '0';
+    char path[MAX_PATH * 2] = {};
+    if (!GetModuleFileNameA( nullptr, path, sizeof( path ) - 1 )) return false;
+    const char *program = std::strrchr( path, '\\' );
+    return !lstrcmpiA( program ? program + 1 : path, "Dungeons-WinGDK-Shipping.exe" );
+}
+
 bool MadeiraXboxEventsOn()
 {
-    static const bool on = []
-    {
-        char value[8] = {};
-        const DWORD len = GetEnvironmentVariableA( "MADEIRA_XBOX_EVENTS", value, sizeof( value ) );
-        if (len && len < sizeof( value )) return value[0] != '0';
-        char path[MAX_PATH * 2] = {};
-        if (!GetModuleFileNameA( nullptr, path, sizeof( path ) - 1 )) return false;
-        const char *name = std::strrchr( path, '\\' );
-        return !lstrcmpiA( name ? name + 1 : path, "Dungeons-WinGDK-Shipping.exe" );
-    }();
+    static const bool on = MadeiraDungeons2Switch( "MADEIRA_XBOX_EVENTS" );
     return on;
+}
+
+bool MadeiraXboxOnlineOn()
+{
+    static const bool on = MadeiraDungeons2Switch( "MADEIRA_XBOX_ONLINE" );
+    return on;
+}
+
+std::string MadeiraHostForLog( const char *url )
+{
+    std::string host( url ? url : "" );
+    if (const size_t scheme = host.find( "://" ); scheme != std::string::npos) host.erase( 0, scheme + 3 );
+    host.resize( std::min( host.find_first_of( "/?#" ), host.size() ) );
+    if (const size_t at = host.rfind( '@' ); at != std::string::npos) host.erase( 0, at + 1 );
+    host.resize( std::min( host.find( ':' ), host.size() ) );
+    std::erase_if( host, []( unsigned char c ) { return !std::isalnum( c ) && c != '.' && c != '-'; } );
+    if (host.size() > 80) host.resize( 80 );
+    return host;
 }
 
 void MadeiraXboxLog( const char *format, ... )
