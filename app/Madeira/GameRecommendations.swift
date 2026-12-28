@@ -2534,6 +2534,8 @@ extension GameRecommendations {
                    programs: ["theescapists2.exe"], steamPrograms: [], list: escapists2),
         SteamTitle(appIDs: [1044620], folders: ["aokana"],
                    programs: ["aokana.exe"], steamPrograms: [], list: aokana),
+        SteamTitle(appIDs: [578330], folders: ["lego city undercover"],
+                   programs: ["legolcur_dx11.exe"], steamPrograms: [], list: legoCityUndercover),
         SteamTitle(appIDs: [105600], folders: ["terraria"],
                    programs: ["terraria.exe"], steamPrograms: [], list: terraria),
         SteamTitle(appIDs: [294100], folders: ["rimworld"],
@@ -2985,6 +2987,21 @@ extension GameRecommendations {
         env.MADEIRA_SMC_HOT_PAGE = 0
         real-suspend = 1
         env.MADEIRA_SUSPEND_LOCK_SAFE = 1
+        """,
+        avx: false, nvidia: false, wineVCRT: false, display: "fit")
+
+    /// LEGO City Undercover (Steam App ID 578330, 64-bit Direct3D 11). Device-tested on an iPad17,3 (2026-12-28, 0.3.23). At the
+    /// default 1112x832 DXGI lists three modes and the game stops about 2 s in (c0000005 at +0x4441b5), without a swap chain.
+    /// With user32's mode list and monitor it starts, also at that size. The three lines were tested together, not one by one.
+    static let legoCityUndercover = GameRecommendation(
+        id: "lego-city-undercover", title: "LEGO City Undercover", version: 1,
+        config: """
+        # Madeira's recommended settings for LEGO City Undercover.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.DXMT_WSI_MODE_TABLE = 1
+        env.DXMT_WSI_MONITOR_IDENTITY = 1
+        env.DXMT_MODE_LIST_ANY_BPP = 1
         """,
         avx: false, nvidia: false, wineVCRT: false, display: "fit")
 
