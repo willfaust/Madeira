@@ -199,6 +199,7 @@ nonisolated(unsafe) var endpointStarts = true
 func madeira_audio_background(_ k: Int32, _ m: Int32, _ h: Int32) -> Int32 {
     audioCalls.append([k, m, h]); return (k == 1 && endpointStarts) ? 1 : 0
 }
+func madeira_mic_category(_ mix: Int32) -> Int32 { 0 }
 func madeira_metal_gate_install() -> Int32 { 1 }
 func madeira_metal_gate_skip_system(_ on: Int32) {}
 nonisolated(unsafe) var capCalls: [Int32] = []

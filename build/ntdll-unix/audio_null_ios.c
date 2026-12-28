@@ -377,13 +377,17 @@ extern NTSTATUS NtFreeVirtualMemory( HANDLE process, void **addr_ptr,
  * struct and passes it back as `const char *device` in many calls. */
 static const char IOS_DEVICE_NAME[] = "ios-null";
 static const char IOS_CAPTURE_DEVICE_NAME[] = "ios-null-input";   /* silent-mic */
+static const char IOS_MIC_DEVICE_NAME[] = "ios-mic";
 
 /* One global stream state — single render endpoint, single stream. FMOD
  * typically creates one shared-mode render stream; if a game opens a
  * second concurrent stream we'd need a table. Not worried about that
  * for the Tier-1 silent driver. */
 struct ios_stream {
-    int      capture;        /* silent-mic: a recording stream; it never has data and never starts the output */
+    int      capture;        /* a recording stream, which never starts the output: 1 silent-mic, never has data; 2 the microphone */
+    void    *mic;            /* microphone: its AudioQueueRef while it records; under g_mic_lock */
+    uint64_t mic_seen, mic_seen_ns;   /* microphone: ios_mic_watch's last look at write_pos */
+    int      mic_gap;        /* microphone: sound was dropped, the next packet says so */
     void *owner;                 /* audio-own-streams: PEB of the process that made it */
     int valid;
     int started;
@@ -1609,6 +1613,7 @@ static void ios_end_streams(void *peb, int all, const char *why)
         if (!s) continue;
         s->valid = 0;
         s->started = 0;
+        ios_mic_close(s);   /* a program that crashed must not leave the microphone on */
         ios_dev_detach(s);
         ended++;
     }
@@ -1664,6 +1669,134 @@ static NTSTATUS ios_main_loop(void *args) {
 }
 #endif
 
+/* ------------------- The microphone (env.MADEIRA_MICROPHONE) -------------------
+ *
+ * An AudioQueue records, not the RemoteIO unit: a process gets one of those (ml1026) and recording through it would
+ * mean stopping the game's sound to set it up again. The queue also converts to the rate and sample type the program
+ * asked for. It always records mono, and ios_mic_store writes that one channel to every channel of the stream.
+ *
+ *   queue's own thread -> ios_mic_store -> ring -> ios_get_capture_buffer -> render_scratch -> the program
+ *
+ * The queue's thread touches the ring and atomics only, never Wine. The ring is twice buffer_frames: the program may
+ * fall one whole buffer behind and what it reads is still not being written to.
+ *
+ * The app asks for the permission and sets the audio session up (madeira_mic_ask, WineProcessBridge.m). */
+#define IOS_MIC_BUFFERS 8   /* of 10 ms */
+#define IOS_AUDCLNT_S_BUFFER_EMPTY ((HRESULT)0x08890001)
+static pthread_mutex_t g_mic_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int ios_mic_on(void)
+{
+    const char *e = getenv("MADEIRA_MICROPHONE");   /* 1: programs can record from the microphone; unset or 0: no recording device */
+    return e && e[0] == '1' && !e[1];
+}
+
+/* n mono samples into the ring; in == NULL: silence. */
+static void ios_mic_store(struct ios_stream *s, const BYTE *in, UINT32 n)
+{
+    UINT32 bytes = s->frame_bytes / s->channels, cap = 2 * s->buffer_frames, i, c;
+    uint64_t wr = atomic_load_explicit(&s->write_pos, memory_order_relaxed);
+
+    for (i = 0; i < n; i++) {
+        BYTE *frame = s->ring + (size_t)((wr + i) % cap) * s->frame_bytes;
+        if (!in) memset(frame, ios_silent_byte(s), s->frame_bytes);
+        else for (c = 0; c < s->channels; c++) memcpy(frame + c * bytes, in + (size_t)i * bytes, bytes);
+    }
+    atomic_store_explicit(&s->write_pos, wr + n, memory_order_release);
+}
+
+/* Recorded frames the program has not read, at most buffer_frames of them. */
+static UINT32 ios_mic_held(const struct ios_stream *s)
+{
+    uint64_t held = atomic_load_explicit(&s->write_pos, memory_order_acquire)
+                    - atomic_load_explicit(&s->play_pos, memory_order_relaxed);
+    return held > s->buffer_frames ? s->buffer_frames : (UINT32)held;
+}
+
+/* One packet: 10 ms. */
+static UINT32 ios_mic_packet(const struct ios_stream *s) { return s->sample_rate / 100; }
+
+static void ios_mic_cb(void *ref, AudioQueueRef queue, AudioQueueBufferRef buf, const AudioTimeStamp *ts,
+                       UInt32 packets, const AudioStreamPacketDescription *desc)
+{
+    struct ios_stream *s = ref;
+    (void)ts; (void)packets; (void)desc;
+    /* While Madeira is in the background with its sound off, nothing is heard on either side. */
+    if (s->started)
+        ios_mic_store(s, atomic_load_explicit(&g_bg_mute, memory_order_relaxed) ? NULL : buf->mAudioData,
+                      buf->mAudioDataByteSize / (s->frame_bytes / s->channels));
+    AudioQueueEnqueueBuffer(queue, buf, 0, NULL);   /* refused once the queue is being closed */
+}
+
+static void ios_mic_open(struct ios_stream *s)
+{
+    AudioStreamBasicDescription fmt = {0};
+    AudioQueueRef queue = NULL;
+    AudioQueueBufferRef buf;
+    OSStatus err;
+    int i;
+
+    pthread_mutex_lock(&g_mic_lock);
+    /* a stream stopped or released by another thread since the caller looked stays closed */
+    if (s->capture != 2 || s->mic || !s->valid || !s->started || !s->ring || !s->render_scratch
+        || !s->sample_bits || !ios_mic_packet(s)) {
+        pthread_mutex_unlock(&g_mic_lock);
+        return;
+    }
+    fmt.mSampleRate = s->sample_rate;
+    fmt.mFormatID = kAudioFormatLinearPCM;
+    fmt.mFormatFlags = kAudioFormatFlagIsPacked | (s->is_float ? kAudioFormatFlagIsFloat
+                       : s->sample_bits == 8 ? 0 : kAudioFormatFlagIsSignedInteger);
+    fmt.mFramesPerPacket = 1;
+    fmt.mChannelsPerFrame = 1;
+    fmt.mBitsPerChannel = s->sample_bits;
+    fmt.mBytesPerFrame = fmt.mBytesPerPacket = s->frame_bytes / s->channels;
+    err = AudioQueueNewInput(&fmt, ios_mic_cb, s, NULL, NULL, 0, &queue);
+    for (i = 0; !err && i < IOS_MIC_BUFFERS; i++) {
+        err = AudioQueueAllocateBuffer(queue, ios_mic_packet(s) * fmt.mBytesPerFrame, &buf);
+        if (!err) err = AudioQueueEnqueueBuffer(queue, buf, 0, NULL);
+    }
+    if (!err) err = AudioQueueStart(queue, NULL);
+    if (!err) s->mic = queue;
+    else if (queue) AudioQueueDispose(queue, 1);
+    pthread_mutex_unlock(&g_mic_lock);
+
+    {   /* the watch tries again every 2 s during a call: do not fill the log */
+        static _Atomic int said;
+        if (!err || atomic_fetch_add_explicit(&said, 1, memory_order_relaxed) < 8)
+            fprintf(stderr, "[mic] stream=%p rate=%u ch=%u bits=%d float=%d: %s (%d)\n", (void *)s, s->sample_rate,
+                    s->channels, s->sample_bits, s->is_float, err ? "could not record" : "recording", (int)err);
+    }
+}
+
+/* No callback runs after this returns. */
+static void ios_mic_close(struct ios_stream *s)
+{
+    pthread_mutex_lock(&g_mic_lock);
+    if (s->mic) {
+        AudioQueueDispose((AudioQueueRef)s->mic, 1);
+        s->mic = NULL;
+        fprintf(stderr, "[mic] stream=%p closed\n", (void *)s);
+    }
+    pthread_mutex_unlock(&g_mic_lock);
+}
+
+/* From the stream's timer loop. A call, Siri or a reset of iOS's audio service ends the recording without a word:
+ * when nothing arrived for 2 s, it is opened again. */
+static void ios_mic_watch(struct ios_stream *s)
+{
+    uint64_t now = mach_to_ns(mach_absolute_time()), wr = atomic_load_explicit(&s->write_pos, memory_order_relaxed);
+
+    if (!s->started || !s->mic_seen_ns || wr != s->mic_seen) {
+        s->mic_seen = wr;
+        s->mic_seen_ns = now;
+    } else if (now - s->mic_seen_ns >= 2000000000ull) {
+        s->mic_seen_ns = now;
+        ios_mic_close(s);
+        ios_mic_open(s);
+    }
+}
+
 /* silent-mic. From BCD 0.1.1024 audio_null_ios.c, copyright 2026 thebcd69 (BCD), GPL-3.0-only, additional terms in
  * LICENSE-BCD.md; modified for Madeira 2026-12-24. No recording device is offered, as on a PC with only an HDMI sound output.
  * A few games stop or stay silent without one. env.MADEIRA_AUDIO_CAPTURE = 1 offers one, "iOS Null Input". It never touches
@@ -1685,8 +1818,9 @@ static int ios_audio_capture_on(void)
 static NTSTATUS ios_get_endpoint_ids(void *args) {
     LOG_FN_CALL(3, "get_endpoint_ids");
     struct get_endpoint_ids_params *p = args;
-    /* Only render endpoints, and the silent recording device when it is asked for. */
-    int capture = p->flow == eCapture && ios_audio_capture_on();
+    /* Only render endpoints, and the microphone or the silent recording device when it is asked for. */
+    int mic = p->flow == eCapture && ios_mic_on();
+    int capture = mic || (p->flow == eCapture && ios_audio_capture_on());
     if (p->flow != eRender && !capture) {
         p->num = 0;
         p->default_idx = 0;
@@ -1698,10 +1832,11 @@ static NTSTATUS ios_get_endpoint_ids(void *args) {
      * offsets from the endpoints buffer base. */
     static const WCHAR dev_name_w[] = { 'i','O','S',' ','N','u','l','l', 0 };
     static const WCHAR cap_name_w[] = { 'i','O','S',' ','N','u','l','l',' ','I','n','p','u','t', 0 };
-    const WCHAR *name_w = capture ? cap_name_w : dev_name_w;
-    const char *device_s = capture ? IOS_CAPTURE_DEVICE_NAME : IOS_DEVICE_NAME;
-    unsigned int name_bytes = capture ? sizeof(cap_name_w) : sizeof(dev_name_w);
-    unsigned int device_bytes = capture ? sizeof(IOS_CAPTURE_DEVICE_NAME) : sizeof(IOS_DEVICE_NAME);
+    static const WCHAR mic_name_w[] = { 'i','O','S',' ','I','n','p','u','t', 0 };   /* shown as "Microphone (iOS Input)" */
+    const WCHAR *name_w = mic ? mic_name_w : capture ? cap_name_w : dev_name_w;
+    const char *device_s = mic ? IOS_MIC_DEVICE_NAME : capture ? IOS_CAPTURE_DEVICE_NAME : IOS_DEVICE_NAME;
+    unsigned int name_bytes = mic ? sizeof(mic_name_w) : capture ? sizeof(cap_name_w) : sizeof(dev_name_w);
+    unsigned int device_bytes = mic ? sizeof(IOS_MIC_DEVICE_NAME) : capture ? sizeof(IOS_CAPTURE_DEVICE_NAME) : sizeof(IOS_DEVICE_NAME);
     unsigned int needed = sizeof(struct endpoint) + name_bytes + device_bytes;
     if (p->size < needed) {
         p->num = 1;
@@ -1779,7 +1914,7 @@ static NTSTATUS ios_create_stream(void *args) {
                 p->fmt ? (unsigned)p->fmt->nBlockAlign : 0u);
     }
     s->owner = ios_jit_current_peb();
-    s->capture = p->flow == eCapture;   /* silent-mic */
+    s->capture = p->flow == eCapture ? 1 + ios_mic_on() : 0;   /* 1: silent-mic, 2: the microphone */
     s->valid = 1;
     s->started = 0;
     s->start_mach = 0;
@@ -1798,7 +1933,11 @@ static NTSTATUS ios_create_stream(void *args) {
     if (dur_frames > s->sample_rate * 4) dur_frames = s->sample_rate * 4;
     s->buffer_frames = (UINT32)dur_frames;
     free(s->ring);
-    s->ring = (BYTE *)calloc(s->buffer_frames, s->frame_bytes);
+    s->ring = (BYTE *)calloc((size_t)s->buffer_frames * (s->capture == 2 ? 2 : 1), s->frame_bytes);
+    if (s->capture == 2) {   /* a render stream gets these in ios_dev_attach */
+        s->is_float = ios_fmt_is_float(p->fmt);
+        s->sample_bits = (int)(s->frame_bytes / s->channels) * 8;
+    }
     ios_audio_free_scratch(s->render_scratch, s->scratch_guest);
     s->scratch_frames = s->buffer_frames;
     s->render_scratch = ios_audio_alloc_scratch(s->scratch_frames, s->frame_bytes, &s->scratch_guest);
@@ -1860,6 +1999,7 @@ static NTSTATUS ios_release_stream(void *args) {
             }
         }
     }
+    ios_mic_close(s);
     ios_dev_detach(s);
     ios_dev_stop_if_idle();
     stream_unregister(s);
@@ -1881,7 +2021,8 @@ static NTSTATUS ios_start(void *args) {
         s->start_mach = mach_absolute_time();
         s->drain_mach = s->start_mach;   /* MADEIRA_AUDIO_RESUME: a drain counts from this start */
         s->started = 1;
-        if (!s->capture) ios_dev_start();   /* silent-mic: a recording stream needs no sound output */
+        if (!s->capture) ios_dev_start();   /* a recording stream needs no sound output */
+        else ios_mic_open(s);
     }
     p->result = S_OK;
     /* once per stream: ask mmdevapi for the timer thread (see the top of the file) */
@@ -1900,6 +2041,7 @@ static NTSTATUS ios_stop(void *args) {
         s->accumulated_frames = elapsed_frames(s);
         s->started = 0;
         if (!s->capture) ios_dev_stop_if_idle();
+        else ios_mic_close(s);
     }
     p->result = S_OK;
     return STATUS_SUCCESS;
@@ -1933,6 +2075,7 @@ static NTSTATUS ios_reset(void *args) {
     s->fb_frames = 0;
     s->fb_mach = mach_absolute_time();
     s->pending_frames = 0;
+    s->mic_gap = 0;
     p->result = S_OK;
     return STATUS_SUCCESS;
 }
@@ -2041,6 +2184,14 @@ static NTSTATUS ios_timer_loop(void *args) {
 
         if (atomic_load_explicit(&g_dev_suspended, memory_order_acquire))
             ios_stream_drain(s);   /* MADEIRA_AUDIO_RESUME: iOS holds the endpoint; the ring plays out by the clock */
+        if (s->capture == 2) {
+            /* Looked at twice per packet, so a program that reads one packet per event also catches up. */
+            usleep(5000);
+            ios_mic_watch(s);
+            if (s->event && s->started && ios_mic_held(s) >= ios_mic_packet(s))
+                NtSetEvent(s->event, NULL);
+            continue;
+        }
         if (!s->event || !s->started || !ios_stream_is_live(s) || !ios_audio_lead_ms()) {
             /* null-mode, nothing to drive yet, or MADEIRA_AUDIO_LEAD_MS=0: the plain 10 ms beat */
             usleep(10000); /* device period, 10 ms */
@@ -2267,9 +2418,37 @@ static NTSTATUS ios_release_render_buffer(void *args) {
 
 static NTSTATUS ios_get_capture_buffer(void *args) {
     struct get_capture_buffer_params *p = args;
+    struct ios_stream *s = stream_from_handle(p->stream);
     if (p->frames) *p->frames = 0;
     if (p->data) *p->data = NULL;
     if (p->flags) *p->flags = 0;
+    if (s && s->capture == 2) {
+        UINT32 n = ios_mic_packet(s), cap = 2 * s->buffer_frames, idx, first;
+        uint64_t wr = atomic_load_explicit(&s->write_pos, memory_order_acquire);
+        uint64_t rd = atomic_load_explicit(&s->play_pos, memory_order_relaxed);
+
+        if (s->pending_frames) { p->result = (HRESULT)0x88890007L; return STATUS_SUCCESS; }   /* AUDCLNT_E_OUT_OF_ORDER */
+        if (wr - rd > s->buffer_frames) {   /* the program fell behind: the oldest sound goes, as on Windows */
+            rd = wr - s->buffer_frames;
+            atomic_store_explicit(&s->play_pos, rd, memory_order_relaxed);
+            s->mic_gap = 1;
+        }
+        if (!n || wr - rd < n) { p->result = IOS_AUDCLNT_S_BUFFER_EMPTY; return STATUS_SUCCESS; }
+        idx = (UINT32)(rd % cap);
+        first = cap - idx < n ? cap - idx : n;
+        memcpy(s->render_scratch, s->ring + (size_t)idx * s->frame_bytes, (size_t)first * s->frame_bytes);
+        memcpy(s->render_scratch + (size_t)first * s->frame_bytes, s->ring, (size_t)(n - first) * s->frame_bytes);
+        s->pending_frames = n;
+        if (p->data) *p->data = s->render_scratch;
+        if (p->frames) *p->frames = n;
+        if (p->flags && s->mic_gap) *p->flags = 1;   /* AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY */
+        s->mic_gap = 0;
+        if (p->devpos) *p->devpos = rd;
+        if (p->qpcpos)   /* when its first frame was recorded, on QueryPerformanceCounter's clock (see ios_get_position) */
+            *p->qpcpos = mach_to_ns(mach_continuous_time()) / 100 - (wr - rd) * 10000000ull / s->sample_rate;
+        p->result = S_OK;
+        return STATUS_SUCCESS;
+    }
     /* silent-mic: S_OK with no frames made a recording thread ask again at once, without end. */
     p->result = ios_audio_capture_on() ? 0x08890001L /* AUDCLNT_S_BUFFER_EMPTY */ : S_OK;
     return STATUS_SUCCESS;
@@ -2277,7 +2456,16 @@ static NTSTATUS ios_get_capture_buffer(void *args) {
 
 static NTSTATUS ios_release_capture_buffer(void *args) {
     struct release_capture_buffer_params *p = args;
+    struct ios_stream *s = stream_from_handle(p->stream);
     p->result = S_OK;
+    if (s && s->capture == 2) {
+        if (p->done && !s->pending_frames) p->result = (HRESULT)0x88890007L;               /* AUDCLNT_E_OUT_OF_ORDER */
+        else if (p->done && p->done != s->pending_frames) p->result = (HRESULT)0x88890009L; /* AUDCLNT_E_INVALID_SIZE */
+        else {   /* 0: the same packet is read again */
+            atomic_fetch_add_explicit(&s->play_pos, p->done, memory_order_relaxed);
+            s->pending_frames = 0;
+        }
+    }
     return STATUS_SUCCESS;
 }
 
@@ -2389,7 +2577,8 @@ static NTSTATUS ios_get_current_padding(void *args) {
     struct ios_stream *s = stream_from_handle(p->stream);
     if (!s) { if (p->padding) *p->padding = 0; p->result = AUDCLNT_E_NOT_INITIALIZED; return STATUS_SUCCESS; }
     if (p->padding) {
-        if (ios_stream_is_live(s)) {
+        if (s->capture == 2) *p->padding = ios_mic_held(s);
+        else if (ios_stream_is_live(s)) {
             if (ios_audio_clock_guard_on()) {   /* bcd-audio-clock-guard-1 */
                 uint64_t wr = atomic_load(&s->write_pos), play = atomic_load(&s->play_pos);
                 *p->padding = (UINT32)ios_padding_frames(wr, play, s->buffer_frames);
@@ -2407,7 +2596,8 @@ static NTSTATUS ios_get_current_padding(void *args) {
 
 static NTSTATUS ios_get_next_packet_size(void *args) {
     struct get_next_packet_size_params *p = args;
-    if (p->frames) *p->frames = 0;
+    struct ios_stream *s = stream_from_handle(p->stream);
+    if (p->frames) *p->frames = s && s->capture == 2 && ios_mic_held(s) >= ios_mic_packet(s) ? ios_mic_packet(s) : 0;
     p->result = S_OK;
     return STATUS_SUCCESS;
 }
@@ -2835,9 +3025,8 @@ static NTSTATUS ios_wow64_get_capture_buffer(void *args)
     NTSTATUS status = ios_get_capture_buffer(&params);
 
     params32->result = params.result;
-    /* this driver has no capture endpoint, so `data` is always NULL and
-     * ios_wow_guest_ptr32() keeps it 0; the window check is the same
-     * contract get_render_buffer enforces, should that ever change */
+    /* the microphone's packets come out of render_scratch, which is in the
+     * guest window; the same contract as get_render_buffer */
     if (!(slot = ios_wow_host_ptr(params32->data))) return status;
     if (data && !ios_wow_in_window(data)) {
         fprintf(stderr, "[ios_audio] WOW64 get_capture_buffer: buffer %p is OUTSIDE the "

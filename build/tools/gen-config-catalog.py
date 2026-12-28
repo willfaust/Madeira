@@ -373,6 +373,13 @@ OVERLAY = {
                         "of sound lagging slightly behind the picture: Black Ops II's Zombies crackled at 60 ms "
                         "and was clean at 150. A game's own config can set it for that game alone. Applies at "
                         "the next game start."},
+    "env.MADEIRA_MICROPHONE": {"category": "Audio", "title": "Microphone",
+                "kind": "bool", "default": "0",
+                "note": "Off by default. Lets games record from the microphone, for voice chat and voice commands. "
+                        "iOS asks for permission at the next game start; if you said no, allow it in iOS Settings > "
+                        "Madeira. With Bluetooth headphones the device's own microphone is used, so game sound "
+                        "keeps its quality.",
+                "sources": ["app/Madeira/WineProcessBridge.m", "build/ntdll-unix/audio_null_ios.c"]},
     "env.MADEIRA_AUDIO_DOWNMIX": {"category": "Audio", "title": "Mix surround sound down to stereo",
                 "kind": "bool", "default": "1",
                 "note": "On by default: a game that plays 5.1 or 7.1 sound has every channel folded into the "
