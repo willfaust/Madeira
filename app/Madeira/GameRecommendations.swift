@@ -4804,13 +4804,18 @@ extension GameRecommendations {
 
     /// Yakuza 5 Remastered (Steam App ID 1105510): Yakuza5.exe needs AVX. Without it the game shows its own "Fatal error"
     /// box a second after its start and ends (209, iPhone, no AVX switch); with the AVX switch it ran for two minutes.
-    /// The standard line with the game's AVX switch on (Game details). Not device-tested.
+    /// Version 2 (iPhone 18 Pro Max, 0.3.30): libPxdPad_dynamic.dll loads XINPUT9_1_0.dll, dinput8.dll and hid.dll and
+    /// queries RawInput, but with default XInput-only mode never calls XInputGetState (no ml2114 first state query line)
+    /// and receives no input; dualsense turns XInput off and hits Yakuza 5's broken DirectInput mapping (dead D-pad,
+    /// swapped A/X). env.MADEIRA_PAD_MODE = xinput-hid exposes the 045E:028E IG_00 HID device while keeping XInput
+    /// slot 0, so the game reads XInput properly with working D-pad and face buttons.
     static let yakuza5Remastered = GameRecommendation(
-        id: "yakuza-5-remastered", title: "Yakuza 5 Remastered", version: 1,
+        id: "yakuza-5-remastered", title: "Yakuza 5 Remastered", version: 2,
         config: """
         # Madeira's recommended settings for Yakuza 5 Remastered.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
         env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_PAD_MODE = xinput-hid
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
