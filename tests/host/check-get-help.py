@@ -67,7 +67,7 @@ check('.modifier(GetHelpOffer(play: play))' in lib, 'the library shows the offer
 check('.modifier(GetHelpStartScreen())' in lib, 'the starting screen hosts its own Get Help sheet')
 check('.onChange(of: dockStart.failure)' in view and 'onStartScreen: true)' in view, '"Madeira Dock stopped" opens Get Help by itself')
 # One UI (Nov 10): one starting screen; its failure card has Get Help (filled) while the Dock stopped.
-check('NewLookSheetButton(id: "ln-help", title: L("Get Help"), symbol: "lifepreserver", filled: true) {\n'
+check('NewLookSheetButton(id: "ln-help", title: GetHelp.buttonTitle, symbol: "lifepreserver", filled: true) {\n'
       '                        GetHelpCenter.shared.openOnStartScreen(entry, error: dockStart.failure)' in lib,
       'the starting screen has the Get Help button')
 check('if !getHelpInstead(words, entry: entry) { error = words }' in lib, 'a failed start opens Get Help instead of the alert')

@@ -63,6 +63,12 @@ check('dockProgram = DockStartProgram.chosen(appID)' in games, 'the page shows t
 dsp = (app / 'DockStartProgram.swift').read_text()
 check('static let recommended: [Int: String] = [252490: "RustClient.exe", 244210: "acs.exe",\n                                             1086940: "bin/bg3_dx11.exe", 1158310: "binaries/ck3.exe"]' in dsp,
       'Rust, Assetto Corsa, Baldur\'s Gate 3 and Crusader Kings III have a recommended program (rust-start-client-exe, assetto-corsa-acs-exe, bg3-dock-bg3dx11, ck3-own-program)')
+# (paradox-own-program) Prison Architect 0.3.23: Launcher/dowser.exe "Failed to install Paradox Launcher", exit 1; its own program ran.
+check('DockStartProgram.paradoxEnabled = { MadeiraConfig.flag("MADEIRA_DOCK_START_PARADOX") }' in (app / 'MadeiraApp.swift').read_text(encoding='utf-8'),
+      "the Paradox launcher rule has its switch (env.MADEIRA_DOCK_START_PARADOX = 0 turns it off)")
+check('DockStartProgram.noteParadox(game.id, launcher: entry.program, folder: installFolder)' in start and
+      start.index('DockStartProgram.noteParadox(') < start.index('DockStartProgram.chosen(game.id)'),
+      "a Dock start looks for a Paradox game's own program before it reads the choice")
 check('guard entry.startsSteamGameDirectly else { return }' in games, "the program list is read for Madeira Dock too")
 check(sum('DockStartProgram.swift' in line for line in project.splitlines()) == 4,
       'DockStartProgram.swift is in the Xcode project (file, build file, group, sources)')
@@ -163,6 +169,31 @@ try! files.createDirectory(at: unity.appendingPathComponent("7dLauncher_Data"), 
 u("u-real", DockStartProgram.apply(launcher: ul, program: "7DaysToDie.exe", folder: unity))
 u("u-realsteam", DockStartProgram.apply(launcher: ul, program: nil, folder: unity))
 print("u-realkept=\(files.fileExists(atPath: unity.appendingPathComponent("7dLauncher_Data").path) ? "yes" : "no")")
+// Paradox's launcher: launcher-settings.json names the game's own program.
+let px = URL(fileURLWithPath: CommandLine.arguments[3])
+func pp(_ launcher: String?, _ game: String) -> String { DockStartProgram.paradoxProgram(launcher: launcher, folder: px.appendingPathComponent(game)) ?? "nil" }
+print("p-find=" + [pp("Launcher/dowser.exe", "prison"), pp("launcher\\dowser.exe", "ck"), pp("dowser.exe", "hoi"), pp("Dowser.exe", "hoi")].joined(separator: ","))
+print("p-none=" + [pp("Launcher/dowser.exe", "missing"), pp("dowser.exe", "outside"), pp("dowser.exe", "self"), pp("dowser.exe", "broken"),
+                   pp("dowser.exe", "nofile"), pp("hoi4.exe", "hoi"), pp(nil, "hoi"), pp("dowser.exe", "linux")].joined(separator: ","))
+let pd = UserDefaults(suiteName: "madeira-dock-start-paradox-test")!
+pd.removePersistentDomain(forName: "madeira-dock-start-paradox-test")
+func now(_ id: Int) -> String { DockStartProgram.chosen(id, defaults: pd) ?? "nil" }
+func note(_ id: Int, _ launcher: String, _ game: String) { DockStartProgram.noteParadox(id, launcher: launcher, folder: px.appendingPathComponent(game), defaults: pd) }
+var seen = [now(233450)]
+note(233450, "Launcher/dowser.exe", "prison"); seen.append(now(233450))     // found: used without a choice
+DockStartProgram.paradoxEnabled = { false }; seen.append(now(233450))       // the switch
+DockStartProgram.paradoxEnabled = { true }
+DockStartProgram.setChosen(233450, nil, defaults: pd); seen.append(now(233450))   // Steam's choice sticks
+note(233450, "Launcher/dowser.exe", "prison"); seen.append(now(233450))
+DockStartProgram.setChosen(233450, "Other.exe", defaults: pd); seen.append(now(233450)) // the player's own choice wins
+note(394360, "dowser.exe", "hoi"); seen.append(now(394360))
+note(394360, "hoi4.exe", "hoi"); seen.append(now(394360))                   // no longer behind the launcher: forgotten
+print("p-choice=" + seen.joined(separator: ","))
+pd.removePersistentDomain(forName: "madeira-dock-start-paradox-test")
+let pg = px.appendingPathComponent("prison")
+let po = DockStartProgram.apply(launcher: "Launcher/dowser.exe", program: pp("Launcher/dowser.exe", "prison"), folder: pg, dllLinks: true)
+func pt(_ n: String) -> String { (try? String(contentsOf: pg.appendingPathComponent(n), encoding: .utf8)) ?? "-" }
+print("p-swap=\(po == .swapped ? "swapped" : "other"),\(pt("Launcher/dowser.exe")),\(pt("Launcher/dowser.exe.madeira-launcher")),\(pt("Launcher/steam_api64.dll")),\(pp("Launcher/dowser.exe", "prison"))")
 print("u-rel=\(DockStartProgram.relativePath(from: URL(fileURLWithPath: "/g"), to: URL(fileURLWithPath: "/g/bin/Game_Data")))," +
       "\(DockStartProgram.relativePath(from: URL(fileURLWithPath: "/g/a"), to: URL(fileURLWithPath: "/g/bin/Game_Data")))")
 '''
@@ -192,7 +223,22 @@ with tempfile.TemporaryDirectory(prefix='madeira-dock-start-program-') as direct
         (unity / '7dLauncher.exe').write_text('launcher')
         (unity / '7DaysToDie.exe').write_text('game')
         (unity / 'Tool.exe').write_text('tool')
-        out = dict(line.split('=', 1) for line in subprocess.run([str(binary), str(game), str(unity)], capture_output=True, text=True,
+        paradox = temporary / 'paradox'
+        for name, launcher, exe, programs in [('prison', 'Launcher', '../Prison Architect64.exe', ['Prison Architect64.exe']),
+                                              ('ck', 'launcher', '..\\\\binaries\\\\ck3.exe', ['binaries/ck3.exe']),
+                                              ('hoi', '', 'hoi4.exe', ['hoi4.exe']), ('missing', 'Launcher', '../Gone.exe', []),
+                                              ('outside', '', '../hoi/hoi4.exe', []), ('self', '', './dowser.exe', []),
+                                              ('linux', '', 'stellaris', ['stellaris'])]:
+            for program in programs + [f'{launcher}/dowser.exe'.lstrip('/')]:
+                (paradox / name / program).parent.mkdir(parents=True, exist_ok=True)
+                (paradox / name / program).write_text('launcher' if program.endswith('dowser.exe') else 'game')
+            (paradox / name / launcher / 'launcher-settings.json').write_text('{"gameId": "x", "exeArgs": ["-gdpr-compliant"], "exePath": "%s"}' % exe)
+        (paradox / 'prison/steam_api64.dll').write_text('dll')
+        for name in ('broken', 'nofile'):
+            (paradox / name).mkdir()
+            (paradox / name / 'dowser.exe').write_text('launcher')
+        (paradox / 'broken/launcher-settings.json').write_text('{"exePath": ')
+        out = dict(line.split('=', 1) for line in subprocess.run([str(binary), str(game), str(unity), str(paradox)], capture_output=True, text=True,
                                                                  check=True).stdout.splitlines())
         check(out['none'] == 'unchanged launcher=launcher kept=-', "Steam's choice with nothing kept changes nothing")
         check(out['swap'] == 'swapped launcher=game kept=launcher', 'the launcher is kept and the game copied in its place')
@@ -221,6 +267,14 @@ with tempfile.TemporaryDirectory(prefix='madeira-dock-start-program-') as direct
         check(out['u-real'].startswith('unity link=- ') and out['u-realsteam'].startswith('restored link=- ') and
               out['u-realkept'] == 'yes', "a launcher's own real data folder is never replaced or removed")
         check((unity / '7DaysToDie_Data/marker.txt').read_text() == 'unity', "the game's data folder is never changed")
+        check(out['p-find'] == 'Prison Architect64.exe,binaries/ck3.exe,hoi4.exe,hoi4.exe',
+              "a Paradox game's own program is read from launcher-settings.json, relative to the launcher's folder")
+        check(out['p-none'] == ','.join(['nil'] * 8),
+              'no program: missing, outside the folder, the launcher itself, a broken or absent file, another launcher, not an .exe')
+        check(out['p-choice'] == 'nil,Prison Architect64.exe,nil,nil,nil,Other.exe,hoi4.exe,nil',
+              "the program found is used until the player picks; the switch, Steam's choice and the player's own choice win")
+        check(out['p-swap'] == 'swapped,game,launcher,dll,Prison Architect64.exe',
+              "Prison Architect: the game takes the launcher's name with its DLLs linked, the launcher is kept, and the next start finds it again")
         check(out['u-rel'] == 'bin/Game_Data,../bin/Game_Data', 'relative paths for the link')
 
 print('FAIL' if failures else 'PASS')

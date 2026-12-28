@@ -273,6 +273,8 @@
 		A1005B01 /* Surprises.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005B01 /* Surprises.swift */; };
 		A1005B02 /* CreditsHearts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005B02 /* CreditsHearts.swift */; };
 		A1005B04 /* LibraryHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005B04 /* LibraryHome.swift */; };
+		A1005B0A /* StoreArt.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005B0A /* StoreArt.swift */; };
+		A1005B0B /* store-art in Resources */ = {isa = PBXBuildFile; fileRef = A2005B0B /* store-art */; };
 		A100018101 /* SteamLayoutImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018101 /* SteamLayoutImport.swift */; };
 		A100018102 /* WCPProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018102 /* WCPProfile.swift */; };
 		A100018103 /* WCPStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200018103 /* WCPStore.swift */; };
@@ -686,6 +688,8 @@
 		A2005B01 /* Surprises.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Surprises.swift"; path = "Surprises.swift"; sourceTree = "<group>"; };
 		A2005B02 /* CreditsHearts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CreditsHearts.swift"; path = "CreditsHearts.swift"; sourceTree = "<group>"; };
 		A2005B04 /* LibraryHome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LibraryHome.swift"; path = "LibraryHome.swift"; sourceTree = "<group>"; };
+		A2005B0A /* StoreArt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "StoreArt.swift"; sourceTree = "<group>"; };
+		A2005B0B /* store-art */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "store-art"; sourceTree = "<group>"; };
 		A200018101 /* SteamLayoutImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SteamLayoutImport.swift"; path = "SteamLayoutImport.swift"; sourceTree = "<group>"; };
 		A200018102 /* WCPProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WCPProfile.swift"; path = "WCPProfile.swift"; sourceTree = "<group>"; };
 		A200018103 /* WCPStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WCPStore.swift"; path = "WCPStore.swift"; sourceTree = "<group>"; };
@@ -1040,6 +1044,7 @@
 				A2005B01 /* Surprises.swift */,
 				A2005B02 /* CreditsHearts.swift */,
 				A2005B04 /* LibraryHome.swift */,
+				A2005B0A /* StoreArt.swift */,
 				A200018101 /* SteamLayoutImport.swift */,
 				A200018102 /* WCPProfile.swift */,
 				A200018103 /* WCPStore.swift */,
@@ -1103,6 +1108,7 @@
 				A20009A2 /* fonts-arial */,
 				A20009A3 /* fonts-core */,
 				A20009A4 /* soundfont */,
+				A2005B0B /* store-art */,
 				A2000033 /* aarch64-windows */,
 				A20000F1 /* legal */,
 				A2000080 /* arm64ec-windows */,
@@ -1364,6 +1370,7 @@
 				A10009A2 /* fonts-arial in Resources */,
 				A10009A3 /* fonts-core in Resources */,
 				A10009A4 /* soundfont in Resources */,
+				A1005B0B /* store-art in Resources */,
 				A1000032 /* aarch64-windows in Resources */,
 				A10000F1 /* legal in Resources */,
 				A1000080 /* arm64ec-windows in Resources */,
@@ -1657,6 +1664,7 @@
 				A1005B01 /* Surprises.swift in Sources */,
 				A1005B02 /* CreditsHearts.swift in Sources */,
 				A1005B04 /* LibraryHome.swift in Sources */,
+				A1005B0A /* StoreArt.swift in Sources */,
 				A100018101 /* SteamLayoutImport.swift in Sources */,
 				A100018102 /* WCPProfile.swift in Sources */,
 				A100018103 /* WCPStore.swift in Sources */,
@@ -1839,7 +1847,7 @@
 				CODE_SIGN_ENTITLEMENTS = Madeira/Madeira.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 323;
+				CURRENT_PROJECT_VERSION = 330;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -1871,7 +1879,7 @@
 					"$(SRCROOT)/../FEX/build-ios/External/SoftFloat-3e",
 					"$(SRCROOT)/Madeira",
 				);
-				MARKETING_VERSION = 0.3.23;
+				MARKETING_VERSION = 0.3.30;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -1891,7 +1899,7 @@
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = ("$(inherited)", "-framework", "MetalFX", "$(MADEIRA_VULKAN_LDFLAGS)");
 				CODE_SIGN_ENTITLEMENTS = Madeira/Madeira.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 323;
+				CURRENT_PROJECT_VERSION = 330;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
@@ -1923,7 +1931,7 @@
 					"$(SRCROOT)/../FEX/build-ios/External/SoftFloat-3e",
 					"$(SRCROOT)/Madeira",
 				);
-				MARKETING_VERSION = 0.3.23;
+				MARKETING_VERSION = 0.3.30;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -1941,7 +1949,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 323;
+				CURRENT_PROJECT_VERSION = 330;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/Frameworks/StikJIT.xcframework/ios-arm64";
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1959,7 +1967,7 @@
 					"$(inherited)",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.23;
+				MARKETING_VERSION = 0.3.30;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"-framework",
@@ -1986,7 +1994,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 323;
+				CURRENT_PROJECT_VERSION = 330;
 				DEVELOPMENT_TEAM = V8NU3FX3TL;
 				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/Frameworks/StikJIT.xcframework/ios-arm64";
 				GENERATE_INFOPLIST_FILE = NO;
@@ -2004,7 +2012,7 @@
 					"$(inherited)",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.3.23;
+				MARKETING_VERSION = 0.3.30;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"$(inherited)",
 					"-framework",

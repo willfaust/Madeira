@@ -1,0 +1,110 @@
+ow2-section-parts: Overwatch protection code checked per instruction only where a byte is mapped twice (rev=ow2-section-parts-1).
+
+From pending-prs/ow2-section-parts-1/ow2-section-parts-1.patch (the FEX part). Switch: env.MADEIRA_FEX_SECTION_PARTS (on in the Overwatch list only). Applies on top of
+0001-0122 applied. Madeira-only: not for FEX-Emu. Changes code of section-views-1 (AGPL-3.0 parts, MetalSharp-Wine, notice kept).
+
+diff -ruN a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+--- a/Source/Windows/ARM64EC/Module.cpp	2026-12-27 21:01:39.315101080 +0000
++++ b/Source/Windows/ARM64EC/Module.cpp	2026-12-27 21:01:39.588085699 +0000
+@@ -2566,6 +2566,13 @@
+       InvalidationTracker->RWXDowngrade = true;
+       LogMan::Msg::EFmt("[fex-rwx-downgrade] rev=fex-rwx-downgrade-1 on for {} (MADEIRA_FEX_RWX_DOWNGRADE=0 turns it off)", AppConfigName);
+     }
++    /* madeira [section-parts] (InvalidationTracker.h): the same kind of list, but unset means Overwatch.exe, whose
++     * protection maps its 33 MB of code piece by piece from one section. */
++    const char* Parts = getenv("MADEIRA_FEX_SECTION_PARTS");
++    if (!strcmp(Parts ? Parts : "", "1") || IosNameInList(Parts ? Parts : "Overwatch.exe", AppConfigName.c_str())) {
++      InvalidationTracker->SectionParts = true;
++      LogMan::Msg::EFmt("[section-parts] rev=ow2-section-parts-1 on for {} (MADEIRA_FEX_SECTION_PARTS=0 turns it off)", AppConfigName);
++    }
+     // madeira [vq-guest-prot] and [fcw-hw]: the same kind of list
+     auto ListedHere = [](const char* Var) {
+       const char* Names = getenv(Var);
+diff -ruN a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+--- a/Source/Windows/Common/InvalidationTracker.cpp	2026-12-27 21:01:39.292145435 +0000
++++ b/Source/Windows/Common/InvalidationTracker.cpp	2026-12-27 21:01:39.586520659 +0000
+@@ -1106,7 +1106,7 @@
+   for (auto& View : SectionViews) {
+     View.Shared = false;
+     for (const auto& Other : SectionViews) {
+-      if (&Other != &View && Other.Group == View.Group) {
++      if (&Other != &View && SectionViewsMeet(View, Other)) {
+         View.Shared = true;
+         break;
+       }
+@@ -1131,6 +1131,7 @@
+   TrackerVector<std::pair<uint64_t, uint64_t>> Recheck;
+   uint64_t Group = 0;
+   bool Joined = false;
++  bool Apart = false; // [section-parts]: the section has other views, none of them of these bytes
+   {
+     std::unique_lock Lock(IntervalsLock);
+     // A view whose unmap was not seen cannot overlap a new one.
+@@ -1148,18 +1149,22 @@
+         break;
+       }
+     }
+-    if (Group) {
+-      Joined = true;
++    const bool Known = Group != 0;
++    if (!Known) {
++      Group = NextSectionGroup++;
++    }
++    const SectionView New {Base, AlignedSize, Dup, Group, false, Offset - (Address - Base)};
++    if (Known) {
+       // Code already translated from the other views ran unchecked: translate it again with the checks.
+       for (const auto& View : SectionViews) {
+-        if (View.Group == Group) {
++        if (SectionViewsMeet(View, New)) {
++          Joined = true;
+           Recheck.emplace_back(View.Base, View.Size);
+         }
+       }
+-    } else {
+-      Group = NextSectionGroup++;
++      Apart = !Joined;
+     }
+-    SectionViews.push_back({Base, AlignedSize, Dup, Group, false});
++    SectionViews.push_back(New);
+     RecountSharedSectionViewsLocked();
+   }
+   for (auto Handle : Stale) {
+@@ -1168,7 +1173,9 @@
+   static std::atomic<uint32_t> LogCount {0};
+   if (LogCount.fetch_add(1, std::memory_order_relaxed) < 32) {
+     LogMan::Msg::EFmt("[section-views] view {:#x}+{:#x} offset={:#x} group={} {}{}", Base, AlignedSize, Offset, Group,
+-                      Joined ? "SHARES its section with another view: its code is checked per instruction" : "first view of its section",
++                      Joined ? "SHARES its section with another view: its code is checked per instruction" :
++                      Apart  ? "another part of its section, no byte mapped twice: not checked" :
++                               "first view of its section",
+                       (Joined && NoInvalidate) ? " (earlier code not dropped: compile lock held by this thread)" : "");
+   }
+   if (!NoInvalidate) {
+diff -ruN a/Source/Windows/Common/InvalidationTracker.h b/Source/Windows/Common/InvalidationTracker.h
+--- a/Source/Windows/Common/InvalidationTracker.h	2026-12-27 21:01:39.303151381 +0000
++++ b/Source/Windows/Common/InvalidationTracker.h	2026-12-27 21:01:39.581814371 +0000
+@@ -136,6 +136,11 @@
+   void HandleDataSectionUnmap(uint64_t Address);
+   bool IsSharedSectionPage(uint64_t Address);
+ 
++  /* MADEIRA [section-parts]: true = two views of one section only count as sharing where they map the same bytes of it.
++   * A program that maps its image piece by piece from one section has no byte mapped twice, so no write through another
++   * view can change its code. Set once, before the first thread runs, from env.MADEIRA_FEX_SECTION_PARTS (ARM64EC/Module.cpp). */
++  bool SectionParts {false};
++
+ private:
+ #if !defined(ARCHITECTURE_arm64ec)
+   // Lazy DEP-off promotion under a guest window: registers [Address's committed region] as
+@@ -230,7 +235,12 @@
+     HANDLE Section;
+     uint64_t Group;
+     bool Shared;
++    uint64_t Offset; // of Base in the section
+   };
++  // MADEIRA [section-parts]: can a write through one of these two views change what the other one shows?
++  bool SectionViewsMeet(const SectionView& A, const SectionView& B) const {
++    return A.Group == B.Group && (!SectionParts || (A.Offset < B.Offset + B.Size && B.Offset < A.Offset + A.Size));
++  }
+   TrackerVector<SectionView> SectionViews;        // Protected by IntervalsLock
+   uint64_t NextSectionGroup {1};                  // Protected by IntervalsLock
+   std::atomic<uint32_t> SharedSectionViewCount {0}; // fast path for IsSharedSectionPage

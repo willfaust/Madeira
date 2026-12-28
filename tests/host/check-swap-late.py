@@ -11,7 +11,8 @@ to the swap file later, while the game keeps using them.
    - close to the limit a new block goes to the file at once;
    - a freed block is forgotten; EXEC or GUARD pages, and Metal's no-copy memory, stop later moves;
    - a range decommitted more than 64 times leaves the file;
-   - a failed write ends the moves and loses nothing.
+   - a failed write ends the moves and loses nothing;
+   - (rocket-league-swap-floor) with the swap-min-mb of Rocket League's list, blocks of 4 MB + 64 KB move.
 2. The race the design is about: writers store counters all over the blocks (page-crossing
    stores too) while blocks move to and fro, others read() into them, change protections and
    free and allocate blocks. Every counter must be right at the end. The SIGSEGV handler calls
@@ -21,7 +22,7 @@ to the swap file later, while the game keeps using them.
 Device runs are still required: this proves the bookkeeping and that no store is lost, not iOS paging speed.
 """
 from pathlib import Path
-import os, subprocess, sys, tempfile
+import os, re, subprocess, sys, tempfile
 
 root = Path(__file__).resolve().parents[2]
 virt = (root / 'build/ntdll-unix/virtual_ios.c').read_text()
@@ -250,6 +251,17 @@ int main( void )
         return bad != 0;
     }
     setenv( "MADEIRA_SWAP_LATE", "1", 1 );
+    if (!strcmp( MODE, "rocket-league" ))   /* 0.3.23: with a floor of 8 MB 2954 MB of blocks under it never moved */
+    {
+        ios_swap_min = (size_t)LIST_MIN_MB << 20;
+        for (i = 0; i < 16; i++) { v = block_new( BASE + i * 0x410000, 0x410000, RW ); memset( v->base, i + 1, v->size ); }
+        CHECK( ios_swap_late_n == 16 && !ios_swap_n, "blocks of 4 MB + 64 KB are noted and load in RAM" );
+        fake_left = (size_t)1400 << 20; ios_swap_late_run( 0x10000 );
+        CHECK( ios_swap_late_moved == 16ull * 0x410000, "near the limit all of them move" );
+        for (i = t = 0; i < 16; i++) for (n = 0; n < 0x410000; n += 4096) if (BASE[i * 0x410000 + n] != i + 1) t++;
+        CHECK( !t, "with their contents" );
+        return bad != 0;
+    }
     if (!strcmp( MODE, "basic" ))
     {
         v = block_new( BASE, 20 << 20, RW ); p = v->base;
@@ -344,11 +356,14 @@ int main( void )
 }
 '''
 
+lists = (root / 'app/Madeira/GameRecommendations.swift').read_text(encoding='utf-8')
+rocket = lists[lists.index('static let rocketLeague = GameRecommendation('):]
+floor_mb = int(re.search(r'swap-min-mb = (\d+)\n', rocket).group(1))
 with tempfile.TemporaryDirectory() as d:
-    for mode, naive in (('off', 0), ('basic', 0), ('race', 0), ('race', 1)):
+    for mode, naive in (('off', 0), ('basic', 0), ('rocket-league', 0), ('race', 0), ('race', 1)):
         src = os.path.join(d, 't.c')
         exe = os.path.join(d, 't')
-        head = '#define MODE "%s"\n#define NAIVE %d\n#define SECS %s\n' % (mode, naive, os.environ.get('SWAP_LATE_SECS', '8'))
+        head = '#define MODE "%s"\n#define NAIVE %d\n#define SECS %s\n#define LIST_MIN_MB %d\n' % (mode, naive, os.environ.get('SWAP_LATE_SECS', '8'), floor_mb)
         Path(src).write_text(head + prelude + core + stubs + glue + harness)
         r = subprocess.run(['cc', '-O2', '-w', '-pthread', '-o', exe, src], capture_output=True, text=True)
         if r.returncode:

@@ -40122,6 +40122,58 @@ static void ios_oversize_commit_failed( const void *addr, SIZE_T size, NTSTATUS 
 #endif
 
 #ifdef WINE_IOS
+/* ---- unity-region-fit (tests/host/check-unity-region-fit.py compiles this) ---- */
+/* [unity-region-fit]: env.MADEIRA_UNITY_REGION_FIT. Not set = on when the address map is short, 1 = on every map, 0 = off.
+ *
+ * A Unity player keeps each heap in a region of 256 MB that starts at a multiple of 256 MB. VirtualAlloc cannot ask for
+ * that alignment, so Unity reserves 256 MB + 256 MB - 4 KB (0x1ffff000) with no address and uses the aligned 256 MB inside.
+ * The other 255 MB are never touched: in 325 player logs (Dec 22 to 25) Unity's next step is a decommit of exactly the
+ * aligned 256 MB, 2582 times out of 2582.
+ * On a map that ends at 0x7180000000 or 0x458000000 the program has 2 to 5 GB of addresses. The 4th to 6th region
+ * finds no room there (c0000017) and UnityPlayer.dll writes to address 0: 20 of 20 logs without a picture. Placing the 256 MB
+ * at an aligned address in the first place takes half the room, and Unity's own rounding leaves that address as it is.
+ * No place at that alignment = the old way. Maps that end at 0xfc0000000 or at 512 GB and above have room and stay as they were. */
+#define IOS_UNITY_REGION      ((SIZE_T)0x10000000)
+#define IOS_UNITY_REGION_ASK  ((SIZE_T)0x1ffff000)
+
+static int ios_unity_region_fit_on( ULONG_PTR map_end )
+{
+    static int mode = -1;   /* 0 off, 1 every map, 2 short maps */
+
+    if (mode < 0)
+    {
+        const char *e = getenv( "MADEIRA_UNITY_REGION_FIT" );
+        mode = !e || !e[0] ? 2 : e[0] == '0' ? 0 : 1;
+    }
+    if (mode != 2) return mode;
+    return map_end < 0x800000000ull || (map_end >= 0x7000000000ull && map_end < 0x8000000000ull);
+}
+
+/* 1 = placed: *ret and *size_ptr are set. 0 = not this kind of request, or no room at the alignment. */
+static int ios_unity_region_fit( void **ret, SIZE_T *size_ptr, ULONG type, ULONG protect, ULONG_PTR zero_bits )
+{
+    static unsigned logs, placed, refused;
+    void *base = NULL;
+    SIZE_T size = IOS_UNITY_REGION;
+    unsigned int status;
+
+    if (*ret || zero_bits || type != MEM_RESERVE || protect != PAGE_NOACCESS || *size_ptr != IOS_UNITY_REGION_ASK) return 0;
+    if (!ios_unity_region_fit_on( (ULONG_PTR)user_space_limit )) return 0;
+    status = allocate_virtual_memory( &base, &size, type, protect, 0, 0, IOS_UNITY_REGION, 0 );
+    if (status) refused++; else placed++;
+    if (logs < 24)
+    {
+        logs++;
+        dprintf( 2, "[unity-region-fit] 256 MB region %s %p st=0x%x (placed %u, refused %u; the map ends at %p; off: env.MADEIRA_UNITY_REGION_FIT = 0)\n",
+                 status ? "NO ROOM, asking the old way" : "placed at", base, status, placed, refused, user_space_limit );
+    }
+    if (status) return 0;
+    *ret = base;
+    *size_ptr = size;
+    return 1;
+}
+/* ---- end unity-region-fit ---- */
+
 /* [jumbo-fit]: env.MADEIRA_JUMBO_FIT_GB = n (per-program config; off by default).
  *
  * Black Ops III reserves an 18 GiB "gpu prt" pool (0x480000000, MEM_RESERVE,
@@ -40743,6 +40795,7 @@ static NTSTATUS ios_allocate_vm( HANDLE process, PVOID *ret, ULONG_PTR zero_bits
         limit = 0;
 
 #ifdef WINE_IOS
+    if (ios_unity_region_fit( ret, size_ptr, type, protect, zero_bits )) return STATUS_SUCCESS;
     {
         NTSTATUS st;
         /* task #35 DEMAND CENSUS: is CEF's ~144GB real, or is it retries?

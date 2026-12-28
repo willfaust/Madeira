@@ -1,0 +1,71 @@
+fallout76-smc-values: self-modifying-code value handling in the ARM64EC module (rev=smc-values-1).
+
+From pending-prs/fallout76-smc-values/fallout76-smc-values-1.patch (the FEX part). Switch: env.MADEIRA_FEX_SMC_VALUES (see the diff for its default). Applies on top of
+0001-0121 applied. Madeira-only: not for FEX-Emu.
+
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 434e4fc7..f86cfcde 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1893,6 +1893,38 @@ int64_t WriteOffset = 0;
+ static bool IosSmcSimdDecline = true;
+ static std::atomic<uint64_t> IosSmcSimdDeclineCount {0};
+ 
++/* madeira [smc-values] rev=smc-values-1, LOG ONLY: what a store into translated code was about to write. Fallout 76 keeps
++ * its functions encrypted and decrypts them in place. The second time it did so for the one at 0x1420e12a5, the first 16 of
++ * the 48 bytes came out wrong and ran ("privileged instruction at 1420E12A6"). The copy (vcruntime140 14.42 memcpy) loads
++ * the head into both ymm0 and ymm1 before its first store faults here. In that line:
++ *   v0 = v1 = the bytes that later crash: they were wrong before the fault, so the decryption went wrong;
++ *   v0 = v1, but other bytes crash: the register changed between the fault and the retry.
++ * The integer stores that encrypt the function again go through here too (x = the value written).
++ * On for Fallout 76's two programs, first 400 lines. env.MADEIRA_FEX_SMC_VALUES = 0 turns it off, 1 on for any game. */
++static bool IosSmcValues = false;
++
++static void IosSmcValuesLog(const ARM64_NT_CONTEXT& Context, uint64_t FaultAddress) {
++  static std::atomic<uint32_t> Lines {0};
++  if (!IosSmcValues || Lines.load(std::memory_order_relaxed) >= 400) {
++    return;
++  }
++  const uint32_t N = Lines.fetch_add(1, std::memory_order_relaxed) + 1;
++  const uint32_t Instr = __atomic_load_n(reinterpret_cast<const uint32_t*>(Context.Pc), __ATOMIC_ACQUIRE);
++  const uint32_t Rt = Instr & 0x1f;
++  uint64_t V[3][2] {};
++  memcpy(V[0], &Context.V[0], 16);
++  memcpy(V[1], &Context.V[1], 16);
++  memcpy(V[2], &Context.V[Rt], 16);
++  // The page was readable code a moment ago; never read past its end.
++  uint64_t Old[2] {};
++  const uint64_t Room = 0x1000 - (FaultAddress & 0xfff);
++  memcpy(Old, reinterpret_cast<const void*>(FaultAddress), Room < sizeof(Old) ? Room : sizeof(Old));
++  LogMan::Msg::EFmt("[smc-values] #{} pc={:X} insn={:08X} fault={:X} memory={:016X} {:016X} x{}={:016X} v{}={:016X} {:016X} "
++                    "v0={:016X} {:016X} v1={:016X} {:016X} (low half first) rev=smc-values-1",
++                    N, Context.Pc, Instr, FaultAddress, Old[0], Old[1], Rt, Rt < 31 ? Context.X[Rt] : 0, Rt, V[2][0], V[2][1],
++                    V[0][0], V[0][1], V[1][0], V[1][1]);
++}
++
+ static bool IosSmcSimdStoreDecline(const ARM64_NT_CONTEXT& Context, uint64_t FaultAddress) {
+   if (!IosSmcSimdDecline) {
+     return false;
+@@ -2155,6 +2187,14 @@ NTSTATUS ProcessInit() {
+    * entry, 32 KB per thread). Turn it on for Overwatch.exe only, unless MADEIRA_EC_CRASHMAILER_DUMP=0 or
+    * MADEIRA_BLOCK_RING=0; every other game is unchanged. Must run before the first thread and the first block. */
+   {
++    /* madeira [smc-values]: log only, on for Fallout 76 (Steam and Xbox app copies). */
++    const char* ValuesOpt = getenv("MADEIRA_FEX_SMC_VALUES");
++    IosSmcValues = ValuesOpt && *ValuesOpt ? strcmp(ValuesOpt, "0") != 0
++                                           : _stricmp(HistoryName.c_str(), "Fallout76.exe") == 0 ||
++                                               _stricmp(HistoryName.c_str(), "Project76_GamePass.exe") == 0;
++    if (IosSmcValues) {
++      LogMan::Msg::IFmt("[smc-values] on for {} (env.MADEIRA_FEX_SMC_VALUES = 0 turns it off)", AppConfigName);
++    }
+     const char* CmOpt = getenv("MADEIRA_EC_CRASHMAILER_DUMP");
+     const char* RingOpt = getenv("MADEIRA_BLOCK_RING");
+     /* madeira [halo-mcc-exit-ring] rev=halo-mcc-exit-ring-1 LOG ONLY: Halo MCC's MCC-Win64-Shipping.exe quits itself with
+@@ -2915,6 +2955,7 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
+          * unchanged. ⚠️ An ALIGNED store trapped by SMC would still loop — not observed,
+          * and it would need a different fix rather than a wider net here. */
+         const uint64_t SmcPc = NativeContext->Pc;
++        IosSmcValuesLog(*NativeContext, FaultAddress);   /* madeira [smc-values]: before anything below changes the context */
+ 
+         /* ml1018: A BYTE RELEASE STORE MUST NEVER ENTER THE BACKPATCHER.
+          *

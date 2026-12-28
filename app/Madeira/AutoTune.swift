@@ -108,16 +108,20 @@ enum AutoTune {
     /// (auto-fix-self); every other one only by the Fix this game tap. env.MADEIRA_AUTO_FIX_LOG_RULES = 0: built-in rules only.
     static let logRulesOn = MadeiraConfig.flag("MADEIRA_AUTO_FIX_LOG_RULES", fallback: true)
 
-    /// (worked-settings, the maintainer Dec 25) Settings that already worked on the same game and the same device model, used after a
+    /// (worked-settings, the maintainer Dec 25) Settings that already worked on the same game with the same chip and memory, used after a
     /// game stopped and no log rule fits. Two or more players: tried by itself, like any auto-fix. One player: only the Fix this
     /// game tap applies them. A line in the game's own config or in madeira.cfg always wins. env.MADEIRA_WORKED_SETTINGS = 0: none.
+    /// The table is the newest one kept from the Get Help server, else this build's own.
     static let workedOn = MadeiraConfig.flag("MADEIRA_WORKED_SETTINGS", fallback: true)
     private static func workedRules(taken: Set<String>) -> [AutoTuneCore.Rule] {
         guard workedOn else { return [] }
+        let own = AutoTuneCore.workedFile(from: Data(AutoTuneCore.workedJSON.utf8)), kept = RemoteWorked.newerThan(own)
+        guard let file = kept ?? own else { LogStore.shared.log("[worked-settings] no table this build can read"); return [] }
         let machine = DeviceDiagnostics.machine()
-        let worked = AutoTuneCore.workedRules(from: Data(AutoTuneCore.workedJSON.utf8), device: machine, phone: machine.hasPrefix("iPad") ? "iPad" : "iPhone", taken: taken)
+        let worked = AutoTuneCore.workedRules(file, device: machine, ramMB: Int(ProcessInfo.processInfo.physicalMemory >> 20),
+                                              phone: machine.hasPrefix("iPad") ? "iPad" : "iPhone", taken: taken)
         for why in worked.refused { LogStore.shared.log("[worked-settings] left out: \(why)") }
-        LogStore.shared.log("[worked-settings] \(worked.rules.count) games with settings that worked on this device model (\(worked.rules.filter { ($0.players ?? 0) > 1 }.count) tried by itself)")
+        LogStore.shared.log("[worked-settings] \(worked.rules.count) games with settings that worked on this chip and memory (\(worked.rules.filter { ($0.players ?? 0) > 1 }.count) tried by itself); table of \(file.made.prefix(10)), \(kept == nil ? "from this build" : "from the server")")
         return worked.rules
     }
 

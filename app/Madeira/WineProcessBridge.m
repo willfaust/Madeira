@@ -2508,6 +2508,37 @@ static void madeira_link_extra_modules(NSFileManager *fm, NSString *prefix, NSSt
                 "%d old links removed; Wine sees the 184 set\n", (unsigned long)names.count, removed);
 }
 
+/* import-extra: C:\\windows\\extradll holds a link to each DLL of the extras folder. Nothing searches that folder except Wine's loader, for an
+ * import it found nowhere else (import_extra() in wine/dlls/ntdll/loader.c), so LoadLibrary still does not see these DLLs. The links name the bundle,
+ * whose path changes with every install: a link that is right is left alone. env.MADEIRA_IMPORT_EXTRA = 0: no links. */
+static void madeira_link_import_extra(NSFileManager *fm, NSString *prefix, NSString *bundle, BOOL extra_on)
+{
+    const char *e = getenv("MADEIRA_IMPORT_EXTRA");   /* 0 = a program that imports a DLL this build hides cannot start, as before */
+    char v[16] = "";
+    NSString *root = madeira_extra_modules_root(bundle);
+    NSString *src = [root stringByAppendingPathComponent:@"arm64ec-windows"];
+    NSString *dir = [prefix stringByAppendingPathComponent:@"drive_c/windows/extradll"];
+    int made = 0, total = 0;
+
+    if (!(e && *e) && madeira_cfg_get("env.MADEIRA_IMPORT_EXTRA", v, sizeof v) && v[0]) e = v;
+    /* With MADEIRA_EXTRA_MODULES = 1 the DLLs are in system32 themselves. */
+    if (!root || extra_on || (e && *e && madeira_cfg_off_word(e))) {
+        [fm removeItemAtPath:dir error:nil];
+        return;
+    }
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:src error:nil]) {
+        if (![name.lowercaseString hasSuffix:@".dll"]) continue;
+        NSString *to = [src stringByAppendingPathComponent:name], *dst = [dir stringByAppendingPathComponent:name];
+        total++;
+        if ([[fm destinationOfSymbolicLinkAtPath:dst error:nil] isEqualToString:to]) continue;
+        [fm removeItemAtPath:dst error:nil];
+        if ([fm createSymbolicLinkAtPath:dst withDestinationPath:to error:nil]) made++;
+    }
+    dprintf(STDERR_FILENO, "[import-extra] rev=1 %d hidden DLLs can be found by an import (%d links renewed); env.MADEIRA_IMPORT_EXTRA = 0 turns this off\n",
+            total, made);
+}
+
 /* vulkan-off-icd (Dec 22 2026). Since the Dec 10 Windows-runtime rebuild the default farm's
  * arm64ec-windows/vulkan-1.dll is Wine's own loader (byte for byte the file in vulkan/arm64ec-windows),
  * not the "no driver" stand-in of tools/build-stub-dlls.py that the 184 set carried. Every export of
@@ -4363,6 +4394,7 @@ static void *wine_process_thread(void *arg) {
                 else
                     setenv("WINEDLLPATH", bundlePath.UTF8String, 1);
                 madeira_link_extra_modules(fm, prefix, bundlePath, use_arm64ec, extra_on);
+                madeira_link_import_extra(fm, prefix, bundlePath, extra_on);
             }
 
             /* mfc-sysx64: after the sysx64 farm above. An ARM64EC session has MFC in

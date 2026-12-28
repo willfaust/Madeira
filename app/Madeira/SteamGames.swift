@@ -2122,6 +2122,15 @@ struct SteamEntrySection: View {
                     Text("Needs Valve's client: Settings › Steam › Madeira Dock.")
                         .font(.caption).foregroundStyle(.orange)
                 }
+                // (dock-start-helper) A game that can start offline without Easy Anti-Cheat: off until the player turns it on.
+                if let own = DockStartProgram.offlineOffer(appID) {
+                    let offline = Binding(get: { DockStartProgram.usesHelper(appID, dockProgram) },
+                                          set: { pickDockProgram($0 ? own : "") })
+                    Toggle("Play offline without Easy Anti-Cheat", isOn: offline)
+                        .padToggle("st-eac-offline", offline)
+                    Text("Offline play only: no online co-op or invasions. Steam still starts the game. Its own launcher is kept, and goes back at the next start after you turn this off.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 // A program in place of the one Steam's launch entry names (DockStartProgram).
                 let steamStarts = Binding(get: { dockProgram ?? "" }, set: { pickDockProgram($0) })
                 Picker("Steam starts", selection: steamStarts) {
@@ -2129,7 +2138,9 @@ struct SteamEntrySection: View {
                     ForEach(dockPrograms, id: \.self) { Text($0).tag($0) }
                 }.pickerStyle(.navigationLink)
                 .padPicker("st-steam-starts", steamStarts, [""] + dockPrograms)
-                if dockProgram != nil {
+                if DockStartProgram.usesHelper(appID, dockProgram) {
+                    // Said above, by the offline switch.
+                } else if dockProgram != nil {
                     Text("Madeira puts a copy of this program in place of the one Steam starts (the launcher is kept, and goes back with Steam's choice). Steam still starts the game and checks ownership.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {

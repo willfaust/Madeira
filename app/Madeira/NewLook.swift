@@ -1029,6 +1029,22 @@ enum NewLookStore: String, CaseIterable, Identifiable {
 
     func has(_ store: NewLookStore) -> Bool { image(store) != nil }
 
+    /// [store-art] The store's own logo, shown until you pick a picture; nil: its letter.
+    private var stock: [NewLookStore: UIImage?] = [:]
+    func stockImage(_ store: NewLookStore) -> UIImage? {
+        if let kept = stock[store] { return kept }
+        let image = StoreArt.icon(store)
+        stock[store] = .some(image)
+        if StoreArt.on, StoreArt.appStoreApp(store) != nil {
+            Task {
+                guard let logo = await StoreArt.appStoreIcon(store) else { return }
+                stock[store] = .some(logo)
+                revision += 1
+            }
+        }
+        return image
+    }
+
     /// Any picture: the middle square of it, 256 × 256.
     func set(_ store: NewLookStore, data: Data) {
         guard data.count <= 20_000_000 else { error = L("Choose an image smaller than 20 MB."); return }
@@ -1069,7 +1085,7 @@ enum NewLookStore: String, CaseIterable, Identifiable {
     }
 }
 
-/// A store's icon: your picture, or its letter on its colour.
+/// A store's icon: your picture, else the store's logo, else its letter on its colour.
 struct NewLookStoreIcon: View {
     let store: NewLookStore
     var size: CGFloat = 30
@@ -1077,7 +1093,7 @@ struct NewLookStoreIcon: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
         Group {
-            if let image = icons.image(store) {
+            if let image = icons.image(store) ?? icons.stockImage(store) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Text(store.letter).font(.system(size: size * (store.letter.count > 1 ? 0.4 : 0.5), weight: .bold, design: .rounded))
@@ -1865,7 +1881,7 @@ struct LibrarySelectButton: View {
         Button { select.selecting ? select.end() : select.begin() } label: {
             if inBar {
                 ViewThatFits(in: .horizontal) {
-                    Text(title).lineLimit(1).fixedSize().padding(.leading, 16).frame(minHeight: 44)
+                    Text(title).lineLimit(1).fixedSize().padding(.leading, 16).padding(.trailing, PadTidy.on ? 12 : 0).frame(minHeight: 44)
                     Image(systemName: select.selecting ? "checkmark" : "checkmark.circle").font(.body.weight(.semibold)).frame(width: 44, height: 44)
                 }
                 .contentShape(Rectangle())
@@ -3329,7 +3345,7 @@ struct StockStoreListPage: View {
                     LogStore.shared.log("[stock-apple-3] store list: show installed \(showInstalled ? 1 : 0)")
                 }
             }
-            .padding(.vertical, 4).padding(.horizontal, 2)
+            .padding(.vertical, 4).padding(.horizontal, PadTidy.on ? 6 : 2)   // room for the ring around the first and last
         }
     }
 
@@ -3366,7 +3382,7 @@ struct StockStoreListPage: View {
             Label(L("Sort by"), systemImage: "arrow.up.arrow.down")
         }
         .accessibilityValue(sort.name)
-        .padItem("sl-sort", capsule: true) { sortRaw = padNext(Sort.allCases, after: sort).rawValue }
+        .padItem("sl-sort", capsule: true, tab: "stores") { sortRaw = padNext(Sort.allCases, after: sort).rawValue }
     }
 
     /// Steam only: Add a Free Game and the Workshop (they used to sit on the Steam page).
@@ -3380,7 +3396,7 @@ struct StockStoreListPage: View {
         } label: {
             Label(L("Add"), systemImage: "plus")
         }
-        .padItem("sl-add", capsule: true) { freeText = ""; askingFree = true }
+        .padItem("sl-add", capsule: true, tab: "stores") { freeText = ""; askingFree = true }
     }
 
     /// The Windows desktop: installers and other Windows programs (it was a row on the Accounts page).
@@ -3393,10 +3409,10 @@ struct StockStoreListPage: View {
             } label: {
                 Label(L("Windows Desktop"), systemImage: "desktopcomputer")
             }
-            .padItem("sl-desktop", capsule: true, press: desktop)
+            .padItem("sl-desktop", capsule: true, tab: "stores", press: desktop)
         } else {
             Button(action: desktop) { Label(L("Windows Desktop"), systemImage: "desktopcomputer") }
-                .padItem("sl-desktop", capsule: true, press: desktop)
+                .padItem("sl-desktop", capsule: true, tab: "stores", press: desktop)
         }
     }
 
@@ -3415,7 +3431,7 @@ struct StockStoreListPage: View {
                 }
         }
         .accessibilityValue(warn ? L("A store needs you to sign in or can't be reached") : "")
-        .padItem("sl-accounts", capsule: true, press: accounts)
+        .padItem("sl-accounts", capsule: true, tab: "stores", press: accounts)
     }
 }
 

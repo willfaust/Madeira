@@ -705,3 +705,9 @@ aokana-list: the settings for Aokana - Four Rhythms Across the Blue are by wenze
 av-compat: the denormal and video compatibility lines are by yufeiran (pull request 588, GPL-3.0-or-later).
 
 duo-display: screen shapes that follow an iPhone Duo's fold are by Lee Simpson (pull request 624, GPL-3.0-or-later), modified for Madeira on 2026-12-25.
+
+### Store logos
+
+store-art: the logos in app/Madeira/store-art (Battle.net, EA, Epic Games, GOG.com, itch.io, Rockstar Games, Steam, Ubisoft) are drawn from Simple Icons 16.41.0 (github.com/simple-icons/simple-icons, CC0-1.0). Names and logos are trademarks of their owners. They are there only to say which store a card or a row belongs to; Madeira is not made, approved or sponsored by any of these companies. The lettering is Bebas Neue (SIL Open Font License 1.1), drawn into the pictures. No Microsoft or Amazon logo ships with the app.
+
+pad-rumble-auto: the choice to play a controller's rumble on the iPhone, and its config line env.MADEIRA_FORCE_PHONE_RUMBLE, are from sinesterrr's fork of Madeira (https://github.com/sinesterrr/Madeira, GPL-3.0-or-later); written for Madeira on 2026-12-27.
