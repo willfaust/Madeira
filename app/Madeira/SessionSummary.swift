@@ -32,6 +32,13 @@ import UIKit
 /// buffer. Each frame of 250 ms or more also gets its own `[hitch]` line (at most 60 a session) with how long ago it
 /// ended, so the 250 ms `[xp]` samples around it (CPU, page-ins, disk reads) can be matched to it.
 /// env.MADEIRA_SUMMARY_SPEED = 0 turns all of this off: the line is then exactly the older one.
+///
+/// (fps-windows, rev 1, Dec 26 2026) One number for a session mixes the menu with the game: many games show 60 fps in the
+/// menu and half of that in play. `[fps-windows]` cuts the session into pieces and gives each its own frame rate, its slowest
+/// second, and what the picture cost: GPU time and command buffers a frame, and memory. A menu asks for little, a level
+/// for a lot, whichever Direct3D or Vulkan way the game draws. Frames that Lossless Scaling or Smooth motion add are taken
+/// out and named. Every line holds the whole session, because a long log is sent without its middle. Logs only;
+/// env.MADEIRA_FPS_WINDOWS = 0: no such lines.
 final class SessionSummary {
     static let shared = SessionSummary()
     static var enabled: Bool { MadeiraConfig.flag("MADEIRA_SESSION_SUMMARY") }
@@ -181,6 +188,113 @@ final class SessionSummary {
     private var lastGPUBusy = 0.0
     private var lastGPUBuffers: UInt64 = 0
     private var hitchLines = 0
+    private var windows: Windows?          // (fps-windows) nil: switched off
+
+    /// (fps-windows) The session in at most `maxPieces` pieces of equal length; the length doubles when they run out.
+    struct Windows: Equatable {
+        static let firstLength = 30
+        static let maxPieces = 40
+        /// Seconds between two "so far" lines.
+        static let lineEvery = 120
+
+        struct Piece: Equatable {
+            var seconds = 0            // seconds with frames
+            var frames = 0             // frames shown, made ones too
+            var made = 0.0             // of those, frames a frame generator added
+            var slowest = Int.max      // the slowest second's rate, made frames taken out
+            var gpuSeconds = 0.0
+            var gpuFrames = 0          // frames of the seconds that had a GPU reading
+            var buffers = 0            // GPU command buffers in those seconds
+            var memoryMB = 0
+
+            mutating func join(_ other: Piece) {
+                seconds += other.seconds; frames += other.frames; made += other.made
+                slowest = min(slowest, other.slowest)
+                gpuSeconds += other.gpuSeconds; gpuFrames += other.gpuFrames; buffers += other.buffers
+                memoryMB = max(memoryMB, other.memoryMB)
+            }
+
+            /// "34/20+34 25.1ms 41cb 5210MB": the game's own fps / its slowest second + made frames a second.
+            var text: String {
+                guard seconds > 0 else { return "-" }
+                let own = max(0, Double(frames) - made)
+                var out = "\(Int((own / Double(seconds)).rounded()))/\(slowest)"
+                if made >= 1 { out += "+\(Int((made / Double(seconds)).rounded()))" }
+                if gpuFrames > 0 {
+                    out += String(format: " %.1fms", gpuSeconds * 1000 / Double(gpuFrames)) + " \((buffers + gpuFrames / 2) / gpuFrames)cb"
+                }
+                return out + " \(memoryMB)MB"
+            }
+        }
+
+        var length = firstLength
+        /// MetalFX frame generation is asked for: what it adds is not known here, so the line says so.
+        var metalFX = false
+        var pieces: [Piece] = []
+
+        /// One sample of `elapsed` seconds that ended `at` seconds into the session (time away included, so pieces stay
+        /// on the clock). `ownShare` is the part of the shown frames the game drew itself (1 without a frame generator).
+        /// `gpu` is nil without a reading. A game's frames are never folded into a second that had none.
+        mutating func add(at: Int, elapsed: Int, frames: Int, ownShare: Double, gpu: (seconds: Double, buffers: Int)?, memoryMB: Int) {
+            let span = max(elapsed, 1)
+            while (at - 1) / length >= Self.maxPieces { halve() }
+            let index = max(at - 1, 0) / length
+            while pieces.count <= index { pieces.append(Piece()) }
+            var one = Piece()
+            one.memoryMB = memoryMB
+            if frames > 0 {
+                let share = min(max(ownShare, 0), 1)
+                one.seconds = span
+                one.frames = frames
+                one.made = Double(frames) * (1 - share)
+                one.slowest = Int((Double(frames) * share / Double(span)).rounded())
+                if let gpu {
+                    one.gpuSeconds = gpu.seconds
+                    // GPU time covers the made frames too, so it is shared over the game's own.
+                    one.gpuFrames = max(1, Int((Double(frames) * share).rounded()))
+                    one.buffers = gpu.buffers
+                }
+            }
+            pieces[index].join(one)
+        }
+
+        private mutating func halve() {
+            var joined: [Piece] = []
+            for i in stride(from: 0, to: pieces.count, by: 2) {
+                var piece = pieces[i]
+                if i + 1 < pieces.count { piece.join(pieces[i + 1]) }
+                joined.append(piece)
+            }
+            pieces = joined
+            length *= 2
+        }
+
+        func line(title: String, final: Bool) -> String {
+            "[fps-windows] \(final ? "end" : "so far") \(title): every \(length) s, own fps/slowest second+made, GPU a frame, command buffers a frame, memory"
+                + (metalFX ? " (MetalFX frame generation is on: its frames may be counted)" : "") + ": "
+                + pieces.map(\.text).joined(separator: " | ")
+        }
+    }
+
+    /// (fps-windows) `[fps-windows]` lines. 0: none.
+    static var windowsOn: Bool { MadeiraConfig.flag("MADEIRA_FPS_WINDOWS") }
+
+    /// (fps-windows) The part of the shown frames the game drew itself: 1 with no frame generator running.
+    static func ownShare() -> Double {
+        if VideoFrames.running > 0 {
+            var game = 0.0, made = 0.0, ms = 0.0
+            var why = [CChar](repeating: 0, count: 2)
+            guard madeira_vframes_status(&game, &made, &ms, &why, Int32(why.count)) == 3 else { return 1 }
+            return ownShare(game: game, made: made)
+        }
+        if LosslessScaling.running {
+            let status = LosslessScaling.engineStatus()
+            guard status["state"] == "generating" else { return 1 }
+            return ownShare(game: Double(status["game"] ?? "") ?? 0, made: Double(status["generated"] ?? "") ?? 0)
+        }
+        return 1
+    }
+    static func ownShare(game: Double, made: Double) -> Double { game > 0 && made > 0 ? game / (game + made) : 1 }
 
     static func nowNS() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
 
@@ -194,6 +308,8 @@ final class SessionSummary {
         speed = Self.speedOn   // (summary-speed) read at each session start
         tally.speedFields = speed
         hitchLines = 0
+        windows = Self.windowsOn ? Windows() : nil   // (fps-windows)
+        windows?.metalFX = getenv("MADEIRA_FRAMEGEN").map { String(cString: $0) == "1" } ?? false
         if speed {
             Self.gpuMeterWanted = true
             madeira_gpu_total_enable(1)
@@ -235,6 +351,7 @@ final class SessionSummary {
         // (summary-speed) The meter itself is left as it is: the overlay switches it by its own GPU field the next
         // time it appears, changes or goes, and with no game drawing no command buffer reaches it.
         Self.gpuMeterWanted = false
+        if log, let windows, !windows.pieces.isEmpty { LogStore.shared.log(windows.line(title: title, final: true)) }
         if log, tally.seconds > 0 { LogStore.shared.log(tally.line(title: title, final: true)) }
     }
 
@@ -298,11 +415,13 @@ final class SessionSummary {
         let sinceLastMS = tally.frameTimesAvailable ? Int(sinceUS / 1000) : Int.max
         if newFrames == 0, sinceLastMS >= Tally.hitchMS, sinceLastMS < Tally.freezeLimitMS { worstUS = max(worstUS, sinceUS) }
 
+        var gpuUsed: (seconds: Double, buffers: Int)? = nil   // (fps-windows)
         if speed {   // (summary-speed) before the minute's line below, so the line holds this sample too
             let busy = madeira_gpu_total_busy_seconds(), buffers = madeira_gpu_total_cmdbufs()
             let elapsedSeconds = max(Double(elapsedNS) / 1_000_000_000, 0.001)
             var gpuPercent: Int? = nil
             if buffers > lastGPUBuffers {
+                gpuUsed = (max(0, busy - lastGPUBusy), Int(min(buffers - lastGPUBuffers, 1_000_000)))
                 gpuPercent = min(100, max(0, Int((max(0, busy - lastGPUBusy) / elapsedSeconds * 100).rounded())))
             }
             lastGPUBusy = busy; lastGPUBuffers = buffers
@@ -317,11 +436,18 @@ final class SessionSummary {
                                     + (hitchLines == Self.maxHitchLines ? " (line \(hitchLines): the limit, no more [hitch] lines this session)" : ""))
             }
         }
-        let before = tally.seconds
+        let before = tally.seconds, memoryMB = Self.footprintMB()
         tally.add(fps: fps, elapsed: span, hitches: newHitches, worstFrameMS: Int(worstUS / 1000),
-                  sinceLastFrameMS: sinceLastMS, memoryMB: Self.footprintMB(),
+                  sinceLastFrameMS: sinceLastMS, memoryMB: memoryMB,
                   thermal: ProcessInfo.processInfo.thermalState.rawValue)
         if tally.seconds / 60 > before / 60 { LogStore.shared.log(tally.line(title: title, final: false)) }
+        if windows != nil {   // (fps-windows)
+            windows?.add(at: tally.seconds, elapsed: span, frames: newFrames, ownShare: newFrames > 0 ? Self.ownShare() : 1,
+                         gpu: gpuUsed, memoryMB: memoryMB)
+            if tally.seconds / Windows.lineEvery > before / Windows.lineEvery, let windows {
+                LogStore.shared.log(windows.line(title: title, final: false))
+            }
+        }
         hangCheck(newFrames: newFrames, span: span)
     }
 

@@ -488,6 +488,9 @@ final class SteamOwnedLibrary: ObservableObject {
         NotificationCenter.default.addObserver(forName: SteamSignIn.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.signInChanged() }
         }
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.timesAway += 1 }
+        }
         SteamDownloadBackground.shared.attach(self)
         signedIn = SteamSignIn.isSignedIn
         if signedIn { loadCaches() }
@@ -640,14 +643,24 @@ final class SteamOwnedLibrary: ObservableObject {
 
     // MARK: Library
 
+    /// (steam-away-retry) How often Madeira went to the background. iOS stops the app there, so a list being
+    /// asked for then ends as a timeout the moment Madeira is back (the maintainer, 0.3.29: 0.06 s after), and "Steam
+    /// Can't Be Reached" stayed up though nobody had asked Steam again. That failure is not counted: the
+    /// list is asked for once more. env.MADEIRA_STEAM_AWAY_RETRY = 0: as in 0.3.29.
+    private var timesAway = 0
+    nonisolated static func askAgain(away: Bool, again: Bool, signInGone: Bool, on: Bool) -> Bool {
+        on && away && !again && !signInGone
+    }
+
     /// `interactive` refreshes (sign-in, the Refresh button) tell the user
     /// about failures; the automatic one only logs transient ones, so an
     /// offline start does not raise an alert.
-    func refreshLibrary(interactive: Bool = true) async {
+    func refreshLibrary(interactive: Bool = true, again: Bool = false) async {
         guard Self.enabled, signedIn, !refreshing, !inSession else { return }
         lastLibraryRefreshAttempt = Date()
         refreshing = true
         defer { refreshing = false }
+        let away = timesAway
         do {
             var apps = try await fetcher.fetchOwnedApps()
             // Free games granted as an app with no package are not in the license list.
@@ -672,9 +685,17 @@ final class SteamOwnedLibrary: ObservableObject {
             await refreshPlaytime()
             LosslessSetupModel.shared.renewIfDue()
         } catch {
-            if case SteamError.logonDenied(let code) = error, SteamError.signInExpiredCodes.contains(code) {} else {
-                libraryUnreachable = Date()
+            var signInGone = false
+            if case SteamError.logonDenied(let code) = error, SteamError.signInExpiredCodes.contains(code) { signInGone = true }
+            if Self.askAgain(away: timesAway != away, again: again, signInGone: signInGone, on: MadeiraConfig.flag("MADEIRA_STEAM_AWAY_RETRY")) {
+                SteamLog.event("[steam-library] cut off in the background (\(Self.reason(error))): asking once more")
+                // A moment for the network to come back; signed out or in a game by then: the guard above stops it.
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                refreshing = false
+                await refreshLibrary(interactive: interactive, again: true)
+                return
             }
+            if !signInGone { libraryUnreachable = Date() }
             handleSessionError(error, context: "library", report: interactive)
         }
     }

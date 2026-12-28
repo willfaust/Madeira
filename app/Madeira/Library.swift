@@ -807,10 +807,15 @@ struct LibraryEntry: Codable, Identifiable {
         // unity-short-map-2, Dec 25 (0.3.3 and 0.3.6): "[mmap-tag] ml1025 #1 ALL 5 TAGS FAILED size=0x20010000" in every Get Help report
         // with a short map of Schedule I (4c5aba6c), Supermarket Together (777641d5), Cursed Words (9cd1aeb6), Gamble With Your Friends
         // (6595cbea) and Vapor Trails (map ends 0x458000000).
+        // unity-short-map-3, Dec 26: the same refusal and the write to 0 in UnityPlayer.dll, no picture, in Kindergarten 2 (66C950F9),
+        // Citizen Sleeper 2 (AC70A282), Bread and Fred (3494D8CD), DEATH NOTE Killer Within (FE408F28), FINAL FANTASY VI (10FC9186),
+        // FNAF Online Multiplayer (8D4FAEA0) and Thief Simulator (EE2CA039). unity-region-fit halves what each region takes as well.
         guard ["cozygrove.exe", "touhoufumoracing.exe", "sex empire - episode 1.exe", "peepinghg2.exe", "muck.exe",
                "hollow knight silksong.exe", "hollow_knight.exe", "vampire crawlers.exe", "fishingplanet.exe",
                "burgies cozy kitchen.exe", "shroom and gloom.exe", "60secondsreatomized.exe", "ksp_x64.exe",
-               "schedule i.exe", "supermarket together.exe", "cursed words.exe", "gamble with your friends.exe", "vapor trails.exe"].contains(exe) else { return (false, "") }
+               "schedule i.exe", "supermarket together.exe", "cursed words.exe", "gamble with your friends.exe", "vapor trails.exe",
+               "kindergarten2.exe", "citizen sleeper 2.exe", "bread&fred.exe", "death note killer within.exe",
+               "final fantasy vi.exe", "fnaf online multiplayer.exe", "thief.exe"].contains(exe) else { return (false, "") }
         var low: UInt64 = 0, high: UInt64 = 0
         guard jit_task_map_range(&low, &high), high > 0, high < 0x8000000000 else { return (false, "") }
         return (true, String(format: "address map ends at 0x%llx", high))
@@ -1923,6 +1928,7 @@ final class LibraryModel: ObservableObject {
     private(set) var outsideChanges: [UUID: Int] = [:]
     func changedOutsidePage(_ id: UUID) { outsideChanges[id, default: 0] += 1 }
     func remove(_ id: UUID) {
+        if !readOnly, let gone = entries.first(where: { $0.id == id }) { StoreArt.keepCover(of: gone) }   // [store-art]
         persist(entries.filter { $0.id != id })
     }
     /// A Steam game's library entry, which holds its per-game settings
@@ -2436,6 +2442,7 @@ final class LibraryModel: ObservableObject {
         let name = url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "_", with: " ")
         var entry = LibraryEntry(title: name, relativePath: relative, bits: machine == 0x14c ? 32 : 64)
         entry.graphicsAPI = graphicsImports(url)
+        entry.coverFile = StoreArt.keptCover(entry)   // [store-art] a store's app added again: the picture chosen for it before
         return entry
     }
 
@@ -2554,6 +2561,12 @@ final class LibraryModel: ObservableObject {
     /// The starting screen is up: a session starting, or a Play getting ready.
     var startingScreen: Bool { launching || preparing != nil }
     var startingEntry: LibraryEntry? { launching ? activeEntry : preparing }
+    /// (pad-rumble-ask) The Library is up: no game starting or running, and none of its own questions open.
+    var quietForAsking: Bool {
+        let idle = enabled && current == nil && !startingScreen && startingJIT == nil
+        let asked = jitNotice != nil || restartNotice != nil || steamNeeded != nil || cloudNotice != nil
+        return idle && !asked
+    }
     /// When the starting screen went up, for its elapsed-time line.
     var startingSince: Date { launching ? launchStarted : preparingSince }
     /// The game whose Play was held by the one-session rule. The alert's Close Madeira
@@ -3411,6 +3424,9 @@ struct LibraryArtwork: View {
                     image.resizable().scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height, alignment: .center).clipped()
                 } placeholder: { Color.clear }
+            } else if let file = StoreArt.cover(entry), let image = UIImage(contentsOfFile: file.path) {   // [store-art]
+                Image(uiImage: image).resizable().scaledToFill()
+                    .frame(width: geometry.size.width, height: geometry.size.height, alignment: .center).clipped()
             }
         }
         .frame(width: geometry.size.width, height: geometry.size.height)
@@ -4866,7 +4882,7 @@ struct LibraryDetail: View {
                         .padItem("gx-newfix-\(fix.id)", cornerRadius: 12, inset: -6) { setNewFix(!on, fix) }
                 }
             } header: { Text(L("New fixes for this game")) } footer: {
-                Text(L("Turn on one at a time, then press Play. Turn it off to undo. If it doesn't help, tap Get Help after the next start."))
+                Text(L(GetHelp.reportButton ? "Turn on one at a time, then press Play. Turn it off to undo. If it doesn't help, tap Report after the next start." : "Turn on one at a time, then press Play. Turn it off to undo. If it doesn't help, tap Get Help after the next start."))
             }
             .onAppear {
                 GameFixToggles.markSeen(fixes, windowsPath: entry.windowsPath)
@@ -5082,7 +5098,13 @@ struct LibraryDetail: View {
                 .padItem("gb-find", cornerRadius: 12, inset: -6) { findCover = true }
             Button("Choose cover image", systemImage: "photo") { importCover = true }
                 .padItem("gb-cover", cornerRadius: 12, inset: -6) { importCover = true }
-            if entry.coverFile != nil {
+            if StoreArt.launcher(entry) != nil {
+                // [store-art] A store's app: back from a chosen picture, or a Steam match, to the store's own.
+                if entry.coverFile != nil || entry.steamID != nil {
+                    Button(L("Use Store Picture")) { entry.coverFile = nil; entry.steamID = nil }
+                        .padItem("gb-art", cornerRadius: 12, inset: -6) { entry.coverFile = nil; entry.steamID = nil }
+                }
+            } else if entry.coverFile != nil {
                 Button((entry.steamAppID ?? entry.steamID) != nil ? L("Use Steam artwork") : L("Remove cover image")) { entry.coverFile = nil }
                     .padItem("gb-art", cornerRadius: 12, inset: -6) { entry.coverFile = nil }
             }
@@ -7641,7 +7663,7 @@ struct LibraryHUD: View {
                 frozeHelp = true
             } label: {
                 VStack(spacing: 2) {
-                    Label("Game stuck? Get Help", systemImage: "lifepreserver")
+                    Label(L(GetHelp.reportButton ? "Game stuck? Report" : "Game stuck? Get Help"), systemImage: "lifepreserver")
                     Text("reads the log so far").font(.caption2).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity)
             }.buttonStyle(.bordered)
@@ -9114,7 +9136,18 @@ struct NewLookTabChrome: ViewModifier {
     @State private var hints: CGFloat = 0
     /// (pad-follow) The tab's page, for where the hints go.
     @State private var size = CGSize.zero
-    @ViewBuilder func body(content: Content) -> some View {
+    /// (pad-tidy) The on-screen keyboard is up: the hints would lie over the last row above it.
+    @State private var typing = false
+    func body(content: Content) -> some View {
+        page(content)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+                guard PadTidy.on, let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                // Not for the short bar a hardware keyboard shows.
+                typing = end.height > 150 && end.minY < UIScreen.main.bounds.height - 150
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in typing = false }
+    }
+    @ViewBuilder private func page(_ content: Content) -> some View {
         if NewLookPadFix.hintsFit {
             // In 0.2.70 the hints were a safe-area inset, but the pages did not move for it: on his
             // phone the hints covered Play and Game Page and the rows under them. Here they float over
@@ -9126,10 +9159,10 @@ struct NewLookTabChrome: ViewModifier {
                 .environment(\.newLookHintsInset, room)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
                 .overlay(alignment: .bottom) {
-                    NewLookPadHints(tab: tab, height: $hints, aside: PadFollow.on && tab == .library && LibraryHome.on && LibraryHome.wide(size))
+                    NewLookPadHints(tab: tab, height: $hints, typing: typing, aside: PadFollow.on && tab == .library && LibraryHome.on && LibraryHome.wide(size))
                 }
         } else {
-            content.safeAreaInset(edge: .bottom, spacing: 0) { NewLookPadHints(tab: tab) }
+            content.safeAreaInset(edge: .bottom, spacing: 0) { NewLookPadHints(tab: tab, typing: typing) }
         }
     }
 }
@@ -9139,6 +9172,8 @@ struct NewLookPadHints: View {
     let tab: NewLookTab
     /// Told the hints' height, and 0 when they hide (NewLookTabChrome).
     var height: Binding<CGFloat>? = nil
+    /// (pad-tidy) Hidden while the on-screen keyboard is up.
+    var typing = false
     /// (pad-follow) The new Library on a wide page: the hints sit at the trailing end, clear of the
     /// rows' titles, which start at the leading one.
     var aside = false
@@ -9146,7 +9181,7 @@ struct NewLookPadHints: View {
     /// The console look's Library (FluxLook.swift): A on a rail cover plays, Menu opens its page.
     @AppStorage(FluxLook.key) private var consoleLook = true
     var body: some View {
-        if pad.shown {
+        if pad.shown, !typing {
             let library: [(String, String)] = FluxLook.allowed && consoleLook
                 ? (PressToPlay.enabled
                    // (run-badge-grid) the grid: A plays, Y edits, X changes the store filter.
@@ -9421,7 +9456,7 @@ extension LibraryDetail {
                     if (n.object as? String) == entry.windowsPath { reloadBCD() }
                 }
                 if GetHelp.enabled {
-                    LibraryHomePill(id: "gp-help", title: L("Get Help"), symbol: "lifepreserver") { getHelp = true }
+                    LibraryHomePill(id: "gp-help", title: GetHelp.buttonTitle, symbol: "lifepreserver") { getHelp = true }
                 }
             }
             lookUnderPlay.environment(\.newLookOverArt, true)
@@ -9485,7 +9520,7 @@ extension LibraryDetail {
         case .trying:
             quickFixNote = L("A fix is already being tried. Play the game once and Madeira will check it.")
         case .nothing:
-            quickFixNote = L("Madeira has no known fix to try for this game yet. Get Help (below) can look at it.")
+            quickFixNote = GetHelp.reportButton ? L("Madeira has no known fix to try for this game yet. Report (below) sends the team what happened.") : L("Madeira has no known fix to try for this game yet. Get Help (below) can look at it.")
         }
     }
 
@@ -9710,7 +9745,7 @@ extension LibraryDetail {
                 Button { getHelp = true } label: {
                     HStack(spacing: 12) {
                         NewLookBadge(symbol: "lifepreserver", color: .red)
-                        lookLabel(L("Get Help"), L("Looks at what happened and tells you what to try."), strong: PlainWords.on)
+                        lookLabel(GetHelp.buttonTitle, L(GetHelp.reportButton ? "Sends the team what happened and the log." : "Looks at what happened and tells you what to try."), strong: PlainWords.on)
                     }
                     .contentShape(Rectangle())
                 }
@@ -9949,7 +9984,7 @@ extension LibraryHUD {
             VStack(spacing: 12) {
                 // (get-help-auto) The sheet also opens by itself a second after the Dock stopped.
                 if dockStart.failure != nil && GetHelp.enabled {
-                    NewLookSheetButton(id: "ln-help", title: L("Get Help"), symbol: "lifepreserver", filled: true) {
+                    NewLookSheetButton(id: "ln-help", title: GetHelp.buttonTitle, symbol: "lifepreserver", filled: true) {
                         GetHelpCenter.shared.openOnStartScreen(entry, error: dockStart.failure)
                     }
                 }

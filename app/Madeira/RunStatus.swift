@@ -860,7 +860,7 @@ struct FluxGridPage: View {
             }
             if GetHelp.enabled {
                 Button { RunBadge.autoHelp = game.entry.id; open(game.entry) } label: {
-                    Label(L("Get Help"), systemImage: "questionmark.circle")
+                    Label(GetHelp.buttonTitle, systemImage: "questionmark.circle")
                 }
             }
         }
@@ -1246,7 +1246,7 @@ enum WillItRun {
         }
         if RunBadge.stoppedLastTime(entry) {
             out.append(Item(id: "stopped", level: .warn, symbol: "exclamationmark.triangle.fill",
-                            text: L("It stopped by itself last time on this device. Get Help, on this page, can look at why.")))
+                            text: L(GetHelp.reportButton ? "It stopped by itself last time on this device. Report, on this page, sends the team what happened." : "It stopped by itself last time on this device. Get Help, on this page, can look at why.")))
         }
         if let antiCheat {
             let offline = entry.epicAppName.map { LibraryEntry.epicAntiCheatOffProgram[$0] != nil } == true && entry.epicAntiCheatOff != false

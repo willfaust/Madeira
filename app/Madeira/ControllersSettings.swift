@@ -315,3 +315,114 @@ private struct ButtonTestView: View {
         }
     }
 }
+
+/// pad-rumble-ask: iOS can report haptics for a controller that has no motors, and some pass for another model. So the
+/// first time a controller connects in the Library, on an iPhone, it shakes once and Madeira asks whether the player
+/// felt it. The answer is kept for that controller and decides where its rumble plays (PadOutput.m, pad_rumble_felt).
+/// Not asked: a model known not to rumble on iOS, a choice made in Settings, or a game that is starting or running.
+/// Off: env.MADEIRA_PAD_RUMBLE_ASK = 0.
+@MainActor final class PadRumbleAsk: ObservableObject {
+    static let shared = PadRumbleAsk()
+    static let feltKey = "madeira.padRumbleFelt"
+    /// The controller the question is about.
+    @Published var asking: GCController?
+    private var skipped: Set<String> = []       // closed without an answer: not again in this app run
+    private var waiting: Task<Void, Never>?
+
+    static var on: Bool {
+        CHHapticEngine.capabilitiesForHardware().supportsHaptics && MadeiraConfig.flag("MADEIRA_PAD_RUMBLE_ASK")
+            && MadeiraConfig.flag("MADEIRA_PAD_RUMBLE_AUTO") && MadeiraConfig.get("env.MADEIRA_FORCE_PHONE_RUMBLE") == nil
+    }
+    /// The same text PadOutput.m builds.
+    static func key(_ c: GCController) -> String { "\(c.vendorName ?? "")|\(c.productCategory)" }
+    static var felt: [String: Bool] { UserDefaults.standard.dictionary(forKey: feltKey) as? [String: Bool] ?? [:] }
+
+    /// Player 1's controller, when it is one to ask about.
+    private func unknown(_ slots: [GCController?]) -> GCController? {
+        guard let c = slots.first ?? nil, c.haptics != nil, winios_pad_name_without_rumble(c.vendorName ?? "") == 0,
+              Self.felt[Self.key(c)] == nil, !skipped.contains(Self.key(c)) else { return nil }
+        return c
+    }
+
+    /// Asks once the Library is up with nothing over it; gives up after two minutes.
+    func look(free: @escaping @MainActor () -> Bool) {
+        waiting?.cancel()
+        guard Self.on, asking == nil else { return }
+        waiting = Task { @MainActor [weak self] in
+            for _ in 0..<40 {
+                try? await Task.sleep(for: .seconds(3))
+                guard let self, !Task.isCancelled else { return }
+                guard free() else { continue }
+                GamepadInput.shared.slotControllers { slots in
+                    if Self.on, self.asking == nil, free(), let c = self.unknown(slots) { self.ask(c) }
+                }
+                return
+            }
+        }
+    }
+
+    /// Settings' button: asks again, whatever was answered before.
+    func again() {
+        waiting?.cancel()
+        GamepadInput.shared.slotControllers { slots in
+            if let c = slots.first ?? nil { self.ask(c) }
+        }
+    }
+
+    func ask(_ c: GCController) {
+        madeira_pad_output_try()
+        asking = c
+    }
+
+    // The alert may clear `asking` before its button's action runs, so each action is given its controller.
+    func answer(_ c: GCController, felt: Bool) {
+        var all = Self.felt
+        all[Self.key(c)] = felt
+        UserDefaults.standard.set(all, forKey: Self.feltKey)
+        LogStore.shared.log("[pad-rumble] \"\(c.vendorName ?? "no name")\" (\(c.productCategory)): the player \(felt ? "felt it" : "felt nothing, the iPhone rumbles")")
+        asking = nil
+    }
+
+    func skip() {
+        if let c = asking { skipped.insert(Self.key(c)) }
+        asking = nil
+    }
+
+    func shakeAgain(_ c: GCController) {
+        asking = nil                            // the alert closes with its button: it comes back with the next shake
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(600))
+            if GCController.controllers().contains(where: { $0 === c }) { ask(c) }
+        }
+    }
+}
+
+/// The question, over the Library (ContentView).
+struct PadRumbleAskHost: ViewModifier {
+    /// Nothing is starting, running or being asked.
+    let free: @MainActor () -> Bool
+    @ObservedObject private var model = PadRumbleAsk.shared
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { model.look(free: isFree) }
+            .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in model.look(free: isFree) }
+            .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { note in
+                if let c = note.object as? GCController, c === model.asking { model.asking = nil }
+            }
+            .alert("Did your controller shake?", isPresented: Binding(get: { model.asking != nil }, set: { if !$0 { model.skip() } }), presenting: model.asking) { c in
+                Button("Yes") { model.answer(c, felt: true) }
+                Button("No") { model.answer(c, felt: false) }
+                Button("Shake Again") { model.shakeAgain(c) }
+            } message: { _ in
+                Text("Some controllers have no rumble, and iOS doesn't say which. If yours didn't shake, your iPhone shakes in games instead.")
+            }
+            .background { NewLookPopupLayer(shown: HuntPadPopups.on && model.asking != nil) { model.skip() } }
+    }
+
+    @MainActor private func isFree() -> Bool {
+        guard free(), UIApplication.shared.applicationState == .active else { return false }
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        return !windows.contains { $0.rootViewController?.presentedViewController != nil }
+    }
+}
