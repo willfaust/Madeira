@@ -3531,7 +3531,7 @@ struct LibraryBadges: View {
         entry.folderBytes.map { String(format: $0 < 1_000_000_000 ? "%.2f GB" : "%.1f GB", Double($0) / 1_000_000_000) }
     }
     private func badge(_ text: String) -> some View {
-        Text(text).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+        Text(L(text)).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
             .padding(.horizontal, 5).padding(.vertical, 4)
             .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
     }
