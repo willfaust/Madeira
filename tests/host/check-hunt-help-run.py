@@ -44,7 +44,7 @@ final class LogStore { static let shared = LogStore(); enum Level { case info, e
     func log(_ s: String, level: Level = .info) { logged.append(s) } }
 enum JITPoolMeter { struct C { var sizeMB: Int?; var used: UInt64 = 0; var exhausted = 0 }; static var current = C() }
 enum Memory { static var footprintMB = 1, peakMB = 1 }
-enum GetHelp { static let stoppedSmart = true; static var key: String? = "k" }
+enum GetHelp { static let stoppedSmart = true; static var key: String? = "k"; static let reportButton = false }   // (report-button) off here: the old walkthrough is what this checks
 enum GetHelpCenter {
     struct StopVerdict { var crashed: Bool; var words: String? }
     @@VERDICT@@
@@ -91,16 +91,20 @@ enum ClaudeHelp {
     @@LASTRUN@@
 }
 final class Sheet {
-    enum Phase: Equatable { case consent, sending, answer(Int), failed(String) }
+    struct Answer: Equatable { var kind = ""; var config: Cfg? = nil }   // (report-button) the pieces primary() reads
+    struct Cfg: Equatable { var lines: [Int] = [] }
+    enum Phase: Equatable { case consent, compose, sending, answer(Answer), failed(String) }
     enum Page { case step(String), apply([Int], Int?), last, noFix([String]) }
     enum Applied { case failed, done }
     struct Target { var live = false }
     var phase = Phase.consent, report: String? = "r", noRun = false, page = 0, windowsPath = "", applied: Applied?, target = Target()
-    var did: [String] = []
+    var did: [String] = [], typing = false, entry: Int? = nil
     func send() { did.append("send") }
+    func sendReport() { did.append("sendReport") }
+    func steamStarts(_ a: Answer) -> Int? { nil }
     func close() { did.append("close") }
     func next() {}; func playAgain() {}
-    func pages(_ a: Int) -> [Page] { [.last] }
+    func pages(_ a: Answer) -> [Page] { [.last] }
     func apply(_ l: [Int], _ p: Int?) -> Applied { .done }
     @@PRIMARY@@
 }
