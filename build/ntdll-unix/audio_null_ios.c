@@ -1595,6 +1595,8 @@ static NTSTATUS ios_process_attach(void *args) {
     return STATUS_SUCCESS;
 }
 
+static void ios_mic_close(struct ios_stream *s);   /* with the microphone, below */
+
 /* Take streams out of the table and off the endpoint: only those of the program with this PEB, or all of them.
  *
  * Stop the hardware, but do NOT free. release_stream joins a stream's own timer thread before freeing it; here we
