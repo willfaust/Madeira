@@ -25,6 +25,7 @@
 #include "CabinetReader.h"
 #include "ScreenEffectsEngine.h"
 #include "VideoFrames.h"
+#include "TouchSlide.h"
 
 // Wine file-based logging (server_ios.c)
 void wine_log_set_file(const char *path);

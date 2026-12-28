@@ -364,6 +364,19 @@ struct LibraryEntry: Codable, Identifiable {
     /// nil = 1) in this game's sessions.
     var controlOpacity: Double?
     var controlSize: Double?
+    /// A saved switch takes precedence over the original Touch 14 config line.
+    /// Older entries without either use sliding by default.
+    var touchSlide: Bool?
+    var slideBetweenButtons: Bool {
+        get {
+            if let touchSlide { return touchSlide }
+            if let line = ownLine("env.MADEIRA_TOUCH_SLIDE") {
+                return !["0", "off", "no", "false"].contains(line.lowercased())
+            }
+            return MadeiraConfig.flag("MADEIRA_TOUCH_SLIDE", fallback: true)
+        }
+        set { touchSlide = newValue }
+    }
     /// (landscape-on-start) "on": this game's sessions switch the phone to landscape;
     /// "off": never; nil: the app-wide setting (GameOrientation).
     var landscape: String?
@@ -1792,6 +1805,7 @@ final class LibraryModel: ObservableObject {
     private var savedZones: [GestureZone] = []
     private var savedVisible = true
     private var savedSize = 1.0
+    private var savedSlide = true
     /// The session's first frame makes the drawable's shape known (Aspect).
     private var laidOutAfterFirstPresent = false
     private struct Document: Codable { var version: Int; var entries: [LibraryEntry] }
@@ -2701,6 +2715,7 @@ final class LibraryModel: ObservableObject {
         opacity = min(max(entry.controlOpacity ?? 0.7, 0.15), 1)
         let controls = TouchControlsModel.shared
         savedControls = controls.controls; savedVisible = controls.visible; savedSize = controls.sizeScale
+        savedSlide = controls.slideBetweenButtons
         savedLayout = controls.layoutID
         let zones = GestureZonesModel.shared
         savedZones = zones.zones
@@ -2729,6 +2744,7 @@ final class LibraryModel: ObservableObject {
         }
         controls.visible = entry.touchControls
         controls.sizeScale = min(max(entry.controlSize ?? 1, 0.5), 2)
+        controls.slideBetweenButtons = entry.slideBetweenButtons
         controllerBinds = GamepadInput.keyboardMouseAvailable ? (entry.controllerBinds ?? [:]) : [:]
         padMouseVertical = GamepadInput.keyboardMouseAvailable ? (entry.padMouseVertical ?? 1) : 1
         controllerMode = GamepadInput.keyboardMouseAvailable ? entry.controllerMode : nil
@@ -3139,6 +3155,9 @@ final class LibraryModel: ObservableObject {
             entry.fpsMode = fpsMode; entry.performance = performance
             entry.overlayFields = overlayFields
             entry.controlOpacity = opacity; entry.controlSize = controls.sizeScale
+            if entry.slideBetweenButtons != controls.slideBetweenButtons {
+                entry.slideBetweenButtons = controls.slideBetweenButtons
+            }
             if GamepadInput.keyboardMouseAvailable { entry.controllerMode = controllerMode }
             if GamepadInput.keyboardMouseAvailable { entry.controllerBinds = controllerBinds.isEmpty ? nil : controllerBinds }
             if GamepadInput.keyboardMouseAvailable { entry.padMouseVertical = padMouseVertical == 1 ? nil : padMouseVertical }
@@ -3177,6 +3196,7 @@ final class LibraryModel: ObservableObject {
     }
     private func finish() {
         setPaused(false)   // (pause-game)
+        MainActor.assumeIsolated { TouchControlsHost.cancelSlides() }
         MainActor.assumeIsolated { GamepadInput.shared.endPadSession() }   // (pad-home-share)
         if let note = RespawnGuard.finish(activeEntry) { error = note }   // respawn-guard
         else if sawProcess, let next = steamRunRequest() { restartNotice = next }
@@ -3200,6 +3220,7 @@ final class LibraryModel: ObservableObject {
         controls.editing = false; controls.selected = nil
         TouchControlsModel.holdsGameLayout = false   // (shared-layout-keep) what follows is the player's own again
         controls.controls = savedControls; controls.visible = savedVisible; controls.sizeScale = savedSize
+        controls.slideBetweenButtons = savedSlide
         GestureZonesModel.shared.selected = nil; GestureZonesModel.shared.zones = savedZones
         if ControlPresetsModel.enabled { controls.layoutID = savedLayout }
         MadeiraConfig.endGame()   // (game-line-first) its own lines stop counting
@@ -4596,6 +4617,8 @@ struct LibraryDetail: View {
             }) {
                 entry.controlSize = padNext([0.75, 1.0, 1.25, 1.5, 2.0], after: ((entry.controlSize ?? 1) * 4).rounded() / 4)
             }
+            Toggle("Slide between buttons", isOn: $entry.slideBetweenButtons)
+                .padToggle("gc-slide", $entry.slideBetweenButtons)
             Text("Edit buttons from the in-game menu.").font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -7401,6 +7424,8 @@ struct LibraryHUD: View {
     @ViewBuilder private var touchLookRows: some View {
         Section {
             LabeledContent("Opacity") { Slider(value: $model.opacity, in: 0.15...1) }
+            Toggle("Slide between buttons", isOn: $controls.slideBetweenButtons)
+                .padToggle("ss-slide", $controls.slideBetweenButtons, when: PadSessionMenu.on)
             TouchAutoHidePicker()
             LabeledContent("Size") { Slider(value: $controls.sizeScale, in: 0.5...2) }
             // Glass or an opaque disc (TouchControlStyle); the same choice as Settings › Appearance.
@@ -7558,6 +7583,8 @@ struct LibraryHUD: View {
                 .padRange("ss-size", $controls.sizeScale, in: 0.5...2, step: 0.1, when: PadSessionMenu.on)
             LabeledContent("Opacity") { Slider(value: $model.opacity, in: 0.15...1) }
                 .padRange("ss-opacity", $model.opacity, in: 0.15...1, step: 0.05, when: PadSessionMenu.on)
+            Toggle("Slide between buttons", isOn: $controls.slideBetweenButtons)
+                .padToggle("ss-slide", $controls.slideBetweenButtons, when: PadSessionMenu.on)
             TouchAutoHidePicker()
             // Glass or an opaque disc (TouchControlStyle); the same choice as Settings › Appearance.
             LabeledContent("Button style") {
