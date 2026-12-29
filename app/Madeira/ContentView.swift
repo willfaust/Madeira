@@ -6104,7 +6104,8 @@ struct TouchControlsOverlay: View {
         // not from a measured frame: publishing a measured frame back into the
         // model re-rendered the whole overlay from inside its own layout.
         if m.editor.selection.count > 1 {
-            area = area.subtracting(Path(GroupMappingPanel.frame(screen: screen).insetBy(dx: -4, dy: -4)))
+            area = area.subtracting(Path(GroupMappingPanel.frame(screen: screen, controls: m.controls,
+                editor: m.editor, sizeScale: m.sizeScale).insetBy(dx: -4, dy: -4)))
         } else if let i = m.index(of: m.selected) {
             area = area.subtracting(Path(MappingPanel.frame(control: m.controls[i], screen: screen)
                 .insetBy(dx: -4, dy: -4)))
@@ -6415,25 +6416,106 @@ extension ControlAction {
     }
 }
 
+/// Own the slider's actual tracking lifecycle: a competing SwiftUI drag can reset
+/// before the slider ends, moving the panel away from the finger mid-edit.
+private struct ControlEditorSizeSlider: UIViewRepresentable {
+    @Binding var value: Double
+    let onEditingChanged: (Bool) -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeCoordinator() -> Coordinator { Coordinator(value: $value) }
+
+    func makeUIView(context: Context) -> TrackingSlider {
+        let slider = TrackingSlider()
+        slider.minimumValue = 0.5
+        slider.maximumValue = 3
+        slider.accessibilityLabel = "Selected controls size"
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
+        return slider
+    }
+
+    func updateUIView(_ slider: TrackingSlider, context: Context) {
+        context.coordinator.value = $value
+        slider.trackingChanged = onEditingChanged
+        slider.isEnabled = isEnabled
+        // The control owns its thumb while tracking. Model updates must not
+        // feed rounded/clamped group averages back into the active touch.
+        if !slider.isTracking { slider.value = Float(value) }
+    }
+
+    static func dismantleUIView(_ slider: TrackingSlider, coordinator: Coordinator) {
+        slider.finishTracking()
+    }
+
+    final class Coordinator: NSObject {
+        var value: Binding<Double>
+        init(value: Binding<Double>) { self.value = value }
+        @objc func changed(_ slider: UISlider) { value.wrappedValue = Double(slider.value) }
+    }
+
+    final class TrackingSlider: UISlider {
+        var trackingChanged: ((Bool) -> Void)?
+        private var placementFrozen = false
+
+        override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+            if !placementFrozen {
+                placementFrozen = true
+                trackingChanged?(true)
+            }
+            // UISlider may change its value in super.beginTracking. Freeze the
+            // placement first, before that value can resize the controls.
+            let accepted = super.beginTracking(touch, with: event)
+            if !accepted { finishTracking() }
+            return accepted
+        }
+
+        override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+            super.endTracking(touch, with: event)
+            finishTracking()
+        }
+
+        override func cancelTracking(with event: UIEvent?) {
+            super.cancelTracking(with: event)
+            finishTracking()
+        }
+
+        func finishTracking() {
+            guard placementFrozen else { return }
+            placementFrozen = false
+            trackingChanged?(false)
+        }
+    }
+}
+
 /// The existing editor's compact size row, for a selection. No extra toolbar mode.
 struct GroupMappingPanel: View {
     let screen: CGSize
     @ObservedObject private var m = TouchControlsModel.shared
 
-    static func frame(screen: CGSize) -> CGRect {
-        let width = min(340, max(0, screen.width - 32))
-        return CGRect(x: (screen.width - width) / 2, y: 78, width: width, height: 96)
+    private func sliderTrackingChanged(_ tracking: Bool) {
+        m.editor.setPanelResizing(tracking, controls: m.controls)
+    }
+
+    static func frame(screen: CGSize, controls: [TouchControl], editor: TouchControlEditState,
+                      sizeScale: Double) -> CGRect {
+        let selected = (editor.panelResizeControls ?? controls).filter { editor.selection.contains($0.id) }
+        let frames = selected.map { TouchControlEditState.frame($0, screen: screen, sizeScale: sizeScale) }
+        let dragged = selected.first { $0.id == editor.draggedControlID }
+            .map { TouchControlEditState.frame($0, screen: screen, sizeScale: sizeScale) }
+        return ControlEditorPanelLayout.group(screen: screen, controls: frames, dragged: dragged)
     }
 
     var body: some View {
         let chosen = m.controls.filter { m.editor.selection.contains($0.id) && $0.locked != true }
         let average = chosen.isEmpty ? 1 : chosen.map(\.scale).reduce(0, +) / Double(chosen.count)
-        let rect = Self.frame(screen: screen)
+        let rect = Self.frame(screen: screen, controls: m.controls, editor: m.editor, sizeScale: m.sizeScale)
         VStack(spacing: 8) {
             Text("\(m.editor.selection.count) selected").font(.subheadline)
             HStack(spacing: 8) {
                 Text("Size").font(.subheadline)
-                Slider(value: Binding(get: { average }, set: { m.resizeSelection(to: $0) }), in: 0.5...3)
+                ControlEditorSizeSlider(value: Binding(get: { average }, set: { m.resizeSelection(to: $0) }),
+                                        onEditingChanged: sliderTrackingChanged)
+                    .frame(maxWidth: .infinity)
                     .disabled(chosen.isEmpty)
                     .accessibilityLabel("Selected controls size")
                 Text("\(Int((average * 100).rounded()))%")
@@ -7046,7 +7128,6 @@ struct MappingPanel: View {
     @ObservedObject private var m = TouchControlsModel.shared
     @ObservedObject private var library = LibraryModel.shared
     @State private var tab: Int                   // 0 keyboard, 1 controller, 2 mouse
-    @State private var resizeDiameter: CGFloat?
     @State private var speedDraft: Double = 1
     @State private var stickSpeedDraft: Double = 1
     /// (button-size-tools) The typed size dialog.
@@ -7097,13 +7178,7 @@ struct MappingPanel: View {
                         if let i = m.index(of: control.id), m.controls[i].locked != true {
                             m.controls[i].scale = value
                         }
-                    }), in: 0.5...3.0, onEditingChanged: { resizing in
-                        if resizing {
-                            if resizeDiameter == nil { resizeDiameter = TouchControlsModel.diameter(control) }
-                        } else if resizeDiameter != nil {
-                            DispatchQueue.main.async { resizeDiameter = nil }
-                        }
-                    })
+                    }), in: 0.5...3.0)
                         .id(control.id)
                         .disabled(control.locked == true)
                         .accessibilityLabel("Control size")
@@ -7175,14 +7250,7 @@ struct MappingPanel: View {
                     if let i = m.index(of: control.id), m.controls[i].locked != true {
                         m.controls[i].scale = value
                     }
-                }), in: 0.5...3.0, onEditingChanged: { resizing in
-                    if resizing {
-                        if resizeDiameter == nil { resizeDiameter = TouchControlsModel.diameter(control) }
-                    } else if resizeDiameter != nil {
-                        // Let the slider finish tracking before the panel moves.
-                        DispatchQueue.main.async { resizeDiameter = nil }
-                    }
-                })
+                }), in: 0.5...3.0)
                     .id(control.id)
                     .disabled(control.locked == true)
                     .accessibilityLabel("Control size")
@@ -7299,61 +7367,18 @@ struct MappingPanel: View {
 
     /// Where the panel for `control` sits at rest, for the editor's dismissal area.
     static func frame(control: TouchControl, screen: CGSize) -> CGRect {
-        let p = placement(control: control, screen: screen, radius: TouchControlsModel.diameter(control) / 2)
+        let p = placement(control: control, screen: screen)
         return CGRect(x: p.center.x - p.size.width / 2, y: p.center.y - p.size.height / 2,
                       width: p.size.width, height: p.size.height)
     }
 
-    /// ml646: the panel must NEVER sit under the control it is editing.
-    ///
-    /// The old version only tried below/above and then clamped, which on a
-    /// 390pt-tall landscape phone silently put the panel right on top of any
-    /// control near the middle: 240 of panel + 64 of control + gaps does not fit
-    /// in 390 either way, so the clamp was the only thing deciding placement.
-    ///
-    /// Try each side in turn, at shrinking sizes, and take the first that fits
-    /// on the screen along the axis it separates on. Clamping the OTHER axis is
-    /// then always safe — below/above are separated vertically, so no horizontal
-    /// clamp can reintroduce an overlap, and vice versa.
-    private var layout: Placement {
-        Self.placement(control: control, screen: screen,
-                       radius: (resizeDiameter ?? TouchControlsModel.diameter(control)) / 2)
-    }
+    /// Fixed on the opposite half; the same geometry also excludes canvas gestures.
+    private var layout: Placement { Self.placement(control: control, screen: screen) }
 
-    static func placement(control: TouchControl, screen: CGSize, radius r: CGFloat) -> Placement {
-        let cx = CGFloat(control.nx) * screen.width
-        let cy = CGFloat(control.ny) * screen.height
-        let gap: CGFloat = 14, edge: CGFloat = 8
-
-        // The type-styled panel scrolls, so it keeps beside-the-button placement at these sizes.
-        let sizes = higEnabled
-            ? [CGSize(width: 340, height: 300), CGSize(width: 300, height: 240), CGSize(width: 264, height: 190)]
-            : [CGSize(width: 340, height: 236), CGSize(width: 300, height: 196), CGSize(width: 264, height: 164)]
-        for size in sizes {
-            let clampX = min(max(cx, size.width  / 2 + edge), screen.width  - size.width  / 2 - edge)
-            let clampY = min(max(cy, size.height / 2 + edge), screen.height - size.height / 2 - edge)
-            if cy + r + gap + size.height <= screen.height - edge {
-                return Placement(center: CGPoint(x: clampX, y: cy + r + gap + size.height / 2), size: size)
-            }
-            if cy - r - gap - size.height >= edge {
-                return Placement(center: CGPoint(x: clampX, y: cy - r - gap - size.height / 2), size: size)
-            }
-            if cx + r + gap + size.width <= screen.width - edge {
-                return Placement(center: CGPoint(x: cx + r + gap + size.width / 2, y: clampY), size: size)
-            }
-            if cx - r - gap - size.width >= edge {
-                return Placement(center: CGPoint(x: cx - r - gap - size.width / 2, y: clampY), size: size)
-            }
-        }
-        // Nothing fits alongside — smallest panel, corner furthest from the
-        // control, so it still cannot cover it.
-        let size = sizes[2]
-        return Placement(
-            center: CGPoint(x: cx < screen.width  / 2 ? screen.width  - size.width  / 2 - edge
-                                                      : size.width  / 2 + edge,
-                            y: cy < screen.height / 2 ? screen.height - size.height / 2 - edge
-                                                      : size.height / 2 + edge),
-            size: size)
+    static func placement(control: TouchControl, screen: CGSize) -> Placement {
+        let rect = ControlEditorPanelLayout.single(screen: screen,
+            controlX: CGFloat(control.nx) * screen.width, height: higEnabled ? 300 : 236)
+        return Placement(center: CGPoint(x: rect.midX, y: rect.midY), size: rect.size)
     }
 
     private func tabButton(_ i: Int, _ icon: String, label: String? = nil) -> some View {

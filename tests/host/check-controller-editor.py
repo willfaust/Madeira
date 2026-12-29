@@ -197,7 +197,7 @@ assert 'willResignActiveNotification' in overlay and 'm.editor.cancelGestures()'
 assert '.updating($editorDragging)' in button and '.onChange(of: editorDragging)' in button
 assert 'm.editor.beginDrag(control.id' in button and 'm.editor.drag(control.id' in button
 assert 'm.editor.selection.contains(control.id)' in button
-assert 'selectionWasPinched' in overlay and 'GroupMappingPanel.frame(screen: screen)' in overlay
+assert 'selectionWasPinched' in overlay and 'GroupMappingPanel.frame(screen: screen, controls: m.controls,' in overlay
 project = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text()
 assert project.count('TouchControlEditing.swift in Sources') == 2
 print('PASS: editor UI and Xcode wiring (structure checks)')
