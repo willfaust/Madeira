@@ -222,14 +222,15 @@ def function(source, start):
 
 panel = content[content.index('struct MappingPanel: View {'):]
 setter = panel.split('set: { value in', 1)[1].split('}), in:', 1)[0]
-backdrop = content.split('Color.clear.contentShape(editorCanvas(geo.size, top: geo.safeAreaInsets.top))', 1)[1]
-dismiss = function(backdrop, '.onTapGesture {').split('{', 1)[1][:-1]
+dismiss = function(content, 'private func dismissSelection()').split('{', 1)[1][:-1]
 sizes = '\n'.join(function(content, signature) for signature in ('static func diameter(', 'static func size('))
 canvas = function(content, 'private func editorCanvas(')
 zones_src = (app / 'GestureZones.swift').read_text()
 panel_geometry = ('enum MappingPanel {\n    static let higEnabled = true\n    struct Placement { var center: CGPoint; var size: CGSize }\n'
                   + function(content, 'static func frame(control: TouchControl, screen: CGSize) -> CGRect {') + '\n'
                   + function(content, 'static func placement(control: TouchControl, screen: CGSize, radius r: CGFloat) -> Placement {')
+                  + '\n}\nenum GroupMappingPanel {\n'
+                  + function(content[content.index('struct GroupMappingPanel: View'):], 'static func frame(screen: CGSize) -> CGRect {')
                   + '\n}\nenum GestureZonePanel {\n'
                   + function(zones_src, 'private static func centerX(zone: GestureZone, screen: CGSize) -> CGFloat {') + '\n'
                   + function(zones_src, 'static func column(zone: GestureZone, screen: CGSize) -> CGRect {') + '\n}\n')
@@ -240,6 +241,7 @@ final class EditorControls {
     var sizeScale = 1.0
     var controls: [TouchControl] = []
     var selected: UUID? = UUID()
+    var editor = TouchControlEditState()
     var editing = true
     func index(of id: UUID?) -> Int? { controls.firstIndex { $0.id == id } }
 ''' + sizes + r'''
@@ -332,7 +334,7 @@ with tempfile.TemporaryDirectory(prefix='madeira-presets-') as tmp:
     header = 'import Foundation\n#if canImport(CoreGraphics)\nimport CoreGraphics\n#endif\n#if canImport(SwiftUI)\nimport SwiftUI\n#endif\n'
     # 0.2.101: stick-threshold's switch lives on the UIKit zone view, which the host does not compile
     header += 'enum GestureZoneView { static var thresholdEnabled: Bool { true } }\n'
-    src.write_text(header + actions + pure_touch + pure + tests)
+    src.write_text(header + actions + pure_touch + pure + (app / 'TouchControlEditing.swift').read_text() + tests)
     subprocess.run([os.environ.get('SWIFTC', 'swiftc'), str(src), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 

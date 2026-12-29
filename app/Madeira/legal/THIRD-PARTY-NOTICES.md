@@ -273,6 +273,17 @@ Rows to add to app/Madeira/legal/THIRD-PARTY-NOTICES.md (same table as the Noto 
 | **Gelasio 1.008** | SIL OFL 1.1 | `fonts-core/georgia*.ttf`: Gelasio from [`SorkinType/Gelasio`](https://github.com/SorkinType/Gelasio), name table changed. Copyright 2022 The Gelasio Project Authors. | Only when `env.MADEIRA_CORE_FONTS = 2`. The name Georgia is used for compatibility only; this font is not Georgia. Licence text in `fonts-core/LICENSE-Gelasio-OFL-1.1.txt`. |
 | **Selawik 1.01** | SIL OFL 1.1 | `fonts-core/seg*.ttf`: Selawik from [`microsoft/Selawik`](https://github.com/microsoft/Selawik), name table changed. Copyright 2015 Microsoft Corporation. | Only when `env.MADEIRA_CORE_FONTS = 2`. The name Segoe UI is used for compatibility only; this font is not Segoe UI. Licence text in `fonts-core/LICENSE-Selawik-OFL-1.1.txt`. |
 
+## Controller editor from BCD
+
+Includes work from BCD by thebcd69 (https://github.com/thebcd69/bcd-games)
+
+The controller editor's marquee selection, group arranging and nearest edge/centre
+alignment are adapted from BCDTouchControls.swift and BCDTouchLive.swift, as retained
+in sky9662/bcd-games at 2fa14a0b1fcdd983f51897ff425e5f2c2ecdf917.
+Copyright 2026 thebcd69 (BCD), GPL-3.0-only with the additional permission and terms
+in LICENSE-BCD.md. Modified for Madeira on 2026-12-26. The original Madeira layout
+format and controller architecture remain in use.
+
 ## Code from Porthole (GPL-3.0-or-later)
 
 The Amazon Games sign-in, service calls, manifest reader and installer in `app/Madeira/SwiftAmazon/` (AmazonAuth.swift,

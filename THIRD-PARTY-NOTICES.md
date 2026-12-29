@@ -231,6 +231,12 @@ cb7ecf22, 952ac851, 0b7b613f and 75d828aa. Off by default: `env.MADEIRA_DXMT_STA
 
 Includes work from BCD by thebcd69 (https://github.com/thebcd69/bcd-games)
 
+The controller editor selection and alignment in TouchControlEditing.swift and the
+arranging gestures in ContentView.swift are adapted from BCDTouchLive.swift and
+BCDTouchControls.swift at sky9662/bcd-games commit
+2fa14a0b1fcdd983f51897ff425e5f2c2ecdf917, modified for Madeira on 2026-12-26.
+Their original GPL-3.0-only / LICENSE-BCD.md notices are retained.
+
 The opt-in DLL list (`env.MADEIRA_OPTIN_DLLS`, `build/wine-pe/build-optin-dlls.sh`, `build/wine-pe/bcd-patches/`) is
 ported from BCD under GPL-3.0 with BCD's additional terms; their text is `LICENSE-BCD.md` at the top of this repository.
 A build that contains it comes with its full source.
