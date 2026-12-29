@@ -206,4 +206,8 @@ ok("leaving and coming back keep the recording session",
 ok("the catalog lists it, off by default",
    re.search(r'key: "env\.MADEIRA_MICROPHONE", [^\n]*kind: \.bool, defaultValue: "0"',
              (root / "app/Madeira/ConfigCatalog.generated.swift").read_text(encoding="utf-8")) is not None)
+lib = (root / "app/Madeira/Library.swift").read_text(encoding="utf-8")
+ok("the switch is in the game page's Controls and in both Session menus",
+   lib.count("MicrophoneSection(entry: entry") == 2 and lib.count("\n        microphoneSection\n") == 2)
+ok("turning it off writes 0, which wins over madeira.cfg's line", 'metalAPILine(Self.key, value ? "1" : "0"' in lib)
 sys.exit(1 if bad else 0)
