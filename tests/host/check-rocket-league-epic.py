@@ -34,7 +34,7 @@ for k in ["madeira.recommended.applied", "madeira.recommended.merged", "madeira.
 }
 let win64 = #"\Epic Games\rocketleague\Binaries\Win64\Launcher.exe"#
 func epic(_ drive: String) -> LibraryEntry { LibraryEntry(epicAppName: "Sugar", title: "Rocket League", windowsPath: drive + win64) }
-let swap = ["swap-mb": "8192", "swap-mode": "2", "swap-min-mb": "8", "swap-images": "1", "env.MADEIRA_SWAP_LATE": "1"]
+let swap = ["swap-mb": "8192", "swap-mode": "2", "swap-min-mb": "4", "swap-images": "1", "env.MADEIRA_SWAP_LATE": "1"]
 func values(_ e: LibraryEntry) -> [String: String] { GameProfile.parse(GameProfile(windowsPath: e.windowsPath).text) }
 func has(_ e: LibraryEntry, _ want: [String: String]) -> Bool { let v = values(e); return want.allSatisfy { v[$0.key] == $0.value } }
 
@@ -84,6 +84,14 @@ check(GameProfile(windowsPath: own.windowsPath).text == "pool = 640\n", "Undo ta
 var helped = old("E:", base + page + comments + "\n# Get Help added these on Dec 23, 2026 at 11:51 PM. Undo: Game details > Advanced > Undo Get Help\nswap-mb = 4096\nswap-mode = 2\n")
 _ = R.prepare(&helped)
 check(has(helped, ["swap-mb": "4096", "swap-mode": "2", "env.MADEIRA_SWAP_LATE": "1"]), "Get Help's swap lines keep their values and the loading fix is added")
+
+// (rocket-league-swap-floor) The 0.3.23 iPad: version 4's lines, or Get Help's, with swap-min-mb = 8 in a config with lines of its own.
+var floor8 = old("J:", base + page + "\nswap-mb = 8192\nswap-mode = 2\nswap-min-mb = 8\nswap-images = 1\nenv.MADEIRA_SWAP_LATE = 1\n")
+_ = R.prepare(&floor8)
+check(has(floor8, swap) && has(floor8, ["env.MADEIRA_LINUX_NOEAC": "1"]), "swap-min-mb = 8 from us becomes 4, the other lines stay")
+var floor2 = old("K:", base + page + "\nswap-mb = 8192\nswap-mode = 2\nswap-min-mb = 2\n")
+_ = R.prepare(&floor2)
+check(has(floor2, ["swap-min-mb": "2"]), "another value is the player's own and stays")
 
 // Nothing changed since the standard list was written: the game's own list replaces it.
 var untouched = old("F:", base)

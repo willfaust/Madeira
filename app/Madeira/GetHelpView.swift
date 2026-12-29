@@ -57,6 +57,12 @@ enum GetHelp {
     /// (get-help-words) The "tell us in your own words" box under "Not what you saw?" (120 words at most).
     /// env.MADEIRA_GET_HELP_WORDS = 0: no box, nothing typed is sent.
     static let wordsEnabled = MadeiraConfig.flag("MADEIRA_GET_HELP_WORDS")
+    /// (report-button) Get Help as a Report button: the sheet asks "What happened?" (optional words), sends, and says
+    /// "Report sent" with a known fix if the server knows one. Nothing is written back to the player.
+    /// env.MADEIRA_REPORT_BUTTON = 0: the old Get Help screens and answer walkthrough.
+    static let reportButton = MadeiraConfig.flag("MADEIRA_REPORT_BUTTON")
+    /// (report-button) The name of the button that opens the sheet.
+    static var buttonTitle: String { L(reportButton ? "Report" : "Get Help") }
     /// (rate-after-run) The one-tap "How did <game> go?" card after a clean run of 60 s or more.
     /// env.MADEIRA_RATE_PROMPT = 0: the card never shows and nothing is recorded or sent.
     static let rateEnabled = MadeiraConfig.flag("MADEIRA_RATE_PROMPT") && enabled
@@ -1765,10 +1771,10 @@ struct GetHelpSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var model = LibraryModel.shared
 
-    enum Phase: Equatable { case consent, sending, answer(GetHelpCore.Answer), failed(String) }
+    enum Phase: Equatable { case consent, compose, sending, answer(GetHelpCore.Answer), failed(String) }
     /// One screen of the walkthrough.
     enum Page: Equatable { case step(String), apply([GetHelpCore.ConfigLine], GetHelpCore.SteamStarts?), last, noFix([String]) }
-    @State private var phase: Phase = GetHelp.consented ? .sending : .consent
+    @State private var phase: Phase = GetHelp.reportButton ? .compose : (GetHelp.consented ? .sending : .consent)
     @State private var report: String?
     /// (game-log-pick) No log has this game: no Try Again or Discord log (they would send no log).
     @State private var noRun = false
@@ -1797,11 +1803,11 @@ struct GetHelpSheet: View {
                 .frame(maxWidth: 560)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(.systemGroupedBackground))
-                .navigationTitle("Get Help").navigationBarTitleDisplayMode(.inline)
+                .navigationTitle(GetHelp.reportButton ? L("Report") : L("Get Help")).navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         // (get-help-tidy) While it reads, the one button says Cancel (the second Cancel below it is gone).
-                        Button(phase == .consent || (PlainWords.on && phase == .sending) ? L("Cancel") : L("Close")) { close() }
+                        Button(phase == .consent || phase == .compose || (PlainWords.on && phase == .sending) ? L("Cancel") : L("Close")) { close() }
                     }
                 }
                 .navigationDestination(isPresented: $seeReport) { reportPage }
@@ -1818,8 +1824,10 @@ struct GetHelpSheet: View {
     @ViewBuilder private var screen: some View {
         switch phase {
         case .consent: consent
+        case .compose: compose
         case .sending: sending
-        case .answer(let answer): walkthrough(answer)
+        case .answer(let answer):
+            if GetHelp.reportButton { reported(answer) } else { walkthrough(answer) }
         case .failed(let message): failed(message)
         }
     }
@@ -1985,15 +1993,98 @@ struct GetHelpSheet: View {
             .modifier(GetHelpButtonStyle(prominent: true))
             .disabled(report == nil)
             Button("See What's Sent") { seeReport = true }.disabled(report == nil)
-            Group {
-                if LogOutbox.enabled {
-                    Text(LogOutbox.everyRunLine ? L("Your report and logs are sent to the Madeira team's server on Cloudflare, with all personal details taken out. The logs of every game you play and Madeira's own log are sent without asking; Settings > Logs > Send crash reports turns that off.")
-                                                : L("Your report and logs are sent to the Madeira team's server on Cloudflare, with all personal details taken out. If a game stops by itself, its logs are sent without asking; Settings > Logs > Send crash reports turns that off."))
+            logsNote
+        }
+    }
+
+    /// What is sent and where it goes (the consent and the Report screens say the same words).
+    @ViewBuilder private var logsNote: some View {
+        Group {
+            if LogOutbox.enabled {
+                Text(LogOutbox.everyRunLine ? L("Your report and logs are sent to the Madeira team's server on Cloudflare, with all personal details taken out. The logs of every game you play and Madeira's own log are sent without asking; Settings > Logs > Send crash reports turns that off.")
+                                            : L("Your report and logs are sent to the Madeira team's server on Cloudflare, with all personal details taken out. If a game stops by itself, its logs are sent without asking; Settings > Logs > Send crash reports turns that off."))
+            } else {
+                Text("Your logs go to the Madeira team's server on Cloudflare, with all personal details taken out.")
+            }
+        }
+        .font(.footnote).foregroundStyle(.secondary)
+    }
+
+    // MARK: (report-button) the Report screens
+
+    /// First screen: what happened (optional), then Report. Nothing is sent before the button.
+    @ViewBuilder private var compose: some View {
+        layout {
+            errorLine
+            Text("Report a problem").font(.largeTitle.bold())
+            Text("Your name, accounts and other personal details are taken out first. Madeira's helper uses Claude by Anthropic.")
+                .font(.body).foregroundStyle(.secondary)
+            if GetHelp.wordsEnabled {
+                // The space is kept from the start: a field that grows can shrink on its first focus on iOS 26.
+                TextField(L("What happened? One or two sentences help us most (optional)"), text: $typed, axis: .vertical)
+                    .lineLimit(4, reservesSpace: true)
+                    .focused($typing)
+                    .padding(10)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                    .onChange(of: typed) { _, now in
+                        let kept = GetHelpCore.capWords(now)
+                        if kept != now { typed = kept }
+                    }
+                HStack {
+                    Text(String(format: L("%d of %d words"), GetHelpCore.wordCount(typed), GetHelpCore.maxPlayerWords))
+                        .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                    Spacer()
+                    if typing { Button("Done") { typing = false }.buttonStyle(.bordered).controlSize(.small) }
+                }
+                Text("Don't type passwords or personal details.").font(.footnote).foregroundStyle(.secondary)
+            }
+        } bottom: {
+            if !typing {
+                Button(action: sendReport) {
+                    HStack(spacing: 8) {
+                        if report == nil { ProgressView(); Text("Getting the report ready…") }
+                        else { Text("Report").fontWeight(.bold) }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                }
+                .modifier(GetHelpButtonStyle(prominent: true))
+                .disabled(report == nil)
+                Button("See What's Sent") { seeReport = true }.disabled(report == nil)
+                logsNote
+            }
+        }
+    }
+
+    /// After the server took the report: "Report sent", and only what the player can use. The server's words are not shown.
+    /// A setting the server knows is added on one tap (the usual Apply, with Undo); once added: "Madeira will try this on your
+    /// next start". A step (update Madeira, install a file) is one short line each.
+    @ViewBuilder private func reported(_ answer: GetHelpCore.Answer) -> some View {
+        let lines = answer.kind == "not_madeira" ? [] : (answer.config?.lines ?? [])
+        let program = steamStarts(answer)
+        let canApply = !windowsPath.isEmpty && (!lines.isEmpty || program != nil || !removals(answer).isEmpty)
+        let steps = answer.kind == "not_madeira" ? [] : Array((answer.steps ?? []).prefix(2))
+        layout {
+            errorLine
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 54)).foregroundStyle(.green).padding(.top, 24)
+            Text("Report sent. Thank you.").font(.largeTitle.bold())
+            if !lines.isEmpty {
+                if applied != nil && applied != .failed {
+                    Text("Madeira will try this on your next start.").font(.title3.weight(.semibold))
                 } else {
-                    Text("Your logs go to the Madeira team's server on Cloudflare, with all personal details taken out.")
+                    Text("A setting that may help:").font(.title3.weight(.semibold))
+                }
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    Text(line.plain.isEmpty ? line.line : line.plain).font(.body).foregroundStyle(.secondary)
                 }
             }
-            .font(.footnote).foregroundStyle(.secondary)
+            ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                Text(step).font(.body)
+            }
+        } bottom: {
+            if canApply, applied == nil || applied == .failed {
+                bigButton(L("Try it on the next start")) { _ = apply(lines, program) }
+            }
+            if entry != nil && !target.live { bigButton(L("Play Again")) { playAgain() } } else { bigButton(L("Done")) { close() } }
         }
     }
 
@@ -2002,8 +2093,8 @@ struct GetHelpSheet: View {
             TimelineView(.periodic(from: sentAt, by: 1)) { context in
                 VStack(spacing: 18) {
                     ProgressView().controlSize(.large).padding(.top, 80)
-                    Text(report == nil ? "Reading the game's log…" : (lookingCloser ? "Looking closer at your game…" : "Looking at what happened…")).font(.title2.bold())
-                    Text(context.date.timeIntervalSince(sentAt) > 12 ? "Still working. Almost there." : "This usually takes about 5 seconds.")
+                    Text(GetHelp.reportButton ? "Sending your report…" : (report == nil ? "Reading the game's log…" : (lookingCloser ? "Looking closer at your game…" : "Looking at what happened…"))).font(.title2.bold())
+                    Text(context.date.timeIntervalSince(sentAt) > 12 ? "Still working. Almost there." : (GetHelp.reportButton ? "This usually takes a few seconds." : "This usually takes about 5 seconds."))
                         .font(.title3).foregroundStyle(.secondary)
                 }
                 .multilineTextAlignment(.center)
@@ -2281,7 +2372,7 @@ struct GetHelpSheet: View {
     @ViewBuilder private func failed(_ message: String) -> some View {
         layout {
             errorLine
-            Text("Get Help can't answer right now").font(.largeTitle.bold())
+            Text(GetHelp.reportButton ? "Your report couldn't be sent" : "Get Help can't answer right now").font(.largeTitle.bold())
             Text(message).font(.title3).foregroundStyle(.secondary)
             Text("Do this instead".uppercased()).font(.subheadline.weight(.bold)).foregroundStyle(Color.accentColor).padding(.top, 24)
             Text("Tap Save copy for Discord and post the file in the Madeira Discord.").font(.title2.bold())
@@ -2332,6 +2423,16 @@ struct GetHelpSheet: View {
                 if sendWhenReady, !gone { send() }
             }
         }
+    }
+
+    /// (report-button) The Report tap: the typed words (scrubbed, 120 words at most) go with the report, then the usual send.
+    private func sendReport() {
+        guard report != nil else { return }
+        typing = false
+        let words = GetHelp.wordsEnabled ? GetHelpCore.cleanWords(typed, scrub: PrivacyScrub.text) : nil
+        sentWords = words
+        LogStore.shared.log("[get-help] report sent" + (words.map { ", \(GetHelpCore.wordCount($0)) word(s) typed" } ?? ""))
+        send()
     }
 
     private func send() {
@@ -2441,6 +2542,11 @@ struct GetHelpSheet: View {
     private func primary() {
         switch phase {
         case .consent: if report != nil { send() }
+        case .compose: if report != nil, !typing { sendReport() }
+        case .answer(let answer) where GetHelp.reportButton:
+            if answer.kind != "not_madeira", !windowsPath.isEmpty, applied == nil || applied == .failed,
+               !(answer.config?.lines ?? []).isEmpty { _ = apply(answer.config?.lines ?? [], steamStarts(answer)) }
+            else if target.live || entry == nil { close() } else { playAgain() }
         case .answer(let answer):
             let all = pages(answer)
             switch all[min(page, all.count - 1)] {

@@ -62,8 +62,13 @@ import GameController
         var adjust = false
         /// A row that opens a page: right with nothing to its right opens it (PadDpadRows).
         var opens = false
+        /// (pad-tidy) A button in a tab's own top bar: iOS keeps it when another tab opens, so it only
+        /// counts while this tab does.
+        var tab: String? = nil
     }
     private var items: [String: Item] = [:]
+    /// (pad-tidy) Bar buttons of the tabs that are not open, kept until their tab is.
+    private var parked: [String: Item] = [:]
 
     /// A grid of covers: its items' ids in order and how many sit across.
     struct Grid { var ids: [String]; var columns: Int }
@@ -129,6 +134,7 @@ import GameController
     // MARK: Items and layers
 
     func register(_ id: String, _ item: Item) {
+        if PadTidy.on, let tab = item.tab, tab != page { parked[id] = item; return }
         items[id] = item
         if id == pending { pending = nil; if focus == id, shown { scrollRequest.send(id) }; return }
         // A layer that just opened rings its start item as soon as it is laid out.
@@ -139,6 +145,7 @@ import GameController
     }
     func unregister(_ id: String, owner: ObjectIdentifier? = nil) {
         if owner == nil || items[id]?.owner == owner { items[id] = nil }
+        if owner == nil || parked[id]?.owner == owner { parked[id] = nil }
     }
     func setGrid(_ id: String, ids: [String], columns: Int) { grids[id] = Grid(ids: ids, columns: max(1, columns)) }
     func removeGrid(_ id: String) { grids[id] = nil }
@@ -263,11 +270,19 @@ import GameController
         // (the maintainer, Nov 9: back from Search the highlight sat on the Search button, down did nothing).
         if let focus, items[focus]?.layer == PadLayer.root, !focus.hasPrefix("tab-") { remembered[page] = focus }
         page = name
+        swapBars()
         // A page pushed on the old tab still has its layer (it closes just after): the new tab's
         // place is taken once it has (pop). A layer the new tab opens itself clears this (push).
         guard layers.count == 1 else { entering = name; return }
         entering = nil
         land(on: name)
+    }
+    /// (pad-tidy) Only the open tab's bar buttons can be reached. In 0.3.29 Up from the first row of Settings
+    /// or Downloads went to the Store tab's Windows Desktop button, which was not on the screen.
+    private func swapBars() {
+        guard PadTidy.on else { return }
+        for (id, item) in items where item.tab != nil && item.tab != page { parked[id] = item; items[id] = nil }
+        for (id, item) in parked where item.tab == page { items[id] = item; parked[id] = nil }
     }
     /// A tab picked while a pushed page's layer was still up (enterPage, pop).
     private var entering: String?
@@ -319,6 +334,10 @@ import GameController
         guard let focus else { return false }
         return items[focus] == nil && !grids.values.contains(where: { $0.ids.contains(focus) })
     }
+
+    /// (pad-focus-gate) The controller can reach something on the top layer: a page or sheet with no
+    /// item of Madeira's own leaves the controller to iPadOS's focus, as before.
+    var drives: Bool { items.values.contains { $0.layer == top.name } }
 
     // MARK: Showing and moving
 
@@ -567,6 +586,7 @@ import GameController
         }
         let had = claimed()
         GamepadEventClaim.install(on: window)
+        PadFocusGate.install(on: window)
         installTouchWatch()
         if !had, claimed() { LogStore.shared.log("[pad-claim] claimed controller events on the key window (\(why), \(claimTries) retries)") }
         claimTries = 0
@@ -585,6 +605,7 @@ import GameController
         window.addGestureRecognizer(PadTouchWatch { PadHighlight.shared.hide() })
         // iOS 18 also routes a controller into UIKit's own focus: Madeira reads the pad itself.
         GamepadEventClaim.install(on: window)
+        PadFocusGate.install(on: window)
     }
 }
 
@@ -657,6 +678,8 @@ struct PadItem: ViewModifier {
     var adjust: ((Int) -> Void)? = nil
     /// The item opens a page: D-pad right opens it (PadDpadRows).
     var opens = false
+    /// (pad-tidy) The tab whose top bar holds it (PadHighlight.Item.tab).
+    var tab: String? = nil
     let press: () -> Void
     @Environment(\.padLayer) private var layer
     /// Its last place: a page that comes back (a pushed page closed) is not measured again
@@ -700,13 +723,13 @@ struct PadItem: ViewModifier {
                 last.frame = frame
                 guard last.visible else { return }
                 PadHighlight.shared.register(id, .init(frame: frame, layer: layer, play: play != nil, menu: menu != nil, grid: grid, alt: alt != nil,
-                                                        owner: ObjectIdentifier(last), adjust: adjust != nil, opens: opens))
+                                                        owner: ObjectIdentifier(last), adjust: adjust != nil, opens: opens, tab: tab))
             }
             .onAppear {
                 last.visible = true
                 if last.frame != .zero {
                     PadHighlight.shared.register(id, .init(frame: last.frame, layer: layer, play: play != nil, menu: menu != nil, grid: grid, alt: alt != nil,
-                                                            owner: ObjectIdentifier(last), adjust: adjust != nil, opens: opens))
+                                                            owner: ObjectIdentifier(last), adjust: adjust != nil, opens: opens, tab: tab))
                 }
             }
             .onDisappear {
@@ -775,11 +798,11 @@ extension View {
     /// its page (PadDpadRows).
     @ViewBuilder func padItem(_ id: String, cornerRadius: CGFloat = 16, grid: String? = nil,
                               play: (() -> Void)? = nil, menu: (() -> Void)? = nil, alt: (() -> Void)? = nil, when: Bool = true, capsule: Bool = false,
-                              inset: CGFloat = -4, adjust: ((Int) -> Void)? = nil, opens: Bool = false,
+                              inset: CGFloat = -4, adjust: ((Int) -> Void)? = nil, opens: Bool = false, tab: String? = nil,
                               press: @escaping () -> Void) -> some View {
         if PadHighlight.enabled && when {
             modifier(PadItem(id: id, cornerRadius: cornerRadius, grid: grid, play: play, menu: menu, alt: alt, capsule: capsule, inset: inset,
-                             adjust: adjust, opens: opens, press: press))
+                             adjust: adjust, opens: opens, tab: tab, press: press))
         } else { self }
     }
     /// A layer over the screens below (PadHighlight): `start` is its safe first item, `back` B.
@@ -851,7 +874,8 @@ struct PadNoSystemFocus: UIViewRepresentable {
             if PadFocusHold.on, system.focusedItem is UITextInput { return }
             system.requestFocusUpdate(to: self)
             system.updateFocusIfNeeded()
-            if !Self.heldLogged {
+            // Said only when it is so: 0.3.29 logged it while the rows kept the focus.
+            if !Self.heldLogged, system.focusedItem === self {
                 Self.heldLogged = true
                 LogStore.shared.log("[pad-highlight] system focus held off the rows while the highlight shows")
             }
@@ -1066,6 +1090,72 @@ enum PadSessionMenu {
 /// (pad-focus-hold) See View.padFocusHold. Read once.
 enum PadFocusHold {
     static let on = MadeiraConfig.flag("MADEIRA_PAD_FOCUS_HOLD")
+}
+
+/// (pad-tidy) What the maintainer's 0.3.29 pictures and log showed of the controller's ring and hints: the ring cut through
+/// "Select", All's ring was cut off at the side in the Store, the hints lay over a game above the on-screen
+/// keyboard, and Up from the first row of Settings or Downloads left the screen (PadHighlight.swapBars).
+/// env.MADEIRA_PAD_TIDY = 0: as in 0.3.29. Read once.
+enum PadTidy {
+    static let on = MadeiraConfig.flag("MADEIRA_PAD_TIDY")
+}
+
+/// (pad-focus-gate) A controller moved two selections in a list (the maintainer, 0.3.29, iPadOS 27.0.1): Madeira's
+/// gray row and iPadOS's own blue one, on different rows, and A pressed both (log 17:03:18: Enable JIT ran
+/// and Display and Graphics opened). The holder above never got the focus in that log, so the focus is now
+/// refused on its way in: UIKit asks every view around the item it wants to focus
+/// (shouldUpdateFocus(in:)), the window among them, and the window says no for a list's row while a
+/// controller is connected and Madeira's highlight can walk the page. Still let through: a text field,
+/// a keyboard's own keys, first-time setup, and a page or sheet with no item of Madeira's.
+/// env.MADEIRA_PAD_FOCUS_GATE = 0: as in 0.3.29. Read once.
+enum PadFocusGate {
+    static let on = MadeiraConfig.flag("MADEIRA_PAD_FOCUS_GATE")
+    @MainActor private static var installed: Set<ObjectIdentifier> = []
+    @MainActor private static var logged = false
+
+    /// The answer, from plain facts (tests/host/check-pad-focus-gate.py runs this).
+    static func refuses(controller: Bool, keyHeld: Bool, setup: Bool, drives: Bool, row: Bool, text: Bool) -> Bool {
+        controller && !keyHeld && !setup && drives && row && !text
+    }
+
+    /// `item` is a row of a SwiftUI List or Form, or something inside one.
+    @MainActor static func inRow(_ item: UIFocusItem?) -> Bool {
+        var next: UIFocusEnvironment? = item, hops = 0
+        while let current = next, hops < 40 {
+            if let cell = current as? UICollectionViewCell, String(describing: type(of: cell)).contains("ListCollectionViewCell") { return true }
+            next = current.parentFocusEnvironment; hops += 1
+        }
+        return false
+    }
+
+    @MainActor static func refuses(_ context: UIFocusUpdateContext) -> Bool {
+        guard let item = context.nextFocusedItem, PadHighlight.enabled, GamepadInput.enabled else { return false }
+        let no = refuses(controller: !GCController.controllers().isEmpty,
+                         keyHeld: GCKeyboard.coalesced?.keyboardInput?.isAnyKeyPressed ?? false,
+                         setup: OnboardingModel.shared.presented, drives: PadHighlight.shared.drives,
+                         row: inRow(item), text: item is UITextInput)
+        if no, !logged {
+            logged = true
+            LogStore.shared.log("[pad-focus-gate] kept iPadOS's own focus off a list row (env.MADEIRA_PAD_FOCUS_GATE = 0 turns this off)")
+        }
+        return no
+    }
+
+    /// Asks `refuses` first, then what the window's class did before. Once per window class.
+    @MainActor static func install(on window: UIWindow) {
+        let cls: AnyClass = window.classForCoder
+        guard on, installed.insert(ObjectIdentifier(cls)).inserted else { return }
+        let sel = #selector(UIView.shouldUpdateFocus(in:))
+        guard let method = class_getInstanceMethod(cls, sel) else { return }
+        typealias Before = @convention(c) (AnyObject, Selector, UIFocusUpdateContext) -> Bool
+        let before = unsafeBitCast(method_getImplementation(method), to: Before.self)
+        let body: @convention(block) (AnyObject, UIFocusUpdateContext) -> Bool = { me, context in
+            if MainActor.assumeIsolated({ refuses(context) }) { return false }
+            return before(me, sel, context)
+        }
+        let imp = imp_implementationWithBlock(body)
+        if !class_addMethod(cls, sel, imp, method_getTypeEncoding(method)) { method_setImplementation(method, imp) }
+    }
 }
 
 /// (pad-claim-recheck) See PadHighlight.watchClaim. Read once.

@@ -72,7 +72,7 @@ struct GameSetup {
     ]
     /// Fields "Touch controls and controller" stands for in Apply Shared Setup.
     static let controlKeys: Set<String> = [
-        "touchControls", "controls", "zones", "controlOpacity", "controlSize", "controllerMode",
+        "touchControls", "controls", "zones", "controlOpacity", "controlSize", "touchSlide", "controllerMode",
         "controllerBinds", "padMouseVertical", "padAssist",
         "mouseSpeed", "stickMouseSpeed", "mouseInvertY", "mouseSwapButtons",
     ]

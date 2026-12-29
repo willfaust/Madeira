@@ -235,3 +235,64 @@ enum RemoteRecs {
         }.resume()
     }
 }
+
+/// (worked-settings) The table of settings that worked on the same game and kind of phone (AutoTuneCore.WorkedFile) from the Get Help
+/// server, so it grows without a new Madeira. Same channel as above: the same Ed25519 key, only a file whose signature checks is
+/// kept, it is checked again when read, and a file older than the kept one is refused. Anything wrong: this build's own table.
+/// A new file is used from the next start (AutoTune reads its rules once per start). A signed empty table turns the feature off for everybody.
+/// Off: env.MADEIRA_WORKED_ONLINE = 0 (this build's own table only). Server: wrangler var WORKED="off" sends an empty table.
+enum RemoteWorked {
+    static let enabled = MadeiraConfig.flag("MADEIRA_WORKED_ONLINE")
+    static let refreshEvery: TimeInterval = 6 * 3600
+
+    private static var signedURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("RemoteRecs", isDirectory: true).appendingPathComponent("worked.signed")
+    }
+    /// The signature on the first line, then the signed body exactly as received.
+    static func parse(signed all: Data, verify: (Data, String) -> Bool = { SharedConfigs.verify($0, signature: $1) }) -> (made: Date, file: AutoTuneCore.WorkedFile)? {
+        guard let nl = all.firstIndex(of: 0x0A), let sig = String(data: all[..<nl], encoding: .utf8) else { return nil }
+        let body = Data(all[all.index(after: nl)...])
+        guard verify(body, sig), let file = AutoTuneCore.workedFile(from: body), let made = RemoteRecs.madeDate(file.made) else { return nil }
+        return (made, file)
+    }
+    /// The one to use: the kept table when it is not older than this build's own and not too old; nil = this build's own.
+    static func choose(kept: (made: Date, file: AutoTuneCore.WorkedFile)?, own: AutoTuneCore.WorkedFile?, now: Date = Date()) -> AutoTuneCore.WorkedFile? {
+        guard let kept, now.timeIntervalSince(kept.made) < Double(RemoteRecs.expireAfterDays) * 86400 else { return nil }
+        if let made = own.flatMap({ RemoteRecs.madeDate($0.made) }), kept.made < made { return nil }
+        return kept.file
+    }
+    static func newerThan(_ own: AutoTuneCore.WorkedFile?) -> AutoTuneCore.WorkedFile? {
+        guard enabled, !SharedConfigs.publicKey.isEmpty, let all = try? Data(contentsOf: signedURL) else { return nil }
+        return choose(kept: parse(signed: all), own: own)
+    }
+
+    /// Asks the Get Help server for the newest table, at most every `refreshEvery`. Does not wait.
+    static func refresh() {
+        guard enabled, AutoTune.enabled, AutoTune.workedOn, !SharedConfigs.publicKey.isEmpty, GetHelp.enabled, let key = GetHelp.key else { return }
+        let last = UserDefaults.standard.double(forKey: "worked-checked"), now = Date().timeIntervalSince1970
+        guard abs(now - last) >= refreshEvery else { return }
+        UserDefaults.standard.set(now, forKey: "worked-checked")
+        var request = URLRequest(url: GetHelpCore.server.appendingPathComponent("shared/worked"), timeoutInterval: 20)
+        request.setValue(key, forHTTPHeaderField: "x-madeira-key")
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            let http = response as? HTTPURLResponse
+            guard http?.statusCode == 200, let data, let sig = http?.value(forHTTPHeaderField: "x-madeira-signature"),
+                  let new = parse(signed: Data(sig.utf8) + Data([0x0A]) + data) else {
+                LogStore.shared.log("[worked-settings] newest table: not used (status \(http?.statusCode ?? 0))")
+                return
+            }
+            if let kept = (try? Data(contentsOf: signedURL)).flatMap({ parse(signed: $0) }), new.made < kept.made {
+                LogStore.shared.log("[worked-settings] newest table is older than the kept one; refused")
+                return
+            }
+            do {
+                try FileManager.default.createDirectory(at: signedURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try (Data(sig.utf8) + Data([0x0A]) + data).write(to: signedURL, options: .atomic)
+                LogStore.shared.log("[worked-settings] newest table kept: \(new.file.entries.count) entries; used from the next start")
+            } catch {
+                LogStore.shared.log("[worked-settings] could not keep the table: \(error.localizedDescription)", level: .error)
+            }
+        }.resume()
+    }
+}

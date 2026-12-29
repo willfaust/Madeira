@@ -47,6 +47,11 @@ enum MadeiraConfig { static func flag(_ n: String, fallback: Bool = true) -> Boo
 final class LogStore { static let shared = LogStore(); enum Level { case info, error }; func log(_ m: String, level: Level = .info) {} }
 enum GetHelp { static let enabled = true; static var key: String? { nil } }
 enum GetHelpCore { static let server = URL(string: "https://example.invalid")! }
+enum AutoTuneCore {   // (worked-settings-3) RemoteRecs.swift reads the worked table's type; only its shape is needed here
+    struct WorkedFile { var made = ""; var entries: [Int] = [] }
+    static func workedFile(from d: Data) -> WorkedFile? { nil }
+}
+enum AutoTune { static let enabled = false; static let workedOn = false }
 enum SharedConfigs {
     struct Line: Codable, Equatable { let key: String; let value: String }
     static func usable(_ lines: [Line]) -> [Line] { lines }

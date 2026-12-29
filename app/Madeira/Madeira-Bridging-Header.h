@@ -8,6 +8,7 @@
 #import "MemoryHostTest.h"
 // ml2106: rumble / DualSense output to the physical pad (PadOutput.m)
 #import "PadOutput.h"
+#include "Winios/WiniosPadRumble.h"
 // Steam content decoders (liblzma shim, zstd decoder, zip chunks), used by the owned library's downloads.
 #import "SwiftSteam/lzma_shim.h"
 // itch.io .7z downloads (ItchArchive.swift): a streaming 7z reader over liblzma and zlib.
@@ -24,6 +25,7 @@
 #include "CabinetReader.h"
 #include "ScreenEffectsEngine.h"
 #include "VideoFrames.h"
+#include "TouchSlide.h"
 
 // Wine file-based logging (server_ios.c)
 void wine_log_set_file(const char *path);

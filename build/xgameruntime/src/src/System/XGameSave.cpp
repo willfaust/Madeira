@@ -76,7 +76,7 @@ struct XGameSaveUpdate
     std::vector<std::string> deletes;
 };
 
-static std::string Base64Encode( const UINT8 *data, size_t len )
+std::string Base64Encode( const UINT8 *data, size_t len )
 {
     static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;

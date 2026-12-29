@@ -317,7 +317,9 @@ extension GameRecommendations {
         let file = GameProfile(windowsPath: windowsPath)
         // (recommended-after-get-help) Madeira's and Get Help's additions stay, below the list. A reset writes the list alone.
         let tail = kind == .reset ? "" : splitAdded(file.text).tail
-        let want = tail.isEmpty ? rec.fileText : rec.fileText + "\n" + tail
+        // (rocket-league-swap-floor) A kept line the list names as wrong is put right too: it stands below the list, so it would win.
+        let kept = RecommendedMerge.enabled ? RecommendedMerge.correcting(rec.wrongLines, recommended: rec.fileText, in: tail).text : tail
+        let want = kept.isEmpty ? rec.fileText : rec.fileText + "\n" + kept
         file.text = want
         guard file.text == want else {
             LogStore.shared.log("[recommended] \(title): could not write \(rec.id)", level: .error)

@@ -272,7 +272,7 @@ enum TestDefaults {
         ("MADEIRA_DXMT_RING_TRIM", "1", "exe:TheLongDrive.exe steam:1017180 exe:UltimateChickenHorse.exe steam:386940 exe:GH.exe exe:deadlock.exe steam:1422450 steam:1284190 steam:1313140 exe:BeamNG.drive.x64.exe steam:284160 exe:hoi4.exe exe:left4dead2.exe exe:MudRunner.exe exe:NieRAutomata.exe exe:oriwotw.exe steam:1057090 exe:PEAK.exe exe:hollow_knight.exe exe:SlimeRancher.exe steam:433340 exe:SlimeRancher2.exe exe:WaterparkSimulator.exe exe:BREACHLINE.exe exe:FSD-Win64-Shipping.exe steam:548430 exe:Denshattack_Proto-Win64-Shipping.exe steam:2524850 exe:TheWolfAmongUsRemastered.exe steam:227300 steam:394360 steam:550 steam:675010 steam:524220 steam:3527290 steam:367520 steam:1657630 steam:5393860 steam:3884860"),
         ("MADEIRA_SYSTEM_DPI_96", "1", "exe:portal2.exe steam:620"),                                          // Portal 2
         ("MADEIRA_FEX_SMC_CROSSPAGE", "1", "steam:108600 steam:641990 steam:1313140"),                        // Zomboid, Escapists 2, Cult of the Lamb
-        // web-window: Bambu Studio's home page and sign-in, which need WebView2 (Discord report, POISON).
+        // web-window: Bambu Studio's home page and sign-in, which need WebView2 (a player's report).
         ("MADEIRA_WEB_WINDOW", "1", "exe:bambu-studio.exe"),
         ("MADEIRA_WEBVIEW2_NO_SANDBOX", "1", "exe:Battle.net.exe exe:Overwatch.exe exe:Overwatch_loader.exe steam:2357570"),
         ("MADEIRA_AARCH64_D3DCOMPILER", "1", "exe:BeamNG.drive.x64.exe steam:284160"),                        // BeamNG (publicOff)
@@ -346,6 +346,8 @@ enum TestDefaults {
         ("MADEIRA_GL_EMPTY_EXTENSIONS", "1", "exe:FarCry4.exe steam:298110"),
         // ntdll-kill-reap: Far Cry 3, Far Cry 4
         ("MADEIRA_KILL_REAP", "1", "steam:220240 steam:298110"),
+        // input-msg-trace (log only): Peeping Dorm Manager
+        ("MADEIRA_INPUT_MSG_TRACE", "1", "exe:Peeping%20Dorm%20Manager.exe"),
         // win32u-display-follow: Dying Light
         ("MADEIRA_DISPLAY_FOLLOW_BORDERLESS", "1", "exe:DyingLightGame.exe steam:239140"),
         // dxmt-swap-retry-bgra8: LEGO City Undercover

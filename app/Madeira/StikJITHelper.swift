@@ -358,7 +358,7 @@ enum StikJITHelper {
     static let planKeys = ["exe-window-mb", "pool-split", "pool-page-fit", "pool-pair", "pool-pair-below", "pool-pair-below-wins",
                            "pool-low", "pool-low-margin", "pool-mid", "pool-addr-probe"]
     static let planEnvKeys = ["MADEIRA_SC_PA_POOLS", "MADEIRA_SHORT_MAP_WOW_SLOT", "MADEIRA_SHORT_MAP_ALIAS", "MADEIRA_RW_ALIAS_RETRY",
-                              "MADEIRA_NO_EXE_WINDOW", "MADEIRA_EXE_WINDOW_CARVE", "MADEIRA_EXE_WINDOW_SHORT", "MADEIRA_EPIC_EXE_WINDOW", "MADEIRA_POOL_SPLIT_AUTO",
+                              "MADEIRA_NO_EXE_WINDOW", "MADEIRA_EXE_WINDOW_FIT", "MADEIRA_EXE_WINDOW_CARVE", "MADEIRA_EXE_WINDOW_SHORT", "MADEIRA_EPIC_EXE_WINDOW", "MADEIRA_POOL_SPLIT_AUTO",
                               "MADEIRA_POOL_WINDOW_GUARD", "MADEIRA_POOL_STRAY_KEEP", "MADEIRA_POOL_TOPUP", "MADEIRA_SHORT_MAP_ROOM"]
     /// short-map-fex-arena: what the app exports about a start. Compared as one answer (shortMapSlot), not line by line:
     /// on a usual map they change nothing about the pool, and a 32-bit game must not have to enable JIT again there.
@@ -748,6 +748,14 @@ enum StikJITHelper {
     /// Read once by the next allocatePool, then cleared, so it never carries over
     /// to another game.
     static var exeWindowAutoMB = 0
+    /// [exe-window-fit] A listed window that is smaller than the game's own exe cannot hold it. Hogwarts Legacy's list says
+    /// 448 (another copy's exe); the Epic copy's needs 464, and Windows error 0xC0000018 ended the start. The larger of the
+    /// two is used. A listed 128 or less still turns the wide window off. Off: env.MADEIRA_EXE_WINDOW_FIT = 0.
+    static func exeWindowMB(listed: String, measured: Int, fit: Bool) -> Int {
+        guard !listed.isEmpty else { return measured }
+        let mb = Int(listed) ?? 0
+        return fit && mb > 128 ? max(mb, measured) : mb
+    }
     /// What an earlier pool request of this app run added to the window; no session has started since.
     private static var exeWindowExtension: (base: vm_address_t, size: vm_size_t)?
 
@@ -756,7 +764,8 @@ enum StikJITHelper {
     /// 0x148000000, so every request near it was refused ("[alloc-fail] ... hint=0x1484c9000 size=0x1001000") and the
     /// block came at 0x70...; the game's 32-bit jump back to 0x142075673 then ended at 0x7042075673 (0xC0000005, 0.3.4).
     /// 48 MB hold two such blocks. The exe need not be a fixed-base one. Off: exe-window-mb = 128 in the game's own config.
-    static let roomAfterExe: [String: UInt64] = ["fallout76.exe": 48 << 20]
+    /// -3: the Xbox app copy starts Project76_GamePass.exe (0x140000000 to 0x14769a000), which asks the same way.
+    static let roomAfterExe: [String: UInt64] = ["fallout76.exe": 48 << 20, "project76_gamepass.exe": 48 << 20]
 
     /// madeira-bcd: the largest executable window (MB, 16MB steps) that an exe
     /// under `folder` needs: one whose relocations are stripped (or that has no
@@ -1107,7 +1116,11 @@ enum StikJITHelper {
             exeWindowAutoMB = 0
             let text = (MadeiraConfig.gameValue("exe-window-mb") ?? MadeiraConfig.get("exe-window-mb") ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let mb = text.isEmpty ? autoMB : (Int(text) ?? 0)
+            let fit = MadeiraConfig.early("MADEIRA_EXE_WINDOW_FIT", old: nil) != "0"
+            let mb = exeWindowMB(listed: text, measured: autoMB, fit: fit)
+            if let listed = Int(text), mb != listed {
+                LogStore.shared.log("[exe-window-fit] exe-window-mb = \(listed) is too small for this game's exe: \(mb) MB used")
+            }
             guard mb > 128 else { return 0 }
             return min(mb, 960)                             // the window must end below 0x180000000
         }()

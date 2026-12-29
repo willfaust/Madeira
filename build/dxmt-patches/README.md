@@ -118,6 +118,7 @@ patches onto it (or drop a patch the new pin already covers).
 0094 dxmt-residency-lock (one thread at a time changes the GPU memory list; env.MADEIRA_RESIDENCY_LOCK; from BCD by thebcd69, GPL-3.0; source: fix dxmt-residency-lock/README.md)
 
 0095 dxmt-swap-retry-bgra8 (LEGO City Undercover gets a normal window buffer; env.MADEIRA_SWAP_RETRY_BGRA8; from BCD by thebcd69, GPL-3.0; source: fix dxmt-swap-retry-bgra8/README.md)
+0114 dxmt-swap-retry-early (0095 never ran: the impossible window buffer format was refused before the chain was made; the retry now sits at that refusal, and every refused format is named in the log; env.MADEIRA_SWAP_RETRY_BGRA8, on for LEGO City Undercover only; from BCD by thebcd69, GPL-3.0, and PGSCOM's pull request 757; checked by tests/host/check-dxmt-swap-retry.py; source: fix dxmt-swap-retry-early/README.md)
 
 0096 dxmt-d9-indexed-vertex-range (Resident Evil 4 (2005): far less data copied per draw; env.DXMT_D9_VB_RANGE_INDEXED; from BCD by thebcd69, GPL-3.0; source: fix dxmt-d9-indexed-vertex-range/README.md)
 

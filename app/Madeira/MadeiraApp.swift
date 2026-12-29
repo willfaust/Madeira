@@ -50,6 +50,10 @@ struct MadeiraApp: App {
         DockStartProgram.eacOfflineEnabled = { MadeiraConfig.flag("MADEIRA_DOCK_START_EAC_OFFLINE") }
         // (dock-eac-entry-1) Halo MCC: Dock asks Steam for the game's own no-EAC launch entry; off: env.MADEIRA_DOCK_EAC_ENTRY = 0.
         DockStartProgram.eacEntryEnabled = { MadeiraConfig.flag("MADEIRA_DOCK_EAC_ENTRY") }
+        // (paradox-own-program) games behind Paradox's launcher start their own program; off: env.MADEIRA_DOCK_START_PARADOX = 0.
+        DockStartProgram.paradoxEnabled = { MadeiraConfig.flag("MADEIRA_DOCK_START_PARADOX") }
+        // (dock-start-helper) Lords of the Fallen: the small helper that starts the game in its own folder; off: env.MADEIRA_DOCK_START_HELPER = 0.
+        DockStartProgram.helperEnabled = { MadeiraConfig.flag("MADEIRA_DOCK_START_HELPER") }
         // (stock-apple-stage3) Its log line, and a new install's Library defaults (never over a set value).
         StockApple.stage3Start()
         // [main-stack-move] crash guard (JITAllocator.c): still alive a few seconds after opening, so the
@@ -115,6 +119,7 @@ struct MadeiraApp: App {
                     GetHelpUpload.resendLate()                    // (late-zip) Get Help zips Madeira closed before sending (GetHelpView.swift)
                     SharedConfigs.refresh()                       // (shared-configs) approved settings from other players (SharedConfigs.swift)
                     RemoteRecs.refresh()                          // (remote-recs) newest game lists from the Get Help server (RemoteRecs.swift)
+                    RemoteWorked.refresh()                        // (worked-settings) newest table of settings that worked (RemoteRecs.swift)
                     RemoteRunStatus.refresh()                     // (remote-run-status) newest "Will it run?" ratings (RemoteRunStatus.swift)
                     DiscordLink.shared.renewIfDue()               // (discord-link) linked players only, at most weekly (DiscordLink.swift)
                     KillList.refresh()                            // (kill-list) newest signed list of switches to keep off (KillList.swift)

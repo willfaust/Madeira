@@ -81,7 +81,6 @@ dragonsword-awakening	DragonSword: Awakening	skip	named in skip-ids.txt
 dumpster-gang	Dumpster Gang	untried	BCD's notes: not tried
 dying-light-the-beast	Dying Light: The Beast	incomplete	Madeira does not read: d3d12-pipeline-library
 echo-weaver	Echo Weaver	untried	BCD's notes: Diagnostics only
-enshrouded	Enshrouded	incomplete	Madeira does not read: env.MADEIRA_POOL_MARGIN_MB, mempool-mb
 eslabong	Eslabong	skip	named in skip-ids.txt
 fallout-4	Fallout 4	incomplete	Madeira does not read: env.MADEIRA_SPAWN_SWAP
 far-cry-primal	Far Cry Primal	skip	named in skip-ids.txt
@@ -95,7 +94,6 @@ final-fantasy-xv-demo	FINAL FANTASY XV WINDOWS EDITION PLAYABLE DEMO	untried	BCD
 find-the-needle-demo	Find The Needle Demo	skip	named in skip-ids.txt
 firewatch	Firewatch	untried	BCD's notes: Not tried
 football-manager-26	Football Manager 26	untried	BCD's notes: Not tried
-forza-horizon-4	Forza Horizon 4	untried	BCD's notes: not tried
 freshwomen-season-1	FreshWomen - Season 1	skip	named in skip-ids.txt
 friends-vs-friends	Friends vs Friends	skip	named in skip-ids.txt
 from-the-darkness	From the Darkness	untried	BCD's notes: Not yet run

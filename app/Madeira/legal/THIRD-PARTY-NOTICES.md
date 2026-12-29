@@ -293,3 +293,7 @@ way of BCD by thebcd69 (GPL-3.0-only, additional terms in LICENSE-BCD.md), who m
 December 2026. The order of its passes and the list of shader numbers follow lsfg-vk 1.0.0 (https://github.com/PancakeTAS/lsfg-vk,
 Copyright (c) 2025 lsfg-vk, MIT; text in `LICENSES/MIT-lsfg-vk.txt`). Nothing of Lossless Scaling itself is in Madeira: its file is
 downloaded from Steam with the player's own account, when that account owns it.
+
+### Store logos
+
+store-art: the logos in app/Madeira/store-art (Battle.net, EA, Epic Games, GOG.com, itch.io, Rockstar Games, Steam, Ubisoft) are drawn from Simple Icons 16.41.0 (github.com/simple-icons/simple-icons, CC0-1.0). Names and logos are trademarks of their owners. They are there only to say which store a card or a row belongs to; Madeira is not made, approved or sponsored by any of these companies. The lettering is Bebas Neue (SIL Open Font License 1.1), drawn into the pictures. No Microsoft or Amazon logo ships with the app.

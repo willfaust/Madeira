@@ -152,6 +152,11 @@ HRESULT WINAPI QueryApiImpl( REFCLSID clsid, REFIID iid, void **out )
         return x_pls_impl->QueryInterface( iid, out );
     }
 
+    if ( IsEqualGUID( clsid, CLSID_XStoreImpl ) && MadeiraXboxStoreOn() )
+    {
+        return x_store_impl->QueryInterface( iid, out );
+    }
+
     FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( &clsid ) );
     MadeiraXboxLog( "[xbox-events] game asked for a part Madeira doesn't have: %s", debugstr_guid( &clsid ) );
     return REGDB_E_CLASSNOTREG;

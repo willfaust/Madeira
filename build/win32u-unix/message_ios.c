@@ -2410,6 +2410,31 @@ BOOL WINAPI NtUserGetGUIThreadInfo( DWORD id, GUITHREADINFO *info )
     return TRUE;
 }
 
+#ifdef WINE_IOS
+/* input-msg-trace, LOG ONLY: see input_msg_trace.h */
+#include "input_msg_trace.h"
+
+static void ios_input_msg_trace( const char *what, HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
+{
+    static int on = -1;
+    static unsigned int moves, lines;   /* a lost count between two threads only shifts which moves are named */
+    GUITHREADINFO info;
+
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_INPUT_MSG_TRACE" );
+        on = e && e[0] == '1';
+    }
+    if (!on || !imt_wanted( msg, &moves, &lines )) return;
+    if (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) wparam = lparam = 0;   /* which key it was stays out of the log */
+    info.cbSize = sizeof(info);
+    if (!NtUserGetGUIThreadInfo( GetCurrentThreadId(), &info )) memset( &info, 0, sizeof(info) );
+    ERR( "[input-msg] %s %s hwnd=%p wparam=%#lx at (%d,%d) | foreground=%p active=%p focus=%p capture=%p\n", what, imt_name( msg ),
+         hwnd, (unsigned long)wparam, (short)LOWORD( lparam ), (short)HIWORD( lparam ), NtUserGetForegroundWindow(),
+         info.hwndActive, info.hwndFocus, info.hwndCapture );
+}
+#endif
+
 /***********************************************************************
  *           call_window_proc
  *
@@ -2436,6 +2461,9 @@ static LRESULT call_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
     if (!is_current_thread_window( hwnd )) return 0;
     if (!thread_info->client_info) return 0;
+#ifdef WINE_IOS
+    ios_input_msg_trace( "sent", hwnd, msg, wparam, lparam );
+#endif
 
     prev_source = thread_info->client_info->msg_source;
     thread_info->client_info->msg_source = msg_source_unavailable;
@@ -3102,6 +3130,9 @@ static BOOL process_hardware_message( MSG *msg, UINT hw_id, const struct hardwar
     else
         ERR( "unknown message type %x\n", msg->message );
     set_thread_dpi_awareness_context( context );
+#ifdef WINE_IOS
+    if (!ret && remove) ios_input_msg_trace( "dropped", msg->hwnd, msg->message, msg->wParam, msg->lParam );
+#endif
     if (!ret) thread_info->client_info->msg_source = prev_source;
     return ret;
 }
@@ -3919,6 +3950,9 @@ BOOL WINAPI NtUserPeekMessage( MSG *msg_out, HWND hwnd, UINT first, UINT last, U
         RtlSetLastWin32Error( ERROR_NOACCESS );
         return FALSE;
     }
+#ifdef WINE_IOS
+    if (flags & PM_REMOVE) ios_input_msg_trace( "got", msg.hwnd, msg.message, msg.wParam, msg.lParam );
+#endif
     *msg_out = msg;
     return TRUE;
 }
@@ -3956,6 +3990,9 @@ BOOL WINAPI NtUserGetMessage( MSG *msg, HWND hwnd, UINT first, UINT last )
     if (ret < 0) return -1;
 
     check_for_driver_events();
+#ifdef WINE_IOS
+    ios_input_msg_trace( "got", msg->hwnd, msg->message, msg->wParam, msg->lParam );
+#endif
 
     return msg->message != WM_QUIT;
 }

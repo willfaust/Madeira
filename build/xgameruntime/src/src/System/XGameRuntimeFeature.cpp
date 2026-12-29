@@ -18,6 +18,7 @@
  */
 
 #include "../private.h"
+#include "QueuedEvents.h"
 #include <atomic>
 
 class XGameRuntimeFeatureImpl : public IXGameRuntimeFeatureImpl
@@ -62,9 +63,14 @@ public:
             case XGameRuntimeFeature::XLauncher:
             case XGameRuntimeFeature::XPackage:
             case XGameRuntimeFeature::XSpeechSynthesizer:
-            case XGameRuntimeFeature::XStore:
             case XGameRuntimeFeature::XGameEvent:
                 return FALSE;
+            case XGameRuntimeFeature::XStore:
+            {
+                static std::atomic<bool> told{ false };
+                if (!told.exchange( true )) MadeiraXboxLog( "[xbox-store] game asked if there is a store: %s", MadeiraXboxStoreOn() ? "yes" : "no" );
+                return MadeiraXboxStoreOn();
+            }
             default:
                 return TRUE;
         }

@@ -49,6 +49,9 @@ require('static let offered = signing.app.tunnelAllowed == true && signing.tunne
         and 'enabled = offered && MadeiraConfig.flag("MADEIRA_BUILTIN_VPN")' in vpn
         and 'guard enabled else { proceed(); return }' in vpn, 'on only where the signature kept the permission: elsewhere Enable JIT goes straight on')
 require('if before.reachable, await adoptRunning() {' in vpn, 'a tunnel left on by an earlier start is taken over, so it gets stopped')
+prepare, test = vpn[vpn.index('func prepare('):vpn.index('func test(')], vpn[vpn.index('func test('):vpn.index('func openLoopback(')]
+require('Task.sleep' in test and 'Task.sleep' not in prepare, 'only the test button waits a second, never Enable JIT')
+require(vpn.count('try await start(manager)') == 2, 'a start that fails at once is tried once more, and only once')
 require('if BuiltinVPN.offered { BuiltinVPNRows() }' in setup, 'a copy without it shows no VPN rows')
 require('"10.7.0.1", subnetMask: "255.255.255.255"' in provider and 'excludedRoutes = [.default()]' in provider,
         'only 10.7.0.1 goes into the tunnel')

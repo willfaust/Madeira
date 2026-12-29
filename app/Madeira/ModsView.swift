@@ -89,6 +89,7 @@ struct ModsPage: View {
         .onAppear(perform: reload)
         .onChange(of: busy.steps[game.id]) { _, step in if step == nil { reload() } }
         .onChange(of: busy.aspect[game.id]) { _, step in if step == nil { reload() } }
+        .onChange(of: busy.installSheet) { _, game in if game == nil { reload() } }   // (mod-install-direct)
         Section {
             Button { choose(.file) } label: { Label("Choose a File", systemImage: "doc.zipper") }
                 .padRow("mods-choose-a-file", when: hasFolder && working == nil && bepinexStep == nil) { choose(.file) }
@@ -129,6 +130,12 @@ struct ModsPage: View {
         ModFilePicker.show(folder: kind == .folder) { url in
             guard let url else { return }
             let request = ModInstallRequest(source: url, folder: kind == .folder)
+            if ModInstallWindow.on {
+                ModInstallWindow.show(request, game: game, store: store) { notes in
+                    if notes.contains("ini-missing") { iniNote = true }
+                }
+                return
+            }
             installing = request
             // SwiftUI can drop a sheet without a word: asked for once more, and the log says so.
             Task { @MainActor in
@@ -281,7 +288,7 @@ struct ModsPage: View {
             AspectMods.installed(in: mods) != nil || AspectMods.isRightEdition(mod, gameFolder: game.gameFolder) ? mod : nil
         } : nil
         // (mods-plan-first) A change that was cut short (Madeira was closed): the game's own files come back.
-        if working == nil, bepinexStep == nil, installing == nil, !repaired, let mod = now.interrupted.first {
+        if working == nil, bepinexStep == nil, installing == nil, busy.installSheet == nil, !repaired, let mod = now.interrupted.first {
             repaired = true
             change(mod) { try $0.disable(mod.id) }
         }
@@ -321,6 +328,8 @@ enum BepInExStep: Equatable { case downloading, installing }
     @Published var mods: [String: String] = [:]
     /// (aspect-mods) The aspect ratio card's own step, by game; `mods` holds "aspect" meanwhile.
     @Published var aspect: [String: BepInExStep] = [:]
+    /// (mod-install-direct) The game whose install sheet is open.
+    @Published var installSheet: String?
 }
 
 enum ModPicker: String, Identifiable {
@@ -401,12 +410,18 @@ struct ModDocumentPicker: UIViewControllerRepresentable {
     private var delegate: ModDocumentPicker.Coordinator?
     private var answered = false
 
+    /// What is in front in the app's window.
+    static var top: UIViewController? {
+        guard var top = UIApplication.shared.phoneScenes.compactMap({ $0 as? UIWindowScene })
+            .flatMap(\.windows).first(where: { $0.isKeyWindow })?.rootViewController else { return nil }
+        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        return top
+    }
+
     static func show(folder: Bool, done: @escaping (URL?) -> Void) {
         // Still up, or its answer is on its way: a second tap does nothing.
         if let open = current, open.answered || open.picker?.presentingViewController != nil { return }
-        guard var top = UIApplication.shared.phoneScenes.compactMap({ $0 as? UIWindowScene })
-            .flatMap(\.windows).first(where: { $0.isKeyWindow })?.rootViewController else { return }
-        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        guard let top else { return }
         let me = ModFilePicker(), picker = ModDocumentPicker.controller(folder: folder)
         let delegate = ModDocumentPicker.Coordinator(folder: folder) { url in me.finish(url, done) }
         picker.delegate = delegate
@@ -434,6 +449,59 @@ struct ModDocumentPicker: UIViewControllerRepresentable {
 }
 
 // MARK: The install sheet
+
+/// (mod-install-direct) The install sheet over the whole app, opened by UIKit and not by a row of the Mods page. As a
+/// SwiftUI sheet it came up twice 0.7 s apart and then closed with no tap, so the file had to be chosen again (the maintainer,
+/// Dec 27 2026, 0.3.26). If something still takes it down before one of its buttons does, the same sheet, with the work
+/// it has done, is put back.
+@MainActor final class ModInstallWindow {
+    static let on = MadeiraConfig.flag("MADEIRA_MOD_INSTALL_DIRECT")   // 0: the install sheet of the Mods page is opened by its row again, as in 0.3.26
+    private static var current: ModInstallWindow?
+    private let sheet: UIViewController
+    private var closed = false
+
+    private init(_ sheet: UIViewController) { self.sheet = sheet }
+
+    static func show(_ request: ModInstallRequest, game: ModGame, store: URL, finished: @escaping ([String]) -> Void) {
+        guard current == nil else { return }
+        let view = ModInstallSheet(request: request, game: game, store: store, close: { current?.close() }, finished: finished)
+        let me = ModInstallWindow(UIHostingController(rootView: view))
+        me.sheet.isModalInPresentation = true   // never swiped away
+        current = me
+        BepInExBusy.shared.installSheet = game.id
+        me.watch()
+    }
+
+    /// Opens the sheet, and opens it again (three times at most) if it goes away before its own buttons close it.
+    private func watch() {
+        Task { @MainActor in
+            var opened = 0
+            while !closed {
+                if sheet.presentingViewController == nil {
+                    if opened > 0 { LogStore.shared.log("[mods] the install sheet went away by itself: opening it again (\(opened))", level: .error) }
+                    if opened == 4 { return ended() }
+                    ModFilePicker.top?.present(sheet, animated: true)
+                    opened += 1
+                }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+        }
+    }
+
+    private func close() {
+        guard !closed else { return }
+        closed = true
+        LogStore.shared.log("[mods] install sheet closed with its button")
+        guard sheet.presentingViewController != nil else { return ended() }
+        sheet.dismiss(animated: true) { self.ended() }
+    }
+
+    private func ended() {
+        closed = true
+        Self.current = nil
+        BepInExBusy.shared.installSheet = nil   // the Mods page reads its list again
+    }
+}
 
 @MainActor
 final class ModInstallModel: ObservableObject {
@@ -571,12 +639,15 @@ struct ModInstallSheet: View {
     /// The request whose sheet last came on screen (ModsPage.choose).
     @MainActor static var shown: UUID?
     let request: ModInstallRequest
+    /// Closes it when UIKit opened it (ModInstallWindow); nil: SwiftUI did.
+    let closeWindow: (() -> Void)?
     let finished: ([String]) -> Void
     @StateObject private var model: ModInstallModel
     @Environment(\.dismiss) private var dismiss
 
-    init(request: ModInstallRequest, game: ModGame, store: URL, finished: @escaping ([String]) -> Void) {
+    init(request: ModInstallRequest, game: ModGame, store: URL, close: (() -> Void)? = nil, finished: @escaping ([String]) -> Void) {
         self.request = request
+        closeWindow = close
         self.finished = finished
         _model = StateObject(wrappedValue: ModInstallModel(game: game, store: store))
     }
@@ -595,6 +666,8 @@ struct ModInstallSheet: View {
             model.start(request.source)
         }
     }
+
+    private func close() { if let closeWindow { closeWindow() } else { dismiss() } }
 
     @ViewBuilder private var content: some View {
         switch model.stage {
@@ -662,8 +735,8 @@ struct ModInstallSheet: View {
 
     @ViewBuilder private var leftButton: some View {
         switch model.stage {
-        case .working: Button("Cancel") { model.discard(); dismiss() }.disabled(!model.canCancel)
-        case .choosing, .confirm: Button("Cancel") { model.discard(); dismiss() }
+        case .working: Button("Cancel") { model.discard(); close() }.disabled(!model.canCancel)
+        case .choosing, .confirm: Button("Cancel") { model.discard(); close() }
         case .done, .failed: EmptyView()
         }
     }
@@ -673,8 +746,8 @@ struct ModInstallSheet: View {
         case .working: EmptyView()
         case .choosing(let step): Button("Next") { model.next(from: step) }
         case .confirm: Button("Install") { model.install() }.bold()
-        case .done: Button("Done") { finished(model.notes); dismiss() }
-        case .failed: Button("OK") { model.discard(); dismiss() }
+        case .done: Button("Done") { finished(model.notes); close() }
+        case .failed: Button("OK") { model.discard(); close() }
         }
     }
 }

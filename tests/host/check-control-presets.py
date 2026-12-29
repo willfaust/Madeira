@@ -421,6 +421,23 @@ assert 'JoystickFace(held: s.held, dir: s.dir)' in content and 'JoystickFace(hel
 assert '.opacity(glyph == nil || expanded ? 1 : 0)' in face, 'no glyph: the knob is always drawn'
 print('PASS: switches (opt-in built-in default and session slot), edit write-back, layout menu, session-menu layout choice and stick glyph wiring')
 
+# Slide between buttons: old entries default to on, both session menus use
+# the same binding, and turning it off restores the original touch path.
+slide = (app / 'TouchSlide.swift').read_text()
+assert 'var touchSlide: Bool?' in entry and 'flag("MADEIRA_TOUCH_SLIDE", fallback: true)' in entry
+assert 'controls.slideBetweenButtons = entry.slideBetweenButtons' in begin
+assert 'entry.slideBetweenButtons = controls.slideBetweenButtons' in function(model_lib, 'func saveCurrentProfile()')
+assert 'controls.slideBetweenButtons = savedSlide' in fin
+assert 'TouchControlsHost.cancelSlides()' in fin and 'TouchControlsHost.cancelSlides()' in overlay
+assert 'Toggle("Slide between buttons", isOn: $entry.slideBetweenButtons)' in lib
+assert hud.count('Toggle("Slide between buttons", isOn: $controls.slideBetweenButtons)') == 2
+assert 'guard model.slideBetweenButtons' in function(slide, 'func accepts(')
+assert 'return super.hitTest(point, with: event)' in function(window, 'private func gameplayHit(')
+assert 'for i in Array(presses.keys) { release(i) }' in function(slide, 'func reset()')
+keys = (app / 'GameSetupShare.swift').read_text().split('static let controlKeys:', 1)[1].split('= [', 1)[1].split(']', 1)[0]
+assert '"touchSlide"' in keys
+print('PASS: touch slide settings, fallback and teardown wiring')
+
 # A touch key or mouse button stays down for the minimum hold, so a game that reads key
 # state once a frame sees a quick tap; a newer press or a removed control sends a
 # held-back release at once, and a stale delayed release does nothing.

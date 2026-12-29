@@ -619,10 +619,11 @@ enum XboxProgramPick {
         unsetenv("MADEIRA_XBOX_SIGNED_IN")
         unsetenv("MADEIRA_XBOX_GAMERTAG")
         unsetenv("MADEIRA_XBOX_XUID")
+        unsetenv("MADEIRA_XBOX_PRODUCT_ID")
     }
 
     func prepareLaunch(_ entry: LibraryEntry) {
-        guard entry.xboxProductID != nil else { return }
+        guard let product = entry.xboxProductID else { return }
         ensureInitialized()
         let runtimeDir = Self.support.path
         setenv("XDG_RUNTIME_DIR", runtimeDir, 1)
@@ -635,8 +636,10 @@ enum XboxProgramPick {
         unsetenv("MADEIRA_XBOX_SIGNED_IN")
         unsetenv("MADEIRA_XBOX_GAMERTAG")
         unsetenv("MADEIRA_XBOX_XUID")
+        unsetenv("MADEIRA_XBOX_PRODUCT_ID")
         guard madeira_xodus_is_signed_in() == 1 else { return }
         setenv("MADEIRA_XBOX_SIGNED_IN", "1", 1)
+        setenv("MADEIRA_XBOX_PRODUCT_ID", product, 1)   // mcd2-xbox-store: which game a Store licence token is for
         let tcpPort = madeira_xodus_tcp_port()
         if tcpPort > 0, let keyPtr = madeira_xodus_ipc_key() {
             let key = String(cString: keyPtr)

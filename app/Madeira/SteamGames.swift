@@ -1095,7 +1095,7 @@ struct SteamGameCell: View {
     }
 
     private func badge(_ text: String) -> some View {
-        Text(text)
+        Text(L(text))
             .font(.caption2.weight(.medium)).lineLimit(1)
             .padding(.horizontal, 5).padding(.vertical, 4)
             .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
@@ -1465,10 +1465,10 @@ struct SteamGameSheet: View {
     /// "About 97.69 GB", with "Game 28.78 GB + DLC 68.91 GB" under it when DLC is on.
     @ViewBuilder private func sizeRow(_ title: String, game: UInt64, dlc: UInt64, allKnown: Bool) -> some View {
         if dlc == 0 {
-            LabeledContent(title, value: (allKnown ? "About " : "At least ") + formatBytes(Int64(clamping: game)))
+            LabeledContent(L(title), value: (allKnown ? "About " : "At least ") + formatBytes(Int64(clamping: game)))
         } else {
             let sum = game.addingReportingOverflow(dlc)
-            LabeledContent(title) {
+            LabeledContent(L(title)) {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text((allKnown ? "About " : "At least ") + formatBytes(Int64(clamping: sum.overflow ? UInt64.max : sum.partialValue)))
                     Text("Game \(formatBytes(Int64(clamping: game))) + DLC \(formatBytes(Int64(clamping: dlc)))")
@@ -1801,7 +1801,7 @@ struct SteamGameSheet: View {
 func steamActionLabel(_ title: String, symbol: String) -> some View {
     HStack(spacing: 8) {
         Image(systemName: symbol)
-        Text(title).fontWeight(.semibold)
+        Text(L(title)).fontWeight(.semibold)
     }.frame(minWidth: 100, minHeight: 30)
 }
 
@@ -2122,6 +2122,15 @@ struct SteamEntrySection: View {
                     Text("Needs Valve's client: Settings › Steam › Madeira Dock.")
                         .font(.caption).foregroundStyle(.orange)
                 }
+                // (dock-start-helper) A game that can start offline without Easy Anti-Cheat: off until the player turns it on.
+                if let own = DockStartProgram.offlineOffer(appID) {
+                    let offline = Binding(get: { DockStartProgram.usesHelper(appID, dockProgram) },
+                                          set: { pickDockProgram($0 ? own : "") })
+                    Toggle("Play offline without Easy Anti-Cheat", isOn: offline)
+                        .padToggle("st-eac-offline", offline)
+                    Text("Offline play only: no online co-op or invasions. Steam still starts the game. Its own launcher is kept, and goes back at the next start after you turn this off.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 // A program in place of the one Steam's launch entry names (DockStartProgram).
                 let steamStarts = Binding(get: { dockProgram ?? "" }, set: { pickDockProgram($0) })
                 Picker("Steam starts", selection: steamStarts) {
@@ -2129,7 +2138,9 @@ struct SteamEntrySection: View {
                     ForEach(dockPrograms, id: \.self) { Text($0).tag($0) }
                 }.pickerStyle(.navigationLink)
                 .padPicker("st-steam-starts", steamStarts, [""] + dockPrograms)
-                if dockProgram != nil {
+                if DockStartProgram.usesHelper(appID, dockProgram) {
+                    // Said above, by the offline switch.
+                } else if dockProgram != nil {
                     Text("Madeira puts a copy of this program in place of the one Steam starts (the launcher is kept, and goes back with Steam's choice). Steam still starts the game and checks ownership.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {

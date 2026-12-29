@@ -17695,7 +17695,7 @@ static unsigned int ios_vh_ms( void )
 }
 /* [free-origin32] rev=free-origin32-1 (BioShock 2007, Dec 19 scan): the free-origin scan
  * above reads FEX's saved x64 context and x64 stack, which a 32-bit (WoW64) program never
- * fills (emmysdaddy 216: "[free-origin] ... state-rip=0 ec-ctx-rip=0 ec-ctx-rsp=0 ...
+ * fills (a player's log, 0.2.216: "[free-origin] ... state-rip=0 ec-ctx-rip=0 ec-ctx-rsp=0 ...
  * candidates=0" for the 4 MB view Bioshock.exe read 1.8 s after its own thread freed it).
  * With env.MADEIRA_FREE_ORIGIN32 = 1 this also reads the caller's i386 context from
  * TlsSlots[WOW64_TLS_CPURESERVED] (Machine 0x14c, I386_CONTEXT at +4: Eip 0xb8, Esp 0xc4)
@@ -33034,8 +33034,11 @@ static NTSTATUS map_image_view( struct file_view **view_ret, struct pe_image_inf
             static int failn;
             /* ml986: rdr56 lost the line that mattered -- the 12 desktop refusals
              * used the whole budget before the main image reached it. Cap only
-             * the small ones. */
-            if (size >= 64u * 1024u * 1024u || failn++ < 12)
+             * the small ones. fixed-base-refusal-log: nor a program without relocations, which cannot start
+             * anywhere else (Ryse.exe, 52 MB, 0.3.19: "failed to create main module ... c0000018" and no
+             * line with the address it wanted). */
+            if (size >= 64u * 1024u * 1024u || failn++ < 12 ||
+                (image_info->image_charact & (IMAGE_FILE_RELOCS_STRIPPED | IMAGE_FILE_DLL)) == IMAGE_FILE_RELOCS_STRIPPED)
                 dprintf( 2, "ml985: preferred base %p+%#lx REFUSED status=%#x "
                          "image_flags=%#x charact=%#x map_addr=%#llx info_base=%#llx "
                          "| STAGE=%s err=%d at 0x%llx+0x%llx\n",
@@ -36315,20 +36318,26 @@ static NTSTATUS grow_thread_stack( struct thread_data *data, char *page, struct 
 }
 
 
-/* [guard-4k] env.MADEIRA_GUARD_4K = 1 (per game, off by default). Windows guards single 4 KB pages; iOS can only
- * protect 16 KB at once, so an access to an unguarded 4 KB page that shares its host page with a guarded one faults
- * too, and the program gets a STATUS_GUARD_PAGE_VIOLATION for memory it never guarded. Microsoft Flight Simulator 2024,
- * 0.2.233: "[exc-ring] #109 ... code=80000001 addr=000000012C650490 ... p1=0000007117D0FF98", in memory of its own.
+/* [guard-4k] env.MADEIRA_GUARD_4K. Windows guards single 4 KB pages; iOS can only protect 16 KB at once, so an access to
+ * an unguarded 4 KB page that shares its host page with a guarded one faults too, and the program gets a
+ * STATUS_GUARD_PAGE_VIOLATION for memory it never guarded. Microsoft Flight Simulator 2024, 0.2.233: "[exc-ring] #109 ...
+ * code=80000001 addr=000000012C650490 ... p1=0000007117D0FF98", in memory of its own.
+ * Unset: on for 32-bit programs (guard-4k-wow). Chromium up to 2013 puts a PAGE_GUARD page in front of its allocator's own
+ * records and in every page of compiled script, always beside data in use, so it cannot start at all: Wizard101's
+ * launcher ("[mach-deliver] ... code=80000001 ... addr=0x7202361004", guard at +0, data at +0x1000) and Half-Life 2:
+ * Update (libcef.dll+0x229111). 1: 64-bit programs too. 0: off.
  * TRUE: the guard belongs to a neighbour only. The caller then opens the host page and lets the access run again. The
- * neighbour's guard is spent with it (it cannot be kept while its host page is open). Thread stacks never come here.
- * dprintf only: one caller is the Mach exception thread. */
+ * neighbour's guard is spent with it (it cannot be kept while its host page is open; the exception spent it as well).
+ * Thread stacks never come here. dprintf only: one caller is the Mach exception thread, which has no window of its own,
+ * so the address decides whether the program is a 32-bit one. */
 static int ios_guard_is_neighbour( const void *addr )
 {
-    static int on = -1;
+    static int mode = -1;
     static unsigned logs;
 
-    if (on < 0) { const char *e = getenv( "MADEIRA_GUARD_4K" ); on = (e && e[0] == '1'); }
-    if (!on || (get_page_vprot( addr ) & VPROT_GUARD)) return 0;
+    if (mode < 0) { const char *e = getenv( "MADEIRA_GUARD_4K" ); mode = !e || !e[0] ? 2 : e[0] == '1'; }
+    if (!mode || (get_page_vprot( addr ) & VPROT_GUARD)) return 0;
+    if (mode == 2 && !ios_wow_in_any_window( addr )) return 0;
     if (logs < 16)
     {
         logs++;
@@ -40122,6 +40131,58 @@ static void ios_oversize_commit_failed( const void *addr, SIZE_T size, NTSTATUS 
 #endif
 
 #ifdef WINE_IOS
+/* ---- unity-region-fit (tests/host/check-unity-region-fit.py compiles this) ---- */
+/* [unity-region-fit]: env.MADEIRA_UNITY_REGION_FIT. Not set = on when the address map is short, 1 = on every map, 0 = off.
+ *
+ * A Unity player keeps each heap in a region of 256 MB that starts at a multiple of 256 MB. VirtualAlloc cannot ask for
+ * that alignment, so Unity reserves 256 MB + 256 MB - 4 KB (0x1ffff000) with no address and uses the aligned 256 MB inside.
+ * The other 255 MB are never touched: in 325 player logs (Dec 22 to 25) Unity's next step is a decommit of exactly the
+ * aligned 256 MB, 2582 times out of 2582.
+ * On a map that ends at 0x7180000000 or 0x458000000 the program has 2 to 5 GB of addresses. The 4th to 6th region
+ * finds no room there (c0000017) and UnityPlayer.dll writes to address 0: 20 of 20 logs without a picture. Placing the 256 MB
+ * at an aligned address in the first place takes half the room, and Unity's own rounding leaves that address as it is.
+ * No place at that alignment = the old way. Maps that end at 0xfc0000000 or at 512 GB and above have room and stay as they were. */
+#define IOS_UNITY_REGION      ((SIZE_T)0x10000000)
+#define IOS_UNITY_REGION_ASK  ((SIZE_T)0x1ffff000)
+
+static int ios_unity_region_fit_on( ULONG_PTR map_end )
+{
+    static int mode = -1;   /* 0 off, 1 every map, 2 short maps */
+
+    if (mode < 0)
+    {
+        const char *e = getenv( "MADEIRA_UNITY_REGION_FIT" );
+        mode = !e || !e[0] ? 2 : e[0] == '0' ? 0 : 1;
+    }
+    if (mode != 2) return mode;
+    return map_end < 0x800000000ull || (map_end >= 0x7000000000ull && map_end < 0x8000000000ull);
+}
+
+/* 1 = placed: *ret and *size_ptr are set. 0 = not this kind of request, or no room at the alignment. */
+static int ios_unity_region_fit( void **ret, SIZE_T *size_ptr, ULONG type, ULONG protect, ULONG_PTR zero_bits )
+{
+    static unsigned logs, placed, refused;
+    void *base = NULL;
+    SIZE_T size = IOS_UNITY_REGION;
+    unsigned int status;
+
+    if (*ret || zero_bits || type != MEM_RESERVE || protect != PAGE_NOACCESS || *size_ptr != IOS_UNITY_REGION_ASK) return 0;
+    if (!ios_unity_region_fit_on( (ULONG_PTR)user_space_limit )) return 0;
+    status = allocate_virtual_memory( &base, &size, type, protect, 0, 0, IOS_UNITY_REGION, 0 );
+    if (status) refused++; else placed++;
+    if (logs < 24)
+    {
+        logs++;
+        dprintf( 2, "[unity-region-fit] 256 MB region %s %p st=0x%x (placed %u, refused %u; the map ends at %p; off: env.MADEIRA_UNITY_REGION_FIT = 0)\n",
+                 status ? "NO ROOM, asking the old way" : "placed at", base, status, placed, refused, user_space_limit );
+    }
+    if (status) return 0;
+    *ret = base;
+    *size_ptr = size;
+    return 1;
+}
+/* ---- end unity-region-fit ---- */
+
 /* [jumbo-fit]: env.MADEIRA_JUMBO_FIT_GB = n (per-program config; off by default).
  *
  * Black Ops III reserves an 18 GiB "gpu prt" pool (0x480000000, MEM_RESERVE,
@@ -40743,6 +40804,7 @@ static NTSTATUS ios_allocate_vm( HANDLE process, PVOID *ret, ULONG_PTR zero_bits
         limit = 0;
 
 #ifdef WINE_IOS
+    if (ios_unity_region_fit( ret, size_ptr, type, protect, zero_bits )) return STATUS_SUCCESS;
     {
         NTSTATUS st;
         /* task #35 DEMAND CENSUS: is CEF's ~144GB real, or is it retries?

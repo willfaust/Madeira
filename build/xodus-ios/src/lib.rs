@@ -63,10 +63,21 @@ async fn xsts_safe(
     usr: LegacyToken,
     relying_party: &str,
 ) -> Result<(String, Option<serde_json::Value>), String> {
+    xsts_safe_for(client, dev, usr, relying_party, None).await
+}
+
+/// As above; with `device`, the token also names the device it was asked from (mcd2-xbox-online).
+async fn xsts_safe_for(
+    client: &reqwest::Client,
+    dev: LegacyToken,
+    usr: LegacyToken,
+    relying_party: &str,
+    device: Option<String>,
+) -> Result<(String, Option<serde_json::Value>), String> {
     let client = client.clone();
     let rp = relying_party.to_string();
     // Own task: exchange_user_token still has unwraps inside Xodus; a panic there becomes an Err.
-    let joined = tokio::spawn(async move { xsts_steps(&client, dev, usr, &rp).await }).await;
+    let joined = tokio::spawn(async move { xsts_steps(&client, dev, usr, &rp, device).await }).await;
     match joined {
         Ok(r) => r,
         Err(e) => Err(format!(
@@ -81,6 +92,7 @@ async fn xsts_steps(
     dev: LegacyToken,
     usr: LegacyToken,
     rp: &str,
+    device: Option<String>,
 ) -> Result<(String, Option<serde_json::Value>), String> {
     let again = "Your Xbox sign-in ran out or was cancelled. Sign out of Xbox in Madeira and sign in again.";
     // 1. Microsoft account -> Xbox user ticket (same call as xodus::api::xbox::run).
@@ -143,12 +155,88 @@ async fn xsts_steps(
             service_token: None,
         },
     };
+    let body = xsts_request_json(&body, device);
     let xsts = xbox_auth_post(client, "https://xsts.auth.xboxlive.com/xsts/authorize", &body, rp, "xsts").await?;
     let claims = serde_json::to_value(&xsts).ok();
     let Some(uhs) = xsts.user_hash() else {
         return Err(format!("Xbox refused the sign-in. [xbox-auth] rp={rp} stage=xsts no-xui"));
     };
     Ok((format!("XBL3.0 x={uhs};{}", xsts.token), claims))
+}
+
+/// The XSTS request as JSON, with the device's token beside the player's when there is one (xodus's struct has no place for it).
+fn xsts_request_json(body: &xodus::models::xbox::XstsRequest, device: Option<String>) -> serde_json::Value {
+    let mut json = serde_json::to_value(body).unwrap_or_default();
+    if let Some(device) = device
+        && let Some(properties) = json.get_mut("Properties").and_then(|p| p.as_object_mut())
+    {
+        properties.insert("DeviceToken".to_string(), device.into());
+    }
+    json
+}
+
+/// mcd2-xbox-online: Xbox's own token for this device, asked for the way every Xbox sign-in library for Windows does it: a fresh
+/// key, a fresh id, and a request signed with that key. PlayFab refuses a player whose token names no device. Kept for the
+/// app's run until an hour before Xbox's own end time. What Xbox expects was learnt from OpenXbox/xal-rs (MIT, whose signer
+/// this uses) and mcd2-crossover. Never logged.
+async fn xbox_device_token(client: &reqwest::Client) -> Option<String> {
+    use xodus::xal::extensions::SigningReqwestBuilder;
+    static KEPT: tokio::sync::Mutex<Option<(String, i64)>> = tokio::sync::Mutex::const_new(None);
+    let mut kept = KEPT.lock().await;
+    if let Some((token, until)) = kept.as_ref()
+        && chrono::Utc::now().timestamp() < *until
+    {
+        return Some(token.clone());
+    }
+    let mut signer = xodus::xal::RequestSigner::new();
+    let body = serde_json::json!({
+        "RelyingParty": "http://auth.xboxlive.com",
+        "TokenType": "JWT",
+        "Properties": {
+            "AuthMethod": "ProofOfPossession",
+            "Id": format!("{{{}}}", Uuid::new_v4()),
+            "DeviceType": "Win32",
+            "SerialNumber": format!("{{{}}}", Uuid::new_v4()),
+            "Version": "10.0.19041",
+            "ProofKey": signer.get_proof_key(),
+        },
+    });
+    let request = client
+        .post("https://device.auth.xboxlive.com/device/authenticate")
+        .header("x-xbl-contract-version", "1")
+        .json(&body)
+        .sign(&mut signer, None)
+        .await;
+    let Ok(request) = request else {
+        eprintln!("[xbox-online] device token: could not sign the request");
+        return None;
+    };
+    let answer = match request.timeout(std::time::Duration::from_secs(20)).send().await {
+        Ok(answer) => answer,
+        Err(_) => {
+            eprintln!("[xbox-online] device token: Xbox could not be reached");
+            return None;
+        }
+    };
+    let status = answer.status().as_u16();
+    let json = answer.json::<serde_json::Value>().await.unwrap_or_default();
+    let Some(token) = device_token_from(status, &json) else {
+        eprintln!("[xbox-online] device token: refused http={status}");
+        return None;
+    };
+    let end = json
+        .get("NotAfter")
+        .and_then(|v| v.as_str())
+        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+        .map_or(0, |v| v.timestamp());
+    eprintln!("[xbox-online] device token: ok");
+    *kept = Some((token.clone(), end - 3600));
+    Some(token)
+}
+
+fn device_token_from(status: u16, json: &serde_json::Value) -> Option<String> {
+    let token = json.get("Token")?.as_str()?;
+    (status == 200 && !token.is_empty()).then(|| token.to_string())
 }
 
 async fn xbox_auth_post<B: Serialize>(
@@ -1646,12 +1734,11 @@ async fn fetch_package_details(
     }
 }
 
-async fn fetch_splicense(
+/// The two sign-in tickets Microsoft's licensing service takes, this device's and the player's, and the player's ticket number.
+async fn licensing_tickets(
     client: &reqwest::Client,
     tokens: &TokenManager,
-    content_id: &str,
-    market: &str,
-) -> Result<(xodus::licensing::splicense::DeviceKey, SPLicense), String> {
+) -> Result<(String, String, String), String> {
     let dev_token = match tokens.get_device_sts_token() {
         Ok(Token::Legacy(t)) => t,
         _ => return Err("Missing device STS token".to_string()),
@@ -1701,7 +1788,7 @@ async fn fetch_splicense(
         ExchangeUserTokenOutcome::Fault(_) => return Err("License token exchange fault".to_string()),
         ExchangeUserTokenOutcome::Issued(
             soap::BodyContent::RequestSecurityTokenResponseCollection(mut col),
-        ) => Token::from(col.security_tokens.remove(0)),
+        ) if !col.security_tokens.is_empty() => Token::from(col.security_tokens.remove(0)),
         ExchangeUserTokenOutcome::Issued(soap::BodyContent::RequestSecurityTokenResponse(tok)) => {
             Token::from(*tok)
         }
@@ -1712,12 +1799,22 @@ async fn fetch_splicense(
         Token::Compact(c) | Token::DelegatedCompact(c) => c,
         Token::Legacy(_) => return Err("Unsupported user license token".to_string()),
     };
+    Ok((ms_device_token, ms_user_token, user.puid))
+}
+
+async fn fetch_splicense(
+    client: &reqwest::Client,
+    tokens: &TokenManager,
+    content_id: &str,
+    market: &str,
+) -> Result<(xodus::licensing::splicense::DeviceKey, SPLicense), String> {
+    let (ms_device_token, ms_user_token, puid) = licensing_tickets(client, tokens).await?;
 
     let (_content, game_license) = xodus::licensing::content::get_license_content(
         client,
         ms_device_token,
         ms_user_token,
-        user.puid,
+        puid,
         content_id.to_string(),
         market.to_string(),
     )
@@ -2700,6 +2797,135 @@ async fn handle_xml_message(
     }
 }
 
+/// mcd2-xbox-store: what a game asks of XStoreQueryLicenseTokenAsync, from the bridge's "LICENSE <game> <id,id,...> <base64 or ->".
+struct LicenceAsk {
+    game: String,
+    products: Vec<String>,
+    custom: String,
+}
+
+fn parse_licence_ask(rest: &str) -> Option<LicenceAsk> {
+    fn is_store_id(id: &str) -> bool {
+        id.len() == 12 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+    }
+    let mut parts = rest.split(' ');
+    let (game, products, custom) = (parts.next()?, parts.next()?, parts.next()?);
+    let products: Vec<String> = products.split(',').map(str::to_string).collect();
+    if parts.next().is_some() || !is_store_id(game) || products.len() > 256 || !products.iter().all(|p| is_store_id(p)) {
+        return None;
+    }
+    let custom = match custom {
+        "-" => String::new(),
+        coded => {
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(coded).ok()?;
+            String::from_utf8(bytes).ok()?
+        }
+    };
+    Some(LicenceAsk { game: game.to_string(), products, custom })
+}
+
+/// Microsoft's answer: its token, or the reason's short code. Only a plain, non-empty word counts as a token.
+fn licence_token_from(status: u16, body: &[u8]) -> Result<String, String> {
+    let json: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let token = json.get("licenseToken").and_then(|v| v.as_str()).unwrap_or("");
+    if status == 200 && !token.is_empty() && token.len() <= 60_000 && token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Ok(token.to_string());
+    }
+    let code: String = json
+        .get("code")
+        .or_else(|| json.pointer("/error/code"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("none")
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(40)
+        .collect();
+    Err(format!("http={status} code={code}"))
+}
+
+/// The licence token for the products a game names, from Microsoft's licensing service and with the player's own sign-in.
+/// Microsoft decides what the player owns; nothing is added, kept or made up here. The request is the one xodus sends
+/// (licensing::content::get_license_token), sent from here so that a refusal says why. When Microsoft refuses the list, a
+/// second try leaves out what its own catalog doesn't know (icex/ferestre PR 75: Minecraft Dungeons II asks for one such).
+async fn store_licence_token(client: &reqwest::Client, tokens: &TokenManager, ask: LicenceAsk) -> Result<String, String> {
+    let (device, player, ticket_reference) = licensing_tickets(client, tokens).await?;
+    let mut products = ask.products;
+    for second in [false, true] {
+        if second {
+            let listed = listed_products(client, &products).await?;
+            if listed.is_empty() || listed.len() == products.len() {
+                break;
+            }
+            eprintln!("[xbox-store] {} of {} products are not in the Store's catalog, asking without them", products.len() - listed.len(), products.len());
+            products = listed;
+        }
+        let answer = client
+            .post("https://licensing.mp.microsoft.com/v8.0/licenseToken")
+            .timeout(std::time::Duration::from_secs(20))
+            .header("from", "XboxLicenseManager")
+            .header("Authorization", device.clone())
+            .header("user-agent", "XboxLm-PC/Microsoft.GamingServices_32.107.4002.0_x64__8wekyb3d8bbwe")
+            .json(&xodus::models::licensing::LicenseTokenRequest {
+                parent_product_id: ask.game.clone(),
+                enforce_sellable_by: true,
+                related_product_ids: products.clone(),
+                custom_developer_string: ask.custom.clone(),
+                beneficiaries: vec![xodus::models::licensing::LicenseUserIdentity {
+                    identity_type: "Msa".to_string(),
+                    identity_value: player.clone(),
+                    local_ticket_reference: ticket_reference.clone(),
+                }],
+            })
+            .send()
+            .await
+            .map_err(|_| "Microsoft's licensing service could not be reached".to_string())?;
+        let status = answer.status().as_u16();
+        let body = answer.bytes().await.map_err(|_| "the answer broke off".to_string())?;
+        match licence_token_from(status, &body) {
+            Ok(token) => {
+                eprintln!("[xbox-store] licence token ok, products={} bytes={}", products.len(), token.len());
+                return Ok(token);
+            }
+            Err(why) => {
+                eprintln!("[xbox-store] licence token refused, products={} {why}", products.len());
+                if !(400..500).contains(&status) {
+                    break;
+                }
+            }
+        }
+    }
+    Err("no licence token".to_string())
+}
+
+/// Those of `products` that the Store's public catalog knows, in the same order.
+async fn listed_products(client: &reqwest::Client, products: &[String]) -> Result<Vec<String>, String> {
+    let url = format!(
+        "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={}&market=US&languages=en-US,neutral",
+        products.join(",")
+    );
+    let json: serde_json::Value = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .and_then(|answer| answer.error_for_status())
+        .map_err(|_| "the Store's catalog could not be read".to_string())?
+        .json()
+        .await
+        .map_err(|_| "the Store's catalog could not be read".to_string())?;
+    Ok(keep_listed(products, &json))
+}
+
+fn keep_listed(products: &[String], catalog: &serde_json::Value) -> Vec<String> {
+    let known: Vec<&str> = catalog
+        .get("Products")
+        .and_then(|v| v.as_array())
+        .map(|list| list.iter().filter_map(|p| p.get("ProductId").and_then(|id| id.as_str())).collect())
+        .unwrap_or_default();
+    products.iter().filter(|p| known.iter().any(|k| k.eq_ignore_ascii_case(p))).cloned().collect()
+}
+
 fn relying_party_for_url(url: &str) -> &'static str {
     let lower = url.to_ascii_lowercase();
     if lower.contains("licensing.xboxlive.com") || lower.contains("mp.microsoft.com") {
@@ -2804,11 +3030,33 @@ async fn handle_tcp_bridge(
                 break;
             }
         };
-        let reply = if let Some(url) = trimmed.strip_prefix("XSTS ") {
+        // "XSTSD": the same, with the device named in the tokens of the two services that need it (mcd2-xbox-online).
+        let reply = if let Some((with_device, url)) = trimmed
+            .strip_prefix("XSTS ")
+            .map(|url| (false, url))
+            .or_else(|| trimmed.strip_prefix("XSTSD ").map(|url| (true, url)))
+        {
             match (tokens.get_device_sts_token(), tokens.get_user_sts_token()) {
                 (Ok(Token::Legacy(dev)), Ok(Token::Legacy(usr))) => {
                     let mut rp = relying_party_for_url(url);
-                    let mut got = xsts_safe(&client, dev, usr, rp).await;
+                    let device = if with_device && (rp.contains("playfab") || rp.starts_with("rp://")) {
+                        xbox_device_token(&client).await
+                    } else {
+                        None
+                    };
+                    let named = device.is_some();
+                    let mut got = xsts_safe_for(&client, dev, usr, rp, device).await;
+                    // Refused with the device named: without it, as before.
+                    if named
+                        && got.is_err()
+                        && let (Ok(Token::Legacy(dev)), Ok(Token::Legacy(usr))) =
+                            (tokens.get_device_sts_token(), tokens.get_user_sts_token())
+                    {
+                        log_token_request(url, rp, "refused with the device named, trying without");
+                        got = xsts_safe(&client, dev, usr, rp).await;
+                    } else if named {
+                        log_token_request(url, rp, "names the device");
+                    }
                     // Refused for the service's own name: the plain Xbox token, as before.
                     if got.is_err()
                         && (rp.contains("playfab") || rp.starts_with("rp://"))
@@ -2836,6 +3084,22 @@ async fn handle_tcp_bridge(
                     }
                 }
                 _ => "ERR not signed in\n".to_string(),
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("LICENSE ") {
+            match parse_licence_ask(rest) {
+                // Its own task: a panic inside xodus becomes an error for the game, as in xsts_safe.
+                Some(ask) => {
+                    let (client, tokens) = (client.clone(), tokens.clone());
+                    match tokio::spawn(async move { store_licence_token(&client, &tokens, ask).await }).await {
+                        Ok(Ok(token)) => format!("OK {token}\n"),
+                        Ok(Err(e)) => {
+                            eprintln!("[xbox-store] {e}");
+                            "ERR no licence token\n".to_string()
+                        }
+                        Err(_) => "ERR no licence token\n".to_string(),
+                    }
+                }
+                None => "ERR bad request\n".to_string(),
             }
         } else if let Some(scope) = trimmed.strip_prefix("MSA ") {
             match (tokens.get_device_sts_token(), tokens.get_user_sts_token()) {
@@ -3197,5 +3461,61 @@ async fn handle_tcp_bridge(
             break;
         }
         line.clear();
+    }
+}
+
+#[cfg(test)]
+mod licence_token_tests {
+    use super::*;
+
+    #[test]
+    fn a_request_is_read_whole_or_refused() {
+        let ask = parse_licence_ask("9P5786PJB9RP 9NGBVH72D0TQ,ABCDEFGHJK12 eyJhIjoxfQ==").unwrap();
+        assert_eq!((ask.game.as_str(), ask.products.len(), ask.custom.as_str()), ("9P5786PJB9RP", 2, "{\"a\":1}"));
+        assert_eq!(parse_licence_ask("9P5786PJB9RP 9NGBVH72D0TQ -").unwrap().custom, "");
+        for bad in ["", "9P5786PJB9RP", "9P5786PJB9RP 9NGBVH72D0TQ", "9P5786PJB9RP 9NG -", "9P5786PJB9RP 9NGBVH72D0TQ, -", "9P5786PJB9RP 9NGBVH72D0TQ - x", "9P5786PJB9R? 9NGBVH72D0TQ -", "9P5786PJB9RP 9NGBVH72D0TQ %%"] {
+            assert!(parse_licence_ask(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_a_real_answer_is_a_token() {
+        assert_eq!(licence_token_from(200, br#"{"licenseToken":"aa.bb.cc"}"#).unwrap(), "aa.bb.cc");
+        for (status, body) in [
+            (200, &br#"{"licenseToken":""}"#[..]),
+            (200, br#"{}"#),
+            (200, br#"{"licenseToken":"a b"}"#),
+            (200, b"<html>"),
+            (403, br#"{"licenseToken":"aa.bb.cc"}"#),
+        ] {
+            assert!(licence_token_from(status, body).is_err());
+        }
+        assert_eq!(licence_token_from(400, br#"{"code":"Bad <x>Thing","message":"secret"}"#).unwrap_err(), "http=400 code=BadxThing");
+    }
+
+    #[test]
+    fn products_the_catalog_does_not_know_are_left_out() {
+        let ask = ["AAAAAAAAAAAA".to_string(), "9NGBVH72D0TQ".to_string()];
+        assert_eq!(keep_listed(&ask, &serde_json::json!({"Products":[{"ProductId":"aaaaaaaaaaaa"}]})), ["AAAAAAAAAAAA"]);
+        assert!(keep_listed(&ask, &serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn the_device_is_named_only_when_there_is_one() {
+        let body = || xodus::models::xbox::XstsRequest {
+            relying_party: Some("rp".into()),
+            token_type: Some("JWT".into()),
+            properties: xodus::models::xbox::XstsPropertyBag {
+                user_tokens: Some(vec!["u".into()]),
+                sandbox_id: Some("RETAIL".into()),
+                delegation_token: None,
+                service_token: None,
+            },
+        };
+        assert_eq!(xsts_request_json(&body(), None), serde_json::to_value(body()).unwrap());
+        let named = xsts_request_json(&body(), Some("d".into()));
+        assert_eq!((named["Properties"]["DeviceToken"].as_str(), named["Properties"]["UserTokens"][0].as_str()), (Some("d"), Some("u")));
+        assert_eq!(device_token_from(200, &serde_json::json!({"Token":"t"})).as_deref(), Some("t"));
+        assert_eq!(device_token_from(400, &serde_json::json!({"Token":"t"})), None);
     }
 }

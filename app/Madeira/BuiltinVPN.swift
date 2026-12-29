@@ -97,10 +97,16 @@ import SwiftUI
     func test() {
         guard !working else { return }
         working = true
-        lastResult = nil
         Task {
+            let begin = Date()
             _ = await openLoopback()
             stop()
+            // (vpn-test-hold) With another VPN on, the test is over in 10 ms: "Testing…" stays for a second and the
+            // result carries its time, so that each tap is seen to do something. The last result stays until then,
+            // or the page would jump.
+            let left = 1 - Date().timeIntervalSince(begin)
+            if left > 0 { try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000)) }
+            lastResult = lastResult.map { "\(Date().formatted(date: .omitted, time: .standard)): \($0)" }
             working = false
         }
     }
@@ -197,6 +203,23 @@ import SwiftUI
         }
         self.manager = manager
         started = true
+        let begin = Date()
+        do {
+            try await start(manager)
+        } catch where Date().timeIntervalSince(begin) < 6 {
+            // (vpn-start-retry) The first start after iOS saved the configuration can fail at once (seen: "an internal
+            // error occurred", NEVPNConnectionErrorDomain 12) while the next one connects. One more try, no loop.
+            let reason = error as NSError
+            log("first start failed (\(reason.domain) \(reason.code)); trying once more")
+            manager.connection.stopVPNTunnel()
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            try await manager.loadFromPreferences()
+            try await start(manager)
+        }
+    }
+
+    /// Starts the tunnel and returns once iOS says it is connected.
+    private func start(_ manager: NETunnelProviderManager) async throws {
         try manager.connection.startVPNTunnel()
 
         let begin = Date()

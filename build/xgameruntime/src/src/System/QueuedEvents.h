@@ -23,12 +23,26 @@
 
 #include "../private.h"
 #include <functional>
+#include <string>
 
 /* mcd2-xbox-events: Minecraft Dungeons II goes on with its online sign-in only after the runtime has told it, on the task
  * queue it named, that the player is signed in and that the network is there. Registering used to succeed and nothing
  * ever came. What the title expects was learnt from Blockintosh (BedrockOnMacOS patches/gdk/0011) and mcd2-crossover.
  * env.MADEIRA_XBOX_EVENTS = 0: as before. = 1: for any game. No line: for Minecraft Dungeons II only. */
 bool MadeiraXboxEventsOn();
+
+/* A switch in the environment: "0" is off, any other value is on, and with none it is on for Minecraft Dungeons II only. */
+bool MadeiraDungeons2Switch( const char *name );
+
+/* mcd2-xbox-online-1: this title's web requests first ask the runtime which TLS versions and certificates its server needs, and
+ * its PlayFab and Minecraft sign-in needs the device named in the token. env.MADEIRA_XBOX_ONLINE, same values as above. */
+bool MadeiraXboxOnlineOn();
+
+/* mcd2-xbox-store-1: the Store part, env.MADEIRA_XBOX_STORE, same values as above. */
+bool MadeiraXboxStoreOn();
+
+/* The server's name in an address, for the log: never the path, the query or a sign-in part. */
+std::string MadeiraHostForLog( const char *url );
 
 /* One line in Madeira's log. Never a token, an account or a full address. */
 void MadeiraXboxLog( const char *format, ... ) __attribute__((format( printf, 1, 2 )));

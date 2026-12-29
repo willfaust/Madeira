@@ -19,10 +19,26 @@ import BackgroundTasks
         return appID
     }
 
+    /// (folder-pick-signed) The App ID in the program's own signature is what iOS checks the grant against. The profile is
+    /// only the second choice: some signing tools leave none in the app, and a wildcard profile names no App ID.
+    nonisolated static func signedAppID(signature: [String: Any]?, profile: String?) -> String? {
+        let full = signature?["application-identifier"] as? String
+        // "ABCDE12345.com.example.app": the App ID is what follows the team.
+        let own = full?.split(separator: ".", maxSplits: 1).dropFirst().first.map(String.init)
+        if let own, !own.isEmpty, !own.hasSuffix("*") { return own }
+        return profile
+    }
+
     static func begin() {
         let bundleID = Bundle.main.bundleIdentifier
-        guard MadeiraConfig.flag("MADEIRA_FOLDER_PICK_ID"),
-              let appID = target(appID: SigningProfile.embedded?.appIdentifier, bundleID: bundleID) else { return }
+        guard MadeiraConfig.flag("MADEIRA_FOLDER_PICK_ID") else { return }
+        let signature = MadeiraConfig.flag("MADEIRA_FOLDER_PICK_SIGNED") ? BuiltinVPN.signing.app.signed : nil
+        let profile = SigningProfile.embedded?.appIdentifier
+        guard let appID = target(appID: signedAppID(signature: signature, profile: profile), bundleID: bundleID) else {
+            // No identifier is named: which of the two could be read, so a report shows why nothing was changed.
+            LogStore.shared.log("[folder-pick] picker opened as iOS builds it: signature App ID \(signature?["application-identifier"] == nil ? "not read" : "read"), profile App ID \(profile == nil ? "not read" : "read"); a difference from the bundle ID would have been corrected")
+            return
+        }
         if !hooked { hooked = hook(appID: appID, bundleID: bundleID ?? "") }
         open = hooked
         LogStore.shared.log("[folder-pick] this copy's App ID differs from its bundle ID; the picker is told the App ID: \(hooked ? "yes" : "no, iOS has no such setting here")")

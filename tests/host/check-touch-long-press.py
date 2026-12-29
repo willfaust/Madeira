@@ -35,7 +35,7 @@ def member(text, start):
 
 rapid = content[content.index('enum TouchRapidFire {'):content.index('// MARK: - End rapid fire')]
 button = member(content, 'struct TouchControlButton: View {')
-names = ['private var extraAction: ControlAction? {', 'private var canLatch: Bool {', 'private func sendAll(down: Bool) {',
+names = ['private var extraAction: ControlAction? {', 'static func extraAction(for control: TouchControl) -> ControlAction? {', 'private var canLatch: Bool {', 'private func sendAll(down: Bool) {',
          'private var rapidRate: Double? {', 'private func startRapid(', 'private func rapidStep(', 'private func stopRapid(',
          'static func canLongPress(', 'private var longDelay: Double? {', 'private func longPress(', 'private func startLongHold()',
          'private func pressNow()', 'private func cancelLong(', 'private func press(_ down: Bool) {', 'private func scrollRepeat(',

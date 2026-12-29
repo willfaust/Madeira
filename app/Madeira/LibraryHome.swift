@@ -690,7 +690,7 @@ struct LibraryHomePage: View {
                 // (library-home-4) Last in line for the room, so Select shows its word whenever that fits.
                 if low, !sidebar { storeBar.frame(minWidth: 280).layoutPriority(-1) } else { Spacer(minLength: 0).layoutPriority(-1) }
                 LibraryHomeDownloads { tab(.downloads) }
-                HStack(spacing: 4) {
+                HStack(spacing: PadTidy.on ? 0 : 4) {
                     if LibrarySelect.enabled && StorageUsage.deleteEnabled { LibrarySelectButton(inBar: true) }
                     Button(action: add) {
                         Image(systemName: "plus").font(.body.weight(.semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
@@ -879,7 +879,7 @@ struct LibraryHomePage: View {
             Button { RunBadge.autoWhy = game.entry.id; open(game.entry) } label: { Label(status.tier.word, systemImage: status.tier.symbol) }
         }
         if GetHelp.enabled {
-            Button { RunBadge.autoHelp = game.entry.id; open(game.entry) } label: { Label(L("Get Help"), systemImage: "questionmark.circle") }
+            Button { RunBadge.autoHelp = game.entry.id; open(game.entry) } label: { Label(GetHelp.buttonTitle, systemImage: "questionmark.circle") }
         }
         if select.active, let row = StorageModel.libraryRow(for: game.entry) {
             Button(role: .destructive) { select.ask([row]) } label: { Label(L("Uninstall"), systemImage: "trash") }
