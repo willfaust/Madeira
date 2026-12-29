@@ -109,6 +109,11 @@ link to the game's Steam Store page. When the download finishes,
 the game becomes a library entry and the sheet's button reads **Open**, which
 opens its Game details page.
 
+A game sold by region lists a set of depots for each, so those sizes leave out
+the app's own depots that the account's licenses lack (language parts aside),
+for the game and for each DLC, unless the licenses list none of them.
+`env.MADEIRA_STEAM_LICENSED_SIZE = 0` counts every selected depot, as before.
+
 Sign-in is not new: Settings › Steam and first-run setup (`docs/STEAM_SIGNIN.md`,
 `docs/LIBRARY.md`) sign in and out. Signing in fetches the library; signing out
 deletes the cached list and stops the downloads.

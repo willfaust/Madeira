@@ -30,15 +30,15 @@ enum SteamLog { static func event(_ s: String) { print("   ", s) } }
 enum SteamSignIn { static let accountName = "x" }
 struct Kind { var isPlayable = true }
 struct SteamAppInfo { var appID: UInt32 = 1; var type = Kind(); var installableOnWindows = true }
-struct SteamOwnedGame { var name = "g"; init(_ a: SteamAppInfo, ownedDLC: [UInt32: SteamAppInfo]) {} }
+struct SteamOwnedGame { var name = "g"; init(_ a: SteamAppInfo, ownedDLC: [UInt32: SteamAppInfo], licensedDepots: Set<UInt32>) {} }
 @MainActor final class LosslessSetupModel { static let shared = LosslessSetupModel(); func renewIfDue() {} }
 @MainActor final class Fetcher {
-    var asks = 0; var ownedDLC: [SteamAppInfo] = []; var next: (Int) throws -> Void = { _ in }
+    var asks = 0; var ownedDLC: [SteamAppInfo] = []; var licensedDepots: Set<UInt32> = []; var next: (Int) throws -> Void = { _ in }
     func fetchOwnedApps() async throws -> [SteamAppInfo] { asks += 1; try next(asks); return [SteamAppInfo()] }
     func fetchAppInfos(appIDs: [UInt32]) async throws -> [SteamAppInfo] { [] }
 }
 @MainActor final class Library {
-    static let enabled = true, dlcEnabled = false
+    static let enabled = true, dlcEnabled = false, licensedSize = true
     var signedIn = true, refreshing = false, inSession = false
     var libraryUpdated: Date?, lastLibraryRefreshAttempt: Date?, libraryUnreachable: Date?, cachedAccount: String?
     var owned: [SteamOwnedGame] = [], timesAway = 0, alerts = 0
