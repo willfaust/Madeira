@@ -704,6 +704,8 @@ aokana-list: the settings for Aokana - Four Rhythms Across the Blue are by wenze
 
 av-compat: the denormal and video compatibility lines are by yufeiran (pull request 588, GPL-3.0-or-later).
 
+dxmt-swap-retry-early: making the LEGO City Undercover window buffer retry before the format is refused (build/dxmt-patches/0114-dxmt-swap-retry-early.patch) is by PGSCOM (pull request 757, GPL-3.0-or-later), modified for Madeira on 2026-12-28; the retry itself is by thebcd69 (BCD 0.1.1024, GPL-3.0-only; additional terms are in LICENSE-BCD.md).
+
 duo-display: screen shapes that follow an iPhone Duo's fold are by Lee Simpson (pull request 624, GPL-3.0-or-later), modified for Madeira on 2026-12-25.
 
 ### Store logos
