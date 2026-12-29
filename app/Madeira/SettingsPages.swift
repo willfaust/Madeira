@@ -2,6 +2,7 @@
 // Madeira Converter Exception: see LICENSE-EXCEPTION.md
 
 import SwiftUI
+import CoreHaptics
 
 // Settings in pages: the Settings tab (NewLookSettingsList) lists a few groups of rows, and
 // each row opens a page (SettingsPageView) with its sections. The Search tab finds a page by
@@ -193,6 +194,7 @@ struct SettingsPageView: View {
     var body: some View {
         Form { content }
             .presents(PresentOnce.on && page == .drives) { $0.batchMoveDialogs() }
+            .overlay { if page == .credits, CreditsHearts.enabled { CreditsHearts() } }   // CreditsHearts.swift
             // A controller walks the rows with Madeira's highlight, which the page follows (settings-pad-rows).
             .modifier(PadSettingsForm())
             .navigationTitle(page.title).navigationBarTitleDisplayMode(.inline)
@@ -250,6 +252,7 @@ struct SettingsPageView: View {
             if GraphicsSettings.shown { GraphicsSettings(refresh: refresh) }
             DefaultResolutionSection()
             if LibraryView.runtimeSettingsShown { DisplayRateSettings() }
+            if LosslessScaling.enabled { LosslessSettingsSection() }   // LosslessScalingLive.swift (lossless-scaling)
         Section {
             Picker("Touch control buttons", selection: $controlStyle) {
                 ForEach(TouchControlStyle.styles, id: \.id) { Text($0.name).tag($0.id) }
@@ -260,7 +263,9 @@ struct SettingsPageView: View {
             Text("Glass is the system's Liquid Glass. Solid draws each button as a plain opaque disc; a game's Opacity slider still fades them. Landscape turns the phone sideways when a game starts, even with the rotation lock on, and back to free rotation when it ends; a game's Display settings can override it.")
         }
         case .memory: RuntimeMemorySyncSettings(open: { sheet = $0 }, refresh: refresh)
-        case .pointer: Section("Pointer") { LibraryPointerSettings() }
+        case .pointer:
+            Section("Pointer") { LibraryPointerSettings() }
+            if PadRumbleSetting.shown { PadRumbleSetting() }
         case .controllers: ControllersSettingsPage()
         case .jit: JITSettingsSection()
         case .signing: SigningSettingsSection()
@@ -426,13 +431,42 @@ struct SettingsCreditsSection: View {
             }
         }
         Section {
-            if let url = URL(string: "https://buymeacoffee.com/camhawk") {
+            if let url = URL(string: "https://ko-fi.com/camhoc") {
                 Link(destination: url) {
-                    Label("Buy Me a Coffee", systemImage: "cup.and.saucer")
+                    Label("Support on Ko-fi", systemImage: "cup.and.saucer")
                 }
             }
         } footer: {
-            Text("Coffees help pay for Get Help and Claude, the tools behind every build.")
+            Text("If Madeira got your game running, a coffee helps keep the fixes coming. It pays for the Get Help server and Claude.")
+        }
+    }
+}
+
+/// pad-rumble-auto: where player 1's rumble plays when a controller is connected (PadOutput.m). The choice of the iPhone
+/// and its config line are from sinesterrr's fork (github.com/sinesterrr/Madeira). An iPad has no motor and no row.
+struct PadRumbleSetting: View {
+    static var shown: Bool { CHHapticEngine.capabilitiesForHardware().supportsHaptics }
+    private static let key = "env.MADEIRA_FORCE_PHONE_RUMBLE"
+    /// "" is automatic: no line in madeira.cfg.
+    @State private var choice = MadeiraConfig.get(Self.key) ?? ""
+
+    var body: some View {
+        Section {
+            Picker("Rumble with a controller", selection: $choice) {
+                Text("Automatic").tag(""); Text("Controller").tag("0"); Text("iPhone").tag("1")
+            }
+            .padPicker("ptr-pad-rumble", $choice, ["", "0", "1"])
+            .onChange(of: choice) { _, new in
+                MadeiraConfig.set(Self.key, new.isEmpty ? nil : new)
+                // A start only adds lines to the environment, so the last game's answer would stay for the next one.
+                unsetenv("MADEIRA_FORCE_PHONE_RUMBLE")
+            }
+            if choice.isEmpty, MadeiraConfig.flag("MADEIRA_PAD_RUMBLE_ASK") {
+                Button("Test the Controller's Rumble") { PadRumbleAsk.shared.again() }     // pad-rumble-ask
+                    .padRow("ptr-pad-rumble-test") { PadRumbleAsk.shared.again() }
+            }
+        } header: { Text("Controller rumble") } footer: {
+            Text("Automatic uses the controller, or the iPhone when the controller is known not to rumble. Madeira asks once for each controller; the test asks again. Takes effect the next time a game starts.")
         }
     }
 }

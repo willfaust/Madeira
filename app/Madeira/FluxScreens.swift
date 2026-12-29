@@ -306,9 +306,10 @@ struct FluxGameBackdrop: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .task(id: (entry.coverFile ?? "") + "#\(revision)") {
-            guard let name = entry.coverFile else { cover = nil; return }
-            let path = LibraryModel.documents
-                .appendingPathComponent("madeira-art/" + URL(fileURLWithPath: name).lastPathComponent).path
+            // [store-art] A store's app without a chosen picture: that store's cover.
+            guard let path = entry.coverFile.map({
+                LibraryModel.documents.appendingPathComponent("madeira-art/" + URL(fileURLWithPath: $0).lastPathComponent).path
+            }) ?? StoreArt.cover(entry)?.path else { cover = nil; return }
             let image = await Task.detached(priority: .userInitiated) { UIImage(contentsOfFile: path) }.value
             if !Task.isCancelled { cover = image }
         }

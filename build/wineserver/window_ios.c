@@ -93,7 +93,10 @@ struct window
     int              prop_alloc;      /* number of allocated window properties */
     struct property *properties;      /* window properties array */
     window_shm_t    *shared;          /* window in session shared memory */
+    unsigned int     made;            /* iOS [box-route]: place in the order the windows were made */
 };
+
+#define DIALOG_ATOM ((atom_t)32770)  /* iOS [box-route]: #32770 */
 
 C_ASSERT( sizeof(window_shm_t) == offsetof(window_shm_t, extra[0]) );
 
@@ -770,6 +773,7 @@ static struct window *create_window( struct window *parent, struct window *owner
     win->style          = 0;
     win->ex_style       = 0;
     win->is_linked      = 0;
+    { static unsigned int made; win->made = ++made; }   /* iOS [box-route] */
     win->is_layered     = 0;
     win->is_orphan      = 0;
     win->set_foreground = 0;
@@ -1210,6 +1214,63 @@ user_handle_t ios_tap_route_fallback( struct desktop *desktop, user_handle_t hit
         fprintf( stderr, "[tap-route] %s %08x\n", pick && mode ? "routed to" : "no route,",
                  pick ? pick->handle : 0 );
     return (pick && mode) ? pick->handle : 0;
+}
+
+/* [box-route]: env.MADEIRA_BOX_ROUTE = 0 turns this off (default on).
+ *
+ * Madeira paints window layers in the order the windows were made (desktop-zorder in driver_ios.c is off by default),
+ * so a message box that a game opens stays painted over the game even after the game brings its own window to the
+ * front; the hit test follows Wine's order and gave every tap on the box to the game behind it. Resident Evil Requiem
+ * (0.3.17, 2026-12-26 12:55 PM MT): the box 0x10088 opened at {404,223,764,312}, 0.7 s later the game made its window
+ * borderless and raised it, and the tap at (584,268), inside the box, went to the game: "[srv-input] btn msg=0x201 at
+ * (584,268) hit win=0001006a". OK and X did nothing.
+ *
+ * Called for a mouse message whose hit is a top-level window. Returns the dialog (#32770) painted over that window at
+ * the point: same process, visible, enabled, behind it in Wine's order, made after it. 0 = keep the hit. The press then
+ * activates the dialog as on Windows, which puts it in front for good. */
+user_handle_t ios_box_over_window( struct desktop *desktop, user_handle_t hit, int x, int y )
+{
+    static int mode = -1;
+    static unsigned int logs;
+    static user_handle_t last;
+    struct window *win, *ptr;
+
+    if (mode < 0)
+    {
+#ifdef WINE_IOS
+        char buf[16];
+        const char *e = madeira_cfg_get( "env.MADEIRA_BOX_ROUTE", buf, sizeof(buf) )
+                        ? buf : getenv( "MADEIRA_BOX_ROUTE" );
+        const char *z = getenv( "MADEIRA_DESKTOP_ZORDER" );
+#else
+        const char *e = getenv( "MADEIRA_BOX_ROUTE" );
+        const char *z = getenv( "MADEIRA_DESKTOP_ZORDER" );
+#endif
+        /* with MADEIRA_DESKTOP_ZORDER = 1 the layers follow Wine's order, so the hit is what the player sees */
+        mode = !(e && e[0] == '0') && !(z && z[0] == '1' && !z[1]);
+    }
+    if (!mode || !desktop || !desktop->top_window || !hit || hit == desktop->top_window->handle) return 0;
+    if (!(win = get_user_object( hit, NTUSER_OBJ_WINDOW ))) return 0;
+    if (win->parent != desktop->top_window || !win->is_linked || !win->thread) return 0;
+    if (get_class_atom( win->class ) == DIALOG_ATOM) return 0;
+
+    map_point_raw_to_virt( desktop, &x, &y );
+    for (ptr = LIST_ENTRY( win->entry.next, struct window, entry );
+         &ptr->entry != &desktop->top_window->children;
+         ptr = LIST_ENTRY( ptr->entry.next, struct window, entry ))
+    {
+        int x_child = x, y_child = y;
+
+        if (ptr->made < win->made || !ptr->thread || ptr->thread->process != win->thread->process) continue;
+        if (get_class_atom( ptr->class ) != DIALOG_ATOM || (ptr->style & (WS_DISABLED | WS_MINIMIZE))) continue;
+        if (!is_point_in_window( ptr, &x_child, &y_child, no_dpi )) continue;
+        if (ptr->handle != last && logs++ < 8)
+            fprintf( stderr, "[box-route] (%d,%d) hit win=%08x, but dialog %08x is painted over it: the dialog gets it\n",
+                     x, y, hit, ptr->handle );
+        last = ptr->handle;
+        return ptr->handle;
+    }
+    return 0;
 }
 
 /* return thread of top-most window containing point (in absolute raw coords) */

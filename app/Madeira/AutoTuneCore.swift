@@ -1500,6 +1500,33 @@ enum AutoTuneCore {
    ]
   },
   {
+   "id": "frozen-after-game-ended",
+   "proof": "line",
+   "when": [
+    "stuck",
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "\\[WineProc\\] still running: 1 child process\\(es\\) \\(services\\.exe\\), \\d{3,} s"
+   ],
+   "none": [
+    "MADEIRA_WAIT_SYSTEM_END ?= ?\\d"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_WAIT_SYSTEM_END",
+     "value": "1",
+     "plain": "Goes back to the library about 10 seconds after the game has ended."
+    }
+   ],
+   "min_build": 235,
+   "say": "The game itself had already ended. Madeira was still waiting for one of Windows' own background programs, so its last picture stayed on the screen. With this line Madeira goes back to the library by itself. It doesn't change why the game ended.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
    "id": "rocket-league-windows-engine",
    "proof": "line",
    "when": [
@@ -1510,6 +1537,9 @@ enum AutoTuneCore {
    "all": [
     "Game in this report: Rocket League",
     "(?:## Wine Linux game log \\(|\\[obelisk-linux\\] play Sugar|\\[obelisk-hello\\])"
+   ],
+   "none": [
+    "^Engine in this run: (?!Wine Linux)"
    ],
    "lines": [],
    "min_build": 0,
@@ -2187,7 +2217,8 @@ enum AutoTuneCore {
     "SpaceEngine",
     "game config \\d+ line\\(s\\): [^|]*\\bswap-mb\\b",
     "\\[game-end\\][^\\n]*Windows error 0xC0000005",
-    "renderer_dx12\\.jai"
+    "renderer_dx12\\.jai",
+    "last-run-end how=ios-background"
    ],
    "lines": [
     {
@@ -3155,7 +3186,7 @@ enum AutoTuneCore {
    "none": [],
    "lines": [],
    "min_build": 0,
-   "say": "Black Ops III crashed while loading its game data. The game's big memory pools run into each other, because Madeira gives them less room than the game expects. Your game files are fine. A fix is written for Madeira 0.3.13 and has been tested on a computer only, not on a phone yet. No game setting cures it before then."
+   "say": "Black Ops III crashed while loading its game data. The game's big memory pools run into each other, because Madeira gives them less room than the game expects. Your game files are fine. A fix is written for Madeira 0.3.13 and has been tested on a computer only, not on a phone yet. No game setting cures it before then. In one log from the 0.3.13 test build the fix worked once (the game used 12.7 GB with no recommit)."
   },
   {
    "id": "bo3-loading-swap",
@@ -3186,6 +3217,75 @@ enum AutoTuneCore {
    ],
    "min_build": 0,
    "say": "Black Ops III used up the iPhone's memory and iOS closed Madeira. The two lines below let Madeira move part of the game's memory into a file. In one run that was ended by iOS at 8,121 MB with no swap, this is the setting meant for it. Two runs with swap on froze after some minutes, cause not known, so this may not make the game playable.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "bo3-steam-pipe",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "BWriteAndReadResult: BReadResult failed",
+    "\\[reply-alias\\] tid=\\w+ req=29"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_ALIAS_RELEASE",
+     "value": "1",
+     "plain": "Makes Madeira forget a memory record when the game gives that memory back, so Steam's answers are not lost."
+    }
+   ],
+   "min_build": 313,
+   "say": "Madeira lost one of Steam's answers, and Steam then closed the game. The line below should stop that. In one run on a 0.3.13 test build it worked: the Steam fault was gone and the game reached its title screen. The full code fix is written for Madeira 0.3.14. Apply the line, then start the game again. If other games show both of these lines, the cause is the same in Madeira's code, but the line is untested there, so treat it as a try.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "bo3-veh-own-first",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Black Ops III|blackops3\\.exe",
+    "\\[wild-exec\\] #1 .*target=00000001[89][0-9A-Fa-f]{7} \\(in no module\\)"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_VEH_OWN_FIRST",
+     "value": "1",
+     "plain": "Makes a thread's own error handler run first, so two checks of the game don't get in each other's way."
+    }
+   ],
+   "min_build": 314,
+   "say": "Two parts of the game checked themselves at the same moment and got in each other's way, so it closed. Apply the line below, then start the game again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "bo3-code-room",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Black Ops III|blackops3\\.exe",
+    "EXEC ALLOC FAILED[^\\n]*JIT pool exhausted"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "Black Ops III ran out of room for the translated code Madeira builds for it, and closed. No game setting gives it more room on this build. In one test a start about 3 minutes after opening Madeira had 352 MB of room and closed while a Zombies map loaded; the next start, about 15 seconds after opening, had 480 MB and ran 271 seconds without a crash. That is one run each, so this may not fix it every time. A fix is written for Madeira 0.3.14 and is not built yet.",
    "evidence": [
     "1 log proof(s) on file in the team's rule table"
    ]
@@ -6739,34 +6839,6 @@ enum AutoTuneCore {
    ]
   },
   {
-   "id": "rocket-league-swap-pieces",
-   "proof": "line",
-   "when": [
-    "crashed",
-    "killed",
-    "stuck"
-   ],
-   "all": [
-    "Game in this report: Rocket League",
-    "\\[swap\\] ml1257 decommit [^\\n]*\\((?:4096|8192|16384) holes\\)"
-   ],
-   "none": [
-    "\\[(?:game-cfg|madeira-env)\\][^\\n]*swap\\-min\\-mb ?= ?8(?![0-9])"
-   ],
-   "lines": [
-    {
-     "key": "swap-min-mb",
-     "value": "8",
-     "plain": "Only moves blocks of 8 MB and more to storage."
-    }
-   ],
-   "min_build": 0,
-   "say": "Loading was slowed down a lot: the game takes and gives back one small piece of memory thousands of times, and each time Madeira's swap file has to follow. The line below keeps small pieces out of the swap file. That it also stops the freeze isn't proven. It has not been tested on a device for this game.",
-   "evidence": [
-    "1 log proof(s) on file in the team's rule table"
-   ]
-  },
-  {
    "id": "heavy-rain-demo-controller",
    "proof": "line",
    "when": [
@@ -7597,7 +7669,7 @@ enum AutoTuneCore {
     "killed"
    ],
    "all": [
-    "\\[wild-exec\\][^\\n]*\\(in system DLL MSVCP140\\.dll \\+0x0 "
+    "\\[wild-exec\\][^\\n]*\\(in system DLL (?:MSVCP140|VCRUNTIME140_1)\\.dll \\+0x0 "
    ],
    "none": [
     "\\[app-dll-shadow\\] [^\\n]*vcruntime140\\.dll"
@@ -7610,9 +7682,9 @@ enum AutoTuneCore {
     }
    ],
    "min_build": 221,
-   "say": "The game brings one of Microsoft's two C++ files and Madeira supplies the other. The two can't call each other, so the game closed about a second after it started. The line below makes both come from Madeira. The same line got Crysis 3 Remastered running; it has not been tried in this game yet.",
+   "say": "The game brings one of Microsoft's two C++ files and Madeira supplies the other. The two can't call each other, so the game closed. The line below makes both come from Madeira. The same line got Crysis 3 Remastered running; it has not been tried in this game yet.",
    "evidence": [
-    "1 log proof(s) on file in the team's rule table"
+    "2 log proof(s) on file in the team's rule table"
    ]
   },
   {
@@ -9176,6 +9248,444 @@ enum AutoTuneCore {
    ]
   },
   {
+   "id": "d3d-buffers-remade",
+   "proof": "line",
+   "when": [
+    "slow",
+    "stuck"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_DXMT_DYN_RESERVE = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_DXMT_DYN_RESERVE=1",
+    "\\[madeira-env\\] game MADEIRA_DXMT_DYN_RESERVE=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DXMT_DYN_RESERVE",
+     "value": "1",
+     "plain": "Keeps up to 48 MB more finished graphics buffers for reuse instead of making new ones."
+    }
+   ],
+   "min_build": 314,
+   "say": "The game throws away and remakes thousands of small graphics buffers every second, which costs speed. The line below keeps more of them for reuse. It uses up to 48 MB more memory and has not been tried with this game.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "webview2-cannot-load",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "stuck"
+   ],
+   "all": [
+    "OutputDebugString[AW]: \"WebView2: CoreWebView2Environment failed when trying to LoadLibrary"
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_WEB_WINDOW=1",
+    "\\[madeira-env\\] game MADEIRA_WEB_WINDOW=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_WEB_WINDOW",
+     "value": "1",
+     "plain": "Shows the program's web pages with the web view built into iOS, because Microsoft's can't load here."
+    }
+   ],
+   "min_build": 313,
+   "say": "This program shows web pages with Microsoft Edge WebView2, which can't load on an iPhone or iPad. The line below shows them with the web view built into iOS instead. It has not been tested on a device yet, so this may not be the only problem.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "d3d-small-buffers",
+   "proof": "line",
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_DXMT_SMALL_BUFFERS = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_DXMT_SMALL_BUFFERS=1",
+    "\\[madeira-env\\] game MADEIRA_DXMT_SMALL_BUFFERS=1"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_DXMT_SMALL_BUFFERS",
+     "value": "1",
+     "plain": "Gives each small graphics buffer only the memory it uses."
+    }
+   ],
+   "min_build": 314,
+   "say": "The game holds more than 96 MB of small graphics buffers, and most of that room is empty. The line below gives each one only what it uses, so the game needs less memory. It has not been tried with this game.",
+   "evidence": [
+    "3 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "blackops2-language-not-in-copy",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "No languages available because no localized assets were found|Could not load default asset 'fonts/720/consolefont'"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game stopped at its start because its language files are missing. Steam does not give every copy every language: some copies include only the languages of the country they were sold in. Pick a language your copy includes and download again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "state-of-decay-2-small-swap",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "Game in this report: State of Decay 2",
+    "iOS memory warning #\\d+: \\d+ MB in use, \\d+ MB left before iOS ends Madeira \\| mem-split: donor \\d+/\\d+ MB \\(\\d+ guarded\\), swap file [1-9]\\d* MB"
+   ],
+   "none": [
+    "MADEIRA_SWAP_MIN_KB ?= ?\\d"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_SWAP_MIN_KB",
+     "value": "64",
+     "plain": "Lets the swap file take small 64 KB blocks too. This game keeps much of its data in small blocks."
+    }
+   ],
+   "min_build": 0,
+   "say": "State of Decay 2 used up the iPhone's memory while the world was loading, and iOS most likely closed Madeira. The swap file was on, but it skipped the game's small memory blocks. The line below lets it take those too. It has not been tested in this game yet, and loading may take longer. Apply it, then press Play again.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "state-of-decay-2-sign-in",
+   "proof": "line",
+   "when": [
+    "stuck",
+    "crashed"
+   ],
+   "all": [
+    "Game in this report: State of Decay 2",
+    "^Program(?:s started)?: [^\\n]*UnrealCEFSubProcess\\.exe",
+    "(?:Madeira build|Build): Madeira 0\\.3\\."
+   ],
+   "none": [
+    "SPOP check: Xal",
+    "XAL failed to sign in",
+    "iOS memory warning"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "If State of Decay 2 stops at the Microsoft sign-in, use the Microsoft Authenticator app. A player on Madeira 0.3.13 got past the sign-in that way. Madeira may ask for the sign-in again at every start for now.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "less-memory-inside-app",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "(?:Device: iPhone\\d+,\\d+, iOS Version 2[7-9]\\.[^\\n]*, 11\\d{3} MB RAM|\\[device\\] model=iPhone\\d+,\\d+ [^\\n]*Version 2[7-9]\\.[^\\n]* ram=11\\d{3}MB)",
+    "\\[device\\] launch: [^\\n]*512GB available=(?:5[5-9]\\d\\d|60\\d\\d|61[0-4]\\d)MB",
+    "(?:iOS memory warning #\\d+: \\d+ MB in use|how=ios-memory)"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "iOS gave this copy of Madeira about 6 GB of memory. Your iPhone model usually gives Madeira 8 GB. In the logs we have from iPhones with 12 GB on iOS 27, the copies with 6 GB ran inside another app. A player who then installed Madeira on its own got 8 GB, and State of Decay 2 reached gameplay.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "code-memory-idle",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed"
+   ],
+   "all": [
+    "\\[off-fix\\] [^\\n]*\\(env\\.MADEIRA_POOL_ROOM = "
+   ],
+   "none": [
+    "\\[game-cfg\\][^\\n]*MADEIRA_POOL_ROOM=[12]",
+    "\\[madeira-env\\] game MADEIRA_POOL_ROOM=[12]"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_POOL_ROOM",
+     "value": "1",
+     "plain": "Gives code memory that nothing uses back to iOS until it is needed."
+    }
+   ],
+   "min_build": 317,
+   "say": "The game was close to the memory iOS allows while part of Madeira's own code memory stood unused, and that part counts too. The line below gives it back until it is needed. It has not been tried with this game.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "ea-installer-apc-dropped",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "\\[apc-requeue\\] #\\d+ async I/O APC status=\\w+ for busy thread \\w+ -> dropped, no waiting thread",
+    "[Ee][Aa][Aa]pp[Ii]nstaller|INST-14-1603|JunoInitializeSession"
+   ],
+   "none": [
+    "\\[apc-requeue\\] keep-inproc on"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_APC_KEEP_INPROC",
+     "value": "1",
+     "plain": "Keeps a finished pipe read for the installer's helper program instead of dropping it."
+    }
+   ],
+   "min_build": 317,
+   "say": "The EA installer's helper program lost an answer it was waiting for, right before the installer stopped. The line below keeps that answer. It is not proven on a device.",
+   "evidence": [
+    "2 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "fallout76-exe-window",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Fallout ?76|Fallout76\\.exe",
+    "Unhandled page fault on execute access to [0-9A-Fa-f]{10,16}"
+   ],
+   "none": [
+    "\\[exe-window\\] widened",
+    "Project76_GamePass\\.exe"
+   ],
+   "lines": [
+    {
+     "key": "exe-window-mb",
+     "value": "176",
+     "plain": "Gives the game's program file more room at its fixed address."
+    }
+   ],
+   "min_build": 319,
+   "say": "Fallout 76 stopped because part of its program file had no room at the address it needs. The line below gives it more room. It is something to try: it comes from reading Madeira's code and has not been run on a device. From Madeira 0.3.22 on, Madeira does this by itself for the Steam copy (Fallout76.exe).",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "fallout76-xbox-exe-window",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Project76_GamePass\\.exe",
+    "\\[alloc-fail\\] ml814 #1 status=c0000018 hint=0x14869d000"
+   ],
+   "none": [
+    "\\[exe-window\\] widened"
+   ],
+   "lines": [
+    {
+     "key": "exe-window-mb",
+     "value": "176",
+     "plain": "Gives the game's program file more room at its fixed address."
+    }
+   ],
+   "min_build": 319,
+   "say": "Fallout 76 from the Xbox app stopped because part of its program file had no room at the address it needs. The line below gives it more room. It is something to try: it has not been run on a device. This copy also has a second stop (a \"privileged instruction\" error) that this line does not cure and that is still being worked on.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "fallout76-xbox-privileged",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Project76_GamePass\\.exe",
+    "[Pp]rivileged instruction at address 0*1420[Ee]12[Aa]6",
+    "\\[exe-window\\] widened"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "Fallout 76 from the Xbox app stops with a \"privileged instruction\" error. Its program file already has the room it needs, so this is a second problem. It is known and has no fix yet; it is still being worked on."
+  },
+  {
+   "id": "paradox-launcher-own-program",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Failed to install Paradox Launcher|exec: \\\\*\"msiexec\\\\*\": executable file not found in %PATH%",
+    "dowser\\.exe"
+   ],
+   "none": [
+    "Game in this report: Cities: Skylines",
+    "Game in this report: Crusader Kings III"
+   ],
+   "lines": [],
+   "min_build": 0,
+   "say": "What stopped is Paradox's launcher, not the game: it tries to install itself first, and that can't work here. Start the game's own program instead. Other players got into Prison Architect, Hearts of Iron IV and Crusader Kings III this way.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "avx-required-box",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "does not support AVX instruction|CPU needs to support AVX"
+   ],
+   "none": [
+    "\"avx\\\\*\"? ?: ?true",
+    "\\[(?:game-cfg|madeira-env)\\][^\\n]*MADEIRA_FEX_AVX ?= ?[12](?![0-9])"
+   ],
+   "lines": [
+    {
+     "key": "env.MADEIRA_FEX_AVX",
+     "value": "1",
+     "plain": "Tells the game that the processor has AVX."
+    }
+   ],
+   "min_build": 209,
+   "say": "The game asks for a processor with AVX before it starts, and Madeira leaves AVX off unless a game needs it. The line below turns it on for this game. It has not been tested on a device for this game yet.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "enshrouded-kosmickrisp",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Enshrouded",
+    "No compatible graphics device found|Graphics_DriverTooOld|Graphics_NoCompatibleDeviceFound"
+   ],
+   "none": [
+    "MADEIRA_VULKAN_LIBRARY=[^\\n]*[Kk]osmic"
+   ],
+   "lines": [
+    {
+     "key": "vulkan",
+     "value": "kosmickrisp",
+     "plain": "Uses the other Vulkan driver, which has what this game asks for."
+    },
+    {
+     "key": "vram-mb",
+     "value": "4096",
+     "plain": "Leaves more memory for preparing the graphics."
+    },
+    {
+     "key": "swap-mb",
+     "value": "4096",
+     "plain": "Gives the game a 4 GB swap file."
+    },
+    {
+     "key": "swap-mode",
+     "value": "2",
+     "plain": "Uses the swap file."
+    }
+   ],
+   "min_build": 234,
+   "say": "Enshrouded draws only with Vulkan, and the driver in use (MoltenVK) lacks something it needs, so it closes with this box. With the lines below another iPad reached the game's menu. It may stop again after a few minutes.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "source-vulkan-argument",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "was started with [^\\n]*[ \"]-vulkan",
+    "DXVK_D3D9\\.DLL|shaderapivk\\.dll|vulkan-1\\.dll"
+   ],
+   "none": [],
+   "lines": [],
+   "min_build": 0,
+   "say": "The game was started with -vulkan, which makes it load a Vulkan version of its graphics that can't start here. Without it the game uses Direct3D 9, which works: other runs of Portal 2 played that way.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
+   "id": "rocket-league-swap-floor",
+   "proof": "line",
+   "when": [
+    "crashed",
+    "killed",
+    "stuck"
+   ],
+   "all": [
+    "Game in this report: Rocket ?League",
+    "\\[swap\\] coverage=broad min=8192KB",
+    "\\[swap-late\\] moved \\d+ MB"
+   ],
+   "none": [],
+   "lines": [
+    {
+     "key": "swap-min-mb",
+     "value": "4",
+     "plain": "Lets blocks of 4 MB and more move to storage, not only those of 8 MB."
+    }
+   ],
+   "min_build": 235,
+   "say": "Rocket League used up the device's memory, so iOS closed Madeira. An earlier setting of ours kept the game's middle-sized memory blocks, almost 3 GB of them, out of the swap file. The line below lets them in. It has not been tested on a device together with the game's newer loading setting.",
+   "evidence": [
+    "1 log proof(s) on file in the team's rule table"
+   ]
+  },
+  {
    "id": "engine-picked-not-automatic",
    "proof": "line",
    "when": [
@@ -9216,33 +9726,6 @@ enum AutoTuneCore {
    "lines": [],
    "min_build": 0,
    "say": "This run was on Wine Linux, which you picked yourself. Automatic uses Wine iOS for this game. The game has Easy Anti-Cheat, which Wine iOS can't run, so going back to Automatic may not get it in either. Your log was sent to the team anyway, in case you meant to try this.",
-   "evidence": [
-    "1 log proof(s) on file in the team's rule table"
-   ]
-  },
-  {
-   "id": "webview2-cannot-load",
-   "proof": "line",
-   "when": [
-    "crashed",
-    "stuck"
-   ],
-   "all": [
-    "OutputDebugString[AW]: \"WebView2: CoreWebView2Environment failed when trying to LoadLibrary"
-   ],
-   "none": [
-    "\\[game-cfg\\][^\\n]*MADEIRA_WEB_WINDOW=1",
-    "\\[madeira-env\\] game MADEIRA_WEB_WINDOW=1"
-   ],
-   "lines": [
-    {
-     "key": "env.MADEIRA_WEB_WINDOW",
-     "value": "1",
-     "plain": "Shows the program's web pages with the web view built into iOS, because Microsoft's can't load here."
-    }
-   ],
-   "min_build": 313,
-   "say": "This program shows web pages with Microsoft Edge WebView2, which can't load on an iPhone or iPad. The line below shows them with the web view built into iOS instead. It has not been tested on a device yet, so this may not be the only problem.",
    "evidence": [
     "1 log proof(s) on file in the team's rule table"
    ]
@@ -9605,29 +10088,68 @@ enum AutoTuneCore {
 
     // MARK: Settings that worked on the same game and phone (worked-settings, Dec 25)
 
-    /// One game on one device model, the lines it got a picture with, and for how many players. No player, report or date.
+    /// One game on one kind of phone (same chip, same memory), the lines it got a picture with, and for how many players.
+    /// No player, report or log.
     struct Worked: Codable, Equatable {
-        var game: String      // `gameKey` of its title
-        var device: String    // "iPhone17,3"
+        var game: String               // `gameKey` of its title
         var players: Int
+        var gb: Int                    // `memoryClass`
+        var devices: [String]          // the models with that chip: "iPhone17,1", "iPhone17,2"
+        var min_build: Int             // the oldest build it worked on
         var lines: [String: String]
     }
+    struct WorkedFile: Codable, Equatable { var format: Int; var kind: String; var made: String; var entries: [Worked] }
 
-    /// Made by tools/game-phone/worked.py (project files) from the players' runs when this build was made; never edit by hand.
-    /// It leaves out what this build sets by itself, launch arguments, DLL overrides and paths.
+    /// The table as it was when this build was made; the Get Help server has the newest one (RemoteWorked, RemoteRecs.swift).
+    /// Made by tools/game-phone/worked.py (project files) from the players' runs; never edit by hand.
+    /// It leaves out what the build sets by itself, launch arguments, DLL overrides and paths.
     // BEGIN worked-settings
     static let workedJSON = #"""
-{"format": 1, "kind": "worked", "made": "2026-12-26T02:16:27Z", "entries": [
+{"format": 1, "kind": "worked", "made": "2026-12-28T01:26:43Z", "entries": [
+  {"game": "repo", "players": 3, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 306, "lines": {"env.MADEIRA_MZ_VIEW_CHECK": "1"}},
+  {"game": "dragonballsparkingzero", "players": 2, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 313, "lines": {"env.MADEIRA_OPTIN_DLLS": "dxva2", "typed-view-align": "4", "typed-view-shadow": "1"}},
+  {"game": "repo", "players": 2, "gb": 8, "devices": ["iPhone17,1", "iPhone17,2"], "min_build": 313, "lines": {"env.MADEIRA_MZ_VIEW_CHECK": "1"}},
+  {"game": "sekiro", "players": 2, "gb": 8, "devices": ["iPad16,3", "iPad16,4", "iPad16,5", "iPad16,6", "iPad16,11"], "min_build": 306, "lines": {"env.MADEIRA_CTX_CPU_AREA": "2", "env.MADEIRA_FREE_DELAY_MS": "2000", "env.MADEIRA_NLS_EXTRA": "1", "env.MADEIRA_WAIT_CHILDREN": "1"}},
+  {"game": "valheim", "players": 2, "gb": 12, "devices": ["iPhone18,1", "iPhone18,2", "iPhone18,4"], "min_build": 304, "lines": {"env.MADEIRA_MZ_VIEW_CHECK": "1"}},
+  {"game": "100orangejuice", "players": 1, "gb": 8, "devices": ["iPhone16,1", "iPhone16,2", "iPad16,1", "iPad16,2"], "min_build": 306, "lines": {"env.MADEIRA_WR_STRIP_NOEXEC": "1"}},
+  {"game": "aplaguetaleinnocence", "players": 1, "gb": 6, "devices": ["iPhone14,2", "iPhone14,3", "iPhone14,7", "iPhone14,8", "iPad14,2"], "min_build": 313, "lines": {"env.MADEIRA_DXMT_BC_ASTC": "1", "swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "astroneer", "players": 1, "gb": 6, "devices": ["iPhone13,3", "iPhone13,4", "iPad13,2", "iPad13,19"], "min_build": 323, "lines": {"env.MADEIRA_OPTIN_DLLS": "mfplay", "env.MADEIRA_POOL_ROOM": "1", "env.MADEIRA_WG_64BIT": "1", "swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "astroneer", "players": 1, "gb": 6, "devices": ["iPhone14,2", "iPhone14,3", "iPhone14,7", "iPhone14,8", "iPad14,2"], "min_build": 323, "lines": {"env.MADEIRA_OPTIN_DLLS": "mfplay", "env.MADEIRA_POOL_ROOM": "1", "env.MADEIRA_WG_64BIT": "1", "swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "boston", "players": 1, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 313, "lines": {"env.MADEIRA_D3D12_DXBC_SLOTS": "1", "env.MADEIRA_D3D12_PLAIN_CUBE": "1", "env.MADEIRA_D3D12_ROOT_BUF_LEN": "1", "env.MADEIRA_OPTIN_DLLS": "mfplay", "env.MADEIRA_WG_64BIT": "1"}},
+  {"game": "celestev20250207", "players": 1, "gb": 4, "devices": ["iPhone12,1", "iPhone12,3", "iPhone12,5", "iPhone12,8", "iPad12,1", "iPad12,2"], "min_build": 323, "lines": {"oversize-reserve": "1"}},
+  {"game": "crashmycar", "players": 1, "gb": 8, "devices": ["iPhone16,1", "iPhone16,2", "iPad16,1", "iPad16,2"], "min_build": 323, "lines": {"vulkan": "kosmickrisp"}},
   {"game": "driftlegends2", "players": 1, "gb": 6, "devices": ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPad15,7", "iPad15,8"], "min_build": 306, "lines": {"swap-mb": "8192", "swap-mode": "2"}},
-  {"game": "eldenring", "players": 1, "gb": 8, "devices": ["iPhone18,3", "iPhone18,5"], "min_build": 304, "lines": {"swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "eldenring", "players": 1, "gb": 8, "devices": ["iPhone18,3", "iPhone18,5"], "min_build": 304, "lines": {"env.MADEIRA_D3D12_DXBC_SLOTS": "1", "env.MADEIRA_D3D12_PLAIN_CUBE": "1", "env.MADEIRA_D3D12_ROOT_BUF_LEN": "1", "swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "enterthegungeon", "players": 1, "gb": 4, "devices": ["iPhone13,1", "iPhone13,2", "iPad13,1", "iPad13,2", "iPad13,18", "iPad13,19"], "min_build": 304, "lines": {"pool": "512", "swap-mb": "8192", "swap-mode": "2"}},
   {"game": "fearstofathomwoodburygetaway", "players": 1, "gb": 8, "devices": ["iPhone17,1", "iPhone17,2"], "min_build": 236, "lines": {"swap-mb": "8192", "swap-mode": "2"}},
-  {"game": "gamenight", "players": 1, "gb": 8, "devices": ["iPad14,3", "iPad14,5", "iPad14,8", "iPad14,9", "iPad14,10", "iPad14,11"], "min_build": 306, "lines": {"env.MADEIRA_VULKAN_OFF_ICD": "1"}},
+  {"game": "gamenight", "players": 1, "gb": 8, "devices": ["iPad14,3", "iPad14,4", "iPad14,5", "iPad14,6", "iPad14,8", "iPad14,9", "iPad14,10", "iPad14,11"], "min_build": 306, "lines": {"env.MADEIRA_VULKAN_OFF_ICD": "1"}},
+  {"game": "ghostoftsushimadirectorscut", "players": 1, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 323, "lines": {"dxil-tess": "0", "env.MADEIRA_CTX_CPU_AREA": "2", "env.MADEIRA_FREE_DELAY_MS": "2000", "env.MADEIRA_KMT_ADAPTER": "1", "env.MADEIRA_PAD_MODE": "hid", "env.MADEIRA_THREAD_STACK_SPILL": "1", "env.MADEIRA_WAIT_CHILDREN": "1", "ind-count": "6000", "sampler-reduction": "3", "swap-mb": "4096", "typed-view-align": "16", "typed-view-shadow": "1", "view-census": "1"}},
+  {"game": "hifirush", "players": 1, "gb": 12, "devices": ["iPhone18,1", "iPhone18,2", "iPhone18,4"], "min_build": 306, "lines": {"env.MADEIRA_SELF_WRITE": "1", "env.MADEIRA_X64_HOOK_ZONE": "1"}},
+  {"game": "hifirush", "players": 1, "gb": 16, "devices": ["iPad13,5", "iPad13,7", "iPad13,8", "iPad13,9", "iPad13,10", "iPad13,11"], "min_build": 306, "lines": {"env.MADEIRA_SELF_WRITE": "1", "env.MADEIRA_X64_HOOK_ZONE": "1"}},
+  {"game": "johngleep", "players": 1, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 236, "lines": {"env.MADEIRA_VULKAN_OFF_ICD": "1"}},
+  {"game": "lordsofthefallen", "players": 1, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 323, "lines": {"env.MADEIRA_FEX_INT_AV": "1", "env.MADEIRA_OPTIN_DLLS": "mfplay", "env.MADEIRA_WG_64BIT": "1"}},
   {"game": "melvoridle2arunescapeadventure", "players": 1, "gb": 8, "devices": ["iPhone16,1", "iPhone16,2", "iPad16,1", "iPad16,2"], "min_build": 306, "lines": {"env.DOTNET_EnableWriteXorExecute": "0", "env.MADEIRA_VULKAN_OFF_ICD": "1"}},
-  {"game": "metro2033redux", "players": 1, "gb": 8, "devices": ["iPhone17,1", "iPhone17,2"], "min_build": 306, "lines": {"env.MADEIRA_WAIT_CHILDREN": "1"}},
+  {"game": "melvoridle2arunescapeadventure", "players": 1, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 313, "lines": {"env.MADEIRA_VULKAN_OFF_ICD": "1"}},
+  {"game": "misidefull", "players": 1, "gb": 4, "devices": ["iPhone12,1", "iPhone12,3", "iPhone12,5", "iPhone12,8", "iPad12,1", "iPad12,2"], "min_build": 323, "lines": {"env.MADEIRA_DXMT_BC_ASTC": "1", "env.MADEIRA_POOL_ROOM": "1", "pool": "512", "swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "natsunoato", "players": 1, "gb": 6, "devices": ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPad15,7", "iPad15,8"], "min_build": 306, "lines": {"env.MADEIRA_DXMT_BC_ASTC": "1", "swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "octopathtraveler", "players": 1, "gb": 6, "devices": ["iPhone14,2", "iPhone14,3", "iPhone14,7", "iPhone14,8", "iPad14,2"], "min_build": 313, "lines": {"env.MADEIRA_DXMT_BC_ASTC": "1", "env.MADEIRA_OPTIN_DLLS": "mfplay", "env.MADEIRA_WG_64BIT": "1", "swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "outlast", "players": 1, "gb": 8, "devices": ["iPad13,4", "iPad13,5", "iPad13,6", "iPad13,8", "iPad13,10", "iPad13,11", "iPad13,16", "iPad13,17"], "min_build": 306, "lines": {"env.MADEIRA_WAIT_CHILDREN": "1"}},
+  {"game": "pathogenic", "players": 1, "gb": 8, "devices": ["iPad16,3", "iPad16,4", "iPad16,5", "iPad16,6", "iPad16,11"], "min_build": 236, "lines": {"env.MADEIRA_VULKAN_OFF_ICD": "1"}},
   {"game": "peeltheearthdemo", "players": 1, "gb": 8, "devices": ["iPhone17,1", "iPhone17,2"], "min_build": 306, "lines": {"env.MADEIRA_VULKAN_OFF_ICD": "1"}},
+  {"game": "reanimal", "players": 1, "gb": 16, "devices": ["iPad13,5", "iPad13,7", "iPad13,8", "iPad13,9", "iPad13,10", "iPad13,11"], "min_build": 313, "lines": {"env.MADEIRA_D3D12_WAVESIZE_FIX": "1"}},
+  {"game": "residentevil7biohazard", "players": 1, "gb": 6, "devices": ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPad15,7", "iPad15,8"], "min_build": 306, "lines": {"env.MADEIRA_DXMT_BC_ASTC": "1", "env.MADEIRA_WG_64BIT": "1", "swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "riskofrain2", "players": 1, "gb": 6, "devices": ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPad15,7", "iPad15,8"], "min_build": 304, "lines": {"swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "rysesonofrome", "players": 1, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 319, "lines": {"env.MADEIRA_WOW_ALLOC_INSIDE": "1"}},
   {"game": "sektori", "players": 1, "gb": 8, "devices": ["iPhone17,3", "iPhone17,4", "iPhone17,5"], "min_build": 236, "lines": {"env.MADEIRA_SUSPEND_LOCK_SAFE": "1"}},
-  {"game": "sonicorigins", "players": 1, "gb": 12, "devices": ["iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPad19,1", "iPad19,2"], "min_build": 306, "lines": {"env.MADEIRA_FEX_AVX": "1"}},
-  {"game": "terraria", "players": 1, "gb": 6, "devices": ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPad15,7", "iPad15,8"], "min_build": 306, "lines": {"env.MADEIRA_DXMT_BC_ASTC": "1", "swap-mb": "8192", "swap-mode": "2"}}
+  {"game": "standardprocedures", "players": 1, "gb": 8, "devices": ["iPhone17,1", "iPhone17,2"], "min_build": 306, "lines": {"env.MADEIRA_VULKAN_OFF_ICD": "1"}},
+  {"game": "swat4goldedition", "players": 1, "gb": 4, "devices": ["iPhone14,4", "iPhone14,5", "iPhone14,6", "iPad14,1", "iPad14,2"], "min_build": 319, "lines": {"env.MADEIRA_SYSTEM_MSVCRT": "1", "env.MADEIRA_WOW_ALLOC_INSIDE": "1"}},
+  {"game": "taikonotatsujinrhythmfestival", "players": 1, "gb": 8, "devices": ["iPhone18,3", "iPhone18,5"], "min_build": 323, "lines": {"env.MADEIRA_WOW_ALLOC_INSIDE": "1"}},
+  {"game": "terraria", "players": 1, "gb": 6, "devices": ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPad15,7", "iPad15,8"], "min_build": 306, "lines": {"env.MADEIRA_DXMT_BC_ASTC": "1", "swap-mb": "8192", "swap-mode": "2"}},
+  {"game": "unbeatable", "players": 1, "gb": 8, "devices": ["iPhone17,1", "iPhone17,2"], "min_build": 313, "lines": {"swap-mb": "8192", "swap-mode": "2", "vulkan": "kosmickrisp"}},
+  {"game": "universesandbox", "players": 1, "gb": 6, "devices": ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPad15,7", "iPad15,8"], "min_build": 236, "lines": {"swap-mb": "4096", "swap-mode": "2"}},
+  {"game": "wolfensteintheoldblood", "players": 1, "gb": 12, "devices": ["iPhone18,1", "iPhone18,2", "iPhone18,4"], "min_build": 313, "lines": {"env.MESA_GL_VERSION_OVERRIDE": "4.1COMPAT"}},
+  {"game": "wrestlingempirelegacy2", "players": 1, "gb": 4, "devices": ["iPhone14,4", "iPhone14,5", "iPhone14,6", "iPad14,1", "iPad14,2"], "min_build": 313, "lines": {"env.MADEIRA_DXMT_BC_ASTC": "1"}},
+  {"game": "yokonohanashibuild239006762", "players": 1, "gb": 4, "devices": ["iPhone12,1", "iPhone12,3", "iPhone12,5", "iPhone12,8", "iPad12,1", "iPad12,2"], "min_build": 323, "lines": {"env.MADEIRA_D3D11_NO_VIDEO_DEVICE": "1", "env.MADEIRA_DXMT_BC_ASTC": "1", "env.MADEIRA_POOL_ROOM": "1", "env.MADEIRA_WG_64BIT": "1", "env.MADEIRA_WG_VIDEO_FORMAT": "argb32", "pool": "512", "swap-mb": "8192", "swap-mode": "2"}}
 ]}
 """#
     // END worked-settings
@@ -9637,25 +10159,40 @@ enum AutoTuneCore {
         String(String.UnicodeScalarView(title.lowercased().unicodeScalars.filter { ("a"..."z").contains($0) || ("0"..."9").contains($0) }))
     }
 
+    /// The device's memory as it is sold, from what iOS reports: 7644 MB = 8. The same steps as tools/game-phone/gp_lib.py.
+    static func memoryClass(ramMB: Int) -> Int { ramMB < 4500 ? 4 : ramMB < 6500 ? 6 : ramMB < 9000 ? 8 : ramMB < 13000 ? 12 : 16 }
+
     /// Fed to the scan after a run, so these rules are picked like every other one.
     static func workedLine(title: String) -> String { "[worked-settings] game \(gameKey(title))." }
 
+    /// The entries of a table; nil when it is not one Madeira knows. One bad entry refuses the whole table.
+    static func workedFile(from data: Data) -> WorkedFile? {
+        guard data.count <= 500_000, let file = try? JSONDecoder().decode(WorkedFile.self, from: data), file.format == 1, file.kind == "worked",
+              file.entries.count <= 500, file.entries.allSatisfy({ e in
+                  !e.game.isEmpty && e.game == gameKey(e.game) && e.game.count <= 120 && e.players > 0 && e.min_build > 0
+                      && !e.devices.isEmpty && !e.lines.isEmpty && e.lines.count <= 20
+                      && e.lines.allSatisfy { key, value in
+                          key.range(of: #"^[A-Za-z0-9._-]{1,80}$"#, options: .regularExpression) != nil
+                              && value.range(of: #"^[A-Za-z0-9._,;+-]{1,40}$"#, options: .regularExpression) != nil
+                      }
+              }) else { return nil }
+        return file
+    }
+
     /// This phone's part of the table as rules, for the end of the rule table (every rule with a log line goes first).
-    /// `plain`: a config line's name for people. `phone`: what the card calls the device.
-    static func workedRules(from data: Data, device: String, phone: String, taken: Set<String> = [], plain: (String) -> String? = { _ in nil }) -> Loaded {
-        guard let table = try? JSONDecoder().decode([Worked].self, from: data) else {
-            return Loaded(rules: [], refused: ["the worked-settings table is not valid JSON"])
-        }
-        let rules = table.filter { $0.device == device && !$0.game.isEmpty && $0.game == gameKey($0.game) && $0.players > 0 }.map { w in
+    /// `phone`: what the card calls the device. `plain`: a config line's name for people.
+    static func workedRules(_ file: WorkedFile, device: String, ramMB: Int, phone: String, taken: Set<String> = [], plain: (String) -> String? = { _ in nil }) -> Loaded {
+        let gb = memoryClass(ramMB: ramMB)
+        let rules = file.entries.filter { $0.gb == gb && $0.devices.contains(device) }.map { w in
             let lines = w.lines.sorted { $0.key < $1.key }
             let who = w.players == 1 ? "another player" : "\(w.players) other players"
             return Rule(id: "worked-\(w.game)", when: [Ending.crashed.rawValue, Ending.killed.rawValue],
                         all: ["^\\[worked-settings\\] game \(w.game)\\.$"], none: nil,
-                        lines: lines.map { Line(key: $0.key, value: $0.value, plain: plain($0.key) ?? "Worked for \(who) with this game on the same \(phone).") },
-                        fromBuild: nil, untilBuild: nil,
-                        reason: "This game stopped here, but it ran for \(who) on the same \(phone) with: "
+                        lines: lines.map { Line(key: $0.key, value: $0.value, plain: plain($0.key) ?? "Worked for \(who) with this game on the same chip and memory.") },
+                        fromBuild: "(\(w.min_build))", untilBuild: nil,
+                        reason: "This game stopped here, but it ran for \(who) with the same chip and memory as this \(phone), with: "
                             + lines.map { "\($0.key) = \($0.value)" }.joined(separator: "; ") + ".",
-                        evidence: ["worked-settings: \(w.players) player(s), same game and device model"], players: w.players)
+                        evidence: ["worked-settings: \(w.players) player(s), same game, chip and memory"], players: w.players)
         }
         return validated(rules, taken: taken)
     }

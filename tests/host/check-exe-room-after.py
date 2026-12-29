@@ -47,7 +47,16 @@ check(game.end == 0x1474c6000, "the program itself is still measured at its own 
 check(walk("FALLOUT76.EXE", size: 0x74c6000).mb == 176, "the name in any case")
 check(walk("Other.exe", size: 0x74c6000).mb == nil, "another exe of the same size keeps the 128 MB window")
 check(walk("Other.exe", size: 0x14d49000).mb == 336, "a big exe (METAPHOR) is measured as before")
-check(walk("Fallout76.exe", size: 0x74c6000, chars: 0x22).mb == nil, "a copy that can load anywhere changes nothing")
+// 0.3.19's log: "map_image_view size=0x74c6000 base=0x140000000 ... charact=0x22". The real exe keeps its relocations.
+let real = walk("Fallout76.exe", size: 0x74c6000, chars: 0x22)
+check(real.mb == 176, "the real exe, relocations kept, gets 176 MB (got \(String(describing: real.mb)))")
+check(real.end == nil, "it is still not called a program that can load at one address only")
+check(walk("Other.exe", size: 0x14d49000, chars: 0x22).mb == nil, "another exe that can load anywhere changes nothing")
+// 0.3.23's log of the Xbox app copy: "map_image_view size=0x769a000 base=0x140000000 ... charact=0x22", then
+// "[alloc-fail] ml814 #1 ... hint=0x14869d000 size=0x1001000".
+let xbox = walk("Project76_GamePass.exe", size: 0x769a000, chars: 0x22)
+check(xbox.mb == 176, "the Xbox app copy's exe gets 176 MB (got \(String(describing: xbox.mb)))")
+check(0x14869d000 + 0x1001000 <= 0x140000000 + (UInt64(xbox.mb ?? 128) << 20), "its first 16 MB request fits in the window")
 '''
 with tempfile.TemporaryDirectory() as tmp:
     f = os.path.join(tmp, 'main.swift'); Path(f).write_text(source)

@@ -4,25 +4,25 @@ For Steam games that open and then close.
 
 ## 1. Open the game’s page
 
-<img src="clips/g03-1.webp" width="300" alt="Open the game’s page">
+<img src="clips/03-1.webp" width="300" alt="Open the game’s page">
 
 **Touch and hold** the cover, then tap **Game Page**.
 
 ## 2. Pick what Steam starts
 
-<img src="clips/g03-2.webp" width="300" alt="Pick what Steam starts">
+<img src="clips/03-2.webp" width="300" alt="Pick what Steam starts">
 
 Choose the game’s own .exe instead of a launcher.
 
 ## 3. Add launch arguments
 
-<img src="clips/g03-3.webp" width="300" alt="Add launch arguments">
+<img src="clips/03-3.webp" width="300" alt="Add launch arguments">
 
 **Advanced › Launch**. Only if the game needs one.
 
 ## 4. Add a config line
 
-<img src="clips/g03-4.webp" width="300" alt="Add a config line">
+<img src="clips/03-4.webp" width="300" alt="Add a config line">
 
 **Advanced › This game’s config**. Only if someone gave you one.
 
@@ -67,4 +67,4 @@ Game page › **Advanced › This game’s config** holds lines only for this ga
 </details>
 
 ---
-The clips are the real app (Madeira 0.3.13) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](03-steam-starts-and-launch-options.png)
+The clips are the real app (Madeira 0.3.23) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](03-steam-starts-and-launch-options.png)

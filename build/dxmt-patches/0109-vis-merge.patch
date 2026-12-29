@@ -1,0 +1,114 @@
+madeira [vis-merge], on for all: occlusion query counts stay right when two render passes are joined (from Will Faust, willfaust/Madeira app-store-target engine/patches/dxmt/0003; source: pending-prs/dxmt-vis-merge/README.md)
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index ecb85dc5..16a79df1 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -1644,6 +1644,14 @@ ArgumentEncodingContext::startBlitPass() {
+   return encoder_info;
+ }
+ 
++/* MADEIRA (vis-merge): on by default; off: env.MADEIRA_DXMT_VIS_MERGE = 0.
++ * See VisibilityResultOffsetBumpState::endEncoder. */
++static bool
++visMergeOn() {
++  static const bool on = env::getEnvVar("MADEIRA_DXMT_VIS_MERGE") != "0";
++  return on;
++}
++
+ void
+ ArgumentEncodingContext::endPass() {
+   assert(encoder_current);
+@@ -1652,7 +1660,7 @@ ArgumentEncodingContext::endPass() {
+ 
+   if (encoder_current->id != ~0ull) {
+     if (encoder_current->type == EncoderType::Render) {
+-      vro_state_.endEncoder();
++      vro_state_.endEncoder(visMergeOn());
+       auto render_encoder = static_cast<RenderEncoderData *>(encoder_current);
+ 
+       if (render_encoder->depth.attachment && !(render_encoder->dsv_readonly_flags & 1))
+@@ -1714,6 +1722,8 @@ ArgumentEncodingContext::bumpVisibilityResultOffset() {
+     if (~offset == 0) {
+       cmd.mode = WMTVisibilityResultModeDisabled;
+       cmd.offset = 0;
++      if (!render_encoder->use_visibility_result)
++        render_encoder->madeira_vis_off_first = true;
+     } else {
+       cmd.mode = WMTVisibilityResultModeCounting;
+       cmd.offset = offset << 3;
+@@ -2697,6 +2707,13 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
+       );
+       r1->gs_arg_marshal_tasks = std::move(r0->gs_arg_marshal_tasks);
+       r1->ts_arg_marshal_tasks = std::move(r0->ts_arg_marshal_tasks);
++      if (r0->use_visibility_result && r1->madeira_vis_off_first) {
++        static std::atomic<uint64_t> joined{0};
++        const auto total = joined.fetch_add(1, std::memory_order_relaxed) + 1;
++        if (total == 1 || total == 1000)
++          Logger::info(str::format("[vis-merge] a pass without a visibility query was joined to one that was still counting, counting is off between them, times=", total));
++      }
++      r1->madeira_vis_off_first = r0->madeira_vis_off_first;
+       r1->use_visibility_result = r0->use_visibility_result || r1->use_visibility_result;
+ 
+       r1->fence_update.merge(r0->fence_update);
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index 4d94c46f..d06afd83 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -219,6 +219,7 @@ struct RenderEncoderData : EncoderData {
+   uint8_t dsv_readonly_flags;
+   uint8_t render_target_count;
+   bool use_visibility_result = 0;
++  bool madeira_vis_off_first = 0; /* vis-merge: the first draw had to turn counting off, left on by an earlier pass */
+   bool use_tessellation = 0;
+   bool use_geometry = 0;
+   bool madeira_argbuf_inline = 0; /* pass-merge-argbuf-1: the command list starts by binding its own argument buffer */
+diff --git a/src/dxmt/dxmt_occlusion_query.hpp b/src/dxmt/dxmt_occlusion_query.hpp
+index d0074701..777f1ced 100644
+--- a/src/dxmt/dxmt_occlusion_query.hpp
++++ b/src/dxmt/dxmt_occlusion_query.hpp
+@@ -16,7 +16,7 @@ public:
+   beginEncoder() {
+     assert(!within_encoder);
+     assert(!current_data_is_dirty);
+-    assert(!~previous_offset);
++    assert(previous_offset == kCountingOff || previous_offset == kStillCounting);
+     within_encoder = true;
+   }
+ 
+@@ -43,11 +43,20 @@ public:
+     return next_offset;
+   }
+ 
++  /* MADEIRA (vis-merge): ArgumentEncodingContext may later join this pass and the next one
++   * into one Metal encoder. If this pass ends while it still counts samples, the first draw
++   * of the next pass has to state its own mode, also when that mode is "off"; otherwise its
++   * samples are added to this pass's query. False: the old behaviour, which takes every
++   * pass to start with counting off.
++   * From Will Faust's Madeira (app-store-target, engine/patches/dxmt/0003). */
+   void
+-  endEncoder() {
++  endEncoder(bool next_pass_may_join) {
+     assert(within_encoder);
+     within_encoder = false;
+-    previous_offset = ~0uLL;
++    if (!next_pass_may_join)
++      previous_offset = kCountingOff;
++    else if (previous_offset != kCountingOff)
++      previous_offset = kStillCounting;
+     if (current_data_is_dirty) {
+       next_offset++;
+       current_data_is_dirty = false;
+@@ -73,9 +82,12 @@ private:
+     return ~0uLL;
+   };
+ 
++  static constexpr uint64_t kCountingOff = ~0uLL;
++  static constexpr uint64_t kStillCounting = ~1uLL; /* never a real offset, so the next draw always states its mode */
++
+   bool within_encoder = false;
+   bool current_data_is_dirty = false;
+-  uint64_t previous_offset = ~0uLL;
++  uint64_t previous_offset = kCountingOff;
+   uint64_t next_offset = 0;
+ };
+ 

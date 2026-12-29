@@ -15,17 +15,24 @@ host driver (tests/host/ea-formats), then:
   4. machine hash    against hashlib, for every version, with the %x quirk;
   5. pc_sign         the driver verifies the HMAC of what it produced;
   6. zip             a zip and a Zip64 archive written by Python's zipfile, every
-                     entry's name, CRC, sizes and offsets, and each local header's length.
+                     entry's name, CRC, sizes and offsets, and each local header's length;
+  7. DEFLATE         every block type fed in pieces, damaged streams, and output handed
+                     over in small pieces however well the input packs;
+  8. a download      EADownloader.swift against a server here: the installed files, and
+                     a transfer that waits while its reader is behind (macOS only).
 
 Needs a Swift toolchain. The AES comparison needs `cryptography`; without it
 that step is skipped. Never contacts EA.
 """
-import hashlib, io, json, os, shutil, struct, subprocess, sys, tempfile, zipfile, zlib
+import hashlib, io, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, time, zipfile, zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "app" / "Madeira" / "SwiftEA" / "EAFormats.swift"
 HERE = Path(__file__).parent / "ea-formats"
+DOWNLOADER = SRC.with_name("EADownloader.swift")
+DOWNLOAD_DRIVER = Path(__file__).parent / "ea-download" / "main.swift"
 failures = 0
 
 
@@ -36,17 +43,20 @@ def check(ok, what):
         failures += 1
 
 
-def build(work):
+def build(work, name, sources):
     swiftc = os.environ.get("SWIFTC") or shutil.which("swiftc") or str(Path.home() / "tools/swift/usr/bin/swiftc")
-    args = [swiftc, "-O", "-swift-version", "5", "-o", str(work / "driver")]
-    if sys.platform != "darwin":
-        args.append("-static-stdlib")
-    args += [str(SRC), str(HERE / "HostDigest.swift"), str(HERE / "main.swift")]
+    args = [swiftc, "-O", "-swift-version", "5", "-o", str(work / name)]
+    if sys.platform != "darwin":   # no zlib module on Linux: describe the system header
+        mod = work / "zlibmod"
+        mod.mkdir(exist_ok=True)
+        (mod / "module.modulemap").write_text('module zlib [system] {\n header "/usr/include/zlib.h"\n link "z"\n export *\n}\n')
+        args += ["-static-stdlib", "-I", str(mod)]
+    args += [str(s) for s in sources]
     r = subprocess.run(args, capture_output=True, text=True)
     if r.returncode:
         print(r.stdout[-3000:], r.stderr[-6000:])
         sys.exit("FAIL: the Swift sources did not compile")
-    return work / "driver"
+    return work / name
 
 
 def run(driver, *args):
@@ -90,9 +100,94 @@ def machine_hash(p, version):
     return "".join("%x" % b for b in digest) if version < 4 else digest.hex()
 
 
+class Server(ThreadingHTTPServer):
+    """Serves `body` by range and counts what went out."""
+    daemon_threads = True
+
+    def __init__(self, body):
+        self.body, self.sent, self.open = body, 0, 0
+        super().__init__(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server_port}/build.zip"
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(self.server.body)))
+        self.end_headers()
+
+    def do_GET(self):
+        body = self.server.body
+        first, last = map(int, re.match(r"bytes=(\d+)-(\d+)", self.headers["Range"]).groups())
+        end = min(len(body), last + 1)
+        self.send_response(206)
+        self.send_header("Content-Length", str(end - first))
+        self.send_header("Content-Range", f"bytes {first}-{end - 1}/{len(body)}")
+        self.end_headers()
+        self.server.open += 1
+        try:
+            for at in range(first, end, 1 << 20):
+                piece = memoryview(body)[at:min(end, at + (1 << 20))]
+                self.wfile.write(piece)
+                self.server.sent += len(piece)
+        except OSError:
+            self.close_connection = True
+        finally:
+            self.server.open -= 1
+
+
+def check_download(work, text, noise):
+    driver = build(work, "download", [SRC, DOWNLOADER, DOWNLOAD_DRIVER])
+    files = {"Game/packed.bin": text * 3 + b"\0" * 5_000_000, "Game/stored.bin": noise * 5, "Game/small.txt": b"x", "Game/empty.txt": b""}
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as z:
+        for name, data in files.items():
+            z.writestr(name, data, compress_type=zipfile.ZIP_STORED if "stored" in name else zipfile.ZIP_DEFLATED)
+    rc, out = run(driver, "install", Server(archive.getvalue()).url, str(work / "game"))
+    written = {str(p.relative_to(work / "game")): p.read_bytes() for p in (work / "game").rglob("*") if p.is_file()}
+    check(rc == 0 and written == files, "a download installs every file, packed and stored, and nothing else")
+
+    # A reader that stops, then one that is slow: the server must not get far ahead. The bound
+    # leaves room for the system's own buffers.
+    size, ahead = 256 << 20, 64 << 20
+    for then in ("read", "leave"):
+        server = Server(bytes(size))
+        p = subprocess.Popen([str(driver), "slow", server.url, str(size)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        started = p.stdout.readline().strip()
+        before, quiet = -1, 0
+        while quiet < 10 and server.sent < size:
+            quiet = quiet + 1 if server.sent == before else 0
+            before = server.sent
+            time.sleep(0.1)
+        check(started == "started" and server.sent < ahead, f"a transfer waits for its reader ({server.sent >> 20} of {size >> 20} MB sent)")
+        p.stdin.write(then + "\n")
+        p.stdin.flush()
+        if then == "read":
+            total = most = 0
+            for line in p.stdout:
+                if line == "left\n":
+                    break
+                total = int(line)
+                most = max(most, server.sent - total)
+            check(total == size, "a transfer that waited goes on to its last byte")
+            check(most < ahead, f"a transfer keeps to its reader's speed (at most {most >> 20} MB ahead)")
+        else:
+            deadline = time.monotonic() + 30
+            while server.open and time.monotonic() < deadline:
+                time.sleep(0.1)
+            check(p.stdout.readline() == "left\n" and server.open == 0 and server.sent < size, "dropping a waiting transfer closes it")
+        p.communicate("\n")
+
+
 def main():
     work = Path(tempfile.mkdtemp(prefix="ea-formats-"))
-    driver = build(work)
+    driver = build(work, "driver", [SRC, HERE / "HostDigest.swift", HERE / "main.swift"])
     rc, out = run(driver, "selftest")
     print(out.rstrip())
     check(rc == 0, "driver selftest")
@@ -232,7 +327,7 @@ def main():
             ok = True
             for piece in pieces:
                 rc, out = run(driver, "inflate", str(src), str(piece), str(dst))
-                if rc != 0 or out.strip() != "finished=1" or dst.read_bytes() != plain:
+                if rc != 0 or out.splitlines()[0] != "finished=1" or dst.read_bytes() != plain:
                     ok = False
                     print(f"      {sample}/{label} piece={piece}: {out.strip()} got={len(dst.read_bytes()) if dst.exists() else -1} want={len(plain)}")
             check(ok, f"inflate {sample} ({label}) in pieces {pieces}")
@@ -241,16 +336,36 @@ def main():
     raw = c.compress(text[:50000]) + c.flush(zlib.Z_SYNC_FLUSH) + c.compress(text[50000:120000]) + c.flush(zlib.Z_FULL_FLUSH) + c.compress(b"end") + c.flush()
     (work / "in.deflate").write_bytes(raw)
     rc, out = run(driver, "inflate", str(work / "in.deflate"), "5", str(work / "out.bin"))
-    check(out.strip() == "finished=1" and (work / "out.bin").read_bytes() == text[:120000] + b"end", "inflate with sync and full flush blocks")
+    check(out.startswith("finished=1\n") and (work / "out.bin").read_bytes() == text[:120000] + b"end", "inflate with sync and full flush blocks")
     # Cut short: no error, not finished, and only correct bytes so far.
     (work / "in.deflate").write_bytes(raw[:len(raw) // 2])
     rc, out = run(driver, "inflate", str(work / "in.deflate"), "100", str(work / "out.bin"))
     got = (work / "out.bin").read_bytes()
-    check(out.strip() == "finished=0" and (text[:120000] + b"end").startswith(got) and len(got) > 0, "inflate of a cut stream: not finished, correct so far")
+    check(out.startswith("finished=0\n") and (text[:120000] + b"end").startswith(got) and len(got) > 0, "inflate of a cut stream: not finished, correct so far")
     # Block type 3 is refused.
     (work / "in.deflate").write_bytes(bytes([0b111]))
     rc, out = run(driver, "inflate", str(work / "in.deflate"), "1", str(work / "out.bin"))
     check(out.strip().startswith("error="), "inflate refuses block type 3")
+    # Damaged blocks: a stored length that does not match its complement, a copy from before the start.
+    for label, bad in (("stored length", b"\x01\x05\x00\x00\x00hello"), ("distance too far", bytes([0x03, 0x02, 0x00]))):
+        (work / "in.deflate").write_bytes(bad)
+        rc, out = run(driver, "inflate", str(work / "in.deflate"), "1", str(work / "out.bin"))
+        check(out.strip().startswith("error="), f"inflate refuses a bad {label}")
+    # Bytes after the final block are ignored.
+    (work / "in.deflate").write_bytes(raw + b"trailing" * 100)
+    for piece in (7, 1 << 20):
+        rc, out = run(driver, "inflate", str(work / "in.deflate"), str(piece), str(work / "out.bin"))
+        check(out.startswith("finished=1\n") and (work / "out.bin").read_bytes() == text[:120000] + b"end", f"inflate ignores bytes after the end (pieces of {piece})")
+    # 64 MB from 64 KB fed at once: the output comes in small pieces, not as one buffer.
+    c = zlib.compressobj(9, zlib.DEFLATED, -15)
+    (work / "in.deflate").write_bytes(c.compress(bytes(64 << 20)) + c.flush())
+    rc, out = run(driver, "inflate", str(work / "in.deflate"), str(1 << 20), str(work / "out.bin"))
+    check(out.split() == ["finished=1", "largest=262144"] and (work / "out.bin").stat().st_size == 64 << 20, "inflate hands over at most 256 KB at a time")
+
+    if sys.platform == "darwin":
+        check_download(work, text, samples["random"])
+    else:
+        print("skip  the downloader against a local server (URLSession differs off macOS)")
 
     print("\nAll EA format checks passed." if failures == 0 else f"\n{failures} EA format check(s) failed.")
     shutil.rmtree(work, ignore_errors=True)

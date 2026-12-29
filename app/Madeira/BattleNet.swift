@@ -34,6 +34,29 @@ enum BattleNet {
     /// The programs that are Battle.net itself (the lowercased file name).
     static let launcherNames: Set<String> = ["battle.net launcher.exe", "battle.net.exe"]
 
+    /// (ow2-launcher-card, Dec 26 2026) "Overwatch Launcher.exe" starts Battle.net.exe with --game=prometheus and ends. Added by
+    /// hand it started directly, without the Wine desktop and Windows services: Battle.net drew nothing for 100 s and each
+    /// services.exe ended with c0000135 (0.3.13, iPad16,8). It now gets Battle.net's list, desktop and services.
+    /// Off: env.MADEIRA_OW2_LAUNCHER_CARD = 0 in madeira.cfg (before the card is next opened).
+    static let overwatchLauncher = "overwatch launcher.exe"
+    static var overwatchCard: Bool { MadeiraConfig.flag("MADEIRA_OW2_LAUNCHER_CARD") }
+
+    /// Once per card: a card added before gets the desktop and the services, which recommended settings give to new cards only.
+    /// What the player sets in Launch afterwards stays. True when the entry changed.
+    static func moveOverwatchCard(_ entry: inout LibraryEntry) -> Bool {
+        guard overwatchCard, entry.steamAppID == nil,
+              entry.relativePath.split(separator: "/").last?.lowercased() == overwatchLauncher else { return false }
+        let key = "madeira.ow2-launcher-card", path = entry.windowsPath.lowercased()
+        var done = UserDefaults.standard.stringArray(forKey: key) ?? []
+        guard !done.contains(path) else { return false }
+        done.append(path)
+        UserDefaults.standard.set(done, forKey: key)
+        guard entry.launchMode != "desktop" || entry.startServices != true else { return false }
+        entry.launchMode = "desktop"; entry.startServices = true
+        LogStore.shared.log("[battle-net] \(entry.title): starts in the Wine desktop with Windows services now, as Battle.net does")
+        return true
+    }
+
     static func isBattleNet(_ entry: LibraryEntry) -> Bool {
         let name = entry.relativePath.split(separator: "/").last.map { $0.lowercased() } ?? ""
         return launcherNames.contains(name)
@@ -44,6 +67,31 @@ enum BattleNet {
         let drive = LibraryModel.drive
         return launcherRelatives.map { drive.appendingPathComponent($0) }
             .first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// (bnet-bare-exe, Dec 26 2026) A Battle.net.exe picked by hand outside Battle.net's own folder (a copied file) can't start:
+    /// its DLLs are not beside it ("Cannot launch Battle.net ... A required DLL could not be found", 0.3.13, iPad16,8, the card
+    /// was C:\\Battle.net.exe). When Battle.net is installed, the installed launcher is added instead.
+    /// Off: env.MADEIRA_BNET_BARE_EXE = 0 in madeira.cfg.
+    static func installedInstead(of picked: URL) -> URL? {
+        guard enabled, MadeiraConfig.flag("MADEIRA_BNET_BARE_EXE"), launcherNames.contains(picked.lastPathComponent.lowercased()),
+              let launcher = installedLauncher else { return nil }
+        // A real install has Battle.net's Launcher and program side by side, or numbered folders ("Battle.net.15000").
+        let folder = picked.deletingLastPathComponent().resolvingSymlinksInPath()
+        guard folder.path.lowercased() != launcher.deletingLastPathComponent().resolvingSymlinksInPath().path.lowercased(),
+              let beside = try? FileManager.default.contentsOfDirectory(atPath: folder.path).map({ $0.lowercased() }),
+              !launcherNames.isSubset(of: beside), !beside.contains(where: { $0.hasPrefix("battle.net.") && Int($0.dropFirst(11)) != nil })
+        else { return nil }
+        return launcher
+    }
+
+    /// The entry for a program picked in Add a Game.
+    static func inspectPicked(_ file: URL) throws -> LibraryEntry {
+        guard let launcher = installedInstead(of: file) else { return try LibraryModel.inspect(file) }
+        var entry = try LibraryModel.inspect(launcher)
+        entry.title = "Battle.net"
+        LogStore.shared.log("[battle-net] \(file.lastPathComponent) picked outside Battle.net's folder: added the installed launcher")
+        return entry
     }
 
     /// The games Battle.net starts with --exec="launch <code>" (Blizzard's own codes).

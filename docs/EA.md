@@ -50,8 +50,11 @@ library entries but have no EA app section.
 EA serves a build as one zip archive on its CDN, often tens of gigabytes.
 Madeira reads the archive's table of contents from its tail with range requests
 (Zip64 included), then fetches each file's bytes with its own range request and
-inflates them (with Madeira's own DEFLATE decoder, `EAInflate`) straight into `drive_c/Program Files/EA Games/<folder>`, checking
-the CRC-32 the archive records. Nothing of the archive is stored whole. Paths
+inflates them (`EAInflate`, on the system's zlib) straight into
+`drive_c/Program Files/EA Games/<folder>`, checking the CRC-32 the archive
+records. Nothing of the archive is stored whole. When storage is slower than
+the network, a file's transfer waits once 4 MB of it are still to be written, so
+memory does not grow with the size of the build. Paths
 are checked against the game's folder. Each file is written to a temporary name
 and then renamed into place. Free space is checked before any file is fetched.
 Pause keeps finished files, and a journal lets Resume skip them. Update keeps
@@ -132,16 +135,19 @@ and the EA app's environment come from the account.
 and checks it: AES against Python's `cryptography`, the service's session key
 against the C runtime's `rand()`, the machine hash against `hashlib` for every
 version, `pc_sign`'s signature, LSX documents, installerdata.xml, licence files
-zip directories (plain and Zip64) written by Python, and the DEFLATE decoder
-against zlib for every block type, fed whole and a few bytes at a time.
+zip directories (plain and Zip64) written by Python, and `EAInflate` for every
+block type, fed whole and a few bytes at a time, with damaged, cut and
+overlong streams. On macOS it also compiles `EADownloader.swift` and installs a
+small build from a local server, and checks that a transfer keeps to the speed
+of a slow reader.
 
 `python3 tests/host/check-ea-store.py` runs static checks: licence headers,
 every EA source in the Xcode project, the device-only Keychain item, no token or
 code in a log line, EA entries kept out of Other games, the settings catalog
 entry, the Game details section, the launch preparation and environment
 clearing, the environment list, the service's port and answers, and that the EA
-code uses no other store's types. The Swift code has not been compiled on this
-branch beyond `EAFormats.swift`. It needs the app build and a device test of
+code uses no other store's types. The rest of the Swift code is not compiled by
+these checks. It needs the app build and a device test of
 sign-in, listing, install, Play, pause/resume, update, repair and uninstall;
 the first Play of a game with a `Core` folder is the test of the machine hash.
 

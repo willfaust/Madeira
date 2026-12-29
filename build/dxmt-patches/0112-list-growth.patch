@@ -1,0 +1,29 @@
+diff --git a/src/airconv/packed_variant_list.hpp b/src/airconv/packed_variant_list.hpp
+index 4b2a17c..0ab7549 100644
+--- a/src/airconv/packed_variant_list.hpp
++++ b/src/airconv/packed_variant_list.hpp
+@@ -1,6 +1,7 @@
+ 
+ 
+ #include <cstddef>
++#include <cstdlib>
+ #include <cstring>
+ #include <exception>
+ #include <limits>
+@@ -70,8 +71,15 @@ template <typename... Types> class PackedVariantList {
+       return;
+ 
+     size_t new_capacity = capacity ? capacity : 1024;
++    // madeira [list-growth]: grow by half, 1 KB at least. A fixed 1 KB step copied the whole list for every kilobyte added,
++    // so the time to read a large shader grew with the square of its size. From Recall (github.com/AsherJN/recall,
++    // patches/dxmt-shader-list-growth.patch, LGPL-2.1-or-later). Off: MADEIRA_DXMT_LIST_GROWTH = 0.
++    static const bool by_half = [] {
++      const char *value = std::getenv("MADEIRA_DXMT_LIST_GROWTH");
++      return !(value && value[0] == '0');
++    }();
+     while (new_capacity < required) {
+-      new_capacity = new_capacity + 1024;
++      new_capacity += by_half && new_capacity / 2 > 1024 ? new_capacity / 2 : 1024;
+     }
+ 
+     std::byte *new_data = static_cast<std::byte *>(std::malloc(new_capacity));

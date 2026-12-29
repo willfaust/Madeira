@@ -4,25 +4,25 @@ The words on the starting screen tell you what it is doing.
 
 ## 1. A normal start
 
-<img src="clips/d10-1.webp" width="300" alt="A normal start">
+<img src="clips/10-1.webp" width="300" alt="A normal start">
 
 The first start of a game takes longer.
 
 ## 2. No internet
 
-<img src="clips/d10-2.webp" width="300" alt="No internet">
+<img src="clips/10-2.webp" width="300" alt="No internet">
 
 Works if you signed in to Steam here before.
 
 ## 3. Account busy
 
-<img src="clips/d10-3.webp" width="300" alt="Account busy">
+<img src="clips/10-3.webp" width="300" alt="Account busy">
 
 Close the game on your other device and wait.
 
 ## 4. Not enough memory
 
-<img src="clips/d10-4.webp" width="300" alt="Not enough memory">
+<img src="clips/10-4.webp" width="300" alt="Not enough memory">
 
 Close Madeira and open it again. The game starts by itself.
 
@@ -67,4 +67,4 @@ If the screen says **Not enough memory** it offers **Close Madeira**. Close it, 
 </details>
 
 ---
-The clips are simplified drawings. [All guides](README.md) · [one-page picture](10-steam-start-stuck-or-offline.png)
+The clips are the real app (Madeira 0.3.23) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](10-steam-start-stuck-or-offline.png)

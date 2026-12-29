@@ -87,6 +87,15 @@ class SteamLibraryFetcher {
         return depots
     }
 
+    /// (lossless-scaling) The app IDs in the account's licenses, read from Steam now. From BCD (Copyright 2026 thebcd69, GPL-3.0-only,
+    /// LICENSE-BCD.md), modified for Madeira in December 2026: nothing is cached.
+    func ownedAppIDs() async throws -> Set<UInt32> {
+        try await session.ensureConnected()
+        let packageIDs = try await fetchLicenseList()
+        let tokens = try await fetchPICSAccessTokens(packageIDs: packageIDs)
+        return Set(try await fetchAppIDsFromPackages(packageIDs: packageIDs, tokens: tokens))
+    }
+
     /// Fetches PICS info for a single app on demand: one token round trip and
     /// one product-info round trip, no license list. Connects the session if it
     /// sits idle-disconnected.

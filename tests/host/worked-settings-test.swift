@@ -6,16 +6,24 @@ var bad = 0
 func check(_ ok: Bool, _ what: String) { print((ok ? "PASS: " : "FAIL: ") + what); if !ok { bad += 1 } }
 typealias Core = AutoTuneCore
 
-let table = #"""
-[{"game": "metro2033redux", "device": "iPhone17,1", "players": 1, "lines": {"env.MADEIRA_B": "1", "env.MADEIRA_A": "2"}},
- {"game": "twogame", "device": "iPhone17,1", "players": 2, "lines": {"env.MADEIRA_C": "1"}},
- {"game": "swapgame", "device": "iPhone17,1", "players": 5, "lines": {"swap-mb": "8192"}},
- {"game": "metro2033redux", "device": "iPad14,5", "players": 3, "lines": {"env.MADEIRA_D": "1"}}]
-"""#
-let loaded = Core.workedRules(from: Data(table.utf8), device: "iPhone17,1", phone: "iPhone")
-check(loaded.refused.isEmpty && loaded.rules.map(\.id) == ["worked-metro2033redux", "worked-twogame", "worked-swapgame"], "only this device model's entries: \(loaded.rules.map(\.id)) \(loaded.refused)")
+func file(_ entries: String, kind: String = "worked") -> Data { Data(#"{"format": 1, "kind": "\#(kind)", "made": "2026-12-25T10:00:00Z", "entries": [\#(entries)]}"#.utf8) }
+func entry(_ game: String, _ players: Int, _ lines: String, devices: String = #""iPhone17,1", "iPhone17,2""#, gb: Int = 8, build: Int = 306) -> String {
+    #"{"game": "\#(game)", "players": \#(players), "gb": \#(gb), "devices": [\#(devices)], "min_build": \#(build), "lines": {\#(lines)}}"#
+}
+let table = Core.workedFile(from: file([entry("metro2033redux", 1, #""env.MADEIRA_B": "1", "env.MADEIRA_A": "2""#), entry("twogame", 2, #""env.MADEIRA_C": "1""#), entry("swapgame", 5, #""swap-mb": "8192""#),
+    entry("bigram", 3, #""env.MADEIRA_D": "1""#, gb: 16), entry("otherchip", 3, #""env.MADEIRA_D": "1""#, devices: #""iPad14,5""#), entry("newgame", 1, #""env.MADEIRA_E": "1""#, build: 999)].joined(separator: ",")))!
+let loaded = Core.workedRules(table, device: "iPhone17,1", ramMB: 7644, phone: "iPhone")
+check(loaded.refused.isEmpty && loaded.rules.map(\.id) == ["worked-metro2033redux", "worked-twogame", "worked-swapgame", "worked-newgame"], "only this chip and memory: \(loaded.rules.map(\.id)) \(loaded.refused)")
+check(Core.workedRules(table, device: "iPhone17,2", ramMB: 7622, phone: "iPhone").rules == loaded.rules, "the bigger model with the same chip and memory gets the same")
+check([3851, 5914, 7455, 11695, 15497].map(Core.memoryClass) == [4, 6, 8, 12, 16], "memory as sold, from what iOS reports")
+for (what, bad) in [("a path", entry("g", 1, #""x": "C:/a""#)), ("a line break", entry("g", 1, #""x": "a\\nb""#)), ("a key with a space", entry("g", 1, #""a b": "1""#)), ("no line", entry("g", 1, "")),
+                    ("no device", entry("g", 1, #""x": "1""#, devices: "")), ("a title that is no key", entry("My Game", 1, #""x": "1""#))] {
+    check(Core.workedFile(from: file(entry("ok", 1, #""x": "1""#) + "," + bad)) == nil, "\(what) refuses the whole table")
+}
+check(Core.workedFile(from: file(entry("g", 1, #""x": "1""#), kind: "recs")) == nil, "another kind of file is refused")
+check(Core.workedFile(from: file(""))?.entries.isEmpty == true, "an empty table is a table (the server's off)")
 let one = loaded.rules[0], two = loaded.rules[1], swap = loaded.rules[2]
-check(one.reason == "This game stopped here, but it ran for another player on the same iPhone with: env.MADEIRA_A = 2; env.MADEIRA_B = 1.", one.reason)
+check(one.reason == "This game stopped here, but it ran for another player with the same chip and memory as this iPhone, with: env.MADEIRA_A = 2; env.MADEIRA_B = 1.", one.reason)
 check(!Core.mayTryItself(one, tryOn: true) && !Core.mayTryItself(one, tryOn: false), "one player: never by itself")
 check(Core.mayTryItself(two, tryOn: true) && Core.mayTryItself(two, tryOn: false), "two players: by itself")
 check(!Core.mayTryItself(swap, tryOn: true), "never-try settings: not by itself, however many players")
@@ -47,18 +55,18 @@ if case .takeOut = judge(.crashed, 5, false) { check(true, "stopped the same way
 if case .takeOut = judge(.killed, 90, true) { check(true, "Madeira closed: taken out") } else { check(false, "Madeira closed: taken out") }
 check(judge(.played, 10, true) == .wait, "a short run: wait")
 
+check(Core.pick(rules, scan: scan("New Game"), ending: .crashed, build: "0.3.12 (312)", config: [:], getHelpKeys: [], tried: []) == nil, "not on a build older than the ones it worked on")
+
 // The table this build ships.
-let shipped = try! JSONDecoder().decode([Core.Worked].self, from: Data(Core.workedJSON.utf8))
-let devices = Set(shipped.map(\.device))
-var count = 0
-for d in devices {
-    let l = Core.workedRules(from: Data(Core.workedJSON.utf8), device: d, phone: "iPhone", taken: Set(Core.builtIn.rules.map(\.id)))
-    check(l.refused.isEmpty, "shipped rules for \(d) are whole \(l.refused)"); count += l.rules.count
-    for r in l.rules where (r.players ?? 0) > 1 { check(Core.mayTryItself(r, tryOn: true), "\(r.id): no never-try setting") }
+let shipped = Core.workedFile(from: Data(Core.workedJSON.utf8))
+check(shipped != nil, "the shipped table is whole")
+var used = Set<String>()
+for (d, gb) in Set((shipped?.entries ?? []).flatMap { e in e.devices.map { "\($0) \(e.gb)" } }).map({ ($0.split(separator: " ")[0], Int($0.split(separator: " ")[1])!) }) {
+    let l = Core.workedRules(shipped!, device: String(d), ramMB: gb * 950, phone: "iPhone", taken: Set(Core.builtIn.rules.map(\.id)))
+    if !l.refused.isEmpty { check(false, "\(d): \(l.refused)") }
+    for r in l.rules { used.insert(r.id); if (r.players ?? 0) > 1 { check(Core.mayTryItself(r, tryOn: true), "\(r.id): no never-try setting") } }
 }
-check(count == shipped.count, "every shipped entry is a rule (\(count) of \(shipped.count))")
-let raw = try! JSONSerialization.jsonObject(with: Data(Core.workedJSON.utf8)) as! [[String: Any]]
-check(raw.allSatisfy { Set($0.keys) == ["game", "device", "players", "lines"] } && shipped.allSatisfy { w in
-    w.device.range(of: #"^(iPhone|iPad)\d+,\d+$"#, options: .regularExpression) != nil && !w.lines.contains { $0.value.contains("/") || $0.value.contains("\\") || $0.value.contains("@") }
-}, "nothing but game, device model, a count and lines")
+check(used == Set((shipped?.entries ?? []).map { "worked-" + $0.game }), "every shipped entry is a rule somewhere (\(used.count))")
+let raw = (try! JSONSerialization.jsonObject(with: Data(Core.workedJSON.utf8)) as! [String: Any])["entries"] as! [[String: Any]]
+check(raw.allSatisfy { Set($0.keys) == ["game", "players", "gb", "devices", "min_build", "lines"] }, "nothing but game, player count, memory, models, build and lines")
 print(bad == 0 ? "ALL PASS" : "\(bad) FAILED"); exit(bad == 0 ? 0 : 1)

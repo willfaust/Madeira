@@ -224,7 +224,8 @@ assert(ruleSize <= HelpReport.maxRuleBytes)
 assert(rulePart.key.reduce(0) { $0 + $1.utf8.count + 1 } + ruleSize <= HelpReport.maxKeyBytes + 200, "the rule lines come out of the key lines' budget")
 assert(HelpReport.text(build: "b", device: "d", log: rulePart, game: nil, cfg: nil).contains("## Lines the fix rules look for"))
 // (keep-lines)
-var keptLog = ["[build] v0.2.0 (5)", "[hang] first", "0024 [thread-sample] ml876 b1 cpu=0% asleep"]
+let offFix = "err:   [off-fix] the game remakes more than 2000 thrown-away Direct3D buffers a second (env.MADEIRA_DXMT_DYN_RESERVE = 1 keeps up to 48 MB more of them for reuse)"
+var keptLog = ["[build] v0.2.0 (5)", offFix, "[hang] first", "0024 [thread-sample] ml876 b1 cpu=0% asleep"]
 for i in 0..<900 { keptLog.append("[14:35:01.123] [footprint] rev=ml358 used=\(i) left=1") }
 for i in 0..<300 { keptLog.append("[winios-gl] Perf hwnd \(i)") }
 for i in 0..<9 { keptLog.append("ios memory warning level \(i)") }
@@ -233,7 +234,8 @@ keptLog.append("[session-summary] ended")
 let keptPath = dir.appendingPathComponent("kept-log.txt")
 try! keptLog.joined(separator: "\n").write(to: keptPath, atomically: true, encoding: .utf8)
 let keptPart = HelpReport.read(keptPath)
-assert(keptPart.kept.first == "[session-summary] ended", "in the order of the list: \(keptPart.kept.prefix(3))")
+assert(keptPart.kept.first == offFix, "a fix that is off and would have helped reaches Get Help whole")
+assert(keptPart.kept.dropFirst().first == "[session-summary] ended", "in the order of the list: \(keptPart.kept.prefix(3))")
 assert(keptPart.kept.filter { $0.contains("[footprint]") && $0.contains("used=") } == (897..<900).map { "[14:35:01.123] [footprint] rev=ml358 used=\($0) left=1" }, "the last lines, after a time stamp")
 assert(keptPart.kept.contains { $0.contains("897 more [footprint] rev=ml358 lines left out") })
 assert(keptPart.kept.contains { $0.contains("[thread-sample]") } && !keptPart.kept.contains { $0.contains("Perf hwnd") })

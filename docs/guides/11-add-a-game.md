@@ -4,27 +4,27 @@ From a store, or from a folder you already have.
 
 ## 1. Sign in to a store
 
-<img src="clips/g11-1.webp" width="300" alt="Sign in to a store">
+<img src="clips/11-1.webp" width="300" alt="Sign in to a store">
 
 Then install its games from the **Store** tab.
 
-## 2. Or copy a game folder
+## 2. Or import a game folder
 
-<img src="clips/d11-2.webp" width="300" alt="Or copy a game folder">
+<img src="clips/11-2.webp" width="300" alt="Or import a game folder">
 
-Copy the whole folder into **Madeira › wine › drive_c**.
+Tap **+**, then **Import a Folder or ZIP**, and pick the game’s whole folder.
 
-## 3. Add it to the Library
+## 3. Add one already copied
 
-<img src="clips/g11-4.webp" width="300" alt="Add it to the Library">
+<img src="clips/11-3.webp" width="300" alt="Add one already copied">
 
 Tap **+**, open the folder and pick the game’s .exe.
 
 ## 4. Battle.net
 
-<img src="clips/g11-5.webp" width="300" alt="Battle.net">
+<img src="clips/11-4.webp" width="300" alt="Battle.net">
 
-Run the installer, sign in, come back and tap **Add Battle.net**.
+Tap **Get Battle.net**, play the installer and sign in, then come back and tap **Add Battle.net**.
 
 <details>
 <summary><b>If it does not work</b></summary>
@@ -67,4 +67,4 @@ The same **Add a Game** page has **Get Battle.net** at the top. Run the installe
 </details>
 
 ---
-Clips marked Drawing are simplified. The others are the real app (Madeira 0.3.13) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](11-add-a-game.png)
+The clips are the real app (Madeira 0.3.23) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](11-add-a-game.png)

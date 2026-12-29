@@ -205,6 +205,34 @@ enum MadeiraDock {
         return (lent, Set((state["InstalledDepots"]?.fields ?? [:]).keys.prefix(256)))
     }
 
+    /// [steam-refused-record] What the install records say when Steam refuses a start for missing content (17, 19, 20):
+    /// the game's own record and the ones of the apps it takes shared depots from, with each depot it needs there.
+    /// Numbers only, read once per refusal, nothing is written. No log said so far why Steam refuses.
+    static func refusedRecords(app: Int, drive: URL) -> [String] {
+        func record(_ id: Int) -> (SteamValue, Data)? {
+            for library in steamLibraries(drive: drive) {
+                let url = drive.appendingPathComponent(library + "/appmanifest_\(id).acf")
+                guard let data = try? Data(contentsOf: url), data.count <= 1 << 20, var parser = try? SteamKeyValues(data),
+                      let state = (try? parser.read())?["AppState"] else { continue }
+                return (state, data)
+            }
+            return nil
+        }
+        func numbers(_ state: SteamValue) -> String {
+            ["StateFlags", "UpdateResult", "buildid", "TargetBuildID"].map { "\($0)=\(state[$0]?.string.flatMap { UInt64($0) }.map(String.init) ?? "-")" }.joined(separator: " ")
+        }
+        guard let (own, data) = record(app) else { return ["app=\(app) record=missing"] }
+        let lent = depots(manifest: data).lent
+        var lines = ["app=\(app) \(numbers(own)) owners=\(lent.count)"]
+        for (owner, needed) in lent.sorted(by: { $0.key < $1.key }).prefix(8) {
+            guard let (state, _) = record(owner) else { lines.append("app=\(app) owner=\(owner) record=missing"); continue }
+            let held = state["InstalledDepots"]?.fields ?? [:]
+            let list = needed.sorted().prefix(16).map { "\($0):\(held[$0]?["manifest"]?.string.flatMap { UInt64($0) }.map(String.init) ?? "missing")" }
+            lines.append("app=\(app) owner=\(owner) \(numbers(state)) needs=\(list.joined(separator: ","))")
+        }
+        return lines
+    }
+
     /// Installed games in the client's own library (`<client>/steamapps`) and the other
     /// libraries on C: that its `libraryfolders.vdf` lists. Read-only.
     static func games(drive: URL) -> [DockGame] {
@@ -670,6 +698,9 @@ enum MadeiraDock {
         let report = parseReport(data)
         for key in report.fields.keys.sorted() where report.fields[key] != lastReport.fields[key] {
             SteamLog.event("[dock-report] \(key)=\(report.fields[key]!)")
+            if key == "launch-update-wait", let app = DockOffline.sessionApp {
+                for line in refusedRecords(app: app, drive: drive) { SteamLog.event("[steam-refused-record] " + line) }
+            }
         }
         // The host ended: its whole report, in order, so the sequence and repeats of
         // its numeric fields are in the diagnostic log (each line is `[steam-host]

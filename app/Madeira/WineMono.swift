@@ -309,7 +309,6 @@ private struct TarReader {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var installed = false
     @Published var error: String?
-    private var observation: NSKeyValueObservation?
 
     /// Library/Application Support/WineMono; WineProcessBridge.m looks for `wine-mono` in it.
     static var root: URL {
@@ -389,32 +388,22 @@ private struct TarReader {
         log("download \(build.url.absoluteString)")
         phase = .downloading(0)
         let archive = root.appendingPathComponent("download.tar.xz")
-        let task = URLSession.shared.downloadTask(with: build.url) { temp, response, failure in
-            // The temporary file is removed when this returns: move it first.
-            var moved: Error? = failure
-            if failure == nil, let temp {
-                if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                    moved = WineMonoInstallError.message("WineHQ answered \(http.statusCode).")
-                } else {
-                    try? FileManager.default.removeItem(at: archive)
-                    do { try FileManager.default.moveItem(at: temp, to: archive) } catch { moved = error }
-                }
-            }
-            let outcome = moved
-            Task { @MainActor in WineMonoModel.shared.downloaded(archive: archive, error: outcome) }
+        // (runtime-download-resume) retries and carries on after a stall (RuntimeDownload.swift)
+        Task { @MainActor in
+            var outcome: Error?
+            do {
+                try await RuntimeDownload.fetch(build.url, to: archive, bytes: build.tarBytes, server: "WineHQ",
+                                                log: { line in Task { @MainActor in WineMonoModel.shared.log(line) } },
+                                                progress: { received in Task { @MainActor in
+                                                    let model = WineMonoModel.shared
+                                                    if case .downloading = model.phase { model.phase = .downloading(min(Double(received) / Double(build.tarBytes), 1)) }
+                                                } })
+            } catch { outcome = error }
+            downloaded(archive: archive, error: outcome)
         }
-        observation = task.progress.observe(\.fractionCompleted) { progress, _ in
-            let f = progress.fractionCompleted
-            Task { @MainActor in
-                let model = WineMonoModel.shared
-                if case .downloading = model.phase { model.phase = .downloading(f) }
-            }
-        }
-        task.resume()
     }
 
     private func downloaded(archive: URL, error failure: Error?) {
-        observation = nil
         if let failure {
             fail("The download failed: \(failure.localizedDescription)"); return
         }

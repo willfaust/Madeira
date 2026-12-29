@@ -87,6 +87,8 @@ enum HelpReport {
     /// not fit in `maxKeptBytes` is left out from the end of this list, and their bytes come out of the key lines'
     /// budget, so the report does not grow. Off: env.MADEIRA_REPORT_KEEP_LINES = 0 in madeira.cfg.
     static let keptKinds: [(tag: String, head: Int, tail: Int)] = [
+        // (dxmt-dyn-fast) a fix that is off and would have helped; the line comes once, often long before the end
+        ("[off-fix]", 6, 2),
         // how it ended, and what it was like until then
         ("[session-summary]", 0, 1), ("ios memory warning", 0, 2), ("[footprint] rev=ml358", 0, 3), ("[mem-bd] #", 0, 14),
         ("[last-run]", 1, 0), ("[hang]", 1, 2), ("[hitch]", 0, 3), ("[child-end]", 0, 12), ("[metal-bg]", 0, 2), ("[cpu-clamp]", 0, 2),

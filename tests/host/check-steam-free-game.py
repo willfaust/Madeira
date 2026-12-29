@@ -32,7 +32,7 @@ check('if result == 1, !packages.isEmpty { session.addGrantedLicenses(packages) 
 check('keepFreeApps(answer.grantedApps.isEmpty ? [appID] : answer.grantedApps)' in a
       and a.index('keepFreeApps(') < a.index('refreshLibrary(interactive: false)'),
       'a granted app is kept before the library is read (Steam grants TF2 as an app, no package: Test 15 log)')
-r = lib[lib.index('func refreshLibrary(interactive: Bool = true) async {'):]
+r = lib[lib.index('func refreshLibrary(interactive: Bool = true'):]
 r = r[:r.index('writeCache()')]
 check('let extra = freeApps().filter { !known.contains($0) }' in r and 'fetcher.fetchAppInfos(appIDs: extra)' in r
       and r.index('apps += infos') < r.index('let games = apps.filter(\\.installableOnWindows)'),

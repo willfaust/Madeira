@@ -133,6 +133,54 @@ final class SteamLANRelay: @unchecked Sendable {
     var ownStatus: (clientID: UInt64, status: Data)? { lock.lock(); defer { lock.unlock() }; return own }
 }
 
+/// Why a download did not come from a PC on this network, in words for the
+/// download's row (steam-lan-reason). Only what the app saw: Steam's own
+/// answer codes are given as numbers where their cause is not certain.
+enum SteamLANMiss: Equatable, Sendable {
+    /// This device has no local network address.
+    case noNetwork
+    /// Steam relayed no PC of this account.
+    case noPC
+    /// Steam relayed this PC without an IPv4 address.
+    case noAddress(String)
+    /// This PC's addresses are all on other networks.
+    case otherNetwork(String)
+    /// Nothing could be sent to the PC (`DiscoveryReport.blocked`).
+    case notAllowed
+    /// The PC (or the typed address) sent nothing back.
+    case noAnswer(String)
+    /// Steam or the PC refused, with this EResult.
+    case refused(String, Int32)
+    /// Steam opened the PC, but for none of the files wanted.
+    case noFiles(String)
+    /// The request to Steam failed.
+    case failed
+
+    var text: String {
+        switch self {
+        case .noNetwork: return "No PC used: this device is not on Wi-Fi."
+        case .noPC:
+            return "No PC found. Open Steam on the PC, signed in to this same account, then pause and resume this download."
+        case .noAddress(let pc):
+            return "\(pc) is online, but Steam gave no address for it. Type its IP address in Settings › Steam › PC address, then pause and resume."
+        case .otherNetwork(let pc):
+            return "\(pc) is online, but on another network. Put both on the same network, then pause and resume."
+        case .notAllowed:
+            return "Madeira could not reach the PC. Turn Madeira on in iOS Settings › Privacy & Security › Local Network, check the PC is awake, then pause and resume."
+        case .noAnswer(let pc):
+            return "\(pc) did not answer. Check that it is awake with Steam open and that its firewall allows Steam, then pause and resume."
+        case .refused(let pc, 9):   // FileNotFound
+            return "\(pc) does not offer this game. It must be installed and up to date there."
+        case .refused(let pc, 10):  // Busy
+            return "\(pc) is busy. Close games and stop downloads there, then pause and resume."
+        case .refused(let pc, let code):
+            return "\(pc) refused (Steam code \(code)). In Steam there, check Settings › Downloads › Game file transfer over local network."
+        case .noFiles(let pc): return "\(pc) has none of the files this download needs."
+        case .failed: return "No PC used: the request to Steam failed."
+        }
+    }
+}
+
 enum SteamLANPeer {
     static let discoveryPort: UInt16 = 27036
     /// 0xFFFFFFFFA05F4C21, little-endian, at the start of every discovery datagram.
@@ -253,6 +301,9 @@ enum SteamLANPeer {
         /// Where the status came from (the PC may answer from another of its addresses).
         var from = ""
         var note = ""
+        /// Nothing could be sent: no route to the PC, which is also what iOS
+        /// says while its Local Network question is open or was refused.
+        var blocked = false
     }
 
     /// Ask the Steam client at `host` (an IPv4 address) for its status. Blocking;
@@ -352,6 +403,7 @@ enum SteamLANPeer {
                 if others.count < 3 { others.append("\(source):\(n)") }
             }
         }
+        report.blocked = sent == 0 && sendErrno == EHOSTUNREACH
         report.note = "sent=\(sent)/\(max(1, attempts)) send-errno=\(sendErrno) received=\(datagrams) answered=\(answered) bound=\(boundPort)" +
             (others.isEmpty ? "" : " other=\(others.joined(separator: ","))")
         return report
@@ -551,6 +603,32 @@ enum SteamLANPeer {
 
     // MARK: Helpers
 
+    /// The IPv4 network mask of the interface with address `ip` (host order), or a /24's.
+    static func netmask(of ip: UInt32) -> UInt32 {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return 0xFFFF_FF00 }
+        defer { freeifaddrs(list) }
+        func address(_ sa: UnsafeMutablePointer<sockaddr>) -> UInt32 {
+            sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+        }
+        for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            guard let sa = entry.pointee.ifa_addr, sa.pointee.sa_family == sa_family_t(AF_INET),
+                  let mask = entry.pointee.ifa_netmask, address(sa) == ip else { continue }
+            let value = address(mask)
+            return value == 0 ? 0xFFFF_FF00 : value
+        }
+        return 0xFFFF_FF00
+    }
+
+    /// `address` is in the network of `local`: the same /24, or the same
+    /// network by `mask` where that is larger (a 255.255.252.0 or /16 network).
+    static func sameNetwork(_ address: String, local: UInt32, mask: UInt32) -> Bool {
+        var parsed = in_addr()
+        guard inet_pton(AF_INET, address, &parsed) == 1 else { return false }
+        let wide = mask & 0xFFFF_FF00
+        return UInt32(bigEndian: parsed.s_addr) & wide == local & wide
+    }
+
     static func append32(_ data: inout Data, _ value: UInt32) {
         withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
     }
@@ -588,7 +666,10 @@ final class SteamPeerChunkSource: @unchecked Sendable {
     private(set) var chunks = 0
     private(set) var bytes: UInt64 = 0
     private(set) var failures = 0
+    private(set) var missing = 0
     static let maximumFailuresInARow = 4
+    /// Chunks the PC may lack before it counts as useless (see `recordMissing`).
+    static let maximumMissing = 64
     /// Seconds without any answer while requests are waiting before the
     /// connection counts as broken.
     static let answerTimeout: TimeInterval = 15
@@ -605,8 +686,12 @@ final class SteamPeerChunkSource: @unchecked Sendable {
 
     /// The PC's host name, for the download's status.
     let name: String
+    /// Whether a chunk the PC lacks is counted apart from a broken answer (steam-lan-reason).
+    let allowsMissing: Bool
 
-    init(host: String, port: UInt16, appID: UInt32, depots: Set<UInt32>, accessToken: UInt64, name: String = "") {
+    init(host: String, port: UInt16, appID: UInt32, depots: Set<UInt32>, accessToken: UInt64, name: String = "",
+         allowsMissing: Bool = true) {
+        self.allowsMissing = allowsMissing
         self.host = host; self.port = port; self.appID = appID; self.depots = depots; self.accessToken = accessToken
         self.name = name.isEmpty ? host : name
     }
@@ -656,6 +741,16 @@ final class SteamPeerChunkSource: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         failures += 1; failuresInARow += 1
         if !disabled, failuresInARow >= Self.maximumFailuresInARow { disabled = true; return true }
+        return false
+    }
+
+    /// The PC answered at once that it lacks this chunk (another build or
+    /// language there): not a broken connection. Returns true when it lacks so
+    /// many that asking it is no use.
+    @discardableResult func recordMissing() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        missing += 1; failuresInARow = 0
+        if !disabled, missing >= Self.maximumMissing, missing > chunks * 4 { disabled = true; return true }
         return false
     }
 

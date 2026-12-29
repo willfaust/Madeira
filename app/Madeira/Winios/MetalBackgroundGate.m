@@ -46,7 +46,18 @@
 static pthread_mutex_t mbg_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t mbg_cond = PTHREAD_COND_INITIALIZER;
 static int mbg_inactive;
+static int mbg_count;                  /* wrapped classes; 0 = not installed */
 static unsigned mbg_logged;
+/* vk-leave-drain: a Vulkan game that is left stops at its next present, and the work it submitted before goes through
+ * first. Held from the first moment, a buffer another queue's committed buffer waits for never ran: that one timed out
+ * on the GPU about 4 s later and MoltenVK lost the device for good (BeamNG.drive, 0.3.13). Apple allows finishing the
+ * current frame after WillResignActive; the limit is DidEnterBackground, or MBG_DRAIN_S if that comes first.
+ * Only once the game has presented through Vulkan. Off: env.MADEIRA_VK_LEAVE_DRAIN = 0 (holds at once, as before). */
+#define MBG_DRAIN_S 0.8
+static int mbg_background;             /* mbg_lock */
+static double mbg_left_at;             /* mbg_lock */
+static unsigned mbg_drained;           /* mbg_lock: buffers let through since the app was left */
+static _Atomic int mbg_vk_presents;
 /* 1 (default): while inactive, a commit whose caller is SwiftUI's RenderBox is not held. Held, it left
  * the main thread waiting on RenderBox in the scene-update watchdog (10 s) when Madeira went to the
  * background: 0x8BADF00D, Sentry GET-HELP-LOGS-31W. 0 = hold every off-main commit (0.2.180). Only
@@ -54,6 +65,18 @@ static unsigned mbg_logged;
 static int mbg_skip_render = 1;
 
 void madeira_metal_gate_skip_system(int on) { mbg_skip_render = on; }
+
+static double mbg_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+/* mbg_lock held, app inactive */
+static int mbg_draining(void) {
+    return !mbg_background && atomic_load_explicit(&mbg_vk_presents, memory_order_relaxed)
+           && mbg_now() - mbg_left_at < MBG_DRAIN_S;
+}
 
 static int mbg_inactive_now(void) {
     pthread_mutex_lock(&mbg_lock);
@@ -71,18 +94,53 @@ static int mbg_caller_is_renderbox(void *ra) {
 
 static Class mbg_class[MBG_CLASSES];
 static IMP mbg_orig[MBG_CLASSES];
-static int mbg_count;
 
 static void mbg_set(int inactive) {
     pthread_mutex_lock(&mbg_lock);
+    if (inactive && !mbg_inactive) {
+        mbg_left_at = mbg_now();
+        mbg_drained = 0;
+    }
+    if (!inactive) mbg_background = 0;
     mbg_inactive = inactive;
     pthread_cond_broadcast(&mbg_cond);
     pthread_mutex_unlock(&mbg_lock);
 }
 
-static void mbg_wait(void) {
+static void mbg_enter_background(void) {
+    pthread_mutex_lock(&mbg_lock);
+    mbg_background = 1;
+    pthread_mutex_unlock(&mbg_lock);
+}
+
+/* vk-leave-drain: win32u calls this right before a Vulkan game's present (vulkan_ios.c), with no lock held. */
+__attribute__((used, visibility("default")))
+void madeira_vk_present_wait_active(void) {
+    static _Atomic int on = -1;
+    int v = atomic_load_explicit(&on, memory_order_relaxed);
+    if (v < 0) {
+        const char *e = getenv("MADEIRA_VK_LEAVE_DRAIN");
+        v = mbg_count && !(e && e[0] == '0' && !e[1]);   /* not with background-gpu-gate = 0 */
+        atomic_store_explicit(&on, v, memory_order_relaxed);
+    }
+    if (!v || [NSThread isMainThread]) return;
+    atomic_store_explicit(&mbg_vk_presents, 1, memory_order_relaxed);
     pthread_mutex_lock(&mbg_lock);
     if (mbg_inactive) {
+        double t0 = mbg_now();
+        fprintf(stderr, "[vk-leave] app inactive: the game stops before its next Vulkan present rev=vk-leave-drain-1\n");
+        while (mbg_inactive) pthread_cond_wait(&mbg_cond, &mbg_lock);
+        fprintf(stderr, "[vk-leave] app active: presents go on after %.1f s, %u command buffers finished first\n",
+                mbg_now() - t0, mbg_drained);
+    }
+    pthread_mutex_unlock(&mbg_lock);
+}
+
+static void mbg_wait(void) {
+    pthread_mutex_lock(&mbg_lock);
+    if (mbg_inactive && mbg_draining()) {
+        mbg_drained++;
+    } else if (mbg_inactive) {
         struct timespec t0, t1;
         int log = mbg_logged < 32;
         if (log) mbg_logged++;
@@ -108,7 +166,7 @@ void madeira_metal_gate_wait(void) {
  * buffers it commits. MoltenVK and KosmicKrisp never pass it, so their games read n/a. This second meter counts what
  * winemetal does not, the same way (the part of GPUStartTime..GPUEndTime no earlier buffer covered), and
  * madeira_gpu_total_* below hands out one figure: winemetal's while it moves, else this one.
- * Off by default (such games read n/a; nothing is attached): env.MADEIRA_GPU_METER_VK = 1 turns it on. */
+ * On by default (gpu-meter-vk-on); env.MADEIRA_GPU_METER_VK = 0: such games read n/a and nothing is attached. */
 extern void madeira_gpu_meter_enable(int on);
 extern double madeira_gpu_meter_busy_seconds(void);
 extern uint64_t madeira_gpu_meter_cmdbufs(void);
@@ -124,7 +182,7 @@ static int vkm_enabled(void) {
     int on = atomic_load_explicit(&v, memory_order_relaxed);
     if (on < 0) {
         const char *e = getenv("MADEIRA_GPU_METER_VK");
-        on = (e && e[0] == '1' && !e[1]);
+        on = !(e && e[0] == '0' && !e[1]);
         atomic_store_explicit(&v, on, memory_order_relaxed);
     }
     return on;
@@ -285,6 +343,8 @@ int madeira_metal_gate_install(void) {
                         usingBlock:^(NSNotification *n) { (void)n; mbg_set(1); }];
             [nc addObserverForName:@"UIApplicationDidBecomeActiveNotification" object:nil queue:nil
                         usingBlock:^(NSNotification *n) { (void)n; mbg_set(0); }];
+            [nc addObserverForName:@"UIApplicationDidEnterBackgroundNotification" object:nil queue:nil
+                        usingBlock:^(NSNotification *n) { (void)n; mbg_enter_background(); }];
         }
     });
     return mbg_count;

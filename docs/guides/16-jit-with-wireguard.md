@@ -4,31 +4,31 @@ Set this up once. You need SideStore 0.7.0 or newer, and Wi-Fi.
 
 ## 1. Get WireGuard
 
-<img src="clips/d16-1.webp" width="300" alt="Get WireGuard">
+<img src="clips/16-1.webp" width="300" alt="Get WireGuard">
 
 It is free in the App Store.
 
 ## 2. Send it the config
 
-<img src="clips/d16-2.webp" width="300" alt="Send it the config">
+<img src="clips/16-2.webp" width="300" alt="Send it the config">
 
 In **SideStore › Settings › User Customizations**.
 
 ## 3. Turn on EMProxy
 
-<img src="clips/d16-3.webp" width="300" alt="Turn on EMProxy">
+<img src="clips/16-3.webp" width="300" alt="Turn on EMProxy">
 
 SideStore closes. Open it again.
 
 ## 4. Turn on the tunnel
 
-<img src="clips/d16-4.webp" width="300" alt="Turn on the tunnel">
+<img src="clips/16-4.webp" width="300" alt="Turn on the tunnel">
 
-Leave SideStore open in the background.
+Open SideStore first and leave it open in the background.
 
 ## 5. Enable JIT
 
-<img src="clips/g16-3.webp" width="300" alt="Enable JIT">
+<img src="clips/09-1.webp" width="300" alt="Enable JIT">
 
 First time? Pair first in **Settings › JIT › JIT setup**.
 
@@ -77,4 +77,4 @@ Leave SideStore open in the background; don’t swipe it away. Go to Madeira and
 </details>
 
 ---
-Clips marked Drawing are simplified. The others are the real app (Madeira 0.3.13) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](16-jit-with-wireguard.png)
+Clips marked Drawing are simplified. The others are the real app (Madeira 0.3.23) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](16-jit-with-wireguard.png)

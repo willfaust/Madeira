@@ -81,7 +81,6 @@ dragonsword-awakening	DragonSword: Awakening	skip	named in skip-ids.txt
 dumpster-gang	Dumpster Gang	untried	BCD's notes: not tried
 dying-light-the-beast	Dying Light: The Beast	incomplete	Madeira does not read: d3d12-pipeline-library
 echo-weaver	Echo Weaver	untried	BCD's notes: Diagnostics only
-enshrouded	Enshrouded	incomplete	Madeira does not read: env.MADEIRA_POOL_MARGIN_MB, mempool-mb
 eslabong	Eslabong	skip	named in skip-ids.txt
 fallout-4	Fallout 4	incomplete	Madeira does not read: env.MADEIRA_SPAWN_SWAP
 far-cry-primal	Far Cry Primal	skip	named in skip-ids.txt

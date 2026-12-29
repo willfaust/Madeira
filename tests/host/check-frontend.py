@@ -173,7 +173,15 @@ enum GamepadInput { static let keyboardMouseAvailable = true }   // LibraryEntry
 struct GestureZone: Codable, Identifiable, Equatable { var id = UUID() }   // LibraryEntry.zones (GestureZones.swift)
 enum ScreenEffects { static func atLaunch(_ gameLines: [String: String]) {} }   // screen-fx: its own test is check-screen-effects.py
 enum VideoFrames { static var running = 0; static func atLaunch(_ gameLines: [String: String]) {} }   // video-frames: its own test is check-video-frames.py
+enum LosslessScaling {   // lossless-scaling: its own test is check-lossless-scaling.py
+    struct Control { var enabled = false, generated = 1, flow = 1.0, performance = true }
+    static func atLaunch(_ gameLines: [String: String], linux: Bool) {}
+    static var running = false
+    static func ended() {}
+    static func kept(_ frames: Int?) -> Int? { frames }
+}
 enum GraphicsPresets { static func atLaunch(entry: LibraryEntry) {} }   // graphics-presets: its own test is check-graphics-presets.py
+enum GodotStart { static func arguments(_ own: String, folder: URL, program: String, line: (String) -> String?) -> String? { nil } }   // godot-vulkan-off: its own test is check-godot-vulkan-off.py
 enum LibraryError: LocalizedError { case message(String) }
 func env(_ name: String) -> String? { getenv(name).map { String(cString: $0) } }
 '''
@@ -182,6 +190,8 @@ swift += block(pad_assist, 'struct PadAssistSettings: Codable, Equatable, Sendab
 swift += block(lib, 'struct LibraryEntry: Codable, Identifiable') + '\n'
 swift += block(lib, 'enum SyncEngine: String, CaseIterable, Identifiable') + '\n'
 swift += '\n'.join(l for l in display.splitlines() if not l.startswith('import ')) + '\n'
+# (pad-follow) LibraryController asks this switch before it repeats a held direction.
+swift += block((root / 'app/Madeira/PadHighlight.swift').read_text(), 'enum PadFollow {') + '\n'
 swift += block(lib, 'final class LibraryController: ObservableObject, @unchecked Sendable') + '\n'
 swift += r'''
 setvbuf(stdout, nil, _IONBF, 0)

@@ -1,0 +1,506 @@
+diff --git a/src/dxmt/dxmt_bcn.cpp b/src/dxmt/dxmt_bcn.cpp
+--- a/src/dxmt/dxmt_bcn.cpp
++++ b/src/dxmt/dxmt_bcn.cpp
+@@ -1,4 +1,11 @@
+ #include "dxmt_bcn.hpp"
++#if DXMT_BCN_NEON
++#include <arm_neon.h>
++#include <cstdlib>
++#ifdef _WIN32
++#include <windows.h>
++#endif
++#endif
+ 
+ namespace dxmt {
+ 
+@@ -95,7 +102,7 @@
+ /* ns=subsets pb=partition bits rb=rotation bits isb=index-select bits
+  * cb/ab=colour/alpha endpoint bits epb=per-endpoint P-bit spb=shared P-bit
+  * ib/ib2=index bits */
+-static const Bc7Mode kModes[8] = {
++static constexpr Bc7Mode kModes[8] = {
+   {3, 4, 0, 0, 4, 0, 1, 0, 3, 0},
+   {2, 6, 0, 0, 6, 0, 0, 1, 3, 0},
+   {3, 6, 0, 0, 5, 0, 0, 0, 2, 0},
+@@ -217,4 +224,377 @@
+   }
+ }
+ 
++#if DXMT_BCN_NEON
++/* The same texels as the block decoders above and in dxmt_bcn.hpp, a whole
++ * block at a time in vector registers. Every GPU without BC sampling gets its
++ * BC textures through here, on the thread that uploads them.
++ * tests/host/check-bcn-neon.py in the Madeira repository compares the two
++ * decoders byte for byte. */
++namespace {
++
++/* ---- BC1 / BC2 / BC3 ---------------------------------------------------- */
++
++/* One row of 2-bit colour indices (a byte) -> the shuffle that picks its four
++ * texels out of a 4-entry RGBA palette. */
++struct Bc1RowShuffle {
++  uint8_t m[256][16];
++  constexpr Bc1RowShuffle() : m() {
++    for (int row = 0; row < 256; row++)
++      for (int t = 0; t < 4; t++)
++        for (int c = 0; c < 4; c++)
++          m[row][t * 4 + c] = (uint8_t)(((row >> (2 * t)) & 3) * 4 + c);
++  }
++};
++constexpr Bc1RowShuffle kBc1Row{};
++
++inline uint32_t
++rgb565_to_rgba8(uint16_t c) {
++  uint8_t rgb[3];
++  bcn_rgb565(c, rgb);
++  return rgb[0] | (uint32_t)rgb[1] << 8 | (uint32_t)rgb[2] << 16 | 0xff000000u;
++}
++
++template <bool Punchthrough>
++inline void
++bc1_rows(const uint8_t *blk, uint8x16_t row[4]) {
++  const uint16_t c0 = (uint16_t)(blk[0] | (blk[1] << 8)), c1 = (uint16_t)(blk[2] | (blk[3] << 8));
++  const uint8x8_t ends = vcreate_u8((uint64_t)rgb565_to_rgba8(c0) | (uint64_t)rgb565_to_rgba8(c1) << 32);
++  const uint8x8_t swapped = vreinterpret_u8_u32(vrev64_u32(vreinterpret_u32_u8(ends)));
++  uint8x8_t mid; /* palette entries 2 and 3 */
++  if (!Punchthrough || c0 > c1) {
++    /* (2a + b + 1) / 3; 21846 / 65536 divides exactly over this range. */
++    const uint16x8_t sum = vaddq_u16(vmlal_u8(vmovl_u8(swapped), ends, vdup_n_u8(2)), vdupq_n_u16(1));
++    mid = vmovn_u16(vcombine_u16(vshrn_n_u32(vmull_n_u16(vget_low_u16(sum), 21846), 16),
++                                 vshrn_n_u32(vmull_high_n_u16(sum, 21846), 16)));
++  } else {
++    /* The average, then transparent black. */
++    mid = vreinterpret_u8_u32(vset_lane_u32(0, vreinterpret_u32_u8(vrhadd_u8(ends, swapped)), 1));
++  }
++  const uint8x16_t palette = vcombine_u8(ends, mid);
++  for (int y = 0; y < 4; y++)
++    row[y] = vqtbl1q_u8(palette, vld1q_u8(kBc1Row.m[blk[4 + y]]));
++}
++
++/* Replace the alpha of four RGBA rows with 16 separate alpha bytes. */
++inline void
++set_alpha(uint8x16_t row[4], uint8x16_t alpha) {
++  static const uint8_t kMerge[16] = {0, 1, 2, 16, 4, 5, 6, 17, 8, 9, 10, 18, 12, 13, 14, 19};
++  static const uint8_t kNextRow[16] = {0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4};
++  uint8x16_t merge = vld1q_u8(kMerge);
++  for (int y = 0; y < 4; y++) {
++    row[y] = vqtbl2q_u8((uint8x16x2_t){{row[y], alpha}}, merge);
++    merge = vaddq_u8(merge, vld1q_u8(kNextRow));
++  }
++}
++
++inline uint8x16_t
++bc2_alpha(const uint8_t *blk) {
++  const uint8x8_t pairs = vld1_u8(blk);
++  const uint8x8_t lo = vand_u8(pairs, vdup_n_u8(15)), hi = vshr_n_u8(pairs, 4);
++  const uint8x16_t a = vcombine_u8(vzip1_u8(lo, hi), vzip2_u8(lo, hi));
++  return vorrq_u8(a, vshlq_n_u8(a, 4));
++}
++
++/* ---- BC4 / BC5 and BC3's alpha ------------------------------------------ */
++
++/* 16 packed 3-bit indices, one per byte. */
++inline uint8x16_t
++unpack_index3(uint64_t bits) {
++  /* The two bytes each index lies in, and how far down to shift them. */
++  static const uint8_t kLow[16] = {0, 1, 0, 1, 0, 1, 1, 2, 1, 2, 1, 2, 2, 3, 2, 3};
++  static const uint8_t kHigh[16] = {3, 4, 3, 4, 3, 4, 4, 5, 4, 5, 4, 5, 5, 6, 5, 6};
++  static const int16_t kShift[8] = {0, -3, -6, -1, -4, -7, -2, -5};
++  const uint8x16_t v = vreinterpretq_u8_u64(vdupq_n_u64(bits));
++  const int16x8_t shift = vld1q_s16(kShift);
++  const uint16x8_t lo = vshlq_u16(vreinterpretq_u16_u8(vqtbl1q_u8(v, vld1q_u8(kLow))), shift);
++  const uint16x8_t hi = vshlq_u16(vreinterpretq_u16_u8(vqtbl1q_u8(v, vld1q_u8(kHigh))), shift);
++  return vandq_u8(vcombine_u8(vmovn_u16(lo), vmovn_u16(hi)), vdupq_n_u8(7));
++}
++
++inline uint8x16_t
++pick_scalars(uint8x8_t palette, const uint8_t *blk) {
++  uint64_t bits;
++  memcpy(&bits, blk, 8);
++  return vqtbl1q_u8(vcombine_u8(palette, palette), unpack_index3(bits >> 16));
++}
++
++inline uint8x16_t
++scalar_texels(const uint8_t *blk) {
++  const uint8_t a0 = blk[0], a1 = blk[1];
++  /* (w0 * a0 + w1 * a1 + round) * reciprocal >> 16, exact over this range */
++  const auto blend = [&](const uint16_t w0[8], const uint16_t w1[8], uint16_t round, uint16_t reciprocal) {
++    const uint16x8_t sum =
++        vmlaq_n_u16(vmlaq_n_u16(vdupq_n_u16(round), vld1q_u16(w0), a0), vld1q_u16(w1), a1);
++    return vmovn_u16(vcombine_u16(vshrn_n_u32(vmull_n_u16(vget_low_u16(sum), reciprocal), 16),
++                                  vshrn_n_u32(vmull_high_n_u16(sum, reciprocal), 16)));
++  };
++  uint8x8_t palette;
++  if (a0 > a1) {
++    static const uint16_t kW0[8] = {7, 0, 6, 5, 4, 3, 2, 1}, kW1[8] = {0, 7, 1, 2, 3, 4, 5, 6};
++    palette = blend(kW0, kW1, 3, 9363); /* / 7 */
++  } else {
++    static const uint16_t kW0[8] = {5, 0, 4, 3, 2, 1, 0, 0}, kW1[8] = {0, 5, 1, 2, 3, 4, 0, 0};
++    palette = blend(kW0, kW1, 2, 13108); /* / 5 */
++    palette = vset_lane_u8(255, vset_lane_u8(0, palette, 6), 7);
++  }
++  return pick_scalars(palette, blk);
++}
++
++/* Divides toward zero, which has no vector form as short as the loop. */
++inline uint8x16_t
++scalar_texels_signed(const uint8_t *blk) {
++  const int a0 = blk[0] == 0x80 ? -127 : (int8_t)blk[0], a1 = blk[1] == 0x80 ? -127 : (int8_t)blk[1];
++  int8_t a[8] = {(int8_t)a0, (int8_t)a1};
++  if (a0 > a1) {
++    for (int i = 1; i < 7; i++) a[i + 1] = (int8_t)(((7 - i) * a0 + i * a1) / 7);
++  } else {
++    for (int i = 1; i < 5; i++) a[i + 1] = (int8_t)(((5 - i) * a0 + i * a1) / 5);
++    a[6] = -127; a[7] = 127;
++  }
++  return pick_scalars(vreinterpret_u8_s8(vld1_s8(a)), blk);
++}
++
++/* ---- BC7 ---------------------------------------------------------------- */
++
++/* kW2, kW3 and kW4 as byte shuffle tables, by index width. */
++constexpr uint8_t kWeights[5][16] = {
++    {0}, {0}, {0, 21, 43, 64}, {0, 9, 18, 27, 37, 46, 55, 64},
++    {0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64}};
++
++/* Put an anchor index's implied zero back in at bit `at`, so that every index
++ * after it is a full index wide. */
++inline uint64_t
++insert_zero(uint64_t v, unsigned at) {
++  const uint64_t below = (1ull << at) - 1;
++  return (v & below) | ((v & ~below) << 1);
++}
++
++/* 16 packed Bits-wide indices, one per byte. */
++template <int Bits>
++inline uint8x16_t
++unpack_index(uint64_t v) {
++  if constexpr (Bits == 4) {
++    const uint8x8_t b = vcreate_u8(v);
++    const uint8x8_t lo = vand_u8(b, vdup_n_u8(15)), hi = vshr_n_u8(b, 4);
++    return vcombine_u8(vzip1_u8(lo, hi), vzip2_u8(lo, hi));
++  } else if constexpr (Bits == 3) {
++    return unpack_index3(v);
++  } else {
++    static const uint8_t kByte[16] = {0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3};
++    static const int8_t kShift[16] = {0, -2, -4, -6, 0, -2, -4, -6, 0, -2, -4, -6, 0, -2, -4, -6};
++    const uint8x16_t b = vqtbl1q_u8(vreinterpretq_u8_u64(vdupq_n_u64(v)), vld1q_u8(kByte));
++    return vandq_u8(vshlq_u8(b, vld1q_s8(kShift)), vdupq_n_u8(3));
++  }
++}
++
++inline uint8x16_t
++interp(uint8x16_t e0, uint8x16_t e1, uint8x16_t w) {
++  const uint8x16_t iw = vsubq_u8(vdupq_n_u8(64), w);
++  const uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(e0), vget_low_u8(iw)), vget_low_u8(e1), vget_low_u8(w));
++  const uint16x8_t hi = vmlal_high_u8(vmull_high_u8(e0, iw), e1, w);
++  return vrshrn_high_n_u16(vrshrn_n_u16(lo, 6), hi, 6);
++}
++
++template <int Mode>
++inline void
++bc7_mode_rows(const uint8_t *blk, uint8x16_t row[4]) {
++  constexpr Bc7Mode m = kModes[Mode];
++  constexpr unsigned nep = m.ns * 2;
++  unsigned __int128 bits;
++  memcpy(&bits, blk, 16);
++  bits >>= Mode + 1;
++  const auto get = [&](unsigned n) {
++    const uint32_t v = (uint32_t)bits & ((1u << n) - 1);
++    bits >>= n;
++    return v;
++  };
++  [[maybe_unused]] const uint32_t part = get(m.pb);
++  const uint32_t rot = get(m.rb), isel = get(m.isb);
++
++  /* ends[channel] has one byte per endpoint. */
++  constexpr int channels = m.ab ? 4 : 3;
++  uint8_t raw[4][8] = {}, pbit[8] = {};
++  for (int c = 0; c < channels; c++) {
++    const unsigned width = c == 3 ? m.ab : m.cb;
++    uint32_t field = get(nep * width); /* 30 bits at most */
++    for (unsigned e = 0; e < nep; e++, field >>= width)
++      raw[c][e] = (uint8_t)(field & ((1u << width) - 1));
++  }
++  constexpr bool has_pbit = m.epb || m.spb;
++  if (has_pbit) {
++    uint32_t field = get(m.epb ? nep : m.ns);
++    for (unsigned e = 0; e < nep; e++)
++      pbit[e] = (field >> (m.epb ? e : e / 2)) & 1;
++  }
++  uint8x8_t ends[4];
++  for (int c = 0; c < channels; c++) {
++    const int width = (c == 3 ? m.ab : m.cb) + has_pbit;
++    uint8x8_t v = vld1_u8(raw[c]);
++    if (has_pbit)
++      v = vorr_u8(vshl_n_u8(v, 1), vld1_u8(pbit));
++    ends[c] = vorr_u8(vshl_u8(v, vdup_n_s8((int8_t)(8 - width))), vshl_u8(v, vdup_n_s8((int8_t)(8 - 2 * width))));
++  }
++
++  /* Indices and, for more than one subset, each texel's subset. */
++  constexpr unsigned index_bits = 16 * m.ib - m.ns;
++  uint64_t idx = (uint64_t)bits & ((1ull << index_bits) - 1);
++  idx = insert_zero(idx, m.ib - 1);
++  [[maybe_unused]] uint8x16_t subset;
++  if constexpr (m.ns == 2) {
++    idx = insert_zero(idx, kAnchor2[part] * m.ib + m.ib - 1);
++    subset = vld1q_u8(kPart2[part]);
++  } else if constexpr (m.ns == 3) {
++    const unsigned a = kAnchor3a[part], b = kAnchor3b[part];
++    idx = insert_zero(idx, (a < b ? a : b) * m.ib + m.ib - 1);
++    idx = insert_zero(idx, (a < b ? b : a) * m.ib + m.ib - 1);
++    subset = vld1q_u8(kPart3[part]);
++  }
++  uint8x16_t wc = vqtbl1q_u8(vld1q_u8(kWeights[m.ib]), unpack_index<m.ib>(idx)), wa = wc;
++  if constexpr (m.ib2 != 0) {
++    const uint64_t idx2 = (uint64_t)(bits >> index_bits) & ((1ull << (16 * m.ib2 - 1)) - 1);
++    wa = vqtbl1q_u8(vld1q_u8(kWeights[m.ib2]), unpack_index<m.ib2>(insert_zero(idx2, m.ib2 - 1)));
++    if (isel) {
++      const uint8x16_t t = wc;
++      wc = wa;
++      wa = t;
++    }
++  }
++
++  uint8x16_t px[4];
++  px[3] = vdupq_n_u8(255);
++  for (int c = 0; c < channels; c++) {
++    uint8x16_t e0, e1;
++    if constexpr (m.ns == 1) {
++      e0 = vdupq_lane_u8(ends[c], 0);
++      e1 = vdupq_lane_u8(ends[c], 1);
++    } else {
++      const uint8x16_t table = vcombine_u8(ends[c], ends[c]), first = vshlq_n_u8(subset, 1);
++      e0 = vqtbl1q_u8(table, first);
++      e1 = vqtbl1q_u8(table, vorrq_u8(first, vdupq_n_u8(1)));
++    }
++    px[c] = interp(e0, e1, c == 3 ? wa : wc);
++  }
++  if (rot) {
++    const uint8x16_t t = px[rot - 1];
++    px[rot - 1] = px[3];
++    px[3] = t;
++  }
++
++  const uint16x8_t rg0 = vreinterpretq_u16_u8(vzip1q_u8(px[0], px[1])), rg1 = vreinterpretq_u16_u8(vzip2q_u8(px[0], px[1]));
++  const uint16x8_t ba0 = vreinterpretq_u16_u8(vzip1q_u8(px[2], px[3])), ba1 = vreinterpretq_u16_u8(vzip2q_u8(px[2], px[3]));
++  row[0] = vreinterpretq_u8_u16(vzip1q_u16(rg0, ba0));
++  row[1] = vreinterpretq_u8_u16(vzip2q_u16(rg0, ba0));
++  row[2] = vreinterpretq_u8_u16(vzip1q_u16(rg1, ba1));
++  row[3] = vreinterpretq_u8_u16(vzip2q_u16(rg1, ba1));
++}
++
++inline void
++bc7_rows(const uint8_t *blk, uint8x16_t row[4]) {
++  switch (blk[0] ? __builtin_ctz(blk[0]) : 8) {
++  case 0: return bc7_mode_rows<0>(blk, row);
++  case 1: return bc7_mode_rows<1>(blk, row);
++  case 2: return bc7_mode_rows<2>(blk, row);
++  case 3: return bc7_mode_rows<3>(blk, row);
++  case 4: return bc7_mode_rows<4>(blk, row);
++  case 5: return bc7_mode_rows<5>(blk, row);
++  case 6: return bc7_mode_rows<6>(blk, row);
++  case 7: return bc7_mode_rows<7>(blk, row);
++  default: /* reserved: opaque black */
++    for (int y = 0; y < 4; y++)
++      row[y] = vreinterpretq_u8_u32(vdupq_n_u32(0xff000000u));
++  }
++}
++
++/* ---- whole image -------------------------------------------------------- */
++
++/* Decode one block to four rows of texels, `pitch` bytes apart. */
++template <int Kind>
++inline void
++store_block(const uint8_t *blk, uint8_t *dst, size_t pitch) {
++  if constexpr (Kind == 4 || Kind == 14) {
++    uint8_t t[16];
++    vst1q_u8(t, Kind == 4 ? scalar_texels(blk) : scalar_texels_signed(blk));
++    for (int y = 0; y < 4; y++)
++      memcpy(dst + y * pitch, t + y * 4, 4);
++  } else if constexpr (Kind == 5 || Kind == 15) {
++    const uint8x16_t r = Kind == 5 ? scalar_texels(blk) : scalar_texels_signed(blk);
++    const uint8x16_t g = Kind == 5 ? scalar_texels(blk + 8) : scalar_texels_signed(blk + 8);
++    const uint8x16_t top = vzip1q_u8(r, g), bottom = vzip2q_u8(r, g);
++    vst1_u8(dst, vget_low_u8(top));
++    vst1_u8(dst + pitch, vget_high_u8(top));
++    vst1_u8(dst + 2 * pitch, vget_low_u8(bottom));
++    vst1_u8(dst + 3 * pitch, vget_high_u8(bottom));
++  } else {
++    uint8x16_t row[4];
++    if constexpr (Kind == 1) {
++      bc1_rows<true>(blk, row);
++    } else if constexpr (Kind == 7) {
++      bc7_rows(blk, row);
++    } else {
++      bc1_rows<false>(blk + 8, row);
++      set_alpha(row, Kind == 2 ? bc2_alpha(blk) : scalar_texels(blk));
++    }
++    for (int y = 0; y < 4; y++)
++      vst1q_u8(dst + y * pitch, row[y]);
++  }
++}
++
++template <int Kind>
++void
++decode_image(const uint8_t *src, size_t src_pitch, uint8_t *dst, size_t dst_pitch, uint32_t width, uint32_t height) {
++  const uint32_t tsz = bcn_texel_size(Kind), blk_bytes = bcn_block_bytes(Kind);
++  for (uint32_t y = 0; y < height; y += 4, src += src_pitch) {
++    const uint32_t rows = height - y < 4 ? height - y : 4;
++    const uint8_t *blk = src;
++    uint8_t *out = dst + (size_t)y * dst_pitch;
++    for (uint32_t x = 0; x < width; x += 4, blk += blk_bytes, out += 4 * tsz) {
++      const uint32_t cols = width - x < 4 ? width - x : 4;
++      if (rows == 4 && cols == 4) {
++        store_block<Kind>(blk, out, dst_pitch);
++        continue;
++      }
++      uint8_t texels[64]; /* an edge block: decode whole, copy what is inside */
++      store_block<Kind>(blk, texels, 4 * tsz);
++      for (uint32_t ty = 0; ty < rows; ty++)
++        memcpy(out + ty * dst_pitch, texels + (size_t)ty * 4 * tsz, (size_t)cols * tsz);
++    }
++  }
++}
++
++} // namespace
++
++/* Madeira: env.MADEIRA_BC_NEON = 0 goes back to the scalar decoder. */
++static bool
++bcn_neon_on() {
++#ifdef _WIN32
++  char v[8];
++  const DWORD n = GetEnvironmentVariableA("MADEIRA_BC_NEON", v, sizeof v);
++  return !(n > 0 && n < sizeof v && v[0] == '0');
++#else
++  const char *v = getenv("MADEIRA_BC_NEON");
++  return !(v && v[0] == '0');
++#endif
++}
++
++bool
++bcn_decode_image_neon(
++    const uint8_t *src, size_t src_pitch, uint8_t *dst, size_t dst_pitch, uint32_t width, uint32_t height, int kind
++) {
++  static const bool on = bcn_neon_on();
++  if (!on)
++    return false;
++  switch (kind) {
++  case 1:  decode_image<1>(src, src_pitch, dst, dst_pitch, width, height); return true;
++  case 2:  decode_image<2>(src, src_pitch, dst, dst_pitch, width, height); return true;
++  case 3:  decode_image<3>(src, src_pitch, dst, dst_pitch, width, height); return true;
++  case 4:  decode_image<4>(src, src_pitch, dst, dst_pitch, width, height); return true;
++  case 14: decode_image<14>(src, src_pitch, dst, dst_pitch, width, height); return true;
++  case 5:  decode_image<5>(src, src_pitch, dst, dst_pitch, width, height); return true;
++  case 15: decode_image<15>(src, src_pitch, dst, dst_pitch, width, height); return true;
++  case 7:  decode_image<7>(src, src_pitch, dst, dst_pitch, width, height); return true;
++  default: return false;
++  }
++}
++#endif
++
+ } // namespace dxmt
+diff --git a/src/dxmt/dxmt_bcn.hpp b/src/dxmt/dxmt_bcn.hpp
+--- a/src/dxmt/dxmt_bcn.hpp
++++ b/src/dxmt/dxmt_bcn.hpp
+@@ -18,9 +18,18 @@
+  *   - BC7 anchor indices: the first index of each subset is stored with one bit
+  *     fewer, because its high bit is implied zero.
+  * ==========================================================================*/
++#include <cstddef>
+ #include <cstdint>
+ #include <cstring>
+ 
++/* 1 where dxmt_bcn.cpp has the NEON whole-image decoder: ARM64 and ARM64EC. The
++ * i386 and x64 builds, which run translated, keep the scalar loop below. */
++#if defined(__aarch64__) || defined(__arm64ec__)
++#define DXMT_BCN_NEON 1
++#else
++#define DXMT_BCN_NEON 0
++#endif
++
+ namespace dxmt {
+ 
+ /* ---- shared helpers ---------------------------------------------------- */
+@@ -138,9 +147,8 @@
+ /* ml1012: the per-image loop used to live in dxmt_resource_initializer.cpp,
+  * where only the D3D11 initial-data path could reach it. The D3D9 frontend
+  * needs the same loop from its upload funnel, so a header-only copy lives
+- * here beside the block decoders. It produces the same texels as
+- * bc_decode_image() in dxmt_resource_initializer.cpp, which is deliberately
+- * left untouched so the D3D11 path does not change.
++ * here beside the block decoders. bc_decode_image() in
++ * dxmt_resource_initializer.cpp, the D3D11 path, calls it too.
+  *
+  * `kind` is the shared tag: 1=BC1 2=BC2 3=BC3 4=BC4u 5=BC5u 7=BC7 14=BC4s
+  * 15=BC5s, 0 = not decodable. BC6H has no tag: its destination is RGBA16F
+@@ -166,6 +174,14 @@
+   return (uint64_t)width * bcn_texel_size(kind) * height;
+ }
+ 
++#if DXMT_BCN_NEON
++/* bcn_decode_image() below calls this; dst_pitch is never 0 here. False: `kind`
++ * has no decoder and nothing was written. */
++bool bcn_decode_image_neon(
++    const uint8_t *src, size_t src_pitch, uint8_t *dst, size_t dst_pitch, uint32_t width, uint32_t height, int kind
++);
++#endif
++
+ /* Decode one subresource. `src_pitch` is the BC row pitch (bytes per ROW OF
+  * BLOCKS, which is what D3D9's LockRect pitch and D3D11's RowPitch both are);
+  * `dst_pitch` is the destination row pitch in bytes, 0 meaning tightly packed.
+@@ -184,6 +200,10 @@
+   const uint32_t tsz = bcn_texel_size(kind);
+   if (dst_pitch == 0)
+     dst_pitch = (size_t)width * tsz;
++#if DXMT_BCN_NEON
++  if (bcn_decode_image_neon(src, src_pitch, dst, dst_pitch, width, height, kind))
++    return;
++#endif
+   uint8_t texels[64];
+   for (uint32_t by = 0; by < by_n; by++) {
+     const uint8_t *row = src + (size_t)by * src_pitch;
+diff --git a/src/dxmt/dxmt_resource_initializer.cpp b/src/dxmt/dxmt_resource_initializer.cpp
+--- a/src/dxmt/dxmt_resource_initializer.cpp
++++ b/src/dxmt/dxmt_resource_initializer.cpp
+@@ -366,38 +366,7 @@
+ 
+ void bc_decode_image(const uint8_t *src, size_t src_pitch, uint8_t *dst, uint32_t width,
+                             uint32_t height, int kind) {
+-  const uint32_t bx_n = (width + 3) / 4, by_n = (height + 3) / 4;
+-  const size_t blk_bytes = (kind == 1 || kind == 4 || kind == 14) ? 8 : 16;
+-  const uint32_t tsz = bc_decode_texel_size(kind);
+-  const size_t dst_pitch = (size_t)width * tsz;
+-  uint8_t texels[64];
+-  for (uint32_t by = 0; by < by_n; by++) {
+-    const uint8_t *row = src + (size_t)by * src_pitch;
+-    for (uint32_t bx = 0; bx < bx_n; bx++) {
+-      const uint8_t *b = row + bx * blk_bytes;
+-      switch (kind) {
+-      case 1:  bcn_bc1_block(b, texels, /*punchthrough=*/true); break;
+-      case 2:  bcn_bc2_block(b, texels); break;
+-      case 3:  bcn_bc3_block(b, texels); break;
+-      case 4:  bcn_bc4_block(b, texels, false); break;
+-      case 14: bcn_bc4_block(b, texels, true);  break;
+-      case 5:  bcn_bc5_block(b, texels, false); break;
+-      case 15: bcn_bc5_block(b, texels, true);  break;
+-      case 7:  bcn_bc7_block(b, texels); break;
+-      default: memset(texels, 0, sizeof(texels)); break;
+-      }
+-      for (uint32_t ty = 0; ty < 4; ty++) {
+-        const uint32_t y = by * 4 + ty;
+-        if (y >= height) break;
+-        for (uint32_t tx = 0; tx < 4; tx++) {
+-          const uint32_t x = bx * 4 + tx;
+-          if (x >= width) break;
+-          memcpy(dst + (size_t)y * dst_pitch + (size_t)x * tsz,
+-                 texels + (size_t)(ty * 4 + tx) * tsz, tsz);
+-        }
+-      }
+-    }
+-  }
++  bcn_decode_image(src, src_pitch, dst, 0, width, height, kind);
+ }
+ 
+ void bc_decode_image_half(const uint8_t *src, size_t src_pitch, uint8_t *dst, uint32_t width,
+Only in b/src/dxmt: dxmt_resource_initializer.cpp.orig

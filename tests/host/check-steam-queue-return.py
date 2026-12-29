@@ -83,6 +83,7 @@ MODEL = r'''
     var downloads: [Int: Download] = [:], error: String?, signedIn = true
     private var queue: [Int] = [], active: (id: Int, task: Task<Void, Never>)?
     var inSession = false
+    var ownDownload = false   // lossless-scaling: a download for the app itself
     private var resumeAfterSession = Set<Int>(), resumeAfterBackgroundIDs = Set<Int>()
     var deleting = Set<Int>(), retargeting = Set<Int>(), cloudBusy = Set<Int>()
     var cloud: [Int: CloudState] = [:], cloudQuit: CloudQuit?

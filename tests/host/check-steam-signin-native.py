@@ -65,7 +65,7 @@ shared_files = {'SteamError.swift', 'SteamProtoMessages.swift'}
 require(signin_files <= {f.name for f in files} <= signin_files | library_files,
         'SwiftSteam holds the sign-in files and, besides them, only the library files (check-steam-library.py lists those)')
 require({f.name for f in steam.rglob('*') if f.is_file() and f.suffix != '.swift'} <=
-        {'chunk_zip.c', 'chunk_zip.h', 'lzma_shim.c', 'lzma_shim.h', 'zstd_edu.c', 'zstd_edu.h'},
+        {'chunk_zip.c', 'chunk_zip.h', 'lzma_shim.c', 'lzma_shim.h', 'zstd_shim.c', 'zstd_shim.h', 'zstddeclib.c'},
         'the only C sources in SwiftSteam are the content decoders')
 project = (root / 'app/Madeira.xcodeproj/project.pbxproj').read_text()
 for f in files:

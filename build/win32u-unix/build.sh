@@ -115,6 +115,12 @@ for src in $WINE_SRC/dlls/win32u/*.c $WINE_SRC/dlls/win32u/dibdrv/*.c; do
             compile_one "$BUILD_DIR/message_ios.c" "message"
             continue
             ;;
+        input)
+            # Wraps upstream input.c: answers a repeated ClipCursor without the
+            # wineserver (see the header comment in input_ios.c).
+            compile_one "$BUILD_DIR/input_ios.c" "input"
+            continue
+            ;;
         d3dkmt)
             # Wraps upstream d3dkmt.c: the opt-in MADEIRA_KMT_ADAPTER adapter
             # (see the header comment in d3dkmt_ios.c).

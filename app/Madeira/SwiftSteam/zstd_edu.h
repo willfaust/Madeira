@@ -10,6 +10,11 @@
 
 #include <stddef.h>   /* size_t */
 
+/* Madeira: only behind env.MADEIRA_STEAM_ZSTD_LIB = 0 since zstddeclib.c replaced it, so its names
+ * step aside for the library's. */
+#define ZSTD_decompress zstd_edu_ZSTD_decompress
+#define zstd_safe_decompress zstd_edu_safe_decompress
+
 /******* EXPOSED TYPES ********************************************************/
 /*
 * Contains the parsed contents of a dictionary

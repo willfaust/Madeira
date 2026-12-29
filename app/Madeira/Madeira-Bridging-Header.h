@@ -8,6 +8,7 @@
 #import "MemoryHostTest.h"
 // ml2106: rumble / DualSense output to the physical pad (PadOutput.m)
 #import "PadOutput.h"
+#include "Winios/WiniosPadRumble.h"
 // Steam content decoders (liblzma shim, zstd decoder, zip chunks), used by the owned library's downloads.
 #import "SwiftSteam/lzma_shim.h"
 // itch.io .7z downloads (ItchArchive.swift): a streaming 7z reader over liblzma and zlib.
@@ -24,6 +25,7 @@
 #include "CabinetReader.h"
 #include "ScreenEffectsEngine.h"
 #include "VideoFrames.h"
+#include "TouchSlide.h"
 
 // Wine file-based logging (server_ios.c)
 void wine_log_set_file(const char *path);
@@ -107,6 +109,10 @@ void madeira_set_fence_mode(int mode);
 // Read per present; safe to flip live mid-game.
 void madeira_set_vsync_locked(int locked);
 int madeira_get_vsync_locked(void);
+// (lossless-scaling, winemetal_unix.c) Frames shown per game frame while Lossless Scaling adds some (1 = none): the FPS limit counts
+// every one. And MetalFX frame generation's live switch: 1, 0, or -1 for "as the game started".
+void madeira_lsfg_set_shown(int frames_per_game_frame);
+int madeira_fgl_set(int on);
 
 // ml1050: what the PANEL can do and what we asked it for, published from
 // Swift (only UIKit knows) so the native [frame] line can print the

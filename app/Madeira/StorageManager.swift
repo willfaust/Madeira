@@ -267,6 +267,19 @@ enum ProgramFolder {
               !StorageScan.isLink(target), StorageScan.inside(target, drive) else { return nil }
         return target
     }
+
+    struct Ask: Sendable { let owner: String; let relativePath: String }
+    /// (delete-sheet-buttons) The folders these programs' delete takes, by owner, worked out in the delete's own
+    /// order: a card that is already gone no longer protects a folder it shared with the next one.
+    static func plan(_ asks: [Ask], others: [Owner], drive: URL) -> [String: URL] {
+        var left = others
+        var folders: [String: URL] = [:]
+        for ask in asks {
+            if let folder = url(relativePath: ask.relativePath, owner: ask.owner, others: left, drive: drive) { folders[ask.owner] = folder }
+            left.removeAll { $0.owner == ask.owner }
+        }
+        return folders
+    }
 }
 
 // MARK: - Model
@@ -289,6 +302,10 @@ enum ProgramFolder {
     @Published private(set) var selected = Set<String>()
     /// What the confirm sheet is about to delete.
     @Published var pending: [StorageRow] = []
+    /// (delete-sheet-buttons) The program folders the sheet has shown as going (row id: folder); nil until worked
+    /// out. The delete takes no program folder that is not in here. env.MADEIRA_DELETE_SHEET_FIX = 0: as before.
+    @Published private(set) var shownFolders: [String: URL]?
+    static var sheetFix: Bool { MadeiraConfig.flag("MADEIRA_DELETE_SHEET_FIX") }
     /// The sheet's switches. "Also delete the program's folder" is remembered; saves are off every time.
     @Published var alsoFiles: Bool = UserDefaults.standard.bool(forKey: storageFilesKey) {
         didSet { UserDefaults.standard.set(alsoFiles, forKey: storageFilesKey) }
@@ -325,8 +342,39 @@ enum ProgramFolder {
     @discardableResult func ask(_ rows: [StorageRow]) -> Bool {
         guard StorageUsage.deleteEnabled, !running, !rows.isEmpty else { return false }
         alsoSaves = false
+        shownFolders = nil
         pending = rows
         return true
+    }
+
+    /// Fills `shownFolders` for the rows in the sheet.
+    func findFolders() async {
+        let ids = pending.map(\.id), owners = ownerPaths(), entries = LibraryModel.shared.entries
+        let asks = pending.compactMap { row -> ProgramFolder.Ask? in
+            guard case .program(let id) = row.kind, let entry = entries.first(where: { $0.id == id }) else { return nil }
+            return .init(owner: row.id, relativePath: entry.relativePath)
+        }
+        let found = await Task.detached(priority: .userInitiated) {
+            asks.isEmpty ? [:] : ProgramFolder.plan(asks, others: owners, drive: LibraryModel.drive)
+        }.value
+        if pending.map(\.id) == ids { shownFolders = found }
+    }
+
+    /// The install folder (drive-relative) a store game's removal takes, or nil when it is not known.
+    static func storeFolder(_ row: StorageRow) -> String? {
+        switch row.kind {
+        case .steam(let id):
+            guard let game = SteamGamesModel.shared.games.first(where: { $0.id == id }), !game.installDir.isEmpty else { return nil }
+            return game.library + "/common/" + game.installDir
+        case .epic(let key): return EpicLibrary.shared.installed[key]?.folder
+        case .gog(let key): return GOGLibrary.shared.installed[key]?.folder
+        case .ea(let key): return EALibrary.shared.installed[key]?.folder
+        case .amazon(let key): return AmazonLibrary.shared.installed[key]?.folder
+        case .itch(let key): return ItchLibrary.shared.installed[key]?.folder
+        case .xbox(let key): return XboxLibrary.shared.installed[key]?.folder
+        case .gameJolt(let key): return GameJoltLibrary.shared.installed[key]?.folder
+        default: return nil
+        }
     }
 
     // MARK: Scan
@@ -661,6 +709,7 @@ enum ProgramFolder {
         guard StorageUsage.deleteEnabled, !running, !pending.isEmpty else { return }
         let rows = pending
         let files = alsoFiles, saves = alsoSaves
+        let shown = Self.sheetFix ? (shownFolders ?? [:]) : nil
         pending = []
         running = true; report = []; selecting = false; selected = []
         let background = MoveBackground.uninstall
@@ -673,7 +722,7 @@ enum ProgramFolder {
                 if Task.isCancelled { notes.append(String(format: L("%d not started"), rows.count - index)); break }
                 progressText = String(format: L("Removing %d of %d: %@"), index + 1, rows.count, row.title)
                 background.batchStep(done: index, title: String(format: L("Removing %d of %d"), index + 1, rows.count))
-                switch await removeOne(row, files: files, saves: saves) {
+                switch await removeOne(row, files: files && (shown == nil || shown?[row.id] != nil), saves: saves) {
                 case .removed:
                     removed += 1
                     LogStore.shared.log("[storage] \(index + 1)/\(rows.count) \(row.id) removed")
@@ -1023,6 +1072,70 @@ struct StorageConfirmSheet: View {
         let text = ByteCountFormatter.string(fromByteCount: known, countStyle: .file)
         return rows.contains { $0.bytes == nil } ? String(format: L("At least %@"), text) : text
     }
+    /// (delete-sheet-buttons) Delete and Cancel are both centered with a full line between them, and the size
+    /// line reads right when a size is not known. env.MADEIRA_DELETE_SHEET_FIX = 0: as before.
+    private let tidy = StorageModel.sheetFix
+    /// Measured size of each row's folder (row id: bytes); a row is missing while it is being measured.
+    @State private var sizes: [String: Int64] = [:]
+    @State private var measured = false
+    /// Nothing is deleted before the sheet can say which folders go.
+    private var ready: Bool { !tidy || model.shownFolders != nil }
+
+    /// What this row's delete frees with the switches as they are now; nil: not known (yet).
+    private func freed(_ row: StorageRow) -> Int64? {
+        if row.isProgram {
+            if !model.alsoFiles { return 0 }
+            guard let folders = model.shownFolders else { return nil }
+            guard let folder = folders[row.id] else { return 0 }
+            // A folder inside another one that goes too is counted once.
+            if folders.contains(where: { $0.key != row.id && StorageScan.inside(folder, $0.value) }) { return 0 }
+        }
+        return sizes[row.id] ?? row.bytes
+    }
+    private var freesText: String {
+        guard tidy else { return String(format: L("Frees about %@."), total) + " " }
+        return Self.frees(rows.map { freed($0) } + (hasGames && model.alsoSaves ? [saves?.bytes] : []))
+    }
+    /// The line under a title: the folder that goes, or that only the card does.
+    private func what(_ row: StorageRow) -> String? {
+        if row.isProgram {
+            guard let folders = model.shownFolders else { return nil }
+            guard let folder = folders[row.id] else {
+                let own = LibraryModel.drive.appendingPathComponent(row.detail, isDirectory: true).path.lowercased()
+                if model.alsoFiles, folders.values.contains(where: { (own + "/").hasPrefix($0.path.lowercased() + "/") }) {
+                    return L("Its folder goes too, with another card in this list.")
+                }
+                return L("Only the card goes. Its folder is shared or protected, so it stays.")
+            }
+            let path = Self.windowsPath(folder, drive: LibraryModel.drive)
+            return String(format: model.alsoFiles ? L("Deletes the folder %@") : L("Only the card goes. The folder %@ stays."), path)
+        }
+        return StorageModel.storeFolder(row).map { String(format: L("Deletes the folder %@"), "C:\\" + $0.replacingOccurrences(of: "/", with: "\\")) }
+    }
+    /// The size at a row's end: the folder's real size, a spinner while it is measured, nothing when no folder goes.
+    @ViewBuilder private func sizeLabel(_ row: StorageRow) -> some View {
+        if row.isProgram && (!model.alsoFiles || (model.shownFolders != nil && model.shownFolders?[row.id] == nil)) {
+            EmptyView()
+        } else if let bytes = sizes[row.id] ?? row.bytes {
+            Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)).foregroundStyle(.secondary)
+        } else if !measured {
+            ProgressView().accessibilityLabel(L("Measuring the size"))
+        }
+    }
+    static func windowsPath(_ folder: URL, drive: URL) -> String {
+        let root = drive.path + "/"
+        let path = folder.path.hasPrefix(root) ? String(folder.path.dropFirst(root.count)) : folder.lastPathComponent
+        return "C:\\" + path.replacingOccurrences(of: "/", with: "\\")
+    }
+    /// "Frees about 2 GB. ", "Frees at least 2 GB. " when some sizes are not known, nothing when the sum is 0.
+    static func frees(_ sizes: [Int64?]) -> String {
+        let known = sizes.compactMap { $0 }
+        let missing = known.count < sizes.count
+        let sum = known.reduce(0, +)
+        if sum == 0 { return "" }
+        let text = ByteCountFormatter.string(fromByteCount: sum, countStyle: .file)
+        return String(format: missing ? L("Frees at least %@.") : L("Frees about %@."), text) + " "
+    }
 
     var body: some View {
         NavigationStack {
@@ -1034,15 +1147,17 @@ struct StorageConfirmSheet: View {
                                 Text(row.title)
                                 // What the row is, in full (the list cuts it to two lines).
                                 if !row.detail.isEmpty && !row.isGame { Text(row.detail).font(.footnote).foregroundStyle(.secondary) }
+                                if tidy, let text = what(row) { Text(text).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                             }
                             Spacer()
-                            if let bytes = row.bytes { Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)).foregroundStyle(.secondary) }
+                            if tidy, row.isGame { sizeLabel(row) }
+                            else if let bytes = row.bytes { Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)).foregroundStyle(.secondary) }
                         }
                     }
                 } header: {
                     Text(rows.count == 1 ? L("Delete this?") : String(format: L("Delete these %d?"), rows.count))
                 } footer: {
-                    Text(String(format: L("Frees about %@."), total) + " " + L("Deleted here is gone for good: it does not go to Recently Deleted."))
+                    Text(freesText + L("Deleted here is gone for good: it does not go to Recently Deleted."))
                 }
                 if hasPrograms {
                     Section {
@@ -1059,17 +1174,43 @@ struct StorageConfirmSheet: View {
                     }
                 }
                 Section {
-                    Button(role: .destructive) { dismiss(); DispatchQueue.main.async { model.deleteNow() } } label: {
+                    Button(role: .destructive) { confirm() } label: {
                         Text(rows.count == 1 ? L("Delete") : String(format: L("Delete %d items"), rows.count)).frame(maxWidth: .infinity)
                     }
-                    .padRow("st-confirm") { dismiss(); DispatchQueue.main.async { model.deleteNow() } }
-                    Button("Cancel", role: .cancel) { model.pending = []; dismiss() }.padRow("st-cancel") { model.pending = []; dismiss() }
+                    .padRow("st-confirm", when: ready) { confirm() }
+                    .disabled(!ready)
+                    // The line under a row starts at its text; this text is centered, so the line began mid-row.
+                    .alignmentGuide(.listRowSeparatorLeading) { [tidy] in tidy ? $0[.leading] : $0[.listRowSeparatorLeading] }
+                    Button(role: .cancel) { model.pending = []; dismiss() } label: {
+                        Text("Cancel").frame(maxWidth: tidy ? .infinity : nil)
+                    }
+                    .padRow("st-cancel") { model.pending = []; dismiss() }
                 }
             }
             .navigationTitle("Delete")
             .navigationBarTitleDisplayMode(.inline)
             .task { await findSaves() }
+            .task { if tidy { await model.findFolders(); await measure() } }
         }
+    }
+
+    private func confirm() {
+        guard ready else { return }
+        dismiss(); DispatchQueue.main.async { model.deleteNow() }
+    }
+
+    /// The real size on disk of every folder that goes (or would, with the switch on), one at a time.
+    private func measure() async {
+        let drive = LibraryModel.drive
+        for row in rows where row.isGame {
+            guard let folder = model.shownFolders?[row.id]
+                    ?? StorageModel.storeFolder(row).map({ drive.appendingPathComponent($0, isDirectory: true) }) else { continue }
+            let work = Task.detached(priority: .utility) { StorageScan.size(of: folder) }
+            let bytes = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            if Task.isCancelled { return }
+            sizes[row.id] = bytes
+        }
+        measured = true
     }
 
     private var savesFooter: String {

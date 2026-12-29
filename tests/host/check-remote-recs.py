@@ -18,6 +18,7 @@ check('MadeiraConfig.flag("MADEIRA_REMOTE_RECS")' in src, 'off switch read with 
 check('"env.MADEIRA_REMOTE_RECS"' in (R / 'build' / 'tools' / 'gen-config-catalog.py').read_text(), 'switch is in the catalog generator')
 check('SharedConfigs.verify(data, signature: sig)' in src and 'new.made < kept.made' in src, 'signature checked; an older file is refused')
 check('RemoteRecs.swift' in (R / 'app' / 'Madeira.xcodeproj' / 'project.pbxproj').read_text(), 'RemoteRecs.swift is in the Xcode project')
+check('RemoteWorked.refresh()' in (app / 'MadeiraApp.swift').read_text() and 'MadeiraConfig.flag("MADEIRA_WORKED_ONLINE")' in src, '(worked-settings) refresh at start-up, with an off switch')
 swiftc = shutil.which('swiftc')
 if not swiftc:
     print('SKIP swift part (no swiftc)'); sys.exit(1 if fails or args.require_swift else 0)
@@ -45,6 +46,7 @@ struct GameRecommendation: Equatable { let id: String; let title: String; let ve
   var semaphoreFastPath: Bool? = nil; var fpsMode: Int? = nil; var smallRAMConfig: String? = nil; var smallRAMWasForAllIn: ClosedRange<Int>? = nil
   var resolution: String? = nil; var display: String? = nil; var launchMode: String? = nil; var startServices: Bool? = nil; var steamDirectProgram: String? = nil
   var phoneConfig: String? = nil; var phoneProgramArguments: String? = nil }   // (phone-list-lines)
+enum AutoTune { static let enabled = true; static let workedOn = true }   // (worked-settings) RemoteWorked is in the same file
 enum GameRecommendations { static let standard = GameRecommendation(id: "standard", title: "s", version: 1, config: "a = 1") }
 '''
 main = r'''import Foundation
@@ -89,11 +91,21 @@ let rp = RemoteRecs.parse(file(ranged + "," + later))
 check(rp?.recs.count == 2, "lines with build ranges parse")
 check(RemoteRecs.replacement(base: builtOld, steamAppID: nil, in: rp?.recs, standardID: std)?.config == "pool = 512\nboth = 1", "a line outside this build's range is left out")
 check(RemoteRecs.replacement(base: st, steamAppID: 55, in: rp?.recs, standardID: std) == nil, "a list with no line for this build is not there")
+// (worked-settings) the table of settings that worked, from the server
+let table = #"{"format":1,"kind":"worked","made":"2026-12-25T10:00:00Z","entries":[{"game":"g","players":2,"gb":8,"devices":["iPhone17,1"],"min_build":306,"lines":{"env.MADEIRA_A":"1"}}]}"#
+let wk = RemoteWorked.parse(signed: Data(("SIG\n" + table).utf8), verify: { b, s in s == "SIG" && b == Data(table.utf8) })
+check(wk?.file.entries.count == 1, "worked table: signed body parses, byte for byte")
+check(RemoteWorked.parse(signed: Data(("SIG\n" + table).utf8), verify: { _, _ in false }) == nil && RemoteWorked.parse(signed: Data(table.utf8), verify: { _, _ in true }) == nil, "worked table: bad or no signature refused")
+let day = 86400.0
+func own(_ made: String) -> AutoTuneCore.WorkedFile { .init(format: 1, kind: "worked", made: made, entries: []) }
+check(RemoteWorked.choose(kept: wk, own: own("2026-12-24T00:00:00Z"), now: wk!.made + day) != nil, "worked table: newer than the build's own is used")
+check(RemoteWorked.choose(kept: wk, own: own("2026-12-26T00:00:00Z"), now: wk!.made + day) == nil, "worked table: older than the build's own is not")
+check(RemoteWorked.choose(kept: wk, own: nil, now: wk!.made + 121 * day) == nil && RemoteWorked.choose(kept: nil, own: nil) == nil, "worked table: too old or none is not")
 exit(bad == 0 ? 0 : 1)
 '''
 d = Path(tempfile.mkdtemp())
 (d / 'stubs.swift').write_text(stubs); (d / 'main.swift').write_text(main)
-r = subprocess.run([swiftc, '-parse-as-library' if False else '-O', str(d / 'stubs.swift'), str(app / 'RemoteRecs.swift'), str(d / 'main.swift'), '-o', str(d / 't')], capture_output=True, text=True)
+r = subprocess.run([swiftc, '-parse-as-library' if False else '-O', str(d / 'stubs.swift'), str(app / 'RemoteRecs.swift'), str(app / 'AutoTuneCore.swift'), str(d / 'main.swift'), '-o', str(d / 't')], capture_output=True, text=True)
 if r.returncode: print(r.stdout + r.stderr); sys.exit(1)
 r = subprocess.run([str(d / 't')], capture_output=True, text=True); print(r.stdout, end='')
 sys.exit(1 if fails or r.returncode else 0)
