@@ -105,6 +105,11 @@ final class MetalHostView: UIView {
 /// was dropped, so its window never got the click that would also have
 /// brought it to the front (log 2026-10-07 19:27).
 @MainActor enum TouchMouseGate {
+    /// Library games use their saved switch live, with On allowing all three pointer modes.
+    static var gameEnabled: Bool? {
+        let library = LibraryModel.shared
+        return library.current == nil ? nil : library.touchMouseEnabled
+    }
     enum Mode: String { case auto, on, off }
     static let mode: Mode = {
         let v = MadeiraConfig.gameValue("env.MADEIRA_TOUCH_MOUSE")
@@ -118,6 +123,7 @@ final class MetalHostView: UIView {
     /// visible, not editing, and has at least one controller mapping.
     static var padOverlay = false
     static func suppressing(touchpad: Bool, desktop: Bool) -> Bool {
+        if let gameEnabled { return !gameEnabled }
         switch mode {
         case .on: return false
         case .off: return true
@@ -128,6 +134,12 @@ final class MetalHostView: UIView {
 
 // SwiftUI-hosted placeholder: geometry + touch input only.
 final class MetalBackedView: UIView {
+    private static let touchMouseViews = NSHashTable<MetalBackedView>.weakObjects()
+
+    /// A live policy/session change ends only screen-origin mouse gestures.
+    static func cancelTouchMouseGestures() {
+        for view in touchMouseViews.allObjects { view.cancelTouchMouseGesture() }
+    }
     private static var layerRegistered = false
 
     // Hardware keyboard bridge: the view becomes first responder so the iOS
@@ -158,6 +170,7 @@ final class MetalBackedView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        Self.touchMouseViews.add(self)
         GamepadEventClaim.install(on: self)
         // Multi-touch REQUIRED: with it off, a fast double-tap's second
         // touch (landing before the first lift is processed) is silently
@@ -173,6 +186,7 @@ final class MetalBackedView: UIView {
     }
     required init?(coder: NSCoder) {
         super.init(coder: coder)
+        Self.touchMouseViews.add(self)
         GamepadEventClaim.install(on: self)
         PointerFallback.install(on: self)
     }
@@ -614,7 +628,7 @@ final class MetalBackedView: UIView {
     }
 
     @objc private func pencilHovered(_ g: UIHoverGestureRecognizer) {
-        guard pencilMouseOn, !InputSettings.shared.relative else { return }
+        guard TouchMouseGate.gameEnabled != false, pencilMouseOn, !InputSettings.shared.relative else { return }
         // Pencil only: mouse and trackpad hover have no height.
         guard #available(iOS 16.1, *), g.zOffset > 0 else { return }
         guard g.state == .began || g.state == .changed else { return }
@@ -634,7 +648,7 @@ final class MetalBackedView: UIView {
     }
 
     fileprivate func pencilSqueezed(at hover: CGPoint?) {
-        guard pencilMouseOn, !InputSettings.shared.relative,
+        guard TouchMouseGate.gameEnabled != false, pencilMouseOn, !InputSettings.shared.relative,
               let p = hover ?? pencilLastPoint else { return }
         pencilLastPoint = p
         tmAbsoluteClick(down: F_RDOWN, up: F_RUP, at: p)
@@ -841,6 +855,8 @@ final class MetalBackedView: UIView {
 
     private func postSurfacePointer(_ x: Int32, _ y: Int32, _ flags: UInt32, data: UInt32 = 0) {
         guard let event = HardwareInput.shared.surfacePointerEvent(x: x, y: y, flags: flags, data: data) else { return }
+        let downMask: UInt32 = F_LDOWN | F_RDOWN | F_MDOWN
+        tmgPointerButtons = (tmgPointerButtons | (event.flags & downMask)) & ~((event.flags >> 1) & downMask)
         SessionInput.pointer(event.x, event.y, event.flags, event.data)
     }
 
@@ -924,6 +940,7 @@ final class MetalBackedView: UIView {
     }
 
     private func postSurfaceTouchDown(_ x: Int32, _ y: Int32) {
+        tmgSurfaceDown = (x, y, HardwareInput.shared.hardwareOwnsRelativeMotion)
         if HardwareInput.shared.hardwareOwnsRelativeMotion {
             postSurfacePointer(x, y, F_MOVE | F_LDOWN | F_ABS)
         } else {
@@ -932,6 +949,7 @@ final class MetalBackedView: UIView {
     }
 
     private func postSurfaceTouchMove(_ x: Int32, _ y: Int32) {
+        if let down = tmgSurfaceDown { tmgSurfaceDown = (x, y, down.pointer) }
         if HardwareInput.shared.hardwareOwnsRelativeMotion {
             postSurfacePointer(x, y, F_MOVE | F_ABS)
         } else {
@@ -940,6 +958,7 @@ final class MetalBackedView: UIView {
     }
 
     private func postSurfaceTouchUp(_ x: Int32, _ y: Int32) {
+        tmgSurfaceDown = nil
         if HardwareInput.shared.hardwareOwnsRelativeMotion {
             postSurfacePointer(x, y, F_LUP | F_ABS)
         } else {
@@ -954,23 +973,51 @@ final class MetalBackedView: UIView {
     }
     private func activeTouches(_ event: UIEvent?) -> [UITouch] {
         // This view's own fingers: allTouches also holds those on the on-screen controls (another window).
-        (TouchPadRelease.on ? event?.touches(for: self) ?? [] : event?.allTouches ?? []).filter { $0.phase != .ended && $0.phase != .cancelled }
+        (TouchPadRelease.on ? event?.touches(for: self) ?? [] : event?.allTouches ?? []).filter {
+            $0.phase != .ended && $0.phase != .cancelled && !tmgSwallowed.contains(ObjectIdentifier($0))
+        }
     }
 
-    // Direct touches that began while TouchMouseGate was suppressing stay
-    // swallowed until they lift, so a change of the gate never leaves a button held.
+    // Suppressed/cancelled screen contacts stay swallowed until they lift, even
+    // when the switch is turned back on. A fresh touch starts a fresh gesture.
     private var tmgSwallowed: Set<ObjectIdentifier> = []
+    private var tmgActive: Set<ObjectIdentifier> = []
+    private var tmgPointerButtons: UInt32 = 0
+    private var tmgSurfaceDown: (x: Int32, y: Int32, pointer: Bool)?
+
+    private func cancelTouchMouseGesture() {
+        tmgSwallowed.formUnion(tmgActive)
+        // Discard queued presses instead of flushing them into the disabled game.
+        pendingTapDown = nil; pendingTapUp = nil; tapUpToken &+= 1
+        dragPremoveDown = nil; dragPremoveLast = nil; dragPremoveToken &+= 1
+        if let down = tmgSurfaceDown, !down.pointer { SessionInput.touchUp(down.x, down.y) }
+        tmgSurfaceDown = nil
+        let releases = tmgPointerButtons << 1
+        tmgPointerButtons = 0
+        if releases != 0 {
+            postSurfacePointer(Int32(Self.cursor.x), Int32(Self.cursor.y), releases | F_ABS)
+        }
+        tmResetGesture()
+        touchGeneration &+= 1
+        dragActive = false; dragTouch = nil
+        twoFingerActive = false; twoFingerMoved = false; scrollAccum = 0
+        directOwner = nil; directRelTouch = nil; directExtra.removeAll()
+        relCarryX = 0; relCarryY = 0
+        HardwareInput.shared.setTouchCursor(false)
+    }
+
     /// Returns the touches that should still be handled (nil = nothing left).
     private func tmgFilter(_ touches: Set<UITouch>, _ phase: UITouch.Phase) -> Set<UITouch>? {
         if phase == .began {
-            _ = TouchMouseGate.mode   // logs the mode once
+            tmgActive.formUnion(touches.filter { $0.type == .direct || $0.type == .pencil }.map(ObjectIdentifier.init))
             guard TouchMouseGate.suppressing(touchpad: touchPointerMode, desktop: desktopMode) else { return touches }
-            let direct = touches.filter { $0.type == .direct }
+            let direct = touches.filter { $0.type == .direct || (TouchMouseGate.gameEnabled == false && $0.type == .pencil) }
             guard !direct.isEmpty else { return touches }
             for t in direct { tmgSwallowed.insert(ObjectIdentifier(t)) }
             let rest = touches.subtracting(direct)
             return rest.isEmpty ? nil : rest
         }
+        if phase == .ended || phase == .cancelled { tmgActive.subtract(touches.map(ObjectIdentifier.init)) }
         guard !tmgSwallowed.isEmpty else { return touches }
         let mine = touches.filter { tmgSwallowed.contains(ObjectIdentifier($0)) }
         guard !mine.isEmpty else { return touches }
