@@ -1594,7 +1594,7 @@ struct JoystickKeyView: View {
 }
 
 /// touch-dpad8: face of the one-piece 8-way D-pad. Eight arrows around the centre
-/// (the diagonals a little smaller, as on Anji Mito's picture); the direction the
+/// (the diagonals a little smaller, as on a player's picture); the direction the
 /// thumb is in is lit. `sector` is TouchPadAction.dpad8Sector, -1 = none.
 struct Dpad8Face: View {
     let sector: Int
@@ -5632,7 +5632,7 @@ struct TouchControl: Codable, Identifiable, Equatable {
 }
 
 // MARK: - Rapid fire (pure; also compiled by tests/host/check-touch-rapid.py)
-/// touch-rapid (Dec 22 2026, Discord player Sambecat: "holding acts as multiple presses", for guns
+/// touch-rapid (Dec 22 2026, a player's ask: "holding acts as multiple presses", for guns
 /// in Left 4 Dead 2 that fire once per click; the maintainer's go). A key or mouse touch button with Rapid
 /// fire on is pressed and released `rate` times a second while the finger stays down, and the same
 /// finger can keep dragging the mouse (Drag moves the mouse). The first press goes out at once;

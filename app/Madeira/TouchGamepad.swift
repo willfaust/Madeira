@@ -42,7 +42,7 @@ enum TouchPadAction {
         buttons[name] != nil || ["LT", "RT", "LS", "RS", dpad8].contains(name)
     }
 
-    // touch-dpad8 (Dec 21 2026, Discord player Anji Mito's "An Eight way D-pad"; the maintainer's go):
+    // touch-dpad8 (Dec 21 2026, a player's "An Eight way D-pad"; the maintainer's go):
     // one round D-pad control that reads the thumb's angle from its centre and snaps it to
     // eight directions; a diagonal holds two D-pad buttons at once (up+right = 1|8), as a
     // real pad's rocker does. The thumb can roll between directions without lifting.
@@ -50,7 +50,7 @@ enum TouchPadAction {
     // Off: env.MADEIRA_TOUCH_DPAD8 = 0 hides it from the Controller list (saved ones still work).
     static let dpad8 = "D8"
 
-    // pad-latch (Dec 21 2026, Discord player Rain's "hold-hold function (toggle)"; the maintainer's go):
+    // pad-latch (Dec 21 2026, a player's "hold-hold function (toggle)"; the maintainer's go):
     // a controller button with Latch on is pressed by one tap and let go by the next, like the
     // key and mouse buttons' Latch. Sticks and the 8-way D-pad are directional and never latch.
     // Off: env.MADEIRA_PAD_LATCH = 0 (or env.MADEIRA_BUTTON_LATCH = 0) hides it and ignores saved ones.
@@ -105,7 +105,7 @@ enum TouchPadAction {
     }
 }
 
-/// touch-long-press (Dec 22 2026, Discord player Xann's "Long Pressed Delay"; the maintainer's go): a button
+/// touch-long-press (Dec 22 2026, a player's "Long Pressed Delay"; the maintainer's go): a button
 /// with a delay set sends nothing while the finger has been down for less than the delay. Lifting
 /// before that sends one short tap; still down after it, the button is pressed and stays pressed until
 /// the lift. So every touch is either a tap or a hold, never both. Rapid fire and Latch start at the

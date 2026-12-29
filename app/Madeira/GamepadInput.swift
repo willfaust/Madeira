@@ -192,12 +192,32 @@ final class GamepadInput: @unchecked Sendable {
     /// The Godot pack format version of a .pck file, or of the pack appended to an executable (its last
     /// 12 bytes: the pack size, then "GDPC"); nil when it is not a Godot pack. `field` picks another number of the
     /// pack's head: 8 the engine's major version, 12 its minor version (godot-vulkan-off).
-    static func godotPackVersion(_ url: URL, appended: Bool, field: Int = 4) -> UInt32? {
+    /// `section` also looks where Godot itself looks first (godot-signed-pack): the program's PE section named "pck".
+    /// A signed program has its certificate behind the pack, so its last 12 bytes are not the pack's.
+    static func godotPackVersion(_ url: URL, appended: Bool, field: Int = 4, section: Bool = false) -> UInt32? {
         guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? h.close() }
         func u32(_ d: Data, _ at: Int) -> UInt32 { (0..<4).reduce(0) { $0 | UInt32(d[d.startIndex + at + $1]) << (8 * UInt32($1)) } }
         var start: UInt64 = 0
-        if appended {
+        /// Godot's OS_Windows::get_embedded_pck_offset: the file offset of the "pck" section.
+        func sectionStart() -> UInt64? {
+            func bytes(_ at: UInt64, _ n: Int) -> Data? {
+                guard (try? h.seek(toOffset: at)) != nil, let d = try? h.read(upToCount: n), d.count == n else { return nil }
+                return d
+            }
+            guard let dos = bytes(0, 64), dos.starts(with: [0x4D, 0x5A]) else { return nil }
+            let pe = UInt64(u32(dos, 60))
+            guard let head = bytes(pe, 24), u32(head, 0) == 0x4550 else { return nil }
+            let count = Int(u32(head, 4) >> 16), table = pe + 24 + UInt64(u32(head, 20) & 0xFFFF)
+            guard count > 0, count <= 96, let rows = bytes(table, count * 40) else { return nil }
+            for i in 0..<count where rows.dropFirst(i * 40).starts(with: [0x70, 0x63, 0x6B, 0]) {
+                return UInt64(u32(rows, i * 40 + 20))
+            }
+            return nil
+        }
+        if appended, section, let at = sectionStart(), at > 0 {
+            start = at
+        } else if appended {
             guard let size = try? h.seekToEnd(), size > 12, (try? h.seek(toOffset: size - 12)) != nil,
                   let tail = try? h.read(upToCount: 12), tail.count == 12, u32(tail, 8) == 0x4350_4447 else { return nil }
             let packSize = (0..<8).reduce(UInt64(0)) { $0 | UInt64(tail[tail.startIndex + $1]) << (8 * UInt64($1)) }
@@ -1122,12 +1142,16 @@ enum GodotStart {
     private static var exported = false
 
     /// The Godot 4 engine version ("minor" of 4.minor) of a game folder's pack; nil when there is none.
-    static func minor(folder: URL, program: String? = nil) -> Int? {
+    static func minor(folder: URL, program: String? = nil, nested: Bool = false) -> Int? {
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
+        // godot-signed-pack (Dec 27 2026): env.MADEIRA_GODOT_SIGNED_PACK = 0 goes back to reading only the file's end and
+        // only the top folder.
+        let more = !["0", "off", "no", "false"].contains((MadeiraConfig.gameValue("env.MADEIRA_GODOT_SIGNED_PACK")
+            ?? MadeiraConfig.get("env.MADEIRA_GODOT_SIGNED_PACK") ?? "").trimmingCharacters(in: .whitespaces).lowercased())
         func read(_ name: String, _ appended: Bool) -> Int? {
             let url = folder.appendingPathComponent(name)
-            guard GamepadInput.godotPackVersion(url, appended: appended, field: 8) == 4 else { return nil }
-            return GamepadInput.godotPackVersion(url, appended: appended, field: 12).map(Int.init)
+            guard GamepadInput.godotPackVersion(url, appended: appended, field: 8, section: more) == 4 else { return nil }
+            return GamepadInput.godotPackVersion(url, appended: appended, field: 12, section: more).map(Int.init)
         }
         // Godot's order for a program: the pack inside it, then <program>.pck. A folder may hold several games.
         if let program {
@@ -1137,6 +1161,14 @@ enum GodotStart {
         }
         for name in names where name.lowercased().hasSuffix(".pck") { if let v = read(name, false) { return v } }
         for name in names where name.lowercased().hasSuffix(".exe") { if let v = read(name, true) { return v } }
+        // Some games sit one folder down (Buckshot Roulette: "Buckshot Roulette_windows").
+        guard more, !nested else { return nil }
+        for name in names.prefix(200) {
+            let sub = folder.appendingPathComponent(name, isDirectory: true)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: sub.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            if let v = minor(folder: sub, nested: true) { return v }
+        }
         return nil
     }
 

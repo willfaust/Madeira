@@ -891,7 +891,7 @@ struct ControlLayoutMenu: View {
 
 // MARK: - (layout-manager) Touch layouts outside a game
 //
-// Sambecat's Discord suggestion (Dec 8 2026): reuse a layout on another game without the
+// A player's suggestion (Dec 8 2026): reuse a layout on another game without the
 // jank, rename layouts, and set them up without being in a game. Everything here is behind
 // env.MADEIRA_LAYOUT_MANAGER = 1 (madeira.cfg, off by default):
 //  - the game page's While playing section gets a "Touch layout" row (pick a layout for this
