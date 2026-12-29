@@ -1,8 +1,8 @@
 {
  "version": 1,
  "generated": "2026-12-28",
- "newestBuild": "0.3.30 (330)",
- "logsThrough": "2026-12-28T02:25Z",
+ "newestBuild": "0.3.31 (331)",
+ "logsThrough": "2026-12-28T19:59Z",
  "games": [
   {
    "keys": [
@@ -57,11 +57,18 @@
      "build": "0.2.101",
      "summary": "Works only with Start with = Madeira Dock, Steam starts = 7DaysToDie.exe and pool-split = 1",
      "source": "iPad sweep 0.2.101, Nov 25-26 2026"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 1.8 min at about 30 FPS in one run; 1 other start on the same build crashed or closed with an error",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "lastGood": "Test 15",
    "retest": true,
-   "retestBuild": "0.2.101"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -183,11 +190,18 @@
      "build": "0.3.13 (313)",
      "summary": "Drew for 3.9 min at about 12 FPS, slowly",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 19 min at about 23 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
-   "lastGood": "0.2.236",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.13 (313)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -281,6 +295,24 @@
    ],
    "retest": true,
    "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
+    "title:a.w.m.t"
+   ],
+   "title": "A.W.M.T",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 10 min at about 30 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -379,6 +411,24 @@
    ],
    "retest": true,
    "retestBuild": "0.3.13 (313)"
+  },
+  {
+   "keys": [
+    "title:adventure time: pirates of the enchiridion"
+   ],
+   "title": "Adventure Time: Pirates of the Enchiridion",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 7.5 min at about 60 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.23 (323)",
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -722,10 +772,25 @@
      "build": "0.2.229",
      "summary": "Ran 72 s, usually 60 FPS (from the run's log)",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 12 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 12 min at about 60 FPS with no problem in the log; ended normally",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.2.229"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -1570,6 +1635,31 @@
   },
   {
    "keys": [
+    "title:batman: arkham origins blackgate - deluxe edition"
+   ],
+   "title": "Batman: Arkham Origins Blackgate - Deluxe Edition",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 73 s at about 59 FPS, with 6 s of freezes",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 3.3 min at about 59 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "steam:451020",
     "title:battle chasers: nightwar"
    ],
@@ -1664,6 +1754,23 @@
    "lastGood": "0.3.13 (313)",
    "retest": true,
    "retestBuild": "0.3.13 (313)"
+  },
+  {
+   "keys": [
+    "title:battlefield 4"
+   ],
+   "title": "Battlefield 4",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Its window opened, but nothing was drawn for 8 min",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -2006,11 +2113,18 @@
      "build": "0.2.229",
      "summary": "Ran 4 min, usually 60 FPS (from the run's log)",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 75 min at about 108 FPS with no problem in the log; the record ends there",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
-   "lastGood": "0.2.229",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.2.229"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -2078,10 +2192,25 @@
      "build": "0.3.19 (319)",
      "summary": "Drew for 13 s at about 6 FPS, then memory was almost full and iOS closed Madeira",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.5 min at about 21 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 4.6 min at about 18 FPS, slowly",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.19 (319)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -2126,6 +2255,24 @@
   },
   {
    "keys": [
+    "title:blade chimera"
+   ],
+   "title": "BLADE CHIMERA",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 1.9 min at about 60 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.13 (313)",
+   "retest": true,
+   "retestBuild": "0.3.13 (313)"
+  },
+  {
+   "keys": [
     "title:blasphemous 2"
    ],
    "title": "Blasphemous 2",
@@ -2136,10 +2283,35 @@
      "build": "0.3.19 (319)",
      "summary": "Drew for 8.4 min at about 86 FPS, then crashed",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 3.6 min at about 60 FPS, then crashed",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.3.19 (319)"
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
+    "title:blazblue centralfiction"
+   ],
+   "title": "BlazBlue Centralfiction",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 1.8 min at about 60 FPS with no problem in the log; the record ends there",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -2301,11 +2473,18 @@
      "build": "0.3.6 (306)",
      "summary": "Drew for 13 min at about 60 FPS with no problem in the log; left in the background",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.6 min at about 60 FPS with no problem in the log; the player ended it",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
-   "lastGood": "0.3.6 (306)",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -2380,6 +2559,31 @@
    "lastGood": "0.3.19 (319)",
    "retest": true,
    "retestBuild": "0.3.19 (319)"
+  },
+  {
+   "keys": [
+    "title:borderlands goty"
+   ],
+   "title": "Borderlands GOTY",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 99 s at about 42 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 1.7 min at about 37 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    }
+   ],
+   "lastGood": "0.3.23 (323)",
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -2653,11 +2857,18 @@
      "build": "0.3.19 (319)",
      "summary": "Drew for 24 min at about 60 FPS with no problem in the log",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-27)"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.4 min at about 60 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
-   "lastGood": "0.3.19 (319)",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.19 (319)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -2676,6 +2887,23 @@
    "lastGood": "0.3.6 (306)",
    "retest": true,
    "retestBuild": "0.3.6 (306)"
+  },
+  {
+   "keys": [
+    "title:bush 1022 demo"
+   ],
+   "title": "Bush 1022 Demo",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.236",
+     "summary": "Drew for 22 s at about 60 FPS, with 14 s of freezes",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.236"
   },
   {
    "keys": [
@@ -3264,6 +3492,23 @@
   },
   {
    "keys": [
+    "title:cayne"
+   ],
+   "title": "CAYNE",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 84 s at about 120 FPS, with 5 s of freezes",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "steam:504230",
     "title:celeste"
    ],
@@ -3636,6 +3881,31 @@
   },
   {
    "keys": [
+    "title:codenameengine"
+   ],
+   "title": "CodenameEngine",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 55 s at about 60 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.1 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "steam:2281730",
     "title:combat master"
    ],
@@ -3742,6 +4012,23 @@
    "lastGood": "0.2.25",
    "retest": true,
    "retestBuild": "0.2.235"
+  },
+  {
+   "keys": [
+    "title:companytrip"
+   ],
+   "title": "CompanyTrip",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.23 (323)",
+     "summary": "Its window opened, but nothing was drawn for 2 min",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -3920,6 +4207,23 @@
   },
   {
    "keys": [
+    "title:crab game"
+   ],
+   "title": "Crab Game",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 1.7 min at about 60 FPS, then the picture froze for 110 s",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "steam:731490",
     "title:crash bandicoot n. sane trilogy"
    ],
@@ -3949,6 +4253,24 @@
    ],
    "retest": true,
    "retestBuild": "0.2.234"
+  },
+  {
+   "keys": [
+    "title:crash my car"
+   ],
+   "title": "Crash My Car",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.8 min at about 30 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -4103,8 +4425,16 @@
      "build": "0.3.6 (306)",
      "summary": "Drew for 67 s at about 60 FPS, then the picture froze for 40 s",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.6 (306)",
+     "summary": "Drew for 8.7 min at about 40 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
+   "lastGood": "0.3.6 (306)",
    "retest": true,
    "retestBuild": "0.3.6 (306)"
   },
@@ -4152,11 +4482,25 @@
      "build": "0.2.233",
      "summary": "Drew for 1.9 min at about 49 FPS, then Madeira itself closed",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-27)"
+    },
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 41 s at about 59 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 30 min at about 51 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
-   "lastGood": "0.2.225",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.2.233"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -4170,10 +4514,18 @@
      "build": "0.3.13 (313)",
      "summary": "Drew for 82 s at about 60 FPS; too short to show real play",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 12 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.13 (313)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -4195,11 +4547,18 @@
      "build": "0.3.6 (306)",
      "summary": "Drew for 6.5 min at about 60 FPS with no problem in the log; left in the background",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.7 min at about 60 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
-   "lastGood": "0.3.6 (306)",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -4416,11 +4775,18 @@
      "build": "0.3.13 (313)",
      "summary": "Drew for 11 min at about 18 FPS, slowly",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 1.8 min at about 26 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
-   "lastGood": "0.3.6 (306)",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.13 (313)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -4524,10 +4890,17 @@
      "build": "0.2.231",
      "summary": "Ran 30 s, then memory was almost full and the record ends",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.234",
+     "summary": "Drew for 5 s, then stopped with a game error",
+     "source": "daily/2026-12-23/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.231"
+   "retestBuild": "0.2.234"
   },
   {
    "keys": [
@@ -4597,6 +4970,23 @@
    ],
    "retest": true,
    "retestBuild": "0.2.236"
+  },
+  {
+   "keys": [
+    "title:dead or alive xtreme venus vacation"
+   ],
+   "title": "DEAD OR ALIVE Xtreme Venus Vacation",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 41 s at about 60 FPS, then the picture froze for 30 s",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -4886,10 +5276,24 @@
      "build": "0.3.4 (304)",
      "summary": "Memory filled up while it was starting and iOS closed Madeira",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 37 min at about 1 FPS, then Madeira itself closed",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 37 min at about 1 FPS, then iOS closed Madeira (memory), with 1462 s of freezes, slowly",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -5135,10 +5539,31 @@
      "build": "0.3.23 (323)",
      "summary": "Drew for 61 s at about 30 FPS; too short to show real play",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 3 min at about 30 FPS in one run; 4 other starts on that build or newer failed or closed early",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Crashed at start",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 3 min at about 30 FPS in one run; 4 other starts on that build or newer failed or closed early",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
    "retest": true,
-   "retestBuild": "0.3.23 (323)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -5542,6 +5967,57 @@
   },
   {
    "keys": [
+    "title:dragn wash"
+   ],
+   "title": "Dragn Wash",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Its window opened, then it crashed before drawing anything",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
+    "title:dragn.wash.v2026.11.13"
+   ],
+   "title": "Dragn.Wash.v2026.11.13",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 11 min at about 25 FPS, then iOS closed Madeira (memory)",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
+    "title:dragnwash"
+   ],
+   "title": "DragNWash",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Its window opened, then it crashed before drawing anything",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "steam:4027450",
     "title:dragon quest heroes: torneko's mystery dungeon -classic hd-"
    ],
@@ -5674,10 +6150,25 @@
      "build": "0.3.13 (313)",
      "summary": "Drew for 4.7 min at about 60 FPS in one run; 5 other starts on that build or newer failed or closed early",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-27)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 46 s at about 60 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 46 min at about 50 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.13 (313)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -5941,10 +6432,18 @@
      "build": "0.2.233",
      "summary": "Drew for 45 s at about 60 FPS; too short to show real play",
      "source": "daily/2026-12-24/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.2.233"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -6179,6 +6678,30 @@
   },
   {
    "keys": [
+    "title:enshrouded"
+   ],
+   "title": "Enshrouded",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 52 s at about 59 FPS, then closed with an error",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 1.7 min at about 60 FPS, then closed with an error",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "steam:311690",
     "title:enter the gungeon"
    ],
@@ -6314,11 +6837,18 @@
      "build": "0.3.4 (304)",
      "summary": "Drew for 3.6 min at about 60 FPS with no problem in the log; then iOS closed Madeira",
      "source": "daily/2026-12-25/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 5.5 min at about 120 FPS with no problem in the log; the record ends there",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
-   "lastGood": "0.3.4 (304)",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.4 (304)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -6413,6 +6943,31 @@
    ],
    "retest": true,
    "retestBuild": "Wave 13"
+  },
+  {
+   "keys": [
+    "title:falcon 4.0"
+   ],
+   "title": "Falcon 4.0",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 63 s at about 40 FPS, with 21 s of freezes",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 12 min at about 40 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -6543,11 +7098,18 @@
      "build": "0.3.13 (313)",
      "summary": "Drew for 4.5 min at about 30 FPS, then crashed",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 1.8 min at about 60 FPS, then the picture froze for 207 s",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "lastGood": "0.2.77",
    "retest": true,
-   "retestBuild": "0.3.13 (313)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -6612,11 +7174,25 @@
      "build": "0.3.6 (306)",
      "summary": "Its window opened, but nothing was drawn for 16 min",
      "source": "daily/2026-12-25/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 27 min at about 22 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 27 min at about 22 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
-   "lastGood": "public 0.1.0",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -6674,6 +7250,23 @@
   },
   {
    "keys": [
+    "title:farming simulator 25"
+   ],
+   "title": "Farming Simulator 25",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 6.8 min at about 3 FPS, then iOS closed Madeira (memory), with 51 s of freezes, slowly",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "steam:1959390",
     "title:fear the spotlight"
    ],
@@ -6692,6 +7285,23 @@
   },
   {
    "keys": [
+    "title:fears to fathom - carson house"
+   ],
+   "title": "Fears To Fathom - Carson House",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 19 min at about 18 FPS, slowly",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "title:fears to fathom - episode 1"
    ],
    "title": "Fears to Fathom - Episode 1",
@@ -6702,10 +7312,32 @@
      "build": "0.3.19 (319)",
      "summary": "Drew for 82 s at about 1 FPS, with 26 s of freezes",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 5.2 min at about 24 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    },
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 53 s at about 60 FPS, then the picture froze for 50 s",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 5.2 min at about 24 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.19 (319)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -6738,6 +7370,23 @@
    ],
    "retest": true,
    "retestBuild": "0.3.13 (313)"
+  },
+  {
+   "keys": [
+    "title:feral f"
+   ],
+   "title": "Feral F",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 22 min at about 40 FPS in one run; 1 other start on the same build crashed or closed with an error",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -6855,6 +7504,20 @@
      "build": "0.3.6 (306)",
      "summary": "Drew for 2.4 min at about 60 FPS with no problem in the log",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-26)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.6 (306)",
+     "summary": "Drew for 15 s at about 52 FPS, with 17 s of freezes",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.6 (306)",
+     "summary": "Drew for 2.4 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
    "lastGood": "0.3.6 (306)",
@@ -7330,6 +7993,23 @@
   },
   {
    "keys": [
+    "title:football manager 27 demo"
+   ],
+   "title": "Football Manager 27 Demo",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 32 s at about 30 FPS, then crashed",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "steam:527230",
     "title:for the king"
    ],
@@ -7356,6 +8036,24 @@
   },
   {
    "keys": [
+    "title:forager"
+   ],
+   "title": "Forager",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 1.7 min at about 60 FPS with no problem in the log; the record ends there",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.23 (323)",
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
+  },
+  {
+   "keys": [
     "steam:3194360",
     "title:formula legends"
    ],
@@ -7371,6 +8069,23 @@
    ],
    "retest": true,
    "retestBuild": "public v0.1.3"
+  },
+  {
+   "keys": [
+    "title:fort solis"
+   ],
+   "title": "Fort Solis",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Memory filled up while it was starting and iOS closed Madeira",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -7569,6 +8284,31 @@
   },
   {
    "keys": [
+    "title:galgun: double peace"
+   ],
+   "title": "GalGun: Double Peace",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 45 s at about 60 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 3.8 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "title:gamble with your friends"
    ],
    "title": "Gamble With Your Friends",
@@ -7584,6 +8324,58 @@
    "lastGood": "0.3.4 (304)",
    "retest": true,
    "retestBuild": "0.3.4 (304)"
+  },
+  {
+   "keys": [
+    "title:game"
+   ],
+   "title": "Game",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 1.9 min at about 60 FPS, then crashed",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.13 (313)"
+  },
+  {
+   "keys": [
+    "title:game files"
+   ],
+   "title": "Game Files",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.8 min at about 30 FPS with no problem in the log; the record ends there",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
+    "title:game jolt game 981759"
+   ],
+   "title": "Game Jolt game 981759",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 53 s at about 60 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -7758,6 +8550,24 @@
   },
   {
    "keys": [
+    "title:get yoked windows 0.5.1"
+   ],
+   "title": "GET YOKED Windows 0.5.1",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 7.2 min at about 37 FPS with no problem in the log; the player ended it",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "steam:240720",
     "title:getting over it with bennett foddy"
    ],
@@ -7786,10 +8596,25 @@
      "build": "0.3.4 (304)",
      "summary": "Crashed at start",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 17 min at about 56 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 9.3 min at about 60 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.4 (304)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -7803,11 +8628,18 @@
      "build": "0.3.6 (306)",
      "summary": "Drew for 5.1 min at about 24 FPS with no problem in the log; left in the background",
      "source": "daily/2026-12-25/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 5.5 min at about 17 FPS, slowly",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "lastGood": "0.3.6 (306)",
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -7919,6 +8751,24 @@
    "lastGood": "0.3.6 (306)",
    "retest": true,
    "retestBuild": "0.3.6 (306)"
+  },
+  {
+   "keys": [
+    "title:goddesses whim"
+   ],
+   "title": "Goddesses Whim",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 43 min at about 59 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.13 (313)",
+   "retest": true,
+   "retestBuild": "0.3.13 (313)"
   },
   {
    "keys": [
@@ -8077,6 +8927,23 @@
    ],
    "retest": true,
    "retestBuild": "0.2.216"
+  },
+  {
+   "keys": [
+    "title:grandchase"
+   ],
+   "title": "GrandChase",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Its window opened, but nothing was drawn for 11 min",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -8281,11 +9148,25 @@
      "build": "0.2.233",
      "summary": "Drew for 2.7 min at about 60 FPS with no problem in the log; the player ended it",
      "source": "daily/2026-12-24/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 19 s at about 60 FPS, then crashed",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.8 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
-   "lastGood": "0.2.233",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.2.233"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -8344,11 +9225,25 @@
      "build": "0.2.234",
      "summary": "Drew for 3 min at about 60 FPS with no problem in the log",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-26)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.6 (306)",
+     "summary": "Drew for 44 s at about 60 FPS; too short to show real play",
+     "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 3.6 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
-   "lastGood": "0.2.234",
+   "lastGood": "0.3.23 (323)",
    "retest": true,
-   "retestBuild": "0.2.234"
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -8398,11 +9293,18 @@
      "build": "0.3.19 (319)",
      "summary": "Drew for 2.4 min at about 37 FPS with no problem in the log",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-27)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 12 min at about 60 FPS with no problem in the log; the player ended it",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
-   "lastGood": "0.3.19 (319)",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.19 (319)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -8476,11 +9378,18 @@
      "build": "0.2.236",
      "summary": "Drew for 3.7 min at about 60 FPS with no problem in the log; left in the background",
      "source": "daily/2026-12-24/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 23 min at about 80 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
-   "lastGood": "0.2.236",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.2.236"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -8805,11 +9714,18 @@
      "build": "0.2.236",
      "summary": "Drew for 3.5 min at about 60 FPS with no problem in the log; left in the background",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 1.8 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
-   "lastGood": "0.2.236",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -8891,11 +9807,18 @@
      "build": "0.3.13 (313)",
      "summary": "Drew for 14 min at about 24 FPS with no problem in the log; the record ends there",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.5 min at about 31 FPS in one run; 1 other start on the same build crashed or closed with an error",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "lastGood": "0.3.13 (313)",
    "retest": true,
-   "retestBuild": "0.3.13 (313)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -9111,10 +10034,17 @@
      "build": "0.2.234",
      "summary": "Drew for almost half a minute with no problem seen",
      "source": "daily/2026-12-23/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 42 s at about 240 FPS, then crashed",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.234"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -9200,11 +10130,18 @@
      "build": "0.3.6 (306)",
      "summary": "Drew for 2.4 min at about 40 FPS with no problem in the log",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-26)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 13 min at about 60 FPS, then the picture froze for 599 s",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "lastGood": "0.3.6 (306)",
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -9307,6 +10244,24 @@
    "lastGood": "0.3.6 (306)",
    "retest": true,
    "retestBuild": "0.3.6 (306)"
+  },
+  {
+   "keys": [
+    "title:hypnoapp"
+   ],
+   "title": "HypnoApp",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 27 min at about 54 FPS with no problem in the log; then iOS closed Madeira",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.13 (313)",
+   "retest": true,
+   "retestBuild": "0.3.13 (313)"
   },
   {
    "keys": [
@@ -9663,6 +10618,23 @@
   },
   {
    "keys": [
+    "title:jeve playground"
+   ],
+   "title": "Jeve Playground",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 18 min at about 16 FPS, slowly",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "title:jibbers"
    ],
    "title": "Jibbers",
@@ -9904,10 +10876,18 @@
      "build": "0.2.233",
      "summary": "Drew for about half a minute with no problem seen",
      "source": "daily/2026-12-23/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 48 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.2.233"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -10015,6 +10995,23 @@
    ],
    "retest": true,
    "retestBuild": "0.2.231"
+  },
+  {
+   "keys": [
+    "title:kenzen"
+   ],
+   "title": "kenzen",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.6 (306)",
+     "summary": "Its window opened, but nothing was drawn for 11 min",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.6 (306)"
   },
   {
    "keys": [
@@ -10126,6 +11123,23 @@
    "lastGood": "0.3.6 (306)",
    "retest": true,
    "retestBuild": "0.3.6 (306)"
+  },
+  {
+   "keys": [
+    "title:kingdom rush origins"
+   ],
+   "title": "Kingdom Rush Origins",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 13 s at about 9 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -10265,11 +11279,25 @@
      "build": "0.3.6 (306)",
      "summary": "Drew for 2.9 min at about 58 FPS with no problem in the log",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-26)"
+    },
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.3.6 (306)",
+     "summary": "Drew for 21 s at about 60 FPS, with 9 s of freezes",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 3.5 min at about 60 FPS in one run; 2 other starts on that build or newer failed or closed early",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
    "lastGood": "0.3.6 (306)",
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -10368,6 +11396,23 @@
   },
   {
    "keys": [
+    "title:lego city undercover"
+   ],
+   "title": "LEGO City Undercover",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Crashed at start",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "steam:249130",
     "title:lego marvel super heroes"
    ],
@@ -10452,6 +11497,24 @@
   },
   {
    "keys": [
+    "title:leisure suit larry - wet dreams dry twice"
+   ],
+   "title": "Leisure Suit Larry - Wet Dreams Dry Twice",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 17 min at about 60 FPS with no problem in the log; the player ended it",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.23 (323)",
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
+  },
+  {
+   "keys": [
     "steam:1966720"
    ],
    "title": "Lethal Company",
@@ -10520,10 +11583,42 @@
      "build": "0.3.6 (306)",
      "summary": "Drew for 12 min at about 60 FPS in one run; 3 other starts on that build or newer failed or closed early",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-27)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.6 (306)",
+     "summary": "Drew for 11 min at about 60 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.6 (306)",
+   "retest": true,
+   "retestBuild": "0.3.6 (306)"
+  },
+  {
+   "keys": [
+    "title:lies of p"
+   ],
+   "title": "Lies of P",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Closed before its window opened",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.6 min at about 59 FPS in one run; 2 other starts on that build or newer failed or closed early",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -10554,10 +11649,18 @@
      "build": "0.3.6 (306)",
      "summary": "Its window opened, then it closed with an error before drawing anything",
      "source": "daily/2026-12-24/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.9 min at about 60 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -10633,6 +11736,23 @@
   },
   {
    "keys": [
+    "title:lords of the fallen"
+   ],
+   "title": "Lords of the Fallen",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 4.5 min at about 45 FPS in one run; 1 other start on the same build crashed or closed with an error",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "title:lostboy"
    ],
    "title": "lostboy",
@@ -10664,6 +11784,31 @@
    ],
    "retest": true,
    "retestBuild": "0.3.6 (306)"
+  },
+  {
+   "keys": [
+    "title:lovechoice 拣爱"
+   ],
+   "title": "LoveChoice 拣爱",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 30 s at about 60 FPS, with 6 s of freezes",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.4 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -10750,6 +11895,23 @@
    ],
    "retest": true,
    "retestBuild": "0.3.6 (306)"
+  },
+  {
+   "keys": [
+    "title:lustnleadv0-0-1a"
+   ],
+   "title": "LustNLeadV0-0-1a",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 4.6 min at about 18 FPS, slowly",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -11045,10 +12207,17 @@
      "build": "0.3.6 (306)",
      "summary": "Its window opened, then it closed with an error before drawing anything",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 18 s at about 38 FPS, then closed with an error",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -11380,6 +12549,23 @@
   },
   {
    "keys": [
+    "title:milesmorales"
+   ],
+   "title": "MilesMorales",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 49 s at about 30 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
+  },
+  {
+   "keys": [
     "steam:1875580",
     "title:mina the hollower"
    ],
@@ -11466,10 +12652,24 @@
      "build": "0.3.4 (304)",
      "summary": "Drew for 1.8 min at about 60 FPS in one run; 14 other starts on that build or newer failed or closed early",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-26)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 67 s at about 26 FPS, then memory was almost full and iOS closed Madeira",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 4.2 min at about 40 FPS in one run; 22 other starts on that build or newer failed or closed early",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
    "retest": true,
-   "retestBuild": "0.3.4 (304)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -11501,6 +12701,23 @@
    ],
    "retest": true,
    "retestBuild": "0.3.6 (306)"
+  },
+  {
+   "keys": [
+    "title:minecraft launcher"
+   ],
+   "title": "Minecraft Launcher",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Its window opened, then it crashed before drawing anything",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -11793,6 +13010,31 @@
   },
   {
    "keys": [
+    "title:monument valley 3"
+   ],
+   "title": "Monument Valley 3",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.236",
+     "summary": "Drew for 50 s at about 217 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.2.236",
+     "summary": "Drew for 11 min at about 159 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    }
+   ],
+   "lastGood": "0.2.236",
+   "retest": true,
+   "retestBuild": "0.2.236"
+  },
+  {
+   "keys": [
     "title:moon sweepers"
    ],
    "title": "Moon Sweepers",
@@ -11818,6 +13060,31 @@
   },
   {
    "keys": [
+    "title:moonlighter"
+   ],
+   "title": "Moonlighter",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 89 s at about 60 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 17 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "steam:2350790",
     "title:moonlighter 2: the endless vault"
    ],
@@ -11833,6 +13100,30 @@
    ],
    "retest": true,
    "retestBuild": "0.2.225"
+  },
+  {
+   "keys": [
+    "title:morpho reverie demo"
+   ],
+   "title": "Morpho Reverie Demo",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Its window opened, then it crashed before drawing anything",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 3.5 min at about 120 FPS in one run; 2 other starts on that build or newer failed or closed early",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -11953,6 +13244,42 @@
    "lastGood": "0.3.13 (313)",
    "retest": true,
    "retestBuild": "0.3.13 (313)"
+  },
+  {
+   "keys": [
+    "title:naruto shippuden: ultimate ninja storm 4"
+   ],
+   "title": "NARUTO SHIPPUDEN: Ultimate Ninja STORM 4",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.8 min at about 30 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
+    "title:naruto ultimate ninja storm 2"
+   ],
+   "title": "NARUTO Ultimate Ninja STORM 2",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.3 min at about 60 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -12126,6 +13453,23 @@
    "lastGood": "Test 7",
    "retest": true,
    "retestBuild": "Test 7"
+  },
+  {
+   "keys": [
+    "title:netdriver"
+   ],
+   "title": "NetDriver",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 3.9 min at about 60 FPS, then the picture froze for 604 s",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -12392,11 +13736,18 @@
      "build": "Test 18",
      "summary": "30+ FPS in single player on low graphics",
      "source": "games/README.md status table (player or maintainer result)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 5.7 min at about 40 FPS with no problem in the log; the record ends there",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
-   "lastGood": "Test 18",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "Test 18"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -12477,11 +13828,25 @@
      "build": "0.3.6 (306)",
      "summary": "Drew for 3.6 min at about 60 FPS with no problem in the log",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-27)"
+    },
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 53 s at about 60 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 16 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
-   "lastGood": "0.3.6 (306)",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -12596,6 +13961,23 @@
   },
   {
    "keys": [
+    "title:oneshot: the pancake episode"
+   ],
+   "title": "OneShot: The Pancake Episode",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.2.236",
+     "summary": "Its window opened, then it closed with an error before drawing anything",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.2.236"
+  },
+  {
+   "keys": [
     "title:operator"
    ],
    "title": "OPERATOR",
@@ -12670,6 +14052,23 @@
    "lastGood": "0.2.231",
    "retest": true,
    "retestBuild": "0.2.233"
+  },
+  {
+   "keys": [
+    "title:out of the park baseball 27"
+   ],
+   "title": "Out of the Park Baseball 27",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 2.8 min at about 9 FPS, with 79 s of freezes, slowly",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -12868,6 +14267,23 @@
    ],
    "retest": true,
    "retestBuild": "0.2.88"
+  },
+  {
+   "keys": [
+    "title:oxygennotincluded"
+   ],
+   "title": "OxygenNotIncluded",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.3.13 (313)",
+     "summary": "Its window opened, but nothing was drawn for 3 min",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.13 (313)"
   },
   {
    "keys": [
@@ -13158,6 +14574,23 @@
   },
   {
    "keys": [
+    "title:peeping office worker [v1.3.2]"
+   ],
+   "title": "Peeping Office Worker [v1.3.2]",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 41 s at about 60 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "title:peepinghg2"
    ],
    "title": "PeepingHG2",
@@ -13417,10 +14850,18 @@
      "build": "0.3.4 (304)",
      "summary": "Drew for 33 s at about 30 FPS; too short to show real play",
      "source": "daily/2026-12-24/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 12 min at about 30 FPS with no problem in the log; the record ends there",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.4 (304)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -13457,6 +14898,24 @@
    ],
    "retest": true,
    "retestBuild": "0.2.221"
+  },
+  {
+   "keys": [
+    "title:pizza tower"
+   ],
+   "title": "Pizza Tower",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 7.7 min at about 60 FPS with no problem in the log; the player ended it",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -13656,11 +15115,18 @@
      "build": "0.2.216",
      "summary": "Ran 2 min, usually 60 FPS (from the run's log)",
      "source": "daily/2026-12-20/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2 min at about 60 FPS, then the picture froze for 80 s",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "lastGood": "0.2.216",
    "retest": true,
-   "retestBuild": "0.2.216"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -13675,11 +15141,25 @@
      "build": "0.2.216",
      "summary": "Ran 15 min, usually 60 FPS (from the run's log); ended normally",
      "source": "tools/regress-check/cache/runs.json (run log)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 43 s at about 71 FPS, then memory was almost full and iOS closed Madeira",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 11 min at about 60 FPS in one run; 12 other starts on that build or newer failed or closed early",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
    "lastGood": "0.2.216",
    "retest": true,
-   "retestBuild": "0.2.216"
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -13757,10 +15237,35 @@
      "build": "0.3.6 (306)",
      "summary": "Drew for 23 s at about 21 FPS, then crashed",
      "source": "daily/2026-12-25/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 7.7 min at about 2 FPS, then Madeira itself closed",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.23 (323)"
+  },
+  {
+   "keys": [
+    "title:pragmata sketchbook - demo"
+   ],
+   "title": "PRAGMATA SKETCHBOOK - DEMO",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.8 min at about 30 FPS with no problem in the log; the record ends there",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -13985,10 +15490,17 @@
      "build": "0.3.13 (313)",
      "summary": "Drew for 11 min at about 30 FPS in one run; 4 other starts on that build or newer failed or closed early",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-27)"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 4.8 min at about 40 FPS in one run; 1 other start on the same build crashed or closed with an error",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.3.13 (313)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -14126,6 +15638,20 @@
      "build": "0.3.23 (323)",
      "summary": "Drew for 6.6 min at about 47 FPS with no problem in the log",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-27)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 73 s at about 60 FPS, then memory was almost full and iOS closed Madeira",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 21 min at about 30 FPS in one run; 7 other starts on that build or newer failed or closed early",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
    "lastGood": "0.3.23 (323)",
@@ -14459,6 +15985,24 @@
   },
   {
    "keys": [
+    "title:resident evil 2"
+   ],
+   "title": "Resident Evil 2",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.19 (319)",
+     "summary": "Drew for 34 min at about 34 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.19 (319)",
+   "retest": true,
+   "retestBuild": "0.3.19 (319)"
+  },
+  {
+   "keys": [
     "title:resident evil 3"
    ],
    "title": "Resident Evil 3",
@@ -14530,10 +16074,59 @@
      "build": "0.3.13 (313)",
      "summary": "Drew for 3.8 min at about 32 FPS in one run; 4 other starts on that build or newer failed or closed early",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-27)"
+    },
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 46 s at about 41 FPS; too short to show real play",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 4.8 min at about 27 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.23 (323)",
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
+  },
+  {
+   "keys": [
+    "title:resident evil 4 (2005)"
+   ],
+   "title": "Resident Evil 4 (2005)",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.9 min at about 60 FPS, then crashed",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.3.13 (313)"
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
+    "title:resident evil 4 chainsaw demo"
+   ],
+   "title": "Resident Evil 4 Chainsaw Demo",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 42 s at about 60 FPS, then crashed",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -14663,11 +16256,18 @@
      "build": "0.3.10 (310)",
      "summary": "Drew for 2.1 min at about 34 FPS with no problem in the log; left in the background",
      "source": "daily/2026-12-25/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 3.8 min at about 24 FPS, then iOS closed Madeira (memory)",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "lastGood": "0.3.10 (310)",
    "retest": true,
-   "retestBuild": "0.3.10 (310)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -14728,6 +16328,23 @@
    "lastGood": "0.2.236",
    "retest": true,
    "retestBuild": "0.2.236"
+  },
+  {
+   "keys": [
+    "title:resident evil revelations 2"
+   ],
+   "title": "Resident Evil Revelations 2",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 71 s at about 119 FPS, then crashed",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -14813,6 +16430,23 @@
    ],
    "retest": true,
    "retestBuild": "0.2.229"
+  },
+  {
+   "keys": [
+    "title:rhythmstrike"
+   ],
+   "title": "RhythmStrike",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 72 s at about 44 FPS, with 20 s of freezes",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -14909,11 +16543,25 @@
      "build": "0.2.229",
      "summary": "Drew for 24 min at about 59 FPS with no problem in the log",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-27)"
+    },
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Its window opened, then it crashed before drawing anything",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 6.5 min at about 30 FPS in one run; 2 other starts on that build or newer failed or closed early",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
    "lastGood": "0.2.229",
    "retest": true,
-   "retestBuild": "0.2.229"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -14955,11 +16603,25 @@
      "build": "0.3.4 (304)",
      "summary": "Drew for 80 s at about 23 FPS, then memory was almost full and iOS closed Madeira",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 10 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 1.9 min at about 60 FPS in one run; 1 other start on the same build crashed or closed with an error",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
-   "lastGood": "0.3.13 (313)",
+   "lastGood": "0.3.23 (323)",
    "retest": true,
-   "retestBuild": "0.3.13 (313)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -14987,11 +16649,18 @@
      "build": "0.3.6 (306)",
      "summary": "Drew for 8.7 min at about 59 FPS with no problem in the log; the record ends there",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 14 min at about 60 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
-   "lastGood": "0.3.6 (306)",
+   "lastGood": "0.3.23 (323)",
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -15026,6 +16695,23 @@
      "build": "0.3.23 (323)",
      "summary": "Drew for 22 s at about 58 FPS; too short to show real play",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-27)"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
+  },
+  {
+   "keys": [
+    "title:rj01169914 st 4466620 2 v1.3.1"
+   ],
+   "title": "RJ01169914 ST 4466620 2 v1.3.1",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 2.3 min at about 60 FPS, then iOS closed Madeira (memory)",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "retest": true,
@@ -15159,11 +16845,18 @@
      "build": "0.3.4 (304)",
      "summary": "Drew for 5.9 min at about 30 FPS with no problem in the log; left in the background",
      "source": "daily/2026-12-25/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Its window opened, then it closed with an error before drawing anything",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "lastGood": "0.3.4 (304)",
    "retest": true,
-   "retestBuild": "0.3.4 (304)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -15335,6 +17028,13 @@
      "build": "0.3.13 (313)",
      "summary": "Drew for 3.9 min at about 60 FPS with no problem in the log; left in the background",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 45 min at about 60 FPS, then the picture froze for 450 s",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "lastGood": "0.3.13 (313)",
@@ -15474,6 +17174,24 @@
   },
   {
    "keys": [
+    "title:scania truck driving simulator"
+   ],
+   "title": "Scania Truck Driving Simulator",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 12 min at about 44 FPS with no problem in the log; the player ended it",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.13 (313)",
+   "retest": true,
+   "retestBuild": "0.3.13 (313)"
+  },
+  {
+   "keys": [
     "title:scarlet nexus"
    ],
    "title": "SCARLET NEXUS",
@@ -15533,11 +17251,18 @@
      "build": "0.3.23 (323)",
      "summary": "Drew for 5.8 min at about 68 FPS with no problem in the log",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-27)"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 31 min at about 39 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
-   "lastGood": "0.3.23 (323)",
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.23 (323)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -15563,6 +17288,23 @@
    "lastGood": "0.3.6 (306)",
    "retest": true,
    "retestBuild": "0.3.6 (306)"
+  },
+  {
+   "keys": [
+    "title:sdhdship"
+   ],
+   "title": "sdhdship",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 44 min at about 31 FPS, then the picture froze for 259 s",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.13 (313)"
   },
   {
    "keys": [
@@ -15856,6 +17598,23 @@
   },
   {
    "keys": [
+    "title:shadow of the tomb raider trial"
+   ],
+   "title": "Shadow of the Tomb Raider Trial",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 14 min at about 40 FPS, then iOS closed Madeira (memory)",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.13 (313)"
+  },
+  {
+   "keys": [
     "title:shadow tactics: blades of the shogun"
    ],
    "title": "Shadow Tactics: Blades of the Shogun",
@@ -15913,6 +17672,23 @@
    "lastGood": "public 0.1.3",
    "retest": true,
    "retestBuild": "public 0.1.3"
+  },
+  {
+   "keys": [
+    "title:shape of dreams"
+   ],
+   "title": "Shape of Dreams",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 75 s at about 60 FPS, with 9 s of freezes",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.13 (313)"
   },
   {
    "keys": [
@@ -16036,6 +17812,23 @@
   },
   {
    "keys": [
+    "title:shippingpc-bmgame"
+   ],
+   "title": "ShippingPC-BmGame",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 45 s at about 30 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "title:shiren the wanderer: the mystery dungeon of serpentcoil island"
    ],
    "title": "Shiren the Wanderer: The Mystery Dungeon of Serpentcoil Island",
@@ -16092,11 +17885,18 @@
      "build": "0.2.236",
      "summary": "Drew for 3.5 min at about 60 FPS with no problem in the log; left in the background",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 2.5 min at about 60 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
-   "lastGood": "0.2.236",
+   "lastGood": "0.3.13 (313)",
    "retest": true,
-   "retestBuild": "0.2.236"
+   "retestBuild": "0.3.13 (313)"
   },
   {
    "keys": [
@@ -16111,10 +17911,17 @@
      "build": "0.2.221",
      "summary": "Ran 15 s, usually 60 FPS (from the run's log); ended normally",
      "source": "daily/2026-12-20/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.2.233",
+     "summary": "Drew for 44 s at about 60 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.221"
+   "retestBuild": "0.2.233"
   },
   {
    "keys": [
@@ -16149,6 +17956,24 @@
    ],
    "retest": true,
    "retestBuild": "0.3.6 (306)"
+  },
+  {
+   "keys": [
+    "title:silent hill f"
+   ],
+   "title": "SILENT HILL f",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 5.2 min at about 31 FPS with no problem in the log; the player ended it",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.23 (323)",
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -16217,6 +18042,23 @@
    ],
    "retest": true,
    "retestBuild": "0.3.6 (306)"
+  },
+  {
+   "keys": [
+    "title:sinisistar"
+   ],
+   "title": "SiNiSistar",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 5.6 min at about 60 FPS, then the picture froze for 230 s",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -16506,6 +18348,24 @@
   },
   {
    "keys": [
+    "title:sonic 1996"
+   ],
+   "title": "Sonic 1996",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 10 min at about 60 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "title:sonic adventure 2"
    ],
    "title": "Sonic Adventure 2",
@@ -16530,10 +18390,17 @@
      "build": "0.3.13 (313)",
      "summary": "Drew for 61 s at about 60 FPS; too short to show real play",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 52 s at about 60 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.3.13 (313)"
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -16554,10 +18421,17 @@
      "build": "0.3.6 (306)",
      "summary": "Drew for 59 s at about 60 FPS; too short to show real play",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-26)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 79 s at about 45 FPS, with 5 s of freezes",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -16576,6 +18450,23 @@
    "lastGood": "0.3.6 (306)",
    "retest": true,
    "retestBuild": "0.3.6 (306)"
+  },
+  {
+   "keys": [
+    "title:sonic battle rush 1.2.4"
+   ],
+   "title": "Sonic Battle Rush 1.2.4",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Crashed at start",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -16748,6 +18639,40 @@
    ],
    "retest": true,
    "retestBuild": "0.2.221"
+  },
+  {
+   "keys": [
+    "title:sonic-smackdown"
+   ],
+   "title": "sonic-smackdown",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Memory filled up while it was starting and iOS closed Madeira",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
+    "title:sonicsmackdown"
+   ],
+   "title": "SonicSmackdown",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Memory filled up while it was starting and iOS closed Madeira",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -17308,10 +19233,17 @@
      "build": "0.2.231",
      "summary": "Drew 46 s at 60 FPS, then its sign-in window crashed",
      "source": "daily/2026-12-22/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 3.7 min at about 20 FPS, then the picture froze for 40 s",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.2.231"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -17675,6 +19607,30 @@
   },
   {
    "keys": [
+    "title:stumblehill_1_6"
+   ],
+   "title": "Stumblehill_1_6",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Closed before its window opened",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 29 s at about 60 FPS; too short to show real play",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "steam:264710",
     "title:subnautica"
    ],
@@ -17767,8 +19723,23 @@
      "build": "0.3.6 (306)",
      "summary": "Drew for 57 s at about 60 FPS; too short to show real play",
      "source": "daily/2026-12-25/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.6 (306)",
+     "summary": "Drew for 5 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.6 (306)",
+     "summary": "Drew for 5 min at about 60 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
+   "lastGood": "0.3.6 (306)",
    "retest": true,
    "retestBuild": "0.3.6 (306)"
   },
@@ -17824,6 +19795,31 @@
    ],
    "retest": true,
    "retestBuild": "0.3.13 (313)"
+  },
+  {
+   "keys": [
+    "title:sun haven"
+   ],
+   "title": "Sun Haven",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 42 s at about 60 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 7.6 min at about 57 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -17972,6 +19968,23 @@
   },
   {
    "keys": [
+    "title:supermarket simulator: prologue"
+   ],
+   "title": "Supermarket Simulator: Prologue",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 14 min at about 30 FPS, then the picture froze for 600 s",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "steam:2709570",
     "title:supermarket together"
    ],
@@ -18018,10 +20031,18 @@
      "build": "0.3.6 (306)",
      "summary": "Drew for 11 s at about 60 FPS; too short to show real play",
      "source": "daily/2026-12-25/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.23 (323)",
+     "summary": "Drew for 13 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
+   "lastGood": "0.3.23 (323)",
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.23 (323)"
   },
   {
    "keys": [
@@ -18053,10 +20074,18 @@
      "build": "0.3.13 (313)",
      "summary": "Drew for 16 s at about 60 FPS, then crashed",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.2 min at about 60 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.13 (313)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -18214,10 +20243,32 @@
      "build": "0.3.4 (304)",
      "summary": "Drew for 50 min at about 11 FPS, which is slow",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-26)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.6 (306)",
+     "summary": "Drew for 28 s at about 60 FPS; too short to show real play",
+     "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 40 min at about 30 FPS with no problem in the log",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 4.9 min at about 30 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
+   "lastGood": "0.3.30 (330)",
    "retest": true,
-   "retestBuild": "0.3.4 (304)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -18466,6 +20517,23 @@
   },
   {
    "keys": [
+    "title:the death thn trng"
+   ],
+   "title": "The Death Thn Trng",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 70 s at about 38 FPS, with 5 s of freezes",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "steam:22330",
     "title:the elder scrolls iv: oblivion game of the year edition (2009)"
    ],
@@ -18622,11 +20690,25 @@
      "build": "0.3.13 (313)",
      "summary": "Drew for 8.7 min at about 18 FPS, slowly",
      "source": "daily/2026-12-26/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "startsOnly",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 54 s at about 30 FPS, then memory was almost full and iOS closed Madeira",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 3 min at about 15 FPS, then Madeira itself closed",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
     }
    ],
    "lastGood": "0.2.216",
    "retest": true,
-   "retestBuild": "0.3.13 (313)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -18697,6 +20779,23 @@
   },
   {
    "keys": [
+    "title:the king of fighters 2002 unlimited match"
+   ],
+   "title": "THE KING OF FIGHTERS 2002 UNLIMITED MATCH",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Its window opened, then it crashed before drawing anything",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "title:the legend of heroes: trails from zero"
    ],
    "title": "The Legend of Heroes: Trails from Zero",
@@ -18764,6 +20863,13 @@
      "build": "0.3.19 (319)",
      "summary": "Drew for 17 min at about 59 FPS with no problem in the log",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-27)"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.19 (319)",
+     "summary": "Drew for 4.4 min at about 44 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "lastGood": "0.3.19 (319)",
@@ -18800,6 +20906,23 @@
    ],
    "retest": true,
    "retestBuild": "0.2.225"
+  },
+  {
+   "keys": [
+    "title:the sims 2"
+   ],
+   "title": "The Sims 2",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Its window opened, then it crashed before drawing anything",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -19018,6 +21141,24 @@
    ],
    "retest": true,
    "retestBuild": "0.2.232"
+  },
+  {
+   "keys": [
+    "title:toa jp"
+   ],
+   "title": "toa jp",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 1.9 min at about 59 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -19286,8 +21427,16 @@
      "build": "0.3.6 (306)",
      "summary": "Drew for 13 min at about 30 FPS in one run; 2 other starts on that build or newer failed or closed early",
      "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-26)"
+    },
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.6 (306)",
+     "summary": "Drew for 1.8 min at about 60 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
+   "lastGood": "0.3.6 (306)",
    "retest": true,
    "retestBuild": "0.3.6 (306)"
   },
@@ -19699,6 +21848,30 @@
   },
   {
    "keys": [
+    "title:uncrashed : fpv drone simulator"
+   ],
+   "title": "Uncrashed : FPV Drone Simulator",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.19 (319)",
+     "summary": "Crashed at start",
+     "source": "daily/2026-12-28/results.tsv"
+    },
+    {
+     "device": "iPhone",
+     "tier": "runsWithProblems",
+     "build": "0.3.19 (319)",
+     "summary": "Drew for 2.3 min at about 60 FPS, with 22 s of freezes",
+     "source": "library/game-phone/runs.jsonl.gz (player logs to 2026-12-28)"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.19 (319)"
+  },
+  {
+   "keys": [
     "title:under night in-birth ii sys:celes"
    ],
    "title": "UNDER NIGHT IN-BIRTH II Sys:Celes",
@@ -19874,6 +22047,41 @@
   },
   {
    "keys": [
+    "title:upload labs"
+   ],
+   "title": "Upload Labs",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 4.5 min at about 60 FPS with no problem in the log; the player ended it",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
+    "title:uraroji"
+   ],
+   "title": "Uraroji",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "startsOnly",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 58 s at about 60 FPS; too short to show real play",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.13 (313)"
+  },
+  {
+   "keys": [
     "title:usagi shima: bunny island"
    ],
    "title": "Usagi Shima: Bunny Island",
@@ -19972,6 +22180,24 @@
    ],
    "retest": true,
    "retestBuild": "0.3.4 (304)"
+  },
+  {
+   "keys": [
+    "title:vampire crawlers"
+   ],
+   "title": "Vampire Crawlers",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.6 (306)",
+     "summary": "Drew for 2.9 min at about 60 FPS with no problem in the log; the record ends there",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.6 (306)",
+   "retest": true,
+   "retestBuild": "0.3.6 (306)"
   },
   {
    "keys": [
@@ -20361,6 +22587,23 @@
   },
   {
    "keys": [
+    "title:win64_3"
+   ],
+   "title": "Win64_3",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.3.23 (323)",
+     "summary": "Crashed at start",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.23 (323)"
+  },
+  {
+   "keys": [
     "steam:2052410",
     "title:witch on the holy night"
    ],
@@ -20377,6 +22620,23 @@
    "lastGood": "0.2.231",
    "retest": true,
    "retestBuild": "0.2.231"
+  },
+  {
+   "keys": [
+    "title:withthedevilishher"
+   ],
+   "title": "WithTheDevilishHer",
+   "results": [
+    {
+     "device": "iPad",
+     "tier": "runsWithProblems",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 2.6 min at about 60 FPS, with 16 s of freezes",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -20510,6 +22770,41 @@
   },
   {
    "keys": [
+    "title:wreckbox"
+   ],
+   "title": "Wreckbox",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Its window opened, then it closed with an error before drawing anything",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
+    "title:wrecklab"
+   ],
+   "title": "WreckLab",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 8.8 min at about 21 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
+  },
+  {
+   "keys": [
     "title:wrestling empire forever"
    ],
    "title": "Wrestling Empire Forever",
@@ -20538,10 +22833,17 @@
      "build": "0.3.6 (306)",
      "summary": "Its window opened, but nothing was drawn for 2.3 min",
      "source": "daily/2026-12-25/results.tsv"
+    },
+    {
+     "device": "iPad",
+     "tier": "doesntRun",
+     "build": "0.3.30 (330)",
+     "summary": "Its window opened, then it closed with an error before drawing anything",
+     "source": "daily/2026-12-28/results.tsv"
     }
    ],
    "retest": true,
-   "retestBuild": "0.3.6 (306)"
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -20576,6 +22878,24 @@
    ],
    "retest": true,
    "retestBuild": "0.2.221"
+  },
+  {
+   "keys": [
+    "title:yakuza 5 remastered"
+   ],
+   "title": "Yakuza 5 Remastered",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.30 (330)",
+     "summary": "Drew for 1.8 min at about 60 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.30 (330)",
+   "retest": true,
+   "retestBuild": "0.3.30 (330)"
   },
   {
    "keys": [
@@ -20644,6 +22964,24 @@
    ],
    "retest": true,
    "retestBuild": "0.3.6 (306)"
+  },
+  {
+   "keys": [
+    "title:yandere no sutoka"
+   ],
+   "title": "Yandere No Sutoka",
+   "results": [
+    {
+     "device": "iPhone",
+     "tier": "runsWell",
+     "build": "0.3.13 (313)",
+     "summary": "Drew for 3.8 min at about 30 FPS with no problem in the log; left in the background",
+     "source": "daily/2026-12-28/results.tsv"
+    }
+   ],
+   "lastGood": "0.3.13 (313)",
+   "retest": true,
+   "retestBuild": "0.3.13 (313)"
   },
   {
    "keys": [

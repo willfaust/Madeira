@@ -3,7 +3,8 @@
 """env.MADEIRA_GUARD_4K: a guard page guards its own 4 KB, not its neighbours in the same 16 KB iOS page.
 
 Microsoft Flight Simulator 2024 guards one 4 KB page and reads its own data in the next one; both lie in one iOS page,
-so Madeira answered STATUS_GUARD_PAGE_VIOLATION (0x80000001) and the game stopped. The guard part of both fault handlers in
+so Madeira answered STATUS_GUARD_PAGE_VIOLATION (0x80000001) and the game stopped. Unset, the
+rule is on for 32-bit programs only (Chromium up to 2013: Wizard101's launcher, Half-Life 2: Update). The guard part of both fault handlers in
 build/ntdll-unix/virtual_ios.c is cut out and compiled on the host over a model of the page table.
 """
 from pathlib import Path
@@ -49,6 +50,7 @@ static BYTE get_page_vprot( const void *addr ) { return table[((size_t)addr >> 1
 static void set_page_vprot_bits( void *p, size_t size, BYTE set, BYTE clear )
 { size_t i = ((size_t)p >> 12) & 7, n; for (n = 0; n < size >> 12; n++) table[i + n] = (table[i + n] & ~clear) | set; }
 static int opened;
+static int ios_wow_in_any_window( const void *addr ) { return getenv( "WOW" ) != NULL; }
 static void mprotect_range( void *p, size_t size, BYTE a, BYTE b ) { opened++; }
 ''' + helper + r'''
 static NTSTATUS hit( char *addr )
@@ -73,12 +75,17 @@ int main(int argc, char **argv)
         if r.returncode:
             print(r.stderr[:1500])
         else:
-            def run(value, addr):
+            def run(value, addr, wow=False):
                 env = {} if value is None else {"MADEIRA_GUARD_4K": value}
+                if wow:
+                    env["WOW"] = "1"
                 return subprocess.run([d + "/t", addr], env=env, capture_output=True, text=True).stdout
             check("on, the neighbour's data: the page opens and the access runs again", run("1", "0x3f98") == "0 1 0")
             check("on, the guarded page itself: still a guard page exception", run("1", "0x2010") == "80000001 1 0")
-            check("unset: as before, a guard page exception for both",
+            check("unset, 32-bit: the neighbour's data opens, the guarded page still raises",
+                  run(None, "0x3f98", True) == "0 1 0" and run(None, "0x2010", True) == "80000001 1 0")
+            check("0, 32-bit: as before", run("0", "0x3f98", True) == "80000001 1 0")
+            check("unset, 64-bit: as before, a guard page exception for both",
                   run(None, "0x3f98") == run(None, "0x2010") == "80000001 1 0")
             check("0: as before", run("0", "0x3f98") == "80000001 1 0")
 

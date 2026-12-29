@@ -1544,8 +1544,8 @@ enum GameRecommendations {
         """)
 
     /// Rocket League (Epic "Sugar"): what players reported working on the Wine Linux engine and
-    /// Wine (sen and MrBouza, Discord #general, 2026-12-02..04): start in the Wine desktop with
-    /// Windows services first. Wine's C++ runtime is not forced: sen turned it on only after a
+    /// Wine (two players' reports, 2026-12-02..04): start in the Wine desktop with
+    /// Windows services first. Wine's C++ runtime is not forced: one of them turned it on only after a
     /// JIT error. Off: env.MADEIRA_REC_ROCKET_LEAGUE = 0 in madeira.cfg (or Start: Normal in the game's settings).
     /// rocket-league-swap (Dec 21 2026, version 2): + the swap lines of Dawn of Defiance (a 5914 MB iPad was closed at 3287 MB in use with a
     /// 0 MB swap file in the 219 run). Matched by program name (rocketleague.exe); Epic's copy is matched by its Epic app name (version 4 below).
@@ -2466,6 +2466,8 @@ extension GameRecommendations {
                    programs: ["dungeons-win64-shipping.exe"], steamPrograms: [], list: minecraftDungeons),
         SteamTitle(appIDs: [1551360], folders: ["forzahorizon5"],
                    programs: ["forzahorizon5.exe"], steamPrograms: [], list: forzaHorizon5),
+        SteamTitle(appIDs: [1293830], folders: ["forzahorizon4"],
+                   programs: ["forzahorizon4.exe"], steamPrograms: [], list: forzaHorizon4),
         SteamTitle(appIDs: [590830], folders: ["sbox"],
                    programs: ["sbox.exe"], steamPrograms: [], list: sbox),
         SteamTitle(appIDs: [], folders: [],
@@ -2841,7 +2843,7 @@ extension GameRecommendations {
         """
 
     /// Pacific Drive (Steam App ID 1458140, Unreal Engine 4). pacific-drive-dx11 (Dec 21 2026): player report on 0.2.221
-    /// (llama, iPhone19,3, iOS 27.4, Discord #game-compatibility): it runs only with the -dx11 launch option; without it
+    /// (iPhone19,3, iOS 27.4): it runs only with the -dx11 launch option; without it
     /// the screen stays black (D3D12). Two lines carry -dx11: Launch arguments for a start without Steam's client
     /// ("The game"), and env.MADEIRA_CHILD_ARGS for a Madeira Dock start, where Steam's client starts the game and the
     /// Launch arguments field is not used (Library.usesLaunchOptions). Why D3D12 stays black: unproven. Lead: both
@@ -3001,8 +3003,8 @@ extension GameRecommendations {
         """,
         avx: false, nvidia: false, wineVCRT: false, display: "fit")
 
-    /// Mewgenics (Steam App ID 686060, UNVERIFIED; exe name unverified). PLAYER-REPORTED, NOT TESTED BY US: Discord player
-    /// "madeline 2" (Mewgenics thread, 2026-12-02) posted a Memory & sync screenshot and said this is how they got it
+    /// Mewgenics (Steam App ID 686060, UNVERIFIED; exe name unverified). PLAYER-REPORTED, NOT TESTED BY US: a player
+    /// (2026-12-02) posted a Memory & sync screenshot and said this is how they got it
     /// running on the nightly. Screenshot: JIT pool Default (896 MB), Video memory 6 GB, Swap tier 4 GB, Swap coverage
     /// "1 MB+ and overflow", Donor pool 4 GB, 32-bit programs "Donor RAM, then the swap file", Sync engine Fastsync
     /// (default), Eco off. Keys from Library.swift memory section: vram-mb, swap-mb, env.MADEIRA_SWAP_COVERAGE=wide,
@@ -3393,7 +3395,7 @@ extension GameRecommendations {
         """)
 
     /// Sonic Generations (Steam App ID 71340). Its start-up Configuration tool and the game itself look for a
-    /// controller only once, when they start (Discord report by SeeTheBridges, iPhone 17 Pro, 0.2.23, 2026-11-15/16:
+    /// controller only once, when they start (a player's report, iPhone 17 Pro, 0.2.23, 2026-11-15/16:
     /// the tool's Input Type list held only "Keyboard"; the log's dinput enumeration found "slot0=empty" about 13 s
     /// before touch slot 0 connected, and the touch controller connects only once the landscape overlay shows).
     /// Player 1 is published from the first frame (MADEIRA_PAD_EARLY_SLOT, as Dark Souls: Remastered).
@@ -3409,7 +3411,7 @@ extension GameRecommendations {
 
 
     /// Detroit: Become Human (Steam 1222140) renders only through Vulkan, and Madeira keeps Vulkan off unless the game's
-    /// config asks for it: tsun's log (Test 18) shows "[winios-vk] Vulkan is off for this session", then the game's own
+    /// config asks for it: a player's log (Test 18) shows "[winios-vk] Vulkan is off for this session", then the game's own
     /// "Unable to find a suitable graphics card with Vulkan 1.1 support" and exit 0xFFFFFFFF (Sentry 7850385210 be90c32c,
     /// bbdc4a0a; 7850383115 16a025e4). Off switch: put `vulkan = off` in the game's config. Not device-tested.
     /// memory-kill-lists (Dec 22 2026, version 2): + swap-mb / swap-mode: a 216 player run (daily/2026-12-19 Detroit-Become-Human_auto-logs_85B83C00) ended at 8190 of 8192 MB with
@@ -3466,6 +3468,20 @@ extension GameRecommendations {
         env.MADEIRA_OPTIN_DLLS = gamingtcui
         env.MADEIRA_CPU_COUNT_RANDOM = 1
         env.MADEIRA_SELF_VM_WRITE = 1
+        """)
+
+    /// Forza Horizon 4 (Steam 1293830, ForzaHorizon4.exe). fh4-gamingtcui-list (Dec 28 2026), from a 0.3.23 player log
+    /// (iPhone18,3, auto log 0310587F): 00f8:err:module:load_dll [dll-missing] rev=ml336 #1 L"gamingtcui.dll"
+    /// status=c0000135, then "[game-end] Forza Horizon 4: Stop on the starting screen; Windows error 0xC0000135
+    /// (forzahorizon4.exe ...)". gamingtcui ships only as gamingtcui-optin.dll and is linked only for a game whose list
+    /// names it (Forza Horizon 5's does). Not device-tested. Off: drop the line (or env.MADEIRA_OPTIN_DLLS = 0).
+    static let forzaHorizon4 = GameRecommendation(
+        id: "forza-horizon-4", title: "Forza Horizon 4", version: 1,
+        config: """
+        # Madeira's recommended settings for Forza Horizon 4.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_OPTIN_DLLS = gamingtcui
         """)
 
     /// Minecraft Dungeons (Steam 1672970, Dungeons-Win64-Shipping.exe). mcd-ntdll-guards (build 213): the startup and
@@ -4239,7 +4255,7 @@ extension GameRecommendations {
         """)
 
     /// (player-fix-lists, Dec 23 2026) Sons Of The Forest (Steam App ID 1326470, SonsOfTheForest.exe, Unity 64-bit). Lines from the
-    /// player HAX (Discord #game-compatibility, Dec 22), seen in the same phone's logs on 0.2.225 (iPhone19,4, 12 GB): without them
+    /// a player's report (Dec 22), seen in the same phone's logs on 0.2.225 (iPhone19,4, 12 GB): without them
     /// memory climbed to 8123 MB and the log stops there; with them a 107 s run peaked at 5129 MB. The game can still stop with
     /// 0xC0000005 while it loads a new game, with and without the lines; the cause of that is not known.
     static let sonsOfTheForest = GameRecommendation(
@@ -4256,7 +4272,7 @@ extension GameRecommendations {
 
     /// (player-fix-lists, Dec 23 2026) Buckshot Roulette (Steam App ID 2835570, Godot 4). With Vulkan off the game stops: "USER ERROR:
     /// Unable to create DisplayServer, all display drivers failed." and exit code 255 (0.2.231, iPad16,8). The game's own OpenGL mode
-    /// plays: Ay (iPad Pro M4) and -piseler- (iPhone 16), Discord, Dec 22; ABTOPEMOHT, Nov 19. Its developer names the same argument
+    /// plays: players on an iPad Pro M4 and an iPhone 16, Dec 22; another, Nov 19. Its developer names the same argument
     /// for cards without Vulkan, and says it draws stray blood stains. Both ways in, as for Pacific Drive: Launch arguments for "The
     /// game", MADEIRA_CHILD_ARGS (the name in quotes: it has a space) for a Madeira Dock start. Not device-tested by us.
     static let buckshotRoulette = GameRecommendation(
@@ -4269,8 +4285,8 @@ extension GameRecommendations {
         """,
         programArguments: "--rendering-driver opengl3")
 
-    /// (player-fix-lists, Dec 23 2026) Grand Theft Auto III (2002, Steam App ID 12100, gta3.exe). Player Egg Is RGB Pog (Discord
-    /// #madeira-reports, 0.2.225, iPhone 12 Pro Max): a new game stopped with 0xC0000005 at 0042A703 at about 80 % of the load; with
+    /// (player-fix-lists, Dec 23 2026) Grand Theft Auto III (2002, Steam App ID 12100, gta3.exe). A player's report (
+    /// 0.2.225, iPhone 12 Pro Max): a new game stopped with 0xC0000005 at 0042A703 at about 80 % of the load; with
     /// Fixes > x87 Precision = Full (accurate) it plays at 25-30 FPS. That choice exports this line. No log seen; not device-tested by us.
     static let grandTheftAutoIII = GameRecommendation(
         id: "grand-theft-auto-iii", title: "Grand Theft Auto III", version: 1,
@@ -4281,7 +4297,7 @@ extension GameRecommendations {
         env.FEX_X87REDUCEDPRECISION = 0
         """)
 
-    /// (player-fix-lists, Dec 23 2026) Dirt Town (Steam App ID 5275590, Direct3D 12). Player SheepTease (Discord #game-compatibility,
+    /// (player-fix-lists, Dec 23 2026) Dirt Town (Steam App ID 5275590, Direct3D 12). A player's report (
     /// iPhone 18 Pro Max): stops at its start without dxbc-register-spaces = 1, 60+ FPS with it and AVX on. Fits the earlier report
     /// (0.2.181) of a pipeline that could not be created. No log of the working run seen; not device-tested by us.
     static let dirtTown = GameRecommendation(
@@ -4294,8 +4310,8 @@ extension GameRecommendations {
         """,
         avx: true)
 
-    /// (player-fix-lists, Dec 23 2026) Rise of the Tomb Raider (Steam App ID 391220, ROTTR.exe). Player carbinae (Discord
-    /// #game-compatibility, iPad16,3): 50-60 FPS on the lowest settings with DirectX 12 off and a graphics card chosen in Game details,
+    /// (player-fix-lists, Dec 23 2026) Rise of the Tomb Raider (Steam App ID 391220, ROTTR.exe). A player's report
+    /// (iPad16,3): 50-60 FPS on the lowest settings with DirectX 12 off and a graphics card chosen in Game details,
     /// the same two steps as Shadow of the Tomb Raider. The game keeps the choice as EnableDX12 under its Graphics key (Steam discussion
     /// 405694115206970393); it is written once, before a Dock start, when the prefix has no value yet. Not device-tested by us.
     static let riseOfTheTombRaider = GameRecommendation(
@@ -4309,7 +4325,7 @@ extension GameRecommendations {
         nvidia: true)
 
     /// (player-fix-lists, Dec 23 2026) just volleyball (Steam App ID 5037200, volleyball.exe, Godot 4). With Vulkan off it stopped after
-    /// 0.9 s with 0xC0000005 (0.2.228). Player bouza (Discord #general, Dec 22) plays it, online too, with these lines and the launch
+    /// 0.9 s with 0xC0000005 (0.2.228). One player (Dec 22) plays it, online too, with these lines and the launch
     /// option; his 0.2.229 log (iPhone19,3) has all three and runs for three and a half minutes. The overlay's frame count reads 0 there.
     static let justVolleyball = GameRecommendation(
         id: "just-volleyball", title: "just volleyball", version: 1,
@@ -4323,7 +4339,7 @@ extension GameRecommendations {
         """,
         programArguments: "--rendering-driver vulkan")
 
-    /// (player-fix-lists, Dec 23 2026) Half Sword Demo (Steam App ID 2642680, HalfSwordUE5.exe). Player bouza (Discord #general, Dec 22,
+    /// (player-fix-lists, Dec 23 2026) Half Sword Demo (Steam App ID 2642680, HalfSwordUE5.exe). A player's report (Dec 22,
     /// 12 GB device): does not run without the dxmt line, good performance with all three. No log seen; not device-tested by us.
     static let halfSwordDemo = GameRecommendation(
         id: "half-sword-demo", title: "Half Sword Demo", version: 1,
@@ -4336,7 +4352,7 @@ extension GameRecommendations {
         dxmt = d3d11.mipClampBC=1
         """)
 
-    /// (player-fix-lists, Dec 23 2026) iRacing Arcade (Steam App ID 3226450). Player chiquialien (Discord #game-compatibility, iPhone19,2):
+    /// (player-fix-lists, Dec 23 2026) iRacing Arcade (Steam App ID 3226450). A player's report (iPhone19,2):
     /// plays from Madeira Dock with these lines. "Pause threads fully" is off (Automatic hung at the end of loading) and Direct3D 9 is
     /// Wine's own (with DXMT's the Dock stopped after the Steam sign-in). No log seen; not device-tested by us.
     static let iRacingArcade = GameRecommendation(
@@ -4353,7 +4369,7 @@ extension GameRecommendations {
         """)
 
     /// (player-fix-lists, Dec 23 2026) RuneScape: Dragonwilds (Steam App ID 1374490, Unreal, Direct3D 12). camhawk's lines, confirmed by the
-    /// player Data (Discord #game-compatibility, 0.2.221, iPhone19,7): in the world at about 32 FPS. Before vram-mb the game's own program
+    /// a player's report (0.2.221, iPhone19,7): in the world at about 32 FPS. Before vram-mb the game's own program
     /// could not be mapped (0xC0000017). The grass is still blue, and a later log reached a memory warning at 6553 MB.
     static let runescapeDragonwilds = GameRecommendation(
         id: "runescape-dragonwilds", title: "RuneScape: Dragonwilds", version: 1,

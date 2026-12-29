@@ -2117,9 +2117,11 @@ OVERLAY = {
                         "as [alias-release]. Read once per session."},
     "env.MADEIRA_GUARD_4K": {"category": "Memory & JIT pool", "title": "Guard pages guard 4 KB only",
                 "kind": "bool", "default": "0",
-                "note": "Default off. 1: an access next to a guard page, in the same 16 KB iOS page, is let through instead of "
-                        "raising the guard page exception (0x80000001). The guard beside it is spent. For a game that stops with "
-                        "0x80000001 on its own data (Microsoft Flight Simulator 2024). Logged as [guard-4k]. Read once per session."},
+                "note": "Not set: on for 32-bit programs, off for 64-bit ones. An access next to a guard page, in the same 16 KB iOS "
+                        "page, is let through instead of raising the guard page exception (0x80000001). The guard beside it is "
+                        "spent. 32-bit: programs with an old built-in Chromium (Wizard101's launcher, Half-Life 2: Update). 1: "
+                        "64-bit programs too, for a game that stops with 0x80000001 on its own data (Microsoft Flight Simulator "
+                        "2024). 0: off. Logged as [guard-4k]. Read once per session."},
     "env.MADEIRA_VA_HINT_PAST_END": {"category": "Memory & JIT pool", "title": "Memory wanted at an address iOS doesn't have",
                 "kind": "bool", "default": "0",
                 "note": "Default off. 1: a 64-bit program that asks for memory at an address above the end of the iOS address map "
@@ -3233,6 +3235,8 @@ OVERLAY["env.MADEIRA_D3D9_AUTOGEN_FULL"] = {"category": "Direct3D 9/10/11 (DXMT)
     "note": "(d3d9-autogen-mips) A texture that asks for automatic mip levels gets the whole chain, as on Windows. 0 = the old code: one level only, which shimmers in the distance."}
 OVERLAY["env.MADEIRA_D3D9_NATIVE_REFS"] = {"category": "Direct3D 9/10/11 (DXMT)", "title": "Native Direct3D 9: a device can be ended and reset", "kind": "bool", "default": "1",
     "note": "(d3d9-native-refs) Only with d3d9 = native. A device and its surfaces hold each other the way Windows does. 0 = the old code: a device was never freed, or freed while a surface still used it."}
+OVERLAY["env.MADEIRA_D3D9_NATIVE_MONITOR"] = {"category": "Direct3D 9/10/11 (DXMT)", "title": "Native Direct3D 9: games get the real monitor", "kind": "bool", "default": "1",
+    "note": "(d3d9-native-monitor) Only with d3d9 = native. A game that asks which monitor it draws on gets one Windows knows. 0 = the old code: a placeholder, and Spelunky stopped with 'Error getting monitor info'."}
 OVERLAY["env.MADEIRA_FOREGROUND_RETURN"] = {"category": "Windows, display & input", "title": "Window focus: ignore a late loss of the front", "kind": "bool", "default": "1",
     "note": "(foreground-return) When a game opens a second window or a launcher closes, a message that the game lost the front can arrive after it got the front back. That message is ignored now. 0 = the old code: only when the same window has the front, otherwise the game was told to pause or minimize."}
 OVERLAY["env.MADEIRA_DXMT_INIT_RETRY"] = {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 9/10/11: uploads are not dropped", "kind": "bool", "default": "1",
@@ -3495,6 +3499,10 @@ OVERLAY.setdefault("env.MADEIRA_METALVULKAN", {"category": "Vulkan routes", "tit
     "note": "(metalvulkan-ios) A game opts in with vulkan = metalvulkan (or gl-vulkan = metalvulkan). 0: that choice uses stock MoltenVK instead.", "sources": ["app/Madeira/WineProcessBridge.m"]})
 OVERLAY.setdefault("env.MADEIRA_DXVK_NEEDS_DRIVER", {"category": "Vulkan routes", "title": "DXVK without a driver it can use: keep DXMT", "kind": "bool", "default": "1",
     "note": "(dxvk-needs-driver) On (default): with d3d11 = dxvk and the bundled MoltenVK, which DXVK refuses, Direct3D 10/11 games keep DXMT. 0: they get DXVK anyway and stop with \"No adapters found\".", "sources": ["app/Madeira/WineProcessBridge.m"]})
+OVERLAY.setdefault("env.MADEIRA_GODOT_SIGNED_PACK", {"category": "Vulkan routes", "title": "Find Godot 4 in a signed program or one folder down", "kind": "bool", "default": "1",
+    "note": "(godot-signed-pack) The start on OpenGL also works for a Godot 4 game whose program is signed or sits one folder down. 0 = as before."})
+OVERLAY.setdefault("env.MADEIRA_DMO_STOP_ORDER", {"category": "Wine libraries", "title": "Skipping a WMV movie can't hang", "kind": "bool", "default": "1",
+    "note": "(movie-skip-hang) A stopped movie decoder gives its buffers back before it waits for its thread. 0 = as before."})
 OVERLAY.setdefault("env.MADEIRA_GODOT_VULKAN_OFF", {"category": "Vulkan routes", "title": "Godot 4 games start on OpenGL while Vulkan is off", "kind": "bool", "default": "1",
     "note": "(godot-vulkan-off) On; only for a game with a Godot 4 pack, and only while no Vulkan driver is picked. The game is told there is no Vulkan driver (env.MADEIRA_VULKAN_OFF_ICD for that session), and Godot 4.0 to 4.3 also start with --rendering-driver opengl3. Without it such a game calls an empty address and closes at start. 0: as before.", "sources": ["app/Madeira/GamepadInput.swift"]})
 OVERLAY.setdefault("env.MADEIRA_DXMT_VIS_MERGE", {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 9/10/11: right visibility counts when passes are joined", "kind": "bool", "default": "1",
@@ -3677,6 +3685,10 @@ OVERLAY.setdefault('env.MADEIRA_SWAP_RETRY_BGRA8', {'category': 'Direct3D 9/10/1
     'note': '(dxmt-swap-retry-bgra8) Off by default; on for the game it was written for. The game asks for its window buffer in a format number that does not exist (0x81460001), so it starts without a picture. After that request has failed, one plain buffer of the same size is made. The log line [swap-retry] names the bad number.', 'sources': ['dxmt/src/d3d11/d3d11_swapchain.cpp']})
 OVERLAY.setdefault('env.DXMT_D9_VB_RANGE_INDEXED', {'category': 'Direct3D 9/10/11 (DXMT)', 'title': 'Direct3D 9: indexed draws copy only the vertices they read', 'kind': 'bool', 'default': '0',
     'note': "(dxmt-d9-indexed-vertex-range) Off by default; on for the game it was written for. Each small draw copied the whole changed vertex buffer to the GPU. Madeira already limits that for draws without an index list; this is the same for draws with one. The draw's own index list says which vertices it reads, and only those are copied. It needs env.DXMT_D9_VB_RANGE = 1, which is already on for this game.", 'sources': ['dxmt/src/d3d9/d3d9_buffer.cpp', 'dxmt/src/d3d9/d3d9_device.cpp']})
+OVERLAY.setdefault('env.MADEIRA_INPUT_MSG_TRACE', {'category': 'Debugging / logs', 'title': "Log the taps, clicks and keys a game's window gets", 'kind': 'bool', 'default': '0',
+    'note': "(input-msg-trace) 1 = the log says which touch, mouse, key and focus messages the game's windows take, and which are dropped on the way. Log only. On for Peeping Dorm Manager. Unset or 0 = off.", 'sources': ['build/win32u-unix/message_ios.c']})
+OVERLAY.setdefault('env.MADEIRA_XACT_ENDED_WAVE', {'category': 'Wine libraries', 'title': "Asking about a sound that has ended can't crash", 'kind': 'bool', 'default': '1',
+    'note': "(xact-ended-wave) On. Games with XACT sound can ask how long a sound is after part of it has ended. Madeira then divided by zero and the game closed (Resident Evil 4, 2005). It now answers from the sound's own file. 0 = as before.", 'sources': ['wine/libs/faudio/src/FACT.c']})
 OVERLAY.setdefault('env.MADEIRA_AUDIO_CAPTURE', {'category': 'Windows, display & input', 'title': 'Offer a silent microphone', 'kind': 'bool', 'default': '0',
     'note': '(audio-silent-mic) Off by default. Madeira offers no recording device. On a PC without one, some games stay silent or stop (BioShock players turn on "Stereo Mix" for that). One recording device that never records anything is offered. The real microphone is never used and iOS shows no question.', 'sources': ['build/ntdll-unix/audio_null_ios.c']})
 OVERLAY.setdefault('env.MADEIRA_PAUSE_GAME', {'category': 'App & front end', 'title': 'Pause button in the in-game menu', 'kind': 'bool', 'default': '1',

@@ -106,7 +106,7 @@ final class ControlPresetsModel {
 enum OfflineLayoutEdit { static func finish() {} }
 final class TouchControlsModel {
     nonisolated(unsafe) static let shared = TouchControlsModel(); nonisolated(unsafe) static var holdsGameLayout = false
-    var controls: [TouchControl] = [], visible = true, sizeScale = 1.0, layoutID: String?, selected: Int?, offlineEdit = false
+    var controls: [TouchControl] = [], visible = true, sizeScale = 1.0, slideBetweenButtons = true, layoutID: String?, selected: Int?, offlineEdit = false
     var editBaseline: [TouchControl] = [], editZoneBaseline: [GestureZone] = []
 ''' + editing + r'''
 }
@@ -116,7 +116,7 @@ final class LibraryModel {
     nonisolated(unsafe) static let shared = LibraryModel()
     var saved = Entry(), current: Int? = 1, activeEntry: Entry? = Entry(), sawProcess = false, steamMissHints = false, dxLogStart = 0
     var controllerMode: String?, controllerBinds: [String: Int] = [:], padMouseVertical = 1.0, padAssist: Int?
-    var savedControls = [TouchControl(nx: 0.9)], savedVisible = true, savedSize = 1.0, savedZones: [GestureZone] = [], savedLayout: String? = "mine"
+    var savedControls = [TouchControl(nx: 0.9)], savedVisible = true, savedSize = 1.0, savedSlide = true, savedZones: [GestureZone] = [], savedLayout: String? = "mine"
     func noteDirectX(_ id: Int, from: Int) {}; func noteSteamMiss(_ e: Entry, from: Int) {}
     func saveCurrentProfile() {
         guard current != nil else { return }

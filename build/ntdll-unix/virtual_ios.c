@@ -17695,7 +17695,7 @@ static unsigned int ios_vh_ms( void )
 }
 /* [free-origin32] rev=free-origin32-1 (BioShock 2007, Dec 19 scan): the free-origin scan
  * above reads FEX's saved x64 context and x64 stack, which a 32-bit (WoW64) program never
- * fills (emmysdaddy 216: "[free-origin] ... state-rip=0 ec-ctx-rip=0 ec-ctx-rsp=0 ...
+ * fills (a player's log, 0.2.216: "[free-origin] ... state-rip=0 ec-ctx-rip=0 ec-ctx-rsp=0 ...
  * candidates=0" for the 4 MB view Bioshock.exe read 1.8 s after its own thread freed it).
  * With env.MADEIRA_FREE_ORIGIN32 = 1 this also reads the caller's i386 context from
  * TlsSlots[WOW64_TLS_CPURESERVED] (Machine 0x14c, I386_CONTEXT at +4: Eip 0xb8, Esp 0xc4)
@@ -33034,8 +33034,11 @@ static NTSTATUS map_image_view( struct file_view **view_ret, struct pe_image_inf
             static int failn;
             /* ml986: rdr56 lost the line that mattered -- the 12 desktop refusals
              * used the whole budget before the main image reached it. Cap only
-             * the small ones. */
-            if (size >= 64u * 1024u * 1024u || failn++ < 12)
+             * the small ones. fixed-base-refusal-log: nor a program without relocations, which cannot start
+             * anywhere else (Ryse.exe, 52 MB, 0.3.19: "failed to create main module ... c0000018" and no
+             * line with the address it wanted). */
+            if (size >= 64u * 1024u * 1024u || failn++ < 12 ||
+                (image_info->image_charact & (IMAGE_FILE_RELOCS_STRIPPED | IMAGE_FILE_DLL)) == IMAGE_FILE_RELOCS_STRIPPED)
                 dprintf( 2, "ml985: preferred base %p+%#lx REFUSED status=%#x "
                          "image_flags=%#x charact=%#x map_addr=%#llx info_base=%#llx "
                          "| STAGE=%s err=%d at 0x%llx+0x%llx\n",
@@ -36315,20 +36318,26 @@ static NTSTATUS grow_thread_stack( struct thread_data *data, char *page, struct 
 }
 
 
-/* [guard-4k] env.MADEIRA_GUARD_4K = 1 (per game, off by default). Windows guards single 4 KB pages; iOS can only
- * protect 16 KB at once, so an access to an unguarded 4 KB page that shares its host page with a guarded one faults
- * too, and the program gets a STATUS_GUARD_PAGE_VIOLATION for memory it never guarded. Microsoft Flight Simulator 2024,
- * 0.2.233: "[exc-ring] #109 ... code=80000001 addr=000000012C650490 ... p1=0000007117D0FF98", in memory of its own.
+/* [guard-4k] env.MADEIRA_GUARD_4K. Windows guards single 4 KB pages; iOS can only protect 16 KB at once, so an access to
+ * an unguarded 4 KB page that shares its host page with a guarded one faults too, and the program gets a
+ * STATUS_GUARD_PAGE_VIOLATION for memory it never guarded. Microsoft Flight Simulator 2024, 0.2.233: "[exc-ring] #109 ...
+ * code=80000001 addr=000000012C650490 ... p1=0000007117D0FF98", in memory of its own.
+ * Unset: on for 32-bit programs (guard-4k-wow). Chromium up to 2013 puts a PAGE_GUARD page in front of its allocator's own
+ * records and in every page of compiled script, always beside data in use, so it cannot start at all: Wizard101's
+ * launcher ("[mach-deliver] ... code=80000001 ... addr=0x7202361004", guard at +0, data at +0x1000) and Half-Life 2:
+ * Update (libcef.dll+0x229111). 1: 64-bit programs too. 0: off.
  * TRUE: the guard belongs to a neighbour only. The caller then opens the host page and lets the access run again. The
- * neighbour's guard is spent with it (it cannot be kept while its host page is open). Thread stacks never come here.
- * dprintf only: one caller is the Mach exception thread. */
+ * neighbour's guard is spent with it (it cannot be kept while its host page is open; the exception spent it as well).
+ * Thread stacks never come here. dprintf only: one caller is the Mach exception thread, which has no window of its own,
+ * so the address decides whether the program is a 32-bit one. */
 static int ios_guard_is_neighbour( const void *addr )
 {
-    static int on = -1;
+    static int mode = -1;
     static unsigned logs;
 
-    if (on < 0) { const char *e = getenv( "MADEIRA_GUARD_4K" ); on = (e && e[0] == '1'); }
-    if (!on || (get_page_vprot( addr ) & VPROT_GUARD)) return 0;
+    if (mode < 0) { const char *e = getenv( "MADEIRA_GUARD_4K" ); mode = !e || !e[0] ? 2 : e[0] == '1'; }
+    if (!mode || (get_page_vprot( addr ) & VPROT_GUARD)) return 0;
+    if (mode == 2 && !ios_wow_in_any_window( addr )) return 0;
     if (logs < 16)
     {
         logs++;
