@@ -4,7 +4,7 @@
 
 ## The whole page
 
-<img src="clips/g05-1.webp" width="300" alt="The whole page">
+<img src="clips/05-1.webp" width="300" alt="The whole page">
 
 Everything here changes only this game.
 
@@ -62,4 +62,4 @@ Touch and hold a game’s cover in the Library and tap Game Page (a plain tap st
 </details>
 
 ---
-The clips are the real app (Madeira 0.3.13) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](05-game-details-map.png)
+The clips are the real app (Madeira 0.3.23) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](05-game-details-map.png)

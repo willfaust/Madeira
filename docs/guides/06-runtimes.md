@@ -4,25 +4,19 @@ Some games need these Microsoft parts.
 
 ## 1. Open Runtimes
 
-<img src="clips/g06-1.webp" width="300" alt="Open Runtimes">
+<img src="clips/06-1.webp" width="300" alt="Open Runtimes">
 
 **Settings › Runtimes**.
 
 ## 2. Install Visual C++
 
-<img src="clips/g06-2.webp" width="300" alt="Install Visual C++">
+<img src="clips/06-2.webp" width="300" alt="Install Visual C++">
 
-Most games need this one. Use Wi-Fi.
+Most games need this one. Use Wi-Fi. When it says **Installed**, the next game start uses it.
 
-## 3. Done
+## 3. The others
 
-<img src="clips/g06-3.webp" width="300" alt="Done">
-
-The next game start uses it.
-
-## 4. The others
-
-<img src="clips/g06-4.webp" width="300" alt="The others">
+<img src="clips/06-3.webp" width="300" alt="The others">
 
 Wine Mono for .NET games, XAudio2 for missing sound.
 
@@ -64,4 +58,4 @@ The row reads **Installed**. **Remove the runtime** sends games back to Wine’s
 </details>
 
 ---
-The clips are the real app (Madeira 0.3.13) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](06-runtimes.png)
+The clips are the real app (Madeira 0.3.23) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](06-runtimes.png)

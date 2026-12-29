@@ -7,6 +7,8 @@
 //  not have at all, once per version of the list.
 //    - Only MISSING keys are added. A key the player has (set, or commented out with #)
 //      is never touched, whatever its value.
+//    - (list-line-correct) One exception: a line that is exactly what an earlier version of the list wrote, and that the
+//      list now names as wrong (GameRecommendation.wrongLines), gets this version's line for its key.
 //    - Only a list written for the game itself: not the standard list, an engine list or a shared list.
 //    - Added at the end of the game's config under a "# Added by Madeira" line.
 //    - The library asks Keep or Undo (RecommendedMergeNotice). Undo removes exactly the
@@ -106,6 +108,30 @@ enum RecommendedMerge {
         return (removed == 0 ? text : kept.joined(separator: "\n"), removed)
     }
 
+    /// (list-line-correct) `text` with each line that is exactly one of `wrong` replaced by the line `recommended` has for the
+    /// same key; `lines`: what came in. A key the list no longer has keeps its line. Spaces around "=" do not matter.
+    static func correcting(_ wrong: [String], recommended: String, in text: String) -> (text: String, lines: [String]) {
+        func plain(_ line: String) -> String {
+            guard let eq = line.firstIndex(of: "=") else { return line.trimmingCharacters(in: .whitespaces) }
+            return line[..<eq].trimmingCharacters(in: .whitespaces) + "=" + line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+        }
+        let old = Set(wrong.map(plain))
+        guard !old.isEmpty else { return (text, []) }
+        var right: [String: String] = [:]
+        for raw in recommended.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if let k = key(of: line, allowComment: false) { right[k] = line }
+        }
+        var put: [String] = []
+        let out = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { raw -> String in
+            let row = String(raw)
+            guard old.contains(plain(row)), let k = key(of: row, allowComment: false), let line = right[k], plain(line) != plain(row) else { return row }
+            put.append(line)
+            return line
+        }
+        return (put.isEmpty ? text : out.joined(separator: "\n"), put)
+    }
+
     // MARK: - What Madeira remembers
 
     private static let mergedKey = "madeira.recommended.merged"        // path -> "<id>#<version>" last handled
@@ -159,6 +185,13 @@ enum RecommendedMerge {
             }
         }
         if alreadyAtThisVersion { return }
+        // (list-line-correct) A wrong line of ours is put right; the player's own lines are not looked at.
+        let corrected = correcting(rec.wrongLines, recommended: rec.fileText, in: file.text)
+        if !corrected.lines.isEmpty {
+            file.text = corrected.text
+            LogStore.shared.log("[recommended-merge] \(title): \(version) corrected \(corrected.lines.count) line(s) an earlier version wrote: "
+                                + corrected.lines.joined(separator: " | "))
+        }
         let declined = Set((dict(declinedKey) as [String: [String]])[path] ?? [])
         let existing = file.text
         // Nothing of the player's own (an emptied config stays empty; only Madeira's or Get Help's additions

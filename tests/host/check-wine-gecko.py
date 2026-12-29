@@ -54,9 +54,11 @@ if addons.exists():
 else:
     print('SKIP: wine submodule not checked out, appwiz.cpl not compared')
 
-check('WineMonoInstaller.sha256(of: temp) == pin.sha256' in gecko, 'each download is checked before it is kept')
-check('allowsExpensiveNetworkAccess = false' in gecko and 'allowsConstrainedNetworkAccess = false' in gecko
-      and gecko.index('if automatic {') < gecko.index('allowsExpensiveNetworkAccess = false'),
+check('WineMonoInstaller.sha256(of: partial) == pin.sha256' in gecko, 'each download is checked before it is kept')
+fetcher = (app / 'RuntimeDownload.swift').read_text(encoding='utf-8')   # (runtime-download-resume)
+check('allowsExpensiveNetworkAccess = false' in fetcher and 'allowsConstrainedNetworkAccess = false' in fetcher
+      and fetcher.index('if wifiOnly {') < fetcher.index('allowsExpensiveNetworkAccess = false')
+      and 'quiet = automatic' in gecko and 'wifiOnly: quiet' in gecko,
       'the automatic download is Wi-Fi only (no cellular, no Low Data Mode)')
 check('"wine-gecko-removed"' in gecko and '!UserDefaults.standard.bool(forKey: "wine-gecko-removed")' in gecko,
       'after Remove it is not downloaded again on its own')

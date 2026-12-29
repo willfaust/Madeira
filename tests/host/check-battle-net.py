@@ -81,5 +81,28 @@ assert toggled('--exec="launch S1"', 'S2') == '--exec="launch S2"', 'one game at
 assert toggled('-windowed --exec="launch S1"', 'S1') == '-windowed', 'a second tap takes it off'
 assert toggled('-windowed', 'WoW') == '-windowed --exec="launch WoW"'
 assert 'filter { !$0.lowercased().hasPrefix("--exec=\\"launch ") }' in bn
+# (bnet-bare-exe) A Battle.net.exe picked outside Battle.net's own folder adds the installed launcher. The Swift rule, in Python.
+assert 'Button { do { select(try BattleNet.inspectPicked(file)) } catch' in library
+rule = bn[bn.index('static func installedInstead('):bn.index('static func inspectPicked(')]
+for part in ('MadeiraConfig.flag("MADEIRA_BNET_BARE_EXE")', 'launcherNames.contains(picked.lastPathComponent.lowercased())',
+             'let launcher = installedLauncher', '!launcherNames.isSubset(of: beside)', '$0.hasPrefix("battle.net.") && Int($0.dropFirst(11)) != nil'):
+    assert part in rule, part
+
+
+def instead(picked, beside, installed='Program Files (x86)/Battle.net'):
+    names = {'battle.net launcher.exe', 'battle.net.exe'}
+    folder, _, name = picked.rpartition('/')
+    beside = {b.lower() for b in beside}
+    if name.lower() not in names or not installed or folder.lower() == installed.lower():
+        return False
+    return not names <= beside and not any(b.startswith('battle.net.') and b[11:].isdigit() for b in beside)
+
+
+assert instead('Battle.net.exe', ['Battle.net.exe', 'windows']), 'the stray copy in C: (0.3.13 log)'
+assert not instead('Battle.net.exe', ['Battle.net.exe'], None), 'nothing installed: the picked file, as before'
+assert not instead('Program Files (x86)/Battle.net/Battle.net.exe', ['Battle.net.exe'])
+assert not instead('Games/Battle.net/Battle.net.exe', ['Battle.net.exe', 'Battle.net Launcher.exe', 'Battle.net.15000']), 'a second real install'
+assert not instead('Games/Battle.net/Battle.net.exe', ['Battle.net.exe', 'Battle.net.15000'])
+assert not instead('Setup.exe', ['Setup.exe'])
 print('PASS: battle-net: Get/Add Battle.net row at the top of drive_c, one game button per Blizzard code (one at a time), '
       'off switch env.MADEIRA_BATTLE_NET, in the Xcode project, strings translated')

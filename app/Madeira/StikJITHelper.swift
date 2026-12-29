@@ -358,7 +358,7 @@ enum StikJITHelper {
     static let planKeys = ["exe-window-mb", "pool-split", "pool-page-fit", "pool-pair", "pool-pair-below", "pool-pair-below-wins",
                            "pool-low", "pool-low-margin", "pool-mid", "pool-addr-probe"]
     static let planEnvKeys = ["MADEIRA_SC_PA_POOLS", "MADEIRA_SHORT_MAP_WOW_SLOT", "MADEIRA_SHORT_MAP_ALIAS", "MADEIRA_RW_ALIAS_RETRY",
-                              "MADEIRA_NO_EXE_WINDOW", "MADEIRA_EXE_WINDOW_CARVE", "MADEIRA_EXE_WINDOW_SHORT", "MADEIRA_EPIC_EXE_WINDOW", "MADEIRA_POOL_SPLIT_AUTO",
+                              "MADEIRA_NO_EXE_WINDOW", "MADEIRA_EXE_WINDOW_FIT", "MADEIRA_EXE_WINDOW_CARVE", "MADEIRA_EXE_WINDOW_SHORT", "MADEIRA_EPIC_EXE_WINDOW", "MADEIRA_POOL_SPLIT_AUTO",
                               "MADEIRA_POOL_WINDOW_GUARD", "MADEIRA_POOL_STRAY_KEEP", "MADEIRA_POOL_TOPUP", "MADEIRA_SHORT_MAP_ROOM"]
     /// short-map-fex-arena: what the app exports about a start. Compared as one answer (shortMapSlot), not line by line:
     /// on a usual map they change nothing about the pool, and a 32-bit game must not have to enable JIT again there.
@@ -748,6 +748,14 @@ enum StikJITHelper {
     /// Read once by the next allocatePool, then cleared, so it never carries over
     /// to another game.
     static var exeWindowAutoMB = 0
+    /// [exe-window-fit] A listed window that is smaller than the game's own exe cannot hold it. Hogwarts Legacy's list says
+    /// 448 (another copy's exe); the Epic copy's needs 464, and Windows error 0xC0000018 ended the start. The larger of the
+    /// two is used. A listed 128 or less still turns the wide window off. Off: env.MADEIRA_EXE_WINDOW_FIT = 0.
+    static func exeWindowMB(listed: String, measured: Int, fit: Bool) -> Int {
+        guard !listed.isEmpty else { return measured }
+        let mb = Int(listed) ?? 0
+        return fit && mb > 128 ? max(mb, measured) : mb
+    }
     /// What an earlier pool request of this app run added to the window; no session has started since.
     private static var exeWindowExtension: (base: vm_address_t, size: vm_size_t)?
 
@@ -755,8 +763,9 @@ enum StikJITHelper {
     /// 0x1474c8000) asks for 16 MB of executable memory behind itself, 16 MB higher each time. The JIT pool began at
     /// 0x148000000, so every request near it was refused ("[alloc-fail] ... hint=0x1484c9000 size=0x1001000") and the
     /// block came at 0x70...; the game's 32-bit jump back to 0x142075673 then ended at 0x7042075673 (0xC0000005, 0.3.4).
-    /// 48 MB hold two such blocks. Off: exe-window-mb = 128 in the game's own config.
-    static let roomAfterExe: [String: UInt64] = ["fallout76.exe": 48 << 20]
+    /// 48 MB hold two such blocks. The exe need not be a fixed-base one. Off: exe-window-mb = 128 in the game's own config.
+    /// -3: the Xbox app copy starts Project76_GamePass.exe (0x140000000 to 0x14769a000), which asks the same way.
+    static let roomAfterExe: [String: UInt64] = ["fallout76.exe": 48 << 20, "project76_gamepass.exe": 48 << 20]
 
     /// madeira-bcd: the largest executable window (MB, 16MB steps) that an exe
     /// under `folder` needs: one whose relocations are stripped (or that has no
@@ -801,12 +810,16 @@ enum StikJITHelper {
             try? fh.close()
             let b = [UInt8](head)
             guard let image = peImage64(b) else { continue }
-            let span = image.fixed && image.base >= winBase && image.base < ceiling
+            let inRange = image.base >= winBase && image.base < ceiling
+            let span = image.fixed && inRange
                 ? FixedBaseProgram(exe: url.lastPathComponent, base: UInt(image.base), end: UInt(image.end)) : nil
             let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
             if bytes > (largest?.bytes ?? 0) { largest = (bytes: bytes, program: span) }
-            guard span != nil else { continue }
-            let end = image.end + (roomAfterExe[url.lastPathComponent.lowercased()] ?? 0)   // [exe-room-after]
+            // [exe-room-after] -2: Fallout76.exe keeps its relocations (Characteristics 0x22), so it is no fixed-base
+            // program, yet it loads at its preferred address and needs the room all the same.
+            let room = roomAfterExe[url.lastPathComponent.lowercased()]
+            guard span != nil || (room != nil && inRange) else { continue }
+            let end = image.end + (room ?? 0)
             if end > winBase + (128 << 20) && end > (best?.end ?? 0) {
                 best = (end: end, exe: url.lastPathComponent)
             }
@@ -1103,7 +1116,11 @@ enum StikJITHelper {
             exeWindowAutoMB = 0
             let text = (MadeiraConfig.gameValue("exe-window-mb") ?? MadeiraConfig.get("exe-window-mb") ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let mb = text.isEmpty ? autoMB : (Int(text) ?? 0)
+            let fit = MadeiraConfig.early("MADEIRA_EXE_WINDOW_FIT", old: nil) != "0"
+            let mb = exeWindowMB(listed: text, measured: autoMB, fit: fit)
+            if let listed = Int(text), mb != listed {
+                LogStore.shared.log("[exe-window-fit] exe-window-mb = \(listed) is too small for this game's exe: \(mb) MB used")
+            }
             guard mb > 128 else { return 0 }
             return min(mb, 960)                             // the window must end below 0x180000000
         }()
@@ -1250,6 +1267,13 @@ enum StikJITHelper {
         // because the pair above existed. Off: pool-pair-below-wins = 0 (or unset) = 215 behaviour.
         let pairBelowWins = pairBelowOn && ["1", "on", "true", "yes"].contains((MadeiraConfig.gameValue("pool-pair-below-wins")
             ?? MadeiraConfig.get("pool-pair-below-wins") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        // [pool-b-hold-next] this game asks the next start of Madeira to hold region B's run from image load
+        // (JITAllocator.c); any other game takes the request away. Off: env.MADEIRA_POOL_B_HOLD_NEXT unset or 0.
+        let holdNext = MadeiraConfig.early("MADEIRA_POOL_B_HOLD_NEXT", old: nil)?.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+        let holdMarked = madeira_early_poolb_next_launch(holdNext ? 1 : 0) == 1
+        if holdNext {
+            LogStore.shared.log("[pool-b-hold-next] rev=1 this start: \(madeira_early_poolb_state == 1 ? "held since image load" : "not held"); next start of Madeira: \(holdMarked ? "will hold it" : "the marker could not be written") (env.MADEIRA_POOL_B_HOLD_NEXT = 0 turns this off)")
+        }
         let earlyPoolBase = vm_address_t(madeira_early_pool_base)
         let earlyPoolSize = vm_address_t(madeira_early_pool_size)
         // exe-window-carve (LEGO Batman LotDK 215 log, Metaphor Dock run): the widening
@@ -1290,7 +1314,7 @@ enum StikJITHelper {
             // since image load so nothing lands where pool-split's region B goes.
             if madeira_early_poolb_base != 0 {
                 vm_deallocate(mach_task_self_, vm_address_t(madeira_early_poolb_base), vm_size_t(madeira_early_poolb_size))
-                LogStore.shared.log(String(format: "[pool-b-hold] rev=pool-b-hold-2 released 0x%lx+%luMB (held since image load for region B; on because madeira.cfg has pool-b-hold = 1)",
+                LogStore.shared.log(String(format: "[pool-b-hold] rev=pool-b-hold-2 released 0x%lx+%luMB (held since image load for region B; on through madeira.cfg pool-b-hold = 1 or the last game's env.MADEIRA_POOL_B_HOLD_NEXT = 1)",
                                            Int(madeira_early_poolb_base), Int(madeira_early_poolb_size >> 20)))
             } else if madeira_early_poolb_state == 2 {
                 LogStore.shared.log(String(format: "[pool-b-hold] rev=pool-b-hold-2 on, but nothing was held at image load: no free run of 64MB or more within 8 regions above 0x%lx, below 0x180000000",

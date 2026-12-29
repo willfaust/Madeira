@@ -56,7 +56,8 @@ struct EABuildArchive: Sendable {
     var installBytes: Int64 { files.reduce(0) { $0 + $1.uncompressedSize } }
 }
 
-/// Reading from EA's CDN by byte range.
+/// Reading from EA's CDN by byte range. One `stream` at a time: a slow reader holds up the
+/// session's callbacks.
 final class EARangeClient: @unchecked Sendable {
     private let http: URLSession
 
@@ -96,22 +97,33 @@ final class EARangeClient: @unchecked Sendable {
         return data
     }
 
-    /// Bytes `range` of the archive as they arrive.
-    func stream(_ url: URL, range: Range<Int64>) -> AsyncThrowingStream<Data, Error> {
+    /// Bytes `range` of the archive as they arrive. The transfer waits while the reader is
+    /// more than `StreamDelegate.limit` bytes behind, so a fast link cannot fill the memory.
+    func stream(_ url: URL, range: Range<Int64>) -> AsyncMapSequence<AsyncThrowingStream<Data, Error>, Data> {
         var request = URLRequest(url: url)
         request.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range")
-        let http = self.http
-        return AsyncThrowingStream { continuation in
-            let delegate = StreamDelegate(continuation: continuation)
-            let task = http.dataTask(with: request)
-            task.delegate = delegate
-            continuation.onTermination = { _ in task.cancel() }
-            task.resume()
+        let task = http.dataTask(with: request)
+        let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
+        let delegate = StreamDelegate(continuation: continuation)
+        task.delegate = delegate
+        continuation.onTermination = { _ in
+            task.cancel()
+            delegate.end()
+        }
+        task.resume()
+        return stream.map { data in
+            delegate.taken(data.count)
+            return data
         }
     }
 
-    private final class StreamDelegate: NSObject, URLSessionDataDelegate {
+    private final class StreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        /// Bytes that may wait for the reader before the transfer does.
+        static let limit = 4 << 20
         let continuation: AsyncThrowingStream<Data, Error>.Continuation
+        private let changed = NSCondition()
+        private var waiting = 0
+        private var ended = false
         init(continuation: AsyncThrowingStream<Data, Error>.Continuation) { self.continuation = continuation }
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
@@ -121,7 +133,28 @@ final class EARangeClient: @unchecked Sendable {
             }
             completionHandler(.allow)
         }
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) { continuation.yield(data) }
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            changed.withLock { waiting += data.count }
+            // Without the lock: yield takes the reading task's own lock, which a cancel holds
+            // while it calls `end`.
+            continuation.yield(data)
+            // Not URLSessionTask.suspend: tens of MB still arrive after it.
+            changed.withLock {
+                while waiting > Self.limit, !ended { changed.wait() }
+            }
+        }
+        /// The reader took `count` bytes.
+        func taken(_ count: Int) {
+            changed.lock(); defer { changed.unlock() }
+            waiting -= count
+            changed.signal()
+        }
+        /// The reader is gone.
+        func end() {
+            changed.lock(); defer { changed.unlock() }
+            ended = true
+            changed.signal()
+        }
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             if let error { continuation.finish(throwing: error) } else { continuation.finish() }
         }
@@ -153,32 +186,36 @@ final class EARangeClient: @unchecked Sendable {
 }
 
 /// Raw DEFLATE (or a stored entry) to a file, with the CRC-32 and size of what came out.
-/// The decoder is EAInflate (EAFormats.swift), host-tested against zlib.
 private final class EAInflater {
-    /// The decoder, nil for a stored (uncompressed) entry.
-    private var inflate: EAInflate?
+    /// env.MADEIRA_EA_ZLIB = 0: the slower decoder in Swift, as before.
+    private static let system = MadeiraConfig.flag("MADEIRA_EA_ZLIB", fallback: true)
+    /// The decoder, both nil for a stored (uncompressed) entry.
+    private let inflate: EAInflate?
+    private var swift: EASwiftInflate?
     private let handle: FileHandle
     private(set) var crc = EACRC32()
     private(set) var written: Int64 = 0
     /// The DEFLATE stream reached its final block's end (always true for a stored entry).
-    var ended: Bool { inflate?.finished ?? true }
+    var ended: Bool { inflate?.finished ?? swift?.finished ?? true }
 
-    init(handle: FileHandle, inflate: Bool) {
+    init(handle: FileHandle, inflate: Bool) throws {
         self.handle = handle
-        self.inflate = inflate ? EAInflate() : nil
+        swift = inflate && !Self.system ? EASwiftInflate() : nil
+        do { self.inflate = inflate && Self.system ? try EAInflate() : nil } catch { throw EADownloadError.file("inflate") }
     }
 
-    func write(_ data: Data, last: Bool) throws {
-        let out: Data
-        if inflate != nil {
-            do { out = Data(try inflate!.feed(data)) } catch { throw EADownloadError.file("inflate") }
-        } else {
-            out = data
-        }
-        if !out.isEmpty {
-            try handle.write(contentsOf: out)
-            crc.update(out); written += Int64(out.count)
-        }
+    func write(_ data: Data) throws {
+        do {
+            if let inflate { try inflate.feed(data, output: put) }
+            else if swift != nil { try put(Data(try swift!.feed(data))) }
+            else { try put(data) }
+        } catch is EAInflate.Failure { throw EADownloadError.file("inflate") }
+    }
+
+    private func put(_ out: Data) throws {
+        guard !out.isEmpty else { return }
+        try handle.write(contentsOf: out)
+        crc.update(out); written += Int64(out.count)
     }
 }
 
@@ -279,11 +316,10 @@ final class EAJournal {
 }
 
 final class EADownloader: @unchecked Sendable {
-    private let client = EARangeClient()
-    /// Files fetched at once. Each is one range request, streamed.
-    private let parallel = 4
+    /// One per file fetched at once. Each file is one range request, streamed.
+    private let clients = (0..<4).map { _ in EARangeClient() }
 
-    func archive(_ url: URL) async throws -> EABuildArchive { try await client.archive(url) }
+    func archive(_ url: URL) async throws -> EABuildArchive { try await clients[0].archive(url) }
 
     struct Result: Sendable {
         var filesWritten: Int
@@ -331,7 +367,7 @@ final class EADownloader: @unchecked Sendable {
         }
 
         // Free space: what has to be written, less what the files being replaced hold, plus
-        // the old copies that are still there while their new ones (`parallel` at once) are written.
+        // the old copies that are still there while their new ones (`clients.count` at once) are written.
         var needed: Int64 = 0
         var replaced: [Int64] = []
         for entry in toFetch {
@@ -340,7 +376,7 @@ final class EADownloader: @unchecked Sendable {
             needed += max(0, entry.uncompressedSize - old)
             replaced.append(old)
         }
-        needed += replaced.sorted(by: >).prefix(parallel).reduce(0, +)
+        needed += replaced.sorted(by: >).prefix(clients.count).reduce(0, +)
         if let free = Self.freeSpace(at: folder), needed + 512 << 20 > free {
             throw EADownloadError.diskSpace(needed: needed + 512 << 20 - free)
         }
@@ -361,34 +397,34 @@ final class EADownloader: @unchecked Sendable {
         var order = toFetch.sorted { $0.compressedSize > $1.compressedSize }
         for pass in 1...3 where !order.isEmpty {
             var failed: [(EAZipEntry, Error)] = []
-            let width = pass == 1 ? parallel : 1
-            try await withThrowingTaskGroup(of: (EAZipEntry, Swift.Result<UInt64, Error>).self) { group in
+            let width = pass == 1 ? clients.count : 1
+            try await withThrowingTaskGroup(of: (EARangeClient, EAZipEntry, Swift.Result<UInt64, Error>).self) { group in
                 var next = 0
-                func add() {
+                func add(_ client: EARangeClient) {
                     guard next < order.count else { return }
                     let entry = order[next]; next += 1
-                    group.addTask { [client] in
+                    group.addTask {
                         try Task.checkCancellation()
                         do {
                             let bytes = try await Self.fetch(entry, archive: archive, client: client, folder: folder, meter: meter)
                             journal.record(entry)
-                            return (entry, .success(bytes))
+                            return (client, entry, .success(bytes))
                         } catch is CancellationError {
                             throw CancellationError()
                         } catch {
                             if Task.isCancelled { throw CancellationError() }
                             if Self.outOfSpace(error) { throw error }   // no other file would fit either
-                            return (entry, .failure(error))
+                            return (client, entry, .failure(error))
                         }
                     }
                 }
-                for _ in 0..<width { add() }
-                while let (entry, result) = try await group.next() {
+                for client in clients.prefix(width) { add(client) }
+                while let (client, entry, result) = try await group.next() {
                     switch result {
                     case .success(let bytes): fetched += bytes; written += 1
                     case .failure(let error): failed.append((entry, error))
                     }
-                    add()
+                    add(client)
                 }
             }
             order = failed.map(\.0)
@@ -463,7 +499,7 @@ final class EADownloader: @unchecked Sendable {
             var counted: UInt64 = 0
             do {
                 try handle.truncate(atOffset: 0)
-                let inflater = EAInflater(handle: handle, inflate: entry.method == 8)
+                let inflater = try EAInflater(handle: handle, inflate: entry.method == 8)
                 // The local header (30 bytes, its own name and extra field) then the data; the
                 // expected header length comes from the central directory, with a little room.
                 let nameLength = Int64(entry.name.utf8.count)
@@ -499,7 +535,7 @@ final class EADownloader: @unchecked Sendable {
                     remaining -= Int64(data.count)
                     fetched += UInt64(data.count)
                     meter.add(UInt64(data.count)); counted += UInt64(data.count)
-                    try inflater.write(data, last: remaining == 0)
+                    try inflater.write(data)
                     if remaining == 0 { break }
                 }
                 if remaining > 0, let headerLength {
@@ -513,12 +549,11 @@ final class EADownloader: @unchecked Sendable {
                         remaining -= Int64(data.count)
                         fetched += UInt64(data.count)
                         meter.add(UInt64(data.count)); counted += UInt64(data.count)
-                        try inflater.write(data, last: remaining == 0)
+                        try inflater.write(data)
                         if remaining == 0 { break }
                     }
                 }
                 guard remaining == 0 else { throw EADownloadError.file("short read") }
-                try inflater.write(Data(), last: true)
                 guard inflater.written == entry.uncompressedSize, inflater.crc.checksum == entry.crc32 else {
                     EALog.event("[ea-download] checksum name=\(parts.last!) method=\(entry.method) size=\(inflater.written)/\(entry.uncompressedSize)"
                                 + " crc=\(String(inflater.crc.checksum, radix: 16))/\(String(entry.crc32, radix: 16)) header=\(headerLength ?? -1)/\(guess)"

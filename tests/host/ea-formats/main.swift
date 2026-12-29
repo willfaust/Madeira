@@ -208,16 +208,18 @@ case "zip":
     }
 case "inflate":
     // inflate <raw deflate file> <piece size> <output file>: feeds the stream in pieces,
-    // writes what came out, prints "finished=<0|1>" or "error=<reason>".
+    // writes what came out, prints "finished=<0|1>" or "error=<reason>", then the largest
+    // piece of output.
     let input = try! Data(contentsOf: URL(fileURLWithPath: args.dropFirst().first!))
     let piece = max(1, Int(args.dropFirst(2).first!)!)
-    var inflate = EAInflate()
+    let inflate = try! EAInflate()
     var output = Data()
+    var largest = 0
     var offset = 0
     do {
         repeat {
             let end = min(input.count, offset + piece)
-            output.append(contentsOf: try inflate.feed(input[offset..<end]))
+            try inflate.feed(input[offset..<end]) { output.append($0); largest = max(largest, $0.count) }
             offset = end
         } while offset < input.count
         try! output.write(to: URL(fileURLWithPath: args.dropFirst(3).first!))
@@ -226,6 +228,7 @@ case "inflate":
         try! output.write(to: URL(fileURLWithPath: args.dropFirst(3).first!))
         print("error=\(error)")
     }
+    print("largest=\(largest)")
 default:
     print("unknown command"); exit(2)
 }

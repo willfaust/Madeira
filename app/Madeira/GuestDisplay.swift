@@ -274,11 +274,12 @@ enum ResolutionChoices {
     /// (re9-wide-monitor, Dec 23 2026) For a game that must not see a monitor narrower than 16:9: the 16:9 size nearest in
     /// pixels to `value` when that is narrower, else `value` itself. Resident Evil Requiem's Demo asks DXGI for the first
     /// screen and its description without end at 1152x800, an iPad's default (0.2.232, iPad13,16).
-    static func atLeastWidescreen(_ value: String) -> String {
+    /// (ow2-screen) `minLines`: only 16:9 sizes with at least that many lines (944x656 becomes 1280x720, not 960x540).
+    static func atLeastWidescreen(_ value: String, minLines: Int = 0) -> String {
         let p = value.lowercased().split(separator: "x").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
         guard p.count == 2, p[0] > 0, p[1] > 0, p[0] * 900 < p[1] * 1584 else { return value }
         let pixels = p[0] * p[1]
-        let best = widescreen.min { abs($0.0 * $0.1 - pixels) < abs($1.0 * $1.1 - pixels) }!
+        let best = widescreen.filter { $0.1 >= minLines }.min { abs($0.0 * $0.1 - pixels) < abs($1.0 * $1.1 - pixels) }!
         return "\(best.0)x\(best.1)"
     }
 

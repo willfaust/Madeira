@@ -384,6 +384,10 @@ final class SteamOwnedLibrary: ObservableObject {
         downloader.renewsDepotKeys = SteamSession.completeLibrary
         downloader.waitsForNetwork = SteamSignIn.flag("MADEIRA_STEAM_NET_DROP", default: true)
         downloader.retriesSharedDepots = SteamSignIn.flag("MADEIRA_STEAM_SHARED_DEPOT_RETRY", default: true)
+        downloader.skipsRefusedSharedDepots = SteamSignIn.flag("MADEIRA_STEAM_SHARED_DEPOT_SKIP", default: true)
+        downloader.takesLicensedLanguage = SteamSignIn.flag("MADEIRA_STEAM_LICENSED_LANGUAGE", default: true)
+        // steam-lan-reason: a download says why no PC on this network is used.
+        downloader.explainsLAN = SteamSignIn.flag("MADEIRA_STEAM_LAN_REASON", default: true)
         return downloader
     }()
     private var started = false
@@ -397,8 +401,16 @@ final class SteamOwnedLibrary: ObservableObject {
     private var timer: Timer?
 
     var hasActiveDownload: Bool { downloads.values.contains { $0.state == .active || $0.state == .queued } }
+    /// The first record of each app in `listed`, made again at the first question after `ownedRevision` moved.
+    private var byID: (revision: Int, games: [Int: SteamOwnedGame]) = (-1, [:])
     func game(_ appID: Int) -> SteamOwnedGame? {
-        owned.first { $0.id == appID } ?? (otherGames.isEmpty ? nil : otherGames.first { $0.id == appID })
+        guard InteractionFrameRate.smoothScroll else {
+            return owned.first { $0.id == appID } ?? (otherGames.isEmpty ? nil : otherGames.first { $0.id == appID })
+        }
+        if byID.revision != ownedRevision {
+            byID = (ownedRevision, Dictionary(listed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }))
+        }
+        return byID.games[appID]
     }
     /// The saved account that owns a game the signed-in account does not (steam-multi-account).
     func otherOwner(of appID: Int) -> String? { otherOwners[appID] }
@@ -475,6 +487,9 @@ final class SteamOwnedLibrary: ObservableObject {
         started = true
         NotificationCenter.default.addObserver(forName: SteamSignIn.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.signInChanged() }
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.timesAway += 1 }
         }
         SteamDownloadBackground.shared.attach(self)
         signedIn = SteamSignIn.isSignedIn
@@ -628,14 +643,24 @@ final class SteamOwnedLibrary: ObservableObject {
 
     // MARK: Library
 
+    /// (steam-away-retry) How often Madeira went to the background. iOS stops the app there, so a list being
+    /// asked for then ends as a timeout the moment Madeira is back (the maintainer, 0.3.29: 0.06 s after), and "Steam
+    /// Can't Be Reached" stayed up though nobody had asked Steam again. That failure is not counted: the
+    /// list is asked for once more. env.MADEIRA_STEAM_AWAY_RETRY = 0: as in 0.3.29.
+    private var timesAway = 0
+    nonisolated static func askAgain(away: Bool, again: Bool, signInGone: Bool, on: Bool) -> Bool {
+        on && away && !again && !signInGone
+    }
+
     /// `interactive` refreshes (sign-in, the Refresh button) tell the user
     /// about failures; the automatic one only logs transient ones, so an
     /// offline start does not raise an alert.
-    func refreshLibrary(interactive: Bool = true) async {
+    func refreshLibrary(interactive: Bool = true, again: Bool = false) async {
         guard Self.enabled, signedIn, !refreshing, !inSession else { return }
         lastLibraryRefreshAttempt = Date()
         refreshing = true
         defer { refreshing = false }
+        let away = timesAway
         do {
             var apps = try await fetcher.fetchOwnedApps()
             // Free games granted as an app with no package are not in the license list.
@@ -658,10 +683,19 @@ final class SteamOwnedLibrary: ObservableObject {
             reloadOtherAccounts()   // steam-multi-account: a game now owned here leaves the others' list
             SteamLog.event("[steam-library] owned apps=\(apps.count) windows-installable=\(games.count) dlc=\(ownedDLC.count)")
             await refreshPlaytime()
+            LosslessSetupModel.shared.renewIfDue()
         } catch {
-            if case SteamError.logonDenied(let code) = error, SteamError.signInExpiredCodes.contains(code) {} else {
-                libraryUnreachable = Date()
+            var signInGone = false
+            if case SteamError.logonDenied(let code) = error, SteamError.signInExpiredCodes.contains(code) { signInGone = true }
+            if Self.askAgain(away: timesAway != away, again: again, signInGone: signInGone, on: MadeiraConfig.flag("MADEIRA_STEAM_AWAY_RETRY")) {
+                SteamLog.event("[steam-library] cut off in the background (\(Self.reason(error))): asking once more")
+                // A moment for the network to come back; signed out or in a game by then: the guard above stops it.
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                refreshing = false
+                await refreshLibrary(interactive: interactive, again: true)
+                return
             }
+            if !signInGone { libraryUnreachable = Date() }
             handleSessionError(error, context: "library", report: interactive)
         }
     }
@@ -1981,8 +2015,41 @@ final class SteamOwnedLibrary: ObservableObject {
         deleting.contains(appID) || cloudBusy.contains(appID) || cloud[appID]?.phase == .checking
     }
 
+    // MARK: Lossless Scaling (LosslessScalingLive.swift): one app's licence, and a download for Madeira's own use
+    // From BCD (Copyright 2026 thebcd69, GPL-3.0-only, LICENSE-BCD.md), modified for Madeira in December 2026.
+
+    /// A download for Madeira's own use is running: the games in the queue wait, because both share one downloader.
+    private var ownDownload = false
+
+    private func readyForOwnUse() throws {
+        guard Self.enabled, signedIn else { throw SteamFileError.invalid(L("Sign in to Steam first, in Settings.")) }
+        guard !inSession else { throw SteamFileError.invalid(L("A game is running. Try again when it has ended.")) }
+    }
+
+    /// Whether the signed-in account's licences hold `appID`, asked of Steam now (not the library's cache).
+    func licenceNow(appID: UInt32) async throws -> Bool {
+        try readyForOwnUse()
+        return try await fetcher.ownedAppIDs().contains(appID)
+    }
+
+    /// Downloads one version of `appID` with the account's own licence into `steamApps`, a folder of Madeira's own (not a Steam
+    /// library: no library entry is made and nothing is registered with Dock). Returns the folder the files are in, or nil when
+    /// Steam has no such version.
+    func downloadForApp(appID: UInt32, branch: String, steamApps: URL, progress: @escaping (SteamDownloadProgress) -> Void) async throws -> URL? {
+        try readyForOwnUse()
+        guard active == nil, !ownDownload else { throw SteamFileError.invalid(L("A game is downloading. Try again when it has finished or is paused.")) }
+        ownDownload = true
+        defer { ownDownload = false; pump() }
+        guard var info = try await fetcher.fetchInstallInfo(appID: appID) else { throw SteamError.appInfoNotFound(appID) }
+        try await fetcher.applyBranch(&info, branch: branch, code: nil)
+        guard info.branch == branch else { return nil }
+        SteamLog.event("[steam-depot] download for Madeira's own use app=\(appID) branch=\(branch)")
+        return try await downloader.install(info, steamApps: steamApps,
+                                            ownedDepots: { [weak self] in try? await self?.fetcher.ownedDepotIDs() }, progress: progress)
+    }
+
     private func pump() {
-        guard active == nil, !inSession, !queue.isEmpty else { return }
+        guard active == nil, !ownDownload, !inSession, !queue.isEmpty else { return }
         let appID = queue.removeFirst()
         downloads[appID]?.state = .active
         SteamDownloadBackground.shared.downloadStarted(appID: appID, name: game(appID)?.name ?? "Steam game")
@@ -2012,6 +2079,11 @@ final class SteamOwnedLibrary: ObservableObject {
             guard var info = try await fetcher.fetchInstallInfo(appID: UInt32(appID)) else {
                 throw SteamError.appInfoNotFound(UInt32(appID))
             }
+            // (steam-licensed-language) A copy without the chosen language is taken in one it has.
+            let choice = SteamLanguage.gameChoice(UInt32(appID))
+            info = try await downloader.licensedLanguage(info, ownedDepots: { try? await self.fetcher.ownedDepotIDs() },
+                                                         fetch: { try await self.fetcher.fetchInstallInfo(appID: UInt32(appID)) })
+            if SteamLanguage.gameChoice(UInt32(appID)) != choice { SteamGameLanguageChoices.shared.objectWillChange.send() }
             // An installed game stays in the folder its record names, also when Steam's
             // folder name for the game has changed since (its saves, settings and mods are there).
             if SteamInstallFiles.downloadSafe, !info.installDir.isEmpty,

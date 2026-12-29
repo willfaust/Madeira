@@ -222,6 +222,37 @@ enum MemoryPlusNotice {
         enabled && readable && !increasedMemory && !onMac && !hidden && !shownThisRun
     }
 
+    /// (memory-inside-notice) A copy that runs inside another app: iOS 27 gave two of three such copies on 12 GB
+    /// iPhones 6 GB, and copies installed on their own 8 GB (28 players' logs, Dec 26 2026; one of those players
+    /// got 8 GB after installing Madeira on its own). Older iOS versions give both 6 GB. `limitMB` is what iOS
+    /// allows now, `memoryMB` what the iPhone has.
+    static func insideDue(enabled: Bool, inside: Bool, active: Bool, phone: Bool, system: Int, memoryMB: Int, limitMB: Int,
+                          hidden: Bool, shownThisRun: Bool) -> Bool {
+        enabled && inside && active && phone && system >= 27 && memoryMB >= 11000 && (5000...6400).contains(limitMB)
+            && !hidden && !shownThisRun
+    }
+
+    private static let insideHiddenKey = "madeiraMemoryInsideNoticeHidden"
+    /// Which of the two notices is up.
+    @MainActor private(set) static var isInside = false
+
+    /// env.MADEIRA_MEMORY_INSIDE_NOTICE = 0 turns it off.
+    @MainActor private static func takeInside() -> Bool {
+        let available = Memory.availableMB
+        let limit = available > 0 ? available + Memory.footprintMB : 0
+        guard insideDue(enabled: MadeiraConfig.flag("MADEIRA_MEMORY_INSIDE_NOTICE"),
+                        inside: Bundle.main.bundlePath.contains("/Documents/Applications/"),
+                        active: UIApplication.shared.applicationState == .active,   // iOS allows less in the background
+                        phone: UIDevice.current.userInterfaceIdiom == .phone,
+                        system: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                        memoryMB: Int(ProcessInfo.processInfo.physicalMemory >> 20), limitMB: limit,
+                        hidden: UserDefaults.standard.bool(forKey: insideHiddenKey), shownThisRun: shownThisRun) else { return false }
+        shownThisRun = true
+        isInside = true
+        LogStore.shared.log("[memory-plus] this copy runs inside another app and iOS allows it \(limit) MB: notice shown before the start")
+        return true
+    }
+
     private static let hiddenKey = "madeiraMemoryPlusNoticeHidden"
     @MainActor private static var shownThisRun = false
 
@@ -232,14 +263,15 @@ enum MemoryPlusNotice {
         if on { UserDefaults.standard.removeObject(forKey: hiddenKey) }
         guard due(enabled: MadeiraConfig.flag("MADEIRA_MEMORY_PLUS_NOTICE"), readable: appEntitlementsReadable(),
                   increasedMemory: on, onMac: ProcessInfo.processInfo.isiOSAppOnMac,
-                  hidden: UserDefaults.standard.bool(forKey: hiddenKey), shownThisRun: shownThisRun) else { return false }
+                  hidden: UserDefaults.standard.bool(forKey: hiddenKey), shownThisRun: shownThisRun) else { return takeInside() }
         shownThisRun = true
+        isInside = false
         LogStore.shared.log("[memory-plus] off in this copy: notice shown before the start")
         return true
     }
 
-    static func hide() {
-        UserDefaults.standard.set(true, forKey: hiddenKey)
+    @MainActor static func hide() {
+        UserDefaults.standard.set(true, forKey: isInside ? insideHiddenKey : hiddenKey)
         LogStore.shared.log("[memory-plus] notice turned off by the player")
     }
 }
@@ -252,15 +284,19 @@ struct MemoryPlusNoticeHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .alert(L("Memory+ Is Off"), isPresented: Binding(get: { held != nil }, set: { if !$0 { held = nil } }), presenting: held) { entry in
+            .alert(MemoryPlusNotice.isInside ? L("Less Memory in This Copy") : L("Memory+ Is Off"), isPresented: Binding(get: { held != nil }, set: { if !$0 { held = nil } }), presenting: held) { entry in
                 Button(L("Play")) { start(entry) }
-                Button(L("How to Turn It On")) {
-                    held = nil
-                    Task { @MainActor in steps = entry }
+                if !MemoryPlusNotice.isInside {
+                    Button(L("How to Turn It On")) {
+                        held = nil
+                        Task { @MainActor in steps = entry }
+                    }
                 }
                 Button(L("Play and Don't Show Again")) { MemoryPlusNotice.hide(); start(entry) }
             } message: { _ in
-                Text(L("iOS gives this copy of Madeira about half the memory it could have, so many games close while they start. You can turn Memory+ on by signing Madeira again."))
+                Text(MemoryPlusNotice.isInside
+                     ? L("This copy of Madeira runs inside another app, and iOS gives it 6 GB of memory. Installed on its own, Madeira usually gets 8 GB on this iPhone, which big games need. A separate Madeira starts with an empty library, so keep this copy until your saves are safe.")
+                     : L("iOS gives this copy of Madeira about half the memory it could have, so many games close while they start. You can turn Memory+ on by signing Madeira again."))
             }
             .background { NewLookPopupLayer(shown: HuntPadPopups.on && held != nil) { held = nil } }
             .sheet(item: $steps) { entry in

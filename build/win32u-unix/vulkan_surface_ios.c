@@ -5,6 +5,8 @@
  */
 extern void *madeira_vulkan_layer_acquire(void *hwnd);
 extern void madeira_vulkan_layer_release(void *layer);
+/* fps-count-moltenvk (WiniosGL.m): one frame presented by a Windows Vulkan game, for the FPS readout and the log */
+extern void madeira_vk_window_presented(const void *layer) __attribute__((weak_import));
 
 struct ios_vulkan_client_surface
 {
@@ -35,9 +37,11 @@ static void ios_vulkan_surface_update(struct client_surface *client)
 
 static void ios_vulkan_surface_present(struct client_surface *client, HDC hdc)
 {
-    /* MoltenVK presents to the native layer; no CPU/GDI copy or fake present. */
-    (void)client;
+    /* MoltenVK presents to the native layer; no CPU/GDI copy or fake present.
+     * Only the frame is counted. OpenGL uses these client surfaces too, but never takes a layer. */
+    struct ios_vulkan_client_surface *surface = (void *)client;
     (void)hdc;
+    if (surface->layer && &madeira_vk_window_presented) madeira_vk_window_presented(surface->layer);
 }
 
 static const struct client_surface_funcs ios_vulkan_client_funcs =

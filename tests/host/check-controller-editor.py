@@ -60,6 +60,66 @@ check(near(stillPinched[0].scale, 1.3), "real callbacks preserve pinch-start bas
 callbackModel.editor.endPinch()
 fingerA.ended(DragValue(startLocation: CGPoint(x: 220, y: 200), translation: .zero))
 '''.replace('__CHANGED__', changed).replace('__ENDED__', ended)
+
+overlay_source = content[content.index('struct TouchControlsOverlay: View'):content.index('struct GroupMappingPanel: View')]
+
+def callback_body(marker):
+    start = overlay_source.index(marker) + len(marker)
+    depth = 1
+    for end in range(start, len(overlay_source)):
+        depth += (overlay_source[end] == '{') - (overlay_source[end] == '}')
+        if depth == 0:
+            return overlay_source[start:end]
+    raise AssertionError('unterminated overlay callback')
+
+lifetime = r'''
+final class ZonePinchProbe {
+    var active = true
+    func pinch(_ value: Double?) { active = value != nil }
+}
+enum TouchControlsHost {
+    static var slidesActive = true
+    static func cancelSlides() { slidesActive = false }
+}
+final class GamepadInput {
+    static let shared = GamepadInput()
+    var cleared = false
+    func configureTouch(controls: [UUID]) { cleared = controls.isEmpty }
+}
+enum TouchMouseGate { static var padOverlay = true }
+struct OverlayLifetimeProbe {
+    let m: CallbackModel
+    let zones = ZonePinchProbe()
+    var marquee: CGRect? = CGRect(x: 10, y: 10, width: 50, height: 50)
+    mutating func background() { __BACKGROUND__ }
+    mutating func disappear() { __DISAPPEAR__ }
+}
+for leaving in [false, true] {
+    let model = CallbackModel([a, b, fixed])
+    model.editor.select(ids, controls: model.controls)
+    model.editor.beginDrag(a.id, controls: model.controls)
+    model.controls = model.editor.pinch(1.2, controls: model.controls)
+    let retained = model.controls
+    var probe = OverlayLifetimeProbe(m: model)
+    TouchControlsHost.slidesActive = true
+    TouchMouseGate.padOverlay = true
+    GamepadInput.shared.cleared = false
+    if leaving { probe.disappear() } else { probe.background() }
+    check(!model.editor.pinching && probe.marquee == nil && !probe.zones.active,
+          "overlay lifetime clears editor and zone gestures")
+    check(!TouchControlsHost.slidesActive, "overlay lifetime cancels official button slides")
+    check(model.controls == retained && model.editor.selection == ids,
+          "overlay lifetime preserves edited geometry and selection")
+    check(model.editor.drag(a.id, controls: model.controls, delta: CGSize(width: 100, height: 0),
+          screen: screen, sizeScale: 1) == retained, "overlay lifetime discards old drag origins")
+    if leaving {
+        check(GamepadInput.shared.cleared && !TouchMouseGate.padOverlay,
+              "leaving overlay clears virtual pad routing")
+    }
+    probe.disappear()  // Repeated cleanup is harmless.
+}
+'''.replace('__BACKGROUND__', callback_body('.onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in'))
+lifetime = lifetime.replace('__DISAPPEAR__', callback_body('.onDisappear {'))
 tests = r'''
 var failures = 0
 func check(_ value: @autoclosure () -> Bool, _ name: String) {
@@ -168,14 +228,14 @@ __GESTURE_CALLBACKS__
 print(failures == 0 ? "PASS: controller editor behavior" : "FAILED: controller editor behavior")
 exit(failures == 0 ? 0 : 1)
 '''
-tests = tests.replace('__GESTURE_CALLBACKS__', callbacks)
+tests = tests.replace('__GESTURE_CALLBACKS__', callbacks + lifetime)
 
 with tempfile.TemporaryDirectory(prefix='madeira-editor-') as tmp:
     src, exe = Path(tmp) / 'main.swift', Path(tmp) / 'check'
     types, core_source = Path(tmp) / 'LayoutTypes.swift', Path(tmp) / 'TouchControlEditing.swift'
     types.write_text(header + actions + touch)
-    def run(core):
-        src.write_text(header + tests)
+    def run(core, harness=tests):
+        src.write_text(header + harness)
         core_source.write_text(core)
         subprocess.run([os.environ.get('SWIFTC', 'swiftc'), '-swift-version', '5', str(types), str(core_source), str(src), '-o', str(exe)], check=True)
         return subprocess.run([str(exe)], capture_output=True, text=True, check=False)
@@ -184,6 +244,13 @@ with tempfile.TemporaryDirectory(prefix='madeira-editor-') as tmp:
     assert result.returncode == 0, result.stderr
     negative = run(editing.replace('var bestDistance = 7.0', 'var bestDistance = 0.0'))
     assert negative.returncode != 0 and 'single control snaps within seven points' in negative.stdout, 'missing-snap negative control must fail'
+    for expression, message in [
+        ('m.editor.cancelGestures()', 'overlay lifetime clears editor and zone gestures'),
+        ('TouchControlsHost.cancelSlides()', 'overlay lifetime cancels official button slides'),
+    ]:
+        negative = run(editing, tests.replace(expression, '_ = 0', 2))
+        assert negative.returncode != 0 and message in negative.stdout, 'missing overlay cleanup must fail: ' + expression
+    print('PASS: real overlay cleanup callbacks and missing-cleanup negative controls')
     print('PASS: missing-snap negative control')
 
 overlay = content[content.index('struct TouchControlsOverlay: View'):content.index('struct TouchControlButton: View')]

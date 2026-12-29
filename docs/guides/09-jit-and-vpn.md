@@ -4,25 +4,25 @@ Games can only start while JIT is on.
 
 ## 1. See if JIT is on
 
-<img src="clips/g09-1.webp" width="300" alt="See if JIT is on">
+<img src="clips/09-1.webp" width="300" alt="See if JIT is on">
 
 If it is off, that row is the **Enable JIT** button.
 
 ## 2. Turn on the VPN
 
-<img src="clips/d09-2.webp" width="300" alt="Turn on the VPN">
+<img src="clips/09-2.webp" width="300" alt="Turn on the VPN">
 
-On Wi-Fi, before you play. [Guide 16](16-jit-with-wireguard.md) sets it up once.
+On Wi-Fi: open SideStore, then turn on its tunnel in WireGuard. [Guide 16](16-jit-with-wireguard.md) sets it up once.
 
 ## 3. Pick the method
 
-<img src="clips/g09-3.webp" width="300" alt="Pick the method">
+<img src="clips/09-3.webp" width="300" alt="Pick the method">
 
 **Automatic** is right for most people.
 
 ## 4. Tap Play
 
-<img src="clips/d09-4.webp" width="300" alt="Tap Play">
+<img src="clips/09-4.webp" width="300" alt="Tap Play">
 
 Play turns JIT on by itself if it is off.
 
@@ -64,4 +64,4 @@ Starting a game turns JIT on by itself if needed (the button says **Starting JIT
 </details>
 
 ---
-Clips marked Drawing are simplified. The others are the real app (Madeira 0.3.13) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](09-jit-and-vpn.png)
+Clips marked Drawing are simplified. The others are the real app (Madeira 0.3.23) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](09-jit-and-vpn.png)

@@ -85,6 +85,14 @@ extern int madeira_get_vsync_locked(void) __attribute__((weak_import));
 /* round 707 (A2 F12, 140WHX): the fixed frame cap (env.MADEIRA_FPS_CAP, Settings > Graphics > Frame cap: 20, 24, 25, 30, 40, 60), which
  * server_ios.c's governor publishes for DXMT's and madeira-d3d12's presenters, holds a Vulkan game too: the lower of it and the limit. */
 extern volatile int ios_fps_cap __attribute__((weak_import));
+/* pause-moltenvk: the in-game menu's Pause (winemetal_unix.c) holds a MoltenVK game here, before its present, where win32u
+ * holds no lock. Not in the window's present hook: client_surface_present calls that one with surfaces_lock taken, and a
+ * paused game would then stop every other window. KosmicKrisp games also wait in madeira_vk_frame_presented, as before.
+ * Off: env.MADEIRA_PAUSE_GAME = 0 (the pause button itself). */
+extern void madeira_game_pause_gate(void) __attribute__((weak_import));
+/* vk-leave-drain (MetalBackgroundGate.m): while the app is not active the game waits here, before its present, so the work
+ * it has submitted can finish. Off: env.MADEIRA_VK_LEAVE_DRAIN = 0. */
+extern void madeira_vk_present_wait_active(void) __attribute__((weak_import));
 static __attribute__((unused)) void madeira_vk_fps_cap_pace(void)
 {
     static int enabled = -1;
@@ -94,6 +102,8 @@ static __attribute__((unused)) void madeira_vk_fps_cap_pace(void)
     double period;
     uint64_t now, step;
 
+    if (&madeira_game_pause_gate) madeira_game_pause_gate();   /* rev=pause-moltenvk-1 */
+    if (&madeira_vk_present_wait_active) madeira_vk_present_wait_active();
     if (enabled < 0)
     {
         const char *e = getenv( "MADEIRA_VK_FPS_CAP" );

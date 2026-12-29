@@ -4,7 +4,7 @@ its wide art shares the covers' memory limit and leaves memory as a game starts,
 controller ids are its own, pins use the Library's ids, and Steam's store answer is read right
 (the last part needs swiftc)."""
 from pathlib import Path
-import re, shutil, subprocess, sys, tempfile
+import json, re, shutil, subprocess, sys, tempfile
 
 app = Path(__file__).resolve().parents[2] / 'app/Madeira'
 read = lambda name: (app / name).read_text(encoding='utf-8')
@@ -61,6 +61,17 @@ check(re.search(r'Color\.black\s*\.overlay\(alignment: \.top\)', backdrop) is no
 check('.ignoresSafeArea(edges: [.top, .horizontal])' in home, 'the shade under the bar reaches both edges')
 check('LibraryHomeArt(source: source) { LibraryHomeBlur(entry: game.entry) }' in home, 'a card without wide art shows its cover\'s colors')
 check(library.count('.with(own: entry.lastPlayed).summary') == 2, 'the game page\'s last played counts Madeira\'s own record')
+
+# library-home-4: in German the bar's Select ("Auswählen") was squeezed to one letter a line (0.3.11 to 0.3.14),
+# and the look's own words had no translations.
+select = new[new.index('struct LibrarySelectButton'):new.index("/// The Library's banner:")]
+check(re.search(r'ViewThatFits\(in: \.horizontal\) \{\s*Text\(title\)\.lineLimit\(1\)\.fixedSize\(\).*?\n\s*Image\(systemName:', select) is not None
+      and '.accessibilityLabel(title)' in select, 'Select in the bar is one line, or a check mark when there is no room')
+check('LibrarySelectButton(inBar: true)' in home and home.count('.layoutPriority(-1)') == 2, 'the bar uses it, and empty space gives way first')
+catalog = json.loads(read('Localizable.xcstrings'))['strings']
+said = set(re.findall(r'\bL\("((?:[^"\\]|\\.)*)"\)', home)) | {'Why this rating', 'Share Setup', 'New Library look', 'Runs with fixes', 'Not tested yet'}
+left = sorted(t for t in said if len(catalog.get(t, {}).get('localizations', {})) != 6)
+check(not left, 'every word of the look is in all six languages' + (f' (missing: {left})' if left else ''))
 
 if shutil.which('swiftc'):
     part = home[home.index('struct LibraryStoreInfo'):home.index('/// Small facts under')]

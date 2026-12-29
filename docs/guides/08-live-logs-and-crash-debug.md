@@ -4,25 +4,25 @@ Turn these on only when someone asks for more detail.
 
 ## 1. Extended logging
 
-<img src="clips/g08-1.webp" width="300" alt="Extended logging">
+<img src="clips/08-1.webp" width="300" alt="Extended logging">
 
 More detail for every game.
 
 ## 2. Live logs
 
-<img src="clips/g08-2.webp" width="300" alt="Live logs">
+<img src="clips/08-2.webp" width="300" alt="Live logs">
 
 Shows the log while that game runs.
 
 ## 3. Crash debug
 
-<img src="clips/g08-3.webp" width="300" alt="Crash debug">
+<img src="clips/08-3.webp" width="300" alt="Crash debug">
 
 For one game that crashes. Turn it off after.
 
 ## 4. Share the log
 
-<img src="clips/g08-4.webp" width="300" alt="Share the log">
+<img src="clips/08-4.webp" width="300" alt="Share the log">
 
 **Settings › Logs › Share Logs**.
 
@@ -64,4 +64,4 @@ Game page › **Advanced › Crash debug**, for one game. While on, the log also
 </details>
 
 ---
-The clips are the real app (Madeira 0.3.13) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](08-live-logs-and-crash-debug.png)
+The clips are the real app (Madeira 0.3.23) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](08-live-logs-and-crash-debug.png)

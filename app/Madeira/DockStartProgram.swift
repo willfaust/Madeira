@@ -27,6 +27,9 @@ import Foundation
 /// The swap then also links each ".dll" of the program's folder into the launcher's folder
 /// (relative symbolic links, never over an existing file), listed in "<launcher>.madeira-dlllinks";
 /// a restore removes exactly those links. Switch: env.MADEIRA_DOCK_START_DLL_LINKS = 0 (no links).
+///
+/// (dock-start-helper) A program that must run from its own folder (Lords of the Fallen) is not copied: a small Windows
+/// program (build/start-helper) takes the launcher's name and starts it where it is. See `helperPrograms`.
 enum DockStartProgram {
     /// The launcher's file while a copy of the chosen program has its name. Not an
     /// .exe, so the Program picker does not list it.
@@ -81,11 +84,77 @@ enum DockStartProgram {
         }
         return entries.first(where: { $0.index != nil && norm($0.executable) == want })?.index
     }
+    /// (dock-start-helper) Easy Anti-Cheat games the player can start offline without it, whose own program must stay in its own
+    /// folder. OFF until the player turns it on (Game details > Steam > "Play offline without Easy Anti-Cheat", or that program
+    /// under "Steam starts"); offline play only. Lords of the Fallen (2023, 1501750): Steam starts LOTF2.exe, which starts Easy
+    /// Anti-Cheat; the game is LOTF2/Binaries/Win64/LOTF2-Win64-Shipping.exe, an Unreal program that finds its project and
+    /// content from its own folder, so a copy in the game's root loses them. CrossOver's tip page for the game and players'
+    /// guides start the same program in that folder. The launcher is kept as for any choice and a small helper takes its name;
+    /// the game's program and the Easy Anti-Cheat files are not touched. Idea: "call me L" (twentyrru). Not device-tested.
+    /// Off: Steam's choice; env.MADEIRA_DOCK_START_HELPER = 0 copies the program as for any other game (and hides the switch).
+    static let helperPrograms: [Int: String] = [1501750: "LOTF2/Binaries/Win64/LOTF2-Win64-Shipping.exe"]
+    /// Set by the app at start (MadeiraApp.init) to read env.MADEIRA_DOCK_START_HELPER (Foundation-only file, see below).
+    nonisolated(unsafe) static var helperEnabled: () -> Bool = { true }
+    /// The program Game details offers to start offline for `appID`; nil: none, or the switch is off.
+    static func offlineOffer(_ appID: Int) -> String? { helperEnabled() ? helperPrograms[appID] : nil }
+    /// Whether `program` is the one the helper starts for `appID`.
+    static func usesHelper(_ appID: Int, _ program: String?) -> Bool {
+        guard let own = offlineOffer(appID), let program else { return false }
+        return program.replacingOccurrences(of: "\\", with: "/").lowercased() == own.lowercased()
+    }
     /// Set by the app at start (MadeiraApp.init) to read env.MADEIRA_DOCK_START_EAC_OFFLINE; this file stays
     /// Foundation-only so the host check (tests/host/check-dock-start-program.py) compiles it alone.
     nonisolated(unsafe) static var eacOfflineEnabled: () -> Bool = { true }
-    private static func recommendation(_ appID: Int) -> String? {
+    /// (paradox-own-program) Games Steam starts through Paradox's launcher (dowser.exe). It first installs the launcher with
+    /// msiexec, which fails here, so no window comes ("Encountered installation error: exec: "msiexec": executable file not
+    /// found in %PATH%", "Failed to install Paradox Launcher", dowser.exe exit code 1; Prison Architect 0.3.23, Cities:
+    /// Skylines Dec 22, and Crusader Kings III above). The file beside it, launcher-settings.json, names the game's own
+    /// program ("exePath", relative to that file), so every such game starts it unless the player picks another. Found at
+    /// each Dock start (noteParadox) and stored, so Game details and Get Help show it too.
+    /// Off: env.MADEIRA_DOCK_START_PARADOX = 0, or pick "Steam's choice" in Game details > Steam once it has been found.
+    nonisolated(unsafe) static var paradoxEnabled: () -> Bool = { true }
+    static let paradoxLauncher = "dowser.exe"
+    private static let paradoxKey = "MadeiraDockStartParadox"
+
+    /// The game's own program (relative to `folder`) named by the launcher-settings.json beside Paradox's launcher;
+    /// nil: another launcher, no such file, or a program that is not an .exe inside the game's folder.
+    static func paradoxProgram(launcher: String?, folder: URL, files: FileManager = .default) -> String? {
+        guard let launcher = launcher?.replacingOccurrences(of: "\\", with: "/"), safe(launcher),
+              launcher.split(separator: "/").last?.lowercased() == paradoxLauncher else { return nil }
+        let base = launcher.split(separator: "/").dropLast().map(String.init)
+        let settings = (base + ["launcher-settings.json"]).reduce(folder) { $0.appendingPathComponent($1) }
+        guard let data = files.contents(atPath: settings.path),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let named = (json["exePath"] as? String)?.replacingOccurrences(of: "\\", with: "/"),
+              !named.hasPrefix("/"), named.lowercased().hasSuffix(".exe") else { return nil }
+        // "../binaries/ck3.exe" from "launcher" is "binaries/ck3.exe"; a path that leaves the game's folder is not used.
+        var parts = base
+        for part in named.split(separator: "/").map(String.init) where part != "." {
+            if part != ".." { parts.append(part); continue }
+            guard !parts.isEmpty else { return nil }
+            parts.removeLast()
+        }
+        let program = parts.joined(separator: "/")
+        guard parts.last?.lowercased() != paradoxLauncher,
+              files.fileExists(atPath: folder.appendingPathComponent(program).path) else { return nil }
+        return program
+    }
+
+    /// Looks for the game's own program at a Dock start and stores it for `chosen`; a game no longer started through
+    /// Paradox's launcher is forgotten. The program found, or nil.
+    @discardableResult
+    static func noteParadox(_ appID: Int, launcher: String?, folder: URL, defaults: UserDefaults = .standard) -> String? {
+        let found = paradoxEnabled() ? paradoxProgram(launcher: launcher, folder: folder) : nil
+        var all = defaults.dictionary(forKey: paradoxKey) as? [String: String] ?? [:]
+        guard all[String(appID)] != found else { return found }
+        all[String(appID)] = found
+        defaults.set(all, forKey: paradoxKey)
+        return found
+    }
+
+    private static func recommendation(_ appID: Int, defaults: UserDefaults) -> String? {
         if let own = recommended[appID] { return own }
+        if paradoxEnabled(), let found = (defaults.dictionary(forKey: paradoxKey) as? [String: String])?[String(appID)] { return found }
         return eacOfflineEnabled() ? eacOffline[appID] : nil
     }
     /// (dock-keep-launcher) Launchers a game cannot start without, so no program takes their place: PlayGTAV.exe opens the
@@ -107,13 +176,13 @@ enum DockStartProgram {
     /// never chose for gets its recommended program.
     static func chosen(_ appID: Int, defaults: UserDefaults = .standard) -> String? {
         let all = defaults.dictionary(forKey: key) as? [String: String]
-        guard let stored = all?[String(appID)] else { return recommendation(appID) }
+        guard let stored = all?[String(appID)] else { return recommendation(appID, defaults: defaults) }
         return stored == steamOwn ? nil : stored
     }
 
     static func setChosen(_ appID: Int, _ program: String?, defaults: UserDefaults = .standard) {
         var all = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
-        all[String(appID)] = program ?? (recommendation(appID) != nil ? steamOwn : nil)
+        all[String(appID)] = program ?? (recommendation(appID, defaults: defaults) != nil ? steamOwn : nil)
         defaults.set(all, forKey: key)
     }
 
@@ -132,13 +201,22 @@ enum DockStartProgram {
 
     /// Puts the chosen program (nil: none) in place of `launcher`, the program Steam's
     /// launch entry names; both are relative to `folder`, the game's install folder.
-    static func apply(launcher: String, program: String?, folder: URL, dllLinks: Bool = false, unityData: Bool = true,
-                      files: FileManager = .default) -> Outcome {
+    /// `helper`: the small helper takes the launcher's place and starts the program in its own folder (no copy, no links).
+    static func apply(launcher: String, program: String?, folder: URL, helper: Bool = false, dllLinks: Bool = false,
+                      unityData: Bool = true, files: FileManager = .default) -> Outcome {
         guard safe(launcher) else { return .failed("Steam's launch entry \(launcher) is outside the game's folder") }
         let target = folder.appendingPathComponent(launcher)
         let kept = URL(fileURLWithPath: target.path + keptSuffix)
         let swapping = program.map { $0.lowercased() != launcher.lowercased() } ?? false
+        let startFile = target.path + startSuffix
         do {
+            // Steam updated or repaired the launcher while the helper had its name: that launcher is the newer one, so it is
+            // the one to keep. (The start file exists only while the helper is in place.)
+            if files.fileExists(atPath: startFile), files.fileExists(atPath: kept.path),
+               files.fileExists(atPath: target.path), !isHelper(target, files: files) {
+                try files.removeItem(at: kept)
+                try files.removeItem(atPath: startFile)
+            }
             guard swapping, let program else {
                 // No choice (or Steam's own program): the kept launcher goes back, and a
                 // data link Madeira made for a Unity copy goes with it.
@@ -146,12 +224,14 @@ enum DockStartProgram {
                 let unlinked = try removeDataLink(for: target, files: files)
                 guard files.fileExists(atPath: kept.path) else { return unlinked ? .restored : .unchanged }
                 if files.fileExists(atPath: target.path) { try files.removeItem(at: target) }
+                try? files.removeItem(atPath: startFile)
                 try files.moveItem(at: kept, to: target)
                 return .restored
             }
             guard safe(program) else { return .failed("\(program) is outside the game's folder") }
             let source = folder.appendingPathComponent(program)
             guard files.fileExists(atPath: source.path) else { return .failed("\(program) is not in the game's folder") }
+            if helper { return try putHelper(for: source, over: target, kept: kept, files: files) }
             var copied = true
             if files.fileExists(atPath: target.path) {
                 if files.fileExists(atPath: kept.path) {
@@ -165,7 +245,11 @@ enum DockStartProgram {
                     try files.moveItem(at: target, to: kept)
                 }
             }
-            if copied { try files.copyItem(at: source, to: target) }
+            if copied {
+                // Before the copy: a start file beside another program would make the kept launcher look out of date.
+                if files.fileExists(atPath: startFile) { try files.removeItem(atPath: startFile) }
+                try files.copyItem(at: source, to: target)
+            }
             try linkDlls(of: source, for: target, enabled: dllLinks, files: files)
             switch try linkData(of: source, for: target, enabled: unityData, files: files) {
             case .linked(let note): return .swappedUnity(note)
@@ -175,6 +259,37 @@ enum DockStartProgram {
         } catch {
             return .failed(error.localizedDescription)
         }
+    }
+
+    /// Beside the helper: the program it starts, relative to the launcher's folder, written the Windows way.
+    static let startSuffix = ".madeira-start"
+
+    /// The helper under the launcher's name, and its start file. The launcher is kept first; links and copies of an earlier
+    /// choice go. The start file is written only once no other program has the launcher's name (see apply).
+    private static func putHelper(for source: URL, over target: URL, kept: URL, files: FileManager) throws -> Outcome {
+        guard let program = Data(base64Encoded: helperBase64, options: .ignoreUnknownCharacters), !program.isEmpty else {
+            return .failed("the start helper is damaged")
+        }
+        let start = Data(relativePath(from: target.deletingLastPathComponent(), to: source)
+            .replacingOccurrences(of: "/", with: "\\").utf8)
+        let startFile = URL(fileURLWithPath: target.path + startSuffix)
+        try removeDllLinks(for: target, files: files)
+        _ = try removeDataLink(for: target, files: files)
+        if files.fileExists(atPath: kept.path), files.contents(atPath: startFile.path) == start, isHelper(target, files: files),
+           files.contents(atPath: target.path) == program { return .unchanged }
+        if files.fileExists(atPath: target.path) {
+            if files.fileExists(atPath: kept.path) { try files.removeItem(at: target) } else { try files.moveItem(at: target, to: kept) }
+        }
+        try start.write(to: startFile, options: .atomic)
+        try program.write(to: target, options: .atomic)
+        return .swapped
+    }
+
+    /// Whether the file is Madeira's helper, of this or another version (a few KB that hold its name).
+    static func isHelper(_ url: URL, files: FileManager = .default) -> Bool {
+        guard let size = (try? files.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue, size <= 65536,
+              let data = files.contents(atPath: url.path) else { return false }
+        return data.range(of: Data("madeira-start-helper".utf8)) != nil
     }
 
     private static let linksSuffix = ".madeira-dlllinks"
@@ -271,4 +386,54 @@ enum DockStartProgram {
     private static func safe(_ path: String) -> Bool {
         !path.isEmpty && !path.hasPrefix("/") && !path.split(separator: "/").contains("..")
     }
+}
+
+private extension DockStartProgram {
+    /// build/start-helper/start_helper.c, compiled by build/start-helper/build.sh, which writes this text.
+    // start-helper begin
+    static let helperBase64 = """
+        TVp4AAEAAAAEAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAeAAAAA4fug4AtAnNIbgBTM0hVGhpcyBwcm9n
+        cmFtIGNhbm5vdCBiZSBydW4gaW4gRE9TIG1vZGUuJAAAUEUAAGSGAwAAAAAAAAAAAAAAAADwACIACwIOAAAGAAAABAAAAAAAABYQAAAAEAAAAAAAQAEA
+        AAAAEAAAAAIAAAYAAAAAAAAABgAAAAAAAAAAUAQAAAQAAAAAAAACAGCBAAAQAAAAAAAAEAAAAAAAAAAAEAAAAAAAABAAAAAAAAAAAAAAEAAAAAAAAAAA
+        AAAA6CAAACgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAKghAACYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALnRleHQAAAAGBQAAABAAAAAGAAAABAAAAAAAAAAAAAAAAAAAIAAAYC5yZGF0YQAAawMA
+        AAAgAAAABAAAAAoAAAAAAAAAAAAAAAAAAEAAAEAuZGF0YQAAAIAQBAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAADAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEiJyE2FwHQNMcmIFAhI/8FJOch1
+        9cNBV0FWVldTSIPsYEjHRCRYAAAAAMdEJFAAAAAAx0QkVAEAAABIjTW/HwAARTH2MclIifJBuACAAAD/FYsRAACFwA+UwY2QD4D//4H6/3///w+SwgjK
+        dAlIjRWhDwAA63GJwEiNDAC6AQAAAEUxwGZBgzwwXEQPRPJJg8AC/8JMOcF160iNDEZIjRWIDwAA/xVuEQAASMdEJDAAAAAAx0QkKAAAAADHRCQgAwAA
+        AEiJ8boAAACAQbgBAAAARTHJ/xXWEAAASIP4/3URSI0VYw8AALkBAFNN6IECAABIicNIx0QkIAAAAABIjT38HgQATI1MJFBIicFIifpBuP8PAAD/Fd0Q
+        AACFwHTBg3wkUAB0ukiJ2f8VeRAAAItEJFBFMclIhcB0HUUxyUEPtgw5g/kKdBCD+Q10C0n/wUw5yHXpQYnBRInwSI0ERrn/fwAARCnxiUwkKEiJRCQg
+        TI0FiR4EALnp/QAAuggAAAD/FWkQAACFwA+EmQAAAEQB8GbHBEYAAEiNPWEeAQBMjXQkWEiJ8boAgAAASYn4TYnx/xUgEAAAicONQ/89/38AAA+SwE2L
+        Bk2FwA+VwYTIdFZJKfhJ0ehB/8BIjTUeHgIASInxSIn6/xUyEAAA/xXUDwAASInHD7cAMclmhcB0OIXJdQ5mg/gJdDoPt9CD+iB0MjHSZoP4Ig+UwjHR
+        D7dHAkiDxwLr1EiNFTYOAAC5AgBTTeg5AQAAMcDrCA+3RwJIg8cCZoP4IHTyD7fAg/gJdOpIifn/FdQPAAAB2AUDgP//Pf5///93CUiNFQ4OAADrvEiN
+        HYYdAwBMjTUZDgAASInZTIny/xWLDwAASI0VbB0BAEyLPXUPAABIidlB/9dIidlMifJB/9dmgz8AdB1IjR1JHQMASI0V4A0AAEiJ2UH/10iJ2UiJ+kH/
+        18cFKS0EAGgAAABIjQUiLQQASI0Ngy0EAEiJTCRISIlEJEBIiXQkODHAiUQkKIlEJCBIx0QkMAAAAABIjQ3yHAEASI0V6xwDAEUxwEUxyf8Vlw4AAIXA
+        dRFIjRV2DQAAuQMAU03oPAAAAEiLDTMtBAD/FWUOAABIiw0eLQQAuv//////FasOAABIiw0MLQQASI10JFRIifL/FWYOAACLDv8VTg4AAEFXQVZBVFZX
+        U0iD7DhIideJzrn0/////xVZDgAASInDRTH/TIl8JCBIjRVfDAAATIslYA4AAEyNdCQ0SInBQbgUAAAATYnxQf/USIn5/xVjDgAATIl8JCBIidlIifpB
+        icBNifFB/9SJ8f8V3w0AAMzMzMzMzMzMzMzMzMzMzP8lsg0AAMzMzMzMzMzMzMz/JaoNAADMzMzMzMzMzMzM/yWiDQAAzMzMzMzMzMzMzP8lmg0AAMzM
+        zMzMzMzMzMz/JZINAADMzMzMzMzMzMzM/yWKDQAAzMzMzMzMzMzMzP8lgg0AAMzMzMzMzMzMzMz/JXoNAADMzMzMzMzMzMzM/yVyDQAAzMzMzMzMzMzM
+        zP8lag0AAMzMzMzMzMzMzMz/JWINAADMzMzMzMzMzMzM/yVaDQAAzMzMzMzMzMzMzP8lUg0AAMzMzMzMzMzMzMz/JUoNAADMzMzMzMzMzMzM/yVCDQAA
+        zMzMzMzMzMzMzP8lOg0AAMzMzMzMzMzMzMz/JTINAADMzMzMzMzMzMzM/yUqDQAAzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM
+        zMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM
+        zMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM
+        zMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzG1hZGVpcmEtc3RhcnQtaGVscGVyADogb3duIHBhdGggbm90IGZvdW5kDQoALgBtAGEA
+        ZABlAGkAcgBhAC0AcwB0AGEAcgB0AAAAOiBubyAubWFkZWlyYS1zdGFydCBmaWxlDQoAOiB1bnVzYWJsZSBwcm9ncmFtIHBhdGgNCgA6IGNvbW1hbmQg
+        bGluZSB0b28gbG9uZw0KAAAiAAAAIAAAADogdGhlIHByb2dyYW0gY291bGQgbm90IGJlIHN0YXJ0ZWQNCgAA//////////8AAAAAAAAAAP//////////
+        AAAAAAAAAAAQIQAAAAAAAAAAAABeIwAAqCEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQCIAAAAAAABOIgAAAAAAAFwiAAAAAAAAbiIAAAAAAAB8IgAAAAAA
+        AI4iAAAAAAAApCIAAAAAAAC4IgAAAAAAAM4iAAAAAAAA3iIAAAAAAAD0IgAAAAAAAAAjAAAAAAAAFiMAAAAAAAAiIwAAAAAAAC4jAAAAAAAAOiMAAAAA
+        AABGIwAAAAAAAFIjAAAAAAAAAAAAAAAAAABAIgAAAAAAAE4iAAAAAAAAXCIAAAAAAABuIgAAAAAAAHwiAAAAAAAAjiIAAAAAAACkIgAAAAAAALgiAAAA
+        AAAAziIAAAAAAADeIgAAAAAAAPQiAAAAAAAAACMAAAAAAAAWIwAAAAAAACIjAAAAAAAALiMAAAAAAAA6IwAAAAAAAEYjAAAAAAAAUiMAAAAAAAAAAAAA
+        AAAAAAAAQ2xvc2VIYW5kbGUAAABDcmVhdGVGaWxlVwAAAENyZWF0ZVByb2Nlc3NXAAAAAEV4aXRQcm9jZXNzAAAAR2V0Q29tbWFuZExpbmVXAAAAR2V0
+        RXhpdENvZGVQcm9jZXNzAAAAAEdldEZ1bGxQYXRoTmFtZVcAAAAAR2V0TW9kdWxlRmlsZU5hbWVXAAAAAEdldFN0ZEhhbmRsZQAAAABNdWx0aUJ5dGVU
+        b1dpZGVDaGFyAAAAUmVhZEZpbGUAAAAAV2FpdEZvclNpbmdsZU9iamVjdAAAAFdyaXRlRmlsZQAAAGxzdHJjYXRXAAAAAGxzdHJjcHlXAAAAAGxzdHJj
+        cHluVwAAAGxzdHJsZW5BAAAAAGxzdHJsZW5XAABLRVJORUwzMi5kbGwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAA=
+        """
+    // start-helper end
 }

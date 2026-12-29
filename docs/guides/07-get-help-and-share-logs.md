@@ -4,25 +4,25 @@ A game stopped? Madeira can look at why.
 
 ## 1. Tap Get Help
 
-<img src="clips/d07-1.webp" width="300" alt="Tap Get Help">
+<img src="clips/07-1.webp" width="300" alt="Tap Get Help">
 
 It also shows when you touch and hold the cover.
 
 ## 2. Send the report
 
-<img src="clips/d07-2.webp" width="300" alt="Send the report">
+<img src="clips/07-2.webp" width="300" alt="Send the report">
 
 Personal details are taken out first.
 
-## 3. Apply the fix
+## 3. Follow the steps
 
-<img src="clips/d07-3.webp" width="300" alt="Apply the fix">
+<img src="clips/07-3.webp" width="300" alt="Follow the steps">
 
-Worse than before? Tap **Undo**.
+Tap **Next**, then **Apply**. Worse than before? Tap **Undo**.
 
 ## 4. No answer? Share the log
 
-<img src="clips/g08-4.webp" width="300" alt="No answer? Share the log">
+<img src="clips/08-4.webp" width="300" alt="No answer? Share the log">
 
 **Settings › Logs › Share Logs**, then post it in the Madeira Discord.
 
@@ -67,4 +67,4 @@ After a game closes unexpectedly Madeira offers **Get Help**. **Fix this game** 
 </details>
 
 ---
-Clips marked Drawing are simplified. The others are the real app (Madeira 0.3.13) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](07-get-help-and-share-logs.png)
+The clips are the real app (Madeira 0.3.23) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](07-get-help-and-share-logs.png)

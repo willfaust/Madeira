@@ -3,6 +3,7 @@
 // Madeira Converter Exception: see LICENSE-EXCEPTION.md
 
 import Foundation
+import zlib
 #if canImport(FoundationXML)
 import FoundationXML
 #endif
@@ -558,27 +559,68 @@ enum EAZipDirectory {
 
 /// CRC-32 (IEEE), as zip entries carry it.
 struct EACRC32 {
-    private static let table: [UInt32] = (0..<256).map { i -> UInt32 in
-        var c = UInt32(i)
-        for _ in 0..<8 { c = c & 1 != 0 ? 0xEDB8_8320 ^ (c >> 1) : c >> 1 }
-        return c
-    }
-    private(set) var value: UInt32 = 0xFFFF_FFFF
+    private(set) var checksum: UInt32 = 0
     mutating func update(_ data: Data) {
-        var c = value
-        for byte in data { c = Self.table[Int((c ^ UInt32(byte)) & 0xFF)] ^ (c >> 8) }
-        value = c
+        checksum = data.withUnsafeBytes {
+            UInt32(zlib.crc32(uLong(checksum), $0.bindMemory(to: Bytef.self).baseAddress, uInt($0.count)))
+        }
     }
-    var checksum: UInt32 { value ^ 0xFFFF_FFFF }
 }
 
-/// A raw DEFLATE decoder (RFC 1951) that takes its input in pieces as they arrive:
+/// A raw DEFLATE decoder (RFC 1951) that takes its input in pieces as they arrive, on the
+/// system's zlib. The app ships unoptimized, where a decoder in Swift manages only a few
+/// MB/s. Not Compression: build 64 showed COMPRESSION_ZLIB, fed in pieces, returning some
+/// entries short.
+final class EAInflate {
+    enum Failure: Error, Equatable { case bad(String) }
+
+    // zlib keeps the stream's address, so the stream must not move.
+    private let stream = UnsafeMutablePointer<z_stream>.allocate(capacity: 1)
+    private let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: 256 << 10, alignment: 16)
+    /// The final block has ended; anything after it is ignored.
+    private(set) var finished = false
+
+    init() throws {
+        stream.initialize(to: z_stream())
+        guard inflateInit2_(stream, -15, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { throw Failure.bad("init") }
+    }
+
+    deinit {
+        inflateEnd(stream)
+        stream.deallocate()
+        buffer.deallocate()
+    }
+
+    /// Decodes what `data` completes. `output` gets it in pieces of at most 256 KB, each
+    /// valid only during its call.
+    func feed(_ data: Data, output: (Data) throws -> Void) throws {
+        guard !data.isEmpty, !finished else { return }
+        try data.withUnsafeBytes { (source: UnsafeRawBufferPointer) in
+            stream.pointee.next_in = UnsafeMutablePointer(mutating: source.bindMemory(to: Bytef.self).baseAddress)
+            stream.pointee.avail_in = uInt(source.count)
+            repeat {
+                stream.pointee.next_out = buffer.bindMemory(to: Bytef.self).baseAddress
+                stream.pointee.avail_out = uInt(buffer.count)
+                let status = inflate(stream, Z_NO_FLUSH)
+                // Z_BUF_ERROR: the last pass ended exactly at the end of the input.
+                guard status == Z_OK || status == Z_STREAM_END || (status == Z_BUF_ERROR && stream.pointee.avail_in == 0) else {
+                    throw Failure.bad(stream.pointee.msg.map { String(cString: $0) } ?? "status \(status)")
+                }
+                let produced = buffer.count - Int(stream.pointee.avail_out)
+                if produced > 0 { try output(Data(bytesNoCopy: buffer.baseAddress!, count: produced, deallocator: .none)) }
+                finished = status == Z_STREAM_END
+            } while !finished && (stream.pointee.avail_out == 0 || stream.pointee.avail_in > 0)
+        }
+    }
+}
+
+/// The decoder used before, only with env.MADEIRA_EA_ZLIB = 0: a raw DEFLATE decoder (RFC 1951) that takes its input in pieces as they arrive:
 /// each `feed` decodes what it can and keeps the unfinished symbol or block header for
 /// the next piece. Madeira's own, so a zip entry inflates the same way on the device
 /// and in the host checks. Build 64 showed the system decoder (Compression,
 /// COMPRESSION_ZLIB, fed in pieces) returning some entries short.
-struct EAInflate {
-    enum Failure: Error, Equatable { case bad(String) }
+struct EASwiftInflate {
+    typealias Failure = EAInflate.Failure
 
     /// A canonical Huffman code as a lookup on its next `bits` input bits, bit-reversed:
     /// each entry is symbol << 5 | code length (length 0: no such code).

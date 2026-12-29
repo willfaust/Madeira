@@ -4,19 +4,19 @@ Your games and saves stay.
 
 ## 1. See if there is an update
 
-<img src="clips/g14-1.webp" width="300" alt="See if there is an update">
+<img src="clips/14-1.webp" width="300" alt="See if there is an update">
 
 At the bottom of **Settings**.
 
 ## 2. Install it over the old one
 
-<img src="clips/d14-2.webp" width="300" alt="Install it over the old one">
+<img src="clips/14-2.webp" width="300" alt="Install it over the old one">
 
 Don’t delete the app first.
 
 ## 3. Turn JIT on again
 
-<img src="clips/g09-1.webp" width="300" alt="Turn JIT on again">
+<img src="clips/09-1.webp" width="300" alt="Turn JIT on again">
 
 Tap **Enable JIT** if it is not On.
 
@@ -58,4 +58,4 @@ Open Madeira and check the top of Settings. Tap **Enable JIT** if JIT is not On.
 </details>
 
 ---
-Clips marked Drawing are simplified. The others are the real app (Madeira 0.3.13) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](14-updating-madeira.png)
+Clips marked Drawing are simplified. The others are the real app (Madeira 0.3.23) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](14-updating-madeira.png)

@@ -66,6 +66,7 @@ CUT = "\n".join(vprot + [
     cut(src, "static int ios_hook_zone_holds( const char *addr, SIZE_T size )"),
     cut(src, "static int ios_wow_addr_in_any_window( const void *addr )"),
     re.search(r"^static (?:__thread )?struct \{ ULONG_PTR begin, end; \} ios_self_write_grant;$", src, re.M).group(0),
+    cut(src, "static int ios_self_write_name_listed( const char *list, const WCHAR *path, SIZE_T len )"),
     cut(src, "static int ios_self_write_enabled(void)"),
     cut(src, "static int ios_self_write_private(void)"),
     cut(src, "static void ios_self_write_note_protect( const char *base, SIZE_T size, ULONG prot )"),
@@ -91,7 +92,9 @@ HEAD = r'''
 #include <sys/mman.h>
 #include <unistd.h>
 typedef unsigned char BYTE; typedef int BOOL; typedef size_t SIZE_T; typedef uint32_t ULONG; typedef uintptr_t ULONG_PTR, UINT_PTR;
-typedef int32_t NTSTATUS; typedef void *HANDLE; typedef struct { int unused; } PEB;
+typedef int32_t NTSTATUS; typedef void *HANDLE; typedef uint16_t WCHAR;
+typedef struct { struct { unsigned short Length; const WCHAR *Buffer; } ImagePathName; } RTL_USER_PROCESS_PARAMETERS;
+typedef struct { RTL_USER_PROCESS_PARAMETERS *ProcessParameters; } PEB;
 typedef int kern_return_t; typedef unsigned mach_port_t; typedef uint64_t mach_vm_address_t, mach_vm_size_t; typedef uintptr_t vm_offset_t;
 enum { FALSE, TRUE, PAGE_READONLY = 2, PAGE_READWRITE = 4, PAGE_WRITECOPY = 8, PAGE_EXECUTE_READ = 0x20, PAGE_EXECUTE_READWRITE = 0x40,
        PAGE_EXECUTE_WRITECOPY = 0x80, SEC_IMAGE = 0x1000000, PG = 0x1000, HPG = 0x4000, NPAGES = 64 };
@@ -115,7 +118,7 @@ static char *G; static BYTE vp[NPAGES];
 static pthread_mutex_t virtual_mutex, ios_pool_lock = PTHREAD_MUTEX_INITIALIZER;
 static __thread int depth;
 static int n_server; static uint64_t srv_addr; static SIZE_T srv_size;
-static struct { struct { HANDLE UniqueProcess; } ClientId; } teb = { { (HANDLE)0x30 } };
+static struct { struct { HANDLE UniqueProcess; } ClientId; PEB *Peb; } teb = { { (HANDLE)0x30 }, NULL };
 static BYTE get_page_vprot( const void *a ) { ULONG_PTR o = (ULONG_PTR)a - (ULONG_PTR)G; return o < NPAGES * PG ? vp[o / PG] : 0; }
 static BYTE get_host_page_vprot( const void *a )   /* the union of its four pages */
 {
@@ -275,6 +278,23 @@ static void test_switch( void )
     T( !ios_self_write_enabled() && nw( P(1), 16 ) == STATUS_ACCESS_DENIED && n_server == 1 && P(1)[0] == 0x11 );
     setenv( "MADEIRA_SELF_WRITE", "1", 1 );                       /* read at each call */
     T( nw( P(1), 16 ) == STATUS_SUCCESS && n_server == 1 );
+    {   /* ow2-self-write: by program name */
+        static const char *yes[] = { "Overwatch.exe", "overwatch.EXE", "a.exe;Overwatch.exe", "a.exe; Overwatch.exe;b.exe" };
+        static const char *no[] = { "", "1", "Overwatch.ex", "Overwatch.exe2", "atch.exe", "Battle.net.exe", ";" };
+        static const char path[] = "C:\\Games\\Overwatch\\Overwatch.exe";
+        static WCHAR w[64]; RTL_USER_PROCESS_PARAMETERS pp; PEB peb = { &pp };
+
+        for (i = 0; path[i]; i++) w[i] = path[i];
+        pp.ImagePathName.Buffer = w; pp.ImagePathName.Length = i * sizeof(WCHAR);
+        setenv( "MADEIRA_SELF_WRITE", "0", 1 );
+        teb.Peb = &peb;
+        for (i = 0; i < sizeof(yes) / sizeof(yes[0]); i++) { setenv( "MADEIRA_SELF_WRITE_EXES", yes[i], 1 ); T( ios_self_write_enabled() ); }
+        for (i = 0; i < sizeof(no) / sizeof(no[0]); i++) { setenv( "MADEIRA_SELF_WRITE_EXES", no[i], 1 ); T( !ios_self_write_enabled() ); }
+        setenv( "MADEIRA_SELF_WRITE_EXES", "Overwatch.exe", 1 );
+        pp.ImagePathName.Length = 0; T( !ios_self_write_enabled() );
+        teb.Peb = NULL; T( !ios_self_write_enabled() );
+        unsetenv( "MADEIRA_SELF_WRITE_EXES" ); setenv( "MADEIRA_SELF_WRITE", "1", 1 );
+    }
 }
 
 static void test_reach64( void )

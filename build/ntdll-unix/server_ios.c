@@ -699,6 +699,23 @@ static BOOL ios_defer_section_abort(void)
 #endif
 
 
+/* From domainus (github.com/domainus/Madeira 45c0998, 1b8c676): ring the server where only its
+ * periodic scan (MADEIRA_SRV_FULLSCAN_MS, 10 ms) noticed us: a thread's exit (thread_ios.c) and
+ * requests and replies larger than the 64 KB pipe. MADEIRA_SRV_MORE_RINGS=0: the scan, as before. */
+BOOL ios_srv_more_rings(void)
+{
+    static int on = -1;
+    int val = __atomic_load_n( &on, __ATOMIC_RELAXED );
+    if (val < 0)
+    {
+        const char *e = getenv( "MADEIRA_SRV_MORE_RINGS" );
+        val = !(e && e[0] == '0' && !e[1]);
+        __atomic_store_n( &on, val, __ATOMIC_RELAXED );
+        if (!val) dprintf( 2, "[srv-rings] off (MADEIRA_SRV_MORE_RINGS=0): thread exits and large requests wait for the scan\n" );
+    }
+    return val;
+}
+
 /***********************************************************************
  *           send_request
  *
@@ -722,6 +739,13 @@ static unsigned int send_request( int request_fd, const struct __server_request_
     }
     else
     {
+        /* A request that fits in the pipe (at most 64 KB) is written at once and the caller
+         * rings. A larger one would block on the full pipe before anything has rung, and wait
+         * for the server's periodic scan (10 ms) each time the pipe fills. So it goes in pieces
+         * of one pipe, each followed by a ring: a blocked write then always has bytes before it
+         * that the server has been told about. */
+        extern void ios_wineserver_ring( unsigned int tid );
+        const data_size_t pipe_size = 0x10000;
         data_size_t to_write = sizeof(req->u.req) + req->u.req.request_header.request_size;
         struct iovec vec[__SERVER_MAX_DATA+1];
         unsigned int i, j;
@@ -736,10 +760,24 @@ static unsigned int send_request( int request_fd, const struct __server_request_
 
         for (;;)
         {
-            ssize_t ret = writev( request_fd, vec, i + 1 );
+            ssize_t ret;
+
+            if (to_write <= pipe_size || !ios_srv_more_rings()) ret = writev( request_fd, vec, i + 1 );
+            else
+            {
+                size_t left = pipe_size, len;
+
+                for (j = 0; vec[j].iov_len < left; j++) left -= vec[j].iov_len;
+                len = vec[j].iov_len;
+                vec[j].iov_len = left;
+                ret = writev( request_fd, vec, j + 1 );
+                vec[j].iov_len = len;
+            }
             if (ret == to_write) return STATUS_SUCCESS;
+            if (ret < 0 && errno == EINTR) continue;
             if (ret < 0) break;
             to_write -= ret;
+            if (ios_srv_more_rings()) ios_wineserver_ring( HandleToULong( NtCurrentTeb()->ClientId.UniqueThread ) );
             for (j = 0; j < i + 1; j++)
             {
                 if (ret >= vec[j].iov_len)
@@ -777,6 +815,7 @@ static unsigned int send_request( int request_fd, const struct __server_request_
  */
 static BOOL read_reply_data( void *buffer, size_t size )
 {
+    extern void ios_wineserver_ring( unsigned int tid );
     int ret;
 
     for (;;)
@@ -785,6 +824,8 @@ static BOOL read_reply_data( void *buffer, size_t size )
         {
             if (!(size -= ret)) return TRUE;
             buffer = (char *)buffer + ret;
+            /* the pipe has room again for the rest of a reply larger than it (ios_doorbell_poll_thread) */
+            if (ios_srv_more_rings()) ios_wineserver_ring( HandleToULong( NtCurrentTeb()->ClientId.UniqueThread ) );
             continue;
         }
         if (!ret) break;
@@ -867,7 +908,27 @@ static uintptr_t ios_reply_rw_alias( uintptr_t addr )
         if (ios_reply_own_writable() && ios_reply_host_writable( page, IOS_REPLY_PAGE )) return 0;   /* ml2230 */
         return rw + (addr - rx);
     }
-    return ios_jit_anon_alias_lookup( addr );
+    /* reply-stale-alias (Black Ops III, 0.3.13 device log, Dec 25 2026): an anonymous RWX alias can outlive its memory (a
+     * section view the guest unmapped; the table follows only MEM_RELEASE), and the kernel put two threads' native
+     * stacks there. An I/O APC then arrived in the alias's old pool slot instead of the select reply buffer on the
+     * stack; the thread ran the garbage in that buffer as an APC, another thread's pipe read was lost, and the Steam
+     * API ended the game (pipes.cpp: "BReadResult failed"). A live alias is an RX view, so a page that is writable at
+     * its own address is stored there, as a guest store would be. Same off line: env.MADEIRA_REPLY_OWN_WRITABLE=0. */
+    {
+        uintptr_t alias = ios_jit_anon_alias_lookup( addr );
+        uintptr_t page = addr & ~(uintptr_t)(IOS_REPLY_PAGE - 1);
+
+        if (alias && ios_reply_own_writable() && ios_reply_host_writable( page, IOS_REPLY_PAGE ))
+        {
+            static unsigned int logs;
+            if (__sync_fetch_and_add( &logs, 1 ) < 8)
+                dprintf( 2, "[reply-stale-alias] tid=%04x dst=%p: writable at its own address, the anonymous RWX alias "
+                         "%p is left over; reply data stored directly\n",
+                         (unsigned int)GetCurrentThreadId(), (void *)addr, (void *)alias );
+            return 0;
+        }
+        return alias;
+    }
 }
 
 /* Is all of [addr, addr+size) mapped and writable at its own address? */
@@ -923,6 +984,7 @@ static BOOL ios_read_reply_paged( uintptr_t dst, size_t size, BOOL *fault )
  * the destination could not be written. req is the request code, for the log only. */
 static BOOL ios_read_reply_guest( void *buffer, size_t size, int req, BOOL *fault )
 {
+    extern void ios_wineserver_ring( unsigned int tid );
     extern int ios_swap_late_kw_begin( const void *base, size_t size );   /* virtual_ios.c */
     extern void ios_swap_late_kw_end( int slot );
     static unsigned int alias_logs, efault_logs;
@@ -947,6 +1009,7 @@ static BOOL ios_read_reply_guest( void *buffer, size_t size, int req, BOOL *faul
         {
             dst += ret;
             size -= ret;
+            if (size && ios_srv_more_rings()) ios_wineserver_ring( HandleToULong( NtCurrentTeb()->ClientId.UniqueThread ) );   /* as in read_reply_data */
             continue;
         }
         if (ret < 0 && errno == EINTR) continue;

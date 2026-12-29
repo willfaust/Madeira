@@ -68,6 +68,8 @@ struct MadeiraJITRequest {
     static func enable(targetPID: Int32, pairingData: Data, scriptBase64: String, rsdPort: UInt16) -> Self { .init(name: "enable") }
     static let resetDDI = MadeiraJITRequest(name: "resetDDI")
 }
+// builtin-vpn: a copy without the permission goes straight on
+@MainActor final class BuiltinVPN { static let shared = BuiltinVPN(); func prepare(then go: () -> Void) { go() }; func stop() {} }
 @MainActor enum MadeiraBuiltInJIT {
     static let isAvailable = true, unavailableReason: String? = nil
     static var sent: [(name: String, done: (Result<MadeiraJITRequest.Response, Error>) -> Void)] = []

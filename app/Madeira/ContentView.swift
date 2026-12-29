@@ -1898,6 +1898,8 @@ struct ContentView: View {
             .modifier(MemoryPlusNoticeHost(held: $memoryPlusHeld) { launchLibraryEntry($0) })
             .modifier(SteamClientNeedSheet(need: $steamClientNeed) { launchLibraryEntry($0, again: true) })
             .modifier(SteamWebHelperNeedSheet(need: $steamWebHelperNeed) { launchLibraryEntry($0, again: true) })
+            // The first time a controller connects: did it shake? (pad-rumble-ask, ControllersSettings.swift)
+            .modifier(PadRumbleAskHost(free: { LibraryModel.shared.quietForAsking }))
             // CS_DEBUGGED without a debugger (JIT enabled outside Madeira): offer Madeira's own request.
             .alert("Enable JIT", isPresented: Binding(get: { library.jitNotice != nil },
                                                       set: { if !$0 { library.jitNotice = nil } })) {
@@ -4486,6 +4488,7 @@ struct ContentView: View {
                     if HuntLaunchEnd.on, dockLaunch.dock { MadeiraDockModel.shared.startFailed() }   // (hunt-launch-end)
                     // No game: put back the Cellular Data and VPN that the Madeira JIT shortcut changed.
                     JITNetworkShortcut.shared.restoreIfNeeded {}
+                    BuiltinVPN.shared.stop()
                 }
                 return
             }
@@ -4535,6 +4538,7 @@ struct ContentView: View {
             // gone, so put them back now: running the shortcut leaves Madeira for a
             // moment, which is safe only before Wine starts drawing.
             JITNetworkShortcut.restoreBlocking()
+            BuiltinVPN.stopBlocking()   // (builtin-vpn) the same for Madeira's own VPN
 
             func giveUp() {
                 logStore.log("[launch] stopped on the starting screen: Wine is not started")
@@ -4883,6 +4887,11 @@ struct ContentView: View {
                 }
                 try MadeiraDock.writeHandoff(account: signIn.accountName, token: signIn.refreshToken, appID: game.id)
             } catch { fail(error); return }
+            // (paradox-own-program) A game behind Paradox's launcher: its own program, before anything below asks for the choice.
+            if let entry = steamEntry, let own = DockStartProgram.noteParadox(game.id, launcher: entry.program, folder: installFolder) {
+                LogStore.shared.log("[paradox-own-program] app=\(game.id) launcher=\(entry.program) names \(own); "
+                                    + "starts=\(DockStartProgram.chosen(game.id) ?? "steam") (off: env.MADEIRA_DOCK_START_PARADOX = 0)")
+            }
             // unity-dock-allocator: -systemallocator for a Unity game that needs it (env.MADEIRA_UNITY_SYSTEM_ALLOCATOR).
             let unityArguments = LibraryEntry.dockArguments(LaunchArgumentText.plain(profile?.arguments ?? ""), folder: installFolder,
                                                             program: DockStartProgram.chosen(game.id) ?? steamEntry?.program,
@@ -4911,7 +4920,14 @@ struct ContentView: View {
                              + "(off: env.MADEIRA_DOCK_KEEP_LAUNCHER = 0)")
             }
             if let launcher = steamEntry?.program {
-                let outcome = DockStartProgram.apply(launcher: launcher, program: program, folder: installFolder,
+                // (dock-start-helper) Lords of the Fallen without Easy Anti-Cheat, when the player turned it on (offline only).
+                let helper = DockStartProgram.usesHelper(game.id, program)
+                if helper {
+                    let entries = (options ?? []).map { "\($0.index.map { String($0) } ?? "-"):\($0.executable) args=\($0.arguments.isEmpty ? "-" : $0.arguments)" }
+                    logStore.log("[dock-start-helper] app=\(game.id) starts \(program ?? "") in its own folder, offline only; Steam's entries: "
+                                 + "\(entries.joined(separator: " | ")) (off: Steam starts > Steam's choice)")
+                }
+                let outcome = DockStartProgram.apply(launcher: launcher, program: program, folder: installFolder, helper: helper,
                                                    dllLinks: MadeiraConfig.flag("MADEIRA_DOCK_START_DLL_LINKS"),
                                                    unityData: MadeiraConfig.flag("MADEIRA_DOCK_START_UNITY_DATA"))
                 if case .failed(let why) = outcome {
@@ -5718,6 +5734,7 @@ final class TouchControlsModel: ObservableObject {
     /// pinch `scale`. A library entry keeps its own (Control size) and sets it
     /// for its session; transient, so the developer interface stays at 1.
     @Published var sizeScale: Double = 1.0
+    @Published var slideBetweenButtons = true
 
     /// A control's drawn diameter. The view, the hit test and the mapping
     /// panel's placement all use it, so the touch region and the pixels agree.
@@ -5780,6 +5797,17 @@ final class TouchControlsModel: ObservableObject {
         return controls.firstIndex { $0.id == id }
     }
 
+    func hitsTopBar(_ p: CGPoint, in bounds: CGRect) -> Bool {
+        // Top bar: two 44pt buttons 10pt apart in play mode, centred, 10pt down,
+        // plus the layout menu while touch controls are on (ml1970), plus the
+        // keyboard button.
+        // Padded generously; a few points of slop costs nothing and a missed tap
+        // costs a build.
+        let buttons: CGFloat = (TouchControlsOverlay.showsLayoutMenu(self) ? 3 : 2) + 1
+        let barW: CGFloat = buttons * 44 + (buttons - 1) * 10
+        return CGRect(x: bounds.midX - barW / 2 - 10, y: 0, width: barW + 20, height: 68).contains(p)
+    }
+
     /// ml644: does this WINDOW point land on something interactive?
     ///
     /// Hit-test geometrically, never by walking the UIView hierarchy. SwiftUI
@@ -5791,15 +5819,7 @@ final class TouchControlsModel: ObservableObject {
     /// captured everything — could never be entered to mask it.
     /// `topBar: false` in a library session, where LibraryHUD replaces the bar.
     func hitsInteractive(_ p: CGPoint, in bounds: CGRect, topBar: Bool = true) -> Bool {
-        // Top bar: two 44pt buttons 10pt apart in play mode, centred, 10pt down,
-        // plus the layout menu while touch controls are on (ml1970), plus the
-        // keyboard button.
-        // Padded generously; a few points of slop costs nothing and a missed tap
-        // costs a build.
-        let buttons: CGFloat = (TouchControlsOverlay.showsLayoutMenu(self) ? 3 : 2) + 1
-        let barW: CGFloat = buttons * 44 + (buttons - 1) * 10
-        if topBar, CGRect(x: bounds.midX - barW / 2 - 10, y: 0,
-                          width: barW + 20, height: 68).contains(p) { return true }
+        if topBar, hitsTopBar(p, in: bounds) { return true }
         guard visible else { return false }
         for c in controls {
             let r = Self.diameter(c) / 2
@@ -5876,13 +5896,24 @@ struct TouchAutoHidePicker: View {
 /// lands on the hosting root view means empty space, and empty space belongs to
 /// the game underneath — mouse-look must keep working between the buttons.
 final class ControlsWindow: UIWindow {
+    fileprivate let slides = TouchSlide()
+
     override func sendEvent(_ event: UIEvent) {
         if event.type == .touches, TouchAutoHide.shared.seconds > 0 {   // (touch-auto-hide)
             let down = (event.touches(for: self) ?? []).filter { $0.phase != .ended && $0.phase != .cancelled }
             TouchAutoHide.shared.touched(down: down.count)
         }
         super.sendEvent(event)
+        if event.type == .touches { slides.handle(event, in: self) }
     }
+
+    private func gameplayHit(_ point: CGPoint, _ event: UIEvent?) -> UIView? {
+        if (event == nil || event?.type == .touches), slides.accepts(point, in: bounds.size) {
+            return self
+        }
+        return super.hitTest(point, with: event)
+    }
+
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let m = TouchControlsModel.shared
         // Edit mode owns the whole screen: drags and the scale pinch must not
@@ -5909,12 +5940,13 @@ final class ControlsWindow: UIWindow {
             }
             if TouchAutoHide.shared.hidden { return nil }   // (touch-auto-hide) nothing is drawn: the game takes it
             guard m.hitsInteractive(point, in: bounds, topBar: false) else { return nil }
-            return super.hitTest(point, with: event)
+            return gameplayHit(point, event)
         }
         // Portrait draws nothing here, so it must consume nothing.
         guard bounds.width > bounds.height else { return nil }
-        guard m.hitsInteractive(point, in: bounds) else { return nil }
-        return super.hitTest(point, with: event)
+        if m.hitsTopBar(point, in: bounds) { return super.hitTest(point, with: event) }
+        guard m.hitsInteractive(point, in: bounds, topBar: false) else { return nil }
+        return gameplayHit(point, event)
     }
 }
 
@@ -5935,6 +5967,7 @@ final class ControlsHostController<Content: View>: UIHostingController<Content> 
 
 enum TouchControlsHost {
     private static var window: ControlsWindow?
+    @MainActor static func cancelSlides() { window?.slides.reset() }
     /// env.MADEIRA_OVERLAY_FOLLOW_SCENE = 0 turns off the three overlay-follows-rotation changes.
     static var followsScene: Bool { MadeiraConfig.flag("MADEIRA_OVERLAY_FOLLOW_SCENE") }
     private static weak var hostController: UIViewController?
@@ -5967,6 +6000,7 @@ enum TouchControlsHost {
             // keep a portrait-sized frame after the first rotation.
             UIDevice.current.beginGeneratingDeviceOrientationNotifications()
             let w = ControlsWindow(windowScene: scene)
+            w.isMultipleTouchEnabled = true
             // Above the joystick pad's +100. A higher windowLevel is the only
             // ordering nothing inside the app window can undo.
             w.windowLevel = .normal + 101
@@ -6075,12 +6109,18 @@ struct TouchControlsOverlay: View {
             .onChange(of: m.editor.selection) { _, ids in if !ids.isEmpty { zones.selected = nil } }
             .onChange(of: m.editing) { _, _ in marquee = nil; configureGamepad(landscape: landscape) }
             .onChange(of: library.blocksGameplayTouch) { _, _ in autoHide.shown(); configureGamepad(landscape: landscape) }
+            .onChange(of: m.slideBetweenButtons) { _, _ in TouchControlsHost.cancelSlides() }
+            .onChange(of: m.sizeScale) { _, _ in TouchControlsHost.cancelSlides() }
+            .onChange(of: autoHide.hidden) { _, hidden in if hidden { TouchControlsHost.cancelSlides() } }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
                 marquee = nil; m.editor.cancelGestures(); zones.pinch(nil)
+                TouchControlsHost.cancelSlides()
             }
             .onDisappear {
                 marquee = nil; m.editor.cancelGestures(); zones.pinch(nil)
-                GamepadInput.shared.configureTouch(controls: []); TouchMouseGate.padOverlay = false
+                TouchControlsHost.cancelSlides()
+                GamepadInput.shared.configureTouch(controls: [])
+                TouchMouseGate.padOverlay = false
             }
         }
         .ignoresSafeArea()
@@ -6202,6 +6242,7 @@ struct TouchControlsOverlay: View {
     }
 
     private func configureGamepad(landscape: Bool) {
+        TouchControlsHost.cancelSlides()
         let ids = landscape && m.visible
             ? m.controls.filter { $0.action.padName.map(TouchPadAction.supported) ?? false }.map(\.id)
                 + (GestureZonesModel.enabled ? zones.zones.filter(\.feedsPad).map(\.id) : []) : []
@@ -6467,7 +6508,8 @@ struct TouchControlButton: View {
     @State private var latched = false
     /// env.MADEIRA_BUTTON_LATCH = 0: Latch and the second action are ignored and not offered.
     static var latchEnabled: Bool { MadeiraConfig.flag("MADEIRA_BUTTON_LATCH") }
-    private var extraAction: ControlAction? {
+    private var extraAction: ControlAction? { Self.extraAction(for: control) }
+    static func extraAction(for control: TouchControl) -> ControlAction? {
         guard Self.latchEnabled, let e = control.extra else { return nil }
         switch e { case .key, .mouseLeft, .mouseRight, .mouseMiddle: return e; default: return nil }
     }
@@ -6948,7 +6990,10 @@ struct TouchControlButton: View {
     }
 
     private func send(_ action: ControlAction, down: Bool) {
-        let owner = control.id.uuidString   // (hunt2-shared-holds)
+        Self.send(action, down: down, owner: control.id.uuidString)
+    }
+
+    static func send(_ action: ControlAction, down: Bool, owner: String) {
         switch action {
         case .key(let vk):
             SharedHolds.key(vk, down, by: owner)

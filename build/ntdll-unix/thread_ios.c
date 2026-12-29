@@ -1335,6 +1335,14 @@ static DECLSPEC_NORETURN void pthread_exit_wrapper( int status )
             extern void ios_thread_qos_exit( unsigned tid );   /* MADEIRA_THREAD_QOS */
             ios_thread_qos_exit( (unsigned)(ULONG_PTR)NtCurrentTeb()->ClientId.UniqueThread );
         }
+        /* The server learns that this thread is gone from the EOF on request_fd (closed above). Ring for it as for
+         * a request: without the bell it reads the pipe only on its 10 ms scan, and every wait on this thread waits
+         * that long. Last, so that a waiter it wakes does not run while this thread is still cleaning up. */
+        {
+            extern void ios_wineserver_ring( unsigned int tid );   /* wineserver fd_ios.c */
+            extern BOOL ios_srv_more_rings(void);   /* server_ios.c, MADEIRA_SRV_MORE_RINGS */
+            if (ios_srv_more_rings()) ios_wineserver_ring( HandleToULong( NtCurrentTeb()->ClientId.UniqueThread ) );
+        }
     }
     pthread_exit( UIntToPtr(status) );
 }

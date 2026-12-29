@@ -454,13 +454,15 @@ static void ios_req_census( struct thread *thread, enum request req )
         memset( hh, 0, sizeof(hh) );
         fprintf( stderr, "[srv-req] ml1055 last 200000 requests in %.1f s:%s\n",
                  (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9, line );
-        if (cursor_flags[0] + cursor_flags[1] + cursor_flags[2] + cursor_flags[3] + cursor_flags[4])
+        extern unsigned long ios_clip_repeats_skipped, ios_clip_client_repeats;
+        unsigned long clip_client = __atomic_load_n( &ios_clip_client_repeats, __ATOMIC_RELAXED );
+        if (cursor_flags[0] + cursor_flags[1] + cursor_flags[2] + cursor_flags[3] + cursor_flags[4] || clip_client)
         {
-            extern unsigned long ios_clip_repeats_skipped;
             fprintf( stderr, "[srv-req] set_cursor by flag: handle=%lu count=%lu pos=%lu clip=%lu noclip=%lu "
-                     "fsclip=%lu; unchanged ClipCursor notifications skipped so far: %lu\n",
+                     "fsclip=%lu; unchanged ClipCursor notifications skipped so far: %lu; "
+                     "repeated ClipCursor calls answered without the server so far: %lu\n",
                      cursor_flags[0], cursor_flags[1], cursor_flags[2], cursor_flags[3], cursor_flags[4],
-                     cursor_flags[5], ios_clip_repeats_skipped );
+                     cursor_flags[5], ios_clip_repeats_skipped, clip_client );
             memset( cursor_flags, 0, sizeof(cursor_flags) );
         }
         if (sel_shape[0] + sel_shape[1] + sel_shape[2] + sel_shape[3] + sel_shape[4] + sel_shape[5] + sel_shape[6])
@@ -541,10 +543,10 @@ static void call_req_handler( struct thread *thread )
  * ~10,000 a second); a timer due before the sleeping loop wakes has the request wake it
  * (fd_ios.c add_timeout_user). Thread and process lifetime,
  * suspension, contexts, APC queuing, asynchronous I/O and window messages keep the pipe.
- * A request that cannot run here (the switch went off, the loop is not running, the thread
- * is not fully connected or is not the caller) goes through the pipe as before; one that
- * ends its own thread is sent through the pipe as well, which the server has closed by
- * then, so the client's EPIPE path reports it exactly as it does today. */
+ * A request that cannot run here (the switch went off, the loop is not running, the lock
+ * stays busy, the thread is not fully connected or is not the caller) goes through the pipe
+ * as before; one that ends its own thread is sent through the pipe as well, which the server
+ * has closed by then, so the client's EPIPE path reports it exactly as it does today. */
 os_unfair_lock ios_srv_lock = OS_UNFAIR_LOCK_INIT;
 volatile int ios_srv_direct_live;          /* fd_ios.c: set and cleared by the loop under the lock */
 volatile int ios_srv_timer_added;          /* fd_ios.c add_timeout_user: the sleeping loop must wake */
@@ -601,8 +603,9 @@ static int ios_srv_direct_level( enum request req )
     }
 }
 
-/* call_req_handler's steps with the reply copied out: 1 done, -1 the request ended the thread */
-static int ios_srv_run_direct( struct thread *thread, union generic_reply *reply, void *reply_data )
+/* call_req_handler's steps: 1 done, -1 the request ended the thread. The reply's data is taken from
+ * the thread, for the caller to copy and free once ios_srv_lock is released. */
+static int ios_srv_run_direct( struct thread *thread, union generic_reply *reply, void **reply_data )
 {
     enum request req = thread->req.request_header.req;
     int ret = -1;
@@ -624,8 +627,7 @@ static int ios_srv_run_direct( struct thread *thread, union generic_reply *reply
             reply->reply_header.error = current->error;
             reply->reply_header.reply_size = current->reply_size;
             if (debug_level) trace_reply( req, reply );
-            if (current->reply_size) memcpy( reply_data, current->reply_data, current->reply_size );
-            free( current->reply_data );
+            *reply_data = current->reply_data;
             current->reply_data = NULL;
             ret = 1;
         }
@@ -651,7 +653,7 @@ int ios_srv_direct_call( unsigned int tid, client_ptr_t teb, const union generic
     int level = __atomic_load_n( &g_madeira_srv_direct, __ATOMIC_ACQUIRE ), need, ret, wake = 0;
     union generic_reply reply;
     struct thread *thread;
-    void *data = NULL;
+    void *data = NULL, *out = NULL;
     unsigned int i;
 
     if (level <= 0 || (unsigned int)req >= REQ_NB_REQUESTS) return 0;
@@ -672,7 +674,19 @@ int ios_srv_direct_call( unsigned int tid, client_ptr_t teb, const union generic
         }
     }
 
-    os_unfair_lock_lock( &ios_srv_lock );
+    /* Never sleep on the lock. Its unlock wakes one sleeper; when that thread has been suspended
+     * meanwhile (SuspendThread, a garbage collector), the other sleepers stay asleep, and one of
+     * them may be the thread that would resume it. A busy lock sends the request to the pipe. */
+    for (i = 0; !os_unfair_lock_trylock( &ios_srv_lock ); i++)
+    {
+        if (i == 1000)   /* about 10 us on an M5, less than the pipe's round trip */
+        {
+            __atomic_fetch_add( &ios_srv_direct_fallback, 1, __ATOMIC_RELAXED );
+            free( data );
+            return 0;
+        }
+        YieldProcessor();
+    }
     if (!__atomic_load_n( &ios_srv_direct_live, __ATOMIC_ACQUIRE )) goto pipe;
     if (!(thread = get_thread_from_id( tid )))
     {
@@ -688,7 +702,7 @@ int ios_srv_direct_call( unsigned int tid, client_ptr_t teb, const union generic
     set_current_time();
     memcpy( &thread->req, request, sizeof(thread->req) );
     thread->req_data = data;
-    ret = ios_srv_run_direct( thread, &reply, reply_data );
+    ret = ios_srv_run_direct( thread, &reply, &out );
     free( thread->req_data );   /* NULL when kill_thread has freed it */
     thread->req_data = NULL;
     release_object( thread );
@@ -701,7 +715,15 @@ int ios_srv_direct_call( unsigned int tid, client_ptr_t teb, const union generic
     }
     os_unfair_lock_unlock( &ios_srv_lock );
     if (wake) ios_wineserver_wake();
-    if (ret > 0) memcpy( reply_out, &reply, sizeof(reply) );
+    if (ret > 0)
+    {
+        /* Not under the lock: the caller's buffer can fault, and the fault handler takes locks
+         * (virtual_mutex) whose owner may be waiting for the server. This thread alone holds
+         * the data by now, so a request made by the handler cannot replace it. */
+        if (reply.reply_header.reply_size) memcpy( reply_data, out, reply.reply_header.reply_size );
+        memcpy( reply_out, &reply, sizeof(reply) );
+    }
+    free( out );
     return ret;
 
 pipe:
@@ -713,7 +735,8 @@ pipe:
 #endif
 
 /* madeira-bcd doorbell (fd_ios.c ios_srv_bell): read the request fd of thread
- * `tid` the way a POLLIN on it would; 1 when a request is still partly unread */
+ * `tid` the way a POLLIN on it would; 1 when a request is still partly unread.
+ * A thread that is still reading a reply larger than its pipe rings for the rest. */
 int ios_doorbell_poll_thread( unsigned int tid )
 {
     extern void ios_fd_poll_in( struct fd *fd );
@@ -725,7 +748,8 @@ int ios_doorbell_poll_thread( unsigned int tid )
         clear_error();
         return 0;
     }
-    if (thread->request_fd)
+    if (thread->reply_fd && thread->reply_towrite) write_reply( thread );
+    else if (thread->request_fd)
     {
         ios_fd_poll_in( thread->request_fd );
         again = thread->request_fd && thread->req_toread;

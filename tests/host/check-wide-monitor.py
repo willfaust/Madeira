@@ -16,7 +16,8 @@ body = re.search(r'    static func atLeastWidescreen\(.*?\n    }\n', display, re
 assert library.count('ResolutionChoices.effective(resolution)') == 1, 'a launch reads the Resolution without launchResolution'
 assert library.count('knob: launchResolution') == 2 and content.count('$0.launchResolution') == 1
 getter = re.search(r'    var launchResolution: String \{.*?\n    }\n', library, re.S).group(0)
-assert 'desktop != true' in getter and 'env.MADEIRA_WIDE_MONITOR")) == "1"' in getter, 'off unless the line is 1; never the Desktop entry'
+assert 'desktop != true' in getter and 'wide == "1" || wide == "720" else { return size }' in getter, 'off unless the line is 1 or 720; never the Desktop entry'
+assert 'minLines: wide == "720" ? 720 : 0' in getter and '.filter { $0.1 >= minLines }' in body, '720 keeps at least 720 lines'
 print('PASS: every library start takes launchResolution; off by default; the Desktop entry is left alone')
 
 swiftc = shutil.which('swiftc')

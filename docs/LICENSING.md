@@ -19,7 +19,7 @@ Statically linked into the main executable (`Madeira` / `Madeira.debug.dylib`):
 | FFmpeg 7.1.5 (libavformat, libavcodec, libavutil, libswresample) | LGPL-2.1-or-later (built `--disable-gpl --disable-nonfree --disable-version3`) | none | statically linked, winegstreamer's unix side only; LGPL obligations apply; the unmodified release tarball is tracked in `build/ffmpeg/src` with its SHA-256 and built by `build/ffmpeg/build.sh` |
 | Madeira app (Swift/ObjC), native D3D12 runtime (`madeira_d3d12.dll`, PE) | GPL-3.0-or-later + additional permission | author-owned | |
 | Steam sign-in, owned library and downloads (`app/Madeira/SwiftSteam/`) | derived from Jfishin's Madeira Steam client | GPL-3.0-or-later + additional permission, Copyright 2026 Jfishin, 125hz | Jfishin's permission: Madeira Discord server, 2026-09-22 ("do whatever you want with it"), seen by Will Faust in that server; he also confirmed that he wrote the depot downloader himself; per-file audit in `docs/STEAM_SIGNIN.md` and `docs/STEAM_LIBRARY.md` |
-| Zstandard educational decoder (`app/Madeira/SwiftSteam/zstd_edu.c`) | BSD-3-Clause or GPL-2.0 (Meta Platforms) | BSD-3-Clause selected; wrapper by Jfishin | licence text in `LICENSES/ZSTD-BSD.txt` |
+| Zstandard 1.5.7 decoder (`app/Madeira/SwiftSteam/zstddeclib.c`) | BSD-3-Clause or GPL-2.0 (Meta Platforms) | BSD-3-Clause selected; unmodified | licence text in `LICENSES/ZSTD-BSD.txt` |
 
 Dynamically loaded at runtime (dlopen; this is NOT a GPL-compatibility
 exemption, the combination is still a combined work, see the GNU FAQ on

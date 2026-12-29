@@ -4,7 +4,7 @@ Everything about Madeira itself is in the **Settings** tab.
 
 ## All of Settings
 
-<img src="clips/g04-1.webp" width="300" alt="All of Settings">
+<img src="clips/04-1.webp" width="300" alt="All of Settings">
 
 Can’t find something? Use the Search tab.
 
@@ -68,4 +68,4 @@ Open the Settings tab. Almost everything about Madeira itself lives here. Game-s
 </details>
 
 ---
-The clips are the real app (Madeira 0.3.13) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](04-settings-map.png)
+The clips are the real app (Madeira 0.3.23) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](04-settings-map.png)

@@ -18,8 +18,31 @@
  */
 
 #include "../private.h"
+#include "QueuedEvents.h"
 #include <atomic>
 #include <cstring>
+
+/* mcd2-xbox-online-1: what XNetworkingQuerySecurityInformationForUrl answers. No certificate to pin, so the web client's own TLS
+ * check decides, and the two TLS versions a current Windows allows, as the WINHTTP_FLAG_SECURE_PROTOCOL_* bits the GDK
+ * documents. A zero here would mean "no TLS version is allowed". Learnt from icex/ferestre's xgameruntime (LGPL-2.1+). */
+static constexpr UINT32 kSecureProtocols = 0x00000800 /* TLS 1.2 */ | 0x00002000 /* TLS 1.3 */;
+
+static HRESULT CALLBACK SecurityInformationProvider( XAsyncOp op, const XAsyncProviderData *data )
+{
+    if (op == XAsyncOp::DoWork)
+    {
+        ::XAsyncComplete( data->async, S_OK, sizeof( XNetworkingSecurityInformation ) );
+    }
+    else if (op == XAsyncOp::GetResult)
+    {
+        if (data->bufferSize < sizeof( XNetworkingSecurityInformation )) return E_NOT_SUFFICIENT_BUFFER;
+        auto *out = static_cast<XNetworkingSecurityInformation *>(data->buffer);
+        out->enabledHttpSecurityProtocolFlags = kSecureProtocols;
+        out->thumbprintCount = 0;
+        out->thumbprints = nullptr;
+    }
+    return S_OK;
+}
 
 class XNetworkingImpl : public IXNetworkingImpl2
 {
@@ -103,6 +126,15 @@ public:
     HRESULT WINAPI XNetworkingQuerySecurityInformationForUrlAsync( const char *url, XAsyncBlock *asyncBlock ) override
     {
         if (!asyncBlock) return E_INVALIDARG;
+        if (MadeiraXboxOnlineOn())
+        {
+            static std::atomic<int> lines{ 0 };
+            if (++lines <= 12)
+                MadeiraXboxLog( "[xbox-online] told the game which security %s needs rev=mcd2-xbox-online-1", MadeiraHostForLog( url ).c_str() );
+            HRESULT begun = ::XAsyncBegin( asyncBlock, nullptr, reinterpret_cast<const void *>(this), "XNetworkingSecUrl", SecurityInformationProvider );
+            if (FAILED( begun )) return begun;
+            return ::XAsyncSchedule( asyncBlock, 0 );
+        }
         HRESULT hr = ::XAsyncBegin( asyncBlock, nullptr, reinterpret_cast<const void *>(this), "XNetworkingSecUrl",
             []( XAsyncOp op, const XAsyncProviderData *data ) -> HRESULT
             {
@@ -115,12 +147,14 @@ public:
 
     HRESULT WINAPI XNetworkingQuerySecurityInformationForUrlAsyncResultSize( XAsyncBlock *asyncBlock, SIZE_T *securityInformationBufferByteCount ) override
     {
+        if (MadeiraXboxOnlineOn()) return ::XAsyncGetResultSize( asyncBlock, securityInformationBufferByteCount );
         if (securityInformationBufferByteCount) *securityInformationBufferByteCount = 0;
         return E_NOTIMPL;
     }
 
     HRESULT WINAPI XNetworkingQuerySecurityInformationForUrlAsyncResult( XAsyncBlock *asyncBlock, SIZE_T securityInformationBufferByteCount, SIZE_T *securityInformationBufferByteCountUsed, UINT8 *securityInformationBuffer, XNetworkingSecurityInformation **securityInformation ) override
     {
+        if (MadeiraXboxOnlineOn()) return SecurityInformationResult( asyncBlock, securityInformationBufferByteCount, securityInformationBufferByteCountUsed, securityInformationBuffer, securityInformation );
         if (securityInformationBufferByteCountUsed) *securityInformationBufferByteCountUsed = 0;
         if (securityInformation) *securityInformation = nullptr;
         return E_NOTIMPL;
@@ -128,17 +162,21 @@ public:
 
     HRESULT WINAPI XNetworkingQuerySecurityInformationForUrlUtf16Async( const WCHAR *url, XAsyncBlock *asyncBlock ) override
     {
-        return XNetworkingQuerySecurityInformationForUrlAsync( nullptr, asyncBlock );
+        char host[256] = {};
+        if (url && !WideCharToMultiByte( CP_UTF8, 0, url, -1, host, sizeof( host ), nullptr, nullptr )) host[0] = 0; /* for the log only */
+        return XNetworkingQuerySecurityInformationForUrlAsync( host, asyncBlock );
     }
 
     HRESULT WINAPI XNetworkingQuerySecurityInformationForUrlUtf16AsyncResultSize( XAsyncBlock *asyncBlock, SIZE_T *securityInformationBufferByteCount ) override
     {
+        if (MadeiraXboxOnlineOn()) return ::XAsyncGetResultSize( asyncBlock, securityInformationBufferByteCount );
         if (securityInformationBufferByteCount) *securityInformationBufferByteCount = 0;
         return E_NOTIMPL;
     }
 
     HRESULT WINAPI XNetworkingQuerySecurityInformationForUrlUtf16AsyncResult( XAsyncBlock *asyncBlock, SIZE_T securityInformationBufferByteCount, SIZE_T *securityInformationBufferByteCountUsed, UINT8 *securityInformationBuffer, XNetworkingSecurityInformation **securityInformation ) override
     {
+        if (MadeiraXboxOnlineOn()) return SecurityInformationResult( asyncBlock, securityInformationBufferByteCount, securityInformationBufferByteCountUsed, securityInformationBuffer, securityInformation );
         if (securityInformationBufferByteCountUsed) *securityInformationBufferByteCountUsed = 0;
         if (securityInformation) *securityInformation = nullptr;
         return E_NOTIMPL;
@@ -164,11 +202,25 @@ public:
     {
         if (!token) return E_POINTER;
         token->token = ++nextToken;
+        if (callback && MadeiraXboxEventsOn())   /* mcd2-xbox-events: the hint of now, once; it doesn't change later */
+        {
+            UINT64 queued = 0;
+            const HRESULT hr = MadeiraQueueEvent( queue, [this, context, callback]
+            {
+                XNetworkingConnectivityHint hint;
+                XNetworkingGetConnectivityHint( &hint );
+                MadeiraXboxLog( "[xbox-events] told the game: network is there" );
+                callback( context, &hint );
+            }, &queued );
+            MadeiraXboxLog( "[xbox-events] game listens for the network, hr=0x%08lx rev=mcd2-xbox-events-1", static_cast<unsigned long>(hr) );
+            if (SUCCEEDED( hr )) token->token = queued;
+        }
         return S_OK;
     }
 
     BOOLEAN WINAPI XNetworkingUnregisterConnectivityHintChanged( XTaskQueueRegistrationToken token, BOOLEAN wait ) override
     {
+        MadeiraCancelEvent( token.token, wait );
         return TRUE;
     }
 
@@ -192,6 +244,13 @@ public:
     }
 
 private:
+    HRESULT SecurityInformationResult( XAsyncBlock *asyncBlock, SIZE_T size, SIZE_T *used, UINT8 *buffer, XNetworkingSecurityInformation **information )
+    {
+        const HRESULT hr = ::XAsyncGetResult( asyncBlock, reinterpret_cast<const void *>(this), size, buffer, used );
+        if (information) *information = SUCCEEDED( hr ) ? reinterpret_cast<XNetworkingSecurityInformation *>(buffer) : nullptr;
+        return hr;
+    }
+
     std::atomic<LONG> ref{ 1 };
     std::atomic<uint64_t> nextToken{ 1 };
 };

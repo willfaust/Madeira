@@ -170,6 +170,9 @@ final class LibraryController: ObservableObject, @unchecked Sendable {
     /// The directions the left stick is pushed in now (with its in/out gap).
     private var stick: UInt32 = 0
     private var repeatAt = Date.distantFuture
+    /// (pad-follow) Commands sent to the main thread and not run yet, and the repeats left out meanwhile.
+    private var waiting = 0
+    private var skipped = 0
     private let allowed = MadeiraConfig.flag("MADEIRA_FRONTEND_CONTROLLER")
     var ownsInput: Bool { lock.lock(); defer { lock.unlock() }; return enabled && owns }
     func configure(enabled: Bool, ownsInput: Bool) {
@@ -208,17 +211,23 @@ final class LibraryController: ObservableObject, @unchecked Sendable {
         var pressed = buttons & ~last; last = buttons
         // A held direction repeats, so a long row or list is crossed without tapping.
         let direction = buttons & 0xF
+        var left = 0
         if !owns || direction == 0 || direction.nonzeroBitCount > 1 {
             heldDirection = 0; repeatAt = .distantFuture
+            left = skipped; skipped = 0
         } else if direction != heldDirection || pressed & 0xF != 0 {
             heldDirection = direction; repeatAt = now.addingTimeInterval(0.35)
         } else if now >= repeatAt {
-            pressed |= direction; repeatAt = now.addingTimeInterval(0.1)
+            repeatAt = now.addingTimeInterval(0.1)
+            // (pad-follow) The screen is still busy with the last move: repeats sent now would all run at
+            // once when it is done, and the highlight would jump past games. A new press always counts.
+            if waiting > 0, PadFollow.on { skipped += 1 } else { pressed |= direction }
         }
         let own = owns, announce = !announced; announced = true
         var newName: String?
         if let name, !name.isEmpty, !named.contains(name) { named.insert(name); newName = name }
         lock.unlock()
+        if left > 0 { LogStore.shared.log("[pad-follow] held direction: \(left) repeat(s) left out, the screen was busy") }
         if announce { DispatchQueue.main.async { self.connected = true; fputs("[frontend-controller] navigation active\n", stderr) } }
         if let newName { fputs("[menu-pad] connected \(newName)\n", stderr) }
         var command: String?
@@ -232,7 +241,9 @@ final class LibraryController: ObservableObject, @unchecked Sendable {
             if command == nil, pressed != 0 { LogTrail.pressedUnused(pressed) }
         }
         if let command {
+            lock.lock(); waiting += 1; lock.unlock()
             DispatchQueue.main.async {
+                defer { self.lock.lock(); self.waiting -= 1; self.lock.unlock() }
                 // madeira-log-trail: the press, and where the ring was before and after it.
                 let before = MainActor.assumeIsolated { LogTrail.ring }
                 self.commands.send(command)
@@ -353,6 +364,19 @@ struct LibraryEntry: Codable, Identifiable {
     /// nil = 1) in this game's sessions.
     var controlOpacity: Double?
     var controlSize: Double?
+    /// A saved switch takes precedence over the original Touch 14 config line.
+    /// Older entries without either use sliding by default.
+    var touchSlide: Bool?
+    var slideBetweenButtons: Bool {
+        get {
+            if let touchSlide { return touchSlide }
+            if let line = ownLine("env.MADEIRA_TOUCH_SLIDE") {
+                return !["0", "off", "no", "false"].contains(line.lowercased())
+            }
+            return MadeiraConfig.flag("MADEIRA_TOUCH_SLIDE", fallback: true)
+        }
+        set { touchSlide = newValue }
+    }
     /// (landscape-on-start) "on": this game's sessions switch the phone to landscape;
     /// "off": never; nil: the app-wide setting (GameOrientation).
     var landscape: String?
@@ -609,6 +633,12 @@ struct LibraryEntry: Codable, Identifiable {
     /// Display › Smooth motion (VideoFrames.swift): 1 or 3 pictures between two frames, passed on as this game's
     /// `video-frames` line; nil = off. Never together with frameGeneration.
     var videoFrames: Int?
+    /// Display › Lossless Scaling (LosslessScaling.swift): 1 to 3 frames added between two of the game's, passed on as this game's
+    /// `lossless-scaling` line; nil = off. Never together with frameGeneration or videoFrames. The other two are the Session
+    /// menu's: the motion search's divisor (nil = 1) and the quality passes (nil = the lighter ones).
+    var losslessScaling: Int?
+    var losslessFlow: Double?
+    var losslessQuality: Bool?
     /// Game details › Display › Graphics: "recommended" or "faster" (GraphicsPresets); nil = the game's own.
     var graphicsPreset: String?
     /// ml1298: a reservation of 64 GB or more that the address space cannot hold
@@ -632,6 +662,11 @@ struct LibraryEntry: Codable, Identifiable {
         if let metalFXUpscale { lines.append("metalfx-upscale = \(metalFXUpscale)") }
         if let screenEffects { lines.append("screen-fx = \(screenEffects)") }
         if let videoFrames { lines.append("video-frames = \(videoFrames)") }
+        if let losslessScaling {
+            lines.append("lossless-scaling = \(losslessScaling)")
+            if let losslessFlow { lines.append("lossless-flow = \(losslessFlow)") }
+            if losslessQuality == true { lines.append("lossless-quality = 1") }
+        }
         if largeReservations == true { lines.append("oversize-reserve = 1") }
         if let mouseSpeed { lines.append("env.MADEIRA_MOUSE_SPEED = \(mouseSpeed)") }
         if let stickMouseSpeed { lines.append("env.MADEIRA_STICK_MOUSE_SPEED = \(stickMouseSpeed)") }
@@ -656,11 +691,12 @@ struct LibraryEntry: Codable, Identifiable {
     var displayMode: DisplayMode { display.flatMap(DisplayMode.init(rawValue:)) ?? .fit }
 
     /// The Resolution this entry starts with: its own or Settings', and never narrower than 16:9 for a game whose list has
-    /// env.MADEIRA_WIDE_MONITOR = 1 (re9-wide-monitor). Off: env.MADEIRA_WIDE_MONITOR = 0 in the game's own settings.
+    /// env.MADEIRA_WIDE_MONITOR = 1 (re9-wide-monitor); 720: a 16:9 size of at least 720 lines (ow2-screen). Off: env.MADEIRA_WIDE_MONITOR = 0 in the game's own settings.
     var launchResolution: String {
         let size = ResolutionChoices.effective(resolution)
-        guard desktop != true, (ownLine("env.MADEIRA_WIDE_MONITOR") ?? MadeiraConfig.get("env.MADEIRA_WIDE_MONITOR")) == "1" else { return size }
-        return ResolutionChoices.atLeastWidescreen(size)
+        let wide = ownLine("env.MADEIRA_WIDE_MONITOR") ?? MadeiraConfig.get("env.MADEIRA_WIDE_MONITOR")
+        guard desktop != true, wide == "1" || wide == "720" else { return size }
+        return ResolutionChoices.atLeastWidescreen(size, minLines: wide == "720" ? 720 : 0)
     }
 
     var launchArguments: String {
@@ -784,10 +820,15 @@ struct LibraryEntry: Codable, Identifiable {
         // unity-short-map-2, Dec 25 (0.3.3 and 0.3.6): "[mmap-tag] ml1025 #1 ALL 5 TAGS FAILED size=0x20010000" in every Get Help report
         // with a short map of Schedule I (4c5aba6c), Supermarket Together (777641d5), Cursed Words (9cd1aeb6), Gamble With Your Friends
         // (6595cbea) and Vapor Trails (map ends 0x458000000).
+        // unity-short-map-3, Dec 26: the same refusal and the write to 0 in UnityPlayer.dll, no picture, in Kindergarten 2 (66C950F9),
+        // Citizen Sleeper 2 (AC70A282), Bread and Fred (3494D8CD), DEATH NOTE Killer Within (FE408F28), FINAL FANTASY VI (10FC9186),
+        // FNAF Online Multiplayer (8D4FAEA0) and Thief Simulator (EE2CA039). unity-region-fit halves what each region takes as well.
         guard ["cozygrove.exe", "touhoufumoracing.exe", "sex empire - episode 1.exe", "peepinghg2.exe", "muck.exe",
                "hollow knight silksong.exe", "hollow_knight.exe", "vampire crawlers.exe", "fishingplanet.exe",
                "burgies cozy kitchen.exe", "shroom and gloom.exe", "60secondsreatomized.exe", "ksp_x64.exe",
-               "schedule i.exe", "supermarket together.exe", "cursed words.exe", "gamble with your friends.exe", "vapor trails.exe"].contains(exe) else { return (false, "") }
+               "schedule i.exe", "supermarket together.exe", "cursed words.exe", "gamble with your friends.exe", "vapor trails.exe",
+               "kindergarten2.exe", "citizen sleeper 2.exe", "bread&fred.exe", "death note killer within.exe",
+               "final fantasy vi.exe", "fnaf online multiplayer.exe", "thief.exe"].contains(exe) else { return (false, "") }
         var low: UInt64 = 0, high: UInt64 = 0
         guard jit_task_map_range(&low, &high), high > 0, high < 0x8000000000 else { return (false, "") }
         return (true, String(format: "address map ends at 0x%llx", high))
@@ -1382,6 +1423,7 @@ struct LibraryEntry: Codable, Identifiable {
             LogStore.shared.log("[game-cfg] this game's config could not be written: \(error.localizedDescription)")
         }
         ScreenEffects.atLaunch(gameLines)
+        LosslessScaling.atLaunch(gameLines, linux: runsOnWineLinux)   // before Smooth motion, which stays off beside it
         VideoFrames.atLaunch(gameLines)
         TestDefaults.logFixesForGame(gameLines)   // [fixes] in this game's own log
         fputs("[frontend] launch profile applied\n", stderr)
@@ -1531,7 +1573,15 @@ final class LibraryModel: ObservableObject {
     private nonisolated(unsafe) static var resolvedDrive: URL?
     private static let driveLock = NSLock()
     @Published var enabled = false
-    @Published var entries: [LibraryEntry] = []
+    @Published var entries: [LibraryEntry] = [] { didSet { steamPositions = nil } }
+    /// Where each Steam game's first entry is in `entries`; made again at the first question after a change.
+    private var steamPositions: [Int: Int]?
+    func entry(steamAppID: Int) -> LibraryEntry? {
+        let positions = steamPositions ?? Dictionary(entries.enumerated().compactMap { i, e in e.steamAppID.map { ($0, i) } },
+                                                     uniquingKeysWith: { first, _ in first })
+        steamPositions = positions
+        return positions[steamAppID].map { entries[$0] }
+    }
     /// The library document's change counter and the last changes (newest last). `persist` is the only writer.
     private(set) var revision = 0
     private var publicationLog: [LibraryPublication] = []
@@ -1755,6 +1805,7 @@ final class LibraryModel: ObservableObject {
     private var savedZones: [GestureZone] = []
     private var savedVisible = true
     private var savedSize = 1.0
+    private var savedSlide = true
     /// The session's first frame makes the drawable's shape known (Aspect).
     private var laidOutAfterFirstPresent = false
     private struct Document: Codable { var version: Int; var entries: [LibraryEntry] }
@@ -1891,6 +1942,7 @@ final class LibraryModel: ObservableObject {
     private(set) var outsideChanges: [UUID: Int] = [:]
     func changedOutsidePage(_ id: UUID) { outsideChanges[id, default: 0] += 1 }
     func remove(_ id: UUID) {
+        if !readOnly, let gone = entries.first(where: { $0.id == id }) { StoreArt.keepCover(of: gone) }   // [store-art]
         persist(entries.filter { $0.id != id })
     }
     /// A Steam game's library entry, which holds its per-game settings
@@ -2404,6 +2456,7 @@ final class LibraryModel: ObservableObject {
         let name = url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "_", with: " ")
         var entry = LibraryEntry(title: name, relativePath: relative, bits: machine == 0x14c ? 32 : 64)
         entry.graphicsAPI = graphicsImports(url)
+        entry.coverFile = StoreArt.keptCover(entry)   // [store-art] a store's app added again: the picture chosen for it before
         return entry
     }
 
@@ -2522,6 +2575,12 @@ final class LibraryModel: ObservableObject {
     /// The starting screen is up: a session starting, or a Play getting ready.
     var startingScreen: Bool { launching || preparing != nil }
     var startingEntry: LibraryEntry? { launching ? activeEntry : preparing }
+    /// (pad-rumble-ask) The Library is up: no game starting or running, and none of its own questions open.
+    var quietForAsking: Bool {
+        let idle = enabled && current == nil && !startingScreen && startingJIT == nil
+        let asked = jitNotice != nil || restartNotice != nil || steamNeeded != nil || cloudNotice != nil
+        return idle && !asked
+    }
     /// When the starting screen went up, for its elapsed-time line.
     var startingSince: Date { launching ? launchStarted : preparingSince }
     /// The game whose Play was held by the one-session rule. The alert's Close Madeira
@@ -2656,6 +2715,7 @@ final class LibraryModel: ObservableObject {
         opacity = min(max(entry.controlOpacity ?? 0.7, 0.15), 1)
         let controls = TouchControlsModel.shared
         savedControls = controls.controls; savedVisible = controls.visible; savedSize = controls.sizeScale
+        savedSlide = controls.slideBetweenButtons
         savedLayout = controls.layoutID
         let zones = GestureZonesModel.shared
         savedZones = zones.zones
@@ -2684,6 +2744,7 @@ final class LibraryModel: ObservableObject {
         }
         controls.visible = entry.touchControls
         controls.sizeScale = min(max(entry.controlSize ?? 1, 0.5), 2)
+        controls.slideBetweenButtons = entry.slideBetweenButtons
         controllerBinds = GamepadInput.keyboardMouseAvailable ? (entry.controllerBinds ?? [:]) : [:]
         padMouseVertical = GamepadInput.keyboardMouseAvailable ? (entry.padMouseVertical ?? 1) : 1
         controllerMode = GamepadInput.keyboardMouseAvailable ? entry.controllerMode : nil
@@ -2953,6 +3014,14 @@ final class LibraryModel: ObservableObject {
         entry.videoFrames = VideoFrames.kept(pictures)   // (hunt-screen-effects)
         save(entry)
     }
+    /// Session menu › Lossless Scaling: counts at once, kept for the game's next start.
+    func keepLossless(_ control: LosslessScaling.Control) {
+        guard let id = current, var entry = entries.first(where: { $0.id == id }) else { return }
+        entry.losslessScaling = LosslessScaling.kept(control.enabled ? control.generated : nil)
+        entry.losslessFlow = control.flow == 1 ? nil : control.flow
+        entry.losslessQuality = control.performance ? nil : true
+        save(entry)
+    }
     func showMenu() {
         LibraryKeyboard.hide(); LibraryKeyBar.hide()
         LibraryController.shared.configure(enabled: enabled, ownsInput: true)
@@ -3086,6 +3155,9 @@ final class LibraryModel: ObservableObject {
             entry.fpsMode = fpsMode; entry.performance = performance
             entry.overlayFields = overlayFields
             entry.controlOpacity = opacity; entry.controlSize = controls.sizeScale
+            if entry.slideBetweenButtons != controls.slideBetweenButtons {
+                entry.slideBetweenButtons = controls.slideBetweenButtons
+            }
             if GamepadInput.keyboardMouseAvailable { entry.controllerMode = controllerMode }
             if GamepadInput.keyboardMouseAvailable { entry.controllerBinds = controllerBinds.isEmpty ? nil : controllerBinds }
             if GamepadInput.keyboardMouseAvailable { entry.padMouseVertical = padMouseVertical == 1 ? nil : padMouseVertical }
@@ -3124,6 +3196,7 @@ final class LibraryModel: ObservableObject {
     }
     private func finish() {
         setPaused(false)   // (pause-game)
+        MainActor.assumeIsolated { TouchControlsHost.cancelSlides() }
         MainActor.assumeIsolated { GamepadInput.shared.endPadSession() }   // (pad-home-share)
         if let note = RespawnGuard.finish(activeEntry) { error = note }   // respawn-guard
         else if sawProcess, let next = steamRunRequest() { restartNotice = next }
@@ -3147,11 +3220,13 @@ final class LibraryModel: ObservableObject {
         controls.editing = false; controls.selected = nil
         TouchControlsModel.holdsGameLayout = false   // (shared-layout-keep) what follows is the player's own again
         controls.controls = savedControls; controls.visible = savedVisible; controls.sizeScale = savedSize
+        controls.slideBetweenButtons = savedSlide
         GestureZonesModel.shared.selected = nil; GestureZonesModel.shared.zones = savedZones
         if ControlPresetsModel.enabled { controls.layoutID = savedLayout }
         MadeiraConfig.endGame()   // (game-line-first) its own lines stop counting
         ScreenEffects.ended()
         VideoFrames.ended()
+        LosslessScaling.ended()
         current = nil; activeEntry = nil; menu = false; sessionMessage = ""
         quitRequestedAt = nil; forceCloseOffered = false; dockGameEnded = false; dockGameEndedAt = nil
         dockGraceLogged = false; dockEndedWhileStarting = false; dockShownFrames = madeira_shown_frame_count(); dockShownMovedAt = .distantPast   // [dock-game-alive-grace] per session
@@ -3370,6 +3445,9 @@ struct LibraryArtwork: View {
                     image.resizable().scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height, alignment: .center).clipped()
                 } placeholder: { Color.clear }
+            } else if let file = StoreArt.cover(entry), let image = UIImage(contentsOfFile: file.path) {   // [store-art]
+                Image(uiImage: image).resizable().scaledToFill()
+                    .frame(width: geometry.size.width, height: geometry.size.height, alignment: .center).clipped()
             }
         }
         .frame(width: geometry.size.width, height: geometry.size.height)
@@ -3490,7 +3568,7 @@ struct LibraryBadges: View {
         entry.folderBytes.map { String(format: $0 < 1_000_000_000 ? "%.2f GB" : "%.1f GB", Double($0) / 1_000_000_000) }
     }
     private func badge(_ text: String) -> some View {
-        Text(text).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+        Text(L(text)).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
             .padding(.horizontal, 5).padding(.vertical, 4)
             .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
     }
@@ -3737,12 +3815,14 @@ struct ExecutableBrowser: View {
             if BattleNet.enabled, folder.standardizedFileURL == LibraryModel.drive.standardizedFileURL {
                 BattleNetAddRow(select: select)
             }
+            // (game-import) Copy a game's folder or .zip from Files.
+            if GameImports.on, folder.standardizedFileURL == LibraryModel.drive.standardizedFileURL { GameImportRow(select: select) }
             if let error { Text(error).foregroundStyle(.red) }
             ForEach(files, id: \.path) { file in
                 if file.hasDirectoryPath {
                     NavigationLink { ExecutableBrowser(folder: file, select: select) } label: { Label(file.lastPathComponent, systemImage: "folder") }
                 } else {
-                    Button { do { select(try LibraryModel.inspect(file)) } catch { self.error = error.localizedDescription } } label: {
+                    Button { do { select(try BattleNet.inspectPicked(file)) } catch { self.error = error.localizedDescription } } label: {
                         Label(file.lastPathComponent, systemImage: file.pathExtension.lowercased() == "exe" ? "app.dashed" : "terminal")
                     }
                 }
@@ -4393,15 +4473,21 @@ struct LibraryDetail: View {
                 Text("2×").tag(Double?.some(2))
             }
             .padItem("gd-metalfx", cornerRadius: 12, inset: -6) { entry.metalFXUpscale = padNext([nil, 1.5, 2] as [Double?], after: entry.metalFXUpscale) }
-            Toggle("Frame generation (experimental)", isOn: Binding(get: { entry.frameGeneration ?? false }, set: { entry.frameGeneration = $0 ? true : nil; if $0 { entry.videoFrames = nil } }))
-                .padItem("gd-framegen", cornerRadius: 12, inset: -6) { entry.frameGeneration = entry.frameGeneration == true ? nil : true; if entry.frameGeneration == true { entry.videoFrames = nil } }
+            Toggle("Frame generation (experimental)", isOn: Binding(get: { entry.frameGeneration ?? false }, set: { entry.frameGeneration = $0 ? true : nil; if $0 { entry.losslessScaling = LosslessScaling.kept(nil); entry.videoFrames = nil } }))
+                .padItem("gd-framegen", cornerRadius: 12, inset: -6) { entry.frameGeneration = entry.frameGeneration == true ? nil : true; if entry.frameGeneration == true { entry.losslessScaling = LosslessScaling.kept(nil); entry.videoFrames = nil } }
             if entry.frameGeneration == true {
                 Text("Adds a generated frame between real ones. More latency; the FPS limit is ignored.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if VideoFrames.enabled {
                 // (hunt-screen-effects) madeira.cfg's own setting shows, and Off stays off
-                VideoFramesRows(pictures: entry.frameGeneration == true ? entry.videoFrames ?? 0 : VideoFrames.shown(entry.videoFrames)) { entry.videoFrames = VideoFrames.kept($0); if $0 > 0 { entry.frameGeneration = nil } }
+                VideoFramesRows(pictures: entry.frameGeneration == true ? entry.videoFrames ?? 0 : VideoFrames.shown(entry.videoFrames)) { entry.videoFrames = VideoFrames.kept($0); if $0 > 0 { entry.losslessScaling = LosslessScaling.kept(nil) }; if $0 > 0 { entry.frameGeneration = nil } }
+            }
+            if LosslessScaling.enabled && !entry.runsOnWineLinux {
+                LosslessGameRows(frames: LosslessScaling.shown(entry.losslessScaling)) {
+                    entry.losslessScaling = LosslessScaling.kept($0)
+                    if $0 != nil { entry.frameGeneration = nil; entry.videoFrames = VideoFrames.kept(0) }
+                }
             }
             if ScreenEffects.enabled { ScreenEffectsRows(text: entry.screenEffects) { entry.screenEffects = $0 } }
             metalAPIRows
@@ -4531,6 +4617,8 @@ struct LibraryDetail: View {
             }) {
                 entry.controlSize = padNext([0.75, 1.0, 1.25, 1.5, 2.0], after: ((entry.controlSize ?? 1) * 4).rounded() / 4)
             }
+            Toggle("Slide between buttons", isOn: $entry.slideBetweenButtons)
+                .padToggle("gc-slide", $entry.slideBetweenButtons)
             Text("Edit buttons from the in-game menu.").font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -4817,7 +4905,7 @@ struct LibraryDetail: View {
                         .padItem("gx-newfix-\(fix.id)", cornerRadius: 12, inset: -6) { setNewFix(!on, fix) }
                 }
             } header: { Text(L("New fixes for this game")) } footer: {
-                Text(L("Turn on one at a time, then press Play. Turn it off to undo. If it doesn't help, tap Get Help after the next start."))
+                Text(L(GetHelp.reportButton ? "Turn on one at a time, then press Play. Turn it off to undo. If it doesn't help, tap Report after the next start." : "Turn on one at a time, then press Play. Turn it off to undo. If it doesn't help, tap Get Help after the next start."))
             }
             .onAppear {
                 GameFixToggles.markSeen(fixes, windowsPath: entry.windowsPath)
@@ -5033,7 +5121,13 @@ struct LibraryDetail: View {
                 .padItem("gb-find", cornerRadius: 12, inset: -6) { findCover = true }
             Button("Choose cover image", systemImage: "photo") { importCover = true }
                 .padItem("gb-cover", cornerRadius: 12, inset: -6) { importCover = true }
-            if entry.coverFile != nil {
+            if StoreArt.launcher(entry) != nil {
+                // [store-art] A store's app: back from a chosen picture, or a Steam match, to the store's own.
+                if entry.coverFile != nil || entry.steamID != nil {
+                    Button(L("Use Store Picture")) { entry.coverFile = nil; entry.steamID = nil }
+                        .padItem("gb-art", cornerRadius: 12, inset: -6) { entry.coverFile = nil; entry.steamID = nil }
+                }
+            } else if entry.coverFile != nil {
                 Button((entry.steamAppID ?? entry.steamID) != nil ? L("Use Steam artwork") : L("Remove cover image")) { entry.coverFile = nil }
                     .padItem("gb-art", cornerRadius: 12, inset: -6) { entry.coverFile = nil }
             }
@@ -6981,7 +7075,8 @@ struct LibraryHUD: View {
                                         installerProgress: progress, installsFinished: DockInstallers.finishedAt != nil,
                                         waited: Date().timeIntervalSince(hostDue),
                                         restartHint: DockInstallers.installsOnly
-                                            ? (model.installsRestartReady ? DockInstallers.closeWords : DockInstallers.closingWords) : nil)
+                                            ? (model.installsRestartReady ? DockInstallers.closeWords : DockInstallers.closingWords) : nil,
+                                        stuckWords: MadeiraConfig.flag("MADEIRA_STEAM_STUCK_WORDS", fallback: true))
         }
     }
 
@@ -7329,6 +7424,8 @@ struct LibraryHUD: View {
     @ViewBuilder private var touchLookRows: some View {
         Section {
             LabeledContent("Opacity") { Slider(value: $model.opacity, in: 0.15...1) }
+            Toggle("Slide between buttons", isOn: $controls.slideBetweenButtons)
+                .padToggle("ss-slide", $controls.slideBetweenButtons, when: PadSessionMenu.on)
             TouchAutoHidePicker()
             LabeledContent("Size") { Slider(value: $controls.sizeScale, in: 0.5...2) }
             // Glass or an opaque disc (TouchControlStyle); the same choice as Settings › Appearance.
@@ -7385,7 +7482,10 @@ struct LibraryHUD: View {
 
     /// Smooth motion on the running game, next to the effects. Not while MetalFX frame generation runs.
     @ViewBuilder private var videoFramesSection: some View {
-        if VideoFrames.enabled && model.activeEntry?.runsOnWineLinux != true && !OutsideEngineSession.shared.running && model.activeEntry?.frameGeneration != true {
+        // One frame generator per session: a game that was started with Lossless Scaling shows its rows instead.
+        if LosslessScaling.live {
+            Section { LosslessSessionRows { model.keepLossless($0) } }
+        } else if VideoFrames.enabled && model.activeEntry?.runsOnWineLinux != true && !OutsideEngineSession.shared.running && model.activeEntry?.frameGeneration != true {
             Section { VideoFramesRows(pictures: videoFramesChoice, live: true) { videoFramesChoice = $0; model.setVideoFrames($0) } }
                 .onAppear { videoFramesChoice = VideoFrames.running }
         }
@@ -7483,6 +7583,8 @@ struct LibraryHUD: View {
                 .padRange("ss-size", $controls.sizeScale, in: 0.5...2, step: 0.1, when: PadSessionMenu.on)
             LabeledContent("Opacity") { Slider(value: $model.opacity, in: 0.15...1) }
                 .padRange("ss-opacity", $model.opacity, in: 0.15...1, step: 0.05, when: PadSessionMenu.on)
+            Toggle("Slide between buttons", isOn: $controls.slideBetweenButtons)
+                .padToggle("ss-slide", $controls.slideBetweenButtons, when: PadSessionMenu.on)
             TouchAutoHidePicker()
             // Glass or an opaque disc (TouchControlStyle); the same choice as Settings › Appearance.
             LabeledContent("Button style") {
@@ -7588,7 +7690,7 @@ struct LibraryHUD: View {
                 frozeHelp = true
             } label: {
                 VStack(spacing: 2) {
-                    Label("Game stuck? Get Help", systemImage: "lifepreserver")
+                    Label(L(GetHelp.reportButton ? "Game stuck? Report" : "Game stuck? Get Help"), systemImage: "lifepreserver")
                     Text("reads the log so far").font(.caption2).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity)
             }.buttonStyle(.bordered)
@@ -7864,6 +7966,9 @@ struct LibraryMetrics: View {
     @State private var lastGPUBuffers: UInt64 = 0
     @State private var gpu = -1.0
     @State private var gpuFrameMs = 0.0
+    /// (gpu-meter-vk-on) Seconds and frames since the GPU meter last moved.
+    @State private var gpuWait = 0.0
+    @State private var gpuWaitFrames = 0
     /// ml2021: the swap tier's figures (madeira_swap_overlay_stats): MB backed by the
     /// swap file, MB served from the donor pool, the pool's registered size, and the
     /// takes its free-RAM guard refused.
@@ -7918,8 +8023,8 @@ struct LibraryMetrics: View {
             result.append(Cell(id: "top", label: "TOP", value: cpu.map { String(format: "%.0f%%", $0.top) } ?? "–", width: 50))
         }
         if model.overlayFields.contains("GPU") && !ObeliskLinuxSession.shared.isGameSession {
-            result.append(Cell(id: "gpu", label: "GPU", value: gpu < 0 ? "–" : String(format: "%.0f%%", gpu), width: 50))
-            result.append(Cell(id: "gpums", label: "GPU MS", value: gpu < 0 || gpuFrameMs <= 0 ? "–" : String(format: "%.1f", gpuFrameMs), width: 56))
+            result.append(Cell(id: "gpu", label: "GPU", value: gpu < 0 ? "n/a" : String(format: "%.0f%%", gpu), width: 50))   // n/a, not a dash: a dash read as "GPU not used"
+            result.append(Cell(id: "gpums", label: "GPU MS", value: gpu < 0 || gpuFrameMs <= 0 ? "n/a" : String(format: "%.1f", gpuFrameMs), width: 56))
         }
         if model.overlayFields.contains("RAM") { result.append(Cell(id: "ram", label: "MB", value: "\(memory)", width: 54)) }
         if model.overlayFields.contains("JIT memory") { result.append(Cell(id: "jit", label: "JIT MB", value: jitMemory, width: 78)) }
@@ -8078,8 +8183,15 @@ struct LibraryMetrics: View {
                 if model.overlayFields.contains("GPU") && !ObeliskLinuxSession.shared.isGameSession {
                     let busy = madeira_gpu_total_busy_seconds(), buffers = madeira_gpu_total_cmdbufs()
                     let used = max(0, busy - lastGPUBusy)
-                    gpu = buffers > lastGPUBuffers ? min(100, used / max(0.001, dt) * 100) : -1
-                    gpuFrameMs = frames > 0 ? used * 1000 / Double(frames) : 0
+                    // A slow game can finish no GPU work within one refresh: the last figure stays until
+                    // the meter moves (the average since then), and reads n/a after 5 s without any.
+                    let waited = gpuWait + dt, shown = gpuWaitFrames + Int(frames)
+                    if buffers > lastGPUBuffers {
+                        gpu = min(100, used / max(0.001, waited) * 100)
+                        gpuFrameMs = shown > 0 ? used * 1000 / Double(shown) : 0
+                    } else if waited > 5 { gpu = -1 }
+                    let restart = buffers > lastGPUBuffers || waited > 5
+                    gpuWait = restart ? 0 : waited; gpuWaitFrames = restart ? 0 : shown
                     lastGPUBusy = busy; lastGPUBuffers = buffers
                 }
             }
@@ -8089,6 +8201,7 @@ struct LibraryMetrics: View {
         // (summary-speed) on as well while the session summary reads it
         madeira_gpu_total_enable((model.overlayFields.contains("GPU") && !ObeliskLinuxSession.shared.isGameSession) || SessionSummary.gpuMeterWanted ? 1 : 0)
         lastGPUBusy = madeira_gpu_total_busy_seconds(); lastGPUBuffers = madeira_gpu_total_cmdbufs(); gpu = -1
+        gpuWait = 0; gpuWaitFrames = 0
     }
     private var parts: [String] {
         var result: [String] = []
@@ -8102,7 +8215,7 @@ struct LibraryMetrics: View {
             result.append(cpu.map { String(format: "CPU %.0f%% (top %.0f%%)", $0.total, $0.top) } ?? "CPU —")
         }
         if model.overlayFields.contains("GPU") && !ObeliskLinuxSession.shared.isGameSession {
-            if gpu < 0 { result.append("GPU —") }
+            if gpu < 0 { result.append("GPU can't be read") }
             else if gpuFrameMs > 0 { result.append(String(format: "GPU %.0f%% (%.1f ms)", gpu, gpuFrameMs)) }
             else { result.append(String(format: "GPU %.0f%%", gpu)) }
         }
@@ -9048,7 +9161,20 @@ struct NewLookTabChrome: ViewModifier {
     let tab: NewLookTab
     /// The hints' height while they show, 0 while they are hidden (NewLookPadFix.hintsFit).
     @State private var hints: CGFloat = 0
-    @ViewBuilder func body(content: Content) -> some View {
+    /// (pad-follow) The tab's page, for where the hints go.
+    @State private var size = CGSize.zero
+    /// (pad-tidy) The on-screen keyboard is up: the hints would lie over the last row above it.
+    @State private var typing = false
+    func body(content: Content) -> some View {
+        page(content)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+                guard PadTidy.on, let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                // Not for the short bar a hardware keyboard shows.
+                typing = end.height > 150 && end.minY < UIScreen.main.bounds.height - 150
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in typing = false }
+    }
+    @ViewBuilder private func page(_ content: Content) -> some View {
         if NewLookPadFix.hintsFit {
             // In 0.2.70 the hints were a safe-area inset, but the pages did not move for it: on his
             // phone the hints covered Play and Game Page and the rows under them. Here they float over
@@ -9058,9 +9184,12 @@ struct NewLookTabChrome: ViewModifier {
             content
                 .contentMargins(.bottom, room, for: .scrollContent)
                 .environment(\.newLookHintsInset, room)
-                .overlay(alignment: .bottom) { NewLookPadHints(tab: tab, height: $hints) }
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+                .overlay(alignment: .bottom) {
+                    NewLookPadHints(tab: tab, height: $hints, typing: typing, aside: PadFollow.on && tab == .library && LibraryHome.on && LibraryHome.wide(size))
+                }
         } else {
-            content.safeAreaInset(edge: .bottom, spacing: 0) { NewLookPadHints(tab: tab) }
+            content.safeAreaInset(edge: .bottom, spacing: 0) { NewLookPadHints(tab: tab, typing: typing) }
         }
     }
 }
@@ -9070,11 +9199,16 @@ struct NewLookPadHints: View {
     let tab: NewLookTab
     /// Told the hints' height, and 0 when they hide (NewLookTabChrome).
     var height: Binding<CGFloat>? = nil
+    /// (pad-tidy) Hidden while the on-screen keyboard is up.
+    var typing = false
+    /// (pad-follow) The new Library on a wide page: the hints sit at the trailing end, clear of the
+    /// rows' titles, which start at the leading one.
+    var aside = false
     @ObservedObject private var pad = PadHighlight.shared
     /// The console look's Library (FluxLook.swift): A on a rail cover plays, Menu opens its page.
     @AppStorage(FluxLook.key) private var consoleLook = true
     var body: some View {
-        if pad.shown {
+        if pad.shown, !typing {
             let library: [(String, String)] = FluxLook.allowed && consoleLook
                 ? (PressToPlay.enabled
                    // (run-badge-grid) the grid: A plays, Y edits, X changes the store filter.
@@ -9092,6 +9226,8 @@ struct NewLookPadHints: View {
                            ? [("A", L("Select")), ("Y", L("Why this rating")), ("B", L("Back"))]
                            : [("A", L("Select")), ("B", L("Back"))])
                 .padding(.bottom, 8)
+                .padding(.trailing, aside ? 16 : 0)
+                .frame(maxWidth: .infinity, alignment: aside && pad.layerName == PadLayer.root ? .trailing : .center)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { new in
                     if let height, height.wrappedValue != new { height.wrappedValue = new }
                 }
@@ -9347,7 +9483,7 @@ extension LibraryDetail {
                     if (n.object as? String) == entry.windowsPath { reloadBCD() }
                 }
                 if GetHelp.enabled {
-                    LibraryHomePill(id: "gp-help", title: L("Get Help"), symbol: "lifepreserver") { getHelp = true }
+                    LibraryHomePill(id: "gp-help", title: GetHelp.buttonTitle, symbol: "lifepreserver") { getHelp = true }
                 }
             }
             lookUnderPlay.environment(\.newLookOverArt, true)
@@ -9411,7 +9547,7 @@ extension LibraryDetail {
         case .trying:
             quickFixNote = L("A fix is already being tried. Play the game once and Madeira will check it.")
         case .nothing:
-            quickFixNote = L("Madeira has no known fix to try for this game yet. Get Help (below) can look at it.")
+            quickFixNote = GetHelp.reportButton ? L("Madeira has no known fix to try for this game yet. Report (below) sends the team what happened.") : L("Madeira has no known fix to try for this game yet. Get Help (below) can look at it.")
         }
     }
 
@@ -9636,7 +9772,7 @@ extension LibraryDetail {
                 Button { getHelp = true } label: {
                     HStack(spacing: 12) {
                         NewLookBadge(symbol: "lifepreserver", color: .red)
-                        lookLabel(L("Get Help"), L("Looks at what happened and tells you what to try."), strong: PlainWords.on)
+                        lookLabel(GetHelp.buttonTitle, L(GetHelp.reportButton ? "Sends the team what happened and the log." : "Looks at what happened and tells you what to try."), strong: PlainWords.on)
                     }
                     .contentShape(Rectangle())
                 }
@@ -9875,7 +10011,7 @@ extension LibraryHUD {
             VStack(spacing: 12) {
                 // (get-help-auto) The sheet also opens by itself a second after the Dock stopped.
                 if dockStart.failure != nil && GetHelp.enabled {
-                    NewLookSheetButton(id: "ln-help", title: L("Get Help"), symbol: "lifepreserver", filled: true) {
+                    NewLookSheetButton(id: "ln-help", title: GetHelp.buttonTitle, symbol: "lifepreserver", filled: true) {
                         GetHelpCenter.shared.openOnStartScreen(entry, error: dockStart.failure)
                     }
                 }

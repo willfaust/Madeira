@@ -4,25 +4,25 @@ Put settings back, or check a game’s files.
 
 ## 1. Reset one game
 
-<img src="clips/g15-1.webp" width="300" alt="Reset one game">
+<img src="clips/15-1.webp" width="300" alt="Reset one game">
 
 **Game Page › Advanced › Reset to Recommended**.
 
 ## 2. Reset all games
 
-<img src="clips/g15-2.webp" width="300" alt="Reset all games">
+<img src="clips/15-2.webp" width="300" alt="Reset all games">
 
 Lines you added yourself are lost.
 
 ## 3. Check all game files
 
-<img src="clips/g15-3.webp" width="300" alt="Check all game files">
+<img src="clips/15-3.webp" width="300" alt="Check all game files">
 
 It is slow. Plug in your device.
 
 ## 4. Let it run
 
-<img src="clips/d15-4.webp" width="300" alt="Let it run">
+<img src="clips/15-4.webp" width="300" alt="Let it run">
 
 Keep Madeira open and the screen on.
 
@@ -61,4 +61,4 @@ The **Verify All** sheet shows **Game 2 of 7**, the current game, what is next, 
 </details>
 
 ---
-Clips marked Drawing are simplified. The others are the real app (Madeira 0.3.13) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](15-reset-and-verify.png)
+The clips are the real app (Madeira 0.3.23) on a simulated iPhone, with example games. [All guides](README.md) · [one-page picture](15-reset-and-verify.png)

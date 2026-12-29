@@ -656,7 +656,9 @@ extension LibraryCoverCache.Source {
             let (file, key) = coverFile(named: name)
             return Self(key: key, file: file, urls: steamID.map { steam($0).urls } ?? [])
         }
-        return steamID.map { steam($0) }
+        if let steamID { return steam(steamID) }
+        // [store-art] A store's own app: that store's cover, from the app.
+        return StoreArt.cover(entry).map { Self(key: "store-art-" + $0.deletingPathExtension().lastPathComponent, file: $0) }
     }
 
     @MainActor private static var modificationTimes: [String: Double] = [:]

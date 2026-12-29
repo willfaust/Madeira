@@ -43,12 +43,12 @@ enum GameFixToggles {
 ON
 OFF
 }
-struct GameRecommendation { var id = "game"; var version: Int; var config: String; var fileText: String { config }
+struct GameRecommendation { var id = "game"; var version: Int; var config: String; var wrongLines: [String] { [] }; var fileText: String { config }
     var avx: Bool?, nvidia: Bool?, olderNvidia: Bool?, wineVCRT: Bool? }
 enum LibraryPrefs { static func stableHash(_ s: String) -> UInt64 { s.utf8.reduce(5381) { $0 &* 33 &+ UInt64($1) } }
     static func setAVX(_ b: Bool, for p: String) {}; static func setNvidia(_ b: Bool, for p: String) {}
     static func setOlderNvidia(_ b: Bool, for p: String) {}; static func setWineVCRT(_ b: Bool, for p: String) {} }
-enum RecommendedMerge { static func merge(_ r: GameRecommendation, windowsPath: String, title: String, ownLines: String?, alreadyAtThisVersion: Bool, writtenVersion: Int? = nil) {} }
+enum RecommendedMerge { static var enabled: Bool { false }; static func correcting(_ wrong: [String], recommended: String, in text: String) -> (text: String, lines: [String]) { (text, []) }; static func merge(_ r: GameRecommendation, windowsPath: String, title: String, ownLines: String?, alreadyAtThisVersion: Bool, writtenVersion: Int? = nil) {} }
 enum SharedConfigs { static func isShared(_ r: GameRecommendation) -> Bool { false }; static func applied(title: String, windowsPath: String) {} }
 enum GameRecommendations {
     enum Write: String { case firstSight, updated, reset }

@@ -36,6 +36,7 @@
 #include <string.h>
 #include "Winios/WiniosGamepad.h"
 #include "Winios/WiniosPadEffects.h"
+#include "Winios/WiniosPadRumble.h"
 
 #define PAD_SLOTS WINIOS_GAMEPAD_MAX
 #define PAD_LOG_LIMIT 8
@@ -399,6 +400,7 @@ static BOOL MadeiraHapticTry(void (NS_NOESCAPE ^call)(void))
 
 static GCController *g_slot[PAD_SLOTS];
 static MadeiraRumble *g_rumble[PAD_SLOTS];
+static int g_pad_to_phone = -1;                 // pad-rumble-auto: player 1's rumble plays on the phone (-1: not decided yet)
 static struct winios_hidpad_output g_applied;   // the HID output last applied to slot 0
 static int g_applied_valid;                     // 0: apply everything again next pass
 static int g_triggers_set;                      // a trigger mode other than off is on the pad
@@ -614,7 +616,7 @@ static BOOL phone_make(void)
     g_phone_engine = engine;
     if (!player) { phone_failed("player"); return NO; }
     g_phone_player = player;
-    if (g_phone_logged++ < PAD_LOG_LIMIT) fprintf(stderr, "[phone-rumble] the phone itself rumbles (no controller)\n");
+    if (g_phone_logged++ < PAD_LOG_LIMIT) fprintf(stderr, "[phone-rumble] the phone itself rumbles\n");
     return YES;
 }
 
@@ -656,6 +658,59 @@ static void phone_push(float low, float high)
     g_phone_sent = level;
 }
 
+// ----------------------------------------------- pad-rumble-auto
+
+/* pad-rumble-auto: with a controller connected, player 1's rumble goes to the iPhone when the controller cannot rumble:
+ * iOS reports no haptics for it, or it is a model known to have none (Winios/WiniosPadRumble.h).
+ * env.MADEIRA_FORCE_PHONE_RUMBLE = 1 always uses the iPhone, 0 always the controller (Settings, Pointer and touch).
+ * On an iPad, which has no motor, the controller keeps it. Off: env.MADEIRA_PAD_RUMBLE_AUTO = 0.
+ * The choice to use the iPhone and its config line are from sinesterrr's fork (github.com/sinesterrr/Madeira);
+ * written for Madeira 2026-12-27. */
+/* pad-rumble-ask: the player's own answer for this controller (PadRumbleAsk in ControllersSettings.swift):
+ * 1 it shook, 0 it did not, -1 not asked. */
+static int pad_rumble_felt(GCController *controller)
+{
+    NSDictionary *felt = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"madeira.padRumbleFelt"];
+    NSNumber *answer = felt[[NSString stringWithFormat:@"%@|%@", controller.vendorName ?: @"", controller.productCategory ?: @""]];
+    return [answer isKindOfClass:[NSNumber class]] ? answer.boolValue : -1;
+}
+
+static BOOL pad_rumble_to_phone(GCController *controller, const char **why)
+{
+    const char *forced = getenv("MADEIRA_FORCE_PHONE_RUMBLE"), *automatic = getenv("MADEIRA_PAD_RUMBLE_AUTO");
+    *why = "this device has no motor";
+    if (!phone_rumble_on()) return NO;
+    *why = "chosen in Settings or the config";
+    if (forced && !strcmp(forced, "1")) return YES;
+    if (forced && !strcmp(forced, "0")) return NO;
+    *why = "automatic is off";
+    if (automatic && !strcmp(automatic, "0")) return NO;
+    *why = "iOS reports no haptics for it";
+    if (!controller.haptics) return YES;
+    *why = "the player's answer";
+    int felt = pad_rumble_felt(controller);
+    if (felt >= 0) return !felt;
+    *why = "this model does not rumble on iOS";
+    if (winios_pad_name_without_rumble(controller.vendorName.UTF8String)) return YES;
+    *why = "iOS reports haptics for it";
+    return NO;
+}
+
+/* Decided at the first rumble, when the game's own config lines are in the environment. */
+static BOOL pad_rumble_routed(float level)
+{
+    const char *why;
+    if (g_pad_to_phone < 0) {
+        if (level <= 0) return NO;
+        g_pad_to_phone = pad_rumble_to_phone(g_slot[0], &why);
+        fprintf(stderr, "[pad-rumble] player 1 \"%s\" (%s): rumble on the %s, %s\n",
+                g_slot[0].vendorName.UTF8String ?: "no name", g_slot[0].productCategory.UTF8String ?: "no kind",
+                g_pad_to_phone ? "iPhone" : "controller", why);
+        if (g_pad_to_phone) [g_rumble[0] stop];
+    }
+    return g_pad_to_phone;
+}
+
 static void pad_output_apply(void)
 {
     struct winios_hidpad_output out;
@@ -681,7 +736,7 @@ static void pad_output_apply(void)
         }
         if ((low > 0 || high > 0) && g_logged_rumble++ < PAD_LOG_LIMIT)
             fprintf(stderr, "[hidpad-out] ml2107 slot %d rumble low %.2f high %.2f\n", i, low, high);
-        if (g_rumble[i]) [g_rumble[i] setLow:low high:high];
+        if (g_rumble[i] && (i || !pad_rumble_routed(fmaxf(low, high)))) [g_rumble[i] setLow:low high:high];
         else phone_push(low, high);
     }
     if (g_hid && g_slot[0]) apply_hid(g_slot[0], &out);
@@ -706,6 +761,7 @@ void madeira_pad_output_configure(int xinput, int hid)
         winios_pad_output_set_notify(g_xinput || g_hid ? pad_output_notify : NULL);
         fprintf(stderr, "[hidpad-out] ml2106 session output: xinput-rumble=%d hid=%d\n", g_xinput, g_hid);
         g_phone_failures = 0;
+        g_pad_to_phone = -1;        // this session's config decides again
         if (!g_xinput && !g_hid) {
             for (i = 0; i < PAD_SLOTS; i++) [g_rumble[i] stop];
             phone_drop();
@@ -723,12 +779,25 @@ void madeira_pad_output_set_slot(int slot, GCController *controller)
         if (slot == 0 && g_slot[0] && hunt_pad_output_on()) triggers_off(g_slot[0]);   // (hunt-pad-output) it may stay on as another player
         g_slot[slot] = controller;
         if (controller && slot == 0) phone_drop();   // phone-rumble: the pad takes over
+        if (slot == 0) g_pad_to_phone = -1;          // pad-rumble-auto: another controller, another answer
         if (controller) g_rumble[slot] = [[MadeiraRumble alloc] initWithController:controller slot:slot];
         if (slot == 0) {
             g_applied_valid = 0;    // a new player 1 gets the whole state
             g_triggers_set = 0;
         }
         pad_output_apply();
+    });
+}
+
+void madeira_pad_output_try(void)
+{
+    on_main(^{
+        GCController *controller = g_slot[0];
+        if (!g_active || !g_rumble[0]) return;
+        [g_rumble[0] setLow:1 high:1];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+            if (g_slot[0] == controller) [g_rumble[0] setLow:0 high:0];
+        });
     });
 }
 
