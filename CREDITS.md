@@ -33,7 +33,7 @@
 - [@mckenna654](https://github.com/mckenna654) (#379): shared executable sections for the Diablo II: Resurrected loader
 - [@mugnimaestra](https://github.com/mugnimaestra) (#679, #680, #681, #684, #717): Direct3D 11 query, texture and occlusion fixes, the early memory holdback, touch tap timing, and smoother library scrolling
 - [@NevesHenry](https://github.com/NevesHenry) (#611, #620): WoW64 start-up when memory is short, and Steam downloads that keep a content server after one error
-- [@PGSCOM](https://github.com/PGSCOM) (#757): the window buffer for LEGO City Undercover
+- [@PGSCOM](https://github.com/PGSCOM) (#757): the window buffer and settings for LEGO City Undercover
 - [@RageMC](https://github.com/RageMC) (#651): gdiplus and mlang in the Windows files
 - [@rbarton124](https://github.com/rbarton124) (#615): Ubisoft Connect, Far Cry 3 and Far Cry 4 through Madeira Dock
 - [@samuaz](https://github.com/samuaz) (#664): typed buffer views that start at their first element
