@@ -18,7 +18,34 @@
 - **domainus** ([domainus/Madeira](https://github.com/domainus/Madeira)): less work in the Wine server, Direct3D 12, texture unpacking and store downloads
 - **Recall** ([AsherJN/recall](https://github.com/AsherJN/recall), LGPL-2.1): Overwatch settings and faster reading of large shaders
 - **DroidDeck-iOS** ([Droid-Deck/DroidDeck-iOS](https://github.com/Droid-Deck/DroidDeck-iOS), GPL-3.0): a Wine fix for programs that own the desktop window
-- **Work from pull requests**: [@achilsivex](https://github.com/achilsivex) (#580), [@domainus](https://github.com/domainus) (#596, #600), [@intraducine](https://github.com/intraducine) (#478, #482, #608, #613, #614, #616), [@JeanCaicedo](https://github.com/JeanCaicedo) (#758), [@kkarayannis](https://github.com/kkarayannis) (#761), [@leewsimpson](https://github.com/leewsimpson) (#624), [@martingoonwood](https://github.com/martingoonwood) (#581), [@mugnimaestra](https://github.com/mugnimaestra) (#717), [@NevesHenry](https://github.com/NevesHenry) (#611, #620), [@RageMC](https://github.com/RageMC) (#651), [@SirDank](https://github.com/SirDank) (#594, #609, #610), [@ssbert8](https://github.com/ssbert8) (#755), [@TimmyTurner51](https://github.com/TimmyTurner51) (#638 to #643), [@Vuqar05](https://github.com/Vuqar05) (#621, #622), [@wenze-allen](https://github.com/wenze-allen) (#631, #733, #734, #742, #743), [@yufeiran](https://github.com/yufeiran) (#588)
+
+## Work from pull requests
+
+- [@achilsivex](https://github.com/achilsivex) (#580): the Social Club renderer bridge for helper build 2.4.0.302
+- [@domainus](https://github.com/domainus) (#596, #600): a separate JIT code buffer for Final Fantasy Resonance, and WinMM sound in child processes
+- [@Dragooon](https://github.com/Dragooon) (#585, #586, #587, #632): the Direct3D 12 shader cache scan on its own thread, concurrent compute encoders, and section views that grow past the end of a file
+- [@GDemay](https://github.com/GDemay) (#675): the desktop probe that is read once per process
+- [@intraducine](https://github.com/intraducine) (#478, #479, #481, #482, #608, #613, #614, #616): game folder and ZIP imports, GOG installs and services, Vulkan patches, and Direct3D 12 cache and compute fixes
+- [@JeanCaicedo](https://github.com/JeanCaicedo) (#758): store buttons and badges in the player's language
+- [@kkarayannis](https://github.com/kkarayannis) (#761): the controller mode for Yakuza 5 Remastered
+- [@leewsimpson](https://github.com/leewsimpson) (#624): screen shapes that follow an iPhone Duo's fold
+- [@martingoonwood](https://github.com/martingoonwood) (#581): the Apple Pencil as a mouse
+- [@mckenna654](https://github.com/mckenna654) (#379): shared executable sections for the Diablo II: Resurrected loader
+- [@mugnimaestra](https://github.com/mugnimaestra) (#679, #680, #681, #684, #717): Direct3D 11 query, texture and occlusion fixes, the early memory holdback, touch tap timing, and smoother library scrolling
+- [@NevesHenry](https://github.com/NevesHenry) (#611, #620): WoW64 start-up when memory is short, and Steam downloads that keep a content server after one error
+- [@PGSCOM](https://github.com/PGSCOM) (#757): the window buffer for LEGO City Undercover
+- [@RageMC](https://github.com/RageMC) (#651): gdiplus and mlang in the Windows files
+- [@rbarton124](https://github.com/rbarton124) (#615): Ubisoft Connect, Far Cry 3 and Far Cry 4 through Madeira Dock
+- [@samuaz](https://github.com/samuaz) (#664): typed buffer views that start at their first element
+- [@sinesterrr](https://github.com/sinesterrr) (#753): controller rumble on the iPhone
+- [@SirDank](https://github.com/SirDank) (#594, #609, #610): the wave 13 app, log and input work, reused child process slots, and the window dump that is off unless asked for
+- [@spenstars1](https://github.com/spenstars1) (#629): settings files that are not UTF-8
+- [@ssbert8](https://github.com/ssbert8) (#755, #773): sliding between touch buttons, and Rockstar Social Club helper 2.4.0.319
+- [@TimmyTurner51](https://github.com/TimmyTurner51) (#636, #638 to #643, #655, #656, #658, #659): stall readouts, clearer engine and network logs, the audio clock guard, and Wine server and Direct3D 12 speed-ups
+- [@Vuqar05](https://github.com/Vuqar05) (#572, #621, #622): Steam Friends in the in-game menu, and a fix for periodic stalls
+- [@wenze-allen](https://github.com/wenze-allen) (#631, #733, #734, #742, #743): Windows Media movies, the Windows language of a game, and settings for Aokana and Counter-Strike 2
+- [@yufeiran](https://github.com/yufeiran) (#588): denormal and video compatibility settings
+- [@zeolsas](https://github.com/zeolsas) (#677): Minecraft Dungeons start-up, sign-in and video
 
 Madeira is built on [Wine](https://www.winehq.org/), [FEX-Emu](https://github.com/FEX-Emu/FEX),
 [DXMT](https://github.com/3Shain/DXMT) by Feifan He (3Shain) with the Direct3D 9
