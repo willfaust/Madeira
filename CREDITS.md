@@ -38,7 +38,7 @@
 - [@rbarton124](https://github.com/rbarton124) (#615): Ubisoft Connect, Far Cry 3 and Far Cry 4 through Madeira Dock
 - [@samuaz](https://github.com/samuaz) (#664): typed buffer views that start at their first element
 - [@sinesterrr](https://github.com/sinesterrr) (#753): controller rumble on the iPhone
-- [@SirDank](https://github.com/SirDank) (#594, #609, #610)
+- [@SirDank](https://github.com/SirDank) (#594, #609, #610): the wave 13 app, log and input work, reused child process slots, and the window dump that is off unless asked for
 - [@ssbert8](https://github.com/ssbert8) (#755, #773): sliding between touch buttons, and Rockstar Social Club helper 2.4.0.319
 - [@TimmyTurner51](https://github.com/TimmyTurner51) (#638 to #643)
 - [@Vuqar05](https://github.com/Vuqar05) (#621, #622)
