@@ -29,7 +29,7 @@
 - [@JeanCaicedo](https://github.com/JeanCaicedo) (#758): store buttons and badges in the player's language
 - [@kkarayannis](https://github.com/kkarayannis) (#761): the controller mode for Yakuza 5 Remastered
 - [@leewsimpson](https://github.com/leewsimpson) (#624): screen shapes that follow an iPhone Duo's fold
-- [@martingoonwood](https://github.com/martingoonwood) (#581)
+- [@martingoonwood](https://github.com/martingoonwood) (#581): the Apple Pencil as a mouse
 - [@mugnimaestra](https://github.com/mugnimaestra) (#717)
 - [@NevesHenry](https://github.com/NevesHenry) (#611, #620)
 - [@RageMC](https://github.com/RageMC) (#651)
