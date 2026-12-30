@@ -45,6 +45,7 @@
 - [@Vuqar05](https://github.com/Vuqar05) (#572, #621, #622): Steam Friends in the in-game menu, and a fix for periodic stalls
 - [@wenze-allen](https://github.com/wenze-allen) (#631, #733, #734, #742, #743): Windows Media movies, the Windows language of a game, and settings for Aokana and Counter-Strike 2
 - [@yufeiran](https://github.com/yufeiran) (#588): denormal and video compatibility settings
+- [@zeolsas](https://github.com/zeolsas) (#677): Minecraft Dungeons start-up, sign-in and video
 
 Madeira is built on [Wine](https://www.winehq.org/), [FEX-Emu](https://github.com/FEX-Emu/FEX),
 [DXMT](https://github.com/3Shain/DXMT) by Feifan He (3Shain) with the Direct3D 9
