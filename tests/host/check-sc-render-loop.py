@@ -5,8 +5,8 @@ Also compile the actual image guard/patch, test both vtable pointer bases and
 reject mismatched images without writes. Exercise the preferred-base case with
 DIR64 rebasing of the existing vtable slots, without relocations for the new
 task callbacks: those must already name the mapped image. Every analysed
-helper build (ios_sch_builds) runs: the first build with its .text tail
-layout, 2.4.0.296 and 2.4.0.302 with their task callbacks in int3 padding. No supplied binary.
+helper build (ios_sch_builds) runs. The first uses the .text tail and later
+builds put their task callbacks in int3 padding. No supplied binary.
 Requires x86_64 Linux, GNU binutils, Python and a C compiler.
 """
 from pathlib import Path
@@ -79,6 +79,12 @@ BUILDS = [
          data=define('IOS_SCH302_DATA'), data_vs=define('IOS_SCH302_DATA_VS'), data_raw=0x1a00,
          loop=['ios_sch302_loop_thunk', 'ios_sch302_task_add', 'ios_sch302_task_release',
                'ios_sch302_task_one', 'ios_sch302_task_any'], diagnostics=False),
+    dict(name='2.4.0.319', prefix='IOS_SCH319_', suffix='319', table='ios_sch319_code', defsym=['--defsym', 'SCH296=1'],
+         helper_new=0x163eb8, run_until_idle=0x1981d0, global_drain=0x1406b0, global_loop=0x1f9a10,
+         text_vs=define('IOS_SCH319_TEXT_VS'), text_raw=define('IOS_SCH319_TEXT_RAW'),
+         data=define('IOS_SCH319_DATA'), data_vs=define('IOS_SCH319_DATA_VS'), data_raw=0x1a00,
+         loop=['ios_sch319_loop_thunk', 'ios_sch319_task_add', 'ios_sch319_task_release',
+               'ios_sch319_task_one', 'ios_sch319_task_any'], diagnostics=False),
 ]
 
 # The helper's code stays out of the tree: each build's table holds each range's
