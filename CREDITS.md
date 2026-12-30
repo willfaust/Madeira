@@ -41,7 +41,7 @@
 - [@SirDank](https://github.com/SirDank) (#594, #609, #610): the wave 13 app, log and input work, reused child process slots, and the window dump that is off unless asked for
 - [@spenstars1](https://github.com/spenstars1) (#629): settings files that are not UTF-8
 - [@ssbert8](https://github.com/ssbert8) (#755, #773): sliding between touch buttons, and Rockstar Social Club helper 2.4.0.319
-- [@TimmyTurner51](https://github.com/TimmyTurner51) (#638 to #643)
+- [@TimmyTurner51](https://github.com/TimmyTurner51) (#636, #638 to #643, #655, #656, #658, #659): stall readouts, clearer engine and network logs, the audio clock guard, and Wine server and Direct3D 12 speed-ups
 - [@Vuqar05](https://github.com/Vuqar05) (#621, #622)
 - [@wenze-allen](https://github.com/wenze-allen) (#631, #733, #734, #742, #743): Windows Media movies, the Windows language of a game, and settings for Aokana and Counter-Strike 2
 - [@yufeiran](https://github.com/yufeiran) (#588): denormal and video compatibility settings
