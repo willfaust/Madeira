@@ -50,6 +50,8 @@ struct PadAssistSettings: Codable, Equatable, Sendable {
     var sensitivity = 1.0
     var invertX = false
     var invertY = false
+    /// Exchange the horizontal and vertical aim axes before inversion.
+    var swapAxes = false
     /// The least stick deflection a gyro movement gives (0...0.5), so slow aim
     /// passes the game's own dead zone. 0.25 is XInput's standard right-stick
     /// dead zone (8689 / 32767).
@@ -89,6 +91,7 @@ struct PadAssistSettings: Codable, Equatable, Sendable {
         sensitivity = try c.decodeIfPresent(Double.self, forKey: .sensitivity) ?? 1
         invertX = try c.decodeIfPresent(Bool.self, forKey: .invertX) ?? false
         invertY = try c.decodeIfPresent(Bool.self, forKey: .invertY) ?? false
+        swapAxes = try c.decodeIfPresent(Bool.self, forKey: .swapAxes) ?? false
         // Kept in the sliders' range: a shared setup can hold any number, and the page turns these into Int.
         antiDeadzone = min(0.5, max(0, try c.decodeIfPresent(Double.self, forKey: .antiDeadzone) ?? 0.25))
         turbo = try c.decodeIfPresent([String].self, forKey: .turbo) ?? []
@@ -167,13 +170,20 @@ enum GyroAim {
         }
     }
 
+    /// Map rotation to aim axes before applying the output's sign convention.
+    static func aimAxes(turn: Double, pitch: Double, settings s: PadAssistSettings) -> (x: Double, y: Double) {
+        let (x, y) = s.swapAxes ? (pitch, turn) : (turn, pitch)
+        return (x * (s.invertX ? -1 : 1), y * (s.invertY ? -1 : 1))
+    }
+
     /// The stick deflection (-1...1 each, up and right positive) for a rotation
     /// of `turn` (positive: turning right) and `pitch` (positive: aiming up),
     /// in degrees a second.
     static func stick(turn: Double, pitch: Double, settings s: PadAssistSettings) -> (x: Double, y: Double) {
         guard turn.isFinite, pitch.isFinite, hypot(turn, pitch) >= noiseFloor else { return (0, 0) }
         let scale = max(0.25, min(4, s.sensitivity)) / fullScale
-        let x = turn * scale * (s.invertX ? -1 : 1), y = pitch * scale * (s.invertY ? -1 : 1)
+        let axes = aimAxes(turn: turn, pitch: pitch, settings: s)
+        let x = axes.x * scale, y = axes.y * scale
         let magnitude = hypot(x, y)
         guard magnitude > 0 else { return (0, 0) }
         let floor = max(0, min(0.5, s.antiDeadzone))
@@ -189,7 +199,8 @@ enum GyroAim {
     static func mouse(turn: Double, pitch: Double, dt: Double, settings s: PadAssistSettings) -> (dx: Double, dy: Double) {
         guard turn.isFinite, pitch.isFinite, dt.isFinite, dt > 0, hypot(turn, pitch) >= noiseFloor else { return (0, 0) }
         let scale = max(0.25, min(4, s.sensitivity)) * pixelsPerDegree * dt
-        return (turn * scale * (s.invertX ? -1 : 1), -pitch * scale * (s.invertY ? -1 : 1))
+        let axes = aimAxes(turn: turn, pitch: pitch, settings: s)
+        return (axes.x * scale, -axes.y * scale)
     }
 
     /// `axis` moved by `amount` of full deflection, clamped to XInput's range.
@@ -407,6 +418,7 @@ struct PadAssistPage: View {
                 .padRange("pa-antideadzone", bind(\.antiDeadzone), in: 0...0.5, step: 0.01)
                 Toggle("Invert up and down", isOn: bind(\.invertY)).padToggle("pa-invert-y", bind(\.invertY))
                 Toggle("Invert left and right", isOn: bind(\.invertX)).padToggle("pa-invert-x", bind(\.invertX))
+                Toggle("Swap horizontal and vertical axes", isOn: bind(\.swapAxes)).padToggle("pa-swap-axes", bind(\.swapAxes))
             }
         } header: { Text("Gyro aim") } footer: {
             Text("Moving the controller (or this device) aims. Automatic gyro uses the controller's (DualSense, DualShock 4, Switch Pro) and this device's otherwise. Automatic moves the right stick when the game sees a controller and the mouse otherwise. Without a controller, only Always works. Raise the anti-dead zone if slow stick aim does nothing.")

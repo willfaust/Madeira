@@ -27,9 +27,9 @@ let empty = try! decoder.decode(PadAssistSettings.self, from: Data("{}".utf8))
 assert(empty == PadAssistSettings() && empty.isOff && empty.sensitivity == 1 && empty.antiDeadzone == 0.25 && empty.turboRate == 10)
 let partial = try! decoder.decode(PadAssistSettings.self, from: Data(#"{"gyro":true,"when":"LT","source":"sideways","turbo":["A","RT"]}"#.utf8))
 assert(partial.gyro && partial.when == .lt && partial.source == .auto && !partial.isOff)
-assert(partial.turboMask == 0x1000)
+assert(partial.turboMask == 0x1000 && !partial.swapAxes)
 var full = PadAssistSettings()
-full.gyro = true; full.source = .device; full.turn = .roll; full.sensitivity = 2; full.invertY = true; full.turbo = ["X", "LB"]
+full.gyro = true; full.source = .device; full.turn = .roll; full.sensitivity = 2; full.invertY = true; full.swapAxes = true; full.turbo = ["X", "LB"]
 let again = try! decoder.decode(PadAssistSettings.self, from: try! JSONEncoder().encode(full))
 assert(again == full && again.turboMask == 0x4100)
 
@@ -69,6 +69,34 @@ assert(near(px.dx, -16) && near(px.dy, 8))                 // no anti-dead zone 
 assert(GyroAim.mouse(turn: 100, pitch: 0, dt: 0, settings: m).dx == 0)
 let output = try! decoder.decode(PadAssistSettings.self, from: Data(#"{"gyro":true,"output":"mouse"}"#.utf8))
 assert(output.output == .mouse && PadAssistSettings().output == .auto)
+
+
+// Swap aim axes, with each inversion applied to the resulting output axis.
+// Both source paths converge here; the mouse uses down-positive y.
+for swap in [false, true] {
+    for invertX in [false, true] {
+        for invertY in [false, true] {
+            var a = PadAssistSettings()
+            a.swapAxes = swap; a.invertX = invertX; a.invertY = invertY; a.antiDeadzone = 0
+            let expectedX = (swap ? 30.0 : 60.0) * (invertX ? -1 : 1)
+            let expectedY = (swap ? 60.0 : 30.0) * (invertY ? -1 : 1)
+            let stick = GyroAim.stick(turn: 60, pitch: 30, settings: a)
+            let mouse = GyroAim.mouse(turn: 60, pitch: 30, dt: 0.01, settings: a)
+            assert(near(stick.x, expectedX / 150) && near(stick.y, expectedY / 150))
+            assert(near(mouse.dx, expectedX * 0.08) && near(mouse.dy, -expectedY * 0.08))
+        }
+    }
+}
+var swapped = PadAssistSettings()
+swapped.swapAxes = true; swapped.antiDeadzone = 0.25
+let swappedTurn = GyroAim.stick(turn: 75, pitch: 0, settings: swapped)
+let swappedPitch = GyroAim.stick(turn: 0, pitch: 75, settings: swapped)
+assert(swappedTurn.x == 0 && near(swappedTurn.y, 0.625))
+assert(near(swappedPitch.x, 0.625) && swappedPitch.y == 0)
+assert(GyroAim.stick(turn: 1, pitch: 1, settings: swapped).x == 0)
+assert(GyroAim.mouse(turn: 1, pitch: 1, dt: 0.01, settings: swapped).dy == 0)
+assert(GyroAim.stick(turn: .nan, pitch: 0, settings: swapped).y == 0)
+assert(GyroAim.mouse(turn: 0, pitch: .infinity, dt: 0.01, settings: swapped).dx == 0)
 
 assert(GyroAim.add(1, to: 0) == 32767 && GyroAim.add(-1, to: 0) == -32768)
 assert(GyroAim.add(0.5, to: 32767) == 32767 && GyroAim.add(-2, to: 1000) == -32768)
