@@ -25,7 +25,7 @@
 - [@domainus](https://github.com/domainus) (#596, #600): a separate JIT code buffer for Final Fantasy Resonance, and WinMM sound in child processes
 - [@Dragooon](https://github.com/Dragooon) (#585, #586, #587, #632): the Direct3D 12 shader cache scan on its own thread, concurrent compute encoders, and section views that grow past the end of a file
 - [@GDemay](https://github.com/GDemay) (#675): the desktop probe that is read once per process
-- [@intraducine](https://github.com/intraducine) (#478, #482, #608, #613, #614, #616)
+- [@intraducine](https://github.com/intraducine) (#478, #479, #481, #482, #608, #613, #614, #616): game folder and ZIP imports, GOG installs and services, Vulkan patches, and Direct3D 12 cache and compute fixes
 - [@JeanCaicedo](https://github.com/JeanCaicedo) (#758): store buttons and badges in the player's language
 - [@kkarayannis](https://github.com/kkarayannis) (#761): the controller mode for Yakuza 5 Remastered
 - [@leewsimpson](https://github.com/leewsimpson) (#624): screen shapes that follow an iPhone Duo's fold
