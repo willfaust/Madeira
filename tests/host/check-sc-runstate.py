@@ -29,13 +29,14 @@ assert define('IOS_SCH_RUN_INSTALL') + len(blob) <= 0x181000
 assert int(re.search(r'#define IOS_SC_RUN_RING_RVA (0x[\da-f]+)', header.read_text())[1], 0) == define('IOS_SCH_RUN_RING')
 # 2.4.0.296 has no room for the trace: its build entry installs no RunState
 # hook and its patch never names the ring, which the diagnostic gate rejects.
-# 2.4.0.302 (296 plus 0x670 bytes of .text) keeps that layout and carries no trace either.
+# 2.4.0.302 and 2.4.0.319 also omit the trace.
 later = native[native.index('static const struct ios_sch_blob ios_sch296_blob[]'):
                native.index('static const struct ios_sch_build ios_sch_builds[]')]
 assert 'run_trace' not in later and 'RUN_' not in later
-assert not re.search(r'#define IOS_SCH(296|302)_RUN', native)
+assert not re.search(r'#define IOS_SCH(296|302|319)_RUN', native)
 assert define('IOS_SCH296_STAMP') == 0x6ae5e38b and define('IOS_SCH296_SIZE') == 0x26d000
 assert define('IOS_SCH302_STAMP') == 0x6aeb6937 and define('IOS_SCH302_SIZE') == 0x26e000
+assert define('IOS_SCH319_STAMP') == 0x6b10ce06 and define('IOS_SCH319_SIZE') == 0x270000
 
 with tempfile.TemporaryDirectory(prefix='madeira-sc-runstate-') as name:
     folder = Path(name)
@@ -236,6 +237,11 @@ int main(void)
     assert(!ios_sc_diag_helper((uintptr_t)image, (uintptr_t)image + 0x173be4));
     /* 2.4.0.302 (ios_sch_builds[2]) has none either. */
     *(uint32_t *)(image + 0x88) = 0x6aeb6937; *(uint32_t *)(image + 0xd0) = 0x26e000;
+    assert(!ios_sc_diag_helper((uintptr_t)image, (uintptr_t)image + 0x173be4));
+    *(uint32_t *)(image + 0xd0) = 0x244000;
+    assert(!ios_sc_diag_helper((uintptr_t)image, (uintptr_t)image + 0x173be4));
+    /* 2.4.0.319 (ios_sch_builds[3]) has none either. */
+    *(uint32_t *)(image + 0x88) = 0x6b10ce06; *(uint32_t *)(image + 0xd0) = 0x270000;
     assert(!ios_sc_diag_helper((uintptr_t)image, (uintptr_t)image + 0x173be4));
     *(uint32_t *)(image + 0xd0) = 0x244000;
     assert(!ios_sc_diag_helper((uintptr_t)image, (uintptr_t)image + 0x173be4));

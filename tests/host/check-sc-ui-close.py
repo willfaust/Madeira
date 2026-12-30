@@ -36,17 +36,15 @@ assert define('IOS_SCH_IPC_CONTEXT') + 16 <= define('IOS_SCH_UI_COUNT')
 assert define('IOS_SCH_UI_COUNT') + 4 <= define('IOS_SCH_CACHE')
 
 
-# The trace is the first build's alone (ios_sch_builds[0]): its tables install
-# the observer and its constructor hook; 2.4.0.296's tables carry neither, so that
-# build's message constructor runs unmodified.
+# Only the first build installs the observer and its constructor hook.
 first_blob, first_hook = sch_table('ios_sch_blob'), sch_table('ios_sch_hook')
-later_blob, later_hook = sch_table('ios_sch296_blob'), sch_table('ios_sch296_hook')
 assert '{ IOS_SCH_UI_TRACE, ios_sch_ui_trace, sizeof(ios_sch_ui_trace), 0, 0,' in first_blob
 assert '{ IOS_SCH_UI_CTOR, IOS_SCH_UI_TRACE, 5, 0xe9, 0 },' in first_hook
-assert 'ui_trace' not in later_blob and 'UI_' not in later_hook and not re.search(r'#define IOS_SCH296_UI', native)
-# 2.4.0.302 (296's layout plus 0x670 bytes of .text) carries neither, for the same reason.
-blob302, hook302 = sch_table('ios_sch302_blob'), sch_table('ios_sch302_hook')
-assert 'ui_trace' not in blob302 and 'UI_' not in hook302 and not re.search(r'#define IOS_SCH302_UI', native)
+for version in ('296', '302', '319'):
+    later_blob = sch_table(f'ios_sch{version}_blob')
+    later_hook = sch_table(f'ios_sch{version}_hook')
+    assert 'ui_trace' not in later_blob and 'UI_' not in later_hook
+    assert not re.search(rf'#define IOS_SCH{version}_UI', native)
 
 with tempfile.TemporaryDirectory(prefix='madeira-ui-close-') as tmp:
     folder = Path(tmp)
