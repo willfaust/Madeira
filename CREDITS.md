@@ -42,7 +42,7 @@
 - [@spenstars1](https://github.com/spenstars1) (#629): settings files that are not UTF-8
 - [@ssbert8](https://github.com/ssbert8) (#755, #773): sliding between touch buttons, and Rockstar Social Club helper 2.4.0.319
 - [@TimmyTurner51](https://github.com/TimmyTurner51) (#636, #638 to #643, #655, #656, #658, #659): stall readouts, clearer engine and network logs, the audio clock guard, and Wine server and Direct3D 12 speed-ups
-- [@Vuqar05](https://github.com/Vuqar05) (#621, #622)
+- [@Vuqar05](https://github.com/Vuqar05) (#572, #621, #622): Steam Friends in the in-game menu, and a fix for periodic stalls
 - [@wenze-allen](https://github.com/wenze-allen) (#631, #733, #734, #742, #743): Windows Media movies, the Windows language of a game, and settings for Aokana and Counter-Strike 2
 - [@yufeiran](https://github.com/yufeiran) (#588): denormal and video compatibility settings
 
