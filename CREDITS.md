@@ -31,7 +31,7 @@
 - [@leewsimpson](https://github.com/leewsimpson) (#624): screen shapes that follow an iPhone Duo's fold
 - [@martingoonwood](https://github.com/martingoonwood) (#581): the Apple Pencil as a mouse
 - [@mckenna654](https://github.com/mckenna654) (#379): shared executable sections for the Diablo II: Resurrected loader
-- [@mugnimaestra](https://github.com/mugnimaestra) (#717)
+- [@mugnimaestra](https://github.com/mugnimaestra) (#679, #680, #681, #684, #717): Direct3D 11 query, texture and occlusion fixes, the early memory holdback, touch tap timing, and smoother library scrolling
 - [@NevesHenry](https://github.com/NevesHenry) (#611, #620)
 - [@RageMC](https://github.com/RageMC) (#651)
 - [@SirDank](https://github.com/SirDank) (#594, #609, #610)
