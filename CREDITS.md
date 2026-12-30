@@ -34,7 +34,7 @@
 - [@mugnimaestra](https://github.com/mugnimaestra) (#679, #680, #681, #684, #717): Direct3D 11 query, texture and occlusion fixes, the early memory holdback, touch tap timing, and smoother library scrolling
 - [@NevesHenry](https://github.com/NevesHenry) (#611, #620): WoW64 start-up when memory is short, and Steam downloads that keep a content server after one error
 - [@PGSCOM](https://github.com/PGSCOM) (#757): the window buffer for LEGO City Undercover
-- [@RageMC](https://github.com/RageMC) (#651)
+- [@RageMC](https://github.com/RageMC) (#651): gdiplus and mlang in the Windows files
 - [@SirDank](https://github.com/SirDank) (#594, #609, #610)
 - [@ssbert8](https://github.com/ssbert8) (#755, #773): sliding between touch buttons, and Rockstar Social Club helper 2.4.0.319
 - [@TimmyTurner51](https://github.com/TimmyTurner51) (#638 to #643)
