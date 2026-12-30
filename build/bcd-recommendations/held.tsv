@@ -129,7 +129,6 @@ kof-xiv-steam	THE KING OF FIGHTERS XIV (Steam)	skip	named in skip-ids.txt
 left-4-dead-2	Left 4 Dead 2	untried	BCD's notes: Not tried
 legacy-of-kain-soul-reaver-1-2-remastered	Legacy of Kain Soul Reaver 1&2 Remastered	skip	named in skip-ids.txt
 lego-batman-the-videogame	LEGO Batman: The Videogame	empty	no line beyond the standard list's after traces were dropped
-lego-city-undercover	LEGO City Undercover	untried	BCD's notes: Not tried
 lego-party	LEGO Party!	untried	BCD's notes: Not tried
 little-nightmares	Little Nightmares	incomplete	Madeira does not read: env.MADEIRA_WER
 little-nightmares-enhanced	Little Nightmares Enhanced Edition	incomplete	Madeira does not read: env.MADEIRA_SWAP_MIN_KB
