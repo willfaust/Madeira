@@ -22,7 +22,7 @@
 ## Work from pull requests
 
 - [@achilsivex](https://github.com/achilsivex) (#580): the Social Club renderer bridge for helper build 2.4.0.302
-- [@domainus](https://github.com/domainus) (#596, #600)
+- [@domainus](https://github.com/domainus) (#596, #600): a separate JIT code buffer for Final Fantasy Resonance, and WinMM sound in child processes
 - [@intraducine](https://github.com/intraducine) (#478, #482, #608, #613, #614, #616)
 - [@JeanCaicedo](https://github.com/JeanCaicedo) (#758): store buttons and badges in the player's language
 - [@kkarayannis](https://github.com/kkarayannis) (#761): the controller mode for Yakuza 5 Remastered
