@@ -708,13 +708,21 @@ struct DeveloperPortal {
         guard let pairing = try? JITPairingFileStore.data() else {
             return stop("Madeira has no pairing file for this device. Set up Built-in StikJIT under JIT setup, then refresh.")
         }
-        guard LoopbackProbe.vpnInterfaceUp else { return stop(Self.unreachableWords, unreachable: true) }
+        let needsReflectorVerify = !LoopbackProbe.vpnInterfaceUp && LoopbackProbe.reflectorRoutePresent
+        guard LoopbackProbe.vpnInterfaceUp || (!automatic && needsReflectorVerify) else {
+            return stop(Self.unreachableWords, unreachable: true)
+        }
 
         deviceUnreachable = false
-        status = .working("Asking Apple for a new profile…")
+        status = .working(needsReflectorVerify ? "Verifying this device over the reflector…" : "Asking Apple for a new profile…")
         LogStore.shared.log("[signing] refresh started automatic=\(automatic ? 1 : 0) days-left=\(daysLeft.map(String.init) ?? "unknown")")
         Task {
             do {
+                if needsReflectorVerify {
+                    let probe = await LoopbackProbe.checkAsync(timeout: 3.0)
+                    guard probe.reachable else { throw InstallFailure.unreachable }
+                    status = .working("Asking Apple for a new profile…")
+                }
                 // Every profile is asked for before any is installed.
                 var renewed: [(data: Data, profile: SigningProfile)] = []
                 for item in installed {

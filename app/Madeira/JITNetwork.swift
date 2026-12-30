@@ -17,16 +17,20 @@ import Foundation
 import Network
 import UIKit
 
-/// Whether LocalDevVPN's loopback reaches this device's lockdownd at 10.7.0.1:62078
-/// (the address StikDebug uses). Two steps, neither depending on what lockdownd says
-/// (over USB it answers a plain QueryType; through the tunnel it closed the connection):
+/// Whether LocalDevVPN's loopback (or an explicitly enabled and verified external
+/// reflector) reaches this device at 10.7.0.1:62078 (the address StikDebug uses).
+/// Two steps:
 /// 1. The route: the interface traffic to 10.7.0.1 would leave by, asked of the kernel
 ///    with an unsent UDP connect (no packets, microseconds). Not a VPN interface means
-///    LocalDevVPN is not routing it, so a network that accepts any connection (a proxy;
+///    no JIT tunnel is routing it, so a network that accepts any connection (a proxy;
 ///    the 18 Pro's Wi-Fi has one) is never asked.
-///    It must also be LocalDevVPN's interface, whose address is in 10.7.0.0/16 (10.7.1.1
-///    on the 18 Pro): another VPN carrying all traffic (172.19.0.1 there) also routes
-///    10.7.0.1 and accepts the connection, but the JIT helper then reads "early eof".
+///    By default it must be LocalDevVPN/WireGuard's tunnel, whose address is in
+///    10.7.0.0/16 (10.7.1.1 on the 18 Pro): another VPN carrying all traffic (172.19.0.1
+///    there) also routes 10.7.0.1 and accepts the connection, but the JIT helper then
+///    reads "early eof".
+///    When external reflector support is explicitly enabled (`env.MADEIRA_JIT_REFLECTOR = 1`),
+///    a non-LocalDevVPN tunnel carrying 10.7.0.1 is classified as `.reflector`, which never
+///    accepts bare TCP and instead requires cryptographic paired-device verification.
 /// 2. Through LocalDevVPN: a TCP connection, at most `timeout`. Through a working
 ///    tunnel it opens in milliseconds; over cellular data, where the tunnel does not
 ///    work, it fails. Nothing is sent, and it is closed at once.
@@ -40,13 +44,33 @@ enum LoopbackProbe {
         let detail: String
     }
 
+    struct ReflectorVerification {
+        let verified: Bool
+        let port: UInt16
+        let detail: String
+    }
+
     struct Route {
+        enum Kind: Equatable {
+            case localDevVPN
+            case reflector
+            case otherVPN
+            case nonVPN
+        }
+
         let interface: String
         let address: String
         /// utun (packet tunnels such as LocalDevVPN), ipsec or ppp.
         var isVPN: Bool { ["utun", "ipsec", "ppp"].contains { interface.hasPrefix($0) } }
         /// LocalDevVPN's own tunnel: a VPN interface whose address is in its 10.7.0.0/16.
         var isLocalDevVPN: Bool { isVPN && address.hasPrefix("10.7.") }
+        /// Classifies this route for 10.7.0.1. Non-LocalDevVPN tunnels are only treated as
+        /// reflectors when explicit reflector support is enabled.
+        func kind(reflectorEnabled: Bool) -> Kind {
+            guard isVPN else { return .nonVPN }
+            if isLocalDevVPN { return .localDevVPN }
+            return reflectorEnabled ? .reflector : .otherVPN
+        }
     }
 
     private static func target(port: UInt16 = LoopbackProbe.port) -> sockaddr_in? {
@@ -99,6 +123,57 @@ enum LoopbackProbe {
         return nil
     }
 
+    /// Explicit opt-in for non-LocalDevVPN tunnels (e.g. Tailscale reflectors) that reflect
+    /// 10.7.0.1 back to this device. Fail-closed until wired by JITReflector.configure().
+    static var reflectorEnabled: () -> Bool = { false }
+
+    /// Cryptographic paired-device verification for reflector routes (never bare TCP).
+    /// Fail-closed until wired by JITReflector.configure().
+    static var verifyReflectorPeer: (_ host: String, _ port: UInt16, _ timeout: TimeInterval) -> ReflectorVerification = { _, port, _ in
+        ReflectorVerification(verified: false, port: port, detail: "reflector verification unavailable")
+    }
+
+    /// Route lookup (overridden only by host tests).
+    static var routeLookup: () -> Route? = { route() }
+
+    private struct VerifiedReflector: Equatable {
+        let interface: String
+        let address: String
+        let port: UInt16
+    }
+
+    private static let reflectorLock = NSLock()
+    private static var verifiedReflector: VerifiedReflector?
+
+    static func resetReflectorVerification() {
+        reflectorLock.lock()
+        verifiedReflector = nil
+        reflectorLock.unlock()
+    }
+
+    /// Non-blocking TCP connect probe to `address:port`, returning nil on connect or an error description.
+    static func tcpConnect(port: UInt16, timeout: TimeInterval, via interface: String) -> String? {
+        let start = CFAbsoluteTimeGetCurrent()
+        guard var addr = target(port: port) else { return "bad address" }
+        let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        guard fd >= 0 else { return "socket: \(String(cString: strerror(errno)))" }
+        defer { close(fd) }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK)
+        if connect(fd, &addr) != 0 {
+            guard errno == EINPROGRESS else { return String(cString: strerror(errno)) }
+            var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            let ready = poll(&pfd, 1, Int32(max(1, (start + timeout - CFAbsoluteTimeGetCurrent()) * 1000)))
+            guard ready > 0 else { return ready == 0 ? "timed out via \(interface)" : String(cString: strerror(errno)) }
+            var err: Int32 = 0
+            var len = socklen_t(MemoryLayout<Int32>.size)
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len)
+            guard err == 0 else { return "\(String(cString: strerror(err))) via \(interface)" }
+        }
+        return nil
+    }
+
     /// Blocks for at most `timeout`; use `check(timeout:completion:)` from the main thread.
     /// `requireVPN` is false only for host tests, whose listeners are on lo0. `port` is lockdownd's
     /// (62078) unless a caller asks about another port on the same address (the JIT port, 49152).
@@ -107,27 +182,37 @@ enum LoopbackProbe {
         func done(_ ok: Bool, _ detail: String) -> Result {
             Result(reachable: ok, milliseconds: (CFAbsoluteTimeGetCurrent() - start) * 1000, detail: detail)
         }
-        guard let route = route() else { return done(false, "no route") }
-        if requireVPN, !route.isVPN { return done(false, "routed via \(route.interface), not a VPN") }
-        if requireVPN, !route.isLocalDevVPN {
-            return done(false, "routed via \(route.interface) \(route.address): another VPN, not LocalDevVPN")
+        guard let route = routeLookup() else {
+            resetReflectorVerification()
+            return done(false, "no route")
         }
-        guard var addr = target(port: port) else { return done(false, "bad address") }
-        let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
-        guard fd >= 0 else { return done(false, "socket: \(String(cString: strerror(errno)))") }
-        defer { close(fd) }
-        var one: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK)
-        if connect(fd, &addr) != 0 {
-            guard errno == EINPROGRESS else { return done(false, String(cString: strerror(errno))) }
-            var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-            let ready = poll(&pfd, 1, Int32(max(1, (start + timeout - CFAbsoluteTimeGetCurrent()) * 1000)))
-            guard ready > 0 else { return done(false, ready == 0 ? "timed out via \(route.interface)" : String(cString: strerror(errno))) }
-            var err: Int32 = 0
-            var len = socklen_t(MemoryLayout<Int32>.size)
-            getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len)
-            guard err == 0 else { return done(false, "\(String(cString: strerror(err))) via \(route.interface)") }
+        if requireVPN {
+            switch route.kind(reflectorEnabled: reflectorEnabled()) {
+            case .nonVPN:
+                resetReflectorVerification()
+                return done(false, "routed via \(route.interface), not a VPN")
+            case .otherVPN:
+                resetReflectorVerification()
+                return done(false, "routed via \(route.interface) \(route.address): another VPN, not LocalDevVPN")
+            case .localDevVPN:
+                resetReflectorVerification()
+            case .reflector:
+                // Never accept a bare VPN route, an arbitrary prefix, or a bare TCP connect
+                // as proof. Require cryptographic verification that our paired device answered.
+                let verification = verifyReflectorPeer(address, port, max(timeout, 2.5))
+                if verification.verified {
+                    reflectorLock.lock()
+                    verifiedReflector = VerifiedReflector(interface: route.interface, address: route.address, port: verification.port)
+                    reflectorLock.unlock()
+                    return done(true, "verified paired device via reflector \(route.interface) \(route.address) port \(verification.port)")
+                } else {
+                    resetReflectorVerification()
+                    return done(false, "reflector \(route.interface) \(route.address) not verified: \(verification.detail)")
+                }
+            }
+        }
+        if let err = tcpConnect(port: port, timeout: timeout, via: route.interface) {
+            return done(false, err)
         }
         return done(true, "connected via \(route.interface) \(route.address)")
     }
@@ -136,6 +221,14 @@ enum LoopbackProbe {
         DispatchQueue.global(qos: .userInitiated).async {
             let result = check(timeout: timeout)
             DispatchQueue.main.async { MainActor.assumeIsolated { completion(result) } }
+        }
+    }
+
+    static func checkAsync(timeout: TimeInterval = 0.4) async -> Result {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: check(timeout: timeout))
+            }
         }
     }
 
@@ -154,9 +247,26 @@ enum LoopbackProbe {
         }
     }
 
-    /// LocalDevVPN is connected: traffic to 10.7.0.1 leaves by its tunnel. Instant: no
-    /// network traffic.
-    static var vpnInterfaceUp: Bool { route()?.isLocalDevVPN ?? false }
+    /// LocalDevVPN/WireGuard (10.7.0.0/16) is connected. Instant: no network traffic.
+    static var localDevVPNInterfaceUp: Bool { routeLookup()?.isLocalDevVPN ?? false }
+
+    /// External reflector support is enabled and 10.7.0.1 currently routes through a non-LocalDevVPN tunnel.
+    static var reflectorRoutePresent: Bool {
+        reflectorEnabled() && routeLookup()?.kind(reflectorEnabled: true) == .reflector
+    }
+
+    /// LocalDevVPN is connected (traffic to 10.7.0.1 leaves by its 10.7.0.0/16 tunnel),
+    /// OR external reflector support is enabled and the current (interface, local address)
+    /// already passed cryptographic paired-device verification. Instant: no network traffic.
+    static var vpnInterfaceUp: Bool {
+        guard let route = routeLookup() else { return false }
+        if route.isLocalDevVPN { return true }
+        guard reflectorEnabled(), route.kind(reflectorEnabled: true) == .reflector else { return false }
+        reflectorLock.lock()
+        let verified = verifiedReflector
+        reflectorLock.unlock()
+        return verified?.interface == route.interface && verified?.address == route.address
+    }
 }
 
 /// The Madeira JIT shortcut, two ways to add it. `iCloudLink` opens Shortcuts straight at
@@ -398,9 +508,9 @@ final class RemotePairingPort: NSObject, NetServiceBrowserDelegate, NetServiceDe
     private var finished = false
     private let localAddresses = RemotePairingPort.ownAddresses()
     private let started = CFAbsoluteTimeGetCurrent()
-    private let completion: @MainActor (UInt16) -> Void
+    private let completion: @MainActor (UInt16?) -> Void
 
-    private init(completion: @escaping @MainActor (UInt16) -> Void) {
+    private init(completion: @escaping @MainActor (UInt16?) -> Void) {
         self.completion = completion
     }
 
@@ -421,6 +531,11 @@ final class RemotePairingPort: NSObject, NetServiceBrowserDelegate, NetServiceDe
     }
 
     private static func browse(timeout: TimeInterval, completion: @escaping @MainActor (UInt16) -> Void) {
+        browseOwnPort(timeout: timeout) { completion($0 ?? fallback) }
+    }
+
+    /// Browses `_remotepairing._tcp` for this device's own service; returns nil if none resolved.
+    static func browseOwnPort(timeout: TimeInterval = 2.5, completion: @escaping @MainActor (UInt16?) -> Void) {
         let lookup = RemotePairingPort(completion: completion)
         running.append(lookup)
         lookup.browser.delegate = lookup
@@ -473,8 +588,7 @@ final class RemotePairingPort: NSObject, NetServiceBrowserDelegate, NetServiceDe
                                    others, (CFAbsoluteTimeGetCurrent() - started) * 1000),
                             level: port == nil ? .error : .info)
         Self.running.removeAll { $0 === self }
-        let chosen = port ?? Self.fallback
-        MainActor.assumeIsolated { completion(chosen) }
+        MainActor.assumeIsolated { completion(port) }
     }
 
     /// This device's interface addresses (IPv4 and IPv6, loopback excluded) as raw bytes.
@@ -517,6 +631,140 @@ final class RemotePairingPort: NSObject, NetServiceBrowserDelegate, NetServiceDe
             }
         default:
             return nil
+        }
+    }
+}
+
+/// Explicit opt-in support for an external VPN reflector (such as a Tailscale subnet router
+/// advertising 10.7.0.1/32 and reflecting each paired device's TCP traffic back to that same
+/// device). Off by default (`env.MADEIRA_JIT_REFLECTOR = 1` or Settings › JIT › External JIT
+/// reflector).
+///
+/// Never trusts a VPN interface name, an IP prefix (such as 100.x), or a bare TCP connect.
+/// Instead, every reflector check completes cryptographic Remote Pairing verification against
+/// this device's Keychain pairing file (`madeira_rppairing_verify_device`), confirming the
+/// paired device itself answered through the reflector. Log tag: [jit-reflector].
+@MainActor final class JITReflector: ObservableObject {
+    static let shared = JITReflector()
+
+    nonisolated static var isEnabled: Bool { MadeiraConfig.flag("MADEIRA_JIT_REFLECTOR", fallback: false) }
+
+    @Published var enabled = MadeiraConfig.flag("MADEIRA_JIT_REFLECTOR", fallback: false) {
+        didSet {
+            guard enabled != oldValue else { return }
+            MadeiraConfig.set("env.MADEIRA_JIT_REFLECTOR", enabled ? "1" : nil)
+            LoopbackProbe.resetReflectorVerification()
+            lastResult = nil
+            LogStore.shared.log("[jit-reflector] setting on=\(enabled ? 1 : 0)")
+        }
+    }
+
+    @Published private(set) var lastResult: String?
+    @Published private(set) var testing = false
+
+    private init() {}
+
+    /// Connects LoopbackProbe's fail-closed hooks to Madeira's config and Rust pairing verifier.
+    nonisolated static func configure() {
+        LoopbackProbe.reflectorEnabled = { isEnabled }
+        LoopbackProbe.verifyReflectorPeer = { host, port, timeout in
+            verifyPeer(host: host, port: port, timeout: timeout)
+        }
+    }
+
+    /// Runs `madeira_rppairing_verify_device` against `host:targetPort` using this device's
+    /// Keychain pairing file. Never accepts a bare TCP connect.
+    private nonisolated static func verifyWithPairing(_ pairing: Data, host: String, port: UInt16,
+                                                      timeout: TimeInterval) -> (code: Int32, detail: String) {
+        let timeoutMs = UInt32(max(500, min(Int((timeout * 1000).rounded()), 30_000)))
+        var error: UnsafeMutablePointer<CChar>?
+        let code = pairing.withUnsafeBytes { bytes in
+            madeira_rppairing_verify_device(
+                bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count,
+                host, port, timeoutMs, &error)
+        }
+        let detail = error.map { String(cString: $0) } ?? (code == 0 ? "paired device verified" : "verification failed (\(code))")
+        madeira_rppairing_string_free(error)
+        return (code, detail)
+    }
+
+    /// Cryptographically verifies that this paired device answered via the reflector at `host`.
+    /// When `port` is lockdownd's 62078, checks Remote Pairing on 49152 first and falls back to
+    /// this device's own Bonjour `_remotepairing._tcp` port only if 49152 was unreachable while
+    /// 62078 answered TCP (iOS 27 moved-port case).
+    nonisolated static func verifyPeer(host: String, port: UInt16,
+                                       timeout: TimeInterval) -> LoopbackProbe.ReflectorVerification {
+        let targetPort = port == LoopbackProbe.port ? RemotePairingPort.fallback : port
+        guard let pairing = try? JITPairingFileStore.data() else {
+            return .init(verified: false, port: targetPort, detail: "no pairing file stored")
+        }
+        if port != LoopbackProbe.port {
+            let result = verifyWithPairing(pairing, host: host, port: port, timeout: timeout)
+            return .init(verified: result.code == 0, port: port,
+                         detail: result.code == 0 ? "paired device verified on port \(port)" : result.detail)
+        }
+
+        let primary = verifyWithPairing(pairing, host: host, port: RemotePairingPort.fallback, timeout: timeout)
+        if primary.code == 0 {
+            return .init(verified: true, port: RemotePairingPort.fallback,
+                         detail: "paired device verified on port \(RemotePairingPort.fallback)")
+        }
+        // Code 2 means a peer answered TCP on 49152 and rejected or failed pairing verification:
+        // do not accept or retry another port.
+        if primary.code == 2 {
+            return .init(verified: false, port: RemotePairingPort.fallback, detail: primary.detail)
+        }
+
+        // Code 1 (unreachable/timed out on 49152): check whether iOS moved Remote Pairing to
+        // another port (only off the main thread, and only if 62078 answers TCP).
+        if RemotePairingPort.enabled, !Thread.isMainThread,
+           LoopbackProbe.tcpConnect(port: LoopbackProbe.port, timeout: 0.8, via: "reflector") == nil {
+            let sem = DispatchSemaphore(value: 0)
+            var resolvedPort: UInt16?
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    RemotePairingPort.browseOwnPort(timeout: 2.5) { found in
+                        resolvedPort = found
+                        sem.signal()
+                    }
+                }
+            }
+            _ = sem.wait(timeout: .now() + 3.0)
+            if let movedPort = resolvedPort, movedPort != RemotePairingPort.fallback {
+                let moved = verifyWithPairing(pairing, host: host, port: movedPort, timeout: timeout)
+                return .init(verified: moved.code == 0, port: movedPort,
+                             detail: moved.code == 0 ? "paired device verified on port \(movedPort)" : moved.detail)
+            }
+        }
+        return .init(verified: false, port: RemotePairingPort.fallback, detail: primary.detail)
+    }
+
+    /// Settings › JIT › Test JIT reflector: validates route + cryptographic paired-device response.
+    func test() {
+        guard !testing else { return }
+        testing = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let route = LoopbackProbe.route()
+            let probe = LoopbackProbe.check(timeout: 3.0)
+            let summary: String
+            if probe.reachable {
+                if route?.isLocalDevVPN == true {
+                    summary = "LocalDevVPN/WireGuard already reaches this device (\(probe.detail))."
+                } else {
+                    summary = "Verified: \(probe.detail)."
+                }
+            } else {
+                summary = "Not verified: \(probe.detail)."
+            }
+            LogStore.shared.log(String(format: "[jit-reflector] test reachable=%d in %.0f ms (%@)",
+                                       probe.reachable ? 1 : 0, probe.milliseconds, probe.detail),
+                                level: probe.reachable ? .success : .error)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.lastResult = "\(Date().formatted(date: .omitted, time: .standard)): \(summary)"
+                    self.testing = false
+                }
+            }
         }
     }
 }

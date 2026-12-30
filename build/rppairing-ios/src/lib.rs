@@ -414,6 +414,90 @@ async fn open_tunnel(
     Ok((adapter, handshake))
 }
 
+/// Cryptographically verifies that the paired device owning `file` answers at
+/// `address` (completing `attemptPairVerify` and `validate_pairing` without
+/// opening a CDTunnel). A bare TCP proxy, wrong device, or early EOF fails
+/// with `InstallFailure::Pairing`.
+async fn verify_device(mut file: RpPairingFile, address: SocketAddr) -> Result<(), InstallFailure> {
+    let stream = tokio::net::TcpStream::connect(address)
+        .await
+        .map_err(|e| InstallFailure::Unreachable(format!("could not reach this device: {e}")))?;
+    let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), INSTALL_HOST);
+    client
+        .attempt_pair_verify()
+        .await
+        .map_err(|e| InstallFailure::Pairing(format!("this device refused the pairing: {e}")))?;
+    client
+        .validate_pairing(&mut file)
+        .await
+        .map_err(|e| InstallFailure::Pairing(format!("this device no longer accepts the pairing file: {e}")))?;
+    Ok(())
+}
+
+/// Verifies that the device `pairing` (an RPPairing plist) belongs to answers
+/// at `host`:`port` by completing Remote Pairing verification (no tunnel is
+/// opened). Blocks for at most `timeout_ms` milliseconds.
+///
+/// Returns 0 when the paired device verified the pairing; otherwise `*error`
+/// is set (free with `madeira_rppairing_string_free`) and the result is 1
+/// when unreachable or timed out, 2 when the peer did not match or accept the
+/// pairing (including bare TCP proxies or early EOF), 3 for invalid input or
+/// runtime errors.
+///
+/// # Safety
+/// `pairing`/`pairing_len` must be readable; `host` a valid NUL-terminated
+/// string; `error` NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn madeira_rppairing_verify_device(
+    pairing: *const u8,
+    pairing_len: usize,
+    host: *const c_char,
+    port: u16,
+    timeout_ms: u32,
+    error: *mut *mut c_char,
+) -> i32 {
+    if pairing.is_null() || pairing_len == 0 || host.is_null() || port == 0 {
+        set_error(error, "missing pairing file, address or port");
+        return 3;
+    }
+    let file = match RpPairingFile::from_bytes(unsafe { std::slice::from_raw_parts(pairing, pairing_len) }) {
+        Ok(file) => file,
+        Err(e) => {
+            set_error(error, format!("the pairing file could not be read: {e}"));
+            return 2;
+        }
+    };
+    let address = match unsafe { CStr::from_ptr(host) }.to_str().ok().and_then(|host| host.parse::<IpAddr>().ok()) {
+        Some(ip) => SocketAddr::new(ip, port),
+        None => {
+            set_error(error, "invalid device address");
+            return 3;
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            set_error(error, format!("could not start the runtime: {e}"));
+            return 3;
+        }
+    };
+    let limit = Duration::from_millis(u64::from(timeout_ms.max(100)));
+    let result = runtime.block_on(async {
+        match tokio::time::timeout(limit, verify_device(file, address)).await {
+            Ok(result) => result,
+            Err(_) => Err(InstallFailure::Unreachable("this device did not answer in time".to_string())),
+        }
+    });
+    match result {
+        Ok(()) => 0,
+        Err(failure) => {
+            let code = failure.code();
+            set_error(error, failure.message());
+            code
+        }
+    }
+}
+
 /// Installs `profile` on the device at `address`.
 async fn install_profile(file: RpPairingFile, address: SocketAddr, profile: Vec<u8>) -> Result<(), InstallFailure> {
     let (mut adapter, mut handshake) = open_tunnel(file, address).await?;
@@ -854,5 +938,82 @@ mod tests {
         let file = RpPairingFile::generate("Madeira").to_bytes();
         assert_eq!(reopen(&file, 5), 1); // nothing listens there
         assert!(!called);
+    }
+
+    fn call_verify(pairing: &[u8], host: &CStr, port: u16, timeout_ms: u32) -> (i32, Option<String>) {
+        let mut error = ptr::null_mut();
+        let status = unsafe {
+            madeira_rppairing_verify_device(
+                pairing.as_ptr(),
+                pairing.len(),
+                host.as_ptr(),
+                port,
+                timeout_ms,
+                &mut error,
+            )
+        };
+        let message = (!error.is_null()).then(|| {
+            let text = unsafe { CStr::from_ptr(error) }.to_string_lossy().into_owned();
+            unsafe { madeira_rppairing_string_free(error) };
+            text
+        });
+        (status, message)
+    }
+
+    #[test]
+    fn verify_device_rejects_bad_inputs_and_closed_port() {
+        let file = RpPairingFile::generate("Madeira").to_bytes();
+        assert_eq!(call_verify(&[], c"127.0.0.1", 49152, 300).0, 3);
+        assert_eq!(call_verify(&file, c"127.0.0.1", 0, 300).0, 3);
+        assert_eq!(call_verify(&file, c"not-an-ip", 49152, 300).0, 3);
+        assert_eq!(call_verify(b"not a plist", c"127.0.0.1", 49152, 300).0, 2);
+        // Bind and drop a listener to get an unused port.
+        let unused = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        let (status, msg) = call_verify(&file, c"127.0.0.1", unused, 500);
+        assert_eq!(status, 1, "closed port must report unreachable, got {status} ({msg:?})");
+    }
+
+    #[test]
+    fn verify_device_rejects_bare_tcp_eof_garbage_and_silent_tarpit() {
+        let file = RpPairingFile::generate("Madeira").to_bytes();
+
+        // 1. Bare TCP listener that accepts and immediately closes (early EOF).
+        let eof_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let eof_port = eof_listener.local_addr().unwrap().port();
+        let eof_thread = thread::spawn(move || {
+            let _ = eof_listener.accept();
+        });
+        let (status, msg) = call_verify(&file, c"127.0.0.1", eof_port, 1000);
+        eof_thread.join().unwrap();
+        assert_eq!(status, 2, "bare TCP accept+EOF must fail pairing verification, got {status} ({msg:?})");
+
+        // 2. Bare TCP listener that answers with non-pairing bytes.
+        let junk_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let junk_port = junk_listener.local_addr().unwrap().port();
+        let junk_thread = thread::spawn(move || {
+            if let Ok((mut s, _)) = junk_listener.accept() {
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+            }
+        });
+        let (status, msg) = call_verify(&file, c"127.0.0.1", junk_port, 1000);
+        junk_thread.join().unwrap();
+        assert_eq!(status, 2, "bare TCP garbage reply must fail pairing verification, got {status} ({msg:?})");
+
+        // 3. Silent TCP tarpit that accepts and never responds.
+        let tarpit_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let tarpit_port = tarpit_listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tarpit_thread = thread::spawn(move || {
+            if let Ok((stream, _)) = tarpit_listener.accept() {
+                let _ = rx.recv_timeout(Duration::from_secs(3));
+                drop(stream);
+            }
+        });
+        let started = std::time::Instant::now();
+        let (status, msg) = call_verify(&file, c"127.0.0.1", tarpit_port, 250);
+        let _ = tx.send(());
+        tarpit_thread.join().unwrap();
+        assert_eq!(status, 1, "silent TCP tarpit must time out as unreachable, got {status} ({msg:?})");
+        assert!(started.elapsed() < Duration::from_secs(2), "timeout did not bound silent tarpit");
     }
 }
