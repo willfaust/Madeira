@@ -3491,6 +3491,8 @@ OVERLAY.setdefault("env.MADEIRA_LOCK_REPAIRS", {"category": "Memory & JIT pool",
     "note": "(lock-repairs) On by default. A lock at an odd address in memory that also holds code is taken; before, the thread could try for ever or the program ended. 0: as before.", "sources": ["build/ntdll-unix/signal_arm64_ios.c"]})
 OVERLAY.setdefault("env.MADEIRA_UE_INI_SEED", {"category": "Steam & Dock", "title": "Unreal settings written before each start", "kind": "text", "default": "",
     "note": "(grip-material-quality) <Project>: key=value,key=value goes into [SystemSettings] of the game's Saved/Config/Windows/Engine.ini; <Project>/WindowsNoEditor: for Unreal 4 games. Empty: the game's built-in seed, if it has one (GRIP: Combat Racing). 0: off.", "sources": ["app/Madeira/DockInstallers.swift"]})
+OVERLAY.setdefault("env.MADEIRA_D3D9_NV12", {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 9 video shared with Direct3D 11", "kind": "bool", "default": "0",
+    "note": "Off by default. Let a 64-bit game decode NV12 video on Direct3D 9 and display it on Direct3D 11. Used by WARRIORS OROCHI 3 Ultimate.", "sources": ["build/dxmt-patches/0115-d3d9-nv12.patch"]})
 OVERLAY.setdefault("env.MADEIRA_NV12", {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 11 video textures (NV12)", "kind": "bool", "default": "0",
     "note": "(dxmt-nv12) Off by default, outside code by VertXcorporation. 1: Direct3D 11 NV12 textures work, for games that play video into them.", "sources": ["dxmt/src/dxmt/dxmt_nv12.hpp"]})
 OVERLAY.setdefault("env.MADEIRA_WG_AVC_APERTURE", {"category": "Media", "title": "Video crop window follows the decoded size", "kind": "bool", "default": "0",

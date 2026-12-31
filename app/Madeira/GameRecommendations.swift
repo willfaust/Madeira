@@ -2538,6 +2538,8 @@ extension GameRecommendations {
                    programs: ["aokana.exe"], steamPrograms: [], list: aokana),
         SteamTitle(appIDs: [578330], folders: ["lego city undercover"],
                    programs: ["legolcur_dx11.exe"], steamPrograms: [], list: legoCityUndercover),
+        SteamTitle(appIDs: [1879330], folders: ["warriors orochi 3 ultimate"],
+                   programs: ["wo3u.exe"], steamPrograms: [], list: warriorsOrochi3Ultimate),
         SteamTitle(appIDs: [1790600], folders: ["dragon ball sparking! zero"],
                    programs: ["sparkingzero.exe", "sparkingzero-win64-shipping.exe"], steamPrograms: [], list: dragonBallSparkingZero),
         SteamTitle(appIDs: [105600], folders: ["terraria"],
@@ -3006,6 +3008,20 @@ extension GameRecommendations {
         env.DXMT_WSI_MODE_TABLE = 1
         env.DXMT_WSI_MONITOR_IDENTITY = 1
         env.DXMT_MODE_LIST_ANY_BPP = 1
+        """,
+        avx: false, nvidia: false, wineVCRT: false, display: "fit")
+
+    /// WO3U (Steam 1879330) requests NV12 from Media Foundation and opens the D3D9Ex output in D3D11.
+    /// Tested on iPad mini. The movie played to the title screen and the smaller popup filled the display.
+    static let warriorsOrochi3Ultimate = GameRecommendation(
+        id: "warriors-orochi-3-ultimate", title: "WARRIORS OROCHI 3 Ultimate Definitive Edition", version: 1,
+        config: """
+        # Madeira's recommended settings for WARRIORS OROCHI 3 Ultimate Definitive Edition.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_WG_64BIT = 1
+        env.MADEIRA_D3D9_NV12 = 1
+        env.MADEIRA_DISPLAY_FOLLOW_BORDERLESS = 1
         """,
         avx: false, nvidia: false, wineVCRT: false, display: "fit")
 
