@@ -824,6 +824,9 @@ OVERLAY = {
                 "note": "A newer recommended list for a game, signed by Madeira and downloaded without a new app version, replaces the built-in list in configs nobody changed. A line you wrote always wins. 0 turns it off. Read at app start."},
     "env.MADEIRA_JIT_PORT_PROBE": {"category": "App & front end", "title": "Tell a silent device from a VPN problem", "kind": "bool", "default": "1",
                 "note": "When Enable JIT fails with LocalDevVPN on and the device answering on its pairing port, Madeira asks the JIT port too (0.4 s) and, if it is silent, says so instead of blaming LocalDevVPN. 0 keeps the old message."},
+    # (jit-reflector) app/Madeira/JITNetwork.swift, build/rppairing-ios/src/lib.rs.
+    "env.MADEIRA_JIT_REFLECTOR": {"category": "App & front end", "title": "External JIT reflector (e.g. Tailscale)", "kind": "bool", "default": "0",
+                "note": "Off by default. 1 allows a non-LocalDevVPN VPN tunnel routing 10.7.0.1 to be used as a JIT reflector, only after cryptographic Remote Pairing verification against this device's Keychain pairing file succeeds. Never accepts an arbitrary VPN, IP prefix, or bare TCP connect alone."},
     "env.MADEIRA_EC_HOOK_TRACE": {"category": "Debugging / logs", "title": "Log code patches the emulated copy misses",
                 "kind": "bool", "default": "0",
                 "note": "Default off, logging only. 1 compares executable PE sections and their pool copies before "

@@ -850,6 +850,7 @@ struct JITSettingsSection: View {
             Toggle("\(JITNetworkShortcut.name) shortcut", isOn: $shortcut.enabled)
                 .padToggle("jit-shortcut", $shortcut.enabled)
             if BuiltinVPN.offered { BuiltinVPNRows() }
+            JITReflectorRows()
 
         } header: {
             Text("JIT")
@@ -992,6 +993,32 @@ struct JITSetupView: View {
             }
         }
         .onAppear { coordinator.refreshPairingStatus() }
+    }
+}
+
+/// Settings › JIT: explicit opt-in for an external VPN reflector routing 10.7.0.1 back to
+/// this device (such as Tailscale), verified cryptographically with this device's pairing file.
+struct JITReflectorRows: View {
+    @ObservedObject private var reflector = JITReflector.shared
+
+    var body: some View {
+        Toggle("External JIT reflector", isOn: $reflector.enabled)
+            .padToggle("jit-reflector", $reflector.enabled)
+        if reflector.enabled {
+            Button {
+                reflector.test()
+            } label: {
+                Label(reflector.testing ? L("Testing JIT reflector…") : L("Test JIT reflector"),
+                      systemImage: "point.3.connected.trianglepath.dotted")
+            }
+            .disabled(reflector.testing)
+            .padRow("jit-reflector-test") { reflector.test() }
+            Text("Allows a non-LocalDevVPN tunnel (such as Tailscale) advertising 10.7.0.1 to reach this device. Verified with this device's pairing file before enabling JIT.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if let result = reflector.lastResult {
+            Text(verbatim: result).font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 

@@ -277,7 +277,7 @@ import SwiftUI
         }
         guard stopped else { return }
         let deadline = Date().addingTimeInterval(2)
-        while LoopbackProbe.vpnInterfaceUp, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        while LoopbackProbe.localDevVPNInterfaceUp, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
     }
 }
 

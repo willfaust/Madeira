@@ -39,6 +39,17 @@ void madeira_rppairing_free(MadeiraRPPairing *session);
 void madeira_rppairing_bytes_free(uint8_t *bytes, size_t len);
 void madeira_rppairing_string_free(char *string);
 
+/// Verifies that the device `pairing` (an RPPairing plist) belongs to answers
+/// at host:port by completing Remote Pairing verification (attemptPairVerify +
+/// validate_pairing, without opening a tunnel). Blocks for at most timeout_ms.
+/// Returns 0 when the paired device verified the pairing; otherwise *error is
+/// set (madeira_rppairing_string_free) and the result is 1 when unreachable or
+/// timed out, 2 when the peer did not match/accept the pairing (including bare
+/// TCP proxies or early EOF), 3 for invalid input or runtime errors.
+int32_t madeira_rppairing_verify_device(const uint8_t *pairing, size_t pairing_len,
+                                        const char *host, uint16_t port,
+                                        uint32_t timeout_ms, char **error);
+
 /// Installs a provisioning profile (the bytes of a .mobileprovision) on the
 /// device the RPPairing plist `pairing` belongs to, reached at host:port
 /// (10.7.0.1:49152 through LocalDevVPN). Blocks, for at most timeout_seconds.

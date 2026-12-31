@@ -54,6 +54,8 @@ struct MadeiraApp: App {
         DockStartProgram.paradoxEnabled = { MadeiraConfig.flag("MADEIRA_DOCK_START_PARADOX") }
         // (dock-start-helper) Lords of the Fallen: the small helper that starts the game in its own folder; off: env.MADEIRA_DOCK_START_HELPER = 0.
         DockStartProgram.helperEnabled = { MadeiraConfig.flag("MADEIRA_DOCK_START_HELPER") }
+        // (jit-reflector) explicit external VPN reflector support for 10.7.0.1 (e.g. Tailscale); off unless env.MADEIRA_JIT_REFLECTOR = 1.
+        JITReflector.configure()
         // (stock-apple-stage3) Its log line, and a new install's Library defaults (never over a set value).
         StockApple.stage3Start()
         // [main-stack-move] crash guard (JITAllocator.c): still alive a few seconds after opening, so the
