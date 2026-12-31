@@ -18,6 +18,9 @@
 - **domainus** ([domainus/Madeira](https://github.com/domainus/Madeira)): less work in the Wine server, Direct3D 12, texture unpacking and store downloads
 - **Recall** ([AsherJN/recall](https://github.com/AsherJN/recall), LGPL-2.1): Overwatch settings and faster reading of large shaders
 - **DroidDeck-iOS** ([Droid-Deck/DroidDeck-iOS](https://github.com/Droid-Deck/DroidDeck-iOS), GPL-3.0): a Wine fix for programs that own the desktop window
+- **Twenty** ([@User-8753102](https://github.com/User-8753102), [madeira-linux](https://github.com/User-8753102/madeira-linux), GPL-3.0-or-later): the Wine Linux engine
+- **Zagrios** ([@Zagrios](https://github.com/Zagrios), GPL-3.0): [Obelisk](https://github.com/Zagrios/Obelisk), [voile-lkd](https://github.com/Zagrios/voile-lkd), [Neptune](https://github.com/Zagrios/neptune) and [Voile](https://github.com/Zagrios/Voile), which the Wine Linux engine is built on
+- **noralstat** ([@noralstat](https://github.com/noralstat), GPL-3.0): Direct3D 12 indirect draws with several arguments per record
 
 ## Work from pull requests
 
