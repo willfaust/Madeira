@@ -534,6 +534,8 @@ static volatile LONG64 g_cat_bytes[MAD_CAT_N], g_cat_peak[MAD_CAT_N];
 static volatile LONG g_cat_count[MAD_CAT_N];
 static volatile LONG64 g_upload_swap_bytes; static volatile LONG g_upload_swap_n;   /* ml1154 */
 static volatile LONG64 g_defswap_bytes; static volatile LONG g_defswap_n;   /* fix: default-buffer-swap (opt-in), a part of the ml1154 count */
+static volatile LONG64 g_plswap_bytes; static volatile LONG g_plswap_n;   /* heap-backing=2 placed DEFAULT buffers on donor/swap storage */
+static volatile LONG g_split_swap_heaps; static volatile LONG64 g_split_swap_heap_bytes;   /* heap-backing=2 split-swap heaps (0 MTLHeap) */
 static volatile LONG64 g_defswap_wired; static volatile LONG g_defswap_nwired, g_defswap_wire_fail;   /* default-buffer-swap-wire (opt-in) */
 static void mad_dsw_census(void);   /* default-buffer-swap residency census (opt-in) */
 static volatile LONG64 g_reserved_live_bytes; static volatile LONG g_reserved_live_n;   /* d3d12-tiled-resources: reserved resources live */
@@ -1170,6 +1172,9 @@ static void mad_acct_report(void) {
     if (g_defswap_n || g_defswap_bytes)   /* fix: default-buffer-swap (opt-in) */
         d3d12_log("[madeira-d3d12] default-buffer-swap: %ld DEFAULT buffers on file-backed storage, %lld MB (inside the ml1154 count above)\n",
                   (long)g_defswap_n, (long long)(g_defswap_bytes >> 20));
+    if (g_split_swap_heaps || g_plswap_n || g_plswap_bytes)   /* heap-backing=2 */
+        d3d12_log("[madeira-d3d12] heap-backing=2: %ld split-swap heap(s) (%lld MB without MTLHeap), %ld placed DEFAULT buffers on donor/swap storage (%lld MB)\n",
+                  (long)g_split_swap_heaps, (long long)(g_split_swap_heap_bytes >> 20), (long)g_plswap_n, (long long)(g_plswap_bytes >> 20));
     if (mad_tiled_on() && mad_reserved_swap_on())   /* reserved-swap-1 */
         d3d12_log("[d3d12-reserved-swap] reserved %ld resource(s), %lld MB; tiles mapped %lld MB, unmapped %lld MB since the start; heaps without memory %ld, %lld MB; heaps with memory %lld MB\n",
                   (long)g_reserved_live_n, (long long)(g_reserved_live_bytes >> 20), (long long)(g_tiles_mapped >> 4), (long long)(g_tiles_unmapped >> 4),
@@ -1241,6 +1246,7 @@ struct mad_resource {
     unsigned serial;                   /* madeira-bcd: creation number, names a resource in capture / alias logs */
     void *own_mem;                     /* ml1154: our VirtualAlloc'd storage behind a CPU-visible buffer */
     int own_wired;                     /* default-buffer-swap-wire: own_mem is VirtualLock'ed (VirtualFree unwires it) */
+    int own_placed;                    /* heap-backing=2: own_mem is a placed DEFAULT buffer in a split-swap heap */
     unsigned track_seq;                /* ml1157: creation order in the address index (newest alias wins) */
     obj_handle_t buffer;
     void *cpu;                 /* NULL for GPU-private */
@@ -16709,6 +16715,9 @@ static ULONG STDMETHODCALLTYPE res_Release(ID3D12Resource *This) {
             InterlockedExchangeAdd64(&g_upload_swap_bytes, -(LONG64)((r->size + 0xffff) & ~(UINT64)0xffff)); InterlockedDecrement(&g_upload_swap_n);
             if (r->heap == D3D12_HEAP_TYPE_DEFAULT) {   /* fix: default-buffer-swap */
                 InterlockedExchangeAdd64(&g_defswap_bytes, -(LONG64)((r->size + 0xffff) & ~(UINT64)0xffff)); InterlockedDecrement(&g_defswap_n);
+                if (r->own_placed) {   /* heap-backing=2 */
+                    InterlockedExchangeAdd64(&g_plswap_bytes, -(LONG64)((r->size + 0xffff) & ~(UINT64)0xffff)); InterlockedDecrement(&g_plswap_n);
+                }
                 mad_dsw_track(r->own_mem, 0, 0);   /* default-buffer-swap residency census: no longer sampled */
                 if (r->own_wired) {   /* default-buffer-swap-wire: the VirtualFree below unwires it */
                     InterlockedExchangeAdd64(&g_defswap_wired, -(LONG64)((r->size + 0xffff) & ~(UINT64)0xffff)); InterlockedDecrement(&g_defswap_nwired);
@@ -16920,6 +16929,48 @@ static UINT64 mad_heap_va_align_for(int mode, UINT64 alignment) {
 }
 /* heap-va-pad-test:end */
 
+/* heap-backing=2 (opt-in split-swap for non-aliasing asset heaps; default heap-backing = 1 unchanged).
+ * Non-transient DEFAULT heaps (no D3D12_HEAP_FLAG_CREATE_NOT_ZEROED / 0x1000, size <= 32 MB) skip
+ * MTLHeap allocation so textures pack into ml1072 d->theaps and large placed buffers (>= placed-buffer-swap-kb,
+ * default 256 KB) use VirtualAlloc + shared no-copy Metal buffers backed by Donor RAM / swap file.
+ * Transient aliasing heaps (flags & 0x1000 or > 32 MB) stay on MTLHeap so GPU L2 aliasing stays coherent. */
+/* heap-backing-2-test:begin (tests/host/check-d3d12-heap-backing-2.py compiles this region) */
+#define MAD_SPLIT_SWAP_MAX_HEAP_BYTES (32ull << 20)
+static int mad_heap_uses_split_swap(int backing, unsigned heap_type, UINT64 size, unsigned heap_flags) {
+    if (backing != 2) return 0;
+    if (heap_type != 1 /* D3D12_HEAP_TYPE_DEFAULT */ || !size) return 0;
+    if (heap_flags & 0x1000u /* D3D12_HEAP_FLAG_CREATE_NOT_ZEROED */) return 0;
+    if (size > MAD_SPLIT_SWAP_MAX_HEAP_BYTES) return 0;
+    return 1;
+}
+static UINT64 mad_placed_swap_min_bytes(long long cfg_kb) {
+    if (cfg_kb == 0) return 0;
+    if (cfg_kb < 0) return 256ull << 10;
+    if (cfg_kb < 64) cfg_kb = 64;
+    return (UINT64)cfg_kb << 10;
+}
+static int mad_placed_buf_should_swap(UINT64 length, unsigned res_flags, UINT64 min_bytes) {
+    if (!min_bytes || length < min_bytes) return 0;
+    if (res_flags & 0x3u /* D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | ALLOW_DEPTH_STENCIL */) return 0;
+    return 1;
+}
+/* heap-backing-2-test:end */
+
+/* heap-backing=2: smallest placed DEFAULT buffer moved to donor/swap storage, in KB (default 256, min 64, 0 = off) */
+static UINT64 mad_placed_swap_min(void) {
+    static int init;
+    static UINT64 val;
+    if (!init) {
+        long long kb = mad_cfg_int_pe("placed-buffer-swap-kb", -1);
+        val = mad_placed_swap_min_bytes(kb);
+        if (val) d3d12_log("[madeira-d3d12] placed-buffer-swap-kb = %llu (placed DEFAULT buffers >= %llu KB in heap-backing=2 use donor/swap storage)\n",
+                           (unsigned long long)(val >> 10), (unsigned long long)(val >> 10));
+        MemoryBarrier();
+        init = 1;
+    }
+    return val;
+}
+
 struct mad_memheap {
     ID3D12HeapVtbl *vtbl; LONG refs; const IID *iid; const char *name;
     struct mad_device *device;
@@ -16928,6 +16979,7 @@ struct mad_memheap {
     obj_handle_t mtl;   /* ml1145: the Metal placement heap, or 0 */
     UINT64 mpad, msize; /* d3d12-heap-va-align: where the application's offset 0 sits in the Metal heap, and the Metal heap's size */
     LONG lazy;          /* reserved-swap-1: 1 = no Metal memory yet, made by the first placement (mad_memheap_back) */
+    int split_swap;     /* heap-backing=2: non-aliasing asset heap; 0 MTLHeap, textures -> d->theaps, large buffers -> donor/swap */
     SRWLOCK pl_lock; struct mad_resource **pl; unsigned npl, pl_cap; unsigned serial;   /* madeira-bcd: what is placed in it */
 };
 static LONG g_res_serial, g_heap_serial;
@@ -17302,6 +17354,35 @@ static HRESULT mad_create_resource_ex(struct mad_device *d, D3D12_HEAP_TYPE heap
                 }
             }
         }
+        /* heap-backing=2: placed DEFAULT buffer in a split-swap asset heap gets its own VirtualAlloc + shared no-copy Metal buffer. */
+        if (!r->buffer && ph && ph->split_swap && heap_type == D3D12_HEAP_TYPE_DEFAULT &&
+            mad_placed_buf_should_swap(info.length, (unsigned)desc->Flags, mad_placed_swap_min())) {
+            SIZE_T len = (SIZE_T)((info.length + 0xffff) & ~(UINT64)0xffff);
+            void *mem = VirtualAlloc(NULL, len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            if (mem) {
+                UINT64 want = info.length;
+                info.length = len; info.memory.ptr = mem; info.options = WMTResourceStorageModeShared;
+                r->buffer = MTLDevice_newBuffer(d->mtl_device, &info);
+                if (r->buffer) {
+                    r->own_mem = mem;
+                    r->own_placed = 1;
+                    InterlockedExchangeAdd64(&g_upload_swap_bytes, (LONG64)len); InterlockedIncrement(&g_upload_swap_n);
+                    InterlockedExchangeAdd64(&g_defswap_bytes, (LONG64)len); InterlockedIncrement(&g_defswap_n);
+                    InterlockedExchangeAdd64(&g_plswap_bytes, (LONG64)len); InterlockedIncrement(&g_plswap_n);
+                } else {
+                    VirtualFree(mem, 0, MEM_RELEASE);
+                    info.length = want; info.memory.ptr = NULL; info.gpu_address = 0; info.options = WMTResourceStorageModePrivate;
+                }
+                {
+                    static unsigned said;
+                    if (said++ < 8)
+                        d3d12_log("[madeira-d3d12] heap-backing=2 placed buffer %llu KB (flags %#x) on donor/swap storage %p: %s; %ld so far, %lld MB\n",
+                                  (unsigned long long)(want >> 10), (unsigned)desc->Flags, mem,
+                                  r->buffer ? "Metal accepted it" : "Metal REFUSED it, GPU-private instead",
+                                  (long)g_plswap_n, (long long)(g_plswap_bytes >> 20));
+                }
+            }
+        }
         if (!r->buffer) r->buffer = MTLDevice_newBuffer(d->mtl_device, &info);
         if (!r->buffer) {
             /* cyberpunk-newbuffer-probe: say what was asked for (log only) */
@@ -17393,6 +17474,7 @@ static ULONG STDMETHODCALLTYPE memheap_Release(ID3D12Heap *This) {
             mad_mheap_reclaim(hd, 0);
         }
         if (h->lazy) { InterlockedDecrement(&g_lazy_heaps); InterlockedExchangeAdd64(&g_lazy_heap_bytes, -(LONG64)h->desc.SizeInBytes); }   /* reserved-swap-1: never placed in */
+        if (h->split_swap) { InterlockedDecrement(&g_split_swap_heaps); InterlockedExchangeAdd64(&g_split_swap_heap_bytes, -(LONG64)h->desc.SizeInBytes); }   /* heap-backing=2 */
         free(h->pl);   /* madeira-bcd: placed registry (every placed resource is gone by now) */
         {   /* ml-erE342: the device goes last */
             struct mad_device *dref = h->dev_ref ? h->device : NULL;
@@ -17435,11 +17517,23 @@ static HRESULT STDMETHODCALLTYPE device_CreateHeap(ID3D12Device *This, const D3D
     h->device = (struct mad_device *)This;
     mad_dev_ref(h->device, &h->dev_ref);   /* ml-erE342: dropped by memheap_Release */
     h->desc = *desc;
-    {   /* ml1145 */
+    {   /* ml1145: 1 = DEFAULT heaps are Metal placement heaps (placed resources alias); 2 = split-swap for non-transient DEFAULT heaps (<= 32 MB, no NOT_ZEROED) with MTLHeap kept for transient aliasing heaps; 0 = descriptions only */
         static int backing = -1; static unsigned said_b;
         struct mad_device *hd = (struct mad_device *)This;
-        if (backing < 0) { backing = (int)mad_cfg_int_pe("heap-backing", 1); d3d12_log("[madeira-d3d12] ml1145 heap-backing = %d (DEFAULT heaps %s)\n", backing, backing ? "are Metal placement heaps; placed resources alias" : "are descriptions only"); }
-        if (backing && desc->Properties.Type == D3D12_HEAP_TYPE_DEFAULT && desc->SizeInBytes && mad_reserved_swap_on()) {
+        if (backing < 0) {
+            backing = (int)mad_cfg_int_pe("heap-backing", 1);
+            d3d12_log("[madeira-d3d12] ml1145 heap-backing = %d (DEFAULT heaps %s)\n", backing,
+                      backing == 2 ? "use split-swap for non-transient asset heaps (<= 32 MB, no 0x1000) and MTLHeap for transient aliasing heaps"
+                      : backing ? "are Metal placement heaps; placed resources alias" : "are descriptions only");
+        }
+        if (mad_heap_uses_split_swap(backing, desc->Properties.Type, desc->SizeInBytes, desc->Flags)) {
+            h->split_swap = 1;
+            InterlockedIncrement(&g_split_swap_heaps);
+            InterlockedExchangeAdd64(&g_split_swap_heap_bytes, (LONG64)desc->SizeInBytes);
+            if (said_b++ < 32)
+                d3d12_log("[madeira-d3d12] heap-backing=2: heap%u %llu KB flags %#x -> split-swap (no MTLHeap)\n",
+                          h->serial, (unsigned long long)(desc->SizeInBytes >> 10), (unsigned)desc->Flags);
+        } else if (backing && desc->Properties.Type == D3D12_HEAP_TYPE_DEFAULT && desc->SizeInBytes && mad_reserved_swap_on()) {
             h->lazy = 1;   /* reserved-swap-1: memory at the first placement (mad_memheap_back) */
             InterlockedIncrement(&g_lazy_heaps); InterlockedExchangeAdd64(&g_lazy_heap_bytes, (LONG64)desc->SizeInBytes);
         } else if (backing && desc->Properties.Type == D3D12_HEAP_TYPE_DEFAULT && desc->SizeInBytes) {
