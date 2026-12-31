@@ -1351,7 +1351,11 @@ OVERLAY = {
                      "ARM64 code. \"wined3d\": 32- and 64-bit programs get Wine's own d3d9 on wined3d's OpenGL renderer "
                      "(opengl32 on Zink/MoltenVK; needs gl-backend = zink, the default when the bundle has gl/)."},
     "fence-chain": {"title": "D3D12 fence chain mode"},
-    "async-submit": {"title": "D3D12 asynchronous submission"},
+    "async-reset-wait": {"title": "D3D12 command list reset notifications",
+                         "note": "With async-submit = 1, set this to 1 to sleep until the worker finishes replaying "
+                                 "a command list. Falls back to polling on timeout. Off by default."},
+    "async-submit": {"title": "D3D12 asynchronous submission",
+                     "note": "Set to 1 to replay submitted command lists on a separate queue worker. Off by default."},
     "upload-swap": {"title": "D3D12 upload buffers on file-backed memory"},
     "d3d12-typed-uav-load": {"title": "D3D12 typed UAV loads (report support)"},
     # The Vulkan routes: vkd3d-proton for Direct3D 12, DXVK for Direct3D 10/11 and the
