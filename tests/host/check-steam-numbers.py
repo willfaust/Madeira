@@ -4,7 +4,7 @@ only find it by its Steam number. Every per-game row that names the program of a
 import pathlib, re, sys
 
 root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parents[2])
-STEAM = {  # program (lower case) -> Steam number, each read from the store on Dec 25 2026 (F1 2013: from the rows, no longer sold)
+STEAM = {  # program (lower case) -> Steam number, each read from the store on Dec 25-29 2026 (F1 2013: from the rows, no longer sold)
     "rottr.exe": 391220, "ninja.exe": 35000, "titanfall2.exe": 1237970, "dyinglightgame.exe": 239140, "bf3.exe": 1238820,
     "legobatmanlotdk-win64-shipping.exe": 2215200, "sonic_x_shadow_generations.exe": 2513280,
     "sonicracingcrossworldssteam.exe": 2486820, "fifa23.exe": 1811260, "wizardgraphicalclient.exe": 799960, "tesv.exe": 72850,
@@ -14,7 +14,7 @@ STEAM = {  # program (lower case) -> Steam number, each read from the store on D
     "breachline.exe": 5393860, "totally reliable delivery service.exe": 1011670, "blue prince.exe": 1569580,
     "citystate metropolis.exe": 2828020, "splintercell3.exe": 13570,
     "planet crafter.exe": 1284190, "theforest.exe": 242760, "schedule i.exe": 3164500, "hollow knight silksong.exe": 1030300,
-    "drift legends 2.exe": 3664010, "the park keeper.exe": 5484380,
+    "drift legends 2.exe": 3664010, "the park keeper.exe": 5484380, "dworigins.exe": 2384580,
 }
 NOT_ON_STEAM = {  # rows made of only these need no number
     "hades.exe",  # the Game Pass copy's own crash; the Steam copy runs without it
