@@ -98,7 +98,7 @@ int main(void) {
         assert(!pthread_create(&t, NULL, waiter, &l));
         while (sleeps == before) sched_yield();
         mad_list_replay_done(&l);
-        assert(l.inflight == 1 && wakes == notified);
+        assert(__atomic_load_n(&l.inflight, __ATOMIC_ACQUIRE) == 1 && wakes == notified);
         mad_list_replay_done(&l);
         assert(!pthread_join(t, NULL));
         assert(!l.inflight && !l.reset_waiters && wakes <= notified + 1);
