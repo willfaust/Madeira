@@ -2332,7 +2332,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Guardados en este dispositivo. Se envían solos cuando haya conexión."
+            "value": "Guardados en este dispositivo. Se enviarán solos cuando haya conexión."
           }
         },
         "ko": {
@@ -4052,7 +4052,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Abre SideStore o AltStore, ve a My Apps y toca Refresh o Update junto a Madeira. Tus juegos y ajustes se conservan al actualizar. Si lo instalaste desde un archivo, instala el nuevo archivo encima del anterior con el mismo bundle ID."
+            "value": "Abre SideStore o AltStore, ve a My Apps y toca Refresh o Update junto a Madeira. Tus juegos y ajustes se conservan al actualizar. Si la instalaste desde un archivo, instala el nuevo archivo encima del anterior con el mismo bundle ID."
           }
         },
         "ko": {
@@ -4692,7 +4692,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Antes de esa fecha, actualiza Madeira en la app con la que lo instalaste (SideStore, AltStore o tu firmador). Si caduca, Madeira no se abrirá hasta que lo actualices."
+            "value": "Antes de esa fecha, renueva la firma de Madeira en la app con la que la instalaste (SideStore, AltStore o tu firmador). Si caduca, Madeira no se abrirá hasta que la renueves."
           }
         },
         "ko": {
@@ -7092,7 +7092,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Automático es rápido en juegos de 32 bits y preciso en los de 64 bits. Completo puede reducir a la mitad los FPS de un juego de 32 bits."
+            "value": "Automático es rápido en juegos de 32 bits y preciso en los de 64 bits. Completa puede reducir a la mitad los FPS de un juego de 32 bits."
           }
         },
         "ko": {
@@ -7532,7 +7532,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ayudante integrado"
+            "value": "Asistente integrado"
           }
         },
         "ko": {
@@ -12252,7 +12252,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Todas las demás opciones que Madeira lee de madeira.cfg. El pool de JIT, la memoria de vídeo, el nivel de intercambio, el motor de sincronización y el modo eco están en Ajustes › Memoria y sincronización; las rutas de Direct3D 9/12, el driver de Vulkan y el modo ventana en Ajustes › Pantalla y gráficos. La mayoría de opciones se leen al iniciar Madeira, así que ciérrala desde el selector de apps tras un cambio. Predeterminado deja la opción fuera del archivo. Desliza a la izquierda en una fila para restablecerla."
+            "value": "Todas las demás opciones que Madeira lee de madeira.cfg. El pool de JIT, la memoria de vídeo, el nivel de intercambio, el motor de sincronización y el modo eco están en Ajustes › Memoria y sincronización; las rutas de Direct3D 9/12, el controlador Vulkan y el modo ventana en Ajustes › Pantalla y gráficos. La mayoría de opciones se leen al iniciar Madeira, así que ciérrala desde el selector de apps tras un cambio. Predeterminado deja la opción fuera del archivo. Desliza a la izquierda en una fila para restablecerla."
           }
         },
         "ko": {
@@ -29572,7 +29572,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "El puntero del ratón y el tacto en los juegos."
+            "value": "El puntero del ratón y la entrada táctil en los juegos."
           }
         },
         "ko": {
@@ -29612,7 +29612,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Las personas y los proyectos sobre los que está hecho Madeira."
+            "value": "Las personas y los proyectos sobre los que está hecha Madeira."
           }
         },
         "ko": {
@@ -33572,7 +33572,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Reservas completas de 4 MB+ (amplio)"
+            "value": "Reservas completas de 4 MB+ (amplia)"
           }
         },
         "ko": {
@@ -33892,7 +33892,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "El motor vuelve a estar en Automático. Cierra Madeira por completo y ábrelo de nuevo antes de jugar."
+            "value": "El motor vuelve a estar en Automático. Cierra Madeira por completo y ábrela de nuevo antes de jugar."
           }
         },
         "ko": {
@@ -46692,7 +46692,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mantén Madeira abierto hasta que termine."
+            "value": "Mantén Madeira abierta hasta que termine."
           }
         },
         "ko": {
@@ -49372,7 +49372,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "LocalDevVPN está activada, pero este dispositivo no responde para JIT. Apaga y enciende LocalDevVPN, usa Wi-Fi en lugar de datos móviles o vuelve a emparejar en Ajustes › JIT."
+            "value": "LocalDevVPN está activado, pero este dispositivo no responde para JIT. Apaga y enciende LocalDevVPN, usa Wi-Fi en lugar de datos móviles o vuelve a emparejar en Ajustes › JIT."
           }
         },
         "ko": {
@@ -50572,7 +50572,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No se descarga o instala"
+            "value": "No se descarga ni se instala"
           }
         },
         "ko": {
@@ -51132,7 +51132,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Quitado de nuevo."
+            "value": "Ajustes quitados."
           }
         },
         "ko": {
@@ -52052,7 +52052,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Restablecer la configuración de Madeira"
+            "value": "Restablecer a la configuración de Madeira"
           }
         },
         "ko": {
