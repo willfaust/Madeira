@@ -404,7 +404,8 @@ enum IPadTestHooks {
         "enter": 0x0D, "return": 0x0D, "esc": 0x1B, "escape": 0x1B, "space": 0x20, "tab": 0x09, "backspace": 0x08,
         "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "ctrl": 0x11, "alt": 0x12, "shift": 0x10,
     ]
-    private static func vk(_ name: String) -> Int32? {
+    /// Also reads the Apple Pencil's key names (ContentView.swift, PencilAction).
+    static func vk(_ name: String) -> Int32? {
         let n = name.lowercased()
         if let v = keyCodes[n] { return v }
         if n.count >= 2, n.hasPrefix("f"), let k = Int(n.dropFirst()), (1...12).contains(k) { return Int32(0x6F + k) }
