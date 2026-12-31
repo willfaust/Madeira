@@ -688,6 +688,7 @@ static int mad_drop_say(volatile LONG *n) {   /* ml-erE061: the count so far whe
 static LONG g_cb_errors, g_cb_retired, g_null_cbv_bound, g_vis_fallback;
 /* ml1109: sync census -- what the game does per frame and how long it waits for us */
 static LONGLONG g_perf_ecl_ticks, g_perf_present_ticks;   /* ml1119 */
+static volatile LONG g_reset_parks, g_reset_fallbacks;
 static int g_async_submit;   /* ml1120: defined with the worker below */
 static LONGLONG g_perf_worker_ticks, g_perf_drain_ticks, g_perf_resetwait_ticks, g_perf_waitjob_ticks; static LONG g_perf_resetwaits, g_perf_jobs;   /* ml1120 */
 /* ml1128: TRANSITION PROBE (measurement only). Cumulative QPC ticks / counts,
@@ -2155,6 +2156,7 @@ struct mad_list {
      * chunks. A draw's root arguments must survive until the GPU reads them,
      * so a single buffer rewritten per draw would race the previous draw. */
     volatile LONG inflight;   /* ml1120: submission-worker jobs still holding this list; Reset waits for 0 */
+    volatile LONG reset_waiters;   /* Reset callers parked until the last replay completes */
     UINT64 sub_tick;          /* ml1437: when the worker was handed this list, so a Reset wait can
                                * say how LATE the replay is rather than only how long it blocked */
     obj_handle_t *rings; void **ring_cpu; UINT64 *ring_gpu; unsigned nrings; unsigned ring_used;
@@ -2265,7 +2267,7 @@ static HRESULT STDMETHODCALLTYPE list_Reset(ID3D12GraphicsCommandList *This,
     struct mad_list *l = (struct mad_list *)This;
     if (!l->closed) return E_FAIL;         /* reset while recording */
     if (!allocator) return E_INVALIDARG;
-    if (l->inflight) mad_list_wait_idle(l);   /* ml1120: the submission worker still replays it */
+    if (__atomic_load_n(&l->inflight, __ATOMIC_ACQUIRE)) mad_list_wait_idle(l);   /* ml1120: the submission worker still replays it */
     if (l->alloc != (struct mad_alloc *)allocator) {
         if (l->alloc) ID3D12CommandAllocator_Release((ID3D12CommandAllocator *)l->alloc);
         l->alloc = (struct mad_alloc *)allocator;
@@ -12096,6 +12098,13 @@ static void mad_perf_present(void) {
                           g_perf_presents ? 1000.0 * g_perf_resetwait_ticks / (double)fq.QuadPart / g_perf_presents : 0.0,
                           g_perf_presents ? (double)g_perf_resetwaits / g_perf_presents : 0.0,
                           g_perf_presents ? 1000.0 * g_perf_waitjob_ticks / (double)fq.QuadPart / g_perf_presents : 0.0);
+            {
+                LONG parks = InterlockedExchange(&g_reset_parks, 0);
+                LONG failures = InterlockedExchange(&g_reset_fallbacks, 0);
+                if (parks || failures)
+                    d3d12_log("[perf] async-reset-wait: %ld address waits, %ld fallbacks\n",
+                              (long)parks, (long)failures);
+            }
             /* ml1437: a separate line, so the ml1120 line keeps its shape for readers.
              * Read before the counters are cleared below. age = how old the submission
              * was when the game asked for the list back, so the wait can be read as a
@@ -12653,6 +12662,49 @@ static HRESULT mad_signal_run(struct mad_queue *q, ID3D12Fence *fence, UINT64 va
 /* ---- ml1120: asynchronous submission ------------------------------------- */
 static int g_async_submit = -1;
 static CRITICAL_SECTION g_commit_lock; static CONDITION_VARIABLE g_commit_cv; static volatile LONG g_commit_ready;
+/* async-reset-wait is opt-in. Older runtimes can keep the polling path.
+ * Resolve both calls before starting a submission worker. */
+static INIT_ONCE g_reset_once = INIT_ONCE_STATIC_INIT;
+static BOOL (WINAPI *g_reset_wait)(volatile void *, void *, SIZE_T, DWORD);
+static void (WINAPI *g_reset_wake)(void *);
+static BOOL CALLBACK mad_reset_init(PINIT_ONCE once, void *arg, void **context) {
+    HMODULE kb;
+    (void)once; (void)arg; (void)context;
+    if (!mad_cfg_int_pe("async-reset-wait", 0)) return TRUE;
+    kb = GetModuleHandleA("kernelbase.dll");
+    if (kb) g_reset_wake = (void *)GetProcAddress(kb, "WakeByAddressAll");
+    if (g_reset_wake) g_reset_wait = (void *)GetProcAddress(kb, "WaitOnAddress");
+    d3d12_log("[madeira-d3d12] async-reset-wait: %s\n", g_reset_wait ? "on" : "unavailable, polling");
+    return TRUE;
+}
+
+static void mad_list_replay_done(struct mad_list *l) {
+    /* The worker still owns a reference until after the wake. */
+    if (!InterlockedDecrement(&l->inflight) && g_reset_wait &&
+        InterlockedCompareExchange(&l->reset_waiters, 0, 0))
+        g_reset_wake((void *)&l->inflight);
+}
+
+static void mad_list_park(struct mad_list *l) {
+    LONG pending;
+    DWORD error;
+    if (!g_reset_wait) return;
+    error = GetLastError();
+    /* Publish interest before rechecking inflight. A completion between the
+     * check and the wait changes the compared word. Recheck after every wake.
+     * On timeout or failure the caller still waits in the original loop. */
+    InterlockedIncrement(&l->reset_waiters);
+    while ((pending = InterlockedCompareExchange(&l->inflight, 0, 0)) != 0) {
+        InterlockedIncrement(&g_reset_parks);
+        if (!g_reset_wait(&l->inflight, &pending, sizeof pending, 4)) {
+            InterlockedIncrement(&g_reset_fallbacks);
+            break;
+        }
+    }
+    InterlockedDecrement(&l->reset_waiters);
+    SetLastError(error);
+}
+
 static int mad_async_on(void) {
     if (g_async_submit < 0) {
         g_async_submit = mad_cfg_int_pe("async-submit", 0) ? 1 : 0;
@@ -12663,6 +12715,7 @@ static int mad_async_on(void) {
         d3d12_log("[madeira-d3d12] ml1120 async-submit = %d (%s)\n", g_async_submit,
                   g_async_submit ? "ExecuteCommandLists/Signal/Wait are replayed by a per-queue worker, in order" : "replay on the calling thread");
     }
+    if (g_async_submit) InitOnceExecuteOnce(&g_reset_once, mad_reset_init, NULL, NULL);
     return g_async_submit;
 }
 /* Signal has reached Metal (its batch is committed): release queue Waits. */
@@ -12783,7 +12836,7 @@ static DWORD WINAPI mad_sub_worker(void *arg) {
             UINT i;
             mad_ecl_run((ID3D12CommandQueue *)q, j->count, (ID3D12CommandList *const *)j->lists);
             for (i = 0; i < j->count; i++) {
-                InterlockedDecrement(&j->lists[i]->inflight);
+                mad_list_replay_done(j->lists[i]);
                 list_Release((ID3D12GraphicsCommandList *)j->lists[i]);
             }
             break;
@@ -12897,7 +12950,8 @@ static void mad_list_wait_idle(struct mad_list *l) {
             prev = g_reset_age_max;
     }
     QueryPerformanceCounter(&t0);
-    while (l->inflight) {
+    mad_list_park(l);
+    while (__atomic_load_n(&l->inflight, __ATOMIC_ACQUIRE)) {
         if (++spins < 256) YieldProcessor();
         else if (spins < 4096) Sleep(0);
         else Sleep(1);
