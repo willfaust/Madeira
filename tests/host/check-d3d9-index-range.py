@@ -390,44 +390,31 @@ if not (dxmt / 'src/d3d9/d3d9_buffer.cpp').exists() or not shutil.which('git'):
     print('SKIP: dxmt submodule not checked out, patch not applied or run')
 else:
     with tempfile.TemporaryDirectory() as tmp:
-        work = Path(tmp) / 'dxmt'
-        subprocess.run(['git', 'worktree', 'add', '--detach', '-q', str(work), 'HEAD'], cwd=dxmt, check=True)
-        try:
-            ok = True
-            for p in sorted(patches.glob('*.patch')):
-                if subprocess.run(['git', 'apply', '--reverse', '--check', str(p)], cwd=work,
-                                  capture_output=True).returncode == 0:
-                    continue
-                r = subprocess.run(['git', 'apply', str(p)], cwd=work, capture_output=True, text=True)
-                if r.returncode != 0:
-                    print(r.stderr)
-                    ok = False
-                    break
-            check(ok, 'every dxmt patch applies in order on the pinned dxmt')
-            if ok:
-                source = (work / 'src/d3d9/d3d9_buffer.cpp').read_text(encoding='utf-8')
-                helpers_start = source.index('bool\nindexRangeEnabled() {')
-                helpers = source[helpers_start:source.index('IndexRangeStats g_indexRangeStats;\n') +
-                                 len('IndexRangeStats g_indexRangeStats;\n')]
-                body = (helpers + '\n' +
-                        extract(source, 'bool\nMTLD3D9IndexBuffer::renameBeforeStore() {') + '\n' +
-                        extract(source, 'void\nMTLD3D9IndexBuffer::refreshRange(UINT begin, UINT end) {') + '\n' +
-                        'void\nMTLD3D9IndexBuffer::lockWrite(DWORD Flags) {\n' + lock_block(source) +
-                        '  m_lockCount.increment();\n}\n' +
-                        'void\nMTLD3D9IndexBuffer::unlock() {\n' + unlock_block(source) + '}\n')
-                # The pinned file from git: the build may have patched the checkout already.
-                pinned = subprocess.run(['git', 'show', 'HEAD:src/d3d9/d3d9_buffer.cpp'], cwd=dxmt, check=True,
-                                        capture_output=True, text=True).stdout
-                for name in ['MTLD3D9VertexBuffer', 'MTLD3D9IndexBuffer']:
-                    head = 'void\n' + name + '::refreshWholeMirror() {'
-                    check(extract(source, head) == extract(pinned, head), name + '::refreshWholeMirror is unchanged')
-                folder = Path(tmp)
-                check(compile_and_run(folder, 'range', FIXTURE_HEAD + body + FIXTURE_TAIL),
-                      'every recorded draw reads the bytes it was recorded with; stores stay per draw')
-                check(compile_and_run(folder, 'off', FIXTURE_HEAD + body + OFF_MAIN),
-                      'MADEIRA_D3D9_INDEX_RANGE=0 refreshes the whole buffer instead')
-        finally:
-            subprocess.run(['git', 'worktree', 'remove', '--force', str(work)], cwd=dxmt, capture_output=True)
+        # Use the same patch stack as the build. Replaying individual patches
+        # ignores the pin marker and can apply overlapping changes twice.
+        import dxmt_patched
+        work = dxmt_patched.root() / 'dxmt'
+        source = (work / 'src/d3d9/d3d9_buffer.cpp').read_text(encoding='utf-8')
+        helpers_start = source.index('bool\nindexRangeEnabled() {')
+        helpers = source[helpers_start:source.index('IndexRangeStats g_indexRangeStats;\n') +
+                         len('IndexRangeStats g_indexRangeStats;\n')]
+        body = (helpers + '\n' +
+                extract(source, 'bool\nMTLD3D9IndexBuffer::renameBeforeStore() {') + '\n' +
+                extract(source, 'void\nMTLD3D9IndexBuffer::refreshRange(UINT begin, UINT end) {') + '\n' +
+                'void\nMTLD3D9IndexBuffer::lockWrite(DWORD Flags) {\n' + lock_block(source) +
+                '  m_lockCount.increment();\n}\n' +
+                'void\nMTLD3D9IndexBuffer::unlock() {\n' + unlock_block(source) + '}\n')
+        # The pinned file from git: the build may have patched the checkout already.
+        pinned = subprocess.run(['git', 'show', 'HEAD:src/d3d9/d3d9_buffer.cpp'], cwd=dxmt, check=True,
+                                capture_output=True, text=True).stdout
+        for name in ['MTLD3D9VertexBuffer', 'MTLD3D9IndexBuffer']:
+            head = 'void\n' + name + '::refreshWholeMirror() {'
+            check(extract(source, head) == extract(pinned, head), name + '::refreshWholeMirror is unchanged')
+        folder = Path(tmp)
+        check(compile_and_run(folder, 'range', FIXTURE_HEAD + body + FIXTURE_TAIL),
+              'every recorded draw reads the bytes it was recorded with; stores stay per draw')
+        check(compile_and_run(folder, 'off', FIXTURE_HEAD + body + OFF_MAIN),
+              'MADEIRA_D3D9_INDEX_RANGE=0 refreshes the whole buffer instead')
 
 print('PASS' if failures == 0 else 'FAILED (%d)' % failures)
 sys.exit(1 if failures else 0)
