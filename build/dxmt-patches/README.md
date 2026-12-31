@@ -7,10 +7,12 @@ native Direct3D 9 frontend in `libdxmt_combined.a`),
 `build/wine-i386/build.sh` (the 32-bit DLLs) and
 `build/windows-runtime/build.sh` (the 64-bit DLLs) build DXMT; it skips a
 patch that is already applied, and `apply.sh --revert` takes them out. The
-`dxmt` submodule pin does not change.
+`dxmt` submodule pin does not change. The current marked pin already includes
+0001 through 0114. Only later patches are applied or reverted there.
 
 | Patch | What it fixes |
 |---|---|
+| `0115-d3d9-nv12.patch` | With `env.MADEIRA_D3D9_NV12 = 1`, a 64-bit game can open DXVA2 video surfaces on D3D9Ex and display the shared target with D3D11. Tested with WARRIORS OROCHI 3 Ultimate. See `tests/host/check-d3d9-video.py`. |
 | `0058-dxmt-shader-fixes.patch` | Nine faults in the Direct3D 10/11 shader translator: repaired. On by default, `env.MADEIRA_DXMT_SHADER_FIXES = 0` turns it off. Checked by `tests/host/check-dxmt-shader-fixes.py`. |
 | `0109-vis-merge.patch` | From Will Faust (willfaust/Madeira, app-store-target, engine/patches/dxmt/0003): a visibility query no longer counts the draws of a later render pass that DXMT joined to its own. On by default, `env.MADEIRA_DXMT_VIS_MERGE = 0` turns it off. Checked by `tests/host/check-dxmt-vis-merge.py`. |
 | `0045-dxmt-getdata-rest.patch` | With `env.MADEIRA_D3D11_GETDATA_PARK = 2` (off by default, on for named games through the catalog test row), a thread that asks the same Direct3D 11 event or occlusion query again and again sleeps on the CPU fence of that work, at most 0.5 ms a time, instead of keeping a core busy until the GPU is done. 1 stays the yielding park of `0021` (from upstream PR 680). Needs `0021`. |

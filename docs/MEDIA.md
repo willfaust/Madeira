@@ -157,11 +157,21 @@ are off until a game's config turns them on:
   for a sample. It now keeps the node and logs the failure
   (`env.MADEIRA_MF_KEEP_NODE = 0` turns that off).
 
-The EVR takes NV12, the default native format, but DXMT's d3d9 has no NV12
+The 32-bit EVR takes NV12, the default native format, but DXMT's 32-bit d3d9 has no NV12
 surface for its allocator (`MADEIRA_MF_SYSMEM_FALLBACK` covers Direct3D 11
 only). A 32-bit game that plays its movie through a media session and the EVR
 therefore needs `env.MADEIRA_WG_VIDEO_FORMAT = rgb32` as well. Senren Banka
 needs all three lines, and its recommended settings have them, with decode-ahead.
+
+WARRIORS OROCHI 3 Ultimate (64-bit) explicitly requests NV12 from the source
+reader. Changing the decoder output to RGB32 does not override that request.
+Its recommended settings enable `MADEIRA_WG_64BIT` and `MADEIRA_D3D9_NV12`.
+The latter lets the reader allocate NV12 surfaces and the processor allocate a
+YUY2 software target. DXVA2 can then copy a full frame into a same-size
+X8R8G8B8 render target and the game can open it on Direct3D 11. The two
+devices share the Metal texture within the process and track their commands
+separately. The conversion assumes limited-range BT.709. Scaling, partial
+frames, cross-process sharing and the 32-bit route are outside this path.
 
 The PE half of winegstreamer is Wine's but for `wm_reader.c` (above). Wine's configure
 disables the module when GStreamer is missing, so a PE build tree has to be
@@ -186,6 +196,7 @@ Environment variables (`env.NAME = value` in `madeira.cfg`):
 | `MADEIRA_WG_COMPRESSED` | on | `0`: a compressed-output parser refuses an ASF, as before: the WM reader's compressed samples are not available (see above). |
 | `MADEIRA_WG_VIDEO_AHEAD` | off | `1`: each video stream decodes ahead on a thread of its own (see above). Without it video is decoded on the thread that asks for it, and a Media Foundation movie's audio waits behind each picture. |
 | `MADEIRA_WG_BACKPRESSURE` | on | `0`: a stream that is read too slowly drops packets at the hard limits, as before, and nothing waits (see above). |
+| `MADEIRA_D3D9_NV12` | `0` | Enable 64-bit DXVA2 video surfaces and same-process D3D9Ex to D3D11 video sharing. Independent of `MADEIRA_NV12`, the Direct3D 11 NV12 option. |
 | `MADEIRA_DXVA2_RENDER_TARGET` | `0` | `1`: DXVA2's video processor targets are render targets and a scaled blit is filtered, for a movie that plays as a black window with sound (see above). |
 | `MADEIRA_WG_VIDEO_FORMAT` | `nv12` | Native format a video stream reports: `nv12`, `i420`, `yv12`, `yuy2`, `rgb32`, `argb32` or `abgr32`. |
 | `MADEIRA_D3D11_NO_VIDEO_DEVICE` | off (unless CPU video is selected) | `1`: refuse only D3D11 devices requested with VIDEO_SUPPORT; ordinary rendering still uses Metal. `0`: keep the video device. |

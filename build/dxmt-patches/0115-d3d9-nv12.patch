@@ -1,0 +1,405 @@
+diff --git a/src/d3d11/d3d11_texture_device.cpp b/src/d3d11/d3d11_texture_device.cpp
+index 6baac45..c8d8447 100644
+--- a/src/d3d11/d3d11_texture_device.cpp
++++ b/src/d3d11/d3d11_texture_device.cpp
+@@ -1072,6 +1072,34 @@ HRESULT
+ ImportSharedTexture(MTLD3D11Device *pDevice, HANDLE hResource, REFIID riid, void **ppTexture) {
+   InitReturnPtr(ppTexture);
+
++#ifdef __arm64ec__
++  const uintptr_t id = reinterpret_cast<uintptr_t>(hResource);
++  if (IsD3D9VideoHandle(id) && D3D9VideoEnabled()) {
++    if (!ppTexture)
++      return S_FALSE;
++    using OpenTarget = obj_handle_t (WINAPI *)(uint32_t, WMTTextureInfo *);
++    HMODULE module;
++    if (!GetModuleHandleExW(0, L"d3d9.dll", &module))
++      return E_INVALIDARG;
++    auto open = reinterpret_cast<OpenTarget>(GetProcAddress(module, "DXMTOpenD3D9VideoTarget"));
++    WMTTextureInfo info{};
++    WMT::Reference<WMT::Texture> target(open ? open(uint32_t(id), &info) : 0);
++    FreeLibrary(module);
++    if (!target)
++      return E_INVALIDARG;
++    Rc<Texture> texture = new Texture(info, pDevice->GetMTLDevice());
++    texture->adoptVideoTarget(std::move(target));
++    D3D11_TEXTURE2D_DESC1 desc{};
++    desc.Width = info.width;
++    desc.Height = info.height;
++    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
++    desc.Format = DXGI_FORMAT_B8G8R8X8_UNORM;
++    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
++    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
++    Com<DeviceTexture<tag_texture_2d>> opened = ref(new DeviceTexture<tag_texture_2d>(&desc, std::move(texture), pDevice));
++    return opened->QueryInterface(riid, ppTexture);
++  }
++#endif
+   if (IsLocalShare(reinterpret_cast<uintptr_t>(hResource))) {
+     if (ppTexture == nullptr)
+       return S_FALSE;
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 9189d84..c835dd1 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -14,6 +14,7 @@
+ #include "d3d9_debug.hpp"
+ #include "d3d9_volume_texture.hpp"
+ #include "d3d9_format.hpp"
++#include "dxmt_nv12.hpp"
+ #include "d3d9_fvf.hpp"
+ #include "d3d9_ia_element.hpp"
+ #include "d3d9_interface.hpp"
+@@ -3831,12 +3832,8 @@ MTLD3D9Device::CreateRenderTarget(
+   // honour the same bound here.
+   if (Width > 16384 || Height > 16384)
+     return D3DERR_INVALIDCALL;
+-  // pSharedHandle: the cross-process handle. Non-Ex devices reject
+-  // any non-null pSharedHandle with E_NOTIMPL (matches wined3d's
+-  // d3d9_device_CreateRenderTarget early-out). Ex devices accept
+-  // the pointer and silently proceed without sharing; wined3d
+-  // FIXMEs and proceeds; we match the outcome. Resource sharing
+-  // is a future feature; the no-op stance is the right placeholder.
++  // An Ex device may publish an in-process video target below. Preserve the
++  // existing no-op for other Ex requests, including cross-process sharing.
+   if (pSharedHandle && !m_isEx)
+     return E_NOTIMPL;
+
+@@ -3965,6 +3962,15 @@ MTLD3D9Device::CreateRenderTarget(
+   // CreateRenderTarget surfaces are always D3DPOOL_DEFAULT.
+   surface->markLosable();
+   surface->AddRef();
++#ifdef __arm64ec__
++  if (pSharedHandle && Format == D3DFMT_X8R8G8B8 && sampleCount == 1 && D3D9VideoEnabled() && !*pSharedHandle) {
++    *pSharedHandle = surface->shareVideoTarget(info);
++    if (!*pSharedHandle) {
++      surface->Release();
++      return D3DERR_OUTOFVIDEOMEMORY;
++    }
++  }
++#endif
+   *ppSurface = surface;
+   return D3D_OK;
+ }
+@@ -5474,6 +5480,32 @@ MTLD3D9Device::frontBufferReadback(MTLD3D9SwapChain *chain, IDirect3DSurface9 *p
+   dst->flagContainerDirtyRegion(nullptr);
+   return D3D_OK;
+ }
++#ifdef __arm64ec__
++// The DXVA2 processor supplies a complete 1:1 frame. Convert limited-range
++// BT.709 to opaque BGRA directly in the upload ring. NV12 has a UV plane
++// after the pitched Y rows. YUY2 packs Y0 U Y1 V into each four bytes.
++static void
++convertVideoFrame(const uint8_t *src, uint32_t pitch, uint8_t *out, uint32_t width, uint32_t height, bool packed) {
++  auto channel = [](int v) { return uint8_t(std::clamp((v + 128) >> 8, 0, 255)); };
++  const auto *uv = src + pitch * height;
++  for (uint32_t y = 0; y < height; ++y) {
++    const auto *row = src + y * pitch;
++    const auto *chroma = packed ? row : uv + (y / 2) * pitch;
++    for (uint32_t x = 0; x < width; x += 2) {
++      int u = chroma[packed ? 2 * x + 1 : x] - 128;
++      int v = chroma[packed ? 2 * x + 3 : x + 1] - 128;
++      for (unsigned i = 0; i < 2; ++i) {
++        int luma = (row[(x + i) * (packed ? 2 : 1)] - 16) * 298;
++        *out++ = channel(luma + 541 * u);
++        *out++ = channel(luma - 55 * u - 136 * v);
++        *out++ = channel(luma + 459 * v);
++        *out++ = 255;
++      }
++    }
++  }
++}
++#endif
++
+ // StretchRect: DEFAULT->DEFAULT surface blit. Validation per DXVK
+ // d3d9_device.cpp. plan_stretch_rect picks the Metal path, since a same-format
+ // copy, a scale, a format convert and an MSAA resolve need different ones and
+@@ -5520,6 +5552,35 @@ MTLD3D9Device::stretchRectImpl(
+     return D3DERR_INVALIDCALL;
+   const D3DSURFACE_DESC &sd = src->desc();
+   const D3DSURFACE_DESC &dd = dst->desc();
++#ifdef __arm64ec__
++  const bool packed = sd.Format == D3DFMT_YUY2;
++  if ((sd.Format == D3DFMT_NV12 || packed) && sd.Pool == D3DPOOL_DEFAULT && dst->isVideoTarget()) {
++    if (from_readback || sd.Width != dd.Width || sd.Height != dd.Height ||
++        !IsFullVideoRect(pSourceRect, sd.Width, sd.Height) || !IsFullVideoRect(pDestRect, dd.Width, dd.Height) ||
++        !src->cpuPtr() || src->pitch() < sd.Width * (packed ? 2u : 1u) || !dst->dxmtTexture() ||
++        (Filter != D3DTEXF_POINT && Filter != D3DTEXF_LINEAR && Filter != D3DTEXF_NONE))
++      return D3DERR_INVALIDCALL;
++
++    // Creation caps each dimension at 16384 and validates the chroma layout.
++    const uint32_t bytes = sd.Width * sd.Height * 4;
++    const auto coherent = m_cachedSignaled.load(std::memory_order_acquire);
++    auto span = tryRingAllocate(m_uploadRing, m_currentCmdSeq, coherent, bytes, 16);
++    if (!span)
++      return D3DERR_OUTOFVIDEOMEMORY;
++    convertVideoFrame(static_cast<const uint8_t *>(src->cpuPtr()), src->pitch(), static_cast<uint8_t *>(span.host),
++                      sd.Width, sd.Height, packed);
++    PendingBlitOp op{};
++    op.kind = PendingBlitOp::Kind::BufferToTexture;
++    op.dst_tex = dst->dxmtTexture();
++    op.size = {sd.Width, sd.Height, 1};
++    op.buf_src_handle = span.handle;
++    op.buf_src_offset = span.offset;
++    op.tex_src_pitch = sd.Width * 4;
++    op.tex_bytes_per_image = bytes;
++    QueueBlitOp(std::move(op));
++    return finishVideoFrame() ? D3D_OK : D3DERR_DEVICELOST;
++  }
++#endif
+   // access<Compute> in the emit paths is load-bearing for fence dependency
+   // correctness (see PendingBlitOp), so both participants must carry a
+   // dxmt::Texture wrapper; guard defensively against legacy callsites.
+@@ -5984,15 +6045,21 @@ MTLD3D9Device::CreateOffscreenPlainSurface(
+   // rule). dxmt sits on the wined3d-primary side; a wine-test oracle covering
+   // CreateOffscreenPlainSurface(D24S8) is needed before moving to DXVK's rule
+   // (one predicate swap here + in the SURFACE probe arm).
+-  if (IsDepthStencilFormat(Format)) {
+-    // A zero lock pitch means the format has no packed byte layout to mirror
+-    // (no D3DFormatBytesPerPixel entry); it cannot back a lockable surface, so
+-    // reject it here. This is the filter that keeps the create to the depth
+-    // formats with a defined CPU layout.
+-    const uint32_t depth_pitch = D3DFormatLockPitch(Format, Width);
+-    if (depth_pitch == 0)
++  // The 64-bit DXVA2 allocator also needs CPU-backed DEFAULT surfaces:
++  // NV12 for the source reader and a YUY2 software target for the processor.
++  bool video = false;
++#ifdef __arm64ec__
++  video = (Format == D3DFMT_NV12 || Format == D3DFMT_YUY2) && Pool == D3DPOOL_DEFAULT && D3D9VideoEnabled();
++#endif
++  if (video || IsDepthStencilFormat(Format)) {
++    const bool nv12 = Format == D3DFMT_NV12;
++    if (video && ((Width & 1u) || (nv12 && (Height & 1u))))
++      return D3DERR_INVALIDCALL;
++    const uint32_t pitch = nv12 ? ((Width + 3u) & ~3u) : D3DFormatLockPitch(Format, Width);
++    if (pitch == 0)
+       return D3DERR_INVALIDCALL;
+-    const uint64_t mirror_bytes = static_cast<uint64_t>(depth_pitch) * D3DFormatRowCount(Format, Height);
++    const uint32_t rows = nv12 ? Height + Height / 2 : D3DFormatRowCount(Format, Height);
++    const uint64_t mirror_bytes = static_cast<uint64_t>(pitch) * rows;
+     void *backing = user_memory;
+     if (!backing) {
+       backing = guest_alloc(mirror_bytes, DXMT_PAGE_SIZE);
+@@ -6012,7 +6079,7 @@ MTLD3D9Device::CreateOffscreenPlainSurface(
+     auto *surface = new MTLD3D9Surface(
+         this, desc, static_cast<IDirect3DDevice9 *>(this), WMT::Reference<WMT::Texture>{},
+         /*mipLevel=*/0, /*selfPin=*/true, WMTTextureType2D, WMT::Reference<WMT::Buffer>{},
+-        /*cpuPtr=*/backing, depth_pitch, /*arraySlice=*/0,
++        /*cpuPtr=*/backing, pitch, /*arraySlice=*/0,
+         /*ownedBacking=*/user_memory ? nullptr : backing, /*dxmtTexture=*/{}
+     );
+     // DEFAULT-pool offscreen surfaces are losable; the SYSTEMMEM / SCRATCH
+diff --git a/src/d3d9/d3d9_device.hpp b/src/d3d9/d3d9_device.hpp
+index 1f57617..79495cc 100644
+--- a/src/d3d9/d3d9_device.hpp
++++ b/src/d3d9/d3d9_device.hpp
+@@ -267,6 +267,14 @@ public:
+   // path, emits the tail signal, and commits. Pulled out of the
+   // vertex/index buffer Lock helpers so both share one shape.
+   void forceFlushAndCommit();
++#ifdef __arm64ec__
++  // D3D11 has a separate command queue and may sample immediately.
++  bool finishVideoFrame() {
++    forceFlushAndCommit();
++    refreshSignaledAndTrimRings();
++    return waitForGpuOrDeviceError(m_currentCmdSeq - 1);
++  }
++#endif
+   bool drainForDynamicRename();
+   uint64_t m_renameDrains = 0, m_renameDrainUs = 0, m_renameInPlace = 0;
+   void noteRenameInPlace();
+diff --git a/src/d3d9/d3d9_format.hpp b/src/d3d9/d3d9_format.hpp
+index 9b6b3c6..86a5afa 100644
+--- a/src/d3d9/d3d9_format.hpp
++++ b/src/d3d9/d3d9_format.hpp
+@@ -5,6 +5,13 @@
+
+ namespace dxmt {
+
++constexpr D3DFORMAT D3DFMT_NV12 = static_cast<D3DFORMAT>(MAKEFOURCC('N', 'V', '1', '2'));
++
++inline bool
++IsFullVideoRect(const RECT *rect, UINT width, UINT height) {
++  return !rect || (!rect->left && !rect->top && UINT(rect->right) == width && UINT(rect->bottom) == height);
++}
++
+ // FOURCC sampleable-depth aliases. Not in the public d3d9types.h enum
+ // but games (and wined3d's directx.c format table) treat them as
+ // first-class D3DFORMATs. The MAKEFOURCC bit-pattern is part of the
+diff --git a/src/d3d9/d3d9_surface.cpp b/src/d3d9/d3d9_surface.cpp
+index 17f2e5f..b899b26 100644
+--- a/src/d3d9/d3d9_surface.cpp
++++ b/src/d3d9/d3d9_surface.cpp
+@@ -4,11 +4,13 @@
+ #include <mutex>
+ #include <set>
+ #include <tuple>
++#include <unordered_map>
+
+ #include "d3d9_cube_texture.hpp"
+ #include "d3d9_debug.hpp"
+ #include "d3d9_device.hpp"
+ #include "d3d9_format.hpp"
++#include "dxmt_nv12.hpp"
+ #include "d3d9_image_lock.hpp"
+ #include "d3d9_private_data.hpp"
+ #include "d3d9_texture.hpp"
+@@ -158,7 +160,51 @@ MTLD3D9Surface::MTLD3D9Surface(
+     m_metalFormat = m_texture.pixelFormat();
+ }
+
++#ifdef __arm64ec__
++// D3D9Ex and D3D11 live in separate DLLs. Only a retained Metal object crosses
++// the ABI. Each device creates its own views and tracks its own command queue.
++namespace {
++struct VideoTarget {
++  WMTTextureInfo info;
++  WMT::Texture texture; // borrowed until the owning surface erases the entry
++};
++std::mutex videoTargetMutex;
++std::unordered_map<uint32_t, VideoTarget> videoTargets;
++uint32_t nextVideoTarget = kD3D9VideoTag;
++} // namespace
++
++HANDLE
++MTLD3D9Surface::shareVideoTarget(WMTTextureInfo info) {
++  std::lock_guard lock(videoTargetMutex);
++  info.gpu_resource_id = m_dxmtTexture->current()->gpuResourceID;
++  info.mach_port = 0;
++  // Never recycle an ID that a caller might still have.
++  if (!IsD3D9VideoHandle(nextVideoTarget))
++    return nullptr;
++  m_videoHandle = nextVideoTarget++;
++  videoTargets.emplace(m_videoHandle, VideoTarget{info, m_texture});
++  return reinterpret_cast<HANDLE>(uintptr_t(m_videoHandle));
++}
++
++extern "C" __declspec(dllexport) obj_handle_t WINAPI
++DXMTOpenD3D9VideoTarget(uint32_t id, WMTTextureInfo *info) {
++  std::lock_guard lock(videoTargetMutex);
++  auto entry = videoTargets.find(id);
++  if (!info || entry == videoTargets.end())
++    return 0;
++  *info = entry->second.info;
++  entry->second.texture.retain();
++  return entry->second.texture.handle;
++}
++#endif
++
+ MTLD3D9Surface::~MTLD3D9Surface() {
++#ifdef __arm64ec__
++  if (m_videoHandle) {
++    std::lock_guard lock(videoTargetMutex);
++    videoTargets.erase(m_videoHandle);
++  }
++#endif
+ #ifdef _WIN32
+   // A GDI DC left open at destruction (a GetDC with no matching ReleaseDC):
+   // tear it down through the same kernel thunk that created it (see GetDC).
+@@ -511,7 +557,11 @@ MTLD3D9Surface::LockRect(D3DLOCKED_RECT *pLockedRect, const RECT *pRect, DWORD F
+   // to the block grid while nulling pRect so the bookkeeping stays whole-surface.
+   // The 'NULL' FOURCC placeholder has no real layout; CreateRenderTarget backs
+   // a lockable one with a 4-bpp (BGRA8 dummy) mirror, so report the same pitch.
+-  const uint32_t row_pitch =
++  // A partial lock cannot describe both the luma plane and the interleaved UV plane.
++  const bool nv12 = m_desc.Format == D3DFMT_NV12;
++  if (nv12 && !IsFullVideoRect(pRect, m_desc.Width, m_desc.Height))
++    return D3DERR_INVALIDCALL;
++  const uint32_t row_pitch = nv12 ? m_desc.Width :
+       IsNullFormat(m_desc.Format) ? (m_desc.Width * 4u) : D3DFormatRowPitch(m_desc.Format, m_desc.Width);
+   if (row_pitch == 0 || m_pitch == 0)
+     return D3DERR_INVALIDCALL;
+@@ -755,11 +805,18 @@ MTLD3D9Surface::UnlockRect() {
+     flagContainerAutoGenDirty();
+   // Reset locked-rect bookkeeping so a subsequent LockRect with a
+   // wider area doesn't accidentally inherit stale narrow bounds.
++#ifdef __arm64ec__
++  const bool publish = isVideoTarget() && !m_locked_readonly && m_locked_w && m_locked_h;
++#endif
+   m_locked_readonly = false;
+   m_locked_no_dirty_update = false;
+   m_locked_x = m_locked_y = m_locked_w = m_locked_h = 0;
+   // ml1490: the lock is released and nothing is half recorded.
+   m_device->settleUploadPressure();
++#ifdef __arm64ec__
++  if (publish && !m_device->finishVideoFrame())
++    return D3DERR_DEVICELOST;
++#endif
+   return D3D_OK;
+ }
+
+diff --git a/src/d3d9/d3d9_surface.hpp b/src/d3d9/d3d9_surface.hpp
+index 79d4894..80850d8 100644
+--- a/src/d3d9/d3d9_surface.hpp
++++ b/src/d3d9/d3d9_surface.hpp
+@@ -80,6 +80,10 @@ public:
+       IDirect3DBaseTexture9 *baseTexture = nullptr
+   );
+   ~MTLD3D9Surface();
++#ifdef __arm64ec__
++  HANDLE shareVideoTarget(WMTTextureInfo info);
++  bool isVideoTarget() const { return m_videoHandle != 0; }
++#endif
+
+   // Internal accessors used by SetRenderTarget / Present blits / etc.
+   // Not part of the IDirect3DSurface9 contract.
+@@ -329,6 +333,9 @@ private:
+   // m_buffer is null.
+   void *m_cpu_ptr = nullptr;
+   uint32_t m_pitch = 0;
++#ifdef __arm64ec__
++  uint32_t m_videoHandle = 0;
++#endif
+   bool m_locked = false;
+   // Texture-wide Lock/GetDC coordination (wined3d resource.map_count model).
+   // map_count counts every active Lock and GetDC across ALL sibling surfaces of
+diff --git a/src/dxmt/dxmt_nv12.hpp b/src/dxmt/dxmt_nv12.hpp
+index 321800e..cc72829 100644
+--- a/src/dxmt/dxmt_nv12.hpp
++++ b/src/dxmt/dxmt_nv12.hpp
+@@ -7,6 +7,7 @@
+  * DXMT is zlib-licensed; this change is offered under the same terms. */
+ #pragma once
+ #include "util_env.hpp"
++#include <cstdint>
+
+ namespace dxmt {
+
+@@ -19,4 +20,21 @@ Nv12Enabled() {
+   return enabled;
+ }
+
++#ifdef __arm64ec__
++// A D3D9Ex decoder can feed a D3D11 game in the same process. Keep the
++// surface and handle extensions independent of D3D11 NV12 textures.
++inline bool
++D3D9VideoEnabled() {
++  static const bool enabled = env::getEnvVar("MADEIRA_D3D9_NV12") == "1";
++  return enabled;
++}
++
++// Distinct from D3D11 local handles (01...) and D3DKMT shares (11...).
++constexpr uint32_t kD3D9VideoTag = 0x20000000u;
++inline bool
++IsD3D9VideoHandle(uintptr_t id) {
++  return id >= kD3D9VideoTag && id < 2 * kD3D9VideoTag;
++}
++#endif
++
+ } // namespace dxmt
+diff --git a/src/dxmt/dxmt_texture.hpp b/src/dxmt/dxmt_texture.hpp
+index 6222e00..ce9e716 100644
+--- a/src/dxmt/dxmt_texture.hpp
++++ b/src/dxmt/dxmt_texture.hpp
+@@ -363,5 +363,12 @@ public:
+   // A second device needs its own dependency tracking over the same Metal texture.
+   Rc<Texture> shareTo(WMT::Device device);
+
++  void adoptVideoTarget(WMT::Reference<WMT::Texture> &&target) {
++    Flags<TextureAllocationFlag> flags;
++    flags.set(TextureAllocationFlag::CpuInvisible);
++    flags.set(TextureAllocationFlag::Shared);
++    rename(new TextureAllocation(this, std::move(target), info_, flags));
++  }
++
+   TextureView &view(TextureViewKey key);
+   TextureView &view(TextureViewKey key, TextureAllocation *allocation);
