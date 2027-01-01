@@ -121,42 +121,42 @@
         }
       }
     },
-    "Controls mouse input from this screen. Takes effect immediately.": {
+    "Automatic keeps the existing touch settings. On and Off override them immediately.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Steuert die Mauseingabe über diesen Bildschirm. Änderungen gelten sofort."
+            "value": "Automatisch behält die bisherigen Touch-Einstellungen bei. Ein und Aus überschreiben sie sofort."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Controla el ratón desde esta pantalla. Los cambios se aplican de inmediato."
+            "value": "Automático conserva los ajustes táctiles existentes. Activado y Desactivado los sustituyen al instante."
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 화면의 터치로 마우스를 조작합니다. 변경 사항은 즉시 적용됩니다."
+            "value": "자동은 기존 터치 설정을 유지합니다. 켜기와 끄기는 해당 설정을 즉시 재정의합니다."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Controla a entrada do mouse por esta tela. As alterações têm efeito imediato."
+            "value": "Automático mantém os ajustes de toque existentes. Ligado e Desligado os substituem imediatamente."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Управление мышью касаниями этого экрана. Изменения применяются сразу."
+            "value": "Автоматически сохраняет текущие настройки касаний. Вкл. и Выкл. сразу переопределяют их."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "控制通过屏幕触控操作鼠标的功能，修改后立即生效。"
+            "value": "自动沿用现有触控设置。开启和关闭会立即覆盖这些设置。"
           }
         }
       }

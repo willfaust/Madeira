@@ -105,20 +105,24 @@ final class MetalHostView: UIView {
 /// was dropped, so its window never got the click that would also have
 /// brought it to the front (log 2026-10-07 19:27).
 @MainActor enum TouchMouseGate {
-    /// Library games use their saved switch live, with On allowing all three pointer modes.
+    /// Only an explicit library choice overrides the original environment/overlay policy.
     static var gameEnabled: Bool? {
         let library = LibraryModel.shared
         return library.current == nil ? nil : library.touchMouseEnabled
     }
     enum Mode: String { case auto, on, off }
-    static let mode: Mode = {
+    private static var loggedMode: Mode?
+    static var mode: Mode {
         let v = MadeiraConfig.gameValue("env.MADEIRA_TOUCH_MOUSE")
             ?? MadeiraConfig.get("env.MADEIRA_TOUCH_MOUSE")  // 1: touches always reach the program as a mouse, 0: never; default: not while touch controller mappings are shown
             ?? ProcessInfo.processInfo.environment["MADEIRA_TOUCH_MOUSE"]
         let m: Mode = v == "1" ? .on : (v == "0" ? .off : .auto)
-        LogStore.shared.log("[touch-mouse] mode=\(m.rawValue)")
+        if loggedMode != m {
+            LogStore.shared.log("[touch-mouse] mode=\(m.rawValue)")
+            loggedMode = m
+        }
         return m
-    }()
+    }
     /// Set by TouchControlsOverlay.configureGamepad: the landscape overlay is
     /// visible, not editing, and has at least one controller mapping.
     static var padOverlay = false

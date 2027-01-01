@@ -28,7 +28,7 @@ def member(source, header):
 
 entry = library[library.index('    var touchMouse: Bool?'):library.index('    var controls: [TouchControl]?')]
 policy = member(view, '@MainActor enum TouchMouseGate')
-live = member(library, '    @Published var touchMouseEnabled = true').replace('@Published ', '')
+live = member(library, '    @Published var touchMouseEnabled: Bool? = nil').replace('@Published ', '')
 setter = member(library, '    func setTouchMouseEnabled(')
 methods = '\n'.join(member(view, header).replace('private ', '') for header in [
     '    private func postSurfacePointer(', '    private func postSurfaceTouchDown(',
@@ -46,9 +46,10 @@ import Foundation
 import CoreGraphics
 #endif
 
-enum MadeiraConfig {
-    static func gameValue(_ key: String) -> String? { nil }
-    static func get(_ key: String) -> String? { nil }
+@MainActor enum MadeiraConfig {
+    static var game: String?, global: String?
+    static func gameValue(_ key: String) -> String? { game }
+    static func get(_ key: String) -> String? { global }
 }
 struct LogStore { static let shared = LogStore(); func log(_ text: String) {} }
 struct LibraryEntry: Codable {
@@ -120,20 +121,20 @@ enum TouchPadRelease { static let on = true }
     @MainActor static func main() throws {
         // Old files lack the new key; existing controls and independent values survive a reload.
         let old = try JSONDecoder().decode(LibraryEntry.self, from: Data(#"{"id":"00000000-0000-0000-0000-000000000001","controls":["A","LS"]}"#.utf8))
-        precondition(old.touchMouse == nil && old.touchMouseEnabled && old.controls == ["A", "LS"])
+        precondition(old.touchMouse == nil && old.touchMouseEnabled == nil && old.controls == ["A", "LS"])
         var other = LibraryEntry(); other.controls = ["D8"]
         let model = LibraryModel.shared
         model.entries = [old, other]; model.current = old.id
         let screen = MetalBackedView(); MetalBackedView.views = [screen]
         model.setTouchMouseEnabled(false, for: old.id)
         let restored = try JSONDecoder().decode([LibraryEntry].self, from: model.saved)
-        precondition(!restored[0].touchMouseEnabled && restored[1].touchMouseEnabled)
+        precondition(restored[0].touchMouseEnabled == false && restored[1].touchMouseEnabled == nil)
         precondition(restored[0].controls == ["A", "LS"] && restored[1].controls == ["D8"])
         // Editing a different game's preference cannot change this running game.
         model.setTouchMouseEnabled(true, for: other.id)
-        precondition(!model.touchMouseEnabled)
+        precondition(model.touchMouseEnabled == false)
         model.setTouchMouseEnabled(true, for: old.id)
-        precondition(model.touchMouseEnabled && model.entries[0].touchMouse == true)
+        precondition(model.touchMouseEnabled == true && model.entries[0].touchMouse == true)
 
         // No restart, and no dependence on any of the three modes or overlay visibility.
         for enabled in [true, false, true] {
@@ -143,14 +144,40 @@ enum TouchPadRelease { static let on = true }
                 precondition(TouchMouseGate.suppressing(touchpad: pad, desktop: desktop) == !enabled)
             } } }
         }
-        // Sessions without a library entry retain their previous environment/overlay policy.
-        model.current = nil
-        let legacy = TouchMouseGate.mode
-        for pad in [false, true] { for desktop in [false, true] { for overlay in [false, true] {
-            TouchMouseGate.padOverlay = overlay
-            let expected = legacy == .off || (legacy == .auto && overlay && !pad && !desktop)
-            precondition(TouchMouseGate.suppressing(touchpad: pad, desktop: desktop) == expected)
-        } } }
+        // Returning to Automatic restores old-file semantics instead of saving a forced On.
+        model.setTouchMouseEnabled(nil, for: old.id)
+        let automatic = try JSONDecoder().decode([LibraryEntry].self, from: model.saved)
+        precondition(automatic[0].touchMouse == nil && automatic[1].touchMouse == true)
+        precondition(model.touchMouseEnabled == nil)
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(automatic[0])) as! [String: Any]
+        precondition(encoded["touchMouse"] == nil)
+
+        // Automatic uses the original game > global > process policy, both inside and
+        // outside the library. Changing the active game's config must not reuse the
+        // first game's static mode. Cover every pointer mode and controller visibility.
+        for game in [nil, "0", "1", "auto"] as [String?] {
+            for global in [nil, "0", "1", "auto"] as [String?] {
+                MadeiraConfig.game = game; MadeiraConfig.global = global
+                let raw = game ?? global ?? ProcessInfo.processInfo.environment["MADEIRA_TOUCH_MOUSE"]
+                let off = raw == "0", auto = raw != "0" && raw != "1"
+                for current in [old.id, nil] as [UUID?] {
+                    model.current = current
+                    for pad in [false, true] { for desktop in [false, true] { for overlay in [false, true] {
+                        TouchMouseGate.padOverlay = overlay
+                        let expected = off || (auto && overlay && !pad && !desktop)
+                        precondition(TouchMouseGate.suppressing(touchpad: pad, desktop: desktop) == expected)
+                    } } }
+                }
+                // An explicit saved On/Off still wins over the configured default.
+                model.current = old.id
+                for enabled in [true, false] {
+                    model.setTouchMouseEnabled(enabled, for: old.id)
+                    precondition(TouchMouseGate.suppressing(touchpad: false, desktop: false) == !enabled)
+                }
+                model.setTouchMouseEnabled(nil, for: old.id)
+            }
+        }
+        MadeiraConfig.game = nil; MadeiraConfig.global = nil
         model.current = old.id; model.touchMouseEnabled = true
         SessionInput.clear()
 
@@ -241,15 +268,17 @@ assert 'view.cancelTouchMouseGesture()' in member(view, '    static func cancelT
 assert 'touchMouseEnabled = entry.touchMouseEnabled' in member(library, '    func begin(')
 assert 'entry.touchMouseEnabled = touchMouseEnabled' in member(library, '    func saveCurrentProfile(')
 finish = member(library, '    private func finish()')
-assert 'MetalBackedView.cancelTouchMouseGestures()' in finish and 'touchMouseEnabled = true' in finish
+assert 'MetalBackedView.cancelTouchMouseGestures()' in finish and 'touchMouseEnabled = nil' in finish
 for callback, phase in [('Began', 'began'), ('Moved', 'moved'), ('Ended', 'ended'), ('Cancelled', 'cancelled')]:
     method = member(view, f'    override func touches{callback}(')
     assert method.index('interceptTouches(') < method.index(f'tmgFilter(touches, .{phase})')
-assert library.count('            touchMouseToggle\n') == 2
+assert library.count('            touchMousePicker\n') == 2
 assert 'model.setTouchMouseEnabled(enabled, for: entry.id)' in member(library, '    private var touchMouseBinding:')
-assert 'model.setTouchMouseEnabled(value, for: id)' in member(library, '    private var touchMouseToggle:')
+assert 'model.setTouchMouseEnabled(value, for: id)' in member(library, '    private var touchMousePicker:')
+assert library.count('Text("Automatic").tag(nil as Bool?)') == 2
+assert library.count('[nil, true, false] as [Bool?]') == 2
 catalog = json.loads((root / 'app/Madeira/Localizable.xcstrings').read_text(encoding='utf-8'))
-for key in ['Touchscreen mouse', 'Controls mouse input from this screen. Takes effect immediately.']:
+for key in ['Touchscreen mouse', 'Automatic keeps the existing touch settings. On and Off override them immediately.']:
     assert key in library
     assert set(catalog['strings'][key]['localizations']) == {'de', 'es', 'ko', 'pt-BR', 'ru', 'zh-Hans'}
 
@@ -260,4 +289,17 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run([os.environ.get('SWIFTC', 'swiftc'), '-swift-version', '6', '-parse-as-library', str(source), '-o', binary], check=True)
     for mode in ['0', '1', 'auto']:
         subprocess.run([binary], env={**os.environ, 'MADEIRA_TOUCH_MOUSE': mode}, check=True)
+    # These compile the same production-backed harness and must fail its behavior
+    # assertions: forced-On defaults and ignored game/global settings were the regressions.
+    mutations = [
+        ('forced-on', 'get { touchMouse }', 'get { touchMouse ?? true }'),
+        ('ignored-game', 'MadeiraConfig.gameValue("env.MADEIRA_TOUCH_MOUSE")', 'Optional<String>.none'),
+        ('ignored-global', 'MadeiraConfig.get("env.MADEIRA_TOUCH_MOUSE")', 'Optional<String>.none'),
+    ]
+    for name, before, after in mutations:
+        assert before in swift
+        source.write_text(swift.replace(before, after, 1), encoding='utf-8')
+        subprocess.run([os.environ.get('SWIFTC', 'swiftc'), '-swift-version', '6', '-parse-as-library', str(source), '-o', binary], check=True)
+        result = subprocess.run([binary], env={**os.environ, 'MADEIRA_TOUCH_MOUSE': 'auto'}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        assert result.returncode != 0, f'{name} negative control unexpectedly passed'
 print('PASS: session lifecycle, both menu styles and game-page wiring')
