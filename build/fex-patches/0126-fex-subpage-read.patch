@@ -1,0 +1,554 @@
+fex-subpage-read: lazy per-4 KB subpage read guard in FEX IR for 16 KB iOS pages (rev=subpage-read-4).
+
+On 16 KB-page iOS kernels, a 4 KB PAGE_NOACCESS page sharing a 16 KB host page with readable
+4 KB neighbors cannot be trapped by host page tables without also revoking read access on the
+neighbors. When opted in, this patch maintains a 4 KB lock bitmap over the main image's executable
+window and emits a 3-instruction IosSubpageGuard check on non-stack, non-constant loads (folding
+constant RIP-relative .rdata/.data loads at compile time). Locked reads redirect to an unmappable
+canonical sentinel (EA + (1ULL << 46)) whose fault handler rewrites ExceptionInformation[1] back
+to the real guest address so the guest VEH sees the exact 4 KB AV READ.
+
+Switch: off by default; env.MADEIRA_FEX_SUBPAGE_READ = 1 or a ';'/',' exe list (e.g. Overwatch.exe)
+enables it. Pairs with env.MADEIRA_SUBPAGE_SWEEP = 0. Applies on top of 0001-0125.
+
+diff --git a/FEXCore/Source/Interface/Core/Addressing.h b/FEXCore/Source/Interface/Core/Addressing.h
+index 89aa364..7991b81 100644
+--- a/FEXCore/Source/Interface/Core/Addressing.h
++++ b/FEXCore/Source/Interface/Core/Addressing.h
+@@ -19,6 +19,9 @@ struct AddressMode {
+   // Size in bytes for the address calculation. 8 for an arm64 hardware mode.
+   IR::OpSize AddrSize;
+   bool NonTSO;
++  bool IsStack = false;
++  bool HasConstAddr = false;
++  uint64_t ConstAddr = 0;
+ };
+ 
+ Ref LoadEffectiveAddress(IREmitter* IREmit, const AddressMode& A, IR::OpSize GPRSize, bool AddSegmentBase, bool AllowUpperGarbage = false);
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 321b331..252917e 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -194,10 +194,20 @@ extern "C" uint32_t FEX_MadeiraOw2Watch; // madeira [ow2-watch], Module.cpp
+ extern "C" void FEX_MadeiraOw2WatchLook(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP);
+ #endif
+ extern "C" bool MadeiraKuserHotPage(uint64_t Address);  // [kuser-hot], OpcodeDispatcher.cpp
++struct MadeiraSubpageReadState {
++  uint64_t Low, Size, TableBase, GuardDelta;
++};
++extern "C" MadeiraSubpageReadState FEX_MadeiraSubpageRead;  // [subpage-read], OpcodeDispatcher.cpp
++static bool MadeiraSubpageReadActive() {
++  return FEX_MadeiraSubpageRead.Size != 0;
++}
+ #else
+ static bool MadeiraKuserHotPage(uint64_t) {
+   return false;
+ }
++static bool MadeiraSubpageReadActive() {
++  return false;
++}
+ #endif
+ 
+ // MADEIRA fex-codebuf-lockfix: set by the Windows front ends at process init (MADEIRA_FEX_CODEBUF_LOCKFIX=1).
+@@ -3233,8 +3243,9 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+     {
+       const uint64_t T0 = IosNowNs();
+       Hit = DiskCache.Lookup(Thread, Region, GuestRIP, DiskCacheGuestCodeKey);
+-      // madeira [kuser-hot]: the saved block was made without the in-line test for the shared system data page.
+-      if (Hit && std::ranges::any_of(Hit->GuestPages, [](uint64_t Page) { return MadeiraKuserHotPage(Page); })) {
++      // madeira [kuser-hot] / [subpage-read]: saved blocks lack this launch's inline table/guard addresses.
++      if (Hit && (MadeiraSubpageReadActive() ||
++                  std::ranges::any_of(Hit->GuestPages, [](uint64_t Page) { return MadeiraKuserHotPage(Page); }))) {
+         Hit.reset();
+       }
+       __sync_add_and_fetch(&g_dc_hit_ns, IosNowNs() - T0);
+@@ -3409,8 +3420,9 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+ 
+     // Disk Cache
+     if (!CodeCache.IsGeneratingCache) {
+-      // madeira [kuser-hot]: a block with the in-line test holds an address of this launch and is not saved.
+-      const bool KuserHotBlock = std::ranges::any_of(CodePages, [](uint64_t Page) { return MadeiraKuserHotPage(Page); });
++      // madeira [kuser-hot] / [subpage-read]: a block with launch-specific addresses is not saved.
++      const bool KuserHotBlock = MadeiraSubpageReadActive() ||
++                                 std::ranges::any_of(CodePages, [](uint64_t Page) { return MadeiraKuserHotPage(Page); });
+       if (DiskCacheGuestCodeKey && !KuserHotBlock) {
+         std::span<const FEXCore::CPU::Relocation> Relocations;
+         if (DebugData && DebugData->Relocations) {
+diff --git a/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp b/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
+index ee9e746..238f476 100644
+--- a/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
+@@ -119,6 +119,60 @@ DEF_OP(AddShift) {
+   add(ConvertSize48(IROp), GetReg(Node), GetReg(Op->Src1), GetReg(Op->Src2), ConvertIRShiftType(Op->Shift), Op->ShiftAmount);
+ }
+ 
++#if defined(FEX_IOS_HOST) && defined(_WIN32)
++extern "C" {
++struct MadeiraSubpageReadState {
++  uint64_t Low;
++  uint64_t Size;
++  uint64_t TableBase;
++  uint64_t GuardDelta;
++};
++extern MadeiraSubpageReadState FEX_MadeiraSubpageRead;
++}
++#endif
++
++DEF_OP(IosSubpageGuard) {
++  auto Op = IROp->C<IR::IROp_IosSubpageGuard>();
++  const auto Dst = GetReg(Node);
++  const auto EA = GetReg(Op->EA);
++  if (Dst != EA) {
++    mov(ARMEmitter::Size::i64Bit, Dst, EA);
++  }
++#if defined(FEX_IOS_HOST) && defined(_WIN32)
++  const uint64_t Low = FEX_MadeiraSubpageRead.Low;
++  const uint64_t Size = FEX_MadeiraSubpageRead.Size;
++  const uint64_t TableBase = FEX_MadeiraSubpageRead.TableBase;
++  if (!Size || !TableBase) {
++    return;
++  }
++  ARMEmitter::ForwardLabel Done;
++  if ((Low & 0x3ffffffULL) == 0 && Size <= 0x4000000ULL && (Low >> 26) < 4096ULL) {
++    // Fast 3-insn check (0 memory loads on 99.9% fast path, no NZCV clobber):
++    // EA in [Low, Low + 64MB) iff (EA >> 26) == (Low >> 26).
++    // Table covers all 64MB (16384 bytes, 0-based; pages >= Size are always 0).
++    lsr(ARMEmitter::Size::i64Bit, TMP1, EA, 26);
++    sub(ARMEmitter::Size::i64Bit, TMP1, TMP1, static_cast<uint32_t>(Low >> 26));
++    (void)cbnz(ARMEmitter::Size::i64Bit, TMP1, &Done);
++    ubfx(ARMEmitter::Size::i64Bit, TMP1, EA, 12, 14);
++    LoadConstant(ARMEmitter::Size::i64Bit, TMP2, TableBase);
++    ldrb(TMP1, TMP2, TMP1.R(), ARMEmitter::ExtendedType::LSL_64, 0);
++    add(ARMEmitter::Size::i64Bit, Dst, EA, TMP1, ARMEmitter::ShiftType::LSL, 46);
++  } else {
++    LoadConstant(ARMEmitter::Size::i64Bit, TMP1, Low);
++    sub(ARMEmitter::Size::i64Bit, TMP1, EA, TMP1);
++    LoadConstant(ARMEmitter::Size::i64Bit, TMP2, Size);
++    sub(ARMEmitter::Size::i64Bit, TMP2, TMP1, TMP2);
++    bic(ARMEmitter::Size::i64Bit, TMP2, TMP2, TMP1);
++    (void)tbz(TMP2, 63, &Done);
++    lsr(ARMEmitter::Size::i64Bit, TMP1, TMP1, 12);
++    LoadConstant(ARMEmitter::Size::i64Bit, TMP2, TableBase);
++    ldrb(TMP1, TMP2, TMP1.R(), ARMEmitter::ExtendedType::LSL_64, 0);
++    add(ARMEmitter::Size::i64Bit, Dst, EA, TMP1, ARMEmitter::ShiftType::LSL, 46);
++  }
++  (void)Bind(&Done);
++#endif
++}
++
+ DEF_OP(AddNZCV) {
+   auto Op = IROp->C<IR::IROp_AddNZCV>();
+ 
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index 9d595f7..c4b3a68 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -3540,7 +3540,7 @@ void OpDispatchBuilder::MOVSOp(OpcodeArgs) {
+       // Store to memory where RDI points
+       _StoreMemGPRAutoTSO(Size, RDI, Src, Size);
+     } else {
+-      auto Src = _LoadMem(RegClass::GPR, Size, RSI, Invalid(), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++      auto Src = _LoadMem(RegClass::GPR, Size, IosSubpageGuard(RSI), Invalid(), OpSize::i8Bit, MemOffsetType::SXTX, 1);
+       _StoreMem(RegClass::GPR, Size, Src, RDI, Invalid(), OpSize::i8Bit, MemOffsetType::SXTX, 1);
+     }
+ 
+@@ -4349,6 +4349,13 @@ void OpDispatchBuilder::CreateJumpBlocks(const fextl::vector<FEXCore::Frontend::
+ }  // namespace FEXCore::IR
+ extern "C" int IosSubfloorWindowForCode(uint64_t Rip, uint64_t* Low, uint64_t* Size, uint64_t* Real);
+ extern "C" uint64_t IosSubfloorToReal(uint64_t Addr);
++struct MadeiraSubpageReadState {
++  uint64_t Low;
++  uint64_t Size;
++  uint64_t TableBase;
++  uint64_t GuardDelta;
++};
++extern "C" MadeiraSubpageReadState FEX_MadeiraSubpageRead = {};
+ namespace FEXCore::IR {
+ /* madeira [kuser-inline] (env MADEIRA_FEX_KUSER_INLINE = 1 turns it on). kuser-rebase only sees reads of 0x7ffe0000 whose
+  * address is written in the instruction. Copy protection keeps it in a register, so every such read is a Mach exception
+@@ -4423,6 +4430,15 @@ void OpDispatchBuilder::BeginFunction(uint64_t RIP, const fextl::vector<FEXCore:
+   {
+     uint64_t Low = 0, Sz = 0, Real = 0;
+     IosXl.On = false;
++    IosSp.On = false;
++    if (_Is64BitMode && FEX_MadeiraSubpageRead.Size && !CTX->RequiresRelocatableConstants() &&
++        (RIP - FEX_MadeiraSubpageRead.Low) < FEX_MadeiraSubpageRead.Size) {
++      IosSp.On = true;
++      IosSp.Low = FEX_MadeiraSubpageRead.Low;
++      IosSp.Size = FEX_MadeiraSubpageRead.Size;
++      IosSp.TableBase = FEX_MadeiraSubpageRead.TableBase;
++      IosSp.GuardDelta = FEX_MadeiraSubpageRead.GuardDelta;
++    }
+     // madeira [fex-cache-rebase]: a saved block (disk cache) may run in a later launch, where the image is mapped
+     // somewhere else: Real can't be baked in. env.MADEIRA_FEX_CACHE_NO_REBASE = 0: baked in, as before.
+     static int NoRebase = -1;
+@@ -4793,7 +4809,9 @@ AddressMode OpDispatchBuilder::DecodeAddress(const X86Tables::DecodedOp& Op, con
+     A.AddrSize = GPRSize;
+   } else if (Operand.IsGPRDirect()) {
+     A.Base = LoadGPRRegister(Operand.Data.GPR.GPR, GPRSize);
+-    A.NonTSO |= IsNonTSOReg(AccessType, Operand.Data.GPR.GPR);
++    const bool Stk = IsNonTSOReg(AccessType, Operand.Data.GPR.GPR);
++    A.NonTSO |= Stk;
++    A.IsStack |= Stk;
+   } else if (Operand.IsGPRIndirect() || Operand.IsGPRIndirectRelocation()) {
+     A.Base = LoadGPRRegister(Operand.Data.GPRIndirect.GPR, GPRSize);
+     if (Operand.IsGPRIndirectRelocation()) {
+@@ -4807,7 +4825,9 @@ AddressMode OpDispatchBuilder::DecodeAddress(const X86Tables::DecodedOp& Op, con
+         A.Offset = static_cast<int32_t>(Operand.Data.GPRIndirect.Displacement);
+       }
+     }
+-    A.NonTSO |= IsNonTSOReg(AccessType, Operand.Data.GPRIndirect.GPR);
++    const bool Stk = IsNonTSOReg(AccessType, Operand.Data.GPRIndirect.GPR);
++    A.NonTSO |= Stk;
++    A.IsStack |= Stk;
+   } else if (Operand.IsRIPRelative() || Operand.IsRIPRelativeRelocation()) {
+     if (Is64BitMode) {
+       if (Operand.IsRIPRelative() && Operand.Data.RIPLiteral.PatchableDisp) {
+@@ -4815,6 +4835,10 @@ AddressMode OpDispatchBuilder::DecodeAddress(const X86Tables::DecodedOp& Op, con
+                                     Op->PC + Operand.Data.RIPLiteral.DispOffset, 4);
+       } else {
+         A.Base = GetRelocatedPC(Op, static_cast<int32_t>(Operand.Data.RIPLiteral.Value));
++        if (Operand.IsRIPRelative()) {
++          A.HasConstAddr = true;
++          A.ConstAddr = Op->PC + Op->InstSize + static_cast<int32_t>(Operand.Data.RIPLiteral.Value);
++        }
+       }
+     } else {
+       // 32bit this isn't RIP relative but instead absolute
+@@ -4864,7 +4888,9 @@ AddressMode OpDispatchBuilder::DecodeAddress(const X86Tables::DecodedOp& Op, con
+       A.Offset = static_cast<int32_t>(Operand.Data.SIB.Offset);
+     }
+ 
+-    A.NonTSO |= IsNonTSOReg(AccessType, Operand.Data.SIB.Base) || IsNonTSOReg(AccessType, Operand.Data.SIB.Index);
++    const bool Stk = IsNonTSOReg(AccessType, Operand.Data.SIB.Base) || IsNonTSOReg(AccessType, Operand.Data.SIB.Index);
++    A.NonTSO |= Stk;
++    A.IsStack |= Stk;
+   } else if (Operand.IsLiteralRelocation()) {
+     A.Base = _EntrypointOffset(GPRSize, Operand.Data.LiteralRelocation.EntrypointOffset);
+   } else if (Operand.IsLiteralPatchable()) {
+@@ -4981,7 +5007,7 @@ Ref OpDispatchBuilder::LoadSource_WithOpSize(RegClass Class, const X86Tables::De
+     IosKuserRebase(A, OpSize); // [kuser-rebase]: real loads only, never LEA's address
+ #endif
+     if (OpSize == OpSize::f80Bit) {
+-      Ref MemSrc = LoadEffectiveAddress(this, A, GetGPROpSize(), true);
++      Ref MemSrc = IosSubpageGuard(LoadEffectiveAddress(this, A, GetGPROpSize(), true));
+       if (CTX->HostFeatures.SupportsSVE()) {
+         Result = _LoadMemX87SVEOptPredicate(OpSize::i128Bit, OpSize::i16Bit, MemSrc);
+       } else {
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index df116fc..0d0dc7e 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -2757,9 +2757,30 @@ private:
+     return Add(OpSize::i64Bit, EA, D);
+   }
+ #if defined(FEX_IOS_HOST) && defined(_WIN32)
++  /* madeira [subpage-read]: on iOS (16 KB host pages), unlocking one 4 KB page of a decrypt-on-demand
++   * image makes its locked 4 KB neighbours host-readable while still encrypted. Rather than eagerly
++   * sweeping neighbours (which trips Blizzard's 0xc0 honeypot pages -> problem 0x304), check guest
++   * loads against a per-4KB PAGE_NOACCESS byte table and redirect locked loads into a reserved
++   * PROT_NONE guard window so the load faults at the exact guest RIP. Computed without touching NZCV. */
++  struct {
++    bool On {false};
++    uint64_t Low {0}, Size {0}, TableBase {0}, GuardDelta {0};
++  } IosSp;
++  Ref IosSubpageGuard(Ref EA) {
++    if (!IosSp.On) return EA;
++    return _IosSubpageGuard(EA);
++  }
++  Ref IosSubpageGuardConst(Ref EA, uint64_t ConstAddr) {
++    if (!IosSp.On || (ConstAddr - IosSp.Low) >= IosSp.Size) return EA;
++    const uint64_t PageIdx = (ConstAddr - IosSp.Low) >> 12;
++    Ref Locked = _LoadMem(RegClass::GPR, OpSize::i8Bit, Constant(IosSp.TableBase + PageIdx), Invalid(), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++    return _AddShift(OpSize::i64Bit, EA, Locked, ShiftType::LSL, 46);
++  }
+   // madeira [kuser-rebase]: a load from a constant address inside KUSER_SHARED_DATA (0x7ffe0000) goes to
+   // the page's real, relocated address. Definition and credit in OpcodeDispatcher.cpp.
+   void IosKuserRebase(AddressMode& A, IR::OpSize Size);
++#else
++  Ref IosSubpageGuard(Ref EA) { return EA; }
+ #endif
+   IROp_IRHeader* CurrentHeader {};
+ 
+@@ -2808,6 +2829,7 @@ private:
+   Ref _LoadMemAutoTSO(RegClass Class, OpSize Size, Ref ssa0, OpSize Align = OpSize::i8Bit) {
+     OrderMetadataLoad(IsTSOEnabled(Class));
+     ssa0 = IosXlate(ssa0);
++    ssa0 = IosSubpageGuard(ssa0);
+     if (IsTSOEnabled(Class)) {
+       return _LoadMemTSO(Class, Size, ssa0, Invalid(), Align, MemOffsetType::SXTX, 1);
+     } else {
+@@ -2824,11 +2846,26 @@ private:
+   Ref _LoadMemAutoTSO(RegClass Class, OpSize Size, const AddressMode& A, OpSize Align = OpSize::i8Bit) {
+     const bool AtomicTSO = IsTSOEnabled(Class) && !A.NonTSO;
+     OrderMetadataLoad(AtomicTSO);
++#if defined(FEX_IOS_HOST) && defined(_WIN32)
++    const bool SpConst = IosSp.On && (A.HasConstAddr || (!A.Segment && !A.Base && !A.Index));
++    const uint64_t SpConstAddr = A.HasConstAddr ? (A.ConstAddr + static_cast<uint64_t>(A.Offset))
++                                                : static_cast<uint64_t>(A.Offset);
++    const bool SpNeed = IosSp.On && !A.Segment && !A.IsStack && (!SpConst || (SpConstAddr - IosSp.Low) < IosSp.Size);
++    if (IosXl.On || SpNeed) {   // ml1057 / [subpage-read]: test needs the EFFECTIVE address, so materialise it
++      Ref EA = IosXlate(LoadEffectiveAddress(this, A, GetGPROpSize(), true));
++      if (SpNeed) {
++        EA = SpConst ? IosSubpageGuardConst(EA, SpConstAddr) : IosSubpageGuard(EA);
++      }
++      return AtomicTSO ? _LoadMemTSO(Class, Size, EA, Invalid(), Align, MemOffsetType::SXTX, 1)
++                       : _LoadMem(Class, Size, EA, Invalid(), Align, MemOffsetType::SXTX, 1);
++    }
++#else
+     if (IosXl.On) {   // ml1057: the window test needs the EFFECTIVE address, so materialise it
+       Ref EA = IosXlate(LoadEffectiveAddress(this, A, GetGPROpSize(), true));
+       return AtomicTSO ? _LoadMemTSO(Class, Size, EA, Invalid(), Align, MemOffsetType::SXTX, 1)
+                        : _LoadMem(Class, Size, EA, Invalid(), Align, MemOffsetType::SXTX, 1);
+     }
++#endif
+     const auto B = SelectAddressMode(this, A, GetGPROpSize(), CTX->HostFeatures.SupportsTSOImm9, AtomicTSO, Class != RegClass::GPR, Size);
+ 
+     if (AtomicTSO) {
+@@ -2873,7 +2910,15 @@ private:
+     const bool AtomicTSO = IsTSOEnabled(Class) && !A.NonTSO;
+ 
+     // Use ldp if possible, otherwise fallback on two loads.
++#if defined(FEX_IOS_HOST) && defined(_WIN32)
++    const uint64_t PairAddr = A.HasConstAddr ? (A.ConstAddr + static_cast<uint64_t>(A.Offset)) : 0;
++    const bool SpPairSkip = !IosSp.On || A.IsStack ||
++                            (A.HasConstAddr && (PairAddr - IosSp.Low) >= IosSp.Size &&
++                             ((PairAddr + IR::OpSizeToSize(Size)) - IosSp.Low) >= IosSp.Size);
++    if (!AtomicTSO && !A.Segment && SpPairSkip && Size >= OpSize::i32Bit && Size <= OpSize::i128Bit) {
++#else
+     if (!AtomicTSO && !A.Segment && Size >= OpSize::i32Bit && Size <= OpSize::i128Bit) {
++#endif
+       OrderMetadataLoad(false);
+       const auto B = SelectPairAddressMode(A, Size);
+       return LoadMemPair(Class, Size, B.Base, B.Offset);
+diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
+index 10c76b1..ca4da88 100644
+--- a/FEXCore/Source/Interface/IR/IR.json
++++ b/FEXCore/Source/Interface/IR/IR.json
+@@ -1160,6 +1160,10 @@
+           "Shift != ShiftType::ROR"
+         ]
+       },
++      "GPR = IosSubpageGuard GPR:$EA": {
++        "Desc": [ "iOS subpage read guard: redirects EA inside locked 4KB pages to unmappable guard window without clobbering NZCV" ],
++        "DestSize": "OpSize::i64Bit"
++      },
+       "GPR = AddWithFlags OpSize:#Size, GPR:$Src1, GPR:$Src2": {
+         "Desc": [ "Integer add. Truncates and sets NZCV per AddNZCV"],
+         "Inline": ["", "LargeAddSub"],
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 54618bb..2c56c73 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -76,6 +76,120 @@ extern "C" int ios_va_log_len;
+ extern "C" uint32_t FEX_MadeiraSectionViews; // madeira [section-views], Core.cpp
+ extern "C" uint32_t FEX_MadeiraNoExecInval;  // madeira [noexec-inval], Core.cpp
+ extern "C" uint32_t FEX_MadeiraFcwHw;         // madeira [fcw-hw], X87.cpp
++#ifdef FEX_IOS_HOST
++struct MadeiraSubpageReadState {
++  uint64_t Low, Size, TableBase, GuardDelta;
++};
++extern "C" MadeiraSubpageReadState FEX_MadeiraSubpageRead; // madeira [subpage-read], OpcodeDispatcher.cpp
++static uint64_t IosSpGuardBase = 0, IosSpGuardEnd = 0;
++static uint8_t* IosSpTable = nullptr;
++static uint64_t IosSpLow = 0, IosSpSize = 0, IosSpGuardDelta = 0;
++static uint64_t IosSpNumPages = 0;
++static std::atomic<uint64_t> IosSpFaults {0}, IosSpStaleRetries {0};
++
++static void IosSubpageReadNotify(uint64_t Address, uint64_t Size, ULONG Prot) {
++  if (!IosSpTable || !IosSpSize || !Size) {
++    return;
++  }
++  const uint64_t Start = Address & ~0xFFFULL;
++  const uint64_t End = (Address + Size + 0xFFFULL) & ~0xFFFULL;
++  if (End <= IosSpLow || Start >= IosSpLow + IosSpSize) {
++    return;
++  }
++  const uint64_t Lo = Start < IosSpLow ? IosSpLow : Start;
++  const uint64_t Hi = End > IosSpLow + IosSpSize ? IosSpLow + IosSpSize : End;
++  const uint8_t Locked = ((Prot & 0xFF) == PAGE_NOACCESS) ? 1 : 0;
++  for (uint64_t P = Lo; P < Hi; P += 0x1000) {
++    const uint64_t Idx = (P - IosSpLow) >> 12;
++    __atomic_store_n(&IosSpTable[Idx], Locked, __ATOMIC_RELEASE);
++  }
++}
++
++static bool IosNameInList(std::string_view List, const char* Name);
++extern "C" NTSTATUS WINAPI NtReadVirtualMemory(HANDLE, const void*, void*, SIZE_T, SIZE_T*);
++
++static void IosSubpageReadInit(uint64_t ImageBase, const char* AppName) {
++  const char* Opt = getenv("MADEIRA_FEX_SUBPAGE_READ");
++  const bool On = Opt && (!strcmp(Opt, "1") || IosNameInList(Opt, AppName));
++  if (!On || !ImageBase) {
++    return;
++  }
++  IMAGE_DOS_HEADER Dos {};
++  IMAGE_NT_HEADERS64 Nt {};
++  SIZE_T Got = 0;
++  if (NtReadVirtualMemory(NtCurrentProcess(), reinterpret_cast<const void*>(ImageBase), &Dos, sizeof(Dos), &Got) != 0 ||
++      Got != sizeof(Dos) || Dos.e_magic != IMAGE_DOS_SIGNATURE || Dos.e_lfanew <= 0 ||
++      NtReadVirtualMemory(NtCurrentProcess(), reinterpret_cast<const void*>(ImageBase + Dos.e_lfanew), &Nt, sizeof(Nt), &Got) != 0 ||
++      Got != sizeof(Nt) || Nt.Signature != IMAGE_NT_SIGNATURE) {
++    return;
++  }
++  const uint64_t ImgSize = (static_cast<uint64_t>(Nt.OptionalHeader.SizeOfImage) + 0xFFFULL) & ~0xFFFULL;
++  if (!ImgSize || ImgSize > (256ULL << 20)) {
++    return;
++  }
++  // Narrow the watched window to executable code sections (rounded up to 16 MB for 1-insn movz
++  // constant in JIT), so .rdata/.data RIP-relative loads skip the guard at compile time.
++  uint64_t ExecEnd = 0;
++  const uint16_t NumSecs = Nt.FileHeader.NumberOfSections;
++  const uint64_t SecTableOff = static_cast<uint64_t>(Dos.e_lfanew) + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) +
++                               Nt.FileHeader.SizeOfOptionalHeader;
++  for (uint16_t i = 0; i < NumSecs && i < 64; ++i) {
++    IMAGE_SECTION_HEADER Sec {};
++    if (NtReadVirtualMemory(NtCurrentProcess(),
++                            reinterpret_cast<const void*>(ImageBase + SecTableOff + i * sizeof(Sec)),
++                            &Sec, sizeof(Sec), &Got) == 0 && Got == sizeof(Sec)) {
++      if (Sec.Characteristics & IMAGE_SCN_MEM_EXECUTE) {
++        const uint64_t SecLen = Sec.Misc.VirtualSize > Sec.SizeOfRawData ? Sec.Misc.VirtualSize : Sec.SizeOfRawData;
++        const uint64_t End = static_cast<uint64_t>(Sec.VirtualAddress) + SecLen;
++        if (End > ExecEnd) ExecEnd = End;
++      }
++    }
++  }
++  uint64_t WatchSize = ImgSize;
++  if (ExecEnd > 0 && ExecEnd < ImgSize) {
++    const uint64_t Rounded = (ExecEnd + 0xFFFFFFULL) & ~0xFFFFFFULL;
++    WatchSize = Rounded < ImgSize ? Rounded : ImgSize;
++  }
++  const uint64_t Pages = WatchSize >> 12;
++  const uint64_t TableBytes = Pages > 16384 ? Pages : 16384; // cover full 64 MB fast-path window
++  auto* Table = static_cast<uint8_t*>(::VirtualAlloc(nullptr, TableBytes, MEM_COMMIT | MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE));
++  if (!Table) {
++    LogMan::Msg::EFmt("[subpage-read] rev=subpage-read-4 FAILED to allocate table for {} ({:#x}+{:#x})",
++                      AppName, ImageBase, WatchSize);
++    return;
++  }
++  // Unmappable canonical sentinel: EA + (1ULL << 46) emitted as single ARM64 `add xD, xEA, xLocked, lsl #46`.
++  // Above iOS 39/40-bit VA and Wine's map, below ARM64 TBI (bits 63:56 = 0), invisible to VirtualQuery/scanners.
++  static constexpr uint64_t kGuardDelta = 1ULL << 46;
++  IosSpLow = ImageBase;
++  IosSpSize = WatchSize;
++  IosSpNumPages = Pages;
++  IosSpTable = Table;
++  IosSpGuardDelta = kGuardDelta;
++  IosSpGuardBase = ImageBase + kGuardDelta;
++  IosSpGuardEnd = IosSpGuardBase + WatchSize;
++
++  // Seed initial PAGE_NOACCESS pages if any are already locked.
++  for (uint64_t P = ImageBase; P < ImageBase + WatchSize;) {
++    MEMORY_BASIC_INFORMATION Mbi {};
++    SIZE_T Len = 0;
++    if (NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(P), MemoryBasicInformation, &Mbi, sizeof(Mbi), &Len) != 0 ||
++        !Mbi.RegionSize) {
++      P += 0x1000;
++      continue;
++    }
++    const uint64_t Next = P + Mbi.RegionSize;
++    if (Mbi.State == MEM_COMMIT && (Mbi.Protect & 0xFF) == PAGE_NOACCESS) {
++      IosSubpageReadNotify(P, Mbi.RegionSize, PAGE_NOACCESS);
++    }
++    P = Next > P ? Next : P + 0x1000;
++  }
++
++  FEX_MadeiraSubpageRead = {IosSpLow, IosSpSize, reinterpret_cast<uint64_t>(IosSpTable), IosSpGuardDelta};
++  LogMan::Msg::EFmt("[subpage-read] rev=subpage-read-4 on for {}: watch={:#x}+{:#x} (img={:#x}) guard={:#x} table={:#x} (MADEIRA_FEX_SUBPAGE_READ=0 turns it off)",
++                    AppName, IosSpLow, IosSpSize, ImgSize, IosSpGuardBase, reinterpret_cast<uint64_t>(IosSpTable));
++}
++#endif // FEX_IOS_HOST
+ static uint32_t IosVqGuestProt = 0;           // madeira [vq-guest-prot]: 0 not read yet, 1 off, 2 on
+ extern "C" uint32_t FEX_MadeiraJitInvalCheck; // madeira [jit-inval], Core.cpp
+ extern "C" uint32_t FEX_MadeiraSmcBlock; // madeira [smc-block], Core.cpp
+@@ -1785,8 +1899,8 @@ public:
+     if (InvalidationTracker->IsHotSMCPage(Address)) {
+       return true;
+     }
+-    // madeira [section-views]: code in a data-section view whose section has another view mapped
+-    // can be rewritten through that view without a fault; check it per instruction.
++    // madeira [section-views]: code in a view that shares a data section with another view
++    // can be modified through the other view without tripping this view's write-trap.
+     return FEX_MadeiraSectionViews && InvalidationTracker->IsSharedSectionPage(Address);
+   }
+ 
+@@ -2660,6 +2774,9 @@ NTSTATUS ProcessInit() {
+ 
+   auto MainModule = reinterpret_cast<__TEB*>(NtCurrentTeb())->Peb->ImageBaseAddress;
+   HandleImageMap(reinterpret_cast<uint64_t>(MainModule), true);
++#ifdef FEX_IOS_HOST
++  IosSubpageReadInit(reinterpret_cast<uint64_t>(MainModule), AppConfigName.c_str());
++#endif
+ 
+   HandleImageMap(NtDllBase);
+ 
+@@ -2898,6 +3015,47 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
+   if (Exception->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
+     const auto FaultAddress = static_cast<uint64_t>(Exception->ExceptionInformation[1]);
+ 
++#ifdef FEX_IOS_HOST
++    // madeira [subpage-read]: a guest load redirected to our sentinel guard window.
++    // Either another thread unlocked the 4 KB page in the meantime (retry at guest RIP ONCE per
++    // thread+addr, so a direct guest probe of the sentinel window can never loop) or it is still
++    // PAGE_NOACCESS (map the fault address back to the real image VA and rethrow AV READ).
++    if (IosSpGuardBase && FaultAddress >= IosSpGuardBase && FaultAddress < IosSpGuardEnd) {
++      const uint64_t RealAddr = FaultAddress - IosSpGuardDelta;
++      const uint64_t PageIdx = (RealAddr - IosSpLow) >> 12;
++      const uint8_t StillLocked = PageIdx < IosSpNumPages ? __atomic_load_n(&IosSpTable[PageIdx], __ATOMIC_ACQUIRE) : 0;
++      if (!StillLocked && CTX && CTX->IsAddressInCodeBuffer(Thread, NativeContext->Pc)) {
++        static std::atomic<uint64_t> LastStaleAddr[16] {};
++        const uint32_t Slot = (static_cast<uint32_t>(GetCurrentThreadId()) >> 2) & 15U;
++        if (LastStaleAddr[Slot].exchange(FaultAddress, std::memory_order_relaxed) != FaultAddress) {
++          const uint64_t N = IosSpStaleRetries.fetch_add(1, std::memory_order_relaxed) + 1;
++          if (N <= 16 || (N % 256) == 0) {
++            LogMan::Msg::EFmt("[subpage-read] stale-race retry #{} real={:#x} pc={:#x}", N, RealAddr, NativeContext->Pc);
++          }
++          Exception::ReconstructThreadState(Thread, *NativeContext);
++          NativeContext->Pc = CPUArea.DispatcherLoopTopEnterECFillSRA();
++          NativeContext->Sp = CPUArea.EmulatorStackBase();
++          NativeContext->X11 = 1;
++          NativeContext->X17 = reinterpret_cast<uint64_t>(CPUArea.Area);
++          return true;
++        }
++        LastStaleAddr[Slot].store(0, std::memory_order_relaxed);
++        // Repeated fault on the exact same address while unlocked -> genuine guest access to sentinel; pass through!
++      } else {
++        Exception->ExceptionInformation[1] = RealAddr;
++        const uint64_t N = IosSpFaults.fetch_add(1, std::memory_order_relaxed) + 1;
++        if (N <= 32 || (N % 256) == 0) {
++          LogMan::Msg::EFmt("[subpage-read] fault #{} real={:#x} (guard={:#x}) access={} pc={:#x}", N, RealAddr, FaultAddress,
++                            static_cast<uint64_t>(Exception->ExceptionInformation[0]), NativeContext->Pc);
++        }
++        if (CTX && CTX->IsAddressInCodeBuffer(Thread, NativeContext->Pc)) {
++          Exception::RethrowGuestException(Thread, *Exception, *NativeContext);
++          return true;
++        }
++      }
++    }
++#endif
++
+     if (FEX::Windows::CallRetStack::HandleAccessViolation(Thread, FaultAddress, NativeContext->X17)) {
+       if (IosDeferAvLog) IosLogAv();
+       return true;
+@@ -3305,6 +3463,11 @@ void NotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot, BOOL
+     // MEM_RESET(_UNDO) ignores the passed permissions
+     const bool ReserveOnly = (Type & (MEM_COMMIT | MEM_RESERVE)) == MEM_RESERVE; // MADEIRA [skip-reserve]
+     if (!Status && !(Type & (MEM_RESET | MEM_RESET_UNDO)) && !(ReserveOnly && SkipReserveOnly())) {
++#ifdef FEX_IOS_HOST
++      if (!ReserveOnly) {
++        IosSubpageReadNotify(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), Prot);
++      }
++#endif
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), Prot);
+     }
+   }
+@@ -3339,6 +3502,9 @@ void NotifyMemoryProtect(void* Address, SIZE_T Size, ULONG NewProt, BOOL After,
+ 
+   if (After) {
+     if (!Status) {
++#ifdef FEX_IOS_HOST
++      IosSubpageReadNotify(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), NewProt);
++#endif
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), NewProt);
+     }
+   }

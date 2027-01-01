@@ -1,0 +1,204 @@
+fex-noexec-inval: do not cache pure NOEXEC/PARTIAL fault stubs and invalidate the preceding page on exec-grant.
+
+When a thread decodes a page-straddling instruction whose tail lies on a still-non-executable page,
+FEX emits a PARTIAL_DECODE_INST stub on the preceding page. Previously, granting execute permission
+to the second page only invalidated that page, leaving the stale PARTIAL stub cached on the
+preceding page; concurrent VirtualProtect(EXEC) races could also leave pure NOEXEC stubs cached.
+
+Switch: on by default; env.MADEIRA_FEX_NOEXEC_INVAL = 0 turns it off. Applies on top of 0001-0124.
+
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 5873ab9..321b331 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -203,6 +203,9 @@ static bool MadeiraKuserHotPage(uint64_t) {
+ // MADEIRA fex-codebuf-lockfix: set by the Windows front ends at process init (MADEIRA_FEX_CODEBUF_LOCKFIX=1).
+ extern "C" bool madeira_fex_codebuf_lockfix;
+ bool madeira_fex_codebuf_lockfix = false;
++// MADEIRA [noexec-inval]: do not cache pure NOEXEC/PARTIAL_DECODE fault stubs (default on; MADEIRA_FEX_NOEXEC_INVAL=0 off).
++extern "C" uint32_t FEX_MadeiraNoExecInval;
++uint32_t FEX_MadeiraNoExecInval = 1;
+ 
+ namespace FEXCore::Context {
+ ContextImpl::ContextImpl(const FEXCore::HostFeatures& Features)
+@@ -3375,45 +3378,61 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+ 
+   fextl::vector<uint64_t> CodePages;
+ 
+-  if (NeedsAddGuestCodeRanges) {
+-    // Track in the guest to host map all entrypoints for all pages the compiled block touches, if any page didn't previously
+-    // contain code, inform the frontend so it can setup SMC detection.
++  // madeira [noexec-inval]: never cache a pure NOEXEC / PARTIAL_DECODE fault stub in LookupCache
++  // or DiskCache. A concurrent VirtualProtect(EXEC) race or cross-page PARTIAL decode can otherwise
++  // leave stale AV EXEC fault stubs cached after the target page is already executable.
++  // Off: env.MADEIRA_FEX_NOEXEC_INVAL = 0.
++  bool IsPureNoExecStub = false;
++  if (FEX_MadeiraNoExecInval && NeedsAddGuestCodeRanges) {
+     auto BlockInfo = Thread->FrontendDecoder->GetDecodedBlockInfo();
+-    CodePages.reserve(BlockInfo->CodePages.size());
+-    CodePages.insert(CodePages.end(), BlockInfo->CodePages.begin(), BlockInfo->CodePages.end());
+-    for (auto CodePage : BlockInfo->CodePages) {
+-      if (Thread->LookupCache->AddBlockExecutableRange(Thread, BlockInfo->EntryPoints, CodePage, FEXCore::Utils::FEX_PAGE_SIZE) &&
+-          !Thread->FrontendDecoder->TrappedBeforeDecoding(CodePage)) {
+-        SyscallHandler->MarkGuestExecutableRange(Thread, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
+-      }
++    if (BlockInfo->Blocks.size() == 1 && BlockInfo->TotalInstructionCount == 0 &&
++        (BlockInfo->Blocks[0].BlockStatus == Frontend::Decoder::DecodedBlockStatus::NOEXEC_INST ||
++         BlockInfo->Blocks[0].BlockStatus == Frontend::Decoder::DecodedBlockStatus::PARTIAL_DECODE_INST)) {
++      IsPureNoExecStub = true;
+     }
+   }
+ 
+-  // Disk Cache
+-  if (!CodeCache.IsGeneratingCache) {
+-    // madeira [kuser-hot]: a block with the in-line test holds an address of this launch and is not saved.
+-    const bool KuserHotBlock = std::ranges::any_of(CodePages, [](uint64_t Page) { return MadeiraKuserHotPage(Page); });
+-    if (DiskCacheGuestCodeKey && !KuserHotBlock) {
+-      std::span<const FEXCore::CPU::Relocation> Relocations;
+-      if (DebugData && DebugData->Relocations) {
+-        Relocations = *DebugData->Relocations;
+-      }
+-      std::span<const uint8_t> GuestCode = {reinterpret_cast<const uint8_t*>(StartAddr), Length};
+-      const Frontend::Decoder::DecodedBlockInformation* BlockInfo =
+-        NeedsAddGuestCodeRanges ? Thread->FrontendDecoder->GetDecodedBlockInfo() : nullptr;
+-      if (DiskCache.Store(Thread, Region, GuestRIP, *DiskCacheGuestCodeKey, GuestCode, CompiledCode, Relocations, BlockInfo)) {
+-        __sync_add_and_fetch(&g_dc_stores, 1);
++  if (!IsPureNoExecStub) {
++    if (NeedsAddGuestCodeRanges) {
++      // Track in the guest to host map all entrypoints for all pages the compiled block touches, if any page didn't previously
++      // contain code, inform the frontend so it can setup SMC detection.
++      auto BlockInfo = Thread->FrontendDecoder->GetDecodedBlockInfo();
++      CodePages.reserve(BlockInfo->CodePages.size());
++      CodePages.insert(CodePages.end(), BlockInfo->CodePages.begin(), BlockInfo->CodePages.end());
++      for (auto CodePage : BlockInfo->CodePages) {
++        if (Thread->LookupCache->AddBlockExecutableRange(Thread, BlockInfo->EntryPoints, CodePage, FEXCore::Utils::FEX_PAGE_SIZE) &&
++            !Thread->FrontendDecoder->TrappedBeforeDecoding(CodePage)) {
++          SyscallHandler->MarkGuestExecutableRange(Thread, CodePage, FEXCore::Utils::FEX_PAGE_SIZE);
++        }
+       }
+     }
+ 
+-    if (CodeMapWriter && Region && Region->FileStartVA != 0) {
+-      CodeMapWriter->AppendBlock(*Region, GuestRIP);
++    // Disk Cache
++    if (!CodeCache.IsGeneratingCache) {
++      // madeira [kuser-hot]: a block with the in-line test holds an address of this launch and is not saved.
++      const bool KuserHotBlock = std::ranges::any_of(CodePages, [](uint64_t Page) { return MadeiraKuserHotPage(Page); });
++      if (DiskCacheGuestCodeKey && !KuserHotBlock) {
++        std::span<const FEXCore::CPU::Relocation> Relocations;
++        if (DebugData && DebugData->Relocations) {
++          Relocations = *DebugData->Relocations;
++        }
++        std::span<const uint8_t> GuestCode = {reinterpret_cast<const uint8_t*>(StartAddr), Length};
++        const Frontend::Decoder::DecodedBlockInformation* BlockInfo =
++          NeedsAddGuestCodeRanges ? Thread->FrontendDecoder->GetDecodedBlockInfo() : nullptr;
++        if (DiskCache.Store(Thread, Region, GuestRIP, *DiskCacheGuestCodeKey, GuestCode, CompiledCode, Relocations, BlockInfo)) {
++          __sync_add_and_fetch(&g_dc_stores, 1);
++        }
++      }
++
++      if (CodeMapWriter && Region && Region->FileStartVA != 0) {
++        CodeMapWriter->AppendBlock(*Region, GuestRIP);
++      }
+     }
+-  }
+ 
+-  // Insert to lookup cache
+-  for (auto [GuestAddr, HostAddr] : CompiledCode.EntryPoints) {
+-    Thread->LookupCache->AddBlockMapping(Thread, GuestAddr, CodePages, HostAddr);
++    // Insert to lookup cache
++    for (auto [GuestAddr, HostAddr] : CompiledCode.EntryPoints) {
++      Thread->LookupCache->AddBlockMapping(Thread, GuestAddr, CodePages, HostAddr);
++    }
+   }
+ 
+   // Clear any relocations that might have been generated
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index dd2dac1..54618bb 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -74,6 +74,7 @@ extern "C" char ios_va_log[];
+ extern "C" int ios_va_log_len;
+ 
+ extern "C" uint32_t FEX_MadeiraSectionViews; // madeira [section-views], Core.cpp
++extern "C" uint32_t FEX_MadeiraNoExecInval;  // madeira [noexec-inval], Core.cpp
+ extern "C" uint32_t FEX_MadeiraFcwHw;         // madeira [fcw-hw], X87.cpp
+ static uint32_t IosVqGuestProt = 0;           // madeira [vq-guest-prot]: 0 not read yet, 1 off, 2 on
+ extern "C" uint32_t FEX_MadeiraJitInvalCheck; // madeira [jit-inval], Core.cpp
+@@ -2613,6 +2614,12 @@ NTSTATUS ProcessInit() {
+       InvalidationTracker->SectionParts = true;
+       LogMan::Msg::EFmt("[section-parts] rev=ow2-section-parts-1 on for {} (MADEIRA_FEX_SECTION_PARTS=0 turns it off)", AppConfigName);
+     }
++    // madeira [noexec-inval]: uncached NOEXEC/PARTIAL stubs and preceding-page invalidation on exec-grant.
++    // Default on; MADEIRA_FEX_NOEXEC_INVAL=0 turns it off.
++    const char* NoExecInval = getenv("MADEIRA_FEX_NOEXEC_INVAL");
++    const bool NoExecOn = !(NoExecInval && NoExecInval[0] == '0' && NoExecInval[1] == '\0');
++    FEX_MadeiraNoExecInval = NoExecOn ? 1 : 0;
++    InvalidationTracker->NoExecPrevPageInval = NoExecOn;
+     // madeira [vq-guest-prot] and [fcw-hw]: the same kind of list
+     auto ListedHere = [](const char* Var) {
+       const char* Names = getenv(Var);
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index 831e5c5..67bf3e8 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -180,6 +180,8 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
+   const auto AlignedBase = Address & FEXCore::Utils::FEX_PAGE_MASK;
+   const auto AlignedSize = (Address - AlignedBase + Size + FEXCore::Utils::FEX_PAGE_SIZE - 1) & FEXCore::Utils::FEX_PAGE_MASK;
+ 
++  bool InvalidatePrevPage = false;
++
+   const bool NeedsInvalidate = [&]() {
+     std::unique_lock Lock(IntervalsLock);
+ 
+@@ -197,6 +199,10 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
+     const bool EffectiveRWX = EffectiveExec && ProtIsWritable(Prot);
+ 
+     if (EffectiveExec) {
++      if (NoExecPrevPageInval && AlignedBase >= FEXCore::Utils::FEX_PAGE_SIZE &&
++          XIntervals.Query(AlignedBase - FEXCore::Utils::FEX_PAGE_SIZE).Enclosed) {
++        InvalidatePrevPage = true;
++      }
+       XIntervals.Insert(ProtInterval);
+       if (EffectiveRWX) {
+         LogMan::Msg::DFmt("Add SMC interval: {:X} - {:X}", AlignedBase, AlignedBase + AlignedSize);
+@@ -211,6 +217,13 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
+     const bool EffectiveRWX = EffectiveExec && ProtIsWritable(Prot);
+ 
+     if (EffectiveExec) {
++      // Cross-page PARTIAL decode fix: an instruction starting near the end of AlignedBase - 4KB
++      // that straddled into AlignedBase while AlignedBase was non-executable may have compiled a
++      // PARTIAL boundary block on the preceding page. Invalidate the preceding page too.
++      if (NoExecPrevPageInval && AlignedBase >= FEXCore::Utils::FEX_PAGE_SIZE &&
++          XIntervals.Query(AlignedBase - FEXCore::Utils::FEX_PAGE_SIZE).Enclosed) {
++        InvalidatePrevPage = true;
++      }
+       XIntervals.Insert(ProtInterval);
+       if (EffectiveRWX) {
+         LogMan::Msg::DFmt("Add SMC interval: {:X} - {:X}", AlignedBase, AlignedBase + AlignedSize);
+@@ -263,7 +276,8 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
+   }();
+ 
+   if (NeedsInvalidate) {
+-    uint64_t InvBase = AlignedBase, InvEnd = AlignedBase + AlignedSize;
++    uint64_t InvBase = InvalidatePrevPage ? (AlignedBase - FEXCore::Utils::FEX_PAGE_SIZE) : AlignedBase;
++    uint64_t InvEnd = AlignedBase + AlignedSize;
+     if (ProtIsWritable(Prot) && MadeiraTrapSibling()) {
+       InvBase &= MADEIRA_TRAP_PAGE_MASK;
+       InvEnd = (InvEnd + MADEIRA_TRAP_PAGE_SIZE - 1) & MADEIRA_TRAP_PAGE_MASK;
+diff --git a/Source/Windows/Common/InvalidationTracker.h b/Source/Windows/Common/InvalidationTracker.h
+index 59bd1c8..6cd9aa0 100644
+--- a/Source/Windows/Common/InvalidationTracker.h
++++ b/Source/Windows/Common/InvalidationTracker.h
+@@ -141,6 +141,11 @@ public:
+    * view can change its code. Set once, before the first thread runs, from env.MADEIRA_FEX_SECTION_PARTS (ARM64EC/Module.cpp). */
+   bool SectionParts {false};
+ 
++  /* MADEIRA [noexec-inval]: invalidate the preceding 4 KB page when a page becomes executable, so
++   * any cached PARTIAL boundary block for a page-straddling instruction at its end is dropped.
++   * Default on; off with env.MADEIRA_FEX_NOEXEC_INVAL = 0. */
++  bool NoExecPrevPageInval {true};
++
+ private:
+ #if !defined(ARCHITECTURE_arm64ec)
+   // Lazy DEP-off promotion under a guest window: registers [Address's committed region] as

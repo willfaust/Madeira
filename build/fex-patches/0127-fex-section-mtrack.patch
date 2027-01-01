@@ -1,0 +1,879 @@
+fex-section-mtrack: sibling-view write-trapping for shared data sections (rev=section-mtrack-1).
+
+Instead of forcing SMC_FULL per-instruction CRC validation on every compiled block in a shared
+section view (which inflates host code ~4x and overflows the 128 MB JIT code buffer under large
+code sections), this patch write-protects the overlapping pages of sibling data views when code
+is compiled from a shared executable view. A write through a sibling view traps, invalidates the
+corresponding executable peer pages, and untraps the written page; pages written repeatedly promote
+individually to HotPages.
+
+Switch: off by default; env.MADEIRA_FEX_SECTION_MTRACK = 1 or a ';'/',' exe list (e.g. Overwatch.exe)
+enables it. Applies on top of 0001-0126 (changes section-views-1 code, AGPL-3.0 notice kept).
+
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 2c56c73..afbb662 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1886,22 +1886,24 @@ public:
+   }
+ 
+   bool IsHotSMCCodePage(uint64_t Address) override {
++    const bool LegacySectionCRC = FEX_MadeiraSectionViews && !InvalidationTracker->SectionViewMtrack;
+ #ifdef FEX_IOS_HOST
+     // Code compiled from a pool-copy alias: the tracker knows the page by its PE address.
+     const uint64_t OrigAddr = IosJitReverseTranslate(Address);
+     if (OrigAddr != Address && InvalidationTracker->IsHotSMCPage(OrigAddr)) {
+       return true;
+     }
+-    if (OrigAddr != Address && FEX_MadeiraSectionViews && InvalidationTracker->IsSharedSectionPage(OrigAddr)) {
+-      return true; // madeira [section-views]
++    if (OrigAddr != Address && LegacySectionCRC && InvalidationTracker->IsSharedSectionPage(OrigAddr)) {
++      return true; // madeira [section-views] legacy fallback when MADEIRA_FEX_SECTION_MTRACK is off
+     }
+ #endif
+     if (InvalidationTracker->IsHotSMCPage(Address)) {
+       return true;
+     }
+-    // madeira [section-views]: code in a view that shares a data section with another view
+-    // can be modified through the other view without tripping this view's write-trap.
+-    return FEX_MadeiraSectionViews && InvalidationTracker->IsSharedSectionPage(Address);
++    // madeira [section-views]: when SectionViewMtrack is on (MADEIRA_FEX_SECTION_MTRACK), shared data-section views use
++    // sibling-view write-trapping instead of blanket per-instruction CRC validation; only pages that
++    // actually hit HotPageThreshold writes/sec promote into IsHotSMCPage above.
++    return LegacySectionCRC && InvalidationTracker->IsSharedSectionPage(Address);
+   }
+ 
+   void PreCompile() override {
+@@ -2734,11 +2736,15 @@ NTSTATUS ProcessInit() {
+     const bool NoExecOn = !(NoExecInval && NoExecInval[0] == '0' && NoExecInval[1] == '\0');
+     FEX_MadeiraNoExecInval = NoExecOn ? 1 : 0;
+     InvalidationTracker->NoExecPrevPageInval = NoExecOn;
+-    // madeira [vq-guest-prot] and [fcw-hw]: the same kind of list
++    // madeira [vq-guest-prot], [fcw-hw], and [section-mtrack]: opt-in exe lists (off when unset)
+     auto ListedHere = [](const char* Var) {
+       const char* Names = getenv(Var);
+       return Names && (!strcmp(Names, "1") || IosNameInList(Names, AppConfigName.c_str()));
+     };
++    InvalidationTracker->SectionViewMtrack = ListedHere("MADEIRA_FEX_SECTION_MTRACK");
++    if (InvalidationTracker->SectionViewMtrack) {
++      LogMan::Msg::EFmt("[section-mtrack] rev=section-mtrack-1 on for {} (MADEIRA_FEX_SECTION_MTRACK=0 turns it off)", AppConfigName);
++    }
+     IosVqGuestProt = ListedHere("MADEIRA_VQ_GUEST_PROT") ? 2 : 1;
+     FEX_MadeiraFcwHw = ListedHere("MADEIRA_FEX_FCW_HW");
+     if (IosVqGuestProt == 2 || FEX_MadeiraFcwHw) {
+@@ -3071,7 +3077,12 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
+     static std::atomic<uint64_t> IosSmcHandled {0};
+     bool IosSmcSay = true;
+     bool SmcHotPage = false;
+-    if (InvalidationTracker && InvalidationTracker->HandleRWXAccessViolation(Thread, NativeContext->Pc, FaultAddress, &SmcHotPage)) {
++    bool SmcPageNowWritable = false;
++    uint64_t SmcPeerPage = 0;
++    const bool IsWriteFault = Exception->NumberParameters >= 2 && Exception->ExceptionInformation[0] == 1;
++    if (InvalidationTracker &&
++        InvalidationTracker->HandleRWXAccessViolation(Thread, NativeContext->Pc, FaultAddress, &SmcHotPage, IsWriteFault,
++                                                      &SmcPageNowWritable, &SmcPeerPage)) {
+       {
+         const uint64_t N = IosSmcHandled.fetch_add(1, std::memory_order_relaxed) + 1;
+         IosSmcSay = N <= 40 || (N % 1000) == 0;
+@@ -3081,9 +3092,11 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
+       FEXCORE_PROFILE_INSTANT_INCREMENT(Thread, AccumulatedSMCCount, 1);
+       // MADEIRA: a hot page was not invalidated, and the blocks compiled from it check their own code, so
+       // its writes never need the inline single step.
++      const bool InCurrentBlock =
++        CTX->IsAddressInCurrentBlock(Thread, FaultAddress & ~(IosSmcTrapPageSize - 1), IosSmcTrapPageSize) ||
++        (SmcPeerPage && CTX->IsAddressInCurrentBlock(Thread, SmcPeerPage, IosSmcTrapPageSize));
+       if (!SmcHotPage && CTX->IsAddressInCodeBuffer(Thread, NativeContext->Pc) && !CTX->IsCurrentBlockSingleInst(CPUArea.ThreadState()) &&
+-          CTX->IsAddressInCurrentBlock(Thread, FaultAddress & ~(IosSmcTrapPageSize - 1), IosSmcTrapPageSize) &&
+-          !CTX->MustFinishBlockAfterSMC(Thread, NativeContext->Pc, FaultAddress)) {
++          InCurrentBlock && !CTX->MustFinishBlockAfterSMC(Thread, NativeContext->Pc, FaultAddress)) {
+         // If we are not patching ourself (single inst block case) and potentially patching the current block, this is inline SMC. Reconstruct the current context (before the SMC write) then single step the write to reduce it to regular SMC.
+         Exception::ReconstructThreadState(Thread, *NativeContext);
+         // MADEIRA: one line per fault flooded the log (a data write next to its code faults thousands of
+@@ -3098,6 +3111,10 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
+         NativeContext->Sp = CPUArea.EmulatorStackBase();
+         NativeContext->X11 = 1;                                        // Set ENTRY_FILL_SRA_SINGLE_INST_REG to force a single step
+         NativeContext->X17 = reinterpret_cast<uint64_t>(CPUArea.Area); // Set EC_ENTRY_CPUAREA_REG
++      } else if (SmcPageNowWritable) {
++        // MADEIRA [section-mtrack]: non-exec sibling view page is genuinely PROT_READ|PROT_WRITE now;
++        // retry the original store instruction natively without the RX-only ml657/ml1065 workaround.
++        if (IosSmcSay) LogMan::Msg::DFmt("Handled shared-section SMC write: pc: {:X} fault: {:X}", NativeContext->Pc, FaultAddress);
+       } else {
+         if (IosSmcSay) LogMan::Msg::DFmt("Handled self-modifying code: pc: {:X} fault: {:X}", NativeContext->Pc, FaultAddress);
+ #ifdef FEX_IOS_HOST
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index 67bf3e8..a921afb 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -181,12 +181,30 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
+   const auto AlignedSize = (Address - AlignedBase + Size + FEXCore::Utils::FEX_PAGE_SIZE - 1) & FEXCore::Utils::FEX_PAGE_MASK;
+ 
+   bool InvalidatePrevPage = false;
++  TrackerVector<std::pair<uint64_t, uint64_t>> SiblingInvalidates;
+ 
+   const bool NeedsInvalidate = [&]() {
+     std::unique_lock Lock(IntervalsLock);
+ 
+     FEXCore::IntervalList<uint64_t>::Interval ProtInterval {AlignedBase, AlignedBase + AlignedSize};
+ 
++    // MADEIRA [section-mtrack]: guest explicitly changed protections here; forget any sibling trap we placed,
++    // and if the guest just made a shared section view writable, invalidate sibling executable views so their
++    // next compile re-traps this range.
++    if (HasSectionTraps.load(std::memory_order_acquire)) {
++      SectionTrapIntervals.Remove(ProtInterval);
++      SectionTrapExecIntervals.Remove(ProtInterval);
++    }
++    if (SectionViewMtrack && SharedSectionViewCount.load(std::memory_order_acquire) && ProtIsWritable(Prot)) {
++      TrackerVector<std::pair<uint64_t, uint64_t>> Peers;
++      CollectSiblingOverlapsLocked(AlignedBase, AlignedBase + AlignedSize, Peers);
++      for (const auto& [PBegin, PEnd] : Peers) {
++        if (XIntervals.Intersect({PBegin, PEnd})) {
++          SiblingInvalidates.emplace_back(PBegin, PEnd);
++        }
++      }
++    }
++
+     const bool HasExec = ProtHasExec(Prot);
+ #if !defined(ARCHITECTURE_arm64ec)
+     // Guest window: DEP-off does not promote here. Treating every readable allocation or reprotect
+@@ -285,6 +303,14 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
+     // IntervalsLock cannot be held during invalidation
+     InvalidateIntervalInternal(InvBase, InvEnd - InvBase);
+   }
++  for (const auto& [PBegin, PEnd] : SiblingInvalidates) {
++    uint64_t InvBase = PBegin, InvEnd = PEnd;
++    if (MadeiraTrapSibling()) {
++      InvBase &= MADEIRA_TRAP_PAGE_MASK;
++      InvEnd = (InvEnd + MADEIRA_TRAP_PAGE_SIZE - 1) & MADEIRA_TRAP_PAGE_MASK;
++    }
++    InvalidateIntervalInternal(InvBase, InvEnd - InvBase);
++  }
+ }
+ 
+ bool InvalidationTracker::HandleUntrackedExecute(uint64_t Address) {
+@@ -732,6 +758,10 @@ InvalidationTracker::InvalidateContainingSectionResult InvalidationTracker::Inva
+       }
+       XIntervals.Remove({SectionBase, SectionBase + SectionSize});
+       RWXIntervals.Remove({SectionBase, SectionBase + SectionSize});
++      if (HasSectionTraps.load(std::memory_order_acquire)) {
++        SectionTrapIntervals.Remove({SectionBase, SectionBase + SectionSize});
++        SectionTrapExecIntervals.Remove({SectionBase, SectionBase + SectionSize});
++      }
+       if (DEPDisabled && DepRepromote()) { // fex-dep-repromote: a freed page is no longer promoted
+         DEPPromotedIntervals.Remove({SectionBase, SectionBase + SectionSize});
+       }
+@@ -774,10 +804,24 @@ void InvalidationTracker::InvalidateAlignedInterval(uint64_t Address, uint64_t S
+   // Address 0 ("everything") is left unfiltered: it is rare and its clamped end would overflow.
+   bool MayHoldCode = true;
+   bool MayNeedRemove = true;
+-  if (Address && SkipEmptyInvalidate()) {
++  TrackerVector<std::pair<uint64_t, uint64_t>> SiblingInvalidates;
++  if (Address) {
+     std::shared_lock Lock(IntervalsLock);
+-    MayHoldCode = XIntervals.Intersect({AlignedBase, AlignedBase + AlignedSize});
+-    MayNeedRemove = MayHoldCode || RWXIntervals.Intersect({AlignedBase, AlignedBase + AlignedSize});
++    if (SkipEmptyInvalidate()) {
++      MayHoldCode = XIntervals.Intersect({AlignedBase, AlignedBase + AlignedSize});
++      MayNeedRemove = MayHoldCode || RWXIntervals.Intersect({AlignedBase, AlignedBase + AlignedSize}) ||
++                      (HasSectionTraps.load(std::memory_order_acquire) &&
++                       SectionTrapIntervals.Intersect({AlignedBase, AlignedBase + AlignedSize}));
++    }
++    if (!Free && SectionViewMtrack && SharedSectionViewCount.load(std::memory_order_acquire)) {
++      TrackerVector<std::pair<uint64_t, uint64_t>> Peers;
++      CollectSiblingOverlapsLocked(AlignedBase, AlignedBase + AlignedSize, Peers);
++      for (const auto& [PBegin, PEnd] : Peers) {
++        if (XIntervals.Intersect({PBegin, PEnd})) {
++          SiblingInvalidates.emplace_back(PBegin, PEnd);
++        }
++      }
++    }
+   }
+   if (NoFilter && !MayHoldCode) {
+     /* madeira [jit-inval] safety net: FEXCore's own JIT asked for this removal (a block found its code
+@@ -798,6 +842,9 @@ void InvalidationTracker::InvalidateAlignedInterval(uint64_t Address, uint64_t S
+   } else {
+     InvalSkippedAligned.fetch_add(1, std::memory_order_relaxed);
+   }
++  for (const auto& [PBegin, PEnd] : SiblingInvalidates) {
++    InvalidateIntervalInternal(PBegin, PEnd - PBegin);
++  }
+   ReportInvalidationFilter();
+ 
+   if (Free && !MayNeedRemove && SkipEmptyRemove()) {
+@@ -819,6 +866,10 @@ void InvalidationTracker::InvalidateAlignedInterval(uint64_t Address, uint64_t S
+     }
+     XIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
+     RWXIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
++    if (HasSectionTraps.load(std::memory_order_acquire)) {
++      SectionTrapIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
++      SectionTrapExecIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
++    }
+     if (DEPDisabled && DepRepromote()) { // fex-dep-repromote: a freed page is no longer promoted
+       DEPPromotedIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
+     }
+@@ -943,7 +994,7 @@ void InvalidationTracker::ReprotectRWXIntervals(uint64_t Address, uint64_t Size)
+ }
+ 
+ bool InvalidationTracker::HandleRWXAccessViolation(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPc, uint64_t FaultAddress,
+-                                                   bool* HotPage) {
++                                                   bool* HotPage, bool IsWrite, bool* PageNowWritable, uint64_t* PeerFaultPage) {
+ #ifdef FEX_IOS_HOST
+   // MADEIRA fex-smc-crosspage (port of nxrlki FEX 0003 part 1, fork awaneku/Madeira fix/ci-media-jit-pool, MIT).
+   // Off unless MADEIRA_FEX_SMC_CROSSPAGE=1 (set in the front end); off = the old single-page path below.
+@@ -973,6 +1024,9 @@ bool InvalidationTracker::HandleRWXAccessViolation(FEXCore::Core::InternalThread
+   }
+ 
+   if (!NumTrapPages) {
++    if (IsWrite && HandleSectionViewWriteViolation(Thread, HostPc, FaultAddress, HotPage, PageNowWritable, PeerFaultPage)) {
++      return true;
++    }
+     return false;
+   }
+ 
+@@ -1100,10 +1154,234 @@ bool InvalidationTracker::HandleRWXAccessViolation(FEXCore::Core::InternalThread
+     DetectMonoBackpatcherBlock(Thread, HostPc);
+     return true;
+   }
++  if (IsWrite && HandleSectionViewWriteViolation(Thread, HostPc, FaultAddress, HotPage, PageNowWritable, PeerFaultPage)) {
++    return true;
++  }
+   return false;
+ 
+ }
+ 
++void InvalidationTracker::CollectSiblingOverlapsLocked(uint64_t RangeBegin, uint64_t RangeEnd,
++                                                       TrackerVector<std::pair<uint64_t, uint64_t>>& Out) const {
++  if (RangeBegin >= RangeEnd) {
++    return;
++  }
++  for (const auto& ViewA : SectionViews) {
++    if (!ViewA.Shared) {
++      continue;
++    }
++    const uint64_t ABegin = std::max(RangeBegin, ViewA.Base);
++    const uint64_t AEnd = std::min(RangeEnd, ViewA.Base + ViewA.Size);
++    if (ABegin >= AEnd) {
++      continue;
++    }
++    const uint64_t SecBegin = ViewA.Offset + (ABegin - ViewA.Base);
++    const uint64_t SecEnd = ViewA.Offset + (AEnd - ViewA.Base);
++    for (const auto& ViewB : SectionViews) {
++      if (&ViewB == &ViewA || ViewB.Group != ViewA.Group) {
++        continue;
++      }
++      const uint64_t S0 = std::max(SecBegin, ViewB.Offset);
++      const uint64_t S1 = std::min(SecEnd, ViewB.Offset + ViewB.Size);
++      if (S0 >= S1) {
++        continue;
++      }
++      const uint64_t PeerBegin = ViewB.Base + (S0 - ViewB.Offset);
++      const uint64_t PeerEnd = ViewB.Base + (S1 - ViewB.Offset);
++      Out.emplace_back(PeerBegin, PeerEnd);
++    }
++  }
++}
++
++bool InvalidationTracker::HandleSectionViewWriteViolation(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPc,
++                                                          uint64_t FaultAddress, bool* HotPage, bool* PageNowWritable,
++                                                          uint64_t* PeerFaultPage) {
++  if (!SectionViewMtrack || !SharedSectionViewCount.load(std::memory_order_acquire)) {
++    return false;
++  }
++
++  static constexpr uint64_t MADEIRA_MAX_STORE_SPAN = 64;
++  uint64_t TrapPages[2] {};
++  unsigned NumTrapPages = 0;
++  bool InSharedView = false;
++
++  {
++    std::shared_lock Lock(IntervalsLock);
++    if (HasSectionTraps.load(std::memory_order_acquire)) {
++      if (SectionTrapIntervals.Query(FaultAddress).Enclosed) {
++        TrapPages[NumTrapPages++] = FaultAddress & MADEIRA_TRAP_PAGE_MASK;
++      }
++      if (madeira_fex_smc_crosspage) {
++        const uint64_t OffsetIn4K = FaultAddress & (FEXCore::Utils::FEX_PAGE_SIZE - 1);
++        if (OffsetIn4K + MADEIRA_MAX_STORE_SPAN > FEXCore::Utils::FEX_PAGE_SIZE &&
++            FaultAddress <= std::numeric_limits<uint64_t>::max() - FEXCore::Utils::FEX_PAGE_SIZE) {
++          const uint64_t Next4K = (FaultAddress & FEXCore::Utils::FEX_PAGE_MASK) + FEXCore::Utils::FEX_PAGE_SIZE;
++          if (SectionTrapIntervals.Query(Next4K).Enclosed) {
++            const uint64_t NextTrap = Next4K & MADEIRA_TRAP_PAGE_MASK;
++            if (NumTrapPages == 0 || TrapPages[0] != NextTrap) {
++              TrapPages[NumTrapPages++] = NextTrap;
++            }
++          }
++        }
++      }
++    }
++    if (!NumTrapPages) {
++      for (const auto& View : SectionViews) {
++        if (View.Shared && FaultAddress >= View.Base && FaultAddress < View.Base + View.Size) {
++          InSharedView = true;
++          break;
++        }
++      }
++    }
++  }
++
++  if (!NumTrapPages) {
++    // Another thread may have just untrapped this 16 KB page between our hardware write fault and
++    // acquiring ThreadCreationMutex. If the OS mapping is already writable, this fault is stale.
++    if (InSharedView) {
++      MEMORY_BASIC_INFORMATION Info;
++      if (!NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(FaultAddress), MemoryBasicInformation, &Info, sizeof(Info), nullptr) &&
++          Info.State == MEM_COMMIT && !(Info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) && ProtIsWritable(Info.Protect)) {
++        if (HotPage) {
++          *HotPage = false;
++        }
++        if (PageNowWritable) {
++          *PageNowWritable = !ProtHasExec(Info.Protect);
++        }
++        static std::atomic<uint32_t> StaleCount {0};
++        const auto N = StaleCount.fetch_add(1, std::memory_order_relaxed) + 1;
++        if (N <= 16 || (N % 1024) == 0) {
++          LogMan::Msg::EFmt("[section-mtrack] stale write-fault race #{} at {:#x} (prot={:#x} already writable)", N, FaultAddress,
++                            Info.Protect);
++        }
++        return true;
++      }
++    }
++    return false;
++  }
++
++  bool AllHot = true;
++  bool AnyExecUntrap = false;
++  uint64_t FirstPeerPage = 0;
++
++  for (unsigned i = 0; i < NumTrapPages; ++i) {
++    const uint64_t TrapPage = TrapPages[i];
++    const uint64_t TrapEnd = TrapPage + MADEIRA_TRAP_PAGE_SIZE;
++
++    TrackerVector<std::pair<uint64_t, uint64_t>> PeerRanges;
++    bool TrapPageHasExec = false;
++    {
++      std::shared_lock Lock(IntervalsLock);
++      CollectSiblingOverlapsLocked(TrapPage, TrapEnd, PeerRanges);
++      TrapPageHasExec = XIntervals.Intersect({TrapPage, TrapEnd});
++    }
++
++    bool AnyHotPeer = false;
++    bool AnyNonHotPeer = false;
++    for (const auto& [PBegin, PEnd] : PeerRanges) {
++      const uint64_t PTrapBegin = PBegin & MADEIRA_TRAP_PAGE_MASK;
++      const uint64_t PTrapEnd = (PEnd + MADEIRA_TRAP_PAGE_SIZE - 1) & MADEIRA_TRAP_PAGE_MASK;
++      if (!FirstPeerPage) {
++        FirstPeerPage = PTrapBegin;
++      }
++      for (uint64_t P = PTrapBegin; P < PTrapEnd; P += MADEIRA_TRAP_PAGE_SIZE) {
++        bool PeerExec = false;
++        {
++          std::shared_lock Lock(IntervalsLock);
++          PeerExec = XIntervals.Intersect({P, P + MADEIRA_TRAP_PAGE_SIZE});
++        }
++        if (!PeerExec) {
++          continue;
++        }
++        if (IsHotSMCPage(P)) {
++          AnyHotPeer = true;
++        } else {
++          AnyNonHotPeer = true;
++          if (CountSMCWriteFault(P)) {
++            static std::atomic<uint32_t> HotLogCount {0};
++            if (HotLogCount.fetch_add(1, std::memory_order_relaxed) < 16) {
++              LogMan::Msg::EFmt("[smc-hot] shared-section page {:#x} (via {:#x}) took {} write faults within a second: "
++                                "no longer write-protected, its blocks validate their code per instruction",
++                                P, TrapPage, HotPageThreshold);
++            }
++          }
++        }
++      }
++    }
++    const bool ThisPageAllHot = AnyHotPeer && !AnyNonHotPeer;
++
++    const bool Locked = LockCodeInvalidationUnlessHeld("section-write-fault", TrapPage);
++    if (!ThisPageAllHot) {
++      AllHot = false;
++      for (const auto& [PBegin, PEnd] : PeerRanges) {
++        const uint64_t PTrapBegin = PBegin & MADEIRA_TRAP_PAGE_MASK;
++        const uint64_t PTrapEnd = (PEnd + MADEIRA_TRAP_PAGE_SIZE - 1) & MADEIRA_TRAP_PAGE_MASK;
++        InvalidateIntervalInternalLocked(PTrapBegin, PTrapEnd - PTrapBegin);
++      }
++      if (TrapPageHasExec) {
++        InvalidateIntervalInternalLocked(TrapPage, MADEIRA_TRAP_PAGE_SIZE);
++      }
++    }
++
++    // Untrap TrapPage while holding CodeInvalidationMutex (and IntervalsLock exclusively so
++    // HandleMemoryProtectionNotification skips our own NtProtectVirtualMemory call).
++    {
++      std::unique_lock Lock(IntervalsLock);
++      uint64_t Cur = TrapPage;
++      while (Cur < TrapEnd) {
++        const auto Q = SectionTrapIntervals.Query(Cur);
++        if (Q.Enclosed) {
++          const uint64_t SubEnd = std::min(TrapEnd, Cur + Q.Size);
++          uint64_t Sub = Cur;
++          while (Sub < SubEnd) {
++            const auto EQ = SectionTrapExecIntervals.Query(Sub);
++            const uint64_t RunEnd = std::min(SubEnd, EQ.Size ? Sub + EQ.Size : SubEnd);
++            const bool IsExec = EQ.Enclosed;
++            if (IsExec) {
++              AnyExecUntrap = true;
++            }
++            const ULONG UntrapProt = IsExec ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
++            void* TmpAddr = reinterpret_cast<void*>(Sub);
++            SIZE_T TmpSize = static_cast<SIZE_T>(RunEnd - Sub);
++            ULONG TmpProt;
++            NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddr, &TmpSize, UntrapProt, &TmpProt);
++            Sub = RunEnd;
++          }
++          Cur = SubEnd;
++        } else if (!Q.Size) {
++          break;
++        } else {
++          Cur += Q.Size;
++        }
++      }
++      SectionTrapIntervals.Remove({TrapPage, TrapEnd});
++      SectionTrapExecIntervals.Remove({TrapPage, TrapEnd});
++    }
++
++    if (Locked) {
++      CTX.GetCodeInvalidationMutex().unlock();
++    }
++  }
++
++  static std::atomic<uint64_t> SectionFaultCount {0};
++  const auto N = SectionFaultCount.fetch_add(1, std::memory_order_relaxed) + 1;
++  if (N <= 32 || (N % 1000) == 0) {
++    LogMan::Msg::EFmt("[section-mtrack] write-fault #{} addr={:#x} peer={:#x} writable={} hot={}",
++                      N, FaultAddress, FirstPeerPage, !AnyExecUntrap, AllHot);
++  }
++
++  if (HotPage) {
++    *HotPage = AllHot;
++  }
++  if (PageNowWritable) {
++    *PageNowWritable = !AnyExecUntrap;
++  }
++  if (PeerFaultPage) {
++    *PeerFaultPage = FirstPeerPage;
++  }
++  return true;
++}
++
+ bool InvalidationTracker::BeginUntrackedWriteLocked(uint64_t Address, uint64_t Size) {
+   return ProtectRWXIntervalsInternal(Address, Size, true);
+ }
+@@ -1151,17 +1429,33 @@ void InvalidationTracker::HandleDataSectionMap(HANDLE Section, uint64_t Address,
+     // A view whose unmap was not seen cannot overlap a new one.
+     for (auto It = SectionViews.begin(); It != SectionViews.end();) {
+       if (It->Base < Base + AlignedSize && Base < It->Base + It->Size) {
++        if (HasSectionTraps.load(std::memory_order_acquire)) {
++          SectionTrapIntervals.Remove({It->Base, It->Base + It->Size});
++          SectionTrapExecIntervals.Remove({It->Base, It->Base + It->Size});
++        }
+         Stale.push_back(It->Section);
+         It = SectionViews.erase(It);
+       } else {
+         ++It;
+       }
+     }
+-    for (const auto& View : SectionViews) {
+-      if (NtCompareObjects(View.Section, Dup) == 0) {
+-        Group = View.Group;
+-        break;
++    // Also prune any stale view of the same section whose unmap notification was missed (MEM_FREE).
++    for (auto It = SectionViews.begin(); It != SectionViews.end();) {
++      if (NtCompareObjects(It->Section, Dup) == 0) {
++        MEMORY_BASIC_INFORMATION Info;
++        if (!NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(It->Base), MemoryBasicInformation, &Info, sizeof(Info), nullptr) &&
++            Info.State == MEM_FREE) {
++          if (HasSectionTraps.load(std::memory_order_acquire)) {
++            SectionTrapIntervals.Remove({It->Base, It->Base + It->Size});
++            SectionTrapExecIntervals.Remove({It->Base, It->Base + It->Size});
++          }
++          Stale.push_back(It->Section);
++          It = SectionViews.erase(It);
++          continue;
++        }
++        Group = It->Group;
+       }
++      ++It;
+     }
+     const bool Known = Group != 0;
+     if (!Known) {
+@@ -1169,7 +1463,7 @@ void InvalidationTracker::HandleDataSectionMap(HANDLE Section, uint64_t Address,
+     }
+     const SectionView New {Base, AlignedSize, Dup, Group, false, Offset - (Address - Base)};
+     if (Known) {
+-      // Code already translated from the other views ran unchecked: translate it again with the checks.
++      // Code already translated from the other views ran unchecked: translate it again with the checks / sibling traps.
+       for (const auto& View : SectionViews) {
+         if (SectionViewsMeet(View, New)) {
+           Joined = true;
+@@ -1185,9 +1479,13 @@ void InvalidationTracker::HandleDataSectionMap(HANDLE Section, uint64_t Address,
+     NtClose(Handle);
+   }
+   static std::atomic<uint32_t> LogCount {0};
+-  if (LogCount.fetch_add(1, std::memory_order_relaxed) < 32) {
++  static std::atomic<uint32_t> ImportantLogCount {0};
++  const bool Important = (AlignedSize >= (1ull << 20)) || Joined;
++  if (LogCount.fetch_add(1, std::memory_order_relaxed) < 32 ||
++      (Important && ImportantLogCount.fetch_add(1, std::memory_order_relaxed) < 64)) {
+     LogMan::Msg::EFmt("[section-views] view {:#x}+{:#x} offset={:#x} group={} {}{}", Base, AlignedSize, Offset, Group,
+-                      Joined ? "SHARES its section with another view: its code is checked per instruction" :
++                      Joined ? (SectionViewMtrack ? "SHARES its section with another view: sibling write-trapping (mtrack) active" :
++                                                    "SHARES its section with another view: its code is checked per instruction") :
+                       Apart  ? "another part of its section, no byte mapped twice: not checked" :
+                                "first view of its section",
+                       (Joined && NoInvalidate) ? " (earlier code not dropped: compile lock held by this thread)" : "");
+@@ -1208,9 +1506,49 @@ void InvalidationTracker::HandleDataSectionUnmap(uint64_t Address) {
+     std::unique_lock Lock(IntervalsLock);
+     for (auto It = SectionViews.begin(); It != SectionViews.end(); ++It) {
+       if (Address >= It->Base && Address < It->Base + It->Size) {
++        const uint64_t Group = It->Group;
++        const uint64_t ViewBase = It->Base;
++        const uint64_t ViewEnd = It->Base + It->Size;
+         Section = It->Section;
+         SectionViews.erase(It);
++        if (HasSectionTraps.load(std::memory_order_acquire)) {
++          SectionTrapIntervals.Remove({ViewBase, ViewEnd});
++          SectionTrapExecIntervals.Remove({ViewBase, ViewEnd});
++        }
+         RecountSharedSectionViewsLocked();
++        // If any remaining view in this group is no longer shared, restore any write traps we placed on it.
++        if (HasSectionTraps.load(std::memory_order_acquire)) {
++          for (const auto& Rem : SectionViews) {
++            if (Rem.Group == Group && !Rem.Shared) {
++              uint64_t Cur = Rem.Base;
++              const uint64_t RemEnd = Rem.Base + Rem.Size;
++              while (Cur < RemEnd) {
++                const auto Q = SectionTrapIntervals.Query(Cur);
++                if (Q.Enclosed) {
++                  const uint64_t SubEnd = std::min(RemEnd, Cur + Q.Size);
++                  uint64_t Sub = Cur;
++                  while (Sub < SubEnd) {
++                    const auto EQ = SectionTrapExecIntervals.Query(Sub);
++                    const uint64_t RunEnd = std::min(SubEnd, EQ.Size ? Sub + EQ.Size : SubEnd);
++                    const ULONG UntrapProt = EQ.Enclosed ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
++                    void* TmpAddr = reinterpret_cast<void*>(Sub);
++                    SIZE_T TmpSize = static_cast<SIZE_T>(RunEnd - Sub);
++                    ULONG TmpProt;
++                    NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddr, &TmpSize, UntrapProt, &TmpProt);
++                    Sub = RunEnd;
++                  }
++                  Cur = SubEnd;
++                } else if (!Q.Size) {
++                  break;
++                } else {
++                  Cur += Q.Size;
++                }
++              }
++              SectionTrapIntervals.Remove({Rem.Base, RemEnd});
++              SectionTrapExecIntervals.Remove({Rem.Base, RemEnd});
++            }
++          }
++        }
+         break;
+       }
+     }
+@@ -1517,11 +1855,18 @@ ULONG InvalidationTracker::QueryTrappedGuestProtection(uint64_t Address, ULONG P
+   }
+   std::shared_lock Lock(IntervalsLock);
+   const auto Query = RWXIntervals.Query(Address);
+-  if (SMCDetectionDisabled || !Query.Enclosed || Protect != GetTrapProt(Address)) {
+-    return 0;
++  if (!SMCDetectionDisabled && Query.Enclosed && Protect == GetTrapProt(Address)) {
++    *Size = Query.Size;
++    return GetUntrapProt(Address);
++  }
++  if (HasSectionTraps.load(std::memory_order_acquire)) {
++    const auto SQ = SectionTrapIntervals.Query(Address);
++    if (SQ.Enclosed && Protect == GetSectionTrapProt(Address)) {
++      *Size = SQ.Size;
++      return GetSectionUntrapProt(Address);
++    }
+   }
+-  *Size = Query.Size;
+-  return GetUntrapProt(Address);
++  return 0;
+ }
+ 
+ ULONG InvalidationTracker::GetTrapProt(uint64_t Address) const {
+@@ -1664,59 +2009,185 @@ bool InvalidationTracker::ProtectRWXIntervalsInternal(uint64_t Address, uint64_t
+   // MADEIRA 16K traps: whole host pages, see HandleRWXAccessViolation.
+   const auto End = (Address + Size + MADEIRA_TRAP_PAGE_SIZE - 1) & MADEIRA_TRAP_PAGE_MASK;
+   Address &= MADEIRA_TRAP_PAGE_MASK;
++  const uint64_t OrigAddress = Address;
+   Size = End - Address;
+-  std::shared_lock Lock(IntervalsLock);
+ 
+-  if (SMCDetectionDisabled) {
+-    return false;
++  bool HitRWXInterval = false;
++  {
++    std::shared_lock Lock(IntervalsLock);
++
++    if (SMCDetectionDisabled) {
++      return false;
++    }
++
++    do {
++      const auto Query = RWXIntervals.Query(Address);
++      if (Query.Enclosed) {
++        if (!HitRWXInterval) {
++          if (ForWriteLocked) {
++            // If we are protecting as writable, then the entire range must be invalidated before any protections are
++            // applied and the invalidation mutex must be locked throughout.
++            // Do this lazily only when an RWX region is actually hit.
++            // NOTE: This assumes CodeInvalidationMutex is locked by the caller
++            InvalidateIntervalInternalLocked(OrigAddress, Size);
++          }
++          HitRWXInterval = true;
++        }
++        const auto ProtectEnd = std::min(End, Address + Query.Size);
++        const auto Prot = ForWriteLocked ? GetUntrapProt(Address) : GetTrapProt(Address);
++        auto Protect = [Prot](uint64_t Begin, uint64_t RangeEnd) {
++          void* TmpAddress = reinterpret_cast<void*>(Begin);
++          SIZE_T TmpSize = static_cast<SIZE_T>(RangeEnd - Begin);
++          ULONG TmpProt;
++          NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddress, &TmpSize, Prot, &TmpProt);
++        };
++        if (ForWriteLocked || !HotPagesUsed.load(std::memory_order_acquire)) {
++          Protect(Address, ProtectEnd);
++        } else {
++          // MADEIRA: never write-protect a hot page again; protect the runs of pages around it.
++          uint64_t RunBegin = Address;
++          for (uint64_t Page = Address & MADEIRA_TRAP_PAGE_MASK; Page < ProtectEnd; Page += MADEIRA_TRAP_PAGE_SIZE) {
++            if (IsHotSMCPage(Page)) {
++              if (RunBegin < std::max(Page, Address)) {
++                Protect(RunBegin, std::max(Page, Address));
++              }
++              RunBegin = std::min(Page + MADEIRA_TRAP_PAGE_SIZE, ProtectEnd);
++            }
++          }
++          if (RunBegin < ProtectEnd) {
++            Protect(RunBegin, ProtectEnd);
++          }
++        }
++      } else if (!Query.Size) {
++        // No more regions past `Address` in the interval list
++        break;
++      }
++
++      Address += Query.Size;
++    } while (Address < End);
+   }
+ 
+-  bool HitRWXInterval = false;
+-  do {
+-    const auto Query = RWXIntervals.Query(Address);
+-    if (Query.Enclosed) {
+-      if (!HitRWXInterval) {
+-        if (ForWriteLocked) {
+-          // If we are protecting as writable, then the entire range must be invalidated before any protections are
+-          // applied and the invalidation mutex must be locked throughout.
+-          // Do this lazily only when an RWX region is actually hit.
+-          // NOTE: This assumes CodeInvalidationMutex is locked by the caller
+-          InvalidateIntervalInternalLocked(Address, Size);
++  // MADEIRA [section-mtrack]: sibling-view write-trapping for shared data sections.
++  if (SectionViewMtrack && SharedSectionViewCount.load(std::memory_order_acquire)) {
++    if (ForWriteLocked) {
++      // Caller holds CodeInvalidationMutex exclusively (BeginUntrackedWriteLocked, e.g. NtReadFile):
++      // invalidate any sibling executable views overlapping [OrigAddress, End) and untrap any sibling trap here.
++      TrackerVector<std::pair<uint64_t, uint64_t>> PeerRanges;
++      bool HasTrapHere = false;
++      {
++        std::shared_lock Lock(IntervalsLock);
++        CollectSiblingOverlapsLocked(OrigAddress, End, PeerRanges);
++        HasTrapHere = HasSectionTraps.load(std::memory_order_acquire) && SectionTrapIntervals.Intersect({OrigAddress, End});
++      }
++      if (!PeerRanges.empty() || HasTrapHere) {
++        for (const auto& [PBegin, PEnd] : PeerRanges) {
++          const uint64_t PTrapBegin = PBegin & MADEIRA_TRAP_PAGE_MASK;
++          const uint64_t PTrapEnd = (PEnd + MADEIRA_TRAP_PAGE_SIZE - 1) & MADEIRA_TRAP_PAGE_MASK;
++          InvalidateIntervalInternalLocked(PTrapBegin, PTrapEnd - PTrapBegin);
++        }
++        if (HasTrapHere) {
++          std::unique_lock Lock(IntervalsLock);
++          uint64_t Cur = OrigAddress;
++          while (Cur < End) {
++            const auto Q = SectionTrapIntervals.Query(Cur);
++            if (Q.Enclosed) {
++              const uint64_t SubEnd = std::min(End, Cur + Q.Size);
++              uint64_t Sub = Cur;
++              while (Sub < SubEnd) {
++                const auto EQ = SectionTrapExecIntervals.Query(Sub);
++                const uint64_t RunEnd = std::min(SubEnd, EQ.Size ? Sub + EQ.Size : SubEnd);
++                const ULONG UntrapProt = EQ.Enclosed ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
++                void* TmpAddr = reinterpret_cast<void*>(Sub);
++                SIZE_T TmpSize = static_cast<SIZE_T>(RunEnd - Sub);
++                ULONG TmpProt;
++                NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddr, &TmpSize, UntrapProt, &TmpProt);
++                Sub = RunEnd;
++              }
++              Cur = SubEnd;
++            } else if (!Q.Size) {
++              break;
++            } else {
++              Cur += Q.Size;
++            }
++          }
++          SectionTrapIntervals.Remove({OrigAddress, End});
++          SectionTrapExecIntervals.Remove({OrigAddress, End});
+         }
+         HitRWXInterval = true;
+       }
+-      const auto ProtectEnd = std::min(End, Address + Query.Size);
+-      const auto Prot = ForWriteLocked ? GetUntrapProt(Address) : GetTrapProt(Address);
+-      auto Protect = [Prot](uint64_t Begin, uint64_t RangeEnd) {
+-        void* TmpAddress = reinterpret_cast<void*>(Begin);
+-        SIZE_T TmpSize = static_cast<SIZE_T>(RangeEnd - Begin);
+-        ULONG TmpProt;
+-        NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddress, &TmpSize, Prot, &TmpProt);
+-      };
+-      if (ForWriteLocked || !HotPagesUsed.load(std::memory_order_acquire)) {
+-        Protect(Address, ProtectEnd);
+-      } else {
+-        // MADEIRA: never write-protect a hot page again; protect the runs of pages around it.
+-        uint64_t RunBegin = Address;
+-        for (uint64_t Page = Address & MADEIRA_TRAP_PAGE_MASK; Page < ProtectEnd; Page += MADEIRA_TRAP_PAGE_SIZE) {
+-          if (IsHotSMCPage(Page)) {
+-            if (RunBegin < std::max(Page, Address)) {
+-              Protect(RunBegin, std::max(Page, Address));
++    } else {
++      // Called from MarkGuestExecutableRange: arm write-traps on overlapping sibling views for non-hot code pages.
++      bool AnyNonHot = false;
++      for (uint64_t P = OrigAddress; P < End; P += MADEIRA_TRAP_PAGE_SIZE) {
++        if (!IsHotSMCPage(P)) {
++          AnyNonHot = true;
++          break;
++        }
++      }
++      if (AnyNonHot) {
++        bool NeedsTrap = false;
++        {
++          std::shared_lock Lock(IntervalsLock);
++          TrackerVector<std::pair<uint64_t, uint64_t>> PeerRanges;
++          CollectSiblingOverlapsLocked(OrigAddress, End, PeerRanges);
++          for (const auto& [PBegin, PEnd] : PeerRanges) {
++            const auto Q = SectionTrapIntervals.Query(PBegin);
++            if (!Q.Enclosed || Q.Size < (PEnd - PBegin)) {
++              NeedsTrap = true;
++              break;
+             }
+-            RunBegin = std::min(Page + MADEIRA_TRAP_PAGE_SIZE, ProtectEnd);
+           }
+         }
+-        if (RunBegin < ProtectEnd) {
+-          Protect(RunBegin, ProtectEnd);
++        if (NeedsTrap) {
++          std::unique_lock Lock(IntervalsLock);
++          TrackerVector<std::pair<uint64_t, uint64_t>> PeerRanges;
++          CollectSiblingOverlapsLocked(OrigAddress, End, PeerRanges);
++          for (const auto& [PBegin, PEnd] : PeerRanges) {
++            uint64_t Cur = PBegin;
++            while (Cur < PEnd) {
++              const auto Q = SectionTrapIntervals.Query(Cur);
++              if (Q.Enclosed) {
++                Cur = std::min(PEnd, Cur + Q.Size);
++                continue;
++              }
++              const uint64_t GapEnd = Q.Size ? std::min(PEnd, Cur + Q.Size) : PEnd;
++              MEMORY_BASIC_INFORMATION Info;
++              if (NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(Cur), MemoryBasicInformation, &Info, sizeof(Info), nullptr)) {
++                Cur += FEXCore::Utils::FEX_PAGE_SIZE;
++                continue;
++              }
++              const uint64_t RegionEnd = reinterpret_cast<uint64_t>(Info.BaseAddress) + Info.RegionSize;
++              const uint64_t SubEnd = std::min(GapEnd, RegionEnd & FEXCore::Utils::FEX_PAGE_MASK);
++              if (SubEnd <= Cur) {
++                Cur += FEXCore::Utils::FEX_PAGE_SIZE;
++                continue;
++              }
++              if (Info.State == MEM_COMMIT && !(Info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) && ProtIsWritable(Info.Protect)) {
++                const bool IsExec = ProtHasExec(Info.Protect);
++                const ULONG TrapProt = IsExec ? PAGE_EXECUTE_READ : PAGE_READONLY;
++                SectionTrapIntervals.Insert({Cur, SubEnd});
++                if (IsExec) {
++                  SectionTrapExecIntervals.Insert({Cur, SubEnd});
++                }
++                HasSectionTraps.store(true, std::memory_order_release);
++                void* TmpAddr = reinterpret_cast<void*>(Cur);
++                SIZE_T TmpSize = static_cast<SIZE_T>(SubEnd - Cur);
++                ULONG TmpProt;
++                NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddr, &TmpSize, TrapProt, &TmpProt);
++                static std::atomic<uint64_t> TrapLogCount {0};
++                const auto N = TrapLogCount.fetch_add(1, std::memory_order_relaxed) + 1;
++                if (N <= 24 || (N % 1024) == 0) {
++                  LogMan::Msg::EFmt("[section-mtrack] trapped sibling #{} {:#x}+{:#x} (for code {:#x}) prot={:#x}->{:#x}",
++                                    N, Cur, SubEnd - Cur, OrigAddress, Info.Protect, TrapProt);
++                }
++              }
++              Cur = SubEnd;
++            }
++          }
+         }
+       }
+-    } else if (!Query.Size) {
+-      // No more regions past `Address` in the interval list
+-      break;
+     }
+-
+-    Address += Query.Size;
+-  } while (Address < End);
++  }
+ 
+   return HitRWXInterval;
+ }
+diff --git a/Source/Windows/Common/InvalidationTracker.h b/Source/Windows/Common/InvalidationTracker.h
+index 6cd9aa0..e9b2d41 100644
+--- a/Source/Windows/Common/InvalidationTracker.h
++++ b/Source/Windows/Common/InvalidationTracker.h
+@@ -106,7 +106,9 @@ public:
+   void ReprotectRWXIntervals(uint64_t Address, uint64_t Size);
+   // MADEIRA: if HotPage is given, it is set when the fault hit an already hot page (see EnableHotSMCPages),
+   // which is unprotected again but not invalidated.
+-  bool HandleRWXAccessViolation(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPC, uint64_t FaultAddress, bool* HotPage = nullptr);
++  bool HandleRWXAccessViolation(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPC, uint64_t FaultAddress,
++                                bool* HotPage = nullptr, bool IsWrite = true, bool* PageNowWritable = nullptr,
++                                uint64_t* PeerFaultPage = nullptr);
+ 
+   // MADEIRA: hot SMC pages. A page taking Threshold write faults within a second (data sharing a page
+   // with code, e.g. a counter next to the function updating it) becomes hot: its code is invalidated once
+@@ -146,6 +148,12 @@ public:
+    * Default on; off with env.MADEIRA_FEX_NOEXEC_INVAL = 0. */
+   bool NoExecPrevPageInval {true};
+ 
++  /* MADEIRA [section-mtrack]: track shared data-section views with hardware write-traps on sibling
++   * views instead of forcing per-instruction CRC validation on every block of the view. Hot pages
++   * written >= HotPageThreshold times/sec through a sibling view still promote individually to
++   * HotPages. Default off; on with env.MADEIRA_FEX_SECTION_MTRACK = 1 or an exe list. */
++  bool SectionViewMtrack {false};
++
+ private:
+ #if !defined(ARCHITECTURE_arm64ec)
+   // Lazy DEP-off promotion under a guest window: registers [Address's committed region] as
+@@ -251,6 +259,22 @@ private:
+   std::atomic<uint32_t> SharedSectionViewCount {0}; // fast path for IsSharedSectionPage
+   void RecountSharedSectionViewsLocked();
+ 
++  // MADEIRA [section-mtrack]: write-trapped ranges in sibling views of shared data sections.
++  // Protected by IntervalsLock. SectionTrapExecIntervals is the subset whose guest prot has EXEC.
++  FEXCore::IntervalList<uint64_t> SectionTrapIntervals;
++  FEXCore::IntervalList<uint64_t> SectionTrapExecIntervals;
++  std::atomic<bool> HasSectionTraps {false};
++  void CollectSiblingOverlapsLocked(uint64_t RangeBegin, uint64_t RangeEnd,
++                                    TrackerVector<std::pair<uint64_t, uint64_t>>& Out) const;
++  bool HandleSectionViewWriteViolation(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPc, uint64_t FaultAddress,
++                                       bool* HotPage, bool* PageNowWritable, uint64_t* PeerFaultPage);
++  ULONG GetSectionTrapProt(uint64_t Address) const {
++    return SectionTrapExecIntervals.Query(Address).Enclosed ? PAGE_EXECUTE_READ : PAGE_READONLY;
++  }
++  ULONG GetSectionUntrapProt(uint64_t Address) const {
++    return SectionTrapExecIntervals.Query(Address).Enclosed ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
++  }
++
+   bool MonoBackpatcherDetectionPending {false};
+   uint64_t MonoBase {0};
+   uint64_t MonoEnd {0};

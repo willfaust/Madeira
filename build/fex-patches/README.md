@@ -126,3 +126,7 @@ patches onto it (or drop a patch the new pin already covers).
 0119 codebuf-once (off, on for Black Ops III; env.MADEIRA_FEX_CODEBUF_ONCE = 1; Madeira's own; source: fix bo3-code-room/README.md)
 
 0121 ow2-guest-view (guest-view protection and FCW hardware hint in the ARM64EC module; env.MADEIRA_VQ_GUEST_PROT; Madeira's own; source: fix ow2-guest-view/README.md)
+
+0125 fex-noexec-inval (on by default, off env.MADEIRA_FEX_NOEXEC_INVAL = 0; stop caching pure NOEXEC/PARTIAL_DECODE fault stubs and invalidate the preceding 4 KB page on exec-grant so page-straddling instructions do not keep a stale partial-decode fault)
+0126 fex-subpage-read (off by default, env.MADEIRA_FEX_SUBPAGE_READ = Overwatch.exe or 1; lazy per-4 KB subpage read guard via IosSubpageGuard IR op for programs that keep encrypted 4 KB subpages inside 16 KB host pages)
+0127 fex-section-mtrack (off by default, env.MADEIRA_FEX_SECTION_MTRACK = Overwatch.exe or 1; track writes to sibling shared-section views via page faults instead of per-instruction SMC_FULL validation)
