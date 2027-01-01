@@ -17,6 +17,18 @@ prohibits AI-generated code. Madeira's forks contain a lot of AI-assisted work, 
 please **do not send changes from these forks upstream** to FEX-Emu, and check
 each upstream project's contribution policy before proposing anything to it.
 
+## How your work is credited
+
+- A pull request that fits is merged as it is, with a merge commit, so your
+  commits keep your name.
+- When a larger change goes in through another pull request, your commits are
+  cherry-picked with you as the author.
+- When a small fix is rewritten or goes in with other changes, that commit gets
+  a `Co-authored-by:` line with the name and address from your own commit.
+- You are also added to `CREDITS.md`, with the pull request's number.
+
+If something of yours is missing, open an issue or comment on the pull request.
+
 ## Additional permission for Apple's Metal Shader Converter
 
 Madeira links with Apple's proprietary Metal Shader Converter library and

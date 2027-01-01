@@ -831,6 +831,9 @@ OVERLAY = {
                 "note": "A newer recommended list for a game, signed by Madeira and downloaded without a new app version, replaces the built-in list in configs nobody changed. A line you wrote always wins. 0 turns it off. Read at app start."},
     "env.MADEIRA_JIT_PORT_PROBE": {"category": "App & front end", "title": "Tell a silent device from a VPN problem", "kind": "bool", "default": "1",
                 "note": "When Enable JIT fails with LocalDevVPN on and the device answering on its pairing port, Madeira asks the JIT port too (0.4 s) and, if it is silent, says so instead of blaming LocalDevVPN. 0 keeps the old message."},
+    # (jit-reflector) app/Madeira/JITNetwork.swift, build/rppairing-ios/src/lib.rs.
+    "env.MADEIRA_JIT_REFLECTOR": {"category": "App & front end", "title": "External JIT reflector (e.g. Tailscale)", "kind": "bool", "default": "0",
+                "note": "Off by default. 1 allows a non-LocalDevVPN VPN tunnel routing 10.7.0.1 to be used as a JIT reflector, only after cryptographic Remote Pairing verification against this device's Keychain pairing file succeeds. Never accepts an arbitrary VPN, IP prefix, or bare TCP connect alone."},
     "env.MADEIRA_EC_HOOK_TRACE": {"category": "Debugging / logs", "title": "Log code patches the emulated copy misses",
                 "kind": "bool", "default": "0",
                 "note": "Default off, logging only. 1 compares executable PE sections and their pool copies before "
@@ -1358,7 +1361,11 @@ OVERLAY = {
                      "ARM64 code. \"wined3d\": 32- and 64-bit programs get Wine's own d3d9 on wined3d's OpenGL renderer "
                      "(opengl32 on Zink/MoltenVK; needs gl-backend = zink, the default when the bundle has gl/)."},
     "fence-chain": {"title": "D3D12 fence chain mode"},
-    "async-submit": {"title": "D3D12 asynchronous submission"},
+    "async-reset-wait": {"title": "D3D12 command list reset notifications",
+                         "note": "With async-submit = 1, set this to 1 to sleep until the worker finishes replaying "
+                                 "a command list. Falls back to polling on timeout. Off by default."},
+    "async-submit": {"title": "D3D12 asynchronous submission",
+                     "note": "Set to 1 to replay submitted command lists on a separate queue worker. Off by default."},
     "upload-swap": {"title": "D3D12 upload buffers on file-backed memory"},
     "d3d12-typed-uav-load": {"title": "D3D12 typed UAV loads (report support)"},
     # The Vulkan routes: vkd3d-proton for Direct3D 12, DXVK for Direct3D 10/11 and the
@@ -3498,6 +3505,8 @@ OVERLAY.setdefault("env.MADEIRA_LOCK_REPAIRS", {"category": "Memory & JIT pool",
     "note": "(lock-repairs) On by default. A lock at an odd address in memory that also holds code is taken; before, the thread could try for ever or the program ended. 0: as before.", "sources": ["build/ntdll-unix/signal_arm64_ios.c"]})
 OVERLAY.setdefault("env.MADEIRA_UE_INI_SEED", {"category": "Steam & Dock", "title": "Unreal settings written before each start", "kind": "text", "default": "",
     "note": "(grip-material-quality) <Project>: key=value,key=value goes into [SystemSettings] of the game's Saved/Config/Windows/Engine.ini; <Project>/WindowsNoEditor: for Unreal 4 games. Empty: the game's built-in seed, if it has one (GRIP: Combat Racing). 0: off.", "sources": ["app/Madeira/DockInstallers.swift"]})
+OVERLAY.setdefault("env.MADEIRA_D3D9_NV12", {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 9 video shared with Direct3D 11", "kind": "bool", "default": "0",
+    "note": "Off by default. Let a 64-bit game decode NV12 video on Direct3D 9 and display it on Direct3D 11. Used by WARRIORS OROCHI 3 Ultimate.", "sources": ["build/dxmt-patches/0115-d3d9-nv12.patch"]})
 OVERLAY.setdefault("env.MADEIRA_NV12", {"category": "Direct3D 9/10/11 (DXMT)", "title": "Direct3D 11 video textures (NV12)", "kind": "bool", "default": "0",
     "note": "(dxmt-nv12) Off by default, outside code by VertXcorporation. 1: Direct3D 11 NV12 textures work, for games that play video into them.", "sources": ["dxmt/src/dxmt/dxmt_nv12.hpp"]})
 OVERLAY.setdefault("env.MADEIRA_WG_AVC_APERTURE", {"category": "Media", "title": "Video crop window follows the decoded size", "kind": "bool", "default": "0",

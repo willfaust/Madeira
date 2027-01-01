@@ -129,7 +129,6 @@ kof-xiv-steam	THE KING OF FIGHTERS XIV (Steam)	skip	named in skip-ids.txt
 left-4-dead-2	Left 4 Dead 2	untried	BCD's notes: Not tried
 legacy-of-kain-soul-reaver-1-2-remastered	Legacy of Kain Soul Reaver 1&2 Remastered	skip	named in skip-ids.txt
 lego-batman-the-videogame	LEGO Batman: The Videogame	empty	no line beyond the standard list's after traces were dropped
-lego-city-undercover	LEGO City Undercover	untried	BCD's notes: Not tried
 lego-party	LEGO Party!	untried	BCD's notes: Not tried
 little-nightmares	Little Nightmares	incomplete	Madeira does not read: env.MADEIRA_WER
 little-nightmares-enhanced	Little Nightmares Enhanced Edition	incomplete	Madeira does not read: env.MADEIRA_SWAP_MIN_KB
@@ -244,7 +243,6 @@ unravel	Unravel	untried	BCD's notes: Not tried
 vampire-crawlers	Vampire Crawlers	skip	named in skip-ids.txt
 vrchat	VRChat	skip	named in skip-ids.txt
 warcraft-2-bne	Warcraft II: Battle.net Edition	untried	BCD's notes: Not yet run
-warriors-orochi-3-ultimate	WARRIORS OROCHI 3 Ultimate Definitive Edition	incomplete	Madeira does not read: env.MADEIRA_D3D11_LOCAL_SHARE
 watch-dogs	Watch Dogs	untried	BCD's notes: Not tried
 we-steal-from-old-people	We Steal From Old People: The Game	skip	named in skip-ids.txt
 what-lies-in-the-multiverse	What Lies in the Multiverse	incomplete	Madeira does not read: env.MADEIRA_MFC32

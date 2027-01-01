@@ -1902,6 +1902,8 @@ static LRESULT handle_nc_activate( HWND hwnd, WPARAM wparam, LPARAM lparam )
     return TRUE;
 }
 
+extern int winios_swapchain_hwnd( void *hwnd ) __attribute__((weak));
+
 static void handle_nc_calc_size( HWND hwnd, WPARAM wparam, RECT *win_rect )
 {
     RECT rect = { 0, 0, 0, 0 };
@@ -1927,6 +1929,15 @@ static void handle_nc_calc_size( HWND hwnd, WPARAM wparam, RECT *win_rect )
             win_rect->top += get_menu_bar_height( hwnd, win_rect->right - win_rect->left,
                                                   -rect.left, -rect.top );
         }
+        /* WARRIORS OROCHI 4 leaves a sunken edge on its fullscreen popup. The Metal layer
+         * follows the client rect, exposing GDI's bright bottom and right edges. Keep the
+         * whole screen as the client for this layout without changing the stored style. */
+        else if (ex_style == WS_EX_CLIENTEDGE &&
+                 (style & (WS_POPUP | WS_CHILD | WS_CAPTION | WS_THICKFRAME | WS_HSCROLL | WS_VSCROLL)) == WS_POPUP &&
+                 !win_rect->left && !win_rect->top && winios_swapchain_hwnd && winios_swapchain_hwnd( hwnd ) &&
+                 win_rect->right == get_system_metrics( SM_CXSCREEN ) &&
+                 win_rect->bottom == get_system_metrics( SM_CYSCREEN ))
+            ex_style &= ~WS_EX_CLIENTEDGE;
 
         if (ex_style & WS_EX_CLIENTEDGE)
             if (win_rect->right - win_rect->left > 2 * get_system_metrics( SM_CXEDGE ) &&

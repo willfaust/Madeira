@@ -97,6 +97,9 @@ check(all(on_for('env.' + k, e) for k in ('MADEIRA_UCRT_ATTACH_ORDER', 'MADEIRA_
       'roblox-installer-handoff: per-game rows cover the installer and Studio')
 _mg = {m[0]: (m[1], m[2].split()) for m in re.findall(r'\("(MADEIRA_[A-Z0-9_]+)", "([^"]*)", "([^"]*)"\)', td[td.index('static let moreGames'):td.index('static func autoWanted')])}
 _wc = _mg.get('MADEIRA_WAIT_CHILDREN', ('', []))   # one row per name (first wins): shared with unity-short-map (exe:EOSBootstrapper.exe)
+_dx = _mg.get('MADEIRA_D3D12_DXBC_SLOTS', ('', []))
+check(_dx[0] == '1' and {'exe:DWORIGINS.exe', 'steam:2384580'} <= set(_dx[1]),
+      'dxbc-slots: Dynasty Warriors: Origins matches its program and Steam app id')
 check(_wc[0] == '1' and [g for g in _wc[1] if 'roblox' in g.lower()] == ['exe:' + _rb],
       'roblox-installer-handoff: of Roblox\'s programs only the installer keeps the session for its child')
 check('exe:EOSBootstrapper.exe' in _wc[1], 'unity-short-map: Epic\'s starter keeps the session for its child (same MADEIRA_WAIT_CHILDREN row)')

@@ -4,9 +4,9 @@
 Use the actual image guard/patch and assembled production hooks. The fixture
 models the helper ABI, consumed CefRefPtr, per-thread manager, initialization
 reentry, handlers and ordered destruction; no supplied binary is executed.
-Every analysed helper build (ios_sch_builds) runs: the first build's getter
-preserves every register, 2.4.0.296's (and 302's) compact getter is a plain Win64
-function and its two IPC stubs sit in int3 padding.
+Every analysed helper build (ios_sch_builds) runs. The first build's getter
+preserves every register. Later builds use a plain Win64 function for the
+getter and put two IPC stubs in int3 padding.
 """
 from pathlib import Path
 import hashlib
@@ -96,6 +96,19 @@ BUILDS = [
                 ('.text.global_loop', 'IPC_GLOBAL_LOOP', 'ios_sch302_ipc_global_loop'),
                 ('.text.initial_connect', 'IPC_INITIAL_CONNECT', 'ios_sch302_ipc_initial_connect'),
                 ('.text.direct', 'IPC_DIRECT', 'ios_sch302_ipc_direct')]),
+    dict(name='2.4.0.319', prefix='IOS_SCH319_', table='ios_sch319_code', hooks='ios_sch319_hook',
+         defsym=['--defsym', 'SCH296=1'],
+         currently_on=0x1a6b00, browser=0x1f8ba0, helper_new=0x163eb8, helper_delete=0x163ef4,
+         ctor=0x4af10, init=0x4c830, ctor_store=0x4b0d3, role_store=0x4c896,
+         global_loop=0x140330, loop_call=0x4e087, connect_call=0x4e133, connect=0x4ba20,
+         dtor=0x4b230, dtor_store=0x4b269, getter=0x4c0c0, direct=0x4e75a, log=0,
+         text_vs=define('IOS_SCH319_TEXT_VS'), text_raw=define('IOS_SCH319_TEXT_RAW'),
+         data=define('IOS_SCH319_DATA'), data_vs=define('IOS_SCH319_DATA_VS'),
+         full_preserve=0, creation_log=0, rebind_trace=0,
+         split=[('.text', 'IPC_SPLIT', 'ios_sch319_ipc_split'),
+                ('.text.global_loop', 'IPC_GLOBAL_LOOP', 'ios_sch319_ipc_global_loop'),
+                ('.text.initial_connect', 'IPC_INITIAL_CONNECT', 'ios_sch319_ipc_initial_connect'),
+                ('.text.direct', 'IPC_DIRECT', 'ios_sch319_ipc_direct')]),
 ]
 
 # The helper's code stays out of the tree: each build's table holds each range's
