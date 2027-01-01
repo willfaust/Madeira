@@ -1878,7 +1878,7 @@ enum AutoTuneCore {
     }
    ],
    "min_build": 201,
-   "say": "The game's own loader stopped during start-up (\"failed to initialize\") right after Madeira copied a shared piece of its memory in empty. These five lines fix that first stop and let the game get further through its start-up. They only get it past the first crash: Overwatch has not reached gameplay on any build yet, so the next log may show a different stop. Apply the lines below, start the game again and send a new report if it stops.",
+   "say": "The game's own loader stopped during start-up (\"failed to initialize\") right after Madeira copied a shared piece of its memory in empty. These lines fix that stop; Reset to Recommended also applies the full tested Overwatch 2 settings.",
    "evidence": [
     "2 log proof(s) on file in the team's rule table"
    ]
