@@ -31,21 +31,32 @@ case "${1:-}" in
     --check) mode=check ;;
     *) echo "usage: apply.sh [--revert | --check]" >&2; exit 2 ;;
 esac
-# The pinned FEX commit already holds every patch in this folder (its .madeira-patches file says so),
-# except changes to rpmalloc: that is a submodule of FEX, so they are applied here.
-if [ "$mode" = apply ] && [ -f "$F/.madeira-patches" ]; then
+# The .madeira-patches pin includes 0001 through 0124, except changes to rpmalloc
+# (a submodule of FEX). Apply any rpmalloc hunks here, then apply/check/revert
+# only the patches on top of the pin. An unmarked checkout still needs the full stack.
+if [ -f "$F/.madeira-patches" ]; then
+    if [ "$mode" = apply ]; then
+        for p in "${patches[@]}"; do
+            grep -q '^+++ b/External/rpmalloc/' "$p" || continue
+            part=(-p3 --include='rpmalloc/*' "$p")
+            if git -C "$F/External/rpmalloc" apply --reverse --check "${part[@]}" 2>/dev/null; then
+                echo "fex-patches: rpmalloc part of $(basename "$p") already applied"
+            else
+                git -C "$F/External/rpmalloc" apply "${part[@]}"
+                echo "fex-patches: applied the rpmalloc part of $(basename "$p")"
+            fi
+        done
+    fi
+    filtered=()
     for p in "${patches[@]}"; do
-        grep -q '^+++ b/External/rpmalloc/' "$p" || continue
-        part=(-p3 --include='rpmalloc/*' "$p")
-        if git -C "$F/External/rpmalloc" apply --reverse --check "${part[@]}" 2>/dev/null; then
-            echo "fex-patches: rpmalloc part of $(basename "$p") already applied"
-        else
-            git -C "$F/External/rpmalloc" apply "${part[@]}"
-            echo "fex-patches: applied the rpmalloc part of $(basename "$p")"
-        fi
+        if [[ ${p##*/} < 0125- ]]; then continue; fi
+        filtered+=("$p")
     done
-    echo "fex-patches: in the pinned commit"
-    exit 0
+    if [ ${#filtered[@]} -eq 0 ]; then
+        echo "fex-patches: in the pinned commit"
+        exit 0
+    fi
+    patches=("${filtered[@]}")
 fi
 fexhash() { git -C "$F" rev-parse --short HEAD 2>/dev/null || echo unknown; }
 fail() { echo "fex-patches: $1 (FEX $(fexhash))" >&2; exit 1; }

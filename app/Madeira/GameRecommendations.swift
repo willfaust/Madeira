@@ -1893,8 +1893,12 @@ enum GameRecommendations {
     /// the two the box is about is not proven. MADEIRA_POOL_B_HOLD_NEXT = 1: in the next run a 255 MB file mapping of the app sat
     /// where the pool's second part goes ("no free run of 64MB or more between the pool and 0x180000000"), the pool was 576 MB
     /// instead of about 860, and Overwatch.exe ended for want of room. From the second start on it is kept. Off: drop the lines.
+    /// v16: Overwatch 2 reaches Practice Range and online play on iPhone. Replaces MADEIRA_SUBPAGE_SWEEP with the opt-in
+    /// per-4 KB read guard (MADEIRA_FEX_SUBPAGE_READ = Overwatch.exe) and sibling shared-section write tracking
+    /// (MADEIRA_FEX_SECTION_MTRACK = Overwatch.exe), enables MADEIRA_FEX_CODEBUF_ONCE and MADEIRA_EC_STALE_NOEXEC, and
+    /// turns off the heavy MADEIRA_EC_EXIT_HINT_TRACE / MADEIRA_BLOCK_RING debug traces.
     static let battleNet = GameRecommendation(
-        id: "battle-net", title: "Battle.net", version: 15,
+        id: "battle-net", title: "Battle.net", version: 16,
         config: """
         # Madeira's recommended settings for Battle.net.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -1920,7 +1924,6 @@ enum GameRecommendations {
         env.MADEIRA_NTDLL_DATA_SYNC_RANGE = 1
         env.MADEIRA_FAULT_GUARD_RATE = 1
         env.MADEIRA_FEX_MB0_EXES = Overwatch.exe
-        env.MADEIRA_EC_EXIT_HINT_TRACE = 1
         env.MADEIRA_VQ_GUEST_PROT = Overwatch.exe
         env.MADEIRA_FEX_FCW_HW = Overwatch.exe
         env.MADEIRA_VOLUME_C_DEVICE = 1
@@ -1929,6 +1932,12 @@ enum GameRecommendations {
         env.MADEIRA_DLL_OFF = Overwatch.exe:d3d12
         env.MADEIRA_POOL_B_HOLD_NEXT = 1
         env.MADEIRA_SELF_WRITE_EXES = Overwatch.exe
+        env.MADEIRA_SUBPAGE_SWEEP = 0
+        env.MADEIRA_FEX_SUBPAGE_READ = Overwatch.exe
+        env.MADEIRA_FEX_SECTION_MTRACK = Overwatch.exe
+        env.MADEIRA_FEX_CODEBUF_ONCE = 1
+        env.MADEIRA_EC_STALE_NOEXEC = 1
+        env.MADEIRA_BLOCK_RING = 0
         env.MADEIRA_CHILD_ARGS = Battle.net.exe --enable-logging=stderr --v=0 --use-angle=d3d11 --in-process-gpu --renderer-process-limit=2 --disable-gpu-process-for-dx12-info-collection --js-flags="--no-opt --no-sparkplug" --disable-site-isolation-trials --autoplay-policy=user-gesture-required --host-resolver-rules="MAP youtube.com ~NOTFOUND, MAP *.youtube.com ~NOTFOUND, MAP youtube-nocookie.com ~NOTFOUND, MAP *.youtube-nocookie.com ~NOTFOUND, MAP *.googlevideo.com ~NOTFOUND, MAP *.ytimg.com ~NOTFOUND" --log-severity=info --disable-remote-fonts --disable-quic --disable-gpu-rasterization
         env.MADEIRA_FREE_DELAY_MS = 2000
         env.MADEIRA_CTX_CPU_AREA = 2
@@ -1972,8 +1981,10 @@ enum GameRecommendations {
     /// the two the box is about is not proven. MADEIRA_POOL_B_HOLD_NEXT = 1: in the next run a 255 MB file mapping of the app sat
     /// where the pool's second part goes ("no free run of 64MB or more between the pool and 0x180000000"), the pool was 576 MB
     /// instead of about 860, and Overwatch.exe ended for want of room. From the second start on it is kept. Off: drop the lines.
+    /// Version 6: matches Battle.net v16 for Overwatch 2 (per-4 KB subpage read guard, sibling shared-section write
+    /// tracking, MADEIRA_FEX_CODEBUF_ONCE, MADEIRA_EC_STALE_NOEXEC, and debug traces off).
     static let battleNetSetupV2 = GameRecommendation(
-        id: "battle-net-setup", title: "Battle.net installer", version: 5,
+        id: "battle-net-setup", title: "Battle.net installer", version: 6,
         config: """
         # Madeira's recommended settings for the Battle.net installer.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -1999,7 +2010,6 @@ enum GameRecommendations {
         env.MADEIRA_NTDLL_DATA_SYNC_RANGE = 1
         env.MADEIRA_FAULT_GUARD_RATE = 1
         env.MADEIRA_FEX_MB0_EXES = Overwatch.exe
-        env.MADEIRA_EC_EXIT_HINT_TRACE = 1
         env.MADEIRA_VQ_GUEST_PROT = Overwatch.exe
         env.MADEIRA_FEX_FCW_HW = Overwatch.exe
         env.MADEIRA_VOLUME_C_DEVICE = 1
@@ -2008,6 +2018,12 @@ enum GameRecommendations {
         env.MADEIRA_DLL_OFF = Overwatch.exe:d3d12
         env.MADEIRA_POOL_B_HOLD_NEXT = 1
         env.MADEIRA_SELF_WRITE_EXES = Overwatch.exe
+        env.MADEIRA_SUBPAGE_SWEEP = 0
+        env.MADEIRA_FEX_SUBPAGE_READ = Overwatch.exe
+        env.MADEIRA_FEX_SECTION_MTRACK = Overwatch.exe
+        env.MADEIRA_FEX_CODEBUF_ONCE = 1
+        env.MADEIRA_EC_STALE_NOEXEC = 1
+        env.MADEIRA_BLOCK_RING = 0
         env.MADEIRA_CHILD_ARGS = Battle.net.exe --enable-logging=stderr --v=0 --use-angle=d3d11 --in-process-gpu --renderer-process-limit=2 --disable-gpu-process-for-dx12-info-collection --js-flags="--no-opt --no-sparkplug" --disable-site-isolation-trials --autoplay-policy=user-gesture-required --host-resolver-rules="MAP youtube.com ~NOTFOUND, MAP *.youtube.com ~NOTFOUND, MAP youtube-nocookie.com ~NOTFOUND, MAP *.youtube-nocookie.com ~NOTFOUND, MAP *.googlevideo.com ~NOTFOUND, MAP *.ytimg.com ~NOTFOUND" --log-severity=info --disable-remote-fonts --disable-quic --disable-gpu-rasterization
         env.MADEIRA_GUEST_LOG_LIMIT = 400
         env.MADEIRA_EC_HOOK_TRACE = 0
@@ -4666,8 +4682,12 @@ extension GameRecommendations {
     /// the two the box is about is not proven. MADEIRA_POOL_B_HOLD_NEXT = 1: in the next run a 255 MB file mapping of the app sat
     /// where the pool's second part goes ("no free run of 64MB or more between the pool and 0x180000000"), the pool was 576 MB
     /// instead of about 860, and Overwatch.exe ended for want of room. From the second start on it is kept. Off: drop the lines.
+    /// Version 8: Practice Range and online matches run on iPhone. Disables MADEIRA_SUBPAGE_SWEEP in favour of the opt-in
+    /// per-4 KB read guard (MADEIRA_FEX_SUBPAGE_READ = Overwatch.exe), tracks writes to sibling shared-section views via
+    /// page faults instead of SMC_FULL validation (MADEIRA_FEX_SECTION_MTRACK = Overwatch.exe), enables MADEIRA_FEX_CODEBUF_ONCE
+    /// and MADEIRA_EC_STALE_NOEXEC, and disables the MADEIRA_EC_EXIT_HINT_TRACE and MADEIRA_BLOCK_RING debug traces.
     static let overwatch2 = GameRecommendation(
-        id: "overwatch-2", title: "Overwatch", version: 7,
+        id: "overwatch-2", title: "Overwatch", version: 8,
         config: """
         # Madeira's recommended settings for Overwatch.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -4684,7 +4704,6 @@ extension GameRecommendations {
         env.MADEIRA_SWAP_COVERAGE = broad
         env.FEX_MULTIBLOCK = 0
         env.MADEIRA_X64_RWX_PLAIN = 1
-        env.MADEIRA_EC_EXIT_HINT_TRACE = 1
         env.MADEIRA_VQ_GUEST_PROT = Overwatch.exe
         env.MADEIRA_FEX_FCW_HW = Overwatch.exe
         env.MADEIRA_VOLUME_C_DEVICE = 1
@@ -4693,6 +4712,12 @@ extension GameRecommendations {
         env.MADEIRA_DLL_OFF = Overwatch.exe:d3d12
         env.MADEIRA_POOL_B_HOLD_NEXT = 1
         env.MADEIRA_SELF_WRITE = 1
+        env.MADEIRA_SUBPAGE_SWEEP = 0
+        env.MADEIRA_FEX_SUBPAGE_READ = Overwatch.exe
+        env.MADEIRA_FEX_SECTION_MTRACK = Overwatch.exe
+        env.MADEIRA_FEX_CODEBUF_ONCE = 1
+        env.MADEIRA_EC_STALE_NOEXEC = 1
+        env.MADEIRA_BLOCK_RING = 0
         env.DXMT_SMALL_RINGS = Overwatch.exe
         # The defaults this list was tested with (upstream's differ).
         env.MADEIRA_FREE_DELAY_MS = 2000

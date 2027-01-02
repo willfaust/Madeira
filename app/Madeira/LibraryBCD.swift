@@ -481,9 +481,10 @@ enum GameOnlyProbes {
         let words: [String]         // lower-case, anywhere in the title or path
     }
     static let probes: [Probe] = [
-        // Overwatch 2 (Battle.net starts it; the Steam copy is 2357570).
-        Probe(key: "MADEIRA_EC_EXIT_PROBE", steamIDs: [2357570], programs: ["overwatch.exe", "overwatch launcher.exe"], titles: [], words: ["overwatch", "battle.net"]),
-        Probe(key: "MADEIRA_EC_PTR_ORIGIN", steamIDs: [2357570], programs: ["overwatch.exe", "overwatch launcher.exe"], titles: [], words: ["overwatch", "battle.net"]),
+        // Formerly kept on for Overwatch 2 startup debugging; now exported as 0 for all known games
+        // (including Overwatch 2 and Battle.net) to avoid per-allocation heap-ring overhead.
+        Probe(key: "MADEIRA_EC_EXIT_PROBE", steamIDs: [], programs: [], titles: [], words: []),
+        Probe(key: "MADEIRA_EC_PTR_ORIGIN", steamIDs: [], programs: [], titles: [], words: []),
         // Batman: Arkham Asylum's launcher (BmLauncher.exe).
         Probe(key: "MADEIRA_GDIP_PROBE", steamIDs: [35140], programs: ["bmlauncher.exe", "shippingpc-bmgame.exe"], titles: [], words: ["arkham asylum"]),
         // Raft.
