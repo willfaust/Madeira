@@ -217,6 +217,9 @@ follows the pad while the stick still works on top of it.
   own dead zone. Rotation under 2 degrees a second is ignored, so a still pad
   does not drift.
 - *Invert* up and down, left and right.
+- *Swap horizontal and vertical axes*: exchanges the two aim axes before
+  inversion, for devices or controllers whose movements are mapped to the
+  wrong axis. Off by default; works with both right-stick and mouse output.
 
 **Turbo** repeats chosen buttons (A, B, X, Y, LB, RB, LT, RT) 5 to 30 times a
 second while they are held, starting pressed. It applies to touch buttons too.
