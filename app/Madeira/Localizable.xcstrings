@@ -121,6 +121,46 @@
         }
       }
     },
+    "Automatic keeps the existing touch settings. On and Off override them immediately.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatisch behält die bisherigen Touch-Einstellungen bei. Ein und Aus überschreiben sie sofort."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automático conserva los ajustes táctiles existentes. Activado y Desactivado los sustituyen al instante."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동은 기존 터치 설정을 유지합니다. 켜기와 끄기는 해당 설정을 즉시 재정의합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automático mantém os ajustes de toque existentes. Ligado e Desligado os substituem imediatamente."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Автоматически сохраняет текущие настройки касаний. Вкл. и Выкл. сразу переопределяют их."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动沿用现有触控设置。开启和关闭会立即覆盖这些设置。"
+          }
+        }
+      }
+    },
     "Delete (%d)": {
       "localizations": {
         "de": {
@@ -1477,6 +1517,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "顶部是你上次玩的游戏，下面是一排排游戏，侧边栏里是你的商店。关闭后会恢复原来的封面网格和游戏页面。"
+          }
+        }
+      }
+    },
+    "Touchscreen mouse": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Touchscreen-Maus"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ratón mediante pantalla táctil"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "터치스크린 마우스"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mouse pela tela de toque"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мышь с сенсорного экрана"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "触屏鼠标"
           }
         }
       }

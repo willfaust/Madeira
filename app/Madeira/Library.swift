@@ -339,6 +339,12 @@ struct LibraryEntry: Codable, Identifiable {
     var liveLogs = false
     var performance = false
     var touchControls = false
+    /// nil preserves the original environment/overlay policy; explicit choices override it.
+    var touchMouse: Bool?
+    var touchMouseEnabled: Bool? {
+        get { touchMouse }
+        set { touchMouse = newValue }
+    }
     var controls: [TouchControl]?
     /// The named layout (TouchControlPresets.swift) `controls` came from, so the
     /// Session menu shows it and an edit is written back to it; nil for controls
@@ -1601,6 +1607,14 @@ final class LibraryModel: ObservableObject {
     @Published var menu = false { didSet { if menu != oldValue { LogTrail.inGameMenu(menu) } } }
     @Published var performance = false
     @Published var liveLogs = false
+    /// Live session override. nil keeps the original environment/overlay policy.
+    @Published var touchMouseEnabled: Bool? = nil {
+        didSet {
+            if touchMouseEnabled != oldValue {
+                MainActor.assumeIsolated { MetalBackedView.cancelTouchMouseGestures() }
+            }
+        }
+    }
     @Published var fpsMode = 1
     /// The session's controller mode (LibraryEntry.controllerMode): "keys" or nil.
     @Published var controllerMode: String? {
@@ -2707,7 +2721,9 @@ final class LibraryModel: ObservableObject {
         MainActor.assumeIsolated { InteractionFrameRate.shared.end() }   // a game owns the panel's rate (ProMotionIntent)
         // (library-home) The covers and wide art leave memory as the game starts; they stay on disk.
         if LibraryGridArm.enabled || LibraryHome.on { NotificationCenter.default.post(name: LibraryGridArm.releaseMemory, object: nil) }
+        MainActor.assumeIsolated { MetalBackedView.cancelTouchMouseGestures() }
         activeEntry = entry; current = entry.id; menu = false; performance = entry.performance; liveLogs = entry.liveLogs
+        touchMouseEnabled = entry.touchMouseEnabled
         if DirectXPill.enabled || steamMissHints { dxLogStart = DirectXPill.logSize() }   // (dx-pill) this run's lines start here
         MainActor.assumeIsolated { GameOrientation.gameStarted(perGame: entry.landscape) }   // (landscape-on-start)
         LogStore.shared.setDisplayActive(entry.liveLogs)
@@ -3145,6 +3161,14 @@ final class LibraryModel: ObservableObject {
             }
         }
     }
+    /// Change just this game's preference, including a running session, without restarting it.
+    func setTouchMouseEnabled(_ enabled: Bool?, for id: UUID) {
+        guard var entry = entries.first(where: { $0.id == id }) else { return }
+        if current == id { touchMouseEnabled = enabled }
+        entry.touchMouseEnabled = enabled
+        save(entry)
+    }
+
     func saveCurrentProfile() {
         let controls = TouchControlsModel.shared
         if let id = current, var entry = entries.first(where: { $0.id == id }) {
@@ -3152,6 +3176,7 @@ final class LibraryModel: ObservableObject {
             entry.zones = GestureZonesModel.shared.zones
             if ControlPresetsModel.enabled { entry.controlLayout = controls.layoutID }
             entry.touchControls = controls.visible
+            entry.touchMouseEnabled = touchMouseEnabled
             entry.fpsMode = fpsMode; entry.performance = performance
             entry.overlayFields = overlayFields
             entry.controlOpacity = opacity; entry.controlSize = controls.sizeScale
@@ -3196,6 +3221,7 @@ final class LibraryModel: ObservableObject {
     }
     private func finish() {
         setPaused(false)   // (pause-game)
+        MainActor.assumeIsolated { MetalBackedView.cancelTouchMouseGestures() }
         MainActor.assumeIsolated { TouchControlsHost.cancelSlides() }
         MainActor.assumeIsolated { GamepadInput.shared.endPadSession() }   // (pad-home-share)
         if let note = RespawnGuard.finish(activeEntry) { error = note }   // respawn-guard
@@ -3228,6 +3254,7 @@ final class LibraryModel: ObservableObject {
         VideoFrames.ended()
         LosslessScaling.ended()
         current = nil; activeEntry = nil; menu = false; sessionMessage = ""
+        touchMouseEnabled = nil
         quitRequestedAt = nil; forceCloseOffered = false; dockGameEnded = false; dockGameEndedAt = nil
         dockGraceLogged = false; dockEndedWhileStarting = false; dockShownFrames = madeira_shown_frame_count(); dockShownMovedAt = .distantPast   // [dock-game-alive-grace] per session
         displayMode = .fit
@@ -4580,6 +4607,15 @@ struct LibraryDetail: View {
         }
     }
 
+    private var touchMouseBinding: Binding<Bool?> {
+        Binding(get: {
+            model.current == entry.id ? model.touchMouseEnabled : entry.touchMouseEnabled
+        }, set: { enabled in
+            entry.touchMouseEnabled = enabled
+            model.setTouchMouseEnabled(enabled, for: entry.id)
+        })
+    }
+
     @ViewBuilder private var controlsPage: some View {
         Section("On screen") {
             if GamepadInput.keyboardMouseAvailable {
@@ -4619,6 +4655,13 @@ struct LibraryDetail: View {
             }
             Toggle("Slide between buttons", isOn: $entry.slideBetweenButtons)
                 .padToggle("gc-slide", $entry.slideBetweenButtons)
+            Picker("Touchscreen mouse", selection: touchMouseBinding) {
+                Text("Automatic").tag(nil as Bool?)
+                Text("On").tag(true as Bool?)
+                Text("Off").tag(false as Bool?)
+            }
+                .padPicker("gc-touch-mouse", touchMouseBinding, [nil, true, false] as [Bool?])
+            Text("Automatic keeps the existing touch settings. On and Off override them immediately.").font(.caption).foregroundStyle(.secondary)
             Text("Edit buttons from the in-game menu.").font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -7461,6 +7504,19 @@ struct LibraryHUD: View {
         }
     }
 
+    private var touchMousePicker: some View {
+        let enabled = Binding(get: { model.touchMouseEnabled }, set: { value in
+            guard let id = model.current else { return }
+            model.setTouchMouseEnabled(value, for: id)
+        })
+        return Picker("Touchscreen mouse", selection: enabled) {
+            Text("Automatic").tag(nil as Bool?)
+            Text("On").tag(true as Bool?)
+            Text("Off").tag(false as Bool?)
+        }
+            .padPicker("ss-touch-mouse", enabled, [nil, true, false] as [Bool?], when: PadSessionMenu.on)
+    }
+
     @ViewBuilder private var moreRows: some View {
         ecoSection
         if GamepadInput.keyboardMouseAvailable && model.controllerMode == "dinput" {
@@ -7470,6 +7526,7 @@ struct LibraryHUD: View {
             }
         }
         Section("Mouse & pointer") {
+            touchMousePicker
             LibraryPointerSettings(compact: true)
         }
         videoFramesSection
@@ -7626,6 +7683,7 @@ struct LibraryHUD: View {
             }
         }
         Section("Mouse & keyboard") {
+            touchMousePicker
             LibraryPointerSettings(compact: true)
             MouseLockRow()
             Button("Show Keyboard", systemImage: "keyboard") { model.menu = false; LibraryKeyboard.show() }
