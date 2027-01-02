@@ -582,6 +582,43 @@ static int madeira_env_is_locked(const char *name)
     return 0;
 }
 
+/* microphone (env.MADEIRA_MICROPHONE = 1; the recording itself is in audio_null_ios.c). iOS shows its question once, at
+ * the first start with the switch on, and the start waits for the answer so a game never records silence because it was
+ * quicker. Without permission the switch is off for this start: the game sees a PC without a microphone. */
+static BOOL madeira_mic_ask(void)
+{
+    const char *e = getenv("MADEIRA_MICROPHONE");
+    if (!e || strcmp(e, "1")) return NO;
+    dispatch_semaphore_t answered = dispatch_semaphore_create(0);
+    [AVAudioApplication requestRecordPermissionWithCompletionHandler:^(BOOL granted) {
+        dispatch_semaphore_signal(answered);
+    }];
+    dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC));
+    BOOL ok = AVAudioApplication.sharedInstance.recordPermission == AVAudioApplicationRecordPermissionGranted;
+    fprintf(stderr, "[mic] MADEIRA_MICROPHONE=1: %s\n", ok ? "allowed" : "not allowed in iOS Settings, no recording device");
+    if (!ok) setenv("MADEIRA_MICROPHONE", "0", 1);
+    return ok;
+}
+
+/* The audio session of a game that may record; 0 when the switch is off or iOS refuses, and the caller sets its own.
+ * Sound stays on the loudspeaker (this category's default is the earpiece), and on Bluetooth in full quality: the
+ * phone's own microphone records then, because a headset's would turn the game's sound into a phone call's. */
+int madeira_mic_category(int mix)
+{
+    const char *e = getenv("MADEIRA_MICROPHONE");
+    if (!e || strcmp(e, "1")) return 0;
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    NSError *err = nil;
+    AVAudioSessionCategoryOptions options = AVAudioSessionCategoryOptionDefaultToSpeaker | AVAudioSessionCategoryOptionAllowBluetoothA2DP
+        | AVAudioSessionCategoryOptionAllowAirPlay | (mix ? AVAudioSessionCategoryOptionMixWithOthers : 0);
+    if (![session setCategory:AVAudioSessionCategoryPlayAndRecord withOptions:options error:&err]) {
+        fprintf(stderr, "[mic] audio session refused: %s\n", err.localizedDescription.UTF8String);
+        return 0;
+    }
+    [session setAllowHapticsAndSystemSoundsDuringRecording:YES error:nil];   /* else iOS holds the phone's rumble back */
+    return 1;
+}
+
 static int madeira_cfg_off_word(const char *v)
 {
     return v && (!strcmp(v, "0") || !strcmp(v, "off") || !strcmp(v, "no"));
@@ -3622,6 +3659,7 @@ static void *wine_process_thread(void *arg) {
         {
             NSError *aerr = nil;
             AVAudioSession *session = [AVAudioSession sharedInstance];
+            unsetenv("MADEIRA_MICROPHONE");   /* one game's switch never opens the microphone to the next */
             /* Mixes with other apps' audio, so a Discord voice call or music keeps
              * playing while a game runs (players asked after 0.2.0: Madeira cut both
              * off). env.MADEIRA_AUDIO_MIX = 0 is applied once the config lines are
@@ -4008,9 +4046,10 @@ static void *wine_process_thread(void *arg) {
                     const char *mix = getenv("MADEIRA_AUDIO_MIX");
                     BOOL mixes = !(mix && !strcmp(mix, "0"));
                     NSError *merr = nil;
-                    [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback
-                                                     withOptions:mixes ? AVAudioSessionCategoryOptionMixWithOthers : 0
-                                                           error:&merr];
+                    if (!madeira_mic_ask() || !madeira_mic_category(mixes))
+                        [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback
+                                                         withOptions:mixes ? AVAudioSessionCategoryOptionMixWithOthers : 0
+                                                               error:&merr];
                     fprintf(stderr, "[audio-mix] mix with other apps=%d (MADEIRA_AUDIO_MIX)%s%s\n", mixes ? 1 : 0,
                             merr ? ": refused, " : "", merr ? merr.localizedDescription.UTF8String : "");
                 }

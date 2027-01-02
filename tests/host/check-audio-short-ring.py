@@ -27,7 +27,7 @@ typedef uint32_t UINT32; typedef int NTSTATUS; typedef void *HANDLE;
 #define STATUS_SUCCESS 0
 #define IOS_AUDIO_SAMPLE_RATE 48000
 #define LOG_FN_CALL(n, s) ((void)0)
-struct ios_stream { int valid, started; HANDLE event; UINT32 sample_rate, buffer_frames;
+struct ios_stream { int valid, started, capture; HANDLE event; UINT32 sample_rate, buffer_frames;
     _Atomic uint64_t write_pos, play_pos, st_short; _Atomic uint32_t st_cbs, st_short_cbs, st_cb_max, timer_running, timer_pending;
     _Atomic uint32_t pos_backs, pos_back_max, st_past_wr, st_ring_lap, pos_flips; _Atomic int32_t pos_src, pos_last_src;
     _Atomic uint64_t pos_reported; };
@@ -37,6 +37,8 @@ static struct ios_stream S; static uint64_t T, next_dev, answer, END, wakes; sta
 static struct ios_stream *stream_from_handle(struct ios_stream *s) { return s; }
 static void ios_audio_timer_thread_rt(void) {}
 static void ios_stream_drain(struct ios_stream *s) { (void)s; }
+static void ios_mic_watch(struct ios_stream *s) { (void)s; } static UINT32 ios_mic_held(struct ios_stream *s) { (void)s; return 0; }   /* check-audio-microphone.py */
+static UINT32 ios_mic_packet(struct ios_stream *s) { (void)s; return 1; }
 static int ios_stream_is_live(struct ios_stream *s) { (void)s; return 1; }
 static int ios_audio_clock_guard_on(void) { return 0; }
 static uint64_t elapsed_frames(struct ios_stream *s) { (void)s; return 0; }

@@ -1,3 +1,4 @@
+import AVFAudio
 import GameController
 import SwiftUI
 import UniformTypeIdentifiers
@@ -4621,6 +4622,7 @@ struct LibraryDetail: View {
                 .padToggle("gc-slide", $entry.slideBetweenButtons)
             Text("Edit buttons from the in-game menu.").font(.caption).foregroundStyle(.secondary)
         }
+        MicrophoneSection(entry: entry) { reloadBCD() }
     }
 
     @ViewBuilder private var launchPage: some View {
@@ -7472,6 +7474,7 @@ struct LibraryHUD: View {
         Section("Mouse & pointer") {
             LibraryPointerSettings(compact: true)
         }
+        microphoneSection
         videoFramesSection
         screenEffectsSection
         // The developer overlay's CAP and F pills (FPSOverlay), for library
@@ -7635,6 +7638,14 @@ struct LibraryHUD: View {
                     .padRow("ss-keybar", when: PadSessionMenu.on) { model.menu = false; LibraryKeyBar.toggle() }
             }
         }
+        microphoneSection
+    }
+
+    /// The classic More page and the Controls tab show the same section.
+    @ViewBuilder private var microphoneSection: some View {
+        if let entry = model.activeEntry, !OutsideEngineSession.shared.running {
+            MicrophoneSection(entry: entry, pad: PadSessionMenu.on)
+        }
     }
 
     @ViewBuilder private var tabDisplayRows: some View {
@@ -7757,6 +7768,51 @@ struct SessionMenuPad: ViewModifier {
     let on: Bool
     @ViewBuilder func body(content: Content) -> some View {
         if PadSessionMenu.on, on { content.padLayer(PadSessionMenu.layer, start: "ss-tabs", back: nil) } else { content }
+    }
+}
+
+/// env.MADEIRA_MICROPHONE as a switch, in this game's own config: the Session menu and the game page's Controls.
+/// Programs look for a recording device as they start, so it counts from the next launch.
+struct MicrophoneSection: View {
+    private static let key = "env.MADEIRA_MICROPHONE"
+    let entry: LibraryEntry
+    var pad = true
+    var changed: () -> Void = {}
+    @State private var on = false
+    @State private var denied = false
+
+    var body: some View {
+        if !entry.runsOnWineLinux {
+            let shown = Binding(get: { on }, set: { set($0) })
+            Section {
+                Toggle(isOn: shown) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Microphone")
+                        Text("For voice chat and voice commands.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padToggle("mic", shown, when: pad)
+                if on && denied {
+                    Text("iOS does not let Madeira use the microphone. Allow it in iOS Settings.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            } footer: { Text("Applies at the next launch.") }
+            .onAppear {
+                on = (entry.ownLine(Self.key) ?? MadeiraConfig.get(Self.key)) == "1"
+                denied = AVAudioApplication.shared.recordPermission == .denied
+            }
+        }
+    }
+
+    private func set(_ value: Bool) {
+        on = value
+        // 0 is written, not taken out: madeira.cfg may turn it on for every game. The file is read fresh.
+        let profile = GameProfile(windowsPath: entry.windowsPath)
+        profile.text = LibraryDetail.metalAPILine(Self.key, value ? "1" : "0", in: profile.text)
+        LogStore.shared.log("[mic] \(entry.title): \(Self.key) = \(value ? 1 : 0) in this game's config")
+        changed()
+        // iOS asks once: here, rather than while the game starts.
+        if value { Task { @MainActor in denied = !(await AVAudioApplication.requestRecordPermission()) } }
     }
 }
 
