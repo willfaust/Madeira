@@ -327,6 +327,7 @@ import UserNotifications
     /// in another app does not interrupt (and so end) Madeira's background run.
     private func mixWithOthers() {
         guard !changedCategory else { return }
+        if gameRunning, madeira_mic_category(1) != 0 { changedCategory = true; return }
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
             changedCategory = true
@@ -341,7 +342,9 @@ import UserNotifications
     private func restoreSession() {
         let session = AVAudioSession.sharedInstance()
         if changedCategory {
-            try? session.setCategory(.playback, options: MadeiraConfig.flag("MADEIRA_AUDIO_MIX") ? [.mixWithOthers] : [])
+            if !gameRunning || madeira_mic_category(MadeiraConfig.flag("MADEIRA_AUDIO_MIX") ? 1 : 0) == 0 {
+                try? session.setCategory(.playback, options: MadeiraConfig.flag("MADEIRA_AUDIO_MIX") ? [.mixWithOthers] : [])
+            }
             changedCategory = false
         }
         if activatedSession, !gameRunning, !linuxGameRunning {

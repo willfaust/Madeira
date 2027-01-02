@@ -60,7 +60,7 @@ struct SteamOwnedGame: Codable, Identifiable, Hashable, Sendable {
     /// Game details › Steam › Version; nil in older caches.
     var branches: [SteamAppInfo.Branch]?
 
-    init(_ info: SteamAppInfo, ownedDLC: [UInt32: SteamAppInfo] = [:]) {
+    init(_ info: SteamAppInfo, ownedDLC: [UInt32: SteamAppInfo] = [:], licensedDepots: Set<UInt32> = []) {
         id = Int(info.appID)
         name = info.name
         installDir = info.installDir
@@ -77,11 +77,12 @@ struct SteamOwnedGame: Codable, Identifiable, Hashable, Sendable {
                 .filter { $0.language.lowercased() == language }.map { Int($0.depotID) }
         }
         self.languageDepots = languageDepots
-        let download = info.downloadSize(for: "windows"), install = info.installSize(for: "windows")
+        let download = info.downloadSize(for: "windows", licensed: licensedDepots)
+        let install = info.installSize(for: "windows", licensed: licensedDepots)
         downloadBytes = download > 0 ? download : nil
         installBytes = install > 0 ? install : nil
         workshop = info.workshopVisible
-        dlc = SteamOwnedDLC.list(for: info, owned: ownedDLC)
+        dlc = SteamOwnedDLC.list(for: info, owned: ownedDLC, licensedDepots: licensedDepots)
         branches = info.branches
     }
 
@@ -143,7 +144,7 @@ struct SteamOwnedDLC: Codable, Identifiable, Hashable, Sendable {
     /// `depots.hasdepotsindlc`) counts those depots too (`ownDepots`,
     /// env.MADEIRA_STEAM_DLC_OWN_DEPOTS): before 230 Phantom Liberty read
     /// "No download" and could not be added to an installed Cyberpunk 2077.
-    static func list(for game: SteamAppInfo, owned: [UInt32: SteamAppInfo],
+    static func list(for game: SteamAppInfo, owned: [UInt32: SteamAppInfo], licensedDepots: Set<UInt32> = [],
                      ownDepots: Bool = SteamOwnedLibrary.dlcOwnDepots) -> [SteamOwnedDLC] {
         let known = Set(game.knownDLC)
         let ids = owned.values.filter { $0.type == .dlc && ($0.parentID == game.appID || known.contains($0.appID)) }
@@ -163,8 +164,9 @@ struct SteamOwnedDLC: Codable, Identifiable, Hashable, Sendable {
         }
         return ids.prefix(1024).map { id in
             let depots = game.dlcDepots(id)
-            let download = total(depots) { $0.publicDownloadBytes > 0 ? $0.publicDownloadBytes : $0.maxSize }
-            let install = total(depots) { $0.publicSizeBytes > 0 ? $0.publicSizeBytes : ($0.publicDownloadBytes > 0 ? $0.publicDownloadBytes : $0.maxSize) }
+            let counted = SteamAppInfo.countedForSize(depots, licensed: licensedDepots)
+            let download = total(counted) { $0.publicDownloadBytes > 0 ? $0.publicDownloadBytes : $0.maxSize }
+            let install = total(counted) { $0.publicSizeBytes > 0 ? $0.publicSizeBytes : ($0.publicDownloadBytes > 0 ? $0.publicDownloadBytes : $0.maxSize) }
             let name = owned[id]?.name ?? ""
             return SteamOwnedDLC(id: Int(id), name: name.isEmpty ? "DLC \(id)" : name,
                                  depots: depots.map { Int($0.depotID) }, downloadBytes: download, installBytes: install)
@@ -322,6 +324,10 @@ final class SteamOwnedLibrary: ObservableObject {
     /// and downloaded with the game (SteamOwnedDLC.list, run, addDepotsInDLC).
     /// `env.MADEIRA_STEAM_DLC_OWN_DEPOTS = 0`: only the game's own depots count, as 229.
     nonisolated static var dlcOwnDepots: Bool { MadeiraConfig.flag("MADEIRA_STEAM_DLC_OWN_DEPOTS") }
+    /// (steam-licensed-size) The download and installed sizes leave out the depots the account's
+    /// licenses lack, such as another region's (SteamAppInfo.countedForSize).
+    /// `env.MADEIRA_STEAM_LICENSED_SIZE = 0`: every selected depot counts, as 331.
+    nonisolated static var licensedSize: Bool { MadeiraConfig.flag("MADEIRA_STEAM_LICENSED_SIZE") }
     /// On by default. env.MADEIRA_STEAM_CDN_ROTATE = 0 restores ordering the
     /// content servers by failure count first: one failure sends a server behind
     /// every server with none, so downloads narrow to the servers that have not
@@ -673,7 +679,8 @@ final class SteamOwnedLibrary: ObservableObject {
             }
             var ownedDLC: [UInt32: SteamAppInfo] = [:]
             if Self.dlcEnabled { for dlc in fetcher.ownedDLC { ownedDLC[dlc.appID] = dlc } }
-            let games = apps.filter(\.installableOnWindows).map { SteamOwnedGame($0, ownedDLC: ownedDLC) }
+            let licensed = Self.licensedSize ? fetcher.licensedDepots : []
+            let games = apps.filter(\.installableOnWindows).map { SteamOwnedGame($0, ownedDLC: ownedDLC, licensedDepots: licensed) }
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             owned = games
             libraryUpdated = Date()

@@ -600,6 +600,7 @@ final class LogStore: @unchecked Sendable { static let shared = LogStore(); func
 @MainActor final class JITNetworkShortcut { static let shared = JITNetworkShortcut(); var cellularOffOnPurpose = false }
 enum SteamOwnedLibrary {
     static let dlcOwnDepots = true
+    LICENSED_SWITCH
     REASON
 }
 '''
@@ -642,6 +643,7 @@ func le(_ v: UInt32) -> [UInt8] { [UInt8(v & 0xff), UInt8(v >> 8 & 0xff), UInt8(
     var codeRequests: [(app: UInt32, depot: UInt32, gid: UInt64)] = []
     var authRequests: [(depot: UInt32, host: String, app: UInt32)] = []
     var picsAppRequests: [[UInt32]] = []
+    var picsPackageRequests: [[UInt32]] = []
     var connects = 0
     /// Beta codes Steam accepts: code -> (branch, hex key) entries; private
     /// depot sections by "branch hexkey"; the branch each request code named.
@@ -724,6 +726,7 @@ func le(_ v: UInt32) -> [UInt8] { [UInt8(v & 0xff), UInt8(v >> 8 & 0xff), UInt8(
         var out = ProtobufEncoder()
         let packages = try ids(body, field: 1, sub: 1), apps = try ids(body, field: 2, sub: 1)
         if !apps.isEmpty { picsAppRequests.append(apps) }
+        if !packages.isEmpty { picsPackageRequests.append(packages) }
         for p in packages {
             var t = ProtobufEncoder(); t.writeUInt32(fieldNumber: 1, value: p); t.writeBytes(fieldNumber: 5, value: packageBuffers[p] ?? Data())
             out.writeSubmessage(fieldNumber: 3, value: t.data)
@@ -1140,6 +1143,70 @@ func packageBuffer(apps: [UInt32], depots: [UInt32]) -> Data {
     require(session.picsAppRequests.flatMap { $0 }.sorted() == [9500, 9501, 9503], "product info was asked for every app of the packages")
     let licensedDepots = try await fetcher.ownedDepotIDs()
     require(licensedDepots == [9502, 9504], "depot ids of the licenses")
+    try await licensedSizes()
+}
+
+/// The line refreshLibrary passes to SteamOwnedGame, run as written (env.MADEIRA_STEAM_LICENSED_SIZE).
+@MainActor func librarySizeDepots(_ fetcher: SteamLibraryFetcher) -> Set<UInt32> {
+    LICENSED_LINE
+    return licensed
+}
+
+/// (steam-licensed-size) A game sold by region, issue #770: one pair of depots for the US copy and one
+/// for the Japanese, in hundredths of a GB, and a DLC with one depot of each.
+@MainActor func licensedSizes() async throws {
+    func depot(_ id: Int, _ download: Int, _ size: Int, _ extra: String = "") -> String {
+        "\"\(id)\" { \"config\" { \"oslist\" \"windows\" } \(extra) \"manifests\" { \"public\" { \"gid\" \"\(id)\" \"download\" \"\(download)\" \"size\" \"\(size)\" } } } "
+    }
+    let depots = depot(9601, 8000, 8100) + depot(9602, 8000, 8400) + depot(9603, 129, 206) + depot(9604, 143, 203) +
+        depot(9605, 100, 110, "\"dlcappid\" \"9610\"") + depot(9606, 90, 95, "\"dlcappid\" \"9610\"")
+    func game(_ depots: String) -> String {
+        "\"appinfo\" { \"common\" { \"name\" \"Regions\" \"type\" \"Game\" \"oslist\" \"windows\" } \"config\" { \"installdir\" \"Regions\" } " +
+            "\"depots\" { " + depots + "\"branches\" { \"public\" { \"buildid\" \"1\" } } } }"
+    }
+    let session = ScriptedSession()
+    session.licenses = [31]
+    session.packageBuffers = [31: packageBuffer(apps: [9600, 9610], depots: [9601, 9603, 9605])]
+    session.appInfo = [9600: game(depots), 9610: "\"appinfo\" { \"common\" { \"name\" \"Kit\" \"type\" \"DLC\" \"parent\" \"9600\" } }"]
+    let fetcher = SteamLibraryFetcher(session: session)
+    require(fetcher.licensedDepots.isEmpty, "no licensed depots before the library was fetched")
+    let apps = try await fetcher.fetchOwnedApps()
+    require(fetcher.licensedDepots == [9601, 9603, 9605], "fetchOwnedApps keeps the licensed depot ids: \(fetcher.licensedDepots.sorted())")
+    require(session.picsPackageRequests == [[31]] && session.picsAppRequests.count == 1,
+            "from the package info the library already reads, with no extra request")
+    let ownedAppIDs = try await fetcher.ownedAppIDs()
+    require(ownedAppIDs == [9600, 9610], "the licenses' app ids, as before")
+
+    guard let app = apps.first, let dlc = fetcher.ownedDLC.first else { require(false, "the game and its DLC"); return }
+    let us = fetcher.licensedDepots
+    require(app.downloadSize(for: "windows") == 16272 && app.installSize(for: "windows") == 16909, "without the licenses both regions add up")
+    require(app.downloadSize(for: "windows", licensed: us) == 8129 && app.installSize(for: "windows", licensed: us) == 8306,
+            "one region licensed: only its pair counts")
+    require(app.downloadSize(for: "windows", licensed: [1, 9605]) == 16272 && app.installSize(for: "windows", licensed: [1, 9605]) == 16909,
+            "licenses that list none of the game's depots here: every one counts")
+    require(app.installDepots().map(\.depotID) == [9601, 9602, 9603, 9604], "what is installed is not changed")
+    let sharing = SteamAppInfo.parse(appID: 9600, from: Data(game(depots + depot(9607, 5, 6, "\"depotfromapp\" \"9100\"")).utf8))!
+    require(sharing.downloadSize(for: "windows", licensed: us) == 8134 && sharing.installSize(for: "windows", licensed: us) == 8312,
+            "another app's depot counts although this license lacks it")
+    require(sharing.downloadSize(for: "windows", licensed: [9607]) == 16277, "and does not by itself leave the game's own out")
+
+    let english = "\"9608\" { \"config\" { \"oslist\" \"windows\" \"language\" \"english\" } \"manifests\" { \"public\" { \"gid\" \"9608\" \"download\" \"7\" \"size\" \"8\" } } } "
+    let spoken = SteamAppInfo.parse(appID: 9600, from: Data(game(depots + english).utf8))!
+    require(spoken.downloadSize(for: "windows", licensed: us) == 8136 && spoken.installSize(for: "windows", licensed: us) == 8314,
+            "the chosen language's part counts although the license lacks it")
+
+    let owned = [dlc.appID: dlc]
+    let sized = SteamOwnedGame(app, ownedDLC: owned, licensedDepots: librarySizeDepots(fetcher))
+    require(sized.downloadBytes == 8129 && sized.installBytes == 8306, "the library's sizes are the licensed pair's")
+    require(sized.dlc?.first?.downloadBytes == 100 && sized.dlc?.first?.installBytes == 110 && sized.dlc?.first?.depots == [9605, 9606],
+            "a DLC with one of two depots licensed counts that one; its depot list is unchanged")
+    let other = SteamOwnedDLC.list(for: app, owned: owned, licensedDepots: [9601])
+    require(other.first?.downloadBytes == 190 && other.first?.installBytes == 205, "a DLC none of whose depots is listed counts them all")
+    configValues["env.MADEIRA_STEAM_LICENSED_SIZE"] = "0"
+    let off = SteamOwnedGame(app, ownedDLC: owned, licensedDepots: librarySizeDepots(fetcher))
+    require(off.downloadBytes == 16272 && off.installBytes == 16909 && off.dlc?.first?.downloadBytes == 190 && off.dlc?.first?.installBytes == 205,
+            "env.MADEIRA_STEAM_LICENSED_SIZE = 0: every depot counts, as before")
+    configValues["env.MADEIRA_STEAM_LICENSED_SIZE"] = nil
 }
 
 @MainActor func install(_ fx: [String: Any], phase: String) async throws {
@@ -1344,6 +1411,10 @@ owned_source = sources['SteamOwnedLibrary.swift']
 owned_game = owned_source[owned_source.index('struct SteamOwnedGame:'):owned_source.index('// MARK: - Playtime')]
 playtime_source = owned_source[owned_source.index('// MARK: - Playtime'):owned_source.index('// MARK: - Model')]
 reason = block(owned_source, 'static func reason(_ error: Error) -> String')
+licensed_switch = block(owned_source, 'nonisolated static var licensedSize: Bool')
+licensed_line = next(line.strip() for line in owned_source.splitlines() if line.strip().startswith('let licensed = Self.licensedSize'))
+require('SteamOwnedGame($0, ownedDLC: ownedDLC, licensedDepots: licensed)' in block(owned_source, 'func refreshLibrary(interactive'),
+        "the library refresh sizes its games by the licensed depots")
 dock_head = dock[dock.index('enum DockPerformancePolicy {'):dock.index('enum MadeiraDock {')]
 dock_body = (dock[dock.index('enum MadeiraDock {'):dock.index('    @MainActor private static var lastReport =')] +
              dock[dock.index("    /// The host's environment for one launch."):])
@@ -1404,8 +1475,8 @@ try:
     for name in ['zstddeclib.c', 'zstd_shim.c', 'zstd_edu.c', 'lzma_shim.c', 'chunk_zip.c']:
         compile_c(steam / name)
 
-    (work / 'stubs.swift').write_text(STUBS.replace('RELATIVE_ROOT', relative_root).replace('REASON', reason))
-    (work / 'checks.swift').write_text(CHECKS)
+    (work / 'stubs.swift').write_text(STUBS.replace('RELATIVE_ROOT', relative_root).replace('LICENSED_SWITCH', licensed_switch).replace('REASON', reason))
+    (work / 'checks.swift').write_text(CHECKS.replace('LICENSED_LINE', licensed_line.replace('Self.', 'SteamOwnedLibrary.')))
     (work / 'dock.swift').write_text(('import Foundation\n#if canImport(Glibc)\nimport Glibc\n#else\nimport Darwin\n#endif\n'
         '#if canImport(Network)\nimport Network\n#else\n'
         '/* Linux: no Network framework; DockOffline only needs these names. */\n'

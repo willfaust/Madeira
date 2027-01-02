@@ -53,6 +53,7 @@ static uint64_t ios_frames_ahead( uint64_t w, uint64_t p ) { return w > p ? w - 
 static uint64_t ios_padding_frames( uint64_t w, uint64_t p, uint32_t c ) { return 0; }
 static uint64_t ios_clock_hold( uint64_t c, uint64_t p, uint32_t *b ) { return c; }
 struct ios_stream; static uint64_t elapsed_frames( const struct ios_stream *s ) { return 0; }
+static UINT32 ios_mic_held( const struct ios_stream *s ) { return 0; }   /* check-audio-microphone.py */
 static uint64_t awake = 7200, slept = 28800;   /* seconds since the start of the phone */
 static uint64_t mach_absolute_time(void) { return awake * 1000000000; }
 static uint64_t mach_continuous_time(void) { return (awake + slept) * 1000000000; }

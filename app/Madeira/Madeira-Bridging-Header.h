@@ -47,6 +47,8 @@ void wine_set_ui_log_callback(wine_ui_log_callback_t cb);
 int madeira_audio_background(int keepalive, int mute, int halt);
 // Start the endpoint again after an audio interruption ended.
 void madeira_audio_resume_after_interruption(void);
+// The audio session of a game that may use the microphone (WineProcessBridge.m); 0: not this game, set your own.
+int madeira_mic_category(int mix);
 // Restart a running endpoint that rendered nothing since the last call (1 = restarted).
 int madeira_audio_check(void);
 // CPU cap while Madeira runs in the background (Winios/BackgroundCPUCap.c):

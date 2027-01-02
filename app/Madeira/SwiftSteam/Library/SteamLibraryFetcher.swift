@@ -32,8 +32,8 @@ class SteamLibraryFetcher {
         // Step 2: PICS access tokens for the packages.
         let packageTokens = try await fetchPICSAccessTokens(packageIDs: packageIDs)
 
-        // Step 3: package info, to extract the app IDs.
-        let appIDs = try await fetchAppIDsFromPackages(packageIDs: packageIDs, tokens: packageTokens)
+        // Step 3: package info, to extract the app and depot IDs.
+        let (appIDs, depotIDs) = try await fetchIDsFromPackages(packageIDs: packageIDs, tokens: packageTokens)
         SteamLog.trace("Found \(appIDs.count) unique app IDs")
 
         // Step 4: PICS access tokens for the apps.
@@ -48,12 +48,17 @@ class SteamLibraryFetcher {
         // The owned DLC are kept aside for their games' downloads (SteamDLC).
         let games = appInfos.filter { $0.type.isPlayable }
         ownedDLC = appInfos.filter { $0.type == .dlc }
+        licensedDepots = depotIDs
         SteamLog.trace("\(games.count) of \(appInfos.count) apps are playable (game/demo/application), \(ownedDLC.count) DLC")
         return games
     }
 
     /// The DLC apps of the account's licenses, from the last fetchOwnedApps.
     private(set) var ownedDLC: [SteamAppInfo] = []
+
+    /// The depot IDs of the account's licenses, from the last fetchOwnedApps,
+    /// for the size estimates (SteamAppInfo.countedForSize).
+    private(set) var licensedDepots: Set<UInt32> = []
 
     /// Depot IDs included in the account's licenses, from the same package
     /// info the library uses (`depotids`). The installer consults it only when
@@ -93,7 +98,7 @@ class SteamLibraryFetcher {
         try await session.ensureConnected()
         let packageIDs = try await fetchLicenseList()
         let tokens = try await fetchPICSAccessTokens(packageIDs: packageIDs)
-        return Set(try await fetchAppIDsFromPackages(packageIDs: packageIDs, tokens: tokens))
+        return try await fetchIDsFromPackages(packageIDs: packageIDs, tokens: tokens).apps
     }
 
     /// Fetches PICS info for a single app on demand: one token round trip and
@@ -351,10 +356,10 @@ class SteamLibraryFetcher {
         return tokens
     }
 
-    // MARK: - Package Info → App IDs
+    // MARK: - Package Info → App and Depot IDs
 
-    private func fetchAppIDsFromPackages(packageIDs: [UInt32], tokens: [UInt32: UInt64]) async throws -> Set<UInt32> {
-        var allAppIDs = Set<UInt32>()
+    private func fetchIDsFromPackages(packageIDs: [UInt32], tokens: [UInt32: UInt64]) async throws -> (apps: Set<UInt32>, depots: Set<UInt32>) {
+        var allAppIDs = Set<UInt32>(), allDepotIDs = Set<UInt32>()
 
         // Package info requests in batches of 50.
         let batches = stride(from: 0, to: packageIDs.count, by: 50).map {
@@ -380,11 +385,12 @@ class SteamLibraryFetcher {
                 let picsResponse = try CMsgClientPICSProductInfoResponse.deserialize(from: response.body)
                 for pkg in picsResponse.packages {
                     allAppIDs.formUnion(VDFParser.parsePackageAppIDs(from: pkg.buffer))
+                    allDepotIDs.formUnion(VDFParser.parsePackageIDs(key: "depotids", from: pkg.buffer))
                 }
             }
         }
 
-        return allAppIDs
+        return (allAppIDs, allDepotIDs)
     }
 
     // MARK: - App Info

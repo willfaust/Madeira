@@ -354,6 +354,10 @@ fi
 # ml-er1: a failed file must stop the build, not ship without its object.
 if [ $FAILED -gt 0 ]; then
     echo ""
+    for name in $FAILED_FILES; do   # a CI runner is gone before anyone can open the .err
+        echo "--- $name"
+        grep -A4 "error:" "$OBJ_DIR/$name.err" || tail -20 "$OBJ_DIR/$name.err"
+    done
     echo "(not linking — errors in $OBJ_DIR/<name>.err)"
     exit 1
 fi

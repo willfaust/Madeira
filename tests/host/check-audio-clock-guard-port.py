@@ -46,6 +46,7 @@ static uint64_t mach_to_ns(uint64_t m) { return m; }
 static int fake_live; static uint64_t fake_elapsed;
 static int ios_stream_is_live(const struct ios_stream *s) { (void)s; return fake_live; }
 static uint64_t elapsed_frames(const struct ios_stream *s) { (void)s; return fake_elapsed; }
+static UINT32 ios_mic_held(const struct ios_stream *s) { (void)s; return 0; }   /* check-audio-microphone.py */
 static struct ios_stream *stream_from_handle(stream_handle h) { return (struct ios_stream *)(uintptr_t)h; }
 """ + padding + position + r"""
 static int fails;

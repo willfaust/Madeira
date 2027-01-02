@@ -128,6 +128,8 @@
 	<true/>
 	<key>UIFileSharingEnabled</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Games you turn the microphone on for can hear you, for example in voice chat.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Madeira saves the screenshots you take in a game to your photo library. It never reads your photos.</string>
 	<key>UILaunchScreen</key>
