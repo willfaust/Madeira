@@ -1140,6 +1140,49 @@ func packageBuffer(apps: [UInt32], depots: [UInt32]) -> Data {
     require(session.picsAppRequests.flatMap { $0 }.sorted() == [9500, 9501, 9503], "product info was asked for every app of the packages")
     let licensedDepots = try await fetcher.ownedDepotIDs()
     require(licensedDepots == [9502, 9504], "depot ids of the licenses")
+
+    // ---- unused placeholder depotfromapp entries (e.g. EU4 2528051 -> 2528050)
+    let sharedSession = ScriptedSession()
+    sharedSession.appInfo = [
+        9600: "\"appinfo\" { \"common\" { \"name\" \"Placeholder Game\" \"type\" \"Game\" \"oslist\" \"windows\" } \"config\" { \"installdir\" \"Placeholder Game\" } " +
+            "\"depots\" { " +
+            "\"9601\" { \"config\" { \"oslist\" \"windows\" } \"manifests\" { \"public\" { \"gid\" \"1234\" \"size\" \"1\" \"download\" \"1\" } } } " +
+            "\"9602\" { \"depotfromapp\" \"9699\" } } }",
+        9610: "\"appinfo\" { \"common\" { \"name\" \"Empty Owner Game\" \"type\" \"Game\" \"oslist\" \"windows\" } \"config\" { \"installdir\" \"Empty Owner Game\" } " +
+            "\"depots\" { " +
+            "\"9611\" { \"config\" { \"oslist\" \"windows\" } \"manifests\" { \"public\" { \"gid\" \"1234\" \"size\" \"1\" \"download\" \"1\" } } } " +
+            "\"9612\" { \"depotfromapp\" \"9698\" } } }",
+        9698: "\"appinfo\" { \"common\" { \"name\" \"Empty Owner\" \"type\" \"Game\" \"oslist\" \"windows\" } \"config\" { \"installdir\" \"Empty Owner\" } " +
+            "\"depots\" { \"9612\" { \"config\" { \"oslist\" \"windows\" } } } }",
+        9620: "\"appinfo\" { \"common\" { \"name\" \"Missing Real Shared\" \"type\" \"Game\" \"oslist\" \"windows\" } \"config\" { \"installdir\" \"Missing Real Shared\" } " +
+            "\"depots\" { " +
+            "\"9621\" { \"config\" { \"oslist\" \"windows\" } \"manifests\" { \"public\" { \"gid\" \"1234\" \"size\" \"1\" \"download\" \"1\" } } } " +
+            "\"9622\" { \"config\" { \"oslist\" \"windows\" } \"depotfromapp\" \"9697\" } } }",
+        9630: "\"appinfo\" { \"common\" { \"name\" \"Placeholder Only\" \"type\" \"Game\" \"oslist\" \"windows\" } \"config\" { \"installdir\" \"Placeholder Only\" } " +
+            "\"depots\" { \"9632\" { \"depotfromapp\" \"9699\" } } }"]
+    let sharedFetcher = SteamLibraryFetcher(session: sharedSession)
+    var eventsBefore = loggedEvents.count
+    if let placeholder = try await sharedFetcher.fetchInstallInfo(appID: 9600) {
+        require(placeholder.installDepots().map(\.depotID) == [9601], "an unused placeholder shared depot does not block the game's own depots")
+    } else { require(false, "placeholder game info") }
+    require(loggedEvents.dropFirst(eventsBefore).contains { $0.contains("[steam-shared] app=9600 owners=1 resolved=0 missing=1 missing-depots=9602<9699 skipped=1") },
+            "the skipped placeholder shared depot is named in the log")
+    eventsBefore = loggedEvents.count
+    if let emptyOwner = try await sharedFetcher.fetchInstallInfo(appID: 9610) {
+        require(emptyOwner.installDepots().map(\.depotID) == [9611], "a placeholder shared depot whose owner has no manifest is skipped too")
+    } else { require(false, "empty owner game info") }
+    require(loggedEvents.dropFirst(eventsBefore).contains { $0.contains("[steam-shared] app=9610 owners=1 resolved=0 missing=1 missing-depots=9612<9698 skipped=1") },
+            "the empty-owner placeholder shared depot is named in the log")
+    eventsBefore = loggedEvents.count
+    var missingRealThrew = false
+    do { _ = try await sharedFetcher.fetchInstallInfo(appID: 9620) } catch is SteamFileError { missingRealThrew = true }
+    require(missingRealThrew && loggedEvents.dropFirst(eventsBefore).contains { $0.contains("[steam-shared] app=9620 owners=1 resolved=0 missing=1 missing-depots=9622<9697 skipped=0") },
+            "a configured shared depot whose owner is missing still fails and names the missing depot")
+    eventsBefore = loggedEvents.count
+    var onlyPlaceholderThrew = false
+    do { _ = try await sharedFetcher.fetchInstallInfo(appID: 9630) } catch is SteamFileError { onlyPlaceholderThrew = true }
+    require(onlyPlaceholderThrew && loggedEvents.dropFirst(eventsBefore).contains { $0.contains("[steam-shared] app=9630 owners=1 resolved=0 missing=1 missing-depots=9632<9699 skipped=0") },
+            "an app with no installable depots of its own still fails on an unresolved shared depot")
 }
 
 @MainActor func install(_ fx: [String: Any], phase: String) async throws {
