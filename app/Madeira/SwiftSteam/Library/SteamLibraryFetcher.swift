@@ -160,8 +160,19 @@ class SteamLibraryFetcher {
         }
         let resolved = app.inheritDepots(from: owners)
         let missing = app.depots.filter { eligible($0) && $0.fromApp != nil && $0.publicManifestID == nil }
-        SteamLog.event("[steam-shared] app=\(appID) owners=\(visited.count - 1) resolved=\(resolved) missing=\(missing.count)")
-        guard missing.isEmpty else { throw SteamFileError.invalid("Steam did not provide required shared content metadata. Refresh and retry the download.") }
+        let detail = missing.compactMap { d in d.fromApp.map { "\(d.depotID)<\($0)" } }.sorted().joined(separator: ",")
+        // Unused placeholder entries (such as EU4's 2528051 -> 2528050) carry no config, size, name or
+        // manifest, and their owner app exposes no manifest for them either. Leave those out when the app
+        // already has installable depots of its own; any real missing shared depot still fails.
+        let skippable = !missing.isEmpty && !app.installDepots().isEmpty && missing.allSatisfy { d in
+            guard let owner = d.fromApp,
+                  d.name.isEmpty, d.maxSize == 0, d.oslist.isEmpty, d.osarch.isEmpty,
+                  d.language.isEmpty, d.manifests.isEmpty else { return false }
+            return owners[owner]?.depots.first(where: { $0.depotID == d.depotID })?.manifests.isEmpty ?? true
+        }
+        SteamLog.event("[steam-shared] app=\(appID) owners=\(visited.count - 1) resolved=\(resolved) missing=\(missing.count)"
+                       + (detail.isEmpty ? "" : " missing-depots=\(detail) skipped=\(skippable ? 1 : 0)"))
+        guard missing.isEmpty || skippable else { throw SteamFileError.invalid("Steam did not provide required shared content metadata. Refresh and retry the download.") }
         // The direct owner of each selected shared depot, for its install
         // record. Metadata only; Valve still decides access and launch readiness.
         let redist = app.redistDepots().filter { $0.publicManifestID != nil }
