@@ -370,13 +370,25 @@ struct SteamAppInfo {
         return result
     }
 
+    /// (steam-licensed-size) The depots of `selected` the size estimates count. A game sold by region
+    /// lists a set of depots for each, and a copy includes one: an app's own depot outside `licensed`
+    /// (the depots of the account's licenses) is left out. A depot of another app always counts (another
+    /// license can include it), so does a language's part (a copy without the chosen language installs one
+    /// it has, licensedLanguages), and so does everything when `licensed` has none of the app's own here
+    /// (some packages list an app without its depots). The estimates only, not what is installed.
+    static func countedForSize(_ selected: [DepotInfo], licensed: Set<UInt32>) -> [DepotInfo] {
+        guard selected.contains(where: { $0.fromApp == nil && licensed.contains($0.depotID) }) else { return selected }
+        return selected.filter { $0.fromApp != nil || !$0.language.isEmpty || licensed.contains($0.depotID) }
+    }
+
     /// Approximate compressed download size for a platform. Per depot it
     /// prefers the modern `manifests.public.download` figure (present for most
     /// apps since Valve's 2023 PICS change) and falls back to the legacy
     /// `maxsize`. DLC depots and `sharedinstall` redistributables are not part
-    /// of the base install and are left out. Treat the figure as "about".
-    func downloadSize(for os: String) -> UInt64 {
-        installDepots(os: os).reduce(0) { total, d in
+    /// of the base install and are left out, as are the depots the licenses
+    /// lack (`licensed`, countedForSize). Treat the figure as "about".
+    func downloadSize(for os: String, licensed: Set<UInt32> = []) -> UInt64 {
+        Self.countedForSize(installDepots(os: os), licensed: licensed).reduce(0) { total, d in
             let bytes = d.publicDownloadBytes > 0 ? d.publicDownloadBytes : d.maxSize
             guard bytes > 0 else { return total }
             // Sizes are parsed from untrusted PICS VDF strings with no bound:
@@ -389,8 +401,8 @@ struct SteamAppInfo {
     /// Approximate installed size for a platform: `manifests.public.size` per
     /// selected depot, else its download figure. Same selection and caveats as
     /// downloadSize (shared depots whose owner's product info was not read count 0).
-    func installSize(for os: String) -> UInt64 {
-        installDepots(os: os).reduce(0) { total, d in
+    func installSize(for os: String, licensed: Set<UInt32> = []) -> UInt64 {
+        Self.countedForSize(installDepots(os: os), licensed: licensed).reduce(0) { total, d in
             let bytes = d.publicSizeBytes > 0 ? d.publicSizeBytes : (d.publicDownloadBytes > 0 ? d.publicDownloadBytes : d.maxSize)
             let (sum, overflow) = total.addingReportingOverflow(bytes)
             return overflow ? UInt64.max : sum
