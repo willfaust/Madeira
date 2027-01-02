@@ -9,7 +9,7 @@ import os, shutil, subprocess, sys, tempfile
 
 app = Path(__file__).resolve().parents[2] / 'app/Madeira'
 content, zones = (app / 'ContentView.swift').read_text(), (app / 'GestureZones.swift').read_text()
-swiftc = shutil.which('swiftc') or str(Path.home() / 'sw/swift-6.2-RELEASE-ubuntu24.04/usr/bin/swiftc')
+swiftc = os.environ.get('SWIFTC') or shutil.which('swiftc') or str(Path.home() / 'sw/swift-6.2-RELEASE-ubuntu24.04/usr/bin/swiftc')
 if not os.path.exists(swiftc):
     print('SKIP: no swiftc'); sys.exit(0)
 
@@ -49,14 +49,17 @@ state = view[i:view.index('private func directRelativeMove', i)]
 i = view.index('private var dragPremoveDown')
 premove = view[i:view.index('private static var dragPremoveLogged', i)] + member(view, 'private func flushDragPremove()')
 button = member(content, 'struct TouchControlButton: View {')
-i = button.index('DragGesture(minimumDistance: 0)')
+i = button.index('DragGesture(minimumDistance: 0, coordinateSpace: .global)')
 changed = button[button.index('if m.editing {', i):button.index('} else if TouchPadRelease.on, UIApplication', i)] + '}'
-i = button.index('.onEnded { _ in', i)
-ended = button[i + len('.onEnded { _ in'):button.index('if m.editing {', i)]
+i = button.index('.onEnded { value in', i)
+ended = button[i + len('.onEnded { value in'):button.index('if m.editing {', i)]
 start = 'var dragStart: CGPoint?' if 'var dragStart' in button else ''
 
 program = r'''
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 #if canImport(Glibc)
 import Glibc
 #endif
@@ -103,7 +106,7 @@ final class View {
     func moved(_ touches: Set<UITouch>) { ''' + direct('touchesMoved(') + r''' }
     func ended(_ touches: Set<UITouch>) { ''' + direct('touchesEnded(') + r''' }
     func cancelled(_ touches: Set<UITouch>) { ''' + direct('touchesCancelled(') + r''' }
-    func at(_ t: UITouch, _ x: Int, _ p: UITouch.Phase) { t.at = CGPoint(x: x, y: 5); t.phase = p
+    func at(_ t: UITouch, _ x: Int, _ p: UITouch.Phase) { t.at = CGPoint(x: CGFloat(x), y: 5); t.phase = p
         switch p { case .began: began([t]); case .moved: moved([t]); case .ended: ended([t]); case .cancelled: cancelled([t]) } }
 }
 /// Finger `a` drags from 10; finger `b` comes down at 500 and lifts by `lift`; `a` drags on and lifts.
@@ -149,13 +152,19 @@ do { let v = View(), a = UITouch(), b = UITouch(); v.at(a, 10, .began); v.at(b, 
 switches = [:]
 
 // ---- the layout editor's drag
-struct Control { let id = 1; var nx = 0.5, ny = 0.5; var locked: Bool? }
-final class Model { var editing = true, selected: Int?, controls = [Control()]; func index(of i: Int?) -> Int? { 0 } }
+''' + content[content.index('enum ControlAction: Codable'):content.index('enum ButtonStyleOptions')] + r'''
+enum TouchPadAction { static let dpad8 = "D-pad" }
+''' + (app / 'TouchControlEditing.swift').read_text() + r'''
+final class Model {
+    var editing = true, controls = [TouchControl()]
+    var sizeScale = 1.0
+    var editor = TouchControlEditState()
+    var selected: UUID? { didSet { editor.select(selected.map { [$0] } ?? [], controls: controls) } }
+}
 struct Value { var startLocation: CGPoint; var translation: CGSize }
 final class Button {
     let m = Model(), screen = CGSize(width: 1000, height: 1000)
-    var control: Control { m.controls[0] }
-    var dragBase: CGPoint?
+    var control: TouchControl { m.controls[0] }
     ''' + start + r'''
     func changed(_ v: Value) { ''' + changed + r''' }
     func ended() { ''' + ended + r''' }

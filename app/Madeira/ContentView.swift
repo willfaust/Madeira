@@ -5,6 +5,10 @@ import QuartzCore
 import Metal
 import os.log
 
+// Marquee selection and group arranging gestures adapted from BCDTouchControls.swift
+// (Copyright 2026 thebcd69 (BCD)); modified for Madeira 2026-12-26.
+// These portions are BCD Material; additional terms in LICENSE-BCD.md apply.
+
 // 2026-07-03 window-hosted Metal layer.
 //
 // The presenting CAMetalLayer must NOT be a SwiftUI-hosted view's backing
@@ -5877,10 +5881,12 @@ final class TouchControlsModel: ObservableObject {
 
     @Published var controls: [TouchControl] = [] { didSet { save() } }
     @Published var visible = true               { didSet { save() } }
-    @Published var snapToGrid = false
+    @Published var editor = TouchControlEditState()
     @Published var hapticsEnabled = true        { didSet { save(); saveHaptics() } }
     @Published var editing = false {            // transient, never persisted
         didSet {
+            editor.cancelGestures()
+            selected = nil
             // ml1970: an ended edit is written back to the custom layout it came from.
             if !oldValue && editing { editBaseline = controls; editZoneBaseline = GestureZonesModel.shared.zones }
             if oldValue && !editing {
@@ -5890,7 +5896,24 @@ final class TouchControlsModel: ObservableObject {
             }
         }
     }
-    @Published var selected: UUID?              // transient
+    @Published var selected: UUID? {           // legacy single-selection entry points
+        didSet { editor.select(selected.map { [$0] } ?? [], controls: controls) }
+    }
+
+    func selectMany(_ ids: Set<UUID>) {
+        let valid = ids.intersection(Set(controls.map(\.id)))
+        selected = valid.count == 1 ? valid.first : nil
+        editor.select(valid, controls: controls)
+    }
+
+    func resizeSelection(to average: Double) {
+        let chosen = controls.filter { editor.selection.contains($0.id) && $0.locked != true }
+        guard !chosen.isEmpty, average.isFinite else { return }
+        let before = chosen.map(\.scale).reduce(0, +) / Double(chosen.count)
+        guard before > 0 else { return }
+        controls = TouchControlEditState.resized(controls,
+            scales: Dictionary(uniqueKeysWithValues: chosen.map { ($0.id, $0.scale) }), factor: average / before)
+    }
     /// ml1970: the named layout (TouchControlPresets.swift) these controls were
     /// loaded from; nil for controls no layout holds.
     @Published var layoutID: String?            { didSet { save() } }
@@ -6201,8 +6224,11 @@ struct TouchControlsOverlay: View {
     @ObservedObject private var library = LibraryModel.shared
     @ObservedObject private var zones = GestureZonesModel.shared
     @ObservedObject private var autoHide = TouchAutoHide.shared
-    @State private var pinchBase: Double?
     @GestureState private var pinching = false   // (hunt-game-fingers)
+    @GestureState private var selecting = false
+    @State private var marquee: CGRect?
+    @State private var canvasStart: CGPoint?
+    @State private var selectionWasPinched = false
 
     var body: some View {
         GeometryReader { geo in
@@ -6231,7 +6257,7 @@ struct TouchControlsOverlay: View {
                 if landscape && !(library.enabled && !session && !m.editing) {
                     if m.editing {
                         Color.clear.contentShape(editorCanvas(geo.size, top: geo.safeAreaInsets.top))
-                            .onTapGesture { m.selected = nil; zones.selected = nil }
+                            .gesture(emptySpaceSelection(geo.size))
                     }
                     if (m.visible || m.editing) && !library.blocksGameplayTouch && !(autoHide.hidden && !m.editing) {
                         if GestureZonesModel.enabled {
@@ -6243,7 +6269,10 @@ struct TouchControlsOverlay: View {
                         }
                     }
                     if session && !m.editing { LibraryHUD() } else { topBar(top: geo.safeAreaInsets.top) }
-                    if m.editing, let i = m.index(of: m.selected) {
+                    if m.editing { selectionGuides(geo.size) }
+                    if m.editing, m.editor.selection.count > 1 {
+                        GroupMappingPanel(screen: geo.size)
+                    } else if m.editing, let i = m.index(of: m.selected) {
                         MappingPanel(control: m.controls[i], screen: geo.size).id(m.controls[i].id)
                     } else if m.editing, let i = zones.index(of: zones.selected) {
                         GestureZonePanel(zone: zones.zones[i], screen: geo.size)
@@ -6252,24 +6281,39 @@ struct TouchControlsOverlay: View {
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
             .contentShape(Rectangle())
-            .gesture(scalePinch, including: m.editing ? .all : .subviews)
+            // A button's zero-distance drag must not prevent two fingers from pinching it.
+            .simultaneousGesture(scalePinch, including: m.editing ? .all : .subviews)
             // (hunt-game-fingers) A cancelled pinch has no onEnded; its @GestureState goes back all the same.
-            .onChange(of: pinching) { _, on in if !on, HuntGameFingers.on { pinchBase = nil; zones.pinch(nil) } }
+            .onChange(of: pinching) { _, on in
+                if on { marquee = nil; selectionWasPinched = true }
+                else { m.editor.endPinch(); zones.pinch(nil) }
+            }
+            .onChange(of: selecting) { _, on in if !on { marquee = nil; canvasStart = nil } }
             .onAppear { applyDefaultLayout(geo); configureGamepad(landscape: landscape) }
-            .onChange(of: geo.size) { _, _ in applyDefaultLayout(geo); configureGamepad(landscape: landscape) }
-            .onChange(of: m.controls) { _, _ in configureGamepad(landscape: landscape) }
+            .onChange(of: geo.size) { _, _ in
+                marquee = nil; m.editor.cancelGestures(); zones.pinch(nil)
+                applyDefaultLayout(geo); configureGamepad(landscape: landscape)
+            }
+            .onChange(of: m.controls) { _, controls in
+                let valid = m.editor.selection.intersection(Set(controls.map(\.id)))
+                if valid != m.editor.selection { m.selectMany(valid) }
+                configureGamepad(landscape: landscape)
+            }
             .onChange(of: m.visible) { _, _ in configureGamepad(landscape: landscape) }
             .onChange(of: zones.padZoneIDs) { _, _ in configureGamepad(landscape: landscape) }
             .onChange(of: m.selected) { _, new in if new != nil { zones.selected = nil } }
-            .onChange(of: m.editing) { _, _ in configureGamepad(landscape: landscape) }
+            .onChange(of: m.editor.selection) { _, ids in if !ids.isEmpty { zones.selected = nil } }
+            .onChange(of: m.editing) { _, _ in marquee = nil; configureGamepad(landscape: landscape) }
             .onChange(of: library.blocksGameplayTouch) { _, _ in autoHide.shown(); configureGamepad(landscape: landscape) }
             .onChange(of: m.slideBetweenButtons) { _, _ in TouchControlsHost.cancelSlides() }
             .onChange(of: m.sizeScale) { _, _ in TouchControlsHost.cancelSlides() }
             .onChange(of: autoHide.hidden) { _, hidden in if hidden { TouchControlsHost.cancelSlides() } }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                marquee = nil; m.editor.cancelGestures(); zones.pinch(nil)
                 TouchControlsHost.cancelSlides()
             }
             .onDisappear {
+                marquee = nil; m.editor.cancelGestures(); zones.pinch(nil)
                 TouchControlsHost.cancelSlides()
                 GamepadInput.shared.configureTouch(controls: [])
                 TouchMouseGate.padOverlay = false
@@ -6295,7 +6339,9 @@ struct TouchControlsOverlay: View {
         // The open panel's place comes from the same arithmetic that places it,
         // not from a measured frame: publishing a measured frame back into the
         // model re-rendered the whole overlay from inside its own layout.
-        if let i = m.index(of: m.selected) {
+        if m.editor.selection.count > 1 {
+            area = area.subtracting(Path(GroupMappingPanel.frame(screen: screen).insetBy(dx: -4, dy: -4)))
+        } else if let i = m.index(of: m.selected) {
             area = area.subtracting(Path(MappingPanel.frame(control: m.controls[i], screen: screen)
                 .insetBy(dx: -4, dy: -4)))
         } else if GestureZonesModel.enabled, let i = zones.index(of: zones.selected) {
@@ -6312,6 +6358,56 @@ struct TouchControlsOverlay: View {
             for zone in zones.zones { area = area.subtracting(Path(zone.rect(in: screen))) }
         }
         return area
+    }
+
+    private func emptySpaceSelection(_ screen: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .updating($selecting) { _, on, _ in on = true }
+            .onChanged { value in
+                if canvasStart != value.startLocation {
+                    canvasStart = value.startLocation; marquee = nil; selectionWasPinched = false
+                }
+                guard m.editing, !pinching, !m.editor.pinching else {
+                    marquee = nil; selectionWasPinched = true; return
+                }
+                guard !selectionWasPinched else { return }
+                let a = value.startLocation, b = value.location
+                guard hypot(b.x - a.x, b.y - a.y) > 5 else { return }
+                marquee = CGRect(x: min(a.x, b.x), y: min(a.y, b.y),
+                                 width: abs(b.x - a.x), height: abs(b.y - a.y))
+            }
+            .onEnded { _ in
+                defer { marquee = nil; canvasStart = nil }
+                guard m.editing, !pinching, !m.editor.pinching, !selectionWasPinched else { return }
+                if let rect = marquee {
+                    m.selectMany(TouchControlEditState.selected(in: rect, controls: m.controls,
+                        screen: screen, sizeScale: m.sizeScale))
+                } else { dismissSelection() }
+                zones.selected = nil
+            }
+    }
+
+    private func dismissSelection() { m.selected = nil; zones.selected = nil }
+
+    private func selectionGuides(_ screen: CGSize) -> some View {
+        ZStack {
+            if let x = m.editor.alignmentX {
+                Rectangle().fill(.white.opacity(0.7)).frame(width: 1, height: screen.height)
+                    .position(x: x, y: screen.height / 2)
+            }
+            if let y = m.editor.alignmentY {
+                Rectangle().fill(.white.opacity(0.7)).frame(width: screen.width, height: 1)
+                    .position(x: screen.width / 2, y: y)
+            }
+            if let rect = marquee {
+                Rectangle().fill(.white.opacity(0.1))
+                    .overlay(Rectangle().stroke(.white.opacity(0.9), lineWidth: 1))
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+            }
+        }
+        .frame(width: screen.width, height: screen.height)
+        .allowsHitTesting(false)
     }
 
     /// Every control in ONE GlassEffectContainer: on iOS 26 the system merges
@@ -6408,10 +6504,6 @@ struct TouchControlsOverlay: View {
                 }
             }
             if m.editing {
-                glassButton(m.snapToGrid ? "circle.grid.2x2.fill" : "circle.grid.2x2") {
-                    m.snapToGrid.toggle()
-                }
-                .transition(.opacity.combined(with: .scale))
                 glassButton(m.hapticsEnabled ? "iphone.radiowaves.left.and.right" : "iphone.slash") {
                     m.hapticsEnabled.toggle()
                 }
@@ -6439,18 +6531,18 @@ struct TouchControlsOverlay: View {
         .animation(.easeInOut(duration: 0.22), value: m.editing)
     }
 
-    /// Pinch anywhere scales the SELECTED control. With nothing selected it does
-    /// nothing rather than guessing which one you meant.
+    /// Pinch anywhere scales the selection from its gesture-start sizes.
     private var scalePinch: some Gesture {
         MagnificationGesture()
             .updating($pinching) { _, on, _ in on = true }
             .onChanged { v in
                 if m.editing, zones.selected != nil { zones.pinch(Double(v)); return }
-                guard m.editing, let i = m.index(of: m.selected), m.controls[i].locked != true else { return }
-                if pinchBase == nil { pinchBase = m.controls[i].scale }
-                m.controls[i].scale = min(max((pinchBase ?? 1) * Double(v), 0.5), 3.0)
+                guard m.editing else { return }
+                marquee = nil
+                let updated = m.editor.pinch(Double(v), controls: m.controls)
+                if updated != m.controls { m.controls = updated }
             }
-            .onEnded { _ in pinchBase = nil; zones.pinch(nil) }
+            .onEnded { _ in m.editor.endPinch(); zones.pinch(nil) }
     }
 
     private func glassButton(_ system: String, dim: Bool = false,
@@ -6560,14 +6652,48 @@ extension ControlAction {
     }
 }
 
+/// The existing editor's compact size row, for a selection. No extra toolbar mode.
+struct GroupMappingPanel: View {
+    let screen: CGSize
+    @ObservedObject private var m = TouchControlsModel.shared
+
+    static func frame(screen: CGSize) -> CGRect {
+        let width = min(340, max(0, screen.width - 32))
+        return CGRect(x: (screen.width - width) / 2, y: 78, width: width, height: 96)
+    }
+
+    var body: some View {
+        let chosen = m.controls.filter { m.editor.selection.contains($0.id) && $0.locked != true }
+        let average = chosen.isEmpty ? 1 : chosen.map(\.scale).reduce(0, +) / Double(chosen.count)
+        let rect = Self.frame(screen: screen)
+        VStack(spacing: 8) {
+            Text("\(m.editor.selection.count) selected").font(.subheadline)
+            HStack(spacing: 8) {
+                Text("Size").font(.subheadline)
+                Slider(value: Binding(get: { average }, set: { m.resizeSelection(to: $0) }), in: 0.5...3)
+                    .disabled(chosen.isEmpty)
+                    .accessibilityLabel("Selected controls size")
+                Text("\(Int((average * 100).rounded()))%")
+                    .font(.subheadline.monospacedDigit()).frame(width: 52, alignment: .trailing)
+            }
+        }
+        .padding(.horizontal, 12)
+        .foregroundStyle(.white)
+        .frame(width: rect.width, height: rect.height)
+        .background(GlassShape())
+        .contentShape(Rectangle())
+        .position(x: rect.midX, y: rect.midY)
+    }
+}
+
 struct TouchControlButton: View {
     let control: TouchControl
     let screen: CGSize
     @ObservedObject private var m = TouchControlsModel.shared
     @AppStorage(TouchControlStyle.key) private var style = "glass"
     @State private var isDown = false
-    @State private var dragBase: CGPoint?
     @State private var dragStart: CGPoint?   // (hunt-game-fingers)
+    @GestureState private var editorDragging = false
     @State private var stickDir: Int = -1
     @State private var padVector = CGSize.zero
     /// When the current press went down, and the action whose release is being
@@ -6733,7 +6859,7 @@ struct TouchControlButton: View {
     private var diameter: CGFloat { TouchControlsModel.diameter(control) }
     private var size: CGSize { TouchControlsModel.size(control) }
     private var isStick: Bool { control.action.stickKeys != nil || control.action.isPadStick || control.action.isPadDpad8 }
-    private var isSelected: Bool { m.editing && m.selected == control.id }
+    private var isSelected: Bool { m.editing && m.editor.selection.contains(control.id) }
 
     /// The resting outline and the edit-mode selection ring, in the shape the
     /// control actually has.
@@ -6846,7 +6972,7 @@ struct TouchControlButton: View {
         // ml646: the springy knob, same curve as the portrait pad overlay.
         .animation(.spring(response: 0.22, dampingFraction: 0.58), value: stickDir)
         .overlay(alignment: .topTrailing) {
-            if isSelected && control.locked != true && !MappingPanel.higEnabled {
+            if isSelected && m.editor.selection.count == 1 && control.locked != true && !MappingPanel.higEnabled {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     m.controls.removeAll { $0.id == control.id }
@@ -6904,18 +7030,30 @@ struct TouchControlButton: View {
         .onChange(of: control.action) { _, _ in GyroTouchGate.shared.set(control.id, false) }
         .position(x: CGFloat(control.nx) * screen.width,
                   y: CGFloat(control.ny) * screen.height)
+        .onChange(of: editorDragging) { _, on in
+            if !on {
+                dragStart = nil
+                m.editor.endDrag(control.id, moved: true, controls: m.controls)
+            }
+        }
         .gesture(
-            DragGesture(minimumDistance: 0)
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .updating($editorDragging) { _, on, _ in on = true }
                 .onChanged { v in
                     if m.editing {
-                        m.selected = control.id
-                        guard control.locked != true, let i = m.index(of: control.id) else { return }
                         // (hunt-game-fingers) A cancelled drag has no onEnded: a drag from another point starts anew.
-                        if HuntGameFingers.on, dragStart != v.startLocation { dragStart = v.startLocation; dragBase = nil }
-                        if dragBase == nil { dragBase = CGPoint(x: control.nx, y: control.ny) }
-                        let b = dragBase ?? .zero
-                        m.controls[i].nx = min(max(b.x + Double(v.translation.width  / screen.width),  0.03), 0.97)
-                        m.controls[i].ny = min(max(b.y + Double(v.translation.height / screen.height), 0.03), 0.97)
+                        if dragStart != v.startLocation {
+                            m.editor.endDrag(control.id, moved: true, controls: m.controls)
+                            dragStart = v.startLocation
+                            m.editor.beginDrag(control.id, controls: m.controls)
+                            if m.editor.selection == [control.id], m.selected != control.id {
+                                m.selected = control.id
+                                m.editor.beginDrag(control.id, controls: m.controls)
+                            }
+                        }
+                        let updated = m.editor.drag(control.id, controls: m.controls, delta: v.translation,
+                            screen: screen, sizeScale: m.sizeScale)
+                        if updated != m.controls { m.controls = updated }
                     } else if TouchPadRelease.on, UIApplication.shared.applicationState != .active {
                         // The app is being left: a drag step now would press again with no lift to follow.
                     } else if let q = control.action.stickKeys {
@@ -6932,16 +7070,14 @@ struct TouchControlButton: View {
                         dragMouse(v.translation)
                     }
                 }
-                .onEnded { _ in
-                    dragBase = nil; dragStart = nil
+                .onEnded { value in
+                    dragStart = nil
                     if m.editing {
-                        guard let i = m.index(of: control.id) else { return }
-                        if m.snapToGrid {
-                            let step: Double = 0.02
-                            let snappedX = (m.controls[i].nx / step).rounded() * step
-                            let snappedY = (m.controls[i].ny / step).rounded() * step
-                            m.controls[i].nx = min(max(snappedX, 0.03), 0.97)
-                            m.controls[i].ny = min(max(snappedY, 0.03), 0.97)
+                        let before = m.editor.selection
+                        m.editor.endDrag(control.id,
+                            moved: hypot(value.translation.width, value.translation.height) > 5, controls: m.controls)
+                        if m.editor.selection != before, m.editor.selection.count == 1 {
+                            m.selected = m.editor.selection.first
                         }
                     } else if let q = control.action.stickKeys {
                         applyStick(-1, q)          // release every held direction
