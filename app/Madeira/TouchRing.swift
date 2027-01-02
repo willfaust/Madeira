@@ -106,12 +106,13 @@ final class TouchRingModel: ObservableObject {
     }
 
     /// `p` in the window. `zone` is the button's when it opens the ring, nil for the tap that chooses.
-    func began(_ p: CGPoint, zone new: GestureZone?, in window: UIWindow?) {
+    /// `around`: where the ring goes when no button opened it (the Apple Pencil).
+    func began(_ p: CGPoint, zone new: GestureZone?, in window: UIWindow?, around: CGPoint? = nil) {
         if let new, !touch.isOpen, let window {
             zone = new
             let size = window.bounds.size, i = window.safeAreaInsets, r = new.rect(in: size)
             radius = TouchRingGeometry.radius(screen: size)
-            center = TouchRingGeometry.center(handle: CGPoint(x: r.midX, y: r.midY), screen: size, radius: radius,
+            center = TouchRingGeometry.center(handle: around ?? CGPoint(x: r.midX, y: r.midY), screen: size, radius: radius,
                                               insets: (i.left, i.right, i.top, i.bottom))
             if HuntTouchFeel.haptics { UIImpactFeedbackGenerator(style: .light).impactOccurred() }   // (hunt-touch-feel)
         }
