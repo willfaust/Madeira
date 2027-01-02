@@ -182,6 +182,27 @@ CHECKS = r'''
     StikJITHelper.isAvailable = true; c.method = .stikDebug
     c.enable(completion: note)
     check(!StikJITHelper.jitFromBuiltIn, "f7-method-flag: StikDebug after a built-in try counts as StikDebug")
+
+    // #794: debugger attaches, then detaches while idle without the helper completing.
+    results = []; MadeiraBuiltInJIT.sent = []; StikJITHelper.waits = []
+    StikJITHelper.isAvailable = false; StikJITHelper.ready = false; c.method = .builtIn
+    c.enable(completion: note)
+    StikJITHelper.ready = true
+    StikJITHelper.waits[0](.success(()))
+    StikJITHelper.ready = false   // debugger detached; reply(0, ...) never arrives
+    c.enable(completion: note)
+    check(names() == ["enable", "enable"] && c.busy, "detached-stale-helper: a new enable starts instead of waiting forever (\(names()))")
+    reply(0, false, "old")
+    check(c.busy && c.error == nil, "detached-stale-helper: a late completion from the old request is ignored")
+    c.prepareBuiltIn()
+    check(names() == ["enable", "enable"], "detached-stale-helper: Check setup still waits behind the new enable (\(names()))")
+    StikJITHelper.ready = true
+    StikJITHelper.waits[1](.success(()))
+    check(results == ["on", "on"] && !c.busy && c.error == nil, "detached-stale-helper: the new enable attaches cleanly (\(results))")
+    StikJITHelper.ready = false
+    c.prepareBuiltIn()
+    check(names().last == "prepare" && c.busy, "detached-stale-helper: Check setup recovers after detach too (\(names()))")
+    if let last = MadeiraBuiltInJIT.sent.last { last.done(.success(.init(success: true, message: "ready"))) }
 }
 MainActor.assumeIsolated { run(); print(failures == 0 ? "ALL PASS" : "\(failures) FAILURE(S)"); exit(failures == 0 ? 0 : 1) }
 '''

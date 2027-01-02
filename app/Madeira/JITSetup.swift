@@ -205,6 +205,10 @@ final class JITCoordinator: ObservableObject {
     private var helperEnabling = false
     /// The first enable's own wait for the debugger has ended (attached, failed or timed out).
     private var helperWaitOver = false
+    /// Whether that enable actually attached a debugger (unlike a wait that timed out before attach).
+    private var helperAttached = false
+    /// Incremented per enable attempt or stale recovery so a late completion from an old request cannot clobber a new one.
+    private var helperGeneration = 0
     /// Enables asked for while that request runs: they share its result instead of sending another request.
     private var helperWaiters: [(Result<Void, Error>) -> Void] = []
     private var helperWaitersTimer: Timer?
@@ -473,9 +477,12 @@ final class JITCoordinator: ObservableObject {
         if HuntJITSetup.on {   // (hunt-jit-setup)
             connectionProblem = nil
             StikJITHelper.jitFromBuiltIn = true
+            clearStaleHelperIfDetached()
             if helperEnabling { joinEnable(completion); return }
             helperEnabling = true
             helperWaitOver = false
+            helperAttached = false
+            helperGeneration += 1
         }
         busy = true
         error = nil
@@ -512,8 +519,22 @@ final class JITCoordinator: ObservableObject {
         waiters.forEach { $0(result) }
     }
 
+    /// (hunt-jit-setup) If the debugger attached for the running enable request and later detached
+    /// without the helper completing, clear the stale state so a new request can run instead of waiting forever.
+    private func clearStaleHelperIfDetached() {
+        guard HuntJITSetup.on, helperEnabling, helperAttached, !StikJITHelper.ready else { return }
+        LogStore.shared.log("[jit-built-in] the debugger detached before the helper answered: clearing stale state")
+        helperEnabling = false
+        helperWaitOver = false
+        helperAttached = false
+        helperGeneration += 1
+        helperWaitersTimer?.invalidate()
+        helperWaitersTimer = nil
+    }
+
     /// (hunt-jit-setup) Whether the helper is busy with its enable request; says so instead of sending it another one.
     private func helperTaken() -> Bool {
+        clearStaleHelperIfDetached()
         guard HuntJITSetup.on, helperEnabling else { return false }
         error = nil
         connectionProblem = nil
@@ -523,40 +544,49 @@ final class JITCoordinator: ObservableObject {
 
     private func sendEnable(pairing: Data, script: Data, rsdPort: UInt16,
                             completion: @escaping (Result<Void, Error>) -> Void) {
+        let generation = helperGeneration
         var readinessTimer: Timer?
         var readinessFinished = false
         MadeiraBuiltInJIT.send(
             .enable(targetPID: getpid(), pairingData: pairing,
                     scriptBase64: script.base64EncodedString(), rsdPort: rsdPort),
             started: { [weak self] in
-                self?.status = L("Waiting for Madeira's JIT helper to attach…")
+                guard let self, self.helperGeneration == generation else { return }
+                self.status = L("Waiting for Madeira's JIT helper to attach…")
                 readinessTimer = StikJITHelper.waitForDebugger { [weak self] result in
-                    guard !readinessFinished else { return }
+                    guard let self, self.helperGeneration == generation, !readinessFinished else { return }
                     readinessFinished = true
-                    self?.helperWaitOver = true
-                    self?.busy = false
+                    self.helperWaitOver = true
+                    self.busy = false
                     switch result {
                     case .success:
-                        self?.status = L("Built-in JIT is attached.")
-                        self?.error = nil
+                        self.helperAttached = true
+                        self.status = L("Built-in JIT is attached.")
+                        self.error = nil
                     case .failure(let failure):
-                        self?.error = failure.localizedDescription
+                        self.error = failure.localizedDescription
                     }
                     completion(result)
-                    self?.endWaiters(result)
+                    self.endWaiters(result)
                 }
             },
             completion: { [weak self] result in
-                self?.helperEnabling = false
+                guard let self else { return }
+                guard self.helperGeneration == generation else {
+                    LogStore.shared.log("[jit-built-in] ignoring completion from a stale helper request")
+                    return
+                }
+                self.helperEnabling = false
+                self.helperAttached = false
                 switch result {
                 case .success(let response):
-                    self?.txmPresent = response.txmPresent
+                    self.txmPresent = response.txmPresent
                     LogStore.shared.log("[jit-built-in] \(response.message)",
                                         level: response.success ? .success : .error)
-                    if !response.success, let self, !readinessFinished || !helperWaiters.isEmpty {
-                        busy = false
-                        let message = helperFailure(response.message)
-                        error = message
+                    if !response.success, !readinessFinished || !self.helperWaiters.isEmpty {
+                        self.busy = false
+                        let message = self.helperFailure(response.message)
+                        self.error = message
                         let failure = NSError(
                             domain: "MadeiraJIT", code: 13,
                             userInfo: [NSLocalizedDescriptionKey: message])
@@ -565,17 +595,17 @@ final class JITCoordinator: ObservableObject {
                             readinessTimer?.invalidate()
                             completion(.failure(failure))
                         }
-                        endWaiters(.failure(failure))
+                        self.endWaiters(.failure(failure))
                     }
                 case .failure(let failure):
                     if !readinessFinished {
                         readinessFinished = true
                         readinessTimer?.invalidate()
-                        self?.busy = false
-                        self?.error = failure.localizedDescription
+                        self.busy = false
+                        self.error = failure.localizedDescription
                         completion(.failure(failure))
                     }
-                    self?.endWaiters(.failure(failure))
+                    self.endWaiters(.failure(failure))
                 }
             })
     }
