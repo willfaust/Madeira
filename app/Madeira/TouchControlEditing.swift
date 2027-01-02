@@ -17,6 +17,8 @@ struct TouchControlEditState {
     private(set) var alignmentY: CGFloat?
     private(set) var pinching = false
     private var dragID: UUID?
+    var draggedControlID: UUID? { dragID }
+    private(set) var panelResizeControls: [TouchControl]?
     private var dragWasPinched = false
     private var origins: [UUID: CGPoint] = [:]
     private var pinchScales: [UUID: Double] = [:]
@@ -28,8 +30,14 @@ struct TouchControlEditState {
 
     mutating func cancelGestures() {
         origins = [:]; pinchScales = [:]; dragID = nil
+        panelResizeControls = nil
         pinching = false; dragWasPinched = false
         alignmentX = nil; alignmentY = nil
+    }
+
+    mutating func setPanelResizing(_ resizing: Bool, controls: [TouchControl]) {
+        if !resizing { panelResizeControls = nil }
+        else if panelResizeControls == nil { panelResizeControls = controls }
     }
 
     mutating func beginDrag(_ id: UUID, controls: [TouchControl]) {

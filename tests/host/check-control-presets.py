@@ -226,14 +226,28 @@ dismiss = function(content, 'private func dismissSelection()').split('{', 1)[1][
 sizes = '\n'.join(function(content, signature) for signature in ('static func diameter(', 'static func size('))
 canvas = function(content, 'private func editorCanvas(')
 zones_src = (app / 'GestureZones.swift').read_text()
-panel_geometry = ('enum MappingPanel {\n    static let higEnabled = true\n    struct Placement { var center: CGPoint; var size: CGSize }\n'
+single_geometry = ('enum MappingPanel {\n    static let higEnabled = true\n    struct Placement { var center: CGPoint; var size: CGSize }\n'
                   + function(content, 'static func frame(control: TouchControl, screen: CGSize) -> CGRect {') + '\n'
-                  + function(content, 'static func placement(control: TouchControl, screen: CGSize, radius r: CGFloat) -> Placement {')
-                  + '\n}\nenum GroupMappingPanel {\n'
-                  + function(content[content.index('struct GroupMappingPanel: View'):], 'static func frame(screen: CGSize) -> CGRect {')
-                  + '\n}\nenum GestureZonePanel {\n'
+                  + function(content, 'static func placement(control: TouchControl, screen: CGSize) -> Placement {')
+                  + '\n}\n')
+panel_geometry = ('enum GestureZonePanel {\n'
                   + function(zones_src, 'private static func centerX(zone: GestureZone, screen: CGSize) -> CGFloat {') + '\n'
                   + function(zones_src, 'static func column(zone: GestureZone, screen: CGSize) -> CGRect {') + '\n}\n')
+group_geometry = ('enum GroupMappingPanel {\n'
+                  + function(content[content.index('struct GroupMappingPanel: View'):], 'static func frame(screen: CGSize, controls: [TouchControl], editor: TouchControlEditState,')
+                  + '\n}\n')
+group_panel = function(content, 'struct GroupMappingPanel: View {')
+tracking_callback = function(group_panel, 'private func sliderTrackingChanged(_ tracking: Bool)')
+size_slider = function(content, 'private struct ControlEditorSizeSlider: UIViewRepresentable {')
+native_slider = function(size_slider, 'final class TrackingSlider: UISlider {')
+slider_teardown = function(size_slider, 'static func dismantleUIView(').split('{', 1)[1][:-1]
+assert 'ControlEditorSizeSlider(value:' in group_panel
+assert '@GestureState' not in group_panel and '.simultaneousGesture' not in group_panel
+assert 'onEditingChanged: sliderTrackingChanged' in group_panel
+assert 'slider.trackingChanged = onEditingChanged' in size_slider
+assert 'if !slider.isTracking { slider.value = Float(value) }' in size_slider
+assert 'slider.isEnabled = isEnabled' in size_slider
+assert '#selector(Coordinator.changed(_:)), for: .valueChanged' in size_slider
 editor_tests = r'''
 final class EditorControls {
     static let shared = EditorControls()
@@ -277,6 +291,181 @@ dismissPanel(editor, editorZones)
 require(editor.selected == nil && editorZones.selected == nil && editor.editing,
         "an outside tap dismisses either panel and keeps edit mode")
 require(editor.controls == beforeDismiss, "dismissing the panel preserves control edits")
+
+let panelScreens = [CGSize(width: 568, height: 320), CGSize(width: 800, height: 400),
+                    CGSize(width: 926, height: 428), CGSize(width: 1024, height: 768),
+                    CGSize(width: 393, height: 852), CGSize(width: 40, height: 40), .zero]
+for screen in panelScreens {
+    let left = ControlEditorPanelLayout.single(screen: screen, controlX: screen.width * 0.2, height: 300)
+    let right = ControlEditorPanelLayout.single(screen: screen, controlX: screen.width * 0.8, height: 300)
+    require(left.minX >= screen.width / 2 && right.maxX <= screen.width / 2,
+            "single panel stays on the opposite half: \(screen)")
+    require(left.minY >= 0 && left.maxY <= screen.height && right.minX >= 0 && left.maxX <= screen.width,
+            "fixed panel fits the available screen: \(screen)")
+    require(left == ControlEditorPanelLayout.single(screen: screen, controlX: screen.width * 0.49, height: 300),
+            "movement within one half does not move the panel: \(screen)")
+}
+let panelScreen = CGSize(width: 800, height: 400)
+let justLeft = ControlEditorPanelLayout.single(screen: panelScreen, controlX: 399.9, height: 300)
+let justRight = ControlEditorPanelLayout.single(screen: panelScreen, controlX: 400, height: 300)
+require(justLeft.minX > justRight.maxX && justLeft.minY == justRight.minY && justLeft.size == justRight.size,
+        "crossing the midpoint changes only the fixed side")
+let topLeft = CGRect(x: 20, y: 90, width: 70, height: 60)
+let topRight = CGRect(x: 700, y: 90, width: 70, height: 60)
+let bottomLeft = CGRect(x: 20, y: 300, width: 70, height: 60)
+let bottomRight = CGRect(x: 700, y: 300, width: 70, height: 60)
+let openBottom = ControlEditorPanelLayout.group(screen: panelScreen, controls: [topLeft, topRight], dragged: nil)
+require(openBottom.minY > topLeft.maxY && openBottom.intersection(topRight).isNull,
+        "a group spanning both sides uses a clear fixed corner")
+let clearLeft = ControlEditorPanelLayout.group(screen: panelScreen,
+    controls: [bottomLeft, topRight, bottomRight], dragged: nil)
+require(clearLeft.maxX <= 400 && clearLeft.maxY < bottomLeft.minY,
+        "group placement compares both sides when one side is obstructed")
+let draggedLeft = ControlEditorPanelLayout.group(screen: panelScreen,
+    controls: [bottomLeft, topRight, bottomRight], dragged: bottomLeft)
+require(draggedLeft.minX >= 400, "a dragged group member keeps the panel on its opposite half")
+let draggedRight = ControlEditorPanelLayout.group(screen: panelScreen,
+    controls: [bottomLeft, topRight, bottomRight], dragged: topRight)
+require(draggedRight.maxX <= 400, "dragging across the midpoint switches the group panel's side")
+let sameSide = ControlEditorPanelLayout.group(screen: panelScreen, controls: [topRight, bottomRight], dragged: nil)
+require(sameSide.minX == 8 && sameSide.minY == 78, "a group on one half uses a stationary opposite panel")
+var tracking = TouchControlEditState()
+tracking.beginDrag(first.id, controls: [first, second])
+require(tracking.draggedControlID == first.id, "placement can observe the drag without owning gesture state")
+tracking.endDrag(first.id, moved: true, controls: [first, second])
+require(tracking.draggedControlID == nil, "the placement focus ends with the actual drag")
+tracking.setPanelResizing(true, controls: [first, second])
+tracking.setPanelResizing(true, controls: resized)
+require(tracking.panelResizeControls == [first, second], "slider tracking retains its original placement geometry")
+tracking.setPanelResizing(false, controls: resized)
+require(tracking.panelResizeControls == nil, "ending a slider releases its placement geometry")
+tracking.setPanelResizing(true, controls: [first, second])
+tracking.cancelGestures()
+require(tracking.panelResizeControls == nil, "interruption releases the panel placement snapshot")
+''' + single_geometry + group_geometry + r'''
+var singleControl = TouchControl(); singleControl.nx = 0.2
+let singleFrame = MappingPanel.frame(control: singleControl, screen: panelScreen)
+require(singleFrame == ControlEditorPanelLayout.single(screen: panelScreen, controlX: 160, height: 300),
+        "the production single-panel frame calls the fixed placement")
+singleControl.nx = 0.8
+let oppositeFrame = MappingPanel.frame(control: singleControl, screen: panelScreen)
+require(oppositeFrame.maxX <= 400 && oppositeFrame.size == singleFrame.size,
+        "the production single-panel frame follows a midpoint crossing")
+var groupLeft = TouchControl(), groupRight = TouchControl()
+groupLeft.nx = 0.15; groupLeft.ny = 0.625
+groupRight.nx = 0.85; groupRight.ny = 0.35
+let groupEditor = EditorControls()
+func sliderTrackingChanged(_ tracking: Bool) {
+    let m = groupEditor
+''' + tracking_callback.split('{', 1)[1][:-1] + r'''
+}
+groupEditor.controls = [groupLeft, groupRight]
+groupEditor.editor.select([groupLeft.id, groupRight.id], controls: groupEditor.controls)
+let groupFrame = GroupMappingPanel.frame(screen: panelScreen, controls: groupEditor.controls,
+    editor: groupEditor.editor, sizeScale: groupEditor.sizeScale)
+sliderTrackingChanged(true)
+groupEditor.controls[0].scale = 3; groupEditor.controls[1].scale = 3
+require(GroupMappingPanel.frame(screen: panelScreen, controls: groupEditor.controls,
+    editor: groupEditor.editor, sizeScale: groupEditor.sizeScale) == groupFrame,
+        "the actual group panel stays fixed while its slider changes sizes")
+// Native cancellation/teardown calls this callback without changing selection.
+sliderTrackingChanged(false)
+require(GroupMappingPanel.frame(screen: panelScreen, controls: groupEditor.controls,
+    editor: groupEditor.editor, sizeScale: groupEditor.sizeScale) != groupFrame,
+        "ending tracking releases slider placement without changing selection")
+require(groupEditor.editor.selection == [groupLeft.id, groupRight.id],
+        "slider cancellation keeps the edited group selected")
+sliderTrackingChanged(true)
+sliderTrackingChanged(false)
+require(groupEditor.editor.panelResizeControls == nil,
+        "normal and repeated slider releases are safe")
+// Compile the production UISlider subclass against a lifecycle test double.
+// This checks event ordering, not UIKit gesture recognition: a real App build
+// and physical held-contact tests remain independent required gates.
+class UITouch {}
+class UIEvent {}
+class UISlider {
+    var acceptsTouch = true
+    var onBegin: (() -> Void)?
+    var onEnd: (() -> Void)?
+    var onCancel: (() -> Void)?
+    func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        onBegin?(); return acceptsTouch
+    }
+    func endTracking(_ touch: UITouch?, with event: UIEvent?) { onEnd?() }
+    func cancelTracking(with event: UIEvent?) { onCancel?() }
+}
+''' + native_slider + r'''
+func dismantleSlider(_ slider: TrackingSlider) {
+''' + slider_teardown + r'''
+}
+func currentGroupFrame() -> CGRect {
+    GroupMappingPanel.frame(screen: panelScreen, controls: groupEditor.controls,
+        editor: groupEditor.editor, sizeScale: groupEditor.sizeScale)
+}
+let slider = TrackingSlider(), touch = UITouch()
+var lifecycle: [Bool] = []
+slider.trackingChanged = { on in lifecycle.append(on); sliderTrackingChanged(on) }
+groupEditor.controls = [groupLeft, groupRight]
+let beforeTracking = currentGroupFrame()
+slider.onBegin = {
+    require(groupEditor.editor.panelResizeControls != nil,
+            "native tracking freezes before the first UISlider value update")
+    groupEditor.controls[0].scale = 3; groupEditor.controls[1].scale = 3
+    require(currentGroupFrame() == beforeTracking,
+            "initial UISlider value update cannot move the panel")
+}
+require(slider.beginTracking(touch, with: nil), "native slider accepts tracking")
+for scale in [2.0, 2.5, 3.0] {
+    groupEditor.controls[0].scale = scale; groupEditor.controls[1].scale = scale
+    require(currentGroupFrame() == beforeTracking,
+            "native tracking stays frozen through continuous value updates")
+}
+slider.onEnd = {
+    require(groupEditor.editor.panelResizeControls != nil,
+            "the final UISlider value update happens before releasing placement")
+}
+slider.endTracking(touch, with: nil)
+require(currentGroupFrame() != beforeTracking && groupEditor.editor.panelResizeControls == nil,
+        "native release reevaluates the panel corner")
+require(lifecycle == [true, false], "native tracking emits one balanced begin/end pair")
+require(groupEditor.editor.selection == [groupLeft.id, groupRight.id],
+        "native slider release retains the group selection")
+slider.onEnd = nil
+slider.endTracking(nil, with: nil)
+dismantleSlider(slider)
+require(lifecycle == [true, false], "repeated end and teardown do not release another edit")
+
+// Interrupted contacts, rejected touches and removal release the same snapshot.
+slider.onBegin = nil
+require(slider.beginTracking(touch, with: nil), "a second touch starts normally")
+slider.onCancel = {
+    require(groupEditor.editor.panelResizeControls != nil,
+            "native cancellation still owns the current placement")
+}
+slider.cancelTracking(with: nil)
+require(groupEditor.editor.panelResizeControls == nil,
+        "native cancellation releases placement")
+slider.acceptsTouch = false
+require(!slider.beginTracking(touch, with: nil) && groupEditor.editor.panelResizeControls == nil,
+        "a rejected native touch releases its initial snapshot")
+slider.acceptsTouch = true
+require(slider.beginTracking(touch, with: nil), "tracking can resume after cancellation")
+dismantleSlider(slider)
+require(groupEditor.editor.panelResizeControls == nil && lifecycle == [true, false, true, false, true, false, true, false],
+        "removing the native slider ends tracking exactly once")
+require(groupEditor.editor.selection == [groupLeft.id, groupRight.id],
+        "native cancellation and teardown retain the selection")
+
+groupEditor.editor.beginDrag(groupLeft.id, controls: groupEditor.controls)
+require(GroupMappingPanel.frame(screen: panelScreen, controls: groupEditor.controls,
+    editor: groupEditor.editor, sizeScale: groupEditor.sizeScale).minX >= 400,
+        "the production panel reads the actively dragged group member")
+groupEditor.controls[0].nx = 0.6
+require(GroupMappingPanel.frame(screen: panelScreen, controls: groupEditor.controls,
+    editor: groupEditor.editor, sizeScale: groupEditor.sizeScale).maxX <= 400
+    && groupEditor.editor.selection == [groupLeft.id, groupRight.id],
+        "crossing the midpoint repositions the panel without replacing selection")
 #if canImport(SwiftUI)
 typealias TouchControlsModel = EditorControls
 typealias GestureZonesModel = EditorZones
@@ -318,6 +507,14 @@ require(!editorCanvas(canvasScreen, top: 0).contains(CGPoint(x: panelFrame.minX 
 require(editorCanvas(canvasScreen, top: 0).contains(CGPoint(x: 790, y: 390)), "outside the panel still dismisses")
 editor.selected = nil
 require(editorCanvas(canvasScreen, top: 0).contains(CGPoint(x: panelFrame.midX, y: panelFrame.midY)), "a closed panel does not block dismissal")
+editor.controls = [groupLeft, groupRight]
+editor.editor.select([groupLeft.id, groupRight.id], controls: editor.controls)
+let canvasGroupFrame = GroupMappingPanel.frame(screen: canvasScreen, controls: editor.controls,
+    editor: editor.editor, sizeScale: editor.sizeScale)
+require(!editorCanvas(canvasScreen, top: 0).contains(CGPoint(x: canvasGroupFrame.midX, y: canvasGroupFrame.midY)),
+        "the group panel and canvas use the same corner")
+editor.editor.select([], controls: editor.controls)
+editor.controls = []
 var panelZone = GestureZone(); panelZone.x = 0.0; panelZone.w = 0.2
 editorZones.zones = [panelZone]; editorZones.selected = panelZone.id
 let column = GestureZonePanel.column(zone: panelZone, screen: canvasScreen)
@@ -335,8 +532,39 @@ with tempfile.TemporaryDirectory(prefix='madeira-presets-') as tmp:
     # 0.2.101: stick-threshold's switch lives on the UIKit zone view, which the host does not compile
     header += 'enum GestureZoneView { static var thresholdEnabled: Bool { true } }\n'
     src.write_text(header + actions + pure_touch + pure + (app / 'TouchControlEditing.swift').read_text() + tests)
-    subprocess.run([os.environ.get('SWIFTC', 'swiftc'), str(src), '-o', str(exe)], check=True)
+    subprocess.run([os.environ.get('SWIFTC', 'swiftc'), str(app / 'ControlEditorPanelLayout.swift'), str(src), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
+    # Prove that the real callback fixture detects a missing release, rather than
+    # passing because the same corner happens to remain appropriate after resize.
+    callback = 'm.editor.setPanelResizing(tracking, controls: m.controls)'
+    original = src.read_text()
+    assert original.count(callback) == 1
+    src.write_text(original.replace(callback,
+        'if tracking { m.editor.setPanelResizing(true, controls: m.controls) }'))
+    subprocess.run([os.environ.get('SWIFTC', 'swiftc'), str(app / 'ControlEditorPanelLayout.swift'), str(src), '-o', str(exe)], check=True)
+    missing_release = subprocess.run([str(exe)], capture_output=True, text=True)
+    assert missing_release.returncode != 0 and (
+        "FAIL: ending tracking releases slider placement without changing selection"
+        in missing_release.stdout), 'the missing-release negative control must reject stale placement'
+    print('PASS: missing slider-release negative control')
+    # The old host fixture could not detect an early SwiftUI gesture reset.
+    # Mutate the real native lifecycle methods to prove the new gates catch it.
+    for name, old, new, failure in (
+        ('missing native freeze', 'trackingChanged?(true)', '// no freeze',
+         'native tracking freezes before the first UISlider value update'),
+        ('early native release', 'return accepted', 'finishTracking(); return accepted',
+         'native tracking stays frozen through continuous value updates'),
+        ('missing native end', 'super.endTracking(touch, with: event)\n            finishTracking()',
+         'super.endTracking(touch, with: event)', 'native release reevaluates the panel corner'),
+        ('missing native cancellation', 'super.cancelTracking(with: event)\n            finishTracking()',
+         'super.cancelTracking(with: event)', 'native cancellation releases placement'),
+    ):
+        assert original.count(old) == 1, name
+        src.write_text(original.replace(old, new))
+        subprocess.run([os.environ.get('SWIFTC', 'swiftc'), str(app / 'ControlEditorPanelLayout.swift'), str(src), '-o', str(exe)], check=True)
+        rejected = subprocess.run([str(exe)], capture_output=True, text=True)
+        assert rejected.returncode != 0 and 'FAIL: ' + failure in rejected.stdout, name
+    print('PASS: native slider freeze/order/cancellation negative controls')
 
 # ---------------------------------------------------------------- Part B
 gamepad = (app / 'GamepadInput.swift').read_text()
@@ -376,6 +604,9 @@ for name, body in (('MappingPanel', mapping_panel), ('GestureZonePanel', zone_pa
 assert 'Self.placement(control: control, screen: screen' in mapping_panel, 'the panel and the dismissal area share one placement'
 assert 'Self.centerX(zone: zone, screen: screen)' in zone_panel, 'the zone panel and its column share one position'
 assert 'editorPanelFrame' not in content, 'no measured panel frame in the model'
+assert 'resizeDiameter' not in mapping_panel, 'panel anchoring does not follow a resized button'
+project = (app.parent / 'Madeira.xcodeproj/project.pbxproj').read_text()
+assert project.count('ControlEditorPanelLayout.swift in Sources') == 2, 'fixed placement is compiled into the app'
 assert 'ControlPresetsModel.enabled && m.visible && !m.editing' in overlay, 'menu only while touch controls are shown'
 assert 'if m.editing && Self.editorDone {' in overlay and 'Text("Done")' in overlay
 assert 'TouchControlsOverlay.showsLayoutMenu(self) ? 3 : 2' in model, 'the menu button is hit-testable'
